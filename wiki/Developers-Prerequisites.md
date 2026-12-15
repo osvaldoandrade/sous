@@ -8,9 +8,9 @@ The intended audience is a contributor or an early integrator running the platfo
 
 ## Go toolchain
 
-Sous is a Go monorepo. The top-level `go.mod` pins `go 1.25.5`, which means the toolchain version on the developer machine must satisfy that minimum.
+Sous is a Go monorepo. The top-level `go.mod` pins `go 1.26.12`, which means the toolchain version on the developer machine must satisfy that minimum.
 
-Earlier 1.24.x toolchains compile most of the codebase but reject newer standard-library APIs the project relies on for `slog`, `sync/atomic`, and `net/http` server timeouts. Install Go 1.25 or newer from the upstream distribution, confirm with `go version`, and make sure `$GOPATH/bin` is on the shell `PATH` so the `cs` CLI ends up runnable after `make build`.
+Older toolchains either refuse the module or download the pinned release on first use, depending on the `GOTOOLCHAIN` setting. The pin tracks a patched Go release because the standard library is part of what `govulncheck` scans in CI. Install Go 1.26 or newer from the upstream distribution, confirm with `go version`, and make sure `$GOPATH/bin` is on the shell `PATH` so the `cs` CLI ends up runnable after `make build`.
 
 Sous does not require CGO. The default toolchain configuration is sufficient. A developer who has previously set `CGO_ENABLED=1` for unrelated projects may continue to do so; the build will still produce static binaries because none of the imported packages link against C libraries.
 
@@ -170,7 +170,7 @@ The output lists the broker and its advertised listener. If both commands succee
 
 A small number of issues come up repeatedly when a developer brings the stack up for the first time:
 
-- **Wrong Go version.** Builds fail with confusing errors about `slog` or `errors.Is`. The fix is to install Go 1.25 or newer.
+- **Wrong Go version.** Builds fail with confusing errors about `slog` or `errors.Is`. The fix is to install Go 1.26 or newer.
 - **Port already in use.** Docker reports a bind error. The fix is either to free the port or to remap it in `docker-compose.yml`.
 - **Tikti introspection unreachable.** The daemons start, but every authenticated call returns `CS_UNAUTHORIZED`. The fix is to confirm `plugins.authn.tikti.introspection_url` resolves from inside the daemon process.
 - **Wrong tenant on the token.** `cs auth login` succeeds but `cs fn create` fails with `CS_FORBIDDEN`. The fix is to confirm the token's `tenant` claim matches the value passed to `cs auth login --tenant`.
