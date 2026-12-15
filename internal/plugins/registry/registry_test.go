@@ -11,7 +11,8 @@ import (
 func TestNewProvidersFromRegisteredDrivers(t *testing.T) {
 	cfg := config.Config{}
 	cfg.Plugins.AuthN.Driver = "tikti"
-	cfg.Plugins.AuthN.Tikti.IntrospectionURL = "http://tikti.example.com/introspect"
+	cfg.Plugins.AuthN.Tikti.IssuerURL = "http://tikti.example.com"
+	cfg.Plugins.AuthN.Tikti.Audience = "sous"
 	cfg.Plugins.AuthN.Tikti.CacheTTLSeconds = 60
 	cfg.Plugins.Persistence.Driver = "kvrocks"
 	cfg.Plugins.Persistence.KVRocks.Addr = "localhost:6666"

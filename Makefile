@@ -73,3 +73,22 @@ dashboards-validate:
 # entries. See docs/17-testing.md "Runtime parity harness".
 test-parity:
 	$(GO) test ./internal/runtime/parity/...
+
+# The real services Sous runs with (Tikti; codeQ and CefasDB as Sous moves
+# onto them), built from the releases pinned in hack/stack/versions.env and
+# run as local processes. See hack/stack/stack.sh.
+.PHONY: stack-up stack-down stack-token test-stack
+stack-up:
+	hack/stack/stack.sh up
+
+stack-down:
+	hack/stack/stack.sh down
+
+stack-token:
+	@hack/stack/stack.sh token
+
+# Tests against the running stack. They fail, rather than skip, when the
+# stack is not up: a stack test that did not run proves nothing.
+test-stack:
+	env $$(hack/stack/stack.sh env | xargs) go test -tags stack -count=1 ./test/stack/...
+

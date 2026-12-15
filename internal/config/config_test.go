@@ -39,6 +39,11 @@ codeq:
 tikti:
   introspection_url: https://tikti.example.com/introspect
   cache_ttl_seconds: 60
+plugins:
+  authn:
+    tikti:
+      issuer_url: https://tikti.example.com
+      audience: sous
 cs_control:
   http:
     addr: :8080
@@ -118,6 +123,8 @@ plugins:
   authn:
     driver: tikti
     tikti:
+      issuer_url: https://tikti.example.com
+      audience: sous
       introspection_url: https://tikti.example.com/introspect
       cache_ttl_seconds: 60
   persistence:

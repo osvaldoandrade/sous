@@ -261,7 +261,8 @@ func TestInvokeHTTPSuccessAndErrorPaths(t *testing.T) {
 func TestServeReturnsListenError(t *testing.T) {
 	cfg := config.Config{}
 	cfg.Plugins.AuthN.Driver = "tikti"
-	cfg.Plugins.AuthN.Tikti.IntrospectionURL = "http://127.0.0.1:1"
+	cfg.Plugins.AuthN.Tikti.IssuerURL = "http://127.0.0.1:1"
+	cfg.Plugins.AuthN.Tikti.Audience = "sous"
 	cfg.CSHTTPGateway.HTTP.Addr = ":-1"
 	s := &server{
 		cfg:    cfg,

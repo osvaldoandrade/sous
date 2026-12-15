@@ -800,7 +800,8 @@ func TestServeReturnsListenError(t *testing.T) {
 	broker := &testutil.FakeMessaging{}
 	s := newControlServer(store, broker)
 	s.cfg.Plugins.AuthN.Driver = "tikti"
-	s.cfg.Plugins.AuthN.Tikti.IntrospectionURL = "http://127.0.0.1:1"
+	s.cfg.Plugins.AuthN.Tikti.IssuerURL = "http://127.0.0.1:1"
+	s.cfg.Plugins.AuthN.Tikti.Audience = "sous"
 	s.cfg.CSControl.HTTP.Addr = ":-1"
 
 	if err := s.serve(); err == nil {

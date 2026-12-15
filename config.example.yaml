@@ -5,9 +5,10 @@ plugins:
   authn:
     driver: tikti
     tikti:
-      introspection_url: http://localhost:8099/introspect
-      cache_ttl_seconds: 60
-      api_key: ""
+      # The Tikti from `make stack-up`; issuer_url must equal the token's iss.
+      issuer_url: http://127.0.0.1:18081
+      # The Tikti client that access tokens for this installation are issued to.
+      audience: sous
   persistence:
     driver: kvrocks
     kvrocks:
@@ -90,10 +91,6 @@ codeq:
     dlq_invoke: cs.dlq.invoke
     dlq_results: cs.dlq.results
 
-tikti:
-  introspection_url: http://localhost:8099/introspect
-  cache_ttl_seconds: 60
-  api_key: ""
 
 cs_control:
   http:

@@ -13,6 +13,8 @@ func validConfigForTests() Config {
 	cfg.Environment = "prod"
 
 	cfg.Plugins.AuthN.Driver = "tikti"
+	cfg.Plugins.AuthN.Tikti.IssuerURL = "https://tikti.example.com"
+	cfg.Plugins.AuthN.Tikti.Audience = "sous"
 	cfg.Plugins.AuthN.Tikti.IntrospectionURL = "https://tikti.example.com/introspect"
 	cfg.Plugins.AuthN.Tikti.CacheTTLSeconds = 60
 	cfg.Plugins.AuthN.Tikti.APIKey = "tikti_key"
@@ -49,7 +51,8 @@ func TestValidateBranches(t *testing.T) {
 		{"missing cluster", func(c *Config) { c.ClusterName = "" }, "cluster_name is required"},
 		{"missing environment", func(c *Config) { c.Environment = "" }, "environment is required"},
 		{"unsupported authn", func(c *Config) { c.Plugins.AuthN.Driver = "x" }, "unsupported authn plugin driver"},
-		{"missing tikti url", func(c *Config) { c.Plugins.AuthN.Tikti.IntrospectionURL = "" }, "plugins.authn.tikti.introspection_url is required"},
+		{"missing tikti issuer", func(c *Config) { c.Plugins.AuthN.Tikti.IssuerURL = "" }, "plugins.authn.tikti.issuer_url is required"},
+		{"missing tikti audience", func(c *Config) { c.Plugins.AuthN.Tikti.Audience = "" }, "plugins.authn.tikti.audience is required"},
 		{"unsupported persistence", func(c *Config) { c.Plugins.Persistence.Driver = "x" }, "unsupported persistence plugin driver"},
 		{"missing kv addr", func(c *Config) { c.Plugins.Persistence.KVRocks.Addr = "" }, "plugins.persistence.kvrocks.addr is required"},
 		{"unsupported messaging", func(c *Config) { c.Plugins.Messaging.Driver = "x" }, "unsupported messaging plugin driver"},

@@ -27,9 +27,10 @@ config: |
     authn:
       driver: tikti
       tikti:
-        introspection_url: https://tikti.example.com/introspect
-        cache_ttl_seconds: 60
-        api_key: ""
+        # Base URL of the Tikti installation (the access tokens' iss) and
+        # the Tikti client tokens for this installation are issued to.
+        issuer_url: https://tikti.example.com
+        audience: sous
     persistence:
       driver: kvrocks
       kvrocks:
@@ -65,10 +66,6 @@ config: |
       results: cs.results
       dlq_invoke: cs.dlq.invoke
       dlq_results: cs.dlq.results
-  tikti:
-    introspection_url: https://tikti.example.com/introspect
-    cache_ttl_seconds: 60
-    api_key: ""
   cs_control:
     http:
       addr: :8080

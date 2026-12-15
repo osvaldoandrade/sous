@@ -46,6 +46,19 @@ type Config struct {
 		AuthN struct {
 			Driver string `yaml:"driver"`
 			Tikti  struct {
+				// IssuerURL is the base URL of the Tikti installation; it
+				// must equal the `iss` claim of the access tokens.
+				IssuerURL string `yaml:"issuer_url"`
+				// Audience is the Tikti client that access tokens for this
+				// Sous installation are issued to (the `aud` claim).
+				Audience string `yaml:"audience"`
+				// JWKSURL overrides where the signing keys are fetched;
+				// it defaults to <issuer_url>/v1/.well-known/jwks.json.
+				JWKSURL string `yaml:"jwks_url"`
+				// JWKSCacheSeconds is how long the key set is cached.
+				JWKSCacheSeconds int `yaml:"jwks_cache_seconds"`
+				// Deprecated: token introspection is no longer used. The
+				// fields are still parsed so older files load.
 				IntrospectionURL string `yaml:"introspection_url"`
 				CacheTTLSeconds  int    `yaml:"cache_ttl_seconds"`
 				APIKey           string `yaml:"api_key"`
@@ -422,8 +435,12 @@ func (c Config) Validate() error {
 
 	switch c.Plugins.AuthN.Driver {
 	case "tikti":
-		if strings.TrimSpace(c.Plugins.AuthN.Tikti.IntrospectionURL) == "" {
-			return errors.New("plugins.authn.tikti.introspection_url is required")
+		// Sous never starts without an identity provider behind it.
+		if strings.TrimSpace(c.Plugins.AuthN.Tikti.IssuerURL) == "" {
+			return errors.New("plugins.authn.tikti.issuer_url is required")
+		}
+		if strings.TrimSpace(c.Plugins.AuthN.Tikti.Audience) == "" {
+			return errors.New("plugins.authn.tikti.audience is required")
 		}
 	default:
 		return fmt.Errorf("unsupported authn plugin driver: %s", c.Plugins.AuthN.Driver)

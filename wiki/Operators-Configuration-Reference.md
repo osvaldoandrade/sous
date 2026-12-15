@@ -22,16 +22,18 @@ plugins:
   authn:
     driver: tikti
     tikti:
-      introspection_url: http://localhost:8099/introspect
-      cache_ttl_seconds: 60
-      api_key: ""
+      issuer_url: https://tikti.example.com
+      audience: sous
+      jwks_cache_seconds: 300
 ```
 
-`plugins.authn.driver` selects the authentication backend. The only shipped driver is `tikti`, which delegates bearer-token introspection to a [Tikti IAM](Enabled-Services-Tikti-IAM) deployment.
+`plugins.authn.driver` selects the authentication backend. The shipped driver is `tikti`, which verifies access tokens issued by a [Tikti IAM](Enabled-Services-Tikti-IAM) installation against its published signing keys. Sous does not start without it.
 
-- `tikti.introspection_url` — fully qualified URL of the `POST /introspect` endpoint. Required when the driver is `tikti`.
-- `tikti.cache_ttl_seconds` — in-memory cache TTL for positive introspection results. Negative results (invalid token) are not cached. Default `60`.
-- `tikti.api_key` — service-to-service API key forwarded to Tikti in the `X-Tikti-Service` header. Leave blank for unauthenticated clusters and rely on Kubernetes NetworkPolicies to isolate the introspection endpoint.
+- `tikti.issuer_url` — base URL of the Tikti installation. Required; it must equal the `iss` claim of the access tokens.
+- `tikti.audience` — the Tikti client that tokens for this Sous installation are issued to. Required; it must appear in the `aud` claim.
+- `tikti.jwks_url` — where the signing keys are fetched. Default `<issuer_url>/v1/.well-known/jwks.json`.
+- `tikti.jwks_cache_seconds` — how long the key set is cached. Default `300`.
+- `tikti.introspection_url`, `tikti.cache_ttl_seconds`, `tikti.api_key` — ignored; they belonged to an earlier integration and are parsed only so older files load.
 
 ## plugins.persistence
 

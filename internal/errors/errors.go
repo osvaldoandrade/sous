@@ -11,16 +11,20 @@ import (
 type Code string
 
 const (
-	CSAuthnMissingToken  Code = "CS_AUTHN_MISSING_TOKEN"
-	CSAuthnInvalidToken  Code = "CS_AUTHN_INVALID_TOKEN"
-	CSAuthnExpiredToken  Code = "CS_AUTHN_EXPIRED_TOKEN"
-	CSAuthzDenied        Code = "CS_AUTHZ_DENIED"
-	CSAuthzRoleMissing   Code = "CS_AUTHZ_ROLE_MISSING"
-	CSAuthzResourceMis   Code = "CS_AUTHZ_RESOURCE_MISMATCH"
-	CSValidationFailed   Code = "CS_VALIDATION_FAILED"
-	CSValidationManifest Code = "CS_VALIDATION_MANIFEST_INVALID"
-	CSValidationBundle   Code = "CS_VALIDATION_BUNDLE_TOO_LARGE"
-	CSValidationName     Code = "CS_VALIDATION_NAME_INVALID"
+	CSAuthnMissingToken Code = "CS_AUTHN_MISSING_TOKEN"
+	CSAuthnInvalidToken Code = "CS_AUTHN_INVALID_TOKEN"
+	CSAuthnExpiredToken Code = "CS_AUTHN_EXPIRED_TOKEN"
+	// CSIdentityUnavailable means the identity provider's signing keys
+	// could not be obtained, so a token could be neither accepted nor
+	// rejected. It maps to 503, not 401: the caller's token may be valid.
+	CSIdentityUnavailable Code = "CS_IDENTITY_UNAVAILABLE"
+	CSAuthzDenied         Code = "CS_AUTHZ_DENIED"
+	CSAuthzRoleMissing    Code = "CS_AUTHZ_ROLE_MISSING"
+	CSAuthzResourceMis    Code = "CS_AUTHZ_RESOURCE_MISMATCH"
+	CSValidationFailed    Code = "CS_VALIDATION_FAILED"
+	CSValidationManifest  Code = "CS_VALIDATION_MANIFEST_INVALID"
+	CSValidationBundle    Code = "CS_VALIDATION_BUNDLE_TOO_LARGE"
+	CSValidationName      Code = "CS_VALIDATION_NAME_INVALID"
 	// Size-limit errors carry HTTP 413 semantics. See docs/21-errors.md and
 	// docs/26-capacity-and-limits.md.
 	CSBundleTooLarge   Code = "CS_BUNDLE_TOO_LARGE"

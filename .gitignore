@@ -10,3 +10,5 @@ coverage.out
 *.test
 # Agent worktrees managed by the harness; never tracked.
 .claude/
+# Local stack state: sources, binaries, logs and generated secrets.
+.stack/

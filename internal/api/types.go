@@ -8,7 +8,10 @@ import (
 )
 
 var (
-	tenantPattern         = regexp.MustCompile(`^t_[a-z0-9]{6,32}$`)
+	// A tenant id is the `tid` of the identity provider. The first form is
+	// the one shared by Tikti and codeQ; the second is the form Sous used
+	// on its own and is still accepted for existing data.
+	tenantPattern         = regexp.MustCompile(`^(?:[a-z][a-z0-9-]{1,62}|t_[a-z0-9]{6,32})$`)
 	namespacePattern      = regexp.MustCompile(`^[a-z][a-z0-9_-]{2,63}$`)
 	functionPattern       = regexp.MustCompile(`^[a-z][a-z0-9_-]{2,63}$`)
 	aliasPattern          = regexp.MustCompile(`^[a-z][a-z0-9_-]{1,31}$`)
