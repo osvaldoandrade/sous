@@ -5,20 +5,38 @@ on:
     branches: ["main", "master"]
   pull_request:
 
+permissions:
+  contents: read
+
+# A newer run for the same branch or pull request supersedes the older one.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build-test:
-    runs-on: ubuntu-latest
+    strategy:
+      # Let the other OS finish so an OS-specific failure is easy to tell apart.
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-      - name: Test
-        run: go test ./...
+      - name: Test (race detector)
+        run: go test -race ./...
       - name: Contract (lifecycle E1.01)
         run: make test-contract
       - name: Vet
         run: go vet ./...
+      # `make lint` only runs `go vet ./...` today and needs no extra tools.
+      # It has its own step so that linters added to the Makefile target
+      # later run here too; install whatever they need before this step.
+      - name: Lint
+        run: make lint
       - name: Build
         run: |
           go build ./cmd/cs-control
@@ -27,3 +45,16 @@ jobs:
           go build ./cmd/cs-scheduler
           go build ./cmd/cs-cadence-poller
           go build ./cmd/cs-cli
+
+  govulncheck:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      # Pinned release of the scanner; the vulnerability database itself is
+      # always fetched fresh. The Go standard library is scanned too, so a
+      # finding there is fixed by raising the `go` line in go.mod.
+      - name: govulncheck
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...

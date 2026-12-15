@@ -11,7 +11,11 @@ What it does:
 
 Auth options:
 - preferred: provide --token (or SOUS_TOKEN / CS_TOKEN)
-- fallback: login at Identity signInWithPassword using --email/--password
+- fallback: login at Identity signInWithPassword. This mode has no built-in
+  defaults; all three settings are required:
+    --email         (or TEST_ADMIN_EMAIL)
+    --password      (or TEST_ADMIN_PASSWORD)
+    --identity-url  (or IDENTITY_URL)
 """
 
 from __future__ import annotations
@@ -37,11 +41,12 @@ from pathlib import Path
 from typing import Any
 
 
-# Keep a sensible default email for convenience, but never hardcode real credentials.
-DEFAULT_EMAIL = "admin@codecompany.com.br"
+# Identity login settings are deployment-specific, so none of them has a
+# built-in value: they come from the CLI flags or the environment variables
+# read in build_parser(). Never hardcode accounts, hosts or credentials here.
+DEFAULT_EMAIL = ""
 DEFAULT_PASSWORD = ""
-# Production identity base used for signInWithPassword in our current environments.
-DEFAULT_IDENTITY_URL = "https://api.storifly.ai/v1/accounts"
+DEFAULT_IDENTITY_URL = ""
 
 
 @dataclass
@@ -116,6 +121,28 @@ def add_query_param(url: str, key: str, value: str) -> str:
         query[key] = value
     new_query = urllib.parse.urlencode(query)
     return urllib.parse.urlunparse((parsed.scheme, parsed.netloc, parsed.path, parsed.params, new_query, parsed.fragment))
+
+
+def resolve_token(args: argparse.Namespace) -> str:
+    """Bearer token from --token, else from SOUS_TOKEN / CS_TOKEN; "" when none is set."""
+    token = (args.token or "").strip()
+    if not token:
+        token = (os.environ.get("SOUS_TOKEN") or os.environ.get("CS_TOKEN") or "").strip()
+    return token
+
+
+def missing_identity_login_settings(args: argparse.Namespace) -> list[str]:
+    """Identity login settings that are still empty, as "--flag (or ENV_VAR)".
+
+    They are required only when no bearer token is supplied, because that is
+    the one mode that signs in at the identity service.
+    """
+    required = (
+        ("--email", "TEST_ADMIN_EMAIL", args.email),
+        ("--password", "TEST_ADMIN_PASSWORD", args.password),
+        ("--identity-url", "IDENTITY_URL", args.identity_url),
+    )
+    return [f"{flag} (or {env})" for flag, env, value in required if not (value or "").strip()]
 
 
 def fetch_identity_token(identity_url: str, api_key: str, email: str, password: str, timeout_seconds: int) -> str:
@@ -377,23 +404,18 @@ class SousScenarioRunner:
         self._api_url = url
 
     def auth(self) -> None:
-        token = self.args.token.strip() if self.args.token else ""
-        if not token:
-            env_token = os.environ.get("SOUS_TOKEN") or os.environ.get("CS_TOKEN")
-            if env_token:
-                token = env_token.strip()
+        token = resolve_token(self.args)
 
         if not token:
-            email = self.args.email.strip()
-            password = self.args.password.strip()
-            if not email or not password:
-                raise TestFailure("missing token and missing email/password for identity login")
+            missing = missing_identity_login_settings(self.args)
+            if missing:
+                raise TestFailure("missing token and missing identity login settings: " + ", ".join(missing))
             self.log("No token provided, requesting token from identity signInWithPassword")
             token = fetch_identity_token(
-                identity_url=self.args.identity_url,
+                identity_url=self.args.identity_url.strip(),
                 api_key=self.args.identity_api_key,
-                email=email,
-                password=password,
+                email=self.args.email.strip(),
+                password=self.args.password.strip(),
                 timeout_seconds=15,
             )
 
@@ -956,9 +978,22 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--namespace", default=os.environ.get("SOUS_NAMESPACE", "default"), help="Namespace for tests")
 
     parser.add_argument("--token", default=os.environ.get("SOUS_TOKEN") or os.environ.get("CS_TOKEN", ""), help="Bearer token")
-    parser.add_argument("--email", default=os.environ.get("TEST_ADMIN_EMAIL", DEFAULT_EMAIL), help="Identity login email")
-    parser.add_argument("--password", default=os.environ.get("TEST_ADMIN_PASSWORD", DEFAULT_PASSWORD), help="Identity login password")
-    parser.add_argument("--identity-url", default=os.environ.get("IDENTITY_URL", DEFAULT_IDENTITY_URL), help="Identity base URL")
+    # The next three are required only when no token is given (identity login); none has a built-in default.
+    parser.add_argument(
+        "--email",
+        default=os.environ.get("TEST_ADMIN_EMAIL", DEFAULT_EMAIL),
+        help="Identity login email (env TEST_ADMIN_EMAIL); required without a token",
+    )
+    parser.add_argument(
+        "--password",
+        default=os.environ.get("TEST_ADMIN_PASSWORD", DEFAULT_PASSWORD),
+        help="Identity login password (env TEST_ADMIN_PASSWORD); required without a token",
+    )
+    parser.add_argument(
+        "--identity-url",
+        default=os.environ.get("IDENTITY_URL", DEFAULT_IDENTITY_URL),
+        help="Identity base URL (env IDENTITY_URL); required without a token",
+    )
     parser.add_argument("--identity-api-key", default=os.environ.get("API_KEY", ""), help="Identity api key (optional)")
 
     parser.add_argument(
@@ -1033,6 +1068,18 @@ def main() -> int:
             print(f"error: cs binary not found in PATH: {args.cs_bin}", file=sys.stderr)
             return 2
         args.cs_bin = resolved
+
+    # Without a token the run signs in at the identity service, which needs
+    # settings that have no default. Stop here instead of failing mid-run.
+    if not resolve_token(args):
+        missing = missing_identity_login_settings(args)
+        if missing:
+            print(
+                "error: no bearer token given (--token, SOUS_TOKEN or CS_TOKEN), so an identity login is needed, "
+                "but these settings are missing: " + ", ".join(missing),
+                file=sys.stderr,
+            )
+            return 2
 
     runner = SousScenarioRunner(args)
     try:

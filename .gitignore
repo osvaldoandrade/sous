@@ -3,5 +3,10 @@ bin/
 __pycache__/
 dist/
 npm/**/node_modules/
+# Local configuration copied from config.example.yaml; may hold credentials.
+config.yaml
+# Go test artifacts.
+coverage.out
+*.test
 # Agent worktrees managed by the harness; never tracked.
 .claude/

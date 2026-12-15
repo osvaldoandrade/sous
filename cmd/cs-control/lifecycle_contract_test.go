@@ -58,6 +58,10 @@ func newLifecycleHarness(t *testing.T) *lifecycleHarness {
 	if err := store.Ping(context.Background()); err != nil {
 		t.Fatalf("ping miniredis: %v", err)
 	}
+	// The tenant is chosen before the router is built because the authn
+	// stub must return a principal bound to it: a principal without a
+	// tenant is refused for every tenant.
+	tenant := fmt.Sprintf("t_test%06d", time.Now().UnixNano()%1_000_000)
 
 	cfg := config.Config{}
 	cfg.CSControl.Limits.MaxBundleBytes = limits.DefaultMaxBundleBytes
@@ -74,7 +78,7 @@ func newLifecycleHarness(t *testing.T) *lifecycleHarness {
 	r := chi.NewRouter()
 	r.Use(observability.RequestIDMiddleware)
 	r.Group(func(pr chi.Router) {
-		pr.Use(authz.AuthnMiddleware(&permissiveAuthN{}))
+		pr.Use(authz.AuthnMiddleware(&permissiveAuthN{tenant: tenant}))
 		pr.Post("/v1/tenants/{tenant}/namespaces/{namespace}/functions", s.createFunction)
 		pr.Get("/v1/tenants/{tenant}/namespaces/{namespace}/functions/{name}", s.readFunction)
 		pr.Delete("/v1/tenants/{tenant}/namespaces/{namespace}/functions/{name}", s.deleteFunction)
@@ -89,11 +93,17 @@ func newLifecycleHarness(t *testing.T) *lifecycleHarness {
 
 	// Each test gets its own tenant prefix so they remain isolated
 	// even when miniredis is shared in a future parallel evolution.
+	// The suffix is zero-padded because a tenant id needs at least six
+	// characters after "t_" (api.ValidateTenant): unpadded, a remainder
+	// below 10 yields "t_test0".."t_test9" and the seed create fails
+	// with "invalid tenant". That is about 1 run in 1000 on macOS, whose
+	// wall clock ticks in microseconds, so the remainder is a multiple
+	// of 1000 and hits 0 that often.
 	return &lifecycleHarness{
 		t:      t,
 		server: httpSrv,
 		store:  store,
-		tenant: fmt.Sprintf("t_test%d", time.Now().UnixNano()%1_000_000),
+		tenant: tenant,
 		ns:     "lifecycle",
 	}
 }
@@ -139,14 +149,17 @@ func (h *lifecycleHarness) fnRootPath() string {
 // permissiveAuthN authorizes every request with a broad role bundle so
 // the contract suite focuses on lifecycle semantics. It mimics the
 // Tikti driver's surface area but bypasses any token introspection.
-type permissiveAuthN struct{}
+type permissiveAuthN struct {
+	// tenant is the tenant every request is authenticated as.
+	tenant string
+}
 
 func (permissiveAuthN) Name() string { return "contract-permissive" }
 
-func (permissiveAuthN) Introspect(_ context.Context, _ string) (authz.Principal, error) {
+func (a permissiveAuthN) Introspect(_ context.Context, _ string) (authz.Principal, error) {
 	return authz.Principal{
 		Sub:    "u_contract",
-		Tenant: "", // empty tenant disables the tenant-mismatch check
+		Tenant: a.tenant,
 		Roles: []string{
 			"role:admin",
 		},
@@ -568,32 +581,48 @@ func TestLifecycleAliasSwapIsAtomic(t *testing.T) {
 	// Seed alias at version A so readers start with a known good state.
 	h.setAlias("swap", "prod", versionA)
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
+	// Readers are stopped with a dedicated signal that is only checked
+	// between reads. They must not share a cancellable context with the
+	// shutdown path: cancelling a read in flight makes it fail with
+	// "context canceled", an error produced by the test itself that
+	// cannot be told apart from a real read failure. With a stop signal
+	// every read that starts also completes, so no error has to be
+	// excused — each one is a violation.
 	var (
-		readers   sync.WaitGroup
-		bad       atomic.Int64
-		seenA     atomic.Int64
-		seenB     atomic.Int64
-		seenOther atomic.Int64
+		readers  sync.WaitGroup
+		stop     = make(chan struct{})
+		stopOnce sync.Once
+		seenA    atomic.Int64
+		seenB    atomic.Int64
 	)
+	stopReaders := func() {
+		stopOnce.Do(func() { close(stop) })
+		readers.Wait()
+	}
+	// Join the readers on every exit path (including t.Fatalf from the
+	// writer below) so none of them outlives the harness.
+	defer stopReaders()
+
 	readers.Add(4)
 	for i := 0; i < 4; i++ {
 		go func() {
 			defer readers.Done()
 			for {
 				select {
-				case <-ctx.Done():
+				case <-stop:
 					return
 				default:
 				}
-				rec, err := h.store.GetAlias(ctx, h.tenant, h.ns, "swap", "prod")
+				rec, err := h.store.GetAlias(context.Background(), h.tenant, h.ns, "swap", "prod")
 				if err != nil {
-					// "not found" is the only other allowed outcome,
-					// but only before the first set. Past this point
-					// the alias must always be readable.
-					bad.Add(1)
+					// Includes "alias not found": the alias was seeded
+					// before the readers started, so it must stay
+					// readable across every swap.
+					t.Errorf("alias read failed during swap: %v", err)
+					return
+				}
+				if rec.Alias != "prod" || rec.UpdatedAtMS <= 0 {
+					t.Errorf("alias read returned a partial record: %+v", rec)
 					return
 				}
 				switch rec.Version {
@@ -602,7 +631,8 @@ func TestLifecycleAliasSwapIsAtomic(t *testing.T) {
 				case versionB:
 					seenB.Add(1)
 				default:
-					seenOther.Add(1)
+					t.Errorf("alias read returned torn version %d, want %d or %d", rec.Version, versionA, versionB)
+					return
 				}
 			}
 		}()
@@ -619,15 +649,10 @@ func TestLifecycleAliasSwapIsAtomic(t *testing.T) {
 		h.setAlias("swap", "prod", target)
 	}
 
-	cancel()
-	readers.Wait()
+	stopReaders()
 
-	if bad.Load() != 0 {
-		t.Fatalf("alias readers observed an unexpected error %d times", bad.Load())
-	}
-	if seenOther.Load() != 0 {
-		t.Fatalf("alias readers observed a torn version %d times", seenOther.Load())
-	}
+	// Reader violations were already reported with t.Errorf; this guards
+	// against a vacuous pass where the readers never raced the swaps.
 	if seenA.Load() == 0 || seenB.Load() == 0 {
 		t.Fatalf("readers never observed at least one of each: seenA=%d seenB=%d", seenA.Load(), seenB.Load())
 	}

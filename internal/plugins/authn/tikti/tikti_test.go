@@ -92,7 +92,7 @@ func TestProviderLookupContractWithAPIKey(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"users": []map[string]any{{
 				"localId":  "usr_1",
-				"email":    "admin@codecompany.com.br",
+				"email":    "admin@example.com",
 				"role":     "ADMIN",
 				"tenantId": "t_abc123",
 				"status":   "ACTIVE",
@@ -134,7 +134,7 @@ func TestProviderLookupContractFallsBackToTokenClaims(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"users": []map[string]any{{
 				"localId": "",
-				"email":   "member@codecompany.com.br",
+				"email":   "member@example.com",
 				"role":    "COMPANY_EMPLOYEE",
 				"status":  "ACTIVE",
 			}},
@@ -156,7 +156,7 @@ func TestProviderLookupContractFallsBackToTokenClaims(t *testing.T) {
 	if err != nil {
 		t.Fatalf("introspect lookup fallback: %v", err)
 	}
-	if principal.Sub != "member@codecompany.com.br" {
+	if principal.Sub != "member@example.com" {
 		t.Fatalf("expected email fallback for sub, got %+v", principal)
 	}
 	if principal.Tenant != "t_from_token" {
