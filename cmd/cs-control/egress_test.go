@@ -49,7 +49,14 @@ func egressTestServer(t *testing.T) (*httptest.Server, *kv.Store) {
 	r.Group(func(pr chi.Router) {
 		pr.Use(func(h http.Handler) http.Handler {
 			return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-				p := authz.Principal{Sub: "u_test", Roles: []string{"role:admin"}}
+				// The caller is an admin of the tenant named in the URL
+				// (/v1/tenants/{tenant}/...): a principal without a tenant
+				// is refused for every tenant.
+				tenant := ""
+				if parts := strings.Split(req.URL.Path, "/"); len(parts) > 3 {
+					tenant = parts[3]
+				}
+				p := authz.Principal{Sub: "u_test", Tenant: tenant, Roles: []string{"role:admin"}}
 				h.ServeHTTP(w, req.WithContext(authz.WithPrincipal(req.Context(), p)))
 			})
 		})

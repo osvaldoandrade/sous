@@ -543,3 +543,21 @@ func TestInvokeHTTPErrorContracts(t *testing.T) {
 		}
 	})
 }
+
+// A principal without a tenant must not be able to invoke functions of
+// every tenant.
+func TestInvokeHTTPRejectsPrincipalWithoutTenant(t *testing.T) {
+	s := &server{cfg: config.Config{}, store: &testutil.FakePersistence{}, broker: &testutil.FakeMessaging{}}
+	principal := &authz.Principal{Sub: "u1", Roles: []string{"role:admin", "cs:function:invoke:http"}}
+	w := httptest.NewRecorder()
+	req := gatewayRequest(http.MethodPost, "/x", `{}`, map[string]string{
+		"tenant": "t1", "namespace": "n1", "function": "f1", "ref": "prod",
+	}, principal)
+	s.invokeHTTP(w, req)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("status = %d body=%s", w.Code, w.Body.String())
+	}
+	if env := decodeError(t, w.Body.Bytes()); env.Error.Code != cserrors.CSAuthzResourceMis {
+		t.Fatalf("unexpected code: %+v", env)
+	}
+}

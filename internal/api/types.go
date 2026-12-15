@@ -550,6 +550,9 @@ func (m FunctionManifest) Validate() error {
 		if len(topic) < 1 || len(topic) > 256 {
 			return fmt.Errorf("codeq publishTopic length out of range")
 		}
+		if IsReservedTopic(topic) {
+			return fmt.Errorf("codeq publishTopic %q is in the reserved %q namespace", topic, ReservedTopicPrefix)
+		}
 	}
 	if m.Capabilities.HTTP.AllowHosts == nil {
 		return fmt.Errorf("http capabilities are required")

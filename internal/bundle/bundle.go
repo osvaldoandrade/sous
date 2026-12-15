@@ -10,6 +10,7 @@ import (
 	"io"
 	"path/filepath"
 	"sort"
+	"strings"
 )
 
 // entryFileForRuntime returns the canonical entry-file name expected
@@ -72,7 +73,7 @@ func BuildCanonical(files map[string][]byte) ([]byte, string, int, error) {
 	tw := tar.NewWriter(&buf)
 	for _, name := range keys {
 		clean := filepath.Clean(name)
-		if clean == "." || clean == ".." || clean != name {
+		if clean != name || !validFilePath(name) {
 			_ = tw.Close()
 			return nil, "", 0, fmt.Errorf("invalid file path %q", name)
 		}
@@ -99,6 +100,22 @@ func BuildCanonical(files map[string][]byte) ([]byte, string, int, error) {
 	return out, hex.EncodeToString(sum[:]), len(out), nil
 }
 
+// validFilePath reports whether name is a relative path that stays inside
+// the bundle: not empty, not absolute, no "." or ".." segment and no
+// backslash. Bundles are unpacked to disk by some runtimes, so a name that
+// climbs out of the bundle root must never be accepted.
+func validFilePath(name string) bool {
+	if name == "" || strings.HasPrefix(name, "/") || strings.Contains(name, "\\") {
+		return false
+	}
+	for _, segment := range strings.Split(name, "/") {
+		if segment == "" || segment == "." || segment == ".." {
+			return false
+		}
+	}
+	return true
+}
+
 func VerifySHA256(data []byte, expected string) bool {
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:]) == expected
@@ -117,6 +134,9 @@ func ExtractTar(data []byte) (map[string][]byte, error) {
 		}
 		if hdr.Typeflag != tar.TypeReg {
 			continue
+		}
+		if !validFilePath(hdr.Name) {
+			return nil, fmt.Errorf("invalid file path %q", hdr.Name)
 		}
 		content, err := io.ReadAll(tr)
 		if err != nil {

@@ -115,7 +115,7 @@ func (s *server) invokeHTTP(w http.ResponseWriter, r *http.Request) {
 	namespace := chi.URLParam(r, "namespace")
 	function := chi.URLParam(r, "function")
 	ref := chi.URLParam(r, "ref")
-	if principal.Tenant != "" && principal.Tenant != tenant {
+	if !authz.TenantMatches(principal, tenant) {
 		cserrors.WriteHTTP(w, cserrors.New(cserrors.CSAuthzResourceMis, "tenant mismatch"), requestID(r))
 		return
 	}

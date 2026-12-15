@@ -213,15 +213,44 @@ func TestEgressPolicyMissingFallsThroughToLegacyAllowHosts(t *testing.T) {
 	}
 }
 
-func TestLoadEgressMatcherBadStoredPolicyFallsThrough(t *testing.T) {
+// A policy that exists but cannot be compiled or read must deny all egress:
+// falling back to "no policy" would silently widen what the function can
+// reach.
+func TestLoadEgressMatcherBadStoredPolicyDeniesAll(t *testing.T) {
 	store := &testutil.FakePersistence{
 		GetEgressPolicyFn: func(context.Context, string) (api.EgressPolicy, error) {
 			return api.EgressPolicy{AllowedCIDRs: []string{"not-a-cidr"}}, nil
 		},
 	}
 	i := newTestInvoker(store, &testutil.FakeMessaging{})
+	got := i.loadEgressMatcher(context.Background(), "t_abc123")
+	if got == nil || got.Allowed("example.com") {
+		t.Fatal("malformed stored policy must yield a deny-all matcher")
+	}
+}
+
+func TestLoadEgressMatcherStoreErrorDeniesAll(t *testing.T) {
+	store := &testutil.FakePersistence{
+		GetEgressPolicyFn: func(context.Context, string) (api.EgressPolicy, error) {
+			return api.EgressPolicy{}, cserrors.New(cserrors.CSKVReadFailed, "store timeout")
+		},
+	}
+	i := newTestInvoker(store, &testutil.FakeMessaging{})
+	got := i.loadEgressMatcher(context.Background(), "t_abc123")
+	if got == nil || got.Allowed("example.com") {
+		t.Fatal("an unreadable policy must yield a deny-all matcher")
+	}
+}
+
+func TestLoadEgressMatcherNoPolicyReturnsNil(t *testing.T) {
+	store := &testutil.FakePersistence{
+		GetEgressPolicyFn: func(context.Context, string) (api.EgressPolicy, error) {
+			return api.EgressPolicy{}, cserrors.New(cserrors.CSValidationFailed, "egress policy not found")
+		},
+	}
+	i := newTestInvoker(store, &testutil.FakeMessaging{})
 	if got := i.loadEgressMatcher(context.Background(), "t_abc123"); got != nil {
-		t.Fatal("malformed stored policy must not yield a matcher")
+		t.Fatal("a tenant without a policy must not get a matcher")
 	}
 }
 

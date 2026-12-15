@@ -144,14 +144,16 @@ func TestHelpersAndAdapters(t *testing.T) {
 			return nil
 		},
 	}}
-	if err := pub.Publish(context.Background(), "jobs", map[string]any{"tenant": "t1"}); err != nil {
+	// The envelope tenant is the invoking tenant; a "tenant" field written
+	// by the function into the payload is ignored.
+	if err := pub.Publish(context.Background(), "t_invoker", "jobs", map[string]any{"tenant": "t1"}); err != nil {
 		t.Fatalf("runtimePublisher.Publish failed: %v", err)
 	}
-	if publishedTenant != "t1" {
+	if publishedTenant != "t_invoker" {
 		t.Fatalf("runtimePublisher tenant=%q", publishedTenant)
 	}
-	if err := pub.Publish(context.Background(), "jobs", map[string]any{}); err != nil {
-		t.Fatalf("runtimePublisher.Publish default tenant failed: %v", err)
+	if err := pub.Publish(context.Background(), "", "jobs", map[string]any{}); err == nil {
+		t.Fatal("runtimePublisher.Publish without a tenant must fail")
 	}
 
 	i := &invoker{versionSems: map[string]chan struct{}{}}

@@ -1002,8 +1002,15 @@ func (s *Store) RawClient() *redis.Client {
 	return s.client
 }
 
+// KVGet returns the value stored under key, or "" when the key does not
+// exist. A missing key is not an error: cs.kv.get returns null for it, the
+// same as the in-memory KV used by `cs fn test`.
 func (s *Store) KVGet(ctx context.Context, key string) (string, error) {
-	return s.client.Get(ctx, key).Result()
+	value, err := s.client.Get(ctx, key).Result()
+	if errors.Is(err, redis.Nil) {
+		return "", nil
+	}
+	return value, err
 }
 
 func (s *Store) KVSet(ctx context.Context, key, value string, ttl time.Duration) error {

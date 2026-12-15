@@ -117,3 +117,28 @@ func ExtractValue(raw string, format string) (string, error) {
 	}
 	return "", fmt.Errorf("unsupported secret format %q", format)
 }
+
+// TenantPath returns the lookup path of ref inside tenant's own subtree,
+// "<tenant>/<path>". Every driver resolves secrets through it, so the path
+// a function author writes can only ever select a secret of the tenant the
+// function runs for. Paths that try to climb out ("..", empty segments,
+// backslashes) are rejected instead of being rewritten.
+func TenantPath(tenant string, ref SecretRef) (string, error) {
+	tenant = strings.TrimSpace(tenant)
+	if tenant == "" || tenant == "." || tenant == ".." || strings.ContainsAny(tenant, "/\\") {
+		return "", fmt.Errorf("secret lookup requires a valid tenant")
+	}
+	p := strings.Trim(strings.TrimSpace(ref.Path), "/")
+	if p == "" {
+		return "", fmt.Errorf("secret reference %q has an empty path", ref.Name)
+	}
+	if strings.Contains(p, "\\") {
+		return "", fmt.Errorf("secret reference %q has an invalid path", ref.Name)
+	}
+	for _, segment := range strings.Split(p, "/") {
+		if segment == "" || segment == "." || segment == ".." {
+			return "", fmt.Errorf("secret reference %q has an invalid path", ref.Name)
+		}
+	}
+	return tenant + "/" + p, nil
+}

@@ -269,12 +269,20 @@ func TestRunnerKVRoundTrip(t *testing.T) {
 	if out.Status != "success" {
 		t.Fatalf("status = %s err=%+v", out.Status, out.Error)
 	}
-	got, err := kv.Get(context.Background(), "ctr:hit")
+	// The value lives in the invoking tenant's key space...
+	got, err := rt.ScopeKV(kv, "t_abc123").Get(context.Background(), "ctr:hit")
 	if err != nil {
 		t.Fatalf("kv.Get: %v", err)
 	}
 	if got != "1" {
 		t.Fatalf("kv value = %q, want %q", got, "1")
+	}
+	// ...and neither under the raw key nor in another tenant's space.
+	if raw, _ := kv.Get(context.Background(), "ctr:hit"); raw != "" {
+		t.Fatalf("raw key must stay empty, got %q", raw)
+	}
+	if other, _ := rt.ScopeKV(kv, "t_other1").Get(context.Background(), "ctr:hit"); other != "" {
+		t.Fatalf("another tenant must not see the value, got %q", other)
 	}
 }
 
@@ -294,7 +302,7 @@ func TestRunnerKVCapabilityDenied(t *testing.T) {
 		t.Fatalf("status = %s err=%+v", out.Status, out.Error)
 	}
 	// The set call was denied so the kv store must be empty.
-	got, err := kv.Get(context.Background(), "ctr:hit")
+	got, err := rt.ScopeKV(kv, "t_abc123").Get(context.Background(), "ctr:hit")
 	if err != nil {
 		t.Fatalf("kv.Get: %v", err)
 	}

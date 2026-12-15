@@ -45,7 +45,8 @@ func New(seed map[string]string) *Provider {
 	return &Provider{seed: copySeed}
 }
 
-// Set inserts (or replaces) a literal secret value at path. Test-only —
+// Set inserts (or replaces) a literal secret value at path, which must be
+// tenant-qualified ("<tenant>/<path>") to be readable. Test-only —
 // production callers configure the driver through YAML. It is exported so
 // the invoker integration test in cmd/cs-invoker-pool can stage fixtures
 // without poking at unexported fields.
@@ -55,15 +56,17 @@ func (p *Provider) Set(path, value string) {
 	p.seed[path] = value
 }
 
-// Get returns the literal seed[Path] after applying SecretRef.Format. The
-// tenant argument is accepted for interface compatibility; the memory
-// driver does not enforce per-tenant isolation because operators wire
-// tenant scoping into the seed keys directly when they need it.
+// Get returns seed["<tenant>/<Path>"] after applying SecretRef.Format. Seed
+// keys carry the tenant, so a function can only read secrets seeded for the
+// tenant it runs for; there is no fallback to an unscoped key.
 func (p *Provider) Get(ctx context.Context, tenant string, ref secrets.SecretRef) (string, error) {
 	_ = ctx
-	_ = tenant
+	key, err := secrets.TenantPath(tenant, ref)
+	if err != nil {
+		return "", cserrors.Wrap(cserrors.CSValidationFailed, "invalid secret reference", err)
+	}
 	p.mu.RLock()
-	raw, ok := p.seed[ref.Path]
+	raw, ok := p.seed[key]
 	p.mu.RUnlock()
 	if !ok {
 		return "", cserrors.New(cserrors.CSSecretNotFound, "secret not found: "+ref.Path)

@@ -70,7 +70,7 @@ func TestActivationInjectsSecretsAsEnv(t *testing.T) {
 	// what the function sees via cs.env.get; the path (payments/stripe)
 	// is what the driver looks up.
 	mem := secretsmemory.New(map[string]string{
-		"payments/stripe": "sk_live_TEST",
+		"t_acme/payments/stripe": "sk_live_TEST",
 	})
 	i.secretsProvider = mem
 

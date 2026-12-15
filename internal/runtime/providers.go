@@ -13,13 +13,16 @@ type KVProvider interface {
 	Del(ctx context.Context, key string) error
 }
 
+// CodeQProvider publishes a message on behalf of a function. tenant is the
+// tenant of the running invocation, supplied by the runtime; providers must
+// not take it from the payload, which is written by the function.
 type CodeQProvider interface {
-	Publish(ctx context.Context, topic string, payload any) error
+	Publish(ctx context.Context, tenant, topic string, payload any) error
 }
 
 type NopCodeQ struct{}
 
-func (NopCodeQ) Publish(context.Context, string, any) error { return nil }
+func (NopCodeQ) Publish(context.Context, string, string, any) error { return nil }
 
 type MemoryKV struct {
 	mu   sync.RWMutex

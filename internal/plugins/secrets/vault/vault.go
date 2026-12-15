@@ -41,6 +41,11 @@ type Provider struct {
 	client    *http.Client
 }
 
+// tenantRoot is the KV v2 subtree that holds every tenant's secrets:
+// <mount>/data/sous/<tenant>/<name>. The platform token only needs read
+// access below it.
+const tenantRoot = "sous"
+
 func init() {
 	registry.RegisterSecrets("vault", NewFromConfig)
 }
@@ -116,15 +121,20 @@ func (p *Provider) Close() error { return nil }
 //   - Format == "json-field:<key>": the driver returns data[<key>] as a
 //     string. Missing keys surface CS_SECRET_NOT_FOUND.
 func (p *Provider) Get(ctx context.Context, tenant string, ref secrets.SecretRef) (string, error) {
-	_ = tenant
 	if strings.TrimSpace(ref.Path) == "" {
 		return "", cserrors.New(cserrors.CSSecretNotFound, "empty vault path")
+	}
+	// The request path is built from the activation's tenant, never from
+	// the manifest alone: <mount>/data/sous/<tenant>/<path>.
+	scoped, err := secrets.TenantPath(tenant, ref)
+	if err != nil {
+		return "", cserrors.Wrap(cserrors.CSValidationFailed, "invalid secret reference", err)
 	}
 	if p.token == "" {
 		return "", cserrors.New(cserrors.CSSecretUnavailable, "vault token is empty")
 	}
 
-	target, err := p.buildURL(ref.Path)
+	target, err := p.buildURL(tenantRoot + "/" + scoped)
 	if err != nil {
 		return "", cserrors.Wrap(cserrors.CSSecretUnavailable, "build vault url", err)
 	}

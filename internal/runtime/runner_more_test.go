@@ -57,6 +57,7 @@ func (k *recordingKV) Del(ctx context.Context, key string) error {
 }
 
 type publishCall struct {
+	tenant  string
 	topic   string
 	payload any
 }
@@ -66,11 +67,11 @@ type recordingCodeQ struct {
 	calls []publishCall
 }
 
-func (c *recordingCodeQ) Publish(ctx context.Context, topic string, payload any) error {
+func (c *recordingCodeQ) Publish(ctx context.Context, tenant, topic string, payload any) error {
 	_ = ctx
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.calls = append(c.calls, publishCall{topic: topic, payload: payload})
+	c.calls = append(c.calls, publishCall{tenant: tenant, topic: topic, payload: payload})
 	return nil
 }
 
@@ -263,7 +264,8 @@ export default async function handle(event, ctx) {
 	kv.mu.Lock()
 	ops := append([]string(nil), kv.ops...)
 	kv.mu.Unlock()
-	if len(ops) < 3 || ops[0] != "set:ctr:key" || ops[1] != "get:ctr:key" || ops[2] != "del:ctr:key" {
+	// The provider only ever sees keys inside the invoking tenant's space.
+	if len(ops) < 3 || ops[0] != "set:cs:kv:t_abc123:ctr:key" || ops[1] != "get:cs:kv:t_abc123:ctr:key" || ops[2] != "del:cs:kv:t_abc123:ctr:key" {
 		t.Fatalf("unexpected kv ops: %#v", ops)
 	}
 

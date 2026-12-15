@@ -24,6 +24,35 @@ Renames stage through three releases. Release N+1 writes both the old and the ne
 
 The migration job lives under `cmd/cs-migrate/` and is shipped as a Kubernetes `Job` template in `deploy/helm/code-sous`. Operators run it during a maintenance window, not in production traffic, because it iterates every key under a prefix and can saturate KVRocks read capacity if the prefix is large.
 
+## Tenant isolation hardening
+
+One release closes several ways a function could reach outside its own tenant. The fixes change observable behaviour, so an operator upgrading an existing installation must check each item below. None of them is behind a flag: the previous behaviour was the defect.
+
+**Function KV is stored per tenant.** Every key written through `cs.kv` is now stored as `cs:kv:{tenant}:{key}`. Before, the key went to the store verbatim, so two tenants using the same prefix shared data and a function could address platform records. Values written before the upgrade stay under their old raw keys and are no longer visible to functions. The store keeps no record of which tenant wrote a raw key, so the operator decides the owner of each prefix and renames the keys once, with the invoker stopped:
+
+```bash
+# Example: tenant t_abc123 owns the "ctr:" prefix.
+redis-cli -p 6666 --scan --pattern 'ctr:*' | while read -r key; do
+  redis-cli -p 6666 RENAME "$key" "cs:kv:t_abc123:$key"
+done
+```
+
+A prefix that two tenants really shared has to be split by hand. `cs.kv.get` on a key that does not exist now returns `null` on the server, as it always did under `cs fn test`; it used to throw.
+
+**The `cs.` topic namespace is reserved.** A manifest that lists a `publishTopics` entry starting with `cs.` is rejected, and `cs.codeq.publish` refuses such a topic at run time even when the manifest uses a wildcard. The invoker also refuses the invoke, results and dead-letter topics configured under `plugins.messaging.codeq.topics`, whatever their names. The envelope tenant of a published message is the invoking tenant; a `tenant` field in the payload no longer overrides it.
+
+**Secrets resolve inside the tenant subtree.** The Vault driver reads `{kv_mount}/data/sous/{tenant}/{path}` and the memory driver reads the seed key `{tenant}/{path}`. Secrets stored at other paths must be moved or re-seeded. See [Vault Secrets](Enabled-Services-Vault-Secrets).
+
+**A principal without a tenant is refused.** `cs-control` and `cs-http-gateway` used to skip the tenant check when the identity provider returned no tenant, which let such a token act on every tenant. They now answer `403 CS_AUTHZ_RESOURCE_MISMATCH`. Make sure the identity provider returns a tenant for every caller.
+
+**Outbound HTTP is checked on the connection.** `cs.http.fetch` now refuses link-local addresses (including the cloud metadata endpoint), carrier-grade NAT and reserved ranges in addition to loopback and private ranges, checks the address at connection time rather than only before resolving, applies the allowlist to every redirect target, follows at most five redirects, ignores `HTTP_PROXY`-style environment proxies and fails a response body larger than 16 MiB. The cs-wasm runtime applies the tenant egress policy too.
+
+**An unreadable egress policy denies all egress.** A tenant policy that exists but cannot be read or compiled used to be treated as "no policy". It now blocks outbound calls for that activation until the policy is readable again.
+
+**Bundle file paths must stay inside the bundle.** Absolute paths, `.`/`..` segments and backslashes are rejected when a bundle is built and when it is unpacked.
+
+Rolling back the binaries restores the previous behaviour. KV keys written after the upgrade live under `cs:kv:{tenant}:` and are not visible to the older binaries unless renamed back.
+
 ## codeQ message schema
 
 Message envelopes carry a `schema_version` field. The producer writes the version it ships with; the consumer accepts every version up to and including its own. The schema is additive — fields can appear, never disappear within a major.

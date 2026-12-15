@@ -95,6 +95,9 @@ func triggerRetryPolicy(req api.InvocationRequest, fallback api.RetryPolicy) api
 	}
 	switch v := raw.(type) {
 	case api.RetryPolicy:
+		if err := v.Validate(); err != nil {
+			return fallback.Resolved()
+		}
 		return v.Resolved()
 	case map[string]any:
 		// JSON round-trip is the cheapest way to coerce a dynamic map into
@@ -106,6 +109,12 @@ func triggerRetryPolicy(req api.InvocationRequest, fallback api.RetryPolicy) api
 		}
 		var p api.RetryPolicy
 		if err := json.Unmarshal(buf, &p); err != nil {
+			return fallback.Resolved()
+		}
+		// The policy travels in the trigger, which a message producer
+		// controls. An out-of-range value falls back to the operator
+		// default instead of sizing buffers or loops from it.
+		if err := p.Validate(); err != nil {
 			return fallback.Resolved()
 		}
 		return p.Resolved()

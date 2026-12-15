@@ -28,15 +28,12 @@ import (
 	"github.com/osvaldoandrade/sous/internal/plugins/secrets"
 	"github.com/osvaldoandrade/sous/internal/runtime"
 	"github.com/osvaldoandrade/sous/internal/runtime/egress"
-	// Blank-import the cs-python and cs-wasm adapter packages so their
-	// init() functions register concrete Executors with
-	// runtime.DefaultRegistry. Without these imports the registry only
-	// holds the placeholder SimpleHandlers from internal/runtime/
-	// registry.go init() and Runner.Execute returns
-	// CS_RUNTIME_UNSUPPORTED for any non-cs-js manifest. See
-	// docs/08c-runtime-cs-python.md and docs/08b-runtime-cs-wasm.md.
-	_ "github.com/osvaldoandrade/sous/internal/runtime/python"
-	_ "github.com/osvaldoandrade/sous/internal/runtime/wasm"
+	// The cs-python and cs-wasm adapter packages register placeholder
+	// runners at init() so the runtime names are known. The invoker
+	// replaces both in registerRuntimeAdapters with runners wired to the
+	// real store, publisher and configured limits.
+	"github.com/osvaldoandrade/sous/internal/runtime/python"
+	"github.com/osvaldoandrade/sous/internal/runtime/wasm"
 )
 
 type invoker struct {
@@ -114,7 +111,11 @@ func main() {
 		retryMetrics:       &retryMetrics{},
 		defaultRetryPolicy: defaultRetryPolicyFromConfig(cfg),
 	}
-	inv.runner = runtime.NewRunner(runtimeKV{store: store}, runtimePublisher{broker: broker}, cfg.CSInvokerPool.Limits.MaxResultBytes, cfg.CSInvokerPool.Limits.MaxErrorBytes, cfg.CSInvokerPool.Limits.MaxLogBytes)
+	functionKV := runtimeKV{store: store}
+	functionPublisher := newRuntimePublisher(broker, cfg)
+	limits := cfg.CSInvokerPool.Limits
+	inv.runner = runtime.NewRunner(functionKV, functionPublisher, limits.MaxResultBytes, limits.MaxErrorBytes, limits.MaxLogBytes)
+	registerRuntimeAdapters(functionKV, functionPublisher, limits.MaxResultBytes, limits.MaxErrorBytes, limits.MaxLogBytes)
 
 	if err := inv.run(); err != nil {
 		panic(err)
@@ -337,7 +338,7 @@ func (i *invoker) executeOnce(ctx context.Context, env messaging.Envelope, req a
 	if matcher := i.loadEgressMatcher(ctx, req.Tenant); matcher != nil {
 		execCtx = runtime.WithEgressMatcher(execCtx, matcher)
 	}
-	out := i.runner.Execute(execCtx, bundleBytes, req)
+	out := i.safeExecute(execCtx, bundleBytes, req)
 	// Surface size-limit enforcement at the invoker boundary. The runtime
 	// has already truncated to limits.MaxResultBytes / MaxLogBytes; here we
 	// stamp the documented sentinel header on the response so synchronous
@@ -535,16 +536,32 @@ func (k runtimeKV) Del(ctx context.Context, key string) error {
 	return k.store.KVDel(ctx, key)
 }
 
+// runtimePublisher publishes messages on behalf of functions. The envelope
+// tenant is always the invoking tenant, and the platform's own topics are
+// refused even if an operator renamed them outside the reserved "cs."
+// namespace.
 type runtimePublisher struct {
-	broker messaging.Provider
+	broker         messaging.Provider
+	platformTopics map[string]struct{}
 }
 
-func (p runtimePublisher) Publish(ctx context.Context, topic string, payload any) error {
-	tenant := "runtime"
-	if m, ok := payload.(map[string]any); ok {
-		if v, ok := m["tenant"].(string); ok && v != "" {
-			tenant = v
+func newRuntimePublisher(broker messaging.Provider, cfg config.Config) runtimePublisher {
+	topics := cfg.Plugins.Messaging.CodeQ.Topics
+	reserved := map[string]struct{}{}
+	for _, t := range []string{topics.Invoke, topics.Results, topics.DLQInvoke, topics.DLQResult} {
+		if t = strings.TrimSpace(t); t != "" {
+			reserved[t] = struct{}{}
 		}
+	}
+	return runtimePublisher{broker: broker, platformTopics: reserved}
+}
+
+func (p runtimePublisher) Publish(ctx context.Context, tenant, topic string, payload any) error {
+	if strings.TrimSpace(tenant) == "" {
+		return cserrors.New(cserrors.CSRuntimeCapDenied, "codeq publish requires a tenant")
+	}
+	if _, reserved := p.platformTopics[topic]; reserved || runtime.IsReservedTopic(topic) {
+		return cserrors.New(cserrors.CSRuntimeCapDenied, "codeq topic is reserved for the platform")
 	}
 	return p.broker.Publish(ctx, topic, tenant, "RuntimePublish", payload)
 }
@@ -638,8 +655,23 @@ func (i *invoker) resolveSecrets(ctx context.Context, req api.InvocationRequest,
 	return out, nil
 }
 
+// denyAllEgress is applied when a tenant's egress policy exists but cannot
+// be read or compiled. Failing closed keeps a transient store error from
+// silently widening what a function can reach.
+var denyAllEgress = mustCompileEgress(egress.Policy{DefaultDeny: true})
+
+func mustCompileEgress(p egress.Policy) *egress.Matcher {
+	m, err := egress.Compile(p)
+	if err != nil {
+		panic(err)
+	}
+	return m
+}
+
 // loadEgressMatcher fetches the tenant's egress allowlist (roadmap
-// E6.02) and compiles it into a runtime/egress.Matcher.
+// E6.02) and compiles it into a runtime/egress.Matcher. It returns nil
+// only when the tenant has no policy; any other failure returns a
+// deny-all matcher.
 func (i *invoker) loadEgressMatcher(ctx context.Context, tenant string) *egress.Matcher {
 	if i == nil || i.store == nil || strings.TrimSpace(tenant) == "" {
 		return nil
@@ -651,9 +683,9 @@ func (i *invoker) loadEgressMatcher(ctx context.Context, tenant string) *egress.
 			return nil
 		}
 		if i.logger != nil {
-			i.logger.Warn(ctx, "failed to load egress policy tenant="+tenant+": "+err.Error())
+			i.logger.Warn(ctx, "egress policy unreadable, denying all egress tenant="+tenant+": "+err.Error())
 		}
-		return nil
+		return denyAllEgress
 	}
 	matcher, err := egress.Compile(egress.Policy{
 		AllowedHosts: apiPolicy.AllowedHosts,
@@ -663,9 +695,38 @@ func (i *invoker) loadEgressMatcher(ctx context.Context, tenant string) *egress.
 	})
 	if err != nil {
 		if i.logger != nil {
-			i.logger.Warn(ctx, "failed to compile egress policy tenant="+tenant+": "+err.Error())
+			i.logger.Warn(ctx, "egress policy invalid, denying all egress tenant="+tenant+": "+err.Error())
 		}
-		return nil
+		return denyAllEgress
 	}
 	return matcher
+}
+
+// safeExecute runs the function and converts a Go panic raised inside a
+// runtime or host API into a failed activation. Without it one faulty
+// invocation would take down the invoker and every tenant's work with it.
+func (i *invoker) safeExecute(ctx context.Context, bundleBytes []byte, req api.InvocationRequest) (out runtime.ExecutionOutput) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			if i.logger != nil {
+				i.logger.Warn(ctx, fmt.Sprintf("runtime panic activation=%s tenant=%s: %v", req.ActivationID, req.Tenant, rec))
+			}
+			out = runtime.ExecutionOutput{
+				Status:       "error",
+				Error:        &api.InvocationError{Type: "RuntimePanic", Message: "the runtime failed while executing the function"},
+				ResolvedCode: cserrors.CSRuntimeException,
+			}
+		}
+	}()
+	return i.runner.Execute(ctx, bundleBytes, req)
+}
+
+// registerRuntimeAdapters installs the cs-wasm and cs-python runners with
+// the invoker's providers and limits. The adapter packages register
+// themselves at init() with an in-memory KV, a no-op publisher and default
+// limits; left in place, that default would give every tenant the same
+// in-process KV and ignore the operator's limits.
+func registerRuntimeAdapters(kv runtime.KVProvider, codeq runtime.CodeQProvider, maxResultBytes, maxErrorBytes, maxLogBytes int) {
+	runtime.DefaultRegistry.Register(wasm.NewRunner(kv, codeq, maxResultBytes, maxErrorBytes, maxLogBytes))
+	runtime.DefaultRegistry.Register(python.NewRunner(kv, codeq, maxResultBytes, maxErrorBytes, maxLogBytes))
 }

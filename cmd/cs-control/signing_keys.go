@@ -127,7 +127,7 @@ func (s *server) authorizeTenantOnly(w http.ResponseWriter, r *http.Request, act
 		return authz.Principal{}, "", false
 	}
 	tenant := chi.URLParam(r, "tenant")
-	if principal.Tenant != "" && principal.Tenant != tenant {
+	if !authz.TenantMatches(principal, tenant) {
 		cserrors.WriteHTTP(w, cserrors.New(cserrors.CSAuthzResourceMis, "tenant mismatch"), requestID(r))
 		return authz.Principal{}, "", false
 	}

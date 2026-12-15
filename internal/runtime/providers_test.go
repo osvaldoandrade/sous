@@ -7,7 +7,7 @@ import (
 )
 
 func TestNopCodeQPublish(t *testing.T) {
-	if err := (NopCodeQ{}).Publish(context.Background(), "topic", map[string]any{"x": 1}); err != nil {
+	if err := (NopCodeQ{}).Publish(context.Background(), "t_abc123", "topic", map[string]any{"x": 1}); err != nil {
 		t.Fatalf("NopCodeQ publish returned error: %v", err)
 	}
 }

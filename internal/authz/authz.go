@@ -98,3 +98,10 @@ func RequireRoleIntersection(required []string, principal Principal) error {
 	}
 	return cserrors.New(cserrors.CSAuthzRoleMissing, "role missing")
 }
+
+// TenantMatches reports whether principal may act on resources of tenant.
+// A principal without a tenant matches no tenant: a token whose identity
+// provider returned no tenant must not be usable against every tenant.
+func TenantMatches(principal Principal, tenant string) bool {
+	return principal.Tenant != "" && principal.Tenant == tenant
+}

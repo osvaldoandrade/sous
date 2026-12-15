@@ -17,6 +17,7 @@ import (
 	apipkg "github.com/osvaldoandrade/sous/internal/api"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	rt "github.com/osvaldoandrade/sous/internal/runtime"
+	"github.com/osvaldoandrade/sous/internal/runtime/egress"
 )
 
 // entryFile is the canonical name of the WebAssembly module inside a
@@ -64,15 +65,16 @@ func NewRunner(kv rt.KVProvider, codeq rt.CodeQProvider, maxResultBytes, maxErro
 	if maxLogBytes <= 0 {
 		maxLogBytes = 1 << 20
 	}
-	return &Runner{
+	r := &Runner{
 		kv:                  kv,
 		codeq:               codeq,
-		httpClient:          &http.Client{Timeout: 5 * time.Second},
 		maxResultBytes:      maxResultBytes,
 		maxErrorBytes:       maxErrorBytes,
 		maxLogBytes:         maxLogBytes,
 		allowPrivateIPCheck: true,
 	}
+	r.httpClient = egress.NewHTTPClient(5*time.Second, func() bool { return r.allowPrivateIPCheck })
+	return r
 }
 
 // Execute runs the wasm module shipped in bundleBytes. The signature
@@ -115,7 +117,8 @@ func (r *Runner) Execute(ctx context.Context, bundleBytes []byte, request apipkg
 
 	bridge := &hostBridge{
 		caps:      manifest.Capabilities,
-		kv:        r.kv,
+		tenant:    request.Tenant,
+		kv:        rt.ScopeKV(r.kv, request.Tenant),
 		codeq:     r.codeq,
 		http:      r.httpClient,
 		denyLocal: r.allowPrivateIPCheck,

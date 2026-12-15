@@ -31,6 +31,7 @@ import (
 	"github.com/osvaldoandrade/sous/internal/plugins/messaging"
 	"github.com/osvaldoandrade/sous/internal/plugins/persistence"
 	"github.com/osvaldoandrade/sous/internal/plugins/registry"
+	"github.com/osvaldoandrade/sous/internal/plugins/secrets"
 	cronpkg "github.com/osvaldoandrade/sous/internal/scheduler"
 )
 
@@ -173,7 +174,7 @@ func (s *server) authorize(w http.ResponseWriter, r *http.Request, action string
 	tenant := chi.URLParam(r, "tenant")
 	namespace := chi.URLParam(r, "namespace")
 	name := chi.URLParam(r, "name")
-	if principal.Tenant != "" && principal.Tenant != tenant {
+	if !authz.TenantMatches(principal, tenant) {
 		cserrors.WriteHTTP(w, cserrors.New(cserrors.CSAuthzResourceMis, "tenant mismatch"), requestID(r))
 		return authz.Principal{}, "", "", "", false
 	}
@@ -944,6 +945,18 @@ func validatePublishConfig(cfg api.VersionConfig) error {
 	}
 	if cfg.MaxConcurrency != 0 && (cfg.MaxConcurrency < 1 || cfg.MaxConcurrency > 100) {
 		return fmt.Errorf("max_concurrency out of range")
+	}
+	// Secret references resolve inside the publishing tenant's subtree. A
+	// path that tries to leave it is refused here rather than at the first
+	// invocation.
+	for _, raw := range cfg.Secrets {
+		ref, err := secrets.ParseRef(raw)
+		if err != nil {
+			return fmt.Errorf("secrets: %w", err)
+		}
+		if _, err := secrets.TenantPath("t_publish", ref); err != nil {
+			return fmt.Errorf("secrets: %w", err)
+		}
 	}
 	return nil
 }
