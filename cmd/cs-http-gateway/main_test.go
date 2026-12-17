@@ -194,6 +194,7 @@ func TestInvokeHTTPSuccessAndErrorPaths(t *testing.T) {
 	}, principal)
 	req.Header.Set("Idempotency-Key", "idem-1")
 	req.Header.Set("X-Custom", "value")
+	req.Header.Set("Authorization", "Bearer the-callers-token")
 	s.invokeHTTP(w, req)
 	if w.Code != 201 {
 		t.Fatalf("status = %d body=%s", w.Code, w.Body.String())
@@ -220,6 +221,11 @@ func TestInvokeHTTPSuccessAndErrorPaths(t *testing.T) {
 	}
 	if headers, ok := event["headers"].(map[string]string); !ok || headers["x-custom"] != "value" {
 		t.Fatalf("event headers mismatch: %#v", event["headers"])
+	}
+	// The function's author must not get the token of whoever calls it, and
+	// the token must not be stored in the queue with the invocation.
+	if raw, err := json.Marshal(capturedInvocation); err != nil || strings.Contains(string(raw), "the-callers-token") {
+		t.Fatalf("the invocation carries the caller's token (err %v): %s", err, raw)
 	}
 	encodedBody, _ := event["body"].(string)
 	decodedBody, err := base64.StdEncoding.DecodeString(encodedBody)

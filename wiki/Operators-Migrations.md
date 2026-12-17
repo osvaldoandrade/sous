@@ -41,6 +41,8 @@ A prefix that two tenants really shared has to be split by hand. `cs.kv.get` on 
 
 **The `cs.` topic namespace is reserved.** A manifest that lists a `publishTopics` entry starting with `cs.` is rejected, and `cs.codeq.publish` refuses such a topic at run time even when the manifest uses a wildcard. The invoker also refuses the invoke and dead-letter topics configured under `plugins.messaging.codeq.topics`, whatever their names. The envelope tenant of a published message is the invoking tenant; a `tenant` field in the payload no longer overrides it.
 
+**Functions no longer receive the caller's access token.** The gateway used to copy the `Authorization` header into `event.headers`, so the author of a function could act as anyone who called it. The header now stays in the gateway. A function that needs to know its caller reads `ctx.principal`; one that calls another service uses its own credential from a secret.
+
 **Secrets resolve inside the tenant subtree.** The Vault driver reads `{kv_mount}/data/sous/{tenant}/{path}` and the memory driver reads the seed key `{tenant}/{path}`. Secrets stored at other paths must be moved or re-seeded. See [Vault Secrets](Enabled-Services-Vault-Secrets).
 
 **A principal without a tenant is refused.** `cs-control` and `cs-http-gateway` used to skip the tenant check when the identity provider returned no tenant, which let such a token act on every tenant. They now answer `403 CS_AUTHZ_RESOURCE_MISMATCH`. Make sure the identity provider returns a tenant for every caller.

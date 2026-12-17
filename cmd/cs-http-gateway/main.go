@@ -284,9 +284,17 @@ func requestID(r *http.Request) string {
 	return observability.RequestIDFromContext(r.Context())
 }
 
+// flattenHeaders turns the request headers into the function's event. The
+// Authorization header stays behind: it is the caller's credential for Sous,
+// and with it the function's author could act as the caller. It would also be
+// stored with the invocation in the queue. The function gets the verified
+// caller in ctx.principal.
 func flattenHeaders(header http.Header) map[string]string {
 	out := make(map[string]string, len(header))
 	for k, values := range header {
+		if strings.EqualFold(k, "Authorization") {
+			continue
+		}
 		if len(values) > 0 {
 			out[strings.ToLower(k)] = strings.Join(values, ",")
 		}

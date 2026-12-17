@@ -176,12 +176,15 @@ event := map[string]any{
 
 `rawPath` is the full request path including the path-catchall remainder, which is how a function inspects whatever the client appended after the function reference. `rawQueryString` is the raw query string as received; the gateway does not parse it, leaving URL decoding policy to the function. `requestContext.http.method` and `requestContext.http.path` redundantly carry the method and path so the function does not need to inspect `rawPath` to dispatch on verb.
 
-The headers map is built by `flattenHeaders`, which lowercases the header name and joins repeated values with a comma. This collapses the multi-value semantics of `http.Header` into a flat string map, which is the shape user code expects and which serializes cleanly into JSON:
+The headers map is built by `flattenHeaders`, which leaves out `Authorization`, lowercases the header names and joins repeated values with a comma. `Authorization` is the caller's credential for Sous, so the function does not get it; `ctx.principal` carries the verified caller. This collapses the multi-value semantics of `http.Header` into a flat string map, which is the shape user code expects and which serializes cleanly into JSON:
 
 ```go
 func flattenHeaders(header http.Header) map[string]string {
     out := make(map[string]string, len(header))
     for k, values := range header {
+        if strings.EqualFold(k, "Authorization") {
+            continue
+        }
         if len(values) > 0 {
             out[strings.ToLower(k)] = strings.Join(values, ",")
         }
