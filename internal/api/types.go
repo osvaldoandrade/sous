@@ -107,6 +107,26 @@ type InvocationRequest struct {
 	Event        any         `json:"event"`
 }
 
+// The values of InvokeAPIRequest.Mode, also recorded in the trigger source.
+const (
+	InvokeModeSync  = "sync"
+	InvokeModeAsync = "async"
+)
+
+// CallerWaits reports whether somebody waits for the result of the invocation
+// until its deadline: an HTTP client, a synchronous API call or a Cadence
+// activity.
+func (r InvocationRequest) CallerWaits() bool {
+	switch r.Trigger.Type {
+	case "http", "cadence":
+		return true
+	case "api":
+		mode, _ := r.Trigger.Source["mode"].(string)
+		return mode == InvokeModeSync
+	}
+	return false
+}
+
 type InvocationError struct {
 	Type    string `json:"type,omitempty"`
 	Message string `json:"message,omitempty"`

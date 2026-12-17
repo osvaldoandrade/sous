@@ -39,7 +39,7 @@ done
 
 A prefix that two tenants really shared has to be split by hand. `cs.kv.get` on a key that does not exist now returns `null` on the server, as it always did under `cs fn test`; it used to throw.
 
-**The `cs.` topic namespace is reserved.** A manifest that lists a `publishTopics` entry starting with `cs.` is rejected, and `cs.codeq.publish` refuses such a topic at run time even when the manifest uses a wildcard. The invoker also refuses the invoke, results and dead-letter topics configured under `plugins.messaging.codeq.topics`, whatever their names. The envelope tenant of a published message is the invoking tenant; a `tenant` field in the payload no longer overrides it.
+**The `cs.` topic namespace is reserved.** A manifest that lists a `publishTopics` entry starting with `cs.` is rejected, and `cs.codeq.publish` refuses such a topic at run time even when the manifest uses a wildcard. The invoker also refuses the invoke and dead-letter topics configured under `plugins.messaging.codeq.topics`, whatever their names. The envelope tenant of a published message is the invoking tenant; a `tenant` field in the payload no longer overrides it.
 
 **Secrets resolve inside the tenant subtree.** The Vault driver reads `{kv_mount}/data/sous/{tenant}/{path}` and the memory driver reads the seed key `{tenant}/{path}`. Secrets stored at other paths must be moved or re-seeded. See [Vault Secrets](Enabled-Services-Vault-Secrets).
 
@@ -53,16 +53,34 @@ A prefix that two tenants really shared has to be split by hand. `cs.kv.get` on 
 
 Rolling back the binaries restores the previous behaviour. KV keys written after the upgrade live under `cs:kv:{tenant}:` and are not visible to the older binaries unless renamed back.
 
+## codeQ replaces the Kafka transport
+
+Sous no longer speaks the Kafka protocol. Asynchronous work runs on codeQ over HTTP, authenticated by Tikti. There is no compatibility mode, and messages still on Kafka are not carried over, so drain `cs.invoke` before the upgrade.
+
+1. Install codeQ and create the credentials as described in [Enabled Services: codeQ](Enabled-Services-codeQ).
+2. Replace the settings. Removed: `brokers`, `producer_token`, `worker_token`, `topics.results` and `topics.dlq_results` under `plugins.messaging.codeq`, the top-level `codeq:` block, and the variables `CS_CODEQ_BROKERS`, `CS_CODEQ_PRODUCER_TOKEN` and `CS_CODEQ_WORKER_TOKEN`. Required: `base_url` and `credential` or `credential_file`. With the Helm chart, create the Secret named in `codeqCredentialSecret`.
+3. Store a codeQ credential for every tenant whose functions publish messages or that has subscriptions. Without it those calls fail with `CS_CODEQ_NOT_CONNECTED`.
+
+What changes for tenants:
+
+- **A topic belongs to its tenant.** Messages used to share one broker, and a subscription received every message of its topic, whoever published it. Now a function publishes to its own tenant's queue and a subscription reads only that queue.
+- **Subscriptions to `cs.` topics are refused.** Existing ones stop consuming. Delete them.
+- **A topic has one subscription per tenant.** Creating a second one is refused. Existing duplicates split the messages between them, so delete all but one.
+- **`group_id` is gone** from the subscription API. A request that sends it is refused.
+- **Nothing else can write to `cs.invoke`.** Services that produced invocations directly must publish to a tenant topic with a subscription, or call the invoke API.
+
+Anything that read results from `cs.results` has to read the activation from the API instead.
+
 ## codeQ message schema
 
-Message envelopes carry a `schema_version` field. The producer writes the version it ships with; the consumer accepts every version up to and including its own. The schema is additive — fields can appear, never disappear within a major.
+Message envelopes carry a `schema` field, `cs.envelope.v1`. The schema is additive: fields can appear, never disappear within a major.
 
 Two patterns coexist during a rollout:
 
-- **Old producer / new consumer.** The new consumer tolerates the old shape because every field added in the newer release is optional. Operators upgrade consumers (`cs-invoker-pool`, `cs-scheduler` results consumer, `cs-cadence-poller`) before producers (`cs-http-gateway`, `cs-control`).
+- **Old producer / new consumer.** The new consumer tolerates the old shape because every field added in the newer release is optional. Operators upgrade consumers (`cs-invoker-pool`) before producers (`cs-http-gateway`, `cs-control`).
 - **New producer / old consumer.** The old consumer ignores unknown fields. Operators who must run a new producer against an old consumer (an unsupported configuration in production, but inevitable during a partial rollback) verify that no required field was added; release notes flag the rare cases where a new producer cannot talk to the previous minor's consumer.
 
-Two messages of different schema versions can sit on the same codeQ topic during the rollout window. The platform never relies on a global flag-day cutover; consumers handle the version difference transparently. See [codeQ Protocol](codeQ-Protocol) for the envelope shape.
+Two messages of different schema versions can sit on the same codeQ topic during the rollout window. The platform never relies on a global flag-day cutover; consumers handle the version difference transparently. See [codeQ Topics](Event-Sources-codeQ-Topics) for the envelope shape.
 
 ## Manifest and trigger schemas
 
@@ -116,6 +134,6 @@ A clean run is a necessary condition for a deploy, not a sufficient one — the 
 - [Operators Runbooks](Operators-Runbooks) — rollback procedures keyed off symptoms.
 - [Operators Observability](Operators-Observability) — the signals that confirm a rollout did not regress an SLO.
 - [Signing and SBOM](Managing-Functions-Signing-and-SBOM) — the canonical payload and key lifecycle behind irreversible key rotation.
-- [codeQ Protocol](codeQ-Protocol) — the envelope schema versioning.
+- [codeQ Topics](Event-Sources-codeQ-Topics) — the envelope and its schema.
 - `cmd/cs-migrate/` — the migration job that scrubs deprecated fields.
 - `internal/runtime/parity/` — the parity harness.

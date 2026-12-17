@@ -77,7 +77,7 @@ test-parity:
 # The real services Sous runs with (Tikti; codeQ and CefasDB as Sous moves
 # onto them), built from the releases pinned in hack/stack/versions.env and
 # run as local processes. See hack/stack/stack.sh.
-.PHONY: stack-up stack-down stack-token test-stack
+.PHONY: stack-up stack-down stack-token stack-config test-stack
 stack-up:
 	hack/stack/stack.sh up
 
@@ -87,8 +87,12 @@ stack-down:
 stack-token:
 	@hack/stack/stack.sh token
 
+# A configuration for the Sous services that uses the running stack.
+stack-config:
+	@hack/stack/stack.sh config
+
 # Tests against the running stack. They fail, rather than skip, when the
 # stack is not up: a stack test that did not run proves nothing.
 test-stack:
-	env $$(hack/stack/stack.sh env | xargs) go test -tags stack -count=1 ./test/stack/...
+	env $$(hack/stack/stack.sh env | xargs) go test -tags stack -count=1 ./test/stack/... ./internal/plugins/messaging/codeq/
 

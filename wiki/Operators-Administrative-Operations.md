@@ -1,6 +1,6 @@
 # Operators: Administrative Operations
 
-This page documents the routine operations that Sous operators run during the lifetime of a cluster. The procedures here are scheduled, planned changes — key rotations, credential rotations, sink migrations, topic rebalances, and backup/restore drills. Incident-specific procedures (a service is down, a queue is overflowing, a tenant is rate-limited unexpectedly) live in [Operators: Runbooks](Operators-Runbooks).
+This page documents the routine operations that Sous operators run during the lifetime of a cluster. The procedures here are scheduled, planned changes — key rotations, credential rotations, sink migrations, and backup/restore drills. Incident-specific procedures (a service is down, a queue is overflowing, a tenant is rate-limited unexpectedly) live in [Operators: Runbooks](Operators-Runbooks).
 
 The operations below are written as runnable procedures with a short rationale, the steps in order, and the verification step that confirms success. Each procedure assumes the operator has admin-level access to the cluster, kubectl/helm tooling, and the credentials for any external system it touches.
 
@@ -35,28 +35,28 @@ When to rotate: scheduled per Tikti policy, suspected compromise, or when the Ti
 4. Verify introspection succeeds: send a test request through cs-http-gateway with a valid bearer token and confirm it authenticates. The introspection cache may hold stale entries for up to `plugins.authn.tikti.cache_ttl_seconds` (default 60 seconds); cache entries are keyed by the user token, not the service key, so existing valid tokens continue to authenticate during the transition.
 5. In Tikti, revoke the old API key. Sous should now reject any attempt to use the old key.
 
-The cs-scheduler and cs-cadence-poller do not call Tikti — they stamp synthetic principals — so they do not need restart for this rotation. The cs-invoker-pool does not call Tikti either (the principal is delivered in the `InvocationRequest` envelope).
+The cs-scheduler, cs-cadence-poller and cs-invoker-pool do not authenticate callers, so they do not need a restart for this rotation. All five services use a separate Tikti API key to reach codeQ; see [codeQ credential rotation](#codeq-credential-rotation).
 
 If your Sous deployment does not use Tikti (the `plugins.authn.driver` is set to `memory` or another driver), this procedure does not apply.
 
 ## Vault token / AppRole rotation
 
-cs-invoker-pool resolves secrets from Vault at activation start. The credential Sous uses is either a long-lived token (`plugins.secrets.vault.token`) or an AppRole (`plugins.secrets.vault.role_id` + `secret_id`). Rotation depends on which credential type your Vault deployment requires.
+cs-invoker-pool resolves secrets from Vault at activation start, and cs-invoker-pool and cs-control read the tenants' codeQ credentials from it. The credential Sous uses is either a long-lived token (`plugins.secrets.vault.token`) or an AppRole (`plugins.secrets.vault.role_id` + `secret_id`). Rotation depends on which credential type your Vault deployment requires.
 
 When to rotate: scheduled per Vault token TTL or AppRole policy, suspected compromise, or before any change to the Vault auth method.
 
 **Procedure (token)**:
 
 1. In Vault, mint a new token with the required policy attached. Confirm the new token can read the paths Sous needs: `vault kv get secret/{tenant}/some-key`.
-2. Update `plugins.secrets.vault.token` in the deployment config and roll out cs-invoker-pool: `kubectl rollout restart deployment/cs-invoker-pool -n code-sous-system`.
-3. Wait for rollout: `kubectl rollout status deployment/cs-invoker-pool -n code-sous-system`.
+2. Update `plugins.secrets.vault.token` in the deployment config and roll out cs-invoker-pool and cs-control: `kubectl rollout restart deployment/cs-invoker-pool deployment/cs-control -n code-sous-system`.
+3. Wait for rollout: `kubectl rollout status deployment/cs-invoker-pool -n code-sous-system`, then the same for `deployment/cs-control`.
 4. Verify by invoking a function that resolves a secret. Confirm the function reads the expected value and that no `CS_SECRETS_*` errors appear in the invoker logs.
 5. In Vault, revoke the old token: `vault token revoke <old-token>`.
 
 **Procedure (AppRole)**:
 
 1. In Vault, regenerate the secret_id for the existing role_id: `vault write -force auth/approle/role/sous/secret-id`. Capture the new secret_id.
-2. Update `plugins.secrets.vault.secret_id` in the deployment config (the role_id remains stable). Roll out cs-invoker-pool.
+2. Update `plugins.secrets.vault.secret_id` in the deployment config (the role_id remains stable). Roll out cs-invoker-pool and cs-control.
 3. Verify and revoke the previous secret_id: `vault write auth/approle/role/sous/secret-id-accessor/destroy accessor=<old-accessor>`.
 
 AppRole is the recommended pattern for long-running services; token rotation is acceptable when the operator's tooling is centered on Vault tokens.
@@ -69,11 +69,11 @@ When to switch: production cutover, sink-provider change (new ledgerDB endpoint,
 
 **Procedure**:
 
-1. Provision the destination sink. For codeq, ensure the `cs.audit.{tenant}` topics exist on the broker with appropriate retention. For webhook, provision the receiver and confirm it accepts and verifies the HMAC signature.
+1. Provision the destination sink. For codeq, the topics `cs.audit.{tenant}` need no setup, but a consumer that holds the installation's codeQ credential must be ready to take the events off them. For webhook, provision the receiver and confirm it accepts and verifies the HMAC signature.
 2. Drain in-flight audit events from the current sink. The recorder is asynchronous; before switching, pause control-plane mutations for a brief window. The recorder's history limit in KVRocks acts as a buffer — events written there are durable through the switch.
 3. Update `plugins.audit.sink` in the config. Set `plugins.audit.topic_prefix` (codeq), `plugins.audit.webhook_url`, and `plugins.audit.hmac_secret` (webhook) as appropriate.
 4. Roll out cs-control: `kubectl rollout restart deployment/cs-control -n code-sous-system`.
-5. Resume control-plane mutations. Verify the new sink is receiving events: for codeq, consume from `cs.audit.{tenant}` and confirm events arrive; for webhook, check the receiver's logs.
+5. Resume control-plane mutations. Verify the new sink is receiving events: for codeq, confirm that the consumer of `cs.audit.{tenant}` receives them; for webhook, check the receiver's logs.
 6. If migrating from one durable sink to another, replay the events the old sink received during the drain window. The audit ring buffer in KVRocks holds the last `plugins.audit.history_limit` events per tenant and is reachable via `GET /v1/tenants/{tenant}/audit?since=<ms>`; export the events and post them to the new sink out-of-band.
 
 The drain window depends on traffic. For most operators, a 30-second pause is sufficient; the recorder flushes to the sink within milliseconds of a mutation. The audit ring buffer in KVRocks is the safety net — even if the sink is unreachable during the switch, the events are durably stored and recoverable via the replay endpoint.
@@ -116,30 +116,36 @@ When to back up: on a schedule (hourly snapshots, daily exports), before major m
 
 The restore is destructive — every key written after the snapshot is lost. Operators should always document the snapshot timestamp and communicate the recovery point objective to tenants before performing a restore in production.
 
-## codeQ topic rebalancing
+## codeQ credential rotation
 
-codeQ topics (`cs.invoke`, `cs.results`, `cs.dlq.invoke`, `cs.dlq.results`, audit topics, subscription topics) are partitioned for parallel consumption. As tenant volume grows, the original partition count may become a bottleneck. Adding partitions is a routine scale-up operation; it is also the trickiest of the routine operations because Kafka's partition semantics constrain what is safe to do online.
+Sous reaches its own codeQ queues with a Tikti API key of the tenant reserved for the installation, and a tenant's queues with that tenant's own key. [codeQ](Enabled-Services-codeQ) explains how the keys are created.
 
-When to rebalance: sustained consumer lag on `cs.invoke` or `cs.results` that does not respond to scaling cs-invoker-pool, observed partition skew where one partition is consistently hotter than others, or planned capacity expansion.
+When to rotate: before a key expires (its `ttlDays` is set when it is created), on suspected compromise, or when someone who had access to a key leaves.
 
-**Procedure (add partitions)**:
+**Procedure (the installation's key)**:
 
-1. Confirm the new partition count is greater than the existing count. Kafka does not support reducing partition count online; reductions require a topic recreation, which is a separate, more invasive procedure.
-2. Issue the partition increase: `rpk topic alter-config cs.invoke --set partitions=<N>` (Redpanda) or `kafka-topics.sh --alter --topic cs.invoke --partitions <N>` (Apache Kafka).
-3. Restart cs-invoker-pool to trigger a consumer-group rebalance: `kubectl rollout restart deployment/cs-invoker-pool -n code-sous-system`. The new partitions become assigned to consumer instances as they reconnect.
-4. Verify the rebalance: `rpk group describe cs-invoker-pool-{hostname}` should show the consumer group with assignments across all partitions including the new ones.
+1. In Tikti, call `rotate` on the key and capture the new value. The old key keeps working during Tikti's overlap period.
+2. Store the new value where `plugins.messaging.codeq.credential_file` or the variable `CS_CODEQ_CREDENTIAL` takes it from. The Helm chart reads it from the Secret named in `codeqCredentialSecret` (by default `cs-codeq`, key `credential`).
+3. The key is read at start, so roll out all five services: `kubectl rollout restart deployment/cs-control deployment/cs-http-gateway deployment/cs-invoker-pool deployment/cs-scheduler deployment/cs-cadence-poller -n code-sous-system`.
+4. Verify that `/readyz` returns 200 on every service. It answers `CS_CODEQ_NOT_CONNECTED` when Tikti refuses the key.
 
-**Procedure (drain old topic, switch to new)**:
+**Procedure (a tenant's key)**:
 
-For changes that cannot be done as a partition-count alter — partition-count reduction, topic-key change, retention-policy change that requires recreation — the safe pattern is:
+1. In Tikti, call `rotate` on the tenant's key and capture the new value.
+2. Store it in the tenant's secret `codeq/credential`. With the Vault driver that is `{kv_mount}/data/sous/{tenant}/codeq/credential`.
+3. No restart is needed with the Vault driver: the services read the key again when they renew the tenant's access token. With the `memory` driver the value is part of the configuration, so the services must be restarted.
+4. Verify with a function of the tenant that publishes to a topic, or with a message on a topic it subscribes to. A refused key fails with `CS_CODEQ_NOT_CONNECTED`.
 
-1. Create a new topic with the desired configuration: e.g., `cs.invoke.v2`.
-2. Deploy a temporary consumer that reads from the old topic and republishes to the new topic. This preserves the in-flight backlog.
-3. Update Sous's config to use the new topic: `plugins.messaging.codeq.topics.invoke=cs.invoke.v2`. Roll out cs-http-gateway, cs-scheduler, cs-cadence-poller (the publishers) first, so they start publishing to the new topic.
-4. Wait for the old topic to drain: when `rpk group describe cs-invoker-pool-{hostname}` shows zero lag on the old topic, the drain is complete.
-5. Roll out cs-invoker-pool to consume from the new topic. The temporary bridge consumer can be retired.
-6. Delete the old topic.
+## Draining a codeQ backlog
 
-The drain pattern is more involved but applies to any change that cannot be expressed as an online alter. For most rebalances, the partition-count alter is sufficient.
+A codeQ topic is a single work queue. It has no partitions to add and nothing to rebalance, so scaling consumption is a change in Sous alone.
 
-For incident-specific procedures (a consumer-group is stuck, a partition is hot, a tenant's traffic is spiking) see [Operators: Runbooks](Operators-Runbooks).
+When to act: the ready depth of `cs.invoke` (`codeq_queue_depth{command="cs.invoke"}` on codeQ's `/metrics`) or `cs_invoker_queue_lag_ms` keeps growing.
+
+**Procedure**:
+
+1. Add cs-invoker-pool replicas, or raise `cs_invoker_pool.workers.threads` and roll the service out. Each thread runs one invocation at a time, and new replicas start taking work as soon as they are ready.
+2. Verify that the depth falls.
+3. If it does not, look for invocations that return to the queue: the invoker logs `returned to the queue` with the cause. After codeQ's last attempt they are in codeQ's own dead-letter queue of the topic.
+
+For incident-specific procedures (codeQ is unavailable, a tenant's traffic is spiking) see [Operators: Runbooks](Operators-Runbooks).

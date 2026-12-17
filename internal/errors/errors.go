@@ -45,14 +45,19 @@ const (
 	CSCodeQPublishFailed   Code = "CS_CODEQ_PUBLISH_FAILED"
 	CSCodeQSubFailed       Code = "CS_CODEQ_SUBSCRIBE_FAILED"
 	CSCodeQTimeout         Code = "CS_CODEQ_CORRELATION_TIMEOUT"
-	CSRuntimeTimeout       Code = "CS_RUNTIME_TIMEOUT"
-	CSRuntimeMemory        Code = "CS_RUNTIME_MEMORY_LIMIT"
-	CSRuntimeException     Code = "CS_RUNTIME_EXCEPTION"
-	CSRuntimeCapDenied     Code = "CS_RUNTIME_CAPABILITY_DENIED"
-	CSCadencePollFailed    Code = "CS_CADENCE_POLL_FAILED"
-	CSCadenceRespFailed    Code = "CS_CADENCE_RESPOND_FAILED"
-	CSCadenceHBFailed      Code = "CS_CADENCE_HEARTBEAT_FAILED"
-	CSSchedulerStateWrite  Code = "CS_SCHEDULER_STATE_WRITE_FAILED"
+	// CSCodeQNotConnected means a tenant's codeQ credential is missing or
+	// was refused, so its queues cannot be used.
+	CSCodeQNotConnected Code = "CS_CODEQ_NOT_CONNECTED"
+	// CSCodeQUnavailable means codeQ could not be reached or is not ready.
+	CSCodeQUnavailable    Code = "CS_CODEQ_UNAVAILABLE"
+	CSRuntimeTimeout      Code = "CS_RUNTIME_TIMEOUT"
+	CSRuntimeMemory       Code = "CS_RUNTIME_MEMORY_LIMIT"
+	CSRuntimeException    Code = "CS_RUNTIME_EXCEPTION"
+	CSRuntimeCapDenied    Code = "CS_RUNTIME_CAPABILITY_DENIED"
+	CSCadencePollFailed   Code = "CS_CADENCE_POLL_FAILED"
+	CSCadenceRespFailed   Code = "CS_CADENCE_RESPOND_FAILED"
+	CSCadenceHBFailed     Code = "CS_CADENCE_HEARTBEAT_FAILED"
+	CSSchedulerStateWrite Code = "CS_SCHEDULER_STATE_WRITE_FAILED"
 	// CSRuntimeUnsupported is returned when a manifest declares a runtime
 	// that has no registered handler in the control plane. Carries HTTP 400
 	// semantics. See docs/04-api-rest.md and docs/08-runtime-cs-js.md.
@@ -163,7 +168,7 @@ func StatusCode(code Code) int {
 		return http.StatusRequestEntityTooLarge // 413
 	case CSRateLimited, CSTenantInflightLim:
 		return http.StatusTooManyRequests // 429
-	case CSIdempotencyConflict:
+	case CSIdempotencyConflict, CSCodeQNotConnected:
 		return http.StatusConflict // 409
 	case CSActivationTTLExpired:
 		return http.StatusGone // 410

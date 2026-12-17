@@ -2,7 +2,7 @@
 
 `cs-scheduler` is the periodic-trigger service for the Sous platform. It emits InvocationRequest messages on a fixed interval per registered schedule, turning wall-clock time into one of the four first-class event sources alongside HTTP, Cadence, and codeQ subscriptions. Each tick that fires resolves a function reference, builds a system-signed invocation envelope, and publishes it on the same codeQ topic that the gateway and poller use, so the downstream activation pipeline never has to know whether a request originated from a user, a Cadence worker, or the wall clock.
 
-The scheduler is intentionally simple in v0.1. The execution model is `tick every N milliseconds` rather than calendar-aware cron expressions, because predictable intervals match agent-automation reconciliation loops better than calendar-based scheduling. Reconcilers, drift detectors, and steady-state probes all want "every 30 seconds, forever"; they do not want timezone-aware skips, DST shifts, or month-boundary surprises. The interval contract therefore became the default in the v0.1 cut, with a backward-compatible cron path added in epic E4.01 for the small set of customers that need calendar alignment (see `cmd/cs-control/main.go:951` for the validator that gates the two kinds).
+The scheduler is intentionally simple in v0.1. The execution model is `tick every N milliseconds` rather than calendar-aware cron expressions, because predictable intervals match agent-automation reconciliation loops better than calendar-based scheduling. Reconcilers, drift detectors, and steady-state probes all want "every 30 seconds, forever"; they do not want timezone-aware skips, DST shifts, or month-boundary surprises. The interval contract therefore became the default in the v0.1 cut, with a backward-compatible cron path added in epic E4.01 for the small set of customers that need calendar alignment (see `cmd/cs-control/main.go` for the validator that gates the two kinds).
 
 The scheduler runs as a small, leader-elected daemon. Only one replica fires ticks at a time, so duplicate emissions are avoided during HA rollouts. Each schedule maintains an inflight marker in KVRocks to enforce the overlap policy, plus a tick-state record that holds the next-fire timestamp and a monotonic tick sequence. Crash recovery, leader handoff, and ordinary rolling deploys all converge on the same invariant: at most one InvocationRequest per schedule per tick, regardless of how many scheduler processes are momentarily alive.
 
@@ -14,7 +14,7 @@ Field by field:
 
 - `tenant` and `namespace` partition the schedule. Names are unique inside a `(tenant, namespace)` pair. Tenants cannot create schedules in other tenants; cs-control derives the tenant from the bearer principal, not from the request body.
 - `name` is the operator-chosen handle. It must be 3 to 64 characters and forms the trailing segment of the KVRocks keys (see "Inflight markers" below).
-- `every_seconds` is the tick interval for interval schedules. The validator constrains it to `[1, 86400]` so the scheduler never has to deal with sub-second loops or schedules longer than a day (`cmd/cs-control/main.go:977`).
+- `every_seconds` is the tick interval for interval schedules. The validator constrains it to `[1, 86400]` so the scheduler never has to deal with sub-second loops or schedules longer than a day (`cmd/cs-control/main.go`).
 - `overlap_policy` is one of `skip`, `queue`, or `parallel`. Defaults to `skip` when omitted. See "Overlap policies" below for the semantics.
 - `ref` is a `ScheduleRef` of shape `(function, alias?, version?)`. The reference resolves to a concrete numeric version at fire time, not at schedule-create time, so a promotion of an alias takes effect on the next tick without rewriting the schedule.
 - `payload` is a static JSON value (`any` in Go) that becomes the function's `event` body on every fire. It is opaque to the scheduler — the runtime sees it byte-for-byte.
@@ -59,7 +59,7 @@ The `payload` is static. There is no template interpolation, no `{{now}}` substi
 
 ### Validation rules
 
-cs-control rejects malformed create requests with `CS_VALIDATION_FAILED` (HTTP 400). The validator is `validateScheduleRequest` in `cmd/cs-control/main.go:951`. The rules in summary:
+cs-control rejects malformed create requests with `CS_VALIDATION_FAILED` (HTTP 400). The validator is `validateScheduleRequest` in `cmd/cs-control/main.go`. The rules in summary:
 
 - `name` length is `[3, 64]` after trimming surrounding whitespace.
 - `kind` is `"interval"`, `"cron"`, or empty. Empty defaults to `cron` if `cron` is set, otherwise `interval`.
@@ -72,7 +72,7 @@ cs-control rejects malformed create requests with `CS_VALIDATION_FAILED` (HTTP 4
 
 ## Tick generation
 
-The scheduler maintains a single wall-clock loop driven by a Go `time.Ticker`. At each tick boundary it evaluates which schedules are due (`next_tick_ms <= now`) and either fires or applies the overlap policy. The loop is in `cmd/cs-scheduler/main.go:69` (`run`) and the per-tick fan-out is in `cmd/cs-scheduler/main.go:136` (`tick`).
+The scheduler maintains a single wall-clock loop driven by a Go `time.Ticker`. At each tick boundary it evaluates which schedules are due (`next_tick_ms <= now`) and either fires or applies the overlap policy. The loop is in `cmd/cs-scheduler/main.go` (`run`) and the per-tick fan-out is in `cmd/cs-scheduler/main.go` (`tick`).
 
 The loop period is `cs_scheduler.tick_ms` from the config, clamped to a minimum of 100ms. This is the scheduler's own evaluation cadence, not the schedule's interval — a schedule with `every_seconds: 30` does not require the loop to run every 30 seconds. The loop runs frequently (typically every second or two) and per-tick math advances each schedule's `next_tick_ms` independently.
 
@@ -89,7 +89,7 @@ The monotonic `tick_seq` counter is embedded in every emitted InvocationRequest 
 
 ### Invocation envelope
 
-Each tick produces a single `InvocationRequest` message published through the messaging plugin (`broker.PublishInvocation`). The envelope, constructed at `cmd/cs-scheduler/main.go:272`, sets the following fields:
+Each tick produces a single `InvocationRequest` message published through the messaging plugin (`broker.PublishInvocation`). The envelope, constructed in `publishScheduleTick`, sets the following fields:
 
 - `activation_id` — fresh UUID per fire. Becomes the activation's primary key in KVRocks and in ledgerDB.
 - `request_id` — `req_<UUID>` for correlation across logs.
@@ -105,7 +105,7 @@ The envelope is identical in shape to envelopes produced by cs-http-gateway and 
 
 ## Overlap policies
 
-A schedule's `overlap_policy` controls what happens when a tick arrives while a prior invocation of the same schedule is still running. Three values are supported, validated at create time by `cmd/cs-control/main.go:999`.
+A schedule's `overlap_policy` controls what happens when a tick arrives while a prior invocation of the same schedule is still running. Three values are supported, validated at create time by `cmd/cs-control/main.go`.
 
 ### skip
 
@@ -115,7 +115,7 @@ A schedule's `overlap_policy` controls what happens when a tick arrives while a 
 
 ### queue
 
-`queue` lets the scheduler publish every tick unconditionally and pushes the concurrency enforcement to the invoker. The function's published version sets `max_concurrency: 1`, so the invoker serializes execution: the second tick's InvocationRequest sits in the codeQ topic until the first activation finishes, then runs in order.
+`queue` lets the scheduler publish every tick unconditionally and pushes the concurrency enforcement to the invoker. The function's published version sets `max_concurrency: 1`, so the invoker serializes execution: the second tick's InvocationRequest waits until the first activation finishes. codeQ does not guarantee that waiting ticks run in order; `tick_seq` tells them apart.
 
 `queue` is appropriate when each tick must execute eventually (so dropping is not acceptable), but the function's side effects require strict serialization. The tradeoff is unbounded queue growth if the function is permanently slower than the tick rate; cs-invoker-pool's queue-depth metrics are the operator's early warning.
 
@@ -125,7 +125,7 @@ A schedule's `overlap_policy` controls what happens when a tick arrives while a 
 
 `parallel` is appropriate for stateless workloads where concurrent execution is safe and desirable — a fan-out heartbeat, a per-tick health probe, a cache-warmer that does not mind running twice. The tradeoff is the loss of overlap protection: badly-behaved functions can saturate their own invoker capacity.
 
-The scheduler itself only consults the inflight marker for `skip`. For `queue` and `parallel` it publishes every due tick and delegates concurrency to cs-invoker-pool. The relevant branch is in `publishScheduleTick` at `cmd/cs-scheduler/main.go:246`.
+The scheduler itself only consults the inflight marker for `skip`. For `queue` and `parallel` it publishes every due tick and delegates concurrency to cs-invoker-pool. The relevant branch is in `publishScheduleTick` in `cmd/cs-scheduler/main.go`.
 
 ## Inflight markers
 
@@ -143,7 +143,7 @@ The lifecycle is straightforward:
 2. The invocation runs through cs-invoker-pool. On terminal completion (success, failure, or timeout), the invoker calls `ClearScheduleInflight` and the marker is deleted.
 3. If the invoker crashes or the activation is lost, the TTL eventually expires and the next tick fires regardless. The TTL prevents a single bad activation from permanently silencing a schedule.
 
-The TTL is the safety net for catastrophic failures — a crashed invoker, a lost message, a partition that loses the result publish. Under normal operation the marker is cleared explicitly long before the TTL fires; the TTL exists so a crashed invoker eventually allows the next tick.
+The TTL is the safety net for catastrophic failures — a crashed invoker, or an invocation that codeQ dead-lettered. Under normal operation the marker is cleared explicitly long before the TTL fires; the TTL exists so a crashed invoker eventually allows the next tick.
 
 State (next-tick time, tick sequence) lives in a separate key, `cs:schedule:...:state`, with no TTL — that key persists for the schedule's lifetime. The two keys are independent: deleting the inflight marker does not lose tick state, and resetting tick state does not affect the inflight marker.
 
@@ -166,20 +166,20 @@ Schedule deletion uses a pipelined `DEL` of four keys plus an `SREM` on the name
 
 The scheduler runs HA by running multiple replicas and electing exactly one leader. Only the leader fires ticks; the others sit idle on the leader-acquisition loop and take over if the leader's lease expires.
 
-The mechanism is a lease in KVRocks, implemented in `cmd/cs-scheduler/main.go:102` (`leaderLoop`). The lease key is `cs:scheduler:leader:lease`, the lease value is a per-process UUID, and the TTL is 5 seconds. Every 2 seconds each replica runs:
+The mechanism is a lease in KVRocks, implemented in `cmd/cs-scheduler/main.go` (`leaderLoop`). The lease key is `cs:scheduler:leader:lease`, the lease value is a per-process UUID, and the TTL is 5 seconds. Every 2 seconds each replica runs:
 
 1. `TryAcquireLease(leaseKey, leaseVal, 5s)` — atomic `SET NX EX` against KVRocks. If it succeeds, this replica is the leader.
 2. If the acquire failed because the key already exists, read the current value with `GetLeaseValue`. If it matches this replica's UUID, the replica is the existing leader and renews with `ExtendLease(5s)`. If it does not match, another replica is leader; this replica yields.
 
 The 2-second renewal cadence against a 5-second TTL gives two missed-renewal grace periods before the lease expires, so a single GC pause or KVRocks blip does not trigger a leader handoff. A replica that loses the lease (network partition, KVRocks unavailable) sets `isLeader=false` and stops firing ticks immediately; ticks resume when the lease can be re-acquired.
 
-The `isLeader` flag is an atomic bool checked at the top of each loop iteration in `run` (`cmd/cs-scheduler/main.go:77`). When false, the loop spins without firing — ticks are not buffered locally during periods of non-leadership.
+The `isLeader` flag is an atomic bool checked at the top of each loop iteration in `run` (`cmd/cs-scheduler/main.go`). When false, the loop spins without firing — ticks are not buffered locally during periods of non-leadership.
 
 Leader election is opt-in via `cs_scheduler.leader_election.enabled`. Single-replica deployments can leave it disabled and the constructor sets `isLeader=true` at startup so the scheduler fires unconditionally. Production deployments enable it.
 
 ### Configuration
 
-The scheduler's behavior is controlled by the `cs_scheduler` block in the platform config (`internal/config/config.go:191`):
+The scheduler's behavior is controlled by the `cs_scheduler` block in the platform config (`internal/config/config.go`):
 
 ```yaml
 cs_scheduler:
@@ -206,17 +206,17 @@ The behavior is governed by the catch-up cap. When the scheduler resumes after a
 2. The tick loop repeats `publishScheduleTick` and advances `next_tick_ms` by the interval, up to `max_catchup_ticks` times.
 3. If the schedule is still behind after the cap (catastrophic pause, days behind), the scheduler jumps `next_tick_ms` forward from `now` and resumes at the next aligned boundary — the intermediate ticks are abandoned.
 
-The cap defaults to 60 and is configurable. The intent is to recover gracefully from short pauses (a 90-second rolling deploy will catch up three skipped 30-second ticks) without flooding the broker after a long pause (a multi-day outage will not publish 8,640 invocations the moment the scheduler returns).
+The cap defaults to 60 and is configurable. The intent is to recover gracefully from short pauses (a 90-second rolling deploy will catch up three skipped 30-second ticks) without flooding codeQ after a long pause (a multi-day outage will not publish 8,640 invocations the moment the scheduler returns).
 
 There is no operator-facing "replay missed ticks" knob. Functions that need at-most-N-skips behavior can read `tick_seq` from the trigger source and detect gaps; functions that need exactly-once-per-wall-clock-tick semantics should use Cadence workflows instead, which provide proper durable timers.
 
-For cron schedules the catch-up semantics walk the cron evaluator: each catch-up iteration computes the next firing time strictly after the previous via `Schedule.NextAfter(prev, tz)`. A pause that spans a daylight-saving transition therefore advances through the transition correctly — the walker never emits ticks at impossible local times, never double-fires duplicated hours, and never wedges in a parse-error loop because parse failures fall back to a 60-second retry (`cmd/cs-scheduler/main.go:209`).
+For cron schedules the catch-up semantics walk the cron evaluator: each catch-up iteration computes the next firing time strictly after the previous via `Schedule.NextAfter(prev, tz)`. A pause that spans a daylight-saving transition therefore advances through the transition correctly — the walker never emits ticks at impossible local times, never double-fires duplicated hours, and never wedges in a parse-error loop because parse failures fall back to a 60-second retry (`cmd/cs-scheduler/main.go`).
 
 Operators who need to nudge a schedule forward — for example, after fixing a function bug and wanting the next fire immediately — can delete and recreate the schedule, which resets `next_tick_ms` to `now`. There is no `POST /schedules/{name}:trigger` synchronous-fire endpoint in v0.1.
 
 ## Schedule CRUD
 
-The control plane exposes a small REST surface for schedule management. The routes are wired in `cmd/cs-control/main.go:120-121`.
+The control plane exposes a small REST surface for schedule management. The routes are wired in `cmd/cs-control/main.go`.
 
 | Action | Method | Path | Required principal action |
 | --- | --- | --- | --- |
@@ -251,7 +251,7 @@ principal := api.Principal{
 
 The `sp:` prefix denotes a service principal — a non-human identity managed by Sous, not by Tikti's user database. `sp:cs-scheduler` is the only subject any scheduler-originated activation will ever carry, regardless of the original operator who created the schedule. This is deliberate: the schedule outlives the operator's session, and the function should authorize based on "the scheduler is invoking me" rather than "alice@example.com is invoking me from three months ago".
 
-The function's published version controls who may invoke it on the schedule path via `authz.invoke_schedule_roles`, a per-version allowlist. Before publishing the InvocationRequest, the scheduler calls `IntersectsRoles(meta.Config.Authz.InvokeScheduleRoles, principal)` (`cmd/cs-scheduler/main.go:264`). If the principal's roles do not intersect the allowlist, the tick is dropped silently — the schedule is technically valid but the function has revoked schedule-invoke permission.
+The function's published version controls who may invoke it on the schedule path via `authz.invoke_schedule_roles`, a per-version allowlist. Before publishing the InvocationRequest, the scheduler calls `IntersectsRoles(meta.Config.Authz.InvokeScheduleRoles, principal)` (`cmd/cs-scheduler/main.go`). If the principal's roles do not intersect the allowlist, the tick is dropped silently — the schedule is technically valid but the function has revoked schedule-invoke permission.
 
 Common allowlist values:
 
@@ -270,22 +270,22 @@ The scheduler emits metrics, structured logs, and ledgerDB audit events.
 Metrics (Prometheus, exposed on `:8083/metrics`):
 
 - `cs_scheduler_ticks_total{tenant,namespace,schedule}` — counter, incremented on every successful tick fire. The primary "the scheduler is alive" signal.
-- `cs_scheduler_publish_errors_total` — counter, incremented on every publish failure (broker unavailable, version resolution failed, IAM rejection). Alerts on a non-zero rate.
+- `cs_scheduler_publish_errors_total` — counter, incremented on every publish failure (codeQ unavailable, version resolution failed). Alerts on a non-zero rate.
 
 Both names are referenced verbatim by the bundled Grafana dashboard in `deploy/observability/control-plane.json`.
 
 Structured logs (JSON, single line per event, written via `observability.Logger`):
 
 - `info` at startup with the resolved tick period and leader-election mode.
-- `warn` on per-schedule transient failures: cron parse errors, state-write errors, broker publish errors. These do not crash the loop; the next tick retries.
-- `error` on fatal startup failures (config load, persistence registry, broker registry).
+- `warn` on per-schedule transient failures: cron parse errors, state-write errors, codeQ publish errors. These do not crash the loop. A tick that cannot be published is skipped; the next one fires normally.
+- `error` on fatal startup failures (config load, persistence registry, messaging registry).
 
 ledgerDB audit events are emitted by cs-control (not cs-scheduler) on `schedule.create` and `schedule.delete`. The scheduler itself is read-only against the schedule meta records and does not emit audit events for ticks — the InvocationRequest envelope is the audit trail for fires.
 
 The HTTP control surface on `:8083` exposes:
 
 - `GET /healthz` — process liveness, always returns 200.
-- `GET /readyz` — readiness, calls `store.Ping` and returns 503 if KVRocks is unreachable.
+- `GET /readyz` — readiness, returns 503 if KVRocks is unreachable or codeQ does not accept the installation's credential.
 - `GET /metrics` — Prometheus scrape endpoint.
 
 Cross-link: see [Operators: Observability](Operators-Observability) for the full metric catalog, dashboard layout, and SLO definitions.
@@ -310,7 +310,7 @@ Items deferred past v0.1:
 - Update endpoint and CLI verb. Operators currently delete-and-recreate.
 - List and Get REST endpoints exposed to tenants. Internal calls work today; the external surface is on the roadmap.
 - Schedule-level pause/resume distinct from delete. The `enabled` field exists on the record but is not surfaced via REST.
-- Cross-schedule rate limiting. A tenant that creates 10,000 one-second schedules can saturate the broker today; capacity guardrails are tracked separately.
+- Cross-schedule rate limiting. A tenant that creates 10,000 one-second schedules can saturate codeQ today; capacity guardrails are tracked separately.
 - Calendar-aware "skip on holidays" semantics. Out of scope for v0.1; expressible via function-level guards.
 
 Cross-link: see [Reference: Roadmap](Reference-Roadmap) for the full delivery sequence.
@@ -394,11 +394,11 @@ The scheduler sits alongside three other event sources. Each emits envelopes thr
 
 | Aspect | Schedule | HTTP | Cadence | codeQ subscription |
 | --- | --- | --- | --- | --- |
-| Origin | Wall-clock tick | External HTTP request | Cadence ActivityTask poll | Broker message arrival |
-| `trigger.type` | `schedule` | `http` | `cadence` | `codeq` |
-| Principal | `sp:cs-scheduler` | Caller's Tikti principal | `sp:cs-cadence-poller` | `sp:cs-control` |
-| Authorization | `authz.invoke_schedule_roles` | `authz.invoke_http_roles` | `authz.invoke_cadence_roles` | `authz.invoke_subscription_roles` |
-| Ordering | Per-schedule `tick_seq` monotone | None across requests | Per-tasklist FIFO | Per-topic FIFO (codeQ ordering) |
+| Origin | Wall-clock tick | External HTTP request | Cadence ActivityTask poll | Message on a topic of the tenant |
+| `trigger.type` | `schedule` | `http` | `cadence` | `subscription` |
+| Principal | `sp:cs-scheduler` | Caller's Tikti principal | `sp:cs-cadence-poller` | `subscription:<name>` |
+| Authorization | `authz.invoke_schedule_roles` | `authz.invoke_http_roles` | `authz.invoke_cadence_roles` | `cs:subscription:create`, when the subscription is created |
+| Ordering | Per-schedule `tick_seq` monotone | None across requests | Per-tasklist FIFO | None guaranteed; `ordered` mode handles one message at a time per `cs-control` replica |
 | Overlap protection | `skip\|queue\|parallel` | None (concurrency-limited by version) | Cadence-side `max_concurrency` | None |
 | Payload | Static per-schedule JSON | HTTP request mapped to event shape | Cadence ActivityTask input | Message body |
 | Retries on failure | None — next tick is independent | Caller retries | Cadence retries via its policy | DLQ after exhaustion (see E4.03) |
@@ -436,6 +436,6 @@ sequenceDiagram
   Q->>I: deliver InvocationRequest
   I->>F: execute
   F-->>I: result
+  I->>Q: answer the task
   I->>K: ClearScheduleInflight
-  I->>Q: PublishInvocationResult
 ```

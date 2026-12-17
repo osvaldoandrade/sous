@@ -12,7 +12,7 @@ This page is the authoritative term list for Sous. It defines the nouns the rest
 
 **Capability.** A per-version allowlist that limits what user code can do. Capabilities cover KV access (prefix and ops), codeQ publish topics, and HTTP egress hosts plus timeout. The control plane validates the capability block at publish time; the runtime enforces it at invocation time. Manifest capabilities are part of the [Reference-Schemas](Reference-Schemas) page.
 
-**codeQ.** The data-plane message bus that carries `InvocationRequest` and `InvocationResult` messages between pollers and the invoker pool. codeQ is the only buffer between the long-poll loops (HTTP, scheduler, Cadence) and sandboxed execution. It provides backpressure, independent scaling, and crash isolation. See [codeQ-Protocol](codeQ-Protocol).
+**codeQ.** The task queue that holds each `InvocationRequest` until an executor leases it, and the `InvocationResult` the executor answers it with. It also carries the topics functions publish and subscribe to. codeQ is the only buffer between the long-poll loops (HTTP, scheduler, Cadence) and sandboxed execution. It provides backpressure, independent scaling, and crash isolation. See [codeQ](Enabled-Services-codeQ).
 
 **Codec.** A pluggable encoder/decoder for Cadence activity input/output bytes. A `WorkerBinding` pins an `input_codec` and an `output_codec` per binding so different task lists can ship JSON, msgpack, or raw bytes without sharing a global wire format. Unknown codec names fail validation with `CS_VALIDATION_UNSUPPORTED_CODEC`. See [Cadence-Integration](Cadence-Integration).
 
@@ -22,7 +22,7 @@ This page is the authoritative term list for Sous. It defines the nouns the rest
 
 **Cs CLI.** The first-party command-line client (`cs`) that talks to the control plane. The CLI handles bundle packaging, draft uploads, publishes, alias updates, schedule and binding management, and activation tail. It is also the parity harness's reference client — locally and against a remote cluster the same `cs` invocation yields the same outcome. See [CLI](CLI).
 
-**Data plane.** The half of Sous that owns execution and result transport: `cs-http-gateway`, `cs-scheduler`, `cs-cadence-poller`, and `cs-invoker-pool`. The data plane never mutates control-plane state directly; it consumes from codeQ, runs user code under capability enforcement, and publishes results back to codeQ. See [Architecture](Architecture).
+**Data plane.** The half of Sous that owns execution and result transport: `cs-http-gateway`, `cs-scheduler`, `cs-cadence-poller`, and `cs-invoker-pool`. The data plane never mutates control-plane state directly; it consumes from codeQ, runs user code under capability enforcement, and answers each codeQ task with its result. See [Architecture](Architecture).
 
 **DecisionTask.** The Cadence task surface that asks a workflow to compute its next set of decisions (timer, schedule activity, complete). A `WorkerBinding` with `kind: "workflow"` long-polls DecisionTasks and dispatches them to the workflow executor in `internal/cadence/workflow`. Distinct from ActivityTask, which carries a unit of work. See [Cadence-Integration](Cadence-Integration).
 
@@ -52,9 +52,9 @@ This page is the authoritative term list for Sous. It defines the nouns the rest
 
 **Reference (ref).** The triple `(function, alias?, version?)` that identifies which executable a trigger wants. Exactly one of `alias` or `version` may be set; if neither is set the alias `latest` is assumed. The same shape is used by schedules, worker bindings, and invoke endpoints so callers learn the convention once. See [Reference-Schemas](Reference-Schemas).
 
-**Result.** The terminal record of an activation, surfaced both as an `InvocationResult` message on codeQ and as the `result` field of the persisted `ActivationRecord`. A result carries a status (`success`, `error`, `timeout`), a duration in milliseconds, and either a `FunctionResponse` (status code, headers, body) or an `InvocationError`. See [Reference-Schemas](Reference-Schemas).
+**Result.** The terminal record of an activation, surfaced both as the `InvocationResult` that answers the invocation's codeQ task and as the `result` field of the persisted `ActivationRecord`. A result carries a status (`success`, `error`, `timeout`), a duration in milliseconds, and either a `FunctionResponse` (status code, headers, body) or an `InvocationError`. See [Reference-Schemas](Reference-Schemas).
 
-**Retry/DLQ.** The trigger-level policy that re-queues an `InvocationRequest` after a retryable failure and, once attempts are exhausted, forwards the original payload to a dead-letter codeQ topic. Exhaustion surfaces as `CS_RETRY_EXHAUSTED` and increments `cs_invoke_dlq_total{trigger}`. See [codeQ-Protocol](codeQ-Protocol).
+**Retry/DLQ.** The trigger-level policy that gives an `InvocationRequest` further attempts after a retryable failure and, once attempts are exhausted, forwards the original payload to a dead-letter codeQ topic. Exhaustion surfaces as `CS_RETRY_EXHAUSTED` and increments `cs_invoke_dlq_total{trigger}`. See [codeQ-Protocol](codeQ-Protocol).
 
 **Role.** A string in Tikti that grants a permission. Functions declare per-trigger role requirements through `VersionAuthz` (`invoke_http_roles`, `invoke_schedule_roles`, `invoke_cadence_roles`); the gateway and pollers compare a principal's roles against this list before publishing an `InvocationRequest`. See [IAM-with-Tikti](IAM-with-Tikti).
 

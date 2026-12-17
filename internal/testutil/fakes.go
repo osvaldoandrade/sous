@@ -505,21 +505,29 @@ func (f *FakePersistence) PutEgressPolicy(ctx context.Context, tenant string, po
 }
 
 type FakeMessaging struct {
+	PingFn               func(context.Context) error
 	PublishFn            func(context.Context, string, string, string, any) error
-	PublishInvocationFn  func(context.Context, api.InvocationRequest) error
-	PublishResultFn      func(context.Context, string, api.InvocationResult) error
-	PublishDLQInvokeFn   func(context.Context, string, api.InvocationRequest) error
-	PublishDLQResultFn   func(context.Context, string, api.InvocationResult) error
-	ConsumeInvocationsFn func(context.Context, string, func(messaging.Envelope, api.InvocationRequest) error) error
-	ConsumeResultsFn     func(context.Context, string, func(messaging.Envelope, api.InvocationResult) error) error
 	ConsumeTopicFn       func(context.Context, string, string, func(messaging.Envelope) error) error
+	PublishPlatformFn    func(context.Context, string, string, string, any) error
+	ConsumePlatformFn    func(context.Context, string, func(messaging.Envelope) error) error
+	PublishInvocationFn  func(context.Context, api.InvocationRequest) error
+	ConsumeInvocationsFn func(context.Context, func(messaging.Envelope, api.InvocationRequest) error) error
+	PublishResultFn      func(context.Context, string, api.InvocationResult) error
 	WaitForResultFn      func(context.Context, string) (api.InvocationResult, error)
+	PublishDLQInvokeFn   func(context.Context, string, api.InvocationRequest) error
 	CloseFn              func() error
 }
 
 func (f *FakeMessaging) Close() error {
 	if f.CloseFn != nil {
 		return f.CloseFn()
+	}
+	return nil
+}
+
+func (f *FakeMessaging) Ping(ctx context.Context) error {
+	if f.PingFn != nil {
+		return f.PingFn(ctx)
 	}
 	return nil
 }
@@ -531,10 +539,41 @@ func (f *FakeMessaging) Publish(ctx context.Context, topic, tenant, typ string, 
 	return nil
 }
 
+func (f *FakeMessaging) ConsumeTopic(ctx context.Context, tenant, topic string, handler func(messaging.Envelope) error) error {
+	if f.ConsumeTopicFn != nil {
+		return f.ConsumeTopicFn(ctx, tenant, topic, handler)
+	}
+	<-ctx.Done()
+	return nil
+}
+
+func (f *FakeMessaging) PublishPlatform(ctx context.Context, topic, tenant, typ string, body any) error {
+	if f.PublishPlatformFn != nil {
+		return f.PublishPlatformFn(ctx, topic, tenant, typ, body)
+	}
+	return nil
+}
+
+func (f *FakeMessaging) ConsumePlatform(ctx context.Context, topic string, handler func(messaging.Envelope) error) error {
+	if f.ConsumePlatformFn != nil {
+		return f.ConsumePlatformFn(ctx, topic, handler)
+	}
+	<-ctx.Done()
+	return nil
+}
+
 func (f *FakeMessaging) PublishInvocation(ctx context.Context, req api.InvocationRequest) error {
 	if f.PublishInvocationFn != nil {
 		return f.PublishInvocationFn(ctx, req)
 	}
+	return nil
+}
+
+func (f *FakeMessaging) ConsumeInvocations(ctx context.Context, handler func(messaging.Envelope, api.InvocationRequest) error) error {
+	if f.ConsumeInvocationsFn != nil {
+		return f.ConsumeInvocationsFn(ctx, handler)
+	}
+	<-ctx.Done()
 	return nil
 }
 
@@ -545,47 +584,16 @@ func (f *FakeMessaging) PublishResult(ctx context.Context, tenant string, result
 	return nil
 }
 
-func (f *FakeMessaging) PublishDLQInvoke(ctx context.Context, tenant string, req api.InvocationRequest) error {
-	if f.PublishDLQInvokeFn != nil {
-		return f.PublishDLQInvokeFn(ctx, tenant, req)
-	}
-	return nil
-}
-
-func (f *FakeMessaging) PublishDLQResult(ctx context.Context, tenant string, result api.InvocationResult) error {
-	if f.PublishDLQResultFn != nil {
-		return f.PublishDLQResultFn(ctx, tenant, result)
-	}
-	return nil
-}
-
-func (f *FakeMessaging) ConsumeInvocations(ctx context.Context, groupID string, handler func(messaging.Envelope, api.InvocationRequest) error) error {
-	if f.ConsumeInvocationsFn != nil {
-		return f.ConsumeInvocationsFn(ctx, groupID, handler)
-	}
-	<-ctx.Done()
-	return nil
-}
-
-func (f *FakeMessaging) ConsumeResults(ctx context.Context, groupID string, handler func(messaging.Envelope, api.InvocationResult) error) error {
-	if f.ConsumeResultsFn != nil {
-		return f.ConsumeResultsFn(ctx, groupID, handler)
-	}
-	<-ctx.Done()
-	return nil
-}
-
-func (f *FakeMessaging) ConsumeTopic(ctx context.Context, topic, groupID string, handler func(messaging.Envelope) error) error {
-	if f.ConsumeTopicFn != nil {
-		return f.ConsumeTopicFn(ctx, topic, groupID, handler)
-	}
-	<-ctx.Done()
-	return nil
-}
-
 func (f *FakeMessaging) WaitForResult(ctx context.Context, requestID string) (api.InvocationResult, error) {
 	if f.WaitForResultFn != nil {
 		return f.WaitForResultFn(ctx, requestID)
 	}
 	return api.InvocationResult{}, errors.New("not implemented")
+}
+
+func (f *FakeMessaging) PublishDLQInvoke(ctx context.Context, tenant string, req api.InvocationRequest) error {
+	if f.PublishDLQInvokeFn != nil {
+		return f.PublishDLQInvokeFn(ctx, tenant, req)
+	}
+	return nil
 }

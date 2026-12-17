@@ -75,13 +75,7 @@ func (s *server) serve() error {
 	r.Get("/healthz", func(w http.ResponseWriter, r *http.Request) {
 		api.WriteJSON(w, http.StatusOK, map[string]any{"status": "ok"})
 	})
-	r.Get("/readyz", func(w http.ResponseWriter, r *http.Request) {
-		if err := s.store.Ping(r.Context()); err != nil {
-			cserrors.WriteHTTP(w, err, observability.RequestIDFromContext(r.Context()))
-			return
-		}
-		api.WriteJSON(w, http.StatusOK, map[string]any{"status": "ready"})
-	})
+	r.Get("/readyz", s.readyz)
 	r.Handle("/metrics", observability.MetricsHandler(prometheus.NewRegistry()))
 
 	r.Group(func(pr chi.Router) {
@@ -232,6 +226,18 @@ func (s *server) invokeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	_, _ = w.Write([]byte(result.Result.Body))
+}
+
+func (s *server) readyz(w http.ResponseWriter, r *http.Request) {
+	err := s.store.Ping(r.Context())
+	if err == nil {
+		err = s.broker.Ping(r.Context())
+	}
+	if err != nil {
+		cserrors.WriteHTTP(w, err, requestID(r))
+		return
+	}
+	api.WriteJSON(w, http.StatusOK, map[string]any{"status": "ready"})
 }
 
 func waitForResultByRequestID(ctx context.Context, store persistence.Provider, tenant, requestID string) (api.InvocationResult, error) {

@@ -241,7 +241,7 @@ func (i *invoker) dispatchWith(ctx context.Context, env messaging.Envelope, req 
 		if err != nil {
 			// Transport / store errors are not application-level failures;
 			// they should signal the consumer to retry the *codeQ delivery*
-			// (i.e. NOT commit the offset). Bubble up unchanged.
+			// (i.e. return the task to the queue). Bubble up unchanged.
 			return err
 		}
 

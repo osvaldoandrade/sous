@@ -195,8 +195,8 @@ The sequence diagram below shows the full path on a `GET`: the client speaks
 to the HTTP gateway, the gateway resolves the alias and publishes an
 `InvocationRequest` on codeQ, the invoker loads the bundle and runs the
 handler, the handler reads KV through the host-bound `cs.kv` capability, and
-the result is returned to the gateway which writes it back as an HTTP
-response.
+the invoker stores the result in KVRocks, where the gateway reads it and
+writes it back as an HTTP response.
 
 ```mermaid
 sequenceDiagram
@@ -213,8 +213,10 @@ sequenceDiagram
   I->>I: Load bundle + enforce capabilities
   I->>K: cs.kv.get("profile:<sub>")
   K-->>I: stored value
-  I->>Q: Publish InvocationResult(request_id)
-  Q-->>G: Deliver InvocationResult
+  I->>K: store InvocationResult by request_id
+  I->>Q: Answer the task
+  G->>K: poll the result by request_id
+  K-->>G: InvocationResult
   G-->>C: 200 OK + JSON body
 ```
 

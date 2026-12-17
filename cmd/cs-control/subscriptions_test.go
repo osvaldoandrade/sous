@@ -17,6 +17,7 @@ import (
 	"github.com/osvaldoandrade/sous/internal/authz"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/observability"
+	"github.com/osvaldoandrade/sous/internal/plugins/messaging"
 	"github.com/osvaldoandrade/sous/internal/testutil"
 )
 
@@ -57,6 +58,15 @@ func newSubStore() *subStoreFake {
 			if strings.HasPrefix(k, prefix) {
 				out = append(out, v)
 			}
+		}
+		return out, nil
+	}
+	s.ListAllSubscriptionBindingsFn = func(context.Context) ([]api.SubscriptionBinding, error) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		var out []api.SubscriptionBinding
+		for _, v := range s.items {
+			out = append(out, v)
 		}
 		return out, nil
 	}
@@ -126,9 +136,6 @@ func TestCreateSubscriptionAppliesDefaults(t *testing.T) {
 	got := decodeBinding(t, w.Body.Bytes())
 	if got.Mode != "ordered" {
 		t.Fatalf("Mode=%q", got.Mode)
-	}
-	if got.GroupID == "" {
-		t.Fatal("expected GroupID default to be set")
 	}
 	if got.MaxConcurrency != 1 {
 		t.Fatalf("ordered mode should pin MaxConcurrency=1, got %d", got.MaxConcurrency)
@@ -351,5 +358,79 @@ func TestCreateSubscriptionInvalidJSON(t *testing.T) {
 	s.createSubscription(w, req)
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 invalid json, got %d body=%s", w.Code, w.Body.String())
+	}
+}
+
+// A tenant must not read the installation's queues, and two subscriptions on
+// one topic would split its messages between them.
+func TestCreateSubscriptionGuardsTopics(t *testing.T) {
+	store := newSubStore()
+	s := subServer(store)
+	create := func(tenant, name, topic string) (int, string) {
+		w := httptest.NewRecorder()
+		body := `{"name":"` + name + `","topic":"` + topic + `","function_ref":{"function":"fn1","alias":"prod"}}`
+		s.createSubscription(w, subRequest(http.MethodPost, "/subscriptions", body, map[string]string{
+			"tenant": tenant, "namespace": "ns1",
+		}, subPrincipal(tenant, "cs:subscription:create")))
+		return w.Code, w.Body.String()
+	}
+	for _, topic := range []string{"cs.invoke", "cs.audit.t_other1", "cs.dlq.invoke"} {
+		if code, body := create("t_abc123", "spy", topic); code != http.StatusBadRequest || !strings.Contains(body, "reserved") {
+			t.Errorf("subscribing to %s: %d %s", topic, code, body)
+		}
+	}
+	for _, step := range []struct {
+		tenant, name string
+		want         int
+	}{
+		{"t_abc123", "first", http.StatusCreated},
+		{"t_abc123", "first", http.StatusCreated},
+		{"t_abc123", "second", http.StatusBadRequest},
+		{"t_other1", "second", http.StatusCreated},
+	} {
+		if code, body := create(step.tenant, step.name, "orders"); code != step.want {
+			t.Errorf("%s/%s: %d %s, want %d", step.tenant, step.name, code, body, step.want)
+		}
+	}
+}
+
+// The runner reads the binding's own tenant, and a message delivered twice
+// asks for the same invocation.
+func TestSubscriptionRunnerUsesTheBindingsTenant(t *testing.T) {
+	var published []api.InvocationRequest
+	var consumed []string
+	broker := &testutil.FakeMessaging{
+		ConsumeTopicFn: func(_ context.Context, tenant, topic string, handler func(messaging.Envelope) error) error {
+			consumed = append(consumed, tenant+"/"+topic)
+			for _, id := range []string{"m1", "m1", "m2"} {
+				if err := handler(messaging.Envelope{ID: id, Tenant: tenant, Body: json.RawMessage(`{"n":1}`)}); err != nil {
+					return err
+				}
+			}
+			return nil
+		},
+		PublishInvocationFn: func(_ context.Context, req api.InvocationRequest) error {
+			published = append(published, req)
+			return nil
+		},
+	}
+	s := subServer(newSubStore())
+	s.broker = broker
+	binding := api.SubscriptionBinding{Tenant: "t_abc123", Namespace: "ns1", Name: "sub1", Topic: "orders", Mode: "ordered", MaxConcurrency: 9,
+		FunctionRef: api.ScheduleRef{Function: "fn1", Alias: "prod"}}
+	if err := s.runOneSubscription(context.Background(), binding); err != nil {
+		t.Fatal(err)
+	}
+	if len(consumed) != 1 || consumed[0] != "t_abc123/orders" {
+		t.Fatalf("consumed %v", consumed)
+	}
+	if len(published) != 3 || published[0].Tenant != "t_abc123" ||
+		published[0].RequestID != published[1].RequestID || published[0].ActivationID != published[1].ActivationID ||
+		published[0].RequestID == published[2].RequestID {
+		t.Fatalf("published %+v", published)
+	}
+	binding.Filter = "not a filter"
+	if err := s.runOneSubscription(context.Background(), binding); err != nil || len(consumed) != 1 {
+		t.Fatalf("an invalid stored filter must be skipped: %v", err)
 	}
 }

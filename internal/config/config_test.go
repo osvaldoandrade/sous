@@ -29,21 +29,17 @@ kvrocks:
   auth:
     mode: none
     password: ""
-codeq:
-  brokers: ["codeq:9092"]
-  topics:
-    invoke: cs.invoke
-    results: cs.results
-    dlq_invoke: cs.dlq.invoke
-    dlq_results: cs.dlq.results
 tikti:
   introspection_url: https://tikti.example.com/introspect
   cache_ttl_seconds: 60
 plugins:
   authn:
     tikti:
-      issuer_url: https://tikti.example.com
+      issuer_url: https://tikti.example.com/
       audience: sous
+  messaging:
+    codeq:
+      base_url: http://codeq:8080
 cs_control:
   http:
     addr: :8080
@@ -94,6 +90,7 @@ cs_cadence_poller:
 	}
 	t.Setenv("CS_KVROCKS_ADDR", "127.0.0.1:6666")
 	t.Setenv("CS_TIKTI_API_KEY", "tikti_api_key_env")
+	t.Setenv("CS_CODEQ_CREDENTIAL", "tk_env")
 
 	cfg, err := Load(path)
 	if err != nil {
@@ -104,6 +101,11 @@ cs_cadence_poller:
 	}
 	if cfg.Plugins.Persistence.KVRocks.Addr != "127.0.0.1:6666" {
 		t.Fatalf("plugin env override did not apply, got %q", cfg.Plugins.Persistence.KVRocks.Addr)
+	}
+	// The platform topics and Tikti's token endpoint have defaults.
+	q := cfg.Plugins.Messaging.CodeQ
+	if q.TokenURL != "https://tikti.example.com/v1/oauth2/token" || q.Topics.Invoke != "cs.invoke" || q.Topics.DLQInvoke != "cs.dlq.invoke" {
+		t.Fatalf("codeQ defaults = %q %+v", q.TokenURL, q.Topics)
 	}
 	if cfg.Plugins.AuthN.Driver != "tikti" {
 		t.Fatalf("expected authn driver tikti, got %q", cfg.Plugins.AuthN.Driver)
@@ -137,12 +139,8 @@ plugins:
   messaging:
     driver: codeq
     codeq:
-      brokers: ["codeq:9092"]
-      topics:
-        invoke: cs.invoke
-        results: cs.results
-        dlq_invoke: cs.dlq.invoke
-        dlq_results: cs.dlq.results
+      base_url: http://codeq:8080
+      credential_file: /run/secrets/codeq
 cs_control:
   http:
     addr: :8080
@@ -195,7 +193,18 @@ cs_cadence_poller:
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if cfg.Tikti.IntrospectionURL == "" || cfg.KVRocks.Addr == "" || len(cfg.CodeQ.Brokers) == 0 {
+	if cfg.Tikti.IntrospectionURL == "" || cfg.KVRocks.Addr == "" {
 		t.Fatal("expected legacy fields to be hydrated from plugin config")
+	}
+}
+
+// The file a new user copies must be accepted as it is.
+func TestExampleConfigIsValid(t *testing.T) {
+	cfg, err := Load(filepath.Join("..", "..", "config.example.yaml"))
+	if err != nil {
+		t.Fatalf("config.example.yaml: %v", err)
+	}
+	if cfg.Plugins.Messaging.CodeQ.TokenURL != "http://127.0.0.1:18081/v1/oauth2/token" {
+		t.Fatalf("token URL = %q", cfg.Plugins.Messaging.CodeQ.TokenURL)
 	}
 }

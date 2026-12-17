@@ -63,16 +63,14 @@ func (s *StdoutJSONSink) Emit(_ context.Context, event Event) error {
 func (s *StdoutJSONSink) Name() string { return "stdout" }
 func (s *StdoutJSONSink) Close() error { return nil }
 
-// CodeQPublisher is the narrow contract CodeQSink consumes. It mirrors
-// the messaging.Provider.Publish signature so the existing codeQ
-// driver plugs in directly without an adapter.
+// CodeQPublisher is the part of messaging.Provider that CodeQSink uses.
 type CodeQPublisher interface {
-	Publish(ctx context.Context, topic, tenant, typ string, body any) error
+	PublishPlatform(ctx context.Context, topic, tenant, typ string, body any) error
 }
 
-// CodeQSink fan-outs audit events through a codeQ topic. The topic is
-// computed per-tenant (cs.audit.{tenant}) so consumers can subscribe
-// without reading other tenants' lines.
+// CodeQSink puts audit events on the installation's own codeQ queues, one
+// topic per tenant (cs.audit.{tenant}). Only holders of the installation's
+// codeQ credential can read them.
 type CodeQSink struct {
 	pub         CodeQPublisher
 	topicPrefix string
@@ -93,7 +91,7 @@ func (c *CodeQSink) Emit(ctx context.Context, event Event) error {
 		return errors.New("audit codeq sink: publisher is nil")
 	}
 	topic := c.topicPrefix + "." + event.Tenant
-	return c.pub.Publish(ctx, topic, event.Tenant, "AuditEvent", event)
+	return c.pub.PublishPlatform(ctx, topic, event.Tenant, "AuditEvent", event)
 }
 
 func (c *CodeQSink) Name() string { return "codeq" }

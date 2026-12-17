@@ -23,19 +23,6 @@ type Config struct {
 		} `yaml:"auth"`
 	} `yaml:"kvrocks"`
 
-	CodeQ struct {
-		BaseURL       string   `yaml:"base_url"`
-		ProducerToken string   `yaml:"producer_token"`
-		WorkerToken   string   `yaml:"worker_token"`
-		Brokers       []string `yaml:"brokers"`
-		Topics        struct {
-			Invoke    string `yaml:"invoke"`
-			Results   string `yaml:"results"`
-			DLQInvoke string `yaml:"dlq_invoke"`
-			DLQResult string `yaml:"dlq_results"`
-		} `yaml:"topics"`
-	} `yaml:"codeq"`
-
 	Tikti struct {
 		IntrospectionURL string `yaml:"introspection_url"`
 		CacheTTLSeconds  int    `yaml:"cache_ttl_seconds"`
@@ -77,15 +64,19 @@ type Config struct {
 		Messaging struct {
 			Driver string `yaml:"driver"`
 			CodeQ  struct {
-				BaseURL       string   `yaml:"base_url"`
-				ProducerToken string   `yaml:"producer_token"`
-				WorkerToken   string   `yaml:"worker_token"`
-				Brokers       []string `yaml:"brokers"`
-				Topics        struct {
+				BaseURL string `yaml:"base_url"`
+				// TokenURL is Tikti's OAuth 2.0 token endpoint, where API
+				// keys are exchanged for the access tokens codeQ accepts.
+				// It defaults to <plugins.authn.tikti.issuer_url>/v1/oauth2/token.
+				TokenURL string `yaml:"token_url"`
+				// Credential is a Tikti API key of the tenant reserved for
+				// this installation's own queues. CredentialFile reads it
+				// from a file instead.
+				Credential     string `yaml:"credential"`
+				CredentialFile string `yaml:"credential_file"`
+				Topics         struct {
 					Invoke    string `yaml:"invoke"`
-					Results   string `yaml:"results"`
 					DLQInvoke string `yaml:"dlq_invoke"`
-					DLQResult string `yaml:"dlq_results"`
 				} `yaml:"topics"`
 			} `yaml:"codeq"`
 		} `yaml:"messaging"`
@@ -256,29 +247,11 @@ func overrideEnv(cfg *Config) {
 		cfg.KVRocks.Auth.Password = v
 		cfg.Plugins.Persistence.KVRocks.Auth.Password = v
 	}
-	if v := os.Getenv("CS_CODEQ_BROKERS"); v != "" {
-		parts := strings.Split(v, ",")
-		cfg.CodeQ.Brokers = cfg.CodeQ.Brokers[:0]
-		cfg.Plugins.Messaging.CodeQ.Brokers = cfg.Plugins.Messaging.CodeQ.Brokers[:0]
-		for _, p := range parts {
-			trimmed := strings.TrimSpace(p)
-			if trimmed != "" {
-				cfg.CodeQ.Brokers = append(cfg.CodeQ.Brokers, trimmed)
-				cfg.Plugins.Messaging.CodeQ.Brokers = append(cfg.Plugins.Messaging.CodeQ.Brokers, trimmed)
-			}
-		}
-	}
 	if v := os.Getenv("CS_CODEQ_BASE_URL"); v != "" {
-		cfg.CodeQ.BaseURL = v
 		cfg.Plugins.Messaging.CodeQ.BaseURL = v
 	}
-	if v := os.Getenv("CS_CODEQ_PRODUCER_TOKEN"); v != "" {
-		cfg.CodeQ.ProducerToken = v
-		cfg.Plugins.Messaging.CodeQ.ProducerToken = v
-	}
-	if v := os.Getenv("CS_CODEQ_WORKER_TOKEN"); v != "" {
-		cfg.CodeQ.WorkerToken = v
-		cfg.Plugins.Messaging.CodeQ.WorkerToken = v
+	if v := os.Getenv("CS_CODEQ_CREDENTIAL"); v != "" {
+		cfg.Plugins.Messaging.CodeQ.Credential = v
 	}
 	if v := os.Getenv("CS_TIKTI_INTROSPECTION_URL"); v != "" {
 		cfg.Tikti.IntrospectionURL = v
@@ -342,33 +315,15 @@ func syncPluginConfig(cfg *Config) {
 		cfg.Plugins.Persistence.KVRocks.Auth.Password = cfg.KVRocks.Auth.Password
 	}
 
-	if len(cfg.Plugins.Messaging.CodeQ.Brokers) == 0 {
-		cfg.Plugins.Messaging.CodeQ.Brokers = append(cfg.Plugins.Messaging.CodeQ.Brokers, cfg.CodeQ.Brokers...)
+	codeq := &cfg.Plugins.Messaging.CodeQ
+	if codeq.TokenURL == "" && cfg.Plugins.AuthN.Tikti.IssuerURL != "" {
+		codeq.TokenURL = strings.TrimRight(cfg.Plugins.AuthN.Tikti.IssuerURL, "/") + "/v1/oauth2/token"
 	}
-	if cfg.Plugins.Messaging.CodeQ.BaseURL == "" {
-		cfg.Plugins.Messaging.CodeQ.BaseURL = cfg.CodeQ.BaseURL
+	if codeq.Topics.Invoke == "" {
+		codeq.Topics.Invoke = "cs.invoke"
 	}
-	if cfg.Plugins.Messaging.CodeQ.ProducerToken == "" {
-		cfg.Plugins.Messaging.CodeQ.ProducerToken = cfg.CodeQ.ProducerToken
-	}
-	if cfg.Plugins.Messaging.CodeQ.WorkerToken == "" {
-		cfg.Plugins.Messaging.CodeQ.WorkerToken = cfg.CodeQ.WorkerToken
-	}
-	// Dev-friendly default when codeQ accepts producer token as worker.
-	if cfg.Plugins.Messaging.CodeQ.WorkerToken == "" {
-		cfg.Plugins.Messaging.CodeQ.WorkerToken = cfg.Plugins.Messaging.CodeQ.ProducerToken
-	}
-	if cfg.Plugins.Messaging.CodeQ.Topics.Invoke == "" {
-		cfg.Plugins.Messaging.CodeQ.Topics.Invoke = cfg.CodeQ.Topics.Invoke
-	}
-	if cfg.Plugins.Messaging.CodeQ.Topics.Results == "" {
-		cfg.Plugins.Messaging.CodeQ.Topics.Results = cfg.CodeQ.Topics.Results
-	}
-	if cfg.Plugins.Messaging.CodeQ.Topics.DLQInvoke == "" {
-		cfg.Plugins.Messaging.CodeQ.Topics.DLQInvoke = cfg.CodeQ.Topics.DLQInvoke
-	}
-	if cfg.Plugins.Messaging.CodeQ.Topics.DLQResult == "" {
-		cfg.Plugins.Messaging.CodeQ.Topics.DLQResult = cfg.CodeQ.Topics.DLQResult
+	if codeq.Topics.DLQInvoke == "" {
+		codeq.Topics.DLQInvoke = "cs.dlq.invoke"
 	}
 
 	// Keep legacy fields hydrated for transitional compatibility.
@@ -389,30 +344,6 @@ func syncPluginConfig(cfg *Config) {
 	}
 	if cfg.KVRocks.Auth.Password == "" {
 		cfg.KVRocks.Auth.Password = cfg.Plugins.Persistence.KVRocks.Auth.Password
-	}
-	if len(cfg.CodeQ.Brokers) == 0 {
-		cfg.CodeQ.Brokers = append(cfg.CodeQ.Brokers, cfg.Plugins.Messaging.CodeQ.Brokers...)
-	}
-	if cfg.CodeQ.BaseURL == "" {
-		cfg.CodeQ.BaseURL = cfg.Plugins.Messaging.CodeQ.BaseURL
-	}
-	if cfg.CodeQ.ProducerToken == "" {
-		cfg.CodeQ.ProducerToken = cfg.Plugins.Messaging.CodeQ.ProducerToken
-	}
-	if cfg.CodeQ.WorkerToken == "" {
-		cfg.CodeQ.WorkerToken = cfg.Plugins.Messaging.CodeQ.WorkerToken
-	}
-	if cfg.CodeQ.Topics.Invoke == "" {
-		cfg.CodeQ.Topics.Invoke = cfg.Plugins.Messaging.CodeQ.Topics.Invoke
-	}
-	if cfg.CodeQ.Topics.Results == "" {
-		cfg.CodeQ.Topics.Results = cfg.Plugins.Messaging.CodeQ.Topics.Results
-	}
-	if cfg.CodeQ.Topics.DLQInvoke == "" {
-		cfg.CodeQ.Topics.DLQInvoke = cfg.Plugins.Messaging.CodeQ.Topics.DLQInvoke
-	}
-	if cfg.CodeQ.Topics.DLQResult == "" {
-		cfg.CodeQ.Topics.DLQResult = cfg.Plugins.Messaging.CodeQ.Topics.DLQResult
 	}
 }
 
@@ -457,14 +388,16 @@ func (c Config) Validate() error {
 
 	switch c.Plugins.Messaging.Driver {
 	case "codeq":
-		if strings.TrimSpace(c.Plugins.Messaging.CodeQ.BaseURL) == "" && len(c.Plugins.Messaging.CodeQ.Brokers) == 0 {
-			return errors.New("plugins.messaging.codeq.base_url or plugins.messaging.codeq.brokers is required")
+		// Sous never starts without a queue behind it.
+		codeq := c.Plugins.Messaging.CodeQ
+		if strings.TrimSpace(codeq.BaseURL) == "" {
+			return errors.New("plugins.messaging.codeq.base_url is required")
 		}
-		if strings.TrimSpace(c.Plugins.Messaging.CodeQ.BaseURL) != "" && strings.TrimSpace(c.Plugins.Messaging.CodeQ.ProducerToken) == "" {
-			return errors.New("plugins.messaging.codeq.producer_token is required when plugins.messaging.codeq.base_url is set")
+		if strings.TrimSpace(codeq.TokenURL) == "" {
+			return errors.New("plugins.messaging.codeq.token_url is required")
 		}
-		if c.Plugins.Messaging.CodeQ.Topics.Invoke == "" || c.Plugins.Messaging.CodeQ.Topics.Results == "" {
-			return errors.New("plugins.messaging.codeq.topics.invoke and results are required")
+		if strings.TrimSpace(codeq.Credential) == "" && strings.TrimSpace(codeq.CredentialFile) == "" {
+			return errors.New("plugins.messaging.codeq.credential or credential_file is required: a Tikti API key of the tenant reserved for this installation")
 		}
 	default:
 		return fmt.Errorf("unsupported messaging plugin driver: %s", c.Plugins.Messaging.Driver)

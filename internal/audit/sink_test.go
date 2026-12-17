@@ -48,7 +48,7 @@ type fakePublisher struct {
 	err error
 }
 
-func (f *fakePublisher) Publish(_ context.Context, topic, tenant, typ string, body any) error {
+func (f *fakePublisher) PublishPlatform(_ context.Context, topic, tenant, typ string, body any) error {
 	f.calls = append(f.calls, struct {
 		Topic  string
 		Tenant string

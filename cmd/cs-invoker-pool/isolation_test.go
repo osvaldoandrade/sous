@@ -123,14 +123,14 @@ func TestFunctionCannotPublishToPlatformTopics(t *testing.T) {
 	}
 	cfg := config.Config{}
 	cfg.Plugins.Messaging.CodeQ.Topics.Invoke = "platform.invoke"
-	cfg.Plugins.Messaging.CodeQ.Topics.Results = "platform.results"
+	cfg.Plugins.Messaging.CodeQ.Topics.DLQInvoke = "platform.dlq"
 	pub := newRuntimePublisher(broker, cfg)
 
 	manifest := isolationManifest(``, ``, `"*"`)
 	r := runtime.NewRunner(runtime.NewMemoryKV(), pub, 256*1024, 64*1024, 1024*1024)
 	// "cs.invoke" is refused by the reserved namespace; "platform.invoke"
 	// is refused because this deployment renamed its invoke topic to it.
-	for _, topic := range []string{"cs.invoke", "cs.results", "platform.invoke", "platform.results"} {
+	for _, topic := range []string{"cs.invoke", "cs.audit.t_aaaaaa", "platform.invoke", "platform.dlq"} {
 		script := `export default async function(){
   cs.codeq.publish("` + topic + `", {
     activation_id: "forged-1", request_id: "req_forged", tenant: "t_aaaaaa", namespace: "default",

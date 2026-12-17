@@ -6,7 +6,7 @@ Every binary, library, schema, deployment artifact, and roadmap document sits in
 The single-module layout keeps imports flat, refactors atomic, and the build graph small enough to fit in one `go build ./...` invocation.
 
 The repository follows a deliberately narrow shape.
-The top level holds the `go.mod` / `go.sum` pair, a `Makefile` that pins the canonical build, test, and lint targets, a `docker-compose.yml` for local stacks, an `install.sh` script for one-shot CLI installs, and an `index.html` redirect for the project landing page.
+The top level holds the `go.mod` / `go.sum` pair, a `Makefile` that pins the canonical build, test, and lint targets, a `docker-compose.yml` for the local KVRocks, an `install.sh` script for one-shot CLI installs, and an `index.html` redirect for the project landing page.
 Every other concern — binaries, internal packages, schemas, deployment manifests, product planning, integration tests, and the npm wrapper — sits under a dedicated top-level directory.
 New contributors who learn this map can usually predict where a given change belongs before they open an editor.
 
@@ -102,8 +102,8 @@ Each subdirectory groups a single concern.
   Sous treats KVRocks as the canonical control-plane store.
   See [Storage: KVRocks](Storage-KVRocks).
 
-- **`internal/plugins/messaging`** hosts the codeQ-backed message bus and the queue interface.
-  Triggers, dispatch, and activation streaming all flow through it.
+- **`internal/plugins/messaging`** holds the queue interface, and `messaging/codeq` under it the codeQ driver: the HTTP client, the Tikti token source and the provider.
+  Triggers, dispatch, results and audit events all flow through it.
 
 - **`internal/plugins/secrets`** ships an in-memory implementation for tests and a Vault adapter for production.
   The secrets resolver is invoked from the invoker pool before the runtime starts.
@@ -128,7 +128,7 @@ Other packages under `internal/` follow the same one-concern rule.
 `internal/idempotency` carries the dedup machinery.
 `internal/limits` holds the per-tenant rate-limit and inflight-semaphore primitives.
 `internal/sbom` writes CycloneDX 1.5 documents.
-`internal/codeq` implements the codeQ protocol.
+`internal/codeq` holds the filter and the dispatch loop of codeQ subscriptions.
 `internal/cli` hosts CLI shared types.
 `internal/config` parses the YAML configuration.
 `internal/errors` defines the typed `CSError` and the canonical code table.
@@ -143,7 +143,7 @@ Today it holds three files.
 
 `cs.function.script.v1.json` is the bundle script envelope.
 `cs.invoke.v1.json` is the invocation request envelope.
-`cs.results.v1.json` is the activation result envelope.
+`cs.results.v1.json` is the activation result.
 
 The schemas are referenced by integration tests and by the schema-rendering page.
 See [Schemas](Schemas) for the rendered view.
@@ -181,6 +181,9 @@ The suite runs only under `-tags=integration`, so the default `go test ./...` st
 The current corpus is `simple-echo.json`, `kv-roundtrip.json`, `log-emission.json`, `capability-denied.json`, and `timeout.json`.
 Every registered runtime is exercised against every fixture by `make test-parity`.
 See [Testing](Testing) for the fixture format.
+
+`test/stack` holds the tests that need the real Tikti and codeQ.
+They run under `-tags stack` through `make test-stack`, against the services that `make stack-up` builds and starts with `hack/stack/stack.sh`.
 
 ## `npm/cs/` — npm wrapper
 

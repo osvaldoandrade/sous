@@ -14,7 +14,7 @@ Sous is designed against the following adversaries, ordered by how often they ap
 
 **Supply-chain forgery.** An attacker who compromised a tenant's deploy pipeline pushes a tampered bundle. The bundle SHA matches what the publisher uploaded, but the bundle did not originate from the tenant. Mitigation: Ed25519 publish-time signatures pinned to the tenant's active public key, plus invoke-time re-verification.
 
-**Denial of service.** A tenant — or a single misbehaving function — saturates the gateway, the invoker pool, the codeQ broker, or KVRocks. Mitigation: per-tenant rate limits at the gateway, per-tenant inflight semaphore at the invoker, body/header/query caps, max-log-bytes truncation, retry budgets, and DLQ overflow.
+**Denial of service.** A tenant — or a single misbehaving function — saturates the gateway, the invoker pool, codeQ, or KVRocks. Mitigation: per-tenant rate limits at the gateway, per-tenant inflight semaphore at the invoker, body/header/query caps, max-log-bytes truncation, retry budgets, and DLQ overflow.
 
 **Side channels.** A tenant attempts to infer another tenant's behaviour by observing shared metric labels, shared log streams, or shared timing on common infrastructure. Mitigation: per-tenant labelling on every metric and log line; activation records always stored under the tenant's KVRocks key prefix.
 
@@ -122,7 +122,7 @@ The injection contract guarantees:
 
 - Secret material never lands in the bundle. The publisher only stores names.
 - Secret material never lands in KVRocks. The persistence plugin is bypassed entirely; the invoker resolves through the provider and stamps the values onto the runtime context via `runtime.WithEnv`.
-- Secret material never lands in `cs.results` or DLQ envelopes.
+- Secret material never lands in invocation results or DLQ envelopes.
 - The runtime never appends secret material to activation logs.
 - `cs.env.list()` returns the declared names only; values do not appear in the output.
 
@@ -144,7 +144,7 @@ The end-to-end mechanics — canonical-payload format, key rotation endpoints, S
 
 The audit stream is configured through `plugins.audit`. Three sinks ship in tree: `stdout`, `codeq`, and HMAC-signed `webhook`. Sink failures do not roll back the mutation; the recorder logs a `SinkLag` warning through the structured logger.
 
-A per-tenant ring buffer in KVRocks (`plugins.audit.history_limit` entries, TTL tracks `cs_control.limits.activation_ttl_seconds`) backs the replay endpoint `GET /v1/tenants/{tenant}/audit?since=&actor=&action=&limit=`. The endpoint enforces `cs:audit:read` and rejects cross-tenant requests at the authorize() layer. For long-term retention, operators subscribe to the configured codeq topic or forward the webhook to their SIEM. The event schema and the long-retention plan live in [ledgerDB Audit](Enabled-Services-ledgerDB-Audit).
+A per-tenant ring buffer in KVRocks (`plugins.audit.history_limit` entries, TTL tracks `cs_control.limits.activation_ttl_seconds`) backs the replay endpoint `GET /v1/tenants/{tenant}/audit?since=&actor=&action=&limit=`. The endpoint enforces `cs:audit:read` and rejects cross-tenant requests at the authorize() layer. For long-term retention, operators consume the configured codeq topic or forward the webhook to their SIEM. The event schema and the long-retention plan live in [ledgerDB Audit](Enabled-Services-ledgerDB-Audit).
 
 ## Pre-deploy security checklist
 
@@ -162,7 +162,7 @@ The list below is the final gate operators run before opening a cluster to produ
 ### 2. Capability enforcement
 
 - [ ] `cs.kv.*` validates key prefixes and the allowed operation set.
-- [ ] `cs.codeq.publish` validates topic prefixes.
+- [ ] `cs.codeq.publish` validates topic prefixes and refuses every topic that starts with `cs.`.
 - [ ] `cs.http.fetch` validates the manifest `http.allowHosts` list.
 - [ ] `cs.http.fetch` applies the per-tenant EgressPolicy after the manifest check.
 - [ ] `cs.http.fetch` applies the private-IP block after the EgressPolicy check.
@@ -172,16 +172,18 @@ The list below is the final gate operators run before opening a cluster to produ
 
 - [ ] `cs-http-gateway` is the only public ingress.
 - [ ] `cs-control` is reachable only from tenant tooling networks (CLI, CI/CD).
-- [ ] Invokers reach KVRocks and codeQ only; a NetworkPolicy denies every other egress.
-- [ ] Pollers reach `code-flow` (Cadence), KVRocks, codeQ only.
-- [ ] Vault is reachable only from `cs-invoker-pool`.
+- [ ] Invokers reach KVRocks, codeQ, Tikti and Vault, plus the hosts functions may call; a NetworkPolicy denies every other egress.
+- [ ] Pollers reach `code-flow` (Cadence), KVRocks, codeQ and Tikti only.
+- [ ] Vault is reachable only from `cs-invoker-pool` and `cs-control`.
 - [ ] The metrics endpoints (`/metrics`) are reachable only from the monitoring namespace.
 
 ### 4. Token and role controls
 
 - [ ] All external requests require a Tikti token.
 - [ ] Service principals exist for every internal component (`cs-control`, `cs-http-gateway`, `cs-invoker-pool`, `cs-scheduler`, `cs-cadence-poller`).
-- [ ] Service-principal tokens rotate through the Kubernetes Secret driving `plugins.authn.tikti.api_key` and the codeQ producer/worker tokens.
+- [ ] The codeQ tenant reserved for the installation has no other members: whoever can write to `cs.invoke` can run any function of any tenant.
+- [ ] The installation's codeQ credential comes from a Kubernetes Secret (`CS_CODEQ_CREDENTIAL`) and is rotated before it expires.
+- [ ] Each tenant's codeQ credential is stored only in that tenant's secret `codeq/credential`.
 - [ ] Vault auth tokens are sourced from the `VAULT_TOKEN` environment variable, not from the YAML.
 - [ ] The Tikti introspection cache TTL is bounded (`plugins.authn.tikti.cache_ttl_seconds <= 300`).
 
@@ -219,7 +221,7 @@ The list below is the final gate operators run before opening a cluster to produ
 - [ ] Metrics expose error rate, queue lag, inflight, and retry/DLQ counters.
 - [ ] Logs include `request_id` and `activation_id` for correlation.
 - [ ] Traces propagate `traceparent` end-to-end.
-- [ ] Audit events are routed to a long-retention sink (codeq topic or SIEM webhook) — not just stdout.
+- [ ] Audit events are routed to a long-retention sink (a SIEM webhook, or the codeq topic with a consumer that stores the events) — not just stdout.
 - [ ] Audit events carry actor `sub`, action, resource, and outcome.
 - [ ] Burn-rate alerts from `deploy/observability/alerts.rules.yaml` are loaded into Prometheus.
 - [ ] Each alert's `runbook_url` annotation points at an operator-owned runbook.

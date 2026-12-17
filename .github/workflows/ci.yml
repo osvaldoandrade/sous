@@ -46,6 +46,28 @@ jobs:
           go build ./cmd/cs-cadence-poller
           go build ./cmd/cs-cli
 
+  # The tests that run against the real Tikti and codeQ, built from the
+  # releases pinned in hack/stack/versions.env.
+  stack:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Install Redis
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y redis-server
+          sudo systemctl stop redis-server
+      - name: Start the stack
+        run: make stack-up
+      - name: Test against the stack
+        run: make test-stack
+      - name: Service logs
+        if: failure()
+        run: tail -n 100 .stack/run/*.log
+
   govulncheck:
     runs-on: ubuntu-latest
     steps:

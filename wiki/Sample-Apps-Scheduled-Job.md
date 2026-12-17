@@ -184,7 +184,7 @@ counters and ledgerDB audit events.
 The sequence diagram below shows one tick: the scheduler decides a tick is
 due, publishes the `InvocationRequest`, the invoker spawns a `python3`
 child, the child performs the outbound HTTP call through the host's fetch
-shim, the result lands back on codeQ, and the scheduler clears the in-flight
+shim, and the invoker answers the codeQ task and clears the in-flight
 marker so the next tick can be considered. The schedule itself is the only
 trigger; nothing outside the cluster needs to call the function for a tick
 to fire.
@@ -196,6 +196,7 @@ sequenceDiagram
   participant I as cs-invoker-pool
   participant P as python3 child
   participant E as External API
+  participant K as KVRocks
 
   S->>S: next_tick_ms <= now_ms
   S->>Q: Publish InvocationRequest
@@ -204,8 +205,8 @@ sequenceDiagram
   P->>E: GET /internal/state
   E-->>P: 200 + JSON
   P-->>I: stdout = FunctionResponse
-  I->>Q: Publish InvocationResult
-  Q-->>S: Clear inflight marker
+  I->>Q: Answer the task (InvocationResult)
+  I->>K: Clear inflight marker
 ```
 
 The reconciliation pattern shown here is the canonical case for the

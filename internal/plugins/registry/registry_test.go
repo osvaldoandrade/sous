@@ -17,9 +17,10 @@ func TestNewProvidersFromRegisteredDrivers(t *testing.T) {
 	cfg.Plugins.Persistence.Driver = "kvrocks"
 	cfg.Plugins.Persistence.KVRocks.Addr = "localhost:6666"
 	cfg.Plugins.Messaging.Driver = "codeq"
-	cfg.Plugins.Messaging.CodeQ.Brokers = []string{"localhost:9092"}
+	cfg.Plugins.Messaging.CodeQ.BaseURL = "http://localhost:8080"
+	cfg.Plugins.Messaging.CodeQ.TokenURL = "http://tikti.example.com/v1/oauth2/token"
+	cfg.Plugins.Messaging.CodeQ.Credential = "tk_test"
 	cfg.Plugins.Messaging.CodeQ.Topics.Invoke = "cs.invoke"
-	cfg.Plugins.Messaging.CodeQ.Topics.Results = "cs.results"
 	cfg.Plugins.Secrets.Driver = "memory"
 
 	authnProvider, err := registry.NewAuthN(cfg)

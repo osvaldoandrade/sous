@@ -215,8 +215,8 @@ sequenceDiagram
   Q->>I: Deliver InvocationRequest
   I->>API: POST /v1/labels
   API-->>I: 200 + label JSON
-  I->>Q: Publish InvocationResult
-  Q-->>P: Deliver InvocationResult
+  I->>Q: Answer the task (InvocationResult)
+  Q-->>P: InvocationResult
   P->>C: RespondActivityTaskCompleted(taskToken, payload)
   C-->>W: ActivityTaskCompleted event
 ```

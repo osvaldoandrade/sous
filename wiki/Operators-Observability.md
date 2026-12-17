@@ -66,7 +66,7 @@ The metric inventory below is the contract honoured by the dashboards and alert 
 `cs-scheduler` emits:
 
 - `cs_scheduler_ticks_total{tenant,namespace,schedule}` — counter of schedule fires. Drives the per-schedule rate panels.
-- `cs_scheduler_publish_errors_total` — counter of schedule fires that failed to publish to codeQ. A non-zero rate paired with `cs_invoker_queue_lag_ms` growth indicates a broker or persistence issue.
+- `cs_scheduler_publish_errors_total` — counter of schedule fires that failed to publish to codeQ. A non-zero rate paired with `cs_invoker_queue_lag_ms` growth indicates a codeQ or persistence issue.
 
 ### Cadence poller
 

@@ -1,6 +1,6 @@
 # Operators: Architecture
 
-Sous is a function-execution platform built as a two-plane system. The control plane (cs-control) owns lifecycle state and policy. The data plane is composed of three ingress services (cs-http-gateway, cs-scheduler, cs-cadence-poller) and an execution fabric (cs-invoker-pool). A Kafka-compatible queue named codeQ sits between ingress and execution, decoupling the two so they can scale, fail, and be operated independently.
+Sous is a function-execution platform built as a two-plane system. The control plane (cs-control) owns lifecycle state and policy. The data plane is composed of three ingress services (cs-http-gateway, cs-scheduler, cs-cadence-poller) and an execution fabric (cs-invoker-pool). A task queue named codeQ sits between ingress and execution, decoupling the two so they can scale, fail, and be operated independently.
 
 The two planes have different reliability budgets. The control plane must be strongly validated and consistent — every mutation goes through a single authoritative service that writes to KVRocks, optionally signs an audit event, and only then returns success. The control plane is small, low-throughput, and survives by being correct. The data plane, by contrast, must scale horizontally and tolerate user-code failures without compromising the platform. It runs untrusted code inside a sandbox, persists activations as side effects, and uses the queue as the primary backpressure surface.
 
@@ -10,7 +10,7 @@ Multi-tenancy threads through every layer. URLs encode the tenant, principals ca
 
 ## Component overview
 
-The platform runs five Sous services plus three external dependencies. The Sous services are written in Go and share a single binary lineage from this repository's `cmd/` tree, cited individually below. The external dependencies are KVRocks (the source of truth for all persistent state), codeQ (the Kafka-compatible queue used for asynchronous decoupling), and Tikti (the identity provider that issues bearer tokens). Optional integrations include Cadence (for workflow trigger), Vault (for secret material), and a ledgerDB-compatible sink (for tamper-evident audit). A production deployment runs every Sous service plus KVRocks, codeQ, and Tikti at minimum; Cadence, Vault, and ledgerDB are added per-tenant when the corresponding capability is required.
+The platform runs five Sous services plus three external dependencies. The Sous services are written in Go and share a single binary lineage from this repository's `cmd/` tree, cited individually below. The external dependencies are KVRocks (the source of truth for all persistent state), codeQ (the task queue used for asynchronous decoupling), and Tikti (the identity provider that issues bearer tokens, including the ones Sous uses on codeQ). Optional integrations include Cadence (for workflow trigger), Vault (for secret material), and a ledgerDB-compatible sink (for tamper-evident audit). A production deployment runs every Sous service plus KVRocks, codeQ, and Tikti at minimum; Cadence, Vault, and ledgerDB are added per-tenant when the corresponding capability is required.
 
 Service-to-service traffic flows through three channels. The control plane mutations land in KVRocks directly. The invocation flow uses codeQ as the asynchronous spine. Cross-service identity resolution uses Tikti's introspection endpoint. Sous itself does not run a service mesh; the assumption is that the operator wires NetworkPolicy or equivalent at the cluster boundary. The diagram below shows the major edges; tertiary edges (probes, metrics scrape, Prometheus) are omitted for clarity.
 
@@ -25,10 +25,11 @@ graph TD
   Sched -->|publish cs.invoke| Q
   Cad -->|publish cs.invoke| Q
 
-  Q -->|consume cs.invoke| INV[cs-invoker-pool]
-  INV -->|publish cs.results| Q
-  Q -->|consume cs.results| GW
-  Q -->|consume cs.results| Cad
+  CP <-->|publish cs.invoke, consume subscriptions| Q
+
+  Q -->|lease cs.invoke| INV[cs-invoker-pool]
+  INV -->|answer the task| Q
+  Q -->|result| Cad
 
   CP <-->|RW| KV[(KVRocks)]
   INV <-->|RW| KV
@@ -54,7 +55,7 @@ A useful mental model for the components is that each service owns exactly one I
 - cs-http-gateway owns the HTTP wait-for-result loop (request in, publish, wait, response out).
 - cs-scheduler owns the wall-clock tick loop (tick, evaluate, publish).
 - cs-cadence-poller owns the Cadence long-poll loop (poll, publish or execute, respond).
-- cs-invoker-pool owns the consume-execute-publish loop (consume, execute, persist, publish).
+- cs-invoker-pool owns the lease-execute-answer loop (lease a task, execute, persist, answer it).
 
 The five loops are independent. A misbehaving function tied to a slow third-party API can saturate one invoker replica but cannot impede a long-poll on another binding. A misbehaving schedule that fans out millions of ticks fills `cs.invoke` and pressures the invoker, but the HTTP gateway keeps serving correlated reads at line rate.
 
@@ -78,7 +79,7 @@ The mutation handlers share a common shape, cited at cmd/cs-control/main.go: `au
 
 The publish handler is the most complex of these and deserves a sentence here for the operator. It accepts a draft ID and an optional `X-CS-Signature` header. It loads the draft, recomputes the canonical sha256, verifies the signature against the tenant's active Ed25519 public key (loaded from `cs:tenant:{tenant}:signing-keys`), allocates a monotonic version number via `version_seq`, writes the version metadata and bundle blob atomically through a Lua script, optionally moves an alias, and emits a `function.version.publish` audit event. Cited at cmd/cs-control/lifecycle.go and cmd/cs-control/publish_signature_test.go.
 
-cs-control also hosts the in-process codeQ subscription runner for v0.1 (cmd/cs-control/subscription_runner.go). The runner reconciles a per-tenant subscription map at a fixed refresh interval and tears down per-binding goroutines when subscriptions are deleted. Production deployments may relocate this to a dedicated daemon — the contract is documented in [codeQ Protocol](codeQ-Protocol).
+cs-control also hosts the in-process codeQ subscription runner for v0.1 (cmd/cs-control/subscription_runner.go). The runner reconciles a per-tenant subscription map at a fixed refresh interval and tears down per-binding goroutines when subscriptions are deleted. Each subscription consumes its topic from the tenant's own codeQ queues, with the tenant's credential. Production deployments may relocate this to a dedicated daemon — the contract is documented in [codeQ Topics](Event-Sources-codeQ-Topics).
 
 ## Data plane ingress
 
@@ -94,10 +95,10 @@ Cited at cmd/cs-http-gateway/main.go, `cs-http-gateway` terminates the public HT
 4. Enforces request-size limits (body, headers, query string) and per-tenant/per-function rate limits (cmd/cs-http-gateway/ratelimit_mw.go).
 5. Optionally honors `Idempotency-Key`, mapping repeated identical requests to the same `activation_id` (cmd/cs-http-gateway/idempotency_mw.go).
 6. Maps the HTTP request into an API Gateway v2-shaped event payload, packs it into an `InvocationRequest` envelope, and publishes to codeQ.
-7. Waits up to the function's configured timeout (plus a small slack) for a result correlated by `request_id` to land in KVRocks (or directly via codeQ for some drivers).
+7. Waits up to the function's configured timeout (plus a small slack) for a result correlated by `request_id` to land in KVRocks.
 8. Maps the result back to an HTTP response — status code, headers, body — and writes it to the client.
 
-The gateway is stateless beyond an in-memory idempotency cache and is sized for capacity: N replicas behind a service, fronted by an HPA on CPU and request rate. Each replica holds a long-lived KVRocks connection pool and a codeQ producer/consumer pair. The wait loop is implemented as a polling read of `cs:result:{tenant}:by-req:{request_id}` with a 50 ms ticker, bounded by the function's configured timeout plus 250 ms of slack (cmd/cs-http-gateway/main.go: `waitForResultByRequestID`). When the wait times out, the gateway returns `CS_CODEQ_TIMEOUT` — the activation itself may still complete and land in KVRocks, where it is reachable via the control plane's `GET /activations/{id}` endpoint.
+The gateway is stateless beyond an in-memory idempotency cache and is sized for capacity: N replicas behind a service, fronted by an HPA on CPU and request rate. Each replica holds a long-lived KVRocks connection pool and an HTTP client for codeQ. The wait loop is implemented as a polling read of `cs:req:{tenant}:{request_id}:result` with a 50 ms ticker, bounded by the function's configured timeout plus 250 ms of slack (cmd/cs-http-gateway/main.go: `waitForResultByRequestID`). When the wait times out, the gateway returns `CS_CODEQ_CORRELATION_TIMEOUT` — the activation itself may still complete and land in KVRocks, where it is reachable via the control plane's `GET /activations/{id}` endpoint.
 
 The gateway also serves egress callbacks from user code (cmd/cs-control/egress.go documents the contract). When a function makes an outbound HTTP call through the runtime's egress shim, the shim stamps `X-CS-Parent-Activation` on the outbound request; if the call lands back on the gateway (a function-calling-function pattern), the gateway propagates the parent activation ID into the new `InvocationRequest` so the control plane can later materialize an agent decision tree (cmd/cs-control/activation_tree.go).
 
@@ -125,11 +126,11 @@ Cited at cmd/cs-cadence-poller/main.go, `cs-cadence-poller` is the Cadence integ
 
 cs-cadence-poller scales as N replicas per binding, with the binding's poller count tunable per-tenant. The poller is the only Sous service that holds open long-lived RPC connections to an external workflow engine; this makes its replica-count tuning more nuanced than the other ingress services. Each binding spawns `binding.Pollers.Activity` goroutines per replica, so a binding with 8 pollers and 2 replicas creates 16 concurrent long-polls against Cadence. Cadence's long-poll timeout is typically 60 seconds; under sustained no-work conditions, this is the dominant cost.
 
-The poller also implements a result-consumption loop (`consumeResults` at cmd/cs-cadence-poller/main.go) that subscribes to `cs.results` and looks up the activation ID in its in-process `activation` map. When a result arrives for a known activation, the poller responds to Cadence with `RespondActivityTaskCompleted` or `RespondActivityTaskFailed` and clears the entry. A separate heartbeat-consumption loop (`consumeHeartbeats`) forwards heartbeat events emitted by long-running invokers to Cadence, throttled per binding.
+For each published invocation the poller waits for the answer on codeQ (`awaitResult` at cmd/cs-cadence-poller/main.go). codeQ keeps the answer under the invocation's `request_id`, so there is no result topic to consume. When the answer arrives, the poller responds to Cadence with `RespondActivityTaskCompleted` or `RespondActivityTaskFailed` and clears the entry in its in-process `activation` map. If there is no answer five seconds after the invocation's deadline, the poller fails the activity with reason `timeout`, and Cadence retries it by policy. A separate heartbeat-consumption loop (`consumeHeartbeats`) forwards the heartbeats published on `cs.cadence.heartbeat` to Cadence, throttled per activation.
 
 ## Data plane execution: cs-invoker-pool
 
-Cited at cmd/cs-invoker-pool/main.go, `cs-invoker-pool` is the only service that runs user code. Its loop is simple: consume from codeQ topic `cs.invoke`, execute the function, persist the activation, publish the result. Inside the loop is a large amount of policy.
+Cited at cmd/cs-invoker-pool/main.go, `cs-invoker-pool` is the only service that runs user code. Its loop is simple: lease a task from the codeQ topic `cs.invoke`, execute the function, persist the activation, answer the task. Inside the loop is a large amount of policy.
 
 1. **Validate the envelope**: missing required fields (activation_id, request_id, tenant, namespace, function) route the envelope straight to the DLQ topic `cs.dlq.invoke`.
 2. **Resolve alias to version**: if the request carries only an alias, the invoker reads the alias mapping from KVRocks and stamps the resolved version into the activation metadata.
@@ -140,30 +141,32 @@ Cited at cmd/cs-invoker-pool/main.go, `cs-invoker-pool` is the only service that
 7. **Execute the runtime**: one of cs-js, cs-python, or cs-wasm runs the function inside its sandbox (cmd/cs-invoker-pool/main.go imports `internal/runtime/python` and `internal/runtime/wasm` for adapter registration).
 8. **Truncate oversized fields**: `max_result_bytes`, `max_error_bytes`, and `max_log_bytes` are enforced at the boundary. Overflows set `result_truncated=true`.
 9. **Write terminal activation**: status, duration, error type if any.
-10. **Publish InvocationResult**: to codeQ topic `cs.results`, correlated by `request_id` and `activation_id`. The gateway and the Cadence poller both consume `cs.results`.
+10. **Answer the task**: the `InvocationResult` is stored in KVRocks under its `request_id`, where the gateway and cs-control read it, and submitted to codeQ as the result of the invocation's task, where the Cadence poller waits for it.
 
 The invoker also implements the trigger-level retry policy (cmd/cs-invoker-pool/retry.go), the sampling-aware logger (cmd/cs-invoker-pool/sampling.go), and the egress signature for outbound calls (cmd/cs-invoker-pool/signature.go). It is sized for capacity: N replicas behind an HPA driven by CPU and `cs_invoker_queue_lag_ms`. The HPA's secondary metric is important — CPU alone undercounts pressure when the workload is I/O bound, which much agent-generated code is. Queue lag reflects the actual time-to-execution from the client's perspective and is the correct signal for autoscaling.
 
 Two concurrency layers compose inside the invoker (cmd/cs-invoker-pool/inflight.go and the per-version semaphores in main.go). The per-replica `max_inflight` cap (configured via `cs_invoker_pool.workers.max_inflight`) bounds the total in-flight goroutines on a single replica. The per-version `maxConcurrency` cap (declared in `VersionConfig`) bounds the in-flight count for a single function version on a single replica; this prevents one runaway function from saturating all threads of a replica and starving other tenants. A third layer — per-tenant in-flight (`tenantInflight`) — provides a fairness floor so a single tenant cannot monopolize a replica even when its functions individually have generous version caps.
 
-Idempotency is built into the execution path. Every `InvocationRequest` carries an `activation_id`; if the activation record at `cs:act:{tenant}:{activation_id}:meta` is already terminal, the invoker republishes the stored result rather than re-running user code. This is what makes retries safe — a redelivery of the same request from codeQ (because of broker partition reassignment, gateway timeout, or Cadence redelivery) collapses to a single execution, with the result fanned out to every waiter.
+Idempotency is built into the execution path. Every `InvocationRequest` carries an `activation_id`; if the activation record at `cs:act:{tenant}:{activation_id}:meta` is already terminal, the invoker answers with the stored result rather than re-running user code. This is what makes retries safe — a redelivery of the same request (because an executor died and its lease ran out, or because Cadence delivered the same task again) collapses to a single execution, and every waiter gets the same result.
 
 ## Queue: codeQ
 
-codeQ is the Kafka-compatible queue that sits between ingress and execution. Sous uses four logical topics:
+codeQ is the task queue that sits between ingress and execution. Sous reaches it over HTTP, with access tokens that Tikti issues in exchange for an API key. Sous's own work uses these topics, which live in a codeQ tenant reserved for the installation:
 
-- `cs.invoke` — the canonical invocation channel. Ingress publishes here; the invoker consumes.
-- `cs.results` — the canonical result channel. The invoker publishes here; gateway and poller consume.
-- `cs.dlq.invoke` — the dead-letter topic for malformed or unrunnable invocations.
-- `cs.dlq.results` — the dead-letter topic for malformed results.
+- `cs.invoke`: the canonical invocation channel. Ingress publishes here; the invoker consumes.
+- `cs.dlq.invoke`: the dead-letter topic for malformed invocations and for those whose attempts are used up.
+- `cs.audit.{tenant}`: audit events, when the audit sink is `codeq`.
+- `cs.cadence.heartbeat`: heartbeats for running Cadence activities.
 
-In addition, audit events flow to `cs.audit.{tenant}` when the audit sink is `codeq`, and per-tenant subscriptions can fan messages onto user-defined topics. The topic schema and partitioning strategy are documented in [codeQ Topics](Event-Sources-codeQ-Topics); operational concerns (broker sizing, retention, ACLs) are documented in [codeQ Operations](Enabled-Services-codeQ).
+There is no topic for results. The invoker answers the codeQ task of the invocation. The task ID is the invocation's `request_id`, so publishing is idempotent and any process can wait for the answer.
 
-The decoupling pattern is the entire point. Ingress publishes and either waits (gateway, activity-kind poller) or moves on (scheduler, workflow-kind poller after a decision). The invoker consumes at whatever rate it can sustain. Backpressure manifests as queue depth, which feeds the HPA metric `cs_invoker_queue_lag_ms`. A crashing invocation is isolated to the invoker replica that ran it; the ingress loop keeps long-polling.
+The topics that functions publish to and subscribe to live in each tenant's own codeQ tenant and are reached with that tenant's credential. The messages are documented in [codeQ Topics](Event-Sources-codeQ-Topics); credentials, delivery and capacity are documented in [codeQ](Enabled-Services-codeQ).
 
-codeQ also serves as the audit fan-out for deployments that prefer streaming audit events over webhook delivery. The audit sink driver `codeq` publishes each event to `cs.audit.{tenant}`; downstream consumers (compliance pipelines, ledgerDB ingestors, SIEMs) subscribe at their own pace. The same pattern applies to per-tenant subscriptions: a tenant declares a subscription to an external trigger topic, the in-process subscription runner spawns a consumer goroutine, and incoming messages are converted into `InvocationRequest` envelopes and published to `cs.invoke`. This is the path by which Sous functions can react to user-defined events without any change to the ingress services.
+The decoupling pattern is the entire point. Ingress publishes and either waits (gateway, activity-kind poller) or moves on (scheduler, workflow-kind poller after a decision). The invoker consumes at whatever rate it can sustain. Backpressure manifests as queue depth, which feeds the HPA metric `cs_invoker_queue_lag_ms`. A crashing invocation is isolated to the invoker replica that ran it; the ingress loop keeps long-polling. Each invocation is leased for 60 seconds, and the lease is renewed while the function runs. If the replica dies, the lease runs out and another replica takes the invocation over.
 
-The choice of codeQ — specifically its Kafka-compatible API — is what gives Sous its operational flexibility. Any Kafka-compatible broker (Apache Kafka, Redpanda, Confluent Platform) can stand in for codeQ; the local development setup uses Redpanda for its single-binary deployment story. The platform does not depend on any Kafka-specific feature beyond ordered partitioned topics and consumer-group rebalancing; both are universally supported.
+codeQ also carries audit events for deployments that prefer a queue over webhook delivery. The audit sink driver `codeq` publishes each event to `cs.audit.{tenant}`, where an ingestor that holds the installation's credential consumes it. A message goes to one consumer, so an ingestor that feeds several destinations (compliance pipeline, ledgerDB, SIEM) copies the events itself. Tenant subscriptions work the other way round: a tenant declares a subscription to one of its own topics, the in-process subscription runner consumes it, and incoming messages are converted into `InvocationRequest` envelopes and published to `cs.invoke`. This is the path by which Sous functions can react to user-defined events without any change to the ingress services.
+
+Every service depends on the `messaging.Provider` interface; the driver in `internal/plugins/messaging/codeq` is the only code that speaks codeQ's API. Delivery is at least once. There are no partitions, consumer groups or offsets: any number of replicas lease from the same queue, and changing that number needs nothing in codeQ.
 
 ## Persistence: KVRocks
 
@@ -179,9 +182,9 @@ The key schema follows a strict convention: `cs:{kind}:{tenant}:...`. The `kind`
 
 ## External integrations
 
-Sous integrates with four external systems. None is required for a minimal local deployment, but each is required for production.
+Sous integrates with four external systems besides KVRocks and codeQ. Tikti is always required; the others are needed when the capability they provide is used.
 
-**Tikti** is the identity provider. Sous calls Tikti's introspection endpoint (`internal/plugins/authn/tikti`) for every authenticated request, caches the resulting principal for `cache_ttl_seconds`, and trusts Tikti's tenant claim as the canonical tenant ID. Sous itself holds a service-account API key for the introspection call, which is rotated through normal Tikti procedures.
+**Tikti** is the identity provider. Sous verifies each caller's access token against Tikti's published signing keys (`internal/plugins/authn/tikti`) and trusts its tenant claim as the canonical tenant ID. Tikti also issues the access tokens Sous uses on codeQ, in exchange for the API keys described in [codeQ](Enabled-Services-codeQ).
 
 **Vault** is the secrets backend. Sous resolves `VersionConfig.Secrets` references through `internal/plugins/secrets/vault`, which speaks the KV v2 API using a long-lived token or AppRole credential. The resolved values are exposed to user code via `cs.env.get`. Sous holds the Vault token at boot; rotation is documented in [Operators: Administrative Operations](Operators-Administrative-Operations).
 
@@ -193,7 +196,7 @@ Optional integrations also include OpenTelemetry collectors (Sous emits metrics 
 
 ## Data flow: HTTP sync invocation
 
-The HTTP sync flow is the most common path. A client sends an HTTPS request to `cs-http-gateway`, the gateway publishes an `InvocationRequest` to codeQ, an invoker consumes it, executes the function, publishes the result, and the gateway maps the result to the HTTP response.
+The HTTP sync flow is the most common path. A client sends an HTTPS request to `cs-http-gateway`, the gateway publishes an `InvocationRequest` to codeQ, an invoker leases it, executes the function and stores the result, and the gateway maps the result to the HTTP response.
 
 ```mermaid
 sequenceDiagram
@@ -224,15 +227,16 @@ sequenceDiagram
   I->>K: write ActivationRecord(running)
   I->>I: execute runtime sandbox
   I->>K: write ActivationRecord(terminal) + logs
-  I->>Q: Publish InvocationResult (cs.results)
-  G->>K: WaitForResultByRequestID
+  I->>K: store InvocationResult by request_id
+  I->>Q: Answer the task
+  G->>K: poll the result by request_id
   K-->>G: InvocationResult
   G-->>U: HTTP response
 ```
 
-The contract worth noting is correlation. The gateway stamps a fresh `request_id` on each invocation and uses it as the key to wait on. The invoker stamps the same `request_id` on the result. The gateway and invoker share no other state — they communicate exclusively through codeQ and KVRocks. If the gateway times out before the invoker finishes, the activation completes anyway and lands in KVRocks; the client sees a `CS_CODEQ_TIMEOUT` error but the work was done.
+The contract worth noting is correlation. The gateway stamps a fresh `request_id` on each invocation and uses it as the key to wait on. The invoker stamps the same `request_id` on the result. The gateway and invoker share no other state — they communicate exclusively through codeQ and KVRocks. If the gateway times out before the invoker finishes, the activation completes anyway and lands in KVRocks; the client sees a `CS_CODEQ_CORRELATION_TIMEOUT` error but the work was done.
 
-Idempotency adds a second correlation key. When the client sends `Idempotency-Key`, the gateway derives a stable `activation_id` from `(tenant, function, ref, idempotency_key)` and uses it on every retry. Two identical requests from the client produce two `request_id`s but share an `activation_id`; the invoker's terminal-check at step 6 of its pipeline collapses them to a single execution and republishes the cached result. This pattern protects against client-side retries, network failures between client and gateway, and gateway crashes mid-wait.
+Idempotency adds a second correlation key. When the client sends `Idempotency-Key`, the gateway derives a stable `activation_id` from `(tenant, function, ref, idempotency_key)` and uses it on every retry. Two identical requests from the client produce two `request_id`s but share an `activation_id`; the invoker's check for a terminal activation collapses them to a single execution and answers with the stored result. This pattern protects against client-side retries, network failures between client and gateway, and gateway crashes mid-wait.
 
 Rate limiting is enforced at the gateway boundary before publication. The middleware in cmd/cs-http-gateway/ratelimit_mw.go applies a per-tenant RPS limit (`rate_limits.tenant_rps`) and a per-function RPS limit (`rate_limits.function_rps`). Requests that exceed either limit return `CS_RATE_LIMITED` and never reach codeQ. The rate limiter is replica-local; in a multi-replica deployment, the effective cluster-wide rate is `replicas * configured_rps`. Operators tuning these values should account for replica count.
 
@@ -262,16 +266,16 @@ sequenceDiagram
   I->>K: load bundle / write activation
   I->>I: execute
   I->>K: write terminal activation
-  I->>Q: Publish InvocationResult (cs.results)
+  I->>Q: Answer the task
 ```
 
-The scheduler does not consume `cs.results` — there is no client waiting. The activation is the durable record. The result topic is still populated because consumers of audit/observability pipelines may correlate scheduled invocations to results. Overlap policy is stamped into the trigger envelope and enforced by the invoker, which checks for a still-running activation under the same schedule key before launching a new one.
+The scheduler does not read the result — there is no client waiting. The activation is the durable record. The invoker still answers the codeQ task, which is what takes the invocation off the queue. Overlap policy is stamped into the trigger envelope and enforced by the invoker, which checks for a still-running activation under the same schedule key before launching a new one.
 
-Scheduled invocations differ from HTTP invocations in two other important ways. First, the principal is synthetic — the scheduler stamps `sp:cs-scheduler` as the actor sub, since no human is in the loop. The invoker treats this principal as a service-account with `role:scheduler` and applies the function's `invoke_schedule_roles` allowlist. Second, the `request_id` is derived deterministically from `(schedule_name, tick_seq)` rather than randomly generated; this lets the scheduler safely retry a publication on broker failure without producing a duplicate activation, because the invoker's `activation_id` (also derived from the same tuple) collides on the second attempt and the idempotency check fires.
+Scheduled invocations differ from HTTP invocations in two other important ways. First, the principal is synthetic — the scheduler stamps `sp:cs-scheduler` as the actor sub, since no human is in the loop. The invoker treats this principal as a service-account with `role:scheduler` and applies the function's `invoke_schedule_roles` allowlist. Second, a tick that fails to publish is not repeated later. The codeQ driver retries a publish that failed in transit under the same `request_id`, so it creates no duplicate; if that fails too, the tick is logged and skipped.
 
 ## Data flow: Cadence Activity
 
-Activity invocations look like HTTP invocations from the invoker's perspective — same envelope, same execution loop, same result publication. The difference is on the ingress side: the poller is the consumer-of-record for the result.
+Activity invocations look like HTTP invocations from the invoker's perspective — same envelope, same execution loop, same answer. The difference is on the ingress side: the poller is the consumer-of-record for the result.
 
 ```mermaid
 sequenceDiagram
@@ -283,15 +287,15 @@ sequenceDiagram
 
   P->>C: PollForActivityTask (long-poll)
   C-->>P: ActivityTask (task_token)
-  P->>K: dedup check (task_token hash)
-  K-->>P: not seen
+  P->>P: dedup check (task_token hash)
   P->>P: build InvocationRequest
   P->>Q: Publish InvocationRequest (cs.invoke)
+  P->>Q: Wait for the result of request_id
   Q->>I: Deliver InvocationRequest
   I->>K: load bundle / execute / write activation
-  I->>Q: Publish InvocationResult (cs.results)
-  Q->>P: Deliver InvocationResult
-  P->>K: cache result by task_token
+  I->>Q: Answer the task (InvocationResult)
+  Q-->>P: InvocationResult
+  P->>P: cache result by task_token
   alt success
     P->>C: RespondActivityTaskCompleted
   else failure
@@ -301,7 +305,7 @@ sequenceDiagram
 
 The poller bridges two protocols: Cadence RPC on one side and codeQ on the other. The bridge is durable because Cadence will redeliver any unacked task; the poller's dedup record makes the redelivery a fast cache hit.
 
-The poller's in-process activation map is the operationally important detail here. When the poller publishes an `InvocationRequest`, it stashes a `taskInfo` entry keyed by `activation_id` containing the `task_token`, binding key, and result codec. When the matching `InvocationResult` lands on `cs.results`, the result consumer goroutine looks up the entry, formats the response per the configured codec (JSON by default; protobuf or thrift if configured), and calls `RespondActivityTaskCompleted` or `RespondActivityTaskFailed`. If the poller restarts between publication and result, the in-process map is lost — but the dedup record in KVRocks survives, and on Cadence redelivery the poller short-circuits to the cached completion. This is the durability seam: in-process state survives normal operation; KVRocks state survives restarts.
+The poller's in-process activation map is the operationally important detail here. When the poller publishes an `InvocationRequest`, it stashes a `taskInfo` entry keyed by `activation_id` containing the `task_token`, binding key, and result codec. One goroutine per invocation then waits for the `InvocationResult` on codeQ, looks up the entry, formats the response per the configured codec (JSON by default; `msgpack` or `raw` if configured), and calls `RespondActivityTaskCompleted` or `RespondActivityTaskFailed`. If the poller restarts between publication and result, the map and the dedup record are lost, because both live in memory, and Cadence delivers the activity again after its own timeout. The `activation_id` derives from the task token, so if the same token comes back the invoker answers with the stored result instead of running the function again. This is the durability seam: in-process state survives normal operation; the activation record in KVRocks survives restarts.
 
 ## Data flow: Cadence Workflow (DecisionTask)
 
@@ -362,7 +366,7 @@ sequenceDiagram
 
 The audit recorder also writes the event to a per-tenant ring buffer in KVRocks for tenant-scoped replay through `GET /v1/tenants/{tenant}/audit`. The recorder is fault-tolerant: a sink failure does not roll back the mutation; instead, the recorder records a sink-lag warning and moves on.
 
-Three sink drivers exist out of the box (`internal/audit/sink.go`): stdout (one JSON line per event), codeq (publish to `cs.audit.{tenant}`), and webhook (POST to a configured URL with optional HMAC signing). Operators choose the sink via `plugins.audit.sink` in the config. The stdout sink is the dev default because it requires no external dependency; production deployments typically use webhook (pointing at a ledgerDB ingestor) or codeq (with a separate ingestor subscribed to the audit topic). Switching sinks safely is documented in [Operators: Administrative Operations](Operators-Administrative-Operations).
+Three sink drivers exist out of the box (`internal/audit/sink.go`): stdout (one JSON line per event), codeq (publish to `cs.audit.{tenant}`), and webhook (POST to a configured URL with optional HMAC signing). Operators choose the sink via `plugins.audit.sink` in the config. The stdout sink is the dev default because it requires no external dependency; production deployments typically use webhook (pointing at a ledgerDB ingestor) or codeq (with a separate ingestor that consumes the audit topic with the installation's credential). Switching sinks safely is documented in [Operators: Administrative Operations](Operators-Administrative-Operations).
 
 The recorder's history limit (`plugins.audit.history_limit`, default 1000) bounds the per-tenant ring buffer. Older events fall off the ring and are reachable only through the external sink. This is by design: the ring buffer is for near-line replay during operator debugging; the durable record lives in the configured sink.
 
@@ -373,7 +377,7 @@ Tenancy is enforced at every boundary, redundantly and on purpose.
 - **URL paths**: every authenticated endpoint encodes the tenant as a path parameter. The handler compares the URL tenant against the principal's tenant claim from Tikti and rejects mismatches with `CS_AUTHZ_RESOURCE_MISMATCH`.
 - **Principal checks**: actions are checked against the principal's role set via `authz.CheckAction`. The action namespace (`cs:function:create`, `cs:audit:read`, etc.) is the per-action capability surface.
 - **KVRocks key namespaces**: all keys are prefixed with `cs:{kind}:{tenant}:...`. A client cannot construct a key in another tenant's namespace because the tenant is interpolated by the service, not by the client.
-- **codeQ message envelopes**: every published message carries `tenant` in the envelope. Consumers filter by tenant before acting, and the invoker stamps the tenant onto every activation it writes.
+- **codeQ queues**: codeQ derives the tenant from the caller's token. A tenant's topics are reached only with that tenant's credential and the platform's topics only with the installation's. A message from a tenant's queue takes its tenant from the queue, whatever its body says, and the invoker stamps the tenant onto every activation it writes.
 - **Secret paths**: Vault paths are namespaced as `{base}/{tenant}/...`; the secrets provider never crosses the prefix.
 - **Audit event tenant tagging**: audit events carry `tenant` as a top-level field. The audit replay endpoint enforces the tenant claim against the URL tenant before returning any event.
 
@@ -391,13 +395,13 @@ The two-plane decoupling pays off most clearly in failure scenarios. Each compon
 
 **cs-cadence-poller down**: Cadence stops receiving acknowledgments for in-flight tasks. Cadence redelivers; the poller's dedup-by-task-token cache absorbs redeliveries when the poller returns. Schedules and HTTP invocations unaffected. Recovery: restart.
 
-**cs-invoker-pool down (all replicas)**: ingress queues fill in codeQ. The gateway's wait loops time out and return `CS_CODEQ_TIMEOUT` to clients. Schedules keep publishing (and accumulating in `cs.invoke`). When invokers return, they drain the backlog at line rate. Backpressure manifests as growing `cs_invoker_queue_lag_ms`. Recovery: scale up. No invocations lost; some are delayed past their deadline.
+**cs-invoker-pool down (all replicas)**: ingress queues fill in codeQ. The gateway's wait loops time out and return `CS_CODEQ_CORRELATION_TIMEOUT` to clients. Schedules keep publishing (and accumulating in `cs.invoke`). When invokers return, they drain the backlog at line rate. Backpressure manifests as growing `cs_invoker_queue_lag_ms`. Recovery: scale up. No invocations are lost. Those whose deadline passed while they waited still run, with the timeout in their manifest, but their HTTP caller has already received the 504.
 
-**codeQ down**: ingress fail fast. The gateway returns `CS_CODEQ_UNAVAILABLE`; the scheduler logs and retries on the next tick; the poller skips publishing and lets Cadence redeliver. The invoker stops consuming and idles. Recovery: restore codeQ. The platform resumes from where it left off; no state corruption because KVRocks is unaffected.
+**codeQ down**: ingress fails fast, and every service fails its readiness probe. The gateway returns `CS_CODEQ_UNAVAILABLE`; the scheduler logs the tick and continues with the next one; the poller fails the activity with reason `publish_failed`, which Cadence retries by policy. Consumers keep trying, with pauses of up to ten seconds. Recovery: restore codeQ. The platform resumes from where it left off without a restart; no state corruption because KVRocks is unaffected.
 
-**KVRocks down**: every service fails readiness probes. New invocations fail (gateway cannot resolve alias, invoker cannot load bundle). Cadence tasks accumulate in Cadence's own queue. Recovery: restore KVRocks from snapshot; the platform resumes. This is the single hardest dependency; the [KVRocks](Enabled-Services-KVRocks) page documents the snapshot/restore procedure.
+**KVRocks down**: every service fails readiness probes. New invocations fail (gateway cannot resolve alias, invoker cannot load bundle). An invocation that was already queued goes back to the queue each time an invoker fails to run it, with a growing pause, and codeQ dead-letters it after ten deliveries, about 25 minutes. Cadence tasks accumulate in Cadence's own queue. Recovery: restore KVRocks from snapshot; the platform resumes. This is the single hardest dependency; the [KVRocks](Enabled-Services-KVRocks) page documents the snapshot/restore procedure.
 
-**Tikti down**: authenticated endpoints fail with `CS_AUTHN_*` errors. The per-service introspection cache (60-second default) absorbs short outages. Recovery: restore Tikti; the cache repopulates.
+**Tikti down**: callers' tokens are still accepted, because the signing keys are cached. Sous cannot obtain new access tokens for codeQ, so publishing and consuming stop when the current ones expire, with `CS_IDENTITY_UNAVAILABLE`, and readiness fails with them. Recovery: restore Tikti; no restart is needed.
 
 **Vault down**: invocations that reference secrets fail at activation start with `CS_SECRETS_*`. Invocations that do not reference secrets keep running. Recovery: restore Vault.
 
@@ -405,7 +409,7 @@ The two-plane decoupling pays off most clearly in failure scenarios. Each compon
 
 The pattern is consistent: each failure is local, surfaced through a typed error, and recoverable by restoring the failed component. The state of record is always KVRocks plus codeQ; the services themselves are interchangeable replicas.
 
-Two anti-patterns worth calling out. First, do not run cs-invoker-pool and cs-cadence-poller on the same node when CPU is constrained — the activity poller's long-poll cost is small, but a workflow poller's decision-loop execution shares CPU with invoker workloads in unhelpful ways. Second, do not co-locate KVRocks and codeQ on the same hardware: their durability characteristics differ (KVRocks fsyncs on every Lua-script atomic write; codeQ batches), and a disk-subsystem incident takes down both planes of the platform simultaneously.
+Two anti-patterns worth calling out. First, do not run cs-invoker-pool and cs-cadence-poller on the same node when CPU is constrained — the activity poller's long-poll cost is small, but a workflow poller's decision-loop execution shares CPU with invoker workloads in unhelpful ways. Second, do not co-locate KVRocks and codeQ on the same hardware: both write to disk for every invocation, and a disk-subsystem incident takes down both planes of the platform simultaneously.
 
 ## Scaling characteristics
 
@@ -413,7 +417,7 @@ Each Sous service has a distinct scaling profile, and matching that profile to t
 
 **cs-control** scales with API-call rate, not with tenant count or function count. It is the slowest-changing dimension of the platform — most fleets sustain at most hundreds of mutations per second across all tenants. Two replicas at 250m CPU each handles essentially any production workload. The bottleneck on cs-control is usually KVRocks write latency; if mutation P99 climbs above 100ms, look at the KVRocks side, not at cs-control replica count.
 
-**cs-http-gateway** scales linearly with HTTP request rate. Each in-flight request holds a goroutine and waits for a codeQ result; sizing follows the formula `replicas = (peak_rps * avg_function_duration_seconds) / max_inflight_per_replica`. The gateway's CPU is dominated by JSON marshalling and HMAC verification; memory is dominated by in-flight body buffers. A 500m / 512Mi replica sustains roughly 500 concurrent waits.
+**cs-http-gateway** scales linearly with HTTP request rate. Each in-flight request holds a goroutine and polls KVRocks for its result; sizing follows the formula `replicas = (peak_rps * avg_function_duration_seconds) / max_inflight_per_replica`. The gateway's CPU is dominated by JSON marshalling and HMAC verification; memory is dominated by in-flight body buffers. A 500m / 512Mi replica sustains roughly 500 concurrent waits.
 
 **cs-invoker-pool** scales with invocation throughput times function CPU/memory cost. The HPA's CPU target catches CPU-bound workloads; queue lag catches I/O-bound workloads. For a production fleet, both should be wired. The invoker's resource consumption is dominated by the runtime — cs-js is the lightest, cs-wasm next, cs-python the heaviest. Mixed-runtime fleets often benefit from separate node pools or NodeAffinity rules to keep memory-heavy Python invocations off the CPU-heavy JS invokers.
 
@@ -441,7 +445,7 @@ The platform exposes backpressure through three distinct surfaces, each operatio
 
 **Queue-side backpressure** is `cs_invoker_queue_lag_ms`, the time between a request landing on `cs.invoke` and being consumed by an invoker. Sustained lag above the function timeout is the signal that the invoker fleet is under-provisioned. The HPA's queue-lag metric catches this and scales the invoker pool.
 
-**Execution-side backpressure** is the per-tenant, per-version, and per-replica concurrency caps inside cs-invoker-pool. These bound the inflight count and force fairness across tenants and versions sharing a replica. When the caps are hit, the invoker leaves the request on the queue; the request is consumed by another replica with available capacity, or the queue lag rises and the HPA scales up.
+**Execution-side backpressure** is the per-tenant, per-version, and per-replica concurrency caps inside cs-invoker-pool. These bound the inflight count and force fairness across tenants and versions sharing a replica. When a cap is hit, a worker that already leased an invocation waits for a slot and keeps its lease; an HTTP invocation above the per-tenant cap goes back to the queue. Either way the queue lag rises and the HPA scales up.
 
 The three surfaces compose. A misbehaving tenant first hits the rate limit (preemptive), then queue lag for traffic that escapes the rate limit, then concurrency caps for traffic that gets to an invoker. Each surface has a typed error and a metric, so operators can attribute observed pressure to the right cause.
 

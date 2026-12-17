@@ -238,7 +238,13 @@ func TestServeHTTPEndpoints(t *testing.T) {
 	}
 	_ = ln.Close()
 
-	var failPing atomic.Bool
+	var failPing, failQueue atomic.Bool
+	broker := &testutil.FakeMessaging{PingFn: func(context.Context) error {
+		if failQueue.Load() {
+			return errors.New("codeQ down")
+		}
+		return nil
+	}}
 	s := &scheduler{
 		store: &testutil.FakePersistence{
 			PingFn: func(context.Context) error {
@@ -248,6 +254,7 @@ func TestServeHTTPEndpoints(t *testing.T) {
 				return nil
 			},
 		},
+		broker: broker,
 	}
 	go s.serveHTTP()
 
@@ -285,5 +292,16 @@ func TestServeHTTPEndpoints(t *testing.T) {
 	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("readyz success status=%d", resp.StatusCode)
+	}
+
+	// A service without its queue cannot work, so it is not ready.
+	failQueue.Store(true)
+	resp, err = http.Get("http://127.0.0.1:8083/readyz")
+	if err != nil {
+		t.Fatalf("readyz request failed: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("readyz status without codeQ=%d", resp.StatusCode)
 	}
 }

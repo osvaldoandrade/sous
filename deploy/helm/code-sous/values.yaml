@@ -20,6 +20,12 @@ service:
 
 resources: {}
 
+# Secret with the Tikti API key of the tenant reserved for this installation's
+# own codeQ queues. The services read it as CS_CODEQ_CREDENTIAL.
+codeqCredentialSecret:
+  name: cs-codeq
+  key: credential
+
 config: |
   cluster_name: cs-prod-1
   environment: prod
@@ -41,31 +47,15 @@ config: |
     messaging:
       driver: codeq
       codeq:
+        # Must trust the Tikti above and set allowProducerAsWorker.
         base_url: "http://codeq.default.svc.cluster.local:80"
-        producer_token: ""
-        worker_token: ""
-        brokers: []
-        topics:
-          invoke: cs.invoke
-          results: cs.results
-          dlq_invoke: cs.dlq.invoke
-          dlq_results: cs.dlq.results
+        # The credential comes from the Secret named in codeqCredentialSecret.
   # Legacy compatibility fields (optional during migration window).
   kvrocks:
     addr: kvrocks:6666
     auth:
       mode: none
       password: ""
-  codeq:
-    base_url: "http://codeq.default.svc.cluster.local:80"
-    producer_token: ""
-    worker_token: ""
-    brokers: []
-    topics:
-      invoke: cs.invoke
-      results: cs.results
-      dlq_invoke: cs.dlq.invoke
-      dlq_results: cs.dlq.results
   cs_control:
     http:
       addr: :8080

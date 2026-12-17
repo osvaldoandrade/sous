@@ -2,7 +2,7 @@
 
 Every Sous service is a single Go binary that reads exactly one YAML file at start-up. The path is supplied with the `--config` flag and the file is parsed into the struct defined in `internal/config/config.go`. There is no environment-variable override layer for the operational fields; the YAML is the source of truth, and operators distribute it through ConfigMaps, sealed secrets, or whatever pipeline they already use for declarative configuration.
 
-The schema is split into two halves. The `plugins.*` section selects the drivers that every service shares — authentication, persistence, messaging, secrets, audit, signing — and the per-service sections (`cs_control`, `cs_http_gateway`, `cs_invoker_pool`, `cs_scheduler`, `cs_cadence_poller`) tune the behaviour of one binary. A given service ignores the per-service sections that do not belong to it, so the same YAML file can be deployed to every replica of every service without per-pod templating. The legacy top-level `kvrocks:`, `codeq:`, and `tikti:` blocks are honoured for backward compatibility with pre-plugin deployments and will be removed in a future major release; new clusters set the drivers through `plugins.*`.
+The schema is split into two halves. The `plugins.*` section selects the drivers that every service shares — authentication, persistence, messaging, secrets, audit, signing — and the per-service sections (`cs_control`, `cs_http_gateway`, `cs_invoker_pool`, `cs_scheduler`, `cs_cadence_poller`) tune the behaviour of one binary. A given service ignores the per-service sections that do not belong to it, so the same YAML file can be deployed to every replica of every service without per-pod templating. The legacy top-level `kvrocks:` and `tikti:` blocks are honoured for backward compatibility with pre-plugin deployments and will be removed in a future major release; new clusters set the drivers through `plugins.*`.
 
 The canonical example lives at `config.example.yaml` in the repository root. The walkthrough below follows it block by block.
 
@@ -63,27 +63,18 @@ plugins:
   messaging:
     driver: codeq
     codeq:
-      base_url: http://localhost:8080
-      producer_token: ""
-      worker_token: ""
-      brokers: []
-      topics:
-        invoke: cs.invoke
-        results: cs.results
-        dlq_invoke: cs.dlq.invoke
-        dlq_results: cs.dlq.results
+      base_url: https://codeq.example.com
+      credential_file: /run/secrets/codeq
 ```
 
-`plugins.messaging.driver` selects the asynchronous transport between `cs-http-gateway`, `cs-invoker-pool`, `cs-scheduler`, and `cs-cadence-poller`. The shipped driver is `codeq`, which speaks the HTTP-fronted protocol detailed in [codeQ Protocol](codeQ-Protocol).
+`plugins.messaging.driver` selects the queue behind asynchronous work. The shipped driver is `codeq`. [Enabled Services: codeQ](Enabled-Services-codeQ) explains how to create the credentials and how tenants connect their own queues.
 
-- `codeq.base_url` — codeQ broker URL. The producer and consumer share the same endpoint; codeQ multiplexes both sides over plain HTTP.
-- `codeq.producer_token` — bearer token used when the service publishes envelopes. Required in production; cs-invoker-pool, cs-http-gateway, cs-scheduler, and cs-cadence-poller all carry the producer token.
-- `codeq.worker_token` — bearer token used when the service consumes envelopes. May equal `producer_token` for simple deployments; production tenants often issue read-only tokens to consumer-only pods. Defaults to `producer_token` when blank.
-- `codeq.brokers` — legacy Kafka-compatible broker list. Empty in default deployments. When set, the driver speaks the legacy transport instead of HTTP and treats `base_url` as advisory.
-- `codeq.topics.invoke` — topic for inbound invocation envelopes. Default `cs.invoke`.
-- `codeq.topics.results` — topic for terminal activation results. Default `cs.results`.
-- `codeq.topics.dlq_invoke` — dead-letter topic for invocation envelopes that exhausted their retry policy. Default `cs.dlq.invoke`.
-- `codeq.topics.dlq_results` — dead-letter topic for result envelopes that cannot be delivered (e.g. consumer offline past the retention window). Default `cs.dlq.results`.
+- `codeq.base_url`: address of the codeQ installation. Required. The variable `CS_CODEQ_BASE_URL` overrides it.
+- `codeq.credential`: Tikti API key of the tenant reserved for this installation's own queues. Required, here or through one of the next two. The variable `CS_CODEQ_CREDENTIAL` overrides it.
+- `codeq.credential_file`: file that holds that key. Read at start. Setting both `credential` and `credential_file` is an error.
+- `codeq.token_url`: Tikti's token endpoint, where API keys are exchanged for access tokens. Default `<plugins.authn.tikti.issuer_url>/v1/oauth2/token`.
+- `codeq.topics.invoke`: topic of invocations. Default `cs.invoke`.
+- `codeq.topics.dlq_invoke`: topic of invocations that could not be used or whose attempts ended. Default `cs.dlq.invoke`.
 
 ## plugins.secrets
 
@@ -107,7 +98,7 @@ plugins:
 - `memory` — reads from the seed map below. Suitable for local development and integration tests. Tenants in production are expected to switch to `vault`.
 - `vault` — speaks HashiCorp Vault KV v2 over plain HTTP through the standard library, with no Vault SDK dependency.
 
-`memory.seed` is a flat `<path>` → `<value>` map. A `VersionConfig.Secrets` entry like `"STRIPE_KEY=payments/stripe_key"` looks up `seed["payments/stripe_key"]` and exposes the result to user code as `cs.env.get("STRIPE_KEY")`.
+`memory.seed` is a flat `<tenant>/<path>` → `<value>` map. A `VersionConfig.Secrets` entry like `"STRIPE_KEY=payments/stripe_key"` of a function of tenant `acme` looks up `seed["acme/payments/stripe_key"]` and exposes the result to user code as `cs.env.get("STRIPE_KEY")`. The entry `<tenant>/codeq/credential` connects the tenant's codeQ queues.
 
 Vault-specific settings:
 
@@ -136,7 +127,7 @@ plugins:
 
 - `sink` — selects the delivery target. One of:
   - `stdout` — one JSON line per event on cs-control stdout. Best for development and any deployment that already aggregates pod logs.
-  - `codeq` — publishes each event as an `AuditEvent` envelope on `<topic_prefix>.<tenant>`.
+  - `codeq` — publishes each event as an `AuditEvent` envelope on `<topic_prefix>.<tenant>`, on the installation's own queues.
   - `webhook` — POSTs each event to `webhook_url` with an HMAC-SHA256 signature in `X-CS-Audit-Signature`. Compatible with Splunk HEC, Datadog logs, and any SIEM that accepts signed JSON.
 - `topic_prefix` — codeQ topic prefix when `sink == codeq`. The effective topic per event is `<topic_prefix>.<tenant>`. Default `cs.audit`.
 - `webhook_url` — POST target when `sink == webhook`. The request body is the canonical event JSON.
@@ -159,11 +150,10 @@ plugins:
 
 ```yaml
 kvrocks: { ... }
-codeq:   { ... }
 tikti:   { ... }
 ```
 
-The three top-level blocks `kvrocks:`, `codeq:`, and `tikti:` mirror the equivalent `plugins.*` blocks and exist solely for backward compatibility with pre-plugin deployments. New deployments configure drivers exclusively through `plugins.*`; the legacy blocks will be removed in a future major release.
+The two top-level blocks `kvrocks:` and `tikti:` mirror the equivalent `plugins.*` blocks and exist solely for backward compatibility with pre-plugin deployments. New deployments configure drivers exclusively through `plugins.*`; the legacy blocks will be removed in a future major release.
 
 ## cs_control
 

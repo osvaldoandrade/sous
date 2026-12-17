@@ -32,8 +32,8 @@ The bundle and timeout caps map to `cs_control.limits.max_bundle_bytes`, `cs_con
 |---|---:|---:|---|---|
 | Tenant RPS (gateway) | rps | 200 | `cs-http-gateway` token bucket | `429 CS_RATE_LIMITED` + `Retry-After` |
 | Function RPS (gateway) | rps | 20 | `cs-http-gateway` token bucket | `429 CS_RATE_LIMITED` + `Retry-After` |
-| Tenant inflight (invoker) | activations | 64 | `cs-invoker-pool` semaphore | sync: `429 CS_TENANT_INFLIGHT_LIMIT`; async: queued in codeQ |
-| Global inflight (invoker) | activations | 2,048 | `cs-invoker-pool` semaphore | sync: `429 CS_TENANT_INFLIGHT_LIMIT`; async: queued in codeQ |
+| Tenant inflight (invoker) | activations | 64 | `cs-invoker-pool` semaphore | sync: back to the queue, `504` if no slot frees before the deadline; async: waits for a slot |
+| Global inflight (invoker) | activations | 2,048 | `cs-invoker-pool` semaphore | waits for a slot |
 | Cadence binding inflight | tasks | 256 | `cs-cadence-poller` semaphore | binding stops polling until a slot frees |
 | Scheduler resolution | ms | 1,000 | `cs-scheduler` tick | — |
 
@@ -43,8 +43,8 @@ The per-tenant gateway limiter uses a token bucket with capacity `tenant_burst` 
 
 The per-tenant invoker semaphore separates synchronous from asynchronous behaviour:
 
-- Synchronous HTTP invocations at the cap fail fast with `429 CS_TENANT_INFLIGHT_LIMIT` so the caller can retry or shed load.
-- Async invocations (codeQ subscription, schedule, Cadence) wait inside the worker until a slot frees; no message is dropped and draining is FIFO.
+- Synchronous HTTP invocations at the cap go back to the queue and are tried again after a pause. The caller gets `504 CS_CODEQ_CORRELATION_TIMEOUT` if no slot frees before the deadline. The invoker logs `CS_TENANT_INFLIGHT_LIMIT`.
+- Async invocations (codeQ subscription, schedule, Cadence) wait inside the worker, which keeps the lease on the message, until a slot frees; no message is dropped.
 
 A single tenant cannot exhaust the global pool for other tenants because the per-tenant cap is strictly smaller.
 
@@ -78,7 +78,7 @@ max_rps = 5 * 32 * 1 / 0.25 = 640 rps
 
 The deployment sustains 640 requests per second at steady state. A burst that exceeds 640 rps queues in codeQ for async triggers; synchronous triggers above the tenant or global inflight cap fail fast.
 
-The model excludes downstream limits. KVRocks write capacity, codeQ broker throughput, and the upstream rate limits at the gateway can each pull the effective ceiling below `max_rps`. Operators sizing a deployment confirm the model against the dashboards under load.
+The model excludes downstream limits. KVRocks write capacity, codeQ throughput, and the upstream rate limits at the gateway can each pull the effective ceiling below `max_rps`. Operators sizing a deployment confirm the model against the dashboards under load.
 
 ## Queueing model
 
@@ -92,8 +92,8 @@ The platform exposes queue depth indirectly through `cs_invoker_queue_lag_ms{top
 
 Two backpressure mechanisms surface this state to clients:
 
-- **HTTP synchronous traffic**: when the per-tenant inflight semaphore is saturated, the invoker returns `429 CS_TENANT_INFLIGHT_LIMIT`. When the gateway's per-tenant rate limit is exceeded, the gateway returns `429 CS_RATE_LIMITED`. The two errors are distinct so operators can identify which limit fired.
-- **Async traffic**: envelopes queue in codeQ. The scheduler skips a tick (with a logged `cs_scheduler_publish_errors_total` increment) when codeQ cannot accept the publish. Retries follow the configured retry policy; envelopes that exhaust their retry budget land in the DLQ (`cs.dlq.invoke` by default).
+- **HTTP synchronous traffic**: when the per-tenant inflight semaphore is saturated, the invocation goes back to the queue and the caller may time out with `504`. When the gateway's per-tenant rate limit is exceeded, the gateway returns `429 CS_RATE_LIMITED`.
+- **Async traffic**: envelopes queue in codeQ. The scheduler skips a tick (with a logged `cs_scheduler_publish_errors_total` increment) when codeQ cannot accept the publish. Retries follow the configured retry policy; envelopes that exhaust their retry budget land in the DLQ (`cs.dlq.invoke` by default). An envelope whose handling fails goes back to the queue with a growing pause, and codeQ dead-letters it after ten deliveries, about 25 minutes.
 
 Operators decide whether to scale out or shed load by reading the dashboards:
 
@@ -113,7 +113,7 @@ The defaults in `config.example.yaml` size a development cluster — single repl
 - `cs-scheduler`: 2 replicas (one active leader, one standby).
 - `cs-cadence-poller`: 2 replicas, `limits.max_inflight_tasks_default = 256`.
 - KVRocks: 1 primary, 1 read replica.
-- codeQ: 3-broker minimum for quorum.
+- codeQ: one instance with a persistent volume, or a replicated group of three where an outage of one node must not stop invocations.
 
 **Medium deployment** — tens of tenants, 100–1,000 rps aggregate.
 
@@ -123,7 +123,7 @@ The defaults in `config.example.yaml` size a development cluster — single repl
 - `cs-scheduler`: 2 replicas.
 - `cs-cadence-poller`: 4 replicas.
 - KVRocks: 1 primary, 2 read replicas; provision dedicated NVMe.
-- codeQ: 5-broker cluster.
+- codeQ: a replicated group of three; size the volume for 24 hours of finished tasks.
 
 **Large deployment** — hundreds of tenants, >1,000 rps aggregate.
 
@@ -133,7 +133,7 @@ The defaults in `config.example.yaml` size a development cluster — single repl
 - `cs-scheduler`: 2 replicas; the scheduler is leader-elected and does not scale horizontally beyond standby.
 - `cs-cadence-poller`: 8+ replicas; pin `limits.max_inflight_tasks_default` per binding through the control plane rather than the YAML.
 - KVRocks: primary + multiple replicas; consider sharding by tenant once a single primary cannot absorb the write rate.
-- codeQ: dedicated cluster sized per `deploy/sous-deploy-template/`.
+- codeQ: dedicated nodes with fast disks; size the volume from the measured task rate and payload size; finished tasks stay for 24 hours.
 
 Every recommendation above is a starting point. The dashboards in `deploy/observability/` show whether a deployment is under-provisioned (`cs_invoker_queue_lag_ms` climbing, `cs_invoker_inflight_rejected_total` rising) or over-provisioned (low `cs_invoker_cache_bytes`, idle replicas). Operators iterate against the dashboards rather than against the recommendations.
 

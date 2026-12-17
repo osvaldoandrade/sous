@@ -74,12 +74,14 @@ These codes surface failures from KVRocks. A `_UNAVAILABLE` suffix maps to 503; 
 | `CS_KVROCKS_READ_FAILED` | 500 | A read reached KVRocks but errored. | Retry; if persistent, fail over to the replica. |
 | `CS_KVROCKS_CAS_FAILED` | 500 | A compare-and-swap operation lost the race. | Reload the record and retry; this is expected under high contention. |
 
-## codeQ (HTTP 5xx / 504)
+## codeQ (HTTP 409 / 5xx / 504)
 
 | Code | HTTP | Description | Recovery |
 |------|------|-------------|----------|
-| `CS_CODEQ_PUBLISH_FAILED` | 500 | The trigger could not publish an `InvocationRequest`. | Check the codeQ broker; the trigger retries with backoff. |
-| `CS_CODEQ_SUBSCRIBE_FAILED` | 500 | A consumer (gateway, poller, invoker) could not subscribe to the response topic. | Check the codeQ broker; restart the service if necessary. |
+| `CS_CODEQ_UNAVAILABLE` | 503 | codeQ could not be reached or is not ready. | Check the codeQ service; Sous reconnects without a restart. |
+| `CS_CODEQ_NOT_CONNECTED` | 409 | The codeQ credential of a tenant, or of the installation, is missing or was refused by Tikti. | Store a valid Tikti API key in the tenant's secret `codeq/credential`, or in the installation's configuration. |
+| `CS_CODEQ_PUBLISH_FAILED` | 500 | codeQ refused a message, or its topic is reserved for the platform. | Read the message; check the topic name and the credential's scopes. |
+| `CS_CODEQ_SUBSCRIBE_FAILED` | 500 | A topic cannot be consumed, or codeQ refused to return a result. | Check the topic name and the credential's scopes. |
 | `CS_CODEQ_CORRELATION_TIMEOUT` | 504 | The gateway waited beyond `deadline_ms` for the matching `InvocationResult`. | Increase the deadline, or inspect the invoker's tail for a stuck activation. |
 
 ## Runtime (HTTP 200 or 500, depending on path)

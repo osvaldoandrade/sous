@@ -16,13 +16,13 @@ For non-incident procedures — token rotation, scheduled key rolls, planned KVR
 2. Inspect the status breakdown: `sum(rate(cs_api_requests_total[1m])) by (status, route)`.
 3. Inspect the queue lag: `cs_invoker_queue_lag_ms{topic="cs.invoke"}`.
 4. Inspect the per-tenant inflight rejection rate: `rate(cs_invoker_inflight_rejected_total[5m])`.
-5. Check codeQ broker health (consumer lag, producer success rate).
+5. Check codeQ: `/readyz` of any Sous service, and the depth of `cs.invoke` (`codeq_queue_depth{command="cs.invoke"}` on codeQ's `/metrics`).
 6. Check KVRocks latency and error rate.
 
 **Likely causes, ordered by frequency.**
 
 - **Invoker pool saturated.** `cs_invoker_inflight` plateaus at `workers.max_inflight`, `cs_invoker_inflight_rejected_total` increases, and `cs_invoker_queue_lag_ms` grows. Remediation: scale `cs-invoker-pool` replicas; if a single tenant dominates, lower their `rate_limits.tenant_rps` at the gateway.
-- **codeQ unavailable.** The gateway publishes to `cs.invoke` and times out; the invoker stops receiving envelopes. Remediation: see runbook 8.
+- **codeQ unavailable.** The gateway cannot publish to `cs.invoke` and answers `503 CS_CODEQ_UNAVAILABLE`; the invoker stops receiving envelopes. Remediation: see runbook 8.
 - **KVRocks slow or unavailable.** The gateway and the invoker both depend on KVRocks for trigger lookup and activation writes. Remediation: see runbook 7.
 - **Tenant-specific runtime regression.** A recently published version throws on warm-up. The breakdown by `function` on `cs_invocations_total{status="error"}` isolates the offender. Remediation: instruct the tenant to roll back through `PUT .../aliases/prod`; alias updates are atomic.
 
@@ -98,13 +98,13 @@ For non-incident procedures — token rotation, scheduled key rolls, planned KVR
 
 1. Confirm the configured sink: `kubectl get cm cs-config -o yaml | grep -A 5 audit`.
 2. For `webhook`: `curl -fsS <webhook_url>` from inside the `cs-control` pod to confirm reachability. Verify the HMAC secret has not rotated out from under the receiver.
-3. For `codeq`: confirm the codeQ broker is healthy (see runbook 8). The topic name is `<topic_prefix>.<tenant>`.
+3. For `codeq`: confirm codeQ is healthy (see runbook 8) and that the consumer of the audit topics is running. The topic name is `<topic_prefix>.<tenant>`, on the installation's own queues.
 
 **Likely causes.**
 
 - **Webhook receiver unreachable.** The SIEM is down or a network change broke the route. Remediation: restore the receiver; the audit ring buffer in KVRocks preserves recent events for replay through the API while the sink is down.
 - **HMAC secret out of sync.** The receiver rotated its key but the operator did not update `plugins.audit.hmac_secret`. Remediation: align the keys and restart `cs-control`.
-- **codeQ broker offline.** See runbook 8.
+- **codeQ offline.** See runbook 8.
 
 **Remediation.** The kv mutation always commits; events are not lost from the ring buffer. After restoring the sink, tenants who need to backfill replay through `GET /v1/tenants/{tenant}/audit?since=<incident_start_ms>`.
 
@@ -147,28 +147,29 @@ For non-incident procedures — token rotation, scheduled key rolls, planned KVR
 - **Pod evicted.** Kubernetes evicted the KVRocks pod under node pressure. Remediation: reschedule onto a node with adequate resources; raise the pod's priority class to protect it from future evictions.
 - **Network partition.** A NetworkPolicy or service-mesh change cut off `cs-control`/`cs-invoker-pool`/`cs-scheduler` from KVRocks. Remediation: roll back the network change.
 
-**Remediation.** Restore KVRocks reachability. The platform recovers automatically: in-flight HTTP requests fail with `503`, async envelopes queue in codeQ until the consumer reconnects, and scheduler ticks pile up to `max_catchup_ticks`.
+**Remediation.** Restore KVRocks reachability. The services reconnect on their own, and scheduler ticks pile up to `max_catchup_ticks`. HTTP requests fail with `503` during the outage. Invocations that were already queued go back to the queue with growing pauses of up to five minutes and run after the recovery. An outage longer than about 25 minutes uses up their ten deliveries; then requeue the ones that still matter from codeQ's dead-letter queue of `cs.invoke`, or trigger the work again. codeQ drops them 24 hours after they were queued.
 
 **Escalation.** If KVRocks data is corrupted, restore from the most recent backup. Backups and restore procedures live in [Storage KVRocks](Storage-KVRocks).
 
 ## 8. codeQ unavailable
 
-**Symptoms.** The gateway returns `502` on async invocations. Schedulers emit `cs_scheduler_publish_errors_total` increments. The invoker pool drains and idles.
+**Symptoms.** The gateway returns `503 CS_CODEQ_UNAVAILABLE`. `/readyz` of every service fails. Schedulers emit `cs_scheduler_publish_errors_total` increments. The invoker pool drains and idles.
 
 **Triage.**
 
-1. Check the codeQ pod state and broker health.
-2. From inside a `cs-control` pod: `curl -fsS <plugins.messaging.codeq.base_url>/healthz`.
-3. Verify the producer and worker tokens have not rotated unexpectedly.
+1. Read the error of `/readyz` on any service. `CS_CODEQ_UNAVAILABLE` points to codeQ, `CS_CODEQ_NOT_CONNECTED` to the installation's credential, and `CS_IDENTITY_UNAVAILABLE` to Tikti.
+2. Check the codeQ pod state, its logs and its disk.
+3. From inside the cluster: `curl -fsS <plugins.messaging.codeq.base_url>/metrics`.
 
 **Likely causes.**
 
-- **codeQ broker down.** Engage the [codeQ Protocol](codeQ-Protocol) on-call.
-- **Token rotation skew.** A token rotation that did not roll into the `cs-secrets` Kubernetes Secret leaves producers authenticating with the old token. Remediation: align the Kubernetes Secret and restart the affected deployments.
+- **codeQ down.** Restore the codeQ service; engage its on-call.
+- **Credential expired or rotated.** The Secret behind `CS_CODEQ_CREDENTIAL` still holds a key that Tikti no longer accepts. Remediation: store the current key and restart the deployments (see [codeQ credential rotation](Operators-Administrative-Operations#codeq-credential-rotation)).
+- **Tikti down.** Sous cannot obtain access tokens for codeQ once the current ones expire. Remediation: restore Tikti.
 
-**Remediation.** Once codeQ recovers, queued envelopes drain at the invoker pool's service rate; the retry policy attached to async triggers absorbs the gap up to `retry.max_attempts`. Operators raise `retry.max_attempts` temporarily if the recovery exceeds the default budget.
+**Remediation.** Once codeQ recovers, the services reconnect without a restart and queued invocations drain at the invoker pool's service rate. Invocations that could not be published during the outage were refused, not buffered: HTTP callers retry, missed schedule ticks are not replayed, and Cadence retries its activities by policy.
 
-**Escalation.** If codeQ data loss is suspected, engage the codeQ on-call to retrieve from the broker's dead-letter retention.
+**Escalation.** If codeQ data loss is suspected, engage the codeQ on-call to recover its volume.
 
 ## 9. Invoker OOM kills
 

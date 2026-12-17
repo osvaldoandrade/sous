@@ -12,7 +12,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/osvaldoandrade/sous/internal/api"
@@ -125,12 +124,6 @@ func main() {
 func (i *invoker) run() error {
 	go i.serveHTTP()
 
-	hostname, _ := os.Hostname()
-	if hostname == "" {
-		hostname = uuid.NewString()
-	}
-	groupID := "cs-invoker-pool-" + hostname
-
 	threads := max(1, i.cfg.CSInvokerPool.Workers.Threads)
 	var wg sync.WaitGroup
 	ctx := context.Background()
@@ -139,7 +132,7 @@ func (i *invoker) run() error {
 		go func() {
 			defer wg.Done()
 			for {
-				err := i.broker.ConsumeInvocations(ctx, groupID, func(env messaging.Envelope, req api.InvocationRequest) error {
+				err := i.broker.ConsumeInvocations(ctx, func(env messaging.Envelope, req api.InvocationRequest) error {
 					// dispatch wraps handleInvocation with the trigger-level
 					// retry+DLQ policy from internal/api.RetryPolicy. See
 					// cmd/cs-invoker-pool/retry.go and docs/02-requirements.md
@@ -168,7 +161,11 @@ func (i *invoker) serveHTTP() {
 		_, _ = w.Write([]byte("ok"))
 	})
 	mux.HandleFunc("/readyz", func(w http.ResponseWriter, r *http.Request) {
-		if err := i.store.Ping(r.Context()); err != nil {
+		err := i.store.Ping(r.Context())
+		if err == nil {
+			err = i.broker.Ping(r.Context())
+		}
+		if err != nil {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			_, _ = w.Write([]byte(err.Error()))
 			return
@@ -188,7 +185,7 @@ func (i *invoker) handleInvocation(ctx context.Context, env messaging.Envelope, 
 }
 
 // executeOnce runs exactly one invocation attempt and returns the result it
-// published to cs.results (zero-value when the request failed validation and
+// published (zero-value when the request failed validation and
 // went straight to DLQ). The retry wrapper in dispatch() consults the result
 // to decide whether to retry, exhaust to DLQ, or stop.
 func (i *invoker) executeOnce(ctx context.Context, env messaging.Envelope, req api.InvocationRequest) (api.InvocationResult, error) {
@@ -234,8 +231,23 @@ func (i *invoker) executeOnce(ctx context.Context, env messaging.Envelope, req a
 				i.logger.Warn(ctx, "failed to save request correlation result: "+err.Error())
 			}
 		}
-		_ = i.broker.PublishResult(ctx, req.Tenant, stored)
-		return stored, nil
+		return stored, i.broker.PublishResult(ctx, req.Tenant, stored)
+	}
+
+	// Whoever waited gave up at the deadline and was told so. Running the
+	// function now would act on a request that already failed for its caller,
+	// who may have repeated it.
+	if req.CallerWaits() && req.DeadlineMS > 0 && time.Now().UnixMilli() > req.DeadlineMS {
+		if i.logger != nil {
+			i.logger.Warn(ctx, "invocation dropped, its caller stopped waiting before it could start tenant="+req.Tenant+" activation_id="+req.ActivationID)
+		}
+		expired := api.InvocationResult{
+			ActivationID: req.ActivationID,
+			RequestID:    req.RequestID,
+			Status:       "timeout",
+			Error:        &api.InvocationError{Type: "DeadlineExceeded", Message: "the invocation was still queued at its deadline"},
+		}
+		return expired, i.broker.PublishResult(ctx, req.Tenant, expired)
 	}
 
 	version, err := i.store.ResolveVersion(ctx, req.Tenant, req.Namespace, req.Ref.Function, req.Ref.Alias, req.Ref.Version)
@@ -415,8 +427,10 @@ func (i *invoker) executeOnce(ctx context.Context, env messaging.Envelope, req a
 			i.logger.Warn(ctx, "failed to save request correlation result: "+err.Error())
 		}
 	}
+	// The activation is already terminal. If the answer cannot be delivered
+	// the invocation goes back to the queue, and its next delivery answers
+	// with the stored result instead of running the function again.
 	if err := i.broker.PublishResult(ctx, req.Tenant, result); err != nil {
-		_ = i.broker.PublishDLQResult(ctx, req.Tenant, result)
 		return result, err
 	}
 
@@ -548,7 +562,7 @@ type runtimePublisher struct {
 func newRuntimePublisher(broker messaging.Provider, cfg config.Config) runtimePublisher {
 	topics := cfg.Plugins.Messaging.CodeQ.Topics
 	reserved := map[string]struct{}{}
-	for _, t := range []string{topics.Invoke, topics.Results, topics.DLQInvoke, topics.DLQResult} {
+	for _, t := range []string{topics.Invoke, topics.DLQInvoke} {
 		if t = strings.TrimSpace(t); t != "" {
 			reserved[t] = struct{}{}
 		}

@@ -2,9 +2,9 @@
 
 Sous is a multi-service execution layer. Before a developer can publish a function and invoke it end-to-end, the workstation must be able to compile the Go binaries that make up the control plane and data plane, run a small set of infrastructure dependencies that those binaries expect to find on localhost, and present a valid Tikti identity at every call site.
 
-This page walks through each prerequisite, explains why Sous depends on it, and ends with a single `docker compose` command that starts the local stack. Items marked optional may be deferred until the developer first needs them.
+This page walks through each prerequisite, explains why Sous depends on it, and ends with the commands that start the local stack. Items marked optional may be deferred until the developer first needs them.
 
-The intended audience is a contributor or an early integrator running the platform on their own machine. Production operators who deploy Sous to Kubernetes should also read [Deployment Kubernetes](Deployment-Kubernetes); the dependency list there is the same, but the operational shape — TLS, managed Kafka, hardened Tikti, Vault HA — is different.
+The intended audience is a contributor or an early integrator running the platform on their own machine. Production operators who deploy Sous to Kubernetes should also read [Deployment Kubernetes](Deployment-Kubernetes); the dependency list there is the same, but the operational shape — TLS, replicated codeQ, hardened Tikti, Vault HA — is different.
 
 ## Go toolchain
 
@@ -16,9 +16,9 @@ Sous does not require CGO. The default toolchain configuration is sufficient. A 
 
 The Makefile target `make build` is the canonical way to produce the daemons and the CLI. It builds `cs-control`, `cs-http-gateway`, `cs-invoker-pool`, `cs-scheduler`, `cs-cadence-poller`, and the `cs` CLI binary into the `bin/` directory at the repository root.
 
-## Docker for local dependencies
+## Local dependencies
 
-Two infrastructure components need to run alongside the daemons: a KVRocks instance for control-plane storage, and a Redpanda broker that speaks the Kafka wire protocol for codeQ message transport. Both are shipped as container images and orchestrated by the repository's `docker-compose.yml`.
+Three services need to run alongside the daemons: KVRocks for storage, Tikti for identity, and codeQ for queued work. KVRocks runs in a container defined by the repository's `docker-compose.yml`. Tikti and codeQ are built from source and run as local processes by `make stack-up`.
 
 ### KVRocks
 
@@ -28,31 +28,27 @@ The design intentionally targets the Redis TCP wire because every Go and node cl
 
 The local image binds `localhost:6666` and uses an unauthenticated config suitable for development only. Production deployments are expected to enable password authentication and to front KVRocks with a TLS-terminating proxy; both are configured under `plugins.persistence.kvrocks.auth` in `config.example.yaml`.
 
-### Redpanda
+### Tikti and codeQ
 
-Redpanda is a Kafka-compatible broker that runs as a single binary with no JVM. Sous publishes `InvocationRequest`, `InvocationResult`, and DLQ envelopes onto codeQ topics, and `cs-invoker-pool` consumes them on the other side. The codeQ protocol is documented separately under [codeQ Protocol](codeQ-Protocol).
+codeQ is the task queue between the trigger services and `cs-invoker-pool`: the former publish `InvocationRequest` envelopes to it, and the latter leases them, runs the function and answers. Tikti issues the access tokens that the CLI presents to Sous and that Sous presents to codeQ. The topics and messages are documented under [codeQ Topics](Event-Sources-codeQ-Topics).
 
-The local image binds `localhost:9092` with no SASL, so a developer can `kcat` topics directly while debugging. The topics themselves are auto-created with default settings on first publish, but operators who want explicit retention or partition counts can pre-create them through `rpk topic create`.
+`make stack-up` builds the releases pinned in `hack/stack/versions.env` and starts them on `127.0.0.1:18081` (Tikti) and `127.0.0.1:18082` (codeQ), with a Redis for Tikti on port 16379. Besides Go it needs these tools on the `PATH`: `git`, `redis-server`, `openssl`, `curl` and `python3`. Topics need no setup; a topic exists as soon as something publishes to it.
 
 ### Docker runtime
 
-Docker Engine 20.10 or newer (with the `docker compose` plugin) is sufficient. On Linux a developer may use any compatible runtime that honours `docker-compose.yml` semantics.
+KVRocks is the only container. Docker Engine 20.10 or newer (with the `docker compose` plugin) is sufficient. On Linux a developer may use any compatible runtime that honours `docker-compose.yml` semantics.
 
-macOS and Windows developers typically run Docker Desktop or Rancher Desktop; both have been observed to work with the bundled images. Resource defaults that ship with those products (2 CPU, 4 GB RAM) are enough for the local stack; the daemons themselves add only a few hundred megabytes of resident memory each.
+macOS and Windows developers typically run Docker Desktop or Rancher Desktop; both have been observed to work with the bundled image. Resource defaults that ship with those products (2 CPU, 4 GB RAM) are enough for the local stack; the daemons themselves add only a few hundred megabytes of resident memory each.
 
 ## A Tikti tenant and bearer token
 
 Sous delegates all identity decisions to Tikti. The platform never issues credentials of its own, never stores passwords, and never trusts an unverified principal.
 
-Every authenticated request that reaches `cs-control` or `cs-http-gateway` carries a bearer token that one of those daemons resolves against Tikti's introspection endpoint. The response shapes the principal record (`sub`, `tenant`, `roles[]`) used downstream by authorization checks.
+Every authenticated request that reaches `cs-control` or `cs-http-gateway` carries a bearer token that one of those daemons verifies with Tikti's published signing keys. The token's claims shape the principal record (`sub`, `tenant`, `roles[]`) used downstream by authorization checks.
 
-For local development a developer needs three pieces of information from a Tikti deployment:
+`make stack-up` provides this for local development. It creates the tenant `acme-dev` and a user whose tokens carry the actions the developer plans to exercise — `cs:function:create`, `cs:function:publish`, `cs:function:invoke:http`, and so on, as described in [Tikti IAM](Enabled-Services-Tikti-IAM). `make stack-token` prints an access token for that user.
 
-- A tenant identifier (for example `t_dev123`) that the CLI will embed in every control-plane URL.
-- A bearer token whose introspection result includes that tenant and the roles required by the actions the developer plans to exercise — `cs:function:create`, `cs:function:publish`, `cs:function:invoke:http`, and so on, as catalogued in [IAM with Tikti](IAM-with-Tikti).
-- An introspection URL that the local daemons can reach over plain HTTP.
-
-A team that already operates Tikti centrally typically provisions a dedicated `dev` tenant per engineer and pre-issues a long-lived bearer token. A team that does not yet have Tikti can stand up the open-source server and point `plugins.authn.tikti.introspection_url` in `config.yaml` at it.
+A team that already operates Tikti centrally can use it instead: set `plugins.authn.tikti.issuer_url` and `audience` to the team's installation, and obtain an access token for a tenant there. codeQ must then trust the same Tikti.
 
 The CLI command `cs auth login --tenant <t> --token <bearer>` then writes the credentials into `$XDG_CONFIG_HOME/code-sous/auth.json` for reuse by subsequent commands. The token is held only on the developer's workstation; the daemons never persist it.
 
@@ -85,7 +81,6 @@ Many developers reach for VS Code with the built-in JavaScript language service 
 The local stack is sized for a single developer machine. Approximate resident footprints when idle:
 
 - `kvrocks` container: 80–150 MB.
-- `redpanda` container: 600–900 MB (the broker pre-allocates memory pools).
 - `cs-control`: 30–60 MB.
 - `cs-http-gateway`: 30–50 MB.
 - `cs-invoker-pool`: 60–120 MB (grows with cached bundles; the cache cap is `cs_invoker_pool.cache.bytes_max` in `config.example.yaml`).
@@ -98,13 +93,16 @@ A workstation with 8 GB of free RAM has substantial headroom. CPU usage is negli
 Before starting the stack, a developer should confirm that nothing on the workstation already holds these ports:
 
 - `6666` — KVRocks (Redis wire).
-- `9092` — Redpanda (Kafka wire).
-- `9644` — Redpanda Admin API (optional but bound by the default compose file).
+- `16379` — Redis, the storage of the local Tikti.
+- `18081` — Tikti.
+- `18082` — codeQ.
 - `8080` — `cs-control` HTTP API.
 - `8081` — `cs-http-gateway` HTTP API.
 - `8082` — `cs-invoker-pool` health and metrics.
+- `8083` — `cs-scheduler` health and metrics.
+- `8084` — `cs-cadence-poller` health and metrics.
 
-A developer who needs to relocate any of these ports can override them in `config.yaml`. The compose file is also editable for the two container ports; the default values match the daemons' shipped config.
+The daemons' ports can be changed in the configuration, except `8083` and `8084`, which are fixed. The compose file is editable for the KVRocks port, and `SOUS_STACK_REDIS_PORT`, `SOUS_STACK_TIKTI_PORT` and `SOUS_STACK_CODEQ_PORT` change the others; the addresses in the configuration must match.
 
 ## Network egress from user code
 
@@ -114,37 +112,41 @@ A developer who wants to test a function that hits a third-party API should expe
 
 ## Quickstart: bring up the dependency stack
 
-With Docker installed and the repository checked out, a developer can start the local infrastructure with a single command from the repository root:
+With the tools above installed and the repository checked out, a developer can start the local infrastructure with two commands from the repository root:
 
 ```bash
 docker compose up -d
+make stack-up
 ```
 
-That command honours `docker-compose.yml` and brings up two services:
+The first one starts `kvrocks` on `localhost:6666`, which serves the Redis wire protocol used by every control-plane write. The second one builds Tikti and codeQ on its first run, which takes a few minutes, starts them, and creates the development tenants. It ends with one line for each service that is ready.
 
-- `kvrocks`, listening on `localhost:6666`, which serves the Redis wire protocol used by every control-plane write.
-- `redpanda`, listening on `localhost:9092`, which serves the Kafka wire protocol used by codeQ.
-
-To confirm both containers came up healthy, list their state:
+Then write the configuration that connects the daemons to this stack:
 
 ```bash
-docker compose ps
+make stack-config
 ```
 
-The expected output shows two services in the `running` state with their published ports bound on `0.0.0.0`. A developer who needs to reset the local state — for example after experimenting with publish-time signing or after corrupting an alias by hand — can tear the stack down and start fresh:
+It prints the path of the file, `.stack/run/sous.yaml`.
+
+A developer who needs to reset the local state — for example after experimenting with publish-time signing or after corrupting an alias by hand — can tear everything down and start fresh:
 
 ```bash
 docker compose down -v
+make stack-down
+rm -rf .stack/run
 docker compose up -d
+make stack-up
+make stack-config
 ```
 
-The `-v` flag deletes the anonymous volumes attached to the containers, which wipes KVRocks and Redpanda state. The Sous daemons themselves keep no on-disk state outside KVRocks, so removing the volumes is sufficient to restore a clean slate.
+Removing the KVRocks container wipes the functions, versions and activations; removing `.stack/run` wipes the queues, the accounts and their keys. The Sous daemons themselves keep no on-disk state.
 
-After the containers report healthy, the workstation is ready for the daemons described in [Developers Getting Started](Developers-Getting-Started). The next page, [Developers Using Sous](Developers-Using-Sous), explains the mental model behind the addressing scheme and identity flow before the first function is published.
+After that, the workstation is ready for the daemons described in [Developers Getting Started](Developers-Getting-Started). The next page, [Developers Using Sous](Developers-Using-Sous), explains the mental model behind the addressing scheme and identity flow before the first function is published.
 
 ## Verifying the dependency stack
 
-A developer who wants to sanity-check the stack before bringing up the daemons can do so with two short commands that exercise the network paths the daemons will use.
+A developer who wants to sanity-check the stack before bringing up the daemons can do so with a few short commands that exercise the network paths the daemons will use.
 
 To confirm KVRocks responds on the Redis wire, the `redis-cli` from any Redis distribution suffices:
 
@@ -158,21 +160,24 @@ The expected response is `PONG`. A developer without `redis-cli` on hand can fal
 docker compose exec kvrocks kvrocks-cli -p 6666 PING
 ```
 
-To confirm Redpanda accepts Kafka producers, `rpk` shipped inside the container is the lowest-friction option:
+To confirm Tikti and codeQ answer, and that Tikti issues tokens:
 
 ```bash
-docker compose exec redpanda rpk cluster info
+curl -fsS http://127.0.0.1:18081/readyz
+curl -fsS -o /dev/null http://127.0.0.1:18082/metrics && echo codeQ is up
+make -s stack-token
 ```
 
-The output lists the broker and its advertised listener. If both commands succeed, the daemons started in [Developers Getting Started](Developers-Getting-Started) will find their dependencies on first connect.
+If these commands succeed, the daemons started in [Developers Getting Started](Developers-Getting-Started) will find their dependencies on first connect. Their own `/readyz` then confirms that codeQ accepts the installation's credential.
 
 ## Common pitfalls
 
 A small number of issues come up repeatedly when a developer brings the stack up for the first time:
 
 - **Wrong Go version.** Builds fail with confusing errors about `slog` or `errors.Is`. The fix is to install Go 1.26 or newer.
-- **Port already in use.** Docker reports a bind error. The fix is either to free the port or to remap it in `docker-compose.yml`.
-- **Tikti introspection unreachable.** The daemons start, but every authenticated call returns `CS_UNAUTHORIZED`. The fix is to confirm `plugins.authn.tikti.introspection_url` resolves from inside the daemon process.
-- **Wrong tenant on the token.** `cs auth login` succeeds but `cs fn create` fails with `CS_FORBIDDEN`. The fix is to confirm the token's `tenant` claim matches the value passed to `cs auth login --tenant`.
+- **Port already in use.** Docker reports a bind error, or `make stack-up` stops with `port ... is in use by another process`. The fix is either to free the port or to choose another one.
+- **Stack not running.** `/readyz` of every daemon returns an error that names the dependency: `CS_KVROCKS_UNAVAILABLE`, `CS_CODEQ_UNAVAILABLE` or `CS_IDENTITY_UNAVAILABLE` (Tikti). The fix is to start it with `docker compose up -d` or `make stack-up`.
+- **Expired token.** Calls return `CS_AUTHN_EXPIRED_TOKEN`. The fix is to log in again with the output of `make -s stack-token`.
+- **Wrong tenant on the token.** `cs auth login` succeeds but `cs fn create` fails with `CS_AUTHZ_RESOURCE_MISMATCH`. The fix is to pass the token's own tenant to `cs auth login --tenant`; for the local stack that is `acme-dev`.
 
 These pitfalls are covered in more detail under [Runbooks](Runbooks), which doubles as a quick-reference once the stack is in routine use.

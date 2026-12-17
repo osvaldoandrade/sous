@@ -308,17 +308,17 @@ This is what makes the invoker pool a single component rather than three: it spe
 
 The `request_id` field on the invocation envelope is the platform's idempotency key.
 
-Two invocations that share `(tenant, namespace, function, request_id)` are treated as the same logical request.
+It is the codeQ task ID of the invocation, so publishing the same `request_id` twice queues the invocation once.
 
-The invoker resolves the second one to the first activation's result whenever it is available.
+Two requests that share an `activation_id` also run once: the invoker answers the second one with the first activation's result whenever it is available.
 
 A retried trigger never produces a duplicate side effect.
 
-Triggers that own their request_id derivation get this behavior for free:
+Triggers get this behavior for free:
 
 - The HTTP gateway derives `activation_id` from the optional `Idempotency-Key` header using UUIDv5 keyed by tenant; identical retries collapse to the same activation.
-- The scheduler derives `request_id` from `(schedule_id, tick_seq)`; a re-published tick after a leader restart does not re-execute.
-- The Cadence poller derives `request_id` from the `taskToken` hash; a redelivered ActivityTask resolves to the same activation.
+- The scheduler gives each tick its own `request_id`; a publish that is repeated after a network error reuses it and does not re-execute.
+- The Cadence poller derives `activation_id` from the `taskToken` hash; a redelivered ActivityTask resolves to the same activation.
 
 User code does not need to be idempotent for retries on a single trigger to be safe — the platform's idempotency key absorbs them.
 
@@ -334,7 +334,7 @@ It is not a session identifier.
 
 It is not signed.
 
-Anyone who can publish to the `cs.invoke` topic can choose any `request_id` they want, and the deduplication logic will dutifully collapse retries onto whatever activation got there first.
+Whoever publishes to the `cs.invoke` topic chooses the `request_id`, and the deduplication logic will dutifully collapse retries onto whatever activation got there first. Only Sous's own services hold the credential for that topic.
 
 The platform's idempotency is a delivery-quality feature, not a trust feature.
 
@@ -450,7 +450,7 @@ Schedule-triggered KV maintenance jobs follow this pattern: they read a counter,
 
 The `del` op is reserved for resets and garbage collection.
 
-**Event publisher.** A function with a non-empty `codeq.publishTopics` array consumes an inbound event (HTTP, schedule, or Cadence), processes it, and publishes downstream events on the platform's codeQ bus.
+**Event publisher.** A function with a non-empty `codeq.publishTopics` array consumes an inbound event (HTTP, schedule, or Cadence), processes it, and publishes downstream events on the tenant's codeQ topics.
 
 This is the canonical shape for fan-out: one trigger produces many downstream events for other functions to consume.
 

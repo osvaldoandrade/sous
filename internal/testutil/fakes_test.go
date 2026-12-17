@@ -93,13 +93,13 @@ func TestFakeMessaging_DefaultBehavior(t *testing.T) {
 		t.Fatalf("WaitForResult default should return not implemented error, got: %v", err)
 	}
 
-	if err := f.ConsumeInvocations(ctx, "g", nil); err != nil {
+	if err := f.ConsumeInvocations(ctx, nil); err != nil {
 		t.Fatalf("ConsumeInvocations default returned error: %v", err)
 	}
-	if err := f.ConsumeResults(ctx, "g", nil); err != nil {
-		t.Fatalf("ConsumeResults default returned error: %v", err)
+	if err := f.ConsumePlatform(ctx, "t", nil); err != nil {
+		t.Fatalf("ConsumePlatform default returned error: %v", err)
 	}
-	if err := f.ConsumeTopic(ctx, "t", "g", nil); err != nil {
+	if err := f.ConsumeTopic(ctx, "t", "topic", nil); err != nil {
 		t.Fatalf("ConsumeTopic default returned error: %v", err)
 	}
 
@@ -111,7 +111,7 @@ func TestFakeMessaging_DefaultBehavior(t *testing.T) {
 			}
 			return reflect.Value{}, false
 		},
-		"ConsumeResults": func(paramIdx int, typ reflect.Type) (reflect.Value, bool) {
+		"ConsumePlatform": func(paramIdx int, typ reflect.Type) (reflect.Value, bool) {
 			if paramIdx == 0 && typ == contextType {
 				return reflect.ValueOf(ctx), true
 			}
@@ -140,7 +140,7 @@ func TestFakeMessaging_FunctionDelegationForAllMethods(t *testing.T) {
 			}
 			return reflect.Value{}, false
 		},
-		"ConsumeResults": func(paramIdx int, typ reflect.Type) (reflect.Value, bool) {
+		"ConsumePlatform": func(paramIdx int, typ reflect.Type) (reflect.Value, bool) {
 			if paramIdx == 0 && typ == contextType {
 				return reflect.ValueOf(ctx), true
 			}

@@ -191,8 +191,8 @@ defaults are documented in `config.example.yaml` and in
 [Operators: Configuration Reference](Operators-Configuration-Reference):
 `plugins.authn.driver` defaults to `tikti`,
 `plugins.persistence.driver` defaults to `kvrocks`, and
-`plugins.messaging.driver` defaults to `codeq` (the project's
-Kafka-compatible bus). Each driver implements a small interface;
+`plugins.messaging.driver` defaults to `codeq` (the project's task
+queue). Each driver implements a small interface;
 alternative implementations can be wired in by registering a new driver
 name and pointing the config at it.
 
@@ -210,19 +210,18 @@ Pluggability is a deliberate choice for self-hosting. Sous does not bake
 in a single vendor's identity or storage; what it does bake in is the
 contract — what an authn driver must answer, what a persistence driver
 must guarantee for idempotency, what a messaging driver must promise
-about ordering — so that a swap is a mechanical exercise rather than a
+about delivery — so that a swap is a mechanical exercise rather than a
 semantic one. The contract documents are listed under
 [Contributors: Resources](Contributors-Resources).
 
 ## Is there a managed offering?
 
 No. Sous is self-hosted. The repository ships everything required to run
-the platform — Helm charts under `deploy/` for Kubernetes, a
-`docker-compose.yml` for local and small-footprint installations, and
-the CLI for both local development and remote operation. Operators are
-responsible for provisioning KVRocks, a codeQ-compatible bus, a Cadence
-service (if Cadence workflows are in scope), and the identity provider
-behind Tikti.
+the platform — Helm charts under `deploy/` for Kubernetes, a local stack
+(`make stack-up` for Tikti and codeQ, `docker-compose.yml` for KVRocks),
+and the CLI for both local development and remote operation. Operators
+are responsible for provisioning KVRocks, codeQ, Tikti, and a Cadence
+service if Cadence workflows are in scope.
 
 The absence of a managed offering is intentional. The platform is
 positioned for organizations that want their function-execution layer
@@ -246,18 +245,19 @@ to a commercial layer if and when one exists.
 Retry behavior depends on the trigger family. HTTP invocations through
 `cs-http-gateway` are not retried by the platform for synchronous calls
 — a 5xx response is returned to the caller, who is expected to retry.
-Asynchronous HTTP invocations land on the `cs.invoke` topic and inherit
-the same retry policy as scheduled and Cadence-driven invocations: on a
-transient failure, the invoker republishes the request with an
-incremented attempt counter, up to the limit set in the function
-manifest. Once the limit is exhausted, the message is moved to a
-dead-letter topic under the `cs.dlq.*` namespace and an activation
-record is written with a terminal failure status.
+Scheduled, subscription and Cadence-driven invocations follow the retry
+policy of the invoker pool (`cs_invoker_pool.retry`), which by default
+allows one attempt. When the attempts are used up, the original request
+goes to the dead-letter topic `cs.dlq.invoke` and the activation record
+keeps its terminal failure status.
 
-Scheduled invocations from `cs-scheduler` use the same retry path. The
-scheduler emits the request, the invoker consumes it, and the retry
-counter is carried in the message envelope so that retries are visible
-across the entire data plane. Cadence-driven activities use Cadence's
+A second mechanism covers failures of the platform itself. codeQ leases
+each invocation to one executor. If the executor dies, the lease runs out
+and another executor takes over; if the invocation could not be carried
+out, its task goes back to the queue with a growing pause, and codeQ
+dead-letters it after ten deliveries, about 25 minutes. An invocation that is delivered again
+after it finished is answered with the stored result, without running the
+function a second time. Cadence-driven activities also use Cadence's
 own retry semantics: the activity task remains owned by the Cadence
 service, which decides when to re-dispatch it based on the activity's
 retry policy. `cs-cadence-poller` is a translator, not a retry engine,
@@ -267,7 +267,7 @@ Idempotency is the user function's responsibility. The platform provides
 a stable activation ID per attempt and a request ID that is constant
 across attempts so that downstream systems can deduplicate. The
 capability model gives functions the primitives they need — conditional
-KV writes, ledgerDB-keyed appends, codeQ publish-with-key — to be safely
+KV writes, ledgerDB-keyed appends — to be safely
 retried. See
 [Operators: Capacity and Limits](Operators-Capacity-and-Limits) for the
 configurable retry bounds and
@@ -276,28 +276,30 @@ DLQ.
 
 ## What is codeQ?
 
-codeQ is the Kafka-compatible event bus that ties the Sous data plane
-together. Function invocations flow through `cs.invoke`, results flow
-through `cs.results`, and exhausted retries flow through one of the
-`cs.dlq.*` topics. The bus is what decouples the request producers
-(`cs-http-gateway`, `cs-scheduler`, `cs-cadence-poller`) from the
-invoker pool, and it is also what lets user functions emit events for
-downstream consumers under the `codeq.publish` capability.
+codeQ is the task queue that ties the Sous data plane together. It is a
+separate service with an HTTP API, developed at
+[github.com/osvaldoandrade/codeq](https://github.com/osvaldoandrade/codeq).
+Function invocations wait on the topic `cs.invoke`, and the executor that
+claims one answers it on the same codeQ task, so there is no topic for
+results. Invocations whose attempts are used up go to `cs.dlq.invoke`. The
+queue is what decouples the request producers (`cs-http-gateway`,
+`cs-scheduler`, `cs-cadence-poller`) from the invoker pool, and it is also
+what lets user functions emit events for downstream consumers under the
+`codeq.publish` capability.
 
-The wire format is documented under `spec/cs.invoke.v1.json` and the
-related schemas; the operator-facing protocol is described in
-[Event Sources: codeQ Topics](Event-Sources-codeQ-Topics) and
-[Enabled Services: codeQ](Enabled-Services-codeQ). Any Kafka-compatible
-broker that honors the topic, partition, and offset semantics codeQ
-relies on can stand in for the reference deployment — the project's
-`docker-compose.yml` uses Redpanda for local development.
+The message format is documented under `spec/cs.invoke.v1.json` and the
+related schemas; the topics are described in
+[Event Sources: codeQ Topics](Event-Sources-codeQ-Topics) and the setup in
+[Enabled Services: codeQ](Enabled-Services-codeQ). A topic is a work
+queue: each message goes to one consumer, at least once. There are no
+partitions, offsets or consumer groups. For local development,
+`make stack-up` builds and runs the codeQ release Sous is tested with.
 
-User functions can subscribe to codeQ topics through the upcoming
-event-trigger surface (E4 on the roadmap). Until that lands, codeQ is
-best thought of as the platform's internal nervous system: required for
-the platform to function, available to user functions as an outbound
-publish target, and queryable through the same admin tooling that
-inspects invocation history.
+User functions can subscribe to topics of their own tenant. The platform's
+topics, which start with `cs.`, live in a codeQ tenant reserved for the
+installation and cannot be reached from functions. A tenant connects its
+queues by storing a Tikti API key in its secret `codeq/credential`; a
+tenant that neither publishes nor subscribes needs none.
 
 ## How is local development kept in parity with the cluster?
 
@@ -316,9 +318,9 @@ The deliberate parity has two corollaries. The first is that local
 development does not need a Docker stack to test basic behavior — a
 single CLI command suffices. The second is that anything a function can
 do in the cluster, it can do locally if the operator wires up the right
-back-ends. The `docker-compose.yml` at the repository root brings up
-KVRocks and a Kafka-compatible bus for tests that exercise persistence
-and messaging without spinning up a full cluster.
+back-ends. `make stack-up` and the `docker-compose.yml` at the repository
+root bring up Tikti, codeQ and KVRocks for tests that exercise identity,
+messaging and persistence without spinning up a full cluster.
 
 The boundary of the parity guarantee is the runtime contract itself:
 handler shape, capability surface, error codes, and host APIs. It does

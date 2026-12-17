@@ -173,7 +173,7 @@ plugins:
 
 ### codeq
 
-Events are published to a tenant-scoped codeQ topic computed as `cs.audit.{tenant}`. Consumers subscribe per tenant so a single broker cluster can fan events out to several downstream pipelines (one team's SIEM, a separate compliance archive, an internal data lake) without cross-tenant exposure.
+Events are published to one codeQ topic per tenant, computed as `cs.audit.{tenant}`. The topics live on the installation's own queues, so only a consumer that holds the installation's codeQ credential can read them; tenants cannot. A codeQ topic is a work queue and each event goes to one consumer: to feed several pipelines (a SIEM, a compliance archive, a data lake), run one ingestor that copies the events.
 
 ```yaml
 plugins:
@@ -182,11 +182,11 @@ plugins:
     topic_prefix: cs.audit
 ```
 
-The publisher contract is the narrow `CodeQPublisher` interface in `internal/audit/sink.go`, which mirrors the existing `messaging.Provider.Publish` signature so the messaging driver plugs in without an adapter. The wire payload is the same JSON envelope used by the stdout sink. See [codeQ-Protocol](codeQ-Protocol) for the topic semantics.
+The publisher contract is the narrow `CodeQPublisher` interface in `internal/audit/sink.go`, which is the `PublishPlatform` method of `messaging.Provider`, so the messaging driver plugs in without an adapter. The event travels as the `body` of the Sous message envelope, with type `AuditEvent`. See [codeQ Topics](Event-Sources-codeQ-Topics) for the envelope and the topic semantics.
 
 ### webhook
 
-Each event is POSTed to a configured URL with an HMAC-SHA256 signature in the `X-CS-Audit-Signature` header. The webhook sink suits operators who already host a managed SIEM with HTTP intake and prefer not to operate a broker.
+Each event is POSTed to a configured URL with an HMAC-SHA256 signature in the `X-CS-Audit-Signature` header. The webhook sink suits operators who already host a managed SIEM with HTTP intake and prefer not to run a queue consumer.
 
 ```yaml
 plugins:
@@ -250,7 +250,7 @@ The replay endpoint guarantees a recent window even when the sink is down: the r
 Sous itself does not retain audit events beyond the sink's responsibility. The in-process ring buffer caps at a thousand entries per tenant (configurable via `plugins.audit.history_limit`) with a default TTL matching the activation TTL; it is sized for incident triage, not compliance retention. Operators configure long-term retention at the sink:
 
 - For the `stdout` sink, the log-shipper pipeline's storage policy (Elasticsearch ILM, Loki retention, S3 lifecycle).
-- For the `codeq` sink, the broker topic retention configured on `cs.audit.{tenant}` topics; brokers like Kafka allow per-topic retention policies measured in days or bytes.
+- For the `codeq` sink, the store the ingestor writes to. codeQ is a queue, not an archive: it keeps an event until it is consumed and drops it 24 hours after that. Without a consumer the topic only grows.
 - For the `webhook` sink, the receiver's own storage policy; a typical SIEM holds raw events for ninety days hot and several years cold.
 
 The split keeps Sous's footprint bounded and lets the operator align retention with their compliance framework without re-deploying the platform. [Capacity-and-Limits](Capacity-and-Limits) documents the ring-buffer sizing knob.
@@ -260,7 +260,7 @@ The split keeps Sous's footprint bounded and lets the operator align retention w
 There is no native query interface on the audit stream beyond the recent-history replay endpoint. Operators query through the chosen sink:
 
 - For `stdout` shipped through a logger, use the indexed search the logger backend exposes (Kibana, Grafana Logs, Splunk).
-- For `codeq`, consume the `cs.audit.{tenant}` topic with the broker's native tooling (Kafka consumer, codeQ subscription client) or fan it into a search-backed sink.
+- For `codeq`, query the store the ingestor writes to. Reading the topic directly takes the events away from the ingestor.
 - For `webhook`, the receiver (commonly a SIEM) provides query and alerting; Sous emits, the SIEM stores and queries.
 
 The replay endpoint at `GET /v1/tenants/{tenant}/audit` supports `?since={unix_ms}&actor={sub}&action={dotted_action}&limit={n}` for tenant-scoped recent reads. The endpoint reads from the ring buffer in KVRocks, never from the sink; it is designed for first-response triage, not for long-history search. The full wire contract is in [REST-API](REST-API), and the IAM action that gates access is `cs:audit:read`, documented in [IAM-with-Tikti](IAM-with-Tikti).
@@ -279,17 +279,17 @@ type Sink interface {
 
 `Emit` must be safe for concurrent use; the recorder serialises history writes internally but invokes `Emit` from the calling handler goroutine. `Name` returns the driver name (`stdout`, `codeq`, `webhook`) and is used for log and metric labels; new drivers should return a short lowercase identifier. `Close` releases resources held by the sink and is idempotent so process shutdown can call it from a deferred site without checking prior state.
 
-Adding a new driver means implementing the interface, wiring construction into `audit.NewSinkFromConfig`, and adding a config branch under `plugins.audit`. The contract is intentionally narrow so out-of-tree drivers (an organisation's internal SIEM, a queue not yet supported by codeQ) integrate without forking the core. The `CodeQPublisher` interface in the same file is an example of the same pattern applied one layer in: it scopes the dependency on the messaging package to a two-method surface that any provider can satisfy.
+Adding a new driver means implementing the interface, wiring construction into `audit.NewSinkFromConfig`, and adding a config branch under `plugins.audit`. The contract is intentionally narrow so out-of-tree drivers (an organisation's internal SIEM, a queue not yet supported by codeQ) integrate without forking the core. The `CodeQPublisher` interface in the same file is an example of the same pattern applied one layer in: it scopes the dependency on the messaging package to a one-method surface that any provider can satisfy.
 
 ## Tenant isolation
 
-Audit events are tagged with `tenant` at construction by `audit.NewEvent` and the tag is immutable for the lifetime of the event. The `codeq` sink routes each event to `cs.audit.{tenant}`; a consumer subscribed to one tenant's topic never observes another tenant's events. The replay endpoint reads the ring-buffer key `cs:audit:{tenant}` and the IAM check in `cmd/cs-control/audit.go` rejects principals whose Tikti tenant claim does not match the URL tenant, so cross-tenant reads are blocked at both the storage key and the authz layer.
+Audit events are tagged with `tenant` at construction by `audit.NewEvent` and the tag is immutable for the lifetime of the event. The `codeq` sink routes each event to `cs.audit.{tenant}`. A consumer of one topic sees one tenant's events, but the credential that opens one of these topics opens all of them, so it must stay with the operator. The replay endpoint reads the ring-buffer key `cs:audit:{tenant}` and the IAM check in `cmd/cs-control/audit.go` rejects principals whose Tikti tenant claim does not match the URL tenant, so cross-tenant reads are blocked at both the storage key and the authz layer.
 
-The `stdout` and `webhook` sinks emit untagged at the transport layer — a single stdout stream and a single webhook endpoint receive events for every tenant — but each line still carries `tenant` in the JSON body. Operators who run a single SIEM across multiple tenants index on `tenant` and apply per-tenant access controls in the SIEM itself; operators who require strict broker-layer isolation choose the `codeq` sink and configure per-tenant topic ACLs in the broker.
+The `stdout` and `webhook` sinks emit untagged at the transport layer — a single stdout stream and a single webhook endpoint receive events for every tenant — but each line still carries `tenant` in the JSON body. Operators who run a single SIEM across multiple tenants index on `tenant` and apply per-tenant access controls in the SIEM itself; operators who want the events separated per tenant at the transport choose the `codeq` sink, which keeps one topic per tenant.
 
 ## Compliance considerations
 
-The append-only audit stream supports SOC 2, ISO 27001, and similar frameworks that require an independent record of who changed what and when. The chosen sink (codeQ topic, webhook receiver, log archive) holds the long-retention store; the immutability properties of that store satisfy the "tamper-evident" criterion auditors look for. Sous's contribution is to emit a complete, consistent, signed-where-required stream; the storage tier is the operator's choice.
+The append-only audit stream supports SOC 2, ISO 27001, and similar frameworks that require an independent record of who changed what and when. The chosen sink (webhook receiver, log archive, or the store behind the `codeq` ingestor) holds the long-retention copy; the immutability properties of that store satisfy the "tamper-evident" criterion auditors look for. Sous's contribution is to emit a complete, consistent, signed-where-required stream; the storage tier is the operator's choice.
 
 The HMAC-signed webhook sink is the recommended option when the audit pipeline crosses a trust boundary: a managed SIEM operated by a separate team, a vendor compliance product, a cross-region archive. Signature verification gives the receiver cryptographic assurance that each event originated at the Sous control plane and not at an attacker who reached the network path.
 
@@ -297,7 +297,7 @@ The broader compliance posture, including the controls Sous applies to bundle si
 
 ### Operator runbook hooks
 
-Two failure modes warrant a runbook entry. The first is sustained sink lag: the recorder logs a `SinkLag` warning every time the sink errors, and a steady stream of these warnings means the sink is unreachable, the webhook receiver is rejecting payloads, or the broker is unhealthy. The recommended response is to check the sink-side health (broker topic, webhook receiver status), rotate the HMAC secret if signature failures cluster, and confirm the ring-buffer endpoint at `GET /v1/tenants/{tenant}/audit` still serves recent events as a fallback for in-flight investigation.
+Two failure modes warrant a runbook entry. The first is sustained sink lag: the recorder logs a `SinkLag` warning every time the sink errors, and a steady stream of these warnings means the sink is unreachable, the webhook receiver is rejecting payloads, or codeQ is unavailable. The recommended response is to check the sink-side health (codeQ, webhook receiver status), rotate the HMAC secret if signature failures cluster, and confirm the ring-buffer endpoint at `GET /v1/tenants/{tenant}/audit` still serves recent events as a fallback for in-flight investigation.
 
 The second is replay divergence: when the ring buffer disagrees with the sink-side store, the sink is the source of truth. The buffer is bounded and TTL'd; the sink is retention-grade. Reconciliation tooling reads the sink-side store, not the ring buffer. The ring buffer's role is bounded triage, not authoritative replay.
 

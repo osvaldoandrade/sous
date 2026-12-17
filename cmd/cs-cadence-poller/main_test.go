@@ -263,8 +263,8 @@ func TestPollLoopMappingNotFoundAndSuccess(t *testing.T) {
 	})
 }
 
-func TestConsumeResultsAndHeartbeats(t *testing.T) {
-	t.Run("consume-results", func(t *testing.T) {
+func TestCompleteActivitiesAndHeartbeats(t *testing.T) {
+	t.Run("complete-activities", func(t *testing.T) {
 		var completedToken, failedReason string
 		var deletedMapping bool
 
@@ -291,31 +291,25 @@ func TestConsumeResultsAndHeartbeats(t *testing.T) {
 				return nil
 			},
 		}
-		broker := &testutil.FakeMessaging{
-			ConsumeResultsFn: func(ctx context.Context, groupID string, handler func(messaging.Envelope, api.InvocationResult) error) error {
-				_ = ctx
-				_ = groupID
-				if err := handler(messaging.Envelope{}, api.InvocationResult{
-					ActivationID: "act-success",
-					Status:       "success",
-					Result:       &api.FunctionResponse{StatusCode: 200, Body: "ok"},
-				}); err != nil {
-					return err
-				}
-				return handler(messaging.Envelope{}, api.InvocationResult{
-					ActivationID: "act-failed",
-					Status:       "timeout",
-					Error:        &api.InvocationError{Message: "timed out"},
-				})
-			},
-		}
-		p := newTestPoller(store, broker, client)
-		sem := make(chan struct{}, 1)
+		p := newTestPoller(store, &testutil.FakeMessaging{}, client)
+		sem := make(chan struct{}, 2)
+		sem <- struct{}{}
 		sem <- struct{}{}
 		p.activation["act-success"] = taskInfo{Tenant: "t1", Namespace: "n1", TaskToken: "tok_success", TaskHash: "h1", Semaphore: sem}
 		p.activation["act-failed"] = taskInfo{Tenant: "t1", Namespace: "n1", TaskToken: "tok_failed", TaskHash: "h2", Semaphore: sem}
 
-		p.consumeResults(context.Background())
+		for _, res := range []api.InvocationResult{
+			{ActivationID: "act-success", Status: "success", Result: &api.FunctionResponse{StatusCode: 200, Body: "ok"}},
+			{ActivationID: "act-failed", Status: "timeout", Error: &api.InvocationError{Message: "timed out"}},
+			{ActivationID: "act-unknown", Status: "success"},
+		} {
+			if err := p.completeActivity(context.Background(), res); err != nil {
+				t.Fatalf("completeActivity(%s): %v", res.ActivationID, err)
+			}
+		}
+		if len(sem) != 0 || len(p.activation) != 0 {
+			t.Fatalf("slots held = %d, activities remembered = %d, want none", len(sem), len(p.activation))
+		}
 		if completedToken != "tok_success" {
 			t.Fatalf("expected completed token tok_success, got %q", completedToken)
 		}
@@ -343,10 +337,9 @@ func TestConsumeResultsAndHeartbeats(t *testing.T) {
 			"details_base64": base64.StdEncoding.EncodeToString([]byte(`{"ok":true}`)),
 		})
 		broker := &testutil.FakeMessaging{
-			ConsumeTopicFn: func(ctx context.Context, topic, groupID string, handler func(messaging.Envelope) error) error {
+			ConsumePlatformFn: func(ctx context.Context, topic string, handler func(messaging.Envelope) error) error {
 				_ = ctx
 				_ = topic
-				_ = groupID
 				if err := handler(messaging.Envelope{Body: []byte(`not-json`)}); err != nil {
 					return err
 				}
@@ -682,31 +675,22 @@ func TestPollLoopErrorBranches(t *testing.T) {
 }
 
 func TestConsumeHandlersWrapCadenceErrors(t *testing.T) {
-	t.Run("consumeResults wraps completed callback errors", func(t *testing.T) {
-		var handlerErr error
+	t.Run("completeActivity wraps completed callback errors", func(t *testing.T) {
 		client := &fakeCadenceClient{
 			completedFn: func(context.Context, string, []byte) error {
 				return errors.New("cadence complete failed")
 			},
 		}
-		broker := &testutil.FakeMessaging{
-			ConsumeResultsFn: func(ctx context.Context, groupID string, handler func(messaging.Envelope, api.InvocationResult) error) error {
-				_ = ctx
-				_ = groupID
-				handlerErr = handler(messaging.Envelope{}, api.InvocationResult{
-					ActivationID: "act1",
-					Status:       "success",
-					Result:       &api.FunctionResponse{StatusCode: 200, Body: "ok"},
-				})
-				return nil
-			},
-		}
-		p := newTestPoller(&testutil.FakePersistence{}, broker, client)
+		p := newTestPoller(&testutil.FakePersistence{}, &testutil.FakeMessaging{}, client)
 		sem := make(chan struct{}, 1)
 		sem <- struct{}{}
 		p.activation["act1"] = taskInfo{TaskToken: "token1", Semaphore: sem}
 
-		p.consumeResults(context.Background())
+		handlerErr := p.completeActivity(context.Background(), api.InvocationResult{
+			ActivationID: "act1",
+			Status:       "success",
+			Result:       &api.FunctionResponse{StatusCode: 200, Body: "ok"},
+		})
 		if handlerErr == nil {
 			t.Fatal("expected wrapped completion error")
 		}
@@ -728,10 +712,9 @@ func TestConsumeHandlersWrapCadenceErrors(t *testing.T) {
 			},
 		}
 		broker := &testutil.FakeMessaging{
-			ConsumeTopicFn: func(ctx context.Context, topic, groupID string, handler func(messaging.Envelope) error) error {
+			ConsumePlatformFn: func(ctx context.Context, topic string, handler func(messaging.Envelope) error) error {
 				_ = ctx
 				_ = topic
-				_ = groupID
 				handlerErr = handler(messaging.Envelope{Body: payload})
 				return nil
 			},
@@ -758,7 +741,13 @@ func TestServeHTTPEndpoints(t *testing.T) {
 	}
 	_ = ln.Close()
 
-	var failPing atomic.Bool
+	var failPing, failQueue atomic.Bool
+	broker := &testutil.FakeMessaging{PingFn: func(context.Context) error {
+		if failQueue.Load() {
+			return errors.New("codeQ down")
+		}
+		return nil
+	}}
 	p := newTestPoller(&testutil.FakePersistence{
 		PingFn: func(context.Context) error {
 			if failPing.Load() {
@@ -766,7 +755,7 @@ func TestServeHTTPEndpoints(t *testing.T) {
 			}
 			return nil
 		},
-	}, &testutil.FakeMessaging{}, &fakeCadenceClient{})
+	}, broker, &fakeCadenceClient{})
 	go p.serveHTTP()
 
 	var resp *http.Response
@@ -804,6 +793,17 @@ func TestServeHTTPEndpoints(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("readyz success status=%d", resp.StatusCode)
 	}
+
+	// A service without its queue cannot work, so it is not ready.
+	failQueue.Store(true)
+	resp, err = http.Get("http://127.0.0.1:8084/readyz")
+	if err != nil {
+		t.Fatalf("readyz request failed: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("readyz status without codeQ=%d", resp.StatusCode)
+	}
 }
 
 func TestCadenceWorkerPollAndReturnFlow(t *testing.T) {
@@ -811,7 +811,8 @@ func TestCadenceWorkerPollAndReturnFlow(t *testing.T) {
 	defer cancel()
 
 	var completedToken string
-	var mappingPut, mappingDeleted bool
+	var mappingPut bool
+	mappingDeleted := make(chan struct{})
 	invocationCh := make(chan api.InvocationRequest, 1)
 	published := make(chan struct{}, 1)
 	var taskReturned atomic.Bool
@@ -835,7 +836,7 @@ func TestCadenceWorkerPollAndReturnFlow(t *testing.T) {
 			return nil
 		},
 		DeleteCadenceTaskMappingFn: func(context.Context, string, string, string) error {
-			mappingDeleted = true
+			close(mappingDeleted)
 			return nil
 		},
 	}
@@ -849,16 +850,17 @@ func TestCadenceWorkerPollAndReturnFlow(t *testing.T) {
 			}
 			return nil
 		},
-		ConsumeResultsFn: func(ctx context.Context, groupID string, handler func(messaging.Envelope, api.InvocationResult) error) error {
-			_ = ctx
-			_ = groupID
+		WaitForResultFn: func(_ context.Context, requestID string) (api.InvocationResult, error) {
 			req := <-invocationCh
-			return handler(messaging.Envelope{}, api.InvocationResult{
+			if requestID != req.RequestID {
+				t.Errorf("waited for %s, published %s", requestID, req.RequestID)
+			}
+			return api.InvocationResult{
 				ActivationID: req.ActivationID,
 				RequestID:    req.RequestID,
 				Status:       "success",
 				Result:       &api.FunctionResponse{StatusCode: 200, Body: "ok"},
-			})
+			}, nil
 		},
 	}
 	client := &fakeCadenceClient{
@@ -916,14 +918,18 @@ func TestCadenceWorkerPollAndReturnFlow(t *testing.T) {
 		t.Fatal("publish invocation was not called")
 	}
 
-	p.consumeResults(context.Background())
 	<-done
 
 	if completedToken != "token-flow" {
 		t.Fatalf("expected completion token token-flow, got %q", completedToken)
 	}
-	if !mappingPut || !mappingDeleted {
-		t.Fatalf("expected cadence mapping put+delete, got put=%v delete=%v", mappingPut, mappingDeleted)
+	if !mappingPut {
+		t.Fatal("the cadence mapping was not stored")
+	}
+	select {
+	case <-mappingDeleted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the cadence mapping was not deleted")
 	}
 }
 
@@ -963,5 +969,31 @@ func TestPollLoopRetriesAfterPollErrorWithBackoff(t *testing.T) {
 	}
 	if elapsed < 180*time.Millisecond {
 		t.Fatalf("expected backoff delay near 200ms, elapsed=%s", elapsed)
+	}
+}
+
+// An invocation that is never answered must not hold its slot forever, and
+// removing the binding does not abandon an activity already accepted.
+func TestAwaitResultReportsASilentInvocationAsTimeout(t *testing.T) {
+	var reason string
+	client := &fakeCadenceClient{failedFn: func(_ context.Context, _, r string, _ []byte) error { reason = r; return nil }}
+	broker := &testutil.FakeMessaging{WaitForResultFn: func(ctx context.Context, _ string) (api.InvocationResult, error) {
+		if err := ctx.Err(); err != nil {
+			t.Errorf("the wait was cancelled with the binding: %v", err)
+		}
+		if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > resultGrace+time.Second {
+			t.Errorf("the wait has no useful deadline: %v %v", deadline, ok)
+		}
+		return api.InvocationResult{}, errors.New("no answer")
+	}}
+	p := newTestPoller(&testutil.FakePersistence{}, broker, client)
+	sem := make(chan struct{}, 1)
+	sem <- struct{}{}
+	p.activation["act1"] = taskInfo{TaskToken: "token1", TaskHash: "h1", Semaphore: sem}
+	bindingCtx, remove := context.WithCancel(context.Background())
+	remove()
+	p.awaitResult(bindingCtx, api.InvocationRequest{ActivationID: "act1", RequestID: "req1", DeadlineMS: time.Now().UnixMilli()})
+	if reason != "timeout" || len(sem) != 0 {
+		t.Fatalf("reason = %q, slots held = %d", reason, len(sem))
 	}
 }

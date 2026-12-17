@@ -12,7 +12,6 @@ import (
 
 	"github.com/osvaldoandrade/sous/internal/api"
 	"github.com/osvaldoandrade/sous/internal/cadence"
-	"github.com/osvaldoandrade/sous/internal/plugins/messaging"
 	"github.com/osvaldoandrade/sous/internal/testutil"
 )
 
@@ -62,14 +61,14 @@ func runActivityWithCodec(t *testing.T, binding api.WorkerBinding, fnResp *api.F
 			}
 			return nil
 		},
-		ConsumeResultsFn: func(_ context.Context, _ string, handler func(messaging.Envelope, api.InvocationResult) error) error {
+		WaitForResultFn: func(context.Context, string) (api.InvocationResult, error) {
 			req := <-invocationCh
-			return handler(messaging.Envelope{}, api.InvocationResult{
+			return api.InvocationResult{
 				ActivationID: req.ActivationID,
 				RequestID:    req.RequestID,
 				Status:       "success",
 				Result:       fnResp,
-			})
+			}, nil
 		},
 	}
 	client := &fakeCadenceClient{
@@ -108,7 +107,6 @@ func runActivityWithCodec(t *testing.T, binding api.WorkerBinding, fnResp *api.F
 		t.Fatal("publish invocation was not called")
 	}
 
-	p.consumeResults(context.Background())
 	<-done
 
 	select {

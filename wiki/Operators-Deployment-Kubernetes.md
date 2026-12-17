@@ -68,18 +68,24 @@ The Services are typed ClusterIP, which is the right choice for in-cluster traff
 
 A single ConfigMap named `cs-config` (deploy/helm/code-sous/templates/configmap.yaml) holds the rendered `config.yaml` for every service. The content of this config is the `.Values.config` block in values.yaml — a YAML document that all five services parse at startup. Each service reads the keys it cares about (`cs_control`, `cs_http_gateway`, `cs_invoker_pool`, `cs_scheduler`, `cs_cadence_poller`) and ignores the rest, plus the shared `plugins` block that wires authentication, persistence, messaging, audit, and secrets.
 
-The single-config-for-all-services pattern is intentional. It guarantees that every service reads the same `plugins.persistence.kvrocks.addr`, the same Tikti introspection URL, and the same codeQ topic names. Drift between services is the most common cause of opaque misconfiguration bugs in distributed platforms; co-locating the config eliminates this class of bug at the source.
+The single-config-for-all-services pattern is intentional. It guarantees that every service reads the same `plugins.persistence.kvrocks.addr`, the same Tikti issuer, and the same codeQ address and topic names. Drift between services is the most common cause of opaque misconfiguration bugs in distributed platforms; co-locating the config eliminates this class of bug at the source.
 
 Operators wanting per-service overrides can layer them by templating multiple ConfigMaps and mounting them at different paths. The chart in its current form does not support this; a fork or a patch overlay is required.
 
 ## Secrets
 
-The chart does not currently render Kubernetes Secrets. Sensitive material — the Tikti API key, Vault token or AppRole, KVRocks auth password, codeQ producer/worker tokens — is injected by the operator through one of:
+The chart does not render Kubernetes Secrets, but it requires one. Every Deployment reads the variable `CS_CODEQ_CREDENTIAL`, the Tikti API key of the installation's codeQ tenant, from the Secret named in `.Values.codeqCredentialSecret` (by default `cs-codeq`, key `credential`). Create it in the chart's namespace; the pods do not start until it exists:
+
+```bash
+kubectl create secret generic cs-codeq -n code-sous-system --from-file=credential=./codeq.credential
+```
+
+[codeQ](Enabled-Services-codeQ) explains how to create the key. The remaining sensitive material — Vault token or AppRole, KVRocks auth password — is injected by the operator through one of:
 
 - **External secret manager**: External Secrets Operator, Sealed Secrets, or HashiCorp Vault Agent sidecar fetches the secret and presents it as a file or environment variable.
 - **Static Secret object**: applied out-of-band and mounted as a volume or referenced via `envFrom` in a Deployment patch.
 
-Sous reads secrets from the configuration YAML, which is mounted from the `cs-config` ConfigMap. Operators following the External Secrets pattern typically render the config with placeholders and use an init container or a templating sidecar to substitute the real values at boot. A future revision of the chart will support sourcing sensitive fields directly from a Secret reference; the v0.1 surface keeps it simple.
+Sous reads the other secrets from the configuration YAML, which is mounted from the `cs-config` ConfigMap. Operators following the External Secrets pattern typically render the config with placeholders and use an init container or a templating sidecar to substitute the real values at boot. A future revision of the chart will support sourcing sensitive fields directly from a Secret reference; the v0.1 surface keeps it simple.
 
 ## PodDisruptionBudgets
 
@@ -101,9 +107,9 @@ A production-grade NetworkPolicy for Sous should:
 
 - Allow ingress to cs-http-gateway from the Ingress controller's namespace only.
 - Deny ingress to cs-control, cs-scheduler, cs-cadence-poller, and cs-invoker-pool from outside the platform namespace.
-- Allow egress from every service to KVRocks (`kvrocks:6666` or its external equivalent) and codeQ (`codeq:80` or the broker's port).
-- Allow egress from cs-control and cs-http-gateway to Tikti's introspection endpoint.
-- Allow egress from cs-invoker-pool to Vault.
+- Allow egress from every service to KVRocks (`kvrocks:6666` or its external equivalent) and codeQ (`codeq:80` or its external equivalent).
+- Allow egress from every service to Tikti, which issues the access tokens for codeQ. cs-control and cs-http-gateway also fetch its signing keys.
+- Allow egress from cs-invoker-pool and cs-control to Vault. Both read the tenants' codeQ credentials from it.
 - Allow egress from cs-cadence-poller to the Cadence frontend.
 
 The chart's empty NetworkPolicy is a placeholder; operators with security requirements layer a real policy on top.
@@ -121,7 +127,7 @@ Image pull credentials are injected via `imagePullSecrets` on the Deployment's s
 Every service exposes `/healthz` (liveness) and `/readyz` (readiness) on its main HTTP port. The chart configures both probes via HTTP GET against the container's port. The probes share the same path conventions across services:
 
 - `/healthz` returns 200 OK if the process is alive. It does not check dependencies.
-- `/readyz` returns 200 OK if the process can serve traffic — specifically, if the KVRocks Ping succeeds. The invoker's readyz also implicitly verifies the codeQ subscription by virtue of running its consumer goroutines.
+- `/readyz` returns 200 OK if the process can serve traffic — specifically, if KVRocks answers and codeQ accepts the installation's credential. The second check needs Tikti, which issues the access token.
 
 Probe timing is left at Kubernetes defaults (initial delay 0, period 10s, timeout 1s, failure threshold 3, success threshold 1 for readiness). Operators tuning for faster failover should reduce the period and failure threshold; operators tuning for slower-starting workloads (large bundle caches at startup) should increase the initial delay.
 
@@ -130,7 +136,7 @@ Probe timing is left at Kubernetes defaults (initial delay 0, period 10s, timeou
 The chart does not ship KVRocks or codeQ. These are platform dependencies that the operator provisions separately. Recommended approaches:
 
 - **KVRocks**: deploy as a StatefulSet via the upstream Apache KVRocks chart or a hand-rolled manifest. KVRocks needs persistent storage (PVC), a single-leader replication topology, and a backup pipeline (RocksDB snapshots). See [KVRocks](Enabled-Services-KVRocks) for sizing and operational guidance.
-- **codeQ**: deploy as a Strimzi-managed Kafka cluster, a Confluent Platform cluster, or a Redpanda Operator deployment. Sous uses only standard Kafka semantics; any Kafka-compatible broker works. See [codeQ Operations](Enabled-Services-codeQ) for topic provisioning and broker sizing.
+- **codeQ**: deploy the release pinned in `hack/stack/versions.env`, which is the one Sous is tested with, from the [codeQ repository](https://github.com/osvaldoandrade/codeq). It needs persistent storage, must trust the same Tikti as Sous, and must set `allowProducerAsWorker`. Topics need no provisioning. See [codeQ](Enabled-Services-codeQ) for the settings and credentials.
 
 Both dependencies should live in their own namespace (e.g., `kvrocks-system`, `codeq-system`) and expose Services that the Sous pods reach by DNS. The `.Values.config` block references them by hostname (`kvrocks:6666`, `codeq.default.svc.cluster.local:80` in the default values); operators adjust these to match their actual cluster topology.
 
@@ -154,11 +160,11 @@ After `helm install` (or `helm upgrade`) succeeds, the operator should verify:
 6. cs-scheduler logs `tick` events at the configured cadence.
 7. cs-cadence-poller logs `binding refresh` events.
 
-The fastest end-to-end check is to publish a small function via cs-control and invoke it via cs-http-gateway; that single test exercises Tikti introspection, KVRocks read/write, codeQ publish/consume, and the invoker's full execution path.
+The fastest end-to-end check is to publish a small function via cs-control and invoke it via cs-http-gateway; that single test exercises Tikti, KVRocks read/write, codeQ publish/consume, and the invoker's full execution path.
 
 ## Configuration overlays
 
-The chart in deploy/helm/code-sous accepts a single `--values` override file per `helm install` invocation. For more elaborate environment-specific customization, operators typically maintain one base values file (committed in version control alongside the chart) plus one per-environment overlay (dev, staging, prod). The overlay overrides only the fields that differ: replica counts, image tag, KVRocks address, codeQ broker list, Tikti URL, and any sensitive credential references.
+The chart in deploy/helm/code-sous accepts a single `--values` override file per `helm install` invocation. For more elaborate environment-specific customization, operators typically maintain one base values file (committed in version control alongside the chart) plus one per-environment overlay (dev, staging, prod). The overlay overrides only the fields that differ: replica counts, image tag, KVRocks address, codeQ base URL, Tikti URL, and any sensitive credential references.
 
 A common pattern is to keep the cluster-level config in the overlay's `.Values.config` block and let the chart render the ConfigMap. Operators with sophisticated config management (Kustomize, ArgoCD with Helm post-renderer) layer additional transformations after Helm renders the chart — for example, substituting secret references into the ConfigMap, adding sidecar containers for secret-fetching, or patching the Deployment for cloud-specific node selectors.
 
@@ -170,7 +176,7 @@ A reproducible build pipeline pins the Go toolchain version, builds with `CGO_EN
 
 ## Storage requirements
 
-The Sous services themselves are stateless and require no PersistentVolumes. Their state lives in KVRocks (see [KVRocks](Enabled-Services-KVRocks) for the StatefulSet pattern, PVC sizing, and snapshot procedure) and in codeQ topics (see [codeQ Operations](Enabled-Services-codeQ) for broker storage). The five Sous pods can be scheduled on any node and rescheduled freely; pod restarts and node drains are lossless as long as KVRocks and codeQ remain available.
+The Sous services themselves are stateless and require no PersistentVolumes. Their state lives in KVRocks (see [KVRocks](Enabled-Services-KVRocks) for the StatefulSet pattern, PVC sizing, and snapshot procedure) and in codeQ's queues (see [codeQ](Enabled-Services-codeQ) for its storage). The five Sous pods can be scheduled on any node and rescheduled freely; pod restarts and node drains are lossless as long as KVRocks and codeQ remain available.
 
 The ConfigMap holding `cs-config` is read-only mounted; the chart does not write to the filesystem at runtime. The recommended `readOnlyRootFilesystem: true` security-context flag works for all five services without modification.
 
@@ -180,7 +186,7 @@ Sous follows SemVer for the appVersion. A patch bump (0.1.0 → 0.1.1) is always
 
 A minor bump (0.1.0 → 0.2.0) may add new fields to envelopes or new endpoints to the REST API but does not break existing clients. The release notes document any additive change. Upgrade procedure is the same as for patch versions.
 
-A major bump (0.x → 1.0, or 1.x → 2.0) may include breaking changes. Read the release notes carefully, run the migration procedure (if one is documented), and stage the upgrade in non-production before applying to production. The migration may include a KVRocks key-schema change, a codeQ topic recreation, or an API surface change.
+A major bump (0.x → 1.0, or 1.x → 2.0) may include breaking changes. Read the release notes carefully, run the migration procedure (if one is documented), and stage the upgrade in non-production before applying to production. The migration may include a KVRocks key-schema change, a new version of a codeQ topic, or an API surface change.
 
 Downgrading from a patch or minor version is generally safe and follows the same procedure with an older tag. Downgrading across a major version is not supported without explicit operator action (e.g., restoring an older KVRocks snapshot).
 
@@ -188,4 +194,4 @@ Downgrading from a patch or minor version is generally safe and follows the same
 
 To tear down a Sous deployment, run `helm uninstall code-sous -n code-sous-system`. This removes all Sous-managed resources (Deployments, Services, ConfigMap, PDBs, HPAs, NetworkPolicy). The Namespace itself is removed only if the chart rendered it; if the operator created the namespace externally, the chart's uninstall leaves the namespace intact.
 
-KVRocks and codeQ are not affected by the chart's uninstall — they are provisioned separately. To fully wipe a Sous deployment including state, the operator must also delete the KVRocks PVCs and codeQ topics. Production teardowns are rare; the more common case is a chart upgrade in place or a `helm uninstall && helm install` cycle preserving the underlying state.
+KVRocks and codeQ are not affected by the chart's uninstall — they are provisioned separately. To fully wipe a Sous deployment including state, the operator must also delete the KVRocks and codeQ volumes. Production teardowns are rare; the more common case is a chart upgrade in place or a `helm uninstall && helm install` cycle preserving the underlying state.

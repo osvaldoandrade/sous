@@ -151,6 +151,14 @@ func TestHealthReadyAndAuthorize(t *testing.T) {
 		t.Fatalf("readyz error code=%s", code)
 	}
 
+	store.PingFn = nil
+	s.broker = &testutil.FakeMessaging{PingFn: func(context.Context) error { return cserrors.New(cserrors.CSCodeQUnavailable, "codeQ is not ready") }}
+	w = httptest.NewRecorder()
+	s.readyz(w, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+	if code := parseErrorCode(t, w.Body.Bytes()); w.Code != http.StatusServiceUnavailable || code != cserrors.CSCodeQUnavailable {
+		t.Fatalf("readyz without codeQ: status=%d code=%s", w.Code, code)
+	}
+
 	// authorize missing principal
 	w = httptest.NewRecorder()
 	req := controlRequest(http.MethodGet, "/x", "", map[string]string{"tenant": "t_abc123", "namespace": "ns1", "name": "f1"}, nil)
@@ -420,8 +428,9 @@ func TestAliasInvokeAndActivationHandlers(t *testing.T) {
 			return []string{"l1", "l2"}, 2, nil
 		},
 	}
+	var lastInvocation api.InvocationRequest
 	broker := &testutil.FakeMessaging{
-		PublishInvocationFn: func(context.Context, api.InvocationRequest) error { return nil },
+		PublishInvocationFn: func(_ context.Context, req api.InvocationRequest) error { lastInvocation = req; return nil },
 	}
 	s := newControlServer(store, broker)
 
@@ -466,6 +475,9 @@ func TestAliasInvokeAndActivationHandlers(t *testing.T) {
 	if asyncResp["status"] != "queued" || asyncResp["activation_id"] == "" {
 		t.Fatalf("invoke async response mismatch: %+v", asyncResp)
 	}
+	if lastInvocation.CallerWaits() {
+		t.Fatalf("nobody waits for an async call: %+v", lastInvocation.Trigger)
+	}
 
 	// invokeAPI sync
 	w = httptest.NewRecorder()
@@ -475,6 +487,9 @@ func TestAliasInvokeAndActivationHandlers(t *testing.T) {
 	s.invokeAPI(w, req)
 	if w.Code != http.StatusOK {
 		t.Fatalf("invoke sync status=%d body=%s", w.Code, w.Body.String())
+	}
+	if !lastInvocation.CallerWaits() {
+		t.Fatalf("the caller of a sync call waits: %+v", lastInvocation.Trigger)
 	}
 	syncResp := parseJSONBody(t, w.Body.Bytes())
 	if syncResp["activation_id"] != "act_sync" || syncResp["status"] != "success" {

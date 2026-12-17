@@ -52,14 +52,14 @@ func TestTiktiAccessTokenIsAccepted(t *testing.T) {
 	if authz.TenantMatches(principal, "another-tenant") {
 		t.Fatal("the principal matches a tenant it does not belong to")
 	}
-	for _, action := range []string{"cs:function:create", "cs:function:publish", "cs:function:invoke:http"} {
+	for _, action := range []string{"cs:function:create", "cs:function:draft:upload", "cs:function:publish", "cs:function:alias:set", "cs:function:invoke:http"} {
 		if !authz.CheckAction(principal, action) {
 			t.Errorf("scope %s of the sous client was not granted as an action; roles=%v", action, principal.Roles)
 		}
 	}
 	// The bootstrap user is ADMIN inside Tikti. That must not make it an
 	// administrator of Sous: only the scopes count.
-	if authz.CheckAction(principal, "cs:tenant:signing-keys:rotate") {
+	if authz.CheckAction(principal, "cs:tenant:signing-key:rotate") {
 		t.Errorf("an action outside the client's scopes was granted; roles=%v", principal.Roles)
 	}
 

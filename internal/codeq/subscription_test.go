@@ -3,35 +3,62 @@ package codeq
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"github.com/segmentio/kafka-go"
 )
 
-// stubConsumer plays a fixed list of envelopes into the handler. It records
-// which envelopes the handler returned nil for so tests can assert that
-// non-matching messages were consumed (skipped) and matching messages were
-// dispatched.
+// stubConsumer is a work queue holding a fixed list of envelopes: however
+// many consumers read it, each envelope is handed out once. Like the real
+// provider it ends only with its context, which it cancels when drained.
 type stubConsumer struct {
-	envs []Envelope
+	envs   []Envelope
+	mu     sync.Mutex
+	active int
+	done   context.CancelFunc
+	tenant string
 }
 
-func (s *stubConsumer) ConsumeTopic(ctx context.Context, topic, groupID string, handler func(Envelope) error) error {
-	_ = topic
-	_ = groupID
-	for _, env := range s.envs {
-		if ctx.Err() != nil {
-			return ctx.Err()
+func (s *stubConsumer) next() (Envelope, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.envs) == 0 {
+		return Envelope{}, false
+	}
+	env := s.envs[0]
+	s.envs = s.envs[1:]
+	s.active++
+	return env, true
+}
+
+func (s *stubConsumer) finish() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.active--
+	if s.active == 0 && len(s.envs) == 0 {
+		s.done()
+	}
+}
+
+func (s *stubConsumer) ConsumeTopic(ctx context.Context, tenant, topic string, handler func(Envelope) error) error {
+	s.mu.Lock()
+	s.tenant = tenant
+	s.mu.Unlock()
+	for {
+		env, ok := s.next()
+		if !ok {
+			<-ctx.Done()
+			return nil
 		}
-		if err := handler(env); err != nil {
+		err := handler(env)
+		s.finish()
+		if err != nil {
 			return err
 		}
 	}
-	return nil
 }
 
 func envelopeWithBody(t *testing.T, id, tenant, typ string, body any) Envelope {
@@ -134,7 +161,8 @@ func TestRunSubscriptionOrderedPreservesOrder(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	if err := RunSubscription(ctx, consumer, "topic", "grp", "ordered", 0, filter, handler); err != nil {
+	consumer.done = cancel
+	if err := RunSubscription(ctx, consumer, "t_abc123", "topic", 1, filter, handler); err != nil {
 		t.Fatalf("RunSubscription returned: %v", err)
 	}
 	if len(got) != n {
@@ -187,7 +215,8 @@ func TestRunSubscriptionUnorderedUsesConcurrency(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if err := RunSubscription(ctx, consumer, "topic", "grp", "unordered", concurrency, filter, handler); err != nil {
+	consumer.done = cancel
+	if err := RunSubscription(ctx, consumer, "t_abc123", "topic", concurrency, filter, handler); err != nil {
 		t.Fatalf("RunSubscription returned: %v", err)
 	}
 	if got := atomic.LoadInt64(&processed); got != n {
@@ -215,7 +244,8 @@ func TestRunSubscriptionFilterRejectsNonMatching(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	if err := RunSubscription(ctx, consumer, "topic", "grp", "ordered", 0, filter, handler); err != nil {
+	consumer.done = cancel
+	if err := RunSubscription(ctx, consumer, "t_abc123", "topic", 1, filter, handler); err != nil {
 		t.Fatalf("RunSubscription returned: %v", err)
 	}
 	want := []string{"msg_1", "msg_3"}
@@ -224,61 +254,27 @@ func TestRunSubscriptionFilterRejectsNonMatching(t *testing.T) {
 	}
 }
 
-// TestRunSubscriptionDedupShortCircuitsReplays drives the actual Kafka
-// consumer with a fake reader to confirm that the SeenSet-based redelivery
-// suppression also covers subscription consumers. The same envelope id is
-// fetched twice; the handler must only see it once.
-func TestRunSubscriptionDedupShortCircuitsReplays(t *testing.T) {
-	body, _ := json.Marshal(map[string]any{"kind": "match"})
-	env := Envelope{
-		Schema: "cs.envelope.v1",
-		ID:     "msg_dedup",
-		Tenant: "t_abc123",
-		Type:   "T",
-		Body:   body,
-		TSMS:   1,
-	}
-	rawEnv, _ := json.Marshal(env)
+// deadAndIdle fails its first consumer and keeps the others waiting.
+type deadAndIdle struct{ started atomic.Int32 }
 
-	fetched := 0
-	fr := &fakeReader{
-		fetch: []fetchStep{
-			{msg: kafka.Message{Value: rawEnv}},
-			{msg: kafka.Message{Value: rawEnv}}, // same envelope id — must be suppressed.
-		},
+func (d *deadAndIdle) ConsumeTopic(ctx context.Context, _, _ string, _ func(Envelope) error) error {
+	if d.started.Add(1) == 1 {
+		return errors.New("no credential")
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	k := NewKafka(nil, Topics{})
-	k.newReaderFn = func(topic, groupID string) kafkaReader {
-		_ = topic
-		_ = groupID
-		fr.fetchAfter = func() {
-			fetched++
-			if fetched >= 2 {
-				// Cancel after both messages have been served so the
-				// consumer loop returns cleanly.
-				go func() {
-					time.Sleep(10 * time.Millisecond)
-					cancel()
-				}()
-			}
-		}
-		return fr
-	}
-	filter, _ := ParseFilter("")
+	<-ctx.Done()
+	return nil
+}
 
-	var calls int32
-	handler := func(ctx context.Context, env Envelope) error {
-		atomic.AddInt32(&calls, 1)
-		return nil
+// A subscription that lost one of its consumers must end, so that the caller
+// restarts it, instead of going on with less concurrency than configured.
+func TestRunSubscriptionEndsWithItsFirstDeadConsumer(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	err := RunSubscription(ctx, &deadAndIdle{}, "t_abc123", "topic", 3, nil, func(context.Context, Envelope) error { return nil })
+	if err == nil || ctx.Err() != nil {
+		t.Fatalf("error = %v, context = %v", err, ctx.Err())
 	}
-	if err := RunSubscription(ctx, k, "topic", "grp-dedup", "ordered", 0, filter, handler); err != nil {
-		t.Fatalf("RunSubscription returned: %v", err)
-	}
-	if got := atomic.LoadInt32(&calls); got != 1 {
-		t.Fatalf("expected dedup to suppress replay, got %d handler calls", got)
-	}
-	if len(fr.commits) != 2 {
-		t.Fatalf("expected both fetches committed (initial + replay), got %d", len(fr.commits))
+	if RunSubscription(ctx, nil, "t", "x", 1, nil, nil) == nil || RunSubscription(ctx, &deadAndIdle{}, "t", "x", 1, nil, nil) == nil {
+		t.Fatal("a subscription without a consumer or a handler was accepted")
 	}
 }

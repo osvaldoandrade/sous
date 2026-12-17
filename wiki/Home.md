@@ -40,12 +40,12 @@ Three trigger families converge on the same invoker pool.
 `cs-http-gateway` accepts synchronous and asynchronous HTTP invocations,
 `cs-scheduler` fires interval and cron triggers, and `cs-cadence-poller`
 exchanges activity and decision tasks with a Cadence workflow service.
-All four producers emit the same `InvocationRequest` shape onto the
-`cs.invoke` topic of `codeQ`, the Kafka-compatible event bus that Sous
-uses for fan-out, and they all read `InvocationResult` back from
-`cs.results`. Cadence support extends to scheduling and running decision
-tasks for workflows that orchestrate activities; child workflows,
-signals, and queries are deferred to a future release.
+They all emit the same `InvocationRequest` shape onto the `cs.invoke`
+topic of `codeQ`, the task queue that Sous uses for asynchronous work. An
+invoker claims each request, runs the function, and answers the queued
+task with an `InvocationResult`. Cadence support extends to scheduling
+and running decision tasks for workflows that orchestrate activities;
+child workflows, signals, and queries are deferred to a future release.
 
 Privileges are explicit and versioned. The control plane records the role
 allowlist for each version, the capability set for each version, and the
@@ -95,7 +95,7 @@ Operators who own a Sous deployment should begin with
 two deployment guides — [Deployment: Kubernetes](Operators-Deployment-Kubernetes)
 and [Deployment: Docker Compose](Operators-Deployment-Docker-Compose) —
 cover the two supported topologies; the Kubernetes guide is the
-production target and the Docker Compose guide is the lightweight option.
+production target and the Docker Compose guide covers the local stack.
 
 Day-two work is covered by [Administrative Operations](Operators-Administrative-Operations)
 and the [Configuration Reference](Operators-Configuration-Reference),

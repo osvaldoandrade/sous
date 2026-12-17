@@ -562,3 +562,25 @@ func TestInvokeHTTPRejectsPrincipalWithoutTenant(t *testing.T) {
 		t.Fatalf("unexpected code: %+v", env)
 	}
 }
+
+func TestReadyNeedsStorageAndQueue(t *testing.T) {
+	down := cserrors.New(cserrors.CSCodeQUnavailable, "down")
+	for name, tc := range map[string]struct {
+		store, queue error
+		want         int
+	}{
+		"both":       {nil, nil, http.StatusOK},
+		"no storage": {cserrors.New(cserrors.CSKVUnavailable, "down"), nil, http.StatusServiceUnavailable},
+		"no queue":   {nil, down, http.StatusServiceUnavailable},
+	} {
+		s := &server{
+			store:  &testutil.FakePersistence{PingFn: func(context.Context) error { return tc.store }},
+			broker: &testutil.FakeMessaging{PingFn: func(context.Context) error { return tc.queue }},
+		}
+		w := httptest.NewRecorder()
+		s.readyz(w, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+		if w.Code != tc.want {
+			t.Errorf("%s: status=%d, want %d", name, w.Code, tc.want)
+		}
+	}
+}

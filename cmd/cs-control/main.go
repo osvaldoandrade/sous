@@ -158,7 +158,11 @@ func (s *server) healthz(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) readyz(w http.ResponseWriter, r *http.Request) {
-	if err := s.store.Ping(r.Context()); err != nil {
+	err := s.store.Ping(r.Context())
+	if err == nil {
+		err = s.broker.Ping(r.Context())
+	}
+	if err != nil {
 		cserrors.WriteHTTP(w, err, observability.RequestIDFromContext(r.Context()))
 		return
 	}
@@ -595,6 +599,10 @@ func (s *server) invokeAPI(w http.ResponseWriter, r *http.Request) {
 		cserrors.WriteHTTP(w, err, requestID(r))
 		return
 	}
+	mode := api.InvokeModeSync
+	if strings.EqualFold(req.Mode, api.InvokeModeAsync) {
+		mode = api.InvokeModeAsync
+	}
 	activationID := uuid.NewString()
 	reqID := "req_" + strings.ReplaceAll(uuid.NewString(), "-", "")
 	deadline := time.Now().Add(time.Duration(meta.Config.TimeoutMS) * time.Millisecond).UnixMilli()
@@ -604,7 +612,7 @@ func (s *server) invokeAPI(w http.ResponseWriter, r *http.Request) {
 		Tenant:       tenant,
 		Namespace:    namespace,
 		Ref:          api.FunctionRef{Function: name, Alias: req.Ref.Alias, Version: version},
-		Trigger:      api.Trigger{Type: "api", Source: map[string]any{"path": r.URL.Path}},
+		Trigger:      api.Trigger{Type: "api", Source: map[string]any{"path": r.URL.Path, "mode": mode}},
 		Principal:    api.Principal{Sub: principal.Sub, Roles: principal.Roles},
 		DeadlineMS:   deadline,
 		Event:        req.Event,
@@ -613,7 +621,7 @@ func (s *server) invokeAPI(w http.ResponseWriter, r *http.Request) {
 		cserrors.WriteHTTP(w, err, requestID(r))
 		return
 	}
-	if strings.EqualFold(req.Mode, "async") {
+	if mode == api.InvokeModeAsync {
 		api.WriteJSON(w, http.StatusAccepted, map[string]any{"activation_id": activationID, "status": "queued"})
 		return
 	}

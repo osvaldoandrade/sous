@@ -256,7 +256,6 @@ func TestHandleInvocationBundleMismatchAndPublishFailure(t *testing.T) {
 	}
 
 	bundleBytes, sha := buildInvokerBundle(t)
-	var dlqResult bool
 	store = &testutil.FakePersistence{
 		IsActivationTerminalFn: func(context.Context, string, string) (bool, api.ActivationRecord, error) {
 			return false, api.ActivationRecord{}, nil
@@ -278,10 +277,6 @@ func TestHandleInvocationBundleMismatchAndPublishFailure(t *testing.T) {
 	}
 	broker := &testutil.FakeMessaging{
 		PublishResultFn: func(context.Context, string, api.InvocationResult) error { return errors.New("publish failed") },
-		PublishDLQResultFn: func(context.Context, string, api.InvocationResult) error {
-			dlqResult = true
-			return nil
-		},
 	}
 	i = newTestInvoker(store, broker)
 	err = i.handleInvocation(context.Background(), messaging.Envelope{}, api.InvocationRequest{
@@ -294,9 +289,6 @@ func TestHandleInvocationBundleMismatchAndPublishFailure(t *testing.T) {
 	})
 	if err == nil {
 		t.Fatal("expected publish failure error")
-	}
-	if !dlqResult {
-		t.Fatal("expected DLQ publish when PublishResult fails")
 	}
 }
 
@@ -408,9 +400,8 @@ func TestRunRetriesWhenConsumerExitsWithoutError(t *testing.T) {
 
 	store := &testutil.FakePersistence{}
 	broker := &testutil.FakeMessaging{
-		ConsumeInvocationsFn: func(ctx context.Context, groupID string, handler func(messaging.Envelope, api.InvocationRequest) error) error {
+		ConsumeInvocationsFn: func(ctx context.Context, handler func(messaging.Envelope, api.InvocationRequest) error) error {
 			_ = ctx
-			_ = groupID
 			_ = handler
 			if calls.Add(1) >= 3 {
 				once.Do(func() { close(done) })
@@ -440,9 +431,8 @@ func TestRunRetriesWhenConsumerReturnsError(t *testing.T) {
 
 	store := &testutil.FakePersistence{}
 	broker := &testutil.FakeMessaging{
-		ConsumeInvocationsFn: func(ctx context.Context, groupID string, handler func(messaging.Envelope, api.InvocationRequest) error) error {
+		ConsumeInvocationsFn: func(ctx context.Context, handler func(messaging.Envelope, api.InvocationRequest) error) error {
 			_ = ctx
-			_ = groupID
 			_ = handler
 			if calls.Add(1) >= 3 {
 				once.Do(func() { close(done) })
@@ -473,7 +463,13 @@ func TestServeHTTPEndpoints(t *testing.T) {
 	addr := ln.Addr().String()
 	_ = ln.Close()
 
-	var failPing atomic.Bool
+	var failPing, failQueue atomic.Bool
+	broker := &testutil.FakeMessaging{PingFn: func(context.Context) error {
+		if failQueue.Load() {
+			return errors.New("codeQ down")
+		}
+		return nil
+	}}
 	store := &testutil.FakePersistence{
 		PingFn: func(context.Context) error {
 			if failPing.Load() {
@@ -482,7 +478,7 @@ func TestServeHTTPEndpoints(t *testing.T) {
 			return nil
 		},
 	}
-	i := newTestInvoker(store, &testutil.FakeMessaging{})
+	i := newTestInvoker(store, broker)
 	i.cfg.CSInvokerPool.HTTP.Addr = addr
 	go i.serveHTTP()
 
@@ -521,6 +517,17 @@ func TestServeHTTPEndpoints(t *testing.T) {
 	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("readyz success status=%d", resp.StatusCode)
+	}
+
+	// A service without its queue cannot work, so it is not ready.
+	failQueue.Store(true)
+	resp, err = http.Get(baseURL + "/readyz")
+	if err != nil {
+		t.Fatalf("readyz request failed: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("readyz status without codeQ=%d", resp.StatusCode)
 	}
 }
 
@@ -760,4 +767,76 @@ func TestHandleInvocationExceptionMatrix(t *testing.T) {
 			t.Fatalf("expected one schedule inflight clear call, got %d", clearScheduleCalls)
 		}
 	})
+}
+
+// The first answer was lost, so the invocation is delivered again. It answers
+// with the stored result, and if that fails too it must stay on the queue.
+func TestRedeliveredInvocationAnswersWithTheStoredResult(t *testing.T) {
+	store := &testutil.FakePersistence{
+		IsActivationTerminalFn: func(context.Context, string, string) (bool, api.ActivationRecord, error) {
+			return true, api.ActivationRecord{ActivationID: "act1", Status: "success", DurationMS: 5}, nil
+		},
+		GetVersionFn: func(context.Context, string, string, string, int64) (api.VersionRecord, []byte, error) {
+			t.Error("the function was loaded to run again")
+			return api.VersionRecord{}, nil, errors.New("unexpected")
+		},
+	}
+	var answered []api.InvocationResult
+	down := true
+	broker := &testutil.FakeMessaging{PublishResultFn: func(_ context.Context, _ string, res api.InvocationResult) error {
+		if down {
+			return errors.New("codeQ down")
+		}
+		answered = append(answered, res)
+		return nil
+	}}
+	i := newTestInvoker(store, broker)
+	req := api.InvocationRequest{ActivationID: "act1", RequestID: "req1", Tenant: "t1", Namespace: "n1", Ref: api.FunctionRef{Function: "f1", Version: 1}}
+	if err := i.handleInvocation(context.Background(), messaging.Envelope{}, req); err == nil {
+		t.Fatal("an answer that was not delivered was taken as delivered")
+	}
+	down = false
+	if err := i.handleInvocation(context.Background(), messaging.Envelope{}, req); err != nil {
+		t.Fatal(err)
+	}
+	if len(answered) != 1 || answered[0].Status != "success" || answered[0].DurationMS != 5 || answered[0].RequestID != "req1" {
+		t.Fatalf("answered %+v", answered)
+	}
+}
+
+// An invocation that waited in the queue past its deadline runs only if
+// nobody was waiting for it.
+func TestExpiredInvocationRunsOnlyWithoutAWaitingCaller(t *testing.T) {
+	for name, tc := range map[string]struct {
+		trigger api.Trigger
+		late    time.Duration
+		runs    bool
+	}{
+		"http":            {api.Trigger{Type: "http"}, time.Second, false},
+		"api sync":        {api.Trigger{Type: "api", Source: map[string]any{"mode": "sync"}}, time.Second, false},
+		"cadence":         {api.Trigger{Type: "cadence"}, time.Second, false},
+		"http in time":    {api.Trigger{Type: "http"}, -time.Minute, true},
+		"api async":       {api.Trigger{Type: "api", Source: map[string]any{"mode": "async"}}, time.Second, true},
+		"schedule":        {api.Trigger{Type: "schedule"}, time.Second, true},
+		"subscription":    {api.Trigger{Type: "subscription"}, time.Second, true},
+		"without a limit": {api.Trigger{Type: "http"}, -1, true},
+	} {
+		started := errors.New("started")
+		var answer api.InvocationResult
+		store := &testutil.FakePersistence{ResolveVersionFn: func(context.Context, string, string, string, string, int64) (int64, error) {
+			return 0, started
+		}}
+		broker := &testutil.FakeMessaging{PublishResultFn: func(_ context.Context, _ string, res api.InvocationResult) error { answer = res; return nil }}
+		req := api.InvocationRequest{ActivationID: "act1", RequestID: "req1", Tenant: "t1", Namespace: "n1", Ref: api.FunctionRef{Function: "f1", Version: 1}, Trigger: tc.trigger}
+		if tc.late != -1 {
+			req.DeadlineMS = time.Now().Add(-tc.late).UnixMilli()
+		}
+		err := newTestInvoker(store, broker).handleInvocation(context.Background(), messaging.Envelope{}, req)
+		if ran := errors.Is(err, started); ran != tc.runs {
+			t.Errorf("%s: ran = %v, want %v (err %v)", name, ran, tc.runs, err)
+		}
+		if !tc.runs && (answer.Status != "timeout" || answer.RequestID != "req1") {
+			t.Errorf("%s: answer = %+v", name, answer)
+		}
+	}
 }

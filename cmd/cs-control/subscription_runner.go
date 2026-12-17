@@ -10,7 +10,6 @@ import (
 
 	"github.com/osvaldoandrade/sous/internal/api"
 	"github.com/osvaldoandrade/sous/internal/codeq"
-	"github.com/osvaldoandrade/sous/internal/plugins/messaging"
 )
 
 // subscriptionRefreshDefault is the fallback reconciliation interval for the
@@ -100,10 +99,8 @@ func (s *server) runSubscriptions(ctx context.Context) {
 	}
 }
 
-// runOneSubscription wires a single binding to the broker. It builds a
-// codeq.SubscriptionConsumer adapter that re-shapes the broker's Envelope into
-// codeq.Envelope so the shared filter/dispatcher machinery works regardless of
-// the messaging plugin.
+// runOneSubscription consumes one binding's topic from its tenant's queues
+// until ctx ends.
 func (s *server) runOneSubscription(ctx context.Context, b api.SubscriptionBinding) error {
 	filter, err := codeq.ParseFilter(b.Filter)
 	if err != nil {
@@ -112,9 +109,11 @@ func (s *server) runOneSubscription(ctx context.Context, b api.SubscriptionBindi
 		s.logger.Error(ctx, "skipping subscription with invalid filter: "+err.Error())
 		return nil
 	}
-	consumer := &brokerConsumerAdapter{broker: s.broker}
-	handler := s.subscriptionHandler(b)
-	return codeq.RunSubscription(ctx, consumer, b.Topic, b.GroupID, b.Mode, b.MaxConcurrency, filter, handler)
+	concurrency := 1
+	if b.Mode == api.SubscriptionModeUnordered {
+		concurrency = b.MaxConcurrency
+	}
+	return codeq.RunSubscription(ctx, s.broker, b.Tenant, b.Topic, concurrency, filter, s.subscriptionHandler(b))
 }
 
 // subscriptionHandler returns the per-binding codeq.SubscriptionHandler. The
@@ -122,10 +121,15 @@ func (s *server) runOneSubscription(ctx context.Context, b api.SubscriptionBindi
 // (matching docs/07-codeq-protocol.md) and publishes it through the same
 // broker path used by HTTP/schedule/cadence triggers so observability,
 // capability, and IAM checks are reused without duplication.
+//
+// The activation and request IDs derive from the binding and the message, so
+// a message delivered again after a crash asks for the same invocation
+// instead of a second one.
 func (s *server) subscriptionHandler(b api.SubscriptionBinding) codeq.SubscriptionHandler {
 	return func(ctx context.Context, env codeq.Envelope) error {
-		activationID := uuid.NewString()
-		reqID := "req_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+		id := uuid.NewSHA1(uuid.NameSpaceOID, []byte("subscription:"+b.Tenant+":"+b.Namespace+":"+b.Name+":"+env.ID)).String()
+		activationID := id
+		reqID := "req_" + strings.ReplaceAll(id, "-", "")
 		inv := api.InvocationRequest{
 			ActivationID: activationID,
 			RequestID:    reqID,
@@ -142,7 +146,6 @@ func (s *server) subscriptionHandler(b api.SubscriptionBinding) codeq.Subscripti
 					"binding":     b.Name,
 					"topic":       b.Topic,
 					"envelope_id": env.ID,
-					"group_id":    b.GroupID,
 				},
 			},
 			Principal:  api.Principal{Sub: "subscription:" + b.Name, Roles: []string{"role:subscription"}},
@@ -159,23 +162,4 @@ func (s *server) subscriptionHandler(b api.SubscriptionBinding) codeq.Subscripti
 // restarted with the fresh config.
 func subscriptionKey(b api.SubscriptionBinding) string {
 	return b.Tenant + "/" + b.Namespace + "/" + b.Name + "@" + b.Topic + "|" + b.Mode + "|" + b.Filter
-}
-
-// brokerConsumerAdapter bridges messaging.Provider.ConsumeTopic to the
-// codeq.SubscriptionConsumer contract.
-type brokerConsumerAdapter struct {
-	broker messaging.Provider
-}
-
-func (a *brokerConsumerAdapter) ConsumeTopic(ctx context.Context, topic, groupID string, handler func(codeq.Envelope) error) error {
-	return a.broker.ConsumeTopic(ctx, topic, groupID, func(env messaging.Envelope) error {
-		return handler(codeq.Envelope{
-			Schema: env.Schema,
-			ID:     env.ID,
-			TSMS:   env.TSMS,
-			Tenant: env.Tenant,
-			Type:   env.Type,
-			Body:   env.Body,
-		})
-	})
 }

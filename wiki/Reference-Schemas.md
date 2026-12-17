@@ -155,7 +155,7 @@ The `event` field is intentionally open: each trigger type fills it with the inp
 
 ## 3. InvocationResult
 
-After user code runs (or the activation times out), `cs-invoker-pool` publishes an `InvocationResult` onto the cs.results topic. The gateway correlates the result back to the originating HTTP request by `request_id`. Consumers: [HTTP-Invoke-Path](HTTP-Invoke-Path), [codeQ-Protocol](codeQ-Protocol), [Observability](Observability).
+After user code runs (or the activation times out), `cs-invoker-pool` stores an `InvocationResult` and submits it to codeQ as the result of the invocation's task. The gateway correlates the stored result back to the originating HTTP request by `request_id`; the Cadence poller waits for the task's result. There is no results topic: `cs.results.v1` is only the name of the schema. Consumers: [HTTP-Invoke-Path](HTTP-Invoke-Path), [codeQ-Protocol](codeQ-Protocol), [Observability](Observability).
 
 Source: `spec/cs.results.v1.json`.
 

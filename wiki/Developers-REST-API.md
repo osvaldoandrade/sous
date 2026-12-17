@@ -69,8 +69,8 @@ publish-bound bundle, log, and result sizes are bounded by
 
 Both binaries register Prometheus metrics under `/metrics` and a Tikti-free
 liveness probe under `/healthz` / `/readyz`. `/healthz` always returns `200`;
-`/readyz` returns `200` when the KVRocks store is reachable via `Ping` and a
-`5xx` error envelope otherwise. The full observability layer is described in
+`/readyz` returns `200` when KVRocks is reachable and codeQ accepts the
+installation's credential, and a `5xx` or `409` error envelope otherwise. The full observability layer is described in
 [Observability](Observability).
 
 The rest of this document is a reference, endpoint by endpoint, organised by
@@ -105,12 +105,15 @@ GET /metrics
 ```
 
 `GET /healthz` returns `{"status": "ok"}` once the process is past
-`http.Serve`. `GET /readyz` calls `persistence.Provider.Ping(ctx)` and
-returns `{"status": "ready"}` only when KVRocks acknowledges; on failure it
-returns the underlying `CS_KVROCKS_UNAVAILABLE` envelope. `GET /metrics`
+`http.Serve`. `GET /readyz` calls `Ping` on the persistence and messaging
+providers and returns `{"status": "ready"}` only when both answer; on
+failure it returns the underlying envelope: `CS_KVROCKS_UNAVAILABLE`,
+`CS_CODEQ_UNAVAILABLE`, `CS_CODEQ_NOT_CONNECTED` when the codeQ credential
+was refused, or `CS_IDENTITY_UNAVAILABLE` when Tikti cannot issue the token
+for codeQ. `GET /metrics`
 serves the Prometheus exposition format from `observability.MetricsHandler`.
 None of these endpoints require authentication; deployments should restrict
-them to the cluster network. See cited source `cmd/cs-control/main.go:100-104`.
+them to the cluster network. See cited source `cmd/cs-control/main.go`.
 
 ### 1.2 Functions
 
@@ -502,7 +505,7 @@ Response `202` (async):
 ```
 
 The sync path is bounded by the function's `timeout_ms` plus 250 ms
-correlation slack; exceeding it returns `408 CS_CODEQ_CORRELATION_TIMEOUT`.
+correlation slack; exceeding it returns `504 CS_CODEQ_CORRELATION_TIMEOUT`.
 
 ### 1.8 Activations
 
@@ -791,8 +794,10 @@ introspect storage directly.
 Subscription bindings turn a codeQ topic into a function trigger. The
 in-process subscription worker in `cs-control` reconciles the binding map
 on a refresh interval and spawns per-binding goroutines that long-poll the
-topic and invoke the bound function once per matching envelope. See
-[codeQ Protocol](codeQ-Protocol).
+topic and invoke the bound function once per matching message. The topic
+belongs to the tenant's own codeQ queues, which are read with the tenant's
+credential (the secret `codeq/credential`). See
+[codeQ Topics](Event-Sources-codeQ-Topics).
 
 #### 1.11.1 Create subscription
 
@@ -811,7 +816,6 @@ Request body (`CreateSubscriptionRequest`):
   "filter":          "body.kind != \"ignored\"",
   "function_ref":    { "function": "fanout", "alias": "prod" },
   "mode":            "unordered",
-  "group_id":        "cs-sub-t_abc123-payments-order-placed-fanout",
   "max_concurrency": 8
 }
 ```
@@ -819,17 +823,21 @@ Request body (`CreateSubscriptionRequest`):
 Validation:
 
 - `name` length is 3..64.
-- `topic` is non-empty and `<= 256` chars.
+- `topic` is non-empty and `<= 256` chars. Topics starting with `cs.` are
+  reserved for the platform and return `400 CS_VALIDATION_FAILED`.
+- A topic has at most one enabled subscription per tenant, because codeQ
+  gives each message to one consumer. A second one returns
+  `400 CS_VALIDATION_FAILED`.
 - `function_ref.function` is non-empty.
-- `mode` is one of `ordered` (single goroutine per partition) or
-  `unordered` (pool of `max_concurrency` workers). Defaults to
-  `ordered`.
+- `mode` is one of `ordered` (one message at a time in each `cs-control`
+  replica) or `unordered` (up to `max_concurrency` messages at a time).
+  Defaults to `ordered`. Neither mode guarantees a global order.
 - `filter` is an expression parsed by `internal/codeq.ParseFilter`;
   an invalid filter returns `400 CS_VALIDATION_FAILED`.
 - `max_concurrency` is bounded by the per-binding cap
   (`subscriptionMaxConcurrencyCap = 64`). Defaults to
   `cs_control.subscriptions.worker_pool_default` (4 when unset).
-- `group_id` defaults to a derived value when empty.
+- Unknown fields are rejected with `400 CS_VALIDATION_FAILED`.
 
 Response `201`: the persisted `SubscriptionBinding`.
 
@@ -1116,11 +1124,12 @@ Error responses surface as the `CS_*` envelope at the gateway boundary:
 | 401    | `CS_AUTHN_INVALID_TOKEN`       | Bearer missing/invalid/expired.                             |
 | 403    | `CS_AUTHZ_DENIED`              | Missing `cs:function:invoke:http` or role intersection.     |
 | 403    | `CS_AUTHZ_RESOURCE_MISMATCH`   | Principal tenant != URL tenant.                             |
-| 408    | `CS_CODEQ_CORRELATION_TIMEOUT` | Result not received within timeout + 250 ms.                |
 | 409    | `CS_IDEMPOTENCY_CONFLICT`      | Key reused with a different body fingerprint.               |
 | 413    | `CS_BODY_TOO_LARGE`            | Body exceeds `max_body_bytes`.                              |
 | 429    | `CS_RATE_LIMITED`              | Tenant token bucket empty; carries `Retry-After`.           |
 | 500    | `CS_RUNTIME_EXCEPTION`         | Function returned an error envelope or no result body.      |
+| 503    | `CS_CODEQ_UNAVAILABLE`         | codeQ could not be reached.                                 |
+| 504    | `CS_CODEQ_CORRELATION_TIMEOUT` | Result not received within timeout + 250 ms.                |
 
 See [HTTP Invoke Path](HTTP-Invoke-Path) for the end-to-end flow.
 
@@ -1155,7 +1164,8 @@ GET /metrics
 
 Same contract as the control plane: `/healthz` always returns
 `200 {"status": "ok"}`; `/readyz` returns `200 {"status": "ready"}` only
-when KVRocks is reachable; `/metrics` serves the Prometheus exposition
+when KVRocks is reachable and codeQ accepts the installation's credential;
+`/metrics` serves the Prometheus exposition
 format. None of these endpoints require authentication.
 
 ---

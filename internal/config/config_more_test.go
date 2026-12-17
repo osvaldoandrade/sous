@@ -24,9 +24,9 @@ func validConfigForTests() Config {
 	cfg.Plugins.Persistence.KVRocks.Auth.Mode = "none"
 
 	cfg.Plugins.Messaging.Driver = "codeq"
-	cfg.Plugins.Messaging.CodeQ.Brokers = []string{"codeq:9092"}
-	cfg.Plugins.Messaging.CodeQ.Topics.Invoke = "cs.invoke"
-	cfg.Plugins.Messaging.CodeQ.Topics.Results = "cs.results"
+	cfg.Plugins.Messaging.CodeQ.BaseURL = "http://codeq:8080"
+	cfg.Plugins.Messaging.CodeQ.TokenURL = "https://tikti.example.com/v1/oauth2/token"
+	cfg.Plugins.Messaging.CodeQ.Credential = "tk_test"
 
 	// E6.01: secrets driver defaults to the in-memory provider, which
 	// matches the syncPluginConfig fallback. Validate() requires a
@@ -56,16 +56,9 @@ func TestValidateBranches(t *testing.T) {
 		{"unsupported persistence", func(c *Config) { c.Plugins.Persistence.Driver = "x" }, "unsupported persistence plugin driver"},
 		{"missing kv addr", func(c *Config) { c.Plugins.Persistence.KVRocks.Addr = "" }, "plugins.persistence.kvrocks.addr is required"},
 		{"unsupported messaging", func(c *Config) { c.Plugins.Messaging.Driver = "x" }, "unsupported messaging plugin driver"},
-		{"missing transport", func(c *Config) {
-			c.Plugins.Messaging.CodeQ.Brokers = nil
-			c.Plugins.Messaging.CodeQ.BaseURL = ""
-		}, "plugins.messaging.codeq.base_url or plugins.messaging.codeq.brokers is required"},
-		{"missing producer token on http mode", func(c *Config) {
-			c.Plugins.Messaging.CodeQ.BaseURL = "http://codeq:8080"
-			c.Plugins.Messaging.CodeQ.Brokers = nil
-			c.Plugins.Messaging.CodeQ.ProducerToken = ""
-		}, "plugins.messaging.codeq.producer_token is required when plugins.messaging.codeq.base_url is set"},
-		{"missing topics", func(c *Config) { c.Plugins.Messaging.CodeQ.Topics.Invoke = "" }, "plugins.messaging.codeq.topics.invoke and results are required"},
+		{"missing codeq address", func(c *Config) { c.Plugins.Messaging.CodeQ.BaseURL = "" }, "plugins.messaging.codeq.base_url is required"},
+		{"missing codeq token url", func(c *Config) { c.Plugins.Messaging.CodeQ.TokenURL = "" }, "plugins.messaging.codeq.token_url is required"},
+		{"missing codeq credential", func(c *Config) { c.Plugins.Messaging.CodeQ.Credential = " " }, "plugins.messaging.codeq.credential or credential_file is required"},
 		{"missing cs_control addr", func(c *Config) { c.CSControl.HTTP.Addr = "" }, "cs_control.http.addr is required"},
 		{"missing cs_http_gateway addr", func(c *Config) { c.CSHTTPGateway.HTTP.Addr = "" }, "cs_http_gateway.http.addr is required"},
 		{"missing cs_invoker_pool addr", func(c *Config) { c.CSInvokerPool.HTTP.Addr = "" }, "cs_invoker_pool.http.addr is required"},
@@ -97,7 +90,6 @@ func TestOverrideEnvAndSyncPluginConfig(t *testing.T) {
 	cfg.Environment = "dev"
 	cfg.KVRocks.Addr = "kvrocks:1"
 	cfg.KVRocks.Auth.Password = "p1"
-	cfg.CodeQ.Brokers = []string{"b1"}
 	cfg.Tikti.IntrospectionURL = "http://tikti-old"
 	cfg.Tikti.CacheTTLSeconds = 30
 
@@ -105,10 +97,8 @@ func TestOverrideEnvAndSyncPluginConfig(t *testing.T) {
 	t.Setenv("CS_ENVIRONMENT", "from-env-env")
 	t.Setenv("CS_KVROCKS_ADDR", "127.0.0.1:6666")
 	t.Setenv("CS_KVROCKS_PASSWORD", "secret")
-	t.Setenv("CS_CODEQ_BROKERS", "b2, b3")
 	t.Setenv("CS_CODEQ_BASE_URL", "http://codeq.internal:8080")
-	t.Setenv("CS_CODEQ_PRODUCER_TOKEN", "producer_tok")
-	t.Setenv("CS_CODEQ_WORKER_TOKEN", "worker_tok")
+	t.Setenv("CS_CODEQ_CREDENTIAL", "tk_env")
 	t.Setenv("CS_TIKTI_INTROSPECTION_URL", "https://tikti.example.com/introspect")
 	t.Setenv("CS_TIKTI_API_KEY", "tikti_api_key_env")
 	t.Setenv("CS_TIKTI_CACHE_TTL_SECONDS", "90")
@@ -123,17 +113,8 @@ func TestOverrideEnvAndSyncPluginConfig(t *testing.T) {
 	if cfg.KVRocks.Auth.Password != "secret" || cfg.Plugins.Persistence.KVRocks.Auth.Password != "secret" {
 		t.Fatalf("unexpected kvrocks password override")
 	}
-	if len(cfg.CodeQ.Brokers) != 2 || cfg.CodeQ.Brokers[0] != "b2" || len(cfg.Plugins.Messaging.CodeQ.Brokers) != 2 {
-		t.Fatalf("unexpected brokers override: %+v %+v", cfg.CodeQ.Brokers, cfg.Plugins.Messaging.CodeQ.Brokers)
-	}
-	if cfg.CodeQ.BaseURL != "http://codeq.internal:8080" || cfg.Plugins.Messaging.CodeQ.BaseURL != "http://codeq.internal:8080" {
-		t.Fatalf("unexpected codeq base url override: %+v %+v", cfg.CodeQ, cfg.Plugins.Messaging.CodeQ)
-	}
-	if cfg.CodeQ.ProducerToken != "producer_tok" || cfg.Plugins.Messaging.CodeQ.ProducerToken != "producer_tok" {
-		t.Fatalf("unexpected codeq producer token override: %+v %+v", cfg.CodeQ, cfg.Plugins.Messaging.CodeQ)
-	}
-	if cfg.CodeQ.WorkerToken != "worker_tok" || cfg.Plugins.Messaging.CodeQ.WorkerToken != "worker_tok" {
-		t.Fatalf("unexpected codeq worker token override: %+v %+v", cfg.CodeQ, cfg.Plugins.Messaging.CodeQ)
+	if q := cfg.Plugins.Messaging.CodeQ; q.BaseURL != "http://codeq.internal:8080" || q.Credential != "tk_env" {
+		t.Fatal("the codeQ environment overrides were not applied")
 	}
 	if cfg.Tikti.IntrospectionURL == "" || cfg.Plugins.AuthN.Tikti.IntrospectionURL == "" {
 		t.Fatalf("unexpected tikti override: %+v %+v", cfg.Tikti, cfg.Plugins.AuthN.Tikti)
@@ -164,26 +145,13 @@ func TestOverrideEnvAndSyncPluginConfig(t *testing.T) {
 	cfg.KVRocks.Addr = "kvrocks:6666"
 	cfg.KVRocks.Auth.Mode = "none"
 	cfg.KVRocks.Auth.Password = "pw"
-	cfg.CodeQ.Brokers = []string{"codeq:9092"}
-	cfg.CodeQ.BaseURL = "http://codeq.internal:8080"
-	cfg.CodeQ.ProducerToken = "producer_tok"
-	cfg.CodeQ.Topics.Invoke = "cs.invoke"
-	cfg.CodeQ.Topics.Results = "cs.results"
-	cfg.CodeQ.Topics.DLQInvoke = "cs.dlq.invoke"
-	cfg.CodeQ.Topics.DLQResult = "cs.dlq.results"
 
 	syncPluginConfig(&cfg)
 	if cfg.Plugins.AuthN.Driver != "tikti" || cfg.Plugins.Persistence.Driver != "kvrocks" || cfg.Plugins.Messaging.Driver != "codeq" {
 		t.Fatalf("default drivers not set: %+v", cfg.Plugins)
 	}
-	if cfg.Plugins.AuthN.Tikti.IntrospectionURL == "" || cfg.Plugins.Persistence.KVRocks.Addr == "" || len(cfg.Plugins.Messaging.CodeQ.Brokers) == 0 {
+	if cfg.Plugins.AuthN.Tikti.IntrospectionURL == "" || cfg.Plugins.Persistence.KVRocks.Addr == "" {
 		t.Fatalf("plugin hydration failed: %+v", cfg.Plugins)
-	}
-	if cfg.Plugins.Messaging.CodeQ.BaseURL != "http://codeq.internal:8080" || cfg.Plugins.Messaging.CodeQ.ProducerToken != "producer_tok" {
-		t.Fatalf("unexpected codeq hydration: %+v", cfg.Plugins.Messaging.CodeQ)
-	}
-	if cfg.Plugins.Messaging.CodeQ.WorkerToken != "producer_tok" {
-		t.Fatalf("expected worker token fallback to producer token, got %+v", cfg.Plugins.Messaging.CodeQ)
 	}
 	if cfg.Plugins.AuthN.Tikti.APIKey != "tikti_key_from_legacy" || cfg.Tikti.APIKey != "tikti_key_from_legacy" {
 		t.Fatalf("unexpected tikti api key hydration: %+v %+v", cfg.Tikti, cfg.Plugins.AuthN.Tikti)

@@ -1,6 +1,6 @@
 # Event Sources: HTTP
 
-`cs-http-gateway` is the synchronous front door of Sous. It terminates HTTPS, authenticates each request against Tikti, maps the HTTP envelope onto an InvocationRequest, publishes that request onto codeQ, and — in the default synchronous mode — blocks until the matching InvocationResult appears on the result topic before answering the client. The gateway has no direct line to the invokers; everything crosses codeQ. That indirection is deliberate. It means a slow function executing in one tenant cannot stall unrelated requests on the same gateway replica, and it lets the gateway pool and the invoker pool scale on independent axes.
+`cs-http-gateway` is the synchronous front door of Sous. It terminates HTTPS, authenticates each request against Tikti, maps the HTTP envelope onto an InvocationRequest, publishes that request onto codeQ, and — in the default synchronous mode — blocks until the matching InvocationResult appears in KVRocks before answering the client. The gateway has no direct line to the invokers; everything crosses codeQ. That indirection is deliberate. It means a slow function executing in one tenant cannot stall unrelated requests on the same gateway replica, and it lets the gateway pool and the invoker pool scale on independent axes.
 
 The HTTP path exists primarily for low-latency, user-facing workloads where the caller expects a response within seconds: webhooks from external SaaS systems, browser-originated AJAX traffic terminated at the edge, and machine-to-machine RPC where the caller wants the function's reply on the same socket. The gateway is the only Sous component that converts an inbound HTTP request into a function activation, and it does so without leaking transport details into user code: headers become a flat map, the body becomes a base64 string, the URL is split into path components and query string, and a single envelope is published onto `cs.invoke`. Everything downstream of codeQ treats HTTP-triggered activations the same way it treats scheduler-triggered or Cadence-triggered ones.
 
@@ -32,7 +32,7 @@ resolvedVersion, err := s.store.ResolveVersion(r.Context(), tenant, namespace, f
 
 Anything after the resolved `ref` is the path-catchall remainder. The gateway does not consume that suffix itself; it stays in `r.URL.Path` and is surfaced to the function inside the event object so the function can dispatch on it like a sub-route. A request to `/v1/web/t_abc123/payments/reconcile/prod/orders/42` therefore reaches the same handler as a request to `/v1/web/t_abc123/payments/reconcile/prod`, but the function sees the `/orders/42` tail through `rawPath`.
 
-The router itself is `github.com/go-chi/chi/v5`. Aside from the two invoke routes, the gateway registers a small set of operational endpoints: `/healthz` for liveness, `/readyz` for store reachability (it pings the persistence provider), and `/metrics` for Prometheus scraping. None of those go through the authenticated middleware chain, so probes do not need a Tikti token.
+The router itself is `github.com/go-chi/chi/v5`. Aside from the two invoke routes, the gateway registers a small set of operational endpoints: `/healthz` for liveness, `/readyz` for the reachability of KVRocks and codeQ, and `/metrics` for Prometheus scraping. None of those go through the authenticated middleware chain, so probes do not need a Tikti token.
 
 The choice to keep the invoke surface to a single URL family is deliberate. Sous does not expose method-specific routes (`GET /functions/{name}`, `POST /functions/{name}/invoke`) because the gateway treats every HTTP method uniformly: the method is data, not part of the route, and the function decides what to do with it. A function that wants to handle only `POST` inspects `requestContext.http.method` and returns a 405 on any other verb. The gateway will not reject `GET`, `PUT`, `DELETE`, or `PATCH` based on the URL — that policy belongs in the function. The same applies to `OPTIONS`: there is no gateway-level preflight handling, so a function that needs CORS owns the preflight in its handler.
 
@@ -269,9 +269,9 @@ defer cancel()
 result, err := waitForResultByRequestID(waitCtx, s.store, tenant, reqID)
 ```
 
-Correlation is by `request_id`. The handler generates a fresh `req_<uuid>` identifier per request, threads it into the InvocationRequest, and the invoker stamps the same value on the InvocationResult it publishes to `cs.results`. The wait loop polls every 50 ms; the alternative (subscribing to the result topic from the gateway) would couple the gateway to codeQ's subscription model and complicate horizontal scaling, so the gateway stays read-only against the persistence provider for results.
+Correlation is by `request_id`. The handler generates a fresh `req_<uuid>` identifier per request, threads it into the InvocationRequest, and the invoker stores the InvocationResult in KVRocks under the same value. The wait loop polls every 50 ms. The invoker also answers the codeQ task with the result, but the gateway does not use that answer; it only reads the persistence provider for results.
 
-An asynchronous mode where the gateway returns 202 with an activation id and the result is fetched later through the REST API is on the roadmap but not yet implemented. There is no `?async=true` query parameter or `X-CS-Async` header today; every request blocks until the function completes or the correlation timeout fires. Clients that need fire-and-forget semantics use the scheduler or publish directly onto codeQ through a service principal.
+An asynchronous mode where the gateway returns 202 with an activation id and the result is fetched later through the REST API is on the roadmap but not yet implemented. There is no `?async=true` query parameter or `X-CS-Async` header today; every request blocks until the function completes or the correlation timeout fires. Clients that need fire-and-forget semantics use the control plane's invoke endpoint with `mode: async`, the scheduler, or a message on a codeQ topic the function subscribes to.
 
 The poll interval is a compromise between two competing pressures. A shorter interval reduces the tail latency of fast functions — a function that completes in 5 ms wants its result observed promptly rather than waiting up to 50 ms for the next tick. A longer interval reduces store load when many requests are in flight against the same gateway replica. The 50 ms choice keeps the worst-case wait under the noise floor of a typical HTTP exchange while keeping the KVRocks GET rate at one per inflight request per 50 ms, which sized against the documented inflight cap stays well below the store's capacity. Operators who observe gateway pods CPU-bound on the result poll can tune this constant; the project does not expose it through configuration yet because the default has held up to every benchmark on the roadmap.
 
@@ -285,11 +285,11 @@ Two layers of timeout protect the synchronous path. The inner layer is the funct
 deadline := time.Now().Add(time.Duration(meta.Config.TimeoutMS) * time.Millisecond).UnixMilli()
 ```
 
-The invoker pool reads `deadline_ms` and kills the activation when wall-clock time exceeds it. The result it publishes carries an `error` block with `CS_RUNTIME_TIMEOUT`, which the gateway forwards to the client.
+The invoker pool reads `deadline_ms` and kills the activation when wall-clock time exceeds it. The result it stores carries an `error` block with `CS_RUNTIME_TIMEOUT`, which the gateway forwards to the client.
 
-The outer layer is the gateway's correlation timeout. The `waitForResultByRequestID` call is wrapped in a context with deadline `TimeoutMS + 250ms` — enough headroom for the invoker to publish the timeout result after the function deadline fires. When the gateway's wait context fires first (which usually means the invoker never produced a result, not that the function exceeded its cap), the handler returns `CS_CODEQ_CORRELATION_TIMEOUT`, which maps to HTTP 504 through the error switch in `internal/errors/errors.go`.
+The outer layer is the gateway's correlation timeout. The `waitForResultByRequestID` call is wrapped in a context with deadline `TimeoutMS + 250ms` — enough headroom for the invoker to store the timeout result after the function deadline fires. When the gateway's wait context fires first (which usually means the invoker never produced a result, not that the function exceeded its cap), the handler returns `CS_CODEQ_CORRELATION_TIMEOUT`, which maps to HTTP 504 through the error switch in `internal/errors/errors.go`.
 
-The distinction matters operationally. `CS_RUNTIME_TIMEOUT` means the function ran for too long and was terminated by the invoker. `CS_CODEQ_CORRELATION_TIMEOUT` means the gateway never observed any result — the invoker may have crashed, codeQ may have lost the message, the store write may have failed. The first is an application bug; the second is a platform incident. Operators rely on that split when triaging 504 spikes against latency dashboards.
+The distinction matters operationally. `CS_RUNTIME_TIMEOUT` means the function ran for too long and was terminated by the invoker. `CS_CODEQ_CORRELATION_TIMEOUT` means the gateway never observed any result — the invoker may have crashed, the invocation may still be waiting in codeQ, the store write may have failed. The first is an application bug; the second is a platform incident. Operators rely on that split when triaging 504 spikes against latency dashboards.
 
 A third timeout sits on the HTTP server itself — `WriteTimeout: 60s` on `httpServer` — which is the absolute upper bound on how long a single HTTP exchange can hold a gateway connection open. Functions whose declared `TimeoutMS` exceeds the server write timeout will see the connection forcibly closed before the result arrives. The defaults are sized so this only bites on misconfigured deployments; the practical recommendation is to keep function timeouts well below the gateway's `WriteTimeout`.
 
@@ -309,7 +309,7 @@ The first category is gateway-level errors. These are the errors the gateway pro
 
 and the mapping from code to status is centralized in `internal/errors/errors.go` so the gateway and other Sous services agree on the contract. The client owns the retry decision: 429 and 503 are retryable, 4xx authentication errors are not.
 
-The second category is invoker-level errors. These are errors the function itself produces. When the function throws, the invoker publishes an InvocationResult whose `result` is nil and whose `error.message` carries the exception text. The gateway translates that into `CS_RUNTIME_EXCEPTION` (HTTP 500) and forwards the message verbatim:
+The second category is invoker-level errors. These are errors the function itself produces. When the function throws, the invoker stores an InvocationResult whose `result` is nil and whose `error.message` carries the exception text. The gateway translates that into `CS_RUNTIME_EXCEPTION` (HTTP 500) and forwards the message verbatim:
 
 ```go
 if result.Result == nil {
@@ -324,7 +324,7 @@ if result.Result == nil {
 
 Functions that want to return a 4xx or 5xx without the gateway intercepting it should set `statusCode` explicitly in the structured response. A function that returns `{"statusCode": 400, "body": "..."}` produces an HTTP 400 with the function's body; a function that throws produces an HTTP 500 with the platform's error envelope. The split lets functions distinguish business-logic failures (validation, not-found) from infrastructure failures (unhandled exception).
 
-The third category is infrastructure errors. When codeQ rejects the publish — the broker is unavailable, the topic is missing, the producer token is wrong — the handler returns the underlying error which the mapper turns into `CS_CODEQ_PUBLISH_FAILED` (HTTP 503 via the `_UNAVAILABLE` suffix rule for related codes; publish failure surfaces as a 500 by default). When the persistence provider is unreachable, `/readyz` fails and the deployment's readiness probe takes the gateway out of rotation. When the correlation wait expires without seeing a result, the handler returns `CS_CODEQ_CORRELATION_TIMEOUT` (504) as described in the previous section.
+The third category is infrastructure errors. When codeQ cannot be reached, the publish fails with `CS_CODEQ_UNAVAILABLE` (503). When Tikti refuses the installation's codeQ credential, it fails with `CS_CODEQ_NOT_CONNECTED` (409), and any other refusal is `CS_CODEQ_PUBLISH_FAILED` (500). When the persistence provider or codeQ is unreachable, `/readyz` fails and the deployment's readiness probe takes the gateway out of rotation. When the correlation wait expires without seeing a result, the handler returns `CS_CODEQ_CORRELATION_TIMEOUT` (504) as described in the previous section.
 
 The complete error catalogue is documented in [Error Model](Error-Model). The gateway never returns an unstructured error body; every non-2xx response carries the JSON envelope above.
 
@@ -353,14 +353,14 @@ sequenceDiagram
     G->>Q: publish InvocationRequest (cs.invoke)
     Q->>I: deliver InvocationRequest
     I->>I: execute function (deadline_ms)
-    I->>Q: publish InvocationResult (cs.results)
-    Q->>K: persist result by request_id
+    I->>K: persist InvocationResult by request_id
+    I->>Q: answer the task
     G->>K: poll GetResultByRequestID(req_id)
     K-->>G: InvocationResult
     G-->>C: HTTP response (status + headers + body)
 ```
 
-The diagram emphasizes the asymmetry between the publish path (gateway to codeQ, push) and the result path (gateway to KVRocks, pull). The gateway never subscribes to codeQ. Results are written to KVRocks by the same component that processes the result topic, and the gateway reads them out on a 50 ms tick until the correlation timeout fires. That design keeps the gateway stateless with respect to codeQ subscriptions and means a gateway replica can be killed at any time without losing in-flight work: the invocation has already been published, the invoker will still execute it, and the next replica the client reaches can fetch the result by id if the client retries.
+The diagram emphasizes the asymmetry between the publish path (gateway to codeQ, push) and the result path (gateway to KVRocks, pull). The gateway never consumes from codeQ. The invoker writes results to KVRocks, and the gateway reads them out on a 50 ms tick until the correlation timeout fires. That design keeps the gateway stateless and means a gateway replica can be killed at any time without losing in-flight work: the invocation has already been published, the invoker will still execute it, and the next replica the client reaches can fetch the result by id if the client retries.
 
 ## Observability surface
 
@@ -386,7 +386,7 @@ The chi recoverer wraps the entire handler so a panic in any middleware or handl
 
 The handler retrieves the principal, confirms the action grant, resolves `prod` to version 18 through `ResolveVersion`, fetches the version metadata through `GetVersion`, checks that the principal's roles intersect `authz.invoke_http_roles`, validates the query string and header sizes, reads the body up to the 6 MiB cap, derives a deterministic activation id from the idempotency key, generates a fresh `req_<uuid>` request id, computes a deadline `TimeoutMS` milliseconds in the future, builds the event object with the base64-encoded body, builds the InvocationRequest, and publishes it onto `cs.invoke` through `broker.PublishInvocation`.
 
-The handler then creates a wait context with budget `TimeoutMS + 250ms` and calls `waitForResultByRequestID`. The poll loop ticks every 50 ms, calling `store.GetResultByRequestID(ctx, "t_abc123", "req_<uuid>")`. The invoker pool consumes the request from codeQ, runs the function, publishes the result back onto `cs.results`, and the result-topic consumer writes it to KVRocks keyed by `(tenant, request_id)`. The next poll tick observes the record and returns it. The handler reads `result.Result.Headers`, writes each one onto the response, writes `result.Result.StatusCode`, decodes the body if the function set `isBase64Encoded`, and writes the bytes.
+The handler then creates a wait context with budget `TimeoutMS + 250ms` and calls `waitForResultByRequestID`. The poll loop ticks every 50 ms, calling `store.GetResultByRequestID(ctx, "t_abc123", "req_<uuid>")`. The invoker pool leases the request from codeQ, runs the function, and writes the result to KVRocks keyed by `(tenant, request_id)`. The next poll tick observes the record and returns it. The handler reads `result.Result.Headers`, writes each one onto the response, writes `result.Result.StatusCode`, decodes the body if the function set `isBase64Encoded`, and writes the bytes.
 
 Control returns to the idempotency middleware, which observes a sub-500 status, captures the bytes the handler wrote, marshals them into a `cachedResponse`, and commits them to the dedup store. A subsequent retry of the same request with the same key and the same body will replay this cached response without re-invoking the function, stamped with `X-CS-Idempotency-Replay: 1`. The TTL on the record matches the function timeout plus an hour buffer, so a client that retries days later will be back to a fresh execution.
 
@@ -429,7 +429,7 @@ cs_http_gateway:
     function_rps: 20            # invoker-pool admission rate (informational)
 ```
 
-`plugins.authn.tikti.cache_ttl_seconds` controls the introspection cache TTL described in the authentication section. `plugins.persistence.kvrocks.addr` is the store the gateway reads version metadata and results from. `plugins.messaging.codeq.base_url` is the broker the gateway publishes invocations to. The full reference, including the legacy compatibility fields and the alternative drivers for each plugin, lives in [Config Reference](Config-Reference).
+`plugins.authn.tikti.cache_ttl_seconds` controls the introspection cache TTL described in the authentication section. `plugins.persistence.kvrocks.addr` is the store the gateway reads version metadata and results from. `plugins.messaging.codeq.base_url` is the codeQ installation the gateway publishes invocations to. The full reference, including the legacy compatibility fields and the alternative drivers for each plugin, lives in [Config Reference](Config-Reference).
 
 A tenant that wants tighter caps than the gateway defaults uses the per-version `Config.TimeoutMS` to constrain wall time, and the per-version `authz.invoke_http_roles` to constrain who can invoke. The gateway-wide limits (`max_body_bytes`, `max_header_bytes`, `tenant_rps`) are deployment-level dials, not per-tenant overrides; multi-tenant deployments that need per-tenant policy use the invoker pool's per-tenant inflight cap as the second axis of differentiation.
 
@@ -449,7 +449,7 @@ if parent := strings.TrimSpace(r.Header.Get(observability.ParentActivationHeader
 
 That field, persisted on the InvocationRequest and ultimately on the activation record, is what the control plane uses to materialize an agent decision tree: function A's activation is the parent, function B's activation is the child, and any further calls from B form deeper levels. Operators tracing a slow user-visible request through a fanout of agent calls follow the parent chain, not the trace span tree alone, because the parent chain is durable and queryable through the REST API while spans live in the trace backend with whatever retention policy the operator chose.
 
-Functions that call themselves recursively — a fixed-point iteration, a tail-call agent loop — produce a chain of activations rather than reusing the same activation id. The gateway publishes a fresh InvocationRequest on every call, including recursive ones, because the activation id is the identity of one execution and a recursive call is one execution away from its caller. Functions that need true tail-call optimization use the scheduler to enqueue the next iteration on `cs.invoke` directly rather than going through the synchronous HTTP path.
+Functions that call themselves recursively — a fixed-point iteration, a tail-call agent loop — produce a chain of activations rather than reusing the same activation id. The gateway publishes a fresh InvocationRequest on every call, including recursive ones, because the activation id is the identity of one execution and a recursive call is one execution away from its caller. Functions that should not hold the caller while the next iteration runs publish it to a codeQ topic they subscribe to rather than going through the synchronous HTTP path.
 
 ## Request lifecycle inside the gateway
 
@@ -467,7 +467,7 @@ There is no early-exit mechanism for handlers that want to skip later middleware
 
 Three failure modes recur frequently enough in operational practice to deserve explicit treatment.
 
-The first is "gateway accepted, invoker never ran". The InvocationRequest was published to codeQ, but no consumer picked it up before the correlation timeout fired. The client sees a 504 with `CS_CODEQ_CORRELATION_TIMEOUT`. The fix sequence is to check `/metrics` on the invoker pool for inflight saturation, the codeQ admin UI for consumer lag on `cs.invoke`, and the invoker pool's logs for crash-loop signals. The most common cause is a backed-up `cs.invoke` topic during traffic spikes when the invoker pool has not yet auto-scaled. The recovery is automatic: the invoker eventually drains the queue and the activation completes; the result will be stored in KVRocks and can be retrieved through the REST API by activation id even though the synchronous client has long since given up.
+The first is "gateway accepted, invoker never ran". The InvocationRequest was published to codeQ, but no consumer picked it up before the correlation timeout fired. The client sees a 504 with `CS_CODEQ_CORRELATION_TIMEOUT`. The fix sequence is to check `/metrics` on the invoker pool for inflight saturation, codeQ's `/metrics` for the depth of `cs.invoke` (`codeq_queue_depth{command="cs.invoke"}`), and the invoker pool's logs for crash-loop signals. The most common cause is a backed-up `cs.invoke` topic during traffic spikes when the invoker pool has not yet auto-scaled. The recovery is automatic: the invoker eventually drains the queue and the activation completes; the result will be stored in KVRocks and can be retrieved through the REST API by activation id even though the synchronous client has long since given up.
 
 The second is "function ran, gateway timed out". The function exceeded its `TimeoutMS` and the invoker killed it; meanwhile the gateway also exceeded its `TimeoutMS + 250ms` wait window. The client sees a 504, but the activation record carries `CS_RUNTIME_TIMEOUT` rather than `CS_CODEQ_CORRELATION_TIMEOUT`. Operators distinguish the two cases by looking at the activation record, not by looking at the gateway's response. The fix is application-level: either reduce the function's work or increase `TimeoutMS` on the version.
 
@@ -475,9 +475,17 @@ The third is "function ran, gateway connection died". The client closed the TCP 
 
 ## Testing the gateway locally
 
-The gateway is exercised end-to-end by the integration tests under `cmd/cs-http-gateway/*_test.go`. Each test spins up the chi router with an in-memory persistence store, an in-memory broker, and a fake authn provider, then issues HTTP requests directly against the router using `httptest`. The tests cover the happy path, the four authentication failure modes, the role-allowlist mismatch, the body-too-large rejection, the rate-limiter trip, the idempotency replay, the idempotency conflict, and the correlation timeout.
+The gateway is exercised end-to-end by the integration tests under `cmd/cs-http-gateway/*_test.go`. Each test spins up the chi router with fake persistence, messaging and authn providers, then issues HTTP requests directly against the router using `httptest`. The tests cover the happy path, the four authentication failure modes, the role-allowlist mismatch, the body-too-large rejection, the rate-limiter trip, the idempotency replay, the idempotency conflict, and the correlation timeout.
 
-Running the gateway against real dependencies is a matter of starting KVRocks and codeQ locally (the project ships a `docker-compose.yml` at the repository root) and running `go run ./cmd/cs-http-gateway --config config.example.yaml`. The example config points at `localhost` for every plugin, which works against the compose stack. Issuing a request without a token returns the expected 401:
+Running the gateway against real dependencies takes the local stack, which is Tikti and codeQ from `make stack-up` and KVRocks from `docker-compose.yml`:
+
+```bash
+make stack-up
+docker compose up -d
+go run ./cmd/cs-http-gateway --config "$(make -s stack-config)"
+```
+
+Issuing a request without a token returns the expected 401:
 
 ```
 curl -i http://localhost:8081/v1/web/t_abc123/payments/reconcile/prod
@@ -488,16 +496,16 @@ X-Request-Id: ...
 {"error":{"code":"CS_AUTHN_MISSING_TOKEN","message":"...","request_id":"..."}}
 ```
 
-The `/healthz` endpoint can be hit without a token and returns 200 immediately. The `/readyz` endpoint pings the persistence provider; against an unreachable KVRocks it returns 503 with `CS_KVROCKS_UNAVAILABLE`. Operators use `/readyz` to gate load-balancer routing on the store's liveness; a gateway pod that cannot read from KVRocks cannot resolve versions and should not receive traffic.
+The `/healthz` endpoint can be hit without a token and returns 200 immediately. The `/readyz` endpoint pings the persistence provider and codeQ; against an unreachable KVRocks it returns 503 with `CS_KVROCKS_UNAVAILABLE`, and against an unreachable codeQ 503 with `CS_CODEQ_UNAVAILABLE`. Operators use `/readyz` to gate load-balancer routing on both; a gateway pod that cannot resolve versions or publish invocations should not receive traffic.
 
 ## Comparison with other event sources
 
 Sous exposes three event sources for synchronous and asynchronous function invocations: HTTP through cs-http-gateway, schedule through cs-scheduler, and Cadence activity polling through cs-cadence-poller. The differences between them are worth pinning down, since each one populates the same `InvocationRequest` envelope but with different trigger semantics and different result expectations.
 
-The HTTP path is the only one where the client blocks on a result. Both the scheduler and the Cadence poller are fire-and-forget from the trigger's perspective: the scheduler enqueues the invocation at its scheduled time and moves on; the Cadence poller dispatches the activity and the Cadence workflow engine waits for its completion. Only HTTP needs the correlation wait and the corresponding `CS_CODEQ_CORRELATION_TIMEOUT` failure mode. The schemas converge — every trigger produces an `InvocationRequest` with `trigger.type` and `trigger.source` — but the gateway's middleware stack is unique.
+The HTTP path is the only one where the client blocks on a result. The scheduler enqueues the invocation at its scheduled time and moves on. The Cadence poller waits for the result in the background and reports it to the Cadence workflow engine, or reports a timeout. Only HTTP turns a missing result into `CS_CODEQ_CORRELATION_TIMEOUT` for a waiting caller. The schemas converge — every trigger produces an `InvocationRequest` with `trigger.type` and `trigger.source` — but the gateway's middleware stack is unique.
 
 The HTTP path is also the only one where the client provides authentication credentials per request. Scheduler and Cadence use service principals stamped on the schedule or worker binding, not per-invocation tokens. The token-introspection cache TTL discussion in the authentication section applies only to HTTP. A schedule that fires at 03:00 UTC carries no bearer token; the service principal is read from the persisted schedule record and the corresponding role is what the per-version `invoke_schedule_roles` allowlist is checked against.
 
 The HTTP path supports idempotency through the `Idempotency-Key` header. The scheduler does not — every scheduled tick is its own activation with a fresh activation id, because the scheduler's job is to ensure exactly-once timing, not exactly-once side effects. The Cadence poller derives idempotency from the workflow id and run id, which is a stronger contract than the gateway's because Cadence owns retry semantics. Functions that need cross-trigger idempotency implement it in their own logic, keying off a request-supplied value that survives the trigger boundary.
 
-For end-to-end scenarios that exercise this path under different shapes — webhook receivers, browser RPC, agent-to-agent calls — see [Use Cases: HTTP Invoke (Sync)](Use-Cases-HTTP-Invoke-Sync). For the codeQ-side contract that the publish step relies on, see [codeQ Protocol](codeQ-Protocol). For the underlying storage of results and idempotency reservations, see [Storage: KVRocks](Storage-KVRocks).
+For end-to-end scenarios that exercise this path under different shapes — webhook receivers, browser RPC, agent-to-agent calls — see [Use Cases: HTTP Invoke (Sync)](Use-Cases-HTTP-Invoke-Sync). For the codeQ-side contract that the publish step relies on, see [codeQ Topics](Event-Sources-codeQ-Topics). For the underlying storage of results and idempotency reservations, see [Storage: KVRocks](Storage-KVRocks).

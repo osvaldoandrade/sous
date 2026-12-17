@@ -89,7 +89,11 @@ func (s *scheduler) serveHTTP() {
 	mux.Handle("/metrics", observability.MetricsHandler(prometheus.NewRegistry()))
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte("ok")) })
 	mux.HandleFunc("/readyz", func(w http.ResponseWriter, r *http.Request) {
-		if err := s.store.Ping(r.Context()); err != nil {
+		err := s.store.Ping(r.Context())
+		if err == nil {
+			err = s.broker.Ping(r.Context())
+		}
+		if err != nil {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			_, _ = w.Write([]byte(err.Error()))
 			return

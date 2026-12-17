@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"strings"
@@ -45,6 +46,10 @@ func (s *server) createSubscription(w http.ResponseWriter, r *http.Request) {
 	rec, err := s.buildSubscription(tenant, namespace, req)
 	if err != nil {
 		cserrors.WriteHTTP(w, cserrors.New(cserrors.CSValidationFailed, err.Error()), requestID(r))
+		return
+	}
+	if err := s.requireFreeTopic(r.Context(), rec); err != nil {
+		cserrors.WriteHTTP(w, err, requestID(r))
 		return
 	}
 	if err := s.store.PutSubscriptionBinding(r.Context(), rec); err != nil {
@@ -100,6 +105,24 @@ func (s *server) deleteSubscription(w http.ResponseWriter, r *http.Request) {
 	api.WriteJSON(w, http.StatusOK, map[string]any{"status": "deleted"})
 }
 
+// requireFreeTopic refuses a second subscription to a topic. codeQ gives each
+// message to one consumer, so two subscriptions would split the messages
+// between them and each would silently miss the other's share.
+func (s *server) requireFreeTopic(ctx context.Context, rec api.SubscriptionBinding) error {
+	existing, err := s.store.ListAllSubscriptionBindings(ctx)
+	if err != nil {
+		return err
+	}
+	for _, other := range existing {
+		if other.Enabled && other.Tenant == rec.Tenant && other.Topic == rec.Topic &&
+			(other.Namespace != rec.Namespace || other.Name != rec.Name) {
+			return cserrors.New(cserrors.CSValidationFailed,
+				fmt.Sprintf("topic %s is already consumed by subscription %s/%s", rec.Topic, other.Namespace, other.Name))
+		}
+	}
+	return nil
+}
+
 // buildSubscription validates the request and produces the persisted record.
 // Errors here surface as 400 CS_VALIDATION_FAILED so misconfigured filters or
 // bad refs are rejected at create time, matching the acceptance criteria in
@@ -112,6 +135,9 @@ func (s *server) buildSubscription(tenant, namespace string, req api.CreateSubsc
 	topic := strings.TrimSpace(req.Topic)
 	if topic == "" || len(topic) > 256 {
 		return api.SubscriptionBinding{}, fmt.Errorf("invalid topic")
+	}
+	if api.IsReservedTopic(topic) {
+		return api.SubscriptionBinding{}, fmt.Errorf("topics starting with %q are reserved for the platform", api.ReservedTopicPrefix)
 	}
 	if strings.TrimSpace(req.FunctionRef.Function) == "" {
 		return api.SubscriptionBinding{}, fmt.Errorf("function_ref.function is required")
@@ -143,10 +169,6 @@ func (s *server) buildSubscription(tenant, namespace string, req api.CreateSubsc
 	} else {
 		maxConcurrency = 1
 	}
-	groupID := strings.TrimSpace(req.GroupID)
-	if groupID == "" {
-		groupID = fmt.Sprintf("cs-sub-%s-%s-%s", tenant, namespace, name)
-	}
 	return api.SubscriptionBinding{
 		Tenant:         tenant,
 		Namespace:      namespace,
@@ -155,7 +177,6 @@ func (s *server) buildSubscription(tenant, namespace string, req api.CreateSubsc
 		Filter:         strings.TrimSpace(req.Filter),
 		FunctionRef:    req.FunctionRef,
 		Mode:           mode,
-		GroupID:        groupID,
 		MaxConcurrency: maxConcurrency,
 		CreatedAtMS:    time.Now().UnixMilli(),
 		Enabled:        true,

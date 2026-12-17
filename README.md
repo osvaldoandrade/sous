@@ -56,28 +56,40 @@ documents every field.
 
 ## Local dependencies
 
-A local dependency stack is provided for smoke tests:
+Sous needs Tikti (identity), codeQ (queue) and KVRocks (storage):
 
 ```bash
-docker compose up -d
+make stack-up          # Tikti and codeQ, built from pinned releases
+docker compose up -d   # KVRocks on port 6666
 ```
 
-Services included: KVRocks and Redpanda (Kafka-compatible `codeQ`).
+`make stack-up` runs both services as local processes and creates a
+development tenant, `acme-dev`. It needs `git`, `go`, `redis-server`,
+`openssl`, `curl` and `python3`. `make stack-down` stops it.
 
 ## Run services locally
 
 ```bash
-./bin/cs-control --config config.yaml
-./bin/cs-http-gateway --config config.yaml
-./bin/cs-invoker-pool --config config.yaml
-./bin/cs-scheduler --config config.yaml
-./bin/cs-cadence-poller --config config.yaml
+make build
+make stack-config      # writes .stack/run/sous.yaml for the local stack
 ```
+
+Then run each service in its own terminal:
+
+```bash
+./bin/cs-control --config .stack/run/sous.yaml
+./bin/cs-http-gateway --config .stack/run/sous.yaml
+./bin/cs-invoker-pool --config .stack/run/sous.yaml
+./bin/cs-scheduler --config .stack/run/sous.yaml
+./bin/cs-cadence-poller --config .stack/run/sous.yaml
+```
+
+`make test-stack` runs the tests that need the local Tikti and codeQ.
 
 ## CLI quickstart
 
 ```bash
-./bin/cs auth login --tenant t_abc123 --token "$CS_TOKEN" --api-url http://localhost:8080
+./bin/cs auth login --tenant acme-dev --token "$(make -s stack-token)" --api-url http://localhost:8080
 ./bin/cs fn init reconcile
 ./bin/cs fn test --path reconcile
 ```

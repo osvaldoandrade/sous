@@ -45,7 +45,7 @@ export default async function handle(event, ctx) {
 In a real workload v2 would be a behavioural change rather than a cosmetic one, but the wire-distinguishable response is what makes the canary phase verifiable below. The reader should run `cs fn test` against the edited bundle before continuing, for the reasons described in the first tutorial:
 
 ```bash
-./bin/cs fn test reconcile --event ./event.json
+./bin/cs fn test --path reconcile --event event.json
 ```
 
 A green local test does not authorise a publish on its own — runtime parity does not imply behavioural correctness — but it does guarantee that the bytes about to be uploaded will at least load in the cluster's runtime.
@@ -55,7 +55,7 @@ A green local test does not authorise a publish on its own — runtime parity do
 The publish loop is identical to the one used for v1; the platform does not distinguish between "first publish" and "subsequent publish" semantically. Upload a fresh draft from the edited working directory:
 
 ```bash
-./bin/cs fn draft upload reconcile --path .
+./bin/cs fn draft upload --path reconcile reconcile
 ```
 
 The control plane responds with a new draft ID. Because the function bytes changed, the SHA-256 differs from v1, and the draft is recorded under a new content-addressed key in KVRocks. The audit stream records a `DraftUploaded` event with the SHA and size, which becomes useful when reconstructing what was published when.
@@ -63,16 +63,17 @@ The control plane responds with a new draft ID. Because the function bytes chang
 Publish the draft as v2:
 
 ```bash
-./bin/cs fn publish reconcile \
-  --draft drf_01H... \
+./bin/cs fn publish \
+  --draft drf_... \
   --timeout-ms 3000 \
   --memory-mb 64 \
-  --invoke-http-roles role:app \
+  --invoke-http-roles cs:function:invoke:http \
   --invoke-schedule-roles role:worker \
-  --invoke-cadence-roles role:cadence
+  --invoke-cadence-roles role:cadence \
+  reconcile
 ```
 
-The server assigns the next monotonic version number for `(t_local, default, reconcile)`, which is 2. It emits a `FunctionPublished` audit event carrying the version number, the SHA, and a `config_hash` that summarises the immutable limits and role allowlist. After this call the platform has two viable versions of `reconcile` in storage, and exactly one alias (`prod`, pointing at v1) on the routing surface.
+The server assigns the next monotonic version number for `(acme-dev, default, reconcile)`, which is 2. It emits a `FunctionPublished` audit event carrying the version number, the SHA, and a `config_hash` that summarises the immutable limits and role allowlist. After this call the platform has two viable versions of `reconcile` in storage, and exactly one alias (`prod`, pointing at v1) on the routing surface.
 
 A critical observation: nothing about publishing v2 changed the behaviour of any caller. The `prod` alias still points at v1, the gateway still resolves traffic to v1, and the activation stream is still filling with v1 records. Publish is decoupled from rollout by design. The reader can publish freely without worrying about a half-applied change, because there is no concept of "applying" a version until an alias points at it.
 
@@ -81,7 +82,7 @@ A critical observation: nothing about publishing v2 changed the behaviour of any
 The convention this tutorial follows is to canary new versions on a separate alias before touching production traffic. The platform makes no rule about this — an alias is whatever the tenant decides — but the pattern is the simplest way to exercise v2 with real auth, real routing, and real activations, without the blast radius of touching `prod`.
 
 ```bash
-./bin/cs fn alias set reconcile staging --version 2
+./bin/cs fn alias set --version 2 reconcile staging
 ```
 
 The control plane writes the alias pointer to KVRocks and emits an `AliasUpdated` audit event. The data block carries `namespace`, `function`, `alias`, and `version` — the same envelope shape that will record the eventual promotion to `prod`, which means a single audit query against the stream returns the full alias history without joining tables.
@@ -104,7 +105,7 @@ curl -X POST \
   -H "Authorization: Bearer $TOKEN" \
   -H "content-type: application/json" \
   -d '{"trace":"staging-canary"}' \
-  http://localhost:8081/v1/web/t_local/default/reconcile/staging
+  http://localhost:8081/v1/web/acme-dev/default/reconcile/staging
 ```
 
 The response body should contain `"version":"v2"`, the field the edited handler added. If the reader sees `"ok":true` without the `version` key, the URL hit the `prod` alias by mistake — alias label is a positional segment in the gateway URL, and a typo silently routes to the other label.
@@ -116,7 +117,7 @@ curl -X POST \
   -H "Authorization: Bearer $TOKEN" \
   -H "content-type: application/json" \
   -d '{"trace":"prod-baseline"}' \
-  http://localhost:8081/v1/web/t_local/default/reconcile/prod
+  http://localhost:8081/v1/web/acme-dev/default/reconcile/prod
 ```
 
 The response body should lack the `version` field. The two-step comparison is the simplest verification that the canary alias is genuinely independent of production traffic.
@@ -125,13 +126,20 @@ In a real rollout the reader would replace these two curl calls with whatever th
 
 ## 5. Read activations to compare the two versions
 
-Each curl above returned an `activation_id`. Fetch both records:
+The gateway returns only what the function returned. `cs fn invoke` also reports the `activation_id`, so run each alias once through it:
+
+```bash
+./bin/cs fn invoke reconcile@staging
+./bin/cs fn invoke reconcile@prod
+```
+
+Then fetch both records:
 
 ```bash
 curl -H "Authorization: Bearer $TOKEN" \
-  http://localhost:8080/v1/tenants/t_local/activations/$STAGING_ACT
+  http://localhost:8080/v1/tenants/acme-dev/activations/$STAGING_ACT
 curl -H "Authorization: Bearer $TOKEN" \
-  http://localhost:8080/v1/tenants/t_local/activations/$PROD_ACT
+  http://localhost:8080/v1/tenants/acme-dev/activations/$PROD_ACT
 ```
 
 The activation record includes the version number that handled the request, the duration, the structured log lines the function emitted, and the result body. The reader should see `version: 2` and `version: 1` on the two records respectively, confirming end-to-end that the alias indirection is doing what the documentation claims.
@@ -143,7 +151,7 @@ This step is the one that catches the most subtle promotion bugs in practice. A 
 With v2 validated on `staging`, the promotion is a single command:
 
 ```bash
-./bin/cs fn alias set reconcile prod --version 2
+./bin/cs fn alias set --version 2 reconcile prod
 ```
 
 The control plane rewrites the `prod` alias pointer to version 2, atomically with respect to in-flight resolves. Any request that arrives at the gateway after this write resolves to v2; any request that the gateway started resolving before this write completes against v1. There is no inconsistent middle state where some callers see v1 and others see v2 within the resolution of a single request — the alias pointer is a single KVRocks key, written transactionally.
@@ -161,34 +169,39 @@ Production traffic is on v2. The `staging` alias is still pinned to v2 as well, 
 
 ## 7. Read the audit trail
 
-The audit stream is a Kafka topic the control plane writes to on every successful mutation. The exact consumer interface depends on whether the tenant has ledgerDB enabled, but for local development the reader can dump recent records with whichever Kafka client is at hand. The envelope shape is documented in [ledgerDB Audit](ledgerDB-Audit):
+The control plane emits an audit event on every successful mutation, to the sink set in `plugins.audit.sink`. In the local configuration that is the standard output of `cs-control`. It also keeps the recent events of each tenant, which the reader can fetch:
+
+```bash
+curl -H "Authorization: Bearer $(make -s stack-token)" \
+  "http://localhost:8080/v1/tenants/acme-dev/audit?action=function.alias.set"
+```
+
+The envelope shape is documented in [ledgerDB Audit](Enabled-Services-ledgerDB-Audit):
 
 ```json
 {
-  "schema": "cs.audit.v1",
-  "ts_ms": 1730000000000,
-  "tenant": "t_local",
-  "actor": { "sub": "user:reader", "roles": ["role:admin"] },
-  "type": "AliasUpdated",
-  "data": {
-    "namespace": "default",
-    "function": "reconcile",
-    "alias": "prod",
-    "version": 2
-  }
+  "schema_version": "1",
+  "event_id": "3f0c2f0e-6a51-4c0e-9f0e-2f3a5f1f4a10",
+  "ts": "2026-05-19T14:23:11.482Z",
+  "tenant": "acme-dev",
+  "actor": "user-1",
+  "action": "function.alias.set",
+  "resource": "fn://acme-dev/default/reconcile/alias/prod",
+  "outcome": "success",
+  "detail": { "version": 2 }
 }
 ```
 
-Filtering on `type == "AliasUpdated" && data.function == "reconcile"` returns the full history of every promotion and rollback for the function, in order, with the actor and timestamp on each. There is no separate "promotion log" the operator must consult — the alias write is the promotion, and the audit event for the alias write is the promotion record.
+Filtering on the action `function.alias.set` and resources under `fn://acme-dev/default/reconcile/` returns the full history of every promotion and rollback for the function, in order, with the actor and timestamp on each. There is no separate "promotion log" the operator must consult — the alias write is the promotion, and the audit event for the alias write is the promotion record.
 
-The reader who wants to see the promotion plus the publish in context can broaden the filter to `data.function == "reconcile"` without a `type` constraint, which returns interleaved `DraftUploaded`, `FunctionPublished`, and `AliasUpdated` events in the order they were emitted. That timeline is the canonical "what happened to this function" view for incident analysis.
+The reader who wants to see the promotion plus the publish in context can leave out the `action` parameter, which returns interleaved `function.draft.upload`, `function.publish`, and `function.alias.set` events in the order they were emitted. That timeline is the canonical "what happened to this function" view for incident analysis.
 
 ## 8. Roll back
 
 If v2 turns out to be wrong — a regression caught in production, a metric that drifted, an alert that fired — the rollback is a single command:
 
 ```bash
-./bin/cs fn alias set reconcile prod --version 1
+./bin/cs fn alias set --version 1 reconcile prod
 ```
 
 The control plane rewrites the `prod` alias pointer back to version 1. The traffic shape returns to the pre-promotion state, atomically, in the same way that the forward promotion was atomic. A third `AliasUpdated` audit event records the rollback.

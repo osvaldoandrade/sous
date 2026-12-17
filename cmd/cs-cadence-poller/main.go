@@ -110,7 +110,6 @@ func (p *poller) run() error {
 	go p.serveHTTP()
 	ctx := context.Background()
 	go p.refreshLoop(ctx)
-	go p.consumeResults(ctx)
 	go p.consumeHeartbeats(ctx)
 	select {}
 }
@@ -120,7 +119,11 @@ func (p *poller) serveHTTP() {
 	mux.Handle("/metrics", observability.MetricsHandler(prometheus.NewRegistry()))
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte("ok")) })
 	mux.HandleFunc("/readyz", func(w http.ResponseWriter, r *http.Request) {
-		if err := p.store.Ping(r.Context()); err != nil {
+		err := p.store.Ping(r.Context())
+		if err == nil {
+			err = p.broker.Ping(r.Context())
+		}
+		if err != nil {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			_, _ = w.Write([]byte(err.Error()))
 			return
@@ -307,6 +310,7 @@ func (p *poller) pollLoop(ctx context.Context, binding api.WorkerBinding, sem ch
 			OutputCodec: binding.OutputCodec,
 		}
 		p.mu.Unlock()
+		go p.awaitResult(ctx, invocation)
 	}
 }
 
@@ -406,67 +410,88 @@ func (p *poller) runWorkflowDecision(
 	return res.Decisions
 }
 
-func (p *poller) consumeResults(ctx context.Context) {
-	groupID := "cs-cadence-poller-results"
-	_ = p.broker.ConsumeResults(ctx, groupID, func(env messaging.Envelope, res api.InvocationResult) error {
-		_ = env
-		p.mu.Lock()
-		info, ok := p.activation[res.ActivationID]
-		if ok {
-			delete(p.activation, res.ActivationID)
-		}
-		p.mu.Unlock()
-		if !ok {
-			return nil
-		}
-		defer func() {
-			select {
-			case <-info.Semaphore:
-			default:
-			}
-		}()
+// resultGrace is how long past the invocation's deadline the poller still
+// waits for its answer.
+const resultGrace = 5 * time.Second
 
-		// Persist the terminal result so a subsequent Cadence redelivery
-		// of the same task_token short-circuits to the cached completion
-		// (see pollLoop dedup check).
-		cached, _ := json.Marshal(cadenceCachedResult{Status: res.Status, Result: res.Result, Err: res.Error})
-		errMsg := ""
-		if res.Error != nil {
-			errMsg = res.Error.Message
-		}
-		_ = p.idemStore.Commit(ctx, info.TaskHash, info.TaskHash, cached, errMsg)
+// awaitResult waits for the answer of one published invocation and reports it
+// to Cadence. It always releases the activity's slot: an invocation that is
+// never answered is failed as a timeout, which Cadence retries by policy.
+func (p *poller) awaitResult(ctx context.Context, inv api.InvocationRequest) {
+	// The activity was accepted, so removing its binding does not abandon it.
+	ctx = context.WithoutCancel(ctx)
+	waitCtx, cancel := context.WithDeadline(ctx, time.UnixMilli(inv.DeadlineMS).Add(resultGrace))
+	defer cancel()
+	res, err := p.broker.WaitForResult(waitCtx, inv.RequestID)
+	if err != nil {
+		p.logger.Warn(ctx, "no result for activation "+inv.ActivationID+": "+err.Error())
+		res = api.InvocationResult{Status: "timeout", Error: &api.InvocationError{Type: "Timeout", Message: "the function did not answer before its deadline"}}
+	}
+	res.ActivationID = inv.ActivationID
+	if err := p.completeActivity(ctx, res); err != nil {
+		p.logger.Warn(ctx, "cadence did not accept the result of activation "+inv.ActivationID+": "+err.Error())
+	}
+}
 
-		if res.Status == "success" {
-			payload, encErr := encodeActivityPayload(info.OutputCodec, res.Result)
-			if encErr != nil {
-				p.logger.Warn(ctx, "codec encode failed: "+encErr.Error())
-				if err := p.client.RespondActivityFailed(ctx, info.TaskToken, "codec_encode_failed", []byte(encErr.Error())); err != nil {
-					return cserrors.Wrap(cserrors.CSCadenceRespFailed, "failed to respond failed", err)
-				}
-				_ = p.store.DeleteCadenceTaskMapping(ctx, info.Tenant, info.Namespace, info.TaskHash)
-				return nil
-			}
-			encoded := []byte(base64.StdEncoding.EncodeToString(payload))
-			if err := p.client.RespondActivityCompleted(ctx, info.TaskToken, encoded); err != nil {
-				return cserrors.Wrap(cserrors.CSCadenceRespFailed, "failed to respond completed", err)
-			}
-		} else {
-			reason := "error"
-			if res.Status == "timeout" {
-				reason = "timeout"
-			}
-			// Error details stay JSON regardless of the binding's output
-			// codec: workflow consumers expect a stable structured error
-			// envelope, not a binary payload they may not be able to parse.
-			details, _ := json.Marshal(res.Error)
-			encoded := []byte(base64.StdEncoding.EncodeToString(details))
-			if err := p.client.RespondActivityFailed(ctx, info.TaskToken, reason, encoded); err != nil {
+// completeActivity reports a result to Cadence and forgets the activity.
+func (p *poller) completeActivity(ctx context.Context, res api.InvocationResult) error {
+	p.mu.Lock()
+	info, ok := p.activation[res.ActivationID]
+	if ok {
+		delete(p.activation, res.ActivationID)
+		delete(p.heartbeatLast, res.ActivationID)
+	}
+	p.mu.Unlock()
+	if !ok {
+		return nil
+	}
+	defer func() {
+		select {
+		case <-info.Semaphore:
+		default:
+		}
+	}()
+
+	// Persist the terminal result so a subsequent Cadence redelivery
+	// of the same task_token short-circuits to the cached completion
+	// (see pollLoop dedup check).
+	cached, _ := json.Marshal(cadenceCachedResult{Status: res.Status, Result: res.Result, Err: res.Error})
+	errMsg := ""
+	if res.Error != nil {
+		errMsg = res.Error.Message
+	}
+	_ = p.idemStore.Commit(ctx, info.TaskHash, info.TaskHash, cached, errMsg)
+
+	if res.Status == "success" {
+		payload, encErr := encodeActivityPayload(info.OutputCodec, res.Result)
+		if encErr != nil {
+			p.logger.Warn(ctx, "codec encode failed: "+encErr.Error())
+			if err := p.client.RespondActivityFailed(ctx, info.TaskToken, "codec_encode_failed", []byte(encErr.Error())); err != nil {
 				return cserrors.Wrap(cserrors.CSCadenceRespFailed, "failed to respond failed", err)
 			}
+			_ = p.store.DeleteCadenceTaskMapping(ctx, info.Tenant, info.Namespace, info.TaskHash)
+			return nil
 		}
-		_ = p.store.DeleteCadenceTaskMapping(ctx, info.Tenant, info.Namespace, info.TaskHash)
-		return nil
-	})
+		encoded := []byte(base64.StdEncoding.EncodeToString(payload))
+		if err := p.client.RespondActivityCompleted(ctx, info.TaskToken, encoded); err != nil {
+			return cserrors.Wrap(cserrors.CSCadenceRespFailed, "failed to respond completed", err)
+		}
+	} else {
+		reason := "error"
+		if res.Status == "timeout" {
+			reason = "timeout"
+		}
+		// Error details stay JSON regardless of the binding's output
+		// codec: workflow consumers expect a stable structured error
+		// envelope, not a binary payload they may not be able to parse.
+		details, _ := json.Marshal(res.Error)
+		encoded := []byte(base64.StdEncoding.EncodeToString(details))
+		if err := p.client.RespondActivityFailed(ctx, info.TaskToken, reason, encoded); err != nil {
+			return cserrors.Wrap(cserrors.CSCadenceRespFailed, "failed to respond failed", err)
+		}
+	}
+	_ = p.store.DeleteCadenceTaskMapping(ctx, info.Tenant, info.Namespace, info.TaskHash)
+	return nil
 }
 
 // cadenceCachedResult is the payload stored in the dedup store after a
@@ -520,7 +545,7 @@ func buildEventInput(inputBase64, codecName string) map[string]any {
 }
 
 // replayCadenceResult sends a cached completion back to Cadence using the
-// supplied task token. It mirrors the logic in consumeResults but pulls the
+// supplied task token. It mirrors the logic in completeActivity but pulls the
 // status/result/error from the idempotency record persisted on the original
 // activation's success.
 func (p *poller) replayCadenceResult(ctx context.Context, taskToken string, rec idempotency.Record) {
@@ -547,8 +572,7 @@ func (p *poller) replayCadenceResult(ctx context.Context, taskToken string, rec 
 }
 
 func (p *poller) consumeHeartbeats(ctx context.Context) {
-	groupID := "cs-cadence-poller-heartbeats"
-	_ = p.broker.ConsumeTopic(ctx, "cs.cadence.heartbeat", groupID, func(env messaging.Envelope) error {
+	_ = p.broker.ConsumePlatform(ctx, "cs.cadence.heartbeat", func(env messaging.Envelope) error {
 		var body struct {
 			ActivationID  string `json:"activation_id"`
 			DetailsBase64 string `json:"details_base64"`

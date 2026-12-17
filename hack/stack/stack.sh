@@ -4,11 +4,12 @@
 #
 #   hack/stack/stack.sh up      build (first run), start and bootstrap
 #   hack/stack/stack.sh token   print a Tikti access token for the dev tenant
+#   hack/stack/stack.sh config  write a Sous configuration for this stack
 #   hack/stack/stack.sh env     print the variables the stack tests read
 #   hack/stack/stack.sh down    stop everything
 #
-# This step of the stack covers identity: Redis (Tikti's storage) and Tikti.
-# codeQ and CefasDB join it as Sous is moved onto them.
+# So far it covers identity and the queue: Redis (Tikti's storage), Tikti and
+# codeQ. CefasDB joins it as Sous is moved onto it.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -19,12 +20,25 @@ STATE="${SOUS_STACK_DIR:-$ROOT/.stack}"
 SRC="$STATE/src"; BIN="$STATE/bin"; RUN="$STATE/run"
 REDIS_PORT="${SOUS_STACK_REDIS_PORT:-16379}"
 TIKTI_PORT="${SOUS_STACK_TIKTI_PORT:-18081}"
+CODEQ_PORT="${SOUS_STACK_CODEQ_PORT:-18082}"
 TIKTI_URL="http://127.0.0.1:$TIKTI_PORT"
+CODEQ_URL="http://127.0.0.1:$CODEQ_PORT"
+# The tenant that runs functions, and a second one to prove isolation.
 TENANT="${SOUS_STACK_TENANT:-acme-dev}"
+OTHER_TENANT="globex-dev"
+# Sous keeps its own queues in a tenant that nobody else belongs to.
+PLATFORM_TENANT="sous-platform"
 EMAIL="${SOUS_STACK_EMAIL:-dev@example.com}"
 AUDIENCE="sous"
-# The actions Sous authorizes are scopes of the "sous" client in Tikti.
-SCOPES="cs:function:create,cs:function:read,cs:function:delete,cs:function:draft,cs:function:publish,cs:function:alias,cs:function:invoke:api,cs:function:invoke:http,cs:activation:read"
+CODEQ_AUDIENCE="codeq-producer"
+# The actions Sous authorizes are scopes of the "sous" client in Tikti. The
+# dev user gets all of them except cs:tenant:signing-key:rotate, which the
+# stack tests use to prove that an action without its scope is refused.
+SCOPES="cs:function:create,cs:function:read,cs:function:delete,cs:function:draft:upload,cs:function:publish,cs:function:alias:set"
+SCOPES="$SCOPES,cs:function:invoke:api,cs:function:invoke:http,cs:activation:read,cs:audit:read,cs:egress:policy:read,cs:egress:policy:write"
+SCOPES="$SCOPES,cs:schedule:create,cs:schedule:delete,cs:subscription:create,cs:subscription:read,cs:subscription:delete"
+SCOPES="$SCOPES,cs:cadence:worker:create,cs:cadence:worker:delete,cs:tenant:signing-key:read"
+CODEQ_SCOPES='["codeq:claim","codeq:heartbeat","codeq:nack","codeq:abandon","codeq:result"]'
 
 die() { echo "stack: $*" >&2; exit 1; }
 need() { command -v "$1" >/dev/null 2>&1 || die "$1 is required ($2)"; }
@@ -32,75 +46,191 @@ alive() { [ -f "$RUN/$1.pid" ] && kill -0 "$(cat "$RUN/$1.pid")" 2>/dev/null; }
 secret() { # secret <file> <hex-bytes>: create once, reuse afterwards
   [ -s "$RUN/$1" ] || (umask 077; openssl rand -hex "$2" > "$RUN/$1"); cat "$RUN/$1"
 }
-
-build_tikti() {
-  [ -x "$BIN/tikti" ] && [ "$(cat "$BIN/tikti.ref" 2>/dev/null)" = "$TIKTI_REF" ] && return
-  need git "to fetch Tikti"; need go "to build Tikti"
-  rm -rf "$SRC/tikti"; mkdir -p "$SRC" "$BIN"
-  git -c advice.detachedHead=false clone -q --depth 1 --branch "$TIKTI_REF" "$TIKTI_REPO" "$SRC/tikti"
-  (cd "$SRC/tikti" && GOFLAGS=-mod=mod go build -o "$BIN/" ./cmd/tikti ./cmd/tikti-bootstrap)
-  echo "$TIKTI_REF" > "$BIN/tikti.ref"
+json_field() { # json_field <name>: read one field of a JSON answer, or stop if there is no answer
+  python3 -c 'import json,sys
+try: print(json.load(sys.stdin)[sys.argv[1]])
+except (ValueError, KeyError): sys.exit("stack: the answer has no field "+sys.argv[1])' "$1"
+}
+free_port() { # free_port <port> <name>: a process we did not start must not answer for ours
+  if (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; then die "port $1 is in use by another process, $2 cannot start"; fi
+}
+wait_for() { # wait_for <name> <url>
+  for _ in $(seq 1 100); do curl -fsS -o /dev/null "$2" 2>/dev/null && return; sleep 0.1; done
+  die "$1 did not become ready, see $RUN/$1.log"
 }
 
-up() {
-  need redis-server "Tikti stores its state in Redis"; need openssl "to create local secrets"; need curl "to check readiness"
-  mkdir -p "$RUN/redis"
-  build_tikti
+build() { # build <name> <repo> <ref> <package>...: clone and build a pinned release once
+  local name="$1" repo="$2" ref="$3"; shift 3
+  [ -x "$BIN/$name" ] && [ "$(cat "$BIN/$name.ref" 2>/dev/null)" = "$ref" ] && return
+  need git "to fetch $name"; need go "to build $name"
+  echo "stack: building $name $ref"
+  rm -rf "${SRC:?}/$name"; mkdir -p "$SRC" "$BIN"
+  git -c advice.detachedHead=false clone -q --depth 1 --branch "$ref" "$repo" "$SRC/$name"
+  (cd "$SRC/$name" && for pkg in "$@"; do GOFLAGS=-mod=mod go build -o "$BIN/${pkg##*=}" "${pkg%%=*}"; done)
+  echo "$ref" > "$BIN/$name.ref"
+}
 
-  if ! alive redis; then
-    redis-server --port "$REDIS_PORT" --bind 127.0.0.1 --dir "$RUN/redis" --appendonly yes > "$RUN/redis.log" 2>&1 &
-    echo $! > "$RUN/redis.pid"
+bootstrap() { # bootstrap <tenant> <email> <audience> <scopes>
+  TIKTI_BOOTSTRAP_ACKNOWLEDGE_IDEMPOTENT=true TIKTI_BOOTSTRAP_TENANT_ID="$1" TIKTI_BOOTSTRAP_TENANT_NAME="$1" \
+    TIKTI_BOOTSTRAP_EMAIL="$2" TIKTI_BOOTSTRAP_PASSWORD="$(secret dev-password 12)" TIKTI_BOOTSTRAP_AUDIENCE="$3" TIKTI_BOOTSTRAP_SCOPES="$4" \
+    "$BIN/tikti-bootstrap" > "$RUN/tikti-bootstrap.log" 2>&1 || die "tikti-bootstrap failed: $(tail -1 "$RUN/tikti-bootstrap.log")"
+}
+
+# Tikti limits sign-ins and exchanges per minute, so the tokens of the local
+# users are reused for ten minutes.
+cached() { # cached <file> <command>...
+  local file="$RUN/$1"; shift
+  if [ -z "$(find "$file" -size +0 -mmin -10 2>/dev/null)" ]; then
+    (umask 077; "$@" > "$file") || { rm -f "$file"; return 1; }
   fi
-  for _ in $(seq 1 50); do redis-cli -p "$REDIS_PORT" ping >/dev/null 2>&1 && break; sleep 0.1; done
-  redis-cli -p "$REDIS_PORT" ping >/dev/null 2>&1 || die "redis did not start, see $RUN/redis.log"
+  cat "$file"
+}
 
+sign_in() { # sign_in <email>
+  curl -fsS -X POST "$TIKTI_URL/v1/accounts/signIn" -H 'Content-Type: application/json' \
+    -d "{\"email\":\"$1\",\"password\":\"$(cat "$RUN/dev-password")\",\"returnSecureToken\":true}" | json_field idToken
+}
+
+identity_token() { cached "identity-${1%%@*}.token" sign_in "$1"; } # identity_token <email>
+
+exchange() { # exchange <tenant> <email> <audience>
+  local identity; identity="$(identity_token "$2")" || die "could not sign in as $2"
+  curl -fsS -X POST "$TIKTI_URL/v1/accounts/token/exchange" -H "X-API-Key: $(cat "$RUN/api-key")" -H 'Content-Type: application/json' \
+    -d "{\"idToken\":\"$identity\",\"audience\":\"$3\",\"tenantId\":\"$1\"}" | json_field accessToken
+}
+
+access_token() { cached "access-$1-$3.token" exchange "$@"; } # access_token <tenant> <email> <audience>
+
+# codeq_credential gives a tenant the Tikti API key Sous uses on its queues:
+# a service client that accepts client_credentials, and a key for it.
+codeq_credential() { # codeq_credential <tenant> <email>
+  local file="$RUN/codeq-$1.credential"
+  [ -s "$file" ] && return
+  bootstrap "$1" "$2" tikti "code-admin:identity:write,$SCOPES"
+  local admin base="$TIKTI_URL/v1/admin/tenants/$1"
+  admin="$(exchange "$1" "$2" tikti)"
+  local auth=(-H "X-API-Key: $(cat "$RUN/api-key")" -H "Authorization: Bearer $admin" -H 'Content-Type: application/json')
+  local code
+  code="$(curl -sS -o /dev/null -w '%{http_code}' -X POST "$base/clients" "${auth[@]}" \
+    -d "{\"clientId\":\"$CODEQ_AUDIENCE\",\"type\":\"SERVICE\",\"allowedGrantTypes\":[\"client_credentials\"],\"defaultScopes\":$CODEQ_SCOPES}")"
+  [ "$code" = 201 ] || [ "$code" = 409 ] || die "could not create the $CODEQ_AUDIENCE client of $1 (HTTP $code)"
+  (umask 077; curl -fsS -X POST "$base/api-keys" "${auth[@]}" \
+    -d "{\"name\":\"sous\",\"audience\":\"$CODEQ_AUDIENCE\",\"scopes\":$CODEQ_SCOPES,\"ttlDays\":365}" | json_field credential > "$file")
+  [ -s "$file" ] || die "Tikti did not return an API key for $1"
+}
+
+start_redis() {
+  alive redis && return
+  free_port "$REDIS_PORT" redis
+  mkdir -p "$RUN/redis"
+  redis-server --port "$REDIS_PORT" --bind 127.0.0.1 --dir "$RUN/redis" --appendonly yes --save "" > "$RUN/redis.log" 2>&1 &
+  echo $! > "$RUN/redis.pid"
+  for _ in $(seq 1 50); do redis-cli -p "$REDIS_PORT" ping >/dev/null 2>&1 && return; sleep 0.1; done
+  die "redis did not start, see $RUN/redis.log"
+}
+
+start_tikti() {
   [ -s "$RUN/jwks.pem" ] || (umask 077; openssl genrsa -out "$RUN/jwks.pem" 2048 2>/dev/null)
   export REDIS_ADDR="127.0.0.1:$REDIS_PORT" ISSUER_BASE_URL="$TIKTI_URL" DEFAULT_AUDIENCE=tikti JWKS_KEY_ID=local-1
   export JWT_SECRET; JWT_SECRET="$(secret jwt-secret 32)"
   export API_KEY; API_KEY="$(secret api-key 24)"
   export JWKS_PRIVATE_KEY_FILE="$RUN/jwks.pem"
-  local password; password="$(secret dev-password 12)"
+  alive tikti && return
+  free_port "$TIKTI_PORT" tikti
+  { sed "s/^port: .*/port: $TIKTI_PORT/" "$SRC/tikti/config/tikti.yaml"; printf 'iam:\n  apiKeys:\n    enabled: true\n'; } > "$RUN/tikti.yaml"
+  "$BIN/tikti" -f "$RUN/tikti.yaml" > "$RUN/tikti.log" 2>&1 &
+  echo $! > "$RUN/tikti.pid"
+  wait_for tikti "$TIKTI_URL/readyz"
+}
 
-  TIKTI_BOOTSTRAP_ACKNOWLEDGE_IDEMPOTENT=true TIKTI_BOOTSTRAP_TENANT_ID="$TENANT" TIKTI_BOOTSTRAP_TENANT_NAME="Local development" \
-    TIKTI_BOOTSTRAP_EMAIL="$EMAIL" TIKTI_BOOTSTRAP_PASSWORD="$password" TIKTI_BOOTSTRAP_AUDIENCE="$AUDIENCE" TIKTI_BOOTSTRAP_SCOPES="$SCOPES" \
-    "$BIN/tikti-bootstrap" > "$RUN/tikti-bootstrap.log" 2>&1 || die "tikti-bootstrap failed: $(tail -1 "$RUN/tikti-bootstrap.log")"
+start_codeq() {
+  alive codeq && return
+  free_port "$CODEQ_PORT" codeq
+  mkdir -p "$RUN/codeq"
+  # codeQ trusts this Tikti for both roles. Tikti does not issue API-key
+  # tokens for codeQ's worker audience, so producers act as workers on the
+  # queues of their own tenant.
+  cat > "$RUN/codeq.yaml" <<YAML
+port: $CODEQ_PORT
+env: prod
+timezone: UTC
+logLevel: warn
+persistenceProvider: pebble
+identityJwksUrl: $TIKTI_URL/v1/.well-known/jwks.json
+identityIssuer: $TIKTI_URL
+identityAudience: $CODEQ_AUDIENCE
+workerJwksUrl: $TIKTI_URL/v1/.well-known/jwks.json
+workerIssuer: $TIKTI_URL
+workerAudience: codeq-worker
+allowProducerAsWorker: true
+YAML
+  WEBHOOK_HMAC_SECRET="$(secret codeq-webhook 16)" PERSISTENCE_CONFIG="{\"path\":\"$RUN/codeq\",\"fsyncOnCommit\":true}" \
+    CODEQ_CONFIG_PATH="$RUN/codeq.yaml" "$BIN/codeq" > "$RUN/codeq.log" 2>&1 &
+  echo $! > "$RUN/codeq.pid"
+  wait_for codeq "$CODEQ_URL/metrics"
+}
 
-  if ! alive tikti; then
-    sed "s/^port: .*/port: $TIKTI_PORT/" "$SRC/tikti/config/tikti.yaml" > "$RUN/tikti.yaml"
-    "$BIN/tikti" -f "$RUN/tikti.yaml" > "$RUN/tikti.log" 2>&1 &
-    echo $! > "$RUN/tikti.pid"
-  fi
-  for _ in $(seq 1 100); do [ "$(curl -s -o /dev/null -w '%{http_code}' "$TIKTI_URL/readyz")" = 200 ] && break; sleep 0.1; done
-  [ "$(curl -s -o /dev/null -w '%{http_code}' "$TIKTI_URL/readyz")" = 200 ] || die "tikti did not become ready, see $RUN/tikti.log"
-
+up() {
+  need redis-server "Tikti stores its state in Redis"; need openssl "to create local secrets"
+  need curl "to check readiness"; need python3 "to read JSON answers"
+  mkdir -p "$RUN"
+  build tikti "$TIKTI_REPO" "$TIKTI_REF" ./cmd/tikti=tikti ./cmd/tikti-bootstrap=tikti-bootstrap
+  build codeq "$CODEQ_REPO" "$CODEQ_REF" ./cmd/server=codeq
+  start_redis
+  start_tikti
+  codeq_credential "$PLATFORM_TENANT" platform@example.com
+  codeq_credential "$TENANT" "$EMAIL"
+  codeq_credential "$OTHER_TENANT" other@example.com
+  bootstrap "$TENANT" "$EMAIL" "$AUDIENCE" "$SCOPES"
+  start_codeq
   echo "stack: Tikti $TIKTI_REF ready at $TIKTI_URL (tenant $TENANT, user $EMAIL, audience $AUDIENCE)"
+  echo "stack: codeQ $CODEQ_REF ready at $CODEQ_URL (platform tenant $PLATFORM_TENANT)"
 }
 
-json_field() { python3 -c 'import json,sys; print(json.load(sys.stdin).get(sys.argv[1],""))' "$1"; }
-
-identity_token() {
-  curl -fsS -X POST "$TIKTI_URL/v1/accounts/signIn" -H 'Content-Type: application/json' \
-    -d "{\"email\":\"$EMAIL\",\"password\":\"$(cat "$RUN/dev-password")\",\"returnSecureToken\":true}" | json_field idToken
+# config writes config.example.yaml with the dev tenants' codeQ credentials
+# in the in-memory secrets driver, which is what connects their queues.
+config() {
+  running
+  (umask 077; python3 - "$ROOT/config.example.yaml" "$RUN" "$TENANT" "$OTHER_TENANT" <<'PY' > "$RUN/sous.yaml"
+import sys
+example, run, tenants = sys.argv[1], sys.argv[2], sys.argv[3:]
+text = open(example).read().replace(".stack/run/", run + "/")
+seed = "".join('\n        %s/codeq/credential: "%s"' % (t, open("%s/codeq-%s.credential" % (run, t)).read().strip()) for t in tenants)
+assert "      seed: {}\n" in text, "config.example.yaml no longer has an empty seed"
+sys.stdout.write(text.replace("      seed: {}\n", "      seed:" + seed + "\n"))
+PY
+  )
+  echo "$RUN/sous.yaml"
 }
 
-token() {
-  alive tikti || die "the stack is not running; run '$0 up' first"
-  curl -fsS -X POST "$TIKTI_URL/v1/accounts/token/exchange" -H "X-API-Key: $(cat "$RUN/api-key")" -H 'Content-Type: application/json' \
-    -d "{\"idToken\":\"$(identity_token)\",\"audience\":\"$AUDIENCE\",\"tenantId\":\"$TENANT\"}" | json_field accessToken
-}
+running() { alive tikti && alive codeq || die "the stack is not running; run '$0 up' first"; }
 
 print_env() {
-  alive tikti || die "the stack is not running; run '$0 up' first"
+  running
+  local access identity
+  access="$(access_token "$TENANT" "$EMAIL" "$AUDIENCE")"
+  identity="$(identity_token "$EMAIL")"
   echo "SOUS_STACK_TIKTI_URL=$TIKTI_URL"
+  echo "SOUS_STACK_CODEQ_URL=$CODEQ_URL"
   echo "SOUS_STACK_AUDIENCE=$AUDIENCE"
   echo "SOUS_STACK_TENANT=$TENANT"
-  echo "SOUS_STACK_ACCESS_TOKEN=$(token)"
-  echo "SOUS_STACK_IDENTITY_TOKEN=$(identity_token)"
+  echo "SOUS_STACK_OTHER_TENANT=$OTHER_TENANT"
+  echo "SOUS_STACK_ACCESS_TOKEN=$access"
+  echo "SOUS_STACK_IDENTITY_TOKEN=$identity"
+  echo "SOUS_STACK_PLATFORM_CREDENTIAL=$(cat "$RUN/codeq-$PLATFORM_TENANT.credential")"
+  echo "SOUS_STACK_TENANT_CREDENTIAL=$(cat "$RUN/codeq-$TENANT.credential")"
+  echo "SOUS_STACK_OTHER_CREDENTIAL=$(cat "$RUN/codeq-$OTHER_TENANT.credential")"
 }
 
 down() {
-  for svc in tikti redis; do
-    if alive "$svc"; then kill "$(cat "$RUN/$svc.pid")" 2>/dev/null || true; fi
+  for svc in codeq tikti redis; do
+    if alive "$svc"; then
+      kill "$(cat "$RUN/$svc.pid")" 2>/dev/null || true
+      # Wait for it to exit, or the next `up` can reach the old process.
+      # codeQ gives its open long-polls 10 s.
+      for _ in $(seq 1 200); do alive "$svc" || break; sleep 0.1; done
+      if alive "$svc"; then kill -9 "$(cat "$RUN/$svc.pid")" 2>/dev/null || true; fi
+    fi
     rm -f "$RUN/$svc.pid"
   done
   echo "stack: stopped"
@@ -108,8 +238,9 @@ down() {
 
 case "${1:-}" in
   up) up ;;
-  token) token ;;
+  token) running; access_token "$TENANT" "$EMAIL" "$AUDIENCE" ;;
+  config) config ;;
   env) print_env ;;
   down) down ;;
-  *) die "usage: $0 up|token|env|down" ;;
+  *) die "usage: $0 up|token|config|env|down" ;;
 esac

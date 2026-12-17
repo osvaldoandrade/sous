@@ -19,20 +19,24 @@ plugins:
   messaging:
     driver: codeq
     codeq:
-      base_url: http://localhost:8080
-      producer_token: ""
-      worker_token: ""
-      # Legacy transport (Kafka-compatible) can still be enabled with brokers.
-      brokers: []
-      topics:
-        invoke: cs.invoke
-        results: cs.results
-        dlq_invoke: cs.dlq.invoke
-        dlq_results: cs.dlq.results
+      # The codeQ from `make stack-up`. It must trust the Tikti above and set
+      # allowProducerAsWorker.
+      base_url: http://127.0.0.1:18082
+      # A Tikti API key (client_credentials) of the tenant reserved for this
+      # installation's own queues. Nobody else may belong to that tenant: its
+      # members could enqueue invocations for every tenant. `credential` or
+      # the variable CS_CODEQ_CREDENTIAL set it directly.
+      credential_file: .stack/run/codeq-sous-platform.credential
+      # Functions use their own tenant's queues with the tenant's own API key,
+      # read from the tenant secret "codeq/credential" (see plugins.secrets).
+      #
+      # token_url defaults to <plugins.authn.tikti.issuer_url>/v1/oauth2/token
+      # and topics to cs.invoke and cs.dlq.invoke.
   audit:
     # E6.03: control-plane audit log stream. Sink drivers:
     #   stdout  - one JSON line per event on cs-control stdout (default).
-    #   codeq   - publish to <topic_prefix>.<tenant>.
+    #   codeq   - publish to <topic_prefix>.<tenant>, on the installation's
+    #             own queues.
     #   webhook - HMAC-signed POST to webhook_url.
     sink: stdout
     topic_prefix: cs.audit
@@ -47,9 +51,11 @@ plugins:
     # docs/15-security.md "Secrets" and docs/20-config-reference.md.
     driver: memory
     memory:
-      # Map of <path> -> <value>. A VersionConfig.Secrets entry like
-      # "STRIPE_KEY=payments/stripe_key" looks up seed["payments/stripe_key"]
-      # and exposes the result to user code as cs.env.get("STRIPE_KEY").
+      # Map of <tenant>/<path> -> <value>. A VersionConfig.Secrets entry like
+      # "STRIPE_KEY=payments/stripe_key" of a function of tenant acme looks up
+      # seed["acme/payments/stripe_key"] and exposes the result to user code
+      # as cs.env.get("STRIPE_KEY"). "<tenant>/codeq/credential" connects a
+      # tenant's codeQ queues.
       seed: {}
     vault:
       # Base URL of the Vault cluster. Required when driver == "vault".
@@ -79,18 +85,6 @@ kvrocks:
   auth:
     mode: none
     password: ""
-
-codeq:
-  base_url: http://localhost:8080
-  producer_token: ""
-  worker_token: ""
-  brokers: []
-  topics:
-    invoke: cs.invoke
-    results: cs.results
-    dlq_invoke: cs.dlq.invoke
-    dlq_results: cs.dlq.results
-
 
 cs_control:
   http:

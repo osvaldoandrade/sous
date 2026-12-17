@@ -27,6 +27,12 @@ spec:
           image: "{{ $.Values.image.repository }}/{{ $svc.name }}:{{ $.Values.image.tag }}"
           imagePullPolicy: {{ $.Values.image.pullPolicy }}
           args: ["--config", "/etc/code-sous/config.yaml"]
+          env:
+            - name: CS_CODEQ_CREDENTIAL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $.Values.codeqCredentialSecret.name }}
+                  key: {{ $.Values.codeqCredentialSecret.key }}
           ports:
             - containerPort: {{ $svc.port }}
           readinessProbe:

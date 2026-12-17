@@ -1,12 +1,14 @@
 codeQ consumer that processes subscribed messages with idempotent state.
 
-## Subscribe stub
+## Subscribe
 
-Wire the function to a topic on the control plane (subscriber API or
-`cs codeq subscribe` once available):
+Publish the function, then subscribe it to a topic of your tenant. The tenant
+needs a codeQ credential in its secret `codeq/credential`.
 
 ```
-# pseudo: subscribe {{.Name}}@prod to topic "orders.created"
+curl -X POST "$API/v1/tenants/$TENANT/namespaces/default/subscriptions" \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"name":"{{.Name}}","topic":"orders.created","function_ref":{"function":"{{.Name}}","alias":"prod"},"mode":"ordered"}'
 ```
 
 ## Event shape
@@ -23,5 +25,5 @@ idempotency key, falling back to `ctx.activation_id` when absent.
 
 ## Response
 
-Return `200` for successfully processed (or deduped) messages. Non-2xx
-statuses signal a retryable failure to the dispatcher.
+A message is done once its invocation is queued, whatever the function
+returns. Handle failures inside the function.

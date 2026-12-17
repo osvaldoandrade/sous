@@ -284,7 +284,6 @@ func TestStoreSubscriptionBindingCRUD(t *testing.T) {
 		Filter:         `body.kind == "premium"`,
 		FunctionRef:    api.ScheduleRef{Function: "reconcile", Alias: "prod"},
 		Mode:           "ordered",
-		GroupID:        "cs-sub-t_abc123-payments-reconcile-orders",
 		MaxConcurrency: 1,
 		Enabled:        true,
 	}

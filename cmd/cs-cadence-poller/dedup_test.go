@@ -9,7 +9,6 @@ import (
 
 	"github.com/osvaldoandrade/sous/internal/api"
 	"github.com/osvaldoandrade/sous/internal/cadence"
-	"github.com/osvaldoandrade/sous/internal/plugins/messaging"
 	"github.com/osvaldoandrade/sous/internal/testutil"
 )
 
@@ -178,24 +177,14 @@ func TestPollLoopReplaysCachedCompletionForCompletedToken(t *testing.T) {
 	}
 }
 
-// TestConsumeResultsPersistsTerminalDedupRecord verifies the dual: once a
+// TestCompleteActivityPersistsTerminalDedupRecord verifies the dual: once a
 // result arrives, the dedup store is updated so subsequent redeliveries can
 // replay (see TestPollLoopReplaysCachedCompletionForCompletedToken).
-func TestConsumeResultsPersistsTerminalDedupRecord(t *testing.T) {
+func TestCompleteActivityPersistsTerminalDedupRecord(t *testing.T) {
 	store := &testutil.FakePersistence{
 		DeleteCadenceTaskMappingFn: func(context.Context, string, string, string) error { return nil },
 	}
-	broker := &testutil.FakeMessaging{
-		ConsumeResultsFn: func(ctx context.Context, groupID string, handler func(messaging.Envelope, api.InvocationResult) error) error {
-			_ = ctx
-			_ = groupID
-			return handler(messaging.Envelope{}, api.InvocationResult{
-				ActivationID: "act-success",
-				Status:       "success",
-				Result:       &api.FunctionResponse{StatusCode: 200, Body: "ok"},
-			})
-		},
-	}
+	broker := &testutil.FakeMessaging{}
 	client := &fakeCadenceClient{}
 	p := newTestPoller(store, broker, client)
 
@@ -212,7 +201,13 @@ func TestConsumeResultsPersistsTerminalDedupRecord(t *testing.T) {
 		TaskHash:  tokenHash,
 		Semaphore: sem,
 	}
-	p.consumeResults(context.Background())
+	if err := p.completeActivity(context.Background(), api.InvocationResult{
+		ActivationID: "act-success",
+		Status:       "success",
+		Result:       &api.FunctionResponse{StatusCode: 200, Body: "ok"},
+	}); err != nil {
+		t.Fatalf("completeActivity: %v", err)
+	}
 	rec, ok := p.idemStore.Get(context.Background(), tokenHash)
 	if !ok || !rec.Terminal {
 		t.Fatalf("expected terminal dedup record after success; got rec=%+v ok=%v", rec, ok)
