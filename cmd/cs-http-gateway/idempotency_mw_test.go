@@ -212,18 +212,6 @@ func TestIdempotencyMiddlewareNilStorePassesThrough(t *testing.T) {
 	}
 }
 
-func TestBuildStoreKeyIncludesTenantAndRef(t *testing.T) {
-	if buildStoreKey("t1", "ns", "fn", "prod", "k") == buildStoreKey("t2", "ns", "fn", "prod", "k") {
-		t.Fatal("store key must isolate by tenant")
-	}
-	if buildStoreKey("t1", "ns", "fn", "prod", "k") == buildStoreKey("t1", "ns", "fn", "stage", "k") {
-		t.Fatal("store key must isolate by ref")
-	}
-	if buildStoreKey("t1", "ns", "fn", "prod", "k") == buildStoreKey("t1", "ns", "fn2", "prod", "k") {
-		t.Fatal("store key must isolate by function")
-	}
-}
-
 func TestCapturingWriterCapturesStatusAndBody(t *testing.T) {
 	rec := httptest.NewRecorder()
 	cw := &capturingWriter{ResponseWriter: rec, status: http.StatusOK}

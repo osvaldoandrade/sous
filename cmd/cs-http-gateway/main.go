@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"errors"
@@ -63,14 +64,24 @@ func main() {
 }
 
 func (s *server) serve() error {
-	r := chi.NewRouter()
-	r.Use(middleware.Recoverer)
-	r.Use(observability.RequestIDMiddleware)
-	r.Use(rateLimitMiddleware(newRateLimiter(rateLimitConfigFromLimits(limits.FromConfig(&s.cfg)))))
 	authnProvider, err := registry.NewAuthN(s.cfg)
 	if err != nil {
 		return err
 	}
+	httpServer := &http.Server{
+		Addr:         s.cfg.CSHTTPGateway.HTTP.Addr,
+		Handler:      s.router(authnProvider),
+		ReadTimeout:  15 * time.Second,
+		WriteTimeout: 60 * time.Second,
+		IdleTimeout:  60 * time.Second,
+	}
+	return httpServer.ListenAndServe()
+}
+
+func (s *server) router(authnProvider authz.Provider) http.Handler {
+	r := chi.NewRouter()
+	r.Use(middleware.Recoverer)
+	r.Use(observability.RequestIDMiddleware)
 
 	r.Get("/healthz", func(w http.ResponseWriter, r *http.Request) {
 		api.WriteJSON(w, http.StatusOK, map[string]any{"status": "ok"})
@@ -80,21 +91,30 @@ func (s *server) serve() error {
 
 	r.Group(func(pr chi.Router) {
 		pr.Use(authz.AuthnMiddleware(authnProvider))
-		pr.Use(idempotencyMiddleware(s.idemStore, 0))
+		pr.Use(ownTenantMiddleware)
+		pr.Use(rateLimitMiddleware(newRateLimiter(rateLimitConfigFromLimits(limits.FromConfig(&s.cfg)))))
 		pr.HandleFunc("/v1/web/{tenant}/{namespace}/{function}/{ref}", s.invokeHTTP)
 		pr.HandleFunc("/v1/web/{tenant}/{namespace}/{function}/{ref}/*", s.invokeHTTP)
 	})
 
-	httpServer := &http.Server{
-		Addr:         s.cfg.CSHTTPGateway.HTTP.Addr,
-		Handler:      r,
-		ReadTimeout:  15 * time.Second,
-		WriteTimeout: 60 * time.Second,
-		IdleTimeout:  60 * time.Second,
-	}
-	return httpServer.ListenAndServe()
+	return r
 }
 
+// ownTenantMiddleware refuses callers of other tenants before anything is
+// counted against the tenant in the URL, such as its request rate.
+func ownTenantMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		principal, ok := authz.PrincipalFromContext(r.Context())
+		if !ok || !authz.TenantMatches(principal, chi.URLParam(r, "tenant")) {
+			cserrors.WriteHTTP(w, cserrors.New(cserrors.CSAuthzResourceMis, "tenant mismatch"), requestID(r))
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// invokeHTTP checks that the caller may invoke the function, and only then
+// looks for an answer that an Idempotency-Key refers to.
 func (s *server) invokeHTTP(w http.ResponseWriter, r *http.Request) {
 	principal, ok := authz.PrincipalFromContext(r.Context())
 	if !ok {
@@ -153,7 +173,16 @@ func (s *server) invokeHTTP(w http.ResponseWriter, r *http.Request) {
 		cserrors.WriteHTTP(w, cserrors.New(cserrors.CSValidationFailed, err.Error()), requestID(r))
 		return
 	}
-	activationID := deriveActivationID(tenant, function, ref, r.Header.Get("Idempotency-Key"))
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	target := api.FunctionRef{Function: function, Alias: alias, Version: resolvedVersion}
+	run := func(w http.ResponseWriter, r *http.Request) { s.runInvocation(w, r, principal, target, meta, body) }
+	idempotencyMiddleware(s.idemStore, 0)(http.HandlerFunc(run)).ServeHTTP(w, r)
+}
+
+// runInvocation queues the invocation and writes its result.
+func (s *server) runInvocation(w http.ResponseWriter, r *http.Request, principal authz.Principal, ref api.FunctionRef, meta api.VersionRecord, body []byte) {
+	tenant := chi.URLParam(r, "tenant")
+	activationID := activationIDFrom(r.Context())
 	reqID := "req_" + strings.ReplaceAll(uuid.NewString(), "-", "")
 	deadline := time.Now().Add(time.Duration(meta.Config.TimeoutMS) * time.Millisecond).UnixMilli()
 
@@ -185,8 +214,8 @@ func (s *server) invokeHTTP(w http.ResponseWriter, r *http.Request) {
 		ActivationID: activationID,
 		RequestID:    reqID,
 		Tenant:       tenant,
-		Namespace:    namespace,
-		Ref:          api.FunctionRef{Function: function, Alias: alias, Version: resolvedVersion},
+		Namespace:    chi.URLParam(r, "namespace"),
+		Ref:          ref,
 		Trigger:      api.Trigger{Type: "http", Source: triggerSource},
 		Principal:    api.Principal{Sub: principal.Sub, Roles: principal.Roles},
 		DeadlineMS:   deadline,
@@ -270,14 +299,6 @@ func isResultNotReady(err error) bool {
 		return false
 	}
 	return csErr.Code == cserrors.CSCodeQTimeout && strings.Contains(csErr.Message, "result not found")
-}
-
-func deriveActivationID(tenant, function, ref, idempotencyKey string) string {
-	if strings.TrimSpace(idempotencyKey) == "" {
-		return uuid.NewString()
-	}
-	seed := tenant + ":" + function + ":" + ref + ":" + idempotencyKey
-	return uuid.NewSHA1(uuid.NameSpaceOID, []byte(seed)).String()
 }
 
 func requestID(r *http.Request) string {

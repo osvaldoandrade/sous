@@ -47,6 +47,8 @@ One release closes several ways a function could reach outside its own tenant. T
 
 **Functions no longer receive the caller's access token.** The gateway used to copy the `Authorization` header into `event.headers`, so the author of a function could act as anyone who called it. The header now stays in the gateway. A function that needs to know its caller reads `ctx.principal`; one that calls another service uses its own credential from a secret.
 
+**Stored answers need the same authorization as the function.** For a request with an `Idempotency-Key`, the gateway used to look for a stored answer before it checked whether the caller may invoke the function. A caller of another tenant who knew the key and the body got the answer, and could also claim keys in the tenant's name. Callers are now authorized first, also before a request counts against the tenant's rate limit. Keys belong to the caller who sent them, and the method, the path and the query are part of the request that a key identifies: reusing a key with another one of these answers `409 CS_IDEMPOTENCY_CONFLICT`.
+
 **Secrets resolve inside the tenant subtree.** The Vault driver reads `{kv_mount}/data/sous/{tenant}/{path}` and the memory driver reads the seed key `{tenant}/{path}`. Secrets stored at other paths must be moved or re-seeded. See [Vault Secrets](Enabled-Services-Vault-Secrets).
 
 **A principal without a tenant is refused.** `cs-control` and `cs-http-gateway` used to skip the tenant check when the identity provider returned no tenant, which let such a token act on every tenant. They now answer `403 CS_AUTHZ_RESOURCE_MISMATCH`. Make sure the identity provider returns a tenant for every caller.

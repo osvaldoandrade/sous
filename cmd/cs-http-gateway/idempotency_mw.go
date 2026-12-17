@@ -2,27 +2,26 @@
 //
 // This middleware enforces the contract described in docs/10-http-invoke.md:
 //
-//   - When a request carries an `Idempotency-Key` header, the gateway derives
-//     a deterministic activation_id from (tenant, function-ref, key) and
-//     consults the dedup store keyed by the same tuple plus a SHA-256
-//     fingerprint of the request body.
-//   - On a cache hit with the same body fingerprint, the original cached
-//     response is replayed verbatim and the response carries the header
+//   - A request that carries an `Idempotency-Key` header is identified by the
+//     caller, the function reference and the key. Its answer is stored with a
+//     fingerprint of the request.
+//   - The same request again gets the stored answer, marked with the header
 //     `X-CS-Idempotency-Replay: 1`.
-//   - On a key reuse with a different body fingerprint, the gateway responds
-//     with `409 CS_IDEMPOTENCY_CONFLICT` per docs/21-errors.md without
-//     re-executing the function.
-//   - When no prior record exists, the middleware wraps the response writer,
-//     forwards to the next handler, and commits the captured response
-//     (status, headers, body) on success so a subsequent retry replays it.
+//   - Another request with the same key gets `409 CS_IDEMPOTENCY_CONFLICT`
+//     per docs/21-errors.md, and the function does not run.
+//   - Both requests share one activation ID, so the function runs once even
+//     if the first answer was lost with the gateway that produced it.
 //
-// The store contract lives in internal/idempotency. The gateway keeps the
-// records in the database, so a retry that reaches another replica, or the
-// same one after a restart, is replayed as well.
+// It must run after the caller was authorized for the function: a stored
+// answer is as confidential as the function itself.
+//
+// The gateway keeps the records in the database, so a retry that reaches
+// another replica, or the same one after a restart, is replayed as well.
 package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -32,7 +31,9 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
 
+	"github.com/osvaldoandrade/sous/internal/authz"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/idempotency"
 	"github.com/osvaldoandrade/sous/internal/observability"
@@ -50,6 +51,9 @@ const idempotencyReplayHeader = "X-CS-Idempotency-Replay"
 // here mirrors the docs/10-http-invoke.md default of (function_timeout +
 // 3600s) for a 1h function timeout floor.
 const defaultIdempotencyTTL = time.Hour
+
+// idempotencyCommitTimeout bounds the write that follows an answer.
+const idempotencyCommitTimeout = 5 * time.Second
 
 // idempotencyKeyPattern enforces the wire format documented in
 // docs/10-http-invoke.md ("Idempotency"): `[A-Za-z0-9_-]{8,128}`.
@@ -71,6 +75,7 @@ func idempotencyMiddleware(store idempotency.Store, ttl time.Duration) func(http
 	if ttl <= 0 {
 		ttl = defaultIdempotencyTTL
 	}
+	logger := observability.NewLogger("cs-http-gateway")
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			key := strings.TrimSpace(r.Header.Get(idempotencyHeader))
@@ -86,10 +91,6 @@ func idempotencyMiddleware(store idempotency.Store, ttl time.Duration) func(http
 				return
 			}
 
-			tenant := chi.URLParam(r, "tenant")
-			namespace := chi.URLParam(r, "namespace")
-			function := chi.URLParam(r, "function")
-			ref := chi.URLParam(r, "ref")
 			// Buffer the body so downstream handlers can still read it after
 			// the middleware computes the fingerprint.
 			body, err := io.ReadAll(r.Body)
@@ -103,9 +104,9 @@ func idempotencyMiddleware(store idempotency.Store, ttl time.Duration) func(http
 			r.Body = io.NopCloser(bytes.NewReader(body))
 			r.ContentLength = int64(len(body))
 
-			storeKey := buildStoreKey(tenant, namespace, function, ref, key)
-			fp := idempotency.Fingerprint(body)
-			activationID := deriveActivationID(tenant, function, ref, key)
+			storeKey := buildStoreKey(r, key)
+			fp := fingerprint(r, body)
+			activationID := uuid.NewSHA1(uuid.NameSpaceOID, []byte(storeKey+"\n"+fp)).String()
 
 			reserved, err := store.Reserve(r.Context(), storeKey, activationID, fp, ttl)
 			if err != nil {
@@ -128,10 +129,11 @@ func idempotencyMiddleware(store idempotency.Store, ttl time.Duration) func(http
 			// Wrap the response writer so we can capture the bytes the
 			// downstream handler writes and persist them on success.
 			cw := &capturingWriter{ResponseWriter: w, status: http.StatusOK}
-			next.ServeHTTP(cw, r)
+			next.ServeHTTP(cw, r.WithContext(context.WithValue(r.Context(), activationIDKey{}, activationID)))
 
-			// Skip commit on framework error paths so a retried client can
-			// still execute and produce a real terminal result.
+			// A server error is not stored, because it may only mean that the
+			// gateway could not get the outcome. The retry asks for the same
+			// activation and gets what became of it.
 			if cw.status >= 500 {
 				return
 			}
@@ -145,16 +147,45 @@ func idempotencyMiddleware(store idempotency.Store, ttl time.Duration) func(http
 			if err != nil {
 				return
 			}
-			_ = store.Commit(r.Context(), storeKey, fp, payload, "")
+			// The caller may have hung up right after the answer, which must not
+			// keep it from being replayed.
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), idempotencyCommitTimeout)
+			defer cancel()
+			if err := store.Commit(ctx, storeKey, fp, payload, ""); err != nil {
+				logger.Warn(ctx, "the answer to a request with an Idempotency-Key was not stored: "+err.Error())
+			}
 		})
 	}
 }
 
-// buildStoreKey is the canonical dedup key for the persistent store. It
-// composes the full (tenant, function-ref, key) identity so two tenants or
-// two functions cannot collide on the same user-supplied Idempotency-Key.
-func buildStoreKey(tenant, namespace, function, ref, key string) string {
-	return "idem:" + tenant + ":" + namespace + ":" + function + ":" + ref + ":" + key
+type activationIDKey struct{}
+
+// activationIDFrom returns the activation ID of the request: the one its
+// Idempotency-Key determines, or a new one.
+func activationIDFrom(ctx context.Context) string {
+	if id, ok := ctx.Value(activationIDKey{}).(string); ok {
+		return id
+	}
+	return uuid.NewString()
+}
+
+// buildStoreKey names the record of a key. Callers choose their keys
+// independently, so the caller and the complete function reference are part of
+// the name. JSON keeps the parts apart whatever they contain.
+func buildStoreKey(r *http.Request, key string) string {
+	principal, _ := authz.PrincipalFromContext(r.Context())
+	name, _ := json.Marshal([]string{
+		chi.URLParam(r, "tenant"), principal.Sub, chi.URLParam(r, "namespace"), chi.URLParam(r, "function"), chi.URLParam(r, "ref"), key,
+	})
+	return string(name)
+}
+
+// fingerprint tells different requests with the same key apart. It covers what
+// the function sees of a request except its headers, which clients and proxies
+// change between attempts.
+func fingerprint(r *http.Request, body []byte) string {
+	head, _ := json.Marshal([]string{r.Method, r.URL.EscapedPath(), r.URL.RawQuery})
+	return idempotency.Fingerprint(append(append(head, '\n'), body...))
 }
 
 // replayCachedResponse writes a previously captured response back to the

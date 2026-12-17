@@ -1,10 +1,10 @@
 # Event Sources: HTTP
 
-`cs-http-gateway` is the synchronous front door of Sous. It terminates HTTPS, authenticates each request against Tikti, maps the HTTP envelope onto an InvocationRequest, publishes that request onto codeQ, and — in the default synchronous mode — blocks until the matching InvocationResult appears in KVRocks before answering the client. The gateway has no direct line to the invokers; everything crosses codeQ. That indirection is deliberate. It means a slow function executing in one tenant cannot stall unrelated requests on the same gateway replica, and it lets the gateway pool and the invoker pool scale on independent axes.
+`cs-http-gateway` is the synchronous front door of Sous. It terminates HTTPS, authenticates each request against Tikti, maps the HTTP envelope onto an InvocationRequest, publishes that request onto codeQ, and — in the default synchronous mode — blocks until the matching InvocationResult appears in CefasDB before answering the client. The gateway has no direct line to the invokers; everything crosses codeQ. That indirection is deliberate. It means a slow function executing in one tenant cannot stall unrelated requests on the same gateway replica, and it lets the gateway pool and the invoker pool scale on independent axes.
 
 The HTTP path exists primarily for low-latency, user-facing workloads where the caller expects a response within seconds: webhooks from external SaaS systems, browser-originated AJAX traffic terminated at the edge, and machine-to-machine RPC where the caller wants the function's reply on the same socket. The gateway is the only Sous component that converts an inbound HTTP request into a function activation, and it does so without leaking transport details into user code: headers become a flat map, the body becomes a base64 string, the URL is split into path components and query string, and a single envelope is published onto `cs.invoke`. Everything downstream of codeQ treats HTTP-triggered activations the same way it treats scheduler-triggered or Cadence-triggered ones.
 
-The gateway is intentionally a thin proxy. It does not parse function bodies, it does not run user code, and it does not own retry semantics for synchronous calls — those belong to the client. The pieces it does own are the ones that must live close to the HTTP socket: token introspection caching, per-tenant rate limiting, idempotency replay, body and header size enforcement, and the correlation timeout that bounds how long a synchronous request may wait for a result. The rest of this page walks through each of those responsibilities, the URL contract that funnels traffic to them, and the error model the gateway exposes when any of them fails.
+The gateway is intentionally a thin proxy. It does not parse function bodies, it does not run user code, and it does not own retry semantics for synchronous calls — those belong to the client. The pieces it does own are the ones that must live close to the HTTP socket: token verification, per-tenant rate limiting, idempotency replay, body and header size enforcement, and the correlation timeout that bounds how long a synchronous request may wait for a result. The rest of this page walks through each of those responsibilities, the URL contract that funnels traffic to them, and the error model the gateway exposes when any of them fails.
 
 ## URL shape and routing
 
@@ -32,15 +32,15 @@ resolvedVersion, err := s.store.ResolveVersion(r.Context(), tenant, namespace, f
 
 Anything after the resolved `ref` is the path-catchall remainder. The gateway does not consume that suffix itself; it stays in `r.URL.Path` and is surfaced to the function inside the event object so the function can dispatch on it like a sub-route. A request to `/v1/web/t_abc123/payments/reconcile/prod/orders/42` therefore reaches the same handler as a request to `/v1/web/t_abc123/payments/reconcile/prod`, but the function sees the `/orders/42` tail through `rawPath`.
 
-The router itself is `github.com/go-chi/chi/v5`. Aside from the two invoke routes, the gateway registers a small set of operational endpoints: `/healthz` for liveness, `/readyz` for the reachability of KVRocks and codeQ, and `/metrics` for Prometheus scraping. None of those go through the authenticated middleware chain, so probes do not need a Tikti token.
+The router itself is `github.com/go-chi/chi/v5`. Aside from the two invoke routes, the gateway registers a small set of operational endpoints: `/healthz` for liveness, `/readyz` for access to CefasDB and codeQ, and `/metrics` for Prometheus scraping. None of those go through the authenticated middleware chain, so probes do not need a Tikti token.
 
 The choice to keep the invoke surface to a single URL family is deliberate. Sous does not expose method-specific routes (`GET /functions/{name}`, `POST /functions/{name}/invoke`) because the gateway treats every HTTP method uniformly: the method is data, not part of the route, and the function decides what to do with it. A function that wants to handle only `POST` inspects `requestContext.http.method` and returns a 405 on any other verb. The gateway will not reject `GET`, `PUT`, `DELETE`, or `PATCH` based on the URL — that policy belongs in the function. The same applies to `OPTIONS`: there is no gateway-level preflight handling, so a function that needs CORS owns the preflight in its handler.
 
 ## Authentication
 
-Every request to the invoke routes must carry a Tikti bearer token in the `Authorization` header. The middleware is installed by `r.Use(authz.AuthnMiddleware(authnProvider))` in `cmd/cs-http-gateway/main.go` and runs immediately after the rate limiter so an unauthenticated flood is bounded even before the token introspection cache is consulted. The provider is configured through `plugins.authn.driver` in `config.example.yaml`; the default driver is `tikti`, which calls the introspection endpoint at `plugins.authn.tikti.introspection_url` and caches positive results for `cache_ttl_seconds` (default 60). The cache TTL is the dial operators turn to trade off Tikti load against the latency of a recently-revoked token continuing to be honoured by the gateway.
+Every request to the invoke routes must carry a Tikti bearer token in the `Authorization` header. The middleware is installed by `pr.Use(authz.AuthnMiddleware(authnProvider))` in `cmd/cs-http-gateway/main.go` and runs before the rate limiter, so a request without a valid token is refused before it counts against a tenant. The provider is configured through `plugins.authn` in `config.example.yaml`; the driver is `tikti`, which verifies the token's signature with the keys Tikti publishes and checks its issuer, audience and expiry.
 
-Token introspection produces a principal record with the fields the gateway needs to make policy decisions: `sub` (the subject identifier, unique within the tenant), `tenant` (the tenant id the token was issued against), `roles` (the list of role strings carried by the subject), and the token's expiry. The middleware attaches that principal to the request context, and the handler retrieves it through `authz.PrincipalFromContext`:
+Verification produces a principal record with the fields the gateway needs to make policy decisions: `sub` (the subject identifier, unique within the tenant), `tenant` (the tenant id the token was issued against), `roles` (the list of role strings carried by the subject), and the token's expiry. The middleware attaches that principal to the request context, and the handler retrieves it through `authz.PrincipalFromContext`:
 
 ```go
 principal, ok := authz.PrincipalFromContext(r.Context())
@@ -52,20 +52,20 @@ if !ok {
 
 A missing or malformed token surfaces as `CS_AUTHN_INVALID_TOKEN` (HTTP 401) — the middleware never lets a request reach the handler without a principal, but the handler asserts the invariant defensively. An expired token is `CS_AUTHN_EXPIRED_TOKEN`; a header that is absent entirely is `CS_AUTHN_MISSING_TOKEN`. All three map to 401 through the prefix-based switch in `internal/errors/errors.go`.
 
-The principal's tenant must equal the tenant segment in the URL. The handler enforces that immediately after extracting the principal:
+The principal's tenant must equal the tenant segment in the URL. `ownTenantMiddleware` enforces that right after authentication, also before the rate limiter, and the handler checks it again:
 
 ```go
-if principal.Tenant != "" && principal.Tenant != tenant {
+if !authz.TenantMatches(principal, tenant) {
     cserrors.WriteHTTP(w, cserrors.New(cserrors.CSAuthzResourceMis, "tenant mismatch"), requestID(r))
     return
 }
 ```
 
-The cross-tenant check is what stops a token issued for tenant A from invoking a function published by tenant B. The deeper Tikti semantics — how tokens are minted, how introspection responses are signed, how service principals are scoped — live in [IAM with Tikti](IAM-with-Tikti).
+The cross-tenant check is what stops a token issued for tenant A from invoking a function published by tenant B. The deeper Tikti semantics — how tokens are minted, how service principals are scoped — live in [IAM with Tikti](IAM-with-Tikti).
 
 A subtlety worth calling out: the gateway forwards only `sub` and `roles` from the principal onto the InvocationRequest's `principal` block, not the raw token. The function never sees the bearer token. If a function needs to call another Sous function on the caller's behalf, it requests a fresh service-principal token through the runtime egress shim rather than replaying the inbound one. That keeps the blast radius of a compromised function bounded: even a malicious function cannot escalate to acting as the caller against systems outside Sous, because the token never leaves the gateway.
 
-Token introspection is cached in-process by the authn provider. The cache key is the bearer token string, and the cache value is the principal record together with an expiry derived from the smaller of the token's `exp` claim and the configured `cache_ttl_seconds`. A miss issues a synchronous request to Tikti; a hit returns immediately. The cache is intentionally per-replica — there is no shared introspection cache across gateway pods — because the alternative would couple every authn check to a network round-trip even on warm paths. The tradeoff is that a revoked token may continue to be accepted by warm replicas for up to `cache_ttl_seconds` after revocation; operators tune the TTL according to their security posture.
+The gateway does not call Tikti for each request. It caches Tikti's signing keys (`plugins.authn.tikti.jwks_cache_seconds`, default 300) and fetches them again when a token names a key it does not know. The tradeoff is that a revoked token is accepted until it expires; operators choose the lifetime of access tokens in Tikti according to their security posture.
 
 ## Authorization
 
@@ -99,32 +99,32 @@ There is no per-namespace or per-tenant fallback allowlist. The version's `invok
 
 ## Idempotency
 
-The gateway accepts an optional `Idempotency-Key` request header. When present, it opts the call into a dedup cache that lets clients retry safely without re-executing the function. The middleware that enforces the contract is `idempotencyMiddleware` in `cmd/cs-http-gateway/idempotency_mw.go`; it sits on the authenticated chain immediately after `AuthnMiddleware`.
+The gateway accepts an optional `Idempotency-Key` request header. When present, it opts the call into a dedup cache that lets clients retry safely without re-executing the function. The middleware that enforces the contract is `idempotencyMiddleware` in `cmd/cs-http-gateway/idempotency_mw.go`; the handler applies it after it has authorized the caller for the function, because a stored answer is as confidential as the function itself.
 
 The wire format of the header is `[A-Za-z0-9_-]{8,128}`, enforced by `idempotencyKeyPattern`. Keys that do not match are rejected with `CS_VALIDATION_FAILED` (HTTP 400) before any function work begins. The constraint is intentional: it is large enough to hold a UUID or a hash, narrow enough that misconfigured clients cannot poison the cache by submitting arbitrary blobs as keys.
 
-The middleware buffers the request body so it can compute a SHA-256 fingerprint of the bytes and still hand a fresh reader to the downstream handler. It then composes a store key from the addressing tuple — `idem:{tenant}:{namespace}:{function}:{ref}:{key}` — and calls `store.Reserve` to claim the slot:
+A record belongs to the caller who chose the key: its name is composed of tenant, caller (`sub`), namespace, function, ref and key. Two callers, or two functions, can use the same key without meeting each other. The fingerprint tells different requests with the same key apart. It is a SHA-256 over the method, the path, the query string and the body. The middleware then calls `store.Reserve` to claim the slot:
 
 ```go
-storeKey := buildStoreKey(tenant, namespace, function, ref, key)
-fp := idempotency.Fingerprint(body)
-activationID := deriveActivationID(tenant, function, ref, key)
+storeKey := buildStoreKey(r, key)
+fp := fingerprint(r, body)
+activationID := uuid.NewSHA1(uuid.NameSpaceOID, []byte(storeKey+"\n"+fp)).String()
 reserved, err := store.Reserve(r.Context(), storeKey, activationID, fp, ttl)
 ```
 
-Three outcomes follow. When the reservation is fresh, the middleware forwards the request to `invokeHTTP`, captures the response with `capturingWriter`, and on success (status < 500) commits the captured payload back to the store so the next attempt can replay it. When the reservation is a duplicate and the previous attempt reached a terminal state, the middleware replays the cached status, headers, and body, and stamps `X-CS-Idempotency-Replay: 1` on the response so observers can tell a fresh activation from a replay. When the key matches an existing record but the body fingerprint differs, the middleware returns `CS_IDEMPOTENCY_CONFLICT` (HTTP 409) without re-executing the function — the client signalled "this is the same request" but presented different bytes, and the gateway refuses to guess which copy is authoritative.
+Three outcomes follow. When the reservation is fresh, the middleware runs the invocation, captures the response with `capturingWriter`, and on success (status < 500) commits the captured payload back to the store so the next attempt can replay it. When the reservation is a duplicate and the previous attempt reached a terminal state, the middleware replays the cached status, headers, and body, and stamps `X-CS-Idempotency-Replay: 1` on the response so observers can tell a fresh activation from a replay. When the key matches an existing record but the fingerprint differs, the middleware returns `CS_IDEMPOTENCY_CONFLICT` (HTTP 409) without re-executing the function — the client signalled "this is the same request" but presented a different one, and the gateway refuses to guess which copy is authoritative.
 
-The TTL on a reservation is the function timeout plus a buffer (defaulting to one hour when no function-specific timeout is known). 5xx responses are never committed; the gateway treats them as transient so the next client retry can still attempt a fresh execution. The store interface is `internal/idempotency.Store`, an implementation-agnostic contract with a KVRocks backing in production and an in-memory backing for tests.
+A reservation lasts one hour. 5xx responses are never committed, so a retry is forwarded again. If the function had not finished, the retry runs it or waits for it; if it finished with an error, the retry gets the stored error, because it asks for the same activation. The records are in CefasDB and shared by all gateway replicas, so a retry that reaches another replica, or the same one after a restart, is replayed as well. The store interface is `internal/idempotency.Store`.
 
-The handler-side companion to the middleware is the `activationID` derivation. When an idempotency key is present, the gateway derives a deterministic UUIDv5 from `(tenant, function, ref, key)`; when it is absent, it generates a fresh UUIDv4. That deterministic id is what callers can use to look up an activation later through the REST API even when their retried request is being replayed from cache.
+The activation id is derived as well. With an idempotency key, it is a deterministic UUIDv5 of the record's name and the fingerprint; without one, the gateway generates a fresh UUIDv4. A retry of the same request therefore asks for the same activation, even if the gateway that produced the first answer died before it stored it.
 
-The body fingerprint deserves a closer look. It is computed by `idempotency.Fingerprint`, which hashes the raw request bytes with SHA-256 and encodes the digest. The fingerprint guards against an entire failure mode peculiar to retried writes: a client that retries a `POST /charges` with the same idempotency key but a different amount must not have the second attempt silently turn into a replay of the first. The fingerprint mismatch surfaces that bug to the client immediately as a 409 rather than letting it become a data inconsistency. Clients that need to retry with a modified body should use a new key; the cost of fingerprinting on every call is a single hash over bytes the gateway already holds in memory, so it is essentially free.
+The fingerprint deserves a closer look. Headers are not part of it, because clients and proxies change them between attempts. It guards against an entire failure mode peculiar to retried writes: a client that retries a `POST /charges` with the same idempotency key but a different amount must not have the second attempt silently turn into a replay of the first. The fingerprint mismatch surfaces that bug to the client immediately as a 409 rather than letting it become a data inconsistency. Clients that need to retry with a modified body should use a new key; the cost of fingerprinting on every call is a single hash over bytes the gateway already holds in memory, so it is essentially free.
 
-The interaction between idempotency and rate limiting is worth pinning down. Both middlewares run on the same chain, but they bill differently. Rate limiting bills every request, replay or not — a replay still costs one token. This is intentional: replays consume the same gateway capacity (TCP, TLS, header parsing, store lookup) as fresh requests, and tenants that mass-retry should observe the same backpressure. Idempotency, by contrast, only suppresses function execution; the gateway still authenticates the caller, checks the role intersection, and counts the request against the rate limit before consulting the dedup cache. There is no shortcut that lets a client trade a long-lived idempotency key for free invocations.
+The interaction between idempotency and rate limiting is worth pinning down. Rate limiting bills every request, replay or not — a replay still costs one token. This is intentional: replays consume the same gateway capacity (TCP, TLS, header parsing, store lookup) as fresh requests, and tenants that mass-retry should observe the same backpressure. Idempotency, by contrast, only suppresses function execution; the gateway still authenticates the caller, counts the request against the rate limit, and checks the caller's permission to invoke the function before consulting the stored records. There is no shortcut that lets a client trade a long-lived idempotency key for free invocations.
 
 ## Rate limiting
 
-The gateway enforces a per-tenant token bucket on every invoke request. The middleware is installed before the authenticated chain so a flood from an unauthenticated source still respects the limit, but the bucket is keyed by the tenant segment of the URL rather than by IP or by token — Sous is multi-tenant and quotas live on the tenant. The implementation is `cmd/cs-http-gateway/ratelimit_mw.go`.
+The gateway enforces a per-tenant token bucket on every invoke request. The middleware runs after authentication and the tenant check, so only a tenant's own callers can use up its tokens. Requests without a valid token are refused earlier and are not limited by the gateway; limit them in front of it. The bucket is keyed by the tenant rather than by IP or by token — Sous is multi-tenant and quotas live on the tenant. The implementation is `cmd/cs-http-gateway/ratelimit_mw.go`.
 
 The bucket is a textbook token-bucket: `TenantRPS` tokens replenish per second up to `TenantBurst`. Both knobs come from `internal/limits`, which in turn reads `cs_http_gateway.rate_limits` from `config.example.yaml`:
 
@@ -159,7 +159,7 @@ The rate limiter survives gateway replica turnover. Each replica owns an indepen
 
 ## HTTP-to-event mapping
 
-Once the request has cleared authentication, authorization, idempotency, and rate limiting, the gateway converts it into the `event` object that the function handler receives. The shape is stable across triggers — the same field names appear when a function is invoked by the scheduler or by Cadence — but the HTTP-specific fields are the ones the gateway populates. The exact construction lives in `invokeHTTP`:
+Once the request has cleared authentication, rate limiting, authorization, and idempotency, the gateway converts it into the `event` object that the function handler receives. The shape is stable across triggers — the same field names appear when a function is invoked by the scheduler or by Cadence — but the HTTP-specific fields are the ones the gateway populates. The exact construction lives in `runInvocation`:
 
 ```go
 event := map[string]any{
@@ -258,7 +258,7 @@ Third, when the function does not return a structured response — for example, 
 
 A function that fails (the runtime throws, the runtime times out, the bundle cannot be loaded) does not produce a `result` block. Instead, the result envelope carries an `error` block which the gateway maps to `CS_RUNTIME_EXCEPTION`. The full error model is covered below.
 
-The response shape is deliberately minimal. There is no streaming, no chunked transfer for function-controlled progress, and no server-sent events. A function that needs to push intermediate state to a client uses an async pattern — write progress to KVRocks or an external store, return immediately with an activation id, and let the client poll. The synchronous HTTP path is for request-response, not for long-lived bidirectional channels. Functions that need streaming behaviour are a non-goal for the gateway today and are tracked separately on the roadmap.
+The response shape is deliberately minimal. There is no streaming, no chunked transfer for function-controlled progress, and no server-sent events. A client that needs intermediate state uses an async pattern — it starts the function through the control plane with `mode: async`, the function writes its progress to an external store, or to `cs.kv` from where another function serves it, and the client polls. The synchronous HTTP path is for request-response, not for long-lived bidirectional channels. Functions that need streaming behaviour are a non-goal for the gateway today and are tracked separately on the roadmap.
 
 The headers the function sets are written with `w.Header().Set`, which replaces any existing value rather than appending. This matters for `Set-Cookie`: a function that wants to emit multiple cookies must concatenate them into a single header value or, since `Set-Cookie` is the one header where the HTTP standard explicitly forbids comma-joining, choose a different cookie-bundling strategy. The gateway intentionally does not special-case `Set-Cookie` semantics; the structured response shape treats every header as a flat string map, and the function is responsible for working within that contract.
 
@@ -272,13 +272,13 @@ defer cancel()
 result, err := waitForResultByRequestID(waitCtx, s.store, tenant, reqID)
 ```
 
-Correlation is by `request_id`. The handler generates a fresh `req_<uuid>` identifier per request, threads it into the InvocationRequest, and the invoker stores the InvocationResult in KVRocks under the same value. The wait loop polls every 50 ms. The invoker also answers the codeQ task with the result, but the gateway does not use that answer; it only reads the persistence provider for results.
+Correlation is by `request_id`. The handler generates a fresh `req_<uuid>` identifier per request, threads it into the InvocationRequest, and the invoker stores the InvocationResult in CefasDB under the same value, for ten minutes. The wait loop polls every 50 ms. The invoker also answers the codeQ task with the result, but the gateway does not use that answer; it only reads the persistence provider for results.
 
 An asynchronous mode where the gateway returns 202 with an activation id and the result is fetched later through the REST API is on the roadmap but not yet implemented. There is no `?async=true` query parameter or `X-CS-Async` header today; every request blocks until the function completes or the correlation timeout fires. Clients that need fire-and-forget semantics use the control plane's invoke endpoint with `mode: async`, the scheduler, or a message on a codeQ topic the function subscribes to.
 
-The poll interval is a compromise between two competing pressures. A shorter interval reduces the tail latency of fast functions — a function that completes in 5 ms wants its result observed promptly rather than waiting up to 50 ms for the next tick. A longer interval reduces store load when many requests are in flight against the same gateway replica. The 50 ms choice keeps the worst-case wait under the noise floor of a typical HTTP exchange while keeping the KVRocks GET rate at one per inflight request per 50 ms, which sized against the documented inflight cap stays well below the store's capacity. Operators who observe gateway pods CPU-bound on the result poll can tune this constant; the project does not expose it through configuration yet because the default has held up to every benchmark on the roadmap.
+The poll interval is a compromise between two competing pressures. A shorter interval reduces the tail latency of fast functions — a function that completes in 5 ms wants its result observed promptly rather than waiting up to 50 ms for the next tick. A longer interval reduces store load when many requests are in flight against the same gateway replica. The 50 ms choice keeps the worst-case wait under the noise floor of a typical HTTP exchange while keeping the read rate at one per inflight request per 50 ms, or 20 reads per second for each waiting client. These reads go to the single CefasDB node, so count them when sizing it for many slow functions. The interval is not configurable.
 
-A second subtlety: the gateway uses the request's context as the parent of the wait context. When the client cancels the request (closes the TCP connection, hits its own client-side timeout), the wait context cancels too, and the handler returns to the chi router without writing a response. The InvocationRequest is already in flight on codeQ, so the function will still execute; the result will land in KVRocks with no waiter, and a subsequent activation lookup through the REST API will surface it. Client cancellation does not abort function execution. This is the same shape as AWS Lambda's synchronous invoke: the function is fire-and-forget once the request is published, regardless of what the caller does next.
+A second subtlety: the gateway uses the request's context as the parent of the wait context. When the client cancels the request (closes the TCP connection, hits its own client-side timeout), the wait context cancels too, and the handler returns to the chi router without writing a response. The InvocationRequest is already in flight on codeQ, so the function will still execute, unless it is still queued at its deadline; the activation is recorded, and a subsequent lookup through the REST API will surface it. Client cancellation does not abort function execution. This is the same shape as AWS Lambda's synchronous invoke: the function is fire-and-forget once the request is published, regardless of what the caller does next.
 
 ## Timeouts
 
@@ -345,55 +345,60 @@ sequenceDiagram
     participant T as Tikti
     participant Q as codeQ
     participant I as cs-invoker-pool
-    participant K as KVRocks
+    participant K as CefasDB
 
     C->>G: POST /v1/web/{tenant}/{ns}/{fn}/{ref}
-    G->>T: introspect(bearer token)
-    T-->>G: principal{sub, tenant, roles}
-    G->>G: authz: action + per-version roles
-    G->>G: rate limit + idempotency check
+    G->>T: GET signing keys (cached)
+    T-->>G: JWKS
+    G->>G: verify token: principal{sub, tenant, roles}
+    G->>G: tenant check, rate limit
     G->>K: ResolveVersion + GetVersion(meta)
+    G->>G: authz: action + per-version roles
+    opt Idempotency-Key
+        G->>K: Reserve(key, fingerprint)
+    end
     G->>Q: publish InvocationRequest (cs.invoke)
     Q->>I: deliver InvocationRequest
+    I->>K: record activation as running
     I->>I: execute function (deadline_ms)
-    I->>K: persist InvocationResult by request_id
+    I->>K: record final state, then logs + InvocationResult by request_id
     I->>Q: answer the task
     G->>K: poll GetResultByRequestID(req_id)
     K-->>G: InvocationResult
     G-->>C: HTTP response (status + headers + body)
 ```
 
-The diagram emphasizes the asymmetry between the publish path (gateway to codeQ, push) and the result path (gateway to KVRocks, pull). The gateway never consumes from codeQ. The invoker writes results to KVRocks, and the gateway reads them out on a 50 ms tick until the correlation timeout fires. That design keeps the gateway stateless and means a gateway replica can be killed at any time without losing in-flight work: the invocation has already been published, the invoker will still execute it, and the next replica the client reaches can fetch the result by id if the client retries.
+The diagram emphasizes the asymmetry between the publish path (gateway to codeQ, push) and the result path (gateway to CefasDB, pull). The gateway never consumes from codeQ. The invoker writes results to CefasDB, and the gateway reads them out on a 50 ms tick until the correlation timeout fires. That design keeps the gateway stateless and means a gateway replica can be killed at any time without losing in-flight work: the invocation has already been published, the invoker will still execute it, and a client that retries with the same `Idempotency-Key` gets the stored result from any replica.
 
 ## Observability surface
 
 Every step in the diagram emits a signal the gateway exposes for operators. The Prometheus registry registered at `/metrics` carries counters for inbound requests partitioned by tenant and status class, histograms for end-to-end gateway latency split between authentication time, publish time, and correlation-wait time, and gauges for active inflight requests. The 429 rejection counter described in the rate limiting section is one such gauge, exposed as a per-tenant series so dashboards can attribute backpressure to its source.
 
-Request logs are emitted as structured JSON, one line per request, with the request id, tenant, namespace, function, ref, resolved version, principal sub, HTTP method, response status, and total duration in milliseconds. The same request id appears on any cs-invoker-pool log line for the same activation, on the InvocationResult envelope in KVRocks, and on the gateway's response. That single value is the join key for correlating a 504 to its underlying invoker activity.
+Request logs are emitted as structured JSON, one line per request, with the request id, tenant, namespace, function, ref, resolved version, principal sub, HTTP method, response status, and total duration in milliseconds. The same request id appears on any cs-invoker-pool log line for the same activation, on the stored InvocationResult, and on the gateway's response. That single value is the join key for correlating a 504 to its underlying invoker activity.
 
-The `traceparent` header is propagated end-to-end. The gateway reads it from the request, stores it in `trigger.source.traceparent`, and the invoker reads it back to start a new span as a child of the inbound one. A function that calls another Sous function through the runtime egress shim continues the trace; a function that calls an external service stamps `traceparent` on the outbound HTTP request. The result is a single trace per logical user request, regardless of how many activations are involved.
+The gateway stores the request's `traceparent` header in `trigger.source.traceparent`, where it can be correlated with the traces of the caller. Sous does not export spans of its own. Calls from one function to another are linked through the parent activation (see "Agent-to-agent invocation" below).
 
 ## Operational notes
 
-The gateway has no warm-up requirement beyond the introspection cache. A freshly-started replica accepts traffic immediately; the first request to each tenant pays one Tikti round-trip for the cold cache, but the bucket map and the readiness probe are warm from process start. Graceful shutdown is cooperative: the gateway sets `Connection: close` on responses after a SIGTERM and lets in-flight requests drain against the chi shutdown context. Requests that started before the signal can finish; requests that arrive after the signal are refused at the load balancer once the readiness probe flips.
+The gateway has no warm-up requirement. A freshly-started replica accepts traffic immediately; the first request pays one round-trip to Tikti for its signing keys. Graceful shutdown is cooperative: the gateway sets `Connection: close` on responses after a SIGTERM and lets in-flight requests drain against the chi shutdown context. Requests that started before the signal can finish; requests that arrive after the signal are refused at the load balancer once the readiness probe flips.
 
 Configuration reloads are not hot. Changes to `cs_http_gateway.rate_limits`, `cs_http_gateway.limits`, or the authn driver require a process restart to take effect. The deploy contract assumes rolling replacement of pods is the only way to change behaviour; there is no SIGHUP handler and no admin API to mutate live config. Operators tuning quotas under load do so by editing the config and rolling the deployment, accepting the brief connection-drain window the load balancer handles.
 
-The gateway is stateless. Nothing about its in-process state survives a restart except the contents of the introspection cache and the rate-limiter bucket map, both of which warm up within the first second of traffic. The store provides everything else: version metadata, function bundles, idempotency records, results. A gateway replica can be replaced at any time without coordination, and the platform's correctness does not depend on the identity of which replica handled a given request.
+The gateway is stateless. In its memory are only Tikti's signing keys and the rate-limiter bucket map, and a restart discards both. CefasDB holds everything else: version metadata, function bundles, idempotency records, results. A gateway replica can be replaced at any time without coordination, and the platform's correctness does not depend on the identity of which replica handled a given request.
 
 ## Worked example: a synchronous POST
 
 Suppose a client posts a JSON payload to `/v1/web/t_abc123/payments/reconcile/prod` with `Content-Type: application/json`, a bearer token, and an idempotency key `req-2026-05-19-batch-7`. The wire trace through the gateway is the following.
 
-The chi recoverer wraps the entire handler so a panic in any middleware or handler returns a 500 rather than crashing the process. `observability.RequestIDMiddleware` reads `X-Request-Id` from the inbound headers or generates a fresh id if it is absent, stamps the same value on the response, and stashes it in the request context. The rate limiter extracts `t_abc123` from the URL, finds (or creates) the tenant's bucket, decrements one token, and forwards the request. `AuthnMiddleware` reads the bearer token, hits the introspection cache, and finds it cold — it issues a synchronous request to Tikti, receives the principal, caches it for 60 seconds, and attaches it to the context. The idempotency middleware reads the key, confirms it matches the pattern, buffers the body, computes the SHA-256 fingerprint, reserves the slot, and finds it fresh — so it wraps the response writer and forwards to `invokeHTTP`.
+The chi recoverer wraps the entire handler so a panic in any middleware or handler returns a 500 rather than crashing the process. `observability.RequestIDMiddleware` reads `X-Request-Id` from the inbound headers or generates a fresh id if it is absent, stamps the same value on the response, and stashes it in the request context. `AuthnMiddleware` reads the bearer token, verifies it with Tikti's signing keys, and attaches the principal to the context. `ownTenantMiddleware` confirms that the principal belongs to `t_abc123`, the tenant in the URL. The rate limiter finds (or creates) the tenant's bucket, decrements one token, and forwards the request to `invokeHTTP`.
 
-The handler retrieves the principal, confirms the action grant, resolves `prod` to version 18 through `ResolveVersion`, fetches the version metadata through `GetVersion`, checks that the principal's roles intersect `authz.invoke_http_roles`, validates the query string and header sizes, reads the body up to the 6 MiB cap, derives a deterministic activation id from the idempotency key, generates a fresh `req_<uuid>` request id, computes a deadline `TimeoutMS` milliseconds in the future, builds the event object with the base64-encoded body, builds the InvocationRequest, and publishes it onto `cs.invoke` through `broker.PublishInvocation`.
+The handler retrieves the principal, confirms the action grant, resolves `prod` to version 18 through `ResolveVersion`, fetches the version metadata through `GetVersion`, checks that the principal's roles intersect `authz.invoke_http_roles`, validates the query string and header sizes, and reads the body up to the 6 MiB cap. The idempotency middleware then reads the key, confirms it matches the pattern, computes the fingerprint, derives the activation id, reserves the slot, and finds it fresh — so it wraps the response writer and forwards to `runInvocation`. That generates a fresh `req_<uuid>` request id, computes a deadline `TimeoutMS` milliseconds in the future, builds the event object with the base64-encoded body, builds the InvocationRequest, and publishes it onto `cs.invoke` through `broker.PublishInvocation`.
 
-The handler then creates a wait context with budget `TimeoutMS + 250ms` and calls `waitForResultByRequestID`. The poll loop ticks every 50 ms, calling `store.GetResultByRequestID(ctx, "t_abc123", "req_<uuid>")`. The invoker pool leases the request from codeQ, runs the function, and writes the result to KVRocks keyed by `(tenant, request_id)`. The next poll tick observes the record and returns it. The handler reads `result.Result.Headers`, writes each one onto the response, writes `result.Result.StatusCode`, decodes the body if the function set `isBase64Encoded`, and writes the bytes.
+The handler then creates a wait context with budget `TimeoutMS + 250ms` and calls `waitForResultByRequestID`. The poll loop ticks every 50 ms, calling `store.GetResultByRequestID(ctx, "t_abc123", "req_<uuid>")`. The invoker pool leases the request from codeQ, runs the function, and writes the result to CefasDB under the tenant and the request ID. The next poll tick observes the record and returns it. The handler reads `result.Result.Headers`, writes each one onto the response, writes `result.Result.StatusCode`, decodes the body if the function set `isBase64Encoded`, and writes the bytes.
 
-Control returns to the idempotency middleware, which observes a sub-500 status, captures the bytes the handler wrote, marshals them into a `cachedResponse`, and commits them to the dedup store. A subsequent retry of the same request with the same key and the same body will replay this cached response without re-invoking the function, stamped with `X-CS-Idempotency-Replay: 1`. The TTL on the record matches the function timeout plus an hour buffer, so a client that retries days later will be back to a fresh execution.
+Control returns to the idempotency middleware, which observes a sub-500 status, captures the bytes the handler wrote, marshals them into a `cachedResponse`, and commits them to the dedup store. A subsequent retry of the same request with the same key will replay this cached response without re-invoking the function, stamped with `X-CS-Idempotency-Replay: 1`. The record lasts one hour.
 
-The same flow under a 5xx response from the function diverges at the commit step: the middleware sees `cw.status >= 500` and skips the commit, leaving the reservation in place but un-terminal. A retry with the same key and the same body will execute the function again. The middleware does not delete the reservation on 5xx because doing so would let a slow-rolling failure produce non-idempotent retries — the safer choice is to leave the slot reserved until the TTL expires.
+The same flow under a 5xx response from the function diverges at the commit step: the middleware sees `cw.status >= 500` and skips the commit, leaving the reservation in place but un-terminal. A retry of the same request with the same key is published again under the same activation id. If that activation finished with an error, the invoker answers with the stored error and does not run the function again; a client that wants another execution uses a new key.
 
 ## Body encoding details
 
@@ -407,13 +412,13 @@ The structured response on the way back uses the same encoding contract. A funct
 
 ## Idempotency record lifecycle
 
-An idempotency record passes through three states. The `Reserve` call creates a record in the un-terminal state with the activation id and the body fingerprint; concurrent calls with the same key observe the record but it has no result yet, so they fall through to executing the function. The middleware's behaviour on un-terminal observation is documented in `idempotency_mw.go`: it forwards to the handler rather than returning a 409, so two simultaneous identical requests both produce activations. This is a deliberate weakening of the dedup contract — true mutual exclusion at the gateway requires a distributed lock with attendant complexity — and the function's own logic must handle the case of two concurrent invocations with the same input.
+An idempotency record passes through three states. The `Reserve` call creates a record in the un-terminal state with the activation id and the fingerprint; concurrent calls with the same key observe the record but it has no result yet, so they fall through to executing the function. The middleware's behaviour on un-terminal observation is documented in `idempotency_mw.go`: it forwards to the handler rather than returning a 409, so two simultaneous identical requests can both run the function, under one activation id. This is a deliberate weakening of the dedup contract — true mutual exclusion at the gateway requires a distributed lock with attendant complexity — and the function's own logic must handle the case of two concurrent invocations with the same input.
 
-The `Commit` call moves the record to the terminal state, attaching the cached response. From this point forward, any further request with the same key and the same body produces a replay; any further request with the same key and a different body produces a 409.
+The `Commit` call moves the record to the terminal state, attaching the cached response. From this point forward, the same request with the same key produces a replay; a different one with the same key produces a 409.
 
-The record expires by TTL. After the TTL elapses (function timeout plus one hour by default), the record is removed and the key becomes reusable. A client that wants stronger durability — say, an idempotency record that survives a week — overrides the TTL through the production-deployment configuration of `idempotency.Store`.
+The record expires one hour after the reservation. The TTL is not configurable.
 
-A subtle point: the activation id derived from the idempotency key is stable even after the record expires. The gateway's `deriveActivationID` is a pure function of `(tenant, function, ref, key)`; it does not consult the store. A client that retries the same key after the dedup window expires will see a fresh activation, but the activation id will match the previous one. This means activation log lookups by id may be ambiguous when keys are reused across long windows. Clients that need uniqueness across all time use a globally-unique key generator (UUIDv4, a timestamp-prefixed hash) rather than a deterministic one.
+After that, a different request with the same key is a new one and runs. The same request, however, still has the same activation id. As long as its first activation is stored (`cs_control.limits.activation_ttl_seconds`), the invoker answers with the result of that activation, without the replay header. To run an identical request again, use a new key. Generate a globally unique one (a UUIDv4, a timestamp-prefixed hash) for every logical request.
 
 ## Configuration reference
 
@@ -432,7 +437,7 @@ cs_http_gateway:
     function_rps: 20            # invoker-pool admission rate (informational)
 ```
 
-`plugins.authn.tikti.cache_ttl_seconds` controls the introspection cache TTL described in the authentication section. `plugins.persistence.kvrocks.addr` is the store the gateway reads version metadata and results from. `plugins.messaging.codeq.base_url` is the codeQ installation the gateway publishes invocations to. The full reference, including the legacy compatibility fields and the alternative drivers for each plugin, lives in [Config Reference](Config-Reference).
+`plugins.authn.tikti` names the Tikti whose tokens the gateway accepts. `plugins.persistence.cefasdb.addr` is the database the gateway reads version metadata and results from and keeps idempotency records in. `plugins.messaging.codeq.base_url` is the codeQ installation the gateway publishes invocations to. The full reference, including the legacy compatibility fields and the alternative drivers for each plugin, lives in [Config Reference](Config-Reference).
 
 A tenant that wants tighter caps than the gateway defaults uses the per-version `Config.TimeoutMS` to constrain wall time, and the per-version `authz.invoke_http_roles` to constrain who can invoke. The gateway-wide limits (`max_body_bytes`, `max_header_bytes`, `tenant_rps`) are deployment-level dials, not per-tenant overrides; multi-tenant deployments that need per-tenant policy use the invoker pool's per-tenant inflight cap as the second axis of differentiation.
 
@@ -440,7 +445,7 @@ A tenant that wants tighter caps than the gateway defaults uses the per-version 
 
 The gateway is the entry point for one Sous function calling another. When function A executes and needs to invoke function B over HTTP, the cs-js (or cs-python, cs-wasm) runtime egress shim issues an outbound HTTPS request to the same `/v1/web/{tenant}/{namespace}/{function}/{ref}` URL. The egress shim stamps two headers on that outbound request that are special to the platform: `Authorization: Bearer <service-principal-token>` and `X-CS-Parent-Activation: <activation_id-of-A>`.
 
-The bearer token is minted by the runtime against the tenant's service principal; the function never sees the platform's signing key, only the resulting short-lived token. The gateway introspects the token through the same Tikti path as any other request, observes the service-principal role, and applies the per-version allowlist on function B as normal. There is no special pathway for inter-function calls; they go through every middleware identically. This keeps the security boundary uniform — the gateway is the only place where authentication and authorization checks live for HTTP-triggered invocations.
+The bearer token is minted by the runtime against the tenant's service principal; the function never sees the platform's signing key, only the resulting short-lived token. The gateway verifies the token like that of any other request, observes the service-principal role, and applies the per-version allowlist on function B as normal. There is no special pathway for inter-function calls; they go through every middleware identically. This keeps the security boundary uniform — the gateway is the only place where authentication and authorization checks live for HTTP-triggered invocations.
 
 The `X-CS-Parent-Activation` header is the lineage link. The handler reads it through `observability.ParentActivationHeader` (whose value is the string `X-CS-Parent-Activation`) and copies it into `triggerSource.parent_activation_id`:
 
@@ -458,19 +463,17 @@ Functions that call themselves recursively — a fixed-point iteration, a tail-c
 
 A request's path through the gateway is shaped by the order in which middleware is registered on the chi router in `cmd/cs-http-gateway/main.go`. The order matters because each middleware can reject a request without invoking the next, so the sequence determines which checks run first on a malformed or unauthorized call.
 
-`middleware.Recoverer` wraps everything. A panic in any handler or middleware is caught here and converted into a 500 with a generic error envelope. Without it, a single bad request could crash the gateway pod. `observability.RequestIDMiddleware` runs next so every subsequent log line has a stable id. `rateLimitMiddleware` is third so a flood of unauthenticated traffic is bounded before it touches the introspection cache. Health and metrics endpoints branch off here — they are registered before the authenticated group and skip the rest of the chain.
+`middleware.Recoverer` wraps everything. A panic in any handler or middleware is caught here and converted into a 500 with a generic error envelope. Without it, a single bad request could crash the gateway pod. `observability.RequestIDMiddleware` runs next so every subsequent log line has a stable id. Health and metrics endpoints branch off here — they are registered before the authenticated group and skip the rest of the chain.
 
-The authenticated group, registered as `r.Group(func(pr chi.Router) {...})`, adds `AuthnMiddleware` and `idempotencyMiddleware` before mounting `invokeHTTP`. The order — authentication before idempotency — matters because the idempotency middleware consumes the request body. If authentication ran later, a 401 response would still pay the cost of reading the body to compute a fingerprint. Putting authentication first short-circuits the request before any body work happens.
+The authenticated group, registered as `r.Group(func(pr chi.Router) {...})`, adds `AuthnMiddleware`, `ownTenantMiddleware` and `rateLimitMiddleware`, in this order, before mounting `invokeHTTP`. A caller without a valid token, or of another tenant, is refused before anything is counted against the tenant.
 
-The handler itself does the resolution, validation, publish, and wait. It is not registered as middleware because it produces a response rather than forwarding; chi terminates the middleware chain at the handler. The `capturingWriter` in the idempotency middleware sits between chi and the handler so the response bytes are observable to the dedup commit step.
-
-There is no early-exit mechanism for handlers that want to skip later middleware. A handler that publishes asynchronously and wants to return 202 immediately without waiting would still have its response captured by the idempotency middleware, and a retry with the same key would replay the 202. This is the right behaviour for fire-and-forget idempotency: the client sees the same activation id on every retry of the same key. But it means handlers cannot opt out of the dedup commit by setting a special status; the contract is "every sub-500 response is cached for replay".
+The handler does the resolution, the authorization for the function and the size checks. Only then does it apply `idempotencyMiddleware` around `runInvocation`, which publishes and waits. The order matters: a stored answer is given only to a caller who may invoke the function, and the body is read only up to its limit. The `capturingWriter` in the idempotency middleware sits in front of `runInvocation` so the response bytes are observable to the dedup commit step. Every response of `runInvocation` below 500 is stored for replay; refusals before it are not.
 
 ## Failure modes and recovery
 
 Three failure modes recur frequently enough in operational practice to deserve explicit treatment.
 
-The first is "gateway accepted, invoker never ran". The InvocationRequest was published to codeQ, but no consumer picked it up before the correlation timeout fired. The client sees a 504 with `CS_CODEQ_CORRELATION_TIMEOUT`. The fix sequence is to check `/metrics` on the invoker pool for inflight saturation, codeQ's `/metrics` for the depth of `cs.invoke` (`codeq_queue_depth{command="cs.invoke"}`), and the invoker pool's logs for crash-loop signals. The most common cause is a backed-up `cs.invoke` topic during traffic spikes when the invoker pool has not yet auto-scaled. The recovery is automatic: the invoker eventually drains the queue and the activation completes; the result will be stored in KVRocks and can be retrieved through the REST API by activation id even though the synchronous client has long since given up.
+The first is "gateway accepted, invoker never ran". The InvocationRequest was published to codeQ, but no consumer picked it up before the correlation timeout fired. The client sees a 504 with `CS_CODEQ_CORRELATION_TIMEOUT`. The fix sequence is to check `/metrics` on the invoker pool for inflight saturation, codeQ's `/metrics` for the depth of `cs.invoke` (`codeq_queue_depth{command="cs.invoke"}`), and the invoker pool's logs for crash-loop signals. The most common cause is a backed-up `cs.invoke` topic during traffic spikes when the invoker pool has not yet auto-scaled. The invoker eventually drains the queue, but an HTTP invocation that is still queued at its deadline does not run and leaves no activation, because its client was already told that it failed. The client has to repeat the request.
 
 The second is "function ran, gateway timed out". The function exceeded its `TimeoutMS` and the invoker killed it; meanwhile the gateway also exceeded its `TimeoutMS + 250ms` wait window. The client sees a 504, but the activation record carries `CS_RUNTIME_TIMEOUT` rather than `CS_CODEQ_CORRELATION_TIMEOUT`. Operators distinguish the two cases by looking at the activation record, not by looking at the gateway's response. The fix is application-level: either reduce the function's work or increase `TimeoutMS` on the version.
 
@@ -480,11 +483,10 @@ The third is "function ran, gateway connection died". The client closed the TCP 
 
 The gateway is exercised end-to-end by the integration tests under `cmd/cs-http-gateway/*_test.go`. Each test spins up the chi router with fake persistence, messaging and authn providers, then issues HTTP requests directly against the router using `httptest`. The tests cover the happy path, the four authentication failure modes, the role-allowlist mismatch, the body-too-large rejection, the rate-limiter trip, the idempotency replay, the idempotency conflict, and the correlation timeout.
 
-Running the gateway against real dependencies takes the local stack, which is Tikti and codeQ from `make stack-up` and KVRocks from `docker-compose.yml`:
+Running the gateway against real dependencies takes the [local stack](Operators-Deployment-Docker-Compose) of Tikti, CefasDB and codeQ:
 
 ```bash
 make stack-up
-docker compose up -d
 go run ./cmd/cs-http-gateway --config "$(make -s stack-config)"
 ```
 
@@ -499,7 +501,7 @@ X-Request-Id: ...
 {"error":{"code":"CS_AUTHN_MISSING_TOKEN","message":"...","request_id":"..."}}
 ```
 
-The `/healthz` endpoint can be hit without a token and returns 200 immediately. The `/readyz` endpoint pings the persistence provider and codeQ; against an unreachable KVRocks it returns 503 with `CS_KVROCKS_UNAVAILABLE`, and against an unreachable codeQ 503 with `CS_CODEQ_UNAVAILABLE`. Operators use `/readyz` to gate load-balancer routing on both; a gateway pod that cannot resolve versions or publish invocations should not receive traffic.
+The `/healthz` endpoint can be hit without a token and returns 200 immediately. The `/readyz` endpoint pings the persistence provider and codeQ; against an unreachable CefasDB it returns 503 with `CS_STORAGE_UNAVAILABLE`, and against an unreachable codeQ 503 with `CS_CODEQ_UNAVAILABLE`. Operators use `/readyz` to gate load-balancer routing on both; a gateway pod that cannot resolve versions or publish invocations should not receive traffic.
 
 ## Comparison with other event sources
 
@@ -507,8 +509,8 @@ Sous exposes three event sources for synchronous and asynchronous function invoc
 
 The HTTP path is the only one where the client blocks on a result. The scheduler enqueues the invocation at its scheduled time and moves on. The Cadence poller waits for the result in the background and reports it to the Cadence workflow engine, or reports a timeout. Only HTTP turns a missing result into `CS_CODEQ_CORRELATION_TIMEOUT` for a waiting caller. The schemas converge — every trigger produces an `InvocationRequest` with `trigger.type` and `trigger.source` — but the gateway's middleware stack is unique.
 
-The HTTP path is also the only one where the client provides authentication credentials per request. Scheduler and Cadence use service principals stamped on the schedule or worker binding, not per-invocation tokens. The token-introspection cache TTL discussion in the authentication section applies only to HTTP. A schedule that fires at 03:00 UTC carries no bearer token; the service principal is read from the persisted schedule record and the corresponding role is what the per-version `invoke_schedule_roles` allowlist is checked against.
+The HTTP path is also the only one where the client provides authentication credentials per request. Scheduler and Cadence use service principals stamped on the schedule or worker binding, not per-invocation tokens. A schedule that fires at 03:00 UTC carries no bearer token; the scheduler uses its own service principal, whose roles the per-version `invoke_schedule_roles` allowlist is checked against.
 
 The HTTP path supports idempotency through the `Idempotency-Key` header. The scheduler does not — every scheduled tick is its own activation with a fresh activation id, because the scheduler's job is to ensure exactly-once timing, not exactly-once side effects. The Cadence poller derives idempotency from the workflow id and run id, which is a stronger contract than the gateway's because Cadence owns retry semantics. Functions that need cross-trigger idempotency implement it in their own logic, keying off a request-supplied value that survives the trigger boundary.
 
-For end-to-end scenarios that exercise this path under different shapes — webhook receivers, browser RPC, agent-to-agent calls — see [Use Cases: HTTP Invoke (Sync)](Use-Cases-HTTP-Invoke-Sync). For the codeQ-side contract that the publish step relies on, see [codeQ Topics](Event-Sources-codeQ-Topics). For the underlying storage of results and idempotency reservations, see [Storage: KVRocks](Storage-KVRocks).
+For end-to-end scenarios that exercise this path under different shapes — webhook receivers, browser RPC, agent-to-agent calls — see [Use Cases: HTTP Invoke (Sync)](Use-Cases-HTTP-Invoke-Sync). For the codeQ-side contract that the publish step relies on, see [codeQ Topics](Event-Sources-codeQ-Topics). For the underlying storage of results and idempotency reservations, see [CefasDB](Enabled-Services-CefasDB).

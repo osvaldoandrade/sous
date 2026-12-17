@@ -43,15 +43,6 @@ func decodeError(t *testing.T, body []byte) cserrors.HTTPErrorEnvelope {
 }
 
 func TestHelpers(t *testing.T) {
-	a := deriveActivationID("t", "f", "prod", "idem")
-	b := deriveActivationID("t", "f", "prod", "idem")
-	if a != b {
-		t.Fatalf("deriveActivationID must be deterministic for idempotency key")
-	}
-	if deriveActivationID("t", "f", "prod", "") == "" {
-		t.Fatal("deriveActivationID without key must return uuid")
-	}
-
 	headers := flattenHeaders(http.Header{"X-Test": {"a", "b"}, "Empty": {}})
 	if headers["x-test"] != "a,b" {
 		t.Fatalf("flattenHeaders result: %#v", headers)
@@ -192,7 +183,6 @@ func TestInvokeHTTPSuccessAndErrorPaths(t *testing.T) {
 	req := gatewayRequest(http.MethodPost, "/v1/web/t1/n1/f1/prod", `{"ok":true}`, map[string]string{
 		"tenant": "t1", "namespace": "n1", "function": "f1", "ref": "prod",
 	}, principal)
-	req.Header.Set("Idempotency-Key", "idem-1")
 	req.Header.Set("X-Custom", "value")
 	req.Header.Set("Authorization", "Bearer the-callers-token")
 	s.invokeHTTP(w, req)
@@ -205,9 +195,8 @@ func TestInvokeHTTPSuccessAndErrorPaths(t *testing.T) {
 	if w.Body.String() != "hello" {
 		t.Fatalf("unexpected decoded body: %q", w.Body.String())
 	}
-	wantActivation := deriveActivationID("t1", "f1", "prod", "idem-1")
-	if capturedInvocation.ActivationID != wantActivation {
-		t.Fatalf("activation id mismatch got=%s want=%s", capturedInvocation.ActivationID, wantActivation)
+	if capturedInvocation.ActivationID == "" || capturedInvocation.Namespace != "n1" || capturedInvocation.Tenant != "t1" {
+		t.Fatalf("invocation = %+v", capturedInvocation)
 	}
 	if capturedInvocation.Trigger.Type != "http" {
 		t.Fatalf("trigger type mismatch: %+v", capturedInvocation.Trigger)
