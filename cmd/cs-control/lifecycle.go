@@ -15,8 +15,10 @@ package main
 //   - Draft uploads are independent. Concurrent uploads for the same
 //     function return distinct draft IDs and each carries its own TTL
 //     window (defaulting to limits.DefaultDraftTTLSeconds).
-//   - Publish atomically allocates a monotonic version and writes meta
-//     and bundle in a single transaction (see kv.Store.PublishVersion).
+//   - Publish gives each draft one monotonic version number. The version
+//     appears together with its bundle and SBOM or not at all, and
+//     repeating an interrupted publish completes it (see
+//     persistence.Provider).
 //   - Alias mutations target a single key; readers observe either the
 //     pre or post version, never a torn state.
 //
@@ -57,7 +59,7 @@ func functionIdentityMatches(a, b api.FunctionRecord) bool {
 func createFunctionIdempotent(ctx context.Context, store persistence.Provider, rec api.FunctionRecord) (api.FunctionRecord, bool, error) {
 	if err := store.CreateFunction(ctx, rec); err == nil {
 		return rec, true, nil
-	} else if !isAlreadyExists(err) {
+	} else if !errors.Is(err, persistence.ErrExists) {
 		return api.FunctionRecord{}, false, err
 	}
 
@@ -78,18 +80,6 @@ func createFunctionIdempotent(ctx context.Context, store persistence.Provider, r
 		)
 	}
 	return existing, false, nil
-}
-
-// isAlreadyExists matches the sentinel raised by kv.Store.CreateFunction
-// when SetNX fails (function already present). The KV layer wraps it
-// as CSValidationFailed with the "function already exists" message;
-// we detect it by message to avoid a public sentinel.
-func isAlreadyExists(err error) bool {
-	var csErr *cserrors.CSError
-	if !errors.As(err, &csErr) {
-		return false
-	}
-	return csErr.Code == cserrors.CSValidationFailed && csErr.Message == "function already exists"
 }
 
 // draftExpired reports whether a draft has crossed its TTL boundary.

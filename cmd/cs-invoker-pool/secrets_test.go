@@ -42,7 +42,7 @@ func TestActivationInjectsSecretsAsEnv(t *testing.T) {
 		ResolveVersionFn: func(context.Context, string, string, string, string, int64) (int64, error) {
 			return 1, nil
 		},
-		GetVersionFn: func(context.Context, string, string, string, int64) (api.VersionRecord, []byte, error) {
+		GetVersionFn: func(context.Context, string, string, string, int64) (api.VersionRecord, error) {
 			return api.VersionRecord{
 				SHA256: sha,
 				Config: api.VersionConfig{
@@ -50,11 +50,11 @@ func TestActivationInjectsSecretsAsEnv(t *testing.T) {
 					MaxConcurrency: 1,
 					Secrets:        []string{"STRIPE_KEY=payments/stripe"},
 				},
-			}, bundleBytes, nil
+			}, nil
 		},
-		PutActivationRunningFn:  func(context.Context, api.ActivationRecord, time.Duration) error { return nil },
-		CompleteActivationCASFn: func(context.Context, api.ActivationRecord, time.Duration) (bool, error) { return true, nil },
-		SaveResultByRequestIDFn: func(context.Context, string, string, api.InvocationResult, time.Duration) error { return nil },
+		GetBundleFn:          func(context.Context, string, string, string, string) ([]byte, error) { return bundleBytes, nil },
+		StartActivationFn:    func(context.Context, api.ActivationRecord, time.Duration) (bool, error) { return true, nil },
+		CompleteActivationFn: func(context.Context, api.ActivationRecord, time.Duration) (bool, error) { return true, nil },
 	}
 
 	var published api.InvocationResult
@@ -118,7 +118,7 @@ func TestActivationFailsWhenSecretMissing(t *testing.T) {
 			return false, api.ActivationRecord{}, nil
 		},
 		ResolveVersionFn: func(context.Context, string, string, string, string, int64) (int64, error) { return 1, nil },
-		GetVersionFn: func(context.Context, string, string, string, int64) (api.VersionRecord, []byte, error) {
+		GetVersionFn: func(context.Context, string, string, string, int64) (api.VersionRecord, error) {
 			return api.VersionRecord{
 				SHA256: sha,
 				Config: api.VersionConfig{
@@ -126,10 +126,11 @@ func TestActivationFailsWhenSecretMissing(t *testing.T) {
 					MaxConcurrency: 1,
 					Secrets:        []string{"X=missing/path"},
 				},
-			}, bundleBytes, nil
+			}, nil
 		},
-		PutActivationRunningFn:  func(context.Context, api.ActivationRecord, time.Duration) error { return nil },
-		CompleteActivationCASFn: func(context.Context, api.ActivationRecord, time.Duration) (bool, error) { return true, nil },
+		GetBundleFn:          func(context.Context, string, string, string, string) ([]byte, error) { return bundleBytes, nil },
+		StartActivationFn:    func(context.Context, api.ActivationRecord, time.Duration) (bool, error) { return true, nil },
+		CompleteActivationFn: func(context.Context, api.ActivationRecord, time.Duration) (bool, error) { return true, nil },
 	}
 	i := newTestInvoker(store, &testutil.FakeMessaging{})
 	i.secretsProvider = secretsmemory.New(nil)
@@ -162,15 +163,15 @@ func TestActivationWithoutSecretsRunsCleanly(t *testing.T) {
 			return false, api.ActivationRecord{}, nil
 		},
 		ResolveVersionFn: func(context.Context, string, string, string, string, int64) (int64, error) { return 1, nil },
-		GetVersionFn: func(context.Context, string, string, string, int64) (api.VersionRecord, []byte, error) {
+		GetVersionFn: func(context.Context, string, string, string, int64) (api.VersionRecord, error) {
 			return api.VersionRecord{
 				SHA256: sha,
 				Config: api.VersionConfig{TimeoutMS: 300, MaxConcurrency: 1},
-			}, bundleBytes, nil
+			}, nil
 		},
-		PutActivationRunningFn:  func(context.Context, api.ActivationRecord, time.Duration) error { return nil },
-		CompleteActivationCASFn: func(context.Context, api.ActivationRecord, time.Duration) (bool, error) { return true, nil },
-		SaveResultByRequestIDFn: func(context.Context, string, string, api.InvocationResult, time.Duration) error { return nil },
+		GetBundleFn:          func(context.Context, string, string, string, string) ([]byte, error) { return bundleBytes, nil },
+		StartActivationFn:    func(context.Context, api.ActivationRecord, time.Duration) (bool, error) { return true, nil },
+		CompleteActivationFn: func(context.Context, api.ActivationRecord, time.Duration) (bool, error) { return true, nil },
 	}
 	var published api.InvocationResult
 	broker := &testutil.FakeMessaging{

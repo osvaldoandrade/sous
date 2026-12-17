@@ -4,21 +4,18 @@ package main
 //
 // E5.03 (#15) requires every published version to carry a CycloneDX 1.5
 // Software Bill of Materials so regulated tenants can answer "what is
-// inside this version, and who signed it?" The publish path writes the
-// SBOM into KVRocks (see emitSBOMOnPublish below) and this file exposes
-// the read endpoint:
+// inside this version, and who signed it?" The publish path stores the
+// SBOM with the version (see buildSBOM below) and this file exposes the
+// read endpoint:
 //
 //   GET /v1/tenants/{tenant}/namespaces/{namespace}/functions/{name}/versions/{version}/sbom
 //
 // Authorization reuses the existing cs:function:read role check so the
 // same callers that can introspect a version metadata record can also
-// fetch its SBOM. Missing versions return 404 (CS_VALIDATION_FAILED)
-// rather than a synthesized empty body so audit tools can distinguish
-// "version exists but pre-SBOM" (re-publish to backfill) from "version
-// does not exist".
+// fetch its SBOM. Versions that do not exist return CS_VALIDATION_FAILED
+// rather than a synthesized empty body.
 
 import (
-	"context"
 	"net/http"
 	"strconv"
 
@@ -26,7 +23,6 @@ import (
 
 	"github.com/osvaldoandrade/sous/internal/api"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
-	"github.com/osvaldoandrade/sous/internal/plugins/persistence"
 	"github.com/osvaldoandrade/sous/internal/sbom"
 )
 
@@ -54,28 +50,14 @@ func (s *server) getVersionSBOM(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(raw)
 }
 
-// emitSBOMOnPublish builds the CycloneDX SBOM for a freshly published
-// version and persists it next to the version record. Errors are
-// returned so the caller can fail the publish — an SBOM that cannot be
-// produced means the supply-chain contract is silently broken, and
-// regulated tenants would rather see a publish fail than discover the
-// gap during an audit.
+// buildSBOM builds the CycloneDX SBOM of a version that is about to be
+// published. An error fails the publish: regulated tenants would rather see
+// that than discover a version without supply-chain metadata during an audit.
 //
 // files is the canonical, already-decoded file map the publish handler
 // built from the draft; passing it directly avoids a redundant tar
-// extraction on the publish hot path. E5.01 (#12) will extend the
-// manifest with an import map — once that lands its entries should be
-// translated into sbom.Input.Imports without changing this signature.
-func emitSBOMOnPublish(
-	ctx context.Context,
-	store persistence.Provider,
-	tenant, namespace, function string,
-	version int64,
-	manifest api.FunctionManifest,
-	files map[string][]byte,
-	bundleSize int,
-	bundleSHA256 string,
-) error {
+// extraction on the publish hot path.
+func buildSBOM(tenant, namespace, function string, version int64, manifest api.FunctionManifest, files map[string][]byte, bundleSize int, bundleSHA256 string) ([]byte, error) {
 	runtime, runtimeVersion := sbom.RuntimeFromManifest(manifest)
 	doc, err := sbom.Build(sbom.Input{
 		Tenant:         tenant,
@@ -89,7 +71,7 @@ func emitSBOMOnPublish(
 		Files:          files,
 	})
 	if err != nil {
-		return cserrors.Wrap(cserrors.CSValidationFailed, "failed to build sbom", err)
+		return nil, cserrors.Wrap(cserrors.CSValidationFailed, "failed to build sbom", err)
 	}
-	return store.PutSBOM(ctx, tenant, namespace, function, version, doc)
+	return doc, nil
 }

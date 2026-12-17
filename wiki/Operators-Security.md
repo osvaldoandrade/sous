@@ -8,15 +8,15 @@ The defences fall into four categories that map cleanly onto the codebase. Proce
 
 Sous is designed against the following adversaries, ordered by how often they appear in real incidents.
 
-**Malicious tenant code.** A tenant publishes a function that attempts to read another tenant's KVRocks keys, dial an internal-only service, exfiltrate the platform's signing key, or escape the sandbox into the host process. Mitigation: the runtime sandbox, capability allowlists, the per-tenant inflight semaphore, and the private-IP block.
+**Malicious tenant code.** A tenant publishes a function that attempts to read another tenant's stored data, dial an internal-only service, exfiltrate the platform's signing key, or escape the sandbox into the host process. Mitigation: the runtime sandbox, capability allowlists, the per-tenant inflight semaphore, and the private-IP block.
 
 **Credential exfiltration.** A function captures the secret material the invoker injects, then leaks it through a response body, a log line, an outbound HTTP call, or a side-channel encoded into a deliberate timing pattern. Mitigation: the secret injection contract redacts values from logs, results, and DLQ envelopes; the egress allowlist limits where leaked material can travel; the per-version egress policy default-denies new tenants.
 
 **Supply-chain forgery.** An attacker who compromised a tenant's deploy pipeline pushes a tampered bundle. The bundle SHA matches what the publisher uploaded, but the bundle did not originate from the tenant. Mitigation: Ed25519 publish-time signatures pinned to the tenant's active public key, plus invoke-time re-verification.
 
-**Denial of service.** A tenant — or a single misbehaving function — saturates the gateway, the invoker pool, codeQ, or KVRocks. Mitigation: per-tenant rate limits at the gateway, per-tenant inflight semaphore at the invoker, body/header/query caps, max-log-bytes truncation, retry budgets, and DLQ overflow.
+**Denial of service.** A tenant — or a single misbehaving function — saturates the gateway, the invoker pool, codeQ, or CefasDB. Mitigation: per-tenant rate limits at the gateway, per-tenant inflight semaphore at the invoker, body/header/query caps, max-log-bytes truncation, retry budgets, and DLQ overflow.
 
-**Side channels.** A tenant attempts to infer another tenant's behaviour by observing shared metric labels, shared log streams, or shared timing on common infrastructure. Mitigation: per-tenant labelling on every metric and log line; activation records always stored under the tenant's KVRocks key prefix.
+**Side channels.** A tenant attempts to infer another tenant's behaviour by observing shared metric labels, shared log streams, or shared timing on common infrastructure. Mitigation: per-tenant labelling on every metric and log line; activation records always stored under their tenant.
 
 The threat model explicitly does not cover defence against a compromised operator. An operator who holds cluster-admin credentials can read any tenant's secrets, rotate any signing key, and bypass every runtime check. Operator access control happens through Kubernetes RBAC and the Tikti role assignments documented in [Tikti IAM](Enabled-Services-Tikti-IAM).
 
@@ -53,7 +53,7 @@ The runtime denies outbound network egress by default. A function that needs to 
 
 `cs.http.fetch` consults the manifest list on every call. A wildcard entry (`*.example.com`) matches any direct subdomain (`api.example.com`, `v1.api.example.com`) but never the apex (`example.com`).
 
-The manifest list is the per-version contract. Operators run a per-tenant policy on top of it through the **EgressPolicy** record introduced by E6.02. The policy is stored at `cs:tenant:<tenant>:egress:policy` in KVRocks and is compiled into the matcher defined in `internal/runtime/egress/policy.go`:
+The manifest list is the per-version contract. Operators run a per-tenant policy on top of it through the **EgressPolicy** record introduced by E6.02. The policy is stored in CefasDB and is compiled into the matcher defined in `internal/runtime/egress/policy.go`:
 
 ```json
 {
@@ -89,7 +89,7 @@ An EgressPolicy entry that resolves to a private range is still rejected. The al
 
 User code reaches the platform through `cs.*` host functions. Each host function consults a capability allowlist before it performs the underlying operation:
 
-- `cs.kv.get`, `cs.kv.put`, `cs.kv.delete`, `cs.kv.list` validate the operation against the function manifest's `kv` allowlist (key prefixes plus permitted ops).
+- `cs.kv.get`, `cs.kv.set`, `cs.kv.del` validate the operation against the function manifest's `kv` allowlist (key prefixes plus permitted ops).
 - `cs.codeq.publish` validates the topic against the manifest `codeq.publishTopics` allowlist.
 - `cs.http.fetch` validates the hostname against the manifest `http.allowHosts` list, then through the EgressPolicy matcher, then through the private-IP block.
 - `cs.env.get` resolves only the secret names the function declared in `VersionConfig.Secrets`. Names not in the declaration return `null`.
@@ -100,13 +100,15 @@ The capability declarations are immutable per version: changing the allowlist re
 
 ## Authentication and authorization
 
-Every external request to a Sous cluster carries a bearer token issued by [Tikti IAM](Enabled-Services-Tikti-IAM). `cs-control` and `cs-http-gateway` introspect the token through `plugins.authn.tikti.introspection_url` and reject requests with invalid, expired, or revoked tokens.
+Every external request to a Sous cluster carries a bearer token issued by [Tikti IAM](Enabled-Services-Tikti-IAM). `cs-control` and `cs-http-gateway` verify the token with the signing keys Tikti publishes and reject requests with invalid or expired tokens. They do not ask Tikti about each token, so a revoked one is accepted until it expires.
 
 The token resolves to a `sub` (the subject identifier) and a list of roles. `cs-control` enforces Tikti actions on every mutation; the action name follows the dotted convention (`cs:function:create`, `cs:function:publish`, `cs:schedule:create`, `cs:egress:policy:write`, `cs:audit:read`). The action map is the authoritative authorization surface; new endpoints register their action in `internal/api/authz.go` alongside the handler.
 
 Inter-service calls inside the cluster use service principals issued by Tikti. Operators rotate the service-principal tokens through the Kubernetes Secret backing the YAML config; the deployments restart on token rotation to pick up the new values.
 
-Cross-tenant access is denied at the authorize() layer with `CS_AUTHZ_RESOURCE_MISMATCH`. The handlers never reach into another tenant's KVRocks namespace because every key is prefixed with the requesting tenant.
+Cross-tenant access is denied at the authorize() layer with `CS_AUTHZ_RESOURCE_MISMATCH`. The handlers never reach another tenant's records because every record is stored and read under the tenant of the checked request.
+
+The services reach CefasDB with one credential, which opens the data of all tenants. CefasDB does not know Sous's tenants; their separation is enforced by Sous. Give the credential to nothing but the Sous services, and let only them reach CefasDB's port.
 
 ## Secrets
 
@@ -121,7 +123,7 @@ The shipped providers are `memory` (development) and `vault` (production). The p
 The injection contract guarantees:
 
 - Secret material never lands in the bundle. The publisher only stores names.
-- Secret material never lands in KVRocks. The persistence plugin is bypassed entirely; the invoker resolves through the provider and stamps the values onto the runtime context via `runtime.WithEnv`.
+- Sous does not store secret material in CefasDB. The invoker resolves it through the provider and stamps the values onto the runtime context via `runtime.WithEnv`. A function that logs a secret or stores it with `cs.kv` does put it there.
 - Secret material never lands in invocation results or DLQ envelopes.
 - The runtime never appends secret material to activation logs.
 - `cs.env.list()` returns the declared names only; values do not appear in the output.
@@ -130,7 +132,7 @@ A missing secret fails the activation with `CS_SECRET_NOT_FOUND` (HTTP 404) befo
 
 ## Signing and SBOM
 
-Every publish carries an Ed25519 signature over a canonical payload that binds the bundle digest to the (tenant, namespace, function) tuple. The publish handler verifies the signature against the tenant's active public key and persists the signature on the `VersionRecord`. The invoker re-verifies on every cold bundle load. A tampered bundle, a rotated key, or a missing key all refuse to execute.
+Every publish carries an Ed25519 signature over a canonical payload that binds the bundle digest to the (tenant, namespace, function) tuple. The publish handler verifies the signature against the tenant's active public key and persists the signature on the `VersionRecord`. The invoker re-verifies before every invocation. A tampered bundle, a rotated key, or a missing key all refuse to execute.
 
 `plugins.signing.required` controls publish-time enforcement. The default is `false`, which records signatures when supplied but accepts unsigned publishes for backward compatibility. Operators flip the knob to `true` once every active tenant has rotated a signing key, after which unsigned publishes fail with `CS_SIGNATURE_MISSING`.
 
@@ -140,11 +142,11 @@ The end-to-end mechanics — canonical-payload format, key rotation endpoints, S
 
 ## Audit
 
-`cs-control` emits a structured audit event for every successful control-plane mutation: function create/delete/draft, version publish, alias set, schedule create/delete, Cadence worker create/delete, signing-key rotate, egress-policy write. Events are emitted **after** the KV mutation commits — phantom mutations are never logged.
+`cs-control` emits a structured audit event for every successful control-plane mutation: function create/delete/draft, version publish, alias set, schedule create/delete, Cadence worker create/delete, signing-key rotate, egress-policy write. Events are emitted **after** the mutation is stored — phantom mutations are never logged.
 
-The audit stream is configured through `plugins.audit`. Three sinks ship in tree: `stdout`, `codeq`, and HMAC-signed `webhook`. Sink failures do not roll back the mutation; the recorder logs a `SinkLag` warning through the structured logger.
+The audit stream is configured through `plugins.audit`. Three sinks ship in tree: `stdout`, `codeq`, and HMAC-signed `webhook`. Sink failures do not roll back the mutation; the recorder logs a warning through the structured logger.
 
-A per-tenant ring buffer in KVRocks (`plugins.audit.history_limit` entries, TTL tracks `cs_control.limits.activation_ttl_seconds`) backs the replay endpoint `GET /v1/tenants/{tenant}/audit?since=&actor=&action=&limit=`. The endpoint enforces `cs:audit:read` and rejects cross-tenant requests at the authorize() layer. For long-term retention, operators consume the configured codeq topic or forward the webhook to their SIEM. The event schema and the long-retention plan live in [ledgerDB Audit](Enabled-Services-ledgerDB-Audit).
+CefasDB also keeps each tenant's events for `cs_control.limits.activation_ttl_seconds`. The replay endpoint `GET /v1/tenants/{tenant}/audit?since=&actor=&action=&limit=` reads the latest `plugins.audit.history_limit` of them. The endpoint enforces `cs:audit:read` and rejects cross-tenant requests at the authorize() layer. For long-term retention, operators consume the configured codeq topic or forward the webhook to their SIEM. The event schema and the long-retention plan live in [ledgerDB Audit](Enabled-Services-ledgerDB-Audit).
 
 ## Pre-deploy security checklist
 
@@ -172,8 +174,9 @@ The list below is the final gate operators run before opening a cluster to produ
 
 - [ ] `cs-http-gateway` is the only public ingress.
 - [ ] `cs-control` is reachable only from tenant tooling networks (CLI, CI/CD).
-- [ ] Invokers reach KVRocks, codeQ, Tikti and Vault, plus the hosts functions may call; a NetworkPolicy denies every other egress.
-- [ ] Pollers reach `code-flow` (Cadence), KVRocks, codeQ and Tikti only.
+- [ ] CefasDB is reachable only from the Sous services.
+- [ ] Invokers reach CefasDB, codeQ, Tikti and Vault, plus the hosts functions may call; a NetworkPolicy denies every other egress.
+- [ ] Pollers reach `code-flow` (Cadence), CefasDB, codeQ and Tikti only.
 - [ ] Vault is reachable only from `cs-invoker-pool` and `cs-control`.
 - [ ] The metrics endpoints (`/metrics`) are reachable only from the monitoring namespace.
 
@@ -182,14 +185,16 @@ The list below is the final gate operators run before opening a cluster to produ
 - [ ] All external requests require a Tikti token.
 - [ ] Service principals exist for every internal component (`cs-control`, `cs-http-gateway`, `cs-invoker-pool`, `cs-scheduler`, `cs-cadence-poller`).
 - [ ] The codeQ tenant reserved for the installation has no other members: whoever can write to `cs.invoke` can run any function of any tenant.
-- [ ] The installation's codeQ credential comes from a Kubernetes Secret (`CS_CODEQ_CREDENTIAL`) and is rotated before it expires.
+- [ ] The installation's credentials for CefasDB (`CS_CEFASDB_CREDENTIAL`) and codeQ (`CS_CODEQ_CREDENTIAL`) come from Kubernetes Secrets and are rotated before they expire.
+- [ ] CefasDB runs with `-identity-jwks-url`; without it, it accepts every caller. `plugins.persistence.cefasdb.tls.enabled` is `true`.
 - [ ] Each tenant's codeQ credential is stored only in that tenant's secret `codeq/credential`.
 - [ ] Vault auth tokens are sourced from the `VAULT_TOKEN` environment variable, not from the YAML.
-- [ ] The Tikti introspection cache TTL is bounded (`plugins.authn.tikti.cache_ttl_seconds <= 300`).
+- [ ] Access tokens from Tikti have a short lifetime, because Sous accepts a revoked one until it expires.
 
 ### 5. Data controls
 
-- [ ] Activation logs and results store under the tenant's KVRocks key prefix.
+- [ ] CefasDB runs with `-fsync` and its TTL reaper on, and its data directory is backed up.
+- [ ] Activation logs and results are stored under their tenant.
 - [ ] Log redaction strips known secret formats (JWT, AWS access keys, Vault tokens) on best-effort.
 - [ ] Result truncation enforces `cs_invoker_pool.limits.max_result_bytes`.
 - [ ] Log truncation enforces `cs_invoker_pool.limits.max_log_bytes` and stamps the `CS_LOG_LIMIT_EXCEEDED` sentinel.
@@ -198,7 +203,7 @@ The list below is the final gate operators run before opening a cluster to produ
 ### 6. DoS protection
 
 - [ ] `cs-http-gateway` enforces `limits.max_body_bytes`, `limits.max_header_bytes`, `limits.max_query_bytes`.
-- [ ] `cs-http-gateway` rate-limits by tenant (`rate_limits.tenant_rps`) and function ref (`rate_limits.function_rps`).
+- [ ] `cs-http-gateway` rate-limits by tenant (`rate_limits.tenant_rps`).
 - [ ] `cs-invoker-pool` enforces `workers.max_inflight` globally and `DefaultTenantMaxInflight` per tenant.
 - [ ] `cs-cadence-poller` enforces `limits.max_inflight_tasks_default` per binding.
 - [ ] The retry policy is bounded (`retry.max_attempts`, `retry.max_ms`).
@@ -208,10 +213,10 @@ The list below is the final gate operators run before opening a cluster to produ
 ### 7. Supply-chain controls
 
 - [ ] `cs-control` computes SHA-256 for every published bundle.
-- [ ] `cs-invoker-pool` verifies SHA-256 on every cold bundle load.
+- [ ] `cs-invoker-pool` verifies SHA-256 before every invocation.
 - [ ] Ed25519 publish-time signatures are recorded for every publish.
 - [ ] `plugins.signing.required` is `true` for production clusters once tenants have rotated.
-- [ ] `cs-invoker-pool` re-verifies signatures on every cold bundle load when `VersionRecord.Signature != nil`.
+- [ ] `cs-invoker-pool` re-verifies signatures before every invocation when `VersionRecord.Signature != nil`.
 - [ ] Every published version has an associated CycloneDX SBOM.
 - [ ] Container images pin base-image digests in the Helm values.
 - [ ] `cs_control.publish.imports.allowed_mirrors` is either empty (no remote fetching) or restricted to operator-owned mirrors.

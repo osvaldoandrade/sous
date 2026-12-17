@@ -19,6 +19,7 @@ import (
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/observability"
 	"github.com/osvaldoandrade/sous/internal/plugins/messaging"
+	"github.com/osvaldoandrade/sous/internal/plugins/persistence"
 	secretsmemory "github.com/osvaldoandrade/sous/internal/plugins/secrets/memory"
 	"github.com/osvaldoandrade/sous/internal/runtime"
 	"github.com/osvaldoandrade/sous/internal/testutil"
@@ -99,37 +100,34 @@ func TestHelpersAndAdapters(t *testing.T) {
 	}
 
 	store := &testutil.FakePersistence{
-		KVSetFn: func(ctx context.Context, key, value string, ttl time.Duration) error {
-			_ = ctx
-			if key != "k1" || value != "v1" || ttl != 0 {
+		KVSetFn: func(_ context.Context, tenant, key, value string, ttl time.Duration) error {
+			if tenant != "t1" || key != "k1" || value != "v1" || ttl != 0 {
 				t.Fatalf("unexpected KVSet args: key=%s value=%s ttl=%s", key, value, ttl)
 			}
 			return nil
 		},
-		KVGetFn: func(ctx context.Context, key string) (string, error) {
-			_ = ctx
-			if key != "k1" {
+		KVGetFn: func(_ context.Context, tenant, key string) (string, error) {
+			if tenant != "t1" || key != "k1" {
 				t.Fatalf("unexpected KVGet key: %s", key)
 			}
 			return "v1", nil
 		},
-		KVDelFn: func(ctx context.Context, key string) error {
-			_ = ctx
-			if key != "k1" {
+		KVDelFn: func(_ context.Context, tenant, key string) error {
+			if tenant != "t1" || key != "k1" {
 				t.Fatalf("unexpected KVDel key: %s", key)
 			}
 			return nil
 		},
 	}
 	kv := runtimeKV{store: store}
-	if err := kv.Set(context.Background(), "k1", "v1", 0); err != nil {
+	if err := kv.Set(context.Background(), "t1", "k1", "v1", 0); err != nil {
 		t.Fatalf("runtimeKV.Set failed: %v", err)
 	}
-	got, err := kv.Get(context.Background(), "k1")
+	got, err := kv.Get(context.Background(), "t1", "k1")
 	if err != nil || got != "v1" {
 		t.Fatalf("runtimeKV.Get = %q, %v", got, err)
 	}
-	if err := kv.Del(context.Background(), "k1"); err != nil {
+	if err := kv.Del(context.Background(), "t1", "k1"); err != nil {
 		t.Fatalf("runtimeKV.Del failed: %v", err)
 	}
 
@@ -236,12 +234,13 @@ func TestHandleInvocationBundleMismatchAndPublishFailure(t *testing.T) {
 		ResolveVersionFn: func(context.Context, string, string, string, string, int64) (int64, error) {
 			return 1, nil
 		},
-		GetVersionFn: func(context.Context, string, string, string, int64) (api.VersionRecord, []byte, error) {
+		GetVersionFn: func(context.Context, string, string, string, int64) (api.VersionRecord, error) {
 			return api.VersionRecord{
 				SHA256: "wrong",
 				Config: api.VersionConfig{TimeoutMS: 300, MaxConcurrency: 1},
-			}, bundleBytes, nil
+			}, nil
 		},
+		GetBundleFn: func(context.Context, string, string, string, string) ([]byte, error) { return bundleBytes, nil },
 	}
 	i := newTestInvoker(store, &testutil.FakeMessaging{})
 	err := i.handleInvocation(context.Background(), messaging.Envelope{}, api.InvocationRequest{
@@ -263,17 +262,17 @@ func TestHandleInvocationBundleMismatchAndPublishFailure(t *testing.T) {
 		ResolveVersionFn: func(context.Context, string, string, string, string, int64) (int64, error) {
 			return 1, nil
 		},
-		GetVersionFn: func(context.Context, string, string, string, int64) (api.VersionRecord, []byte, error) {
+		GetVersionFn: func(context.Context, string, string, string, int64) (api.VersionRecord, error) {
 			return api.VersionRecord{
 				SHA256: sha,
 				Config: api.VersionConfig{TimeoutMS: 300, MaxConcurrency: 1},
-			}, bundleBytes, nil
+			}, nil
 		},
-		PutActivationRunningFn: func(context.Context, api.ActivationRecord, time.Duration) error { return nil },
-		CompleteActivationCASFn: func(context.Context, api.ActivationRecord, time.Duration) (bool, error) {
+		GetBundleFn:       func(context.Context, string, string, string, string) ([]byte, error) { return bundleBytes, nil },
+		StartActivationFn: func(context.Context, api.ActivationRecord, time.Duration) (bool, error) { return true, nil },
+		CompleteActivationFn: func(context.Context, api.ActivationRecord, time.Duration) (bool, error) {
 			return true, nil
 		},
-		SaveResultByRequestIDFn: func(context.Context, string, string, api.InvocationResult, time.Duration) error { return nil },
 	}
 	broker := &testutil.FakeMessaging{
 		PublishResultFn: func(context.Context, string, api.InvocationResult) error { return errors.New("publish failed") },
@@ -304,17 +303,17 @@ func TestHandleInvocationUserCodeBehavior(t *testing.T) {
 			ResolveVersionFn: func(context.Context, string, string, string, string, int64) (int64, error) {
 				return 1, nil
 			},
-			GetVersionFn: func(context.Context, string, string, string, int64) (api.VersionRecord, []byte, error) {
+			GetVersionFn: func(context.Context, string, string, string, int64) (api.VersionRecord, error) {
 				return api.VersionRecord{
 					SHA256: sha,
 					Config: api.VersionConfig{TimeoutMS: manifest.Limits.TimeoutMS, MaxConcurrency: 1},
-				}, bundleBytes, nil
+				}, nil
 			},
-			PutActivationRunningFn: func(context.Context, api.ActivationRecord, time.Duration) error { return nil },
-			CompleteActivationCASFn: func(context.Context, api.ActivationRecord, time.Duration) (bool, error) {
+			GetBundleFn:       func(context.Context, string, string, string, string) ([]byte, error) { return bundleBytes, nil },
+			StartActivationFn: func(context.Context, api.ActivationRecord, time.Duration) (bool, error) { return true, nil },
+			CompleteActivationFn: func(context.Context, api.ActivationRecord, time.Duration) (bool, error) {
 				return true, nil
 			},
-			SaveResultByRequestIDFn: func(context.Context, string, string, api.InvocationResult, time.Duration) error { return nil },
 		}
 		broker := &testutil.FakeMessaging{
 			PublishResultFn: func(ctx context.Context, tenant string, result api.InvocationResult) error {
@@ -601,8 +600,8 @@ func TestHandleInvocationExceptionMatrix(t *testing.T) {
 			ResolveVersionFn: func(context.Context, string, string, string, string, int64) (int64, error) {
 				return 3, nil
 			},
-			GetVersionFn: func(context.Context, string, string, string, int64) (api.VersionRecord, []byte, error) {
-				return api.VersionRecord{}, nil, errors.New("version read failed")
+			GetVersionFn: func(context.Context, string, string, string, int64) (api.VersionRecord, error) {
+				return api.VersionRecord{}, errors.New("version read failed")
 			},
 		}
 		i := newTestInvoker(store, &testutil.FakeMessaging{})
@@ -627,14 +626,15 @@ func TestHandleInvocationExceptionMatrix(t *testing.T) {
 			ResolveVersionFn: func(context.Context, string, string, string, string, int64) (int64, error) {
 				return 4, nil
 			},
-			GetVersionFn: func(context.Context, string, string, string, int64) (api.VersionRecord, []byte, error) {
+			GetVersionFn: func(context.Context, string, string, string, int64) (api.VersionRecord, error) {
 				return api.VersionRecord{
 					SHA256: sha,
 					Config: api.VersionConfig{TimeoutMS: 300, MaxConcurrency: 1},
-				}, bundleBytes, nil
+				}, nil
 			},
-			PutActivationRunningFn: func(context.Context, api.ActivationRecord, time.Duration) error {
-				return errors.New("put activation failed")
+			GetBundleFn: func(context.Context, string, string, string, string) ([]byte, error) { return bundleBytes, nil },
+			StartActivationFn: func(context.Context, api.ActivationRecord, time.Duration) (bool, error) {
+				return false, errors.New("put activation failed")
 			},
 		}
 		i := newTestInvoker(store, &testutil.FakeMessaging{})
@@ -650,7 +650,7 @@ func TestHandleInvocationExceptionMatrix(t *testing.T) {
 		}
 	})
 
-	t.Run("cas conflict returns CSKVCASFailed", func(t *testing.T) {
+	t.Run("cas conflict returns CSStorageCASFailed", func(t *testing.T) {
 		bundleBytes, sha := buildInvokerBundle(t)
 		store := &testutil.FakePersistence{
 			IsActivationTerminalFn: func(context.Context, string, string) (bool, api.ActivationRecord, error) {
@@ -659,14 +659,15 @@ func TestHandleInvocationExceptionMatrix(t *testing.T) {
 			ResolveVersionFn: func(context.Context, string, string, string, string, int64) (int64, error) {
 				return 5, nil
 			},
-			GetVersionFn: func(context.Context, string, string, string, int64) (api.VersionRecord, []byte, error) {
+			GetVersionFn: func(context.Context, string, string, string, int64) (api.VersionRecord, error) {
 				return api.VersionRecord{
 					SHA256: sha,
 					Config: api.VersionConfig{TimeoutMS: 300, MaxConcurrency: 1},
-				}, bundleBytes, nil
+				}, nil
 			},
-			PutActivationRunningFn: func(context.Context, api.ActivationRecord, time.Duration) error { return nil },
-			CompleteActivationCASFn: func(context.Context, api.ActivationRecord, time.Duration) (bool, error) {
+			GetBundleFn:       func(context.Context, string, string, string, string) ([]byte, error) { return bundleBytes, nil },
+			StartActivationFn: func(context.Context, api.ActivationRecord, time.Duration) (bool, error) { return true, nil },
+			CompleteActivationFn: func(context.Context, api.ActivationRecord, time.Duration) (bool, error) {
 				return false, nil
 			},
 		}
@@ -679,8 +680,8 @@ func TestHandleInvocationExceptionMatrix(t *testing.T) {
 			Ref:          api.FunctionRef{Function: "fn1", Alias: "prod"},
 		})
 		var csErr *cserrors.CSError
-		if !errors.As(err, &csErr) || csErr.Code != cserrors.CSKVCASFailed {
-			t.Fatalf("expected CSKVCASFailed, got %v", err)
+		if !errors.As(err, &csErr) || csErr.Code != cserrors.CSStorageCASFailed {
+			t.Fatalf("expected CSStorageCASFailed, got %v", err)
 		}
 	})
 
@@ -693,14 +694,15 @@ func TestHandleInvocationExceptionMatrix(t *testing.T) {
 			ResolveVersionFn: func(context.Context, string, string, string, string, int64) (int64, error) {
 				return 6, nil
 			},
-			GetVersionFn: func(context.Context, string, string, string, int64) (api.VersionRecord, []byte, error) {
+			GetVersionFn: func(context.Context, string, string, string, int64) (api.VersionRecord, error) {
 				return api.VersionRecord{
 					SHA256: sha,
 					Config: api.VersionConfig{TimeoutMS: 300, MaxConcurrency: 1},
-				}, bundleBytes, nil
+				}, nil
 			},
-			PutActivationRunningFn: func(context.Context, api.ActivationRecord, time.Duration) error { return nil },
-			CompleteActivationCASFn: func(context.Context, api.ActivationRecord, time.Duration) (bool, error) {
+			GetBundleFn:       func(context.Context, string, string, string, string) ([]byte, error) { return bundleBytes, nil },
+			StartActivationFn: func(context.Context, api.ActivationRecord, time.Duration) (bool, error) { return true, nil },
+			CompleteActivationFn: func(context.Context, api.ActivationRecord, time.Duration) (bool, error) {
 				return false, errors.New("cas write failed")
 			},
 		}
@@ -717,9 +719,9 @@ func TestHandleInvocationExceptionMatrix(t *testing.T) {
 		}
 	})
 
-	t.Run("schedule trigger clears inflight even with log chunk persistence failures", func(t *testing.T) {
+	t.Run("schedule trigger clears inflight once the output is stored", func(t *testing.T) {
 		bundleBytes, sha := buildInvokerBundleWithScript(t, `export default function(){ console.log("tick"); return { statusCode: 200, body: "ok" } }`)
-		var clearScheduleCalls int
+		var clearScheduleCalls, outputs int
 		store := &testutil.FakePersistence{
 			IsActivationTerminalFn: func(context.Context, string, string) (bool, api.ActivationRecord, error) {
 				return false, api.ActivationRecord{}, nil
@@ -727,21 +729,23 @@ func TestHandleInvocationExceptionMatrix(t *testing.T) {
 			ResolveVersionFn: func(context.Context, string, string, string, string, int64) (int64, error) {
 				return 7, nil
 			},
-			GetVersionFn: func(context.Context, string, string, string, int64) (api.VersionRecord, []byte, error) {
+			GetVersionFn: func(context.Context, string, string, string, int64) (api.VersionRecord, error) {
 				return api.VersionRecord{
 					SHA256: sha,
 					Config: api.VersionConfig{TimeoutMS: 300, MaxConcurrency: 1},
-				}, bundleBytes, nil
+				}, nil
 			},
-			PutActivationRunningFn: func(context.Context, api.ActivationRecord, time.Duration) error { return nil },
-			CompleteActivationCASFn: func(context.Context, api.ActivationRecord, time.Duration) (bool, error) {
+			GetBundleFn:       func(context.Context, string, string, string, string) ([]byte, error) { return bundleBytes, nil },
+			StartActivationFn: func(context.Context, api.ActivationRecord, time.Duration) (bool, error) { return true, nil },
+			CompleteActivationFn: func(context.Context, api.ActivationRecord, time.Duration) (bool, error) {
 				return true, nil
 			},
-			AppendLogChunkFn: func(context.Context, string, string, int64, []byte, time.Duration) error {
-				return errors.New("log append failed")
-			},
-			SaveResultByRequestIDFn: func(context.Context, string, string, api.InvocationResult, time.Duration) error {
-				return errors.New("cache write failed")
+			SaveInvocationOutputFn: func(context.Context, persistence.InvocationOutput, time.Duration) error {
+				outputs++
+				if outputs == 1 {
+					return errors.New("output write failed")
+				}
+				return nil
 			},
 			ClearScheduleInflightFn: func(context.Context, string, string, string) error {
 				clearScheduleCalls++
@@ -752,16 +756,21 @@ func TestHandleInvocationExceptionMatrix(t *testing.T) {
 			PublishResultFn: func(context.Context, string, api.InvocationResult) error { return nil },
 		}
 		i := newTestInvoker(store, broker)
-		err := i.handleInvocation(context.Background(), messaging.Envelope{}, api.InvocationRequest{
+		req := api.InvocationRequest{
 			ActivationID: "act1",
 			RequestID:    "req1",
 			Tenant:       "t1",
 			Namespace:    "n1",
 			Ref:          api.FunctionRef{Function: "fn1", Alias: "prod"},
 			Trigger:      api.Trigger{Type: "schedule", Source: map[string]any{"schedule_name": "sch1"}},
-		})
-		if err != nil {
-			t.Fatalf("expected success with non-fatal log/cache failures, got %v", err)
+		}
+		// Whoever waits reads the result from storage, so a failed write
+		// returns the invocation to the queue.
+		if err := i.handleInvocation(context.Background(), messaging.Envelope{}, req); err == nil || clearScheduleCalls != 0 {
+			t.Fatalf("a lost output was reported as done: err=%v clears=%d", err, clearScheduleCalls)
+		}
+		if err := i.handleInvocation(context.Background(), messaging.Envelope{}, req); err != nil {
+			t.Fatalf("the next delivery failed: %v", err)
 		}
 		if clearScheduleCalls != 1 {
 			t.Fatalf("expected one schedule inflight clear call, got %d", clearScheduleCalls)
@@ -776,9 +785,9 @@ func TestRedeliveredInvocationAnswersWithTheStoredResult(t *testing.T) {
 		IsActivationTerminalFn: func(context.Context, string, string) (bool, api.ActivationRecord, error) {
 			return true, api.ActivationRecord{ActivationID: "act1", Status: "success", DurationMS: 5}, nil
 		},
-		GetVersionFn: func(context.Context, string, string, string, int64) (api.VersionRecord, []byte, error) {
+		GetVersionFn: func(context.Context, string, string, string, int64) (api.VersionRecord, error) {
 			t.Error("the function was loaded to run again")
-			return api.VersionRecord{}, nil, errors.New("unexpected")
+			return api.VersionRecord{}, errors.New("unexpected")
 		},
 	}
 	var answered []api.InvocationResult
@@ -838,5 +847,85 @@ func TestExpiredInvocationRunsOnlyWithoutAWaitingCaller(t *testing.T) {
 		if !tc.runs && (answer.Status != "timeout" || answer.RequestID != "req1") {
 			t.Errorf("%s: answer = %+v", name, answer)
 		}
+	}
+}
+
+// max_concurrency limits the function, not the bookkeeping after it: with one
+// slot, the next invocation runs while the outcome of the first is written.
+func TestVersionSlotIsFreeWhileTheOutcomeIsWritten(t *testing.T) {
+	bundleBytes, sha := buildInvokerBundle(t)
+	writing, finish := make(chan string, 2), make(chan struct{})
+	store := &testutil.FakePersistence{
+		GetVersionFn: func(context.Context, string, string, string, int64) (api.VersionRecord, error) {
+			return api.VersionRecord{SHA256: sha, Config: api.VersionConfig{TimeoutMS: 1000, MaxConcurrency: 1}}, nil
+		},
+		GetBundleFn: func(context.Context, string, string, string, string) ([]byte, error) { return bundleBytes, nil },
+		CompleteActivationFn: func(_ context.Context, rec api.ActivationRecord, _ time.Duration) (bool, error) {
+			writing <- rec.ActivationID
+			<-finish
+			return true, nil
+		},
+	}
+	i := newTestInvoker(store, &testutil.FakeMessaging{})
+	done := make(chan error, 2)
+	for _, id := range []string{"a1", "a2"} {
+		go func() {
+			done <- i.handleInvocation(context.Background(), messaging.Envelope{}, api.InvocationRequest{
+				ActivationID: id, RequestID: "r-" + id, Tenant: "t1", Namespace: "n1", Ref: api.FunctionRef{Function: "fn1", Version: 1},
+			})
+		}()
+	}
+	for n := 0; n < 2; n++ {
+		select {
+		case <-writing:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the second invocation waits for the outcome of the first")
+		}
+	}
+	close(finish)
+	for n := 0; n < 2; n++ {
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// Between the check for a finished activation and the start, another delivery
+// may finish it. The caller gets that result, and the function does not run.
+func TestStartOfAFinishedActivationAnswersWithItsResult(t *testing.T) {
+	bundleBytes, sha := buildInvokerBundleWithScript(t, `export default function(){ return { statusCode: 200, body: "ran again" } }`)
+	finished := api.ActivationRecord{ActivationID: "a1", Status: "success", Result: &api.FunctionResponse{StatusCode: 200, Body: "first run"}}
+	var saved persistence.InvocationOutput
+	store := &testutil.FakePersistence{
+		GetVersionFn: func(context.Context, string, string, string, int64) (api.VersionRecord, error) {
+			return api.VersionRecord{SHA256: sha, Config: api.VersionConfig{TimeoutMS: 1000, MaxConcurrency: 1}}, nil
+		},
+		GetBundleFn:       func(context.Context, string, string, string, string) ([]byte, error) { return bundleBytes, nil },
+		StartActivationFn: func(context.Context, api.ActivationRecord, time.Duration) (bool, error) { return false, nil },
+		GetActivationFn:   func(context.Context, string, string) (api.ActivationRecord, error) { return finished, nil },
+		CompleteActivationFn: func(context.Context, api.ActivationRecord, time.Duration) (bool, error) {
+			t.Error("the finished activation was completed again")
+			return false, nil
+		},
+		SaveInvocationOutputFn: func(_ context.Context, out persistence.InvocationOutput, _ time.Duration) error {
+			saved = out
+			return nil
+		},
+	}
+	var published api.InvocationResult
+	i := newTestInvoker(store, &testutil.FakeMessaging{PublishResultFn: func(_ context.Context, _ string, res api.InvocationResult) error {
+		published = res
+		return nil
+	}})
+	if err := i.handleInvocation(context.Background(), messaging.Envelope{}, api.InvocationRequest{
+		ActivationID: "a1", RequestID: "r2", Tenant: "t1", Namespace: "n1", Ref: api.FunctionRef{Function: "fn1", Version: 1},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if published.RequestID != "r2" || published.Result == nil || published.Result.Body != "first run" {
+		t.Fatalf("published %+v", published)
+	}
+	if saved.Recorded || saved.Result.RequestID != "r2" || saved.Result.Result.Body != "first run" {
+		t.Fatalf("saved %+v", saved)
 	}
 }

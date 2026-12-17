@@ -452,7 +452,7 @@ func (r *Runner) bindLog(rt *goja.Runtime, csObj *goja.Object, logs *logCollecto
 
 // bindKV exposes cs.kv. kv is already confined to the invoking tenant (see
 // ScopeKV); the manifest prefixes only narrow access inside that tenant.
-func (r *Runner) bindKV(ctx context.Context, rt *goja.Runtime, csObj *goja.Object, caps api.ManifestKVCaps, kv KVProvider) error {
+func (r *Runner) bindKV(ctx context.Context, rt *goja.Runtime, csObj *goja.Object, caps api.ManifestKVCaps, kv TenantKV) error {
 	ops := map[string]struct{}{}
 	for _, op := range caps.Ops {
 		ops[op] = struct{}{}
@@ -501,8 +501,10 @@ func (r *Runner) bindKV(ctx context.Context, rt *goja.Runtime, csObj *goja.Objec
 		value := JSONString(call.Argument(1).Export())
 		ttl := 0
 		if len(call.Arguments) >= 3 {
-			if opt := call.Argument(2).ToObject(rt); opt != nil {
-				ttl = int(opt.Get("ttlSeconds").ToInteger())
+			if opt, ok := call.Argument(2).(*goja.Object); ok {
+				if seconds := opt.Get("ttlSeconds"); seconds != nil {
+					ttl = int(seconds.ToInteger())
+				}
 			}
 		}
 		if err := kv.Set(ctx, key, value, ttl); err != nil {

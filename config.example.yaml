@@ -10,12 +10,26 @@ plugins:
       # The Tikti client that access tokens for this installation are issued to.
       audience: sous
   persistence:
-    driver: kvrocks
-    kvrocks:
-      addr: localhost:6666
-      auth:
-        mode: none
-        password: ""
+    driver: cefasdb
+    cefasdb:
+      # The gRPC address of the CefasDB from `make stack-up`.
+      addr: 127.0.0.1:18083
+      # A Tikti API key (client_credentials) of the tenant reserved for this
+      # installation, whose scopes cover the tables below. `credential` or the
+      # variable CS_CEFASDB_CREDENTIAL set it directly.
+      credential_file: .stack/run/cefasdb.credential
+      # The tables are <table_prefix>_registry, _activations and _kv. Sous
+      # creates them on the first start. Installations that share one CefasDB
+      # need different prefixes.
+      table_prefix: sous
+      # How long one attempt of a call may take.
+      timeout_ms: 3000
+      # Outside one host, use TLS: the access token travels with every call.
+      tls:
+        enabled: false
+        ca_file: ""
+      #
+      # token_url defaults to <plugins.authn.tikti.issuer_url>/v1/oauth2/token.
   messaging:
     driver: codeq
     codeq:
@@ -78,13 +92,6 @@ plugins:
     # signing key; the publish handler then rejects unsigned uploads
     # with CS_SIGNATURE_MISSING. See docs/15-security.md.
     required: false
-
-# Legacy compatibility fields (optional during migration window).
-kvrocks:
-  addr: localhost:6666
-  auth:
-    mode: none
-    password: ""
 
 cs_control:
   http:

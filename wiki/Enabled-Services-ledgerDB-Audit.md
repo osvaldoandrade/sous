@@ -2,9 +2,9 @@
 
 Sous emits a structured audit event for every control-plane mutation: function created, draft uploaded, version published, alias updated, schedule changed, worker binding modified, signing key rotated. These events form a tamper-evident timeline that satisfies compliance requirements and supports incident forensics. Each event carries the actor, the tenant, the affected resource, the action name, and an outcome enumerated as `success`, `denied`, or `error`, so downstream tooling can reconstruct who did what, when, and with what result.
 
-ledgerDB is the abstract sink for this stream; the concrete implementation is pluggable, with three drivers shipping in v0.1: `stdout` (events written to the service's stdout as JSON, suitable for log shippers), `codeq` (events published to a tenant-specific `cs.audit.{tenant}` topic), and `webhook` (events POSTed to an HMAC-signed external endpoint). Operators choose a driver in `config.example.yaml` under `plugins.audit`; the sink is constructed at process start by `audit.NewSinkFromConfig` (`internal/audit/config.go`) and handed to a `Recorder` that fans events out after the underlying KV mutation commits.
+ledgerDB is the abstract sink for this stream; the concrete implementation is pluggable, with three drivers shipping in v0.1: `stdout` (events written to the service's stdout as JSON, suitable for log shippers), `codeq` (events published to a tenant-specific `cs.audit.{tenant}` topic), and `webhook` (events POSTed to an HMAC-signed external endpoint). Operators choose a driver in `config.example.yaml` under `plugins.audit`; the sink is constructed at process start by `audit.NewSinkFromConfig` (`internal/audit/config.go`) and handed to a `Recorder` that fans events out after the underlying mutation is stored.
 
-Audit emission is an at-least-once advisory feed rather than a synchronous transactional gate. The mutation itself commits to KVRocks first; only on success does the recorder publish an event. Sink failures are logged as `SinkLag` warnings but do not roll back the mutation — auditors prefer occasional duplicate lines over phantom records of writes that never happened. A bounded ring buffer in KVRocks keeps the most recent thousand events per tenant available through the `GET /v1/tenants/{tenant}/audit` replay endpoint, while the chosen sink remains the long-retention source of truth.
+Audit emission is an advisory feed rather than a gate. The mutation itself is written to CefasDB first; only on success does the recorder send an event to the sink, once. Sink failures are logged as warnings but do not undo the mutation. CefasDB also keeps each tenant's recent events, which the `GET /v1/tenants/{tenant}/audit` replay endpoint reads, while the chosen sink remains the long-retention source of truth.
 
 ## Event envelope
 
@@ -72,7 +72,7 @@ Detail:
 
 ### DraftDiscarded
 
-Drafts expire on TTL rather than on an explicit handler call, so there is no synchronous `DraftDiscarded` event in v0.1. Operators observe expiry by the absence of a corresponding `function.publish` event before the draft TTL elapsed; the storage layer is described in [Storage-KVRocks](Storage-KVRocks).
+Drafts expire on TTL rather than on an explicit handler call, so there is no synchronous `DraftDiscarded` event in v0.1. Operators observe expiry by the absence of a corresponding `function.publish` event before the draft TTL elapsed (`cs_control.limits.draft_ttl_seconds`).
 
 ### FunctionPublished
 
@@ -83,10 +83,10 @@ Resource: `fn://{tenant}/{namespace}/{name}@v{version}`.
 Detail:
 
 - `sha256` — content hash of the bundle that was promoted from draft
-- `alias` — the alias updated atomically with the publish, if the request specified one
+- `alias` — the alias that the publish moved to the version, if the request specified one
 - `draft_id` — the draft consumed by the publish
 
-This event is the immutable join point between a draft and a numbered version. Once emitted, the version record in KVRocks is read-only.
+This event is the immutable join point between a draft and a numbered version. The version it names never changes.
 
 ### AliasUpdated
 
@@ -196,7 +196,7 @@ plugins:
     hmac_secret: "${SOUS_AUDIT_HMAC_SECRET}"
 ```
 
-The default HTTP client times out at five seconds. Non-2xx responses are reported as sink errors; the recorder logs a `SinkLag` warning and the operator's outer monitoring detects sustained failure.
+The default HTTP client times out at five seconds. Non-2xx responses are reported as sink errors; the recorder logs a warning and the operator's outer monitoring detects sustained failure.
 
 ## HMAC webhook signing
 
@@ -216,44 +216,44 @@ Operators rotate the shared secret by updating both ends in lock-step. The sink 
 
 ## Recorder lifecycle
 
-The `audit.Recorder` (`internal/audit/recorder.go`) is the integration point cs-control handlers call after a successful kv mutation. The control plane constructs a single recorder at process start and shares it across every handler goroutine. The recorder holds three collaborators:
+The `audit.Recorder` (`internal/audit/recorder.go`) is the integration point cs-control handlers call after a successful mutation. The control plane constructs a single recorder at process start and shares it across every handler goroutine. The recorder holds three collaborators:
 
 - A `Sink` chosen from the three drivers above.
-- An `IndexStore`, satisfied by the persistence provider, which materialises the ring-buffer history in KVRocks.
-- A `Logger`, satisfied by the structured logger, which receives `SinkLag` warnings when the sink errors.
+- A `HistoryStore`, satisfied by the persistence provider, which keeps the history in CefasDB.
+- A `Logger`, satisfied by the structured logger, which receives a warning when the sink or the history fails.
 
-The `IndexStore` interface is intentionally narrow:
+The `HistoryStore` interface is intentionally narrow:
 
 ```go
-type IndexStore interface {
-    KVGet(ctx context.Context, key string) (string, error)
-    KVSet(ctx context.Context, key, value string, ttl time.Duration) error
+type HistoryStore interface {
+    AppendAuditEvent(ctx context.Context, tenant, eventID string, at time.Time, event []byte, ttl time.Duration) error
+    ListAuditEvents(ctx context.Context, tenant string, limit int) ([][]byte, error)
 }
 ```
 
-It matches the existing `persistence.Provider.KVGet` and `KVSet` signatures so no adapter is needed. The recorder serialises history reads and writes under an internal mutex so concurrent handler goroutines never collide on the per-tenant ring buffer.
+Each event is a record of its own, so events from several handlers and several `cs-control` replicas never overwrite each other.
 
-The two public emission methods carry the same envelope shape but signal different outcomes. `AfterCommit` is the success path; it defaults `Outcome` to `success`, generates an `event_id` if the caller left one empty, and sets `Timestamp` to wall-clock UTC. `EmitFailure` is the explicit failure path; it forces `Outcome` to `error` (or honours an explicit `denied`) and otherwise reuses the same emission machinery. The two-method split is the contract that prevents accidental phantom records: a handler must choose one, and `AfterCommit` is unreachable on the error path because the kv mutation hasn't happened yet.
+The two public emission methods carry the same envelope shape but signal different outcomes. `AfterCommit` is the success path; it defaults `Outcome` to `success`, generates an `event_id` if the caller left one empty, and sets `Timestamp` to wall-clock UTC. `EmitFailure` is the explicit failure path; it forces `Outcome` to `error` (or honours an explicit `denied`) and otherwise reuses the same emission machinery. The two-method split is the contract that prevents accidental phantom records: a handler must choose one, and `AfterCommit` is unreachable on the error path because the mutation hasn't happened yet. The handlers of v0.1 call only `AfterCommit`, so denied and failed requests leave no audit event.
 
 ## Reliability
 
-Audit events are emitted after the KV mutation persists. The handler calls `recorder.AfterCommit` only on the success path; the `AfterCommit` name is the load-bearing contract that prevents a phantom audit line for a write that did not happen. Failure outcomes are recorded explicitly through `recorder.EmitFailure`, which the caller invokes when authn or authz blocks the request, or when validation rejects the payload before persistence.
+Audit events are emitted after the mutation is stored. The handler calls `recorder.AfterCommit` only on the success path; the `AfterCommit` name is the load-bearing contract that prevents a phantom audit line for a write that did not happen.
 
-Sink failures do not roll back the mutation. The kv commit already happened; reversing it would leave the system in a state worse than the one the audit miss would describe. Instead the recorder records a `SinkLag` warning through the structured logger and returns the sink error to the caller, who ignores it (`_ = s.recorder.AfterCommit(...)` in `cmd/cs-control/main.go`). Operators detect sustained sink lag through the warning logs and the SIEM's own ingest-rate dashboards.
+Sink failures do not undo the mutation. It already happened; reversing it would leave the system in a state worse than the one the audit miss would describe. Instead the recorder logs the warning `audit sink ... emit failed` and returns the sink error to the caller, who ignores it (`_ = s.recorder.AfterCommit(...)` in `cmd/cs-control/main.go`). Operators detect sustained sink lag through the warning logs and the SIEM's own ingest-rate dashboards.
 
-Retry on transient sink failure is a roadmap item. The current implementation makes a single best-effort emission; the local ring buffer in KVRocks (`cs:audit:{tenant}`) absorbs the loss for the replay endpoint while the operator's monitoring catches the gap on the sink side. A bounded backoff queue with a local DLQ on retry exhaustion is tracked as future work; the design assumes the sink is the long-retention store and that operators detect missing events through their own coverage checks rather than through Sous-internal queues.
+Retry on transient sink failure is a roadmap item. The current implementation makes a single best-effort emission; the history in CefasDB still has the event for the replay endpoint while the operator's monitoring catches the gap on the sink side. A bounded backoff queue with a local DLQ on retry exhaustion is tracked as future work; the design assumes the sink is the long-retention store and that operators detect missing events through their own coverage checks rather than through Sous-internal queues.
 
-The replay endpoint guarantees a recent window even when the sink is down: the recorder writes to the ring buffer regardless of sink outcome, so `GET /v1/tenants/{tenant}/audit` returns the last thousand events per tenant during an incident.
+The replay endpoint covers a recent window even when the sink is down: the recorder adds the event to the history regardless of the sink's outcome. The history is best effort too. If that write fails, the recorder logs `audit history write failed`, and the request still succeeds.
 
 ## Retention
 
-Sous itself does not retain audit events beyond the sink's responsibility. The in-process ring buffer caps at a thousand entries per tenant (configurable via `plugins.audit.history_limit`) with a default TTL matching the activation TTL; it is sized for incident triage, not compliance retention. Operators configure long-term retention at the sink:
+Sous itself does not retain audit events beyond the sink's responsibility. The history in CefasDB keeps each event for the activation TTL (`cs_control.limits.activation_ttl_seconds`, 7 days by default), and the replay endpoint looks only at a tenant's latest `plugins.audit.history_limit` events (default 1000). It is meant for incident triage, not compliance retention. Operators configure long-term retention at the sink:
 
 - For the `stdout` sink, the log-shipper pipeline's storage policy (Elasticsearch ILM, Loki retention, S3 lifecycle).
 - For the `codeq` sink, the store the ingestor writes to. codeQ is a queue, not an archive: it keeps an event until it is consumed and drops it 24 hours after that. Without a consumer the topic only grows.
 - For the `webhook` sink, the receiver's own storage policy; a typical SIEM holds raw events for ninety days hot and several years cold.
 
-The split keeps Sous's footprint bounded and lets the operator align retention with their compliance framework without re-deploying the platform. [Capacity-and-Limits](Capacity-and-Limits) documents the ring-buffer sizing knob.
+The split keeps Sous's footprint bounded and lets the operator align retention with their compliance framework without re-deploying the platform. [Configuration Reference](Operators-Configuration-Reference) documents both settings.
 
 ## Querying
 
@@ -263,7 +263,7 @@ There is no native query interface on the audit stream beyond the recent-history
 - For `codeq`, query the store the ingestor writes to. Reading the topic directly takes the events away from the ingestor.
 - For `webhook`, the receiver (commonly a SIEM) provides query and alerting; Sous emits, the SIEM stores and queries.
 
-The replay endpoint at `GET /v1/tenants/{tenant}/audit` supports `?since={unix_ms}&actor={sub}&action={dotted_action}&limit={n}` for tenant-scoped recent reads. The endpoint reads from the ring buffer in KVRocks, never from the sink; it is designed for first-response triage, not for long-history search. The full wire contract is in [REST-API](REST-API), and the IAM action that gates access is `cs:audit:read`, documented in [IAM-with-Tikti](IAM-with-Tikti).
+The replay endpoint at `GET /v1/tenants/{tenant}/audit` supports `?since={unix_ms}&actor={sub}&action={dotted_action}&limit={n}` for tenant-scoped recent reads. It returns the latest `limit` matching events (default 100, at most 500), oldest first. The endpoint reads from the history in CefasDB, never from the sink; it is designed for first-response triage, not for long-history search. The full wire contract is in [REST-API](REST-API), and the IAM action that gates access is `cs:audit:read`, documented in [IAM-with-Tikti](IAM-with-Tikti).
 
 ## Plugin interface
 
@@ -277,13 +277,13 @@ type Sink interface {
 }
 ```
 
-`Emit` must be safe for concurrent use; the recorder serialises history writes internally but invokes `Emit` from the calling handler goroutine. `Name` returns the driver name (`stdout`, `codeq`, `webhook`) and is used for log and metric labels; new drivers should return a short lowercase identifier. `Close` releases resources held by the sink and is idempotent so process shutdown can call it from a deferred site without checking prior state.
+`Emit` must be safe for concurrent use; the recorder invokes it from the calling handler goroutine, and the request waits for it. `Name` returns the driver name (`stdout`, `codeq`, `webhook`) and is used for log and metric labels; new drivers should return a short lowercase identifier. `Close` releases resources held by the sink and is idempotent so process shutdown can call it from a deferred site without checking prior state.
 
 Adding a new driver means implementing the interface, wiring construction into `audit.NewSinkFromConfig`, and adding a config branch under `plugins.audit`. The contract is intentionally narrow so out-of-tree drivers (an organisation's internal SIEM, a queue not yet supported by codeQ) integrate without forking the core. The `CodeQPublisher` interface in the same file is an example of the same pattern applied one layer in: it scopes the dependency on the messaging package to a one-method surface that any provider can satisfy.
 
 ## Tenant isolation
 
-Audit events are tagged with `tenant` at construction by `audit.NewEvent` and the tag is immutable for the lifetime of the event. The `codeq` sink routes each event to `cs.audit.{tenant}`. A consumer of one topic sees one tenant's events, but the credential that opens one of these topics opens all of them, so it must stay with the operator. The replay endpoint reads the ring-buffer key `cs:audit:{tenant}` and the IAM check in `cmd/cs-control/audit.go` rejects principals whose Tikti tenant claim does not match the URL tenant, so cross-tenant reads are blocked at both the storage key and the authz layer.
+Audit events are tagged with `tenant` at construction by `audit.NewEvent` and the tag is immutable for the lifetime of the event. The `codeq` sink routes each event to `cs.audit.{tenant}`. A consumer of one topic sees one tenant's events, but the credential that opens one of these topics opens all of them, so it must stay with the operator. The replay endpoint reads only the history of the tenant in the URL, and the IAM check in `cmd/cs-control/audit.go` rejects principals whose Tikti tenant claim does not match it.
 
 The `stdout` and `webhook` sinks emit untagged at the transport layer — a single stdout stream and a single webhook endpoint receive events for every tenant — but each line still carries `tenant` in the JSON body. Operators who run a single SIEM across multiple tenants index on `tenant` and apply per-tenant access controls in the SIEM itself; operators who want the events separated per tenant at the transport choose the `codeq` sink, which keeps one topic per tenant.
 
@@ -297,10 +297,10 @@ The broader compliance posture, including the controls Sous applies to bundle si
 
 ### Operator runbook hooks
 
-Two failure modes warrant a runbook entry. The first is sustained sink lag: the recorder logs a `SinkLag` warning every time the sink errors, and a steady stream of these warnings means the sink is unreachable, the webhook receiver is rejecting payloads, or codeQ is unavailable. The recommended response is to check the sink-side health (codeQ, webhook receiver status), rotate the HMAC secret if signature failures cluster, and confirm the ring-buffer endpoint at `GET /v1/tenants/{tenant}/audit` still serves recent events as a fallback for in-flight investigation.
+Two failure modes warrant a runbook entry. The first is sustained sink lag: the recorder logs the warning `audit sink ... emit failed` every time the sink errors, and a steady stream of these warnings means the sink is unreachable, the webhook receiver is rejecting payloads, or codeQ is unavailable. The recommended response is to check the sink-side health (codeQ, webhook receiver status), rotate the HMAC secret if signature failures cluster, and confirm that `GET /v1/tenants/{tenant}/audit` still serves recent events as a fallback for in-flight investigation.
 
-The second is replay divergence: when the ring buffer disagrees with the sink-side store, the sink is the source of truth. The buffer is bounded and TTL'd; the sink is retention-grade. Reconciliation tooling reads the sink-side store, not the ring buffer. The ring buffer's role is bounded triage, not authoritative replay.
+The second is replay divergence: when the history disagrees with the sink-side store, the sink is the source of truth. The history is bounded and expires; the sink is retention-grade. Reconciliation tooling reads the sink-side store. The role of the history is bounded triage, not authoritative replay. One exception: an event that the sink did not take is only in the history.
 
 ### Observability signals
 
-In v0.1 the recorder surfaces sink health through structured log warnings rather than through dedicated metrics; the `SinkLag` log line is the primary operator signal and is correlated with the existing cs-control request logs via `request_id`. A future iteration is expected to add dedicated Prometheus counters (per-sink emit totals, per-tenant ring-buffer gauges) so that SLOs on audit coverage are alert-able rather than log-grepped. The broader signal vocabulary the control plane exposes is documented in [Observability](Observability).
+In v0.1 the recorder surfaces sink health through structured log warnings rather than through dedicated metrics; the `audit sink ... emit failed` log line is the primary operator signal and is correlated with the existing cs-control request logs via `request_id`. A future iteration is expected to add dedicated Prometheus counters (per-sink emit totals) so that SLOs on audit coverage are alert-able rather than log-grepped. The broader signal vocabulary the control plane exposes is documented in [Observability](Observability).

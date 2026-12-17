@@ -15,14 +15,6 @@ type Config struct {
 	Environment string `yaml:"environment"`
 
 	// Legacy fields kept for backward compatibility.
-	KVRocks struct {
-		Addr string `yaml:"addr"`
-		Auth struct {
-			Mode     string `yaml:"mode"`
-			Password string `yaml:"password"`
-		} `yaml:"auth"`
-	} `yaml:"kvrocks"`
-
 	Tikti struct {
 		IntrospectionURL string `yaml:"introspection_url"`
 		CacheTTLSeconds  int    `yaml:"cache_ttl_seconds"`
@@ -53,13 +45,28 @@ type Config struct {
 		} `yaml:"authn"`
 		Persistence struct {
 			Driver  string `yaml:"driver"`
-			KVRocks struct {
+			CefasDB struct {
+				// Addr is the host and port of CefasDB's gRPC listener.
 				Addr string `yaml:"addr"`
-				Auth struct {
-					Mode     string `yaml:"mode"`
-					Password string `yaml:"password"`
-				} `yaml:"auth"`
-			} `yaml:"kvrocks"`
+				// TokenURL is Tikti's OAuth 2.0 token endpoint. It defaults
+				// to <plugins.authn.tikti.issuer_url>/v1/oauth2/token.
+				TokenURL string `yaml:"token_url"`
+				// Credential is a Tikti API key of the tenant reserved for
+				// this installation, with the scopes of its tables in
+				// CefasDB. CredentialFile reads it from a file instead.
+				Credential     string `yaml:"credential"`
+				CredentialFile string `yaml:"credential_file"`
+				// TablePrefix starts the names of the tables, so that
+				// several installations can share one CefasDB.
+				TablePrefix string `yaml:"table_prefix"`
+				// TimeoutMS bounds one attempt of a call.
+				TimeoutMS int `yaml:"timeout_ms"`
+				TLS       struct {
+					Enabled bool `yaml:"enabled"`
+					// CAFile replaces the system's certificate authorities.
+					CAFile string `yaml:"ca_file"`
+				} `yaml:"tls"`
+			} `yaml:"cefasdb"`
 		} `yaml:"persistence"`
 		Messaging struct {
 			Driver string `yaml:"driver"`
@@ -239,13 +246,11 @@ func overrideEnv(cfg *Config) {
 	if v := os.Getenv("CS_ENVIRONMENT"); v != "" {
 		cfg.Environment = v
 	}
-	if v := os.Getenv("CS_KVROCKS_ADDR"); v != "" {
-		cfg.KVRocks.Addr = v
-		cfg.Plugins.Persistence.KVRocks.Addr = v
+	if v := os.Getenv("CS_CEFASDB_ADDR"); v != "" {
+		cfg.Plugins.Persistence.CefasDB.Addr = v
 	}
-	if v := os.Getenv("CS_KVROCKS_PASSWORD"); v != "" {
-		cfg.KVRocks.Auth.Password = v
-		cfg.Plugins.Persistence.KVRocks.Auth.Password = v
+	if v := os.Getenv("CS_CEFASDB_CREDENTIAL"); v != "" {
+		cfg.Plugins.Persistence.CefasDB.Credential = v
 	}
 	if v := os.Getenv("CS_CODEQ_BASE_URL"); v != "" {
 		cfg.Plugins.Messaging.CodeQ.BaseURL = v
@@ -274,7 +279,7 @@ func syncPluginConfig(cfg *Config) {
 		cfg.Plugins.AuthN.Driver = "tikti"
 	}
 	if cfg.Plugins.Persistence.Driver == "" {
-		cfg.Plugins.Persistence.Driver = "kvrocks"
+		cfg.Plugins.Persistence.Driver = "cefasdb"
 	}
 	if cfg.Plugins.Messaging.Driver == "" {
 		cfg.Plugins.Messaging.Driver = "codeq"
@@ -305,19 +310,25 @@ func syncPluginConfig(cfg *Config) {
 		cfg.Plugins.AuthN.Tikti.APIKey = cfg.Tikti.APIKey
 	}
 
-	if cfg.Plugins.Persistence.KVRocks.Addr == "" {
-		cfg.Plugins.Persistence.KVRocks.Addr = cfg.KVRocks.Addr
+	tokenURL := ""
+	if issuer := strings.TrimRight(cfg.Plugins.AuthN.Tikti.IssuerURL, "/"); issuer != "" {
+		tokenURL = issuer + "/v1/oauth2/token"
 	}
-	if cfg.Plugins.Persistence.KVRocks.Auth.Mode == "" {
-		cfg.Plugins.Persistence.KVRocks.Auth.Mode = cfg.KVRocks.Auth.Mode
+
+	cefasdb := &cfg.Plugins.Persistence.CefasDB
+	if cefasdb.TokenURL == "" {
+		cefasdb.TokenURL = tokenURL
 	}
-	if cfg.Plugins.Persistence.KVRocks.Auth.Password == "" {
-		cfg.Plugins.Persistence.KVRocks.Auth.Password = cfg.KVRocks.Auth.Password
+	if cefasdb.TablePrefix == "" {
+		cefasdb.TablePrefix = "sous"
+	}
+	if cefasdb.TimeoutMS <= 0 {
+		cefasdb.TimeoutMS = 3000
 	}
 
 	codeq := &cfg.Plugins.Messaging.CodeQ
-	if codeq.TokenURL == "" && cfg.Plugins.AuthN.Tikti.IssuerURL != "" {
-		codeq.TokenURL = strings.TrimRight(cfg.Plugins.AuthN.Tikti.IssuerURL, "/") + "/v1/oauth2/token"
+	if codeq.TokenURL == "" {
+		codeq.TokenURL = tokenURL
 	}
 	if codeq.Topics.Invoke == "" {
 		codeq.Topics.Invoke = "cs.invoke"
@@ -335,15 +346,6 @@ func syncPluginConfig(cfg *Config) {
 	}
 	if cfg.Tikti.APIKey == "" {
 		cfg.Tikti.APIKey = cfg.Plugins.AuthN.Tikti.APIKey
-	}
-	if cfg.KVRocks.Addr == "" {
-		cfg.KVRocks.Addr = cfg.Plugins.Persistence.KVRocks.Addr
-	}
-	if cfg.KVRocks.Auth.Mode == "" {
-		cfg.KVRocks.Auth.Mode = cfg.Plugins.Persistence.KVRocks.Auth.Mode
-	}
-	if cfg.KVRocks.Auth.Password == "" {
-		cfg.KVRocks.Auth.Password = cfg.Plugins.Persistence.KVRocks.Auth.Password
 	}
 }
 
@@ -378,9 +380,17 @@ func (c Config) Validate() error {
 	}
 
 	switch c.Plugins.Persistence.Driver {
-	case "kvrocks":
-		if strings.TrimSpace(c.Plugins.Persistence.KVRocks.Addr) == "" {
-			return errors.New("plugins.persistence.kvrocks.addr is required")
+	case "cefasdb":
+		// Sous never starts without a database behind it.
+		cefasdb := c.Plugins.Persistence.CefasDB
+		if strings.TrimSpace(cefasdb.Addr) == "" {
+			return errors.New("plugins.persistence.cefasdb.addr is required")
+		}
+		if strings.TrimSpace(cefasdb.TokenURL) == "" {
+			return errors.New("plugins.persistence.cefasdb.token_url is required")
+		}
+		if strings.TrimSpace(cefasdb.Credential) == "" && strings.TrimSpace(cefasdb.CredentialFile) == "" {
+			return errors.New("plugins.persistence.cefasdb.credential or credential_file is required: a Tikti API key of the tenant reserved for this installation")
 		}
 	default:
 		return fmt.Errorf("unsupported persistence plugin driver: %s", c.Plugins.Persistence.Driver)

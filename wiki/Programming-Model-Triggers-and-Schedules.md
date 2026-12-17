@@ -189,7 +189,7 @@ See [Event Sources: Cadence Activities](Event-Sources-Cadence-Activities) for th
 
 Each trigger family owns its own idempotency strategy, built on two fields. `request_id` is the codeQ task ID, so a repeated publish queues one invocation. `activation_id` identifies the execution, so a second request for a finished activation gets its stored result:
 
-- HTTP triggers honor an optional `Idempotency-Key` header. The gateway derives `activation_id` as `UUIDv5(namespace=tenant, name=Idempotency-Key + function_ref)`, so identical retries collapse onto the same activation. Without the header, the gateway generates a UUIDv4 and treats the call as a unique request.
+- HTTP triggers honor an optional `Idempotency-Key` header. The gateway derives `activation_id` as a UUIDv5 of the caller, the function reference, the key and the request, so identical retries collapse onto the same activation. Without the header, the gateway generates a UUIDv4 and treats the call as a unique request.
 - Schedule triggers give each tick a fresh `request_id` and `activation_id`. A publish that is repeated after a network error reuses the `request_id`, so the tick is queued once. `trigger.source.tick_seq` identifies the tick.
 - Cadence triggers derive `activation_id` from the activity's `taskToken` hash. A redelivered ActivityTask with the same token resolves to the same activation; the poller then responds to Cadence with the existing result.
 
@@ -205,7 +205,7 @@ Result delivery is the most visible behavioral difference between the families:
 
 **HTTP triggers are synchronous.**
 
-The gateway publishes the request, then polls KVRocks until the invoker has stored the result under the matching `request_id`.
+The gateway publishes the request, then polls CefasDB until the invoker has stored the result under the matching `request_id`.
 
 The wait is bounded by the function's `timeoutMs` plus a small slack (250 ms by default).
 
@@ -261,7 +261,7 @@ A tenant creates a schedule by naming a function ref, an interval, and an overla
 
 The scheduler reads the schedule list every tick, decides which schedules are due, and publishes envelopes accordingly.
 
-The full schedule shape lives in [Event Sources: Schedule](Event-Sources-Schedule), and the storage layout is described in [Storage: KVRocks](Reference-Storage-KVRocks).
+The full schedule shape lives in [Event Sources: Schedule](Event-Sources-Schedule).
 
 Cadence triggers are WorkerBindings.
 
@@ -319,13 +319,13 @@ Every trigger family operates per tenant.
 
 The HTTP gateway dispatches against a route mounted in the tenant's namespace; a route in tenant A cannot resolve to a function in tenant B.
 
-The scheduler is leader-elected per tenant; a tenant's schedules are managed by a leader process scoped to that tenant alone.
+One elected leader of `cs-scheduler` runs the schedules of all tenants; each invocation it publishes carries the tenant of its schedule.
 
 The Cadence poller binds to a tenant's WorkerBindings; activity invocations carry the tenant identifier in the envelope, and any cross-tenant resolution is a control-plane bug rather than a possible runtime path.
 
 The platform enforces this at the storage layer.
 
-KV keys are prefixed by tenant, each tenant's codeQ topics live in its own codeQ tenant, ledgerDB entries carry the tenant as the partition key.
+Every record is stored under its tenant, each tenant's `cs.kv` data is a key space of its own, each tenant's codeQ topics live in its own codeQ tenant, ledgerDB entries carry the tenant as the partition key.
 
 A misbehaving tenant cannot starve another tenant of resources because the budgets that apply to one tenant's traffic do not aggregate against another tenant's.
 

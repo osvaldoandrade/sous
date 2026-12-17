@@ -14,9 +14,8 @@ import (
 	"strings"
 )
 
-// Policy is the persisted shape stored under the tenant's egress key in
-// KVRocks (see internal/kv.TenantEgressPolicyKey). It is intentionally
-// small and JSON-friendly so the control-plane CRUD endpoints can round
+// Policy is the shape in which a tenant's egress policy is stored (see
+// persistence.Provider.GetEgressPolicy). It is intentionally small and JSON-friendly so the control-plane CRUD endpoints can round
 // trip it without a translation layer.
 type Policy struct {
 	// AllowedHosts is the list of hostnames a tenant may dial. Entries

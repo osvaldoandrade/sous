@@ -29,6 +29,7 @@ import (
 
 	"github.com/osvaldoandrade/sous/internal/api"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
+	"github.com/osvaldoandrade/sous/internal/plugins/persistence"
 	"github.com/osvaldoandrade/sous/internal/testutil"
 )
 
@@ -81,9 +82,9 @@ func TestPublishWorkflowRejectsBannedAPI(t *testing.T) {
 		},
 		// PublishVersion must NEVER be called when the linter trips; if it
 		// is, the bad bundle reached storage and the guard is broken.
-		PublishVersionFn: func(context.Context, string, string, string, api.VersionRecord, []byte, string) (int64, error) {
+		PublishVersionFn: func(_ context.Context, _ persistence.Publication) error {
 			t.Fatal("PublishVersion called despite determinism violation")
-			return 0, nil
+			return nil
 		},
 	}
 	s := newControlServer(store, &testutil.FakeMessaging{})
@@ -145,9 +146,9 @@ func TestPublishWorkflowAcceptsCleanCode(t *testing.T) {
 		GetDraftFn: func(context.Context, string, string, string, string) (api.DraftRecord, error) {
 			return draft, nil
 		},
-		PublishVersionFn: func(context.Context, string, string, string, api.VersionRecord, []byte, string) (int64, error) {
+		PublishVersionFn: func(_ context.Context, _ persistence.Publication) error {
 			publishCalled = true
-			return 1, nil
+			return nil
 		},
 		MarkDraftConsumedFn: func(context.Context, string, string, string, string, time.Duration) error { return nil },
 	}
@@ -183,9 +184,9 @@ func TestPublishActivityAllowsBannedAPI(t *testing.T) {
 		GetDraftFn: func(context.Context, string, string, string, string) (api.DraftRecord, error) {
 			return draft, nil
 		},
-		PublishVersionFn: func(context.Context, string, string, string, api.VersionRecord, []byte, string) (int64, error) {
+		PublishVersionFn: func(_ context.Context, _ persistence.Publication) error {
 			publishCalled = true
-			return 1, nil
+			return nil
 		},
 		MarkDraftConsumedFn: func(context.Context, string, string, string, string, time.Duration) error { return nil },
 	}
@@ -217,8 +218,8 @@ func TestPublishWorkflowDefaultsToActivity(t *testing.T) {
 		GetDraftFn: func(context.Context, string, string, string, string) (api.DraftRecord, error) {
 			return draft, nil
 		},
-		PublishVersionFn: func(context.Context, string, string, string, api.VersionRecord, []byte, string) (int64, error) {
-			return 1, nil
+		PublishVersionFn: func(_ context.Context, _ persistence.Publication) error {
+			return nil
 		},
 		MarkDraftConsumedFn: func(context.Context, string, string, string, string, time.Duration) error { return nil },
 	}

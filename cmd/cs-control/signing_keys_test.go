@@ -1,9 +1,7 @@
 package main
 
-// Tests for the E5.02 signing-key management surface. The handler is
-// exercised with the same FakePersistence pattern used by
-// publish_imports_test.go: a tiny in-memory KV map stands in for
-// kvrocks so rotate/fetch round-trips run without a real backend.
+// Tests for the E5.02 signing-key management surface, on the storage
+// driver.
 
 import (
 	"context"
@@ -11,49 +9,19 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync"
 	"testing"
-	"time"
 
 	"github.com/osvaldoandrade/sous/internal/api"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
-	"github.com/osvaldoandrade/sous/internal/kv"
+	"github.com/osvaldoandrade/sous/internal/plugins/persistence/cefasdb"
 	"github.com/osvaldoandrade/sous/internal/signing"
 	"github.com/osvaldoandrade/sous/internal/testutil"
 )
 
-type inMemKV struct {
-	mu sync.Mutex
-	m  map[string]string
-}
-
-func newInMemKV() *inMemKV { return &inMemKV{m: make(map[string]string)} }
-
-func (k *inMemKV) get(_ context.Context, key string) (string, error) {
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	v, ok := k.m[key]
-	if !ok {
-		return "", cserrors.New(cserrors.CSValidationFailed, "key not found")
-	}
-	return v, nil
-}
-
-func (k *inMemKV) set(_ context.Context, key, value string, _ time.Duration) error {
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	k.m[key] = value
-	return nil
-}
-
-func newSigningTestServer(t *testing.T) (*server, *inMemKV) {
+func newSigningTestServer(t *testing.T) (*server, *cefasdb.Store) {
 	t.Helper()
-	store := newInMemKV()
-	fp := &testutil.FakePersistence{
-		KVGetFn: store.get,
-		KVSetFn: store.set,
-	}
-	return newControlServer(fp, &testutil.FakeMessaging{}), store
+	store := newStorage(t)
+	return newControlServer(store, &testutil.FakeMessaging{}), store
 }
 
 func TestRotateSigningKeyReturnsPrivateKeyOnce(t *testing.T) {
@@ -81,19 +49,12 @@ func TestRotateSigningKeyReturnsPrivateKeyOnce(t *testing.T) {
 	if resp.KID == "" {
 		t.Fatal("KID should be non-empty")
 	}
-	stored, ok := store.m[kv.TenantSigningKeysKey("t_abc123")]
-	if !ok {
-		t.Fatal("rotate did not persist the public key under the documented kv key")
+	rec, err := store.GetSigningKey(context.Background(), "t_abc123")
+	if err != nil {
+		t.Fatalf("rotate did not persist the public key: %v", err)
 	}
-	var rec api.TenantSigningKey
-	if err := json.Unmarshal([]byte(stored), &rec); err != nil {
-		t.Fatalf("kv record decode: %v", err)
-	}
-	if string(rec.PublicKey) != string(resp.PublicKey) {
+	if rec.KID != resp.KID || string(rec.PublicKey) != string(resp.PublicKey) {
 		t.Fatal("persisted public key differs from response")
-	}
-	if strings.Contains(stored, "private_key") {
-		t.Fatalf("kv record leaks private key: %s", stored)
 	}
 }
 

@@ -38,7 +38,7 @@ type hostBridge struct {
 	// tenant is the tenant of the running invocation. kv is already
 	// confined to it (rt.ScopeKV) and codeq publishes carry it.
 	tenant    string
-	kv        rt.KVProvider
+	kv        rt.TenantKV
 	codeq     rt.CodeQProvider
 	http      *http.Client
 	denyLocal bool
@@ -208,10 +208,10 @@ func (b *hostBridge) alloc() api.Function {
 // kvGet implements cs.kv.get. Reads the key from guest memory, calls
 // the KV provider, and writes the (JSON-encoded) value back into a
 // fresh guest allocation. Returns 0 when the key is missing or when
-// the capability gate denies the call. The latter is observable via
-// the StatusErrCapDenied surfaced through cs_log_write side-effects
-// in tests; v0.1 guests are expected to treat 0 as "absent or
-// denied" and recover.
+// the capability gate denies the call; v0.1 guests are expected to treat
+// 0 as "absent or denied" and recover. A failure of the storage ends the
+// invocation instead: taken for a missing key, it could make the guest
+// overwrite what it failed to read.
 func (b *hostBridge) kvGet(ctx context.Context, mod api.Module, stack []uint64) {
 	keyPtr := uint32(stack[0])
 	keyLen := uint32(stack[1])
@@ -227,7 +227,10 @@ func (b *hostBridge) kvGet(ctx context.Context, mod api.Module, stack []uint64) 
 	}
 
 	value, err := b.kv.Get(b.withCallContext(ctx), key)
-	if err != nil || value == "" {
+	if err != nil {
+		panic(fmt.Errorf("cs_kv_get: %w", err)) // wazero returns it as the error of the call
+	}
+	if value == "" {
 		return
 	}
 	packed, err := WriteToGuest(b.withCallContext(ctx), b.alloc(), mem, []byte(value))

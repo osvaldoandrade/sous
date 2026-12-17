@@ -52,13 +52,13 @@ func TestTickCronAdvancesToNextQuarterHour(t *testing.T) {
 		},
 		GetScheduleInflightFn: func(context.Context, string, string, string) (string, error) { return "", nil },
 		ResolveVersionFn:      func(context.Context, string, string, string, string, int64) (int64, error) { return 1, nil },
-		GetVersionFn: func(context.Context, string, string, string, int64) (api.VersionRecord, []byte, error) {
+		GetVersionFn: func(context.Context, string, string, string, int64) (api.VersionRecord, error) {
 			return api.VersionRecord{
 				Config: api.VersionConfig{
 					TimeoutMS: 1000,
 					Authz:     api.VersionAuthz{InvokeScheduleRoles: []string{"role:worker"}},
 				},
-			}, nil, nil
+			}, nil
 		},
 	}
 	var published int
@@ -113,10 +113,10 @@ func TestTickIntervalUnchanged(t *testing.T) {
 		PutScheduleStateFn:    func(_ context.Context, _, _, _ string, st api.ScheduleState) error { savedState = st; return nil },
 		GetScheduleInflightFn: func(context.Context, string, string, string) (string, error) { return "", nil },
 		ResolveVersionFn:      func(context.Context, string, string, string, string, int64) (int64, error) { return 1, nil },
-		GetVersionFn: func(context.Context, string, string, string, int64) (api.VersionRecord, []byte, error) {
+		GetVersionFn: func(context.Context, string, string, string, int64) (api.VersionRecord, error) {
 			return api.VersionRecord{
 				Config: api.VersionConfig{TimeoutMS: 1000, Authz: api.VersionAuthz{InvokeScheduleRoles: []string{"role:worker"}}},
-			}, nil, nil
+			}, nil
 		},
 	}
 	broker := &testutil.FakeMessaging{}
@@ -196,5 +196,29 @@ func TestCronNextMSFallsBackOnBadExpression(t *testing.T) {
 	}
 	if buf.Len() == 0 {
 		t.Fatal("expected a warn log for bad cron expression")
+	}
+}
+
+// The scheduler looks at every schedule once per second. Only a tick is worth
+// a write.
+func TestTickWritesNothingWhileNothingIsDue(t *testing.T) {
+	now := time.UnixMilli(1_800_000_000_000)
+	reads := 0
+	store := &testutil.FakePersistence{
+		ListAllSchedulesFn: func(context.Context) ([]api.ScheduleRecord, error) {
+			return []api.ScheduleRecord{{Tenant: "acme", Namespace: "default", Name: "hourly", EverySeconds: 3600, Enabled: true}}, nil
+		},
+		GetScheduleStateFn: func(context.Context, string, string, string) (api.ScheduleState, error) {
+			reads++
+			return api.ScheduleState{NextTickMS: now.UnixMilli() + 1, TickSeq: 4}, nil
+		},
+		PutScheduleStateFn: func(context.Context, string, string, string, api.ScheduleState) error {
+			t.Error("an unchanged state was written")
+			return nil
+		},
+	}
+	s := &scheduler{store: store, broker: &testutil.FakeMessaging{}, nowFn: func() time.Time { return now }}
+	if err := s.tick(context.Background()); err != nil || reads != 1 {
+		t.Fatalf("err = %v, %d states read", err, reads)
 	}
 }

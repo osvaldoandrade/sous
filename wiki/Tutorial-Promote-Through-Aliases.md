@@ -58,7 +58,7 @@ The publish loop is identical to the one used for v1; the platform does not dist
 ./bin/cs fn draft upload --path reconcile reconcile
 ```
 
-The control plane responds with a new draft ID. Because the function bytes changed, the SHA-256 differs from v1, and the draft is recorded under a new content-addressed key in KVRocks. The audit stream records a `DraftUploaded` event with the SHA and size, which becomes useful when reconstructing what was published when.
+The control plane responds with a new draft ID. Because the function bytes changed, the SHA-256 differs from v1. The audit stream records a `DraftUploaded` event with the SHA and size, which becomes useful when reconstructing what was published when.
 
 Publish the draft as v2:
 
@@ -85,7 +85,7 @@ The convention this tutorial follows is to canary new versions on a separate ali
 ./bin/cs fn alias set --version 2 reconcile staging
 ```
 
-The control plane writes the alias pointer to KVRocks and emits an `AliasUpdated` audit event. The data block carries `namespace`, `function`, `alias`, and `version` — the same envelope shape that will record the eventual promotion to `prod`, which means a single audit query against the stream returns the full alias history without joining tables.
+The control plane writes the alias pointer to CefasDB and emits an `AliasUpdated` audit event. The data block carries `namespace`, `function`, `alias`, and `version` — the same envelope shape that will record the eventual promotion to `prod`, which means a single audit query against the stream returns the full alias history without joining tables.
 
 After this call the routing table for `reconcile` looks like:
 
@@ -154,7 +154,7 @@ With v2 validated on `staging`, the promotion is a single command:
 ./bin/cs fn alias set --version 2 reconcile prod
 ```
 
-The control plane rewrites the `prod` alias pointer to version 2, atomically with respect to in-flight resolves. Any request that arrives at the gateway after this write resolves to v2; any request that the gateway started resolving before this write completes against v1. There is no inconsistent middle state where some callers see v1 and others see v2 within the resolution of a single request — the alias pointer is a single KVRocks key, written transactionally.
+The control plane rewrites the `prod` alias pointer to version 2, atomically with respect to in-flight resolves. Any request that arrives at the gateway after this write resolves to v2; any request that the gateway started resolving before this write completes against v1. There is no inconsistent middle state where some callers see v1 and others see v2 within the resolution of a single request — the alias pointer is a single record, written in one step.
 
 A second `AliasUpdated` event lands in the ledgerDB stream. The data block is identical in shape to the one from step 3, but with `alias: "prod"` and `version: 2`. The two records together — step 3's `staging → 2` and step 6's `prod → 2` — are the full audit trail of this promotion. If the tenant's compliance regime later asks "when did v2 reach production traffic," the answer is the timestamp on the step-6 event.
 
@@ -208,7 +208,7 @@ The control plane rewrites the `prod` alias pointer back to version 1. The traff
 
 Two properties of the platform make this safe in ways that matter under pressure.
 
-The first is that v1's bundle, manifest, and role allowlist are still in KVRocks, byte-identical to what was running before the promotion. The reader is not reverting to an approximation of v1 — they are reverting to the exact bytes, with the exact runtime budget, the exact capability surface, and the exact role allowlist. There is no "what state was v1 in?" question to answer during an incident.
+The first is that v1's bundle, manifest, and role allowlist are still in CefasDB, byte-identical to what was running before the promotion. The reader is not reverting to an approximation of v1 — they are reverting to the exact bytes, with the exact runtime budget, the exact capability surface, and the exact role allowlist. There is no "what state was v1 in?" question to answer during an incident.
 
 The second is that rollback is the same operation as promotion. The reader does not need to recall a separate command, a separate flag, or a separate confirmation step. Pointing `prod` at the older version is mechanically identical to pointing it at the newer version, which means the muscle memory built during routine promotion is exactly the muscle memory needed during a rollback. Operators tend to drift away from infrequently used commands; building the platform's rollback on the same primitive as the routine path keeps the rollback path warm.
 
@@ -228,16 +228,16 @@ sequenceDiagram
   participant U as Reader
   participant CLI as cs CLI
   participant CTRL as cs-control
-  participant KV as KVRocks
+  participant KV as CefasDB
   participant LDG as ledgerDB stream
 
   U->>CLI: fn draft upload reconcile
   CLI->>CTRL: PUT draft
-  CTRL->>KV: write bundle bytes
+  CTRL->>KV: write draft
   CTRL->>LDG: DraftUploaded
   U->>CLI: fn publish reconcile (v2)
   CLI->>CTRL: POST publish
-  CTRL->>KV: write version record
+  CTRL->>KV: write bundle and SBOM, then version record
   CTRL->>LDG: FunctionPublished
   U->>CLI: fn alias set staging --version 2
   CLI->>CTRL: PUT alias
@@ -265,7 +265,7 @@ Some tenants never use `staging` and instead canary by routing a fraction of `pr
 
 ## What the reader has just internalised
 
-The promotion loop reduces to one primitive (`cs fn alias set`) used three times: once to canary, once to promote, optionally once to roll back. The atomicity comes from a single KVRocks write per alias change. The audit comes from a single `AliasUpdated` event per write. The safety comes from versions being immutable, so rollback is bit-exact rather than approximate.
+The promotion loop reduces to one primitive (`cs fn alias set`) used three times: once to canary, once to promote, optionally once to roll back. The atomicity comes from a single write per alias change. The audit comes from a single `AliasUpdated` event per write. The safety comes from versions being immutable, so rollback is bit-exact rather than approximate.
 
 This shape is the one the rest of the platform builds on. Scheduled invocations target an alias; Cadence WorkerBindings target an alias; codeQ subscriptions target an alias. Promoting any one of those workloads is the same sequence the reader just walked. Once the alias loop is muscle memory the rest of the platform's release surface is essentially the same loop in a different costume.
 

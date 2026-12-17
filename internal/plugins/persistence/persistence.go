@@ -1,15 +1,70 @@
+// Package persistence defines the state Sous keeps: functions and their
+// versions, activations, the data of functions, and the platform's own
+// configuration and coordination records.
 package persistence
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/osvaldoandrade/sous/internal/api"
+	cserrors "github.com/osvaldoandrade/sous/internal/errors"
+	"github.com/osvaldoandrade/sous/internal/idempotency"
 )
 
-// Provider defines persistence extension points consumed by services.
+// ErrNotFound and ErrExists are the causes of the errors that say a record is
+// missing or already there.
+var (
+	ErrNotFound = errors.New("no such record")
+	ErrExists   = errors.New("the record exists")
+)
+
+// NotFound is the error for a record that does not exist or has expired.
+func NotFound(what string) error {
+	return cserrors.Wrap(cserrors.CSValidationFailed, what+" not found", ErrNotFound)
+}
+
+// Publication is everything a publish makes durable.
+type Publication struct {
+	Tenant    string
+	Namespace string
+	Function  string
+	DraftID   string
+	// Version carries the number that ReserveVersion gave the draft.
+	Version api.VersionRecord
+	Bundle  []byte
+	SBOM    []byte
+	// Alias, if set, points to the version once it is published.
+	Alias string
+}
+
+// InvocationOutput is what an invocation leaves behind besides the final state
+// of its activation.
+type InvocationOutput struct {
+	Tenant string
+	// Recorded is false for an activation that sampling kept no record of.
+	// Only its result is stored, for the caller that waits for it.
+	Recorded bool
+	Logs     []string
+	Result   api.InvocationResult
+}
+
+// LogPage is a part of an activation's log.
+type LogPage struct {
+	Lines []string
+	// Next is the offset of the line after the page.
+	Next int64
+	// Truncated says that the log reached the size limit and was cut.
+	Truncated bool
+}
+
+// Provider is the storage behind every Sous service. All services of an
+// installation share it, so each method is safe under concurrent use by
+// several processes.
 type Provider interface {
 	Close() error
+	// Ping reports whether the storage can serve this installation now.
 	Ping(ctx context.Context) error
 
 	CreateFunction(ctx context.Context, rec api.FunctionRecord) error
@@ -20,49 +75,48 @@ type Provider interface {
 	GetDraft(ctx context.Context, tenant, namespace, function, draftID string) (api.DraftRecord, error)
 	MarkDraftConsumed(ctx context.Context, tenant, namespace, function, draftID string, ttl time.Duration) error
 
-	PublishVersion(ctx context.Context, tenant, namespace, function string, versionMeta api.VersionRecord, bundle []byte, alias string) (int64, error)
-	GetVersion(ctx context.Context, tenant, namespace, function string, version int64) (api.VersionRecord, []byte, error)
+	// ReserveVersion gives a draft the version number it will be published
+	// under. Repeating it returns the same number, so a publish that was
+	// interrupted resumes instead of creating a second version.
+	ReserveVersion(ctx context.Context, tenant, namespace, function, draftID string) (int64, error)
+	// PublishVersion makes a version exist and then moves the alias. The
+	// version appears with its bundle and SBOM complete, or not at all, and
+	// never changes. Repeating the same publication succeeds.
+	PublishVersion(ctx context.Context, p Publication) error
+	GetVersion(ctx context.Context, tenant, namespace, function string, version int64) (api.VersionRecord, error)
+	// GetBundle returns the bundle with this SHA-256, as recorded in the
+	// version.
+	GetBundle(ctx context.Context, tenant, namespace, function, sha256 string) ([]byte, error)
 	GetLatestVersion(ctx context.Context, tenant, namespace, function string) (api.VersionRecord, error)
-	// PutSBOM stores the CycloneDX SBOM bytes generated at publish time
-	// for a version. GetSBOM returns CS_VALIDATION_FAILED with "sbom
-	// not found" when no SBOM has been persisted, which cs-control
-	// surfaces as HTTP 404. See E5.03 (#15) for the contract.
-	PutSBOM(ctx context.Context, tenant, namespace, function string, version int64, sbom []byte) error
 	GetSBOM(ctx context.Context, tenant, namespace, function string, version int64) ([]byte, error)
 	SetAlias(ctx context.Context, tenant, namespace, function, alias string, version int64) error
 	GetAlias(ctx context.Context, tenant, namespace, function, alias string) (api.AliasRecord, error)
 	ListAliases(ctx context.Context, tenant, namespace, function string) ([]api.AliasRecord, error)
 	ResolveVersion(ctx context.Context, tenant, namespace, function, alias string, version int64) (int64, error)
 
-	PutActivationRunning(ctx context.Context, rec api.ActivationRecord, ttl time.Duration) error
-	CompleteActivationCAS(ctx context.Context, rec api.ActivationRecord, ttl time.Duration) (bool, error)
+	// StartActivation records that an activation runs. It returns false when
+	// the activation already reached its final state, which happens when the
+	// queue delivers an invocation twice.
+	StartActivation(ctx context.Context, rec api.ActivationRecord, ttl time.Duration) (bool, error)
+	// CompleteActivation records the final state. It returns false when the
+	// activation is not running, so only one execution can complete it.
+	CompleteActivation(ctx context.Context, rec api.ActivationRecord, ttl time.Duration) (bool, error)
+	// GetActivation fails with CS_ACTIVATION_TTL_EXPIRED for a while after a
+	// finished activation expired, and as not found otherwise.
 	GetActivation(ctx context.Context, tenant, activationID string) (api.ActivationRecord, error)
 	IsActivationTerminal(ctx context.Context, tenant, activationID string) (bool, api.ActivationRecord, error)
-	SaveResultByRequestID(ctx context.Context, tenant, requestID string, result api.InvocationResult, ttl time.Duration) error
+	// SaveInvocationOutput stores the logs and the result of an invocation.
+	// The result becomes readable last.
+	SaveInvocationOutput(ctx context.Context, out InvocationOutput, ttl time.Duration) error
 	GetResultByRequestID(ctx context.Context, tenant, requestID string) (api.InvocationResult, error)
-
-	AppendLogChunk(ctx context.Context, tenant, activationID string, chunk int64, payload []byte, ttl time.Duration) error
-	ListLogChunks(ctx context.Context, tenant, activationID string, offset, limit int64) ([]string, int64, error)
-	// LogTruncated reports whether the persistence layer hit the configured
-	// per-activation log byte cap during writes. cs-control consults it on
-	// read to surface the X-CS-Truncated: logs response header.
-	LogTruncated(ctx context.Context, tenant, activationID string) (bool, error)
-
-	// AppendActivationChild records a parent->child activation edge so the
-	// control plane can materialize an agent decision tree without scanning
-	// all activations. childID is appended to the parent's children index;
-	// callers should pass the activation TTL so the index expires alongside
-	// the activation record. See docs/14-observability.md.
+	ListLogs(ctx context.Context, tenant, activationID string, offset, limit int64) (LogPage, error)
+	// AppendActivationChild links an activation to the one that triggered
+	// it. GetActivationChildren lists the children, oldest first.
 	AppendActivationChild(ctx context.Context, tenant, parentID, childID string, ttl time.Duration) error
-	// GetActivationChildren returns the child activation IDs (oldest-first)
-	// previously recorded under parentID. A missing index yields a nil slice
-	// with no error so callers can treat "no children" and "expired" alike.
 	GetActivationChildren(ctx context.Context, tenant, parentID string) ([]string, error)
 
 	PutSchedule(ctx context.Context, rec api.ScheduleRecord) error
-	ListSchedules(ctx context.Context, tenant, namespace string) ([]api.ScheduleRecord, error)
 	ListAllSchedules(ctx context.Context) ([]api.ScheduleRecord, error)
-	GetSchedule(ctx context.Context, tenant, namespace, name string) (api.ScheduleRecord, error)
 	DeleteSchedule(ctx context.Context, tenant, namespace, name string) error
 	GetScheduleState(ctx context.Context, tenant, namespace, name string) (api.ScheduleState, error)
 	PutScheduleState(ctx context.Context, tenant, namespace, name string, state api.ScheduleState) error
@@ -71,9 +125,7 @@ type Provider interface {
 	ClearScheduleInflight(ctx context.Context, tenant, namespace, name string) error
 
 	PutWorkerBinding(ctx context.Context, rec api.WorkerBinding) error
-	ListWorkerBindings(ctx context.Context, tenant, namespace string) ([]api.WorkerBinding, error)
 	ListAllWorkerBindings(ctx context.Context) ([]api.WorkerBinding, error)
-	GetWorkerBinding(ctx context.Context, tenant, namespace, name string) (api.WorkerBinding, error)
 	DeleteWorkerBinding(ctx context.Context, tenant, namespace, name string) error
 
 	PutSubscriptionBinding(ctx context.Context, rec api.SubscriptionBinding) error
@@ -82,28 +134,26 @@ type Provider interface {
 	ListAllSubscriptionBindings(ctx context.Context) ([]api.SubscriptionBinding, error)
 	DeleteSubscriptionBinding(ctx context.Context, tenant, namespace, name string) error
 
-	PutCadenceTaskMapping(ctx context.Context, tenant, namespace, taskTokenHash, activationID string, ttl time.Duration) error
-	GetCadenceTaskMapping(ctx context.Context, tenant, namespace, taskTokenHash string) (string, error)
-	DeleteCadenceTaskMapping(ctx context.Context, tenant, namespace, taskTokenHash string) error
+	// The data of functions (cs.kv). Each tenant has its own key space. A
+	// missing key reads as "".
+	KVGet(ctx context.Context, tenant, key string) (string, error)
+	KVSet(ctx context.Context, tenant, key, value string, ttl time.Duration) error
+	KVDel(ctx context.Context, tenant, key string) error
 
-	// Generic key-value access used by runtime host APIs.
-	KVGet(ctx context.Context, key string) (string, error)
-	KVSet(ctx context.Context, key, value string, ttl time.Duration) error
-	KVDel(ctx context.Context, key string) error
-
-	// Lease API used by scheduler leader election.
-	TryAcquireLease(ctx context.Context, key, value string, ttl time.Duration) (bool, error)
-	GetLeaseValue(ctx context.Context, key string) (string, error)
-	ExtendLease(ctx context.Context, key string, ttl time.Duration) error
-
-	// Per-tenant egress allowlist (roadmap E6.02). The runtime calls
-	// GetEgressPolicy once per activation and compiles the result into
-	// an internal/runtime/egress.Matcher; cs-control writes the policy
-	// via PutEgressPolicy from the
-	// PUT /v1/tenants/{tenant}/egress-policy handler. Missing keys
-	// surface as CS_VALIDATION_FAILED "egress policy not found" so the
-	// invoker can distinguish "no policy" (deny-by-default fallthrough)
-	// from a transient KV failure.
 	GetEgressPolicy(ctx context.Context, tenant string) (api.EgressPolicy, error)
 	PutEgressPolicy(ctx context.Context, tenant string, policy api.EgressPolicy) error
+	GetSigningKey(ctx context.Context, tenant string) (api.TenantSigningKey, error)
+	PutSigningKey(ctx context.Context, tenant string, key api.TenantSigningKey) error
+
+	// AppendAuditEvent adds an event to a tenant's audit history.
+	// ListAuditEvents returns the newest ones, newest first.
+	AppendAuditEvent(ctx context.Context, tenant, eventID string, at time.Time, event []byte, ttl time.Duration) error
+	ListAuditEvents(ctx context.Context, tenant string, limit int) ([][]byte, error)
+
+	// AcquireLease takes the named lease for holder, or renews it if holder
+	// has it. It returns false while somebody else holds it.
+	AcquireLease(ctx context.Context, name, holder string, ttl time.Duration) (bool, error)
+
+	// Idempotency holds the answers to requests with an Idempotency-Key.
+	Idempotency() idempotency.Store
 }

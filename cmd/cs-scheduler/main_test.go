@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"sync/atomic"
@@ -112,7 +113,7 @@ func TestTickPublishesAndPersistsState(t *testing.T) {
 		},
 		GetScheduleInflightFn: func(context.Context, string, string, string) (string, error) { return "", nil },
 		ResolveVersionFn:      func(context.Context, string, string, string, string, int64) (int64, error) { return 2, nil },
-		GetVersionFn: func(context.Context, string, string, string, int64) (api.VersionRecord, []byte, error) {
+		GetVersionFn: func(context.Context, string, string, string, int64) (api.VersionRecord, error) {
 			return api.VersionRecord{
 				Config: api.VersionConfig{
 					TimeoutMS: 100,
@@ -120,7 +121,7 @@ func TestTickPublishesAndPersistsState(t *testing.T) {
 						InvokeScheduleRoles: []string{"role:worker"},
 					},
 				},
-			}, nil, nil
+			}, nil
 		},
 		SetScheduleInflightFn: func(context.Context, string, string, string, string, time.Duration) error {
 			inflightSet = true
@@ -183,50 +184,42 @@ func TestServeHTTPReturnsWhenPortInUse(t *testing.T) {
 	s.serveHTTP()
 }
 
-func TestLeaderLoopAcquireAndExtend(t *testing.T) {
+// The scheduler asks for the lease under one name of its own, and leads only
+// while it gets it.
+func TestLeaderLoopFollowsTheLease(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-
-	var leaseValue string
-	var attempts int
-	var extended bool
-
-	store := &testutil.FakePersistence{
-		TryAcquireLeaseFn: func(ctx context.Context, key, value string, ttl time.Duration) (bool, error) {
-			_ = ctx
-			_ = key
-			_ = ttl
-			leaseValue = value
-			attempts++
-			if attempts == 1 {
-				return true, nil
+	s := &scheduler{}
+	holders := map[string]bool{}
+	var led []bool
+	answers := []struct {
+		held bool
+		err  error
+	}{{true, nil}, {false, nil}, {true, nil}, {true, errors.New("storage down")}}
+	s.store = &testutil.FakePersistence{
+		AcquireLeaseFn: func(ctx context.Context, name, holder string, ttl time.Duration) (bool, error) {
+			if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > 2*time.Second {
+				t.Error("a renewal may outlast the lease")
 			}
-			if attempts == 2 {
+			if name != "cs-scheduler" || ttl != 5*time.Second {
+				t.Errorf("lease %q for %v", name, ttl)
+			}
+			holders[holder] = true
+			led = append(led, s.isLeader.Load())
+			if len(led) > len(answers) {
+				cancel()
 				return false, nil
 			}
-			return false, context.Canceled
-		},
-		GetLeaseValueFn: func(context.Context, string) (string, error) {
-			return leaseValue, nil
-		},
-		ExtendLeaseFn: func(context.Context, string, time.Duration) error {
-			extended = true
-			cancel()
-			return nil
+			answer := answers[len(led)-1]
+			return answer.held, answer.err
 		},
 	}
-
-	s := &scheduler{store: store}
 	s.leaderLoop(ctx)
-
-	if attempts < 2 {
-		t.Fatalf("expected at least two lease attempts, got %d", attempts)
+	if got := fmt.Sprint(led); got != "[false true false true false]" {
+		t.Fatalf("the scheduler led %s", got)
 	}
-	if !extended {
-		t.Fatal("expected lease extension path")
-	}
-	if !s.isLeader.Load() {
-		t.Fatal("expected scheduler to remain leader")
+	if len(holders) != 1 {
+		t.Fatalf("the scheduler used %d names", len(holders))
 	}
 }
 

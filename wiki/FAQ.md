@@ -190,7 +190,7 @@ Yes. The integration points are pluggable drivers, configured under the
 defaults are documented in `config.example.yaml` and in
 [Operators: Configuration Reference](Operators-Configuration-Reference):
 `plugins.authn.driver` defaults to `tikti`,
-`plugins.persistence.driver` defaults to `kvrocks`, and
+`plugins.persistence.driver` defaults to `cefasdb`, and
 `plugins.messaging.driver` defaults to `codeq` (the project's task
 queue). Each driver implements a small interface;
 alternative implementations can be wired in by registering a new driver
@@ -217,11 +217,11 @@ semantic one. The contract documents are listed under
 ## Is there a managed offering?
 
 No. Sous is self-hosted. The repository ships everything required to run
-the platform — Helm charts under `deploy/` for Kubernetes, a local stack
-(`make stack-up` for Tikti and codeQ, `docker-compose.yml` for KVRocks),
-and the CLI for both local development and remote operation. Operators
-are responsible for provisioning KVRocks, codeQ, Tikti, and a Cadence
-service if Cadence workflows are in scope.
+the platform — a Helm chart under `deploy/` for Kubernetes, a local stack
+of Tikti, CefasDB and codeQ (`make stack-up`), and the CLI for both
+local development and remote operation. Operators are responsible for
+provisioning CefasDB, codeQ, Tikti, and a Cadence service if Cadence
+workflows are in scope.
 
 The absence of a managed offering is intentional. The platform is
 positioned for organizations that want their function-execution layer
@@ -229,8 +229,8 @@ under their own control plane, frequently because the functions interact
 with internal systems that should not be exposed to a SaaS provider. The
 deployment guides under
 [Operators: Deployment Kubernetes](Operators-Deployment-Kubernetes) and
-[Operators: Deployment Docker Compose](Operators-Deployment-Docker-Compose)
-cover the supported topologies, and
+[Operators: Local Stack](Operators-Deployment-Docker-Compose)
+cover production and local development, and
 [Operators: Capacity and Limits](Operators-Capacity-and-Limits)
 documents the sizing knobs.
 
@@ -266,9 +266,9 @@ for that path.
 Idempotency is the user function's responsibility. The platform provides
 a stable activation ID per attempt and a request ID that is constant
 across attempts so that downstream systems can deduplicate. The
-capability model gives functions the primitives they need — conditional
-KV writes, ledgerDB-keyed appends — to be safely
-retried. See
+function can keep markers in `cs.kv` to recognize work it has already
+done; a check followed by a write is not atomic, so overlapping attempts
+need a downstream system that refuses duplicates. See
 [Operators: Capacity and Limits](Operators-Capacity-and-Limits) for the
 configurable retry bounds and
 [Operators: Runbooks](Operators-Runbooks) for how to drain a poisoned
@@ -315,12 +315,12 @@ every change; a behavior that differs between local and cluster is
 treated as a bug.
 
 The deliberate parity has two corollaries. The first is that local
-development does not need a Docker stack to test basic behavior — a
+development does not need a running stack to test basic behavior — a
 single CLI command suffices. The second is that anything a function can
 do in the cluster, it can do locally if the operator wires up the right
-back-ends. `make stack-up` and the `docker-compose.yml` at the repository
-root bring up Tikti, codeQ and KVRocks for tests that exercise identity,
-messaging and persistence without spinning up a full cluster.
+back-ends. `make stack-up` brings up Tikti, CefasDB and codeQ for tests
+that exercise identity, persistence and messaging without spinning up a
+full cluster.
 
 The boundary of the parity guarantee is the runtime contract itself:
 handler shape, capability surface, error codes, and host APIs. It does

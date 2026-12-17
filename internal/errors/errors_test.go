@@ -26,7 +26,7 @@ func TestStatusCodeMappings(t *testing.T) {
 		{CSTenantInflightLim, 429},
 		{CSIdempotencyConflict, 409},
 		{CSActivationTTLExpired, 410},
-		{CSKVUnavailable, 503},
+		{CSStorageUnavailable, 503},
 		{CSCodeQTimeout, 504},
 		{CSRuntimeException, 500},
 		{CSRuntimeUnsupported, 400},

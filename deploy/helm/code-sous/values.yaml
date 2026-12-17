@@ -26,6 +26,12 @@ codeqCredentialSecret:
   name: cs-codeq
   key: credential
 
+# Secret with the Tikti API key that opens this installation's tables in
+# CefasDB. The services read it as CS_CEFASDB_CREDENTIAL.
+cefasdbCredentialSecret:
+  name: cs-cefasdb
+  key: credential
+
 config: |
   cluster_name: cs-prod-1
   environment: prod
@@ -38,24 +44,21 @@ config: |
         issuer_url: https://tikti.example.com
         audience: sous
     persistence:
-      driver: kvrocks
-      kvrocks:
-        addr: kvrocks:6666
-        auth:
-          mode: none
-          password: ""
+      driver: cefasdb
+      cefasdb:
+        # The gRPC listener of a CefasDB that trusts the Tikti above. The
+        # credential comes from the Secret named in cefasdbCredentialSecret.
+        addr: cefasdb.default.svc.cluster.local:9090
+        table_prefix: sous
+        tls:
+          enabled: true
+          ca_file: ""
     messaging:
       driver: codeq
       codeq:
         # Must trust the Tikti above and set allowProducerAsWorker.
         base_url: "http://codeq.default.svc.cluster.local:80"
         # The credential comes from the Secret named in codeqCredentialSecret.
-  # Legacy compatibility fields (optional during migration window).
-  kvrocks:
-    addr: kvrocks:6666
-    auth:
-      mode: none
-      password: ""
   cs_control:
     http:
       addr: :8080

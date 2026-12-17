@@ -1,0 +1,363 @@
+package cefasdb
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/osvaldoandrade/sous/internal/api"
+	"github.com/osvaldoandrade/sous/internal/config"
+	cserrors "github.com/osvaldoandrade/sous/internal/errors"
+	"github.com/osvaldoandrade/sous/internal/plugins/persistence"
+	"github.com/osvaldoandrade/sous/internal/testutil/cefastest"
+)
+
+func openStore(t *testing.T, cfg config.Config) *Store {
+	t.Helper()
+	s, err := Open(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	return s
+}
+
+func TestStore(t *testing.T) {
+	server := cefastest.Start(t)
+	runSuite(t, func(t *testing.T) *Store { return openStore(t, server.Config()) })
+}
+
+func TestLargestOutput(t *testing.T) { testLargestOutput(t, cefastest.Start(t).Config()) }
+
+// The services of a new installation start together, and each may be the one
+// that creates the tables.
+func TestTablesAreCreatedOnceByConcurrentServices(t *testing.T) {
+	server := cefastest.Start(t)
+	a, b := openStore(t, server.Config()), openStore(t, server.Config())
+	race(t, 16, a, b, func(s *Store, _ int) (bool, error) { return true, s.Ping(context.Background()) })
+	if n := server.Calls("CreateTable"); n < 3 || n > 6 {
+		t.Fatalf("%d tables were requested by two services", n)
+	}
+	if n := server.Calls("DescribeTable"); n > 12 {
+		t.Fatalf("%d descriptions were requested, want them cached", n)
+	}
+}
+
+func TestForeignTableIsRefused(t *testing.T) {
+	server := cefastest.Start(t)
+	s := openStore(t, server.Config())
+	if err := s.db.ensureTable(context.Background(), "sous_kv"); err != nil {
+		t.Fatal(err)
+	}
+	other := openStore(t, server.Config())
+	server.SetTTLAttribute("sous_kv", "expires")
+	if err := other.Ping(context.Background()); codeOf(err) != cserrors.CSStorageUnavailable || !strings.Contains(err.Error(), "sous_kv was not created by Sous") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+// Every write whose answer gets lost has happened. Repeating it must not turn
+// a success into a failure, nor do the work twice.
+func TestLostAnswersAreResolved(t *testing.T) {
+	ctx := context.Background()
+	for name, step := range map[string]func(s *Store, tenant string) error{
+		"create a function": func(s *Store, tenant string) error {
+			return s.CreateFunction(ctx, api.FunctionRecord{Tenant: tenant, Namespace: "default", Name: "pay"})
+		},
+		"delete a function": func(s *Store, tenant string) error {
+			return s.SoftDeleteFunction(ctx, tenant, "default", "existing", 1)
+		},
+		"reserve a version": func(s *Store, tenant string) error {
+			n, err := s.ReserveVersion(ctx, tenant, "default", "pay", "d1")
+			if err == nil && n != 1 {
+				return fmt.Errorf("version %d was reserved, want 1", n)
+			}
+			return err
+		},
+		"publish": func(s *Store, tenant string) error {
+			return s.PublishVersion(ctx, publication(tenant, "d1", 1, []byte("code"), "prod"))
+		},
+		"start an activation": func(s *Store, tenant string) error {
+			return wantTrue(s.StartActivation(ctx, running(tenant, "a1"), time.Hour))
+		},
+		"complete an activation": func(s *Store, tenant string) error {
+			rec := running(tenant, "existing")
+			rec.Status = "success"
+			return wantTrue(s.CompleteActivation(ctx, rec, time.Hour))
+		},
+		"take a lease": func(s *Store, tenant string) error {
+			return wantTrue(s.AcquireLease(ctx, tenant, "me", time.Minute))
+		},
+		"reserve an idempotency key": func(s *Store, tenant string) error {
+			got, err := s.Idempotency().Reserve(ctx, tenant, "act", "body", time.Hour)
+			return wantTrue(got.Created, err)
+		},
+		"save an output": func(s *Store, tenant string) error {
+			out := persistence.InvocationOutput{Tenant: tenant, Recorded: true, Logs: []string{"x"}, Result: api.InvocationResult{ActivationID: "existing", RequestID: "r"}}
+			return s.SaveInvocationOutput(ctx, out, time.Hour)
+		},
+		"delete a key": func(s *Store, tenant string) error { return s.KVDel(ctx, tenant, "k") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			server := cefastest.Start(t)
+			s, tenant := openStore(t, server.Config()), newTenant()
+			check(t, s.CreateFunction(ctx, api.FunctionRecord{Tenant: tenant, Namespace: "default", Name: "existing"}))
+			check(t, wantTrue(s.StartActivation(ctx, running(tenant, "existing"), time.Hour)))
+			// Every other write loses its answer.
+			var writes atomic.Int64
+			server.Inject(func(method string) cefastest.Fault {
+				if (method == "PutItem" || method == "BatchWriteItem") && writes.Add(1)%2 == 1 {
+					return cefastest.LoseAnswer
+				}
+				return cefastest.None
+			})
+			check(t, step(s, tenant))
+			if writes.Load() < 2 {
+				t.Fatal("no answer was lost")
+			}
+		})
+	}
+}
+
+// An attempt that went unanswered may also have done nothing. What another
+// process holds must then not be taken for the result of the repeated write.
+func TestRefusalAfterAnUnansweredAttempt(t *testing.T) {
+	ctx := context.Background()
+	server := cefastest.Start(t)
+	s := openStore(t, server.Config())
+	check(t, wantTrue(s.AcquireLease(ctx, "l", "other", time.Minute)))
+	var first atomic.Bool
+	server.Inject(func(method string) cefastest.Fault {
+		if method == "PutItem" && first.CompareAndSwap(false, true) {
+			return cefastest.Refuse
+		}
+		return cefastest.None
+	})
+	if held := must(s.AcquireLease(ctx, "l", "me", time.Minute)); held || !first.Load() {
+		t.Fatalf("held = %v, an attempt went unanswered = %v", held, first.Load())
+	}
+}
+
+// Only a condition that does not hold means "somebody else was first".
+func TestMisroutedWriteIsAnError(t *testing.T) {
+	ctx := context.Background()
+	server := cefastest.Start(t)
+	s := openStore(t, server.Config())
+	check(t, s.Ping(ctx))
+	server.Inject(func(string) cefastest.Fault { return cefastest.Misroute })
+	if started, err := s.StartActivation(ctx, running("acme", "a1"), time.Hour); started || codeOf(err) != cserrors.CSStorageWriteFailed {
+		t.Fatalf("started = %v, err = %v", started, err)
+	}
+}
+
+func wantTrue(ok bool, err error) error {
+	if err == nil && !ok {
+		return errors.New("the call reported false")
+	}
+	return err
+}
+
+// A process that publishes can stop after any of its writes. Whatever it left
+// behind, a reader sees no version or a complete one, and repeating the publish
+// finishes it.
+func TestPublishInterruptedAtEveryWrite(t *testing.T) {
+	ctx := context.Background()
+	bundle := make([]byte, 2*chunkBytes+1)
+	for stop := int64(0); ; stop++ {
+		server := cefastest.Start(t)
+		s, tenant := openStore(t, server.Config()), newTenant()
+		check(t, s.Ping(ctx))
+		publish := func() (int64, error) {
+			n, err := s.ReserveVersion(ctx, tenant, "default", "pay", "d1")
+			if err != nil {
+				return 0, err
+			}
+			return n, s.PublishVersion(ctx, publication(tenant, "d1", n, bundle, "prod"))
+		}
+		var writes atomic.Int64
+		server.Inject(func(method string) cefastest.Fault {
+			if method == "PutItem" && writes.Add(1) > stop {
+				return cefastest.Refuse
+			}
+			return cefastest.None
+		})
+		_, failure := publish()
+		server.Inject(nil)
+
+		latest, err := s.GetLatestVersion(ctx, tenant, "default", "pay")
+		if err == nil {
+			if got := must(s.GetBundle(ctx, tenant, "default", "pay", latest.SHA256)); len(got) != len(bundle) {
+				t.Fatalf("after %d writes the version has a bundle of %d bytes", stop, len(got))
+			}
+			must(s.GetSBOM(ctx, tenant, "default", "pay", latest.Version))
+		} else {
+			wantNotFound(t, err)
+			_, err := s.GetAlias(ctx, tenant, "default", "pay", "prod")
+			wantNotFound(t, err)
+		}
+
+		// Stopped between taking a number and binding it to the draft, the
+		// number is lost. At any other point the publish keeps it.
+		want := int64(1)
+		if stop == 1 {
+			want = 2
+		}
+		n, err := publish()
+		if err != nil || n != want {
+			t.Fatalf("repeated after %d writes: version %d, err = %v, want version %d", stop, n, err, want)
+		}
+		if v := must(s.ResolveVersion(ctx, tenant, "default", "pay", "prod", 0)); v != want {
+			t.Fatalf("repeated after %d writes: prod = %d", stop, v)
+		}
+		if failure == nil {
+			// Sequence, publication, 3 bundle rows, SBOM, version, latest, alias.
+			if stop != 9 {
+				t.Fatalf("a publish took %d writes, want 9", stop)
+			}
+			return
+		}
+		if codeOf(failure) != cserrors.CSStorageUnavailable {
+			t.Fatalf("failure after %d writes = %v", stop, failure)
+		}
+	}
+}
+
+func TestOutagesAreRetriedAndThenReported(t *testing.T) {
+	ctx := context.Background()
+	server := cefastest.Start(t)
+	s := openStore(t, server.Config())
+	check(t, s.Ping(ctx))
+	var left atomic.Int64
+	server.Inject(func(string) cefastest.Fault {
+		if left.Add(-1) >= 0 {
+			return cefastest.Refuse
+		}
+		return cefastest.None
+	})
+	left.Store(callAttempts - 1)
+	check(t, s.KVSet(ctx, "acme", "k", "v", 0))
+	left.Store(callAttempts - 1)
+	if got := must(s.ListAliases(ctx, "acme", "default", "pay")); len(got) != 0 {
+		t.Fatalf("aliases = %v", got)
+	}
+	left.Store(1 << 30)
+	for what, err := range map[string]error{
+		"read": errorOf(s.KVGet(ctx, "acme", "k")), "write": s.KVSet(ctx, "acme", "k", "v", 0),
+		"list": errorOf(s.ListAllSchedules(ctx)), "delete": s.KVDel(ctx, "acme", "k"), "ping": s.Ping(ctx),
+	} {
+		if codeOf(err) != cserrors.CSStorageUnavailable {
+			t.Errorf("%s during an outage: err = %v", what, err)
+		}
+	}
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	start := time.Now()
+	if err := s.KVSet(canceled, "acme", "k", "v", 0); codeOf(err) != cserrors.CSStorageUnavailable || time.Since(start) > time.Second {
+		t.Fatalf("a canceled call took %v and returned %v", time.Since(start), err)
+	}
+}
+
+func TestRefusedCredential(t *testing.T) {
+	server := cefastest.Start(t)
+	server.RejectTokens(true)
+	s := openStore(t, server.Config())
+	err := s.Ping(context.Background())
+	if codeOf(err) != cserrors.CSStorageUnavailable || !strings.Contains(err.Error(), "refused the credential") {
+		t.Fatalf("err = %v", err)
+	}
+	// Tikti limits how often a key is used, so a fresh token that is refused
+	// is not replaced.
+	if n := server.TokenRequests(); n != 1 {
+		t.Fatalf("%d tokens were requested, want 1", n)
+	}
+	// CefasDB accepts the installation again, for example after its Tikti
+	// configuration was fixed.
+	server.RejectTokens(false)
+	check(t, s.Ping(context.Background()))
+}
+
+// A row that cannot be decoded does not hide the others.
+func TestUnreadableRecordIsSkippedInLists(t *testing.T) {
+	ctx := context.Background()
+	s := openStore(t, cefastest.Start(t).Config())
+	check(t, s.PutSchedule(ctx, api.ScheduleRecord{Tenant: "acme", Namespace: "default", Name: "good"}))
+	must(s.db.put(ctx, row{key: schedules.row("acme", "default", "bad"), doc: []byte("{")}, condition{}))
+	if got := must(s.ListAllSchedules(ctx)); len(got) != 1 || got[0].Name != "good" {
+		t.Fatalf("schedules = %+v", got)
+	}
+}
+
+func TestMissingChunkIsNoticed(t *testing.T) {
+	ctx := context.Background()
+	s := openStore(t, cefastest.Start(t).Config())
+	check(t, s.PublishVersion(ctx, publication("acme", "d1", 1, make([]byte, 2*chunkBytes), "")))
+	sha := must(s.GetVersion(ctx, "acme", "default", "pay", 1)).SHA256
+	check(t, s.db.remove(ctx, functionPartition("acme", "default", "pay").row(bundleRow, sha, number(1))))
+	if _, err := s.GetBundle(ctx, "acme", "default", "pay", sha); codeOf(err) != cserrors.CSStorageReadFailed || !strings.Contains(err.Error(), "1 of 2 parts") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+// Different identities never share a key, whatever characters they hold, and a
+// key is always printable ASCII that starts with its partition.
+func TestSortKeysNeverMeet(t *testing.T) {
+	parts := []string{"", "a", "b", "/", "|", "%", "%2F", "a/b", "a|b", "\x00", "\xff", "é", " "}
+	seen := map[string]string{}
+	for _, x := range parts {
+		for _, y := range parts {
+			for shape, key := range map[string]rowKey{
+				"function":  functionPartition("tenant", x, y).row(functionRow),
+				"alias":     functionPartition("tenant", x, "f").row(aliasRow, y),
+				"namespace": functionPartition(x, y, "f").row(functionRow),
+				"kv":        kvKey(x, y),
+			} {
+				identity := fmt.Sprintf("%s of %q and %q", shape, x, y)
+				full := tableNames[key.table] + " " + key.sort
+				if other, ok := seen[full]; ok {
+					t.Fatalf("%s and %s share the key %q", identity, other, full)
+				}
+				seen[full] = identity
+				if !strings.HasPrefix(key.sort, key.name+separator) {
+					t.Fatalf("the sort key %q does not start with its partition %q", key.sort, key.name)
+				}
+				if strings.ContainsFunc(key.sort, func(r rune) bool { return r <= ' ' || r >= 0x7f }) {
+					t.Fatalf("the sort key %q is not printable ASCII", key.sort)
+				}
+			}
+		}
+	}
+}
+
+func TestOpenValidatesTheConfiguration(t *testing.T) {
+	valid := cefastest.Start(t).Config()
+	for name, tc := range map[string]struct {
+		change func(*config.Config)
+		want   string
+	}{
+		"address":         {func(c *config.Config) { c.Plugins.Persistence.CefasDB.Addr = " " }, "addr is required"},
+		"token endpoint":  {func(c *config.Config) { c.Plugins.Persistence.CefasDB.TokenURL = "" }, "token_url is required"},
+		"credential":      {func(c *config.Config) { c.Plugins.Persistence.CefasDB.Credential = "" }, "credential"},
+		"credential file": {func(c *config.Config) { c.Plugins.Persistence.CefasDB.CredentialFile = "/none" }, "not both"},
+		"table prefix":    {func(c *config.Config) { c.Plugins.Persistence.CefasDB.TablePrefix = "a:b" }, "table_prefix"},
+		"result limit":    {func(c *config.Config) { c.CSInvokerPool.Limits.MaxResultBytes = maxResultLimit + 1 }, "max_result_bytes"},
+		"log limit":       {func(c *config.Config) { c.CSInvokerPool.Limits.MaxLogBytes = maxLogLimit + 1 }, "max_log_bytes"},
+		"CA without TLS":  {func(c *config.Config) { c.Plugins.Persistence.CefasDB.TLS.CAFile = "/none" }, "tls.enabled"},
+		"missing CA": {func(c *config.Config) {
+			c.Plugins.Persistence.CefasDB.TLS.Enabled = true
+			c.Plugins.Persistence.CefasDB.TLS.CAFile = "/none"
+		}, "ca_file"},
+	} {
+		cfg := valid
+		tc.change(&cfg)
+		if s, err := NewFromConfig(cfg); err == nil || s != nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: err = %v, want %q", name, err, tc.want)
+		}
+	}
+	s, err := NewFromConfig(valid)
+	check(t, err)
+	check(t, s.Close())
+}

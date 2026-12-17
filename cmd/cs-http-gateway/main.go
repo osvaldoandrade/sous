@@ -56,7 +56,7 @@ func main() {
 	}
 	defer broker.Close()
 
-	s := &server{cfg: cfg, store: store, broker: broker, idemStore: idempotency.NewMemoryStore(nil)}
+	s := &server{cfg: cfg, store: store, broker: broker, idemStore: store.Idempotency()}
 	if err := s.serve(); err != nil {
 		panic(err)
 	}
@@ -126,7 +126,7 @@ func (s *server) invokeHTTP(w http.ResponseWriter, r *http.Request) {
 		cserrors.WriteHTTP(w, err, requestID(r))
 		return
 	}
-	meta, _, err := s.store.GetVersion(r.Context(), tenant, namespace, function, resolvedVersion)
+	meta, err := s.store.GetVersion(r.Context(), tenant, namespace, function, resolvedVersion)
 	if err != nil {
 		cserrors.WriteHTTP(w, err, requestID(r))
 		return

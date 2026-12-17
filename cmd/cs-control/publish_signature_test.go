@@ -10,7 +10,6 @@ package main
 import (
 	"context"
 	"encoding/base64"
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -18,7 +17,7 @@ import (
 
 	"github.com/osvaldoandrade/sous/internal/api"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
-	"github.com/osvaldoandrade/sous/internal/kv"
+	"github.com/osvaldoandrade/sous/internal/plugins/persistence"
 	"github.com/osvaldoandrade/sous/internal/signing"
 	"github.com/osvaldoandrade/sous/internal/testutil"
 )
@@ -28,7 +27,6 @@ type signatureFixture struct {
 	bundleSHA  string
 	keyPair    signing.KeyPair
 	keyRec     api.TenantSigningKey
-	storage    map[string]string
 	signature  []byte
 	signatureB string
 }
@@ -47,13 +45,6 @@ func newSignatureFixture(t *testing.T, tenant, namespace, function string) signa
 		PublicKey:   pair.Public,
 		CreatedAtMS: time.Now().UnixMilli(),
 	}
-	raw, err := json.Marshal(rec)
-	if err != nil {
-		t.Fatalf("marshal key: %v", err)
-	}
-	storage := map[string]string{
-		kv.TenantSigningKeysKey(tenant): string(raw),
-	}
 	payload, err := signing.CanonicalPayloadFromHexSHA(sha, tenant, namespace, function, 0)
 	if err != nil {
 		t.Fatalf("canonical payload: %v", err)
@@ -64,26 +55,19 @@ func newSignatureFixture(t *testing.T, tenant, namespace, function string) signa
 		bundleSHA:  sha,
 		keyPair:    pair,
 		keyRec:     rec,
-		storage:    storage,
 		signature:  sig,
 		signatureB: base64.StdEncoding.EncodeToString(sig),
 	}
 }
 
 func (f signatureFixture) newStore(draft api.DraftRecord) *testutil.FakePersistence {
-	storage := f.storage
 	return &testutil.FakePersistence{
-		KVGetFn: func(_ context.Context, key string) (string, error) {
-			if v, ok := storage[key]; ok {
-				return v, nil
-			}
-			return "", cserrors.New(cserrors.CSValidationFailed, "key not found")
-		},
+		GetSigningKeyFn: func(context.Context, string) (api.TenantSigningKey, error) { return f.keyRec, nil },
 		GetDraftFn: func(context.Context, string, string, string, string) (api.DraftRecord, error) {
 			return draft, nil
 		},
-		PublishVersionFn: func(context.Context, string, string, string, api.VersionRecord, []byte, string) (int64, error) {
-			return 1, nil
+		PublishVersionFn: func(_ context.Context, _ persistence.Publication) error {
+			return nil
 		},
 		MarkDraftConsumedFn: func(context.Context, string, string, string, string, time.Duration) error { return nil },
 	}
@@ -114,9 +98,9 @@ func TestPublishVersionSignatureMissingToleratedWhenNotRequired(t *testing.T) {
 	fx := newSignatureFixture(t, tenant, namespace, function)
 	store := fx.newStore(fx.draft)
 	var captured *api.BundleSignature
-	store.PublishVersionFn = func(_ context.Context, _, _, _ string, rec api.VersionRecord, _ []byte, _ string) (int64, error) {
-		captured = rec.Signature
-		return 1, nil
+	store.PublishVersionFn = func(_ context.Context, pub persistence.Publication) error {
+		captured = pub.Version.Signature
+		return nil
 	}
 	s := newControlServer(store, &testutil.FakeMessaging{})
 	s.cfg.Plugins.Signing.Required = false
@@ -196,9 +180,6 @@ func TestPublishVersionSignatureKeyNotFound(t *testing.T) {
 	}
 	sig := signing.Sign(payload, pair.Private)
 	store := &testutil.FakePersistence{
-		KVGetFn: func(context.Context, string) (string, error) {
-			return "", cserrors.New(cserrors.CSValidationFailed, "key not found")
-		},
 		GetDraftFn: func(context.Context, string, string, string, string) (api.DraftRecord, error) {
 			return draft, nil
 		},
@@ -224,9 +205,9 @@ func TestPublishVersionValidSignaturePersisted(t *testing.T) {
 	fx := newSignatureFixture(t, tenant, namespace, function)
 	store := fx.newStore(fx.draft)
 	var captured *api.BundleSignature
-	store.PublishVersionFn = func(_ context.Context, _, _, _ string, rec api.VersionRecord, _ []byte, _ string) (int64, error) {
-		captured = rec.Signature
-		return 1, nil
+	store.PublishVersionFn = func(_ context.Context, pub persistence.Publication) error {
+		captured = pub.Version.Signature
+		return nil
 	}
 	s := newControlServer(store, &testutil.FakeMessaging{})
 	s.cfg.Plugins.Signing.Required = true

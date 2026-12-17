@@ -104,8 +104,7 @@ func (s *scheduler) serveHTTP() {
 }
 
 func (s *scheduler) leaderLoop(ctx context.Context) {
-	leaseKey := "cs:scheduler:leader:lease"
-	leaseVal := uuid.NewString()
+	holder := uuid.NewString()
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
 	for {
@@ -113,26 +112,13 @@ func (s *scheduler) leaderLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			ok, err := s.store.TryAcquireLease(ctx, leaseKey, leaseVal, 5*time.Second)
-			if err != nil {
-				s.isLeader.Store(false)
-				continue
-			}
-			if ok {
-				s.isLeader.Store(true)
-				continue
-			}
-			curr, err := s.store.GetLeaseValue(ctx, leaseKey)
-			if err != nil {
-				s.isLeader.Store(false)
-				continue
-			}
-			if curr == leaseVal {
-				_ = s.store.ExtendLease(ctx, leaseKey, 5*time.Second)
-				s.isLeader.Store(true)
-				continue
-			}
-			s.isLeader.Store(false)
+			// The lease lasts 5 s and is renewed every 2 s. A renewal that takes
+			// longer than another 2 s counts as failed, so this scheduler stops
+			// before another one can take over.
+			attempt, cancel := context.WithTimeout(ctx, 2*time.Second)
+			leads, err := s.store.AcquireLease(attempt, "cs-scheduler", holder, 5*time.Second)
+			cancel()
+			s.isLeader.Store(err == nil && leads)
 		}
 	}
 }
@@ -152,6 +138,7 @@ func (s *scheduler) tick(ctx context.Context) error {
 		if err != nil {
 			continue
 		}
+		stored := state
 		if state.NextTickMS == 0 {
 			state.NextTickMS = now
 		}
@@ -169,6 +156,11 @@ func (s *scheduler) tick(ctx context.Context) error {
 			// Catchup cap hit; jump forward from `now` so we resume
 			// fresh next tick instead of looping again immediately.
 			state.NextTickMS = s.advanceNextTickMS(sch, now)
+		}
+		// Most loops find nothing due. A write waits for the disk, so it is
+		// spared.
+		if state == stored {
+			continue
 		}
 		if err := s.store.PutScheduleState(ctx, sch.Tenant, sch.Namespace, sch.Name, state); err != nil {
 			s.logger.Warn(ctx, "schedule state write failed: "+err.Error())
@@ -260,7 +252,7 @@ func (s *scheduler) publishScheduleTick(ctx context.Context, sch api.ScheduleRec
 	if err != nil {
 		return err
 	}
-	meta, _, err := s.store.GetVersion(ctx, sch.Tenant, sch.Namespace, sch.Ref.Function, version)
+	meta, err := s.store.GetVersion(ctx, sch.Tenant, sch.Namespace, sch.Ref.Function, version)
 	if err != nil {
 		return err
 	}

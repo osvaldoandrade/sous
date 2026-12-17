@@ -13,18 +13,17 @@ A version is a permanent, content-addressed snapshot. Once
 `cs-control` allocates a monotonic version number and writes the
 `VersionRecord`, the bytes under that record never change. The
 canonical sha256 of the bundle is fixed; the manifest is fixed; the
-signing record (if any) is fixed. Re-publishing the same bytes
-allocates a new version number, not an in-place update. See
+signing record (if any) is fixed. Publishing the same bytes from a new
+draft allocates a new version number, not an in-place update. See
 `internal/api/types.go` for the `VersionRecord` shape and
-`cmd/cs-control/lifecycle.go` for the publish path.
+`publishVersion` in `cmd/cs-control/main.go` for the publish path.
 
 An alias is a mutable named pointer at a version. The alias name is a
 short, lowercase token (regex `^[a-z][a-z0-9_-]{1,31}$`,
 `internal/api/types.go`); the platform reserves no aliases, so tenants
 choose names that match their deploy story (`prod`, `staging`,
-`canary`, `green`). The alias write is a single-key mutation against
-KVRocks: readers observe either the pre or the post version, never a
-torn state.
+`canary`, `green`). Setting an alias writes one record in CefasDB:
+readers observe either the pre or the post version, never a torn state.
 
 A draft sits before either: it is the staging slot that holds the
 upload until the publisher decides to commit. Drafts have TTLs and
@@ -61,8 +60,8 @@ The terminal states are `DraftExpired`, `FunctionDeleted`, and an
 implicit "still live" terminal for versions and aliases. Versions
 have no transition out of `VersionPublished` in v0.1; there is no
 "un-publish". A version becomes unreachable when every alias that
-ever pointed at it has moved on, but the bytes remain in KVRocks
-until the operator explicitly garbage-collects them.
+ever pointed at it has moved on, but it stays in CefasDB and can still
+be invoked by its number. Sous does not delete versions.
 
 ## Draft semantics
 
@@ -77,9 +76,8 @@ the sha at publish time and rejects any mismatch.
 the lifetime. The default is 86 400 seconds (24 hours). A draft whose
 `ExpiresAtMS` has passed cannot be published; the `draftExpired`
 helper in `cmd/cs-control/lifecycle.go` rejects the publish with
-`CS_VALIDATION_FAILED` ("draft expired"). KVRocks also expires the
-underlying key on the same horizon, so an expired draft eventually
-disappears from listings.
+`CS_VALIDATION_FAILED` ("draft expired"). The stored record expires at
+the same time, after which the answer is "draft not found or expired".
 
 The TTL exists because drafts are unsigned, unhashed-against-history
 upload buffers. Letting them live forever would amplify the attack
@@ -118,10 +116,10 @@ without a separate human approval.
 A version is an immutable record of a successful publish. The
 `VersionRecord` (see `internal/api/types.go`) holds:
 
-- `Version` — a monotonic integer allocated by
-  `kv.Store.PublishVersion` in a single transaction. Allocation is
-  per `(tenant, namespace, function)`; two functions never share a
-  numbering sequence.
+- `Version` — an integer that `ReserveVersion` gives to the draft
+  before anything is written. Numbers only grow, and allocation is per
+  `(tenant, namespace, function)`; two functions never share a
+  numbering sequence. A publish that is abandoned leaves a gap.
 - `SHA256` — the canonical bundle hash, the content-address of the
   bytes that this version names. See
   [Managing Functions: Packages](Managing-Functions-Packages).
@@ -132,10 +130,17 @@ A version is an immutable record of a successful publish. The
   supplied. See
   [Managing Functions: Signing and SBOM](Managing-Functions-Signing-and-SBOM).
 
-The `VersionRecord` and the bundle bytes are written in the same
-transaction by `kv.Store.PublishVersion`. A reader can never see a
-version metadata record whose bundle blob is missing, and never a
-bundle blob without a metadata record.
+`PublishVersion` writes the bundle and the SBOM first, then the
+`VersionRecord`, then the pointer to the latest version, and the alias
+last. This is not a transaction: the version exists from the moment its
+record is written. A reader can never see a version whose bundle or SBOM
+is missing. A publish that stops before that moment leaves only content
+that nothing refers to.
+
+A publish that was interrupted is completed by repeating it with the
+same draft, and finishes under the same version number. Repeating it
+with other configuration fails with `CS_IDEMPOTENCY_CONFLICT` if the
+version already exists.
 
 ### Immutability
 
@@ -146,24 +151,24 @@ point its aliases elsewhere. This is deliberate: the audit ledger
 post-incident investigation can replay exactly which bytes served
 which window of time.
 
-The CycloneDX SBOM is written next to the version in the same
-publish transaction (see `cmd/cs-control/sbom.go` and
+The CycloneDX SBOM is written by the same publish, before the version
+appears (see `cmd/cs-control/sbom.go` and
 [Managing Functions: Signing and SBOM](Managing-Functions-Signing-and-SBOM)).
 The SBOM is part of the version's permanent record; it is not
 regenerated on subsequent reads.
 
 ### Content hash and re-publish
 
-Sous does not deduplicate by sha. Publishing the same bytes twice
-allocates two distinct version numbers, both pointing at the same
-canonical bundle. This is intentional: the version number is the
+Sous does not deduplicate versions by sha. Publishing the same bytes
+from two drafts allocates two distinct version numbers, both pointing at
+the same canonical bundle. This is intentional: the version number is the
 operator-visible handle that ledger entries refer to, and collapsing
 identical bytes into one version would erase the audit distinction
 between two separate publish events.
 
-The invoker bundle cache does key by sha, so two identical-bytes
-versions share a single in-memory cache slot at runtime. The on-disk
-KVRocks footprint counts the bytes once and the metadata twice.
+The bundle itself is stored under its sha, so versions of one function
+with identical bytes share it: the storage footprint counts the bytes
+once and the metadata twice.
 
 ### Signed manifest
 
@@ -178,9 +183,8 @@ version" and skips re-verification. See
 
 ## Alias semantics
 
-An alias is a single KVRocks key — `cs:tenant:.../alias/<name>` —
-whose value is the version number it currently points at, plus the
-millis timestamp of the last update.
+An alias is a single record that holds the version number it currently
+points at, plus the millis timestamp of the last update.
 
 The `AliasRecord` shape lives in `internal/api/types.go`:
 
@@ -192,7 +196,7 @@ The `AliasRecord` shape lives in `internal/api/types.go`:
 
 `setAlias` (`cmd/cs-control/main.go`) accepts a `version` in the
 request body, verifies that the version exists, and writes the
-`AliasRecord` in a single KVRocks `SET`. Readers observe one of two
+`AliasRecord` in a single write. Readers observe one of two
 states; there is no torn-write window. The HTTP invocation path
 (see [HTTP Invoke Path](HTTP-Invoke-Path)) resolves the alias to a
 version on every request, so an alias move takes effect on the next
@@ -205,10 +209,10 @@ other alias that still points at it.
 ### Atomic update
 
 A multi-alias rollout (e.g. promoting both `prod` and `staging` at
-once) is two distinct `PUT /aliases/...` calls. The platform does not
-expose a multi-key transaction surface; an operator who needs
-simultaneous moves should script them and accept that there is a
-microsecond-scale window where the two aliases disagree.
+once) is two distinct `PUT /aliases/...` calls. There is no operation
+that moves several aliases at once; an operator who needs simultaneous
+moves should script them and accept that there is a short window where
+the two aliases disagree.
 
 ### Snapshot for audit
 
@@ -237,8 +241,8 @@ The simplest topology has two aliases:
   traffic.
 
 A publish updates `staging` (the publisher passes `alias: "staging"`
-to the publish body, which causes `cs-control` to set the alias as
-part of the publish transaction). A manual promotion is a separate
+to the publish body, which causes `cs-control` to set the alias once the
+version exists). A manual promotion is a separate
 `PUT /aliases/prod` call that names the version `staging` currently
 resolves to. Traffic flips on the next invocation.
 
@@ -257,7 +261,7 @@ team that wants 0 % → 5 % → 100 % rollout can:
 In v0.1 the platform itself does not split traffic between aliases.
 Splitting lives at the caller — the gateway, an external router, or
 a client library. The control plane's contribution is that both
-aliases are atomic single-key writes; the canary alias can be moved
+each alias is one atomic write; the canary alias can be moved
 independently of `prod`.
 
 ### Per-region aliases
@@ -270,9 +274,10 @@ a naming convention; nothing else changes.
 ## Rollback
 
 Rollback is "point the alias back". The control plane records every
-version's metadata indefinitely (per v0.1 semantics), so a rollback
-target older than the current pointer is always available as long as
-nobody has manually garbage-collected the version record.
+version's metadata indefinitely, so a rollback target older than the
+current pointer is always available. A signed version also needs the
+tenant's signing key to be the one it was signed with; a key rotation
+stops it until it is published again.
 
 The flow:
 
@@ -307,22 +312,21 @@ client cannot accidentally rewire an existing function under a
 different runtime.
 
 `publishVersion` is idempotent at the granularity of the
-`draft_id`. The handler marks the draft `Consumed=true` after a
-successful publish, and any retry of the same publish call lands on
-`CS_VALIDATION_FAILED` ("draft already consumed") rather than
-allocating a duplicate version. Producing a second version of the
-same bytes requires a fresh draft upload.
+`draft_id`. A draft keeps the version number it was given, so a publish
+that failed halfway can be repeated and never creates a second version.
+Once it has succeeded, the handler marks the draft `Consumed=true`, and
+another publish of it fails with `CS_VALIDATION_FAILED` ("draft already
+consumed"). Producing a second version of the same bytes requires a
+fresh draft upload.
 
 `setAlias` accepts any version-existing target and is naturally
 idempotent at the alias-name granularity: a repeated `PUT` with the
-same `(alias, version)` pair writes the same bytes back to the same
-key. The `updated_at_ms` advances on every write; everything else
-stays put.
+same `(alias, version)` pair writes the same value again. The
+`updated_at_ms` advances on every write; everything else stays put.
 
-Concurrent `setAlias` calls on the same alias name are serialised by
-KVRocks. The single-key write semantics give a strict total order;
-the audit ledger records each call separately so an operator can see
-exactly which write "won".
+Concurrent `setAlias` calls on the same alias name take effect one after
+the other, and the last one wins. The alias list shows the result; the
+audit ledger records each call separately.
 
 ## How invocations resolve a reference
 
@@ -342,10 +346,7 @@ Resolution order:
 
 There is no client-side caching of alias → version inside the
 platform's invocation path. An alias move is observed by the very
-next request that references the alias. The Invoker Pool caches the
-bundle bytes by sha (see [Invoker Pool](Invoker-Pool)), so an alias
-flip that points two consecutive requests at the same underlying
-bytes serves both from the same cache entry.
+next request that references the alias.
 
 ## State-machine reference
 

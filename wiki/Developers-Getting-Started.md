@@ -1,19 +1,18 @@
 # Developers: Getting Started
 
-In about ten minutes a developer can publish a real function to a local Sous cluster and invoke it over HTTP. This walkthrough assumes the workstation already satisfies [Developers Prerequisites](Developers-Prerequisites) — Go 1.26 or newer, Docker, and the tools `make stack-up` needs — and that the developer has the [Developers Using Sous](Developers-Using-Sous) mental model in mind for what an address, a draft, a version, and an alias actually mean.
+In about ten minutes a developer can publish a real function to a local Sous cluster and invoke it over HTTP. This walkthrough assumes the workstation already satisfies [Developers Prerequisites](Developers-Prerequisites) — Go 1.26 or newer and the tools `make stack-up` needs — and that the developer has the [Developers Using Sous](Developers-Using-Sous) mental model in mind for what an address, a draft, a version, and an alias actually mean.
 
 The path below is the same one used by the maintainers when they smoke-test a new build. Every command is run from the repository root. Output snippets are illustrative; identifiers like draft IDs, activation IDs, and version numbers will differ each run.
 
 ## 1. Start the dependency stack
 
-The first step is the same one described under [Developers Prerequisites](Developers-Prerequisites). KVRocks runs in a container; Tikti and codeQ are built from source and run as background processes, which keeps the developer's terminal free for the four Sous daemons.
+The first step is the same one described under [Developers Prerequisites](Developers-Prerequisites). Tikti, CefasDB and codeQ are built from source and run as background processes, which keeps the developer's terminal free for the four Sous daemons.
 
 ```bash
-docker compose up -d
 make stack-up
 ```
 
-`docker compose ps` should show `kvrocks` listening on port 6666, and `make stack-up` ends with a line saying that Tikti is ready on `http://127.0.0.1:18081` and another saying that codeQ is ready on `http://127.0.0.1:18082`. If one is missing, the daemons started in step 3 will not become ready; resolve that first.
+It ends with one line each for Tikti (`http://127.0.0.1:18081`), CefasDB (`127.0.0.1:18083`) and codeQ (`http://127.0.0.1:18082`), saying that they are ready. If one is missing, the daemons started in step 3 will not become ready; resolve that first.
 
 ## 2. Build the binaries
 
@@ -30,7 +29,7 @@ A fresh checkout typically completes the build in under a minute. After it succe
 make stack-config
 ```
 
-This prints the path of the file it wrote, `.stack/run/sous.yaml`. It is `config.example.yaml`, which is already wired for the addresses of the local KVRocks, Tikti and codeQ, plus the codeQ credentials of the development tenants. Nothing in it needs editing. Teams that use a central Tikti copy `config.example.yaml` instead and set its address and their codeQ credentials; see [Tikti IAM](Enabled-Services-Tikti-IAM) and [codeQ](Enabled-Services-codeQ).
+This prints the path of the file it wrote, `.stack/run/sous.yaml`. It is `config.example.yaml`, which is already wired for the addresses of the local CefasDB, Tikti and codeQ, plus the codeQ credentials of the development tenants. Nothing in it needs editing. Teams that use a central Tikti copy `config.example.yaml` instead and set its address and their credentials for CefasDB and codeQ; see [Tikti IAM](Enabled-Services-Tikti-IAM), [CefasDB](Enabled-Services-CefasDB) and [codeQ](Enabled-Services-codeQ).
 
 ## 3. Run the four daemons
 
@@ -56,7 +55,7 @@ In four terminal panes, run:
 
 `cs-control` binds `:8080` and exposes the lifecycle REST API documented under [Developers REST API](Developers-REST-API). `cs-http-gateway` binds `:8081` and serves the public invoke surface defined in `cmd/cs-http-gateway/main.go`. `cs-invoker-pool` binds `:8082` for health and metrics, but its functional contract is to lease `InvocationRequest` envelopes from codeQ and answer them with `InvocationResult` envelopes. `cs-scheduler` serves only health and metrics, on `:8083`; it ticks once a second by default (see `cs_scheduler.tick_ms` in `config.example.yaml`) and emits scheduled invocations through codeQ.
 
-To confirm that the daemons reach KVRocks, Tikti and codeQ, ask each one:
+To confirm that the daemons reach CefasDB, Tikti and codeQ, ask each one:
 
 ```bash
 for port in 8080 8081 8082 8083; do curl -s "http://localhost:$port/readyz"; echo; done
@@ -153,7 +152,7 @@ If the response is `403 CS_AUTHZ_ROLE_MISSING`, the principal does not carry a r
 
 ## 9. Read the activation record
 
-Every invocation produces an activation record persisted by `cs-control`. The CLI exposes the record through `cs fn logs --activation <id>`, which is the canonical way to inspect the result, the logs, and any reported error in detail. The gateway does not return the `activation_id`; invoking through the CLI does:
+Every invocation produces an activation record, which `cs-invoker-pool` writes and `cs-control` serves. The CLI exposes the record through `cs fn logs --activation <id>`, which is the canonical way to inspect the result, the logs, and any reported error in detail. The gateway does not return the `activation_id`; invoking through the CLI does:
 
 ```bash
 ./bin/cs fn invoke --event reconcile/event.json reconcile@dev
@@ -182,7 +181,7 @@ sequenceDiagram
   participant Dev as Developer
   participant CLI as cs CLI
   participant Ctrl as cs-control
-  participant KV as KVRocks
+  participant KV as CefasDB
   participant GW as cs-http-gateway
   participant CQ as codeQ
   participant Inv as cs-invoker-pool
@@ -194,7 +193,7 @@ sequenceDiagram
 
   Dev->>CLI: cs fn publish reconcile --draft drf_...
   CLI->>Ctrl: POST /v1/.../versions
-  Ctrl->>KV: persist version, alias-ready
+  Ctrl->>KV: write bundle and SBOM, then the version
   Ctrl-->>CLI: version=1
 
   Dev->>CLI: cs fn alias set reconcile dev --version 1
@@ -207,11 +206,12 @@ sequenceDiagram
   GW->>KV: resolve alias->version, load authz
   GW->>CQ: publish InvocationRequest
   CQ->>Inv: deliver InvocationRequest
-  Inv->>KV: load bundle, persist activation
-  Inv->>KV: store InvocationResult by request_id
+  Inv->>KV: load bundle, record activation as running
+  Inv->>Inv: run the function
+  Inv->>KV: record final state, then logs and result
   Inv->>CQ: answer the task
   GW->>KV: poll result by request_id
-  KV-->>GW: InvocationResult
+  KV-->>GW: result
   GW-->>Dev: 200 + function response
 
   Dev->>CLI: cs fn logs --activation act_...
@@ -225,13 +225,13 @@ sequenceDiagram
 
 It is worth narrating what the platform did during the steps above, because the same pattern repeats for every future function.
 
-When the developer ran `cs fn draft upload`, the CLI assembled the bundle, base64-encoded the files, and PUT them to `cs-control`. `cs-control` validated the manifest against the schema enumerated in [Schemas](Schemas), computed a canonical SHA-256 over the bundle, persisted the draft under a TTL-bounded key in KVRocks, and returned a draft identifier.
+When the developer ran `cs fn draft upload`, the CLI assembled the bundle, base64-encoded the files, and PUT them to `cs-control`. `cs-control` computed a canonical SHA-256 over the bundle, stored the draft in CefasDB with an expiry of 24 hours, and returned a draft identifier.
 
-When the developer ran `cs fn publish`, `cs-control` materialised an immutable version record from the draft, attaching the timeout, memory ceiling, and role allowlists from the CLI flags. The version number was assigned monotonically. The draft itself became eligible for garbage collection because nothing else now points at it.
+When the developer ran `cs fn publish`, `cs-control` validated the manifest against the schema enumerated in [Schemas](Schemas) and materialised an immutable version record from the draft, attaching the timeout, memory ceiling, and role allowlists from the CLI flags. The version number was assigned monotonically. The draft was marked as consumed and expires on its own.
 
 When the developer ran `cs fn alias set`, `cs-control` wrote a small alias record that points the name `dev` at version 1. The HTTP gateway treats this record as authoritative on every invocation.
 
-When the developer issued the `curl`, `cs-http-gateway` verified the bearer token with Tikti's signing keys, built a principal, resolved the alias to version 1, intersected the principal's roles with `authz.invoke_http_roles[]`, and published an `InvocationRequest` to codeQ. `cs-invoker-pool` leased that envelope, loaded the bundle from KVRocks, executed it in the `cs-js` runtime, persisted the activation record, stored the `InvocationResult` under the `request_id`, and answered the codeQ task with it. The gateway, which was polling KVRocks for that `request_id`, returned the result to the developer's `curl`.
+When the developer issued the `curl`, `cs-http-gateway` verified the bearer token with Tikti's signing keys, built a principal, resolved the alias to version 1, intersected the principal's roles with `authz.invoke_http_roles[]`, and published an `InvocationRequest` to codeQ. `cs-invoker-pool` leased that envelope, loaded the bundle from CefasDB, recorded the activation as running, executed the function in the `cs-js` runtime, recorded the final state, stored the logs and the `InvocationResult` under the `request_id`, and answered the codeQ task with it. The gateway, which was polling CefasDB for that `request_id`, returned the result to the developer's `curl`.
 
 When the developer ran `cs fn logs`, the CLI requested the activation record and its log chunks from `cs-control` and rendered them locally.
 
@@ -259,7 +259,7 @@ For completeness, here is what wiring a schedule looks like once the function is
   reconcile_every_30s
 ```
 
-The schedule binding is persisted in KVRocks and consumed by `cs-scheduler`, which is already running from step 3. The next tick that matches the interval enqueues an `InvocationRequest` through codeQ.
+The schedule is stored in CefasDB and read by `cs-scheduler`, which is already running from step 3. The next tick that matches the interval enqueues an `InvocationRequest` through codeQ.
 
 Activations produced by the scheduler are readable through the same `cs fn logs --activation <id>` command used for HTTP invocations. The trigger source on the activation identifies the schedule by name.
 
@@ -272,18 +272,16 @@ Once the developer is done experimenting, the stack can be stopped cleanly:
 ```bash
 # stop the daemons (Ctrl-C in each terminal)
 make stack-down
-docker compose stop
 ```
 
-The activations and versions persisted in KVRocks survive across `docker compose stop`/`start`, and the accounts and queues in `.stack/run` survive `make stack-down`. To wipe state entirely:
+The functions, activations, accounts and queues are in `.stack/run` and survive `make stack-down`. To wipe state entirely:
 
 ```bash
-docker compose down -v
 make stack-down
 rm -rf .stack/run
 ```
 
-The next `docker compose up -d`, `make stack-up` and `make stack-config` start from a clean slate, with new keys and a new token.
+The next `make stack-up` and `make stack-config` start from a clean slate, with new keys and a new token.
 
 ## Troubleshooting the walkthrough
 

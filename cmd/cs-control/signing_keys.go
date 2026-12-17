@@ -3,14 +3,13 @@ package main
 // Signing-key management surface for E5.02. Tenants rotate an Ed25519
 // public key that the publish handler verifies signatures against. The
 // private half is returned exactly once on rotate; the control plane
-// keeps only the public material under kv.TenantSigningKeysKey.
+// keeps only the public material.
 //
 // See docs/15-security.md ("Signing") and docs/04-api-rest.md
 // ("Signing keys").
 
 import (
 	"encoding/base64"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
@@ -22,7 +21,6 @@ import (
 	"github.com/osvaldoandrade/sous/internal/api"
 	"github.com/osvaldoandrade/sous/internal/authz"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
-	"github.com/osvaldoandrade/sous/internal/kv"
 	"github.com/osvaldoandrade/sous/internal/plugins/persistence"
 	"github.com/osvaldoandrade/sous/internal/signing"
 )
@@ -53,8 +51,8 @@ type rotateSigningKeyResponse struct {
 }
 
 // rotateSigningKey generates a fresh Ed25519 key pair, persists the
-// public half (and metadata) under kv.TenantSigningKeysKey, and returns
-// the private half to the caller once.
+// public half (and metadata), and returns the private half to the caller
+// once.
 func (s *server) rotateSigningKey(w http.ResponseWriter, r *http.Request) {
 	principal, tenant, ok := s.authorizeTenantOnly(w, r, "cs:tenant:signing-key:rotate")
 	if !ok {
@@ -72,14 +70,8 @@ func (s *server) rotateSigningKey(w http.ResponseWriter, r *http.Request) {
 		PublicKey:   pair.Public,
 		CreatedAtMS: time.Now().UnixMilli(),
 	}
-	raw, err := json.Marshal(rec)
-	if err != nil {
-		cserrors.WriteHTTP(w, cserrors.Wrap(cserrors.CSValidationFailed, "marshal signing key", err), requestID(r))
-		return
-	}
-	// TTL=0 — signing keys are long-lived; rotation overwrites the
-	// active slot rather than expiring it.
-	if err := s.store.KVSet(r.Context(), kv.TenantSigningKeysKey(tenant), string(raw), 0); err != nil {
+	// Rotation overwrites the active slot.
+	if err := s.store.PutSigningKey(r.Context(), tenant, rec); err != nil {
 		cserrors.WriteHTTP(w, err, requestID(r))
 		return
 	}

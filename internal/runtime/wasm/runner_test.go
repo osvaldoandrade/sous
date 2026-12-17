@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -277,10 +278,7 @@ func TestRunnerKVRoundTrip(t *testing.T) {
 	if got != "1" {
 		t.Fatalf("kv value = %q, want %q", got, "1")
 	}
-	// ...and neither under the raw key nor in another tenant's space.
-	if raw, _ := kv.Get(context.Background(), "ctr:hit"); raw != "" {
-		t.Fatalf("raw key must stay empty, got %q", raw)
-	}
+	// ...and not in another tenant's.
 	if other, _ := rt.ScopeKV(kv, "t_other1").Get(context.Background(), "ctr:hit"); other != "" {
 		t.Fatalf("another tenant must not see the value, got %q", other)
 	}
@@ -460,3 +458,20 @@ func TestRunnerRegistersWithDefaultRegistry(t *testing.T) {
 
 // ensure debug helpers compile even when no test exercises them
 var _ = fmt.Sprintf
+
+// failingKV is a storage that cannot be reached for reads.
+type failingKV struct{ *rt.MemoryKV }
+
+func (failingKV) Get(context.Context, string, string) (string, error) {
+	return "", errors.New("storage down")
+}
+
+// A guest takes 0 for a missing key and may write what it thinks is the first
+// value. A read that failed therefore ends the invocation.
+func TestRunnerKVReadFailureEndsTheInvocation(t *testing.T) {
+	r := NewRunner(failingKV{rt.NewMemoryKV()}, nil, 0, 0, 0)
+	out := r.Execute(context.Background(), buildWasmBundle(t, buildKVModule(t), defaultManifest()), invocation(2*time.Second))
+	if out.Status != "error" || out.Error == nil || !strings.Contains(out.Error.Message, "storage down") {
+		t.Fatalf("status = %s, error = %+v", out.Status, out.Error)
+	}
+}

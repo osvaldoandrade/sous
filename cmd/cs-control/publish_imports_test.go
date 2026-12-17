@@ -26,6 +26,7 @@ import (
 	"github.com/osvaldoandrade/sous/internal/api"
 	"github.com/osvaldoandrade/sous/internal/bundle"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
+	"github.com/osvaldoandrade/sous/internal/plugins/persistence"
 	"github.com/osvaldoandrade/sous/internal/testutil"
 )
 
@@ -100,9 +101,9 @@ func TestPublishVersionWithLocalPathImport(t *testing.T) {
 		GetDraftFn: func(context.Context, string, string, string, string) (api.DraftRecord, error) {
 			return draft, nil
 		},
-		PublishVersionFn: func(_ context.Context, _, _, _ string, _ api.VersionRecord, b []byte, _ string) (int64, error) {
-			capturedBundle = b
-			return 1, nil
+		PublishVersionFn: func(_ context.Context, pub persistence.Publication) error {
+			capturedBundle = pub.Bundle
+			return nil
 		},
 		MarkDraftConsumedFn: func(context.Context, string, string, string, string, time.Duration) error { return nil },
 	}
@@ -272,9 +273,10 @@ func TestPublishVersionSHA256RoundTrip(t *testing.T) {
 		GetDraftFn: func(context.Context, string, string, string, string) (api.DraftRecord, error) {
 			return draft, nil
 		},
-		PublishVersionFn: func(context.Context, string, string, string, api.VersionRecord, []byte, string) (int64, error) {
-			return 7, nil
+		PublishVersionFn: func(_ context.Context, _ persistence.Publication) error {
+			return nil
 		},
+		ReserveVersionFn:    func(context.Context, string, string, string, string) (int64, error) { return 7, nil },
 		MarkDraftConsumedFn: func(context.Context, string, string, string, string, time.Duration) error { return nil },
 	}
 	s := newControlServer(store, &testutil.FakeMessaging{})
@@ -316,9 +318,9 @@ func TestPublishVersionWithoutImportsUnchanged(t *testing.T) {
 		GetDraftFn: func(context.Context, string, string, string, string) (api.DraftRecord, error) {
 			return draft, nil
 		},
-		PublishVersionFn: func(_ context.Context, _, _, _ string, _ api.VersionRecord, b []byte, _ string) (int64, error) {
-			captured = b
-			return 1, nil
+		PublishVersionFn: func(_ context.Context, pub persistence.Publication) error {
+			captured = pub.Bundle
+			return nil
 		},
 		MarkDraftConsumedFn: func(context.Context, string, string, string, string, time.Duration) error { return nil },
 	}

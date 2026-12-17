@@ -37,16 +37,14 @@ func runActivityWithCodec(t *testing.T, binding api.WorkerBinding, fnResp *api.F
 		ResolveVersionFn: func(context.Context, string, string, string, string, int64) (int64, error) {
 			return 1, nil
 		},
-		GetVersionFn: func(context.Context, string, string, string, int64) (api.VersionRecord, []byte, error) {
+		GetVersionFn: func(context.Context, string, string, string, int64) (api.VersionRecord, error) {
 			return api.VersionRecord{
 				Config: api.VersionConfig{
 					TimeoutMS: 500,
 					Authz:     api.VersionAuthz{InvokeCadenceRoles: []string{"role:cadence"}},
 				},
-			}, nil, nil
+			}, nil
 		},
-		PutCadenceTaskMappingFn:    func(context.Context, string, string, string, string, time.Duration) error { return nil },
-		DeleteCadenceTaskMappingFn: func(context.Context, string, string, string) error { return nil },
 	}
 	broker := &testutil.FakeMessaging{
 		PublishInvocationFn: func(_ context.Context, req api.InvocationRequest) error {

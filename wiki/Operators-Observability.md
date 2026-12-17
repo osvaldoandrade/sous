@@ -27,7 +27,7 @@ Every service writes JSON to stdout, one line per record, produced by `internal/
 Three streams flow through the log pipeline:
 
 - **Service logs** — operator-facing records that describe lifecycle, configuration, and unexpected conditions. Written to stdout on every service.
-- **Activation logs** — user-facing records captured from the function runtime. `cs-invoker-pool` chunks the captured stdout/stderr and persists each chunk into KVRocks under the tenant's activation key. Operators do not read activation logs from stdout; tenants read them through the [REST API](REST-API) at `GET /v1/tenants/{tenant}/activations/{id}/logs?cursor=…&format=ndjson|sse`. The persistence layer caps cumulative bytes at `cs_invoker_pool.limits.max_log_bytes` (default 1 MiB). Writes that exceed the cap are truncated cleanly on a UTF-8 boundary and the chunk index gets a trailing `{"truncated": true, "reason": "log_limit_exceeded", "limit_bytes": N}` sentinel.
+- **Activation logs** — user-facing records captured from the function runtime. `cs-invoker-pool` writes the captured lines to CefasDB when the function has returned. Operators do not read activation logs from stdout; tenants read them through the [REST API](REST-API) at `GET /v1/tenants/{tenant}/activations/{id}/logs?cursor=…&format=ndjson|sse`. The persistence layer caps cumulative bytes at `cs_invoker_pool.limits.max_log_bytes` (default 1 MiB). A log that exceeds the cap is cut, and its last line is `{"truncated": true, "reason": "log_limit_exceeded", "limit_bytes": N}`.
 - **Audit events** — control-plane mutation logs covered separately in [ledgerDB Audit](Enabled-Services-ledgerDB-Audit). The audit sink is `plugins.audit.sink` and is configured independently from the service-log stream.
 
 Production deployments scrape stdout through a node-level collector (fluent-bit, Vector, the Loki agent) and route records to whatever long-term store the operator already runs. Sous does not bundle a log aggregator.
@@ -166,7 +166,7 @@ which JSON-parses every `.json` under `deploy/observability/`.
 
 ## Activation sampling
 
-Long-running clusters can drown KVRocks in activation rows, logs, and result blobs. Sampling caps the volume on a per-trigger basis. Sampling is opt-in: an empty `sampling` block keeps the historical "record everything" behaviour byte-for-byte.
+Busy clusters write many activation records, logs, and results to CefasDB. Sampling caps the volume on a per-trigger basis. Sampling is opt-in: without a `sampling` block, everything is recorded. At present nothing sets that block: the API and the CLI have no field for it, so every activation is recorded in full. This section describes what the invoker does with it.
 
 `cs-invoker-pool` reads the policy from the trigger record (`http`, `schedule`, `cadence`, `codeq`) and dispatches the activation through the matching `Decider` defined in `internal/observability/sampling.go`. Four modes are supported.
 
@@ -176,7 +176,7 @@ Default when the policy is unset. Records every activation in full — metadata 
 
 ### head
 
-Records the first `head_per_minute` activations per (tenant, function-ref) per rolling minute. Once the cap fires, subsequent activations in that window are dropped entirely: no metadata row, no logs, no result blob. `GET /v1/tenants/{tenant}/activations/{id}` returns `404` for dropped activations. Use head sampling when a flood of identical activations would otherwise dominate retention.
+Records the first `head_per_minute` activations per (tenant, function-ref) per rolling minute. Once the cap fires, subsequent activations in that window are dropped entirely: no metadata row and no logs. Only the result is stored, for ten minutes, for a caller that waits for it. `GET /v1/tenants/{tenant}/activations/{id}` answers `400 CS_VALIDATION_FAILED` ("activation not found") for dropped activations. Use head sampling when a flood of identical activations would otherwise dominate retention.
 
 ### tail
 
@@ -216,7 +216,7 @@ Validation lives in `api.SamplingPolicy.Normalize`:
 - `mode: probabilistic` requires `probability ∈ [0, 1]`.
 - An unparseable or unknown policy falls back to `always` so a misconfigured trigger never silently drops production traffic.
 
-Every persisted activation record carries the `sampling_decision` field (`always`, `head`, `tail`, `probabilistic`, `skipped`) so operators can audit the choice through the activation read API or through a KVRocks dump.
+Every persisted activation record carries the `sampling_decision` field (`always`, `head`, `tail`, `probabilistic`, `skipped`) so operators can audit the choice through the activation read API.
 
 ## Tracing
 

@@ -28,7 +28,7 @@ the canonical bundle hash recorded on the `VersionRecord` are
 byte-identical by construction. See `internal/bundle/bundle.go` for the
 canonicalisation routine.
 
-Cold loads are fast. A cold load is a `GET` from KVRocks plus a tar
+Cold loads are fast. A cold load is a read from CefasDB plus a tar
 read plus a sandbox boot. There is no `npm install`, no `pip install`,
 no `cargo build`. The cold-load latency budget is dominated by the
 sandbox itself, not by package fetching.
@@ -142,7 +142,7 @@ There is therefore no `pip install` at publish time and none at invoke
 time. The platform expects the publisher (or their CI) to have run
 `pip wheel`, `pip install --target`, or an equivalent step on a
 build machine, captured the resulting files, and folded them into the
-upload. The bundle on KVRocks contains those bytes verbatim.
+upload. The stored bundle contains those bytes verbatim.
 
 This means the bundle-size cap (see below) applies more aggressively
 to cs-python: a function that imports a 12 MiB scientific package eats
@@ -174,10 +174,9 @@ source code.
 
 The cap exists for three reasons.
 
-KVRocks stores the bundle as a single value. An unbounded value size
-would let one tenant evict everyone else's bundles from the cache. The
-16 MiB ceiling caps memory amplification when a replica preloads
-several thousand bundles into the [Invoker Pool](Invoker-Pool) cache.
+Storage and traffic stay bounded. Bundles are kept forever, and the
+invoker reads the bundle from CefasDB for every invocation. The 16 MiB
+ceiling caps what one function can cost there.
 
 Cold loads stay snappy. A 16 MiB tar deserialises in well under 100 ms
 on commodity hardware. A 200 MiB tar does not.
@@ -209,11 +208,10 @@ The sha256 is what every other piece of the platform refers to:
   envelope binds the publisher's signature to this exact sha.
 - The CycloneDX SBOM uses the sha to derive its `serialNumber`, so
   the SBOM bytes are also deterministic.
-- The invoker pool keys its bundle cache by sha, so two versions that
-  happen to ship identical bytes share a single cache entry across
-  the cluster (the cache hit on the second invocation is "free").
-- The activation log records the sha next to the version number, so
-  post-incident triage can confirm exactly which bytes ran.
+- Bundles are stored under their sha, so two versions of a function that
+  happen to ship identical bytes share one stored bundle.
+- The invoker recomputes the sha of every bundle it loads and refuses to
+  run one that does not match the version.
 
 The publisher computes the same sha locally (the
 `cs` CLI emits it) and uses it as the canonical signing input — see
@@ -278,8 +276,8 @@ file-path properties:
   `internal/bundle/imports.go` detects collisions and fails the
   publish with `CS_VALIDATION_FAILED`.
 
-The rules are enforced before any byte hits KVRocks. A rejected
-bundle leaves no trace at the data layer beyond the draft record,
+The rules are enforced before the bundle is stored. A rejected
+bundle leaves no trace in the database beyond the draft record,
 which will expire on its TTL.
 
 ## Manifest shape, briefly

@@ -30,17 +30,17 @@ func invokeWithStore(t *testing.T, manifest api.FunctionManifest, script string,
 	store.ResolveVersionFn = func(context.Context, string, string, string, string, int64) (int64, error) {
 		return 1, nil
 	}
-	store.GetVersionFn = func(context.Context, string, string, string, int64) (api.VersionRecord, []byte, error) {
+	store.GetVersionFn = func(context.Context, string, string, string, int64) (api.VersionRecord, error) {
 		return api.VersionRecord{
 			SHA256: sha,
 			Config: api.VersionConfig{TimeoutMS: manifest.Limits.TimeoutMS, MaxConcurrency: 1},
-		}, bundleBytes, nil
+		}, nil
 	}
-	store.PutActivationRunningFn = func(context.Context, api.ActivationRecord, time.Duration) error { return nil }
-	store.CompleteActivationCASFn = func(context.Context, api.ActivationRecord, time.Duration) (bool, error) {
+	store.GetBundleFn = func(context.Context, string, string, string, string) ([]byte, error) { return bundleBytes, nil }
+	store.StartActivationFn = func(context.Context, api.ActivationRecord, time.Duration) (bool, error) { return true, nil }
+	store.CompleteActivationFn = func(context.Context, api.ActivationRecord, time.Duration) (bool, error) {
 		return true, nil
 	}
-	store.SaveResultByRequestIDFn = func(context.Context, string, string, api.InvocationResult, time.Duration) error { return nil }
 	if policy != nil {
 		p := *policy
 		store.GetEgressPolicyFn = func(context.Context, string) (api.EgressPolicy, error) {
@@ -139,17 +139,17 @@ func TestEgressPolicyAllowsListedHost(t *testing.T) {
 	store.ResolveVersionFn = func(context.Context, string, string, string, string, int64) (int64, error) {
 		return 1, nil
 	}
-	store.GetVersionFn = func(context.Context, string, string, string, int64) (api.VersionRecord, []byte, error) {
+	store.GetVersionFn = func(context.Context, string, string, string, int64) (api.VersionRecord, error) {
 		return api.VersionRecord{
 			SHA256: sha,
 			Config: api.VersionConfig{TimeoutMS: manifest.Limits.TimeoutMS, MaxConcurrency: 1},
-		}, bundleBytes, nil
+		}, nil
 	}
-	store.PutActivationRunningFn = func(context.Context, api.ActivationRecord, time.Duration) error { return nil }
-	store.CompleteActivationCASFn = func(context.Context, api.ActivationRecord, time.Duration) (bool, error) {
+	store.GetBundleFn = func(context.Context, string, string, string, string) ([]byte, error) { return bundleBytes, nil }
+	store.StartActivationFn = func(context.Context, api.ActivationRecord, time.Duration) (bool, error) { return true, nil }
+	store.CompleteActivationFn = func(context.Context, api.ActivationRecord, time.Duration) (bool, error) {
 		return true, nil
 	}
-	store.SaveResultByRequestIDFn = func(context.Context, string, string, api.InvocationResult, time.Duration) error { return nil }
 	p := *policy
 	store.GetEgressPolicyFn = func(context.Context, string) (api.EgressPolicy, error) { return p, nil }
 
@@ -232,7 +232,7 @@ func TestLoadEgressMatcherBadStoredPolicyDeniesAll(t *testing.T) {
 func TestLoadEgressMatcherStoreErrorDeniesAll(t *testing.T) {
 	store := &testutil.FakePersistence{
 		GetEgressPolicyFn: func(context.Context, string) (api.EgressPolicy, error) {
-			return api.EgressPolicy{}, cserrors.New(cserrors.CSKVReadFailed, "store timeout")
+			return api.EgressPolicy{}, cserrors.New(cserrors.CSStorageReadFailed, "store timeout")
 		},
 	}
 	i := newTestInvoker(store, &testutil.FakeMessaging{})

@@ -3,8 +3,8 @@ package main
 // End-to-end contract suite for the function lifecycle (E1.01).
 // Locks the HTTP contract documented in docs/04-api-rest.md and the
 // invariants in docs/19-entity-state-machines.md. Persistence is the
-// real internal/kv.Store backed by miniredis so torn-write bugs in the
-// publish pipeline (INCR + meta + bundle) surface in CI.
+// real storage driver, so torn writes of the publish pipeline surface in
+// CI.
 
 import (
 	"bytes"
@@ -21,43 +21,35 @@ import (
 	"testing"
 	"time"
 
-	"github.com/alicebob/miniredis/v2"
 	"github.com/go-chi/chi/v5"
 
 	"github.com/osvaldoandrade/sous/internal/authz"
 	"github.com/osvaldoandrade/sous/internal/config"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
-	"github.com/osvaldoandrade/sous/internal/kv"
 	"github.com/osvaldoandrade/sous/internal/limits"
 	"github.com/osvaldoandrade/sous/internal/observability"
+	"github.com/osvaldoandrade/sous/internal/plugins/persistence/cefasdb"
 	"github.com/osvaldoandrade/sous/internal/testutil"
+	"github.com/osvaldoandrade/sous/internal/testutil/cefastest"
 )
 
-// lifecycleHarness wires a cs-control server against a miniredis-backed
-// kv.Store and exposes an httptest.Server bound to the lifecycle routes.
+// lifecycleHarness wires a cs-control server against the storage driver
+// and exposes an httptest.Server bound to the lifecycle routes.
 // Tests should use the helper methods (create, draft, publish, ...) so
 // the URL shapes stay aligned with docs/04-api-rest.md.
 type lifecycleHarness struct {
 	t      *testing.T
 	server *httptest.Server
-	store  *kv.Store
+	store  *cefasdb.Store
+	db     *cefastest.Server
 	tenant string
 	ns     string
 }
 
 func newLifecycleHarness(t *testing.T) *lifecycleHarness {
 	t.Helper()
-	mr, err := miniredis.Run()
-	if err != nil {
-		t.Fatalf("miniredis: %v", err)
-	}
-	t.Cleanup(mr.Close)
-
-	store := kv.NewStore(mr.Addr(), "")
-	t.Cleanup(func() { _ = store.Close() })
-	if err := store.Ping(context.Background()); err != nil {
-		t.Fatalf("ping miniredis: %v", err)
-	}
+	db := cefastest.Start(t)
+	store := openStorage(t, db.Config())
 	// The tenant is chosen before the router is built because the authn
 	// stub must return a principal bound to it: a principal without a
 	// tenant is refused for every tenant.
@@ -91,9 +83,7 @@ func newLifecycleHarness(t *testing.T) *lifecycleHarness {
 	httpSrv := httptest.NewServer(r)
 	t.Cleanup(httpSrv.Close)
 
-	// Each test gets its own tenant prefix so they remain isolated
-	// even when miniredis is shared in a future parallel evolution.
-	// The suffix is zero-padded because a tenant id needs at least six
+	// Each test gets its own tenant. The suffix is zero-padded because a tenant id needs at least six
 	// characters after "t_" (api.ValidateTenant): unpadded, a remainder
 	// below 10 yields "t_test0".."t_test9" and the seed create fails
 	// with "invalid tenant". That is about 1 run in 1000 on macOS, whose
@@ -103,6 +93,7 @@ func newLifecycleHarness(t *testing.T) *lifecycleHarness {
 		t:      t,
 		server: httpSrv,
 		store:  store,
+		db:     db,
 		tenant: tenant,
 		ns:     "lifecycle",
 	}
@@ -389,11 +380,9 @@ func TestLifecycleConcurrentDraftsAllPersist(t *testing.T) {
 }
 
 func TestLifecyclePublishRejectsExpiredDraft(t *testing.T) {
-	// We can't easily fast-forward miniredis TTL with the real
-	// kv.Store because PutDraft writes via Set ... EX. The test
-	// instead patches the draft's expires_at_ms via the underlying
-	// store after upload, then asserts publish returns the documented
-	// "draft expired" error.
+	// The test patches the draft's expires_at_ms in the storage after
+	// the upload, instead of waiting for it, then asserts publish
+	// returns the documented "draft expired" error.
 	h := newLifecycleHarness(t)
 	if status, raw := h.do(http.MethodPost, h.fnRootPath(), map[string]any{"name": "expiry"}); status != http.StatusCreated {
 		t.Fatalf("seed create status=%d body=%s", status, string(raw))
@@ -453,8 +442,7 @@ func TestLifecyclePublishAssignsMonotonicVersions(t *testing.T) {
 
 func TestLifecycleConcurrentPublishesAreAtomic(t *testing.T) {
 	// Concurrent publish calls must each receive a distinct, positive
-	// integer version. Any duplicate or zero would indicate a torn
-	// INCR / Tx pipeline failure.
+	// integer version.
 	h := newLifecycleHarness(t)
 	if status, raw := h.do(http.MethodPost, h.fnRootPath(), map[string]any{"name": "atomic_pub"}); status != http.StatusCreated {
 		t.Fatalf("seed create status=%d body=%s", status, string(raw))
@@ -505,6 +493,63 @@ func TestLifecycleConcurrentPublishesAreAtomic(t *testing.T) {
 	}
 }
 
+// A publish that fails halfway is repeated by the client with the same draft.
+// It must not create a second version, whichever of its writes failed, and the
+// draft is used up once it succeeds.
+func TestLifecyclePublishIsResumedWithTheSameDraft(t *testing.T) {
+	h := newLifecycleHarness(t)
+	for failing := 1; ; failing++ {
+		name := fmt.Sprintf("resumed_%d", failing)
+		if status, raw := h.do(http.MethodPost, h.fnRootPath(), map[string]any{"name": name}); status != http.StatusCreated {
+			t.Fatalf("seed create status=%d body=%s", status, string(raw))
+		}
+		draft := h.uploadDraft(name)["draft_id"].(string)
+		publish := func() (int, []byte) {
+			return h.do(http.MethodPost, h.fnPath(name)+"/versions", map[string]any{
+				"draft_id": draft, "alias": "prod",
+				"config": map[string]any{"timeout_ms": 1000, "memory_mb": 64, "max_concurrency": 1},
+			})
+		}
+		var writes atomic.Int64
+		h.db.Inject(func(method string) cefastest.Fault {
+			if method == "PutItem" && writes.Add(1) >= int64(failing) {
+				return cefastest.Refuse
+			}
+			return cefastest.None
+		})
+		status, body := publish()
+		h.db.Inject(nil)
+		if status == http.StatusCreated {
+			if failing < 8 {
+				t.Fatalf("a publish took only %d writes", failing-1)
+			}
+			if status, body := publish(); status != http.StatusBadRequest || !strings.Contains(string(body), "already consumed") {
+				t.Fatalf("publishing a used draft: status=%d body=%s", status, body)
+			}
+			return
+		}
+		if status != http.StatusServiceUnavailable || parseErrorCode(t, body) != cserrors.CSStorageUnavailable {
+			t.Fatalf("publish with the storage failing at write %d: status=%d body=%s", failing, status, body)
+		}
+
+		version := int64(h.publishVersion(name, draft, "prod")["version"].(float64))
+		status, body = h.do(http.MethodGet, h.fnPath(name), nil)
+		if status != http.StatusOK {
+			t.Fatalf("read status=%d body=%s", status, body)
+		}
+		read := parseJSONBody(t, body)
+		alias := read["aliases"].([]any)[0].(map[string]any)
+		if latest := int64(read["latest_version"].(map[string]any)["version"].(float64)); latest != version || int64(alias["version"].(float64)) != version {
+			t.Fatalf("failing write %d: published %d, latest %d, prod %v", failing, version, latest, alias["version"])
+		}
+		for other := int64(1); other <= version+1; other++ {
+			if _, err := h.store.GetVersion(context.Background(), h.tenant, h.ns, name, other); (err == nil) != (other == version) {
+				t.Fatalf("failing write %d: version %d exists next to %d", failing, other, version)
+			}
+		}
+	}
+}
+
 func TestLifecyclePublishedVersionsAreImmutable(t *testing.T) {
 	// docs/19-entity-state-machines.md: versions are immutable. A
 	// re-publish of the same draft should produce a *new* version
@@ -523,7 +568,7 @@ func TestLifecyclePublishedVersionsAreImmutable(t *testing.T) {
 	}
 	// Re-fetch version 1 via read-after-write: it must still expose
 	// the original sha256 / published_at_ms.
-	got, _, err := h.store.GetVersion(context.Background(), h.tenant, h.ns, "immut", int64(v1["version"].(float64)))
+	got, err := h.store.GetVersion(context.Background(), h.tenant, h.ns, "immut", int64(v1["version"].(float64)))
 	if err != nil {
 		t.Fatalf("re-read v1: %v", err)
 	}
@@ -638,8 +683,8 @@ func TestLifecycleAliasSwapIsAtomic(t *testing.T) {
 		}()
 	}
 
-	// Hammer the alias pointer back and forth. Each PUT is a single
-	// SET on the alias key, which is atomic in KVRocks/redis.
+	// Hammer the alias pointer back and forth. Each PUT writes a single
+	// row.
 	const swaps = 50
 	for i := 0; i < swaps; i++ {
 		target := versionA

@@ -6,13 +6,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/alicebob/miniredis/v2"
-
 	"github.com/osvaldoandrade/sous/internal/api"
 	"github.com/osvaldoandrade/sous/internal/bundle"
 	"github.com/osvaldoandrade/sous/internal/config"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
-	"github.com/osvaldoandrade/sous/internal/kv"
 	"github.com/osvaldoandrade/sous/internal/runtime"
 	"github.com/osvaldoandrade/sous/internal/testutil"
 )
@@ -50,16 +47,15 @@ func isolationRequest(tenant string) api.InvocationRequest {
 // A function of tenant B declares the platform key prefix and tries to read
 // and overwrite tenant A's alias pointer through cs.kv.
 func TestFunctionKVCannotReachPlatformOrOtherTenantKeys(t *testing.T) {
-	mr := miniredis.RunT(t)
-	store := kv.NewStore(mr.Addr(), "")
-	defer store.Close()
+	store := newStorage(t)
 	ctx := context.Background()
 
 	if err := store.SetAlias(ctx, "t_aaaaaa", "default", "victim", "prod", 1); err != nil {
 		t.Fatal(err)
 	}
-	const victimKey = "cs:fn:t_aaaaaa:default:victim:alias:prod"
-	manifest := isolationManifest(`"cs:"`, `"get","set"`, ``)
+	// The name of the alias record's row, as the storage driver builds it.
+	const victimKey = "function/t_aaaaaa/default/victim|alias/prod"
+	manifest := isolationManifest(`"function/"`, `"get","set"`, ``)
 	script := `export default async function(event, ctx){
   const k = "` + victimKey + `";
   const before = cs.kv.get(k);
@@ -78,17 +74,18 @@ func TestFunctionKVCannotReachPlatformOrOtherTenantKeys(t *testing.T) {
 	if err != nil || after.Version != 1 {
 		t.Fatalf("tenant A's alias was modified: %+v err=%v", after, err)
 	}
-	if !mr.Exists("cs:kv:t_bbbbbb:" + victimKey) {
-		t.Fatalf("the write must land in tenant B's own key space; keys=%v", mr.Keys())
+	if own, err := store.KVGet(ctx, "t_bbbbbb", victimKey); err != nil || own == "" {
+		t.Fatalf("the write must land in tenant B's own key space; value=%q err=%v", own, err)
+	}
+	if other, err := store.KVGet(ctx, "t_aaaaaa", victimKey); err != nil || other != "" {
+		t.Fatalf("the write must stay out of tenant A's key space; value=%q err=%v", other, err)
 	}
 }
 
 // Two tenants using the same key, as the function templates do, must not
 // see each other's values.
 func TestFunctionKVIsSeparatePerTenant(t *testing.T) {
-	mr := miniredis.RunT(t)
-	store := kv.NewStore(mr.Addr(), "")
-	defer store.Close()
+	store := newStorage(t)
 
 	manifest := isolationManifest(`"ctr:"`, `"get","set"`, ``)
 	script := `export default async function(event, ctx){
@@ -205,9 +202,11 @@ func TestRegisterRuntimeAdaptersReplacesInitDefaults(t *testing.T) {
 
 type panickingKV struct{}
 
-func (panickingKV) Get(context.Context, string) (string, error)    { panic("store driver bug") }
-func (panickingKV) Set(context.Context, string, string, int) error { panic("store driver bug") }
-func (panickingKV) Del(context.Context, string) error              { panic("store driver bug") }
+func (panickingKV) Get(context.Context, string, string) (string, error) { panic("store driver bug") }
+func (panickingKV) Set(context.Context, string, string, string, int) error {
+	panic("store driver bug")
+}
+func (panickingKV) Del(context.Context, string, string) error { panic("store driver bug") }
 
 // A Go panic inside a host API fails the activation instead of the process.
 func TestSafeExecuteTurnsRuntimePanicIntoFailedActivation(t *testing.T) {

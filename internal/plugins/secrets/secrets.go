@@ -8,7 +8,7 @@
 // The provider model intentionally avoids any persistence layer: secret
 // material is fetched on demand for each activation, handed to the runtime
 // in-memory through the cs.env.get host binding, and never written to the
-// bundle, KVRocks, or activation logs. See docs/15-security.md "Secrets" for
+// bundle, the database, or activation logs. See docs/15-security.md "Secrets" for
 // the operator-facing contract.
 package secrets
 

@@ -187,22 +187,19 @@ The full `InvocationRequest` looks like this on the wire:
 
 The poller derives the `activation_id` from a SHA-256 of the Cadence `task_token` via UUIDv5 (`NameSpaceOID`). Stickiness matters because Cadence may redeliver the same task after a poll-acknowledge timeout; reusing the same logical activation lets the dedup store at `idempotency.Store` short-circuit re-execution if a terminal result already exists, and lets observability queries collapse multiple deliveries of the same task into one activation row.
 
-After publishing the request, the poller writes two records and starts waiting for the result:
-
-- `store.PutCadenceTaskMapping(tenant, namespace, taskHash, activationID, 24h)` — a record in KVRocks of the activation each task was handed to. The poller deletes it when it answers Cadence.
-- `p.activation[activationID] = taskInfo{...}` — an in-memory mapping used on the happy path. It carries the task token, task hash, binding key, semaphore handle, and the binding's output codec, so the result handler can encode and respond without re-reading the binding.
+After publishing the request, the poller remembers the task in memory (`p.activation[activationID] = taskInfo{...}`) and starts waiting for the result. The entry carries the task token, task hash, binding key, semaphore handle, and the binding's output codec, so the result handler can encode and respond without re-reading the binding. The poller stores nothing in the database; if it restarts, Cadence delivers the activity again after its own timeout.
 
 ## Response handling
 
 When the function finishes, the invoker submits an `InvocationResult` to codeQ as the result of the invocation's task. The poller has one `awaitResult` goroutine per published invocation, which waits for that result by `request_id`. When it arrives, `completeActivity` joins on `activation_id`, releases the semaphore slot, and dispatches on `res.Status`:
 
-- **`success`**. The poller runs the binding's output codec over `res.Result` (the `api.FunctionResponse`) via `encodeActivityPayload`. The encoded bytes are base64-wrapped and sent to `RespondActivityTaskCompleted(taskToken, payload)`. The `raw` codec gets a small special case: instead of marshalling the response object it treats `response.body` as the wire payload, base64-decoding it first when `isBase64Encoded` is true. The mapping is then deleted from the persistence layer.
+- **`success`**. The poller runs the binding's output codec over `res.Result` (the `api.FunctionResponse`) via `encodeActivityPayload`. The encoded bytes are base64-wrapped and sent to `RespondActivityTaskCompleted(taskToken, payload)`. The `raw` codec gets a small special case: instead of marshalling the response object it treats `response.body` as the wire payload, base64-decoding it first when `isBase64Encoded` is true.
 - **`error`**. The poller serialises the `api.InvocationError` to JSON, base64-wraps it, and calls `RespondActivityTaskFailed(taskToken, reason="error", details=...)`. The error envelope stays JSON regardless of `output_codec` — workflow consumers expect a stable structured error contract across codec choices.
 - **`timeout`**. Same as error, with `reason="timeout"`. This is the platform-internal timeout, not Cadence's own start-to-close timeout: the function exceeded `config.timeout_ms`, or no result existed five seconds after the invocation's deadline, for example because the invoker pool was down.
 
-The codec encode step can itself fail — for example when the binding selects `raw` but the function returned a structured object. `encodeActivityPayload` returns an error, the poller logs `codec encode failed`, ships `RespondActivityTaskFailed(taskToken, reason="codec_encode_failed", details=<message>)`, deletes the mapping, and continues. The semaphore slot is freed regardless of which branch fired.
+The codec encode step can itself fail — for example when the binding selects `raw` but the function returned a structured object. `encodeActivityPayload` returns an error, the poller logs `codec encode failed`, ships `RespondActivityTaskFailed(taskToken, reason="codec_encode_failed", details=<message>)`, and continues. The semaphore slot is freed regardless of which branch fired.
 
-Before responding, the poller also writes a dedup record into the idempotency store:
+Before responding, the poller also writes a dedup record into its in-memory idempotency store:
 
 ```go
 cached, _ := json.Marshal(cadenceCachedResult{Status: res.Status, Result: res.Result, Err: res.Error})
@@ -211,7 +208,7 @@ _ = p.idemStore.Commit(ctx, info.TaskHash, info.TaskHash, cached, errMsg)
 
 The next time Cadence delivers the same `task_token` to the same process (because the original ack was lost in transit), the dedup short-circuit in `pollLoop` fires and `replayCadenceResult` ships the cached terminal state without invoking the function again.
 
-On poller crash before responding, Cadence's start-to-close timeout fires and the task is reassigned to another poller (or the same one after restart). The dedup store is in memory, so it does not survive the restart. The activation record in KVRocks does: a redelivery with the same task token maps to the same `activation_id`, and the invoker answers with the stored result instead of running the function again.
+On poller crash before responding, Cadence's start-to-close timeout fires and the task is reassigned to another poller (or the same one after restart). The dedup store is in memory, so it does not survive the restart. The activation record in CefasDB does: a redelivery with the same task token maps to the same `activation_id`, and the invoker answers with the stored result instead of running the function again.
 
 ### Result codec edge cases
 
@@ -494,12 +491,12 @@ If any of these are missing, the table in [Error scenarios](#error-scenarios) li
 If `cs_cadence_tasks_total{status="completed"}` flatlines on a binding that previously worked, walk the path in this order:
 
 1. **Is the poller polling?** `kubectl logs deploy/cs-cadence-poller | grep "cadence poll failed"`. A sustained stream of poll failures with a connection-refused error means Cadence is unreachable; a stream of HTTP 4xx/5xx means the poller is talking to a Cadence that has rejected its credentials or its tasklist.
-2. **Is the binding in the desired set?** `cs cadence workers list --tenant ... --namespace ...` (or query the store directly). A binding that was deleted or disabled stops polling on the next refresh tick.
+2. **Is the binding in the desired set?** There is no endpoint that lists bindings; the audit history (`GET /v1/tenants/{tenant}/audit` with `action=cadence.worker.create` or `cadence.worker.delete`) shows recent changes. A binding that was deleted or disabled stops polling on the next refresh tick.
 3. **Are requests reaching codeQ?** Look at `codeq_task_created_total{command="cs.invoke"}` on codeQ's `/metrics`. If it stops growing while polls return tasks, the path failed between "task returned" and "codeQ accepted" — the Cadence history shows the reason the poller gave (`publish_failed`, `role_missing`, `resolve_version_failed`).
 4. **Are results coming back?** `kubectl logs deploy/cs-cadence-poller | grep "no result for activation"`. These lines mean that invocations are not answered before their deadline: check the invoker pool and the depth of `cs.invoke`.
 5. **Are responses landing?** Check `RespondActivityTaskCompleted` HTTP status on the poller logs. A 4xx with `task_token_not_found` indicates the task already timed out at Cadence and the response was rejected; dedup will replay the cached result on the next delivery.
 
-The activation record in KVRocks is the safety net for these failure modes: the result of an activity that failed to ack stays there for the activation TTL, and a redelivery of the same task token is answered from it without re-running the function.
+The activation record in CefasDB is the safety net for these failure modes: the result of an activity that failed to ack stays there for the activation TTL, and a redelivery of the same task token is answered from it without re-running the function.
 
 ## Related pages
 

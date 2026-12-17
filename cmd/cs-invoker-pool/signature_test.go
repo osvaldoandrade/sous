@@ -4,7 +4,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	stderrors "errors"
 	"strings"
 	"testing"
@@ -12,8 +11,8 @@ import (
 
 	"github.com/osvaldoandrade/sous/internal/api"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
-	"github.com/osvaldoandrade/sous/internal/kv"
 	"github.com/osvaldoandrade/sous/internal/plugins/messaging"
+	"github.com/osvaldoandrade/sous/internal/plugins/persistence"
 	"github.com/osvaldoandrade/sous/internal/signing"
 	"github.com/osvaldoandrade/sous/internal/testutil"
 )
@@ -25,7 +24,7 @@ type signedVersionFixture struct {
 	bundle    []byte
 	sha       string
 	keyPair   signing.KeyPair
-	keyRecRaw []byte
+	keyRec    api.TenantSigningKey
 	signature *api.BundleSignature
 }
 
@@ -45,10 +44,6 @@ func newSignedVersionFixture(t *testing.T) signedVersionFixture {
 		PublicKey:   pair.Public,
 		CreatedAtMS: time.Now().UnixMilli(),
 	}
-	raw, err := json.Marshal(keyRec)
-	if err != nil {
-		t.Fatalf("marshal key: %v", err)
-	}
 	return signedVersionFixture{
 		tenant:    tenant,
 		namespace: namespace,
@@ -56,7 +51,7 @@ func newSignedVersionFixture(t *testing.T) signedVersionFixture {
 		bundle:    b,
 		sha:       sha,
 		keyPair:   pair,
-		keyRecRaw: raw,
+		keyRec:    keyRec,
 		signature: &api.BundleSignature{
 			KID:       keyRec.KID,
 			Algorithm: signing.Algorithm,
@@ -69,11 +64,11 @@ func newSignedVersionFixture(t *testing.T) signedVersionFixture {
 func (f signedVersionFixture) newStore(t *testing.T, persistedBundle []byte) *testutil.FakePersistence {
 	t.Helper()
 	return &testutil.FakePersistence{
-		KVGetFn: func(_ context.Context, key string) (string, error) {
-			if key == kv.TenantSigningKeysKey(f.tenant) {
-				return string(f.keyRecRaw), nil
+		GetSigningKeyFn: func(_ context.Context, tenant string) (api.TenantSigningKey, error) {
+			if tenant == f.tenant {
+				return f.keyRec, nil
 			}
-			return "", cserrors.New(cserrors.CSValidationFailed, "missing key")
+			return api.TenantSigningKey{}, persistence.NotFound("signing key")
 		},
 		IsActivationTerminalFn: func(context.Context, string, string) (bool, api.ActivationRecord, error) {
 			return false, api.ActivationRecord{}, nil
@@ -81,15 +76,16 @@ func (f signedVersionFixture) newStore(t *testing.T, persistedBundle []byte) *te
 		ResolveVersionFn: func(context.Context, string, string, string, string, int64) (int64, error) {
 			return 7, nil
 		},
-		GetVersionFn: func(context.Context, string, string, string, int64) (api.VersionRecord, []byte, error) {
+		GetVersionFn: func(context.Context, string, string, string, int64) (api.VersionRecord, error) {
 			return api.VersionRecord{
 				SHA256:    f.sha,
 				Config:    api.VersionConfig{TimeoutMS: 300, MaxConcurrency: 1},
 				Signature: f.signature,
-			}, persistedBundle, nil
+			}, nil
 		},
-		PutActivationRunningFn:  func(context.Context, api.ActivationRecord, time.Duration) error { return nil },
-		CompleteActivationCASFn: func(context.Context, api.ActivationRecord, time.Duration) (bool, error) { return true, nil },
+		GetBundleFn:          func(context.Context, string, string, string, string) ([]byte, error) { return persistedBundle, nil },
+		StartActivationFn:    func(context.Context, api.ActivationRecord, time.Duration) (bool, error) { return true, nil },
+		CompleteActivationFn: func(context.Context, api.ActivationRecord, time.Duration) (bool, error) { return true, nil },
 	}
 }
 
@@ -140,22 +136,17 @@ func TestInvokerTamperedBundleIsRejected(t *testing.T) {
 func TestInvokerSignatureMismatchAfterKeyRotation(t *testing.T) {
 	fx := newSignedVersionFixture(t)
 	rotated := signing.Generate()
-	newKey := api.TenantSigningKey{
+	fx.keyRec = api.TenantSigningKey{
 		KID:         "kid_rotated_1",
 		Algorithm:   signing.Algorithm,
 		PublicKey:   rotated.Public,
 		CreatedAtMS: time.Now().UnixMilli(),
 	}
-	raw, err := json.Marshal(newKey)
-	if err != nil {
-		t.Fatalf("marshal: %v", err)
-	}
-	fx.keyRecRaw = raw
 
 	store := fx.newStore(t, fx.bundle)
 	i := newTestInvoker(store, &testutil.FakeMessaging{})
 
-	err = i.handleInvocation(context.Background(), messaging.Envelope{}, api.InvocationRequest{
+	err := i.handleInvocation(context.Background(), messaging.Envelope{}, api.InvocationRequest{
 		ActivationID: "act_rot",
 		RequestID:    "req_rot",
 		Tenant:       fx.tenant,
@@ -174,12 +165,13 @@ func TestInvokerSignatureMismatchAfterKeyRotation(t *testing.T) {
 func TestInvokerLegacyVersionWithoutSignatureExecutes(t *testing.T) {
 	fx := newSignedVersionFixture(t)
 	store := fx.newStore(t, fx.bundle)
-	store.GetVersionFn = func(context.Context, string, string, string, int64) (api.VersionRecord, []byte, error) {
+	store.GetVersionFn = func(context.Context, string, string, string, int64) (api.VersionRecord, error) {
 		return api.VersionRecord{
 			SHA256: fx.sha,
 			Config: api.VersionConfig{TimeoutMS: 300, MaxConcurrency: 1},
-		}, fx.bundle, nil
+		}, nil
 	}
+	store.GetBundleFn = func(context.Context, string, string, string, string) ([]byte, error) { return fx.bundle, nil }
 	i := newTestInvoker(store, &testutil.FakeMessaging{})
 	err := i.handleInvocation(context.Background(), messaging.Envelope{}, api.InvocationRequest{
 		ActivationID: "act_legacy",

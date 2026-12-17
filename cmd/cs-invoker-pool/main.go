@@ -218,20 +218,7 @@ func (i *invoker) executeOnce(ctx context.Context, env messaging.Envelope, req a
 		return api.InvocationResult{}, err
 	}
 	if isTerminal {
-		stored := api.InvocationResult{
-			ActivationID: existing.ActivationID,
-			RequestID:    req.RequestID,
-			Status:       existing.Status,
-			DurationMS:   existing.DurationMS,
-			Result:       existing.Result,
-			Error:        existing.Error,
-		}
-		if err := i.store.SaveResultByRequestID(ctx, req.Tenant, req.RequestID, stored, 10*time.Minute); err != nil {
-			if i.logger != nil {
-				i.logger.Warn(ctx, "failed to save request correlation result: "+err.Error())
-			}
-		}
-		return stored, i.broker.PublishResult(ctx, req.Tenant, stored)
+		return i.answerFinished(ctx, req, existing)
 	}
 
 	// Whoever waited gave up at the deadline and was told so. Running the
@@ -256,7 +243,11 @@ func (i *invoker) executeOnce(ctx context.Context, env messaging.Envelope, req a
 	}
 	req.Ref.Version = version
 
-	versionMeta, bundleBytes, err := i.store.GetVersion(ctx, req.Tenant, req.Namespace, req.Ref.Function, version)
+	versionMeta, err := i.store.GetVersion(ctx, req.Tenant, req.Namespace, req.Ref.Function, version)
+	if err != nil {
+		return api.InvocationResult{}, err
+	}
+	bundleBytes, err := i.store.GetBundle(ctx, req.Tenant, req.Namespace, req.Ref.Function, versionMeta.SHA256)
 	if err != nil {
 		return api.InvocationResult{}, err
 	}
@@ -277,7 +268,8 @@ func (i *invoker) executeOnce(ctx context.Context, env messaging.Envelope, req a
 	case <-ctx.Done():
 		return api.InvocationResult{}, ctx.Err()
 	}
-	defer func() { <-sem }()
+	leaveVersion := sync.OnceFunc(func() { <-sem })
+	defer leaveVersion()
 
 	start := time.Now().UnixMilli()
 	activation := api.ActivationRecord{
@@ -303,7 +295,7 @@ func (i *invoker) executeOnce(ctx context.Context, env messaging.Envelope, req a
 
 	// E7.02: ask the sampler whether to persist this activation at all,
 	// keep only a skeleton row, or keep everything in full. Skipped
-	// activations bypass PutActivationRunning entirely; tail-sampled
+	// activations bypass StartActivation entirely; tail-sampled
 	// activations write the standard running row but withhold logs +
 	// result blob unless OnComplete promotes them. See
 	// docs/14-observability.md for the contract.
@@ -311,9 +303,20 @@ func (i *invoker) executeOnce(ctx context.Context, env messaging.Envelope, req a
 	samplingMeta := samplingMetaFromRequest(req)
 	initialDecision := decider.OnStart(samplingMeta)
 	activation.SamplingDecision = initialDecision.Reason
-	if initialDecision.PersistFull || initialDecision.Skeleton {
-		if err := i.store.PutActivationRunning(ctx, activation, actTTL); err != nil {
+	recorded := initialDecision.PersistFull || initialDecision.Skeleton
+	if recorded {
+		started, err := i.store.StartActivation(ctx, activation, actTTL)
+		if err != nil {
 			return api.InvocationResult{}, err
+		}
+		if !started {
+			// Another delivery of this invocation finished it since the check
+			// above.
+			existing, err := i.store.GetActivation(ctx, req.Tenant, req.ActivationID)
+			if err != nil {
+				return api.InvocationResult{}, err
+			}
+			return i.answerFinished(ctx, req, existing)
 		}
 	}
 	if activation.ParentActivationID != "" {
@@ -351,6 +354,9 @@ func (i *invoker) executeOnce(ctx context.Context, env messaging.Envelope, req a
 		execCtx = runtime.WithEgressMatcher(execCtx, matcher)
 	}
 	out := i.safeExecute(execCtx, bundleBytes, req)
+	// max_concurrency limits how many copies of the function run. The next one
+	// need not wait until the outcome of this one is written.
+	leaveVersion()
 	// Surface size-limit enforcement at the invoker boundary. The runtime
 	// has already truncated to limits.MaxResultBytes / MaxLogBytes; here we
 	// stamp the documented sentinel header on the response so synchronous
@@ -388,29 +394,13 @@ func (i *invoker) executeOnce(ctx context.Context, env messaging.Envelope, req a
 	// row to update. Skeleton-only completions still CAS so the row
 	// transitions from running to its terminal status (with status +
 	// duration only — no result blob).
-	if initialDecision.PersistFull || initialDecision.Skeleton {
-		updated, err := i.store.CompleteActivationCAS(ctx, terminal, actTTL)
+	if recorded {
+		updated, err := i.store.CompleteActivation(ctx, terminal, actTTL)
 		if err != nil {
 			return api.InvocationResult{}, err
 		}
 		if !updated {
-			return api.InvocationResult{}, cserrors.New(cserrors.CSKVCASFailed, "activation state changed concurrently")
-		}
-	}
-
-	if finalDecision.PersistLogs {
-		for idx, line := range out.Logs {
-			if err := i.store.AppendLogChunk(ctx, req.Tenant, req.ActivationID, int64(idx), []byte(line), actTTL); err != nil {
-				i.logger.Warn(ctx, "failed to append log chunk: "+err.Error())
-			}
-		}
-		// Append a CS_LOG_LIMIT_EXCEEDED sentinel chunk so log readers
-		// (CLI, dashboards) see a stable marker when the log buffer was
-		// capped at limits.MaxLogBytes. The runtime truncates the buffer;
-		// this writes the documented sentinel exactly once at the end.
-		if out.Truncated && len(out.Logs) > 0 {
-			sentinel := []byte("[warn] " + string(cserrors.CSLogLimitExceeded))
-			_ = i.store.AppendLogChunk(ctx, req.Tenant, req.ActivationID, int64(len(out.Logs)), sentinel, actTTL)
+			return api.InvocationResult{}, cserrors.New(cserrors.CSStorageCASFailed, "activation state changed concurrently")
 		}
 	}
 
@@ -422,10 +412,20 @@ func (i *invoker) executeOnce(ctx context.Context, env messaging.Envelope, req a
 		Result:       out.Result,
 		Error:        out.Error,
 	}
-	if err := i.store.SaveResultByRequestID(ctx, req.Tenant, req.RequestID, result, 10*time.Minute); err != nil {
-		if i.logger != nil {
-			i.logger.Warn(ctx, "failed to save request correlation result: "+err.Error())
+	output := persistence.InvocationOutput{Tenant: req.Tenant, Recorded: recorded, Result: result}
+	if finalDecision.PersistLogs {
+		output.Logs = out.Logs
+		// The runtime cut the log at limits.MaxLogBytes. Readers (CLI,
+		// dashboards) find a stable marker at its end.
+		if out.Truncated && len(out.Logs) > 0 {
+			output.Logs = append(output.Logs, "[warn] "+string(cserrors.CSLogLimitExceeded))
 		}
+	}
+	// Whoever waits for this invocation reads the result from storage. If it
+	// cannot be written, the next delivery finds the finished activation and
+	// tries again.
+	if err := i.store.SaveInvocationOutput(ctx, output, actTTL); err != nil {
+		return result, err
 	}
 	// The activation is already terminal. If the answer cannot be delivered
 	// the invocation goes back to the queue, and its next delivery answers
@@ -440,6 +440,24 @@ func (i *invoker) executeOnce(ctx context.Context, env messaging.Envelope, req a
 		}
 	}
 	return result, nil
+}
+
+// answerFinished answers an invocation whose activation already reached its
+// final state, with the stored result instead of another run.
+func (i *invoker) answerFinished(ctx context.Context, req api.InvocationRequest, existing api.ActivationRecord) (api.InvocationResult, error) {
+	stored := api.InvocationResult{
+		ActivationID: existing.ActivationID,
+		RequestID:    req.RequestID,
+		Status:       existing.Status,
+		DurationMS:   existing.DurationMS,
+		Result:       existing.Result,
+		Error:        existing.Error,
+	}
+	// Recorded is left out, because the logs are those of the run itself.
+	if err := i.store.SaveInvocationOutput(ctx, persistence.InvocationOutput{Tenant: req.Tenant, Result: stored}, 0); err != nil {
+		return stored, err
+	}
+	return stored, i.broker.PublishResult(ctx, req.Tenant, stored)
 }
 
 // annotateTruncatedResult returns a copy of the function response with the
@@ -534,20 +552,16 @@ type runtimeKV struct {
 	store persistence.Provider
 }
 
-func (k runtimeKV) Get(ctx context.Context, key string) (string, error) {
-	return k.store.KVGet(ctx, key)
+func (k runtimeKV) Get(ctx context.Context, tenant, key string) (string, error) {
+	return k.store.KVGet(ctx, tenant, key)
 }
 
-func (k runtimeKV) Set(ctx context.Context, key string, value string, ttlSeconds int) error {
-	ttl := time.Duration(ttlSeconds) * time.Second
-	if ttlSeconds <= 0 {
-		ttl = 0
-	}
-	return k.store.KVSet(ctx, key, value, ttl)
+func (k runtimeKV) Set(ctx context.Context, tenant, key, value string, ttlSeconds int) error {
+	return k.store.KVSet(ctx, tenant, key, value, time.Duration(max(0, ttlSeconds))*time.Second)
 }
 
-func (k runtimeKV) Del(ctx context.Context, key string) error {
-	return k.store.KVDel(ctx, key)
+func (k runtimeKV) Del(ctx context.Context, tenant, key string) error {
+	return k.store.KVDel(ctx, tenant, key)
 }
 
 // runtimePublisher publishes messages on behalf of functions. The envelope

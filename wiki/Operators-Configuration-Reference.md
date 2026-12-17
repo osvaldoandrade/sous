@@ -2,7 +2,7 @@
 
 Every Sous service is a single Go binary that reads exactly one YAML file at start-up. The path is supplied with the `--config` flag and the file is parsed into the struct defined in `internal/config/config.go`. There is no environment-variable override layer for the operational fields; the YAML is the source of truth, and operators distribute it through ConfigMaps, sealed secrets, or whatever pipeline they already use for declarative configuration.
 
-The schema is split into two halves. The `plugins.*` section selects the drivers that every service shares — authentication, persistence, messaging, secrets, audit, signing — and the per-service sections (`cs_control`, `cs_http_gateway`, `cs_invoker_pool`, `cs_scheduler`, `cs_cadence_poller`) tune the behaviour of one binary. A given service ignores the per-service sections that do not belong to it, so the same YAML file can be deployed to every replica of every service without per-pod templating. The legacy top-level `kvrocks:` and `tikti:` blocks are honoured for backward compatibility with pre-plugin deployments and will be removed in a future major release; new clusters set the drivers through `plugins.*`.
+The schema is split into two halves. The `plugins.*` section selects the drivers that every service shares — authentication, persistence, messaging, secrets, audit, signing — and the per-service sections (`cs_control`, `cs_http_gateway`, `cs_invoker_pool`, `cs_scheduler`, `cs_cadence_poller`) tune the behaviour of one binary. A given service ignores the per-service sections that do not belong to it, so the same YAML file can be deployed to every replica of every service without per-pod templating. The legacy top-level `tikti:` block is still parsed so older files load, but nothing uses it.
 
 The canonical example lives at `config.example.yaml` in the repository root. The walkthrough below follows it block by block.
 
@@ -40,21 +40,26 @@ plugins:
 ```yaml
 plugins:
   persistence:
-    driver: kvrocks
-    kvrocks:
-      addr: localhost:6666
-      auth:
-        mode: none
-        password: ""
+    driver: cefasdb
+    cefasdb:
+      addr: 127.0.0.1:18083
+      credential_file: .stack/run/cefasdb.credential
+      table_prefix: sous
+      timeout_ms: 3000
+      tls:
+        enabled: false
+        ca_file: ""
 ```
 
-`plugins.persistence.driver` selects the key/value store that holds function metadata, version records, activation rows, alias bindings, scheduler state, audit ring buffers, and SBOMs. The shipped driver is `kvrocks`, which speaks the Redis RESP protocol against a KVRocks server.
+`plugins.persistence.driver` selects the database. The shipped driver is `cefasdb`. Sous does not start without it. [CefasDB](Enabled-Services-CefasDB) describes how to run it and how to create the credential.
 
-- `kvrocks.addr` — `host:port` of the KVRocks endpoint. The client opens a small connection pool per service replica.
-- `kvrocks.auth.mode` — one of `none` or `password`. `none` skips the `AUTH` handshake; `password` issues `AUTH <password>` after `CONNECT`.
-- `kvrocks.auth.password` — password used when `mode == password`. Leave blank when `mode == none`.
-
-KVRocks deployment guidance — sizing, replication, and backup — lives in [Storage KVRocks](Storage-KVRocks).
+- `cefasdb.addr` — host and port of CefasDB's gRPC listener. Required. The variable `CS_CEFASDB_ADDR` overrides it.
+- `cefasdb.credential`, `cefasdb.credential_file` — a Tikti API key of the tenant reserved for the installation, with the scopes of its tables. One of the two is required. The variable `CS_CEFASDB_CREDENTIAL` sets `credential`.
+- `cefasdb.token_url` — Tikti's token endpoint. Default `<plugins.authn.tikti.issuer_url>/v1/oauth2/token`.
+- `cefasdb.table_prefix` — start of the table names; lower-case letters, digits and `_`. Installations that share a CefasDB need different prefixes. Default `sous`.
+- `cefasdb.timeout_ms` — how long one attempt of a call may take. A call is tried up to four times while CefasDB does not answer. Default `3000`.
+- `cefasdb.tls.enabled` — connect with TLS. Default `false`.
+- `cefasdb.tls.ca_file` — PEM file with the authorities to trust instead of the system's.
 
 ## plugins.messaging
 
@@ -146,14 +151,13 @@ plugins:
 
 `plugins.signing.required` controls publish-time enforcement of the Ed25519 signature scheme described in [Signing and SBOM](Managing-Functions-Signing-and-SBOM). The default `false` keeps the pre-E5.02 contract: signatures are recorded when supplied but not required. Operators flip the knob to `true` once every active tenant has rotated a signing key; subsequent unsigned publishes then fail with `CS_SIGNATURE_MISSING`. The invoker re-verifies signatures on every cold bundle load regardless of this flag, so versions published in the unsigned window keep running unchanged while signed versions are guarded forever.
 
-## Legacy top-level blocks
+## Legacy top-level block
 
 ```yaml
-kvrocks: { ... }
-tikti:   { ... }
+tikti: { ... }
 ```
 
-The two top-level blocks `kvrocks:` and `tikti:` mirror the equivalent `plugins.*` blocks and exist solely for backward compatibility with pre-plugin deployments. New deployments configure drivers exclusively through `plugins.*`; the legacy blocks will be removed in a future major release.
+The top-level `tikti:` block belonged to an earlier integration. It is parsed so older files load, and nothing uses it. A top-level `kvrocks:` or `codeq:` block is ignored.
 
 ## cs_control
 
@@ -179,8 +183,8 @@ cs_control:
 
 - `http.addr` — listen address for the HTTP server. The standard pattern is `:8080` so the service can be reached from any pod IP.
 - `limits.max_bundle_bytes` — hard cap on the size of an uploaded function bundle, enforced by `PUT .../draft`. Bundles above this size fail with `413 CS_BUNDLE_TOO_LARGE`. Default `16777216` (16 MiB).
-- `limits.draft_ttl_seconds` — lifetime of an uploaded draft before its KVRocks key expires. Drafts that expire become unresolvable; the publish handler refuses to promote them. Default `86400` (24 hours).
-- `limits.activation_ttl_seconds` — lifetime of activation records and their logs in KVRocks. Reads past this point return `410 CS_ACTIVATION_TTL_EXPIRED`. Default `604800` (7 days).
+- `limits.draft_ttl_seconds` — lifetime of an uploaded draft. Drafts that expire become unresolvable; the publish handler refuses to promote them. Default `86400` (24 hours).
+- `limits.activation_ttl_seconds` — lifetime of activation records and their logs. Reading a finished activation past this point returns `410 CS_ACTIVATION_TTL_EXPIRED` for three more lifetimes, and "not found" after that. Default `604800` (7 days).
 - `subscriptions.worker_pool_default` — default worker-pool size used when a `SubscriptionBinding` omits `max_concurrency`. Only consumed for unordered bindings; ordered bindings always run a single goroutine. Default `4`.
 - `subscriptions.refresh_seconds` — interval at which cs-control re-reads the persisted binding set and reconciles its in-memory consumer map. New bindings start consuming on the next refresh; deletions stop their consumer. Default `10`.
 - `publish.imports.allowed_mirrors` — list of hostnames the publish-time import resolver may fetch from. Each entry is a bare hostname (no scheme, no port), matched case-insensitively. Empty by default, which disables all remote fetching; only `path:` imports already in the uploaded bundle resolve.
@@ -209,7 +213,7 @@ cs_http_gateway:
 - `limits.max_header_bytes` — total header bytes per request. Above the cap, `400 CS_VALIDATION_FAILED`. Default `65536` (64 KiB).
 - `limits.max_query_bytes` — combined query-string size per request. Above the cap, `400 CS_VALIDATION_FAILED`. Default `16384` (16 KiB).
 - `rate_limits.tenant_rps` — steady-state per-tenant token-bucket rate enforced in-process per replica. When the bucket empties the gateway returns `429 CS_RATE_LIMITED` with a `Retry-After` header. Default `200`.
-- `rate_limits.function_rps` — per-function-ref token-bucket rate. Default `20`.
+- `rate_limits.function_rps` — reserved. Nothing limits the rate of a single function yet.
 
 Bursts default to the value of `tenant_rps`; a dedicated `tenant_burst` knob is accepted but is not exposed in `config.example.yaml`. See [Operators Capacity and Limits](Operators-Capacity-and-Limits) for the throughput model.
 
@@ -247,11 +251,10 @@ cs_invoker_pool:
 - `http.addr` — listen address used by the metrics, health, and synchronous invoke endpoints. Standard pattern `:8082`.
 - `workers.threads` — fixed-size goroutine pool that dispatches activations. Each thread handles one activation at a time. Default `32`.
 - `workers.max_inflight` — global concurrency cap inside a single replica. The per-tenant cap is fixed at `internal/limits.DefaultTenantMaxInflight` (`64`) and may be overridden at process start with `CS_INVOKER_TENANT_INFLIGHT` until a dedicated YAML key lands. Default `2048`.
-- `cache.bundles_max` — maximum number of resident bundles in the in-memory LRU cache. A cache miss triggers a KVRocks fetch plus runtime warm-up. Default `1000`.
-- `cache.bytes_max` — byte budget for the LRU cache. The smaller of the two caps wins. Default `536870912` (512 MiB).
-- `limits.max_result_bytes` — maximum size of the function return value persisted to KVRocks. Above the cap, `413 CS_RESULT_TOO_LARGE`. Default `262144` (256 KiB).
+- `cache.bundles_max`, `cache.bytes_max` — reserved. The invoker reads the bundle of every invocation from the database; there is no cache yet.
+- `limits.max_result_bytes` — maximum size of the body a function returns. A longer one is cut, and the answer carries `X-CS-Truncated`. Default `262144` (256 KiB), at most `524288`.
 - `limits.max_error_bytes` — maximum size of the error payload. Above the cap the error is truncated and `X-CS-Truncated: error` is stamped on the response. Default `65536` (64 KiB).
-- `limits.max_log_bytes` — cumulative per-activation log byte cap. Above the cap, log writes become no-ops and the chunk index gets a trailing `{"truncated": true, "reason": "log_limit_exceeded", "limit_bytes": N}` sentinel. Default `1048576` (1 MiB).
+- `limits.max_log_bytes` — cumulative per-activation log byte cap. What exceeds it is dropped, and the log ends with the line `{"truncated": true, "reason": "log_limit_exceeded", "limit_bytes": N}`. Default `1048576` (1 MiB), at most `3145728`.
 - `retry.max_attempts` — default retry policy applied to async invocations (schedule, subscription, cadence) when the trigger envelope does not embed an explicit `RetryPolicy`. `1` disables retry, which matches pre-E4.03 behaviour. HTTP triggers are excluded because the client owns retry for synchronous calls.
 - `retry.base_ms` — first backoff interval in milliseconds. Default `500`.
 - `retry.max_ms` — cap on the exponential backoff. Default `30000`.
@@ -274,8 +277,8 @@ cs_scheduler:
 
 - `tick_ms` — wall-clock interval between scheduler ticks. The minimum schedule interval is implicitly bounded by this value because no schedule can fire more often than the tick. Default `1000` (1 second).
 - `max_catchup_ticks` — maximum number of missed ticks the scheduler replays after a restart or a leadership change. Beyond this bound, missed fires are dropped so a recovering scheduler cannot flood the cluster. Default `60`.
-- `leader_election.enabled` — when `true`, replicas elect a leader through a Kubernetes lease; only the leader fires schedules. When `false`, every replica fires schedules, which is appropriate only for single-replica development clusters.
-- `leader_election.lease_name` — name of the Kubernetes `Lease` object backing the election. Default `cs-scheduler`.
+- `leader_election.enabled` — when `true`, replicas elect a leader through a lease in CefasDB that lasts 5 seconds, and only the leader fires schedules. When `false`, every replica fires them, so run a single one.
+- `leader_election.lease_name` — reserved. The lease has a fixed name.
 
 ## cs_cadence_poller
 

@@ -20,17 +20,16 @@ loads the tenant's active public key, verifies the signature, and
 persists the result as part of the immutable `VersionRecord`. See
 `cmd/cs-control/signing_keys.go` and `internal/signing/ed25519.go`.
 
-At every cold load, the Invoker Pool re-verifies the persisted
-signature against the tenant's current active public key before
-booting the sandbox. A signature that no longer verifies (because the
+Before every invocation, the Invoker Pool re-verifies the persisted
+signature against the tenant's current active public key. A signature that no longer verifies (because the
 key rotated, the record was tampered with, or the bytes were swapped
 out) fails the activation with `CS_SIGNATURE_INVALID`. See
 `cmd/cs-invoker-pool/signature.go`.
 
-In parallel, `emitSBOMOnPublish` in `cmd/cs-control/sbom.go` builds a
-CycloneDX 1.5 document inventorying the bundle's runtime, every file
-inside the tar, and every import-map entry (when one is present), and
-writes that document into KVRocks. Callers retrieve it later through
+The publish also calls `buildSBOM` in `cmd/cs-control/sbom.go`, which
+builds a CycloneDX 1.5 document inventorying the bundle's runtime and
+the files of the draft. The document is stored in CefasDB before the
+version appears. Callers retrieve it later through
 `GET /v1/.../versions/{version}/sbom`. The SBOM is part of the
 version's permanent record; it is not regenerated on subsequent reads.
 
@@ -51,8 +50,8 @@ control-plane memory.
 
 `POST /v1/tenants/{tenant}/signing-keys/rotate` generates a fresh
 Ed25519 keypair via `signing.Generate` (`internal/signing/ed25519.go`).
-The handler in `cmd/cs-control/signing_keys.go` writes the public-key
-record under `kv.TenantSigningKeysKey(tenant)` and returns the private
+The handler in `cmd/cs-control/signing_keys.go` stores the public-key
+record of the tenant and returns the private
 half in the response body — the *only* time the private bytes ever
 leave the control plane. Callers must persist the private bytes before
 discarding the response; the control plane has no recovery path for a
@@ -75,7 +74,7 @@ under the previous key.
 
 This is a hard trade. The simpler model — single active key, no
 archive — keeps the verification path tight: the invoker fetches one
-key per tenant and re-verifies every cold load against it. The cost
+key per tenant and re-verifies every invocation against it. The cost
 is that a rotation is an opt-in re-publish event for every version a
 tenant wants to keep verifiable. Operators who need long-lived
 historical verification should keep rotations rare and announce them
@@ -186,19 +185,19 @@ signature algorithm without changing the on-disk bundle layout.
 Backward compatibility is a metadata problem, not a tar-layout
 problem.
 
-## Verification semantics at cold load
+## Verification semantics at invocation
 
-The Invoker Pool re-verifies every signed version at cold load:
+The Invoker Pool re-verifies a signed version before every invocation:
 
 1. `verifyInvokeSignature` (`cmd/cs-invoker-pool/signature.go`) is
-   called from the dispatcher's bundle-fetch path
+   called after the bundle is read and its sha256 is checked
    (`cmd/cs-invoker-pool/main.go`).
 2. If `meta.Signature == nil`, the function returns immediately. The
    legacy / opted-out case is "skip re-verification"; the invoker
    relies on the publish-time check.
 3. Otherwise the helper asserts that `meta.Signature.Algorithm`
    equals `signing.Algorithm` (`ed25519`). An unknown algorithm
-   fails the cold load with `CS_SIGNATURE_INVALID`.
+   fails the invocation with `CS_SIGNATURE_INVALID`.
 4. The helper loads the tenant's active public key via
    `signing.LoadActiveTenantKey`. A missing key fails with
    `CS_SIGNATURE_INVALID` ("this signed bundle cannot be trusted
@@ -206,19 +205,10 @@ The Invoker Pool re-verifies every signed version at cold load:
 5. The canonical payload is recomputed from the persisted sha256 and
    the request tuple.
 6. `signing.Verify` runs the Ed25519 verification. A `false`
-   return fails the cold load with `CS_SIGNATURE_INVALID`.
+   return fails the invocation with `CS_SIGNATURE_INVALID`.
 
-Verification cost is roughly 50 microseconds on commodity hardware,
-well below the cold-load floor dominated by the sandbox boot. The
-re-verification on every cold load (not just on the first one) is
-deliberate: a bundle cache eviction followed by a refetch is the only
-moment we get a fresh authority check, and a key rotation between
-cold loads must take effect immediately.
-
-Subsequent warm invocations against the same cached bundle skip the
-signature check; they rely on the Invoker Pool's bundle-cache identity
-(sha-keyed) to ensure the bytes have not changed since the last
-verification. See [Invoker Pool](Invoker-Pool) for the cache shape.
+Nothing is cached between invocations: bundle and key are read from
+CefasDB each time, so a key rotation takes effect immediately.
 
 ## SBOM format
 
@@ -253,7 +243,7 @@ optional slots: an `Imports` slice that becomes one CycloneDX
 `library` per import-map entry (E5.01), and a `SigningIdentity`
 record — KID, algorithm, and a fingerprint of the active public
 key — that downstream tooling can render. The current publish path
-(`emitSBOMOnPublish` in `cmd/cs-control/sbom.go`) populates the
+(`buildSBOM` in `cmd/cs-control/sbom.go`) populates the
 file and runtime components from the bundle and leaves both
 optional slots empty in v0.1; a future revision will weave the
 import-map entries and the BundleSignature record into the same
@@ -267,16 +257,15 @@ scanners can stream the body straight into a CycloneDX parser.
 
 ### Where it is attached
 
-`emitSBOMOnPublish` in `cmd/cs-control/sbom.go` runs inside the
-publish transaction: a publish whose SBOM emission fails is rolled
-back as a whole. The platform refuses to silently store an unverified
-or un-SBOMed version, because regulated tenants would rather see a
-publish fail than discover a gap during an audit.
+`buildSBOM` in `cmd/cs-control/sbom.go` runs before the version is
+written: if the SBOM cannot be built or stored, the publish fails and no
+version appears. The platform refuses to silently store an un-SBOMed
+version, because regulated tenants would rather see a publish fail than
+discover a gap during an audit.
 
-The SBOM is persisted under the version key in KVRocks
-(`store.PutSBOM`). It is read by `store.GetSBOM` from the read
-endpoint. There is no separate cache; the SBOM is small enough that
-KVRocks itself is fast enough.
+`store.PublishVersion` writes the SBOM together with the bundle, and the
+version record refers to it. The read endpoint reads it with
+`store.GetSBOM`. There is no separate cache.
 
 ### The GET /sbom endpoint
 
@@ -355,14 +344,17 @@ version number would close this completely.
 
 ### Tampered storage
 
-If KVRocks were compromised, an attacker could attempt to swap a
-version's bundle bytes underneath its metadata record. The
-publish-time sha256 stored on the `VersionRecord` defeats this: the
-invoker recomputes the bundle's sha256 on cold load and rejects any
-mismatch with `CS_SIGNATURE_INVALID` (the same path that catches
-signature failures). The signature catch is downstream of the
-sha-recomputation catch, so a tampered-storage event surfaces with
-the same operator-visible error class.
+If someone swapped a version's bundle bytes in CefasDB, the sha256 stored
+on the `VersionRecord` would give it away: the invoker recomputes the
+bundle's sha256 before every invocation and rejects a mismatch ("bundle
+sha mismatch"). If the sha256 on the record was changed as well, the
+signature of a signed version no longer verifies
+(`CS_SIGNATURE_INVALID`).
+
+These checks do not protect against an attacker who can write to every
+record, because the tenant's public key is stored in the same database
+and can be replaced too. Access to CefasDB has to be restricted to the
+Sous services; see [Operators: Security](Operators-Security).
 
 ## Configuration
 

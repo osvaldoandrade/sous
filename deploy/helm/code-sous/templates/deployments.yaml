@@ -33,6 +33,11 @@ spec:
                 secretKeyRef:
                   name: {{ $.Values.codeqCredentialSecret.name }}
                   key: {{ $.Values.codeqCredentialSecret.key }}
+            - name: CS_CEFASDB_CREDENTIAL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $.Values.cefasdbCredentialSecret.name }}
+                  key: {{ $.Values.cefasdbCredentialSecret.key }}
           ports:
             - containerPort: {{ $svc.port }}
           readinessProbe:

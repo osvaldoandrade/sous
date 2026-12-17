@@ -4,7 +4,7 @@ Sous functions frequently need credentials — API keys, database passwords, thi
 
 The function declares the secret names it needs in its manifest under `config.secrets`; the platform exposes them as `ctx.env.get("NAME")`; the runtime fetches the value from Vault on first read (with caching) and never persists it. Each entry in the manifest is parsed by `internal/plugins/secrets.ParseRef` so the wire format can carry an optional path and an optional field selector without bumping the manifest schema. The driver chain (memory or vault) is selected once at process start from `plugins.secrets.driver` in cluster config and shared across every invocation handled by `cs-invoker-pool`.
 
-Secrets are not stored in the bundle, not in KVRocks, and not in audit events. They flow only through a context-scoped map injected by `cs-invoker-pool` via `runtime.WithEnv`, which the runtime reads in-memory when user code calls `cs.env.get(name)`. The same context disappears when the activation completes, so no path on the codeQ envelope, on the DLQ, or on the activation log carries secret bytes. Operators rotate values directly in Vault; functions pick up the new bytes on the next activation that misses cache.
+Secrets are not stored in the bundle, not in the database, and not in audit events. They flow only through a context-scoped map injected by `cs-invoker-pool` via `runtime.WithEnv`, which the runtime reads in-memory when user code calls `cs.env.get(name)`. The same context disappears when the activation completes, so no path on the codeQ envelope, on the DLQ, or on the activation log carries secret bytes. Operators rotate values directly in Vault; functions pick up the new bytes on the next activation that misses cache.
 
 ## Driver model
 

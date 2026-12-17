@@ -161,6 +161,7 @@ func newScriptedInvoker(t *testing.T, attempts []scriptedAttempt, retryPolicy *a
 	var (
 		mu       sync.Mutex
 		consumed int
+		current  []byte
 	)
 	nextBundle := func() ([]byte, string) {
 		mu.Lock()
@@ -180,24 +181,20 @@ func newScriptedInvoker(t *testing.T, attempts []scriptedAttempt, retryPolicy *a
 		ResolveVersionFn: func(context.Context, string, string, string, string, int64) (int64, error) {
 			return 1, nil
 		},
-		GetVersionFn: func(context.Context, string, string, string, int64) (api.VersionRecord, []byte, error) {
-			b, sha := nextBundle()
+		GetVersionFn: func(context.Context, string, string, string, int64) (api.VersionRecord, error) {
+			var sha string
+			current, sha = nextBundle()
 			return api.VersionRecord{
 				SHA256: sha,
 				Config: api.VersionConfig{TimeoutMS: 1000, MaxConcurrency: 1},
-			}, b, nil
+			}, nil
 		},
-		PutActivationRunningFn: func(context.Context, api.ActivationRecord, time.Duration) error {
-			return nil
-		},
-		CompleteActivationCASFn: func(context.Context, api.ActivationRecord, time.Duration) (bool, error) {
+		GetBundleFn: func(context.Context, string, string, string, string) ([]byte, error) { return current, nil },
+		StartActivationFn: func(context.Context, api.ActivationRecord, time.Duration) (bool, error) {
 			return true, nil
 		},
-		SaveResultByRequestIDFn: func(context.Context, string, string, api.InvocationResult, time.Duration) error {
-			return nil
-		},
-		AppendLogChunkFn: func(context.Context, string, string, int64, []byte, time.Duration) error {
-			return nil
+		CompleteActivationFn: func(context.Context, api.ActivationRecord, time.Duration) (bool, error) {
+			return true, nil
 		},
 		ClearScheduleInflightFn: func(context.Context, string, string, string) error { return nil },
 	}

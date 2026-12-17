@@ -18,30 +18,10 @@ import (
 	"github.com/osvaldoandrade/sous/internal/bundle"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/observability"
+	"github.com/osvaldoandrade/sous/internal/plugins/persistence"
+	"github.com/osvaldoandrade/sous/internal/plugins/persistence/cefasdb"
 	"github.com/osvaldoandrade/sous/internal/testutil"
 )
-
-// inMemoryKVStore is a thin map-backed IndexStore used by tests that
-// need to assert on the per-tenant audit ring buffer.
-type inMemoryKVStore struct {
-	mu sync.Mutex
-	m  map[string]string
-}
-
-func newInMemoryKVStore() *inMemoryKVStore { return &inMemoryKVStore{m: map[string]string{}} }
-
-func (s *inMemoryKVStore) KVGet(_ context.Context, key string) (string, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.m[key], nil
-}
-
-func (s *inMemoryKVStore) KVSet(_ context.Context, key, value string, _ time.Duration) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.m[key] = value
-	return nil
-}
 
 // captureSink records every emitted audit event for assertions.
 type captureSink struct {
@@ -71,20 +51,20 @@ func (c *captureSink) snapshot() []audit.Event {
 	return out
 }
 
-// newAuditTestServer wires a server with a real recorder + capture
-// sink + in-memory KV index so tests can assert on both the live sink
-// stream and the replay endpoint.
-func newAuditTestServer(store *testutil.FakePersistence, broker *testutil.FakeMessaging) (*server, *captureSink, *inMemoryKVStore) {
+// newAuditTestServer wires a server with a real recorder, a capture sink and
+// the storage driver, so tests can assert on both the live sink stream and the
+// replay endpoint.
+func newAuditTestServer(t *testing.T, store *testutil.FakePersistence, broker *testutil.FakeMessaging) (*server, *captureSink, *cefasdb.Store) {
 	s := newControlServer(store, broker)
 	sink := &captureSink{}
-	idx := newInMemoryKVStore()
+	idx := newStorage(t)
 	s.recorder = audit.NewRecorder(sink, idx, observability.NewLoggerWithWriter("test", io.Discard), time.Hour, 100)
 	return s, sink, idx
 }
 
 func TestPublishVersionEmitsAuditOnSuccess(t *testing.T) {
 	store := &testutil.FakePersistence{}
-	s, sink, _ := newAuditTestServer(store, &testutil.FakeMessaging{})
+	s, sink, _ := newAuditTestServer(t, store, &testutil.FakeMessaging{})
 
 	files := map[string]string{
 		"function.js":   base64.StdEncoding.EncodeToString([]byte(`export default function(){ return {statusCode:200, body:"ok"} }`)),
@@ -106,9 +86,10 @@ func TestPublishVersionEmitsAuditOnSuccess(t *testing.T) {
 	store.GetDraftFn = func(context.Context, string, string, string, string) (api.DraftRecord, error) {
 		return draft, nil
 	}
-	store.PublishVersionFn = func(context.Context, string, string, string, api.VersionRecord, []byte, string) (int64, error) {
-		return 9, nil
+	store.PublishVersionFn = func(_ context.Context, _ persistence.Publication) error {
+		return nil
 	}
+	store.ReserveVersionFn = func(context.Context, string, string, string, string) (int64, error) { return 9, nil }
 	store.MarkDraftConsumedFn = func(context.Context, string, string, string, string, time.Duration) error {
 		return nil
 	}
@@ -143,7 +124,7 @@ func TestPublishVersionEmitsAuditOnSuccess(t *testing.T) {
 
 func TestPublishVersionNoAuditOnFailure(t *testing.T) {
 	store := &testutil.FakePersistence{}
-	s, sink, _ := newAuditTestServer(store, &testutil.FakeMessaging{})
+	s, sink, _ := newAuditTestServer(t, store, &testutil.FakeMessaging{})
 
 	files := map[string]string{
 		"function.js":   base64.StdEncoding.EncodeToString([]byte(`x`)),
@@ -165,8 +146,8 @@ func TestPublishVersionNoAuditOnFailure(t *testing.T) {
 	store.GetDraftFn = func(context.Context, string, string, string, string) (api.DraftRecord, error) {
 		return draft, nil
 	}
-	store.PublishVersionFn = func(context.Context, string, string, string, api.VersionRecord, []byte, string) (int64, error) {
-		return 0, cserrors.New(cserrors.CSKVWriteFailed, "kv down")
+	store.PublishVersionFn = func(_ context.Context, _ persistence.Publication) error {
+		return cserrors.New(cserrors.CSStorageWriteFailed, "kv down")
 	}
 
 	w := httptest.NewRecorder()
@@ -187,7 +168,7 @@ func TestDeleteFunctionEmitsAudit(t *testing.T) {
 	store := &testutil.FakePersistence{
 		SoftDeleteFunctionFn: func(context.Context, string, string, string, int64) error { return nil },
 	}
-	s, sink, _ := newAuditTestServer(store, &testutil.FakeMessaging{})
+	s, sink, _ := newAuditTestServer(t, store, &testutil.FakeMessaging{})
 
 	w := httptest.NewRecorder()
 	req := controlRequest(http.MethodDelete, "/", "", map[string]string{
@@ -205,12 +186,12 @@ func TestDeleteFunctionEmitsAudit(t *testing.T) {
 
 func TestSetAliasEmitsAudit(t *testing.T) {
 	store := &testutil.FakePersistence{
-		GetVersionFn: func(context.Context, string, string, string, int64) (api.VersionRecord, []byte, error) {
-			return api.VersionRecord{}, nil, nil
+		GetVersionFn: func(context.Context, string, string, string, int64) (api.VersionRecord, error) {
+			return api.VersionRecord{}, nil
 		},
 		SetAliasFn: func(context.Context, string, string, string, string, int64) error { return nil },
 	}
-	s, sink, _ := newAuditTestServer(store, &testutil.FakeMessaging{})
+	s, sink, _ := newAuditTestServer(t, store, &testutil.FakeMessaging{})
 
 	w := httptest.NewRecorder()
 	req := controlRequest(http.MethodPut, "/alias", `{"version":4}`, map[string]string{
@@ -233,7 +214,7 @@ func TestSetAliasEmitsAudit(t *testing.T) {
 }
 
 func TestGetAuditHistoryTenantScoping(t *testing.T) {
-	s, sink, _ := newAuditTestServer(&testutil.FakePersistence{}, &testutil.FakeMessaging{})
+	s, sink, _ := newAuditTestServer(t, &testutil.FakePersistence{}, &testutil.FakeMessaging{})
 
 	// Seed events via the live recorder so the in-memory KV index is
 	// populated through the same code path the runtime uses.
@@ -296,7 +277,7 @@ func TestGetAuditHistoryTenantScoping(t *testing.T) {
 }
 
 func TestGetAuditHistoryFilters(t *testing.T) {
-	s, _, _ := newAuditTestServer(&testutil.FakePersistence{}, &testutil.FakeMessaging{})
+	s, _, _ := newAuditTestServer(t, &testutil.FakePersistence{}, &testutil.FakeMessaging{})
 
 	base := time.Now().UTC()
 	seed := []audit.Event{

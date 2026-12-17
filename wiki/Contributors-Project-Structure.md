@@ -6,7 +6,7 @@ Every binary, library, schema, deployment artifact, and roadmap document sits in
 The single-module layout keeps imports flat, refactors atomic, and the build graph small enough to fit in one `go build ./...` invocation.
 
 The repository follows a deliberately narrow shape.
-The top level holds the `go.mod` / `go.sum` pair, a `Makefile` that pins the canonical build, test, and lint targets, a `docker-compose.yml` for the local KVRocks, an `install.sh` script for one-shot CLI installs, and an `index.html` redirect for the project landing page.
+The top level holds the `go.mod` / `go.sum` pair, a `Makefile` that pins the canonical build, test, and lint targets, an `install.sh` script for one-shot CLI installs, and an `index.html` redirect for the project landing page.
 Every other concern — binaries, internal packages, schemas, deployment manifests, product planning, integration tests, and the npm wrapper — sits under a dedicated top-level directory.
 New contributors who learn this map can usually predict where a given change belongs before they open an editor.
 
@@ -28,7 +28,7 @@ The six binaries are:
 
 - **`cmd/cs-control`** is the control-plane API.
   It owns publish, lifecycle, audit, signing keys, subscriptions, egress policy, SBOMs, and the workflow determinism linter.
-  Every state-changing route lands here and writes to KVRocks.
+  Every state-changing route lands here and writes to CefasDB.
   The package is the largest under `cmd/` and contains the lifecycle contract tests that lock the public CRUD surface.
 
 - **`cmd/cs-http-gateway`** is the public ingress for synchronous invokes.
@@ -98,9 +98,9 @@ Each subdirectory groups a single concern.
   The control plane and gateway consume the resolved principal.
   The plugin layer keeps the wiring swappable.
 
-- **`internal/plugins/persistence`** hosts the KVRocks driver and the persistence interface.
-  Sous treats KVRocks as the canonical control-plane store.
-  See [Storage: KVRocks](Storage-KVRocks).
+- **`internal/plugins/persistence`** holds the persistence interface, and `persistence/cefasdb` under it the CefasDB driver.
+  The interface describes what every method guarantees; the driver is the only code that knows how records are laid out in tables.
+  See [CefasDB](Enabled-Services-CefasDB).
 
 - **`internal/plugins/messaging`** holds the queue interface, and `messaging/codeq` under it the codeQ driver: the HTTP client, the Tikti token source and the provider.
   Triggers, dispatch, results and audit events all flow through it.
@@ -132,8 +132,8 @@ Other packages under `internal/` follow the same one-concern rule.
 `internal/cli` hosts CLI shared types.
 `internal/config` parses the YAML configuration.
 `internal/errors` defines the typed `CSError` and the canonical code table.
-`internal/kv` is the thin KV abstraction.
 `internal/scheduler` carries the cron evaluator.
+`internal/tikti` gets the access tokens with which Sous calls CefasDB and codeQ.
 `internal/testutil` collects shared test helpers.
 
 ## `spec/` — wire-format JSON Schemas
@@ -182,8 +182,8 @@ The current corpus is `simple-echo.json`, `kv-roundtrip.json`, `log-emission.jso
 Every registered runtime is exercised against every fixture by `make test-parity`.
 See [Testing](Testing) for the fixture format.
 
-`test/stack` holds the tests that need the real Tikti and codeQ.
-They run under `-tags stack` through `make test-stack`, against the services that `make stack-up` builds and starts with `hack/stack/stack.sh`.
+`test/stack` holds the tests that need the real Tikti, CefasDB and codeQ.
+They run under `-tags stack` through `make test-stack`, together with the stack tests of the CefasDB and codeQ drivers, against the services that `make stack-up` builds and starts with `hack/stack/stack.sh`.
 
 ## `npm/cs/` — npm wrapper
 

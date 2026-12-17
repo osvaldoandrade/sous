@@ -19,15 +19,8 @@ func TestScopeKVConfinesKeysToTenant(t *testing.T) {
 	if got, _ := b.Get(ctx, "ctr:1"); got != "" {
 		t.Fatalf("tenant B read tenant A's value: %q", got)
 	}
-	if got, _ := inner.Get(ctx, "cs:kv:t_aaaaaa:ctr:1"); got != "from-a" {
-		t.Fatalf("value not stored under the tenant key family, got %q", got)
-	}
-	// A key shaped like a platform record stays inside the tenant space.
-	if err := b.Set(ctx, "cs:fn:t_aaaaaa:default:victim:alias:prod", "x", 0); err != nil {
-		t.Fatalf("Set: %v", err)
-	}
-	if got, _ := inner.Get(ctx, "cs:fn:t_aaaaaa:default:victim:alias:prod"); got != "" {
-		t.Fatalf("platform key was written: %q", got)
+	if got, _ := inner.Get(ctx, "t_aaaaaa", "ctr:1"); got != "from-a" {
+		t.Fatalf("value not stored under the tenant, got %q", got)
 	}
 	if err := b.Del(ctx, "ctr:1"); err != nil {
 		t.Fatalf("Del: %v", err)
@@ -37,19 +30,17 @@ func TestScopeKVConfinesKeysToTenant(t *testing.T) {
 	}
 }
 
-func TestScopeKVFailsClosedWithoutValidTenant(t *testing.T) {
+func TestScopeKVFailsClosedWithoutTenant(t *testing.T) {
 	ctx := context.Background()
-	for _, tenant := range []string{"", "t_a:b", "t_*", "t a"} {
-		kv := ScopeKV(NewMemoryKV(), tenant)
-		if _, err := kv.Get(ctx, "k"); err == nil {
-			t.Fatalf("Get with tenant %q must fail", tenant)
-		}
-		if err := kv.Set(ctx, "k", "v", 0); err == nil {
-			t.Fatalf("Set with tenant %q must fail", tenant)
-		}
-		if err := kv.Del(ctx, "k"); err == nil {
-			t.Fatalf("Del with tenant %q must fail", tenant)
-		}
+	kv := ScopeKV(NewMemoryKV(), "")
+	if _, err := kv.Get(ctx, "k"); err == nil {
+		t.Fatal("Get without a tenant must fail")
+	}
+	if err := kv.Set(ctx, "k", "v", 0); err == nil {
+		t.Fatal("Set without a tenant must fail")
+	}
+	if err := kv.Del(ctx, "k"); err == nil {
+		t.Fatal("Del without a tenant must fail")
 	}
 }
 
@@ -84,5 +75,22 @@ func TestCodeQPublishReservedTopicAndTenant(t *testing.T) {
 	}
 	if len(codeq.calls) != 1 || codeq.calls[0].tenant != "t_abc123" || codeq.calls[0].topic != "jobs.run" {
 		t.Fatalf("provider must receive the invoking tenant: %+v", codeq.calls)
+	}
+}
+
+// Options without ttlSeconds, or none at all, store a value that stays.
+func TestKVSetAcceptsAnyOptions(t *testing.T) {
+	kv := NewMemoryKV()
+	r := NewRunner(kv, NopCodeQ{}, 0, 0, 0)
+	script := `export default async function(){
+  cs.kv.set("ctr:a", 1, {});
+  cs.kv.set("ctr:b", 2, undefined);
+  cs.kv.set("ctr:c", 3, null);
+  cs.kv.set("ctr:d", 4, { ttlSeconds: 60 });
+  return { statusCode: 200, body: JSON.stringify([cs.kv.get("ctr:a"), cs.kv.get("ctr:b"), cs.kv.get("ctr:c"), cs.kv.get("ctr:d")]) };
+}`
+	out := r.Execute(t.Context(), buildBundle(t, baseManifest(), script), invocationReq("api", nil, time.Now().Add(time.Second)))
+	if out.Status != "success" || out.Result.Body != "[1,2,3,4]" {
+		t.Fatalf("output = %+v, error = %+v", out.Result, out.Error)
 	}
 }

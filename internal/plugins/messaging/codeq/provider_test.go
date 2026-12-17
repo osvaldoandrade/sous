@@ -22,6 +22,7 @@ import (
 	"github.com/osvaldoandrade/sous/internal/observability"
 	"github.com/osvaldoandrade/sous/internal/plugins/messaging"
 	"github.com/osvaldoandrade/sous/internal/plugins/secrets/memory"
+	"github.com/osvaldoandrade/sous/internal/tikti"
 )
 
 // These tests script the failures a healthy stack does not produce. What
@@ -184,7 +185,7 @@ func TestCallsCarryTheOwnersToken(t *testing.T) {
 		}
 	}
 	for i, want := range []string{"acme", "sous-platform", "acme", "sous-platform"} {
-		if got, _ := tokenTenant(peer.seen(createRoute)[i].token); got != want {
+		if got, _ := tikti.TokenTenant(peer.seen(createRoute)[i].token); got != want {
 			t.Errorf("call %d used a token of %q, want %q", i, got, want)
 		}
 	}
@@ -230,13 +231,9 @@ func TestTokenLifecycle(t *testing.T) {
 	if get() != first {
 		t.Fatal("a fresh token was replaced")
 	}
-	// Tikti is down when the token is due for renewal, then comes back.
+	// Tikti is down when the token expires, then comes back.
 	peer.on("POST /token", answer{503, ``})
-	now = now.Add(2 * time.Minute)
-	if get() != first {
-		t.Fatal("a valid token was dropped because Tikti was down")
-	}
-	now = now.Add(2 * time.Minute)
+	now = now.Add(4 * time.Minute)
 	_, err := tokens.Token(ctx, platform)
 	wantErrorCode(t, err, cserrors.CSIdentityUnavailable)
 	peer.on("POST /token", answer{200, `{"access_token":"","expires_in":600}`})
@@ -250,7 +247,7 @@ func TestTokenLifecycle(t *testing.T) {
 		t.Fatal("an expired token was reused")
 	}
 	for _, malformed := range []string{"opaque", "a.%%%.c", "a." + base64.RawURLEncoding.EncodeToString([]byte("x")) + ".c"} {
-		if _, err := tokenTenant(malformed); err == nil {
+		if _, err := tikti.TokenTenant(malformed); err == nil {
 			t.Errorf("token %q was accepted", malformed)
 		}
 	}

@@ -25,7 +25,6 @@ import (
 	"github.com/osvaldoandrade/sous/internal/cadence/determinism"
 	"github.com/osvaldoandrade/sous/internal/config"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
-	"github.com/osvaldoandrade/sous/internal/kv"
 	"github.com/osvaldoandrade/sous/internal/observability"
 	_ "github.com/osvaldoandrade/sous/internal/plugins/drivers"
 	"github.com/osvaldoandrade/sous/internal/plugins/messaging"
@@ -503,23 +502,38 @@ func (s *server) publishVersion(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	now := time.Now().UnixMilli()
-	version, err := s.store.PublishVersion(r.Context(), tenant, namespace, name, api.VersionRecord{
-		SHA256:        sha,
-		Config:        req.Config,
-		PublishedAtMS: now,
-		Signature:     sig,
-	}, bundleBytes, req.Alias)
+	// The draft keeps its version number, so a publish that fails from here on
+	// can be repeated with the same draft and does not create a second version.
+	version, err := s.store.ReserveVersion(r.Context(), tenant, namespace, name, draft.DraftID)
 	if err != nil {
 		cserrors.WriteHTTP(w, err, requestID(r))
 		return
 	}
-	// Emit the CycloneDX 1.5 SBOM next to the version record. We fail
-	// publish on SBOM errors rather than silently storing a version
-	// without supply-chain metadata; see docs/15-security.md "Supply
-	// chain artifacts" and E5.03 (#15). The already-decoded file map
-	// is reused so we don't re-extract the bundle tar.
-	if err := emitSBOMOnPublish(r.Context(), s.store, tenant, namespace, name, version, manifest, decoded, len(bundleBytes), sha); err != nil {
+	// The CycloneDX 1.5 SBOM describes the files of the draft, which are
+	// already decoded here. See docs/15-security.md "Supply chain artifacts"
+	// and E5.03 (#15).
+	sbomDoc, err := buildSBOM(tenant, namespace, name, version, manifest, decoded, len(bundleBytes), sha)
+	if err != nil {
+		cserrors.WriteHTTP(w, err, requestID(r))
+		return
+	}
+	now := time.Now().UnixMilli()
+	if err := s.store.PublishVersion(r.Context(), persistence.Publication{
+		Tenant:    tenant,
+		Namespace: namespace,
+		Function:  name,
+		DraftID:   draft.DraftID,
+		Version: api.VersionRecord{
+			Version:       version,
+			SHA256:        sha,
+			Config:        req.Config,
+			PublishedAtMS: now,
+			Signature:     sig,
+		},
+		Bundle: bundleBytes,
+		SBOM:   sbomDoc,
+		Alias:  req.Alias,
+	}); err != nil {
 		cserrors.WriteHTTP(w, err, requestID(r))
 		return
 	}
@@ -550,7 +564,7 @@ func (s *server) setAlias(w http.ResponseWriter, r *http.Request) {
 		cserrors.WriteHTTP(w, cserrors.New(cserrors.CSValidationFailed, "version must be positive"), requestID(r))
 		return
 	}
-	if _, _, err := s.store.GetVersion(r.Context(), tenant, namespace, name, req.Version); err != nil {
+	if _, err := s.store.GetVersion(r.Context(), tenant, namespace, name, req.Version); err != nil {
 		cserrors.WriteHTTP(w, err, requestID(r))
 		return
 	}
@@ -590,7 +604,7 @@ func (s *server) invokeAPI(w http.ResponseWriter, r *http.Request) {
 		cserrors.WriteHTTP(w, err, requestID(r))
 		return
 	}
-	meta, _, err := s.store.GetVersion(r.Context(), tenant, namespace, name, version)
+	meta, err := s.store.GetVersion(r.Context(), tenant, namespace, name, version)
 	if err != nil {
 		cserrors.WriteHTTP(w, err, requestID(r))
 		return
@@ -707,7 +721,7 @@ func (s *server) getActivationLogs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	activationID := chi.URLParam(r, "activation_id")
-	cursor := kv.ParseCursor(r.URL.Query().Get("cursor"))
+	cursor := parseCursor(r.URL.Query().Get("cursor"))
 	limit := logsLimitFallback
 	if raw := r.URL.Query().Get("limit"); raw != "" {
 		if parsed, err := strconv.ParseInt(raw, 10, 64); err == nil && parsed > 0 && parsed <= logsLimitMax {
@@ -722,12 +736,12 @@ func (s *server) getActivationLogs(w http.ResponseWriter, r *http.Request) {
 	// docs/04-api-rest.md "Activations" for the contract.
 	streamMode := negotiateLogStream(r)
 
-	chunks, next, err := s.store.ListLogChunks(r.Context(), tenant, activationID, cursor, limit)
+	page, err := s.store.ListLogs(r.Context(), tenant, activationID, cursor, limit)
 	if err != nil {
 		cserrors.WriteHTTP(w, err, requestID(r))
 		return
 	}
-	truncated, _ := s.store.LogTruncated(r.Context(), tenant, activationID)
+	chunks, next, truncated := page.Lines, page.Next, page.Truncated
 	if truncated {
 		w.Header().Set("X-CS-Truncated", "logs")
 	}
@@ -744,17 +758,29 @@ func (s *server) getActivationLogs(w http.ResponseWriter, r *http.Request) {
 		// new clients can rely on the documented name.
 		nextCursor := ""
 		if int64(len(chunks)) >= limit {
-			nextCursor = kv.EncodeCursor(next)
+			nextCursor = encodeCursor(next)
 		}
 		body := map[string]any{
 			"chunks":      chunks,
-			"cursor":      kv.EncodeCursor(next),
+			"cursor":      encodeCursor(next),
 			"next_cursor": nextCursor,
 			"truncated":   truncated,
 		}
 		api.WriteJSON(w, http.StatusOK, body)
 	}
 }
+
+// parseCursor and encodeCursor convert a log offset. A missing or malformed
+// cursor starts at the beginning.
+func parseCursor(v string) int64 {
+	offset, err := strconv.ParseInt(v, 10, 64)
+	if err != nil || offset < 0 {
+		return 0
+	}
+	return offset
+}
+
+func encodeCursor(offset int64) string { return strconv.FormatInt(max(0, offset), 10) }
 
 // negotiateLogStream returns the streaming mode requested by the client:
 // "ndjson" for application/x-ndjson, "sse" for text/event-stream, "" for the
@@ -793,7 +819,7 @@ func writeLogsNDJSON(w http.ResponseWriter, chunks []string, next int64, truncat
 		}
 	}
 	trailer, _ := json.Marshal(map[string]any{
-		"next_cursor": kv.EncodeCursor(next),
+		"next_cursor": encodeCursor(next),
 		"truncated":   truncated,
 		"eof":         true,
 	})
@@ -820,7 +846,7 @@ func writeLogsSSE(w http.ResponseWriter, chunks []string, next int64, truncated 
 		}
 	}
 	trailer, _ := json.Marshal(map[string]any{
-		"next_cursor": kv.EncodeCursor(next),
+		"next_cursor": encodeCursor(next),
 		"truncated":   truncated,
 	})
 	_, _ = w.Write([]byte("event: eof\ndata: "))

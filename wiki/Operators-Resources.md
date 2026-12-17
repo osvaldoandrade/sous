@@ -25,9 +25,9 @@ The template is operator-facing tooling. It is not on the binary release artifac
 
 ## deploy/helm/code-sous
 
-`deploy/helm/code-sous/` is the Helm chart that packages every Sous binary into a Kubernetes release. The chart renders one Deployment per binary, the Service definitions that expose the metrics and HTTP endpoints, the ConfigMap that carries the YAML configuration, the Secret that carries token material, and the leader-election Lease used by `cs-scheduler`. The chart values feed directly into the YAML schema documented in [Operators Configuration Reference](Operators-Configuration-Reference); operators set Helm values rather than hand-editing a ConfigMap.
+`deploy/helm/code-sous/` is the Helm chart that packages every Sous binary into a Kubernetes release. The chart renders one Deployment per binary, the Service definitions that expose the metrics and HTTP endpoints, the ConfigMap that carries the YAML configuration, PodDisruptionBudgets, HorizontalPodAutoscalers and a NetworkPolicy. It expects two Secrets, with the credentials for CefasDB and codeQ, to exist. The chart values feed directly into the YAML schema documented in [Operators Configuration Reference](Operators-Configuration-Reference); operators set Helm values rather than hand-editing a ConfigMap.
 
-The chart also renders the `cs-migrate` Job template documented in [Operators Migrations](Operators-Migrations) and pins every container image by digest so a rollback to a previous chart version is byte-reproducible. See [Deployment Kubernetes](Deployment-Kubernetes) for the end-to-end install procedure.
+CefasDB, codeQ and Tikti are not part of the chart. All images share the tag in `image.tag`, which defaults to `latest`; set it to a release. See [Deployment Kubernetes](Deployment-Kubernetes) for the end-to-end install procedure.
 
 ## roadmap
 
@@ -50,6 +50,6 @@ The roadmap is not a release schedule; it is the design corpus that backs each s
 - [Operators Observability](Operators-Observability) — narrative behind `deploy/observability/`.
 - [Operators Runbooks](Operators-Runbooks) — incident playbooks that consume the alerts and dashboards.
 - [Operators Capacity and Limits](Operators-Capacity-and-Limits) — sizing recommendations applied through the chart values.
-- [Operators Migrations](Operators-Migrations) — the `cs-migrate` job that ships with the chart.
+- [Operators Migrations](Operators-Migrations) — what to do when upgrading between releases.
 - [Deployment Kubernetes](Deployment-Kubernetes) — the end-to-end install procedure.
 - [Reference Roadmap](Reference-Roadmap) — the operator-facing roadmap view.

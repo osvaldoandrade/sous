@@ -8,8 +8,9 @@
 #   hack/stack/stack.sh env     print the variables the stack tests read
 #   hack/stack/stack.sh down    stop everything
 #
-# So far it covers identity and the queue: Redis (Tikti's storage), Tikti and
-# codeQ. CefasDB joins it as Sous is moved onto it.
+# It runs Tikti (identity) with the Redis it stores its state in, CefasDB (the
+# database) and codeQ (the queue). CefasDB and codeQ accept only tokens of this
+# Tikti, as in a real installation.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -21,16 +22,21 @@ SRC="$STATE/src"; BIN="$STATE/bin"; RUN="$STATE/run"
 REDIS_PORT="${SOUS_STACK_REDIS_PORT:-16379}"
 TIKTI_PORT="${SOUS_STACK_TIKTI_PORT:-18081}"
 CODEQ_PORT="${SOUS_STACK_CODEQ_PORT:-18082}"
+CEFASDB_PORT="${SOUS_STACK_CEFASDB_PORT:-18083}"
+CEFASDB_HTTP_PORT="${SOUS_STACK_CEFASDB_HTTP_PORT:-18084}"
 TIKTI_URL="http://127.0.0.1:$TIKTI_PORT"
 CODEQ_URL="http://127.0.0.1:$CODEQ_PORT"
+CEFASDB_ADDR="127.0.0.1:$CEFASDB_PORT"
 # The tenant that runs functions, and a second one to prove isolation.
 TENANT="${SOUS_STACK_TENANT:-acme-dev}"
 OTHER_TENANT="globex-dev"
-# Sous keeps its own queues in a tenant that nobody else belongs to.
+# Sous keeps its own queues, and its access to the database, in a tenant that
+# nobody else belongs to.
 PLATFORM_TENANT="sous-platform"
 EMAIL="${SOUS_STACK_EMAIL:-dev@example.com}"
 AUDIENCE="sous"
 CODEQ_AUDIENCE="codeq-producer"
+CEFASDB_AUDIENCE="cefasdb"
 # The actions Sous authorizes are scopes of the "sous" client in Tikti. The
 # dev user gets all of them except cs:tenant:signing-key:rotate, which the
 # stack tests use to prove that an action without its scope is refused.
@@ -39,6 +45,12 @@ SCOPES="$SCOPES,cs:function:invoke:api,cs:function:invoke:http,cs:activation:rea
 SCOPES="$SCOPES,cs:schedule:create,cs:schedule:delete,cs:subscription:create,cs:subscription:read,cs:subscription:delete"
 SCOPES="$SCOPES,cs:cadence:worker:create,cs:cadence:worker:delete,cs:tenant:signing-key:read"
 CODEQ_SCOPES='["codeq:claim","codeq:heartbeat","codeq:nack","codeq:abandon","codeq:result"]'
+# What Sous does in CefasDB: create its tables and work on them, no others.
+CEFASDB_SCOPES='["cefas:table:create","cefas:table:describe"'
+for table in sous_registry sous_activations sous_kv; do
+  for action in item:read item:write query; do CEFASDB_SCOPES="$CEFASDB_SCOPES,\"cefas:$action:$table\""; done
+done
+CEFASDB_SCOPES="$CEFASDB_SCOPES]"
 
 die() { echo "stack: $*" >&2; exit 1; }
 need() { command -v "$1" >/dev/null 2>&1 || die "$1 is required ($2)"; }
@@ -101,22 +113,22 @@ exchange() { # exchange <tenant> <email> <audience>
 
 access_token() { cached "access-$1-$3.token" exchange "$@"; } # access_token <tenant> <email> <audience>
 
-# codeq_credential gives a tenant the Tikti API key Sous uses on its queues:
-# a service client that accepts client_credentials, and a key for it.
-codeq_credential() { # codeq_credential <tenant> <email>
-  local file="$RUN/codeq-$1.credential"
+# api_key gives Sous a Tikti API key of a tenant: a service client that accepts
+# client_credentials, named after the audience of its tokens, and a key for it.
+api_key() { # api_key <tenant> <email> <audience> <scopes> <file>
+  local file="$RUN/$5"
   [ -s "$file" ] && return
   bootstrap "$1" "$2" tikti "code-admin:identity:write,$SCOPES"
   local admin base="$TIKTI_URL/v1/admin/tenants/$1"
-  admin="$(exchange "$1" "$2" tikti)"
+  admin="$(access_token "$1" "$2" tikti)"
   local auth=(-H "X-API-Key: $(cat "$RUN/api-key")" -H "Authorization: Bearer $admin" -H 'Content-Type: application/json')
   local code
   code="$(curl -sS -o /dev/null -w '%{http_code}' -X POST "$base/clients" "${auth[@]}" \
-    -d "{\"clientId\":\"$CODEQ_AUDIENCE\",\"type\":\"SERVICE\",\"allowedGrantTypes\":[\"client_credentials\"],\"defaultScopes\":$CODEQ_SCOPES}")"
-  [ "$code" = 201 ] || [ "$code" = 409 ] || die "could not create the $CODEQ_AUDIENCE client of $1 (HTTP $code)"
+    -d "{\"clientId\":\"$3\",\"type\":\"SERVICE\",\"allowedGrantTypes\":[\"client_credentials\"],\"defaultScopes\":$4}")"
+  [ "$code" = 201 ] || [ "$code" = 409 ] || die "could not create the $3 client of $1 (HTTP $code)"
   (umask 077; curl -fsS -X POST "$base/api-keys" "${auth[@]}" \
-    -d "{\"name\":\"sous\",\"audience\":\"$CODEQ_AUDIENCE\",\"scopes\":$CODEQ_SCOPES,\"ttlDays\":365}" | json_field credential > "$file")
-  [ -s "$file" ] || die "Tikti did not return an API key for $1"
+    -d "{\"name\":\"sous\",\"audience\":\"$3\",\"scopes\":$4,\"ttlDays\":365}" | json_field credential > "$file")
+  [ -s "$file" ] || { rm -f "$file"; die "Tikti did not return an API key for $1"; }
 }
 
 start_redis() {
@@ -170,20 +182,38 @@ YAML
   wait_for codeq "$CODEQ_URL/metrics"
 }
 
+start_cefasdb() {
+  alive cefasdb && return
+  free_port "$CEFASDB_PORT" cefasdb
+  free_port "$CEFASDB_HTTP_PORT" cefasdb
+  # A single node with -fsync is the topology in which CefasDB v0.9.4 kept
+  # every write it acknowledged. The reaper removes expired rows.
+  "$BIN/cefasdb" -data "$RUN/cefasdb" -fsync -grpc "$CEFASDB_ADDR" -http "127.0.0.1:$CEFASDB_HTTP_PORT" \
+    -storage-ttl-reaper-enabled -storage-ttl-reaper-interval 5s -storage-ttl-reaper-batch-size 10000 \
+    -identity-jwks-url "$TIKTI_URL/v1/.well-known/jwks.json" -identity-issuer "$TIKTI_URL" -identity-audience "$CEFASDB_AUDIENCE" \
+    > "$RUN/cefasdb.log" 2>&1 &
+  echo $! > "$RUN/cefasdb.pid"
+  wait_for cefasdb "http://127.0.0.1:$CEFASDB_HTTP_PORT/readyz"
+}
+
 up() {
   need redis-server "Tikti stores its state in Redis"; need openssl "to create local secrets"
   need curl "to check readiness"; need python3 "to read JSON answers"
   mkdir -p "$RUN"
   build tikti "$TIKTI_REPO" "$TIKTI_REF" ./cmd/tikti=tikti ./cmd/tikti-bootstrap=tikti-bootstrap
   build codeq "$CODEQ_REPO" "$CODEQ_REF" ./cmd/server=codeq
+  build cefasdb "$CEFASDB_REPO" "$CEFASDB_REF" ./cmd/cefasdb=cefasdb
   start_redis
   start_tikti
-  codeq_credential "$PLATFORM_TENANT" platform@example.com
-  codeq_credential "$TENANT" "$EMAIL"
-  codeq_credential "$OTHER_TENANT" other@example.com
+  api_key "$PLATFORM_TENANT" platform@example.com "$CEFASDB_AUDIENCE" "$CEFASDB_SCOPES" cefasdb.credential
+  api_key "$PLATFORM_TENANT" platform@example.com "$CODEQ_AUDIENCE" "$CODEQ_SCOPES" "codeq-$PLATFORM_TENANT.credential"
+  api_key "$TENANT" "$EMAIL" "$CODEQ_AUDIENCE" "$CODEQ_SCOPES" "codeq-$TENANT.credential"
+  api_key "$OTHER_TENANT" other@example.com "$CODEQ_AUDIENCE" "$CODEQ_SCOPES" "codeq-$OTHER_TENANT.credential"
   bootstrap "$TENANT" "$EMAIL" "$AUDIENCE" "$SCOPES"
+  start_cefasdb
   start_codeq
   echo "stack: Tikti $TIKTI_REF ready at $TIKTI_URL (tenant $TENANT, user $EMAIL, audience $AUDIENCE)"
+  echo "stack: CefasDB $CEFASDB_REF ready at $CEFASDB_ADDR"
   echo "stack: codeQ $CODEQ_REF ready at $CODEQ_URL (platform tenant $PLATFORM_TENANT)"
 }
 
@@ -203,7 +233,7 @@ PY
   echo "$RUN/sous.yaml"
 }
 
-running() { alive tikti && alive codeq || die "the stack is not running; run '$0 up' first"; }
+running() { alive tikti && alive cefasdb && alive codeq || die "the stack is not running; run '$0 up' first"; }
 
 print_env() {
   running
@@ -212,18 +242,22 @@ print_env() {
   identity="$(identity_token "$EMAIL")"
   echo "SOUS_STACK_TIKTI_URL=$TIKTI_URL"
   echo "SOUS_STACK_CODEQ_URL=$CODEQ_URL"
+  echo "SOUS_STACK_CEFASDB_ADDR=$CEFASDB_ADDR"
+  echo "SOUS_STACK_CEFASDB_BIN=$BIN/cefasdb"
+  echo "SOUS_STACK_CONFIG=$(config)"
   echo "SOUS_STACK_AUDIENCE=$AUDIENCE"
   echo "SOUS_STACK_TENANT=$TENANT"
   echo "SOUS_STACK_OTHER_TENANT=$OTHER_TENANT"
   echo "SOUS_STACK_ACCESS_TOKEN=$access"
   echo "SOUS_STACK_IDENTITY_TOKEN=$identity"
+  echo "SOUS_STACK_CEFASDB_CREDENTIAL=$(cat "$RUN/cefasdb.credential")"
   echo "SOUS_STACK_PLATFORM_CREDENTIAL=$(cat "$RUN/codeq-$PLATFORM_TENANT.credential")"
   echo "SOUS_STACK_TENANT_CREDENTIAL=$(cat "$RUN/codeq-$TENANT.credential")"
   echo "SOUS_STACK_OTHER_CREDENTIAL=$(cat "$RUN/codeq-$OTHER_TENANT.credential")"
 }
 
 down() {
-  for svc in codeq tikti redis; do
+  for svc in codeq cefasdb tikti redis; do
     if alive "$svc"; then
       kill "$(cat "$RUN/$svc.pid")" 2>/dev/null || true
       # Wait for it to exit, or the next `up` can reach the old process.

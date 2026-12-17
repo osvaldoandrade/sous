@@ -91,11 +91,12 @@ through three representative scenarios end-to-end.
 ### For operators
 
 Operators who own a Sous deployment should begin with
-[Architecture](Operators-Architecture), the canonical system map. The
-two deployment guides — [Deployment: Kubernetes](Operators-Deployment-Kubernetes)
-and [Deployment: Docker Compose](Operators-Deployment-Docker-Compose) —
-cover the two supported topologies; the Kubernetes guide is the
-production target and the Docker Compose guide covers the local stack.
+[Architecture](Operators-Architecture), the canonical system map.
+[Deployment: Kubernetes](Operators-Deployment-Kubernetes) covers
+production, and [Local Stack](Operators-Deployment-Docker-Compose)
+covers a developer's machine. The services Sous depends on are described
+in [CefasDB](Enabled-Services-CefasDB), [codeQ](Enabled-Services-codeQ)
+and [Tikti IAM](Enabled-Services-Tikti-IAM).
 
 Day-two work is covered by [Administrative Operations](Operators-Administrative-Operations)
 and the [Configuration Reference](Operators-Configuration-Reference),

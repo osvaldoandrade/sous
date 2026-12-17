@@ -12,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/alicebob/miniredis/v2"
 	"github.com/go-chi/chi/v5"
 
 	"github.com/osvaldoandrade/sous/internal/api"
@@ -20,7 +19,6 @@ import (
 	"github.com/osvaldoandrade/sous/internal/bundle"
 	"github.com/osvaldoandrade/sous/internal/config"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
-	"github.com/osvaldoandrade/sous/internal/kv"
 	"github.com/osvaldoandrade/sous/internal/observability"
 	"github.com/osvaldoandrade/sous/internal/sbom"
 	"github.com/osvaldoandrade/sous/internal/testutil"
@@ -106,17 +104,11 @@ func TestGetVersionSBOMHandler(t *testing.T) {
 }
 
 // TestSBOMEmittedOnPublishE2E exercises the full publish → SBOM emit →
-// GET round trip against miniredis-backed kv.Store. It is the
+// GET round trip against the storage driver. It is the
 // integration check the issue calls for: publish a function, then fetch
 // the SBOM and assert it lists the runtime plus every bundled file.
 func TestSBOMEmittedOnPublishE2E(t *testing.T) {
-	mr, err := miniredis.Run()
-	if err != nil {
-		t.Fatalf("miniredis: %v", err)
-	}
-	t.Cleanup(mr.Close)
-	store := kv.NewStore(mr.Addr(), "")
-	t.Cleanup(func() { _ = store.Close() })
+	store := newStorage(t)
 
 	cfg := config.Config{}
 	cfg.CSControl.Limits.MaxBundleBytes = 1024 * 1024

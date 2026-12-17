@@ -74,9 +74,19 @@ dashboards-validate:
 test-parity:
 	$(GO) test ./internal/runtime/parity/...
 
-# The real services Sous runs with (Tikti; codeQ and CefasDB as Sous moves
-# onto them), built from the releases pinned in hack/stack/versions.env and
-# run as local processes. See hack/stack/stack.sh.
+# proto regenerates the CefasDB client from the part of its gRPC API that Sous
+# uses. It needs protoc; the Go plugins are the versions pinned here.
+.PHONY: proto
+PROTO_DIR := internal/plugins/persistence/cefasdb/cefaspb
+proto:
+	GOBIN=$(CURDIR)/$(BIN_DIR)/proto $(GO) install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.12
+	GOBIN=$(CURDIR)/$(BIN_DIR)/proto $(GO) install google.golang.org/grpc/cmd/protoc-gen-go-grpc@v1.6.2
+	PATH="$(CURDIR)/$(BIN_DIR)/proto:$$PATH" protoc -I $(PROTO_DIR) --go_out=$(PROTO_DIR) --go_opt=paths=source_relative \
+		--go-grpc_out=$(PROTO_DIR) --go-grpc_opt=paths=source_relative cefas.proto
+
+# The real services Sous runs with (Tikti, CefasDB and codeQ), built from the
+# releases pinned in hack/stack/versions.env and run as local processes. See
+# hack/stack/stack.sh.
 .PHONY: stack-up stack-down stack-token stack-config test-stack
 stack-up:
 	hack/stack/stack.sh up
@@ -94,5 +104,5 @@ stack-config:
 # Tests against the running stack. They fail, rather than skip, when the
 # stack is not up: a stack test that did not run proves nothing.
 test-stack:
-	env $$(hack/stack/stack.sh env | xargs) go test -tags stack -count=1 ./test/stack/... ./internal/plugins/messaging/codeq/
+	env $$(hack/stack/stack.sh env | xargs) go test -tags stack -count=1 ./test/stack/... ./internal/plugins/messaging/codeq/ ./internal/plugins/persistence/cefasdb/
 

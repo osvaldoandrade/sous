@@ -19,7 +19,7 @@ func TestPollLoopReusesActivationIDForSameTaskToken(t *testing.T) {
 	publishes := make(chan api.InvocationRequest, 2)
 	store := &testutil.FakePersistence{
 		ResolveVersionFn: func(context.Context, string, string, string, string, int64) (int64, error) { return 1, nil },
-		GetVersionFn: func(context.Context, string, string, string, int64) (api.VersionRecord, []byte, error) {
+		GetVersionFn: func(context.Context, string, string, string, int64) (api.VersionRecord, error) {
 			return api.VersionRecord{
 				Config: api.VersionConfig{
 					TimeoutMS: 200,
@@ -27,9 +27,8 @@ func TestPollLoopReusesActivationIDForSameTaskToken(t *testing.T) {
 						InvokeCadenceRoles: []string{"role:cadence"},
 					},
 				},
-			}, nil, nil
+			}, nil
 		},
-		PutCadenceTaskMappingFn: func(context.Context, string, string, string, string, time.Duration) error { return nil },
 	}
 	broker := &testutil.FakeMessaging{
 		PublishInvocationFn: func(ctx context.Context, req api.InvocationRequest) error {
@@ -88,7 +87,7 @@ func TestPollLoopReusesActivationIDForSameTaskToken(t *testing.T) {
 func TestPollLoopReplaysCachedCompletionForCompletedToken(t *testing.T) {
 	store := &testutil.FakePersistence{
 		ResolveVersionFn: func(context.Context, string, string, string, string, int64) (int64, error) { return 1, nil },
-		GetVersionFn: func(context.Context, string, string, string, int64) (api.VersionRecord, []byte, error) {
+		GetVersionFn: func(context.Context, string, string, string, int64) (api.VersionRecord, error) {
 			return api.VersionRecord{
 				Config: api.VersionConfig{
 					TimeoutMS: 200,
@@ -96,9 +95,8 @@ func TestPollLoopReplaysCachedCompletionForCompletedToken(t *testing.T) {
 						InvokeCadenceRoles: []string{"role:cadence"},
 					},
 				},
-			}, nil, nil
+			}, nil
 		},
-		DeleteCadenceTaskMappingFn: func(context.Context, string, string, string) error { return nil },
 	}
 	publishes := int32(0)
 	broker := &testutil.FakeMessaging{
@@ -181,9 +179,7 @@ func TestPollLoopReplaysCachedCompletionForCompletedToken(t *testing.T) {
 // result arrives, the dedup store is updated so subsequent redeliveries can
 // replay (see TestPollLoopReplaysCachedCompletionForCompletedToken).
 func TestCompleteActivityPersistsTerminalDedupRecord(t *testing.T) {
-	store := &testutil.FakePersistence{
-		DeleteCadenceTaskMappingFn: func(context.Context, string, string, string) error { return nil },
-	}
+	store := &testutil.FakePersistence{}
 	broker := &testutil.FakeMessaging{}
 	client := &fakeCadenceClient{}
 	p := newTestPoller(store, broker, client)

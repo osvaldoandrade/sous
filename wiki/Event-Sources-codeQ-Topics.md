@@ -142,7 +142,7 @@ Removing a field, renaming a field, or changing a field's type requires a new ma
 
 Message schemas themselves are immutable once published. A consumer that observes a `cs.invoke.v1` envelope must continue to handle it correctly as long as that version is supported. The DLQ envelope follows the same rule: `cs.dlq.invoke.v1` is frozen; a future enrichment of the per-attempt record would ship as `cs.dlq.invoke.v2`.
 
-See [Migrations](Operators-Migrations) for the platform-wide migration policy and the `cs-migrate` job that rewrites stored records when KVRocks-side layouts evolve in parallel.
+See [Migrations](Operators-Migrations) for the platform-wide migration policy.
 
 ## Related pages
 

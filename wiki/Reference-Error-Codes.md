@@ -65,14 +65,14 @@ These codes mean the path or reference is well-formed but the backing record is 
 
 ## Storage (HTTP 5xx)
 
-These codes surface failures from KVRocks. A `_UNAVAILABLE` suffix maps to 503; other failures default to 500.
+These codes surface failures of the database, [CefasDB](Enabled-Services-CefasDB). Before CefasDB they were named `CS_KVROCKS_*`. A `_UNAVAILABLE` suffix maps to 503; other failures default to 500.
 
 | Code | HTTP | Description | Recovery |
 |------|------|-------------|----------|
-| `CS_KVROCKS_UNAVAILABLE` | 503 | The KV store is unreachable or refusing connections. | Investigate the KVRocks pod; check the connection pool health metric. |
-| `CS_KVROCKS_WRITE_FAILED` | 500 | A write reached KVRocks but did not commit. | Inspect the KVRocks log; retries are safe on idempotent writes. |
-| `CS_KVROCKS_READ_FAILED` | 500 | A read reached KVRocks but errored. | Retry; if persistent, fail over to the replica. |
-| `CS_KVROCKS_CAS_FAILED` | 500 | A compare-and-swap operation lost the race. | Reload the record and retry; this is expected under high contention. |
+| `CS_STORAGE_UNAVAILABLE` | 503 | CefasDB is unreachable or refused the credential of the installation. | Retry; `/readyz` and the service log name the cause. |
+| `CS_STORAGE_WRITE_FAILED` | 500 | CefasDB refused a write, for example because the record is too large. | The service log has the reason. Repeating the same request will not help. |
+| `CS_STORAGE_READ_FAILED` | 500 | A record could not be read or decoded. | The service log names the record. |
+| `CS_STORAGE_CAS_FAILED` | 500 | Two executions of one activation ended, and the other one was recorded. | None; the invocation is answered with the recorded result. |
 
 ## codeQ (HTTP 409 / 5xx / 504)
 
@@ -113,9 +113,9 @@ These codes are emitted by limit checks and miscellaneous internal failures.
 |------|------|-------------|----------|
 | `CS_BUNDLE_TOO_LARGE` | 413 | The bundle bytes exceed the configured cap. | Trim the bundle or request a larger limit. |
 | `CS_BODY_TOO_LARGE` | 413 | An invoke body exceeds the request-size cap. | Send a smaller request or chunk the upload. |
-| `CS_RESULT_TOO_LARGE` | 413 | The function's response exceeds the response-size cap. | Return less; consider streaming to KVRocks or codeQ instead. |
+| `CS_RESULT_TOO_LARGE` | 413 | The function's response exceeds the response-size cap. | Return less, or store the content with `cs.kv` and return its key. |
 | `CS_LOG_LIMIT_EXCEEDED` | 413 | An activation produced more log bytes than allowed. | Reduce logging; long-running work should sample. |
-| `CS_SCHEDULER_STATE_WRITE_FAILED` | 500 | The scheduler could not persist its tick state. | Inspect KVRocks; the scheduler will retry on the next tick. |
+| `CS_SCHEDULER_STATE_WRITE_FAILED` | 500 | The scheduler could not persist its tick state. | Check CefasDB; the scheduler retries on the next tick. |
 
 ## How a client should react
 

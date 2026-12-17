@@ -1,8 +1,7 @@
 package api
 
-// EgressPolicy is the per-tenant outbound network policy persisted under
-// the cs:tenant:<tenant>:egress:policy KVRocks key. The control plane
-// CRUD endpoints (GET/PUT /v1/tenants/{tenant}/egress-policy) marshal
+// EgressPolicy is the stored per-tenant outbound network policy. The
+// control plane CRUD endpoints (GET/PUT /v1/tenants/{tenant}/egress-policy) marshal
 // this shape directly; the invoker hot path loads it once per
 // activation and compiles it into a runtime/egress.Matcher.
 //

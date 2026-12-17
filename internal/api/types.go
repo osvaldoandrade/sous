@@ -253,7 +253,7 @@ type VersionConfig struct {
 	// The cs-invoker-pool asks the configured secrets provider
 	// (E6.01) to resolve each reference and exposes the values to
 	// user code via cs.env.get(NAME). Secret material is never
-	// persisted in the bundle, KVRocks, or activation results — see
+	// persisted in the bundle, the database, or activation results — see
 	// docs/15-security.md "Secrets" and internal/plugins/secrets.
 	Secrets []string `json:"secrets,omitempty"`
 }

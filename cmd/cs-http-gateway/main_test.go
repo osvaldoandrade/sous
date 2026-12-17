@@ -137,7 +137,7 @@ func TestInvokeHTTPSuccessAndErrorPaths(t *testing.T) {
 			}
 			return 3, nil
 		},
-		GetVersionFn: func(ctx context.Context, tenant, namespace, function string, version int64) (api.VersionRecord, []byte, error) {
+		GetVersionFn: func(ctx context.Context, tenant, namespace, function string, version int64) (api.VersionRecord, error) {
 			_ = ctx
 			_ = tenant
 			_ = namespace
@@ -150,7 +150,7 @@ func TestInvokeHTTPSuccessAndErrorPaths(t *testing.T) {
 						InvokeHTTPRoles: []string{"role:invoke"},
 					},
 				},
-			}, nil, nil
+			}, nil
 		},
 		GetResultByRequestIDFn: func(ctx context.Context, tenant, requestID string) (api.InvocationResult, error) {
 			_ = ctx
@@ -304,7 +304,7 @@ func TestServeAuthNCreationErrorAndInvokeAdditionalBranches(t *testing.T) {
 			}
 			return 1, nil
 		},
-		GetVersionFn: func(ctx context.Context, tenant, namespace, function string, version int64) (api.VersionRecord, []byte, error) {
+		GetVersionFn: func(ctx context.Context, tenant, namespace, function string, version int64) (api.VersionRecord, error) {
 			_ = ctx
 			return api.VersionRecord{
 				Config: api.VersionConfig{
@@ -313,7 +313,7 @@ func TestServeAuthNCreationErrorAndInvokeAdditionalBranches(t *testing.T) {
 						InvokeHTTPRoles: []string{"role:required"},
 					},
 				},
-			}, nil, nil
+			}, nil
 		},
 	}
 	broker := &testutil.FakeMessaging{
@@ -338,7 +338,7 @@ func TestServeAuthNCreationErrorAndInvokeAdditionalBranches(t *testing.T) {
 	}
 
 	// body too large branch
-	store.GetVersionFn = func(context.Context, string, string, string, int64) (api.VersionRecord, []byte, error) {
+	store.GetVersionFn = func(context.Context, string, string, string, int64) (api.VersionRecord, error) {
 		return api.VersionRecord{
 			Config: api.VersionConfig{
 				TimeoutMS: 50,
@@ -346,7 +346,7 @@ func TestServeAuthNCreationErrorAndInvokeAdditionalBranches(t *testing.T) {
 					InvokeHTTPRoles: []string{"role:required"},
 				},
 			},
-		}, nil, nil
+		}, nil
 	}
 	w = httptest.NewRecorder()
 	req = gatewayRequest(http.MethodPost, "/v1/web/t1/ns1/f1/2", "12345", map[string]string{
@@ -463,7 +463,7 @@ func TestInvokeHTTPErrorContracts(t *testing.T) {
 	t.Run("wait for result timeout propagates codeq timeout", func(t *testing.T) {
 		store := &testutil.FakePersistence{
 			ResolveVersionFn: func(context.Context, string, string, string, string, int64) (int64, error) { return 1, nil },
-			GetVersionFn: func(context.Context, string, string, string, int64) (api.VersionRecord, []byte, error) {
+			GetVersionFn: func(context.Context, string, string, string, int64) (api.VersionRecord, error) {
 				return api.VersionRecord{
 					Config: api.VersionConfig{
 						TimeoutMS: 50,
@@ -471,7 +471,7 @@ func TestInvokeHTTPErrorContracts(t *testing.T) {
 							InvokeHTTPRoles: []string{"role:invoke"},
 						},
 					},
-				}, nil, nil
+				}, nil
 			},
 			GetResultByRequestIDFn: func(ctx context.Context, tenant, requestID string) (api.InvocationResult, error) {
 				_ = ctx
@@ -507,7 +507,7 @@ func TestInvokeHTTPErrorContracts(t *testing.T) {
 	t.Run("missing function result envelope", func(t *testing.T) {
 		store := &testutil.FakePersistence{
 			ResolveVersionFn: func(context.Context, string, string, string, string, int64) (int64, error) { return 1, nil },
-			GetVersionFn: func(context.Context, string, string, string, int64) (api.VersionRecord, []byte, error) {
+			GetVersionFn: func(context.Context, string, string, string, int64) (api.VersionRecord, error) {
 				return api.VersionRecord{
 					Config: api.VersionConfig{
 						TimeoutMS: 50,
@@ -515,7 +515,7 @@ func TestInvokeHTTPErrorContracts(t *testing.T) {
 							InvokeHTTPRoles: []string{"role:invoke"},
 						},
 					},
-				}, nil, nil
+				}, nil
 			},
 			GetResultByRequestIDFn: func(ctx context.Context, tenant, requestID string) (api.InvocationResult, error) {
 				_ = ctx
@@ -576,7 +576,7 @@ func TestReadyNeedsStorageAndQueue(t *testing.T) {
 		want         int
 	}{
 		"both":       {nil, nil, http.StatusOK},
-		"no storage": {cserrors.New(cserrors.CSKVUnavailable, "down"), nil, http.StatusServiceUnavailable},
+		"no storage": {cserrors.New(cserrors.CSStorageUnavailable, "down"), nil, http.StatusServiceUnavailable},
 		"no queue":   {nil, down, http.StatusServiceUnavailable},
 	} {
 		s := &server{

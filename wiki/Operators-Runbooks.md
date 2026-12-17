@@ -4,7 +4,7 @@ This page collects the incident playbooks operators run when an alert fires or a
 
 The platform-wide posture is "respond fast, recover safely, then write up." Sous emits enough signal that an operator with paged context can usually mitigate within ten minutes; the post-incident write-up updates this page or the [Operators Administrative Operations](Operators-Administrative-Operations) page so the next on-call sees the lesson. Runbook commands assume `kubectl` reaches the cluster and `cscli` is on the operator's PATH; substitute the equivalent tooling for clusters that do not use Kubernetes.
 
-For non-incident procedures — token rotation, scheduled key rolls, planned KVRocks compactions, deletion-purge jobs — see [Operators Administrative Operations](Operators-Administrative-Operations). For the signals these runbooks consume, see [Operators Observability](Operators-Observability).
+For non-incident procedures — credential rotation, scheduled key rolls, backup and restore — see [Operators Administrative Operations](Operators-Administrative-Operations). For the signals these runbooks consume, see [Operators Observability](Operators-Observability).
 
 ## 1. Elevated HTTP 5xx on cs-http-gateway
 
@@ -17,13 +17,13 @@ For non-incident procedures — token rotation, scheduled key rolls, planned KVR
 3. Inspect the queue lag: `cs_invoker_queue_lag_ms{topic="cs.invoke"}`.
 4. Inspect the per-tenant inflight rejection rate: `rate(cs_invoker_inflight_rejected_total[5m])`.
 5. Check codeQ: `/readyz` of any Sous service, and the depth of `cs.invoke` (`codeq_queue_depth{command="cs.invoke"}` on codeQ's `/metrics`).
-6. Check KVRocks latency and error rate.
+6. Check CefasDB: `/readyz` of any Sous service, and the latency of its disk.
 
 **Likely causes, ordered by frequency.**
 
 - **Invoker pool saturated.** `cs_invoker_inflight` plateaus at `workers.max_inflight`, `cs_invoker_inflight_rejected_total` increases, and `cs_invoker_queue_lag_ms` grows. Remediation: scale `cs-invoker-pool` replicas; if a single tenant dominates, lower their `rate_limits.tenant_rps` at the gateway.
 - **codeQ unavailable.** The gateway cannot publish to `cs.invoke` and answers `503 CS_CODEQ_UNAVAILABLE`; the invoker stops receiving envelopes. Remediation: see runbook 8.
-- **KVRocks slow or unavailable.** The gateway and the invoker both depend on KVRocks for trigger lookup and activation writes. Remediation: see runbook 7.
+- **CefasDB slow or unavailable.** The gateway resolves functions and reads results from CefasDB, and the invoker loads bundles and records activations there. When it is down, the gateway answers `503 CS_STORAGE_UNAVAILABLE`. Remediation: see runbook 7.
 - **Tenant-specific runtime regression.** A recently published version throws on warm-up. The breakdown by `function` on `cs_invocations_total{status="error"}` isolates the offender. Remediation: instruct the tenant to roll back through `PUT .../aliases/prod`; alias updates are atomic.
 
 **Escalation.** If two scale-outs of `cs-invoker-pool` and `cs-http-gateway` do not reduce the burn rate, escalate to the platform owner channel and engage the codeQ on-call.
@@ -35,20 +35,20 @@ For non-incident procedures — token rotation, scheduled key rolls, planned KVR
 **Triage.**
 
 1. Inspect `cs_scheduler_ticks_total` — is the rate zero or stalled?
-2. Inspect leader-election status: `kubectl get lease -n <ns> cs-scheduler -o yaml` (the `holderIdentity` should rotate at most once per minute).
-3. Inspect KVRocks write errors from the scheduler logs (grep `service=cs-scheduler level=error`).
+2. Check `/readyz` of the scheduler pods. The leader's lease is a record in CefasDB, not a Kubernetes lease, and a replica that cannot renew it stops publishing.
+3. Inspect the scheduler logs for `tick failed` and `schedule state write failed`.
 4. Inspect `cs_scheduler_publish_errors_total` for codeQ publish failures.
 
 **Likely causes.**
 
-- **Leadership churn.** Two replicas alternate leadership because the lease duration is too short or the Kubernetes API server is slow. Remediation: confirm the lease duration in the Helm values and the kube-apiserver health.
-- **KVRocks write contention.** The scheduler's tick handler cannot commit fast enough; ticks queue up. Remediation: see runbook 7.
+- **Leadership churn.** The lease lasts 5 seconds and is renewed every 2 seconds; both are fixed. Replicas alternate when renewals take longer than 2 seconds or when their clocks differ. Remediation: check the latency of CefasDB and the clock synchronization of the nodes.
+- **Too many schedules for the database.** On every tick the leader reads the state of every enabled schedule, one after the other, and writes the state of those that fired, which waits for CefasDB's disk. Remediation: delete schedules that are no longer needed, raise `cs_scheduler.tick_ms`, or give CefasDB a disk with faster syncs.
 - **codeQ publish errors.** The scheduler computes the next fire but cannot enqueue. Remediation: see runbook 8.
 - **Excessive missed ticks after restart.** A restart that exceeded `max_catchup_ticks * tick_ms` deliberately drops the backlog. Operators expecting recovery raise `cs_scheduler.max_catchup_ticks`, but only when the surge will not flood downstream.
 
-**Remediation.** Restart `cs-scheduler` if leadership is stuck; raise `cs_scheduler.max_catchup_ticks` for planned catch-up; address downstream causes through the linked runbooks otherwise.
+**Remediation.** Raise `cs_scheduler.max_catchup_ticks` for planned catch-up; address downstream causes through the linked runbooks otherwise.
 
-**Escalation.** If schedule lag persists after a clean leadership election against a healthy KVRocks and codeQ, the schedule-set itself may be pathological (a tenant publishing thousands of sub-minute schedules). Engage the platform owner to negotiate a quota or to enable a tenant-scoped rate limit.
+**Escalation.** If schedule lag persists after a clean leadership election against a healthy CefasDB and codeQ, the schedule-set itself may be pathological (a tenant publishing thousands of sub-minute schedules). Engage the platform owner to negotiate a quota or to enable a tenant-scoped rate limit.
 
 ## 3. Cadence ActivityTask timeouts spiking
 
@@ -92,7 +92,7 @@ For non-incident procedures — token rotation, scheduled key rolls, planned KVR
 
 ## 5. Audit sink drop
 
-**Symptoms.** The `cs-control` logs emit `SinkLag` warnings repeatedly. Audit events stop arriving in the configured webhook target or codeq topic. Tenants depending on `GET .../audit` may still see recent history (the ring buffer is unaffected).
+**Symptoms.** The `cs-control` logs repeat the warning `audit sink ... emit failed`. Audit events stop arriving in the configured webhook target or codeq topic. Tenants depending on `GET .../audit` still see recent history, which is kept in CefasDB.
 
 **Triage.**
 
@@ -102,13 +102,13 @@ For non-incident procedures — token rotation, scheduled key rolls, planned KVR
 
 **Likely causes.**
 
-- **Webhook receiver unreachable.** The SIEM is down or a network change broke the route. Remediation: restore the receiver; the audit ring buffer in KVRocks preserves recent events for replay through the API while the sink is down.
+- **Webhook receiver unreachable.** The SIEM is down or a network change broke the route. Remediation: restore the receiver; the audit history in CefasDB keeps recent events for replay through the API while the sink is down.
 - **HMAC secret out of sync.** The receiver rotated its key but the operator did not update `plugins.audit.hmac_secret`. Remediation: align the keys and restart `cs-control`.
 - **codeQ offline.** See runbook 8.
 
-**Remediation.** The kv mutation always commits; events are not lost from the ring buffer. After restoring the sink, tenants who need to backfill replay through `GET /v1/tenants/{tenant}/audit?since=<incident_start_ms>`.
+**Remediation.** The mutations themselves were not affected, and their events are in the history. After restoring the sink, tenants who need to backfill read them with `GET /v1/tenants/{tenant}/audit?since=<incident_start_ms>&limit=500`. One answer holds the latest 500 matching events; the filters `actor` and `action` narrow them down.
 
-**Escalation.** If the ring buffer overflows during the outage (more mutations than `plugins.audit.history_limit`), the dropped events are unrecoverable. Engage the platform owner to assess the compliance impact.
+**Escalation.** The endpoint looks at a tenant's latest `plugins.audit.history_limit` events. If the outage produced more, raise the setting and restart `cs-control`: older events stay stored until they expire after `cs_control.limits.activation_ttl_seconds`. Engage the platform owner to assess the compliance impact of events that have expired.
 
 ## 6. Signing-key compromise: emergency rotation
 
@@ -123,33 +123,34 @@ For non-incident procedures — token rotation, scheduled key rolls, planned KVR
 **Remediation.**
 
 1. Rotate the tenant's signing key immediately: `POST /v1/tenants/{tenant}/signing-keys/rotate`. The endpoint returns the new private key bytes **once** in the response body; deliver them through an out-of-band channel.
-2. Quarantine the suspect publishes. The invoker re-verifies signatures on every cold load; once the active key rotates, the suspect versions stop running. If they happen to verify against the new key (rare; the new key is freshly generated), use `PUT .../aliases/prod` to roll the alias back to a known-good version.
+2. Quarantine the suspect publishes. The invoker checks signatures again before every invocation; once the active key rotates, the suspect versions stop running, and so do all other versions signed with the old key. If they happen to verify against the new key (rare; the new key is freshly generated), use `PUT .../aliases/prod` to roll the alias back to a known-good version.
 3. If `plugins.signing.required` is `false`, the suspect publishes may have been unsigned. Flip the knob to `true` once the tenant confirms they have re-published every active version under the new key.
 4. Force the suspect versions to re-publish. Old signed versions verify against the new key only if it produced them; otherwise the invoker refuses to execute. Operators re-publish the affected versions under the new key.
-5. Update the tenant's audit ring buffer: `GET /v1/tenants/{tenant}/audit?action=function.publish&since=<incident_start_ms>` documents the suspect publishes for the post-incident write-up.
+5. Save the answer of `GET /v1/tenants/{tenant}/audit?action=function.publish&since=<incident_start_ms>`, which documents the suspect publishes, for the post-incident write-up. The history expires.
 
 **Escalation.** If the leaked key was the operator's own (e.g. a CI artifact contained a tenant-owned key with operator co-signature), engage security on-call and freeze the tenant's publish endpoint at the gateway level until rotation completes.
 
-## 7. KVRocks unavailable
+## 7. CefasDB unavailable
 
-**Symptoms.** Every service emits structured log entries with `error="kvrocks: dial tcp ...: connection refused"` or `error="kvrocks: i/o timeout"`. The gateway returns `503` on every request. The invoker rejects every activation.
+**Symptoms.** `/readyz` of every service answers `CS_STORAGE_UNAVAILABLE`. The gateway returns `503` with the same code on every invocation, and the invoker logs that tasks are `returned to the queue`.
 
 **Triage.**
 
-1. Check the KVRocks pod state.
-2. Check the KVRocks logs for OOM, disk-full, or replica-failure.
-3. Check the disk fill on the KVRocks volume.
-4. If KVRocks runs in primary/replica mode, check replication lag.
+1. Read the error of `/readyz` on any service. If the message says that a credential was refused, the key is the problem, not the node.
+2. Check the CefasDB pod state.
+3. Check the CefasDB logs for OOM or disk-full.
+4. Check the disk fill on the CefasDB volume.
 
 **Likely causes.**
 
-- **Disk full.** Activation logs are the highest-volume series; a sustained traffic spike at the default 1 MiB log cap fills the volume. See runbook 10.
-- **Pod evicted.** Kubernetes evicted the KVRocks pod under node pressure. Remediation: reschedule onto a node with adequate resources; raise the pod's priority class to protect it from future evictions.
-- **Network partition.** A NetworkPolicy or service-mesh change cut off `cs-control`/`cs-invoker-pool`/`cs-scheduler` from KVRocks. Remediation: roll back the network change.
+- **Disk full.** Activation logs and results dominate disk use; a sustained traffic spike at the default 1 MiB log cap fills the volume. See runbook 10.
+- **Pod evicted.** Kubernetes evicted the CefasDB pod under node pressure. Remediation: reschedule onto a node with adequate resources; raise the pod's priority class to protect it from future evictions.
+- **Network partition.** A NetworkPolicy or service-mesh change cut off the services from CefasDB. Remediation: roll back the network change.
+- **Credential expired or rotated.** The Secret behind `CS_CEFASDB_CREDENTIAL` still holds a key that Tikti no longer accepts. Remediation: store the current key and restart the deployments (see [CefasDB credential rotation](Operators-Administrative-Operations#cefasdb-credential-rotation)).
 
-**Remediation.** Restore KVRocks reachability. The services reconnect on their own, and scheduler ticks pile up to `max_catchup_ticks`. HTTP requests fail with `503` during the outage. Invocations that were already queued go back to the queue with growing pauses of up to five minutes and run after the recovery. An outage longer than about 25 minutes uses up their ten deliveries; then requeue the ones that still matter from codeQ's dead-letter queue of `cs.invoke`, or trigger the work again. codeQ drops them 24 hours after they were queued.
+**Remediation.** Bring the node back; there is no replica to fail over to. The services reconnect on their own, and the scheduler then fires up to `max_catchup_ticks` missed ticks per schedule. HTTP requests fail with `503` during the outage. Invocations that were already queued go back to the queue with growing pauses of up to five minutes and run after the recovery. An outage longer than about 25 minutes uses up their ten deliveries; then requeue the ones that still matter from codeQ's dead-letter queue of `cs.invoke`, or trigger the work again. codeQ drops them 24 hours after they were queued.
 
-**Escalation.** If KVRocks data is corrupted, restore from the most recent backup. Backups and restore procedures live in [Storage KVRocks](Storage-KVRocks).
+**Escalation.** If CefasDB's data is lost or corrupted, restore from the most recent backup (see [CefasDB backup and restore](Operators-Administrative-Operations#cefasdb-backup-and-restore)).
 
 ## 8. codeQ unavailable
 
@@ -194,30 +195,29 @@ For non-incident procedures — token rotation, scheduled key rolls, planned KVR
 
 ## 10. Activation log spillover
 
-**Symptoms.** KVRocks disk fill rate accelerates. The execution-plane dashboard's activation-log volume panel climbs without a matching activation-rate spike.
+**Symptoms.** CefasDB's disk fill rate accelerates. The execution-plane dashboard's activation-log volume panel climbs without a matching activation-rate spike.
 
 **Triage.**
 
-1. Compute the per-tenant log volume: `sum by (tenant) (rate(cs_invocations_total[5m])) * <average log bytes per activation>`. Operators that have not instrumented average log bytes can sample through `cscli activations get` against random tenants.
-2. Inspect the largest activation logs: `cscli activations list --order-by log_size`.
-3. Inspect the `sampling_decision` field on recent activation records — a tenant may have moved from `tail` to `always` and amplified retention.
+1. Compute the per-tenant log volume: `sum by (tenant) (rate(cs_invocations_total[5m])) * <average log bytes per activation>`. Operators that have not instrumented average log bytes can sample with `cs fn logs --activation <id>` against a few activations of each tenant.
+2. Confirm that CefasDB runs with its TTL reaper on. Without it, or when its batch size is too small, expired rows stay on disk (see [CefasDB](Enabled-Services-CefasDB)).
 
 **Likely causes.**
 
-- **Tenant disabled sampling.** A trigger update flipped `sampling.mode` from `tail` to `always`. Remediation: instruct the tenant to restore `tail` for high-volume triggers; the [Operators Observability](Operators-Observability) page documents the modes.
-- **Per-activation log cap raised excessively.** An operator raised `cs_invoker_pool.limits.max_log_bytes` beyond what KVRocks can sustain. Remediation: roll back to the default 1 MiB.
-- **Activation TTL too long.** `cs_control.limits.activation_ttl_seconds` defaults to 7 days; clusters that retain longer fill the volume proportionally. Remediation: lower the TTL or scale the KVRocks volume.
+- **Tenant logs more per activation.** A new version writes more or longer log lines. Remediation: ask the tenant to reduce them, or to move the alias back to the previous version.
+- **Per-activation log cap raised excessively.** An operator raised `cs_invoker_pool.limits.max_log_bytes` beyond what the volume can sustain. Remediation: roll back to the default 1 MiB.
+- **Activation TTL too long.** `cs_control.limits.activation_ttl_seconds` defaults to 7 days; clusters that retain longer fill the volume proportionally. Remediation: lower the TTL or enlarge the CefasDB volume.
 
-**Remediation.** Apply the sampling change, lower `max_log_bytes`, or shorten `activation_ttl_seconds`. KVRocks reclaims space as TTLs expire; operators with immediate disk pressure run a manual compaction (see [Operators Administrative Operations](Operators-Administrative-Operations)).
+**Remediation.** Lower `max_log_bytes` or shorten `activation_ttl_seconds`. These affect new activations only; the ones already stored keep their size and expiry. Under immediate disk pressure, enlarge the volume.
 
-**Escalation.** If disk fill threatens KVRocks availability before retention catches up, fall through to runbook 7 (KVRocks unavailable) and restore from backup if necessary.
+**Escalation.** If the disk fills up before retention catches up, continue with runbook 7 (CefasDB unavailable).
 
 ## Cross-references
 
 - [Operators Observability](Operators-Observability) — the alert definitions and the metric inventory consumed by these runbooks.
 - [Operators Configuration Reference](Operators-Configuration-Reference) — the YAML knobs each runbook adjusts.
 - [Operators Capacity and Limits](Operators-Capacity-and-Limits) — the throughput model that informs scale-out decisions.
-- [Operators Administrative Operations](Operators-Administrative-Operations) — non-incident procedures (token rotation, purge jobs, compactions).
+- [Operators Administrative Operations](Operators-Administrative-Operations) — non-incident procedures (credential rotation, backup and restore).
 - [Operators Security](Operators-Security) — the threat model behind the signing-key rotation runbook.
 - `deploy/observability/alerts.rules.yaml` — the alert definitions that page these runbooks.
 - `deploy/observability/slo.yaml` — the SLO definitions whose burn rates page these runbooks.

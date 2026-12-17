@@ -195,7 +195,7 @@ The sequence diagram below shows the full path on a `GET`: the client speaks
 to the HTTP gateway, the gateway resolves the alias and publishes an
 `InvocationRequest` on codeQ, the invoker loads the bundle and runs the
 handler, the handler reads KV through the host-bound `cs.kv` capability, and
-the invoker stores the result in KVRocks, where the gateway reads it and
+the invoker stores the result in CefasDB, where the gateway reads it and
 writes it back as an HTTP response.
 
 ```mermaid
@@ -204,7 +204,7 @@ sequenceDiagram
   participant G as cs-http-gateway
   participant Q as codeQ
   participant I as cs-invoker-pool
-  participant K as KVRocks
+  participant K as CefasDB
 
   C->>G: GET /v1/web/.../user-profile/prod
   G->>G: Validate Tikti token + invoke_http_roles

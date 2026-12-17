@@ -85,7 +85,7 @@ func TestPollDecisionLoopSchedulesActivity(t *testing.T) {
 		ResolveVersionFn: func(context.Context, string, string, string, string, int64) (int64, error) {
 			return 1, nil
 		},
-		GetVersionFn: func(context.Context, string, string, string, int64) (api.VersionRecord, []byte, error) {
+		GetVersionFn: func(context.Context, string, string, string, int64) (api.VersionRecord, error) {
 			return api.VersionRecord{
 				Config: api.VersionConfig{
 					TimeoutMS: 500,
@@ -93,8 +93,9 @@ func TestPollDecisionLoopSchedulesActivity(t *testing.T) {
 						InvokeCadenceRoles: []string{"role:cadence"},
 					},
 				},
-			}, bundleBytes, nil
+			}, nil
 		},
+		GetBundleFn: func(context.Context, string, string, string, string) ([]byte, error) { return bundleBytes, nil },
 	}
 
 	var taskReturned atomic.Bool

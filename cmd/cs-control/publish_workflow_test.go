@@ -24,6 +24,7 @@ import (
 
 	"github.com/osvaldoandrade/sous/internal/api"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
+	"github.com/osvaldoandrade/sous/internal/plugins/persistence"
 	"github.com/osvaldoandrade/sous/internal/testutil"
 )
 
@@ -47,9 +48,9 @@ func TestPublishWorkflowAcceptsScheduleActivityCleanSource(t *testing.T) {
 		GetDraftFn: func(context.Context, string, string, string, string) (api.DraftRecord, error) {
 			return draft, nil
 		},
-		PublishVersionFn: func(context.Context, string, string, string, api.VersionRecord, []byte, string) (int64, error) {
+		PublishVersionFn: func(_ context.Context, _ persistence.Publication) error {
 			publishCalled = true
-			return 1, nil
+			return nil
 		},
 		MarkDraftConsumedFn: func(context.Context, string, string, string, string, time.Duration) error { return nil },
 	}
@@ -89,9 +90,9 @@ func TestPublishWorkflowRejectsDateNowEndToEnd(t *testing.T) {
 		GetDraftFn: func(context.Context, string, string, string, string) (api.DraftRecord, error) {
 			return draft, nil
 		},
-		PublishVersionFn: func(context.Context, string, string, string, api.VersionRecord, []byte, string) (int64, error) {
+		PublishVersionFn: func(_ context.Context, _ persistence.Publication) error {
 			t.Fatal("PublishVersion called despite Date.now in workflow source")
-			return 0, nil
+			return nil
 		},
 	}
 	s := newControlServer(store, &testutil.FakeMessaging{})

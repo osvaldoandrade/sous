@@ -1,6 +1,6 @@
 # Development Tools: Local Test
 
-The local test command is the canonical inner loop for SOUS function authors. When a developer types `cs fn test`, the CLI loads the function from the current directory and executes it through the same runtime adapter that the platform uses in production: goja for `cs-js`, a `python3 -I -S` subprocess for `cs-python`, and wazero for `cs-wasm`. No cluster is contacted, no draft is uploaded, and no activation is recorded in KVRocks. The author edits the handler, runs `cs fn test`, reads the result, and iterates — every cycle goes through the same bundle path, the same manifest validation, and the same host API surface the published version will hit.
+The local test command is the canonical inner loop for SOUS function authors. When a developer types `cs fn test`, the CLI loads the function from the current directory and executes it through the same runtime adapter that the platform uses in production: goja for `cs-js`, a `python3 -I -S` subprocess for `cs-python`, and wazero for `cs-wasm`. No cluster is contacted, no draft is uploaded, and no activation is recorded. The author edits the handler, runs `cs fn test`, reads the result, and iterates — every cycle goes through the same bundle path, the same manifest validation, and the same host API surface the published version will hit.
 
 The command lives in `cmd/cs-cli/main.go` under the `fnTest` function, dispatched from the `fn test` case of `handleFunction`. It is intentionally short. It reads `function.js` and `manifest.json` from the bundle path, hands them to `bundle.BuildCanonical` so the developer exercises the exact tar layout the control plane will store, then constructs a single `runtime.NewRunner` against an in-process `runtime.NewMemoryKV` and `runtime.NopCodeQ`. The runner executes one `api.InvocationRequest` and prints the resulting `runtime.ExecutionOutput` as indented JSON. The exit code is zero when the runner's `Status` field is `success`, non-zero otherwise.
 
@@ -118,7 +118,7 @@ The second pattern is to write a Go test that calls the same `runtime.NewRunner`
 
 ## Mock secrets in dev mode
 
-The `cs fn test` command runs the function with `Principal.Sub = "cli"` and `Principal.Roles = ["role:app"]`. The KV provider is an in-process `runtime.NewMemoryKV`, which means any keys the function writes during the test live only for the duration of the process and are discarded when the runner returns. This is the dev-mode default: no real KVRocks, no real codeQ, no real HTTP egress.
+The `cs fn test` command runs the function with `Principal.Sub = "cli"` and `Principal.Roles = ["role:app"]`. The KV provider is an in-process `runtime.NewMemoryKV`, which means any keys the function writes during the test live only for the duration of the process and are discarded when the runner returns. This is the dev-mode default: no real database, no real codeQ, no real HTTP egress.
 
 When the handler needs a secret to exercise a code path, authors prime the in-memory KV before the test by adding a small bootstrap snippet to the top of `function.js` guarded by `process.env.CS_LOCAL`. The runner sets `CS_RUNTIME` and similar dev hints; secrets are not injected through the CLI today. The recommended pattern is to keep the secret-handling branch behind a feature flag that the local fixture sets:
 
@@ -137,7 +137,7 @@ The mock-secret pattern is a workaround. The roadmap eventually surfaces a `--se
 
 ## Mock KV state
 
-The `runtime.NewMemoryKV` provider that backs `cs fn test` is a simple `map[string][]byte` with the same `Get/Set/Del` surface as the production KVRocks adapter. It enforces the same key-prefix allowlist the manifest declares and the same operation allowlist the manifest declares. A function that tries to read a key outside its prefix allowlist will get the same typed `CS_RUNTIME_CAPABILITY_DENIED` error it would get in production.
+The `runtime.NewMemoryKV` provider that backs `cs fn test` is a simple in-process map with the same `Get/Set/Del` surface as the CefasDB driver used in production. It enforces the same key-prefix allowlist the manifest declares and the same operation allowlist the manifest declares. A function that tries to read a key outside its prefix allowlist will get the same typed `CS_RUNTIME_CAPABILITY_DENIED` error it would get in production.
 
 Fixtures that depend on pre-existing KV state — counters, idempotency tokens, cached lookups — supply that state through the event itself, then have the handler write it via `cs.kv.set` before reading it back. The result is a single self-contained invocation that does not depend on test order:
 

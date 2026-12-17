@@ -234,7 +234,7 @@ func (p *poller) pollLoop(ctx context.Context, binding api.WorkerBinding, sem ch
 			<-sem
 			continue
 		}
-		meta, _, err := p.store.GetVersion(ctx, binding.Tenant, binding.Namespace, ref.Function, version)
+		meta, err := p.store.GetVersion(ctx, binding.Tenant, binding.Namespace, ref.Function, version)
 		if err != nil {
 			_ = p.client.RespondActivityFailed(ctx, task.TaskToken, "version_not_found", []byte(err.Error()))
 			<-sem
@@ -257,7 +257,6 @@ func (p *poller) pollLoop(ctx context.Context, binding api.WorkerBinding, sem ch
 		reserved, idemErr := p.idemStore.Reserve(ctx, taskHash, activationID, taskHash, cadenceIdemTTL)
 		if idemErr == nil && !reserved.Created && reserved.Record.Terminal {
 			p.replayCadenceResult(ctx, task.TaskToken, reserved.Record)
-			_ = p.store.DeleteCadenceTaskMapping(ctx, binding.Tenant, binding.Namespace, taskHash)
 			<-sem
 			continue
 		}
@@ -298,7 +297,6 @@ func (p *poller) pollLoop(ctx context.Context, binding api.WorkerBinding, sem ch
 			continue
 		}
 
-		_ = p.store.PutCadenceTaskMapping(ctx, binding.Tenant, binding.Namespace, taskHash, activationID, 24*time.Hour)
 		p.mu.Lock()
 		p.activation[activationID] = taskInfo{
 			Tenant:      binding.Tenant,
@@ -383,13 +381,18 @@ func (p *poller) runWorkflowDecision(
 		p.logger.Warn(ctx, "workflow resolve_version_failed: "+err.Error())
 		return nil
 	}
-	meta, bundleBytes, err := p.store.GetVersion(ctx, binding.Tenant, binding.Namespace, ref.Function, version)
+	meta, err := p.store.GetVersion(ctx, binding.Tenant, binding.Namespace, ref.Function, version)
 	if err != nil {
 		p.logger.Warn(ctx, "workflow version_not_found: "+err.Error())
 		return nil
 	}
 	if !api.IntersectsRoles(meta.Config.Authz.InvokeCadenceRoles, principal) {
 		p.logger.Warn(ctx, "workflow role_missing")
+		return nil
+	}
+	bundleBytes, err := p.store.GetBundle(ctx, binding.Tenant, binding.Namespace, ref.Function, meta.SHA256)
+	if err != nil {
+		p.logger.Warn(ctx, "workflow bundle unreadable: "+err.Error())
 		return nil
 	}
 	files, err := bundle.ExtractTar(bundleBytes)
@@ -469,7 +472,6 @@ func (p *poller) completeActivity(ctx context.Context, res api.InvocationResult)
 			if err := p.client.RespondActivityFailed(ctx, info.TaskToken, "codec_encode_failed", []byte(encErr.Error())); err != nil {
 				return cserrors.Wrap(cserrors.CSCadenceRespFailed, "failed to respond failed", err)
 			}
-			_ = p.store.DeleteCadenceTaskMapping(ctx, info.Tenant, info.Namespace, info.TaskHash)
 			return nil
 		}
 		encoded := []byte(base64.StdEncoding.EncodeToString(payload))
@@ -490,7 +492,6 @@ func (p *poller) completeActivity(ctx context.Context, res api.InvocationResult)
 			return cserrors.Wrap(cserrors.CSCadenceRespFailed, "failed to respond failed", err)
 		}
 	}
-	_ = p.store.DeleteCadenceTaskMapping(ctx, info.Tenant, info.Namespace, info.TaskHash)
 	return nil
 }
 

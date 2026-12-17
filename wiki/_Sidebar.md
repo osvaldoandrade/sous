@@ -36,7 +36,7 @@
 
 ## Enabled Services
 - [Tikti IAM](Enabled-Services-Tikti-IAM)
-- [KVRocks](Enabled-Services-KVRocks)
+- [CefasDB](Enabled-Services-CefasDB)
 - [codeQ](Enabled-Services-codeQ)
 - [Vault Secrets](Enabled-Services-Vault-Secrets)
 - [ledgerDB Audit](Enabled-Services-ledgerDB-Audit)
@@ -66,7 +66,7 @@
 ## Operators
 - [Architecture](Operators-Architecture)
 - [Deployment: Kubernetes](Operators-Deployment-Kubernetes)
-- [Deployment: Docker Compose](Operators-Deployment-Docker-Compose)
+- [Local Stack](Operators-Deployment-Docker-Compose)
 - [Administrative Operations](Operators-Administrative-Operations)
 - [Configuration Reference](Operators-Configuration-Reference)
 - [Observability](Operators-Observability)

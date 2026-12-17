@@ -34,18 +34,19 @@ extracts the principal, and rejects mismatches between the URL `{tenant}` and
 the principal's tenant claim with `403 CS_AUTHZ_RESOURCE_MISMATCH`. Each
 endpoint declares a single permission action (e.g. `cs:function:publish`); the
 caller's role-set must include it or the response is
-`403 CS_AUTHZ_DENIED`. Mutating endpoints emit a Tikti audit event after the
-underlying KVRocks write commits — see [Observability](Observability) for the
-durability and shape contract.
+`403 CS_AUTHZ_DENIED`. Mutating endpoints emit an audit event after the change is stored — see
+[ledgerDB Audit](Enabled-Services-ledgerDB-Audit) for the durability and shape
+contract.
 
 Two idempotency mechanisms apply. Lifecycle endpoints (`POST .../functions`,
 publish) are intrinsically idempotent on their natural keys: re-posting an
 identical `CreateFunctionRequest` returns the existing record with `200 OK`
-rather than allocating a duplicate; re-publishing a draft that has already
-been consumed returns `400 CS_VALIDATION_FAILED`. The synchronous invoke
-surface honors an `Idempotency-Key` header: when present, the gateway derives
-a deterministic activation ID from `(tenant, function, ref, key)` and replays
-the cached terminal response on retry — see the gateway section below.
+rather than allocating a duplicate; a publish that failed halfway can be
+repeated with the same draft and finishes under the same version number, and
+re-publishing a draft that has already been consumed returns
+`400 CS_VALIDATION_FAILED`. The synchronous invoke
+surface honors an `Idempotency-Key` header: when present, the gateway replays
+the stored response when the same request is repeated — see section 2.2.
 
 Errors share a single envelope across both binaries. Every non-2xx response
 carries a JSON body of the form `{"error": {"code": "CS_*", "message": "...",
@@ -61,7 +62,7 @@ token-bucket on the invoke path (`/v1/web/...`) with the rate and burst
 sourced from `cs_http_gateway.limits.tenant_rps`; exceeding the bucket
 returns `429 CS_RATE_LIMITED` with a `Retry-After` header in whole seconds.
 The control plane does not currently enforce a per-tenant request quota at
-the HTTP layer — the natural backpressure is the KVRocks store — but
+the HTTP layer — the natural backpressure is the database — but
 publish-bound bundle, log, and result sizes are bounded by
 `internal/limits.Limits` and surface as `CS_BUNDLE_TOO_LARGE` /
 `CS_BODY_TOO_LARGE` / `CS_LOG_LIMIT_EXCEEDED`. See
@@ -69,9 +70,9 @@ publish-bound bundle, log, and result sizes are bounded by
 
 Both binaries register Prometheus metrics under `/metrics` and a Tikti-free
 liveness probe under `/healthz` / `/readyz`. `/healthz` always returns `200`;
-`/readyz` returns `200` when KVRocks is reachable and codeQ accepts the
-installation's credential, and a `5xx` or `409` error envelope otherwise. The full observability layer is described in
-[Observability](Observability).
+`/readyz` returns `200` when CefasDB and codeQ accept the installation's
+credentials, and a `5xx` or `409` error envelope otherwise. The full
+observability layer is described in [Observability](Observability).
 
 The rest of this document is a reference, endpoint by endpoint, organised by
 binary and by resource. Endpoints are documented in the form they appear in
@@ -107,7 +108,7 @@ GET /metrics
 `GET /healthz` returns `{"status": "ok"}` once the process is past
 `http.Serve`. `GET /readyz` calls `Ping` on the persistence and messaging
 providers and returns `{"status": "ready"}` only when both answer; on
-failure it returns the underlying envelope: `CS_KVROCKS_UNAVAILABLE`,
+failure it returns the underlying envelope: `CS_STORAGE_UNAVAILABLE`,
 `CS_CODEQ_UNAVAILABLE`, `CS_CODEQ_NOT_CONNECTED` when the codeQ credential
 was refused, or `CS_IDENTITY_UNAVAILABLE` when Tikti cannot issue the token
 for codeQ. `GET /metrics`
@@ -207,10 +208,9 @@ transitions.
 DELETE /v1/tenants/{tenant}/namespaces/{namespace}/functions/{name}
 ```
 
-Soft-deletes the function record: `deleted_at_ms` is stamped, versions and
-aliases are retained for audit until the activation TTL elapses. The
-function name cannot be re-created while the soft-deleted record is present
-(see Create idempotency rules above). Required action:
+Soft-deletes the function record: `deleted_at_ms` is stamped, and versions
+and aliases are retained. The record stays, so the function name cannot be
+created again (see Create idempotency rules above). Required action:
 `cs:function:delete`.
 
 Response `200`:
@@ -246,7 +246,7 @@ Request body:
 Limits:
 
 - Decoded bundle size must be `<= cs_control.limits.max_bundle_bytes`
-  (default 16 MiB). Larger bundles return `400 CS_BUNDLE_TOO_LARGE`.
+  (default 16 MiB). Larger bundles return `413 CS_BUNDLE_TOO_LARGE`.
 - TTL: drafts expire `cs_control.limits.draft_ttl_seconds` after creation
   (default 24 h). Expired drafts cannot be published; the publish handler
   rejects them with `400 CS_VALIDATION_FAILED`.
@@ -275,9 +275,16 @@ POST /v1/tenants/{tenant}/namespaces/{namespace}/functions/{name}/versions
 Promotes a draft to an immutable version. The control plane re-derives the
 canonical SHA, verifies it against the draft record (defence against
 in-flight tampering), parses the manifest, resolves declared imports into a
-frozen `deps/` subtree, builds the canonical tar bundle, allocates a
-monotonic `version` integer, persists the version record plus the CycloneDX
-1.5 SBOM, and (optionally) attaches the alias supplied in the request body.
+frozen `deps/` subtree, builds the canonical tar bundle, reserves the next
+`version` integer for the draft, and stores the bundle, the CycloneDX 1.5 SBOM,
+the version record and (optionally) the alias supplied in the request body, in
+this order. The version exists once its record is stored.
+
+A publish that fails halfway can be repeated with the same `draft_id` and the
+same body, and finishes under the same version number. If the version already
+exists with other code or configuration, the answer is
+`409 CS_IDEMPOTENCY_CONFLICT`. The number of an abandoned publish is never used,
+so versions can have gaps.
 
 Required action: `cs:function:publish`.
 
@@ -437,7 +444,7 @@ Response `200`:
 { "alias": "prod", "version": 17, "updated_at_ms": 1731600000000 }
 ```
 
-Alias mutations are single-key writes; concurrent readers see either the
+An alias mutation writes one record; concurrent readers see either the
 previous or the new value, never a torn state. There is no DELETE
 endpoint for aliases in the current control plane — re-point or leave
 stale; the wire surface is intentionally narrow until a use case emerges.
@@ -550,9 +557,9 @@ cs_invoker_pool.limits.max_result_bytes`, default 256 KiB), the response
 sets `result_truncated: true` and stamps the header `X-CS-Truncated:
 result`. When the activation record has aged past
 `cs_control.limits.activation_ttl_seconds` (default 7 days), the response
-is `410 CS_ACTIVATION_TTL_EXPIRED` rather than `404` — the platform
-retains a small tombstone marker that distinguishes "expired" from "never
-existed" for a generous window after expiry.
+is `410 CS_ACTIVATION_TTL_EXPIRED` for three more lifetimes (21 days with the
+default). After that, and for an ID that never existed, it is
+`400 CS_VALIDATION_FAILED` ("activation not found").
 
 #### 1.8.2 Activation logs
 
@@ -716,10 +723,9 @@ Response `200`:
 { "status": "deleted" }
 ```
 
-There is no `GET /schedules` listing endpoint in the current surface; the
-scheduler reads bindings directly from KVRocks on a refresh tick. Operator
-dashboards that need a listing should query KVRocks via the platform tools
-described in [Storage: KVRocks](Storage-KVRocks).
+There is no `GET /schedules` listing endpoint in the current surface. The
+audit history (section 1.14) with `action=schedule.create` shows which ones
+were created recently.
 
 ### 1.10 Cadence worker bindings
 
@@ -785,9 +791,9 @@ Response `200`:
 { "status": "deleted" }
 ```
 
-There is no GET on worker bindings at the HTTP layer; the poller reads
-them directly from KVRocks. Dashboards that need an inventory should
-introspect storage directly.
+There is no GET on worker bindings at the HTTP layer. The audit history
+(section 1.14) with `action=cadence.worker.create` shows which ones were
+created recently.
 
 ### 1.11 codeQ subscription bindings
 
@@ -950,9 +956,10 @@ POST /v1/tenants/{tenant}/signing-keys/rotate
 
 Required action: `cs:tenant:signing-key:rotate`.
 
-The handler generates a fresh Ed25519 keypair, persists the public half
-under `cs:tenant:{tenant}:signing:ed25519:active`, and returns the private
-half once.
+The handler generates a fresh Ed25519 keypair, stores the public half as the
+tenant's active key, and returns the private half once. The previous key is
+overwritten, and versions signed with it stop running until they are published
+again.
 
 Response `200`:
 
@@ -997,14 +1004,18 @@ rotated.
 GET /v1/tenants/{tenant}/audit
 ```
 
-Returns the per-tenant audit ring buffer maintained by
-`internal/audit.Recorder`. Required action: `cs:audit:read`.
+Returns a tenant's recent audit events, which `internal/audit.Recorder` keeps
+in CefasDB. Required action: `cs:audit:read`.
+
+The endpoint looks at the latest `plugins.audit.history_limit` events (default
+1000) that have not expired (`cs_control.limits.activation_ttl_seconds`). It
+returns the latest `limit` of those that match the filters, oldest first.
 
 Query parameters:
 
 | Param    | Type    | Default | Notes                                                |
 |----------|---------|---------|------------------------------------------------------|
-| `since`  | int64   | 0       | UNIX millis; events with `ts_ms <= since` are skipped. |
+| `since`  | int64   | 0       | UNIX millis; events before it are skipped.                        |
 | `actor`  | string  | (any)   | Filter by principal `sub`.                           |
 | `action` | string  | (any)   | Filter by event `action` (e.g. `function.publish`).  |
 | `limit`  | int     | 100     | Max 500.                                             |
@@ -1042,10 +1053,12 @@ middleware stack:
 
 1. `middleware.Recoverer`.
 2. `observability.RequestIDMiddleware`.
-3. `rateLimitMiddleware(newRateLimiter(...))` — per-tenant token bucket.
-4. `authz.AuthnMiddleware(authnProvider)` — Tikti bearer validation.
-5. `idempotencyMiddleware(s.idemStore, 0)` — `Idempotency-Key`
-   deduplication.
+3. `authz.AuthnMiddleware(authnProvider)` — Tikti bearer validation.
+4. `ownTenantMiddleware` — refuses callers of other tenants.
+5. `rateLimitMiddleware(newRateLimiter(...))` — per-tenant token bucket.
+
+The handler then authorizes the caller for the function, and applies
+`idempotencyMiddleware(s.idemStore, 0)` for `Idempotency-Key` deduplication.
 
 ### 2.1 Synchronous invoke
 
@@ -1098,8 +1111,8 @@ version metadata to obtain the timeout and authz roles, publishes an
 `InvocationRequest` envelope onto codeQ, and waits up to `timeout_ms +
 250 ms` for the correlated `InvocationResult` keyed by the synthetic
 `request_id`. The activation ID is deterministic when an
-`Idempotency-Key` is supplied (UUID v5 over `tenant:function:ref:key`)
-and a fresh UUID v4 otherwise.
+`Idempotency-Key` is supplied (a UUID v5 of caller, function, key and
+request, see section 2.2) and a fresh UUID v4 otherwise.
 
 Response: the function's `FunctionResponse` rendered as HTTP. The
 gateway copies `result.headers` onto the response, writes
@@ -1135,13 +1148,15 @@ See [HTTP Invoke Path](HTTP-Invoke-Path) for the end-to-end flow.
 
 ### 2.2 Idempotency contract
 
-When the request carries `Idempotency-Key`, the middleware:
+When the request carries `Idempotency-Key` and the caller may invoke the
+function, the gateway:
 
 1. Validates the key against `^[A-Za-z0-9_-]{8,128}$`. Bad keys return
    `400 CS_VALIDATION_FAILED`.
-2. Computes a SHA-256 fingerprint of the request body.
-3. Reserves the dedup slot keyed by `idem:{tenant}:{namespace}:{function}:{ref}:{key}`
-   in the in-memory store (production deployments back this with KVRocks).
+2. Computes a SHA-256 fingerprint of the method, path, query string and body.
+3. Reserves a record for the caller, namespace, function, ref and key in
+   CefasDB, which all gateway replicas share. Different callers can use the
+   same key.
 4. On a cache hit with the same fingerprint: replays the terminal
    response verbatim and stamps `X-CS-Idempotency-Replay: 1`.
 5. On a cache hit with a different fingerprint: returns
@@ -1149,10 +1164,18 @@ When the request carries `Idempotency-Key`, the middleware:
 6. On a miss: forwards the request, captures the terminal status,
    headers, and body, and commits them on success (status `< 500`).
 
-Reservations expire after `defaultIdempotencyTTL` (1 h) unless the
-function timeout dictates a longer window. Per-request correlation
-headers (`X-Request-Id`, `X-CS-Idempotency-Replay`) are stripped from
-the cached headers before replay.
+Reservations expire after `defaultIdempotencyTTL` (1 h). Per-request
+correlation headers (`X-Request-Id`, `X-CS-Idempotency-Replay`) are stripped
+from the cached headers before replay.
+
+The record and the fingerprint also determine the `activation_id`, so a repeated
+request always asks for the same activation. While that activation is stored,
+the invoker answers with its result instead of running the function again. This
+holds after the reservation expired, and also when the function failed. Use a new
+key to run an identical request again.
+
+Two requests with the same key that overlap are not serialized; the function
+can run twice.
 
 ### 2.3 Health and metrics
 
@@ -1164,9 +1187,9 @@ GET /metrics
 
 Same contract as the control plane: `/healthz` always returns
 `200 {"status": "ok"}`; `/readyz` returns `200 {"status": "ready"}` only
-when KVRocks is reachable and codeQ accepts the installation's credential;
-`/metrics` serves the Prometheus exposition
-format. None of these endpoints require authentication.
+when CefasDB and codeQ accept the installation's credentials; `/metrics`
+serves the Prometheus exposition format. None of these endpoints require
+authentication.
 
 ---
 
@@ -1197,19 +1220,18 @@ The canonical mapping from `CS_*` code to HTTP status lives in
 
 ### 3.2 Pagination model
 
-Only the activation-logs and audit-history endpoints currently paginate.
-Both use opaque cursors:
+Only the activation-logs endpoint currently paginates, with `cursor` /
+`next_cursor` strings and a `limit` query parameter (default 100, ceiling
+500).
 
-- `cs_control` logs: `cursor` / `next_cursor` strings; `limit` query
-  parameter with default 100 and ceiling 500.
-- `cs_control` audit: `since` (UNIX millis), `actor`, `action`, and
-  `limit` (default 100, ceiling 500). When more events exist than
-  `limit`, callers should advance `since` to the last event's `ts_ms`.
+The audit history takes `since` (UNIX millis), `actor`, `action`, and `limit`
+(default 100, ceiling 500) and returns the latest matching events. When more
+than `limit` match, the older ones are left out and there is no cursor to reach
+them; narrow the request with `actor` and `action`.
 
 There is no global cursor convention for list endpoints — schedules,
 worker bindings, and subscription bindings either return the full set
-(subscriptions) or are not listed via HTTP (schedules, worker bindings;
-operators introspect KVRocks directly).
+(subscriptions) or are not listed via HTTP (schedules, worker bindings).
 
 ### 3.3 Idempotency headers
 

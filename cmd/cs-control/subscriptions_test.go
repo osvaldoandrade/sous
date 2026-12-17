@@ -22,7 +22,7 @@ import (
 )
 
 // subStoreFake wraps the shared FakePersistence with in-memory storage so the
-// handler tests can do real CRUD without a KVRocks instance.
+// handler tests can do real CRUD.
 type subStoreFake struct {
 	*testutil.FakePersistence
 
@@ -332,7 +332,7 @@ func TestCreateSubscriptionStoreError(t *testing.T) {
 	store := newSubStore()
 	wantErr := errors.New("disk full")
 	store.PutSubscriptionBindingFn = func(context.Context, api.SubscriptionBinding) error {
-		return cserrors.Wrap(cserrors.CSKVWriteFailed, "put failed", wantErr)
+		return cserrors.Wrap(cserrors.CSStorageWriteFailed, "put failed", wantErr)
 	}
 	s := subServer(store)
 

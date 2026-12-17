@@ -12,32 +12,36 @@ Sous follows semantic versioning at the release level. The version applies to th
 
 Deprecated surfaces remain functional for at least one minor release after the deprecation note lands in the release notes. The release notes name the replacement and the target removal release. The pre-deprecation cycle gives tenants and operators a window long enough to plan a migration without scheduling pressure.
 
-## KVRocks schema migrations
+## CefasDB replaces KVRocks
 
-The persistence layer stores JSON records under typed keys. Every record carries a `schema` (or `meta.schema`) field that names the wire shape and a `schema_version` integer. The control plane writes only the latest version; the readers across the platform handle every shape the prior minor release wrote.
+Sous no longer uses KVRocks. Its state is in [CefasDB](Enabled-Services-CefasDB), and the same credential mechanism that opens codeQ opens the database.
 
-Additions roll out without a migration. A new optional field appears on a record the next time `cs-control` writes it; readers that do not know the field ignore it under the JSON additive-decoding rule. Operators do not run a job to populate the new field on existing records — the next mutation does it implicitly, and read paths tolerate the legacy shape until then.
+**Nothing is carried over.** There is no tool that copies a KVRocks installation, so plan the upgrade as a new installation:
 
-Removals stage through two releases. Release N+1 stops writing the field while still tolerating it on read. Release N+2 stops reading the field entirely. Operators run a one-shot `cs-migrate` job between the two releases to scrub the field from every record; the job is idempotent and resumable, and the release notes document the exact key prefixes it touches.
+1. Set up CefasDB and its credential.
+2. Start the new Sous next to the old one, with its own platform tenant in codeQ, and publish every function again from its source.
+3. Create aliases, schedules, bindings, egress policies and signing keys again. Functions that keep data with `cs.kv` have to write it again.
+4. Move the traffic, and stop the old installation.
 
-Renames stage through three releases. Release N+1 writes both the old and the new field. Release N+2 reads only the new field. Release N+3 stops writing the old field. The double-write window guarantees that a downgrade inside the rollout never loses data.
+**Configuration.** Replace `plugins.persistence.kvrocks` and the top-level `kvrocks:` block with `plugins.persistence.cefasdb`. The driver `kvrocks` is refused at start. `CS_KVROCKS_ADDR` and `CS_KVROCKS_PASSWORD` are gone; `CS_CEFASDB_ADDR` and `CS_CEFASDB_CREDENTIAL` take their place.
 
-The migration job lives under `cmd/cs-migrate/` and is shipped as a Kubernetes `Job` template in `deploy/helm/code-sous`. Operators run it during a maintenance window, not in production traffic, because it iterates every key under a prefix and can saturate KVRocks read capacity if the prefix is large.
+**Error codes.** `CS_KVROCKS_UNAVAILABLE`, `CS_KVROCKS_READ_FAILED`, `CS_KVROCKS_WRITE_FAILED` and `CS_KVROCKS_CAS_FAILED` are now `CS_STORAGE_UNAVAILABLE`, `CS_STORAGE_READ_FAILED`, `CS_STORAGE_WRITE_FAILED` and `CS_STORAGE_CAS_FAILED`. HTTP statuses are the same.
+
+**Publishing.** A publish that fails halfway can be repeated with the same draft and finishes under the same version number. Repeating it with other code or configuration answers `409 CS_IDEMPOTENCY_CONFLICT`. A number whose publish is abandoned is skipped, so versions can have gaps.
+
+**Idempotency keys.** The gateway keeps the answers to requests with an `Idempotency-Key` in the database. They used to be in the memory of one gateway, so a repeated request was recognized only by the replica that answered the first one, and only until it restarted.
+
+**Limits.** `max_result_bytes` can be at most 512 KiB and `max_log_bytes` at most 3 MiB. A service refuses to start above that.
+
+## Records and upgrades
+
+Records are JSON documents. A release that adds an optional field writes it with the next change of the record, and readers ignore fields they do not know. Release notes say when a change needs more than that.
 
 ## Tenant isolation hardening
 
 One release closes several ways a function could reach outside its own tenant. The fixes change observable behaviour, so an operator upgrading an existing installation must check each item below. None of them is behind a flag: the previous behaviour was the defect.
 
-**Function KV is stored per tenant.** Every key written through `cs.kv` is now stored as `cs:kv:{tenant}:{key}`. Before, the key went to the store verbatim, so two tenants using the same prefix shared data and a function could address platform records. Values written before the upgrade stay under their old raw keys and are no longer visible to functions. The store keeps no record of which tenant wrote a raw key, so the operator decides the owner of each prefix and renames the keys once, with the invoker stopped:
-
-```bash
-# Example: tenant t_abc123 owns the "ctr:" prefix.
-redis-cli -p 6666 --scan --pattern 'ctr:*' | while read -r key; do
-  redis-cli -p 6666 RENAME "$key" "cs:kv:t_abc123:$key"
-done
-```
-
-A prefix that two tenants really shared has to be split by hand. `cs.kv.get` on a key that does not exist now returns `null` on the server, as it always did under `cs fn test`; it used to throw.
+**Function KV is stored per tenant.** Each tenant has its own key space for `cs.kv`. Before, the key went to the store verbatim, so two tenants using the same prefix shared data and a function could address platform records. `cs.kv.get` on a key that does not exist now returns `null` on the server, as it always did under `cs fn test`; it used to throw.
 
 **The `cs.` topic namespace is reserved.** A manifest that lists a `publishTopics` entry starting with `cs.` is rejected, and `cs.codeq.publish` refuses such a topic at run time even when the manifest uses a wildcard. The invoker also refuses the invoke and dead-letter topics configured under `plugins.messaging.codeq.topics`, whatever their names. The envelope tenant of a published message is the invoking tenant; a `tenant` field in the payload no longer overrides it.
 
@@ -52,8 +56,6 @@ A prefix that two tenants really shared has to be split by hand. `cs.kv.get` on 
 **An unreadable egress policy denies all egress.** A tenant policy that exists but cannot be read or compiled used to be treated as "no policy". It now blocks outbound calls for that activation until the policy is readable again.
 
 **Bundle file paths must stay inside the bundle.** Absolute paths, `.`/`..` segments and backslashes are rejected when a bundle is built and when it is unpacked.
-
-Rolling back the binaries restores the previous behaviour. KV keys written after the upgrade live under `cs:kv:{tenant}:` and are not visible to the older binaries unless renamed back.
 
 ## codeQ replaces the Kafka transport
 
@@ -97,15 +99,14 @@ Sous separates reversible operations from irreversible ones explicitly.
 **Always reversible.**
 
 - **Alias updates.** `PUT /v1/tenants/{tenant}/namespaces/{namespace}/functions/{name}/aliases/{alias}` swaps the version an alias points at atomically. A rollback is a second `PUT` against the previous version. Old versions are immutable and remain executable.
-- **Deployment image rollback.** Operators pin the previous image digest in `deploy/helm/code-sous/values.yaml` and re-apply. The KVRocks records the previous image wrote are still readable by the previous image; double-write transitions guarantee data compatibility across one minor release.
+- **Deployment image rollback.** Operators pin the previous image digest in `deploy/helm/code-sous/values.yaml` and re-apply. This does not work across the change from KVRocks to CefasDB.
 - **Configuration rollback.** A YAML change rolls back by reverting the ConfigMap and restarting the affected deployment. No persisted state remembers the previous configuration.
-- **Trigger updates.** A trigger update is itself a control-plane mutation; the prior state is in the audit ring buffer and can be replayed manually.
+- **Trigger updates.** A trigger update is itself a control-plane mutation; the audit history says who changed what.
 
 **Irreversible (or hard to reverse).**
 
-- **Schema deletions.** Once a `cs-migrate` job scrubs a deprecated field, the field is gone. Operators run the job only after they have confirmed every consumer is on the release that no longer reads the field.
 - **Signing-key rotation.** Rotating a tenant's signing key invalidates every signature produced by the old private key. Old signed versions verify against the new key only if it happens to produce them (a freshly generated keypair never does). Operators re-publish affected versions under the new key; the previous key cannot be recovered.
-- **Bundle deletion.** Deleting a function or a version removes the bundle bytes from KVRocks. Recovery requires a backup restore.
+- **Function deletion.** A deleted function cannot be created again under its name. Its versions and bundles stay in the database.
 - **DLQ drain.** Envelopes drained from a DLQ topic without acknowledgement are gone. Operators that need a re-attempt copy the envelopes off the DLQ before draining.
 
 A rollback that crosses a major release is unsupported. Operators that need to roll back across a major restore from a backup taken before the major upgrade ran.
@@ -116,16 +117,16 @@ Every release passes through three gates before it cuts.
 
 The **parity harness** under `internal/runtime/parity/` runs every public runtime contract against `cs-js`, `cs-wasm`, and `cs-python`. A new release lands only when the parity matrix is green: the same input on the same manifest produces the same output and the same observable side effects across every runtime. The harness covers `cs.kv.*`, `cs.codeq.publish`, `cs.http.fetch`, `cs.env.get`, and the trigger envelopes.
 
-The **contract tests** (introduced by E1.01) pin the wire shape of every cross-service exchange: REST API request/response pairs, codeQ envelopes, KVRocks record layouts. The tests refuse to compile when the shape changes without an accompanying schema bump.
+The **contract tests** (introduced by E1.01) pin the wire shape of every cross-service exchange: REST API request/response pairs, codeQ envelopes.
 
-The **integration tests** under `test/` exercise the full control-plane plus data-plane path against an in-process KVRocks and an in-process codeQ broker. The tests include a publish-invoke-rollback cycle that catches alias-swap regressions, a scheduler tick-over-leader-change cycle that catches lease-handling regressions, and a Cadence end-to-end cycle that catches poller regressions.
+The **stack tests** run the real Sous binaries against a real Tikti, CefasDB and codeQ. They publish, invoke, promote and roll back a function, kill every service in between, and check that nothing stored or queued is lost. The storage driver is tested the same way, with the database killed while it writes.
 
 Operators preparing a custom build run the three suites in CI before any cluster picks up the new image:
 
 ```bash
 go test ./internal/runtime/parity/...
 go test ./internal/api/...
-go test ./test/...
+make stack-up && make test-stack
 ```
 
 A clean run is a necessary condition for a deploy, not a sufficient one — the burn-rate alerts in production are the ultimate gate.
@@ -137,5 +138,4 @@ A clean run is a necessary condition for a deploy, not a sufficient one — the 
 - [Operators Observability](Operators-Observability) — the signals that confirm a rollout did not regress an SLO.
 - [Signing and SBOM](Managing-Functions-Signing-and-SBOM) — the canonical payload and key lifecycle behind irreversible key rotation.
 - [codeQ Topics](Event-Sources-codeQ-Topics) — the envelope and its schema.
-- `cmd/cs-migrate/` — the migration job that scrubs deprecated fields.
 - `internal/runtime/parity/` — the parity harness.

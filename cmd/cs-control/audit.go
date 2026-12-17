@@ -6,8 +6,7 @@ package main
 //
 // Tenant scoping is enforced by the existing authorize() helper which
 // rejects principals whose Tikti tenant claim does not match the URL
-// tenant. The audit history itself is held in a per-tenant ring
-// buffer in KVRocks (see internal/audit/recorder.go).
+// tenant. The history itself is kept by internal/audit/recorder.go.
 
 import (
 	"net/http"

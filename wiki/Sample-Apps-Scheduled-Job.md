@@ -196,7 +196,7 @@ sequenceDiagram
   participant I as cs-invoker-pool
   participant P as python3 child
   participant E as External API
-  participant K as KVRocks
+  participant K as CefasDB
 
   S->>S: next_tick_ms <= now_ms
   S->>Q: Publish InvocationRequest

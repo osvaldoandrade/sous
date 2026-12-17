@@ -54,7 +54,7 @@ Its only output is a list of Cadence decisions: schedule this activity, complete
 
 A workflow does not perform side effects directly.
 
-It does not open HTTP connections, it does not write to KVRocks, it does not publish to codeQ.
+It does not open HTTP connections, it does not write to `cs.kv`, it does not publish to codeQ.
 
 It reads the workflow's history and produces decisions that will affect the world only after Cadence persists them.
 

@@ -94,7 +94,7 @@ Limits the manifest must declare:
 
 Capability families the manifest must declare:
 
-- `kv` — KVRocks key prefixes and the subset of operations (`get`, `set`, `del`) the function may use.
+- `kv` — `cs.kv` key prefixes and the subset of operations (`get`, `set`, `del`) the function may use.
 - `codeq` — codeQ topics on which the function may publish.
 - `http` — outbound hosts the function may fetch from, plus a per-call timeout.
 
@@ -139,7 +139,7 @@ They receive distinct draft IDs and run their TTL windows independently, so conc
 
 A **version** is an immutable publish.
 
-Each successful publish allocates the next monotonic integer atomically (meta and bundle bytes are written in a single KV transaction).
+A publish takes the function's next number for its draft. The version appears once its bundle and SBOM are stored, and an abandoned publish leaves a gap in the numbers.
 
 The resulting `(tenant, namespace, name, version)` tuple is permanent.
 
@@ -240,31 +240,27 @@ A publish operation is the single moment at which the platform commits to a func
 
 It is also the place where the manifest's promises are checked.
 
-The control plane runs the following steps, in order, in a single atomic transaction:
+The control plane runs the following steps, in order:
 
-1. **Resolve the draft.** The publish call names a draft ID. The control plane fetches the draft record; an expired or missing draft fails the publish with `CS_DRAFT_EXPIRED` or `CS_DRAFT_NOT_FOUND`.
+1. **Resolve the draft.** The publish call names a draft ID. The control plane fetches the draft record; an expired, missing or already published draft fails the publish with `CS_VALIDATION_FAILED`.
 2. **Validate the manifest.** The control plane parses the manifest against `spec/cs.function.script.v1.json`. Schema violations fail with `CS_VALIDATION_FAILED` and a JSON pointer to the offending field.
 3. **Check the runtime.** The manifest's `runtime` field must match a registered handler in `internal/runtime/registry.go`. An unknown runtime fails with `CS_RUNTIME_UNSUPPORTED`.
 4. **Run runtime-specific checks.** For `cs-js`, the imports linter rejects bundle code that uses unsupported ES module features; the determinism linter (relevant for workflows) flags forbidden APIs. For `cs-wasm`, the wasm validator verifies the module loads cleanly in `wazero`.
-5. **Allocate the version.** The control plane atomically increments the per-function version counter in KV. The increment is monotonic and conflict-free; two concurrent publishes serialize behind a lock and produce distinct versions.
-6. **Persist the bundle.** The control plane writes the manifest and source under the new version key. The write is part of the same KV transaction as the version allocation, so a crash mid-publish leaves either the prior state or the complete new state, never a torn intermediate.
+5. **Reserve the version number.** The control plane gives the draft the function's next number. Two concurrent publishes of different drafts get different numbers; publishing the same draft again gets the same one.
+6. **Store the version.** The control plane writes the bundle and the SBOM, then the version record, then the alias if the request names one. The version exists from the moment its record is written. A crash before that leaves no visible version, and repeating the publish with the same draft completes it.
 7. **Emit the audit record.** The control plane appends a ledgerDB entry naming the tenant, namespace, function, version, principal, and bundle SHA. The audit record is the durable evidence the publish happened.
 
 The order matters.
 
 Validation precedes allocation, so a malformed manifest never claims a version number.
 
-Bundle persistence is bundled with version allocation, so the version space never advances without the bytes that go with it.
+A version is never visible without the bytes that go with it.
 
-The audit record is last, after the version is committed, so audit can never refer to a version that does not exist.
+The audit record is last, after the version is stored, so audit can never refer to a version that does not exist.
 
 After publish, the new version is invocable by integer (`ref.version = N`).
 
-Aliases do not automatically point at the new version — alias retargets are a separate, explicit operation.
-
-A publish never moves production traffic on its own.
-
-The CLI's "publish and promote" shortcut performs the two operations in sequence with a single user gesture, but they remain two distinct control-plane calls under the hood.
+Aliases do not automatically point at the new version. A publish moves an alias only if the request names one (`alias`, or `--alias` in the CLI); otherwise retargeting is a separate, explicit operation.
 
 ## Identity in the invocation envelope
 
@@ -316,7 +312,7 @@ A retried trigger never produces a duplicate side effect.
 
 Triggers get this behavior for free:
 
-- The HTTP gateway derives `activation_id` from the optional `Idempotency-Key` header using UUIDv5 keyed by tenant; identical retries collapse to the same activation.
+- The HTTP gateway derives `activation_id` from the optional `Idempotency-Key` header using a UUIDv5 of the caller, the function reference, the key and the request; identical retries collapse to the same activation.
 - The scheduler gives each tick its own `request_id`; a publish that is repeated after a network error reuses it and does not re-execute.
 - The Cadence poller derives `activation_id` from the `taskToken` hash; a redelivered ActivityTask resolves to the same activation.
 
@@ -324,7 +320,7 @@ User code does not need to be idempotent for retries on a single trigger to be s
 
 User code does still need to be idempotent against arbitrary upstream retries (for example, the same task delivered to two different pollers across a network partition).
 
-The manifest's capability surface gives it the primitives to do that explicitly with KV writes under a request-scoped key.
+The manifest's capability surface gives it the primitives to do that explicitly with KV writes under a request-scoped key. A check followed by a write is not atomic, so attempts that overlap still need a downstream system that refuses duplicates.
 
 ### What request_id is not
 
@@ -378,19 +374,19 @@ An activation is the platform's persistent record of one invocation.
 
 The activation log captures the input envelope, the result envelope (schema `cs.results.v1`, see `spec/cs.results.v1.json`), the trigger family, the principal, the resolved version, the wall-clock duration, the byte-level resource usage, and the structured log lines the function emitted.
 
-Activations are immutable once written.
+An activation is written as `running` when the function starts and gets its final state once. After that it never changes.
 
-A failed invocation produces an activation whose status is `failed`.
+A failed invocation produces an activation whose status is `error` or `timeout`.
 
-A retried invocation under the same `request_id` returns the same activation.
+An invocation that is delivered again after it finished returns the same activation.
 
 The activation is the bridge between observability and audit.
 
 Operators query it for debugging; auditors query it to answer "who did what".
 
-The activation log lives in KVRocks under a tenant-scoped prefix and is replicated according to the storage backend's durability policy.
+Activations and their logs are stored in CefasDB under their tenant.
 
-Retention is set per tenant; the platform never deletes an activation that is still inside the retention window.
+Retention is set for the installation (`cs_control.limits.activation_ttl_seconds`, 7 days by default); the platform never deletes an activation that is still inside the retention window.
 
 Because activations preserve both the alias requested and the version resolved, they survive alias retargets cleanly.
 
@@ -446,9 +442,9 @@ Pure-compute functions are the cheapest to operate because they cannot fail in w
 
 **KV-backed cache or counter.** A function with a single KV prefix and `get`/`set` ops implements a tenant-scoped cache or counter.
 
-Schedule-triggered KV maintenance jobs follow this pattern: they read a counter, perform a periodic action, and write the new value.
+Schedule-triggered KV maintenance jobs follow this pattern: they read a counter, perform a periodic action, and write the new value. There is no atomic increment: activations that overlap can overwrite each other's update.
 
-The `del` op is reserved for resets and garbage collection.
+The `del` op is for resets and cleanup.
 
 **Event publisher.** A function with a non-empty `codeq.publishTopics` array consumes an inbound event (HTTP, schedule, or Cadence), processes it, and publishes downstream events on the tenant's codeQ topics.
 
@@ -508,9 +504,9 @@ Immutability lets history stay reliable while production moves forward.
 
 The rule extends to deletion.
 
-A soft-deleted function entity preserves its versions for as long as audit retention requires, because audit records reference versions by ID and downstream replay must still find the bytes.
+A soft-deleted function keeps its versions and bundles, because audit records reference versions by number and downstream replay must still find the bytes.
 
-Hard deletion is an explicit garbage-collection operation gated on the audit horizon; there is no API path that lets a user accidentally erase a referenced version.
+There is no hard deletion; no API path erases a version.
 
 ## The local development cycle
 

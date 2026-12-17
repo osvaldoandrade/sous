@@ -30,7 +30,7 @@ func TestFakePersistence_DefaultBehavior(t *testing.T) {
 	if _, err := f.GetDraft(ctx, "t", "n", "fn", "drf"); err == nil {
 		t.Fatal("GetDraft should return not implemented by default")
 	}
-	if _, _, err := f.GetVersion(ctx, "t", "n", "fn", 1); err == nil {
+	if _, err := f.GetVersion(ctx, "t", "n", "fn", 1); err == nil {
 		t.Fatal("GetVersion should return not implemented by default")
 	}
 	if _, err := f.GetLatestVersion(ctx, "t", "n", "fn"); err == nil {
@@ -45,13 +45,6 @@ func TestFakePersistence_DefaultBehavior(t *testing.T) {
 	if _, err := f.GetResultByRequestID(ctx, "t", "req"); err == nil {
 		t.Fatal("GetResultByRequestID should return not implemented by default")
 	}
-	if _, err := f.GetSchedule(ctx, "t", "n", "s"); err == nil {
-		t.Fatal("GetSchedule should return not implemented by default")
-	}
-	if _, err := f.GetWorkerBinding(ctx, "t", "n", "w"); err == nil {
-		t.Fatal("GetWorkerBinding should return not implemented by default")
-	}
-
 	v, err := f.ResolveVersion(ctx, "t", "n", "fn", "", 9)
 	if err != nil || v != 9 {
 		t.Fatalf("ResolveVersion(version) got (%d, %v), want (9, nil)", v, err)

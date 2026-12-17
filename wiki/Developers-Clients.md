@@ -269,11 +269,11 @@ The full token lifecycle, action vocabulary, and resource model live in [IAM wit
 
 The HTTP gateway accepts an `Idempotency-Key` request header for client-supplied idempotency keys. The key must match `[A-Za-z0-9_-]{8,128}` (enforced in `cmd/cs-http-gateway/idempotency_mw.go`). When present, the gateway:
 
-1. derives a deterministic `activation_id` from `(tenant, function-ref, key)`,
-2. fingerprints the request body with SHA-256, and
-3. consults the dedup store keyed by `(tenant, function-ref, key)` plus that fingerprint.
+1. fingerprints the request (method, path, query string and body) with SHA-256,
+2. looks for a stored answer under the caller, the function reference and the key, and
+3. derives a deterministic `activation_id` from both.
 
-If the client retries with the same key and the same body, the gateway replays the cached response verbatim and stamps `X-CS-Idempotency-Replay: 1` so the client can distinguish a replay from a fresh execution. If the client retries with the same key but a different body, the gateway returns `409 CS_IDEMPOTENCY_CONFLICT` without re-invoking — the protocol assumes the key uniquely identifies the request, not just the operation.
+If the client repeats the same request with the same key, the gateway replays the cached response verbatim and stamps `X-CS-Idempotency-Replay: 1` so the client can distinguish a replay from a fresh execution. If the client sends a different request with the same key, the gateway returns `409 CS_IDEMPOTENCY_CONFLICT` without re-invoking — the protocol assumes the key uniquely identifies the request, not just the operation.
 
 A retry strategy on top of that looks like exponential backoff with full jitter:
 
@@ -297,13 +297,13 @@ Two rules that prevent the common bugs:
 - Generate the idempotency key once per logical operation, before the first attempt. Reusing a fresh key on every retry defeats the entire mechanism.
 - Retry on `5xx` and on connection-level failures. Do not retry on `4xx`; those are client errors and a retry will produce the same response.
 
-Idempotency reservations have a TTL — the default in `cmd/cs-http-gateway/idempotency_mw.go` is one hour, with deployments encouraged to set `function_timeout + 3600s` per [HTTP Invoke Path](HTTP-Invoke-Path). After that TTL, the key is reusable for a new request.
+The gateways replay a stored answer for one hour. After that, the same request with the same key still gets the result of its first activation for as long as that activation is stored, without the replay header. To run an identical request again, use a new key.
 
 ## Result-failure vs internal-error
 
 A clean separation between platform failures and function failures is the most important contract a client must internalize, and it does not match the HTTP status code one-for-one.
 
-A `5xx` response is an infrastructure failure. The gateway, control plane, or downstream messaging layer could not complete the request: KVRocks unreachable, codeQ correlation timeout, queue publish failed. These are safe to retry (with idempotency) because the function was either never invoked or never produced a terminal result.
+A `5xx` response is usually an infrastructure failure. The gateway, control plane, or downstream messaging layer could not complete the request: CefasDB unreachable, codeQ correlation timeout, queue publish failed. These are safe to retry with the same idempotency key: if the function finished in the meantime, the retry gets its result. The exception is `500 CS_RUNTIME_EXCEPTION` from the gateway, which means that the function itself failed. A retry with the same key returns the same failure; running the function again takes a new key.
 
 A `2xx` response is the gateway's report that *something* terminal happened. The body may still describe an error, in one of two shapes:
 

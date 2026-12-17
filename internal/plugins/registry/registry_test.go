@@ -14,8 +14,11 @@ func TestNewProvidersFromRegisteredDrivers(t *testing.T) {
 	cfg.Plugins.AuthN.Tikti.IssuerURL = "http://tikti.example.com"
 	cfg.Plugins.AuthN.Tikti.Audience = "sous"
 	cfg.Plugins.AuthN.Tikti.CacheTTLSeconds = 60
-	cfg.Plugins.Persistence.Driver = "kvrocks"
-	cfg.Plugins.Persistence.KVRocks.Addr = "localhost:6666"
+	cfg.Plugins.Persistence.Driver = "cefasdb"
+	cfg.Plugins.Persistence.CefasDB.Addr = "localhost:9090"
+	cfg.Plugins.Persistence.CefasDB.TokenURL = "http://tikti.example.com/v1/oauth2/token"
+	cfg.Plugins.Persistence.CefasDB.Credential = "tk_test"
+	cfg.Plugins.Persistence.CefasDB.TablePrefix = "sous"
 	cfg.Plugins.Messaging.Driver = "codeq"
 	cfg.Plugins.Messaging.CodeQ.BaseURL = "http://localhost:8080"
 	cfg.Plugins.Messaging.CodeQ.TokenURL = "http://tikti.example.com/v1/oauth2/token"

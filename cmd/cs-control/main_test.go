@@ -19,12 +19,12 @@ import (
 	"github.com/osvaldoandrade/sous/internal/bundle"
 	"github.com/osvaldoandrade/sous/internal/config"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
-	"github.com/osvaldoandrade/sous/internal/kv"
 	"github.com/osvaldoandrade/sous/internal/observability"
+	"github.com/osvaldoandrade/sous/internal/plugins/persistence"
 	"github.com/osvaldoandrade/sous/internal/testutil"
 )
 
-func newControlServer(store *testutil.FakePersistence, broker *testutil.FakeMessaging) *server {
+func newControlServer(store persistence.Provider, broker *testutil.FakeMessaging) *server {
 	cfg := config.Config{}
 	cfg.CSControl.Limits.MaxBundleBytes = 1024 * 1024
 	cfg.CSControl.Limits.DraftTTLSeconds = 120
@@ -141,13 +141,13 @@ func TestHealthReadyAndAuthorize(t *testing.T) {
 		t.Fatalf("readyz body=%v", ready)
 	}
 
-	store.PingFn = func(context.Context) error { return cserrors.New(cserrors.CSKVUnavailable, "down") }
+	store.PingFn = func(context.Context) error { return cserrors.New(cserrors.CSStorageUnavailable, "down") }
 	w = httptest.NewRecorder()
 	s.readyz(w, httptest.NewRequest(http.MethodGet, "/readyz", nil).WithContext(observability.WithRequestID(context.Background(), "req_ready")))
 	if w.Code != http.StatusServiceUnavailable {
 		t.Fatalf("readyz error status=%d", w.Code)
 	}
-	if code := parseErrorCode(t, w.Body.Bytes()); code != cserrors.CSKVUnavailable {
+	if code := parseErrorCode(t, w.Body.Bytes()); code != cserrors.CSStorageUnavailable {
 		t.Fatalf("readyz error code=%s", code)
 	}
 
@@ -281,7 +281,7 @@ func TestFunctionLifecycleHandlers(t *testing.T) {
 
 	// readFunction should propagate alias listing failure.
 	store.ListAliasesFn = func(context.Context, string, string, string) ([]api.AliasRecord, error) {
-		return nil, cserrors.New(cserrors.CSKVReadFailed, "alias listing failed")
+		return nil, cserrors.New(cserrors.CSStorageReadFailed, "alias listing failed")
 	}
 	w = httptest.NewRecorder()
 	req = controlRequest(http.MethodGet, "/read?include_deleted=true", "", map[string]string{
@@ -291,7 +291,7 @@ func TestFunctionLifecycleHandlers(t *testing.T) {
 	if w.Code != http.StatusInternalServerError {
 		t.Fatalf("read alias list failure status=%d body=%s", w.Code, w.Body.String())
 	}
-	if code := parseErrorCode(t, w.Body.Bytes()); code != cserrors.CSKVReadFailed {
+	if code := parseErrorCode(t, w.Body.Bytes()); code != cserrors.CSStorageReadFailed {
 		t.Fatalf("read alias list failure code=%s", code)
 	}
 
@@ -372,9 +372,10 @@ func TestDraftAndPublishHandlers(t *testing.T) {
 	store.GetDraftFn = func(context.Context, string, string, string, string) (api.DraftRecord, error) {
 		return draft, nil
 	}
-	store.PublishVersionFn = func(context.Context, string, string, string, api.VersionRecord, []byte, string) (int64, error) {
-		return 7, nil
+	store.PublishVersionFn = func(_ context.Context, _ persistence.Publication) error {
+		return nil
 	}
+	store.ReserveVersionFn = func(context.Context, string, string, string, string) (int64, error) { return 7, nil }
 	store.MarkDraftConsumedFn = func(context.Context, string, string, string, string, time.Duration) error { return nil }
 
 	w = httptest.NewRecorder()
@@ -396,7 +397,7 @@ func TestDraftAndPublishHandlers(t *testing.T) {
 
 func TestAliasInvokeAndActivationHandlers(t *testing.T) {
 	store := &testutil.FakePersistence{
-		GetVersionFn: func(context.Context, string, string, string, int64) (api.VersionRecord, []byte, error) {
+		GetVersionFn: func(context.Context, string, string, string, int64) (api.VersionRecord, error) {
 			return api.VersionRecord{
 				Config: api.VersionConfig{
 					TimeoutMS: 100,
@@ -404,7 +405,7 @@ func TestAliasInvokeAndActivationHandlers(t *testing.T) {
 						InvokeHTTPRoles: []string{"role:invoke"},
 					},
 				},
-			}, nil, nil
+			}, nil
 		},
 		SetAliasFn: func(context.Context, string, string, string, string, int64) error { return nil },
 		ListAliasesFn: func(context.Context, string, string, string) ([]api.AliasRecord, error) {
@@ -424,8 +425,8 @@ func TestAliasInvokeAndActivationHandlers(t *testing.T) {
 		GetActivationFn: func(context.Context, string, string) (api.ActivationRecord, error) {
 			return api.ActivationRecord{ActivationID: "act_1", Status: "success"}, nil
 		},
-		ListLogChunksFn: func(context.Context, string, string, int64, int64) ([]string, int64, error) {
-			return []string{"l1", "l2"}, 2, nil
+		ListLogsFn: func(context.Context, string, string, int64, int64) (persistence.LogPage, error) {
+			return persistence.LogPage{Lines: []string{"l1", "l2"}, Next: 2}, nil
 		},
 	}
 	var lastInvocation api.InvocationRequest
@@ -515,7 +516,7 @@ func TestAliasInvokeAndActivationHandlers(t *testing.T) {
 
 	// getActivationLogs with limit parsing
 	w = httptest.NewRecorder()
-	req = controlRequest(http.MethodGet, "/activation/logs?cursor="+kv.EncodeCursor(1)+"&limit=2", "", map[string]string{
+	req = controlRequest(http.MethodGet, "/activation/logs?cursor="+encodeCursor(1)+"&limit=2", "", map[string]string{
 		"tenant": "t_abc123", "activation_id": "act_1",
 	}, principalWith("t_abc123", "cs:activation:read"))
 	s.getActivationLogs(w, req)
@@ -642,7 +643,7 @@ func TestAdditionalHandlerErrorBranches(t *testing.T) {
 
 	// deleteFunction store error.
 	store.SoftDeleteFunctionFn = func(context.Context, string, string, string, int64) error {
-		return cserrors.New(cserrors.CSKVWriteFailed, "delete failed")
+		return cserrors.New(cserrors.CSStorageWriteFailed, "delete failed")
 	}
 	w = httptest.NewRecorder()
 	req = controlRequest(http.MethodDelete, "/delete", "", map[string]string{
@@ -652,7 +653,7 @@ func TestAdditionalHandlerErrorBranches(t *testing.T) {
 	if w.Code != http.StatusInternalServerError {
 		t.Fatalf("deleteFunction error status=%d", w.Code)
 	}
-	if code := parseErrorCode(t, w.Body.Bytes()); code != cserrors.CSKVWriteFailed {
+	if code := parseErrorCode(t, w.Body.Bytes()); code != cserrors.CSStorageWriteFailed {
 		t.Fatalf("deleteFunction error code=%s", code)
 	}
 
@@ -732,7 +733,7 @@ func TestAdditionalHandlerErrorBranches(t *testing.T) {
 
 	// listAliases store error.
 	store.ListAliasesFn = func(context.Context, string, string, string) ([]api.AliasRecord, error) {
-		return nil, cserrors.New(cserrors.CSKVReadFailed, "read failed")
+		return nil, cserrors.New(cserrors.CSStorageReadFailed, "read failed")
 	}
 	w = httptest.NewRecorder()
 	req = controlRequest(http.MethodGet, "/aliases", "", map[string]string{
@@ -742,13 +743,13 @@ func TestAdditionalHandlerErrorBranches(t *testing.T) {
 	if w.Code != http.StatusInternalServerError {
 		t.Fatalf("listAliases error status=%d", w.Code)
 	}
-	if code := parseErrorCode(t, w.Body.Bytes()); code != cserrors.CSKVReadFailed {
+	if code := parseErrorCode(t, w.Body.Bytes()); code != cserrors.CSStorageReadFailed {
 		t.Fatalf("listAliases error code=%s", code)
 	}
 
 	// invokeAPI role missing.
 	store.ResolveVersionFn = func(context.Context, string, string, string, string, int64) (int64, error) { return 2, nil }
-	store.GetVersionFn = func(context.Context, string, string, string, int64) (api.VersionRecord, []byte, error) {
+	store.GetVersionFn = func(context.Context, string, string, string, int64) (api.VersionRecord, error) {
 		return api.VersionRecord{
 			Config: api.VersionConfig{
 				TimeoutMS: 100,
@@ -756,7 +757,7 @@ func TestAdditionalHandlerErrorBranches(t *testing.T) {
 					InvokeHTTPRoles: []string{"role:required"},
 				},
 			},
-		}, nil, nil
+		}, nil
 	}
 	w = httptest.NewRecorder()
 	req = controlRequest(http.MethodPost, "/invoke", `{"mode":"sync","ref":{"alias":"prod"},"event":{}}`, map[string]string{
@@ -1112,8 +1113,8 @@ func TestPublishVersionExceptionMatrix(t *testing.T) {
 			GetDraftFn: func(context.Context, string, string, string, string) (api.DraftRecord, error) {
 				return makeDraft(), nil
 			},
-			PublishVersionFn: func(context.Context, string, string, string, api.VersionRecord, []byte, string) (int64, error) {
-				return 0, cserrors.New(cserrors.CSKVWriteFailed, "publish failed")
+			PublishVersionFn: func(_ context.Context, _ persistence.Publication) error {
+				return cserrors.New(cserrors.CSStorageWriteFailed, "publish failed")
 			},
 		}
 		s := newControlServer(store, &testutil.FakeMessaging{})
@@ -1122,7 +1123,7 @@ func TestPublishVersionExceptionMatrix(t *testing.T) {
 		if w.Code != http.StatusInternalServerError {
 			t.Fatalf("publish store error status=%d body=%s", w.Code, w.Body.String())
 		}
-		if code := parseErrorCode(t, w.Body.Bytes()); code != cserrors.CSKVWriteFailed {
+		if code := parseErrorCode(t, w.Body.Bytes()); code != cserrors.CSStorageWriteFailed {
 			t.Fatalf("publish store error code=%s", code)
 		}
 	})
@@ -1132,11 +1133,12 @@ func TestPublishVersionExceptionMatrix(t *testing.T) {
 			GetDraftFn: func(context.Context, string, string, string, string) (api.DraftRecord, error) {
 				return makeDraft(), nil
 			},
-			PublishVersionFn: func(context.Context, string, string, string, api.VersionRecord, []byte, string) (int64, error) {
-				return 11, nil
+			PublishVersionFn: func(_ context.Context, _ persistence.Publication) error {
+				return nil
 			},
+			ReserveVersionFn: func(context.Context, string, string, string, string) (int64, error) { return 11, nil },
 			MarkDraftConsumedFn: func(context.Context, string, string, string, string, time.Duration) error {
-				return cserrors.New(cserrors.CSKVWriteFailed, "mark consumed failed")
+				return cserrors.New(cserrors.CSStorageWriteFailed, "mark consumed failed")
 			},
 		}
 		s := newControlServer(store, &testutil.FakeMessaging{})
@@ -1145,7 +1147,7 @@ func TestPublishVersionExceptionMatrix(t *testing.T) {
 		if w.Code != http.StatusInternalServerError {
 			t.Fatalf("mark consumed error status=%d body=%s", w.Code, w.Body.String())
 		}
-		if code := parseErrorCode(t, w.Body.Bytes()); code != cserrors.CSKVWriteFailed {
+		if code := parseErrorCode(t, w.Body.Bytes()); code != cserrors.CSStorageWriteFailed {
 			t.Fatalf("mark consumed error code=%s", code)
 		}
 	})
@@ -1169,7 +1171,7 @@ func TestReadFunctionLatestVersionErrorBranch(t *testing.T) {
 			return []api.AliasRecord{{Alias: "prod", Version: 1}}, nil
 		},
 		GetLatestVersionFn: func(context.Context, string, string, string) (api.VersionRecord, error) {
-			return api.VersionRecord{}, cserrors.New(cserrors.CSKVReadFailed, "latest version read failed")
+			return api.VersionRecord{}, cserrors.New(cserrors.CSStorageReadFailed, "latest version read failed")
 		},
 	}
 	s := newControlServer(store, &testutil.FakeMessaging{})
@@ -1181,7 +1183,7 @@ func TestReadFunctionLatestVersionErrorBranch(t *testing.T) {
 	if w.Code != http.StatusInternalServerError {
 		t.Fatalf("read latest version error status=%d body=%s", w.Code, w.Body.String())
 	}
-	if code := parseErrorCode(t, w.Body.Bytes()); code != cserrors.CSKVReadFailed {
+	if code := parseErrorCode(t, w.Body.Bytes()); code != cserrors.CSStorageReadFailed {
 		t.Fatalf("read latest version error code=%s", code)
 	}
 }
@@ -1260,8 +1262,8 @@ func TestHandlerErrorMatrixFromSpec(t *testing.T) {
 		}
 
 		store := &testutil.FakePersistence{
-			GetVersionFn: func(context.Context, string, string, string, int64) (api.VersionRecord, []byte, error) {
-				return api.VersionRecord{}, nil, cserrors.New(cserrors.CSValidationFailed, "version missing")
+			GetVersionFn: func(context.Context, string, string, string, int64) (api.VersionRecord, error) {
+				return api.VersionRecord{}, cserrors.New(cserrors.CSValidationFailed, "version missing")
 			},
 		}
 		s = newControlServer(store, &testutil.FakeMessaging{})
@@ -1275,11 +1277,11 @@ func TestHandlerErrorMatrixFromSpec(t *testing.T) {
 		}
 
 		store = &testutil.FakePersistence{
-			GetVersionFn: func(context.Context, string, string, string, int64) (api.VersionRecord, []byte, error) {
-				return api.VersionRecord{}, nil, nil
+			GetVersionFn: func(context.Context, string, string, string, int64) (api.VersionRecord, error) {
+				return api.VersionRecord{}, nil
 			},
 			SetAliasFn: func(context.Context, string, string, string, string, int64) error {
-				return cserrors.New(cserrors.CSKVWriteFailed, "set alias failed")
+				return cserrors.New(cserrors.CSStorageWriteFailed, "set alias failed")
 			},
 		}
 		s = newControlServer(store, &testutil.FakeMessaging{})
@@ -1288,7 +1290,7 @@ func TestHandlerErrorMatrixFromSpec(t *testing.T) {
 			"tenant": "t_abc123", "namespace": "ns1", "name": "fn1", "alias": "prod",
 		}, principalWith("t_abc123", "cs:function:alias:set"))
 		s.setAlias(w, req)
-		if w.Code != http.StatusInternalServerError || parseErrorCode(t, w.Body.Bytes()) != cserrors.CSKVWriteFailed {
+		if w.Code != http.StatusInternalServerError || parseErrorCode(t, w.Body.Bytes()) != cserrors.CSStorageWriteFailed {
 			t.Fatalf("setAlias store failure mismatch status=%d body=%s", w.Code, w.Body.String())
 		}
 	})
@@ -1308,33 +1310,33 @@ func TestHandlerErrorMatrixFromSpec(t *testing.T) {
 		}
 
 		store.ResolveVersionFn = func(context.Context, string, string, string, string, int64) (int64, error) {
-			return 0, cserrors.New(cserrors.CSKVReadFailed, "resolve failed")
+			return 0, cserrors.New(cserrors.CSStorageReadFailed, "resolve failed")
 		}
 		w = httptest.NewRecorder()
 		req = controlRequest(http.MethodPost, "/invoke", `{"mode":"sync","ref":{"alias":"prod"}}`, map[string]string{
 			"tenant": "t_abc123", "namespace": "ns1", "name": "fn1",
 		}, principalWith("t_abc123", "cs:function:invoke:api", "role:invoke"))
 		s.invokeAPI(w, req)
-		if w.Code != http.StatusInternalServerError || parseErrorCode(t, w.Body.Bytes()) != cserrors.CSKVReadFailed {
+		if w.Code != http.StatusInternalServerError || parseErrorCode(t, w.Body.Bytes()) != cserrors.CSStorageReadFailed {
 			t.Fatalf("invoke resolve failure mismatch status=%d body=%s", w.Code, w.Body.String())
 		}
 
 		store.ResolveVersionFn = func(context.Context, string, string, string, string, int64) (int64, error) {
 			return 3, nil
 		}
-		store.GetVersionFn = func(context.Context, string, string, string, int64) (api.VersionRecord, []byte, error) {
-			return api.VersionRecord{}, nil, cserrors.New(cserrors.CSKVReadFailed, "version missing")
+		store.GetVersionFn = func(context.Context, string, string, string, int64) (api.VersionRecord, error) {
+			return api.VersionRecord{}, cserrors.New(cserrors.CSStorageReadFailed, "version missing")
 		}
 		w = httptest.NewRecorder()
 		req = controlRequest(http.MethodPost, "/invoke", `{"mode":"sync","ref":{"alias":"prod"}}`, map[string]string{
 			"tenant": "t_abc123", "namespace": "ns1", "name": "fn1",
 		}, principalWith("t_abc123", "cs:function:invoke:api", "role:invoke"))
 		s.invokeAPI(w, req)
-		if w.Code != http.StatusInternalServerError || parseErrorCode(t, w.Body.Bytes()) != cserrors.CSKVReadFailed {
+		if w.Code != http.StatusInternalServerError || parseErrorCode(t, w.Body.Bytes()) != cserrors.CSStorageReadFailed {
 			t.Fatalf("invoke get version failure mismatch status=%d body=%s", w.Code, w.Body.String())
 		}
 
-		store.GetVersionFn = func(context.Context, string, string, string, int64) (api.VersionRecord, []byte, error) {
+		store.GetVersionFn = func(context.Context, string, string, string, int64) (api.VersionRecord, error) {
 			return api.VersionRecord{
 				Config: api.VersionConfig{
 					TimeoutMS: 100,
@@ -1342,7 +1344,7 @@ func TestHandlerErrorMatrixFromSpec(t *testing.T) {
 						InvokeHTTPRoles: []string{"role:invoke"},
 					},
 				},
-			}, nil, nil
+			}, nil
 		}
 		broker.PublishInvocationFn = func(context.Context, api.InvocationRequest) error {
 			return cserrors.New(cserrors.CSCodeQPublishFailed, "publish failed")
@@ -1377,15 +1379,11 @@ func TestHandlerErrorMatrixFromSpec(t *testing.T) {
 		var gotLimit int64
 		store := &testutil.FakePersistence{
 			GetActivationFn: func(context.Context, string, string) (api.ActivationRecord, error) {
-				return api.ActivationRecord{}, cserrors.New(cserrors.CSKVReadFailed, "activation missing")
+				return api.ActivationRecord{}, cserrors.New(cserrors.CSStorageReadFailed, "activation missing")
 			},
-			ListLogChunksFn: func(ctx context.Context, tenant, activationID string, cursor, limit int64) ([]string, int64, error) {
-				_ = ctx
-				_ = tenant
-				_ = activationID
-				_ = cursor
+			ListLogsFn: func(_ context.Context, _, _ string, _, limit int64) (persistence.LogPage, error) {
 				gotLimit = limit
-				return nil, 0, cserrors.New(cserrors.CSKVReadFailed, "logs missing")
+				return persistence.LogPage{}, cserrors.New(cserrors.CSStorageReadFailed, "logs missing")
 			},
 		}
 		s := newControlServer(store, &testutil.FakeMessaging{})
@@ -1395,7 +1393,7 @@ func TestHandlerErrorMatrixFromSpec(t *testing.T) {
 			"tenant": "t_abc123", "activation_id": "act_404",
 		}, principalWith("t_abc123", "cs:activation:read"))
 		s.getActivation(w, req)
-		if w.Code != http.StatusInternalServerError || parseErrorCode(t, w.Body.Bytes()) != cserrors.CSKVReadFailed {
+		if w.Code != http.StatusInternalServerError || parseErrorCode(t, w.Body.Bytes()) != cserrors.CSStorageReadFailed {
 			t.Fatalf("getActivation storage error mismatch status=%d body=%s", w.Code, w.Body.String())
 		}
 
@@ -1404,7 +1402,7 @@ func TestHandlerErrorMatrixFromSpec(t *testing.T) {
 			"tenant": "t_abc123", "activation_id": "act_1",
 		}, principalWith("t_abc123", "cs:activation:read"))
 		s.getActivationLogs(w, req)
-		if w.Code != http.StatusInternalServerError || parseErrorCode(t, w.Body.Bytes()) != cserrors.CSKVReadFailed {
+		if w.Code != http.StatusInternalServerError || parseErrorCode(t, w.Body.Bytes()) != cserrors.CSStorageReadFailed {
 			t.Fatalf("getActivationLogs storage error mismatch status=%d body=%s", w.Code, w.Body.String())
 		}
 		if gotLimit != 100 {
@@ -1415,16 +1413,16 @@ func TestHandlerErrorMatrixFromSpec(t *testing.T) {
 	t.Run("schedule and worker handlers propagate invalid json and storage errors", func(t *testing.T) {
 		store := &testutil.FakePersistence{
 			PutScheduleFn: func(context.Context, api.ScheduleRecord) error {
-				return cserrors.New(cserrors.CSKVWriteFailed, "put schedule failed")
+				return cserrors.New(cserrors.CSStorageWriteFailed, "put schedule failed")
 			},
 			DeleteScheduleFn: func(context.Context, string, string, string) error {
-				return cserrors.New(cserrors.CSKVWriteFailed, "delete schedule failed")
+				return cserrors.New(cserrors.CSStorageWriteFailed, "delete schedule failed")
 			},
 			PutWorkerBindingFn: func(context.Context, api.WorkerBinding) error {
-				return cserrors.New(cserrors.CSKVWriteFailed, "put worker failed")
+				return cserrors.New(cserrors.CSStorageWriteFailed, "put worker failed")
 			},
 			DeleteWorkerBindingFn: func(context.Context, string, string, string) error {
-				return cserrors.New(cserrors.CSKVWriteFailed, "delete worker failed")
+				return cserrors.New(cserrors.CSStorageWriteFailed, "delete worker failed")
 			},
 		}
 		s := newControlServer(store, &testutil.FakeMessaging{})
@@ -1443,7 +1441,7 @@ func TestHandlerErrorMatrixFromSpec(t *testing.T) {
 			"tenant": "t_abc123", "namespace": "ns1",
 		}, principalWith("t_abc123", "cs:schedule:create"))
 		s.createSchedule(w, req)
-		if w.Code != http.StatusInternalServerError || parseErrorCode(t, w.Body.Bytes()) != cserrors.CSKVWriteFailed {
+		if w.Code != http.StatusInternalServerError || parseErrorCode(t, w.Body.Bytes()) != cserrors.CSStorageWriteFailed {
 			t.Fatalf("createSchedule storage failure mismatch status=%d body=%s", w.Code, w.Body.String())
 		}
 
@@ -1452,7 +1450,7 @@ func TestHandlerErrorMatrixFromSpec(t *testing.T) {
 			"tenant": "t_abc123", "namespace": "ns1", "name": "sch1",
 		}, principalWith("t_abc123", "cs:schedule:delete"))
 		s.deleteSchedule(w, req)
-		if w.Code != http.StatusInternalServerError || parseErrorCode(t, w.Body.Bytes()) != cserrors.CSKVWriteFailed {
+		if w.Code != http.StatusInternalServerError || parseErrorCode(t, w.Body.Bytes()) != cserrors.CSStorageWriteFailed {
 			t.Fatalf("deleteSchedule storage failure mismatch status=%d body=%s", w.Code, w.Body.String())
 		}
 
@@ -1470,7 +1468,7 @@ func TestHandlerErrorMatrixFromSpec(t *testing.T) {
 			"tenant": "t_abc123", "namespace": "ns1",
 		}, principalWith("t_abc123", "cs:cadence:worker:create"))
 		s.createWorkerBinding(w, req)
-		if w.Code != http.StatusInternalServerError || parseErrorCode(t, w.Body.Bytes()) != cserrors.CSKVWriteFailed {
+		if w.Code != http.StatusInternalServerError || parseErrorCode(t, w.Body.Bytes()) != cserrors.CSStorageWriteFailed {
 			t.Fatalf("createWorkerBinding storage failure mismatch status=%d body=%s", w.Code, w.Body.String())
 		}
 
@@ -1479,7 +1477,7 @@ func TestHandlerErrorMatrixFromSpec(t *testing.T) {
 			"tenant": "t_abc123", "namespace": "ns1", "name": "wk1",
 		}, principalWith("t_abc123", "cs:cadence:worker:delete"))
 		s.deleteWorkerBinding(w, req)
-		if w.Code != http.StatusInternalServerError || parseErrorCode(t, w.Body.Bytes()) != cserrors.CSKVWriteFailed {
+		if w.Code != http.StatusInternalServerError || parseErrorCode(t, w.Body.Bytes()) != cserrors.CSStorageWriteFailed {
 			t.Fatalf("deleteWorkerBinding storage failure mismatch status=%d body=%s", w.Code, w.Body.String())
 		}
 	})

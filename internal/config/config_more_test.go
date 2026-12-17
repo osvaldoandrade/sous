@@ -19,9 +19,10 @@ func validConfigForTests() Config {
 	cfg.Plugins.AuthN.Tikti.CacheTTLSeconds = 60
 	cfg.Plugins.AuthN.Tikti.APIKey = "tikti_key"
 
-	cfg.Plugins.Persistence.Driver = "kvrocks"
-	cfg.Plugins.Persistence.KVRocks.Addr = "kvrocks:6666"
-	cfg.Plugins.Persistence.KVRocks.Auth.Mode = "none"
+	cfg.Plugins.Persistence.Driver = "cefasdb"
+	cfg.Plugins.Persistence.CefasDB.Addr = "cefasdb:9090"
+	cfg.Plugins.Persistence.CefasDB.TokenURL = "https://tikti.example.com/v1/oauth2/token"
+	cfg.Plugins.Persistence.CefasDB.Credential = "tk_db"
 
 	cfg.Plugins.Messaging.Driver = "codeq"
 	cfg.Plugins.Messaging.CodeQ.BaseURL = "http://codeq:8080"
@@ -54,7 +55,10 @@ func TestValidateBranches(t *testing.T) {
 		{"missing tikti issuer", func(c *Config) { c.Plugins.AuthN.Tikti.IssuerURL = "" }, "plugins.authn.tikti.issuer_url is required"},
 		{"missing tikti audience", func(c *Config) { c.Plugins.AuthN.Tikti.Audience = "" }, "plugins.authn.tikti.audience is required"},
 		{"unsupported persistence", func(c *Config) { c.Plugins.Persistence.Driver = "x" }, "unsupported persistence plugin driver"},
-		{"missing kv addr", func(c *Config) { c.Plugins.Persistence.KVRocks.Addr = "" }, "plugins.persistence.kvrocks.addr is required"},
+		{"missing cefasdb address", func(c *Config) { c.Plugins.Persistence.CefasDB.Addr = "" }, "plugins.persistence.cefasdb.addr is required"},
+		{"missing cefasdb token url", func(c *Config) { c.Plugins.Persistence.CefasDB.TokenURL = "" }, "plugins.persistence.cefasdb.token_url is required"},
+		{"missing cefasdb credential", func(c *Config) { c.Plugins.Persistence.CefasDB.Credential = " " }, "plugins.persistence.cefasdb.credential or credential_file is required"},
+		{"removed kvrocks driver", func(c *Config) { c.Plugins.Persistence.Driver = "kvrocks" }, "unsupported persistence plugin driver: kvrocks"},
 		{"unsupported messaging", func(c *Config) { c.Plugins.Messaging.Driver = "x" }, "unsupported messaging plugin driver"},
 		{"missing codeq address", func(c *Config) { c.Plugins.Messaging.CodeQ.BaseURL = "" }, "plugins.messaging.codeq.base_url is required"},
 		{"missing codeq token url", func(c *Config) { c.Plugins.Messaging.CodeQ.TokenURL = "" }, "plugins.messaging.codeq.token_url is required"},
@@ -88,15 +92,13 @@ func TestOverrideEnvAndSyncPluginConfig(t *testing.T) {
 	cfg := Config{}
 	cfg.ClusterName = "orig"
 	cfg.Environment = "dev"
-	cfg.KVRocks.Addr = "kvrocks:1"
-	cfg.KVRocks.Auth.Password = "p1"
 	cfg.Tikti.IntrospectionURL = "http://tikti-old"
 	cfg.Tikti.CacheTTLSeconds = 30
 
 	t.Setenv("CS_CLUSTER_NAME", "from-env-cluster")
 	t.Setenv("CS_ENVIRONMENT", "from-env-env")
-	t.Setenv("CS_KVROCKS_ADDR", "127.0.0.1:6666")
-	t.Setenv("CS_KVROCKS_PASSWORD", "secret")
+	t.Setenv("CS_CEFASDB_ADDR", "127.0.0.1:9090")
+	t.Setenv("CS_CEFASDB_CREDENTIAL", "tk_db_env")
 	t.Setenv("CS_CODEQ_BASE_URL", "http://codeq.internal:8080")
 	t.Setenv("CS_CODEQ_CREDENTIAL", "tk_env")
 	t.Setenv("CS_TIKTI_INTROSPECTION_URL", "https://tikti.example.com/introspect")
@@ -107,11 +109,8 @@ func TestOverrideEnvAndSyncPluginConfig(t *testing.T) {
 	if cfg.ClusterName != "from-env-cluster" || cfg.Environment != "from-env-env" {
 		t.Fatalf("unexpected cluster/env override: %+v", cfg)
 	}
-	if cfg.KVRocks.Addr != "127.0.0.1:6666" || cfg.Plugins.Persistence.KVRocks.Addr != "127.0.0.1:6666" {
-		t.Fatalf("unexpected kvrocks override: %+v", cfg.Plugins.Persistence.KVRocks)
-	}
-	if cfg.KVRocks.Auth.Password != "secret" || cfg.Plugins.Persistence.KVRocks.Auth.Password != "secret" {
-		t.Fatalf("unexpected kvrocks password override")
+	if db := cfg.Plugins.Persistence.CefasDB; db.Addr != "127.0.0.1:9090" || db.Credential != "tk_db_env" {
+		t.Fatal("the CefasDB environment overrides were not applied")
 	}
 	if q := cfg.Plugins.Messaging.CodeQ; q.BaseURL != "http://codeq.internal:8080" || q.Credential != "tk_env" {
 		t.Fatal("the codeQ environment overrides were not applied")
@@ -142,15 +141,12 @@ func TestOverrideEnvAndSyncPluginConfig(t *testing.T) {
 	cfg.Tikti.IntrospectionURL = "https://tikti.example.com/introspect"
 	cfg.Tikti.CacheTTLSeconds = 70
 	cfg.Tikti.APIKey = "tikti_key_from_legacy"
-	cfg.KVRocks.Addr = "kvrocks:6666"
-	cfg.KVRocks.Auth.Mode = "none"
-	cfg.KVRocks.Auth.Password = "pw"
 
 	syncPluginConfig(&cfg)
-	if cfg.Plugins.AuthN.Driver != "tikti" || cfg.Plugins.Persistence.Driver != "kvrocks" || cfg.Plugins.Messaging.Driver != "codeq" {
+	if cfg.Plugins.AuthN.Driver != "tikti" || cfg.Plugins.Persistence.Driver != "cefasdb" || cfg.Plugins.Messaging.Driver != "codeq" {
 		t.Fatalf("default drivers not set: %+v", cfg.Plugins)
 	}
-	if cfg.Plugins.AuthN.Tikti.IntrospectionURL == "" || cfg.Plugins.Persistence.KVRocks.Addr == "" {
+	if cfg.Plugins.AuthN.Tikti.IntrospectionURL == "" {
 		t.Fatalf("plugin hydration failed: %+v", cfg.Plugins)
 	}
 	if cfg.Plugins.AuthN.Tikti.APIKey != "tikti_key_from_legacy" || cfg.Tikti.APIKey != "tikti_key_from_legacy" {

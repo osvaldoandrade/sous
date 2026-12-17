@@ -4,26 +4,26 @@
 //
 // The contract is intentionally narrow:
 //
-//   1. The caller derives an activation_id from (tenant, function, ref,
-//      idempotency_key) using UUIDv5 — see deriveActivationID in
-//      cmd/cs-http-gateway/main.go. The same input MUST always produce the
-//      same activation_id.
+//  1. The caller derives an activation_id from (tenant, function, ref,
+//     idempotency_key) using UUIDv5 — see deriveActivationID in
+//     cmd/cs-http-gateway/main.go. The same input MUST always produce the
+//     same activation_id.
 //
-//   2. Before executing a function the caller invokes Reserve(ctx, key, body).
-//      If no record exists, Reserve persists a sentinel and returns
-//      Reserved{Created:true}. If a record already exists with the same
-//      body fingerprint, it returns the cached record. If a record exists
-//      with a different fingerprint, Reserve returns ErrConflict so the
-//      caller can surface CS_IDEMPOTENCY_CONFLICT (HTTP 409).
+//  2. Before executing a function the caller invokes Reserve(ctx, key, body).
+//     If no record exists, Reserve persists a sentinel and returns
+//     Reserved{Created:true}. If a record already exists with the same
+//     body fingerprint, it returns the cached record. If a record exists
+//     with a different fingerprint, Reserve returns ErrConflict so the
+//     caller can surface CS_IDEMPOTENCY_CONFLICT (HTTP 409).
 //
-//   3. When a terminal result is available, the executor calls Commit so a
-//      second delivery can replay the cached response instead of executing
-//      the function again. Commit is idempotent.
+//  3. When a terminal result is available, the executor calls Commit so a
+//     second delivery can replay the cached response instead of executing
+//     the function again. Commit is idempotent.
 //
-// The in-memory implementation in this package is suitable for unit tests
-// and single-node dev. Production deployments back this contract with the
-// KVRocks-resident `idem:{tenant}:{hash}` keys described in roadmap task
-// E1.03 (issue #5).
+// The HTTP gateway keeps its records in the database, where every replica
+// finds them (persistence.Provider.Idempotency). The in-memory
+// implementation in this package serves the Cadence poller, whose task
+// tokens are only known to the process that polled them, and unit tests.
 package idempotency
 
 import (

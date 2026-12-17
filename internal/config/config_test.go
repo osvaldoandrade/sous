@@ -24,11 +24,6 @@ func TestLoadWithEnvOverride(t *testing.T) {
 	data := `
 cluster_name: cs
 environment: prod
-kvrocks:
-  addr: kvrocks:6666
-  auth:
-    mode: none
-    password: ""
 tikti:
   introspection_url: https://tikti.example.com/introspect
   cache_ttl_seconds: 60
@@ -88,7 +83,8 @@ cs_cadence_poller:
 	if err := os.WriteFile(path, []byte(data), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("CS_KVROCKS_ADDR", "127.0.0.1:6666")
+	t.Setenv("CS_CEFASDB_ADDR", "127.0.0.1:9090")
+	t.Setenv("CS_CEFASDB_CREDENTIAL", "tk_db_env")
 	t.Setenv("CS_TIKTI_API_KEY", "tikti_api_key_env")
 	t.Setenv("CS_CODEQ_CREDENTIAL", "tk_env")
 
@@ -96,11 +92,12 @@ cs_cadence_poller:
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if cfg.KVRocks.Addr != "127.0.0.1:6666" {
-		t.Fatalf("env override did not apply, got %q", cfg.KVRocks.Addr)
+	db := cfg.Plugins.Persistence.CefasDB
+	if db.Addr != "127.0.0.1:9090" || db.Credential != "tk_db_env" {
+		t.Fatalf("env override did not apply, got %q %q", db.Addr, db.Credential)
 	}
-	if cfg.Plugins.Persistence.KVRocks.Addr != "127.0.0.1:6666" {
-		t.Fatalf("plugin env override did not apply, got %q", cfg.Plugins.Persistence.KVRocks.Addr)
+	if cfg.Plugins.Persistence.Driver != "cefasdb" || db.TokenURL != "https://tikti.example.com/v1/oauth2/token" || db.TablePrefix != "sous" || db.TimeoutMS != 3000 {
+		t.Fatalf("CefasDB defaults = %q %+v", cfg.Plugins.Persistence.Driver, db)
 	}
 	// The platform topics and Tikti's token endpoint have defaults.
 	q := cfg.Plugins.Messaging.CodeQ
@@ -130,12 +127,15 @@ plugins:
       introspection_url: https://tikti.example.com/introspect
       cache_ttl_seconds: 60
   persistence:
-    driver: kvrocks
-    kvrocks:
-      addr: kvrocks:6666
-      auth:
-        mode: none
-        password: ""
+    driver: cefasdb
+    cefasdb:
+      addr: cefasdb:9090
+      credential_file: /run/secrets/cefasdb
+      table_prefix: staging
+      timeout_ms: 1500
+      tls:
+        enabled: true
+        ca_file: /etc/ssl/cefasdb.pem
   messaging:
     driver: codeq
     codeq:
@@ -193,8 +193,12 @@ cs_cadence_poller:
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if cfg.Tikti.IntrospectionURL == "" || cfg.KVRocks.Addr == "" {
+	if cfg.Tikti.IntrospectionURL == "" {
 		t.Fatal("expected legacy fields to be hydrated from plugin config")
+	}
+	db := cfg.Plugins.Persistence.CefasDB
+	if db.CredentialFile != "/run/secrets/cefasdb" || db.TablePrefix != "staging" || db.TimeoutMS != 1500 || !db.TLS.Enabled || db.TLS.CAFile != "/etc/ssl/cefasdb.pem" {
+		t.Fatalf("CefasDB settings = %+v", db)
 	}
 }
 

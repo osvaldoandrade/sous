@@ -14,7 +14,7 @@ import (
 
 // fakeTreeStore wires a small in-memory parent->children map onto a
 // FakePersistence so the /tree endpoint can be exercised end-to-end
-// without spinning up KVRocks. Each method is intentionally tiny so the
+// without a database. Each method is intentionally tiny so the
 // test reads as a specification of the traversal contract.
 func newFakeTreeStore(records map[string]api.ActivationRecord, edges map[string][]string) *testutil.FakePersistence {
 	return &testutil.FakePersistence{

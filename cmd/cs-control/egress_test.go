@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -10,33 +9,22 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/alicebob/miniredis/v2"
 	"github.com/go-chi/chi/v5"
 
 	"github.com/osvaldoandrade/sous/internal/api"
 	"github.com/osvaldoandrade/sous/internal/authz"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
-	"github.com/osvaldoandrade/sous/internal/kv"
 	"github.com/osvaldoandrade/sous/internal/observability"
+	"github.com/osvaldoandrade/sous/internal/plugins/persistence/cefasdb"
 	"github.com/osvaldoandrade/sous/internal/testutil"
 )
 
-// egressTestServer wires the cs-control egress routes against a real
-// miniredis-backed kv.Store. It mirrors lifecycleHarness so the handler
+// egressTestServer wires the cs-control egress routes against the storage
+// driver. It mirrors lifecycleHarness so the handler
 // behaviour rides on the actual persistence path rather than a stub.
-func egressTestServer(t *testing.T) (*httptest.Server, *kv.Store) {
+func egressTestServer(t *testing.T) (*httptest.Server, *cefasdb.Store) {
 	t.Helper()
-	mr, err := miniredis.Run()
-	if err != nil {
-		t.Fatalf("miniredis: %v", err)
-	}
-	t.Cleanup(mr.Close)
-
-	store := kv.NewStore(mr.Addr(), "")
-	t.Cleanup(func() { _ = store.Close() })
-	if err := store.Ping(context.Background()); err != nil {
-		t.Fatalf("ping: %v", err)
-	}
+	store := newStorage(t)
 
 	s := &server{
 		store:  store,

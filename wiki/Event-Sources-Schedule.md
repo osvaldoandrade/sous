@@ -4,7 +4,7 @@
 
 The scheduler is intentionally simple in v0.1. The execution model is `tick every N milliseconds` rather than calendar-aware cron expressions, because predictable intervals match agent-automation reconciliation loops better than calendar-based scheduling. Reconcilers, drift detectors, and steady-state probes all want "every 30 seconds, forever"; they do not want timezone-aware skips, DST shifts, or month-boundary surprises. The interval contract therefore became the default in the v0.1 cut, with a backward-compatible cron path added in epic E4.01 for the small set of customers that need calendar alignment (see `cmd/cs-control/main.go` for the validator that gates the two kinds).
 
-The scheduler runs as a small, leader-elected daemon. Only one replica fires ticks at a time, so duplicate emissions are avoided during HA rollouts. Each schedule maintains an inflight marker in KVRocks to enforce the overlap policy, plus a tick-state record that holds the next-fire timestamp and a monotonic tick sequence. Crash recovery, leader handoff, and ordinary rolling deploys all converge on the same invariant: at most one InvocationRequest per schedule per tick, regardless of how many scheduler processes are momentarily alive.
+The scheduler runs as a small, leader-elected daemon. Only one replica fires ticks at a time, so duplicate emissions are avoided during HA rollouts. For each schedule, CefasDB holds an inflight marker that enforces the overlap policy, and a tick-state record with the next-fire timestamp and a monotonic tick sequence. A tick is published before its state is saved, so a leader that dies in between leaves a tick that the next leader publishes again. Functions on a schedule should tolerate a repeated `tick_seq`.
 
 ## Schedule model
 
@@ -13,7 +13,7 @@ A schedule is a tenant-scoped record of shape `(tenant, namespace, name, every_s
 Field by field:
 
 - `tenant` and `namespace` partition the schedule. Names are unique inside a `(tenant, namespace)` pair. Tenants cannot create schedules in other tenants; cs-control derives the tenant from the bearer principal, not from the request body.
-- `name` is the operator-chosen handle. It must be 3 to 64 characters and forms the trailing segment of the KVRocks keys (see "Inflight markers" below).
+- `name` is the operator-chosen handle. It must be 3 to 64 characters.
 - `every_seconds` is the tick interval for interval schedules. The validator constrains it to `[1, 86400]` so the scheduler never has to deal with sub-second loops or schedules longer than a day (`cmd/cs-control/main.go`).
 - `overlap_policy` is one of `skip`, `queue`, or `parallel`. Defaults to `skip` when omitted. See "Overlap policies" below for the semantics.
 - `ref` is a `ScheduleRef` of shape `(function, alias?, version?)`. The reference resolves to a concrete numeric version at fire time, not at schedule-create time, so a promotion of an alias takes effect on the next tick without rewriting the schedule.
@@ -55,7 +55,7 @@ A worked cron schedule:
 
 The `ref` resolves to an alias or version at fire time. If a schedule targets `reconcile@prod` and the `prod` alias moves from version 17 to version 18, the next tick fires version 18; in-flight invocations of version 17 are unaffected. If a schedule pins an explicit `version: 17`, the scheduler emits version 17 forever (until the schedule is updated). This late-binding is intentional: operators promote aliases and the schedule follows.
 
-The `payload` is static. There is no template interpolation, no `{{now}}` substitution, no per-tick computed body. Functions that need per-tick state read it from KVRocks or compute it from the activation envelope's `trigger.source.tick_seq`. A function that wants the current wall-clock time reads it inside the function body; the scheduler does not inject it. This keeps schedules pure data — two schedules with identical specs produce byte-identical event bodies on every fire, which makes recorded-and-replayed testing tractable.
+The `payload` is static. There is no template interpolation, no `{{now}}` substitution, no per-tick computed body. Functions that need per-tick state keep it with `cs.kv` or compute it from the activation envelope's `trigger.source.tick_seq`. A function that wants the current wall-clock time reads it inside the function body; the scheduler does not inject it. This keeps schedules pure data — two schedules with identical specs produce byte-identical event bodies on every fire, which makes recorded-and-replayed testing tractable.
 
 ### Validation rules
 
@@ -78,20 +78,20 @@ The loop period is `cs_scheduler.tick_ms` from the config, clamped to a minimum 
 
 For each enabled schedule on each loop iteration:
 
-1. Read `ScheduleState` from `cs:schedule:{tenant}:{namespace}:{name}:state`. If `next_tick_ms == 0` (a brand-new schedule), seed it to `now`.
+1. Read the schedule's `ScheduleState`. If `next_tick_ms == 0` (a brand-new schedule), seed it to `now`.
 2. While `next_tick_ms <= now` and published count is below the catch-up cap, call `publishScheduleTick`, increment `tick_seq`, and advance `next_tick_ms` by either `every_seconds*1000` (interval) or `cron.NextAfter(prev, tz)` (cron).
 3. If the catch-up cap is exhausted but the schedule is still behind, jump `next_tick_ms` forward from `now` so the next loop resumes at a fresh tick boundary rather than spinning.
-4. Persist the updated state.
+4. Persist the state, whether or not a tick was due.
 
 The catch-up cap (`cs_scheduler.max_catchup_ticks`, default 60) bounds the per-loop fan-out so a schedule that fell ten minutes behind during a leader handoff cannot suddenly publish 600 invocations in one loop iteration. See "Drift" below for the recovery semantics.
 
-The monotonic `tick_seq` counter is embedded in every emitted InvocationRequest as `trigger.source.tick_seq`. It is sequential per schedule (not per scheduler process), survives leader handoff (because it lives in KVRocks), and gives downstream consumers a stable per-schedule sequence for deduplication, alerting, and replay.
+The monotonic `tick_seq` counter is embedded in every emitted InvocationRequest as `trigger.source.tick_seq`. It is sequential per schedule (not per scheduler process), survives leader handoff (because it is stored in CefasDB), and gives downstream consumers a stable per-schedule sequence for deduplication, alerting, and replay.
 
 ### Invocation envelope
 
 Each tick produces a single `InvocationRequest` message published through the messaging plugin (`broker.PublishInvocation`). The envelope, constructed in `publishScheduleTick`, sets the following fields:
 
-- `activation_id` — fresh UUID per fire. Becomes the activation's primary key in KVRocks and in ledgerDB.
+- `activation_id` — fresh UUID per fire. It identifies the activation in the API and in the logs.
 - `request_id` — `req_<UUID>` for correlation across logs.
 - `tenant`, `namespace` — copied from the schedule record.
 - `ref` — the resolved FunctionRef with the alias preserved and `version` populated to the concrete integer resolved at fire time.
@@ -109,7 +109,7 @@ A schedule's `overlap_policy` controls what happens when a tick arrives while a 
 
 ### skip
 
-`skip` is the conservative default. Before firing a tick, the scheduler reads the schedule's inflight marker (`cs:schedule:{tenant}:{namespace}:{name}:inflight`). If the marker is non-empty, the tick is silently dropped — the prior activation has not yet reported a result, so the scheduler refuses to start another. The invoker clears the marker on terminal completion (success or failure), at which point the next tick fires normally.
+`skip` is the conservative default. Before firing a tick, the scheduler reads the schedule's inflight marker. If there is one, the tick is silently dropped — the prior activation has not yet reported a result, so the scheduler refuses to start another. The invoker clears the marker on terminal completion (success or failure), at which point the next tick fires normally.
 
 `skip` is the right policy for reconcilers and idempotent long-running probes. If a drift-check function occasionally takes 90 seconds and the schedule runs every 30 seconds, `skip` ensures the system never runs two concurrent drift-checks; the second tick is dropped, the third is dropped, and the fourth fires once the first completes. The tradeoff is that a slow function effectively lowers its own tick rate.
 
@@ -129,13 +129,7 @@ The scheduler itself only consults the inflight marker for `skip`. For `queue` a
 
 ## Inflight markers
 
-The inflight marker is the scheduler's overlap-protection primitive for `skip` policy. It is a single KVRocks key per schedule:
-
-```
-cs:schedule:{tenant}:{namespace}:{name}:inflight
-```
-
-The key layout is defined in `internal/kv/keys.go:103` (`ScheduleInflightKey`). The value is the `activation_id` of the in-flight invocation, useful for cross-referencing in audit logs and runbooks.
+The inflight marker is the scheduler's overlap-protection primitive for `skip` policy. It is one record per schedule that names the activation in flight.
 
 The lifecycle is straightforward:
 
@@ -145,33 +139,19 @@ The lifecycle is straightforward:
 
 The TTL is the safety net for catastrophic failures — a crashed invoker, or an invocation that codeQ dead-lettered. Under normal operation the marker is cleared explicitly long before the TTL fires; the TTL exists so a crashed invoker eventually allows the next tick.
 
-State (next-tick time, tick sequence) lives in a separate key, `cs:schedule:...:state`, with no TTL — that key persists for the schedule's lifetime. The two keys are independent: deleting the inflight marker does not lose tick state, and resetting tick state does not affect the inflight marker.
+State (next-tick time, tick sequence) is a separate record that does not expire and lasts as long as the schedule. Deleting a schedule removes its definition, state and inflight marker in one step.
 
-### KVRocks key layout
+### Cost per loop
 
-The complete per-schedule key set is defined in `internal/kv/keys.go`:
-
-| Key | Type | TTL | Purpose |
-| --- | --- | --- | --- |
-| `cs:schedule:{tenant}:{namespace}:{name}:meta` | string (JSON-encoded `ScheduleRecord`) | none | Schedule definition. Written on create, read on every loop iteration. |
-| `cs:schedule:{tenant}:{namespace}:index` | set of names | none | Per-namespace name index. Maintained on create and delete. |
-| `cs:schedule:{tenant}:{namespace}:{name}:state` | string (JSON-encoded `ScheduleState`) | none | `next_tick_ms` and `tick_seq`. Written on every tick advance. |
-| `cs:schedule:{tenant}:{namespace}:{name}:inflight` | string (`activation_id`) | `timeout_ms + 5s` | Overlap-protection marker for `skip` policy. Set at fire, cleared on terminal completion. |
-
-Listing all schedules across tenants for the scheduler loop walks the indexes via a scan over `cs:schedule:*:*:index` (`internal/kv/store.go:669`). The scheduler does not maintain a global index — the namespace-scoped indexes are aggregated at scan time. Tenants typically host a handful of namespaces and a handful to a few hundred schedules per namespace, so the scan is cheap relative to the per-tick fan-out.
-
-Schedule deletion uses a pipelined `DEL` of four keys plus an `SREM` on the namespace index (`internal/kv/store.go:718`). The pipeline is best-effort atomic: a partial failure leaves orphan keys that the scheduler ignores (the index removal removes the schedule from `ListAllSchedules` immediately).
+On each loop the leader lists the schedules of all tenants, then reads the state of every enabled one, one after the other, and writes the state of those that fired. A write waits for CefasDB's disk, so the number of schedules that can fire within one `tick_ms` depends on how fast that disk syncs. When a loop takes longer than `tick_ms`, ticks fire late.
 
 ## Leader election
 
 The scheduler runs HA by running multiple replicas and electing exactly one leader. Only the leader fires ticks; the others sit idle on the leader-acquisition loop and take over if the leader's lease expires.
 
-The mechanism is a lease in KVRocks, implemented in `cmd/cs-scheduler/main.go` (`leaderLoop`). The lease key is `cs:scheduler:leader:lease`, the lease value is a per-process UUID, and the TTL is 5 seconds. Every 2 seconds each replica runs:
+The mechanism is a lease in CefasDB, implemented in `cmd/cs-scheduler/main.go` (`leaderLoop`). The lease is one record that names its holder, a UUID per process, and lasts 5 seconds. Every 2 seconds each replica calls `AcquireLease`, one conditional write that succeeds if the lease is free, has expired, or already belongs to this replica. The replica leads if the write succeeds.
 
-1. `TryAcquireLease(leaseKey, leaseVal, 5s)` — atomic `SET NX EX` against KVRocks. If it succeeds, this replica is the leader.
-2. If the acquire failed because the key already exists, read the current value with `GetLeaseValue`. If it matches this replica's UUID, the replica is the existing leader and renews with `ExtendLease(5s)`. If it does not match, another replica is leader; this replica yields.
-
-The 2-second renewal cadence against a 5-second TTL gives two missed-renewal grace periods before the lease expires, so a single GC pause or KVRocks blip does not trigger a leader handoff. A replica that loses the lease (network partition, KVRocks unavailable) sets `isLeader=false` and stops firing ticks immediately; ticks resume when the lease can be re-acquired.
+Renewing every 2 seconds against a lease of 5 seconds means that two renewals in a row can fail before another replica takes over. A replica whose renewal is refused, fails or takes longer than 2 seconds sets `isLeader=false` and stops firing ticks; ticks resume with the next renewal that succeeds. Expiry is judged by each replica's own clock, so keep the clocks of the replicas synchronized.
 
 The `isLeader` flag is an atomic bool checked at the top of each loop iteration in `run` (`cmd/cs-scheduler/main.go`). When false, the loop spins without firing — ticks are not buffered locally during periods of non-leadership.
 
@@ -186,23 +166,20 @@ cs_scheduler:
   tick_ms: 1000             # evaluation cadence in ms; clamped to 100 minimum
   max_catchup_ticks: 60     # per-schedule per-loop fire cap during catch-up
   leader_election:
-    enabled: true           # require a KVRocks lease to fire
-    lease_name: cs-scheduler-leader
+    enabled: true           # require the lease in CefasDB to fire
 ```
 
-`tick_ms` sets how often the loop wakes up and walks the schedule list. Smaller values reduce the worst-case latency between a schedule becoming due and the tick firing, at the cost of more KVRocks reads per second. The default of 1000ms gives sub-second worst-case latency for second-granular schedules.
+`tick_ms` sets how often the loop wakes up and walks the schedule list. Smaller values reduce the worst-case latency between a schedule becoming due and the tick firing, at the cost of more reads and writes in CefasDB. The default of 1000ms gives sub-second worst-case latency for second-granular schedules.
 
-`max_catchup_ticks` is the per-schedule per-loop fan-out cap. See "Drift" above for the recovery semantics.
+`max_catchup_ticks` is the per-schedule per-loop fan-out cap. See "Drift" below for the recovery semantics.
 
-`leader_election.enabled=false` is appropriate for dev environments and single-replica deployments. Production multi-replica deployments must enable it; running multiple leaders silently produces duplicate emissions.
+`leader_election.enabled=false` is appropriate for dev environments and single-replica deployments. Production multi-replica deployments must enable it; running multiple leaders silently produces duplicate emissions. `leader_election.lease_name` has no effect; the lease has a fixed name.
 
 ## Drift
 
-The scheduler does not back-fill ticks across periods of non-leadership. If the scheduler is paused (process restart, leader handoff, KVRocks unavailable), ticks that should have fired during the pause are not retroactively emitted. The next tick fires at the next wall-clock boundary computed from the persisted `next_tick_ms`.
+While the scheduler is paused (process restart, leader handoff, CefasDB unavailable), no ticks fire. Afterwards it makes up for the missed ones, up to the catch-up cap. When the scheduler resumes after a pause:
 
-The behavior is governed by the catch-up cap. When the scheduler resumes after a pause:
-
-1. It reads `next_tick_ms` from KVRocks. If the schedule fell behind, this value is in the past.
+1. It reads the persisted `next_tick_ms`. If the schedule fell behind, this value is in the past.
 2. The tick loop repeats `publishScheduleTick` and advances `next_tick_ms` by the interval, up to `max_catchup_ticks` times.
 3. If the schedule is still behind after the cap (catastrophic pause, days behind), the scheduler jumps `next_tick_ms` forward from `now` and resumes at the next aligned boundary — the intermediate ticks are abandoned.
 
@@ -223,9 +200,9 @@ The control plane exposes a small REST surface for schedule management. The rout
 | Create | POST | `/v1/tenants/{tenant}/namespaces/{namespace}/schedules` | `cs:schedule:create` |
 | Delete | DELETE | `/v1/tenants/{tenant}/namespaces/{namespace}/schedules/{name}` | `cs:schedule:delete` |
 
-Create takes a `CreateScheduleRequest` body and returns the persisted `ScheduleRecord`. Delete is idempotent and clears the meta record, the per-tenant index, and the tick-state and inflight keys in a single pipeline (`internal/kv/store.go:718`).
+Create takes a `CreateScheduleRequest` body and returns the persisted `ScheduleRecord`. Creating a schedule under an existing name replaces its definition and keeps its tick state. Delete is idempotent and removes the definition, the tick state and the inflight marker.
 
-There is no update endpoint in v0.1. To change a schedule's interval, payload, or reference, operators delete and recreate. The next-tick clock resets on recreate. There is also no list-or-get endpoint exposed publicly; cs-scheduler reads `ListAllSchedules` directly from KVRocks (control-plane internal call), and operators inspect via `cs-cli` or kvrocks-cli. A pagination-friendly list endpoint is on the roadmap.
+There is no update endpoint in v0.1. To change a schedule's interval, payload, or reference, operators delete and recreate. The next-tick clock resets on recreate. There is also no list or get endpoint. The audit history (`GET /v1/tenants/{tenant}/audit?action=schedule.create`) shows which schedules were created recently and by whom. A pagination-friendly list endpoint is on the roadmap.
 
 The CLI maps onto the REST surface:
 
@@ -285,7 +262,7 @@ ledgerDB audit events are emitted by cs-control (not cs-scheduler) on `schedule.
 The HTTP control surface on `:8083` exposes:
 
 - `GET /healthz` — process liveness, always returns 200.
-- `GET /readyz` — readiness, returns 503 if KVRocks is unreachable or codeQ does not accept the installation's credential.
+- `GET /readyz` — readiness, returns 503 if CefasDB or codeQ is unreachable or does not accept the installation's credential.
 - `GET /metrics` — Prometheus scrape endpoint.
 
 Cross-link: see [Operators: Observability](Operators-Observability) for the full metric catalog, dashboard layout, and SLO definitions.
@@ -295,8 +272,8 @@ Cross-link: see [Operators: Observability](Operators-Observability) for the full
 Symptoms an operator may see, and where to look:
 
 - **A schedule never fires.** Check `cs_scheduler_ticks_total` for the schedule's labels. If the counter is zero, either the schedule is `enabled: false`, the leader-election lease is held by no one (no leader), or `ListAllSchedules` is failing — check the scheduler's structured logs at warn level. If the counter is incrementing but no activations land, the IAM allowlist (`authz.invoke_schedule_roles`) is rejecting the principal; check ledgerDB for `schedule.create` events to verify the schedule exists and inspect the published version's `authz` block.
-- **A schedule fires twice per tick.** Leader-election is not enabled or two replicas hold leases concurrently. Verify `cs_scheduler.leader_election.enabled=true` in the config and check `cs:scheduler:leader:lease` in KVRocks — only one replica's UUID should be present.
-- **`skip` schedule appears to be permanently silent.** Inspect `cs:schedule:{tenant}:{namespace}:{name}:inflight`. If the value is non-empty and the TTL is short, the prior activation is genuinely running. If the TTL is long or the marker is stuck, the invoker likely crashed without clearing it; wait for TTL expiry or delete the key manually.
+- **A schedule fires twice per tick.** Leader-election is not enabled or two replicas hold leases concurrently. Verify `cs_scheduler.leader_election.enabled=true` in the config and that the clocks of the replicas agree. A single repeated tick with the same `tick_seq` after a restart or leader handoff is expected.
+- **`skip` schedule is silent for a while.** The prior activation is still running, or its executor died without clearing the inflight marker. The marker expires `timeout_ms` plus five seconds after the tick was published, and ticks then resume. Deleting and recreating the schedule clears it at once.
 - **Cron schedule fires at unexpected times after DST.** Verify the `tz` field on the schedule meta record matches operator expectations. Confirm the Go runtime has access to zoneinfo (containerized deployments must include `tzdata`); a missing zoneinfo falls back to a 60-second retry loop and logs at warn.
 - **Tick burst after a deploy.** Expected behavior if the catch-up cap had not been reached. To prevent it on hot-paths, lower `max_catchup_ticks` so the scheduler abandons more aged ticks; to allow more catch-up, raise it.
 
@@ -325,7 +302,7 @@ An operator wants `reconcile@prod` to run every 30 seconds with skip-on-overlap 
 cs schedule create reconcile-30s --every 30 --fn reconcile@prod --namespace payments
 ```
 
-cs-cli loads the auth config, builds a `CreateScheduleRequest`, POSTs to `/v1/tenants/{tenant}/namespaces/payments/schedules`, and prints the persisted record. cs-control validates the request, persists the meta record and namespace index, and emits a `schedule.create` ledgerDB event. The scheduler's next loop iteration picks up the schedule via `ListAllSchedules`, seeds `next_tick_ms` to the current wall clock, and the first tick fires within `tick_ms` milliseconds.
+cs-cli loads the auth config, builds a `CreateScheduleRequest`, POSTs to `/v1/tenants/{tenant}/namespaces/payments/schedules`, and prints the persisted record. cs-control validates the request, stores the schedule, and emits a `schedule.create` audit event. The scheduler's next loop iteration picks up the schedule via `ListAllSchedules`, seeds `next_tick_ms` to the current wall clock, and the first tick fires within `tick_ms` milliseconds.
 
 The function's published `prod` version must include `sp:cs-scheduler` or `role:worker` in `authz.invoke_schedule_roles`. The publish CLI surfaces this via `--invoke-schedule-roles`:
 
@@ -373,7 +350,7 @@ with `reconcile.json`:
 }
 ```
 
-Delete is idempotent and clears state + inflight, so the new schedule starts with `tick_seq=0` and `next_tick_ms=0` (which the loop seeds to `now`). The first tick fires at the next cron-aligned wall-clock boundary in `America/Sao_Paulo`.
+Delete is idempotent and clears state + inflight, so the new schedule starts with `tick_seq=0` and `next_tick_ms=0` (which the loop seeds to `now`). A new schedule therefore fires once right after it is created, also a cron schedule; the following ticks fire at the cron-aligned times in `America/Sao_Paulo`.
 
 ### Cron expression cookbook
 
@@ -411,7 +388,7 @@ The mental model: schedules are the "platform-internal cron" of Sous. They produ
 sequenceDiagram
   participant W as Wall clock
   participant S as cs-scheduler (leader)
-  participant K as KVRocks
+  participant K as CefasDB
   participant Q as codeQ
   participant I as cs-invoker-pool
   participant F as Function
@@ -431,8 +408,9 @@ sequenceDiagram
     else overlap_policy in {queue, parallel}
       S->>Q: PublishInvocation(sub=sp:cs-scheduler, tick_seq)
     end
-    S->>K: PutScheduleState(next_tick_ms += interval, tick_seq++)
+    S->>S: next_tick_ms += interval, tick_seq++
   end
+  S->>K: PutScheduleState
   Q->>I: deliver InvocationRequest
   I->>F: execute
   F-->>I: result

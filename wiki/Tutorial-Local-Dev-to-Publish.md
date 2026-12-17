@@ -1,6 +1,6 @@
 # Tutorial: From Local Dev to First Publish
 
-This tutorial walks a reader from an empty checkout to a running function that responds to HTTP traffic, end to end, in roughly fifteen minutes. The reader is assumed to have Go 1.26+, Docker, `git`, `redis-server`, `openssl`, `curl` and `python3` available, but no prior SOUS state on disk: no built binaries, no running services, no auth tokens. The first build of the local stack takes a few minutes more. Each step is annotated with the reasoning that motivates it, because the goal here is not to memorize commands but to internalize the publish loop the platform expects.
+This tutorial walks a reader from an empty checkout to a running function that responds to HTTP traffic, end to end, in roughly fifteen minutes. The reader is assumed to have Go 1.26+, `git`, `redis-server`, `openssl`, `curl` and `python3` available, but no prior SOUS state on disk: no built binaries, no running services, no auth tokens. The first build of the local stack takes a few minutes more. Each step is annotated with the reasoning that motivates it, because the goal here is not to memorize commands but to internalize the publish loop the platform expects.
 
 The page expands on the abbreviated quickstart at [Get Started](Get-Started) and should be read end to end the first time through. The companion tutorial [Tutorial: Promote Through Aliases](Tutorial-Promote-Through-Aliases) picks up from where this one finishes, with a v1 already published.
 
@@ -12,16 +12,15 @@ The platform's mental model is worth introducing before any commands run. SOUS t
 
 ## 1. Start local dependencies
 
-SOUS needs three services: KVRocks, where it persists function metadata; Tikti, which issues the tokens it authenticates callers with; and codeQ, the task queue that carries invocations. KVRocks runs as a container. Tikti and codeQ are built from pinned releases and run as local processes:
+SOUS needs three services: CefasDB, its database; Tikti, which issues the tokens it authenticates callers with; and codeQ, the task queue that carries invocations. All three are built from pinned releases and run as local processes:
 
 ```bash
-docker compose up -d
 make stack-up
 ```
 
-KVRocks listens on `localhost:6666`, Tikti on `127.0.0.1:18081` and codeQ on `127.0.0.1:18082`. `make stack-up` also creates a development tenant, `acme-dev`, with a user and a codeQ credential. It must end by reporting both services ready. If it does not, or if `docker compose ps` shows the KVRocks container as `restarting`, do not continue: a missing dependency here surfaces later as timeouts in the gateway, and reading `docker compose logs kvrocks` or `.stack/run/codeq.log` once is cheaper than chasing those.
+Tikti listens on `127.0.0.1:18081`, codeQ on `127.0.0.1:18082` and CefasDB on `127.0.0.1:18083`. `make stack-up` also creates a development tenant, `acme-dev`, with a user and a codeQ credential. It must end by reporting all three services ready. If it does not, do not continue: a missing dependency here surfaces later as errors in the gateway, and reading the log that the message names, for example `.stack/run/cefasdb.log`, once is cheaper than chasing those.
 
-Neither command starts a SOUS service. The platform is run as a set of native processes for local development so that the reader can attach a debugger to any one of them, swap a single binary without recycling state, and read logs interleaved with the runtime's own JSON output.
+The command does not start a SOUS service. The platform is run as a set of native processes for local development so that the reader can attach a debugger to any one of them, swap a single binary without recycling state, and read logs interleaved with the runtime's own JSON output.
 
 ## 2. Build the binaries
 
@@ -41,7 +40,7 @@ Every service reads a YAML config that selects backends for the messaging, stora
 make stack-config
 ```
 
-The command writes `.stack/run/sous.yaml` and prints its path. The file points KVRocks at `localhost:6666`, the messaging plugin at the local codeQ, and authentication at the local Tikti, and it holds the codeQ credentials of the development tenants. The reader should leave it alone for this tutorial. The canonical guidance for a real installation lives in [Tikti IAM](Enabled-Services-Tikti-IAM) and [codeQ](Enabled-Services-codeQ).
+The command writes `.stack/run/sous.yaml` and prints its path. The file points the persistence plugin at the local CefasDB, the messaging plugin at the local codeQ, and authentication at the local Tikti, and it holds the codeQ credentials of the development tenants. The reader should leave it alone for this tutorial. The canonical guidance for a real installation lives in [Tikti IAM](Enabled-Services-Tikti-IAM), [CefasDB](Enabled-Services-CefasDB) and [codeQ](Enabled-Services-codeQ).
 
 ## 4. Start the services
 
@@ -57,7 +56,7 @@ Open one terminal per service. The order matters less than it appears — each s
 ./bin/cs-http-gateway --config .stack/run/sous.yaml
 ```
 
-The gateway is the only public ingress in the system. It terminates HTTP, authenticates the caller against Tikti, looks up the function/alias pair in KVRocks, and invokes synchronously: it publishes onto the `cs.invoke` topic and waits until the invoker has stored the result in KVRocks. See [HTTP Invoke Path](HTTP-Invoke-Path) for the wire-level contract.
+The gateway is the only public ingress in the system. It terminates HTTP, authenticates the caller against Tikti, looks up the function/alias pair in CefasDB, and invokes synchronously: it publishes onto the `cs.invoke` topic and waits until the invoker has stored the result in CefasDB. See [HTTP Invoke Path](HTTP-Invoke-Path) for the wire-level contract.
 
 ```bash
 ./bin/cs-invoker-pool --config .stack/run/sous.yaml
@@ -77,7 +76,7 @@ The scheduler exists for cron-style triggers. This tutorial does not register a 
 
 The Cadence poller is similarly preemptive: it idles unless a WorkerBinding has been registered. [Tutorial: Building a Workflow](Tutorial-Building-a-Workflow) will exercise it; here it simply exists.
 
-At this point all five services are running and the gateway is accepting traffic on `localhost:8081`. The reader can confirm that each one reaches KVRocks, Tikti and codeQ with `GET /readyz`:
+At this point all five services are running and the gateway is accepting traffic on `localhost:8081`. The reader can confirm that each one reaches CefasDB, Tikti and codeQ with `GET /readyz`:
 
 ```bash
 for port in 8080 8081 8082 8083 8084; do curl -s "http://localhost:$port/readyz"; echo; done
@@ -125,7 +124,7 @@ The reader who came to SOUS from a serverless background may be tempted to skim 
 
 `capabilities.http.allowHosts` is an exact-match list of outbound hostnames the function may reach. There is no wildcard form for `*.example.com`; the reader names every host the function will call. The cs-js HTTP binding refuses to dial anything else, including localhost or private IP ranges. For tenants that need broader egress, [Security](Security) covers the per-tenant egress allowlist that overlays this.
 
-`capabilities.kv.prefixes` and `capabilities.kv.ops` together gate KVRocks access. Prefixes are byte-prefix matched (no globbing); ops are an explicit subset of `get`, `set`, `del`, `scan`. A function with `prefixes: ["ctr:"]` and `ops: ["get"]` can read keys starting with `ctr:` and only read them — a `set` call on the same key still fails.
+`capabilities.kv.prefixes` and `capabilities.kv.ops` together gate access to `cs.kv`, the tenant's key-value store. Prefixes are byte-prefix matched (no globbing); ops are an explicit subset of `get`, `set`, `del`. A function with `prefixes: ["ctr:"]` and `ops: ["get"]` can read keys starting with `ctr:` and only read them — a `set` call on the same key still fails.
 
 The reader should treat manifest edits as a deliberate act, not a copy-paste. A capability list that is too narrow surfaces as a clean denial error during local test, which is cheap. A capability list that is too wide is a silent risk the platform cannot detect.
 
@@ -155,7 +154,7 @@ The parity guarantee is precise: `cs fn test` runs the same handler with the sam
 
 The first is authentication. `cs fn test` runs the function with a `ctx.principal` derived from the CLI's auth file, but it does not consult the per-version role allowlists that the gateway enforces. A function that will reject the reader's role at the gateway can still pass `cs fn test`. The reader should therefore include a smoke-test invocation through the gateway (step 9) as part of the publish loop, not skip it.
 
-The second is concurrency. The local runner runs the handler once per `cs fn test` call. The cluster invoker can run many concurrent activations of the same function, bounded by the manifest's `limits.maxConcurrency` and the tenant's rate limit. A function that mutates shared state (a counter in KV, for example) must be tested for concurrent-update correctness in some other harness; local single-shot testing will not surface a race condition. [Testing](Testing) describes the integration harness that exercises concurrency.
+The second is concurrency. The local runner runs the handler once per `cs fn test` call. The cluster invoker can run many concurrent activations of the same function, bounded by the manifest's `limits.maxConcurrency` and the tenant's rate limit. A function that mutates shared state must be designed for that: a `cs.kv.get` followed by a `cs.kv.set` is not atomic, so overlapping activations can lose an update of a counter. It must also be tested for concurrent-update correctness in some other harness; local single-shot testing will not surface a race condition. [Testing](Testing) describes the integration harness that exercises concurrency.
 
 ## 8. Upload and publish
 
@@ -166,7 +165,7 @@ A function exists in two phases: a draft is an opaque bundle of bytes on the con
 ./bin/cs fn draft upload --path reconcile reconcile
 ```
 
-Flags go before the function name. The CLI reads `function.js` and `manifest.json` and posts the bundle to the control plane. The server computes the SHA-256 of the bundle, stores the draft in KVRocks, and returns a draft ID. Every upload gets a new ID, which is valid for 24 hours by default.
+Flags go before the function name. The CLI reads `function.js` and `manifest.json` and posts the bundle to the control plane. The server computes the SHA-256 of the bundle, stores the draft in CefasDB, and returns a draft ID. Every upload gets a new ID, which is valid for 24 hours by default.
 
 ```bash
 ./bin/cs fn publish \
@@ -189,7 +188,7 @@ The server stores the version record, emits a `FunctionPublished` audit event to
 ./bin/cs fn alias set --version 1 reconcile prod
 ```
 
-An alias is a named pointer from a string label (`prod`, `staging`, `canary`, whatever the tenant chooses) to a version number, scoped to a single function. Setting an alias is the only way to reach a version through HTTP — there is no "invoke by version" path on the gateway, by design. Routing the public surface through aliases is what enables atomic promotion and one-step rollback.
+An alias is a named pointer from a string label (`prod`, `staging`, `canary`, whatever the tenant chooses) to a version number, scoped to a single function. The gateway also accepts a version number in place of the alias, but routing the public surface through aliases is what enables atomic promotion and one-step rollback.
 
 With `prod` pointing at version 1, the function is reachable:
 
@@ -201,13 +200,13 @@ curl -X POST \
   http://localhost:8081/v1/web/acme-dev/default/reconcile/prod
 ```
 
-The gateway verifies the bearer token, resolves `reconcile@prod` to version 1, publishes an `InvocationRequest` envelope onto `cs.invoke`, blocks until the matching `InvocationResult` is in KVRocks, and returns the function's body to the caller.
+The gateway verifies the bearer token, resolves `reconcile@prod` to version 1, publishes an `InvocationRequest` envelope onto `cs.invoke`, blocks until the matching `InvocationResult` is in CefasDB, and returns the function's body to the caller.
 
 ### What happens between curl and response
 
-It is worth pausing on the trip the request just made, because the same sequence underpins every other trigger surface. The gateway received the HTTP request, verified the token with Tikti's signing keys, and resolved the tenant from the URL path. It then read from KVRocks the version that `reconcile@prod` currently points at. The gateway then published an `InvocationRequest` envelope to codeQ, on the topic `cs.invoke`, and began to poll KVRocks for an `InvocationResult` carrying the same `request_id`.
+It is worth pausing on the trip the request just made, because the same sequence underpins every other trigger surface. The gateway received the HTTP request, verified the token with Tikti's signing keys, and resolved the tenant from the URL path. It then read from CefasDB the version that `reconcile@prod` currently points at. The gateway then published an `InvocationRequest` envelope to codeQ, on the topic `cs.invoke`, and began to poll CefasDB for an `InvocationResult` carrying the same `request_id`.
 
-On the execution side, one of the invoker-pool workers leased the request from `cs.invoke`, fetched the function bundle from KVRocks, checked its SHA-256, instantiated a cs-js runtime instance, and called the default export with the event the gateway forwarded plus a freshly constructed `ctx`. Every side effect the function attempted — log emission, KV access, outbound HTTP — went through the runtime's mediation layer, which checked the manifest's capability declarations before allowing the call. The function returned a value, the invoker stored the `InvocationResult` and answered the codeQ task, and the gateway found the result and returned the response.
+On the execution side, one of the invoker-pool workers leased the request from `cs.invoke`, fetched the function bundle from CefasDB, checked its SHA-256, recorded the activation as running, instantiated a cs-js runtime instance, and called the default export with the event the gateway forwarded plus a freshly constructed `ctx`. Every side effect the function attempted — log emission, KV access, outbound HTTP — went through the runtime's mediation layer, which checked the manifest's capability declarations before allowing the call. The function returned a value, the invoker recorded the final state, stored the logs and the `InvocationResult`, and answered the codeQ task, and the gateway found the result and returned the response.
 
 The reader has not been asked to think about any of that, which is the design intent: the developer surface ends at "I wrote a handler and pointed an alias at it." The internal mechanics live in [Architecture](Architecture) for the times when they matter.
 
@@ -226,9 +225,9 @@ curl -H "Authorization: Bearer $TOKEN" \
   http://localhost:8080/v1/tenants/acme-dev/activations/$ACTIVATION_ID
 ```
 
-The response includes the status (`success`, `failed`, or one of the typed runtime errors), the duration in milliseconds, structured log pointers, and either the function's return value or the error envelope. The `cs fn logs --activation <id>` command does the same thing with the convenience of `--follow` and a tail-friendly format; see the CLI reference for the full surface.
+The response includes the status (`success`, `error` or `timeout`), the duration in milliseconds, and either the function's return value or the error envelope. The `cs fn logs --activation <id>` command does the same thing with the convenience of `--follow` and a tail-friendly format; see the CLI reference for the full surface.
 
-Activations are bounded by the platform's TTL (default 24 hours for terminal records, configurable per tenant), and their bodies are size-capped to keep KVRocks healthy. For long-lived audit needs the reader subscribes to the ledgerDB stream rather than relying on activation retention.
+Activations expire after `cs_control.limits.activation_ttl_seconds` (7 days by default), and their results and logs are size-capped to bound the storage they use. For long-lived audit needs the reader subscribes to the ledgerDB stream rather than relying on activation retention.
 
 ### Common first-time stumbles
 
@@ -251,11 +250,13 @@ The two pieces of that loop that deserve to become muscle memory are `cs fn test
 ```mermaid
 flowchart LR
   CLI[cs CLI] -->|REST| CTRL[cs-control]
-  CTRL -->|reads/writes| KV[(KVRocks)]
+  CTRL -->|reads/writes| KV[(CefasDB)]
   CTRL -->|audit stream| LDG[ledgerDB]
   Caller[curl / agent] -->|HTTP| GW[cs-http-gateway]
   GW -->|resolve alias, read result| KV
   GW -->|publish| INV[cs.invoke topic on codeQ]
+  SCH[cs-scheduler] -->|lease, schedules| KV
+  POLL[cs-cadence-poller] -->|bindings| KV
   POOL[cs-invoker-pool] -->|lease and answer| INV
   POOL -->|fetch bundle, store result| KV
   SCH[cs-scheduler] -.->|cron triggers| INV

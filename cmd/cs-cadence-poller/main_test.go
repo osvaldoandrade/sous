@@ -205,7 +205,7 @@ func TestPollLoopMappingNotFoundAndSuccess(t *testing.T) {
 			ResolveVersionFn: func(context.Context, string, string, string, string, int64) (int64, error) {
 				return 5, nil
 			},
-			GetVersionFn: func(context.Context, string, string, string, int64) (api.VersionRecord, []byte, error) {
+			GetVersionFn: func(context.Context, string, string, string, int64) (api.VersionRecord, error) {
 				return api.VersionRecord{
 					Config: api.VersionConfig{
 						TimeoutMS: 200,
@@ -213,10 +213,7 @@ func TestPollLoopMappingNotFoundAndSuccess(t *testing.T) {
 							InvokeCadenceRoles: []string{"role:cadence"},
 						},
 					},
-				}, nil, nil
-			},
-			PutCadenceTaskMappingFn: func(context.Context, string, string, string, string, time.Duration) error {
-				return nil
+				}, nil
 			},
 		}
 		broker := &testutil.FakeMessaging{
@@ -266,7 +263,6 @@ func TestPollLoopMappingNotFoundAndSuccess(t *testing.T) {
 func TestCompleteActivitiesAndHeartbeats(t *testing.T) {
 	t.Run("complete-activities", func(t *testing.T) {
 		var completedToken, failedReason string
-		var deletedMapping bool
 
 		client := &fakeCadenceClient{
 			completedFn: func(ctx context.Context, taskToken string, payload []byte) error {
@@ -285,13 +281,7 @@ func TestCompleteActivitiesAndHeartbeats(t *testing.T) {
 				return nil
 			},
 		}
-		store := &testutil.FakePersistence{
-			DeleteCadenceTaskMappingFn: func(context.Context, string, string, string) error {
-				deletedMapping = true
-				return nil
-			},
-		}
-		p := newTestPoller(store, &testutil.FakeMessaging{}, client)
+		p := newTestPoller(&testutil.FakePersistence{}, &testutil.FakeMessaging{}, client)
 		sem := make(chan struct{}, 2)
 		sem <- struct{}{}
 		sem <- struct{}{}
@@ -315,9 +305,6 @@ func TestCompleteActivitiesAndHeartbeats(t *testing.T) {
 		}
 		if failedReason != "timeout" {
 			t.Fatalf("expected timeout reason, got %q", failedReason)
-		}
-		if !deletedMapping {
-			t.Fatal("expected cadence task mapping deletion")
 		}
 	})
 
@@ -540,8 +527,8 @@ func TestPollLoopErrorBranches(t *testing.T) {
 			ResolveVersionFn: func(context.Context, string, string, string, string, int64) (int64, error) {
 				return 7, nil
 			},
-			GetVersionFn: func(context.Context, string, string, string, int64) (api.VersionRecord, []byte, error) {
-				return api.VersionRecord{}, nil, errors.New("version missing")
+			GetVersionFn: func(context.Context, string, string, string, int64) (api.VersionRecord, error) {
+				return api.VersionRecord{}, errors.New("version missing")
 			},
 		}
 		p := newTestPoller(store, &testutil.FakeMessaging{}, client)
@@ -587,14 +574,14 @@ func TestPollLoopErrorBranches(t *testing.T) {
 			ResolveVersionFn: func(context.Context, string, string, string, string, int64) (int64, error) {
 				return 7, nil
 			},
-			GetVersionFn: func(context.Context, string, string, string, int64) (api.VersionRecord, []byte, error) {
+			GetVersionFn: func(context.Context, string, string, string, int64) (api.VersionRecord, error) {
 				return api.VersionRecord{
 					Config: api.VersionConfig{
 						Authz: api.VersionAuthz{
 							InvokeCadenceRoles: []string{"role:not-cadence"},
 						},
 					},
-				}, nil, nil
+				}, nil
 			},
 		}
 		p := newTestPoller(store, &testutil.FakeMessaging{}, client)
@@ -640,7 +627,7 @@ func TestPollLoopErrorBranches(t *testing.T) {
 			ResolveVersionFn: func(context.Context, string, string, string, string, int64) (int64, error) {
 				return 9, nil
 			},
-			GetVersionFn: func(context.Context, string, string, string, int64) (api.VersionRecord, []byte, error) {
+			GetVersionFn: func(context.Context, string, string, string, int64) (api.VersionRecord, error) {
 				return api.VersionRecord{
 					Config: api.VersionConfig{
 						TimeoutMS: 200,
@@ -648,7 +635,7 @@ func TestPollLoopErrorBranches(t *testing.T) {
 							InvokeCadenceRoles: []string{"role:cadence"},
 						},
 					},
-				}, nil, nil
+				}, nil
 			},
 		}
 		broker := &testutil.FakeMessaging{
@@ -811,8 +798,6 @@ func TestCadenceWorkerPollAndReturnFlow(t *testing.T) {
 	defer cancel()
 
 	var completedToken string
-	var mappingPut bool
-	mappingDeleted := make(chan struct{})
 	invocationCh := make(chan api.InvocationRequest, 1)
 	published := make(chan struct{}, 1)
 	var taskReturned atomic.Bool
@@ -821,7 +806,7 @@ func TestCadenceWorkerPollAndReturnFlow(t *testing.T) {
 		ResolveVersionFn: func(context.Context, string, string, string, string, int64) (int64, error) {
 			return 3, nil
 		},
-		GetVersionFn: func(context.Context, string, string, string, int64) (api.VersionRecord, []byte, error) {
+		GetVersionFn: func(context.Context, string, string, string, int64) (api.VersionRecord, error) {
 			return api.VersionRecord{
 				Config: api.VersionConfig{
 					TimeoutMS: 200,
@@ -829,15 +814,7 @@ func TestCadenceWorkerPollAndReturnFlow(t *testing.T) {
 						InvokeCadenceRoles: []string{"role:cadence"},
 					},
 				},
-			}, nil, nil
-		},
-		PutCadenceTaskMappingFn: func(context.Context, string, string, string, string, time.Duration) error {
-			mappingPut = true
-			return nil
-		},
-		DeleteCadenceTaskMappingFn: func(context.Context, string, string, string) error {
-			close(mappingDeleted)
-			return nil
+			}, nil
 		},
 	}
 	broker := &testutil.FakeMessaging{
@@ -922,14 +899,6 @@ func TestCadenceWorkerPollAndReturnFlow(t *testing.T) {
 
 	if completedToken != "token-flow" {
 		t.Fatalf("expected completion token token-flow, got %q", completedToken)
-	}
-	if !mappingPut {
-		t.Fatal("the cadence mapping was not stored")
-	}
-	select {
-	case <-mappingDeleted:
-	case <-time.After(2 * time.Second):
-		t.Fatal("the cadence mapping was not deleted")
 	}
 }
 

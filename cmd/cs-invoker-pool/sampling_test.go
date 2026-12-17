@@ -9,6 +9,7 @@ import (
 
 	"github.com/osvaldoandrade/sous/internal/api"
 	"github.com/osvaldoandrade/sous/internal/plugins/messaging"
+	"github.com/osvaldoandrade/sous/internal/plugins/persistence"
 	"github.com/osvaldoandrade/sous/internal/testutil"
 )
 
@@ -37,20 +38,21 @@ func buildSamplingInvoker(t *testing.T, policy *api.SamplingPolicy, clock func()
 		ResolveVersionFn: func(context.Context, string, string, string, string, int64) (int64, error) {
 			return 1, nil
 		},
-		GetVersionFn: func(context.Context, string, string, string, int64) (api.VersionRecord, []byte, error) {
+		GetVersionFn: func(context.Context, string, string, string, int64) (api.VersionRecord, error) {
 			return api.VersionRecord{
 				SHA256: sha,
 				Config: api.VersionConfig{TimeoutMS: 300, MaxConcurrency: 1},
-			}, bundleBytes, nil
+			}, nil
 		},
-		PutActivationRunningFn: func(ctx context.Context, rec api.ActivationRecord, ttl time.Duration) error {
+		GetBundleFn: func(context.Context, string, string, string, string) ([]byte, error) { return bundleBytes, nil },
+		StartActivationFn: func(ctx context.Context, rec api.ActivationRecord, ttl time.Duration) (bool, error) {
 			_ = ctx
 			_ = ttl
 			counters.put.Add(1)
 			counters.decisions = append(counters.decisions, "start:"+rec.SamplingDecision)
-			return nil
+			return true, nil
 		},
-		CompleteActivationCASFn: func(ctx context.Context, rec api.ActivationRecord, ttl time.Duration) (bool, error) {
+		CompleteActivationFn: func(ctx context.Context, rec api.ActivationRecord, ttl time.Duration) (bool, error) {
 			_ = ctx
 			_ = ttl
 			counters.cas.Add(1)
@@ -61,11 +63,11 @@ func buildSamplingInvoker(t *testing.T, policy *api.SamplingPolicy, clock func()
 			}
 			return true, nil
 		},
-		SaveResultByRequestIDFn: func(context.Context, string, string, api.InvocationResult, time.Duration) error {
-			return nil
-		},
-		AppendLogChunkFn: func(context.Context, string, string, int64, []byte, time.Duration) error {
-			counters.logs.Add(1)
+		SaveInvocationOutputFn: func(_ context.Context, out persistence.InvocationOutput, _ time.Duration) error {
+			counters.logs.Add(int32(len(out.Logs)))
+			if out.Result.Result == nil && out.Result.Error == nil {
+				t.Error("the caller's result was not stored")
+			}
 			return nil
 		},
 	}
@@ -85,12 +87,13 @@ func runSamplingInvocation(t *testing.T, i *invoker, activationID string, trigge
 	// Replace the GetVersion fake so the test-specific bundle wins. The
 	// other fakes from buildSamplingInvoker stay in place.
 	if fp, ok := i.store.(*testutil.FakePersistence); ok {
-		fp.GetVersionFn = func(context.Context, string, string, string, int64) (api.VersionRecord, []byte, error) {
+		fp.GetVersionFn = func(context.Context, string, string, string, int64) (api.VersionRecord, error) {
 			return api.VersionRecord{
 				SHA256: sha,
 				Config: api.VersionConfig{TimeoutMS: 300, MaxConcurrency: 1},
-			}, bundleBytes, nil
+			}, nil
 		}
+		fp.GetBundleFn = func(context.Context, string, string, string, string) ([]byte, error) { return bundleBytes, nil }
 	}
 	if err := i.handleInvocation(context.Background(), messaging.Envelope{}, api.InvocationRequest{
 		ActivationID: activationID,

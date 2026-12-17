@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"os"
 	"strings"
 	"sync"
 	"time"
@@ -21,6 +20,7 @@ import (
 	"github.com/osvaldoandrade/sous/internal/observability"
 	"github.com/osvaldoandrade/sous/internal/plugins/messaging"
 	"github.com/osvaldoandrade/sous/internal/plugins/registry"
+	"github.com/osvaldoandrade/sous/internal/tikti"
 )
 
 const (
@@ -90,7 +90,7 @@ func NewFromConfig(cfg config.Config) (messaging.Provider, error) {
 	if tokenURL == "" {
 		return nil, errors.New("plugins.messaging.codeq.token_url is required")
 	}
-	credential, err := platformCredential(settings.Credential, settings.CredentialFile)
+	credential, err := tikti.ReadCredential("plugins.messaging.codeq", settings.Credential, settings.CredentialFile)
 	if err != nil {
 		return nil, err
 	}
@@ -101,14 +101,8 @@ func NewFromConfig(cfg config.Config) (messaging.Provider, error) {
 	if err != nil {
 		return nil, err
 	}
-	// Credentials go only to the configured addresses, so redirects are not
-	// followed, and a worker holds one long-poll per thread.
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.MaxIdleConnsPerHost = 256
-	httpClient := &http.Client{
-		Transport:     transport,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
+	// A worker holds one long-poll per thread.
+	httpClient := tikti.NewHTTPClient(256)
 	return &Provider{
 		client: &client{
 			baseURL: baseURL,
@@ -119,7 +113,7 @@ func NewFromConfig(cfg config.Config) (messaging.Provider, error) {
 				secrets:  tenantSecrets,
 				client:   httpClient,
 				now:      time.Now,
-				entries:  map[owner]*tokenEntry{},
+				keys:     map[owner]*tikti.APIKey{},
 			},
 		},
 		logger:         observability.NewLogger("codeq"),
@@ -130,24 +124,6 @@ func NewFromConfig(cfg config.Config) (messaging.Provider, error) {
 		answered:       map[string]bool{},
 		failures:       map[string]string{},
 	}, nil
-}
-
-func platformCredential(value, file string) (string, error) {
-	value, file = strings.TrimSpace(value), strings.TrimSpace(file)
-	if value != "" && file != "" {
-		return "", errors.New("set either plugins.messaging.codeq.credential or credential_file, not both")
-	}
-	if file != "" {
-		raw, err := os.ReadFile(file)
-		if err != nil {
-			return "", fmt.Errorf("read plugins.messaging.codeq.credential_file: %w", err)
-		}
-		value = strings.TrimSpace(string(raw))
-	}
-	if value == "" {
-		return "", errors.New("plugins.messaging.codeq.credential (a Tikti API key of the platform tenant) is required")
-	}
-	return value, nil
 }
 
 func (p *Provider) Close() error { return p.closeFn() }

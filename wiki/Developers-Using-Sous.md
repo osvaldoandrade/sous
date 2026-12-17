@@ -17,7 +17,7 @@ Every artifact in Sous lives under a hierarchical path that mirrors how teams al
 - `/v1/tenants/{tenant}/namespaces/{namespace}/functions/{function}` is the function record. A function is a long-lived logical name whose body — code, manifest, limits — is replaced by publishing a new version.
 - `/v1/tenants/{tenant}/namespaces/{namespace}/functions/{function}/versions/{n}` is an immutable published artifact. Once `n` exists, its `function.js` and `manifest.json` cannot be modified.
 - `/v1/tenants/{tenant}/namespaces/{namespace}/functions/{function}/aliases/{alias}` is a mutable pointer to a version. Production traffic typically targets aliases like `prod` or `staging`, not raw version numbers.
-- `/v1/tenants/{tenant}/namespaces/{namespace}/functions/{function}/draft` is the transient upload bucket. Drafts have a TTL configured by `cs_control.limits.draft_ttl_seconds` in `config.example.yaml`; once promoted to a version they are eligible for garbage collection.
+- `/v1/tenants/{tenant}/namespaces/{namespace}/functions/{function}/draft` is the transient upload bucket. Drafts have a TTL configured by `cs_control.limits.draft_ttl_seconds` in `config.example.yaml`; once promoted to a version they are marked as consumed and expire.
 
 The HTTP invoke path uses a slightly different prefix that omits the lifecycle verbs and exposes only the public surface: `/v1/web/{tenant}/{namespace}/{function}/{ref}`, where `ref` is either an alias or a numeric version.
 
@@ -31,9 +31,9 @@ Second, because aliases are versioned pointers rather than copy-on-write clones,
 
 ## Identities come from Tikti
 
-Sous never issues credentials. Every principal that calls a control-plane endpoint or an invoke endpoint carries a bearer token, and the token is resolved against Tikti through introspection.
+Sous never issues credentials. Every principal that calls a control-plane endpoint or an invoke endpoint carries an access token from Tikti, which the daemons verify with Tikti's published signing keys.
 
-The response shape is documented in [IAM with Tikti](IAM-with-Tikti), but the load-bearing fields are simple:
+The claims are documented in [IAM with Tikti](IAM-with-Tikti), but the load-bearing fields of the resulting principal are simple:
 
 - `sub` — the subject identifier that ends up on every activation record for audit.
 - `tenant` — the tenant the principal belongs to; it must match the `{tenant}` segment of the request URL.
@@ -47,9 +47,9 @@ The CLI does not interpret the token; it just relays it. The CLI implementation 
 
 ### The REST surface
 
-`cs-control` validates every mutating request against Tikti before touching KVRocks. The action map (`cs:function:publish`, `cs:function:alias:set`, and so on) is enumerated under [IAM with Tikti](IAM-with-Tikti).
+`cs-control` verifies the token of every request before touching the database. The action map (`cs:function:publish`, `cs:function:alias:set`, and so on) is enumerated under [IAM with Tikti](IAM-with-Tikti).
 
-If introspection fails (network error, expired token, revoked principal), the daemon refuses the request with `CS_UNAUTHORIZED`; if introspection succeeds but the principal's roles do not authorize the action, the daemon refuses with `CS_FORBIDDEN`.
+If the token is missing, invalid or expired, the daemon refuses the request with a `CS_AUTHN_*` code (HTTP 401); if it is valid but the principal's roles do not authorize the action, the daemon refuses with `CS_AUTHZ_DENIED` (HTTP 403).
 
 ### The HTTP invoke surface
 
@@ -77,15 +77,15 @@ The lifecycle a developer walks every time they ship a change is the same: draft
 
 A **draft** is a mutable upload pinned to a function name. The CLI command `cs fn draft upload <name> --path .` reads `function.js` and `manifest.json` from the current directory, base64-encodes them, and PUTs them to `/v1/tenants/{tenant}/namespaces/{namespace}/functions/{name}/draft`.
 
-`cs-control` validates the manifest, computes a canonical bundle hash, stores the draft under a TTL-bounded key, and returns a draft identifier of the shape `drf_...`.
+`cs-control` computes a canonical bundle hash, stores the draft, and returns a draft identifier of the shape `drf_...`. The manifest is validated when the draft is published.
 
-Until the draft is promoted, it is mutable: another upload against the same function replaces it. Drafts that are never promoted expire silently after `draft_ttl_seconds`.
+Another upload against the same function creates another draft with its own identifier. Drafts that are never promoted expire silently after `draft_ttl_seconds`.
 
 ### Versions are immutable
 
 A **version** is an immutable artifact produced by promoting a draft. `cs fn publish <name> --draft <id> --timeout-ms 3000 --memory-mb 64 --invoke-http-roles role:app` materialises a version record with the timeout, memory, and role allowlists embedded.
 
-Once the version exists, its content is frozen; any change requires a new version, which produces a new monotonically increasing version number. The function record exposes both the latest published version and the full version history.
+Once the version exists, its content is frozen; any change requires a new version, which produces a new monotonically increasing version number. Reading the function returns the latest published version and the aliases.
 
 ### Aliases are mutable pointers
 
@@ -112,7 +112,7 @@ A developer who walks the same function through three trigger paths sees the pla
 
 ### HTTP invoke
 
-`cs-http-gateway` parses the bearer token, calls Tikti introspection, builds a principal, and checks `authz.invoke_http_roles[]` on the version before forwarding the request through codeQ to the invoker pool.
+`cs-http-gateway` verifies the bearer token, builds a principal from its claims, and checks `authz.invoke_http_roles[]` on the version before forwarding the request through codeQ to the invoker pool.
 
 The activation record records both the principal and the trigger source.
 

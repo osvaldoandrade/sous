@@ -16,9 +16,9 @@
 //     forwards to the next handler, and commits the captured response
 //     (status, headers, body) on success so a subsequent retry replays it.
 //
-// The store contract lives in internal/idempotency and is implementation
-// agnostic; in production it is backed by KVRocks, while tests use the
-// in-memory implementation returned by idempotency.NewMemoryStore.
+// The store contract lives in internal/idempotency. The gateway keeps the
+// records in the database, so a retry that reaches another replica, or the
+// same one after a restart, is replayed as well.
 package main
 
 import (

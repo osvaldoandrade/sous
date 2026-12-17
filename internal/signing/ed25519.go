@@ -25,7 +25,7 @@ const Algorithm = "ed25519"
 // KeyPair carries the raw Ed25519 key material. The Private field is
 // returned to a caller exactly once (on rotate) and immediately dropped
 // from the control plane. The Public field is the long-lived value the
-// control plane stores under cs:tenant:{tenant}:signing:ed25519:active.
+// control plane stores.
 type KeyPair struct {
 	Public  []byte
 	Private []byte

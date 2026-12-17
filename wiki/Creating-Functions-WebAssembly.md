@@ -98,9 +98,9 @@ The host does not interpret the message bytes — they are treated as opaque UTF
 
 ### KV access
 
-`cs_kv_get(key_ptr, key_len)` reads the key from guest memory, consults the manifest's KV allowlist, and — on success — writes the JSON-encoded value back into a fresh guest allocation. The return is the packed `(ptr, len)` of that allocation, or `0` when the key is absent or the call was denied. The guest cannot distinguish "absent" from "denied" through the return value alone; the StatusErrCapDenied surface is reserved for set/del. This mirrors the cs-js semantics, where a denied read on `cs.kv.get` returns `undefined`.
+`cs_kv_get(key_ptr, key_len)` reads the key from guest memory, consults the manifest's KV allowlist, and — on success — writes the JSON-encoded value back into a fresh guest allocation. The return is the packed `(ptr, len)` of that allocation, or `0` when the key is absent or the call was denied. The guest cannot tell these apart through the return value; the StatusErrCapDenied surface is reserved for set/del. When the database cannot be read, the invocation ends with an error. In cs-js, a denied or failed `cs.kv.get` throws instead.
 
-`cs_kv_set(key_ptr, key_len, val_ptr, val_len, ttl_seconds)` stores `value` under `key` with an optional TTL. A TTL of `0` means "no expiry". The return is an `i32` status. The host validates the op against `manifest.capabilities.kv.ops` and the key against the prefix allowlist before forwarding to the [KVRocks](Storage-KVRocks) provider.
+`cs_kv_set(key_ptr, key_len, val_ptr, val_len, ttl_seconds)` stores `value` under `key` with an optional TTL. A TTL of `0` means "no expiry". The return is an `i32` status. The host validates the op against `manifest.capabilities.kv.ops` and the key against the prefix allowlist before it stores the value in [CefasDB](Enabled-Services-CefasDB). A value can have up to 3.5 MiB. There are no transactions: a get followed by a set is not atomic.
 
 `cs_kv_del(key_ptr, key_len)` removes `key` if it exists. The return is an `i32` status.
 
@@ -212,7 +212,7 @@ The wazero runtime constructed in phase G is local to the `Execute` call and is 
 
 Every activation pays the cost of:
 
-1. Tar-extracting the bundle from KVRocks (`extractBundle`).
+1. Reading the bundle from CefasDB and extracting the tar (`extractBundle`).
 2. Parsing `manifest.json` (`apipkg.ParseManifest`).
 3. Constructing a wazero runtime (`wazero.NewRuntimeWithConfig`).
 4. Registering the `env` host module (`registerHostModule`).

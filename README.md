@@ -56,16 +56,17 @@ documents every field.
 
 ## Local dependencies
 
-Sous needs Tikti (identity), codeQ (queue) and KVRocks (storage):
+Sous runs with Tikti (identity), CefasDB (database) and codeQ (queue), and
+does not become ready without any of them:
 
 ```bash
-make stack-up          # Tikti and codeQ, built from pinned releases
-docker compose up -d   # KVRocks on port 6666
+make stack-up
 ```
 
-`make stack-up` runs both services as local processes and creates a
-development tenant, `acme-dev`. It needs `git`, `go`, `redis-server`,
-`openssl`, `curl` and `python3`. `make stack-down` stops it.
+This builds the pinned release of each service, runs them as local processes
+and creates a development tenant, `acme-dev`. No container runtime is needed,
+only `git`, `go`, `redis-server` (Tikti's own storage), `openssl`, `curl` and
+`python3`. `make stack-down` stops them.
 
 ## Run services locally
 
@@ -84,7 +85,8 @@ Then run each service in its own terminal:
 ./bin/cs-cadence-poller --config .stack/run/sous.yaml
 ```
 
-`make test-stack` runs the tests that need the local Tikti and codeQ.
+`make test-stack` runs the tests that need these services, among them the
+whole path from publishing a function to rolling it back.
 
 ## CLI quickstart
 

@@ -10,6 +10,7 @@ import (
 
 	"github.com/osvaldoandrade/sous/internal/api"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
+	"github.com/osvaldoandrade/sous/internal/plugins/persistence"
 	"github.com/osvaldoandrade/sous/internal/testutil"
 )
 
@@ -20,14 +21,12 @@ func TestActivationLogsPaginationAndStreaming(t *testing.T) {
 	pageOne := []string{"[info] one", "[info] two"}
 	pageTwo := []string{"[info] three"}
 	store := &testutil.FakePersistence{
-		ListLogChunksFn: func(_ context.Context, _ string, _ string, cursor, limit int64) ([]string, int64, error) {
-			_ = limit
+		ListLogsFn: func(_ context.Context, _ string, _ string, cursor, _ int64) (persistence.LogPage, error) {
 			if cursor == 0 {
-				return pageOne, int64(len(pageOne)), nil
+				return persistence.LogPage{Lines: pageOne, Next: int64(len(pageOne)), Truncated: true}, nil
 			}
-			return pageTwo, cursor + int64(len(pageTwo)), nil
+			return persistence.LogPage{Lines: pageTwo, Next: cursor + int64(len(pageTwo)), Truncated: true}, nil
 		},
-		LogTruncatedFn: func(context.Context, string, string) (bool, error) { return true, nil },
 	}
 	s := newControlServer(store, &testutil.FakeMessaging{})
 

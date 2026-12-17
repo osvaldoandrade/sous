@@ -17,24 +17,22 @@ Contract invariants for Function: a repeated `POST .../functions` with the same 
 
 ## 2. Draft
 
-A draft is a temporary upload bound to a function. It lives in KVRocks under a draft key with a TTL (default 24h, configurable via `internal/limits.DefaultDraftTTLSeconds`). Three things can happen to a draft: it expires, it is consumed by a publish, or the caller discards it. The terminal states (`expired`, `discarded`, `published-as-version`) are all one-way.
+A draft is a temporary upload bound to a function. It is stored in CefasDB with an expiry (`cs_control.limits.draft_ttl_seconds`, 24h by default). Two things can happen to a draft: it expires, or it is consumed by a publish. Both states (`expired`, `published-as-version`) are final.
 
 ```mermaid
 stateDiagram-v2
     [*] --> created: PUT /draft
     created --> expired: TTL elapses
-    created --> discarded: DELETE /draft/{id}
     created --> published_as_version: POST /versions (consumes draft)
     expired --> [*]
-    discarded --> [*]
     published_as_version --> [*]
 ```
 
-Contract invariants for Draft: each `PUT .../draft` returns a fresh `draft_id` and `expires_at_ms`; concurrent uploads never collide on `draft_id`, and a later upload never shortens an earlier draft's TTL window. Identical bundle bytes yield identical `sha256` values. A `POST .../versions` against an expired draft returns `400 CS_VALIDATION_FAILED` with `message: "draft expired"`. Atomicity matters here too — the publish path consumes the draft and writes the version meta + bundle + (optional) alias in a single KV transaction so a failed publish never leaves a half-state. See `TestLifecycleDraftUploadIsolation`, `TestLifecycleConcurrentDraftsAllPersist`, and `TestLifecyclePublishRejectsExpiredDraft`.
+Contract invariants for Draft: each `PUT .../draft` returns a fresh `draft_id` and `expires_at_ms`; concurrent uploads never collide on `draft_id`, and a later upload never shortens an earlier draft's TTL window. Identical bundle bytes yield identical `sha256` values. A `POST .../versions` against an expired draft returns `400 CS_VALIDATION_FAILED` with the message `draft expired` or `draft not found or expired`; against a consumed one, `draft already consumed`. The draft is marked as consumed last, after the version and the alias are written. A publish that fails before that can therefore be repeated with the same draft, and finishes under the same version number. See `TestLifecycleDraftUploadIsolation`, `TestLifecycleConcurrentDraftsAllPersist`, `TestLifecyclePublishRejectsExpiredDraft`, and `TestLifecyclePublishIsResumedWithTheSameDraft`.
 
 ## 3. Version
 
-A function version has exactly one state — `published`. Versions are immutable forever. There is no way out: no delete, no edit, no re-key. Re-publishing the same draft does not mutate the existing version; it allocates a new one.
+A function version has exactly one state — `published`. Versions are immutable forever. There is no way out: no delete, no edit, no re-key. A draft has one version number: publishing it again never changes the version and never creates a second one.
 
 ```mermaid
 stateDiagram-v2
@@ -42,23 +40,23 @@ stateDiagram-v2
     published --> published: (no transitions; immutable)
 ```
 
-Contract invariants for Version: version numbers are strictly monotonic and gap-free per `(tenant, namespace, function)`; concurrent publishes return distinct integers and never produce duplicates or zeros. The `(version, sha256, config)` triple is immutable after the first read-after-write — the contract suite re-reads version 1 after publishing version 2 and asserts its `sha256` has not drifted. Future explicit version-delete will need a 409 guard so callers cannot break a live alias through DELETE. See `TestLifecyclePublishAssignsMonotonicVersions`, `TestLifecycleConcurrentPublishesAreAtomic`, and `TestLifecyclePublishedVersionsAreImmutable`.
+Contract invariants for Version: version numbers only grow per `(tenant, namespace, function)`; concurrent publishes return distinct integers and never produce duplicates or zeros. A publish that is abandoned halfway leaves a gap. A version becomes visible only once its bundle and SBOM are stored. The `(version, sha256, config)` triple is immutable after the first read-after-write — the contract suite re-reads version 1 after publishing version 2 and asserts its `sha256` has not drifted. Future explicit version-delete will need a 409 guard so callers cannot break a live alias through DELETE. See `TestLifecyclePublishAssignsMonotonicVersions`, `TestLifecycleConcurrentPublishesAreAtomic`, and `TestLifecyclePublishedVersionsAreImmutable`.
 
 ## 4. Alias
 
-An alias is a mutable pointer from a short name (`dev`, `staging`, `prod`) to a `version` integer. The interesting property is the atomic swap — the alias key is a single KV write, so a reader resolving the alias always observes either the pre-swap version or the post-swap version, never a torn value or a missing key (once the alias has been set at least once).
+An alias is a mutable pointer from a short name (`dev`, `staging`, `prod`) to a `version` integer. The interesting property is the atomic swap — setting an alias writes one record, so a reader resolving the alias always observes either the pre-swap version or the post-swap version, never a torn value or a missing key (once the alias has been set at least once).
 
 ```mermaid
 stateDiagram-v2
     [*] --> mapped_to_version_X: PUT /aliases/{alias}
-    mapped_to_version_X --> mapped_to_version_Y: PUT /aliases/{alias} (CAS swap)
+    mapped_to_version_X --> mapped_to_version_Y: PUT /aliases/{alias}
 ```
 
-Contract invariants for Alias: `PUT .../aliases/{alias}` with a `version` that has not been published returns `400 CS_VALIDATION_FAILED` — the control plane never persists a dangling pointer. Repeated swaps under load never produce torn reads — the alias-swap test runs 50 swaps concurrent with 4 readers and asserts the readers see only the two known versions (no error, no "other"). Reads after the first set always succeed; the alias is durable. See `TestLifecycleAliasSetAndList`, `TestLifecycleAliasSwapIsAtomic`, and `TestLifecycleAliasRejectsUnknownVersion`.
+Contract invariants for Alias: `PUT .../aliases/{alias}` with a `version` that has not been published returns `400 CS_VALIDATION_FAILED` — the control plane never persists a dangling pointer. Repeated swaps under load never produce torn reads — the alias-swap test runs 50 swaps concurrent with 4 readers and asserts the readers see only the two known versions (no error, no "other"). Reads after the first set always succeed; the alias is durable. Of two concurrent `PUT`s the last write wins. See `TestLifecycleAliasSetAndList`, `TestLifecycleAliasSwapIsAtomic`, and `TestLifecycleAliasRejectsUnknownVersion`.
 
 ## 5. Schedule
 
-A schedule has three observable states: `active` (the scheduler ticks it), `paused` (the record exists but no ticks fire), and `deleted` (the record is gone). The interesting wrinkle is the inflight marker — when `overlap_policy` is `skip`, the scheduler holds a per-schedule "inflight" flag while the previous tick's activation is still running, and refuses to enqueue a second tick until the flag clears. With `queue` it buffers; with `parallel` it fires regardless.
+A schedule has three observable states: `active` (the scheduler ticks it), `paused` (the record exists but no ticks fire), and `deleted` (the record is gone). The interesting wrinkle is the inflight marker — when `overlap_policy` is `skip`, the scheduler holds a per-schedule "inflight" flag while the previous tick's activation is still running, and refuses to enqueue a second tick until the flag clears. With `queue` and `parallel` it fires regardless.
 
 ```mermaid
 stateDiagram-v2
@@ -70,7 +68,7 @@ stateDiagram-v2
     deleted --> [*]
 ```
 
-Inflight semantics: the scheduler persists `ScheduleState` (`next_tick_ms`, `tick_seq`) per schedule. On each evaluation tick the scheduler computes `next_tick_ms` from `every_seconds` (interval mode) or the cron expression in `tz` (cron mode), applies `jitter_ms`, and decides whether to publish an `InvocationRequest`. If `overlap_policy` is `skip` and the prior activation has not yet emitted an `InvocationResult`, the tick is logged and dropped. A `deleted` schedule cannot be revived — re-create with the same name produces a new record. See [Scheduler](Scheduler) for the wire-level behaviour.
+Inflight semantics: the scheduler persists `ScheduleState` (`next_tick_ms`, `tick_seq`) per schedule. On each evaluation tick the scheduler computes `next_tick_ms` from `every_seconds` (interval mode) or the cron expression in `tz` (cron mode), applies `jitter_ms`, and decides whether to publish an `InvocationRequest`. If `overlap_policy` is `skip` and the prior activation has not finished yet, the tick is dropped silently. The flag also clears on its own, five seconds after the function's timeout. A `deleted` schedule cannot be revived — re-create with the same name produces a new record. See [Scheduler](Scheduler) for the wire-level behaviour.
 
 ## 6. WorkerBinding
 
