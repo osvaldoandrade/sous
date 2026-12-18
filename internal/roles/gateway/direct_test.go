@@ -12,6 +12,7 @@ import (
 
 	"github.com/osvaldoandrade/sous/internal/api"
 	"github.com/osvaldoandrade/sous/internal/authz"
+	"github.com/osvaldoandrade/sous/internal/config"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/invoke"
 	"github.com/osvaldoandrade/sous/internal/plugins/persistence"
@@ -34,9 +35,12 @@ func (caller) Introspect(_ context.Context, token string) (authz.Principal, erro
 
 // directGateway is a gateway over real HTTP, with the function shop/pay of
 // tenant acme behind the alias prod.
-func directGateway(t *testing.T, inv invoke.Invoker) (*httptest.Server, *int) {
+func directGateway(t *testing.T, inv invoke.Invoker, change ...func(*config.Config)) (*httptest.Server, *int) {
 	t.Helper()
 	cfg := cefastest.Start(t).Config()
+	for _, c := range change {
+		c(&cfg)
+	}
 	store := openStorage(t, cfg)
 	code := []byte("code")
 	if err := store.PublishVersion(t.Context(), persistence.Publication{
@@ -251,5 +255,54 @@ func TestAKeyedRequestOutlivesItsClient(t *testing.T) {
 	}
 	if n := runs.Load(); n != 1 {
 		t.Fatalf("the function ran %d times", n)
+	}
+}
+
+// The request rate of a tenant is counted only for callers who are that
+// tenant. Whoever has no token, or the token of another tenant, is turned
+// away before, and cannot use up a rate that is not theirs.
+func TestOnlyTheTenantItselfUsesItsRequestRate(t *testing.T) {
+	runs := 0
+	server, _ := directGateway(t, invoke.Func(func(context.Context, api.InvocationRequest) (api.InvocationResult, error) {
+		runs++
+		return api.InvocationResult{Status: "success", Result: &api.FunctionResponse{StatusCode: 200, Body: "ok"}}, nil
+	}), func(cfg *config.Config) { cfg.CSHTTPGateway.RateLimits.TenantRPS = 2 })
+
+	call := func(token string) int {
+		t.Helper()
+		req, _ := http.NewRequest(http.MethodPost, server.URL+"/v1/web/acme/shop/pay/prod", strings.NewReader(`{}`))
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		resp, err := server.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	// Twenty requests each from nobody, from a bad token and from another
+	// tenant: ten times the rate of acme.
+	for range 20 {
+		if status := call(""); status != http.StatusUnauthorized {
+			t.Fatalf("a request without a token: %d", status)
+		}
+		if status := call("garbage"); status != http.StatusUnauthorized {
+			t.Fatalf("a request with a token nobody issued: %d", status)
+		}
+		if status := call("globex/eve/cs:function:invoke:http+payer"); status != http.StatusForbidden {
+			t.Fatalf("a request of another tenant: %d", status)
+		}
+	}
+	// The rate of acme is whole.
+	own := "acme/ana/cs:function:invoke:http+payer"
+	if first, second := call(own), call(own); first != http.StatusOK || second != http.StatusOK {
+		t.Fatalf("the tenant's own first two requests: %d and %d", first, second)
+	}
+	if status := call(own); status != http.StatusTooManyRequests {
+		t.Fatalf("the tenant's third request in the same instant: %d", status)
+	}
+	if runs != 2 {
+		t.Fatalf("the function ran %d times", runs)
 	}
 }

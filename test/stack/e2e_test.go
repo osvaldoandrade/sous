@@ -48,6 +48,15 @@ func apart(in *installation, config string) string {
 	return strings.Replace(config, "cs_invoker_pool:\n", "cs_invoker_pool:\n  url: "+in.invoker+"\n", 1)
 }
 
+// inPlace runs functions inside the invoker, and not in processes of their
+// own as an installation does when its configuration does not say.
+func inPlace(in *installation, config string) string {
+	if !strings.Contains(config, "    mode: process\n") {
+		in.t.Fatal("the configuration has no isolation mode")
+	}
+	return strings.Replace(config, "    mode: process\n", "    mode: none\n", 1)
+}
+
 // retrying lets work that nobody waits for run up to three times, also after
 // an exception, with a second between the attempts.
 func retrying(in *installation, config string) string {

@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -210,5 +211,33 @@ func TestExampleConfigIsValid(t *testing.T) {
 	}
 	if cfg.Plugins.Messaging.CodeQ.TokenURL != "http://127.0.0.1:18081/v1/oauth2/token" {
 		t.Fatalf("token URL = %q", cfg.Plugins.Messaging.CodeQ.TokenURL)
+	}
+	if iso := cfg.CSInvokerPool.Isolation; iso.Mode != IsolationProcess || iso.Spare != DefaultIsolationSpare || iso.Keep == nil || *iso.Keep != DefaultIsolationKeep {
+		t.Fatalf("isolation of the example = %+v", iso)
+	}
+}
+
+// A file that does not say where functions run gets a process for each
+// invocation; one that says none keeps its word.
+func TestIsolationDefaultsToProcesses(t *testing.T) {
+	example, err := os.ReadFile(filepath.Join("..", "..", "config.example.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(example), "\n  isolation:\n    mode: process\n") {
+		t.Fatal("config.example.yaml no longer has the isolation block this test edits")
+	}
+	for body, want := range map[string]string{
+		strings.Replace(string(example), "\n  isolation:\n    mode: process\n", "\n  isolation:\n", 1):                 IsolationProcess,
+		strings.Replace(string(example), "\n  isolation:\n    mode: process\n", "\n  isolation:\n    mode: none\n", 1): IsolationNone,
+	} {
+		path := filepath.Join(t.TempDir(), "config.yaml")
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := Load(path)
+		if err != nil || cfg.CSInvokerPool.Isolation.Mode != want {
+			t.Fatalf("isolation mode = %q, %v; want %q", cfg.CSInvokerPool.Isolation.Mode, err, want)
+		}
 	}
 }

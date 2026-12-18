@@ -14,6 +14,7 @@ import (
 // processes of the installation send the invocations their callers wait
 // for, and the consumers of the work that nobody waits for.
 func (e *Executor) Run(ctx context.Context) error {
+	defer e.Close()
 	mux := http.NewServeMux()
 	mux.Handle("/metrics", e.metrics.Handler())
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte("ok")) })

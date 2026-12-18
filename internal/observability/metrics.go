@@ -28,6 +28,8 @@ type Metrics struct {
 	queueLag           *prometheus.GaugeVec
 	coldStarts         *prometheus.CounterVec
 	scheduleTicks      *prometheus.CounterVec
+	processes          *prometheus.CounterVec
+	stopped            *prometheus.CounterVec
 }
 
 // durationBuckets are milliseconds. 3000 is the bound of the latency
@@ -76,8 +78,16 @@ func NewMetrics() *Metrics {
 			Name: "cs_schedule_ticks_total",
 			Help: "Ticks of schedules taken from the queue, by what became of them.",
 		}, []string{"outcome"}),
+		processes: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "cs_invoker_function_processes_total",
+			Help: "Invocations by how they came by their process: kept from an earlier run of the function, a spare one that was ready, or one started on demand.",
+		}, []string{"start"}),
+		stopped: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "cs_invoker_functions_stopped_total",
+			Help: "Invocations whose process ended without an answer, by reason: timeout, canceled, memory, cpu, stack or crash.",
+		}, []string{"reason"}),
 	}
-	m.registry.MustRegister(m.invocations, m.invocationDuration, m.apiRequests, m.apiDuration, m.inflight, m.refused, m.queueLag, m.coldStarts, m.scheduleTicks)
+	m.registry.MustRegister(m.invocations, m.invocationDuration, m.apiRequests, m.apiDuration, m.inflight, m.refused, m.queueLag, m.coldStarts, m.scheduleTicks, m.processes, m.stopped)
 	return m
 }
 
@@ -127,6 +137,24 @@ func (m *Metrics) QueueLag(topic string, waited time.Duration) {
 func (m *Metrics) ColdStart(runtime string) {
 	if m != nil {
 		m.coldStarts.WithLabelValues(runtime).Inc()
+	}
+}
+
+// FunctionProcess counts how an invocation came by the process it ran in:
+// "kept" from an earlier run of the same function, "spare" when a fresh one
+// was ready, or "on_demand" when the invocation waited for its own to start,
+// which an operator answers with more spare processes.
+func (m *Metrics) FunctionProcess(start string) {
+	if m != nil {
+		m.processes.WithLabelValues(start).Inc()
+	}
+}
+
+// FunctionStopped counts an invocation whose process ended without an
+// answer, by the reason.
+func (m *Metrics) FunctionStopped(reason string) {
+	if m != nil {
+		m.stopped.WithLabelValues(reason).Inc()
 	}
 }
 

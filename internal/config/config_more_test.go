@@ -180,6 +180,10 @@ func TestInvokerSettingsAreChecked(t *testing.T) {
 		"a negative number of attempts":         {func(c *Config) { c.CSInvokerPool.Retry.MaxAttempts = -1 }, "cs_invoker_pool.retry.max_attempts"},
 		"an invoker address without a scheme":   {func(c *Config) { c.CSInvokerPool.URL = "cs-invoker-pool:8082" }, "cs_invoker_pool.url"},
 		"an invoker address that is not HTTP":   {func(c *Config) { c.CSInvokerPool.URL = "grpc://cs-invoker-pool:8082" }, "cs_invoker_pool.url"},
+		"an isolation mode that does not exist": {func(c *Config) { c.CSInvokerPool.Isolation.Mode = "container" }, "cs_invoker_pool.isolation.mode"},
+		"more spare processes than is sane":     {func(c *Config) { c.CSInvokerPool.Isolation.Spare = MaxIsolationSpare + 1 }, "cs_invoker_pool.isolation.spare"},
+		"more kept processes than is sane":      {func(c *Config) { n := MaxIsolationKeep + 1; c.CSInvokerPool.Isolation.Keep = &n }, "cs_invoker_pool.isolation.keep"},
+		"a negative number of kept processes":   {func(c *Config) { n := -1; c.CSInvokerPool.Isolation.Keep = &n }, "cs_invoker_pool.isolation.keep"},
 	} {
 		cfg := validConfigForTests()
 		tc.change(&cfg)
@@ -190,8 +194,14 @@ func TestInvokerSettingsAreChecked(t *testing.T) {
 	cfg := validConfigForTests()
 	cfg.CSInvokerPool.Retry.MaxAttempts = MaxRetryAttempts
 	cfg.CSInvokerPool.URL = " http://cs-invoker-pool:8082 "
-	if err := cfg.Validate(); err != nil {
-		t.Fatalf("a valid invoker configuration was refused: %v", err)
+	cfg.CSInvokerPool.Isolation.Spare = MaxIsolationSpare
+	none := 0
+	cfg.CSInvokerPool.Isolation.Keep = &none
+	for _, mode := range []string{"", IsolationProcess, IsolationNone} {
+		cfg.CSInvokerPool.Isolation.Mode = mode
+		if err := cfg.Validate(); err != nil {
+			t.Fatalf("a valid invoker configuration with isolation %q was refused: %v", mode, err)
+		}
 	}
 }
 

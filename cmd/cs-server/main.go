@@ -36,11 +36,19 @@ import (
 	"github.com/osvaldoandrade/sous/internal/roles/invoker"
 	"github.com/osvaldoandrade/sous/internal/roles/poller"
 	"github.com/osvaldoandrade/sous/internal/tikti"
+	"github.com/osvaldoandrade/sous/internal/worker"
 )
 
 const defaultRoles = roles.Control + "," + roles.Gateway + "," + roles.Invoker
 
 func main() {
+	// An invoker starts this program again for each function it runs. Such
+	// a process runs its one function and ends here.
+	worker.RunIfChild()
+	// The code of functions runs as the same user as this process, and must
+	// not read its credentials or its pipes through /proc.
+	worker.Protect()
+
 	var configPath, rolesFlag string
 	flag.StringVar(&configPath, "config", "config.yaml", "Path to config YAML")
 	flag.StringVar(&rolesFlag, "roles", defaultRoles, "Jobs this process does, comma separated: control, gateway, invoker, cadence")

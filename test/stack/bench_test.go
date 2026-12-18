@@ -87,14 +87,16 @@ func (in *installation) measure(name string, calls, callers int) latencies {
 
 // The benchmark of the synchronous path: a web call that runs a small
 // function, measured from the client, on the real Tikti, CefasDB and codeQ.
-// It reports the latency with everything in one process and with the invoker
-// apart, one caller at a time and eight at once, and next to them what one
-// durable write costs, because every call waits for one.
+// It reports the latency with every function in a process of its own, which
+// is how an installation runs unless told otherwise, with functions inside
+// the invoker, and with the invoker apart from the gateway; one caller at a
+// time and eight at once; and next to them what one durable write costs,
+// because every call waits for one.
 //
 //	make bench-sync
 //
 // SOUS_BENCH_MAX_P95_MS, when set, fails the run if the p95 of one caller at
-// a time in one process is above it.
+// a time, in the first of those layouts, is above it.
 func TestBenchSyncInvocation(t *testing.T) {
 	if os.Getenv("SOUS_STACK_BENCH") == "" {
 		t.Skip("a measurement, not a check; run it with `make bench-sync`")
@@ -115,7 +117,8 @@ func TestBenchSyncInvocation(t *testing.T) {
 		name   string
 		setups []setup
 	}{
-		{"one process", []setup{unthrottled}},
+		{"function in a process", []setup{unthrottled}},
+		{"function in the invoker", []setup{unthrottled, inPlace}},
 		{"invoker apart", []setup{unthrottled, apart}},
 	} {
 		in := install(t, layout.setups...)
@@ -123,8 +126,8 @@ func TestBenchSyncInvocation(t *testing.T) {
 		in.create(name, source)
 		one := in.measure(name, calls, 1)
 		eight := in.measure(name, calls, 8)
-		t.Logf("bench: %-13s  1 caller:  %s", layout.name, one)
-		t.Logf("bench: %-13s  8 callers: %s", layout.name, eight)
+		t.Logf("bench: %-23s  1 caller:  %s", layout.name, one)
+		t.Logf("bench: %-23s  8 callers: %s", layout.name, eight)
 		if gate == nil {
 			gate = one
 		}
@@ -156,7 +159,7 @@ func TestBenchSyncInvocation(t *testing.T) {
 
 	if limit, err := strconv.ParseFloat(os.Getenv("SOUS_BENCH_MAX_P95_MS"), 64); err == nil {
 		if p95 := float64(gate.at(0.95).Microseconds()) / 1000; p95 > limit {
-			t.Fatalf("p95 of one caller in one process is %.2f ms, above the limit of %.2f ms", p95, limit)
+			t.Fatalf("p95 of one caller is %.2f ms, above the limit of %.2f ms", p95, limit)
 		}
 	}
 }

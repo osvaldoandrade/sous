@@ -255,6 +255,23 @@ func TestInvokeHTTPSuccessAndErrorPaths(t *testing.T) {
 	if env := decodeError(t, w.Body.Bytes()); env.Error.Code != cserrors.CSRuntimeException || env.Error.Message != "boom" {
 		t.Fatalf("unexpected runtime error envelope: %+v", env)
 	}
+
+	// A function stopped at its deadline or at its memory limit is told
+	// apart from one that threw.
+	for want, failure := range map[cserrors.Code]api.InvocationResult{
+		cserrors.CSRuntimeTimeout:   {Status: "timeout", Error: &api.InvocationError{Type: "Timeout", Message: "runtime timeout"}},
+		cserrors.CSRuntimeMemory:    {Status: "error", Error: &api.InvocationError{Type: "MemoryLimitExceeded", Message: "over its limit"}},
+		cserrors.CSRuntimeException: {Status: "error", Error: &api.InvocationError{Type: "StackOverflow", Message: "too deep"}},
+	} {
+		s.invoker = invoke.Func(func(context.Context, api.InvocationRequest) (api.InvocationResult, error) { return failure, nil })
+		w = httptest.NewRecorder()
+		s.invokeHTTP(w, gatewayRequest(http.MethodPost, "/v1/web/t1/n1/f1/prod", `{}`, map[string]string{
+			"tenant": "t1", "namespace": "n1", "function": "f1", "ref": "prod",
+		}, principal))
+		if env := decodeError(t, w.Body.Bytes()); w.Code != http.StatusInternalServerError || env.Error.Code != want || env.Error.Message != failure.Error.Message {
+			t.Fatalf("a function that failed with %s: %d %+v, want the code %s", failure.Error.Type, w.Code, env, want)
+		}
+	}
 }
 
 func TestRunReturnsListenError(t *testing.T) {

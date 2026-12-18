@@ -214,7 +214,7 @@ func TestLoadEgressMatcherBadStoredPolicyDeniesAll(t *testing.T) {
 		},
 	}
 	i := newTestInvoker(store, &testutil.FakeMessaging{})
-	got := i.loadEgressMatcher(context.Background(), "t_abc123")
+	got := compileEgress(i.loadEgressPolicy(context.Background(), "t_abc123"))
 	if got == nil || got.Allowed("example.com") {
 		t.Fatal("malformed stored policy must yield a deny-all matcher")
 	}
@@ -227,7 +227,7 @@ func TestLoadEgressMatcherStoreErrorDeniesAll(t *testing.T) {
 		},
 	}
 	i := newTestInvoker(store, &testutil.FakeMessaging{})
-	got := i.loadEgressMatcher(context.Background(), "t_abc123")
+	got := compileEgress(i.loadEgressPolicy(context.Background(), "t_abc123"))
 	if got == nil || got.Allowed("example.com") {
 		t.Fatal("an unreadable policy must yield a deny-all matcher")
 	}
@@ -240,14 +240,14 @@ func TestLoadEgressMatcherNoPolicyReturnsNil(t *testing.T) {
 		},
 	}
 	i := newTestInvoker(store, &testutil.FakeMessaging{})
-	if got := i.loadEgressMatcher(context.Background(), "t_abc123"); got != nil {
+	if got := compileEgress(i.loadEgressPolicy(context.Background(), "t_abc123")); got != nil {
 		t.Fatal("a tenant without a policy must not get a matcher")
 	}
 }
 
 func TestLoadEgressMatcherEmptyTenant(t *testing.T) {
 	i := newTestInvoker(&testutil.FakePersistence{}, &testutil.FakeMessaging{})
-	if got := i.loadEgressMatcher(context.Background(), ""); got != nil {
+	if got := compileEgress(i.loadEgressPolicy(context.Background(), "")); got != nil {
 		t.Fatal("empty tenant must not yield a matcher")
 	}
 }

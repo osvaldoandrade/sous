@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	goruntime "runtime"
 	"strconv"
 	"strings"
 
@@ -186,6 +187,20 @@ type Config struct {
 			Threads     int `yaml:"threads"`
 			MaxInflight int `yaml:"max_inflight"`
 		} `yaml:"workers"`
+		// Isolation says where the code of functions runs.
+		Isolation struct {
+			// Mode is IsolationProcess, the default of a configuration
+			// file, or IsolationNone.
+			Mode string `yaml:"mode"`
+			// Spare is how many fresh processes are kept ready. Below 1
+			// means DefaultIsolationSpare.
+			Spare int `yaml:"spare"`
+			// Keep is how many processes that ran a function are kept for
+			// the next invocation of the same version of it. Nil means
+			// DefaultIsolationKeep; zero keeps none, so that every
+			// invocation runs in a process nothing ran in before.
+			Keep *int `yaml:"keep"`
+		} `yaml:"isolation"`
 		Cache struct {
 			BundlesMax int `yaml:"bundles_max"`
 			BytesMax   int `yaml:"bytes_max"`
@@ -234,6 +249,43 @@ type Config struct {
 	} `yaml:"cs_cadence_poller"`
 }
 
+// Where the code of functions runs (cs_invoker_pool.isolation.mode).
+const (
+	// IsolationProcess runs every invocation in a process of its own, held
+	// to the function's memory and processor time. A function that breaks
+	// its process, or fills it, takes nothing else with it.
+	IsolationProcess = "process"
+	// IsolationNone runs functions inside the invoker. It is faster by the
+	// hand-over to a process and has no memory limit for cs-js: for
+	// installations that run only code they trust.
+	IsolationNone = "none"
+)
+
+// DefaultIsolationSpare is how many processes an invoker keeps ready when
+// the configuration does not say.
+const DefaultIsolationSpare = 4
+
+// DefaultIsolationKeep is how many processes an invoker keeps for functions
+// that ran, when the configuration does not say.
+const DefaultIsolationKeep = 32
+
+// MaxIsolationSpare bounds cs_invoker_pool.isolation.spare, and
+// MaxIsolationKeep bounds cs_invoker_pool.isolation.keep: every process
+// holds memory while it waits.
+const (
+	MaxIsolationSpare = 256
+	MaxIsolationKeep  = 4096
+)
+
+// defaultIsolation is the isolation of a configuration file that names none:
+// a process for each function, wherever the system can do that.
+func defaultIsolation() string {
+	if goruntime.GOOS == "windows" {
+		return IsolationNone
+	}
+	return IsolationProcess
+}
+
 func Load(path string) (Config, error) {
 	var cfg Config
 	b, err := os.ReadFile(path)
@@ -245,6 +297,12 @@ func Load(path string) (Config, error) {
 	}
 	overrideEnv(&cfg)
 	syncPluginConfig(&cfg)
+	// A configuration file that does not say runs functions in processes of
+	// their own. A Config built in code, as tests build them, runs them in
+	// place unless it says otherwise.
+	if strings.TrimSpace(cfg.CSInvokerPool.Isolation.Mode) == "" {
+		cfg.CSInvokerPool.Isolation.Mode = defaultIsolation()
+	}
 	if err := cfg.Validate(); err != nil {
 		return cfg, err
 	}
@@ -462,6 +520,17 @@ func (c Config) Validate() error {
 	// queue dead-letters a message that was delivered too often.
 	if attempts := c.CSInvokerPool.Retry.MaxAttempts; attempts < 0 || attempts > MaxRetryAttempts {
 		return fmt.Errorf("cs_invoker_pool.retry.max_attempts must be between 0 and %d (got %d)", MaxRetryAttempts, attempts)
+	}
+	switch mode := c.CSInvokerPool.Isolation.Mode; mode {
+	case "", IsolationProcess, IsolationNone:
+	default:
+		return fmt.Errorf("cs_invoker_pool.isolation.mode must be %q or %q (got %q)", IsolationProcess, IsolationNone, mode)
+	}
+	if spare := c.CSInvokerPool.Isolation.Spare; spare > MaxIsolationSpare {
+		return fmt.Errorf("cs_invoker_pool.isolation.spare must be at most %d (got %d)", MaxIsolationSpare, spare)
+	}
+	if keep := c.CSInvokerPool.Isolation.Keep; keep != nil && (*keep < 0 || *keep > MaxIsolationKeep) {
+		return fmt.Errorf("cs_invoker_pool.isolation.keep must be between 0 and %d (got %d)", MaxIsolationKeep, *keep)
 	}
 	if raw := strings.TrimSpace(c.CSInvokerPool.URL); raw != "" {
 		if u, err := url.Parse(raw); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {

@@ -6,9 +6,13 @@
 package invoker
 
 import (
+	"archive/tar"
+	"bytes"
+	"cmp"
 	"context"
 	stderrors "errors"
 	"fmt"
+	"io"
 	"os"
 	"strconv"
 	"strings"
@@ -33,6 +37,7 @@ import (
 	// with runners wired to the real store, publisher and configured limits.
 	"github.com/osvaldoandrade/sous/internal/runtime/python"
 	"github.com/osvaldoandrade/sous/internal/runtime/wasm"
+	"github.com/osvaldoandrade/sous/internal/worker"
 )
 
 // recordTimeout bounds the write that records an invocation whose caller
@@ -41,10 +46,13 @@ const recordTimeout = 10 * time.Second
 
 // Executor runs functions.
 type Executor struct {
-	cfg            config.Config
-	store          persistence.Provider
-	broker         messaging.Provider
-	runner         *runtime.Runner
+	cfg    config.Config
+	store  persistence.Provider
+	broker messaging.Provider
+	runner *runtime.Runner
+	// workers runs each invocation in a process of its own. It is nil when
+	// functions run inside the invoker (cs_invoker_pool.isolation.mode).
+	workers        *worker.Pool
 	logger         *observability.Logger
 	inflight       chan struct{}
 	tenantInflight *tenantInflight
@@ -104,7 +112,35 @@ func New(deps roles.Deps) (*Executor, error) {
 	caps := cfg.CSInvokerPool.Limits
 	e.runner = runtime.NewRunner(functionKV, functionPublisher, caps.MaxResultBytes, caps.MaxErrorBytes, caps.MaxLogBytes)
 	registerRuntimeAdapters(functionKV, functionPublisher, caps.MaxResultBytes, caps.MaxErrorBytes, caps.MaxLogBytes)
+	if cfg.CSInvokerPool.Isolation.Mode == config.IsolationProcess {
+		spare := cfg.CSInvokerPool.Isolation.Spare
+		if spare < 1 {
+			spare = config.DefaultIsolationSpare
+		}
+		keep := config.DefaultIsolationKeep
+		if cfg.CSInvokerPool.Isolation.Keep != nil {
+			keep = *cfg.CSInvokerPool.Isolation.Keep
+		}
+		e.workers, err = worker.New(worker.Config{
+			Spare: spare, Keep: keep, KV: functionKV, CodeQ: functionPublisher,
+			MaxResultBytes: caps.MaxResultBytes, MaxErrorBytes: caps.MaxErrorBytes, MaxLogBytes: caps.MaxLogBytes,
+			Logger:  e.logger,
+			Started: e.metrics.FunctionProcess,
+			Stopped: e.metrics.FunctionStopped,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("cs_invoker_pool.isolation.mode %q: %w", config.IsolationProcess, err)
+		}
+	}
 	return e, nil
+}
+
+// Close ends what the executor keeps running besides its invocations: the
+// spare processes for functions.
+func (e *Executor) Close() {
+	if e.workers != nil {
+		e.workers.Close()
+	}
 }
 
 // Invoke runs one invocation and returns its outcome.
@@ -290,13 +326,20 @@ func (e *Executor) executeAlone(ctx context.Context, req api.InvocationRequest) 
 	if secretErr != nil {
 		return api.InvocationResult{}, false, secretErr
 	}
-	execCtx = runtime.WithEnv(execCtx, envVars)
 	// E6.02: the tenant's egress allowlist. See docs/15-security.md
 	// "Network egress".
-	if matcher := e.loadEgressMatcher(ctx, req.Tenant); matcher != nil {
-		execCtx = runtime.WithEgressMatcher(execCtx, matcher)
+	out, err := e.run(execCtx, bundleBytes, req, versionMeta, envVars, e.loadEgressPolicy(ctx, req.Tenant))
+	if err != nil {
+		return api.InvocationResult{}, false, err
 	}
-	out := e.safeExecute(execCtx, bundleBytes, req)
+	// What the function logged, or failed with, does not give its secrets
+	// away to whoever may read its activations.
+	redactSecrets(&out, envVars)
+	// A process that was ended did not say which runtime it ran. The
+	// bundle does.
+	if out.Runtime == "" {
+		out.Runtime = runtimeOfBundle(bundleBytes)
+	}
 	e.metrics.Invocation(req.Tenant, req.Namespace, req.Ref.Function, req.Trigger.Type, out.Runtime, out.Status, time.Duration(out.DurationMS)*time.Millisecond)
 	if cold {
 		e.metrics.ColdStart(out.Runtime)
@@ -558,20 +601,13 @@ func (e *Executor) resolveSecrets(ctx context.Context, req api.InvocationRequest
 	return out, nil
 }
 
-var denyAllEgress = mustCompileEgress(egress.Policy{DefaultDeny: true})
+// denyAllEgress is the policy of a tenant whose own policy cannot be used.
+func denyAllEgress() *egress.Policy { return &egress.Policy{DefaultDeny: true} }
 
-func mustCompileEgress(p egress.Policy) *egress.Matcher {
-	m, err := egress.Compile(p)
-	if err != nil {
-		panic(err)
-	}
-	return m
-}
-
-// loadEgressMatcher returns the tenant's egress policy, nil when the tenant
+// loadEgressPolicy returns the tenant's egress policy, nil when the tenant
 // has none, and a policy that denies everything when the tenant has one that
 // cannot be read or compiled.
-func (e *Executor) loadEgressMatcher(ctx context.Context, tenant string) *egress.Matcher {
+func (e *Executor) loadEgressPolicy(ctx context.Context, tenant string) *egress.Policy {
 	if e == nil || e.store == nil || strings.TrimSpace(tenant) == "" {
 		return nil
 	}
@@ -584,21 +620,113 @@ func (e *Executor) loadEgressMatcher(ctx context.Context, tenant string) *egress
 		if e.logger != nil {
 			e.logger.Warn(ctx, "egress policy unreadable, denying all egress tenant="+tenant+": "+err.Error())
 		}
-		return denyAllEgress
+		return denyAllEgress()
 	}
-	matcher, err := egress.Compile(egress.Policy{
+	policy := egress.Policy{
 		AllowedHosts: apiPolicy.AllowedHosts,
 		AllowedCIDRs: apiPolicy.AllowedCIDRs,
 		DeniedHosts:  apiPolicy.DeniedHosts,
 		DefaultDeny:  apiPolicy.DefaultDeny,
-	})
-	if err != nil {
+	}
+	if _, err := egress.Compile(policy); err != nil {
 		if e.logger != nil {
 			e.logger.Warn(ctx, "egress policy invalid, denying all egress tenant="+tenant+": "+err.Error())
 		}
-		return denyAllEgress
+		return denyAllEgress()
+	}
+	return &policy
+}
+
+// compileEgress turns a policy into what the runtimes check hosts against.
+// No policy is no matcher.
+func compileEgress(policy *egress.Policy) *egress.Matcher {
+	if policy == nil {
+		return nil
+	}
+	matcher, err := egress.Compile(*policy)
+	if err != nil {
+		matcher, _ = egress.Compile(*denyAllEgress())
 	}
 	return matcher
+}
+
+// run executes the function: in a process of its own, or inside the invoker
+// when the installation is set up so. An error means the function did not
+// run.
+func (e *Executor) run(ctx context.Context, bundleBytes []byte, req api.InvocationRequest, meta api.VersionRecord, env map[string]string, policy *egress.Policy) (runtime.ExecutionOutput, error) {
+	version := meta.Config
+	if e.workers != nil {
+		deadline := time.UnixMilli(req.DeadlineMS)
+		if req.DeadlineMS <= 0 {
+			deadline = e.clock().Add(time.Duration(cmp.Or(version.TimeoutMS, maxTimeoutMS)) * time.Millisecond)
+		}
+		out, err := e.workers.Execute(ctx, worker.Job{
+			// A process runs one version of one function of one tenant,
+			// and nothing else as long as it lives.
+			Function: strings.Join([]string{req.Tenant, req.Namespace, req.Ref.Function, strconv.FormatInt(req.Ref.Version, 10), meta.SHA256}, "\x00"),
+			Bundle:   bundleBytes, Request: req, Env: env, Egress: policy,
+			MemoryMB: version.MemoryMB, Deadline: deadline,
+		})
+		if err != nil {
+			return out, cserrors.Wrap(cserrors.CSInvokerUnavailable, "the invoker could not give the invocation to a process", err)
+		}
+		return out, nil
+	}
+	ctx = runtime.WithEnv(ctx, env)
+	ctx = runtime.WithEgressMatcher(ctx, compileEgress(policy))
+	ctx = runtime.WithLimits(ctx, runtime.Limits{MemoryMB: version.MemoryMB})
+	return e.safeExecute(ctx, bundleBytes, req), nil
+}
+
+// runtimeOfBundle reads the runtime a bundle is for from its manifest, and
+// answers "unknown" for a bundle without one that can be read.
+func runtimeOfBundle(raw []byte) string {
+	reader := tar.NewReader(bytes.NewReader(raw))
+	for {
+		header, err := reader.Next()
+		if err != nil {
+			return "unknown"
+		}
+		if header.Name != "manifest.json" {
+			continue
+		}
+		content, err := io.ReadAll(io.LimitReader(reader, 1<<20))
+		if err != nil {
+			return "unknown"
+		}
+		manifest, err := api.ParseManifest(content)
+		if err != nil {
+			return "unknown"
+		}
+		return api.NormalizeRuntime(manifest.Runtime)
+	}
+}
+
+// maxTimeoutMS is the longest a function may run. A version always has a
+// timeout of its own; this is the deadline of an invocation whose version
+// has none on record.
+const maxTimeoutMS = 900_000
+
+// redactSecrets removes the values of the function's secrets from its log
+// and from its error. A function sees its secrets in the clear and may print
+// them, by mistake or in a stack trace; whoever may read the activation is
+// not for that reason entitled to them. The result of the function is its
+// answer to its caller and is left alone. The runtime that knows the
+// secrets has taken them out already, before it cut anything to its limits;
+// this is the same again on the outcome as the invoker received it.
+func redactSecrets(out *runtime.ExecutionOutput, secrets map[string]string) {
+	if len(secrets) == 0 {
+		return
+	}
+	for i, line := range out.Logs {
+		out.Logs[i] = runtime.Redact(line, secrets)
+	}
+	if out.Error != nil {
+		redacted := *out.Error
+		redacted.Message = runtime.Redact(redacted.Message, secrets)
+		redacted.Stack = runtime.Redact(redacted.Stack, secrets)
+		out.Error = &redacted
+	}
 }
 
 // safeExecute runs the function and turns a panic of the runtime into a

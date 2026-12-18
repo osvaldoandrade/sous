@@ -26,6 +26,7 @@ import (
 	"github.com/osvaldoandrade/sous/internal/plugins/messaging"
 	"github.com/osvaldoandrade/sous/internal/plugins/persistence"
 	"github.com/osvaldoandrade/sous/internal/roles"
+	"github.com/osvaldoandrade/sous/internal/runtime"
 )
 
 type server struct {
@@ -70,6 +71,19 @@ func (s *server) router(authnProvider authz.Provider) http.Handler {
 	})
 
 	return r
+}
+
+// failureCode names the failure of a function for an HTTP client: a function
+// stopped at its deadline or at its memory limit is told apart from one that
+// threw.
+func failureCode(result api.InvocationResult) cserrors.Code {
+	switch {
+	case result.Status == "timeout":
+		return cserrors.CSRuntimeTimeout
+	case result.Error != nil && result.Error.Type == runtime.ErrorTypeMemoryLimit:
+		return cserrors.CSRuntimeMemory
+	}
+	return cserrors.CSRuntimeException
 }
 
 // ownTenantMiddleware refuses callers of other tenants before anything is
@@ -211,7 +225,7 @@ func (s *server) runInvocation(w http.ResponseWriter, r *http.Request, principal
 	}
 	if result.Result == nil {
 		if result.Error != nil {
-			cserrors.WriteHTTP(w, cserrors.New(cserrors.CSRuntimeException, result.Error.Message), requestID(r))
+			cserrors.WriteHTTP(w, cserrors.New(failureCode(result), result.Error.Message), requestID(r))
 			return
 		}
 		cserrors.WriteHTTP(w, cserrors.New(cserrors.CSRuntimeException, "missing function result"), requestID(r))

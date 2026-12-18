@@ -150,6 +150,28 @@ cs_invoker_pool:
     # CS_INVOKER_TENANT_INFLIGHT until a dedicated YAML key is added.
     threads: 32
     max_inflight: 2048
+  # Where the code of functions runs.
+  #   process - in processes of their own (the default). A process runs one
+  #             version of one function of one tenant and nothing else. It
+  #             is held to the function's memory (memoryMb) and processor
+  #             time, and when it breaks or is ended nothing else goes with
+  #             it. Each running function then takes a process: size
+  #             max_inflight to the memory of the machine.
+  #   none    - inside the invoker. Faster by the hand-over to a process
+  #             (see the wiki page Operators-Capacity-and-Limits), and with
+  #             no memory limit for cs-js functions. For installations that
+  #             run only code they trust.
+  # spare is how many fresh processes wait ready for functions that have
+  # none of their own. An invocation that finds none starts one, which
+  # takes a few milliseconds more
+  # (cs_invoker_function_processes_total{start="on_demand"}).
+  # keep is how many processes that ran a function are kept, for a minute,
+  # for its next invocation. With keep: 0 every invocation runs in a
+  # process nothing ran in before, at the cost of starting one each time.
+  isolation:
+    mode: process
+    spare: 4
+    keep: 32
   cache:
     bundles_max: 1000
     bytes_max: 536870912

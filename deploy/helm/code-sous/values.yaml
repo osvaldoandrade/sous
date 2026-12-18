@@ -89,6 +89,15 @@ config: |
     workers:
       threads: 32
       max_inflight: 2048
+    # Every running function has a process of its own, inside the invoker's
+    # container: size the container's memory for max_inflight of them, each
+    # with the memory_mb of its function, plus the spare and kept processes
+    # (see the wiki page Operators-Capacity-and-Limits). mode: none runs
+    # functions inside the invoker instead, without a memory limit for cs-js.
+    isolation:
+      mode: process
+      spare: 4
+      keep: 32
     cache:
       bundles_max: 1000
       bytes_max: 536870912
