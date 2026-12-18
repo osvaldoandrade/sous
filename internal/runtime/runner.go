@@ -48,6 +48,9 @@ type ExecutionOutput struct {
 	Truncated    bool
 	DurationMS   int64
 	ResolvedCode cserrors.Code
+	// Runtime names the runtime that ran the function, once the manifest
+	// was read.
+	Runtime string
 }
 
 func NewRunner(kv KVProvider, codeq CodeQProvider, maxResultBytes, maxErrorBytes, maxLogBytes int) *Runner {
@@ -116,9 +119,14 @@ func (r *Runner) SetAllowPrivateIPCheck(enabled bool) {
 	r.allowPrivateIPCheck = enabled
 }
 
-func (r *Runner) Execute(ctx context.Context, bundleBytes []byte, request api.InvocationRequest) ExecutionOutput {
+// errInvocationCanceled is what interrupts a function whose invocation was
+// canceled. It is a value of its own, so that nothing a function throws can
+// pass for it.
+var errInvocationCanceled = errors.New("invocation canceled")
+
+func (r *Runner) Execute(ctx context.Context, bundleBytes []byte, request api.InvocationRequest) (out ExecutionOutput) {
 	start := time.Now()
-	out := ExecutionOutput{Status: "error"}
+	out = ExecutionOutput{Status: "error"}
 
 	files, err := bundle.ExtractTar(bundleBytes)
 	if err != nil {
@@ -134,6 +142,8 @@ func (r *Runner) Execute(ctx context.Context, bundleBytes []byte, request api.In
 		out.DurationMS = time.Since(start).Milliseconds()
 		return out
 	}
+	// Whichever runtime runs the function, the outcome says which it was.
+	defer func() { out.Runtime = api.NormalizeRuntime(manifest.Runtime) }()
 	// Dispatch on manifest.runtime. The cs-js fast path falls through
 	// unchanged: every byte that follows in this function is the v0.1
 	// behaviour, only reached when the manifest targets cs-js (the
@@ -189,6 +199,11 @@ func (r *Runner) Execute(ctx context.Context, bundleBytes []byte, request api.In
 			status = "timeout"
 			errType = "Timeout"
 		}
+		var interrupted *goja.InterruptedError
+		if errors.As(execErr, &interrupted) && interrupted.Value() == errInvocationCanceled {
+			errType = "Canceled"
+			execErr = errors.New("the invocation was canceled: its caller stopped waiting")
+		}
 		// goja wraps host errors in GoError; the original CS_* code
 		// shows up inside the error message ("CS_IMPORT_NOT_FOUND: ...").
 		// Surface it as ResolvedCode so cs-invoker-pool returns the
@@ -239,6 +254,19 @@ func (r *Runner) Execute(ctx context.Context, bundleBytes []byte, request api.In
 	return out
 }
 
+// TriggerSource is what a function sees, as ctx.trigger.source, of where its
+// invocation came from. Every runtime passes it.
+func TriggerSource(trigger api.Trigger) map[string]any {
+	source := make(map[string]any, len(trigger.Source))
+	for k, v := range trigger.Source {
+		// The retry policy is the platform's business.
+		if k != "retry_policy" {
+			source[k] = v
+		}
+	}
+	return source
+}
+
 // runJS executes the publisher's function.js in a fresh goja isolate.
 // importMap and files come from the bundle and let bare-specifier
 // imports resolve against the frozen deps/ subtree; both are zero
@@ -255,6 +283,13 @@ func (r *Runner) runJS(ctx context.Context, code []byte, manifest api.FunctionMa
 		rt.Interrupt("runtime timeout")
 	})
 	defer timer.Stop()
+	// Whoever waited for this invocation went away: the function stops too.
+	stopOnCancel := context.AfterFunc(ctx, func() {
+		if errors.Is(context.Cause(ctx), context.Canceled) {
+			rt.Interrupt(errInvocationCanceled)
+		}
+	})
+	defer stopOnCancel()
 	defer rt.ClearInterrupt()
 
 	csObj := rt.NewObject()
@@ -317,7 +352,9 @@ func (r *Runner) runJS(ctx context.Context, code []byte, manifest api.FunctionMa
 			"alias":   request.Ref.Alias,
 			"version": request.Ref.Version,
 		},
-		"trigger": map[string]any{"type": request.Trigger.Type},
+		// What started the invocation: for example the schedule and tick, the
+		// topic of a subscription, and "attempt" for work that is retried.
+		"trigger": map[string]any{"type": request.Trigger.Type, "source": TriggerSource(request.Trigger)},
 		"principal": map[string]any{
 			"sub":   request.Principal.Sub,
 			"roles": request.Principal.Roles,

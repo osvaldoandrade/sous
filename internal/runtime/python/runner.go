@@ -367,7 +367,7 @@ func marshalRequest(request api.InvocationRequest) ([]byte, error) {
 				"alias":   request.Ref.Alias,
 				"version": request.Ref.Version,
 			},
-			"trigger": map[string]any{"type": request.Trigger.Type},
+			"trigger": map[string]any{"type": request.Trigger.Type, "source": rt.TriggerSource(request.Trigger)},
 			"principal": map[string]any{
 				"sub":   request.Principal.Sub,
 				"roles": request.Principal.Roles,
