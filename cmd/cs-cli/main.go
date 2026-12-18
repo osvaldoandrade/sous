@@ -76,7 +76,7 @@ func handleAuth(args []string) error {
 		fs.StringVar(&tenant, "tenant", "", "Tenant")
 		fs.StringVar(&token, "token", "", "Bearer token")
 		fs.StringVar(&apiURL, "api-url", "http://localhost:8080", "Control plane URL")
-		if err := fs.Parse(args[1:]); err != nil {
+		if err := fs.Parse(reorderFlags(fs, args[1:])); err != nil {
 			return err
 		}
 		_ = tiktiURL
@@ -220,7 +220,7 @@ func fnCreate(args []string) error {
 	var namespace, runtimeName string
 	fs.StringVar(&namespace, "namespace", "default", "Namespace")
 	fs.StringVar(&runtimeName, "runtime", "cs-js", "Runtime")
-	if err := fs.Parse(args); err != nil {
+	if err := fs.Parse(reorderFlags(fs, args)); err != nil {
 		return err
 	}
 	if fs.NArg() < 1 {
@@ -246,7 +246,7 @@ func fnTest(args []string) error {
 	var eventPath, path string
 	fs.StringVar(&eventPath, "event", "", "Path to event JSON")
 	fs.StringVar(&path, "path", ".", "Bundle path")
-	if err := fs.Parse(args); err != nil {
+	if err := fs.Parse(reorderFlags(fs, args)); err != nil {
 		return err
 	}
 	functionJS, err := os.ReadFile(filepath.Join(path, "function.js"))
@@ -297,7 +297,7 @@ func fnDraftUpload(args []string) error {
 	var namespace, path string
 	fs.StringVar(&namespace, "namespace", "default", "Namespace")
 	fs.StringVar(&path, "path", ".", "Bundle path")
-	if err := fs.Parse(args); err != nil {
+	if err := fs.Parse(reorderFlags(fs, args)); err != nil {
 		return err
 	}
 	if fs.NArg() < 1 {
@@ -342,7 +342,7 @@ func fnPublish(args []string) error {
 	fs.StringVar(&invokeHTTPRoles, "invoke-http-roles", "", "Comma-separated roles allowed for HTTP invoke")
 	fs.StringVar(&invokeScheduleRoles, "invoke-schedule-roles", "", "Comma-separated roles allowed for schedule invoke")
 	fs.StringVar(&invokeCadenceRoles, "invoke-cadence-roles", "", "Comma-separated roles allowed for cadence invoke")
-	if err := fs.Parse(args); err != nil {
+	if err := fs.Parse(reorderFlags(fs, args)); err != nil {
 		return err
 	}
 	if fs.NArg() < 1 || draftID == "" {
@@ -382,7 +382,7 @@ func fnAliasSet(args []string) error {
 	var version int64
 	fs.StringVar(&namespace, "namespace", "default", "Namespace")
 	fs.Int64Var(&version, "version", 0, "Version")
-	if err := fs.Parse(args); err != nil {
+	if err := fs.Parse(reorderFlags(fs, args)); err != nil {
 		return err
 	}
 	if fs.NArg() < 2 || version <= 0 {
@@ -409,7 +409,7 @@ func fnInvoke(args []string) error {
 	fs.StringVar(&namespace, "namespace", "default", "Namespace")
 	fs.StringVar(&eventPath, "event", "", "Path to event JSON")
 	fs.StringVar(&mode, "mode", "sync", "sync|async")
-	if err := fs.Parse(args); err != nil {
+	if err := fs.Parse(reorderFlags(fs, args)); err != nil {
 		return err
 	}
 	if fs.NArg() < 1 {
@@ -459,7 +459,7 @@ func handleHTTP(args []string) error {
 	var method, data string
 	fs.StringVar(&method, "X", http.MethodPost, "HTTP method")
 	fs.StringVar(&data, "d", "", "Body or @file")
-	if err := fs.Parse(args[1:]); err != nil {
+	if err := fs.Parse(reorderFlags(fs, args[1:])); err != nil {
 		return err
 	}
 	if fs.NArg() < 1 {
@@ -517,7 +517,7 @@ func handleSchedule(args []string) error {
 		fs.StringVar(&functionRef, "fn", "", "function@alias|function@version")
 		fs.StringVar(&payloadPath, "payload", "", "Path to JSON payload")
 		fs.IntVar(&every, "every", 30, "Interval in seconds")
-		if err := fs.Parse(args[1:]); err != nil {
+		if err := fs.Parse(reorderFlags(fs, args[1:])); err != nil {
 			return err
 		}
 		if fs.NArg() < 1 || functionRef == "" {
@@ -556,7 +556,7 @@ func handleSchedule(args []string) error {
 		fs := flag.NewFlagSet("schedule delete", flag.ContinueOnError)
 		var namespace string
 		fs.StringVar(&namespace, "namespace", "default", "Namespace")
-		if err := fs.Parse(args[1:]); err != nil {
+		if err := fs.Parse(reorderFlags(fs, args[1:])); err != nil {
 			return err
 		}
 		if fs.NArg() < 1 {
@@ -586,7 +586,7 @@ func handleCadence(args []string) error {
 	fs.StringVar(&tasklist, "tasklist", "", "Cadence tasklist")
 	fs.StringVar(&workerID, "worker-id", "", "Worker ID")
 	fs.StringVar(&activity, "activity", "", "ActivityType=function@alias")
-	if err := fs.Parse(args[2:]); err != nil {
+	if err := fs.Parse(reorderFlags(fs, args[2:])); err != nil {
 		return err
 	}
 	if fs.NArg() < 1 || domain == "" || tasklist == "" || workerID == "" || activity == "" {

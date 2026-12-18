@@ -65,7 +65,7 @@ func handleDoctor(args []string) error {
 	fs.StringVar(&apiURL, "api-url", "", "Override the control-plane URL (defaults to auth config)")
 	fs.BoolVar(&jsonOut, "json", false, "Emit results as JSON")
 	fs.IntVar(&timeoutMS, "timeout-ms", 2000, "HTTP probe timeout in milliseconds")
-	if err := fs.Parse(args); err != nil {
+	if err := fs.Parse(reorderFlags(fs, args)); err != nil {
 		return err
 	}
 	opts := doctorOptions{
