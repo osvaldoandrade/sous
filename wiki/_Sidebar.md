@@ -26,6 +26,7 @@
 - [Packages](Managing-Functions-Packages)
 - [Versioning and Aliases](Managing-Functions-Versioning-and-Aliases)
 - [Signing and SBOM](Managing-Functions-Signing-and-SBOM)
+- [Retries](Managing-Functions-Retries)
 
 ## Event Sources
 - [HTTP](Event-Sources-HTTP)

@@ -1,8 +1,8 @@
 # Creating Functions: Python
 
-The `cs-python` runtime is the Python execution adapter for Sous. It exists so an agent that prefers Python — for its richer standard library, its data-handling idioms, or its enormous corpus of third-party packages — can author a function with the same canonical manifest, the same capability contract, and the same wire response shape that [Runtime cs-js](Runtime-cs-js) describes. The runtime contract is identical at the seams: a function is a bundle of UTF-8 source plus `manifest.json`, the invoker loads the bundle from CefasDB, executes it under a wall-time deadline, and returns a `FunctionResponse`-shaped result to the caller. Only the implementation body is different.
+The `cs-python` runtime is the Python execution adapter for Sous. It exists so an agent that prefers Python — for its richer standard library, its data-handling idioms, or its enormous corpus of third-party packages — can author a function with the same canonical manifest, the same capability contract, and the same wire response shape that [Runtime cs-js](Creating-Functions-JavaScript) describes. The runtime contract is identical at the seams: a function is a bundle of UTF-8 source plus `manifest.json`, the invoker takes the bundle from its cache or loads it from CefasDB, executes it under a wall-time deadline, and returns a `FunctionResponse`-shaped result to the caller. Only the implementation body is different.
 
-In v0.1 the adapter is implemented as a **subprocess MVP**. For every activation, cs-invoker-pool spawns a fresh `python3` child process, hands it the request payload as a JSON document on standard input, reads the response back as a JSON document on standard output, and captures stderr line-by-line as activation logs. When the wall-time deadline fires, the runner cancels its `context.Context` and `exec.CommandContext` sends SIGKILL to the child. The runner body lives in `internal/runtime/python/runner.go` and the bootstrap that installs the audit hook lives in `internal/runtime/python/host.go`. This subprocess design (rather than embedding CPython through cgo or shipping a WASI build of CPython) offers strong OS-level isolation, predictable resource accounting, and easy upgrade of the Python interpreter — at the cost of a higher cold start than the cs-js goja isolate.
+In v0.1 the adapter is implemented as a **subprocess MVP**. For every activation, the invoker (the `invoker` role of `cs-server`) spawns a fresh `python3` child process, hands it the request payload as a JSON document on standard input, reads the response back as a JSON document on standard output, and captures stderr line-by-line as activation logs. When the wall-time deadline fires, the runner cancels its `context.Context` and `exec.CommandContext` sends SIGKILL to the child. The runner body lives in `internal/runtime/python/runner.go` and the bootstrap that installs the audit hook lives in `internal/runtime/python/host.go`. This subprocess design (rather than embedding CPython through cgo or shipping a WASI build of CPython) offers strong OS-level isolation, predictable resource accounting, and easy upgrade of the Python interpreter — at the cost of a higher cold start than the cs-js goja isolate.
 
 A future adapter will embed CPython directly so the platform can keep a warm pool of pre-initialised interpreters, replace the stdout pipe with an in-process host bridge, and move capability checks behind an FFI boundary that user code cannot inspect or rebind. The migration path is intentionally narrow: the manifest contract, the registry wiring, the wire payload, and every test fixture stay the same; only the implementation of `internal/runtime/python.Runner.Execute` is replaced. The remainder of this page documents the subprocess adapter exactly as it ships today, and flags the deferred features so an agent writing Python today understands what works in v0.1 and what is staged for the embedded follow-up.
 
@@ -12,7 +12,7 @@ The high-level activation flow looks like this:
 sequenceDiagram
     autonumber
     participant Caller as Caller / HTTP-Invoke
-    participant Pool as cs-invoker-pool
+    participant Pool as invoker
     participant Runner as python.Runner
     participant Py as python3 child
     participant FS as scratch tempdir
@@ -32,7 +32,7 @@ sequenceDiagram
     Runner->>FS: RemoveAll(scratch)
 ```
 
-The diagram is the activation lifecycle as a single picture: a request arrives at cs-invoker-pool, the pool dispatches into the cs-python `Runner`, the runner allocates a scratch dir and spawns the subprocess, the subprocess installs the audit hook and runs `function.py`, stdout and stderr come back over pipes, and the scratch dir is removed on the way out. Every step beyond "spawn python3" is local to the runner — there is no daemon or RPC channel involved.
+The diagram is the activation lifecycle as a single picture: a request arrives at the invoker, the invoker dispatches into the cs-python `Runner`, the runner allocates a scratch dir and spawns the subprocess, the subprocess installs the audit hook and runs `function.py`, stdout and stderr come back over pipes, and the scratch dir is removed on the way out. Every step beyond "spawn python3" is local to the runner — there is no daemon or RPC channel involved.
 
 ## Handler contract
 
@@ -102,10 +102,12 @@ The `ctx` object the Python child receives is a JSON dictionary produced by `mar
   "namespace":     "payments",
   "function":      "reconcile",
   "ref":           { "alias": "prod", "version": 17 },
-  "trigger":       { "type": "http" },
+  "trigger":       { "type": "http", "source": { "path": "/v1/web/t_abc123/payments/reconcile/prod", "traceparent": "" } },
   "principal":     { "sub": "user:123", "roles": ["role:app"] }
 }
 ```
+
+`trigger.type` is one of `http`, `api`, `schedule`, `subscription` or `cadence`. `trigger.source` is an object that says where the invocation came from; every runtime passes the same one. For example, a scheduled invocation carries `schedule_name` and `tick_id`, a message of a subscription carries `binding`, `topic`, `envelope_id` and `delivery`, and queued work that may be retried carries `attempt` (and `retry_of` from the second attempt on). The keys per trigger are listed in [Creating Functions: JavaScript](Creating-Functions-JavaScript#the-ctx-object).
 
 Beyond those identity fields, the v0.1 ctx exposes a single side-effect helper: `cs_log(level, message)`. The audit bootstrap in `internal/runtime/python/host.go` installs this helper into `builtins` so user code can call `cs_log("info", "starting up")` without an explicit import. Internally `cs_log` writes a structured `[level] message` line to stderr; the Go side captures every stderr line as a log entry on `ExecutionOutput.Logs`. Plain `print(..., file=sys.stderr)` and direct `sys.stderr.write(...)` work the same way — the runtime makes no distinction between log lines emitted through the helper and log lines written directly.
 
@@ -125,7 +127,7 @@ The full wire format on the wire is:
     "namespace":     "payments",
     "function":      "reconcile",
     "ref":           { "alias": "prod", "version": 17 },
-    "trigger":       { "type": "http" },
+    "trigger":       { "type": "http", "source": { "path": "...", "traceparent": "" } },
     "principal":     { "sub": "user:123", "roles": ["role:app"] }
   }
 }
@@ -141,11 +143,11 @@ tenant  = ctx["tenant"]
 ddl_ms  = ctx["deadline_ms"]
 ```
 
-The `ctx["deadline_ms"]` field is a Unix-millis absolute timestamp computed by the invoker before the child starts; it is the same value `context.WithTimeout` was given on the Go side, so a Python handler that wants to budget its remaining time can compute `remaining_ms = ctx["deadline_ms"] - int(time.time() * 1000)` and use it to cap its own internal timeouts.
+The `ctx["deadline_ms"]` field is a Unix-millis absolute timestamp set before the child starts: by the role that took the call when a caller waits for the answer, by the invoker when the work came from a queue. It is the deadline `context.WithTimeout` was given on the Go side, so a Python handler that wants to budget its remaining time can compute `remaining_ms = ctx["deadline_ms"] - int(time.time() * 1000)` and use it to cap its own internal timeouts.
 
 ## Manifest extensions
 
-The Python runtime is selected by the `runtime` field in `manifest.json`. The shared manifest schema lives at `spec/cs.function.script.v1.json`; the `runtime` field is an enum, and cs-invoker-pool's registry recognises `cs-python` because `internal/runtime/python/register.go` calls `rt.DefaultRegistry.Register(NewRunner(...))` from a package `init()`. A minimal cs-python manifest looks like this:
+The Python runtime is selected by the `runtime` field in `manifest.json`. The shared manifest schema lives at `spec/cs.function.script.v1.json`; the `runtime` field is an enum, and the invoker's registry recognises `cs-python` because `internal/runtime/python/register.go` calls `rt.DefaultRegistry.Register(NewRunner(...))` from a package `init()`. A minimal cs-python manifest looks like this:
 
 ```json
 {
@@ -164,7 +166,7 @@ The Python runtime is selected by the `runtime` field in `manifest.json`. The sh
 
 The `entry` field must be `function.py` exactly; the adapter looks for that filename in the extracted bundle and returns `BundleError: bundle missing function.py` if it is absent. The `handler` field is `"default"` for parity with cs-js; it is recorded in the manifest for forward compatibility with the embedded adapter (which will use it to pick the dispatch symbol) but is not consulted at execution time in v0.1.
 
-The `limits` block carries the same three fields as every other runtime — `timeoutMs`, `memoryMb`, `maxConcurrency`. The Python adapter enforces `timeoutMs` directly through `context.WithTimeout`; `memoryMb` is not yet applied as a per-activation `RLIMIT_AS` cap in v0.1 (it inherits the invoker-pool's cgroup limit instead), and `maxConcurrency` is enforced at the scheduler layer the same way it is for cs-js. See [Capacity and Limits](Capacity-and-Limits) for the full table.
+The `limits` block carries the same three fields as every other runtime — `timeoutMs`, `memoryMb`, `maxConcurrency`. The Python adapter enforces `timeoutMs` directly through `context.WithTimeout`; `memoryMb` is not yet applied as a per-activation `RLIMIT_AS` cap in v0.1 (it inherits the cgroup limit of the invoker's process instead), and `maxConcurrency` is enforced by the invoker the same way it is for cs-js: invocations beyond the limit wait in line. See [Capacity and Limits](Operators-Capacity-and-Limits) for the full table.
 
 The `capabilities` block is recorded in the manifest and validated at publish time, but in v0.1 the gates it documents are **not** enforced by the cs-python adapter — there is no in-process host bridge yet to consult them. Setting `capabilities.kv.prefixes = ["recon:"]` declares the intended access policy for the function, but in v0.1 the function has no `cs.kv.get` to call in the first place. The capability block is preserved across the runtime swap so that publishing a manifest today with the correct capability shape means the same bundle continues to work, with stronger enforcement, once the embedded adapter ships. See [Concepts Capabilities and Isolation](Concepts-Capabilities-and-Isolation).
 
@@ -177,8 +179,8 @@ A side-by-side comparison of manifest fields between cs-js and cs-python clarifi
 | `entry` | `"function.js"` | `"function.py"` | Filename pinned per runtime. |
 | `handler` | `"default"` | `"default"` | Reserved; not consulted in v0.1 cs-python. |
 | `limits.timeoutMs` | enforced | enforced | Same enforcement (SIGKILL on deadline). |
-| `limits.memoryMb` | enforced (isolate) | inherited (cgroup) | Per-activation `RLIMIT_AS` lands with embedded adapter. |
-| `limits.maxConcurrency` | enforced | enforced | Scheduler-layer semaphore, runtime-independent. |
+| `limits.memoryMb` | declared, not enforced | inherited (cgroup) | Per-activation `RLIMIT_AS` lands with embedded adapter. |
+| `limits.maxConcurrency` | enforced | enforced | A semaphore in the invoker, runtime-independent. |
 | `capabilities.kv` | enforced in-process | declared, not enforced | Gate lands with embedded adapter. |
 | `capabilities.codeq` | enforced in-process | declared, not enforced | Gate lands with embedded adapter. |
 | `capabilities.http` | enforced in-process | declared, not enforced | Audit hook denies raw sockets; HTTPS via stdlib `urllib` is allowed but ungated. |
@@ -191,9 +193,11 @@ Every activation gets its own `python3` process and its own temporary directory.
 
 The subprocess is spawned with the `-I` and `-S` interpreter flags. `-I` turns on "isolated mode," which tells CPython to ignore every `PYTHON*` environment variable and to skip the user site-packages directory; `-S` suppresses the implicit `import site`, which would otherwise pull in arbitrary path hooks from the system's `sitecustomize.py`. Together these flags ensure that the child only loads modules from the bundle's scratch dir and from CPython's frozen standard library — operator-installed site-packages are invisible to the child even if `python3` was installed with a noisy site config.
 
-The process environment is scrubbed. The `childEnv` helper in `internal/runtime/python/runner.go` builds an explicit whitelist: `PATH` (so the dynamic linker can resolve libpython and libc), `TMPDIR` (pointed at the activation scratch dir so the child's own temp files do not leak), `LANG=C.UTF-8`, `LC_ALL=C.UTF-8` (deterministic text encoding), `PYTHONDONTWRITEBYTECODE=1` (no `.pyc` writes — there is nowhere to persist them anyway), `PYTHONUNBUFFERED=1` (so stderr log lines arrive in real time and a SIGKILL does not lose the last few prints), and `CS_RUNTIME=cs-python` (a sentinel so user code can introspect which runtime it is executing under, mirroring `globalThis.cs.runtime` in cs-js). Nothing else is forwarded: the invoker-pool's secret env from E6.01 is **never** exposed via process env in v0.1, because surfacing the operator's secret map through `os.environ` would defeat the point of having a secret store at all.
+The process environment is scrubbed. The `childEnv` helper in `internal/runtime/python/runner.go` builds an explicit whitelist: `PATH` (so the dynamic linker can resolve libpython and libc), `TMPDIR` (pointed at the activation scratch dir so the child's own temp files do not leak), `LANG=C.UTF-8`, `LC_ALL=C.UTF-8` (deterministic text encoding), `PYTHONDONTWRITEBYTECODE=1` (no `.pyc` writes — there is nowhere to persist them anyway), `PYTHONUNBUFFERED=1` (so stderr log lines arrive in real time and a SIGKILL does not lose the last few prints), and `CS_RUNTIME=cs-python` (a sentinel so user code can introspect which runtime it is executing under, mirroring `globalThis.cs.runtime` in cs-js). Nothing else is forwarded: the invoker's secret env from E6.01 is **never** exposed via process env in v0.1, because surfacing the operator's secret map through `os.environ` would defeat the point of having a secret store at all.
 
-Wall-time enforcement uses Go's `context.WithTimeout`. The runner computes the deadline from `request.DeadlineMS` (or falls back to `manifest.Limits.TimeoutMS` if no deadline is set), wraps the parent context in `context.WithTimeout`, and hands the wrapped context to `exec.CommandContext`. When the deadline fires, the context is cancelled, and `exec.CommandContext` sends SIGKILL to the child. The runner detects this branch by checking `errors.Is(runCtx.Err(), context.DeadlineExceeded)` and returns `Status: "timeout"` with `ResolvedCode: CS_RUNTIME_TIMEOUT`. SIGKILL is unblockable — a runaway `time.sleep(5)` or a `while True: pass` loop dies immediately rather than waiting on a cooperative signal. Memory is bounded by the invoker-pool's cgroup limit; per-activation `RLIMIT_AS` is staged for the embedded adapter.
+Wall-time enforcement uses Go's `context.WithTimeout`. The runner computes the deadline from `request.DeadlineMS` (or falls back to `manifest.Limits.TimeoutMS` if no deadline is set), wraps the parent context in `context.WithTimeout`, and hands the wrapped context to `exec.CommandContext`. When the deadline fires, the context is cancelled, and `exec.CommandContext` sends SIGKILL to the child. The runner detects this branch by checking `errors.Is(runCtx.Err(), context.DeadlineExceeded)` and returns `Status: "timeout"` with `ResolvedCode: CS_RUNTIME_TIMEOUT`. SIGKILL is unblockable — a runaway `time.sleep(5)` or a `while True: pass` loop dies immediately rather than waiting on a cooperative signal. Memory is bounded by the cgroup limit of the invoker's process; per-activation `RLIMIT_AS` is staged for the embedded adapter.
+
+The same mechanism stops a function whose caller went away. When the client of a synchronous invocation disconnects, the parent context is cancelled and `exec.CommandContext` kills the child at once, without waiting for the deadline. Because the context did not reach its deadline, the runner does not report a timeout: the activation is recorded as an ordinary failure, `Status: "error"` with `Error.Type: "Exception"`. The error type `Canceled` that cs-js records for this case is not produced by the cs-python adapter. A request to the HTTP gateway that carries an `Idempotency-Key` is the exception: it runs to its end even when its client disconnects.
 
 The `TestRunnerTimeoutEnforced` test in `internal/runtime/python/runner_test.go` pins the wall-time behaviour: a handler that sleeps 5 seconds under a 250 ms manifest budget returns `Status: "timeout"` with `ResolvedCode: CS_RUNTIME_TIMEOUT`, and the total wall clock for the call sits well under three seconds — long before the sleep would naturally complete. Operators reading activation records should treat a `"timeout"` status as the platform working exactly as documented: a budget was set, the budget elapsed, the kernel killed the process, and the operator sees a clean record with no resource leak.
 
@@ -205,14 +209,15 @@ Failures surface on `ExecutionOutput.Error` with a typed message and on `Executi
 
 - A successful activation that emits a parseable `FunctionResponse` produces `Status: "success"`, `Error: nil`, `ResolvedCode: ""`.
 - A wall-time deadline produces `Status: "timeout"`, `Error.Type: "Timeout"`, `ResolvedCode: CS_RUNTIME_TIMEOUT`.
+- A caller that stopped waiting kills the child before the deadline and falls into the non-zero-exit branch below: `Status: "error"`, `Error.Type: "Exception"`.
 - A non-zero exit (any unhandled Python exception, including `SystemExit(non-zero)` and an OOM kill bubbled through the cgroup) produces `Status: "error"`, `Error.Type: "Exception"`, `ResolvedCode: CS_RUNTIME_EXCEPTION`. The `Error.Message` is the **tail** of stderr, capped at `maxErrorBytes` (default 64 KiB). For an unhandled exception the tail contains the Python traceback, so operators see the file, line, and exception class without having to fetch the full activation log separately.
-- An audit-hook denial produces `Status: "error"`, `Error.Type: "CapabilityDenied"`, `ResolvedCode: CS_RUNTIME_CAPABILITY_DENIED`. The classifier looks for the substring `CS_RUNTIME_CAPABILITY_DENIED` in the stderr tail (the audit hook raises a `PermissionError` carrying that marker), so the same code surfaces uniformly across runtimes — see [Error Model](Error-Model).
+- An audit-hook denial produces `Status: "error"`, `Error.Type: "CapabilityDenied"`, `ResolvedCode: CS_RUNTIME_CAPABILITY_DENIED`. The classifier looks for the substring `CS_RUNTIME_CAPABILITY_DENIED` in the stderr tail (the audit hook raises a `PermissionError` carrying that marker), so the same code surfaces uniformly across runtimes — see [Error Codes](Reference-Error-Codes).
 - A missing `python3` binary on the host produces `Status: "error"`, `Error.Type: "RuntimeUnavailable"`, `ResolvedCode: CS_RUNTIME_EXCEPTION`. The runner checks `exec.LookPath(python3)` before spawning anything, so the failure is fast and the operator gets a clear "python3 not on PATH" message rather than a cryptic exec error.
 - A bundle that does not contain `function.py` produces `Status: "error"`, `Error.Type: "BundleError"`, `ResolvedCode: CS_VALIDATION_MANIFEST`. A bundle with a malformed `manifest.json` produces the same `ResolvedCode` with `Error.Type: "ManifestError"`.
 - Stdout that is not a JSON `FunctionResponse` and not even a bare JSON value produces `Status: "error"`, `Error.Type: "ResponseDecodeError"`, `ResolvedCode: CS_RUNTIME_EXCEPTION`. This is the branch the operator sees when the child crashed before printing anything coherent — for example, a `SyntaxError` at import time.
 - Stdout that decodes but fails `api.ValidateResultShape` (negative status code, non-string body, etc.) produces `Status: "error"`, `Error.Type: "ValidationError"`, `ResolvedCode: CS_RUNTIME_EXCEPTION`.
 
-Truncation is independent of error classification. When stdout exceeds `maxResultBytes` (default 256 KiB) or stderr exceeds `maxLogBytes` (default 1 MiB), the runner sets `ExecutionOutput.Truncated = true` and the invoker stamps `X-CS-Truncated: true` on the response. Logs longer than the cap are dropped at the tail; the activation still completes successfully. The result-body cap is re-checked after JSON marshalling, so a payload that fits within the stdout cap but balloons in the canonical encoding still flips the truncation flag.
+Truncation is independent of error classification. When stdout exceeds `maxResultBytes` (default 256 KiB) or stderr exceeds `maxLogBytes` (default 1 MiB), the runner sets `ExecutionOutput.Truncated = true` and the invoker stamps `X-CS-Truncated: response` on the result's headers. Logs longer than the cap are dropped at the tail; the activation still completes successfully. The result-body cap is re-checked after JSON marshalling, so a payload that fits within the stdout cap but balloons in the canonical encoding still flips the truncation flag.
 
 The full error table for cs-python in v0.1 is:
 
@@ -220,6 +225,7 @@ The full error table for cs-python in v0.1 is:
 | --- | --- | --- | --- |
 | Successful response | `success` | (none) | `""` |
 | Wall-time deadline fired | `timeout` | `Timeout` | `CS_RUNTIME_TIMEOUT` |
+| Caller stopped waiting | `error` | `Exception` | `CS_RUNTIME_EXCEPTION` |
 | `python3` not on PATH | `error` | `RuntimeUnavailable` | `CS_RUNTIME_EXCEPTION` |
 | Bundle missing `function.py` | `error` | `BundleError` | `CS_VALIDATION_MANIFEST` |
 | Manifest malformed | `error` | `ManifestError` | `CS_VALIDATION_MANIFEST` |
@@ -233,23 +239,23 @@ The classifier in `Execute` is intentionally narrow — it picks `CapabilityDeni
 
 ## Performance characteristics
 
-The dominant cost of a cs-python activation is the CPython interpreter cold start. Every invocation forks a new `python3` process, the kernel loads `libpython3.so`, CPython runs its startup sequence (parser init, builtins, codec registry), and only then does the bootstrap install the audit hook and `exec()` the user bundle. On a modern Linux host with a warm page cache, this is typically tens of milliseconds; on a cold node or under memory pressure it can climb to hundreds of milliseconds. There is **no warm pool** in v0.1: the runner never reuses a child across activations, and there is no shared scratch dir or daemon process to amortise the cost. The runtime is intentionally simple in this release so the implementation surface stays small while the rest of the platform stabilises.
+The dominant cost of a cs-python activation is the CPython interpreter cold start. Every invocation forks a new `python3` process, the kernel loads `libpython3.so`, CPython runs its startup sequence (parser init, builtins, codec registry), and only then does the bootstrap install the audit hook and `exec()` the user bundle. It is paid by every activation, and it is larger on a cold node or under memory pressure. There is **no warm pool** in v0.1: the runner never reuses a child across activations, and there is no shared scratch dir or daemon process to amortise the cost. The runtime is intentionally simple in this release so the implementation surface stays small while the rest of the platform stabilises.
 
-Steady-state throughput, by contrast, is excellent. Once the interpreter is up, CPython itself is fast, every activation is OS-process-isolated, and the kernel handles fanout naturally — N concurrent activations are N independent processes that the scheduler distributes across cores without any GIL contention between them. For workloads where each activation does a meaningful amount of work (an HTTP call out, a JSON parse plus a transform, a few KV reads), the per-activation overhead disappears into the noise.
+Steady-state throughput, by contrast, is excellent. Once the interpreter is up, CPython itself is fast, every activation is OS-process-isolated, and the kernel handles fanout naturally — N concurrent activations are N independent processes that the operating system distributes across cores without any GIL contention between them. For workloads where each activation does a meaningful amount of work (an HTTP call out, a JSON parse plus a transform, a few KV reads), the per-activation overhead disappears into the noise.
 
 When choosing between runtimes for a new function, the rule of thumb is:
 
 - **cs-js** when the function is small, latency-sensitive, and can be expressed in JavaScript. The goja isolate has the lowest cold start of the three runtimes, the richest in-process host surface (`cs.kv`, `cs.codeq`, `cs.http`), and the strongest in-process capability enforcement.
 - **cs-python** when the function relies on Python idioms or libraries that have no JavaScript equivalent — pandas-style data shaping, scientific code, or porting an existing Python codebase verbatim. Cold start is higher than cs-js and the in-process host surface is smaller in v0.1, but ergonomic fit can outweigh both costs for data-heavy or analytical workloads.
-- **cs-wasm** when the function is performance-critical, the publisher controls the toolchain, or the supply chain matters enough to want a deterministic, sandboxed binary. Cold start sits between cs-js and cs-python (wazero compiles the module on first use, then caches), the capability surface is the same as cs-js, and the wasm sandbox is the strongest isolation of the three. See [Runtime cs-js](Runtime-cs-js) and the cs-wasm page for the comparable contracts.
+- **cs-wasm** when the function is performance-critical, the publisher controls the toolchain, or the supply chain matters enough to want a deterministic, sandboxed binary. The capability surface is the same as cs-js, and the wasm sandbox is the strongest isolation of the three. See [Runtime cs-js](Creating-Functions-JavaScript) and the cs-wasm page for the comparable contracts.
 
 The decision is not binary: a workload that starts in cs-python because the publisher needed a particular library can migrate to cs-js once the library dependency is gone, without changing the manifest's `capabilities`, `limits`, or trigger configuration. Likewise, a workload that prototypes in cs-js can move to cs-wasm when the publisher is ready to commit to a toolchain. The runtime is one field on the manifest; everything else — naming, versioning, alias promotion, capability declaration, trigger binding — is runtime-independent. This is by design: the platform exists so that the choice of language is not also a choice of operational model.
 
-A second consideration is **observability parity**. The activation record shape is the same across runtimes: `Status`, `Result`, `Error`, `Logs`, `DurationMS`, `Truncated`. The same dashboards, alerting rules, and trace correlation IDs work for a cs-python activation as for a cs-js or cs-wasm activation. Operators do not need a separate "Python pipeline" — the runtime is invisible at the [Observability](Observability) layer.
+A second consideration is **observability parity**. The activation record shape is the same across runtimes: `Status`, `Result`, `Error`, `Logs`, `DurationMS`, `Truncated`. The same dashboards, alerting rules, and trace correlation IDs work for a cs-python activation as for a cs-js or cs-wasm activation. Operators do not need a separate "Python pipeline" — the runtime is invisible at the [Observability](Operators-Observability) layer.
 
 ## Python version and dependencies
 
-The cs-python adapter does not pin a specific Python minor version. It resolves `python3` from the invoker host's `PATH` at every invocation via `exec.LookPath`, which gives the operator the option to swap the binary on a running pod without restarting cs-invoker-pool. In practice the runtime requires CPython 3.8 or newer: the audit hook relies on `sys.addaudithook`, which landed in 3.8, and the bootstrap source in `internal/runtime/python/host.go` uses 3.x-only syntax (set literals with frozenset, f-strings would also work if the bootstrap chose to use them). Operators deploying cs-invoker-pool should treat `python3` on the container image the same way they treat any other runtime dependency: pin it, audit it, and rebuild when the upstream interpreter ships a security release.
+The cs-python adapter does not pin a specific Python minor version. It resolves `python3` from the invoker host's `PATH` at every invocation via `exec.LookPath`, which gives the operator the option to swap the binary on a running pod without restarting the invoker. In practice the runtime requires CPython 3.8 or newer: the audit hook relies on `sys.addaudithook`, which landed in 3.8, and the bootstrap source in `internal/runtime/python/host.go` uses 3.x-only syntax (set literals with frozenset, f-strings would also work if the bootstrap chose to use them). Operators deploying the invoker should treat `python3` on the container image the same way they treat any other runtime dependency: pin it, audit it, and rebuild when the upstream interpreter ships a security release.
 
 Third-party dependencies in v0.1 are stdlib-only by default. The `-I -S` flags scrub `PYTHONPATH` and skip the user site-packages, so a `pip install requests` on the host **does not** make `requests` importable inside the activation. If the function needs more than the standard library, the publisher must vendor the dependency into the bundle: `function.py` plus any pure-Python modules it imports, all shipped under the canonical tar at publish time. The control plane treats the bundle as opaque bytes; whatever Python imports the bundle resolves come exclusively from the extracted scratch dir, plus CPython's frozen stdlib.
 
@@ -293,9 +299,9 @@ In v0.1 the cs-python adapter enforces a **best-effort denylist** through a `sys
 - Dynamic native loading: `ctypes.dlopen`, `ctypes.LoadLibrary`, `ctypes.cdll.LoadLibrary`.
 - Arbitrary memory access: `ctypes.addressof`.
 
-A denial maps to `ResolvedCode: CS_RUNTIME_CAPABILITY_DENIED` so the error code is the same shape policy violations take in cs-js. The hook is **defence in depth, not a hermetic sandbox** — the package doc on `runner.go` is explicit: a determined adversary inside the Python interpreter can usually defeat an in-process audit hook through native-module loading or by rebinding `sys.audit`. Operators who need stronger isolation in v0.1 should run cs-invoker-pool under a seccomp profile that denies the same syscalls the audit hook denies in-process, pin the `python3` binary path so a writable shadow cannot replace it, and consider per-activation containers (gVisor, Firecracker, or a similar boundary) for high-risk tenants. The full capability model — `cs.kv.*` prefix and op enforcement, `cs.codeq.publish` topic enforcement, `cs.http.fetch` host allowlist with private-IP block — ships with the embedded-CPython adapter, where capability checks happen on the Go side of an FFI boundary that user code cannot inspect or rebind. See [Security](Security) for the platform threat model.
+A denial maps to `ResolvedCode: CS_RUNTIME_CAPABILITY_DENIED` so the error code is the same shape policy violations take in cs-js. The hook is **defence in depth, not a hermetic sandbox** — the package doc on `runner.go` is explicit: a determined adversary inside the Python interpreter can usually defeat an in-process audit hook through native-module loading or by rebinding `sys.audit`. Operators who need stronger isolation in v0.1 should run the invoker under a seccomp profile that denies the same syscalls the audit hook denies in-process, pin the `python3` binary path so a writable shadow cannot replace it, and consider per-activation containers (gVisor, Firecracker, or a similar boundary) for high-risk tenants. The full capability model — `cs.kv.*` prefix and op enforcement, `cs.codeq.publish` topic enforcement, `cs.http.fetch` host allowlist with private-IP block — ships with the embedded-CPython adapter, where capability checks happen on the Go side of an FFI boundary that user code cannot inspect or rebind. See [Security](Operators-Security) for the platform threat model.
 
-The boundary between "denied by audit hook" and "permitted but ungated" matters in practice. Raw `socket.socket` calls are denied; `urllib.request.urlopen("https://api.example.com/...")` is permitted because `urllib` does its own socket bookkeeping internally that does not pass through the audit hook on a path that would trip the gate. This is **not** the same as enforcing `capabilities.http.allowHosts`: in v0.1 the cs-python adapter permits any HTTPS call that goes through `urllib`. Operators who need the allowlist enforced before the embedded adapter lands should layer a network policy at the cs-invoker-pool node (Kubernetes NetworkPolicy, host firewall, or per-tenant egress proxy) to constrain reachable hosts. The manifest's `capabilities.http.allowHosts` documents the intended policy and will become a hard gate when the embedded adapter ships; until then it is advisory.
+The boundary between "denied by audit hook" and "permitted but ungated" matters in practice. Raw `socket.socket` calls are denied; `urllib.request.urlopen("https://api.example.com/...")` is permitted because `urllib` does its own socket bookkeeping internally that does not pass through the audit hook on a path that would trip the gate. This is **not** the same as enforcing `capabilities.http.allowHosts`: in v0.1 the cs-python adapter permits any HTTPS call that goes through `urllib`. Operators who need the allowlist enforced before the embedded adapter lands should layer a network policy at the invoker's node (Kubernetes NetworkPolicy, host firewall, or per-tenant egress proxy) to constrain reachable hosts. The manifest's `capabilities.http.allowHosts` documents the intended policy and will become a hard gate when the embedded adapter ships; until then it is advisory.
 
 A short audit-hook walkthrough makes the gate easier to reason about:
 
@@ -466,7 +472,7 @@ The cs-python adapter ships intentionally narrow in v0.1. The known limitations 
 - **In-process capability gates.** The `sys.addaudithook` denylist in `internal/runtime/python/host.go` is best-effort. The embedded adapter replaces it with FFI-boundary enforcement where capability decisions live on the Go side and the guest cannot inspect or rebind them.
 - **No `cs.*` host surface in Python.** The cs-js host APIs (`cs.kv`, `cs.codeq`, `cs.http`, `cs.env`) are not exposed to Python activations in v0.1. Functions that need persistent state should stage it through an external service; functions that need codeQ publish should pick cs-js for now. The embedded adapter wires Python helpers to the same provider interfaces cs-js already uses, behind the same allowlists.
 - **No native extensions.** Pure-Python wheels can be vendored into the bundle; C extensions and any `.so`-loading dependency are denied by the audit hook and would not survive the activation-scoped scratch dir anyway. The embedded adapter will revisit per-tenant venvs and cached extension loading.
-- **No per-activation memory cap.** `RLIMIT_AS` is not applied per activation in v0.1; memory is bounded by the invoker-pool's cgroup. Per-activation OOM accounting ships with the embedded adapter.
+- **No per-activation memory cap.** `RLIMIT_AS` is not applied per activation in v0.1; memory is bounded by the cgroup of the invoker's process. Per-activation OOM accounting ships with the embedded adapter.
 - **No workflow handlers.** Python is **not** a supported runtime for workflow / DecisionTask handlers in v0.1; the workflow scheduler (E8.01, see commit `c068027`) routes only to cs-js workers today. Workflow support across runtimes is staged but not committed for the cs-python embedded follow-up — the workflow contract requires a different host surface (activity scheduling, history replay) that is independent of the script-runtime work tracked here.
 - **No warm pool.** Every activation is a fresh process, full stop. Pooling waits for the embedded adapter.
 
@@ -478,35 +484,26 @@ The follow-up sequence is staged so that each step is independently shippable:
 2. **In-process host bridge.** Replace the stdout pipe with a Go-side bridge object the embedded interpreter calls into. The bridge enforces capability gates on the Go side; the Python guest sees only the helper surface.
 3. **`cs.kv` and `cs.codeq` helpers.** Bind the bridge methods into a `cs` module installed in the interpreter's `__builtins__` so user code calls `cs.kv.get("recon:123")` rather than `_http_get(...)`. The manifest's `capabilities.kv.prefixes` and `capabilities.kv.ops` become hard gates at this step.
 4. **`cs.http.fetch` helper.** Bind a host bridge that enforces `capabilities.http.allowHosts`, the private-IP block, and the per-call timeout cap. Inject `x-cs-parent-activation` automatically.
-5. **`cs.env` helper.** Surface the invoker-pool's secret env (E6.01) to user code through a typed accessor that never routes the secret material through process env.
-6. **Warm pool.** Keep a small pool of pre-initialised interpreters per cs-invoker-pool replica. Reset interpreter state between activations rather than tearing the interpreter down.
+5. **`cs.env` helper.** Surface the invoker's secret env (E6.01) to user code through a typed accessor that never routes the secret material through process env.
+6. **Warm pool.** Keep a small pool of pre-initialised interpreters per invoker process. Reset interpreter state between activations rather than tearing the interpreter down.
 7. **Per-activation `RLIMIT_AS`.** Apply the manifest's `memoryMb` as an address-space cap on the interpreter before the handler runs.
 
 Each step is small enough to ship behind a feature flag and big enough to be observable as a separate performance and security improvement on the activation record. The order matters: in-process gates have to land before `cs.*` helpers can be exposed safely, and the warm pool only makes sense once the gates are FFI-side rather than interpreter-side. None of these steps requires a manifest change; the cs-python contract documented above is stable from v0.1 onwards.
 
 ## Local development parity
 
-The cs-python adapter is the same code path locally and in the cluster: `internal/runtime/python.Runner` is what the local CLI uses to dry-run a bundle, and it is what cs-invoker-pool uses to execute a published activation. The local runner discovers `python3` from PATH the same way the cluster runner does (`exec.LookPath` at every invocation), installs the same `__cs_audit.py` bootstrap, scrubs the same environment, and applies the same wall-time deadline. A function that works locally works in the cluster, modulo the operator-installed Python version and any vendored bundle differences.
+The cs-python adapter is the same code path in its tests and in the cluster: `internal/runtime/python.Runner` is what the Go test suite drives and what the invoker uses to execute a published activation. The runner discovers `python3` from PATH (`exec.LookPath` at every invocation), installs the `__cs_audit.py` bootstrap, scrubs the environment, and applies the wall-time deadline in both places.
 
-Local iteration on a cs-python function looks like:
+The `cs` CLI does not cover Python bundles in this release. `cs fn test` and `cs fn draft upload` read `function.js` from the bundle directory, so they work for cs-js functions only. The draft of a Python function (`function.py` plus `manifest.json`) is uploaded and published through the [REST API](Developers-REST-API).
+
+Because the handler contract is "one JSON document on stdin, one on stdout", a handler can be exercised on a workstation by feeding it the request document directly:
 
 ```bash
-# Build the canonical bundle from a source dir.
-cs build ./examples/recon --runtime cs-python
-
-# Invoke locally; the local CLI uses the same internal/runtime/python.Runner
-# the cluster invoker uses, so the behaviour matches.
-cs invoke ./build/recon.tar --event '{"account_id":"123"}'
-
-# Publish to the control plane, promote prod alias, and invoke through HTTP.
-cs publish ./build/recon.tar --namespace payments --function recon
-cs alias set payments/recon prod 17
-curl -X POST https://api.cluster/v1/invoke/payments/recon@prod \
-     -H "content-type: application/json" \
-     -d '{"account_id":"123"}'
+echo '{"event":{"account_id":"123"},"ctx":{"activation_id":"local","deadline_ms":0,"tenant":"t_local","namespace":"local","function":"recon","ref":{"alias":"","version":1},"trigger":{"type":"api","source":{}},"principal":{"sub":"cli","roles":["role:app"]}}}' \
+  | python3 function.py
 ```
 
-The first three steps execute the function locally and the last two execute it in the cluster. The `Status`, `Result`, `Error`, `Logs`, and `DurationMS` fields look the same on both sides; only `DurationMS` typically differs (the cluster pays one extra network hop for the bundle fetch, the local CLI does not). See [CLI](CLI) for the full command surface and [Local Dev, Publish, Promote](Use-Cases-Local-Dev-Publish-Promote) for the recommended workflow.
+This runs the script with the same input the child process gets, but without what the runner adds around it: the isolation flags, the audit hook, the scrubbed environment and the deadline. The `cs_log` helper is installed by the runner's bootstrap, so a handler that calls it needs a stand-in when it is run this way. The Go tests in the next section exercise the full path. See [Local Dev to Publish](Tutorial-Local-Dev-to-Publish) for the publish workflow of a cs-js function.
 
 ## Testing the runtime itself
 
@@ -530,16 +527,16 @@ Operators who change anything in `runner.go` or `host.go` should keep this suite
 A cs-python activation surfaces the same observability fields as any other runtime, with two cs-python-specific notes worth flagging:
 
 - **Stderr is the log channel.** The cs-python runner promotes every stderr line to a log entry on `ExecutionOutput.Logs`; the entry's text is the line itself with no level field. A function that wants structured logging should emit `cs_log("info", "...")` (which produces `[info] ...`) or print its own JSON lines and rely on a downstream log pipeline to parse them. The 1 MiB cap on `maxLogBytes` applies to the combined stderr stream, not to individual lines.
-- **Cold-start latency dominates short activations.** A handler that does nothing useful takes tens of milliseconds wall clock simply because `python3` has to load. Operators alerting on `DurationMS` for cs-python should set wider thresholds than for cs-js — a "slow" cs-python activation typically starts at 200 ms, not 20 ms. The embedded adapter will shift these baselines down by an order of magnitude when it ships.
+- **Cold-start latency dominates short activations.** A handler that does nothing useful still takes the time `python3` needs to load. Operators alerting on the duration of cs-python activations should set wider thresholds than for cs-js, from measurements of their own installation. The metrics are the same for every runtime: `cs_invocations_total` carries a `runtime` label, so cs-python runs can be told apart; `cs_invocation_duration_ms` is labelled by `tenant` and `trigger` only.
 
-See [Observability](Observability) and [Capacity and Limits](Capacity-and-Limits) for the dashboards, the suggested SLO bands, and the rationale behind the truncation caps.
+See [Observability](Operators-Observability) and [Capacity and Limits](Operators-Capacity-and-Limits) for the dashboards, the suggested SLO bands, and the rationale behind the truncation caps.
 
 ## Operational considerations
 
-A few platform-side concerns are worth flagging for operators standing up a cs-python-enabled cs-invoker-pool:
+A few platform-side concerns are worth flagging for operators standing up an invoker that runs cs-python functions:
 
 - **Image size.** A `python3` install plus the standard library adds roughly 25–40 MiB to the container image, depending on whether the operator also installs `python3-dev` and `pip`. The runner does not need `pip` at runtime — bundles are vendored — so the image can omit it.
-- **CPython security patches.** Operators are responsible for keeping `python3` patched. The cs-python adapter shells out to whatever `python3` is on PATH, so a CVE in CPython is mitigated by rebuilding the container with the patched interpreter; no code change to cs-invoker-pool is required.
+- **CPython security patches.** Operators are responsible for keeping `python3` patched. The cs-python adapter shells out to whatever `python3` is on PATH, so a CVE in CPython is mitigated by rebuilding the container with the patched interpreter; no code change to Sous is required.
 - **Audit-hook coverage.** The denylist in `host.go` covers the most common capability-escape gadgets but is not exhaustive. Operators concerned about a specific gadget should add a seccomp profile at the node level that denies the matching syscall; the audit hook and the seccomp profile compose. The list of audit events CPython emits is documented at [docs.python.org](https://docs.python.org/3/library/audit_events.html); the cs-python denylist is a subset, and operators can extend it locally by patching `auditHookSource`.
 - **stdout discipline.** A handler that writes verbose progress on stdout still works because only the last non-empty line is parsed as the envelope, but operators monitoring child output may see large stdout streams briefly buffered in the `boundedBuffer`. The 256 KiB cap (default `maxResultBytes`) bounds memory pressure per activation; concurrent activations multiply that bound by the per-replica concurrency limit.
 - **stderr flushing.** The bootstrap sets `PYTHONUNBUFFERED=1` so a SIGKILL on timeout does not lose the last few `print()` calls. Operators debugging a timing-sensitive issue can rely on every stderr line being flushed by the time the kill arrives.
@@ -548,9 +545,9 @@ These notes are not blockers — the adapter ships and runs without operator int
 
 ## See also
 
-- [Runtime cs-js](Runtime-cs-js) — the reference runtime contract this page mirrors.
+- [Runtime cs-js](Creating-Functions-JavaScript) — the reference runtime contract this page mirrors.
 - [Concepts Capabilities and Isolation](Concepts-Capabilities-and-Isolation) — the platform-wide capability model and how runtimes enforce it.
-- [Error Model](Error-Model) — the full table of `CS_*` codes and how each runtime maps failures into them.
-- [Capacity and Limits](Capacity-and-Limits) — `timeoutMs`, `memoryMb`, `maxConcurrency`, and truncation defaults.
-- [Security](Security) — the threat model and the network egress / private-IP rules every runtime must satisfy.
+- [Error Codes](Reference-Error-Codes) — the full table of `CS_*` codes and how each runtime maps failures into them.
+- [Capacity and Limits](Operators-Capacity-and-Limits) — `timeoutMs`, `memoryMb`, `maxConcurrency`, and truncation defaults.
+- [Security](Operators-Security) — the threat model and the network egress / private-IP rules every runtime must satisfy.
 - [Managing Functions Packages](Managing-Functions-Packages) — bundle layout, vendoring conventions, and the canonical tar contract.

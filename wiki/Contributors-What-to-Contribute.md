@@ -66,9 +66,10 @@ See [Contributors: Adding a Runtime](Contributors-Adding-a-Runtime) for the bar 
 Folder: `roadmap/e4-triggers/`.
 
 E4 fills in the missing trigger types.
-The tasks are the cron schedule trigger with timezone and jitter (E4.01), the codeQ subscription trigger (E4.02), and the retry-and-DLQ story for every trigger (E4.03).
+The tasks are the cron schedule trigger with timezone and jitter (E4.01), the codeQ subscription trigger (E4.02), and the retry-and-DLQ policy for the work that nobody waits for (E4.03).
 
 Mostly shipped.
+Schedules are produced by codeQ's own cron, and retries run through codeQ, one attempt per delivery of a message; see [Retries and dead letters](Managing-Functions-Retries).
 Open work is around deeper backoff strategies and DLQ replay tooling.
 
 ### E5 — Packaging, dependencies, and supply chain
@@ -211,5 +212,5 @@ The task's `task-NN.md` file in the epic folder becomes your written brief.
 
 Branch from `main`, follow the [Contributors: Resources](Contributors-Resources) flow, and tag your commits with the `E{epic}.{task}:` prefix so the log stays scannable.
 
-For broader context — how the project is structured, where each binary lives, how the wiring fits together — see [Contributors: Project Structure](Contributors-Project-Structure).
+For broader context — how the project is structured, where the server, its roles and the CLI live, how the wiring fits together — see [Contributors: Project Structure](Contributors-Project-Structure).
 For the rendered roadmap and its themes, see [Roadmap](Roadmap).

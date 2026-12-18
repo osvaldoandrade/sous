@@ -192,37 +192,48 @@ written, the handler itself returns `404` with `{"error":"not_found"}`.
 ## End-to-end flow
 
 The sequence diagram below shows the full path on a `GET`: the client speaks
-to the HTTP gateway, the gateway resolves the alias and publishes an
-`InvocationRequest` on codeQ, the invoker loads the bundle and runs the
-handler, the handler reads KV through the host-bound `cs.kv` capability, and
-the invoker stores the result in CefasDB, where the gateway reads it and
-writes it back as an HTTP response.
+to the HTTP gateway, and the gateway resolves the alias and hands the
+`InvocationRequest` straight to an invoker. That is a function call when the
+gateway and the invoker run in one process, and `POST /internal/v1/invoke`
+on the invoker's listener when they run apart. No queue is involved. The
+invoker loads the bundle and runs the handler, the handler reads KV through
+the host-bound `cs.kv` capability, the invoker records the activation and
+its log in one durable write, and the gateway writes the function's result
+back as the HTTP response.
 
 ```mermaid
 sequenceDiagram
   participant C as Client
-  participant G as cs-http-gateway
-  participant Q as codeQ
-  participant I as cs-invoker-pool
+  participant G as HTTP gateway
+  participant I as Invoker
   participant K as CefasDB
 
   C->>G: GET /v1/web/.../user-profile/prod
   G->>G: Validate Tikti token + invoke_http_roles
-  G->>Q: Publish InvocationRequest(request_id)
-  Q->>I: Deliver InvocationRequest
+  G->>I: Invoke(InvocationRequest), no queue
   I->>I: Load bundle + enforce capabilities
   I->>K: cs.kv.get("profile:<sub>")
   K-->>I: stored value
-  I->>K: store InvocationResult by request_id
-  I->>Q: Answer the task
-  G->>K: poll the result by request_id
-  K-->>G: InvocationResult
+  I->>K: Record the activation and its log (one write)
+  I-->>G: InvocationResult
   G-->>C: 200 OK + JSON body
 ```
 
 A `POST` follows the same shape with a `cs.kv.set` instead of a `cs.kv.get`;
-both branches share the gateway path and the result correlation rules. For
-the full endpoint contract, idempotency rules, and response mapping, see
+both branches share the gateway path.
+
+Some answers come from the platform and not from the handler. When the
+invoker or the tenant already runs as many functions as it is allowed to,
+the gateway answers `429` at once, with `Retry-After: 1`; the function did
+not run, so the client may repeat the request. The function's own
+`maxConcurrency`, which is `1` in this manifest, does not refuse at once:
+concurrent callers wait in line for the function, and one whose deadline
+comes while it waits gets `429 CS_CONCURRENCY_LIMIT`. When no invoker can
+be reached, the gateway answers `503 CS_INVOKER_UNAVAILABLE`. A client that
+disconnects before the answer interrupts the function, unless its request
+carries an `Idempotency-Key`.
+
+For the full endpoint contract, idempotency rules, and response mapping, see
 [HTTP Invoke Path](HTTP-Invoke-Path). For the broader cs-js authoring guide,
 see [Creating Functions: JavaScript](Creating-Functions-JavaScript). For how
 the gateway maps HTTP into the canonical event envelope, see

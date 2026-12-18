@@ -2,11 +2,11 @@
 
 Functions in Sous never invoke themselves.
 
-Every execution begins at a trigger — a boundary component that translates an external event into a uniform `InvocationRequest` envelope, publishes that envelope on the `cs.invoke` codeQ topic, and optionally waits for the matching `InvocationResult`.
+Every execution begins at a trigger — a boundary component that translates an external event into a uniform `InvocationRequest` and hands it to the invoker: directly when a caller waits for the answer, and through codeQ when nobody does.
 
-The trigger families are intentionally narrow in scope and broad in coverage: an HTTP request, a periodic tick, or a Cadence ActivityTask are the only three ways code enters the invoker pool.
+The trigger families are intentionally narrow in scope and broad in coverage: an HTTP request, a periodic tick, or a Cadence ActivityTask are the three main ways code enters the invoker; a message on a codeQ topic is a fourth, described in [Event Sources: codeQ Topics](Event-Sources-codeQ-Topics).
 
-Each one is owned by a single dedicated boundary process.
+Each one has a single boundary: the HTTP gateway, codeQ's cron together with the invoker, or the Cadence poller. The gateway, the invoker and the poller are roles of the one server binary, `cs-server`.
 
 The platform's design treats the trigger surface and the execution surface as separable concerns.
 
@@ -14,7 +14,7 @@ A trigger is responsible for authentication, request shaping, and producing a we
 
 The invoker is responsible for resolving the function ref, enforcing version-scoped capabilities and roles, dispatching to a runtime, and producing an `InvocationResult`.
 
-Neither side needs to know the other's mechanics — they meet on the codeQ topic and the schema.
+Neither side needs to know the other's mechanics — they meet on the schema of the `InvocationRequest`.
 
 New trigger families can be added without changing execution semantics, and runtime improvements roll out to every trigger family at once.
 
@@ -26,15 +26,19 @@ The detailed mechanics — error handling, idempotency keys, body encoding, hear
 
 Sous defines three trigger families today. Each one solves a different problem and carries a different authentication identity:
 
-- **HTTP triggers** serve synchronous request/response traffic. They are low-latency and the caller blocks on the result. The boundary process is `cs-http-gateway`. The caller's identity is the Tikti bearer token on the request.
-- **Schedule triggers** fire periodically without a caller. They are fire-and-forget: the scheduler publishes the request and does not await the result. The boundary process is `cs-scheduler`. The identity on the envelope is the scheduler's own Tikti service principal.
-- **Cadence triggers** drive activities inside durable workflows. They are owned by the Cadence poller and dispatched against an external Cadence cluster. The boundary process is `cs-cadence-poller`. The identity on the envelope is the poller's Tikti service principal, scoped to the workflow's domain.
+- **HTTP triggers** serve synchronous request/response traffic. They are low-latency and the caller blocks on the result. The boundary is the HTTP gateway (the `gateway` role of `cs-server`), which calls the invoker directly. The caller's identity is the Tikti bearer token on the request.
+- **Schedule triggers** fire periodically without a caller. They are fire-and-forget: codeQ's cron produces a tick at every slot of the schedule, the invoker takes the tick from the queue and runs the function, and nobody awaits the result. There is no scheduler process. The identity on the envelope is a fixed service principal, `sp:cs-scheduler`.
+- **Cadence triggers** drive activities inside durable workflows. They are owned by the Cadence poller and dispatched against an external Cadence cluster. The boundary is the Cadence poller (the `cadence` role of `cs-server`), which calls the invoker directly while Cadence waits. The identity on the envelope is the poller's service principal, `sp:cs-cadence-poller`.
 
 A fourth shape — `api` — appears in the invocation schema's `trigger.type` enum (see `spec/cs.invoke.v1.json`).
 
-It is reserved for direct invoke calls made against the control plane by privileged operators (for example, a runbook step that retries a failed activation against a specific version).
+It marks invocations made through the control plane's invoke endpoint (`POST .../functions/{name}:invoke`, the endpoint behind `cs fn invoke`), for example a runbook step that runs a specific version by hand.
 
-The `api` shape is not a user-facing trigger family; it does not have a dedicated boundary process.
+In sync mode the control plane calls the invoker directly and returns the result; with `"mode":"async"` it queues the invocation on codeQ and answers `202` with the activation ID.
+
+The `api` shape is not a trigger family of its own and has no boundary of its own; the control plane serves it.
+
+A fifth value, `subscription`, marks invocations for the messages of a codeQ topic the function is subscribed to.
 
 Production traffic always enters through one of the three families above.
 
@@ -48,9 +52,9 @@ The differences are visible at the API edge: who is calling, what they expect ba
 
 An HTTP trigger is appropriate for synchronous API endpoints, webhook handlers that must return a status code, and any integration where the response body is the contract.
 
-The caller pays for the wait; the platform binds the work to a function timeout and returns a result or a 504.
+The caller pays for the wait; the platform binds the work to a function timeout and returns a result or an error. When the invoker has no room it answers 429 at once, and the caller repeats the request.
 
-Latency budgets are tight (the gateway's wait is the function timeout plus a small slack).
+Latency budgets are tight: the call goes straight to an invoker, and its upper bound is the function timeout.
 
 The request and response payloads must fit the gateway limits (6 MiB request body, 64 KiB headers, 16 KiB query).
 
@@ -58,7 +62,7 @@ The request and response payloads must fit the gateway limits (6 MiB request bod
 
 A schedule trigger fits cron-like reconciliations, periodic exports, ledger fold operations, and any maintenance work that should run on a wall-clock cadence.
 
-The scheduler enforces an overlap policy per schedule (`skip`, `queue`, or `parallel`) so it can handle slow predecessors deterministically.
+Each schedule has an overlap policy (`skip`, `queue`, or `parallel`) that says what happens to a tick whose predecessor is still running.
 
 Result delivery is asynchronous — the activation record carries the outcome, but no caller is consuming it.
 
@@ -76,15 +80,15 @@ Because all three converge on the same invocation envelope and the same version-
 
 ## A uniform envelope
 
-Every trigger family ultimately produces the same on-wire shape: an `InvocationRequest` encoded as JSON, conforming to `spec/cs.invoke.v1.json`, published to the `cs.invoke` codeQ topic.
+Every trigger family ultimately produces the same shape: an `InvocationRequest` conforming to `spec/cs.invoke.v1.json`. It is encoded as JSON whenever it leaves a process: on the `cs.invoke` topic for an async API call, and on the way to an invoker that runs in another process.
 
 The schema's required fields are:
 
 - `activation_id` — UUID, unique per invocation, generated by the trigger.
-- `request_id` — short stable identifier used for idempotency.
+- `request_id` — short identifier of the request. For an invocation queued on `cs.invoke` it is also the ID of the codeQ task.
 - `tenant`, `namespace` — function addressing.
 - `ref` — `{function, alias?, version?}`. Exactly one of `alias` or `version` is set.
-- `trigger` — `{type, source}`. `type` is one of `http`, `schedule`, `cadence`, `api`; `source` carries family-specific context.
+- `trigger` — `{type, source}`. `type` is one of `http`, `schedule`, `cadence`, `api`, `subscription`; `source` carries family-specific context, which the function reads as `ctx.trigger.source`.
 - `principal` — `{sub, roles}` describing the caller's Tikti identity.
 - `deadline_ms` — absolute deadline by which the invoker must finish or fail.
 - `event` — the user-visible payload the handler receives.
@@ -93,47 +97,50 @@ The invoker treats this envelope as the ground truth for the invocation.
 
 It does not consult the trigger that produced the envelope.
 
-It does not differentiate behavior by trigger family except where the manifest's `authz` block names trigger-specific role allowlists.
+It runs the function the same way for every family. What differs is admission: an invocation whose caller waits (`http`, `cadence`, synchronous `api`) is refused at once when the invoker has no room, while work from a queue waits for a place and, when it fails, is repeated if the installation's retry policy says so.
 
-This is what enables triggers to evolve independently: as long as the envelope is well-formed and the principal is honest, the invoker does not care which boundary process produced it.
+This is what enables triggers to evolve independently: as long as the envelope is well-formed and the principal is honest, the invoker does not care which boundary produced it.
 
 ```mermaid
 flowchart LR
-    HTTP[cs-http-gateway<br/>HTTP request] --> ENVELOPE[InvocationRequest<br/>cs.invoke.v1]
-    SCHED[cs-scheduler<br/>periodic tick] --> ENVELOPE
-    CADENCE[cs-cadence-poller<br/>ActivityTask] --> ENVELOPE
-    ENVELOPE --> CODEQ[codeQ topic<br/>cs.invoke]
-    CODEQ --> INVOKER[cs-invoker-pool]
+    HTTP[HTTP gateway<br/>HTTP request] -->|direct| INVOKER[Invoker]
+    CADENCE[Cadence poller<br/>ActivityTask] -->|direct| INVOKER
+    API[Control plane<br/>invoke endpoint] -->|sync mode, direct| INVOKER
+    API -->|async mode| CODEQ[codeQ<br/>cs.invoke, cs.schedule, tenant topics]
+    CRON[codeQ cron<br/>tick of a schedule] --> CODEQ
+    PRODUCER[Producer on a tenant topic<br/>message] --> CODEQ
+    CODEQ --> INVOKER
     INVOKER --> RESULT[InvocationResult<br/>cs.results.v1]
-    RESULT -.sync wait.-> HTTP
-    RESULT -.async wait.-> CADENCE
-    RESULT -.async record.-> ACTIVATION[activation log]
+    RESULT -.answer of the call.-> HTTP
+    RESULT -.answer of the call.-> CADENCE
+    RESULT -.answer of the task.-> CODEQ
+    RESULT -.record.-> ACTIVATION[activation record]
 ```
 
 The diagram is intentionally narrow on the producer side and shared on the consumer side.
 
-The HTTP gateway is the only path that re-reads the result for synchronous delivery.
+The HTTP gateway and the Cadence poller get the result as the answer of their call to the invoker.
 
-The scheduler is done once the request is published. The Cadence poller waits in the background for the result of each invocation it published.
+For a tick of a schedule there is nobody to answer: the invoker answers the tick's task on codeQ, and the activation record carries the outcome.
 
-The invoker clears the schedule's in-flight marker; the poller responds to Cadence.
+The poller turns the result into its response to Cadence.
 
 ## Authentication per family
 
 Authentication is the place where the families differ most.
 
-The invoker enforces the version's `authz` allowlist against the envelope's `principal`, so the trigger family's job is to fill `principal` honestly.
+Each boundary checks the version's `authz` allowlist for its family against the `principal` it puts on the envelope, so the trigger family's job is to fill `principal` honestly.
 
 ### HTTP triggers carry the caller's token
 
-`cs-http-gateway` requires `Authorization: Bearer <tikti_token>` on every request, validates the token against Tikti, and constructs `principal` from the token's claims:
+The HTTP gateway requires `Authorization: Bearer <tikti_token>` on every request, validates the token against Tikti, and constructs `principal` from the token's claims:
 
 - `principal.sub` — the user or service identity from the token.
 - `principal.roles` — the role set the token presents.
 
 The gateway then enforces the action `cs:function:invoke:http` against Tikti before building the envelope.
 
-The version's `authz.invoke_http_roles` allowlist is enforced downstream by the invoker, against the same principal.
+The gateway also enforces the version's `authz.invoke_http_roles` allowlist against the same principal, before it calls the invoker.
 
 The caller's identity is visible end-to-end: an HTTP function sees the real user that invoked it.
 
@@ -147,39 +154,37 @@ See [Event Sources: HTTP](Event-Sources-HTTP) for the detailed endpoint shape, r
 
 ### Schedule triggers carry a system identity
 
-`cs-scheduler` is a tenant-scoped leader process.
+A scheduled invocation has no human caller.
 
-It does not have a human caller.
+codeQ's cron produces the tick, and the invoker that takes the tick from the queue runs the function as a fixed service principal:
 
-It authenticates as itself, using a Tikti service principal scoped to the tenant whose schedules it owns:
+- `principal.sub` — `sp:cs-scheduler`. The name is kept from the time when a scheduler process existed.
+- `principal.roles` — `role:worker` and `sp:cs-scheduler`.
 
-- `principal.sub` — the scheduler's service identity, for example `svc:cs-scheduler:t_abc123`.
-- `principal.roles` — a fixed set of scheduler roles, typically just `cs:scheduler:tenant`.
-
-The version's `authz.invoke_schedule_roles` allowlist must include this scheduler role, or the invoke fails closed at the invoker boundary.
+The version's `authz.invoke_schedule_roles` allowlist must include one of these roles. Otherwise the tick is answered as skipped and the function does not run.
 
 A function that should not be schedulable simply omits that role.
 
 The asymmetry is intentional: an HTTP-only function and a schedule-only function are configured differently at the manifest level, and the platform enforces the boundary without any per-function plumbing.
 
-The schedule trigger family is documented in detail at [Event Sources: Schedule](Event-Sources-Schedule), including the overlap policies (`skip`, `queue`, `parallel`), the misfire catch-up cap, and the per-schedule in-flight marker.
+The schedule trigger family is documented in detail at [Event Sources: Schedule](Event-Sources-Schedule), including the overlap policies (`skip`, `queue`, `parallel`), what happens to missed ticks, and the reconciliation that keeps the rules on codeQ in line with the schedule records.
 
 ### Cadence triggers carry the workflow identity
 
-`cs-cadence-poller` is a Cadence worker.
+The Cadence poller is a Cadence worker.
 
-It receives ActivityTasks from a Cadence cluster, maps them to function refs through a per-tenant `WorkerBinding`, and produces `InvocationRequest` envelopes whose principal is the poller's own Tikti service identity, scoped to the workflow's domain:
+It receives ActivityTasks from a Cadence cluster, maps them to function refs through a per-tenant `WorkerBinding`, and produces `InvocationRequest` envelopes whose principal is the poller's own service identity:
 
-- `principal.sub` — the poller's service identity, for example `svc:cs-cadence-poller:payments`.
-- `principal.roles` — a fixed set of Cadence-worker roles, typically `cs:cadence:worker:<domain>`.
+- `principal.sub` — `sp:cs-cadence-poller`.
+- `principal.roles` — `role:cadence` and `sp:cs-cadence-poller`.
 
-The version's `authz.invoke_cadence_roles` allowlist must include the appropriate Cadence-worker role.
+The version's `authz.invoke_cadence_roles` allowlist must include one of these roles; the poller checks it before it invokes the function.
 
-Multiple domains can drive the same function by listing each domain's worker role on the version.
+The principal is the same for every domain and tasklist, so the allowlist admits the Cadence path as a whole.
 
 The `trigger.source` block carries the Cadence identifiers — `domain`, `tasklist`, `workflowId`, `runId`, `activityId`, `activityType`, `attempt` — so the activation record can be correlated back to the workflow execution.
 
-The Cadence path is unique in that it also produces an asynchronous response back to Cadence: the poller waits for the invocation's result on codeQ, matches its `activation_id` to the original `taskToken`, and calls Cadence's respond API with the result bytes.
+The Cadence path is unique in that it also produces an asynchronous response back to Cadence: the poller calls the invoker, waits for the result of that call, matches its `activation_id` to the original `taskToken`, and calls Cadence's respond API with the result bytes.
 
 The function itself sees a normal invocation; the durability happens outside its view.
 
@@ -187,10 +192,10 @@ See [Event Sources: Cadence Activities](Event-Sources-Cadence-Activities) for th
 
 ## Idempotency by family
 
-Each trigger family owns its own idempotency strategy, built on two fields. `request_id` is the codeQ task ID, so a repeated publish queues one invocation. `activation_id` identifies the execution, so a second request for a finished activation gets its stored result:
+Each trigger family owns its own idempotency strategy, built on the `activation_id`. It identifies the execution, so a second request for a finished activation gets its stored result instead of another run. For an invocation queued on `cs.invoke`, the `request_id` is in addition the codeQ task ID, so a repeated publish queues one invocation:
 
 - HTTP triggers honor an optional `Idempotency-Key` header. The gateway derives `activation_id` as a UUIDv5 of the caller, the function reference, the key and the request, so identical retries collapse onto the same activation. Without the header, the gateway generates a UUIDv4 and treats the call as a unique request.
-- Schedule triggers give each tick a fresh `request_id` and `activation_id`. A publish that is repeated after a network error reuses the `request_id`, so the tick is queued once. `trigger.source.tick_seq` identifies the tick.
+- Schedule triggers derive `activation_id` and `request_id` from the tick. A tick that codeQ delivers a second time resolves to the same activation and does not run twice. `trigger.source.tick_id` identifies the tick.
 - Cadence triggers derive `activation_id` from the activity's `taskToken` hash. A redelivered ActivityTask with the same token resolves to the same activation; the poller then responds to Cadence with the existing result.
 
 The deduplication window is bounded by activation retention; repeats outside that window are not deduplicated.
@@ -205,27 +210,31 @@ Result delivery is the most visible behavioral difference between the families:
 
 **HTTP triggers are synchronous.**
 
-The gateway publishes the request, then polls CefasDB until the invoker has stored the result under the matching `request_id`.
+The gateway hands the request to an invoker and waits for the answer of that call; nothing is queued and nothing is polled.
 
-The wait is bounded by the function's `timeoutMs` plus a small slack (250 ms by default).
+The call is bounded by the function's `timeoutMs`.
 
-If the timeout fires before the result arrives, the gateway returns HTTP 504 and the activation may still complete asynchronously and be recorded.
+When the invoker has no room, the gateway returns HTTP 429 with `Retry-After: 1` at once; when no invoker can be reached, it returns HTTP 503.
+
+When the client goes away, the function is interrupted, unless the request carries an `Idempotency-Key`.
 
 If the function returns within budget, the gateway translates the response envelope into headers, status code, and body, and returns it to the caller.
 
 **Schedule triggers are fire-and-forget.**
 
-The scheduler publishes the request and does not wait for the result.
+codeQ produces the tick and the invoker runs the function; nobody waits for the result.
 
-The per-schedule in-flight marker that drives the `skip` overlap policy is cleared by the invoker.
+The per-schedule mark that drives the `skip` overlap policy is set and cleared by the invoker.
 
-The activation record is the only durable record of what happened; there is no caller to receive the response.
+A tick whose function fails is repeated only if the installation's retry policy says so; see [Retries and dead letters](Managing-Functions-Retries).
+
+The activation record is the durable record of what happened; there is no caller to receive the response.
 
 **Cadence triggers are asynchronous with a response.**
 
-The poller publishes the request and continues polling for more tasks.
+The poller continues polling for more tasks while activities run.
 
-For each request, a goroutine waits for the result on codeQ and reports completion or failure to Cadence. If there is no result five seconds after the deadline, it reports a timeout.
+For each task, a goroutine calls the invoker, waits for the result and reports completion or failure to Cadence. An invocation that the invoker refuses, or that reaches no invoker, is reported as a failed activity, which Cadence retries by the activity's own policy.
 
 From Cadence's perspective the activity is just an asynchronous worker; from the function's perspective the invocation is just another envelope.
 
@@ -239,11 +248,11 @@ A debugger inspecting an activation does not need to know which trigger family p
 
 The three families together cover the operational surface Sous targets: synchronous integration, periodic maintenance, and durable orchestration.
 
-They share a single envelope, a single dispatch topic, a single invoker pool, and a single result shape.
+They share a single envelope, a single invoker, and a single result shape.
 
 They differ only in how they authenticate, how they decide when to fire, and how they consume the result.
 
-Every additional trigger family slots into the same shape, as the codeQ subscription trigger in `cs-control` does: produce an `InvocationRequest`, publish it on `cs.invoke`, optionally wait for its result for the boundary's own bookkeeping.
+Every additional trigger family slots into the same shape, as the codeQ subscription trigger does: produce an `InvocationRequest`, hand it to the invoker, and use its result as far as the boundary's own bookkeeping requires.
 
 ## Trigger configuration belongs to the tenant
 
@@ -259,7 +268,7 @@ Schedule triggers are durable schedule records.
 
 A tenant creates a schedule by naming a function ref, an interval, and an overlap policy.
 
-The scheduler reads the schedule list every tick, decides which schedules are due, and publishes envelopes accordingly.
+The control plane registers a rule for the schedule with codeQ's cron, which produces a tick at every slot of the rule.
 
 The full schedule shape lives in [Event Sources: Schedule](Event-Sources-Schedule).
 
@@ -283,7 +292,7 @@ Each specialization would be a place where the families could diverge subtly, an
 
 That is exactly the property the platform's design avoids.
 
-By producing one envelope shape and dispatching through one invoker pool, the platform guarantees that the function's contract is the same in every invocation context.
+By producing one envelope shape and dispatching through one invoker, the platform guarantees that the function's contract is the same in every invocation context.
 
 The trigger families differ in how they authenticate and how they handle the result, but the function never sees any of that — it sees an `event` and produces a return value or an error.
 
@@ -299,17 +308,17 @@ The trigger choice is operational, not behavioral.
 
 The platform's trigger surface is deliberately extensible.
 
-The envelope is versioned (`cs.invoke.v1`), the dispatch topic is well-known (`cs.invoke`), and the principal shape is independent of the producing trigger.
+The envelope is versioned (`cs.invoke.v1`), the way into the invoker is one interface (`invoke.Invoker` in `internal/invoke`, plus the queue for work nobody waits for), and the principal shape is independent of the producing trigger.
 
 A further family — for example, a stream-trigger that consumes change-data-capture events — would slot in by following the same five rules every existing family follows:
 
 1. Authenticate the caller against a Tikti identity (real user, service principal, or external integration) and build `principal` honestly.
-2. Authorize the call against the version's `authz` allowlist before publishing.
-3. Construct an `InvocationRequest` that conforms to the schema, with a stable `request_id` for idempotency.
-4. Publish on `cs.invoke` and let the invoker dispatch.
-5. Wait for the result of the invocation only as far as the family's own bookkeeping requires.
+2. Authorize the call against the version's `authz` allowlist before invoking.
+3. Construct an `InvocationRequest` that conforms to the schema, with an `activation_id` that stays the same when the same work arrives again.
+4. Call the invoker directly when a caller waits for the answer; queue the work on codeQ when nobody does.
+5. Use the result of the invocation only as far as the family's own bookkeeping requires.
 
-Any boundary process that obeys these rules is indistinguishable to the invoker from the existing three.
+Any boundary that obeys these rules is indistinguishable to the invoker from the existing three.
 
 This is the platform's primary extension point and the place where future product surfaces would land.
 
@@ -319,7 +328,7 @@ Every trigger family operates per tenant.
 
 The HTTP gateway dispatches against a route mounted in the tenant's namespace; a route in tenant A cannot resolve to a function in tenant B.
 
-One elected leader of `cs-scheduler` runs the schedules of all tenants; each invocation it publishes carries the tenant of its schedule.
+The ticks of all tenants' schedules are produced on the installation's own queues in codeQ; each tick names the tenant of its schedule, and the invocation carries that tenant.
 
 The Cadence poller binds to a tenant's WorkerBindings; activity invocations carry the tenant identifier in the envelope, and any cross-tenant resolution is a control-plane bug rather than a possible runtime path.
 
@@ -338,5 +347,7 @@ Cross-tenant communication is possible only through explicit interfaces, such as
 For the operational depth of each family, see:
 
 - [Event Sources: HTTP](Event-Sources-HTTP) — endpoint shape, request mapping, response mapping, idempotency, gateway limits.
-- [Event Sources: Schedule](Event-Sources-Schedule) — schedule model, overlap policies, misfire policy, tenant isolation.
+- [Event Sources: Schedule](Event-Sources-Schedule) — schedule model, overlap policies, missed ticks, reconciliation with codeQ.
 - [Event Sources: Cadence Activities](Event-Sources-Cadence-Activities) — WorkerBinding shape, polling loop, heartbeat protocol, crash recovery.
+- [Event Sources: codeQ Topics](Event-Sources-codeQ-Topics) — subscriptions, platform topics, the message envelope.
+- [Retries and dead letters](Managing-Functions-Retries) — what happens when work from a queue fails.

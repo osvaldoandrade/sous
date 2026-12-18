@@ -24,11 +24,11 @@ The threat model explicitly does not cover defence against a compromised operato
 
 Every activation runs inside a per-runtime isolate. The invoker never reuses an isolate across tenants, and the runtimes share a uniform set of host functions exposed through the `cs.*` global object.
 
-`cs-js` runs JavaScript inside a Goja interpreter. Goja is a pure-Go ECMAScript implementation with no FFI surface: there is no `require`, no `process`, no `fs`, no native module loader, and no way for user code to obtain a reference to a host pointer. The interpreter executes inside the same OS process as `cs-invoker-pool`, which means the OS does not enforce memory boundaries between the runtime and the host. The boundary is enforced at the language level by Goja: a hostile script cannot construct a runtime value that escalates outside the interpreter.
+`cs-js` runs JavaScript inside a Goja interpreter. Goja is a pure-Go ECMAScript implementation with no FFI surface: there is no `require`, no `process`, no `fs`, no native module loader, and no way for user code to obtain a reference to a host pointer. The interpreter executes inside the same OS process as the invoker (the `invoker` role of `cs-server`), which means the OS does not enforce memory boundaries between the runtime and the host. The boundary is enforced at the language level by Goja: a hostile script cannot construct a runtime value that escalates outside the interpreter.
 
 `cs-wasm` runs WebAssembly modules inside the wazero runtime. wazero is a pure-Go WebAssembly interpreter that enforces linear-memory bounds and refuses every import the host has not explicitly registered. The runtime exposes the same `cs.*` host functions as `cs-js`. User code cannot allocate memory outside the module's linear-memory region.
 
-`cs-python` runs Python source inside a subprocess of `cs-invoker-pool`. The subprocess launches `python3` with the `-I` (isolated) and `-S` (no site init) flags, which disable user site-packages, ignore the `PYTHON*` environment variables, and skip the usual import-site bootstrap. The child inherits a minimal environment (`PATH` and a scratch directory) — neither the operator's environment nor the resolved secrets reach the subprocess; secrets are delivered exclusively through the structured stdin/stdout protocol the runner speaks. The activation deadline is enforced through `exec.CommandContext`, which kills the child when the context expires.
+`cs-python` runs Python source inside a subprocess of the invoker. The subprocess launches `python3` with the `-I` (isolated) and `-S` (no site init) flags, which disable user site-packages, ignore the `PYTHON*` environment variables, and skip the usual import-site bootstrap. The child inherits a minimal environment (`PATH` and a scratch directory) — neither the operator's environment nor the resolved secrets reach the subprocess; secrets are delivered exclusively through the structured stdin/stdout protocol the runner speaks. The activation deadline is enforced through `exec.CommandContext`, which kills the child when the context expires, and also when the caller of a synchronous invocation goes away.
 
 All three runtimes block the same host primitives:
 
@@ -81,7 +81,7 @@ The runtime applies a non-negotiable private-IP block after the allowlist resolv
 fc00::/7
 ```
 
-The list covers RFC 1918 private space, loopback, IPv6 unique-local addresses, and IPv6 loopback. The list is intentionally narrow and exhaustive: every entry is a hard-coded CIDR in `isPrivateIP`, evaluated against the resolved destination IP after DNS. Operators that need broader cuts (link-local `169.254.0.0/16` / `fe80::/10`, multicast `224.0.0.0/4`, instance-metadata endpoints) layer them through the cluster NetworkPolicy and the deployment guidance in [Deployment Kubernetes](Deployment-Kubernetes).
+The list covers RFC 1918 private space, loopback, IPv6 unique-local addresses, and IPv6 loopback. The list is intentionally narrow and exhaustive: every entry is a hard-coded CIDR in `isPrivateIP`, evaluated against the resolved destination IP after DNS. Operators that need broader cuts (link-local `169.254.0.0/16` / `fe80::/10`, multicast `224.0.0.0/4`, instance-metadata endpoints) layer them through the cluster NetworkPolicy and the deployment guidance in [Deployment Kubernetes](Operators-Deployment-Kubernetes).
 
 An EgressPolicy entry that resolves to a private range is still rejected. The allowlist cannot override the private-IP invariant — an operator who needs to dial a private service from inside a function deploys an explicit egress proxy (under an allowed hostname on a public IP) and routes the function through it.
 
@@ -100,15 +100,15 @@ The capability declarations are immutable per version: changing the allowlist re
 
 ## Authentication and authorization
 
-Every external request to a Sous cluster carries a bearer token issued by [Tikti IAM](Enabled-Services-Tikti-IAM). `cs-control` and `cs-http-gateway` verify the token with the signing keys Tikti publishes and reject requests with invalid or expired tokens. They do not ask Tikti about each token, so a revoked one is accepted until it expires.
+Every external request to a Sous cluster carries a bearer token issued by [Tikti IAM](Enabled-Services-Tikti-IAM). The control plane and the HTTP gateway verify the token with the signing keys Tikti publishes and reject requests with invalid or expired tokens. They do not ask Tikti about each token, so a revoked one is accepted until it expires.
 
-The token resolves to a `sub` (the subject identifier) and a list of roles. `cs-control` enforces Tikti actions on every mutation; the action name follows the dotted convention (`cs:function:create`, `cs:function:publish`, `cs:schedule:create`, `cs:egress:policy:write`, `cs:audit:read`). The action map is the authoritative authorization surface; new endpoints register their action in `internal/api/authz.go` alongside the handler.
+The token resolves to a `sub` (the subject identifier) and a list of roles. The control plane enforces Tikti actions on every mutation; the action name follows the dotted convention (`cs:function:create`, `cs:function:publish`, `cs:schedule:create`, `cs:egress:policy:write`, `cs:audit:read`). The action map is the authoritative authorization surface; new endpoints register their action in `internal/api/authz.go` alongside the handler.
 
-Inter-service calls inside the cluster use service principals issued by Tikti. Operators rotate the service-principal tokens through the Kubernetes Secret backing the YAML config; the deployments restart on token rotation to pick up the new values.
+When the invoker runs in a process of its own, the other processes of the installation send it the invocations whose callers wait, on `POST /internal/v1/invoke` of the invoker's listener. The processes recognize each other by a Tikti access token of the installation's own codeQ API key (`plugins.messaging.codeq.credential`): the invoker accepts a bearer token when the configured Tikti signed it, it has not expired, and it carries the same tenant and the same audience as the invoker's own token (`internal/invoke/installation.go`). A user's token for Sous, or a tenant's own codeQ key, is refused. No separate secret or setting exists for this, and the trust is not wider than before: whoever holds a token of that key can already put invocations for any tenant on the installation's queue. The endpoint takes the tenant and the principal of an invocation from the request it is sent, because the calling role has already authenticated and authorized the caller; this is why nothing but the installation's own processes may reach it. Operators rotate the key through the Kubernetes Secret behind `CS_CODEQ_CREDENTIAL`; the Deployments restart to pick up the new value.
 
 Cross-tenant access is denied at the authorize() layer with `CS_AUTHZ_RESOURCE_MISMATCH`. The handlers never reach another tenant's records because every record is stored and read under the tenant of the checked request.
 
-The services reach CefasDB with one credential, which opens the data of all tenants. CefasDB does not know Sous's tenants; their separation is enforced by Sous. Give the credential to nothing but the Sous services, and let only them reach CefasDB's port.
+Sous reaches CefasDB with one credential, which opens the data of all tenants. CefasDB does not know Sous's tenants; their separation is enforced by Sous. Give the credential to nothing but the Sous processes, and let only them reach CefasDB's port.
 
 ## Secrets
 
@@ -128,7 +128,7 @@ The injection contract guarantees:
 - The runtime never appends secret material to activation logs.
 - `cs.env.list()` returns the declared names only; values do not appear in the output.
 
-A missing secret fails the activation with `CS_SECRET_NOT_FOUND` (HTTP 404) before any code executes; an unreachable provider fails with `CS_SECRET_UNAVAILABLE` (HTTP 503) so the gateway can retry against another replica.
+A missing secret fails the activation with `CS_SECRET_NOT_FOUND` (HTTP 404) before any code executes; an unreachable provider fails with `CS_SECRET_UNAVAILABLE` (HTTP 503). A caller that waits gets that error and may repeat the call; queued work goes back to the queue and is delivered again later, without using up an attempt of its retry policy.
 
 ## Signing and SBOM
 
@@ -142,7 +142,7 @@ The end-to-end mechanics — canonical-payload format, key rotation endpoints, S
 
 ## Audit
 
-`cs-control` emits a structured audit event for every successful control-plane mutation: function create/delete/draft, version publish, alias set, schedule create/delete, Cadence worker create/delete, signing-key rotate, egress-policy write. Events are emitted **after** the mutation is stored — phantom mutations are never logged.
+The control plane emits a structured audit event for every successful control-plane mutation: function create/delete/draft, version publish, alias set, schedule create/delete, Cadence worker create/delete, signing-key rotate, egress-policy write. Events are emitted **after** the mutation is stored — phantom mutations are never logged.
 
 The audit stream is configured through `plugins.audit`. Three sinks ship in tree: `stdout`, `codeq`, and HMAC-signed `webhook`. Sink failures do not roll back the mutation; the recorder logs a warning through the structured logger.
 
@@ -172,19 +172,21 @@ The list below is the final gate operators run before opening a cluster to produ
 
 ### 3. Network controls
 
-- [ ] `cs-http-gateway` is the only public ingress.
-- [ ] `cs-control` is reachable only from tenant tooling networks (CLI, CI/CD).
-- [ ] CefasDB is reachable only from the Sous services.
+- [ ] The HTTP gateway (port 8081) is the only public ingress.
+- [ ] The control plane (port 8080) is reachable only from tenant tooling networks (CLI, CI/CD).
+- [ ] The invoker's listener (port 8082, with `POST /internal/v1/invoke`) is reachable only from the other Sous processes and from monitoring.
+- [ ] CefasDB is reachable only from the Sous processes.
 - [ ] Invokers reach CefasDB, codeQ, Tikti and Vault, plus the hosts functions may call; a NetworkPolicy denies every other egress.
-- [ ] Pollers reach `code-flow` (Cadence), CefasDB, codeQ and Tikti only.
-- [ ] Vault is reachable only from `cs-invoker-pool` and `cs-control`.
+- [ ] Pollers reach `code-flow` (Cadence), CefasDB, codeQ, Tikti and the invoker only.
+- [ ] Vault is reachable only from the processes with the `invoker` role.
 - [ ] The metrics endpoints (`/metrics`) are reachable only from the monitoring namespace.
 
 ### 4. Token and role controls
 
 - [ ] All external requests require a Tikti token.
-- [ ] Service principals exist for every internal component (`cs-control`, `cs-http-gateway`, `cs-invoker-pool`, `cs-scheduler`, `cs-cadence-poller`).
-- [ ] The codeQ tenant reserved for the installation has no other members: whoever can write to `cs.invoke` can run any function of any tenant.
+- [ ] Every Sous process of the installation reads the same codeQ API key; a token of it is what the processes show each other.
+- [ ] The codeQ tenant reserved for the installation has no other members: whoever can write to `cs.invoke` can run any function of any tenant, and whoever holds a token of the installation's key can call the invoker's internal endpoint.
+- [ ] The installation's codeQ key has the scope `codeq:admin`, which schedules need; tenants' own codeQ keys do not have it.
 - [ ] The installation's credentials for CefasDB (`CS_CEFASDB_CREDENTIAL`) and codeQ (`CS_CODEQ_CREDENTIAL`) come from Kubernetes Secrets and are rotated before they expire.
 - [ ] CefasDB runs with `-identity-jwks-url`; without it, it accepts every caller. `plugins.persistence.cefasdb.tls.enabled` is `true`.
 - [ ] Each tenant's codeQ credential is stored only in that tenant's secret `codeq/credential`.
@@ -202,30 +204,30 @@ The list below is the final gate operators run before opening a cluster to produ
 
 ### 6. DoS protection
 
-- [ ] `cs-http-gateway` enforces `limits.max_body_bytes`, `limits.max_header_bytes`, `limits.max_query_bytes`.
-- [ ] `cs-http-gateway` rate-limits by tenant (`rate_limits.tenant_rps`).
-- [ ] `cs-invoker-pool` enforces `workers.max_inflight` globally and `DefaultTenantMaxInflight` per tenant.
-- [ ] `cs-cadence-poller` enforces `limits.max_inflight_tasks_default` per binding.
-- [ ] The retry policy is bounded (`retry.max_attempts`, `retry.max_ms`).
+- [ ] The gateway enforces `limits.max_body_bytes`, `limits.max_header_bytes`, `limits.max_query_bytes`.
+- [ ] The gateway rate-limits by tenant (`rate_limits.tenant_rps`).
+- [ ] The invoker enforces `workers.max_inflight` per process and `DefaultTenantMaxInflight` per tenant, and refuses callers that wait with `429` when there is no room.
+- [ ] The Cadence poller enforces `limits.max_inflight_tasks_default` per binding.
+- [ ] The retry policy is bounded (`retry.max_attempts` is at most 10; `retry.max_ms`).
 - [ ] Schedule interval validation rejects sub-second schedules.
 - [ ] DLQ topics are wired and consumed.
 
 ### 7. Supply-chain controls
 
-- [ ] `cs-control` computes SHA-256 for every published bundle.
-- [ ] `cs-invoker-pool` verifies SHA-256 before every invocation.
+- [ ] The control plane computes SHA-256 for every published bundle.
+- [ ] The invoker verifies a bundle against its SHA-256 whenever it reads it from storage; a bundle that was read and checked is kept in the cache under that digest.
 - [ ] Ed25519 publish-time signatures are recorded for every publish.
 - [ ] `plugins.signing.required` is `true` for production clusters once tenants have rotated.
-- [ ] `cs-invoker-pool` re-verifies signatures before every invocation when `VersionRecord.Signature != nil`.
+- [ ] The invoker re-verifies signatures before every invocation when `VersionRecord.Signature != nil`.
 - [ ] Every published version has an associated CycloneDX SBOM.
 - [ ] Container images pin base-image digests in the Helm values.
 - [ ] `cs_control.publish.imports.allowed_mirrors` is either empty (no remote fetching) or restricted to operator-owned mirrors.
 
 ### 8. Observability and audit controls
 
-- [ ] Metrics expose error rate, queue lag, inflight, and retry/DLQ counters.
+- [ ] Metrics expose error rate, refusals, queue lag, inflight, and retry/DLQ counters.
 - [ ] Logs include `request_id` and `activation_id` for correlation.
-- [ ] Traces propagate `traceparent` end-to-end.
+- [ ] The `traceparent` of an HTTP request is recorded in the trigger of its activation.
 - [ ] Audit events are routed to a long-retention sink (a SIEM webhook, or the codeq topic with a consumer that stores the events) — not just stdout.
 - [ ] Audit events carry actor `sub`, action, resource, and outcome.
 - [ ] Burn-rate alerts from `deploy/observability/alerts.rules.yaml` are loaded into Prometheus.

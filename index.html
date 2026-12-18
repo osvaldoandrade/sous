@@ -439,11 +439,11 @@
 
                 <details class="group bg-brand-surface border border-brand-border">
                     <summary class="flex justify-between items-center font-bold cursor-pointer list-none p-5 text-white text-sm uppercase tracking-wide hover:bg-brand-border/50 transition-colors">
-                        <span>Why use codeQ as a buffer?</span>
+                        <span>What goes through codeQ?</span>
                         <span class="transition group-open:rotate-180"><i class="fa-solid fa-chevron-down text-brand-primary"></i></span>
                     </summary>
                     <div class="text-brand-muted text-sm leading-relaxed px-5 pb-5 pt-0 border-t border-brand-border font-sans mt-4">
-                        codeQ acts as a reliability layer between ingress (HTTP/Schedule) and execution (Invoker Pool). It provides backpressure, allows for independent scaling of pollers and invokers, and ensures that user code failures don't impact the ingress loop.
+                        The work that nobody waits for: API calls in async mode, the ticks of schedules and the messages of subscriptions. codeQ holds it until an invoker takes it, delivers it again when an attempt fails, and produces the ticks of schedules itself. A call whose caller waits, such as an HTTP request, does not pass through the queue: it goes straight to an invoker and is refused with 429 when there is no room.
                     </div>
                 </details>
 
@@ -545,21 +545,21 @@
                 {
                     title: "3. Trigger Ingress",
                     tag: "GATEWAY",
-                    content: "A request arrives via <strong>HTTP</strong>, <strong>Scheduler</strong> interval, or <strong>Cadence</strong> polling. The Data Plane resolves the alias to the actual code bundle.",
+                    content: "A request arrives via <strong>HTTP</strong>, a <strong>schedule</strong> tick, a queue message or <strong>Cadence</strong> polling. The Data Plane resolves the alias to the actual code bundle.",
                     nodes: ["node-ingress", "node-registry"],
                     links: [["node-ingress", "node-registry"]]
                 },
                 {
-                    title: "4. codeQ Buffering",
+                    title: "4. Direct or Queued",
                     tag: "RELIABILITY",
-                    content: "The invocation request is queued in <strong>codeQ</strong>. This isolates the gateway from execution and ensures backpressure if the invoker pool is saturated.",
+                    content: "A call whose caller waits goes straight to the invoker. Work that nobody waits for (async calls, schedule ticks, subscription messages) is held by <strong>codeQ</strong>, which delivers it again when an attempt fails.",
                     nodes: ["node-ingress", "node-codeq"],
                     links: [["node-ingress", "node-codeq"]]
                 },
                 {
                     title: "5. Claim & Execute",
                     tag: "EXECUTION",
-                    content: "The <strong>Invoker Pool</strong> consumes the task from codeQ and initializes the <strong>cs-js</strong> runtime to process the function in isolation.",
+                    content: "The <strong>Invoker</strong> takes the call, or the task from codeQ, and initializes the <strong>cs-js</strong> runtime to process the function in isolation.",
                     nodes: ["node-invoker", "node-codeq"],
                     links: [["node-invoker", "node-codeq"]]
                 },

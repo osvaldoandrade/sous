@@ -1,8 +1,25 @@
 # Operators: Configuration Reference
 
-Every Sous service is a single Go binary that reads exactly one YAML file at start-up. The path is supplied with the `--config` flag and the file is parsed into the struct defined in `internal/config/config.go`. There is no environment-variable override layer for the operational fields; the YAML is the source of truth, and operators distribute it through ConfigMaps, sealed secrets, or whatever pipeline they already use for declarative configuration.
+Sous is one server binary, `cs-server`, that reads exactly one YAML file at start-up. The path is supplied with the `--config` flag (default `config.yaml`) and the file is parsed into the struct defined in `internal/config/config.go`. The YAML is the source of truth, apart from the few variables listed under [Environment variable overrides](#environment-variable-overrides), and operators distribute it through ConfigMaps, sealed secrets, or whatever pipeline they already use for declarative configuration.
 
-The schema is split into two halves. The `plugins.*` section selects the drivers that every service shares — authentication, persistence, messaging, secrets, audit, signing — and the per-service sections (`cs_control`, `cs_http_gateway`, `cs_invoker_pool`, `cs_scheduler`, `cs_cadence_poller`) tune the behaviour of one binary. A given service ignores the per-service sections that do not belong to it, so the same YAML file can be deployed to every replica of every service without per-pod templating. The legacy top-level `tikti:` block is still parsed so older files load, but nothing uses it.
+The schema is split into two halves. The `plugins.*` section selects the drivers that every role shares — authentication, persistence, messaging, secrets, audit, signing — and the per-role sections (`cs_control`, `cs_http_gateway`, `cs_invoker_pool`, `cs_cadence_poller`) tune the behaviour of one role of the server. The file is validated as a whole whatever roles a process has, so `cs_control.http.addr`, `cs_http_gateway.http.addr` and `cs_invoker_pool.http.addr` are required in every file, and the same YAML file is deployed to every process without per-pod templating. The legacy top-level `tikti:` block and the `cs_scheduler` section are still parsed so older files load, but nothing uses them.
+
+## Command line
+
+```sh
+cs-server --config <file> [--roles <list>]
+```
+
+`--roles` names the jobs the process does, separated by commas:
+
+| Role | Job | Listens on |
+| --- | --- | --- |
+| `control` | The control-plane API | `cs_control.http.addr` |
+| `gateway` | The HTTP gateway | `cs_http_gateway.http.addr` |
+| `invoker` | Runs functions | `cs_invoker_pool.http.addr` |
+| `cadence` | Polls Cadence | `:8084` (fixed) |
+
+The default is `control,gateway,invoker`: a whole installation in one process. `cadence` starts only when it is named. A name the server does not know is refused before anything starts. A process without the `invoker` role needs `cs_invoker_pool.url` and refuses to start without it. Each listener serves `/healthz`, `/readyz` and `/metrics`.
 
 The canonical example lives at `config.example.yaml` in the repository root. The walkthrough below follows it block by block.
 
@@ -29,7 +46,7 @@ plugins:
 
 `plugins.authn.driver` selects the authentication backend. The shipped driver is `tikti`, which verifies access tokens issued by a [Tikti IAM](Enabled-Services-Tikti-IAM) installation against its published signing keys. Sous does not start without it.
 
-- `tikti.issuer_url` — base URL of the Tikti installation. Required; it must equal the `iss` claim of the access tokens. `cs-control` gives it to clients in `GET /v1/auth/provider`, and `cs auth login` exchanges its API key at `<issuer_url>/v1/oauth2/token`, so it has to be an address that users reach. When Sous itself reaches Tikti by another address, set `tikti.jwks_url` and the two `token_url` settings below to that address.
+- `tikti.issuer_url` — base URL of the Tikti installation. Required; it must equal the `iss` claim of the access tokens. The control plane gives it to clients in `GET /v1/auth/provider`, and `cs auth login` exchanges its API key at `<issuer_url>/v1/oauth2/token`, so it has to be an address that users reach. When Sous itself reaches Tikti by another address, set `tikti.jwks_url` and the two `token_url` settings below to that address.
 - `tikti.audience` — the Tikti client that tokens for this Sous installation are issued to. Required; it must appear in the `aud` claim.
 - `tikti.jwks_url` — where the signing keys are fetched. Default `<issuer_url>/v1/.well-known/jwks.json`.
 - `tikti.jwks_cache_seconds` — how long the key set is cached. Default `300`.
@@ -72,14 +89,15 @@ plugins:
       credential_file: /run/secrets/codeq
 ```
 
-`plugins.messaging.driver` selects the queue behind asynchronous work. The shipped driver is `codeq`. [Enabled Services: codeQ](Enabled-Services-codeQ) explains how to create the credentials and how tenants connect their own queues.
+`plugins.messaging.driver` selects the queue behind the work nobody waits for: API calls in `async` mode, the ticks of schedules and the messages of subscriptions. Calls whose caller waits do not use it. The shipped driver is `codeq`. [Enabled Services: codeQ](Enabled-Services-codeQ) explains how to create the credentials and how tenants connect their own queues.
 
 - `codeq.base_url`: address of the codeQ installation. Required. The variable `CS_CODEQ_BASE_URL` overrides it.
-- `codeq.credential`: Tikti API key of the tenant reserved for this installation's own queues. Required, here or through one of the next two. The variable `CS_CODEQ_CREDENTIAL` overrides it.
+- `codeq.credential`: Tikti API key of the tenant reserved for this installation's own queues. Required, here or through the next setting. The variable `CS_CODEQ_CREDENTIAL` overrides it. The key needs the scope `codeq:admin` besides `codeq:claim`, `codeq:heartbeat`, `codeq:nack`, `codeq:abandon` and `codeq:result`, because codeQ lets only administrators of a tenant manage its schedules; without it, creating a schedule fails with `503 CS_CODEQ_UNAVAILABLE` and a message that names the scope. Tenants' own codeQ keys do not need it. A token of this key is also how the processes of an installation recognize each other when the invoker runs apart (see `cs_invoker_pool.url`).
 - `codeq.credential_file`: file that holds that key. Read at start. Setting both `credential` and `credential_file` is an error.
 - `codeq.token_url`: Tikti's token endpoint, where API keys are exchanged for access tokens. Default `<plugins.authn.tikti.issuer_url>/v1/oauth2/token`.
-- `codeq.topics.invoke`: topic of invocations. Default `cs.invoke`.
-- `codeq.topics.dlq_invoke`: topic of invocations that could not be used or whose attempts ended. Default `cs.dlq.invoke`.
+- `codeq.topics.invoke`: topic of the invocations nobody waits for (API calls in `async` mode). Default `cs.invoke`.
+- `codeq.topics.schedule`: topic where codeQ puts the ticks of schedules. Default `cs.schedule`.
+- `codeq.topics.dlq_invoke`: topic of the dead-letter envelopes of queued work that failed for good. Default `cs.dlq.invoke`.
 
 ## plugins.secrets
 
@@ -98,7 +116,7 @@ plugins:
       timeout_ms: 2000
 ```
 
-`plugins.secrets.driver` selects the secret-provider plugin consumed by `cs-invoker-pool` to resolve `VersionConfig.Secrets` at activation start. Two drivers ship in tree:
+`plugins.secrets.driver` selects the secret-provider plugin that the invoker uses to resolve `VersionConfig.Secrets` before a function runs. Two drivers ship in tree:
 
 - `memory` — reads from the seed map below. Suitable for local development and integration tests. Tenants in production are expected to switch to `vault`.
 - `vault` — speaks HashiCorp Vault KV v2 over plain HTTP through the standard library, with no Vault SDK dependency.
@@ -128,10 +146,10 @@ plugins:
     history_limit: 1000
 ```
 
-`plugins.audit` configures the control-plane audit stream. Every successful mutation in `cs-control` produces a JSON event after the persistence write commits.
+`plugins.audit` configures the control-plane audit stream. Every successful mutation in the control plane produces a JSON event after the persistence write commits.
 
 - `sink` — selects the delivery target. One of:
-  - `stdout` — one JSON line per event on cs-control stdout. Best for development and any deployment that already aggregates pod logs.
+  - `stdout` — one JSON line per event on the stdout of the process with the `control` role. Best for development and any deployment that already aggregates pod logs.
   - `codeq` — publishes each event as an `AuditEvent` envelope on `<topic_prefix>.<tenant>`, on the installation's own queues.
   - `webhook` — POSTs each event to `webhook_url` with an HMAC-SHA256 signature in `X-CS-Audit-Signature`. Compatible with Splunk HEC, Datadog logs, and any SIEM that accepts signed JSON.
 - `topic_prefix` — codeQ topic prefix when `sink == codeq`. The effective topic per event is `<topic_prefix>.<tenant>`. Default `cs.audit`.
@@ -149,7 +167,7 @@ plugins:
     required: false
 ```
 
-`plugins.signing.required` controls publish-time enforcement of the Ed25519 signature scheme described in [Signing and SBOM](Managing-Functions-Signing-and-SBOM). The default `false` keeps the pre-E5.02 contract: signatures are recorded when supplied but not required. Operators flip the knob to `true` once every active tenant has rotated a signing key; subsequent unsigned publishes then fail with `CS_SIGNATURE_MISSING`. The invoker re-verifies signatures on every cold bundle load regardless of this flag, so versions published in the unsigned window keep running unchanged while signed versions are guarded forever.
+`plugins.signing.required` controls publish-time enforcement of the Ed25519 signature scheme described in [Signing and SBOM](Managing-Functions-Signing-and-SBOM). The default `false` keeps the pre-E5.02 contract: signatures are recorded when supplied but not required. Operators flip the knob to `true` once every active tenant has rotated a signing key; subsequent unsigned publishes then fail with `CS_SIGNATURE_MISSING`. The invoker verifies the signature of a signed version again when it runs it, regardless of this flag, so versions published in the unsigned window keep running unchanged while signed versions are guarded forever.
 
 ## Legacy top-level block
 
@@ -157,7 +175,7 @@ plugins:
 tikti: { ... }
 ```
 
-The top-level `tikti:` block belonged to an earlier integration. It is parsed so older files load, and nothing uses it. A top-level `kvrocks:` or `codeq:` block is ignored.
+The top-level `tikti:` block belonged to an earlier integration. It is parsed so older files load, and nothing uses it. A top-level `kvrocks:` or `codeq:` block is ignored, and so is `cs_scheduler` (see [cs_scheduler](#cs_scheduler)).
 
 ## cs_control
 
@@ -179,14 +197,14 @@ cs_control:
       timeout_ms: 10000
 ```
 
-`cs_control` tunes the control-plane binary that exposes the REST API.
+`cs_control` tunes the `control` role, which exposes the REST API.
 
-- `http.addr` — listen address for the HTTP server. The standard pattern is `:8080` so the service can be reached from any pod IP.
+- `http.addr` — listen address for the HTTP server. Required. The standard pattern is `:8080` so the role can be reached from any pod IP.
 - `limits.max_bundle_bytes` — hard cap on the size of an uploaded function bundle, enforced by `PUT .../draft`. Bundles above this size fail with `413 CS_BUNDLE_TOO_LARGE`. Default `16777216` (16 MiB).
 - `limits.draft_ttl_seconds` — lifetime of an uploaded draft. Drafts that expire become unresolvable; the publish handler refuses to promote them. Default `86400` (24 hours).
 - `limits.activation_ttl_seconds` — lifetime of activation records and their logs. Reading a finished activation past this point returns `410 CS_ACTIVATION_TTL_EXPIRED` for three more lifetimes, and "not found" after that. Default `604800` (7 days).
 - `subscriptions.worker_pool_default` — default worker-pool size used when a `SubscriptionBinding` omits `max_concurrency`. Only consumed for unordered bindings; ordered bindings always run a single goroutine. Default `4`.
-- `subscriptions.refresh_seconds` — interval at which cs-control re-reads the persisted binding set and reconciles its in-memory consumer map. New bindings start consuming on the next refresh; deletions stop their consumer. Default `10`.
+- `subscriptions.refresh_seconds` — interval at which the invoker re-reads the persisted binding set and reconciles its consumers. The setting kept its place under `cs_control`, but it is the `invoker` role that reads it, because the subscription consumers run there. New bindings start consuming on the next refresh; deletions stop their consumer. Default `10`.
 - `publish.imports.allowed_mirrors` — list of hostnames the publish-time import resolver may fetch from. Each entry is a bare hostname (no scheme, no port), matched case-insensitively. Empty by default, which disables all remote fetching; only `path:` imports already in the uploaded bundle resolve.
 - `publish.imports.max_bytes_per_import` — per-import byte cap. The bundle-wide `max_bundle_bytes` still caps the frozen bundle as a whole. Default `4194304` (4 MiB).
 - `publish.imports.timeout_ms` — per-import HTTP fetch timeout. Default `10000`.
@@ -206,16 +224,16 @@ cs_http_gateway:
     function_rps: 20
 ```
 
-`cs_http_gateway` tunes the HTTP-invoke ingress.
+`cs_http_gateway` tunes the `gateway` role, the HTTP-invoke ingress.
 
-- `http.addr` — listen address. Standard pattern `:8081`.
+- `http.addr` — listen address. Required. Standard pattern `:8081`.
 - `limits.max_body_bytes` — maximum request body size on `/v1/web/{tenant}/...`. Requests above the cap fail with `413 CS_BODY_TOO_LARGE`. Default `6291456` (6 MiB).
 - `limits.max_header_bytes` — total header bytes per request. Above the cap, `400 CS_VALIDATION_FAILED`. Default `65536` (64 KiB).
 - `limits.max_query_bytes` — combined query-string size per request. Above the cap, `400 CS_VALIDATION_FAILED`. Default `16384` (16 KiB).
 - `rate_limits.tenant_rps` — steady-state per-tenant token-bucket rate enforced in-process per replica. When the bucket empties the gateway returns `429 CS_RATE_LIMITED` with a `Retry-After` header. Default `200`.
 - `rate_limits.function_rps` — reserved. Nothing limits the rate of a single function yet.
 
-Bursts default to the value of `tenant_rps`; a dedicated `tenant_burst` knob is accepted but is not exposed in `config.example.yaml`. See [Operators Capacity and Limits](Operators-Capacity-and-Limits) for the throughput model.
+The burst of the bucket equals `tenant_rps`; there is no separate setting for it. The gateway has no timeout setting of its own for the invocation: a call waits for the invoker until the deadline of the invocation, which is the version's timeout. See [Operators Capacity and Limits](Operators-Capacity-and-Limits) for the throughput model.
 
 ## cs_invoker_pool
 
@@ -223,6 +241,7 @@ Bursts default to the value of `tenant_rps`; a dedicated `tenant_burst` knob is 
 cs_invoker_pool:
   http:
     addr: :8082
+  # url: http://cs-invoker-pool:8082
   workers:
     threads: 32
     max_inflight: 2048
@@ -246,21 +265,24 @@ cs_invoker_pool:
     dlq_topic: ""
 ```
 
-`cs_invoker_pool` tunes the data-plane execution engine.
+`cs_invoker_pool` tunes the `invoker` role, which runs the functions.
 
-- `http.addr` — listen address used by the metrics, health, and synchronous invoke endpoints. Standard pattern `:8082`.
-- `workers.threads` — fixed-size goroutine pool that dispatches activations. Each thread handles one activation at a time. Default `32`.
-- `workers.max_inflight` — global concurrency cap inside a single replica. The per-tenant cap is fixed at `internal/limits.DefaultTenantMaxInflight` (`64`) and may be overridden at process start with `CS_INVOKER_TENANT_INFLIGHT` until a dedicated YAML key lands. Default `2048`.
-- `cache.bundles_max`, `cache.bytes_max` — reserved. The invoker reads the bundle of every invocation from the database; there is no cache yet.
+- `http.addr` — listen address of the invoker. Required. Besides `/healthz`, `/readyz` and `/metrics` it serves `POST /internal/v1/invoke`, where the other processes of the installation send the invocations whose callers wait. Standard pattern `:8082`.
+- `url` — where the processes without the `invoker` role reach the ones that have it: `http://host:port` of the invoker's `http.addr`, or of a load balancer in front of several, for example `http://cs-invoker-pool:8082`. It must be an `http` or `https` URL. Not needed when every role runs in one process, which is the default of `cs-server`; required in a process without the `invoker` role, which refuses to start without it. The invoker accepts a call only with a Tikti token of the installation's own codeQ key (`plugins.messaging.codeq.credential`), so no further secret or setting is needed.
+- `workers.threads` — the number of consumers of `cs.invoke` in one process. Each takes one message at a time. The ticks of schedules have consumers of their own, as many as `threads` and at most 4. The example sets `32`; a missing value means `1`.
+- `workers.max_inflight` — how many invocations one process holds a place for at once, counting both the calls whose callers wait and the queued work. A caller that waits is refused at once with `429 CS_CONCURRENCY_LIMIT` when no place is free; queued work waits for one. The example sets `2048`; a missing value means `1`. The tenant's share is separate: 64 at once per tenant in one process (`internal/limits.DefaultTenantMaxInflight`), changed at process start with `CS_INVOKER_TENANT_INFLIGHT`. A waiting caller above it is refused with `429 CS_TENANT_INFLIGHT_LIMIT`. Both answers carry `Retry-After: 1`.
+- `cache.bundles_max`, `cache.bytes_max` — bounds of the invoker's bundle cache: how many bundles it keeps and how many bytes they may be together. Bundles are cached by their SHA-256, so an entry never goes stale; when a bound is passed, the bundle used longest ago is dropped. A bundle is verified against its digest when it is read from storage. A missing or zero value for either turns the cache off, and every invocation reads its bundle from the database.
 - `limits.max_result_bytes` — maximum size of the body a function returns. A longer one is cut, and the answer carries `X-CS-Truncated`. Default `262144` (256 KiB), at most `524288`.
 - `limits.max_error_bytes` — maximum size of the error payload. Above the cap the error is truncated and `X-CS-Truncated: error` is stamped on the response. Default `65536` (64 KiB).
 - `limits.max_log_bytes` — cumulative per-activation log byte cap. What exceeds it is dropped, and the log ends with the line `{"truncated": true, "reason": "log_limit_exceeded", "limit_bytes": N}`. Default `1048576` (1 MiB), at most `3145728`.
-- `retry.max_attempts` — default retry policy applied to async invocations (schedule, subscription, cadence) when the trigger envelope does not embed an explicit `RetryPolicy`. `1` disables retry, which matches pre-E4.03 behaviour. HTTP triggers are excluded because the client owns retry for synchronous calls.
-- `retry.base_ms` — first backoff interval in milliseconds. Default `500`.
-- `retry.max_ms` — cap on the exponential backoff. Default `30000`.
-- `retry.jitter_pct` — random jitter applied to each backoff, expressed as a percentage of the computed interval. Default `20`.
-- `retry.retryable_errors` — error codes that trigger a retry rather than a DLQ delivery. The default set covers transient runtime conditions.
-- `retry.dlq_topic` — optional override of the platform-default DLQ topic for envelopes that exhaust their retry budget. Empty falls back to `cs.dlq.invoke`.
+- `retry.max_attempts` — how often, at most, the work nobody waits for runs: API calls in `async` mode, ticks of schedules and messages of subscriptions. `1`, the default, disables retry; the most is `10`, and a value outside `0` to `10` fails the load of the file. Callers that wait (HTTP, synchronous API calls, Cadence activities) are never retried by Sous.
+- `retry.base_ms` — the wait after the first failed attempt, in milliseconds. It doubles with each further attempt. Default `500`.
+- `retry.max_ms` — cap on the wait. Default `30000`.
+- `retry.jitter_pct` — how far, in percent, a wait is moved at random, either way. Default `20`. codeQ counts in whole seconds, so no wait is shorter than one second.
+- `retry.retryable_errors` — the failures that are repeated. A failure is named by the error type the runtime reported (`Timeout`, `Exception`, ...) or by the code of its status (`CS_RUNTIME_TIMEOUT`, `CS_RUNTIME_EXCEPTION`). The default list, shown above, repeats timeouts and not exceptions.
+- `retry.dlq_topic` — the topic for the dead-letter envelopes of work that failed for good. Empty means `plugins.messaging.codeq.topics.dlq_invoke`, which is `cs.dlq.invoke` by default.
+
+How attempts, waits and dead letters work is described in [Retries and dead letters](Managing-Functions-Retries).
 
 ## cs_scheduler
 
@@ -273,12 +295,7 @@ cs_scheduler:
     lease_name: cs-scheduler
 ```
 
-`cs_scheduler` tunes the periodic-trigger scheduler.
-
-- `tick_ms` — wall-clock interval between scheduler ticks. The minimum schedule interval is implicitly bounded by this value because no schedule can fire more often than the tick. Default `1000` (1 second).
-- `max_catchup_ticks` — maximum number of missed ticks the scheduler replays after a restart or a leadership change. Beyond this bound, missed fires are dropped so a recovering scheduler cannot flood the cluster. Default `60`.
-- `leader_election.enabled` — when `true`, replicas elect a leader through a lease in CefasDB that lasts 5 seconds, and only the leader fires schedules. When `false`, every replica fires them, so run a single one.
-- `leader_election.lease_name` — reserved. The lease has a fixed name.
+The `cs_scheduler` section is ignored. Sous has no scheduler of its own any more: codeQ's cron produces the ticks of schedules, the control plane registers and reconciles the rules, and the invoker runs the ticks. A file that still has `tick_ms`, `max_catchup_ticks` or `leader_election` loads, and the values change nothing; remove the section at the next edit. What schedules need instead is the scope `codeq:admin` on the installation's codeQ key and, if the default does not suit, `plugins.messaging.codeq.topics.schedule`. See [Schedule](Event-Sources-Schedule) and [Migrations](Operators-Migrations).
 
 ## cs_cadence_poller
 
@@ -293,16 +310,16 @@ cs_cadence_poller:
     max_inflight_tasks_default: 256
 ```
 
-`cs_cadence_poller` tunes the Cadence ActivityTask poller.
+`cs_cadence_poller` tunes the `cadence` role, the Cadence poller. The role starts only when `--roles` names it, and it listens on `:8084`, which is not configurable.
 
 - `cadence.addr` — `host:port` of the Cadence frontend (typically the `code-flow` service).
 - `refresh_seconds` — interval at which the poller re-reads `WorkerBinding` records and reconciles its long-poll loops. Bindings added since the last refresh start polling on the next iteration; deleted bindings stop. Default `10`.
-- `heartbeat.max_per_second` — per-poller heartbeat cap. The poller heartbeats every activity at most this often regardless of how long the activity runs.
+- `heartbeat.max_per_second` — heartbeat cap. The poller forwards the heartbeats of one activity to Cadence at most this often.
 - `limits.max_inflight_tasks_default` — default inflight-task cap applied to a binding that omits `limits.max_inflight_tasks`. Cadence DecisionTasks and ActivityTasks share the cap. Default `256`.
 
 ## Activation sampling
 
-Activation sampling lives on the trigger record rather than in the YAML config. `cs-invoker-pool` reads the `sampling` block from the `Trigger` definition created through `cs-control` and dispatches every activation through the matching `Decider`. The block shape, validation rules, and retention impact are documented in [Operators Observability](Operators-Observability).
+Activation sampling lives on the trigger of an invocation rather than in the YAML config. The invoker reads the `sampling` block of the trigger and dispatches every activation through the matching `Decider`. The block shape, validation rules, and retention impact are documented in [Operators Observability](Operators-Observability).
 
 ```yaml
 trigger:
@@ -320,9 +337,12 @@ trigger:
 
 ## Environment variable overrides
 
-Sous deliberately keeps the YAML as the single configuration surface. The only documented environment-variable overrides are:
+Sous deliberately keeps the YAML as the main configuration surface. The environment variables it reads are:
 
-- `CS_INVOKER_TENANT_INFLIGHT` — overrides `internal/limits.DefaultTenantMaxInflight` at `cs-invoker-pool` start. Used while a dedicated YAML key is pending.
+- `CS_CLUSTER_NAME`, `CS_ENVIRONMENT` — override `cluster_name` and `environment`.
+- `CS_CEFASDB_ADDR`, `CS_CEFASDB_CREDENTIAL` — override `plugins.persistence.cefasdb.addr` and `credential`.
+- `CS_CODEQ_BASE_URL`, `CS_CODEQ_CREDENTIAL` — override `plugins.messaging.codeq.base_url` and `credential`.
+- `CS_INVOKER_TENANT_INFLIGHT` — how many invocations of one tenant an invoker process runs at once, instead of the default `64`. Read at the start of a process with the `invoker` role. There is no YAML key for it.
 - `VAULT_TOKEN` — read by the `vault` secrets driver when `plugins.secrets.vault.token` is blank.
 
 No other field documented above accepts an environment-variable override; operators that need per-environment differences template the YAML at deployment time.
@@ -330,9 +350,9 @@ No other field documented above accepts an environment-variable override; operat
 ## Cross-references
 
 - [Operators Capacity and Limits](Operators-Capacity-and-Limits) — how each limit knob maps to a throughput ceiling.
-- [Operators Observability](Operators-Observability) — what each service emits to Prometheus.
+- [Operators Observability](Operators-Observability) — what a process emits to Prometheus.
 - [Operators Security](Operators-Security) — the threat model the defaults enforce.
 - [Operators Runbooks](Operators-Runbooks) — incident playbooks keyed off configuration thresholds.
-- [Deployment Kubernetes](Deployment-Kubernetes) — Helm values that compose into the YAML file.
+- [Deployment Kubernetes](Operators-Deployment-Kubernetes) — Helm values that compose into the YAML file.
 - `internal/config/config.go` — the canonical Go struct backing every field above.
 - `config.example.yaml` — the example file rendered at the repository root.

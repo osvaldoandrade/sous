@@ -8,7 +8,7 @@ The decision to skip SDKs in v0.1 is intentional. The control-plane surface is s
 
 ## Calling SOUS from any language
 
-Every endpoint accepts `application/json` and returns `application/json`. Authentication is `Authorization: Bearer <tikti_token>` on every call (see [IAM with Tikti](IAM-with-Tikti)). The base URL is the host running `cmd/cs-control` for lifecycle operations and the host running `cmd/cs-http-gateway` for HTTP invokes; in many deployments both ride on the same fronting LB under different path prefixes.
+Every endpoint accepts `application/json` and returns `application/json`. Authentication is `Authorization: Bearer <tikti_token>` on every call (see [IAM with Tikti](IAM-with-Tikti)). The base URL is the control plane's listener for lifecycle operations and the HTTP gateway's listener for HTTP invokes (ports 8080 and 8081 of `cs-server` by default); in many deployments both ride on the same fronting LB under different path prefixes.
 
 Publish a new version of a previously-uploaded draft:
 
@@ -263,19 +263,21 @@ Every HTTP call carries a Tikti bearer token in the `Authorization` header. The 
 
 The gateway validates the token on every request and then checks three things. The tenant in the URL must be the tenant of the token (`403 CS_AUTHZ_RESOURCE_MISMATCH` otherwise), so a client with a valid token for tenant A cannot invoke functions belonging to tenant B even if the URL targets them. The token must grant the action `cs:function:invoke:http` (`403 CS_AUTHZ_DENIED`). And the caller must hold one of the roles in the version's `authz.invoke_http_roles` (`403 CS_AUTHZ_ROLE_MISSING`).
 
-The gateway does not pass the token on. The invocation it queues carries the verified caller as the principal, its `sub` and `roles`, which the function reads as `ctx.principal`, and the `Authorization` header is left out of the `headers` of the event.
+The gateway does not pass the token on. The invocation it hands to the invoker carries the verified caller as the principal, its `sub` and `roles`, which the function reads as `ctx.principal`, and the `Authorization` header is left out of the `headers` of the event.
 
 The full token lifecycle, action vocabulary, and resource model live in [IAM with Tikti](IAM-with-Tikti). Programmatic clients should read that page before integrating; the action names (`cs:function:invoke:http`, `cs:function:invoke:api`, `cs:activation:read`, etc.) drive every 403 the gateway emits.
 
 ## Idempotency and retries
 
-The HTTP gateway accepts an `Idempotency-Key` request header for client-supplied idempotency keys. The key must match `[A-Za-z0-9_-]{8,128}` (enforced in `cmd/cs-http-gateway/idempotency_mw.go`). When present, the gateway:
+The HTTP gateway accepts an `Idempotency-Key` request header for client-supplied idempotency keys. The key must match `[A-Za-z0-9_-]{8,128}` (enforced in `internal/roles/gateway/idempotency_mw.go`). When present, the gateway:
 
 1. fingerprints the request (method, path, query string and body) with SHA-256,
 2. looks for a stored answer under the caller, the function reference and the key, and
 3. derives a deterministic `activation_id` from both.
 
 If the client repeats the same request with the same key, the gateway replays the cached response verbatim and stamps `X-CS-Idempotency-Replay: 1` so the client can distinguish a replay from a fresh execution. If the client sends a different request with the same key, the gateway returns `409 CS_IDEMPOTENCY_CONFLICT` without re-invoking — the protocol assumes the key uniquely identifies the request, not just the operation.
+
+Only what the function answered is stored under the key. A request that was refused before the function ran, for example with `429` because the invoker was at a limit or with `503` because no invoker could be reached, is not stored, so repeating it with the same key runs the function. A request that carries a key is also not interrupted when its client disconnects: the function runs to its end and the answer is stored, so the client that asks again with the same key gets the answer of that one run. A request without a key is interrupted when its client goes away.
 
 A retry strategy on top of that looks like exponential backoff with full jitter:
 
@@ -297,7 +299,7 @@ def with_retry(call, *, attempts=5, base=0.2, cap=5.0):
 Two rules that prevent the common bugs:
 
 - Generate the idempotency key once per logical operation, before the first attempt. Reusing a fresh key on every retry defeats the entire mechanism.
-- Retry on `5xx` and on connection-level failures. Do not retry on `4xx`; those are client errors and a retry will produce the same response.
+- Retry on `5xx` and on connection-level failures. Retry on `429` after the time its `Retry-After` header names: the request was refused for lack of room or for its rate, and the function did not run. Do not retry on any other `4xx`; those are client errors and a retry will produce the same response.
 
 The gateways replay a stored answer for one hour. After that, the same request with the same key still gets the result of its first activation for as long as that activation is stored, without the replay header. To run an identical request again, use a new key.
 
@@ -305,7 +307,7 @@ The gateways replay a stored answer for one hour. After that, the same request w
 
 A clean separation between platform failures and function failures is the most important contract a client must internalize, and it does not match the HTTP status code one-for-one.
 
-A `5xx` response is usually an infrastructure failure. The gateway, control plane, or downstream messaging layer could not complete the request: CefasDB unreachable, codeQ correlation timeout, queue publish failed. These are safe to retry with the same idempotency key: if the function finished in the meantime, the retry gets its result. The exception is `500 CS_RUNTIME_EXCEPTION` from the gateway, which means that the function itself failed. A retry with the same key returns the same failure; running the function again takes a new key.
+A `5xx` response is usually an infrastructure failure. The gateway or the control plane could not complete the request: CefasDB unreachable, no invoker reachable (`503 CS_INVOKER_UNAVAILABLE`), the write that records the activation failed, or, for an API call in async mode, the queue did not take the invocation. These are safe to retry with the same idempotency key: if the function finished in the meantime, the retry gets its result. The exception is `500 CS_RUNTIME_EXCEPTION` from the gateway, which means that the function itself failed. A retry with the same key returns the same failure; running the function again takes a new key.
 
 A `2xx` response is the gateway's report that *something* terminal happened. The body may still describe an error, in one of two shapes:
 
@@ -317,6 +319,7 @@ Concretely, a robust client distinguishes three buckets:
 | Symptom                                  | Bucket          | Action                                  |
 | ---------------------------------------- | --------------- | --------------------------------------- |
 | Transport error, `5xx` from gateway      | Infrastructure  | Retry with idempotency key + backoff    |
+| `429` with `Retry-After`                 | At a limit      | Nothing ran; wait, then repeat          |
 | `2xx` with `error` field populated       | Function failure| Surface to caller; do not retry blindly |
 | `2xx` with `result.statusCode >= 400`    | Function HTTP   | Surface to caller; treat like upstream  |
 | `2xx` with `result.statusCode < 400`     | Success         | Use the response                        |

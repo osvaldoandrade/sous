@@ -115,10 +115,13 @@ The slot stubs exist so the control plane accepts publishes for those runtimes e
 
 The net effect: importing the adapter package is enough to wire the runtime in.
 
-Binaries that want the runtime add a blank import.
-For example: `_ "github.com/osvaldoandrade/sous/internal/runtime/python"`.
+A program that wants the runtime imports the adapter package.
+A blank import is enough: `_ "github.com/osvaldoandrade/sous/internal/runtime/python"`.
 
-Binaries that do not want it (test binaries, the control plane's own publish path) get a slot stub.
+The Sous server gets its adapters through the invoker role.
+`internal/roles/invoker/executor.go` imports the cs-python and cs-wasm packages, and when the invoker is built its `registerRuntimeAdapters` registers runners wired to the real store, the real publisher and the configured limits in place of the ones the packages' `init()` registered.
+
+Programs that do not import the adapter package (test binaries that only exercise the JS path) get a slot stub.
 The stub surfaces `CS_RUNTIME_UNSUPPORTED` if a caller actually tries to execute.
 
 When an `Execute` call lands in the cs-js `*Runner.Execute` path with a non-cs-js runtime name, `selectRunner` consults `DefaultRegistry`.
@@ -147,6 +150,9 @@ The arguments must match.
 The error shapes must match.
 The capability gates (manifest `kv.allowKeys`, `codeq.allowTopics`, `http.allowHosts`, etc.) must be honoured identically.
 
+The `ctx` value handed to the function must match as well.
+In particular, every adapter passes `ctx.trigger.source` as `runtime.TriggerSource(request.Trigger)` returns it: what started the invocation, without the platform's own `retry_policy` entry.
+
 The capability model is documented in [Concepts: Capabilities and Isolation](Concepts-Capabilities-and-Isolation).
 
 If your runtime exposes a host API that another runtime does not, you have widened the platform contract.
@@ -173,10 +179,13 @@ No shared filesystem with the parent.
 ### Wall-time and memory caps
 
 Every `Execute` call carries a `deadline_ms` in the invocation envelope.
-The call runs inside a `context.Context` that the invoker cancels on deadline.
+The adapter must stop the user code when that deadline passes, and report the status `timeout` with the error type `Timeout` and the code `CS_RUNTIME_TIMEOUT`.
 
-The adapter must propagate cancellation to the user code.
-It must return a typed error when wall time is exceeded (`CSTimeout`).
+The `context.Context` of the call can end before the deadline.
+For an invocation whose caller waits, the invoker's context ends when that caller goes away.
+The adapter must propagate this cancellation to the user code as well.
+The reference adapters do: cs-js interrupts the Goja runtime and reports the status `error` with the error type `Canceled`; cs-python runs the interpreter under `exec.CommandContext`, which kills it; cs-wasm creates its wazero runtime with `WithCloseOnContextDone`, which closes the module.
+The last two report an ordinary `error`.
 
 Memory caps are enforced by the runtime layer.
 Goja handles it for cs-js.
@@ -258,7 +267,7 @@ A new in-tree adapter is ready for review when every box below is ticked.
 - Wall-time and memory caps wired to the same `NewRunner` knobs the reference adapters use.
 - Result, error, and log truncation that honour `maxResultBytes`, `maxErrorBytes`, `maxLogBytes` and set `ExecutionOutput.Truncated`.
 - A unit test next to `runner.go` covering at least the happy path, the capability-denied path, the timeout path, and the bundle-error path.
-- A blank import in the binaries that should host the runtime (typically `cmd/cs-invoker-pool/main.go`).
+- An import of the adapter package where the server hosts its runtimes (`internal/roles/invoker/executor.go`), and a line in `registerRuntimeAdapters` there when the adapter needs the invoker's providers and limits.
 - A green run of `make test-parity` with the new adapter active in the matrix.
 - A roadmap task issue under E3 (or its successor epic) tracking the work, with the standard `E{epic}.{task}: {summary}` commit prefix on every PR.
 

@@ -15,7 +15,7 @@ Sous accepts function code as UTF-8 text and stores it verbatim, hashed by
 content. There is no build step, no container image to bake, and no
 deployment pipeline between authoring a function and being able to invoke
 it. The same runtime that powers the cluster also powers the `cs` CLI, so
-a function that runs locally runs identically under the invoker pool.
+a function that runs locally runs identically under the invoker.
 Every side effect a function can produce — reading from key-value storage,
 publishing to a topic, signing a payload, fetching from an external host —
 is declared as a capability in the function manifest, and every trigger
@@ -36,16 +36,25 @@ mapping, and capability enforcement do not drift across languages. The
 text-first stance is also why publish is cheap: a `cs fn publish` is a
 diff over a small set of files, not a multi-minute image rebuild.
 
-Three trigger families converge on the same invoker pool.
-`cs-http-gateway` accepts synchronous and asynchronous HTTP invocations,
-`cs-scheduler` fires interval and cron triggers, and `cs-cadence-poller`
-exchanges activity and decision tasks with a Cadence workflow service.
-They all emit the same `InvocationRequest` shape onto the `cs.invoke`
-topic of `codeQ`, the task queue that Sous uses for asynchronous work. An
-invoker claims each request, runs the function, and answers the queued
-task with an `InvocationResult`. Cadence support extends to scheduling
-and running decision tasks for workflows that orchestrate activities;
-child workflows, signals, and queries are deferred to a future release.
+Sous runs as one server binary, `cs-server`, whose roles (`control`,
+`gateway`, `invoker`, `cadence`) can share one process or run apart.
+Every way of starting a function converges on the same invoker. The HTTP
+gateway accepts web requests, the control plane accepts API calls in sync
+or async mode, schedules fire on an interval or a cron expression, a
+function bound to a codeQ topic runs for each message of that topic, and
+the Cadence poller exchanges activity and decision tasks with a Cadence
+workflow service. Each invocation is described by the same
+`InvocationRequest` shape. When somebody waits for the answer (an HTTP
+request, a synchronous API call, a Cadence activity), the request goes
+straight to an invoker and nothing is queued. Work that nobody waits for
+(an async API call, a tick of a schedule, a message of a subscription)
+goes through `codeQ`, the task queue that Sous uses for asynchronous
+work: codeQ's own cron produces the ticks, an invoker claims each task,
+runs the function, answers the task with an `InvocationResult`, and
+repeats a failed attempt when the retry policy allows it. Cadence support
+extends to scheduling and running decision tasks for workflows that
+orchestrate activities; child workflows, signals, and queries are
+deferred to a future release.
 
 Privileges are explicit and versioned. The control plane records the role
 allowlist for each version, the capability set for each version, and the
@@ -82,7 +91,9 @@ The reference material for daily work is split across three pages:
 surface. Language-specific authoring guides cover
 [JavaScript](Creating-Functions-JavaScript),
 [Python](Creating-Functions-Python), and
-[WebAssembly](Creating-Functions-WebAssembly). When the time comes to
+[WebAssembly](Creating-Functions-WebAssembly).
+[Retries and dead letters](Managing-Functions-Retries) describes what
+happens to queued work when a function fails. When the time comes to
 ship something, the [Local Dev to Publish](Tutorial-Local-Dev-to-Publish),
 [Promote Through Aliases](Tutorial-Promote-Through-Aliases), and
 [Building a Workflow](Tutorial-Building-a-Workflow) tutorials walk
@@ -113,9 +124,9 @@ Cross-cutting references for operators are listed under
 
 New contributors should start at
 [Project Structure](Contributors-Project-Structure) for an orientation
-to the monorepo layout — the services under `cmd/`, the shared libraries
-under `internal/`, the schemas under `spec/`, and the roadmap under
-`roadmap/`. [What to Contribute](Contributors-What-to-Contribute)
+to the monorepo layout — the server and the CLI under `cmd/`, the roles
+of the server and the shared libraries under `internal/`, the schemas
+under `spec/`, and the roadmap under `roadmap/`. [What to Contribute](Contributors-What-to-Contribute)
 collects the current pickup list, with pointers into roadmap epics and
 good-first-issue work.
 
@@ -124,15 +135,16 @@ how this wiki is generated and edited, how commits are structured, how
 issues are labeled, and where the design discussion happens. The
 [Adding a Runtime](Contributors-Adding-a-Runtime) guide is the reference
 for the most common platform extension — wiring up a new language under
-the shared capability model, registering it with the invoker pool, and
+the shared capability model, registering it with the invoker, and
 hooking it into the parity harness.
 
 ## Source repository
 
 Sous is developed in the open at
 [github.com/osvaldoandrade/sous](https://github.com/osvaldoandrade/sous).
-The repository contains the control plane, gateway, scheduler, invoker
-pool, Cadence poller, CLI, and runtime adapters in a single Go module.
+The repository contains the server (`cs-server`, whose roles are the
+control plane, the HTTP gateway, the invoker, and the Cadence poller),
+the `cs` CLI, and the runtime adapters in a single Go module.
 Issues, the labeled roadmap, and the source for these wiki pages live in
 the same repository; see [Reference Roadmap](Reference-Roadmap) for the
 current sequencing of work and [Contributors Resources](Contributors-Resources)

@@ -316,7 +316,8 @@ DecisionTask up and runs the workflow handler against its history (which
 is empty on the first DecisionTask). The handler reaches the first
 `scheduleActivity` call, records a decision, and suspends. The poller
 returns the decision to Cadence, Cadence schedules the activity on the
-`orders-activities` tasklist, an activity poller picks it up, the
+`orders-activities` tasklist, the poller picks it up and hands the
+invocation straight to an invoker, with no queue in between, the
 invoker runs `validate`, the result lands back in Cadence as an
 `ActivityTaskCompleted` event, Cadence creates a second DecisionTask, and
 the cycle repeats for `process`. The third DecisionTask runs the workflow
@@ -326,33 +327,33 @@ to completion and returns the combined response.
 sequenceDiagram
   participant W as Workflow Client
   participant C as Cadence
-  participant P as cs-cadence-poller
-  participant I as cs-invoker-pool
+  participant P as Cadence poller
   participant Iv as Invoker (validate)
   participant Ip as Invoker (process)
 
   W->>C: StartWorkflowExecution(OrderWorkflow)
   C-->>P: DecisionTask #1
-  P->>I: Run workflow(history=[])
-  I-->>P: ScheduleActivityTask(ValidateActivity)
-  P->>C: Respond decisions
+  P->>P: Run workflow(history=[])
+  P->>C: Respond decisions (ScheduleActivityTask ValidateActivity)
   C-->>P: ActivityTask(ValidateActivity)
-  P->>Iv: InvocationRequest
+  P->>Iv: Invoke(InvocationRequest)
   Iv-->>P: InvocationResult(validated)
   P->>C: RespondActivityTaskCompleted
   C-->>P: DecisionTask #2
-  P->>I: Run workflow(history+=validated)
-  I-->>P: ScheduleActivityTask(ProcessActivity)
-  P->>C: Respond decisions
+  P->>P: Run workflow(history+=validated)
+  P->>C: Respond decisions (ScheduleActivityTask ProcessActivity)
   C-->>P: ActivityTask(ProcessActivity)
-  P->>Ip: InvocationRequest
+  P->>Ip: Invoke(InvocationRequest)
   Ip-->>P: InvocationResult(processed)
   P->>C: RespondActivityTaskCompleted
   C-->>P: DecisionTask #3
-  P->>I: Run workflow(history+=processed)
-  I-->>P: WorkflowComplete(result)
+  P->>P: Run workflow(history+=processed)
   P->>C: CompleteWorkflowExecution
 ```
+
+The workflow handler itself runs inside the Cadence poller (the `cadence`
+role of `cs-server`), which replays it against the history of each
+DecisionTask. Only the activities go to an invoker.
 
 A workflow handler can schedule any number of activities, branch on their
 results, and run for hours or days; the only constraint is determinism

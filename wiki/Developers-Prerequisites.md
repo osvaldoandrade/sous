@@ -1,6 +1,6 @@
 # Developers: Prerequisites
 
-Sous is a multi-service execution layer. Before a developer can publish a function and invoke it end-to-end, the workstation must be able to compile the Go binaries that make up the control plane and data plane, run a small set of infrastructure dependencies that those binaries expect to find on localhost, and present a valid Tikti identity at every call site.
+Sous is an execution layer that runs on a small set of other services. Before a developer can publish a function and invoke it end-to-end, the workstation must be able to compile the Sous server and the CLI, run the infrastructure dependencies that the server expects to find on localhost, and present a valid Tikti identity at every call site.
 
 This page walks through each prerequisite, explains why Sous depends on it, and ends with the commands that start the local stack. Items marked optional may be deferred until the developer first needs them.
 
@@ -14,11 +14,11 @@ Older toolchains either refuse the module or download the pinned release on firs
 
 Sous does not require CGO. The default toolchain configuration is sufficient. A developer who has previously set `CGO_ENABLED=1` for unrelated projects may continue to do so; the build will still produce static binaries because none of the imported packages link against C libraries.
 
-The Makefile target `make build` is the canonical way to produce the daemons and the CLI. It builds `cs-control`, `cs-http-gateway`, `cs-invoker-pool`, `cs-scheduler`, `cs-cadence-poller`, and the `cs` CLI binary into the `bin/` directory at the repository root.
+The Makefile target `make build` is the canonical way to produce the server and the CLI. It builds `cs-server` and the `cs` CLI binary into the `bin/` directory at the repository root. One server binary does every job of the platform: its `--roles` flag chooses whether a process is the control plane (`control`), the HTTP gateway (`gateway`), the invoker that runs functions (`invoker`), the Cadence poller (`cadence`), or several of them. The default, `control,gateway,invoker`, is a whole installation in one process.
 
 ## Local dependencies
 
-Three services need to run alongside the daemons: CefasDB for storage, Tikti for identity, and codeQ for queued work. `make stack-up` builds them from the releases pinned in `hack/stack/versions.env` and runs them as local processes. No container runtime is needed.
+Three services need to run alongside the server: CefasDB for storage, Tikti for identity, and codeQ for queued work. `make stack-up` builds them from the releases pinned in `hack/stack/versions.env` and runs them as local processes. No container runtime is needed.
 
 Besides Go, `make stack-up` needs these tools on the `PATH`: `git`, `redis-server`, `openssl`, `curl` and `python3`.
 
@@ -28,7 +28,7 @@ CefasDB is the database of Sous. It holds functions, drafts, versions, aliases, 
 
 ### Tikti and codeQ
 
-codeQ is the task queue between the trigger services and `cs-invoker-pool`: the former publish `InvocationRequest` envelopes to it, and the latter leases them, runs the function and answers. Tikti issues the access tokens that the CLI presents to Sous and that Sous presents to codeQ and CefasDB. The topics and messages are documented under [codeQ Topics](Event-Sources-codeQ-Topics).
+codeQ is the task queue for the work that nobody waits for: API calls in async mode, the ticks of schedules, which codeQ's own cron produces, and the messages of the topics that functions subscribe to. The invoker leases this work, runs the function and answers the task. An invocation whose caller waits, such as an HTTP request, does not pass through codeQ. Tikti issues the access tokens that the CLI presents to Sous and that Sous presents to codeQ and CefasDB. The topics and messages are documented under [codeQ Topics](Event-Sources-codeQ-Topics).
 
 Tikti listens on `127.0.0.1:18081` and codeQ on `127.0.0.1:18082`. The stack also starts a Redis on port 16379, which is Tikti's own storage. Topics need no setup; a topic exists as soon as something publishes to it.
 
@@ -36,21 +36,21 @@ Tikti listens on `127.0.0.1:18081` and codeQ on `127.0.0.1:18082`. The stack als
 
 Sous delegates all identity decisions to Tikti. The platform never issues credentials of its own, never stores passwords, and never trusts an unverified principal.
 
-Every authenticated request that reaches `cs-control` or `cs-http-gateway` carries a bearer token that one of those daemons verifies with Tikti's published signing keys. The token's claims shape the principal record (`sub`, `tenant`, `roles[]`) used downstream by authorization checks.
+Every authenticated request that reaches the control plane or the HTTP gateway carries a bearer token that the server verifies with Tikti's published signing keys. The token's claims shape the principal record (`sub`, `tenant`, `roles[]`) used downstream by authorization checks.
 
 `make stack-up` provides this for local development. It creates the tenant `acme-dev` and a user whose tokens carry the actions the developer plans to exercise — `cs:function:create`, `cs:function:publish`, `cs:function:invoke:http`, and so on, as described in [Tikti IAM](Enabled-Services-Tikti-IAM). `make stack-token` prints an access token for that user. `make stack-up` also writes an API key of the tenant, with the same actions, to `.stack/run/sous-acme-dev.credential`; the CLI logs in with that key.
 
 A team that already operates Tikti centrally can use it instead: set `plugins.authn.tikti.issuer_url` and `audience` to the team's installation, and have an administrator of a tenant there create an API key for that audience. CefasDB and codeQ must then trust the same Tikti.
 
-The CLI command `cs auth login --credential-file <file>` exchanges the key for an access token at Tikti, asks `cs-control` whether it accepts the token, and then stores the session in `auth.json` under the user's configuration directory (`$XDG_CONFIG_HOME/code-sous/` on Linux, `~/Library/Application Support/code-sous/` on macOS) for reuse by subsequent commands. The CLI replaces the token before it expires. The key and the token are held only on the developer's workstation, in a file that only the user can read; the key goes only to Tikti, and the daemons never persist the token.
+The CLI command `cs auth login --credential-file <file>` exchanges the key for an access token at Tikti, asks the control plane whether it accepts the token, and then stores the session in `auth.json` under the user's configuration directory (`$XDG_CONFIG_HOME/code-sous/` on Linux, `~/Library/Application Support/code-sous/` on macOS) for reuse by subsequent commands. The CLI replaces the token before it expires. The key and the token are held only on the developer's workstation, in a file that only the user can read; the key goes only to Tikti, and the server never persists the token.
 
 ## Optional: Cadence cluster
 
-Sous integrates with Cadence as a workflow source through `cs-cadence-poller`. The poller long-polls a Cadence frontend for Activity tasks bound to registered tasklists and dispatches them through codeQ to the invoker pool, where each task becomes a regular activation.
+Sous integrates with Cadence as a workflow source through the Cadence poller, the `cadence` role of `cs-server`. The poller long-polls a Cadence frontend for Activity tasks bound to registered tasklists and hands each one straight to an invoker, where it becomes a regular activation. The role is not among the defaults: a process has it only when `--roles` names it.
 
 A developer who is only exploring HTTP and schedule triggers can skip Cadence entirely; the rest of the stack runs cleanly without a Cadence frontend on the network.
 
-For developers who do plan to exercise the Cadence path, the recommended setup is the upstream `ubercadence/cadence` Docker image (or the maintained `uber/cadence-server` derivative), exposed on `localhost:7933`. The configuration knobs that `cs-cadence-poller` consumes — domain, tasklist, worker identity, poller counts — live under `cs_cadence_poller` in `config.example.yaml`.
+For developers who do plan to exercise the Cadence path, the recommended setup is the upstream `ubercadence/cadence` Docker image (or the maintained `uber/cadence-server` derivative), exposed on `localhost:7933`, the address in `cs_cadence_poller.cadence.addr`. The settings of the poller itself live under `cs_cadence_poller` in `config.example.yaml`; domain, tasklist, worker identity and poller counts are part of each worker binding.
 
 The integration story, including how Activity Type maps to a Sous function ref and how heartbeats translate into log chunks, is described end-to-end in [Cadence Integration](Cadence-Integration).
 
@@ -70,12 +70,7 @@ Many developers reach for VS Code with the built-in JavaScript language service 
 
 ## Sizing the local stack
 
-The local stack is sized for a single developer machine. Approximate resident footprints when idle:
-
-- `cs-control`: 30–60 MB.
-- `cs-http-gateway`: 30–50 MB.
-- `cs-invoker-pool`: 60–120 MB.
-- `cs-scheduler`: 20–40 MB.
+The local stack is sized for a single developer machine. Sous itself is one `cs-server` process with the control plane, the HTTP gateway and the invoker; next to it run Tikti with its Redis, CefasDB and codeQ.
 
 A workstation with 8 GB of free RAM has substantial headroom. CPU usage is negligible at rest and bursts only while functions execute.
 
@@ -88,13 +83,12 @@ Before starting the stack, a developer should confirm that nothing on the workst
 - `18082` — codeQ.
 - `18083` — CefasDB (gRPC).
 - `18084` — CefasDB (HTTP).
-- `8080` — `cs-control` HTTP API.
-- `8081` — `cs-http-gateway` HTTP API.
-- `8082` — `cs-invoker-pool` health and metrics.
-- `8083` — `cs-scheduler` health and metrics.
-- `8084` — `cs-cadence-poller` health and metrics.
+- `8080` — the control plane's HTTP API.
+- `8081` — the HTTP gateway.
+- `8082` — the invoker: health, metrics, and the internal endpoint that the other roles call when the invoker runs in another process.
+- `8084` — the Cadence poller's health and metrics, only when the `cadence` role is started.
 
-The daemons' ports can be changed in the configuration, except `8083` and `8084`, which are fixed. `SOUS_STACK_REDIS_PORT`, `SOUS_STACK_TIKTI_PORT`, `SOUS_STACK_CODEQ_PORT`, `SOUS_STACK_CEFASDB_PORT` and `SOUS_STACK_CEFASDB_HTTP_PORT` change those of the stack; the addresses in the configuration must match.
+Each role keeps its own listener, also when one process has several roles, and each listener serves `/healthz`, `/readyz` and `/metrics`. Nothing listens on `8083` any more: it was the port of the scheduler, which no longer exists. The ports of the server can be changed in the configuration (`cs_control.http.addr`, `cs_http_gateway.http.addr`, `cs_invoker_pool.http.addr`), except `8084`, which is fixed. `SOUS_STACK_REDIS_PORT`, `SOUS_STACK_TIKTI_PORT`, `SOUS_STACK_CODEQ_PORT`, `SOUS_STACK_CEFASDB_PORT` and `SOUS_STACK_CEFASDB_HTTP_PORT` change those of the stack; the addresses in the configuration must match.
 
 ## Network egress from user code
 
@@ -112,7 +106,7 @@ make stack-up
 
 It builds Tikti, CefasDB and codeQ on its first run, which takes a few minutes, starts them, and creates the development tenants. It ends with one line for each service that is ready.
 
-Then write the configuration that connects the daemons to this stack:
+Then write the configuration that connects the Sous server to this stack:
 
 ```bash
 make stack-config
@@ -128,15 +122,15 @@ make stack-up
 make stack-config
 ```
 
-`make stack-reset` stops the stack and removes `.stack/run`, which wipes the functions, versions and activations, the queues, the accounts and their keys. The API key of the CLI is one of those keys, so log in again with the new credential file afterwards. The Sous daemons themselves keep no on-disk state.
+`make stack-reset` stops the stack and removes `.stack/run`, which wipes the functions, versions and activations, the queues, the accounts and their keys. The API key of the CLI is one of those keys, so log in again with the new credential file afterwards. The Sous server itself keeps no on-disk state.
 
-A stack that was created by an older version of `hack/stack/stack.sh` must be reset once, because its `sous` client in Tikti does not accept API keys; `make stack-up` says so when that is the case.
+A stack that was created by an older version of `hack/stack/stack.sh` must be reset once, because its `sous` client in Tikti does not accept API keys; `make stack-up` says so when that is the case. A stack that was created before schedules moved to codeQ must be reset as well: its API key for the installation's queues lacks the scope `codeq:admin`, and creating a schedule then fails with `503 CS_CODEQ_UNAVAILABLE` and a message that names the scope.
 
-After that, the workstation is ready for the daemons described in [Developers Getting Started](Developers-Getting-Started). The next page, [Developers Using Sous](Developers-Using-Sous), explains the mental model behind the addressing scheme and identity flow before the first function is published.
+After that, the workstation is ready for the server described in [Developers Getting Started](Developers-Getting-Started). The next page, [Developers Using Sous](Developers-Using-Sous), explains the mental model behind the addressing scheme and identity flow before the first function is published.
 
 ## Verifying the dependency stack
 
-A developer who wants to sanity-check the stack before bringing up the daemons can do so with a few short commands that exercise the network paths the daemons will use.
+A developer who wants to sanity-check the stack before bringing up the server can do so with a few short commands that exercise the network paths the server will use.
 
 To confirm that Tikti, CefasDB and codeQ answer, and that Tikti issues tokens:
 
@@ -147,7 +141,7 @@ curl -fsS -o /dev/null http://127.0.0.1:18082/metrics && echo codeQ is up
 make -s stack-token
 ```
 
-If these commands succeed, the daemons started in [Developers Getting Started](Developers-Getting-Started) will find their dependencies on first connect. Their own `/readyz` then confirms that CefasDB and codeQ accept the installation's credentials.
+If these commands succeed, the server started in [Developers Getting Started](Developers-Getting-Started) will find its dependencies on first connect. Its own `/readyz` then confirms that CefasDB and codeQ accept the installation's credentials.
 
 ## Common pitfalls
 
@@ -155,7 +149,7 @@ A small number of issues come up repeatedly when a developer brings the stack up
 
 - **Wrong Go version.** Builds fail with confusing errors about `slog` or `errors.Is`. The fix is to install Go 1.26 or newer.
 - **Port already in use.** `make stack-up` stops with `port ... is in use by another process`. The fix is either to free the port or to choose another one.
-- **Stack not running.** `/readyz` of every daemon returns an error that names the dependency: `CS_STORAGE_UNAVAILABLE` (CefasDB), `CS_CODEQ_UNAVAILABLE` or `CS_IDENTITY_UNAVAILABLE` (Tikti). The fix is to start it with `make stack-up`.
+- **Stack not running.** `/readyz` of the server returns an error that names the dependency: `CS_STORAGE_UNAVAILABLE` (CefasDB), `CS_CODEQ_UNAVAILABLE` or `CS_IDENTITY_UNAVAILABLE` (Tikti). The fix is to start it with `make stack-up`.
 - **Expired token.** A session created with an API key replaces its token before it expires, so this happens only with a token obtained in another way. After a login with `--token`, commands stop with `the access token expired at ...`; a token passed to `curl` by hand is answered `CS_AUTHN_EXPIRED_TOKEN`. The fix is to log in with the API key, `cs auth login --credential-file .stack/run/sous-acme-dev.credential`, and to take tokens for `curl` from `cs auth token`.
 - **Wrong tenant.** The tenant of a session is the tenant of its API key, and `cs auth whoami` prints it. `cs auth login --tenant <tenant>` fails when the key belongs to another tenant, and a request whose URL names another tenant is answered `CS_AUTHZ_RESOURCE_MISMATCH`. The fix is to log in with a key of the intended tenant; for the local stack that is `acme-dev`.
 

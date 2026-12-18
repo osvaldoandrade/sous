@@ -2,17 +2,17 @@
 
 This tutorial walks a reader from an empty checkout to a running function that responds to HTTP traffic, end to end, in roughly fifteen minutes. The reader is assumed to have Go 1.26+, `git`, `redis-server`, `openssl`, `curl` and `python3` available, but no prior SOUS state on disk: no built binaries, no running services, no auth tokens. The first build of the local stack takes a few minutes more. Each step is annotated with the reasoning that motivates it, because the goal here is not to memorize commands but to internalize the publish loop the platform expects.
 
-The page expands on the abbreviated quickstart at [Get Started](Get-Started) and should be read end to end the first time through. The companion tutorial [Tutorial: Promote Through Aliases](Tutorial-Promote-Through-Aliases) picks up from where this one finishes, with a v1 already published.
+The page expands on the abbreviated quickstart at [Get Started](Developers-Getting-Started) and should be read end to end the first time through. The companion tutorial [Tutorial: Promote Through Aliases](Tutorial-Promote-Through-Aliases) picks up from where this one finishes, with a v1 already published.
 
 ## What the reader will build
 
-A single-handler function named `reconcile` that accepts an HTTP POST, logs a structured line, and returns a JSON body. By the end the reader will have invoked that function through the gateway, read its activation record from the control plane, and confirmed the runtime parity guarantee: the bytes that ran locally are the bytes that ran in the invoker pool.
+A single-handler function named `reconcile` that accepts an HTTP POST, logs a structured line, and returns a JSON body. By the end the reader will have invoked that function through the gateway, read its activation record from the control plane, and confirmed the runtime parity guarantee: the bytes that ran locally are the bytes that ran in the invoker.
 
 The platform's mental model is worth introducing before any commands run. SOUS treats a function as a small bundle of UTF-8 source plus a manifest, never as a container image. There is no build step the reader controls, no Dockerfile to author, no CI pipeline to wire. The runtime is fixed by the platform, the bundle is uploaded as content-addressed bytes, and the only artifact a function author produces is the source plus the manifest. That choice is what makes agent-driven function authoring tractable: the artifact surface is small enough for a model to generate end to end, and the runtime parity guarantee means there is no "but it worked on my laptop" failure mode between local test and cluster publish.
 
 ## 1. Start local dependencies
 
-SOUS needs three services: CefasDB, its database; Tikti, which issues the tokens it authenticates callers with; and codeQ, the task queue that carries invocations. All three are built from pinned releases and run as local processes:
+SOUS needs three services: CefasDB, its database; Tikti, which issues the tokens it authenticates callers with; and codeQ, the task queue that carries the work nobody waits for and produces the ticks of schedules. All three are built from pinned releases and run as local processes:
 
 ```bash
 make stack-up
@@ -20,7 +20,7 @@ make stack-up
 
 Tikti listens on `127.0.0.1:18081`, codeQ on `127.0.0.1:18082` and CefasDB on `127.0.0.1:18083`. `make stack-up` also creates a development tenant, `acme-dev`, with a user, a codeQ credential and an API key for the CLI. It must end by reporting all three services ready. If it does not, do not continue: a missing dependency here surfaces later as errors in the gateway, and reading the log that the message names, for example `.stack/run/cefasdb.log`, once is cheaper than chasing those.
 
-The command does not start a SOUS service. The platform is run as a set of native processes for local development so that the reader can attach a debugger to any one of them, swap a single binary without recycling state, and read logs interleaved with the runtime's own JSON output.
+The command does not start SOUS itself. The SOUS server is run as a native process for local development so that the reader can attach a debugger to it, rebuild it without touching the state of its dependencies, and read its JSON log lines directly.
 
 ## 2. Build the binaries
 
@@ -28,13 +28,13 @@ The command does not start a SOUS service. The platform is run as a set of nativ
 make build
 ```
 
-The Makefile compiles every command under `cmd/` into `./bin/`. There are six binaries the reader will care about in this tutorial: `cs-control`, `cs-http-gateway`, `cs-invoker-pool`, `cs-scheduler`, `cs-cadence-poller`, and the `cs` CLI itself. The build is hermetic — no network access is needed once `go mod download` has resolved dependencies once — and finishes in roughly thirty seconds on a warm cache.
+The Makefile compiles the two commands under `cmd/` into `./bin/`: `cs-server`, the SOUS server, and `cs`, the CLI. The server is one binary that does every job of the platform; a flag, `--roles`, chooses which of them a process does. The build is hermetic — no network access is needed once `go mod download` has resolved dependencies once.
 
-A common first stumble: forgetting to add `./bin` to `PATH`. The remainder of this tutorial calls each binary by its relative path (`./bin/cs ...`) to remove that variable, but the reader is free to symlink or alias for daily use.
+A common first stumble: forgetting to add `./bin` to `PATH`. The remainder of this tutorial calls both binaries by their relative path (`./bin/cs ...`) to remove that variable, but the reader is free to symlink or alias for daily use.
 
 ## 3. Bring up a local config
 
-Every service reads a YAML config that selects backends for the messaging, storage, and authentication plugins. The repository ships `config.example.yaml` with sensible local defaults, and one command completes it for the running stack:
+The server reads a YAML config that selects backends for the messaging, storage, and authentication plugins. The repository ships `config.example.yaml` with sensible local defaults, and one command completes it for the running stack:
 
 ```bash
 make stack-config
@@ -42,44 +42,30 @@ make stack-config
 
 The command writes `.stack/run/sous.yaml` and prints its path. The file points the persistence plugin at the local CefasDB, the messaging plugin at the local codeQ, and authentication at the local Tikti, and it holds the codeQ credentials of the development tenants. The reader should leave it alone for this tutorial. The canonical guidance for a real installation lives in [Tikti IAM](Enabled-Services-Tikti-IAM), [CefasDB](Enabled-Services-CefasDB) and [codeQ](Enabled-Services-codeQ).
 
-## 4. Start the services
+## 4. Start the server
 
-Open one terminal per service. The order matters less than it appears — each service tolerates its peers being absent at startup and retries — but starting `cs-control` first means the CLI's first call has somewhere to land:
+One command starts the whole of SOUS:
 
 ```bash
-./bin/cs-control --config .stack/run/sous.yaml
+./bin/cs-server --config .stack/run/sous.yaml
 ```
 
-`cs-control` is the system's brain. It owns the function catalog, version metadata, alias pointers, schedule definitions, and WorkerBindings. Every CLI mutation flows through it, which is also why it emits the audit stream that [Tutorial: Promote Through Aliases](Tutorial-Promote-Through-Aliases) will read later. Bring it up first and verify the startup line that includes `cs-control starting on :8080`.
+Without `--roles` the server runs its three default roles in one process, and says so when it starts: `cs-server: roles control,gateway,invoker`. Each role keeps a listener of its own.
+
+The control plane, on `:8080`, is the system's brain. It owns the function catalog, version metadata, alias pointers, schedule definitions, and WorkerBindings. Every CLI mutation flows through it, which is also why it emits the audit stream that [Tutorial: Promote Through Aliases](Tutorial-Promote-Through-Aliases) will read later. Its startup line includes `cs-control starting on :8080`.
+
+The HTTP gateway, on `:8081`, is the only public ingress in the system. It terminates HTTP, authenticates the caller against Tikti, looks up the function/alias pair in CefasDB, and invokes synchronously: it hands the invocation straight to the invoker and answers with the function's result. No queue sits between the two. See [HTTP](Event-Sources-HTTP) for the wire-level contract.
+
+The invoker, on `:8082`, is the execution plane. It runs the function inside an isolated runtime adapter (cs-js, cs-python, or cs-wasm) and records the activation. Besides the calls that the gateway and the control plane hand it directly, it takes from codeQ the work nobody waits for: API calls in async mode, ticks of schedules and messages of subscriptions. One invoker can host many concurrent activations, bounded by its own limit (`cs_invoker_pool.workers.max_inflight`) and by a share per tenant. The local invoker has the same boundaries that protect a real cluster.
+
+There is no scheduler process. The ticks of a schedule are produced by codeQ itself, and the invoker runs the function for each tick, so a later `cs schedule create` call works with what is already running.
+
+A fourth role, `cadence`, polls a Cadence service for activity and decision tasks. It is only started when it is named in `--roles`, and it needs a Cadence to talk to; [Tutorial: Building a Workflow](Tutorial-Building-a-Workflow) will exercise it. A larger installation can also run the roles in separate processes, for example one with `--roles invoker` and another with `--roles control,gateway`; [Architecture](Operators-Architecture) describes that layout.
+
+At this point the server is running and the gateway is accepting traffic on `localhost:8081`. The reader can confirm that each role reaches CefasDB and codeQ with `GET /readyz`:
 
 ```bash
-./bin/cs-http-gateway --config .stack/run/sous.yaml
-```
-
-The gateway is the only public ingress in the system. It terminates HTTP, authenticates the caller against Tikti, looks up the function/alias pair in CefasDB, and invokes synchronously: it publishes onto the `cs.invoke` topic and waits until the invoker has stored the result in CefasDB. See [HTTP Invoke Path](HTTP-Invoke-Path) for the wire-level contract.
-
-```bash
-./bin/cs-invoker-pool --config .stack/run/sous.yaml
-```
-
-The invoker pool is the execution plane. It leases invocations from `cs.invoke`, runs the function inside an isolated runtime adapter (cs-js, cs-python, or cs-wasm), stores the result, and answers the codeQ task with it. Each invoker process can host many concurrent activations, bounded per tenant by the rate limit and inflight semaphore. The local pool has the same boundaries that protect a real cluster.
-
-```bash
-./bin/cs-scheduler --config .stack/run/sous.yaml
-```
-
-The scheduler exists for cron-style triggers. This tutorial does not register a schedule, but starting the scheduler now means a later `cs schedule create` call will work without restarting the stack.
-
-```bash
-./bin/cs-cadence-poller --config .stack/run/sous.yaml
-```
-
-The Cadence poller is similarly preemptive: it idles unless a WorkerBinding has been registered. [Tutorial: Building a Workflow](Tutorial-Building-a-Workflow) will exercise it; here it simply exists.
-
-At this point all five services are running and the gateway is accepting traffic on `localhost:8081`. The reader can confirm that each one reaches CefasDB, Tikti and codeQ with `GET /readyz`:
-
-```bash
-for port in 8080 8081 8082 8083 8084; do curl -s "http://localhost:$port/readyz"; echo; done
+for port in 8080 8081 8082; do curl -s "http://localhost:$port/readyz"; echo; done
 ```
 
 ## 5. Authenticate the CLI
@@ -90,7 +76,7 @@ The CLI keeps its session on disk, in the file `auth.json` under the user's conf
 ./bin/cs auth login --credential-file .stack/run/sous-acme-dev.credential
 ```
 
-The file holds an API key of the tenant `acme-dev`, which `make stack-up` created in the local Tikti. The CLI asks `cs-control`, at the default `http://localhost:8080`, where Tikti is; exchanges the key there for an access token; asks `cs-control` whether it accepts that token; and only then stores the session, which holds the key. A token of the key lasts ten minutes and the CLI replaces it before it expires, so the reader logs in once.
+The file holds an API key of the tenant `acme-dev`, which `make stack-up` created in the local Tikti. The CLI asks the control plane, at the default `http://localhost:8080`, where Tikti is; exchanges the key there for an access token; asks the control plane whether it accepts that token; and only then stores the session, which holds the key. A token of the key lasts ten minutes and the CLI replaces it before it expires, so the reader logs in once.
 
 There is no tenant to pass: the tenant comes from the key. It is the logical owner of every artifact this tutorial will create. Function names, namespaces, schedules, and aliases all hang off a tenant ID, which means the same function name can exist independently across tenants without colliding.
 
@@ -107,7 +93,7 @@ The reader can confirm with:
 ./bin/cs auth whoami
 ```
 
-`whoami` asks `cs-control` how it reads the token, and prints the subject, the tenant, the API URL, the kind of login and the actions the token grants. If it prints the tenant `acme-dev`, the CLI is ready to talk to `cs-control`.
+`whoami` asks the control plane how it reads the token, and prints the subject, the tenant, the API URL, the kind of login and the actions the token grants. If it prints the tenant `acme-dev`, the CLI is ready to talk to the control plane.
 
 ## 6. Scaffold a function
 
@@ -120,7 +106,7 @@ The `init` subcommand renders a template from `internal/cli/templates/files/` in
 A scaffold completes silently with a single line confirming the directory and template used. The directory holds a short `README.md` and the two files that matter:
 
 - `function.js`, the handler source. The default export is an `async` function with the signature `(event, ctx) => result`. The template's body logs a structured line through `cs.log.info` and returns `{ statusCode: 200, headers, body, isBase64Encoded }`. This shape is the contract every cs-js function honours; the gateway translates the return value into an HTTP response when the trigger is HTTP, and the activation record captures it verbatim otherwise.
-- `manifest.json`, the function's declared resource budget and capability surface. The fields the reader should read carefully are `limits` (timeout, memory ceiling, concurrency) and `capabilities`. Capabilities are the platform's narrow-waist for side effects: the function cannot touch KV outside the declared prefixes, cannot publish to topics outside the declared globs, and cannot reach hosts outside the `allowHosts` list. A function that omits a capability simply cannot perform that side effect; the runtime returns a typed `CS_RUNTIME_CAP_DENIED` error, which is recorded in the activation.
+- `manifest.json`, the function's declared resource budget and capability surface. The fields the reader should read carefully are `limits` (timeout, memory ceiling, concurrency) and `capabilities`. Capabilities are the platform's narrow-waist for side effects: the function cannot touch KV outside the declared prefixes, cannot publish to topics outside the declared globs, and cannot reach hosts outside the `allowHosts` list. A function that omits a capability simply cannot perform that side effect; the runtime returns a typed `CS_RUNTIME_CAPABILITY_DENIED` error, which is recorded in the activation.
 
 The reader should open both files and skim them. The platform makes no other assumption about the on-disk layout — there is no `package.json`, no build step, no transpiler. The runtime expects ES module source, and that is the level the function lives at.
 
@@ -128,9 +114,9 @@ The reader should open both files and skim them. The platform makes no other ass
 
 The reader who came to SOUS from a serverless background may be tempted to skim the manifest, since the field names are familiar. That instinct is wrong here. The manifest is the security contract: it is what makes a function safe to publish on a multi-tenant platform without sandboxing every side effect at the kernel level. Three fields deserve close reading.
 
-`limits.timeoutMs` and `limits.memoryMb` are hard ceilings the runtime enforces. A function that exceeds either is killed and the activation reports `CS_RUNTIME_TIMEOUT` or `CS_RUNTIME_MEMORY`. These are not advisory budgets; the invoker measures wall clock and resident set and terminates without giving the function a chance to clean up.
+`limits.timeoutMs` is a hard ceiling the runtime enforces. A function that runs past it is interrupted without a chance to clean up, and the activation ends with the status `timeout`. `limits.memoryMb` is checked for its range and stored with the version; the cs-js runtime does not enforce it per activation.
 
-`capabilities.http.allowHosts` is an exact-match list of outbound hostnames the function may reach. There is no wildcard form for `*.example.com`; the reader names every host the function will call. The cs-js HTTP binding refuses to dial anything else, including localhost or private IP ranges. For tenants that need broader egress, [Security](Security) covers the per-tenant egress allowlist that overlays this.
+`capabilities.http.allowHosts` is an exact-match list of outbound hostnames the function may reach. There is no wildcard form for `*.example.com`; the reader names every host the function will call. The cs-js HTTP binding refuses to dial anything else, including localhost or private IP ranges. For tenants that need broader egress, [Security](Operators-Security) covers the per-tenant egress allowlist that overlays this.
 
 `capabilities.kv.prefixes` and `capabilities.kv.ops` together gate access to `cs.kv`, the tenant's key-value store. Prefixes are byte-prefix matched (no globbing); ops are an explicit subset of `get`, `set`, `del`. A function with `prefixes: ["ctr:"]` and `ops: ["get"]` can read keys starting with `ctr:` and only read them — a `set` call on the same key still fails.
 
@@ -188,7 +174,7 @@ Flags may go before or after the function name; both orders work. The CLI reads 
 
 The publish call materializes a version from a draft. The `--timeout-ms` and `--memory-mb` flags pin the runtime budget at version-create time; once published they cannot be edited (a stronger guarantee than the manifest itself, which is part of the bundle and could in principle change between drafts). The three `--invoke-*-roles` flags name the Tikti roles allowed to invoke this version through each trigger surface. In this tutorial the reader is the only caller, and the HTTP allowlist names an action that the tokens of the reader's API key carry. On a real tenant the role allowlist is the platform's authorization gate: a function with `--invoke-http-roles role:app` cannot be reached by a caller carrying only `role:scheduled`, even if the gateway can otherwise resolve the alias.
 
-The server stores the version record, emits a `FunctionPublished` audit event to the ledgerDB stream ([ledgerDB Audit](ledgerDB-Audit) describes the envelope), and returns the version number. Versions are monotonic per `(tenant, namespace, function)` and are immutable forever; that immutability is what makes alias-based promotion safe, as the next tutorial explores.
+The server stores the version record, emits a `FunctionPublished` audit event to the ledgerDB stream ([ledgerDB Audit](Enabled-Services-ledgerDB-Audit) describes the envelope), and returns the version number. Versions are monotonic per `(tenant, namespace, function)` and are immutable forever; that immutability is what makes alias-based promotion safe, as the next tutorial explores.
 
 ## 9. Wire an alias and invoke
 
@@ -208,15 +194,15 @@ curl -X POST \
   http://localhost:8081/v1/web/acme-dev/default/reconcile/prod
 ```
 
-`cs auth token` prints a valid access token of the session, so `curl` calls the gateway as the same principal as the CLI. The gateway verifies the bearer token, resolves `reconcile@prod` to version 1, publishes an `InvocationRequest` envelope onto `cs.invoke`, blocks until the matching `InvocationResult` is in CefasDB, and returns the function's body to the caller.
+`cs auth token` prints a valid access token of the session, so `curl` calls the gateway as the same principal as the CLI. The gateway verifies the bearer token, resolves `reconcile@prod` to version 1, hands an `InvocationRequest` straight to the invoker, waits for the `InvocationResult`, and returns the function's body to the caller.
 
 ### What happens between curl and response
 
-It is worth pausing on the trip the request just made, because the same sequence underpins every other trigger surface. The gateway received the HTTP request, verified the token with Tikti's signing keys, and resolved the tenant from the URL path. It then read from CefasDB the version that `reconcile@prod` currently points at. The gateway then published an `InvocationRequest` envelope to codeQ, on the topic `cs.invoke`, and began to poll CefasDB for an `InvocationResult` carrying the same `request_id`.
+It is worth pausing on the trip the request just made. The gateway received the HTTP request, verified the token with Tikti's signing keys, and resolved the tenant from the URL path. It then read from CefasDB the version that `reconcile@prod` currently points at, checked that the caller's roles are on the version's HTTP allowlist, and called the invoker. In this tutorial the invoker is in the same process, so the call is a function call; when the invoker runs in another process, the gateway sends the same request to it over HTTP. Nothing is published to codeQ and nobody polls the database for a result.
 
-On the execution side, one of the invoker-pool workers leased the request from `cs.invoke`, fetched the function bundle from CefasDB, checked its SHA-256, recorded the activation as running, instantiated a cs-js runtime instance, and called the default export with the event the gateway forwarded plus a freshly constructed `ctx`. Every side effect the function attempted — log emission, KV access, outbound HTTP — went through the runtime's mediation layer, which checked the manifest's capability declarations before allowing the call. The function returned a value, the invoker recorded the final state, stored the logs and the `InvocationResult`, and answered the codeQ task, and the gateway found the result and returned the response.
+On the execution side, the invoker first looked for room: it refuses a call at once, with `429` and `Retry-After: 1`, when it already runs as many functions as it is allowed to, or when the tenant has used up its share. It then took the function bundle from its cache or, the first time, read it from CefasDB and checked its SHA-256, instantiated a cs-js runtime instance, and called the default export with the event the gateway forwarded plus a freshly constructed `ctx`. Every side effect the function attempted — log emission, KV access, outbound HTTP — went through the runtime's mediation layer, which checked the manifest's capability declarations before allowing the call. The function returned a value, the invoker wrote the final state of the activation and its log to CefasDB in one durable write, and only then handed the result to the gateway, which returned the response. Had the reader interrupted `curl` while the function was still running, the invoker would have interrupted the function as well.
 
-The reader has not been asked to think about any of that, which is the design intent: the developer surface ends at "I wrote a handler and pointed an alias at it." The internal mechanics live in [Architecture](Architecture) for the times when they matter.
+The reader has not been asked to think about any of that, which is the design intent: the developer surface ends at "I wrote a handler and pointed an alias at it." The internal mechanics live in [Architecture](Operators-Architecture) for the times when they matter.
 
 ## 10. Read the activation
 
@@ -233,7 +219,7 @@ curl -H "Authorization: Bearer $(./bin/cs auth token)" \
   http://localhost:8080/v1/tenants/acme-dev/activations/$ACTIVATION_ID
 ```
 
-The response includes the status (`success`, `error` or `timeout`), the duration in milliseconds, and either the function's return value or the error envelope. The `cs fn logs --activation <id>` command does the same thing with the convenience of `--follow` and a tail-friendly format; see the CLI reference for the full surface.
+The response includes the status (`success`, `error` or `timeout`), the duration in milliseconds, and either the function's return value or the error envelope. The record is there as soon as the answer is: the invoker writes it before it answers a caller that waits. The `cs fn logs --activation <id>` command does the same thing with the convenience of `--follow` and a tail-friendly format; see the CLI reference for the full surface.
 
 Activations expire after `cs_control.limits.activation_ttl_seconds` (7 days by default), and their results and logs are size-capped to bound the storage they use. For long-lived audit needs the reader subscribes to the ledgerDB stream rather than relying on activation retention.
 
@@ -243,9 +229,9 @@ A handful of failure modes catch most readers on their first walk-through.
 
 The most common is a tenant mismatch between the session and the URL path. The tenant of the session always comes from the API key, and `cs auth whoami` prints it; the gateway resolves the tenant from the URL segment immediately after `/v1/web/`. If the URL names a tenant other than the token's, the gateway returns `403` with `CS_AUTHZ_RESOURCE_MISMATCH`. The CLI builds its own URLs from the tenant of the session, so this happens with a hand-written `curl` URL. The fix is to correct the URL, or to log in with a key of the tenant that the URL names.
 
-The second is a stale `bin/`. After editing source the reader must rebuild and restart the affected service: `make build` recompiles, but a running `cs-control` keeps the old binary in memory. The local loop tolerates this — restart the one process that changed and the rest will reconnect — but new readers occasionally chase a "fix that did not take effect" through several layers before realizing the binary on disk is not the one running.
+The second is a stale `bin/`. After editing source the reader must rebuild and restart the server: `make build` recompiles, but a running `cs-server` keeps the old binary in memory. Stop it with Ctrl-C, which lets the requests in flight finish, and start it again; the services from `make stack-up` keep running and keep their state. New readers occasionally chase a "fix that did not take effect" through several layers before realizing the binary on disk is not the one running.
 
-The third is forgetting that capabilities are deny-by-default. A function that calls `cs.kv.get("foo")` without declaring a matching prefix under `capabilities.kv.prefixes` returns `CS_RUNTIME_CAP_DENIED` from the runtime layer, surfaces in the activation as a `failed` status, and never even reaches the data path. Reading the error message in the activation rather than the function's stdout is the quickest way to diagnose this class of failure.
+The third is forgetting that capabilities are deny-by-default. A function that calls `cs.kv.get("foo")` without declaring a matching prefix under `capabilities.kv.prefixes` returns `CS_RUNTIME_CAPABILITY_DENIED` from the runtime layer, surfaces in the activation as an `error` status, and never even reaches the data path. Reading the error message in the activation rather than the function's stdout is the quickest way to diagnose this class of failure.
 
 ## What the reader has just done
 
@@ -257,25 +243,28 @@ The two pieces of that loop that deserve to become muscle memory are `cs fn test
 
 ```mermaid
 flowchart LR
-  CLI[cs CLI] -->|REST| CTRL[cs-control]
+  CLI[cs CLI] -->|REST| CTRL
+  Caller[curl / agent] -->|HTTP| GW
+  subgraph SRV[cs-server]
+    CTRL[control plane :8080]
+    GW[HTTP gateway :8081]
+    INV[invoker :8082]
+  end
+  GW -->|invoke, directly| INV
+  CTRL -->|invoke in sync mode, directly| INV
   CTRL -->|reads/writes| KV[(CefasDB)]
   CTRL -->|audit stream| LDG[ledgerDB]
-  Caller[curl / agent] -->|HTTP| GW[cs-http-gateway]
-  GW -->|resolve alias, read result| KV
-  GW -->|publish| INV[cs.invoke topic on codeQ]
-  SCH[cs-scheduler] -->|lease, schedules| KV
-  POLL[cs-cadence-poller] -->|bindings| KV
-  POOL[cs-invoker-pool] -->|lease and answer| INV
-  POOL -->|fetch bundle, store result| KV
-  SCH[cs-scheduler] -.->|cron triggers| INV
-  POLL[cs-cadence-poller] -.->|activity tasks| INV
+  GW -->|resolve alias| KV
+  INV -->|fetch bundle, record activation| KV
+  CTRL -.->|async invocations, schedule rules| Q[codeQ]
+  Q -.->|cs.invoke, cs.schedule, subscription topics| INV
 ```
 
-The dashed edges are not exercised by this tutorial but exist in the running stack, idle. The reader will see the scheduler edge wired up in any cron-style use case, and the Cadence-poller edge wired up in [Tutorial: Building a Workflow](Tutorial-Building-a-Workflow).
+The dashed edges are not exercised by this tutorial but exist in the running stack, idle. They carry the work nobody waits for: an API call in async mode, the ticks that codeQ produces for a schedule, and the messages of a subscription. The Cadence poller, the fourth role of the server, is not in the picture because it is not started by default; [Tutorial: Building a Workflow](Tutorial-Building-a-Workflow) adds it.
 
 ## Next steps
 
 - [Tutorial: Promote Through Aliases](Tutorial-Promote-Through-Aliases) ships v2 of this function safely.
 - [Tutorial: Building a Workflow](Tutorial-Building-a-Workflow) wires two activities into a durable Cadence workflow.
-- [Concepts: Function Lifecycle](Concepts-Function-Lifecycle) covers the draft-to-version-to-alias state machine in detail.
-- [CLI](CLI) lists every subcommand and flag the tutorial referenced.
+- [Concepts: Function Lifecycle](Managing-Functions-Versioning-and-Aliases) covers the draft-to-version-to-alias state machine in detail.
+- [CLI](Developers-CLI) lists every subcommand and flag the tutorial referenced.

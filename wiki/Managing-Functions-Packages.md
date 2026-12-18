@@ -28,16 +28,19 @@ the canonical bundle hash recorded on the `VersionRecord` are
 byte-identical by construction. See `internal/bundle/bundle.go` for the
 canonicalisation routine.
 
-Cold loads are fast. A cold load is a read from CefasDB plus a tar
-read plus a sandbox boot. There is no `npm install`, no `pip install`,
-no `cargo build`. The cold-load latency budget is dominated by the
-sandbox itself, not by package fetching.
+Cold loads are simple. A cold load is a read from CefasDB, a check of
+the bytes against the bundle's sha256, a tar read and a sandbox boot.
+There is no `npm install`, no `pip install`, no `cargo build`. The
+invoker then keeps the bundle in a cache keyed by its sha256
+(`cs_invoker_pool.cache.bundles_max`, `bytes_max`), so later
+invocations of the same version skip the read. Because the digest names
+the content, a cached bundle never goes stale.
 
 The cost of this invariant is shifted to the developer. Producing
 executable artifacts — bundling JavaScript, vendoring Python wheels,
 compiling Wasm modules — happens on the developer's machine or in
 their CI pipeline before the publish call. Sous gives developers a
-CLI ([CLI](CLI)) and a manifest schema ([Schemas](Schemas)) to make
+CLI ([CLI](Developers-CLI)) and a manifest schema ([Schemas](Reference-Schemas)) to make
 this straightforward, but it does not own the build.
 
 ## Bundle layout
@@ -45,7 +48,7 @@ this straightforward, but it does not own the build.
 Every Sous bundle is a canonical tar archive containing two
 mandatory files at its root:
 
-- `manifest.json` — the manifest declared by the [Schemas](Schemas)
+- `manifest.json` — the manifest declared by the [Schemas](Reference-Schemas)
   page, runtime-specific limits and capabilities included.
 - A runtime entry file — `function.js` for cs-js, `function.py` for
   cs-python, `module.wasm` for cs-wasm.
@@ -98,7 +101,7 @@ that maps a bare specifier (the symbol a developer writes in
 `import { z } from "zod"`) to a source — either a URL into an
 allowlisted mirror or a local path to a file already in the upload.
 
-At publish time, `cs-control` walks the manifest's `imports` and
+At publish time, the control plane walks the manifest's `imports` and
 materialises each entry. Remote entries are fetched once over HTTPS
 from the curated `allowed_mirrors` list configured in
 `config.example.yaml` (`cs_control.publish.imports.allowed_mirrors`).
@@ -174,18 +177,19 @@ source code.
 
 The cap exists for three reasons.
 
-Storage and traffic stay bounded. Bundles are kept forever, and the
-invoker reads the bundle from CefasDB for every invocation. The 16 MiB
+Storage and traffic stay bounded. Bundles are kept forever, the
+invoker reads a bundle from CefasDB whenever it is not in its cache,
+and cached bundles are held in the invoker's memory. The 16 MiB
 ceiling caps what one function can cost there.
 
-Cold loads stay snappy. A 16 MiB tar deserialises in well under 100 ms
-on commodity hardware. A 200 MiB tar does not.
+Cold loads stay bounded. Reading, verifying and unpacking a bundle
+takes time in proportion to its size, and the cap limits that time.
 
 Sandbox boot stays bounded. The cs-js isolate and the cs-python
 subprocess each load the entire bundle into memory; a small cap keeps
 the sandbox's resident-set ceiling predictable.
 
-When a publish exceeds the cap, `cs-control` returns
+When a publish exceeds the cap, the control plane returns
 `CS_VALIDATION_FAILED` with a message naming the byte count and the
 limit. Tenants that genuinely need a larger budget should split their
 function (often a sign that the work belongs in two functions chained
@@ -195,8 +199,8 @@ tenant-controlled.
 
 ## Publish-time hash
 
-When a publish call reaches `cmd/cs-control/lifecycle.go`, the handler
-in `main.go` rebuilds the canonical bundle from the draft files,
+When a publish call reaches the control plane, the `publishVersion`
+handler in `internal/roles/control/main.go` rebuilds the canonical bundle from the draft files,
 computes its sha256, and compares the result against the sha256 the
 draft uploaded earlier. A mismatch fails the publish with
 `CS_VALIDATION_FAILED` ("sha256 mismatch with draft"). A match makes
@@ -282,7 +286,7 @@ which will expire on its TTL.
 
 ## Manifest shape, briefly
 
-The full manifest schema lives in [Schemas](Schemas). A condensed
+The full manifest schema lives in [Schemas](Reference-Schemas). A condensed
 summary for the package context:
 
 - `schema` — frozen at `cs.function.script.v1` across every
@@ -299,11 +303,11 @@ summary for the package context:
 - `imports` — present only for cs-js; the bare-specifier map the
   resolver freezes at publish time.
 
-`cs-control` parses the manifest twice. The first parse, at
+The control plane parses the manifest twice. The first parse, at
 `uploadDraft` time, is a schema check that surfaces malformed
 manifests early. The second parse, at `publishVersion` time, runs the
 resolver, the determinism linter (for Cadence workflows; see
-[Cadence Integration](Cadence-Integration)), and the canonical
+[Cadence Integration](Event-Sources-Cadence-Workflows)), and the canonical
 sha256 computation. Both parses produce the same JSON tree; the
 second parse is the one that becomes part of the immutable version.
 
@@ -319,7 +323,7 @@ Concurrent uploads against the same `(tenant, namespace, function)`
 each receive a distinct `draft_id`. There is no "one draft per
 function" rule, because the platform does not promise that drafts are
 exclusive. The publisher chooses which `draft_id` to publish; the
-others expire on their TTL. See `cmd/cs-control/lifecycle.go` for the
+others expire on their TTL. See `internal/roles/control/lifecycle.go` for the
 `createFunctionIdempotent` and `draftExpired` helpers.
 
 The draft → version transition is irreversible. Once a draft is
@@ -361,7 +365,7 @@ Every publish failure surfaces a typed `CS_*` code from
   platform does not silently rewire identities.
 
 Every failure carries a `request_id` the audit ledger
-([ledgerDB Audit](ledgerDB-Audit)) records, so triage can correlate
+([ledgerDB Audit](Enabled-Services-ledgerDB-Audit)) records, so triage can correlate
 a client-side error to the server-side record without ambiguity.
 
 ## Cross-references
@@ -371,10 +375,10 @@ a client-side error to the server-side record without ambiguity.
 - [Managing Functions: Signing and SBOM](Managing-Functions-Signing-and-SBOM)
   for how the bundle's sha256 anchors the publish-time signature and
   the CycloneDX SBOM.
-- [Runtime: cs-js](Runtime-cs-js) for the runtime-side contract the
+- [Runtime: cs-js](Creating-Functions-JavaScript) for the runtime-side contract the
   cs-js bundle targets — handler shape, host APIs, isolate limits.
-- [Schemas](Schemas) for the full JSON Schema definitions of the
+- [Schemas](Reference-Schemas) for the full JSON Schema definitions of the
   manifest and the import map.
-- [REST API](REST-API) and [CLI](CLI) for the wire-level publish flow.
-- [Capacity and Limits](Capacity-and-Limits) for the bundle-size cap
+- [REST API](Developers-REST-API) and [CLI](Developers-CLI) for the wire-level publish flow.
+- [Capacity and Limits](Operators-Capacity-and-Limits) for the bundle-size cap
   in the broader context of per-tenant limits.

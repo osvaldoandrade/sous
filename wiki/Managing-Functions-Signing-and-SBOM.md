@@ -15,18 +15,18 @@ computes the canonical bundle's sha256 — see
 [Managing Functions: Packages](Managing-Functions-Packages) — and
 signs that sha (plus the tenant/namespace/function tuple) with the
 tenant's Ed25519 private key. The signature travels in the
-`X-CS-Signature` HTTP header on the publish request. `cs-control`
+`X-CS-Signature` HTTP header on the publish request. The control plane
 loads the tenant's active public key, verifies the signature, and
 persists the result as part of the immutable `VersionRecord`. See
-`cmd/cs-control/signing_keys.go` and `internal/signing/ed25519.go`.
+`internal/roles/control/signing_keys.go` and `internal/signing/ed25519.go`.
 
-Before every invocation, the Invoker Pool re-verifies the persisted
+Before every invocation, the invoker re-verifies the persisted
 signature against the tenant's current active public key. A signature that no longer verifies (because the
 key rotated, the record was tampered with, or the bytes were swapped
-out) fails the activation with `CS_SIGNATURE_INVALID`. See
-`cmd/cs-invoker-pool/signature.go`.
+out) fails the invocation with `CS_SIGNATURE_INVALID`. See
+`internal/roles/invoker/signature.go`.
 
-The publish also calls `buildSBOM` in `cmd/cs-control/sbom.go`, which
+The publish also calls `buildSBOM` in `internal/roles/control/sbom.go`, which
 builds a CycloneDX 1.5 document inventorying the bundle's runtime and
 the files of the draft. The document is stored in CefasDB before the
 version appears. Callers retrieve it later through
@@ -50,7 +50,7 @@ control-plane memory.
 
 `POST /v1/tenants/{tenant}/signing-keys/rotate` generates a fresh
 Ed25519 keypair via `signing.Generate` (`internal/signing/ed25519.go`).
-The handler in `cmd/cs-control/signing_keys.go` stores the public-key
+The handler in `internal/roles/control/signing_keys.go` stores the public-key
 record of the tenant and returns the private
 half in the response body — the *only* time the private bytes ever
 leave the control plane. Callers must persist the private bytes before
@@ -81,7 +81,7 @@ historical verification should keep rotations rare and announce them
 ahead of time.
 
 A future revision may introduce a small ring buffer of recently
-retired public keys so that in-flight cold loads after a rotation
+retired public keys so that invocations right after a rotation
 have a grace window. The current code path returns
 `CS_SIGNATURE_INVALID` for any signature that does not verify against
 the single active key.
@@ -105,7 +105,7 @@ supports.
 
 `GET /v1/tenants/{tenant}/signing-keys/active` returns the public-key
 metadata (no private material). The handler (`getActiveSigningKey` in
-`cmd/cs-control/signing_keys.go`) is read-only and accepts the
+`internal/roles/control/signing_keys.go`) is read-only and accepts the
 `cs:tenant:signing-key:read` action. External verification tools that
 want to validate a Sous-produced signature offline pull the public key
 from this endpoint and then run the same `signing.Verify` routine
@@ -135,8 +135,8 @@ that is server-allocated, and the persisted `(sha256, tenant,
 namespace, function)` tuple is itself unique once stored. The invoker
 re-verifies against the same constant, so signatures round-trip
 cleanly. See `publishSignedVersion` in
-`cmd/cs-control/signing_keys.go` and `invokeSignedVersion` in
-`cmd/cs-invoker-pool/signature.go`.
+`internal/roles/control/signing_keys.go` and `invokeSignedVersion` in
+`internal/roles/invoker/signature.go`.
 
 ### What is signed
 
@@ -187,11 +187,12 @@ problem.
 
 ## Verification semantics at invocation
 
-The Invoker Pool re-verifies a signed version before every invocation:
+The invoker re-verifies a signed version before every invocation:
 
-1. `verifyInvokeSignature` (`cmd/cs-invoker-pool/signature.go`) is
-   called after the bundle is read and its sha256 is checked
-   (`cmd/cs-invoker-pool/main.go`).
+1. `verifyInvokeSignature` (`internal/roles/invoker/signature.go`) is
+   called once the invoker has the bundle: taken from its cache, or
+   read from CefasDB and checked against its sha256 (`executeAlone`
+   in `internal/roles/invoker/executor.go`).
 2. If `meta.Signature == nil`, the function returns immediately. The
    legacy / opted-out case is "skip re-verification"; the invoker
    relies on the publish-time check.
@@ -207,8 +208,10 @@ The Invoker Pool re-verifies a signed version before every invocation:
 6. `signing.Verify` runs the Ed25519 verification. A `false`
    return fails the invocation with `CS_SIGNATURE_INVALID`.
 
-Nothing is cached between invocations: bundle and key are read from
-CefasDB each time, so a key rotation takes effect immediately.
+The invoker caches the bytes of a bundle by their sha256, so a bundle
+it has already read and checked is not read again. The version record
+and the tenant's active key are not cached: both are read from CefasDB
+for every invocation, so a key rotation takes effect immediately.
 
 ## SBOM format
 
@@ -243,7 +246,7 @@ optional slots: an `Imports` slice that becomes one CycloneDX
 `library` per import-map entry (E5.01), and a `SigningIdentity`
 record — KID, algorithm, and a fingerprint of the active public
 key — that downstream tooling can render. The current publish path
-(`buildSBOM` in `cmd/cs-control/sbom.go`) populates the
+(`buildSBOM` in `internal/roles/control/sbom.go`) populates the
 file and runtime components from the bundle and leaves both
 optional slots empty in v0.1; a future revision will weave the
 import-map entries and the BundleSignature record into the same
@@ -257,7 +260,7 @@ scanners can stream the body straight into a CycloneDX parser.
 
 ### Where it is attached
 
-`buildSBOM` in `cmd/cs-control/sbom.go` runs before the version is
+`buildSBOM` in `internal/roles/control/sbom.go` runs before the version is
 written: if the SBOM cannot be built or stored, the publish fails and no
 version appears. The platform refuses to silently store an un-SBOMed
 version, because regulated tenants would rather see a publish fail than
@@ -275,7 +278,7 @@ The full URL is:
 GET /v1/tenants/{tenant}/namespaces/{namespace}/functions/{name}/versions/{version}/sbom
 ```
 
-The handler `getVersionSBOM` (`cmd/cs-control/sbom.go`) requires the
+The handler `getVersionSBOM` (`internal/roles/control/sbom.go`) requires the
 `cs:function:read` action (the same role check that gates
 `GET .../versions/{version}`). The response body is the raw CycloneDX
 JSON document with the IANA content type, so a downstream tool such as
@@ -303,8 +306,8 @@ The signature gate blocks this because the canonical bundle sha256
 covers `manifest.json` byte-for-byte. An attacker who tampered with
 the manifest produces a new sha256, which produces a new canonical
 signing payload, which the tenant's private key did not sign.
-Verification fails at publish (`verifyPublishSignature`) or at cold
-load (`verifyInvokeSignature`); either way the bytes never run.
+Verification fails at publish (`verifyPublishSignature`) or at
+invocation (`verifyInvokeSignature`); either way the bytes never run.
 
 ### Key compromise
 
@@ -320,7 +323,7 @@ This is a load-bearing tradeoff. The defender wants two things — fast
 recovery and continuity — and v0.1 trades continuity for fast
 recovery. The future ring-buffer of retired keys mentioned in the
 rotation section walks that back, at the cost of the verifier needing
-to consult multiple keys per cold load.
+to consult multiple keys per invocation.
 
 ### Rollback attacks
 
@@ -346,8 +349,10 @@ version number would close this completely.
 
 If someone swapped a version's bundle bytes in CefasDB, the sha256 stored
 on the `VersionRecord` would give it away: the invoker recomputes the
-bundle's sha256 before every invocation and rejects a mismatch ("bundle
-sha mismatch"). If the sha256 on the record was changed as well, the
+sha256 of every bundle it reads from storage and rejects a mismatch
+("bundle sha mismatch"). A bundle that is already in the invoker's
+cache was checked when it was read, and is found there by the sha256
+on the record, so swapped bytes in storage never reach it. If the sha256 on the record was changed as well, the
 signature of a signed version no longer verifies
 (`CS_SIGNATURE_INVALID`).
 
@@ -363,7 +368,7 @@ Two settings govern the signing posture:
 - `plugins.signing.required` — when true, publishes without
   `X-CS-Signature` fail with `CS_SIGNATURE_MISSING`. When false
   (legacy), publishes without a signature succeed and the version is
-  marked `Signature == nil`. See `cmd/cs-control/signing_keys.go`.
+  marked `Signature == nil`. See `internal/roles/control/signing_keys.go`.
 - The tenant must call `rotate` at least once before its first
   publish if `required=true`; otherwise `CS_SIGNATURE_KEY_NOT_FOUND`
   fires at verification.
@@ -381,19 +386,16 @@ permanent record alongside the `VersionRecord`.
 
 - [Operators: Security](Operators-Security) for the full security
   surface — request validation, rate limiting, secrets, and the
-  egress allowlist that complement the signing story. The current
-  wiki publishes this material under [Security](Security); the
-  bare-name link will start resolving when the renamed page lands.
+  egress allowlist that complement the signing story.
 - [Reference: Schemas](Reference-Schemas) for the JSON Schema
   definitions of the `BundleSignature` and `TenantSigningKey`
-  records, and the CycloneDX content type. Until that page lands the
-  current location is [Schemas](Schemas).
+  records, and the CycloneDX content type.
 - [Managing Functions: Versioning and Aliases](Managing-Functions-Versioning-and-Aliases)
   for how a signed version interacts with the immutable-version,
   mutable-alias model.
 - [Managing Functions: Packages](Managing-Functions-Packages) for
   the canonical bundle sha256 that the signature binds to.
-- [Invoker Pool](Invoker-Pool) for the cold-load path that runs the
-  signature re-verification.
-- [ledgerDB Audit](ledgerDB-Audit) for the audit envelope that
+- [Architecture](Operators-Architecture) for the invoker, which runs
+  the signature re-verification.
+- [ledgerDB Audit](Enabled-Services-ledgerDB-Audit) for the audit envelope that
   captures every rotate, publish, and alias move.

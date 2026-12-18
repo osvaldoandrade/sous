@@ -52,9 +52,10 @@ For example, a branch for E3.04 might be called `impl/e3-04-parity-harness`.
 Sous uses Go's table-driven test style.
 
 Unit tests live alongside the implementation (`runner_test.go` next to `runner.go`).
-Contract tests for the lifecycle API live at `cmd/cs-control/lifecycle_contract_test.go`.
+Contract tests for the lifecycle API live at `internal/roles/control/lifecycle_contract_test.go`.
 Parity fixtures live under `test/parity/fixtures/`.
 Build-tagged integration tests live under `test/integration/`.
+Tests that need the real Tikti, CefasDB and codeQ live under `test/stack/`.
 
 Every new code path should have at least one test that locks its observable behaviour.
 Reviewers will ask "where is the test that fails before your change?" — be ready to point at it.
@@ -71,16 +72,26 @@ The three canonical commands are:
   The project relies on `go vet` plus the standard library's formatter.
   There is no separate linter to install.
 
-- `make build` builds every binary under `cmd/` into `bin/`.
+- `make build` builds the server and the CLI into `bin/`, as `bin/cs-server` and `bin/cs`.
   Use this to catch dead-code build errors that `go test` would otherwise mask.
 
-Two additional targets are worth knowing about.
+Some additional commands are worth knowing about.
 
-`make test-contract` re-runs only the lifecycle contract suite under `cmd/cs-control`.
-It is the same step CI runs as a separate guardrail.
+`go test -run TestLifecycle -count=1 ./internal/roles/control/...` re-runs only the lifecycle contract suite of the control plane.
+CI runs the same suite as a separate guardrail.
 
 `make test-parity` runs the cross-runtime parity matrix in `internal/runtime/parity`.
 A new runtime adapter, a new fixture, or a new host API change should be re-run against this target.
+
+`make test-stack` runs the tests under `test/stack/` and the stack tests of the CefasDB and codeQ drivers against the real services, which `make stack-up` starts first.
+These tests fail, rather than skip, when the stack is not up.
+They cover what the unit tests cannot: the roles of the server in separate processes, retries through codeQ, a codeQ task answered with a function's result, and a schedule that ticks across a restart.
+A change to the invocation path, to retries, to schedules or to subscriptions should be run against this target.
+
+`make test-stack-long` runs the two acceptance tests that take minutes (a function that runs for 400 seconds, and a schedule that ticks every minute for ten minutes with a restart in the middle).
+`make bench-sync` measures the latency of a synchronous call through the gateway on the running stack.
+
+`make test-compose` uses the Compose stack as a user would (login, publish, invoke), after `make compose-up` started it.
 
 ### 5. Open the pull request
 
@@ -105,14 +116,14 @@ Incremental commits make re-review fast.
 CI is defined in `.github/workflows/ci.yml`.
 
 The workflow runs on `push` to `main` and `master` and on every pull request.
-Each run executes four steps in order.
+Each run has four jobs.
 
-1. `go test ./...` exercises the full module.
-2. `make test-contract` re-runs the lifecycle CRUD contract subset under `cmd/cs-control`.
-3. `go vet ./...` performs the static-analysis pass.
-4. `go build ./cmd/...` compiles every service binary.
+1. `build-test`, on Linux and on macOS, runs `go test -race ./...` over the full module, the lifecycle CRUD contract subset of the control plane as a step of its own, `go vet ./...`, `make lint`, and a build of `./cmd/cs-server` and `./cmd/cs-cli`.
+2. `stack` starts the real Tikti, CefasDB and codeQ with `make stack-up`, runs `make test-stack` against them, and prints the latency of a synchronous invocation with `make bench-sync`.
+3. `compose` starts the same services and Sous as containers with `make compose-up` and runs `make test-compose`.
+4. `govulncheck` scans the module for known vulnerabilities.
 
-All four must pass before a PR is mergeable.
+All of them must pass before a PR is mergeable.
 
 The workflow uses `go-version-file: go.mod` to pin the Go toolchain to whatever the module declares.
 Bumping Go is therefore a `go.mod` edit, not a workflow edit.
@@ -175,7 +186,7 @@ It then re-runs the full test suite with that tag in scope.
 
 Once tests pass, the workflow cross-compiles the `cs` CLI under `cmd/cs-cli` for `{linux, darwin, windows} × {amd64, arm64}`.
 Each of the six artifacts is named `cs-{GOOS}-{GOARCH}` (with `.exe` on windows) and uploaded to a fresh GitHub Release.
-Server-side binaries (`cs-control`, `cs-http-gateway`, and the other services) are built from source by the `sous-deploy` workflow into container images, not shipped as release artifacts.
+The server binary (`cs-server`) is built from source by the `sous-deploy` workflow into a container image, not shipped as a release artifact.
 
 Release notes are generated automatically from the merged-PR list since the last tag.
 The release title is the version tag.

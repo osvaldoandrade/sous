@@ -3,7 +3,8 @@
 This sample builds an Activity worker for a Cadence workflow defined
 elsewhere. A Go workflow client (running outside SOUS, registered with the
 same Cadence domain) schedules a `ShippingLabelActivity` task on a known
-tasklist; SOUS picks the task up through `cs-cadence-poller`, runs a `cs-js`
+tasklist; SOUS picks the task up through the Cadence poller (the `cadence`
+role of `cs-server`), runs a `cs-js`
 handler that calls an outbound HTTP endpoint to a shipping API, and returns
 the generated label to Cadence. The workflow author never knows that the
 activity is implemented by SOUS — to Cadence, SOUS is just another activity
@@ -84,7 +85,7 @@ FunctionResponse envelope rather than a bare value. The poller treats a
 `statusCode` in the 2xx range as a successful activity completion and any
 other status (or a thrown exception) as a failure; the
 `RespondActivityTaskCompleted` / `RespondActivityTaskFailed` mapping lives
-under `cmd/cs-cadence-poller/`. Second, the `x-cs-activation-id` header makes
+in `internal/roles/poller/`. Second, the `x-cs-activation-id` header makes
 the SOUS activation visible inside the shipping API's logs, which is the
 single highest-value piece of correlation glue when an end-to-end trace
 spans three systems (Cadence workflow → SOUS activation → external API).
@@ -114,15 +115,18 @@ invocations. Cadence itself owns the durable state.
 }
 ```
 
-The `maxConcurrency: 4` value is the per-pod cap; horizontal scale is added
-by the poller's `pollers.activity` knob in the WorkerBinding. The two are
-independent: the binding decides how aggressively to long-poll Cadence, the
-manifest decides how many simultaneous executions any single invoker pod
-will run.
+The `maxConcurrency: 4` value is the cap per invoker process; horizontal
+scale is added by the poller's `pollers.activity` knob in the WorkerBinding.
+The two are independent: the binding decides how aggressively to long-poll
+Cadence, the manifest decides how many simultaneous executions any single
+invoker process will run. An activity that finds all four places taken
+waits in line until the deadline of its invocation. If it gets no place by
+then, the invocation is refused, the poller reports the activity to Cadence
+as failed, and Cadence applies the activity's own retry policy.
 
 ## WorkerBinding
 
-The WorkerBinding is the tenant-owned record that tells `cs-cadence-poller`
+The WorkerBinding is the tenant-owned record that tells the Cadence poller
 which tasklist to poll, how many goroutines to dedicate to it, and which
 function each `ActivityType` maps to. The binding does not live inside the
 manifest; it is registered against the control plane after the function is
@@ -194,36 +198,38 @@ client (anywhere in the Cadence cluster) schedules
 `ShippingLabelActivity`; Cadence routes the task to the
 `fulfillment-activities` tasklist; the SOUS poller, which has been
 long-polling that tasklist, picks the task up, maps it to a function
-reference through the WorkerBinding, and publishes an `InvocationRequest`
-on codeQ. The invoker runs the handler, the handler calls the shipping API,
-the result is returned through codeQ, and the poller responds to Cadence
-with `RespondActivityTaskCompleted`.
+reference through the WorkerBinding, and hands an `InvocationRequest`
+straight to an invoker: a function call when the poller and the invoker
+share a process, `POST /internal/v1/invoke` on the invoker's listener
+otherwise. No queue is involved, because Cadence waits for the answer. The
+invoker runs the handler, the handler calls the shipping API, the invoker
+returns the result to the poller, and the poller responds to Cadence with
+`RespondActivityTaskCompleted`.
 
 ```mermaid
 sequenceDiagram
   participant W as Workflow Client
   participant C as Cadence
-  participant P as cs-cadence-poller
-  participant Q as codeQ
-  participant I as cs-invoker-pool
+  participant P as Cadence poller
+  participant I as Invoker
   participant API as Shipping API
 
   W->>C: ScheduleActivityTask(ShippingLabelActivity)
   P->>C: PollForActivityTask(fulfillment-activities)
   C-->>P: ActivityTask + input
-  P->>Q: Publish InvocationRequest
-  Q->>I: Deliver InvocationRequest
+  P->>I: Invoke(InvocationRequest), no queue
   I->>API: POST /v1/labels
   API-->>I: 200 + label JSON
-  I->>Q: Answer the task (InvocationResult)
-  Q-->>P: InvocationResult
+  I-->>P: InvocationResult
   P->>C: RespondActivityTaskCompleted(taskToken, payload)
   C-->>W: ActivityTaskCompleted event
 ```
 
 The activity model is the right fit when the work is a single, side-effecting
 step that the workflow author wants to be retried under a Cadence retry
-policy. When the orchestration itself lives inside SOUS — multiple activities,
+policy. Sous never retries an activity itself: a failed or refused
+invocation is reported to Cadence as a failed activity, and Cadence decides
+whether to schedule it again. When the orchestration itself lives inside SOUS — multiple activities,
 conditional branches, durable timers — use a Cadence workflow instead (see
 [Sample App: Cadence Workflow](Sample-Apps-Cadence-Workflow)). For the full
 WorkerBinding contract and the heartbeat / completion mapping, see

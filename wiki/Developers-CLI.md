@@ -4,7 +4,7 @@ The `cs` command-line tool is the primary developer-facing entry point for SOUS.
 
 The mental model is intentionally narrow. A single `cs` binary keeps one session per user in a JSON file, `auth.json`, under the user's configuration directory (`$XDG_CONFIG_HOME/code-sous/` or `$HOME/.config/code-sous/` on Linux; [Config file location](#config-file-location) lists the other platforms). `cs auth login` creates the session: it exchanges a [Tikti](IAM-with-Tikti) API key of the tenant for an access token, asks the control plane whether it accepts that token, and stores the control-plane URL, the tenant, the token and the key. Every other command reads the session and sends the token as a bearer token. A token of an API key lasts ten minutes, and the CLI replaces it before it expires, so the developer logs in once per key. There are no profiles and no per-command credential overrides. This keeps the CLI's surface small enough to be auditable in a single sitting and predictable enough to script against.
 
-One feature deserves a callout up front because it is the keystone of the SOUS developer experience: `cs fn test` runs the function bundle through the exact same `cs-js` runtime that the cluster's [Invoker Pool](Invoker-Pool) uses to serve production traffic. There is no in-process mock and no host-language shim. The bytes of `function.js` and `manifest.json` are canonicalised into a bundle ([`internal/bundle`](https://github.com/osvaldoandrade/sous/blob/main/internal/bundle)) and handed to [`internal/runtime.NewRunner`](https://github.com/osvaldoandrade/sous/blob/main/internal/runtime), wired against an in-memory KV and a no-op codeQ publisher, with the same time and memory limits the cluster would apply. The activation envelope (`activation_id`, `tenant`, `namespace`, `principal`, `trigger`, `deadline_ms`) is fabricated locally with the trigger type pinned to `api`. This means a function that passes `cs fn test` against a representative event will exhibit the same successful behaviour in production; conversely, runtime regressions surface offline before any code reaches the cluster.
+One feature deserves a callout up front because it is the keystone of the SOUS developer experience: `cs fn test` runs the function bundle through the exact same `cs-js` runtime that the cluster's invoker (the `invoker` role of `cs-server`, see [Architecture](Operators-Architecture)) uses to serve production traffic. There is no in-process mock and no host-language shim. The bytes of `function.js` and `manifest.json` are canonicalised into a bundle ([`internal/bundle`](https://github.com/osvaldoandrade/sous/blob/main/internal/bundle)) and handed to [`internal/runtime.NewRunner`](https://github.com/osvaldoandrade/sous/blob/main/internal/runtime), wired against an in-memory KV and a no-op codeQ publisher, with the same time and memory limits the cluster would apply. The activation envelope (`activation_id`, `tenant`, `namespace`, `principal`, `trigger`, `deadline_ms`) is fabricated locally with the trigger type pinned to `api`. This means a function that passes `cs fn test` against a representative event will exhibit the same successful behaviour in production; conversely, runtime regressions surface offline before any code reaches the cluster.
 
 Two ergonomic conventions cut across every subcommand and are worth internalising up front. First, flag parsing is permissive about argument ordering: positional arguments may appear before or after their accompanying flags, so `cs fn init reconcile --template scheduled-job` and `cs fn init --template scheduled-job reconcile` are equivalent. The reordering happens in `reorderFlags` in [`cmd/cs-cli/main.go`](https://github.com/osvaldoandrade/sous/blob/main/cmd/cs-cli/main.go) and applies to every subcommand. Second, function references are spelled as `function@alias-or-version` throughout — `reconcile@prod` selects whatever version the `prod` alias currently resolves to; `reconcile@17` pins version 17. The numeric/string disambiguation happens by attempting `strconv.ParseInt` first; if it fails, the suffix is interpreted as an alias name. The `cs fn invoke`, `cs schedule create --fn`, and `cs cadence worker create --activity` commands all follow this convention, so the spelling is portable.
 
@@ -107,7 +107,7 @@ A failed login says what went wrong on the first line and what to do on the `nex
 
 | First line | Meaning | Exit code |
 | --- | --- | --- |
-| `could not reach the control plane at <api_url>` | `cs-control` does not answer at `--api-url`. | `2` |
+| `could not reach the control plane at <api_url>` | The control plane does not answer at `--api-url`. | `2` |
 | `no API key given` | There is no `--credential-file`, `CS_CREDENTIAL` is not set, and standard input is empty. | `1` |
 | `Tikti refused the API key` | The key is mistyped, expired or revoked, or belongs to another Tikti. | `1` |
 | `could not get an access token from Tikti at <token_url>` | Tikti cannot be reached, or did not answer the exchange. | `2` |
@@ -202,13 +202,15 @@ http-handler            HTTP handler invoked via `cs http invoke` or `cs fn invo
 scheduled-job           Scheduled job invoked by `cs-scheduler` on a fixed interval.
 ```
 
+The descriptions are the first lines of the templates' READMEs, and two of them still name processes from before the server became one binary. A scheduled job is now invoked for the ticks that codeQ produces for its schedule, and a Cadence activity is dispatched by the Cadence poller, the `cadence` role of `cs-server`.
+
 The four templates and their default capability stanzas are summarised in [Scaffold templates](#scaffold-templates) below.
 
 Exit codes: `0` on success; `1` for usage errors, unknown templates, or filesystem write failures.
 
 ### cs fn test
 
-`cs fn test` is the offline runner. It reads `function.js` and `manifest.json` from the target directory, builds a canonical bundle with [`bundle.BuildCanonical`](https://github.com/osvaldoandrade/sous/blob/main/internal/bundle) (identical to the bundling step performed during draft upload), and executes the bundle through [`runtime.NewRunner`](https://github.com/osvaldoandrade/sous/blob/main/internal/runtime) — the same runner the cluster's Invoker Pool uses. The runner is wired with an in-memory KV (so `cs.kv.*` calls succeed but persist nothing), a no-op codeQ publisher (so `cs.codeq.publish` is observable in logs but emits nothing externally), and a three-second deadline. The activation envelope is synthesised locally: `tenant=t_local`, `namespace=local`, `principal.sub=cli`, `principal.roles=["role:app"]`, and `trigger.type=api`. The exit code reflects the runtime status — `success` exits `0`, anything else exits `3` (runtime error).
+`cs fn test` is the offline runner. It reads `function.js` and `manifest.json` from the target directory, builds a canonical bundle with [`bundle.BuildCanonical`](https://github.com/osvaldoandrade/sous/blob/main/internal/bundle) (identical to the bundling step performed during draft upload), and executes the bundle through [`runtime.NewRunner`](https://github.com/osvaldoandrade/sous/blob/main/internal/runtime) — the same runner the cluster's invoker uses. The runner is wired with an in-memory KV (so `cs.kv.*` calls succeed but persist nothing), a no-op codeQ publisher (so `cs.codeq.publish` is observable in logs but emits nothing externally), and a three-second deadline. The activation envelope is synthesised locally: `tenant=t_local`, `namespace=local`, `principal.sub=cli`, `principal.roles=["role:app"]`, `trigger.type=api`, and an empty `trigger.source`. The exit code reflects the runtime status — `success` exits `0`, anything else exits `3` (runtime error).
 
 | Flag | Default | Description |
 | --- | --- | --- |
@@ -236,7 +238,7 @@ $ cs fn test --path ./reconcile --event ./fixtures/order.json
 
 Exit codes: `0` when the runner reports `status=success`; `1` when the bundle or event file cannot be read or the event JSON is malformed; `3` when the runner reports any non-success status (runtime error, timeout, capability violation).
 
-The offline runner enforces capability declarations exactly the way the cluster does. If a function calls `cs.http.fetch("https://api.evil.com/")` while the manifest's `capabilities.http.allowHosts` only includes `api.example.com`, the runner returns a capability-violation error and `cs fn test` exits `3` — exactly the same outcome the production invoker would produce. Similarly, `cs.kv.set` calls against a key prefix that is not in `capabilities.kv.prefixes` fail with a capability error rather than silently no-op. This parity makes the manifest the single source of truth for what a function can and cannot do, locally and in production. The 256 KiB / 64 KiB / 1 MiB tuple passed to `runtime.NewRunner` corresponds to the per-invocation stdout buffer, per-log-line cap, and bundle size cap respectively; these match the defaults in [Invoker Pool](Invoker-Pool).
+The offline runner enforces capability declarations exactly the way the cluster does. If a function calls `cs.http.fetch("https://api.evil.com/")` while the manifest's `capabilities.http.allowHosts` only includes `api.example.com`, the runner returns a capability-violation error and `cs fn test` exits `3` — exactly the same outcome the production invoker would produce. Similarly, `cs.kv.set` calls against a key prefix that is not in `capabilities.kv.prefixes` fail with a capability error rather than silently no-op. This parity makes the manifest the single source of truth for what a function can and cannot do, locally and in production. The 256 KiB / 64 KiB / 1 MiB tuple passed to `runtime.NewRunner` corresponds to the per-invocation stdout buffer, per-log-line cap, and bundle size cap respectively; these match the defaults of the invoker (`cs_invoker_pool.limits`, see [Configuration Reference](Operators-Configuration-Reference)).
 
 ### cs fn create
 
@@ -286,7 +288,7 @@ Exit codes: `0` on success; `1` on usage errors or local read failures; `2` on s
 | `--timeout-ms <int>` | `3000` | Per-invocation timeout in milliseconds. |
 | `--memory-mb <int>` | `64` | Per-invocation memory ceiling in MiB. |
 | `--invoke-http-roles <csv>` | (empty) | Roles allowed to invoke via the HTTP gateway. |
-| `--invoke-schedule-roles <csv>` | (empty) | Roles allowed to invoke via the scheduler. |
+| `--invoke-schedule-roles <csv>` | (empty) | Roles allowed to invoke via a schedule. A schedule invokes as `sp:cs-scheduler`, which has the roles `role:worker` and `sp:cs-scheduler`. |
 | `--invoke-cadence-roles <csv>` | (empty) | Roles allowed to invoke via the Cadence poller. |
 
 Example:
@@ -330,13 +332,13 @@ Exit codes: `0` on success; `1` on usage errors; `2` on server errors (including
 
 ### cs fn invoke
 
-`cs fn invoke` issues a synchronous or asynchronous invocation against the control plane's REST surface. The function reference is parsed from a single positional argument shaped as `<function>@<alias-or-version>`: a numeric suffix is treated as a version pin, anything else as an alias. The body matches `InvokeAPIRequest`; the response is the unmodified JSON returned by the control plane, which carries the activation id and (for synchronous mode) the function's result.
+`cs fn invoke` issues a synchronous or asynchronous invocation against the control plane's REST surface. The function reference is parsed from a single positional argument shaped as `<function>@<alias-or-version>`: a numeric suffix is treated as a version pin, anything else as an alias. The body matches `InvokeAPIRequest`; the response is the unmodified JSON returned by the control plane, which carries the activation id and (for synchronous mode) the function's result. In synchronous mode the control plane hands the invocation straight to an invoker and waits for it; in asynchronous mode it puts the invocation on the codeQ topic `cs.invoke`, from which an invoker takes it, and the outcome is read from the activation later.
 
 | Flag | Default | Description |
 | --- | --- | --- |
 | `--namespace <ns>` | `default` | Target namespace. |
 | `--event <file>` | (empty event `{}`) | Path to a JSON file used as the `event` argument. |
-| `--mode <sync\|async>` | `sync` | Invocation mode. `sync` blocks until the function returns; `async` returns once the activation is queued. |
+| `--mode <sync\|async>` | `sync` | Invocation mode. `sync` blocks until the function returns; `async` returns once the invocation is queued. |
 
 Example (synchronous, alias-pinned):
 
@@ -349,8 +351,10 @@ Example (version-pinned, async):
 
 ```
 $ cs fn invoke reconcile@17 --namespace payments --mode async
-{"activation_id":"a7e1c1f0-...","mode":"async","accepted":true}
+{"activation_id":"a7e1c1f0-...","status":"queued"}
 ```
+
+A synchronous invocation that finds the invoker at a limit is refused with `429 CS_TENANT_INFLIGHT_LIMIT` or `429 CS_CONCURRENCY_LIMIT`: the function did not run and the command may be repeated. An asynchronous invocation is never refused for lack of room; it waits on the queue, and a failed attempt is repeated when the retry policy of the installation allows it (see [Retries and dead letters](Managing-Functions-Retries)).
 
 Exit codes: `0` on success; `1` on usage errors (malformed ref, missing event file); `2` on server errors.
 
@@ -419,11 +423,11 @@ Exit codes: `0` on `2xx`/`3xx`; `1` on local errors (cannot read `-d @file`); `2
 
 ## cs schedule
 
-The `schedule` group manages [Scheduler](Scheduler) timers. Two subcommands are wired today: `create` registers a new schedule, `delete` removes one.
+The `schedule` group manages [schedules](Event-Sources-Schedule). Two subcommands are wired today: `create` registers a new schedule, `delete` removes one.
 
 ### cs schedule create
 
-`cs schedule create` builds a `CreateScheduleRequest` with `overlap_policy=skip`, a function reference parsed from `--fn` in the same `function@alias-or-version` shape used by `cs fn invoke`, and an interval given in seconds. An optional `--payload` file supplies the JSON event delivered with each tick.
+`cs schedule create` builds a `CreateScheduleRequest` with `overlap_policy=skip`, a function reference parsed from `--fn` in the same `function@alias-or-version` shape used by `cs fn invoke`, and an interval given in seconds. An optional `--payload` file supplies the JSON event delivered with each tick. The control plane registers the schedule as a rule on codeQ, whose cron produces the ticks, and then stores the record; the first tick comes at the first slot of the rule, not at creation. Cron schedules, timezones and jitter are not exposed by the CLI; they are set with a direct call to the [REST API](Developers-REST-API).
 
 | Flag | Default | Description |
 | --- | --- | --- |
@@ -438,7 +442,7 @@ Example:
 
 ```
 $ cs schedule create reconcile_30s --namespace payments --every 30 --fn reconcile@prod --payload ./payload.json
-{"schedule":"reconcile_30s","every_seconds":30}
+{"tenant":"acme-dev","namespace":"payments","name":"reconcile_30s","every_seconds":30,"overlap_policy":"skip","ref":{"function":"reconcile","alias":"prod"},"payload":{"source":"cli"},"enabled":true,"created_at_ms":1766016000000,"kind":"interval"}
 ```
 
 Exit codes: `0` on success; `1` on usage errors and payload-read failures; `2` on server errors.
@@ -457,7 +461,7 @@ Example:
 
 ```
 $ cs schedule delete reconcile_30s --namespace payments
-{}
+{"status":"deleted"}
 ```
 
 Exit codes: `0` on success; `1` on usage errors; `2` on server errors.
@@ -558,9 +562,9 @@ Exit codes mirror the most-specific failure: `0` when all checks pass, `1` for a
 | Template | Trigger surface | KV prefix | codeQ topics | HTTP allow-hosts | Timeout / memory |
 | --- | --- | --- | --- | --- | --- |
 | `http-handler` (default) | HTTP gateway (`api`) | `ctr:` | `jobs.*` | `api.example.com` | 3000 ms / 64 MiB |
-| `scheduled-job` | `cs-scheduler` (`schedule`) | `job:` | `jobs.scheduled.*` | (none) | 60000 ms / 64 MiB |
-| `cadence-activity` | `cs-cadence-poller` (`cadence`) | `act:` | `cadence.activity.*` | `api.example.com` | 30000 ms / 128 MiB |
-| `codeq-consumer` | codeQ subscription (`codeq`) | `idem:` | `consumer.*` | (none) | 10000 ms / 64 MiB |
+| `scheduled-job` | Schedule (`schedule`) | `job:` | `jobs.scheduled.*` | (none) | 60000 ms / 64 MiB |
+| `cadence-activity` | Cadence poller (`cadence`) | `act:` | `cadence.activity.*` | `api.example.com` | 30000 ms / 128 MiB |
+| `codeq-consumer` | codeQ subscription (`subscription`) | `idem:` | `consumer.*` | (none) | 10000 ms / 64 MiB |
 
 ### http-handler
 
@@ -568,7 +572,7 @@ The default scaffold returns a JSON HTTP response envelope (`statusCode`, `heade
 
 ### scheduled-job
 
-The scheduled-job scaffold targets the [Scheduler](Scheduler). It writes an idempotency anchor to `kv` under `job:last`, publishes a `jobs.scheduled.tick` event on codeQ, and returns a minimal success envelope. The README includes the `cs schedule create` invocation that wires it up. The handler is deliberately robust to being run via `cs fn test`, where `ctx.trigger.type` is `"api"`; the template only assumes the schedule trigger semantics, never asserts on them, so the offline test still passes.
+The scheduled-job scaffold targets [schedules](Event-Sources-Schedule). It writes an idempotency anchor to `kv` under `job:last`, publishes a `jobs.scheduled.tick` event on codeQ, and returns a minimal success envelope. The README includes the `cs schedule create` invocation that wires it up. The handler is deliberately robust to being run via `cs fn test`, where `ctx.trigger.type` is `"api"`; the template only assumes the schedule trigger semantics, never asserts on them, so the offline test still passes.
 
 ### cadence-activity
 
@@ -732,8 +736,8 @@ When any of the above ship they will be added in source-of-truth order under the
 - [Get Started](Get-Started) — end-to-end walk-through that exercises `auth`, `fn init`, `fn test`, `fn draft upload`, and `fn publish`.
 - [Concepts: Function Lifecycle](Concepts-Function-Lifecycle) — semantic backdrop for draft/version/alias.
 - [Concepts: Invocations and Activations](Concepts-Invocations-and-Activations) — what `cs fn invoke` and `cs fn logs` operate against.
-- [Runtime: cs-js](Runtime-cs-js) — the runtime executed by `cs fn test` and the cluster's Invoker Pool.
-- [Scheduler](Scheduler) — backend for `cs schedule create/delete`.
+- [Runtime: cs-js](Runtime-cs-js) — the runtime executed by `cs fn test` and the cluster's invoker.
+- [Schedule](Event-Sources-Schedule) — what `cs schedule create/delete` manage.
 - [Cadence Integration](Cadence-Integration) — backend for `cs cadence worker create`.
 - [IAM with Tikti](IAM-with-Tikti) — token issuance and role model surfaced to `cs auth` and `cs fn publish --invoke-*-roles`.
 - [Error Model](Error-Model) — wire-level error codes returned by the control plane (mapped to exit `2`).

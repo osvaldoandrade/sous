@@ -4,7 +4,7 @@ Cadence workflows are durable because they are replayed. Every time a worker pic
 
 The replay model imposes one absolute requirement on the workflow handler: the same input must always produce the same sequence of decisions. Any call that observes state outside the decision history — wall-clock time, system entropy, the network, the filesystem, the host event loop — breaks the invariant. The handler that sees a different `Date.now()` on replay schedules a different timer; the timer ID drifts; Cadence detects the non-deterministic history and the workflow run fails with `CS_WORKFLOW_NON_DETERMINISTIC`. The failure surfaces hours or days after the offending publish, when a real worker happens to replay the broken handler.
 
-The determinism linter, introduced in roadmap task E8.03, is the publish-time static analyzer that catches these violations before the bundle is accepted. It lives in `internal/cadence/determinism/`. `cs-control` runs `ScanWorkflow` against the JS source files of any bundle whose manifest declares `cadence.kind == "workflow"` and rejects the publish with `CS_WORKFLOW_NON_DETERMINISTIC` when violations are found. The same scanner is exposed through the CLI as `cs fn check-determinism --path <dir>` so authors can validate locally before they publish.
+The determinism linter, introduced in roadmap task E8.03, is the publish-time static analyzer that catches these violations before the bundle is accepted. It lives in `internal/cadence/determinism/`. The control plane (the `control` role of `cs-server`) runs `ScanWorkflow` against the JS source files of any bundle whose manifest declares `cadence.kind == "workflow"` and rejects the publish with `CS_WORKFLOW_NON_DETERMINISTIC` when violations are found. The same scanner is exposed through the CLI as `cs fn check-determinism --path <dir>` so authors can validate locally before they publish.
 
 The linter is a contract enforcer, not a code reviewer. It does not understand the workflow's intent, does not propose remediations beyond the per-pattern message, and does not look at any code outside the bundle's JS sources. Its job is to catch the small, finite set of banned APIs that experience has shown to break replay; the bigger problem of "is this workflow well-designed" is left to human review. The narrow scope is the source of the linter's value — a publish-time check that takes milliseconds and never falsely passes a Date.now call is more useful than a long-running heuristic that flags 5% of clean workflows.
 
@@ -30,7 +30,7 @@ The patterns are pre-compiled regular expressions, not AST queries. A full JS AS
 
 ## How the linter is invoked
 
-The linter runs in two places. The first is automatic — `cs-control` invokes `ScanWorkflow` on every publish of a bundle whose manifest declares `cadence.kind == "workflow"`. Violations produce an error envelope with `code: CS_WORKFLOW_NON_DETERMINISTIC`, the file path, the 1-indexed (line, column) pair, the banned pattern name, and the remediation hint. The publish is rejected — no version record is created, no draft is consumed, the operator sees the diagnostic and fixes the handler.
+The linter runs in two places. The first is automatic — the control plane invokes `ScanWorkflow` on every publish of a bundle whose manifest declares `cadence.kind == "workflow"`. Violations produce an error envelope with `code: CS_WORKFLOW_NON_DETERMINISTIC`, the file path, the 1-indexed (line, column) pair, the banned pattern name, and the remediation hint. The publish is rejected — no version record is created, no draft is consumed, the operator sees the diagnostic and fixes the handler.
 
 The second is on-demand, through the CLI:
 
@@ -193,7 +193,7 @@ In practice, well-written workflows accumulate zero markers. The host APIs cover
 
 The standard Go test workflow exercises the linter through `internal/cadence/determinism/scan_test.go`. The tests cover the banned-pattern table, the line-scoped escape hatch, the deps directory traversal, and the deterministic output ordering. A PR that adds a new banned pattern is expected to add a corresponding test case; a PR that changes the escape-hatch semantics is expected to update the test coverage accordingly.
 
-The control plane's tests cover the integration: a publish of a non-workflow bundle skips the linter, a publish of a workflow with violations returns the typed error, a publish of a clean workflow proceeds. The integration tests are in `cmd/cs-control/`; they exercise the full draft-upload-and-publish path against an in-process control plane.
+The control plane's tests cover the integration: a publish of a non-workflow bundle skips the linter, a publish of a workflow with violations returns the typed error, a publish of a clean workflow proceeds. The integration tests are in `internal/roles/control/`; they exercise the full draft-upload-and-publish path against an in-process control plane.
 
 The CLI's `cs fn check-determinism` command is wired into the same `cmd/cs-cli/` test surface that covers `cs fn test` and `cs fn invoke`. The smoke test asserts on the exit code and on the diagnostic format. A regression that changed the format would surface as a CI failure on the CLI's own tests.
 

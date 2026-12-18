@@ -16,7 +16,7 @@ There is no compile step between source and execution.
 
 The bytes the developer typed locally are the bytes the cluster runs.
 
-The contract is enforced symmetrically across both the local CLI and the cluster invoker pool: a function that ran successfully on a laptop produces the same observable result when invoked through any trigger family in production, modulo the side-effect surface the manifest opens up.
+The contract is enforced symmetrically across both the local CLI and the invoker of an installation: a function that ran successfully on a laptop produces the same observable result when invoked through any trigger family in production, modulo the side-effect surface the manifest opens up.
 
 The bundle is small, declarative, and self-describing.
 
@@ -34,7 +34,7 @@ The record is created idempotently: re-issuing the same create call with the sam
 
 Conflicting attributes return `CS_IDEMPOTENCY_CONFLICT`.
 
-The implementation lives in `cmd/cs-control/lifecycle.go` and the contract is anchored in `lifecycle_contract_test.go`.
+The implementation lives in `internal/roles/control/lifecycle.go` and the contract is anchored in `lifecycle_contract_test.go`.
 
 The function entity is not the running artifact.
 
@@ -187,7 +187,7 @@ Capability checks run on the invoker, against the version's stored manifest, wit
 
 The version's `authz` block names the roles the caller must hold for each trigger type (HTTP, schedule, Cadence).
 
-Role checks run on the trigger boundary — the HTTP gateway, the scheduler, the Cadence poller — against the caller's Tikti principal.
+Role checks run on the trigger boundary — the HTTP gateway, the invoker when it takes a tick of a schedule, the Cadence poller — against the principal of the invocation.
 
 A caller without the required role receives a clean refusal at the boundary; the invocation envelope is never built and the function never runs.
 
@@ -211,7 +211,7 @@ An audit of past behavior can replay against the exact manifest that was in forc
 
 The two layers run on different machines, against different inputs, at different moments in the request path:
 
-- **Role enforcement** happens at the trigger boundary, before the invocation envelope is built. For HTTP, that is the gateway; for schedule, that is the scheduler; for Cadence, that is the poller. A caller that fails the role check never reaches the invoker pool.
+- **Role enforcement** happens at the trigger boundary, before the function runs. For HTTP, that is the gateway; for a schedule, that is the invoker, when it takes the tick from the queue; for Cadence, that is the poller. A caller that fails the role check never runs the function.
 - **Capability enforcement** happens at the runtime boundary, inside the invoker, immediately before each host API call. A function that issues `cs.http.fetch` against an undeclared host never produces an outbound connection — the runtime rejects the call before any DNS resolution occurs.
 
 This split keeps the trust boundary explicit.
@@ -274,11 +274,11 @@ Activation records preserve both the alias that was requested and the version th
 
 A later audit can answer the question "what code did this caller hit?" without ambiguity.
 
-The envelope also carries the caller's `principal` (Tikti `sub` plus roles), a unique `activation_id`, a deduplication `request_id`, the `trigger` block, the `deadline_ms`, and the user-supplied `event` payload.
+The envelope also carries the caller's `principal` (Tikti `sub` plus roles), an `activation_id`, a `request_id`, the `trigger` block, the `deadline_ms`, and the user-supplied `event` payload.
 
-Triggers differ in how they fill these fields — the HTTP gateway carries the caller's Tikti token, the scheduler carries a system identity, the Cadence poller carries the workflow's identity — but the shape they produce is identical, and the invoker treats them identically.
+Triggers differ in how they fill these fields — the HTTP gateway carries the caller's Tikti identity, a tick of a schedule carries a system identity, the Cadence poller carries its own service identity — but the shape they produce is identical, and the invoker runs the function the same way for each.
 
-A simplified invocation envelope on the wire looks like this:
+A simplified invocation envelope looks like this:
 
 ```json
 {
@@ -287,7 +287,7 @@ A simplified invocation envelope on the wire looks like this:
   "tenant": "t_abc123",
   "namespace": "orders",
   "ref": { "function": "reconcile", "alias": "prod" },
-  "trigger": { "type": "http", "source": { "method": "POST" } },
+  "trigger": { "type": "http", "source": { "path": "/v1/web/t_abc123/orders/reconcile/prod" } },
   "principal": { "sub": "user:alice@example.com", "roles": ["orders.invoke"] },
   "deadline_ms": 1731000005000,
   "event": { "order_id": "o_7421" }
@@ -296,41 +296,48 @@ A simplified invocation envelope on the wire looks like this:
 
 The envelope is the same shape regardless of trigger family.
 
-The `trigger.source` block carries family-specific context (HTTP method and path, schedule ID and tick, Cadence workflow identifiers), but the rest of the fields are uniform.
+The `trigger.source` block carries family-specific context (the HTTP path, the name of the schedule and the ID of the tick, the Cadence workflow identifiers, the subscription and topic of a message), but the rest of the fields are uniform.
 
-This is what makes the invoker pool a single component rather than three: it speaks one protocol against three producers.
+The function reads the block as `ctx.trigger.source`, next to `ctx.trigger.type`.
+
+This is what makes the invoker a single component rather than three: it takes one shape of request from every producer.
 
 ## Idempotency
 
-The `request_id` field on the invocation envelope is the platform's idempotency key.
+The `activation_id` field on the invocation envelope is the platform's idempotency key.
 
-It is the codeQ task ID of the invocation, so publishing the same `request_id` twice queues the invocation once.
+An invocation whose activation has already finished is answered from the stored record and does not run again.
 
-Two requests that share an `activation_id` also run once: the invoker answers the second one with the first activation's result whenever it is available.
+The same invocation arriving twice at the same moment in one invoker process runs once, and both callers get the same outcome.
 
-A retried trigger never produces a duplicate side effect.
+For an invocation queued on `cs.invoke`, the `request_id` is in addition the codeQ task ID, so publishing the same request twice queues it once.
+
+A trigger that delivers the same work again therefore does not run the function a second time once the first run has finished.
 
 Triggers get this behavior for free:
 
 - The HTTP gateway derives `activation_id` from the optional `Idempotency-Key` header using a UUIDv5 of the caller, the function reference, the key and the request; identical retries collapse to the same activation.
-- The scheduler gives each tick its own `request_id`; a publish that is repeated after a network error reuses it and does not re-execute.
+- A tick of a schedule determines its `activation_id`; a tick that codeQ delivers again resolves to the same activation and does not re-execute.
+- A message of a subscription determines its `activation_id` in the same way, from the subscription and the codeQ task.
 - The Cadence poller derives `activation_id` from the `taskToken` hash; a redelivered ActivityTask resolves to the same activation.
 
-User code does not need to be idempotent for retries on a single trigger to be safe — the platform's idempotency key absorbs them.
+User code does not need to be idempotent for a redelivery of the same work to be safe — the platform's idempotency key absorbs it.
+
+Retries are a different matter: when the installation's retry policy repeats a failed attempt of queued work, the function runs again on purpose, as an activation of its own (see [Retries and dead letters](Managing-Functions-Retries)).
 
 User code does still need to be idempotent against arbitrary upstream retries (for example, the same task delivered to two different pollers across a network partition).
 
 The manifest's capability surface gives it the primitives to do that explicitly with KV writes under a request-scoped key. A check followed by a write is not atomic, so attempts that overlap still need a downstream system that refuses duplicates.
 
-### What request_id is not
+### What the idempotency key is not
 
-The `request_id` is not a security token.
+The `activation_id` and the `request_id` are not security tokens.
 
-It is not a session identifier.
+They are not session identifiers.
 
-It is not signed.
+They are not signed.
 
-Whoever publishes to the `cs.invoke` topic chooses the `request_id`, and the deduplication logic will dutifully collapse retries onto whatever activation got there first. Only Sous's own services hold the credential for that topic.
+Whoever hands an invocation to the invoker chooses them, and the invoker will answer a repeated `activation_id` from whatever activation got there first. Only the processes of the installation can do that: the invoker's internal endpoint and the `cs.invoke` topic both require the installation's own credential.
 
 The platform's idempotency is a delivery-quality feature, not a trust feature.
 
@@ -374,9 +381,15 @@ An activation is the platform's persistent record of one invocation.
 
 The activation log captures the input envelope, the result envelope (schema `cs.results.v1`, see `spec/cs.results.v1.json`), the trigger family, the principal, the resolved version, the wall-clock duration, the byte-level resource usage, and the structured log lines the function emitted.
 
-An activation is written as `running` when the function starts and gets its final state once. After that it never changes.
+For work from a queue, an activation is written as `running` when the function starts and gets its final state once.
+
+For an invocation whose caller waits (HTTP, a synchronous API call, a Cadence activity), nothing is written before the function runs: the final state and the log are written in one durable write after the function returned, and the caller is answered only then.
+
+In both cases the record never changes once it is final.
 
 A failed invocation produces an activation whose status is `error` or `timeout`.
+
+An invocation whose caller went away is interrupted and recorded with status `error`; on the cs-js runtime the error type is `Canceled`.
 
 An invocation that is delivered again after it finished returns the same activation.
 
@@ -418,15 +431,15 @@ Allocations above the ceiling fail inside the runtime as out-of-memory errors.
 
 The activation records the peak memory observed for the invocation, so an operator can size limits against real usage.
 
-**Concurrency** caps how many invocations of a version may execute simultaneously in the cluster.
+**Concurrency** caps how many invocations of a version may execute simultaneously in one invoker process.
 
-The invoker pool's dispatcher refuses to start an N+1 invocation while N are already running for the same version.
+The invoker does not start an N+1 invocation while N are already running for the same version: the invocation waits in line for a place.
 
-The refusal returns `CS_CONCURRENCY_EXCEEDED` to the trigger, which the trigger handles according to its semantics (HTTP returns a 429, schedule's `queue` policy buffers, Cadence retries).
+A caller that waits (HTTP, a synchronous API call, a Cadence activity) stays in line until the deadline of its invocation and then gets `429 CS_CONCURRENCY_LIMIT`, without the function having run for it. Work from a queue (a tick of a schedule, a message of a subscription, an async API call) stays in line until a place is free.
 
-The three budgets compose: a function may consume up to `memoryMb` for up to `timeoutMs`, and the cluster may run up to `maxConcurrency` of those at once.
+The three budgets compose: a function may consume up to `memoryMb` for up to `timeoutMs`, and each invoker process may run up to `maxConcurrency` of those at once.
 
-The platform's capacity planning uses these as the planning unit; see [Capacity and Limits](Capacity-and-Limits) for how the budgets translate to invoker pool sizing.
+The platform's capacity planning uses these as the planning unit; see [Capacity and Limits](Operators-Capacity-and-Limits) for how the budgets translate to invoker sizing.
 
 ## Function patterns
 
@@ -514,11 +527,11 @@ The function model is designed so that a developer can iterate locally with the 
 
 The CLI (see [CLI](Developers-CLI)) drives the cycle end to end:
 
-1. **Scaffold.** `cs init <function>` writes a starter `function.js` and `manifest.json` into a fresh directory. The starter manifest declares empty capability arrays — the function has no privileges until the author opts in.
-2. **Iterate locally.** `cs run --event payload.json` invokes the local runtime against the working bundle. The local runtime is the same code the invoker pool uses (`internal/runtime/runner.go`) so the local result is the cluster result, modulo the side-effect surface.
-3. **Upload as draft.** `cs draft push` packages the bundle into the control plane as a draft. The draft is invocable against the cluster via `cs invoke --draft <id>` for end-to-end testing without consuming a version number.
-4. **Publish.** `cs publish` consumes the draft, runs all the publish-path validations, and allocates a version. The CLI prints the version integer that resulted.
-5. **Promote.** `cs alias set prod <version>` retargets an alias to the new version. Production traffic flips on the next request.
+1. **Scaffold.** `cs fn init <function>` writes a starter `function.js` and `manifest.json` into a fresh directory. The starter manifest declares empty capability arrays — the function has no privileges until the author opts in.
+2. **Iterate locally.** `cs fn test --event payload.json` invokes the local runtime against the working bundle. The local runtime is the same code the invoker uses (`internal/runtime/runner.go`) so the local result is the cluster result, modulo the side-effect surface.
+3. **Upload as draft.** `cs fn draft upload <function>` packages the bundle into the control plane as a draft and prints the draft ID.
+4. **Publish.** `cs fn publish <function> --draft <id>` consumes the draft, runs all the publish-path validations, and allocates a version. The CLI prints the version integer that resulted.
+5. **Promote.** `cs fn alias set <function> prod --version <n>` retargets an alias to the new version. Production traffic flips on the next request.
 
 Each step has a single responsibility and a single failure mode.
 

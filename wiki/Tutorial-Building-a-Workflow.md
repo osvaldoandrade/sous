@@ -2,6 +2,14 @@
 
 This tutorial walks a reader through building, publishing, and running a SOUS-hosted Cadence workflow that orchestrates two activities. The reader is assumed to have completed [Tutorial: From Local Dev to Publish](Tutorial-Local-Dev-to-Publish) and to have a Cadence-compatible workflow service reachable from the local stack — either an upstream Cadence cluster, the codeFlow service, or a stub fixture the tenant uses for development. The exact identity of the workflow service does not matter to the tutorial because SOUS interacts with it through a stable polling protocol.
 
+The server from the first tutorial runs the control plane, the HTTP gateway and the invoker. The Cadence poller is a fourth role, `cadence`, which is only started when it is named. Stop the server and, from the repository root, start it again with all four roles:
+
+```bash
+./bin/cs-server --config .stack/run/sous.yaml --roles control,gateway,invoker,cadence
+```
+
+The poller reaches the workflow service at `cs_cadence_poller.cadence.addr` of that configuration (`localhost:7933` unless the reader changed it) and serves its own `/healthz`, `/readyz` and `/metrics` on `:8084`.
+
 The goal is to internalise three things: how SOUS partitions a workflow into an activity tier and a deterministic decision tier, how `cs.cadence.scheduleActivity` translates into Cadence decisions across replays, and how the determinism linter protects the reader from the most common nondeterminism mistakes at publish time rather than at 3 am.
 
 The page extends the surface introduced by [Event Sources: Cadence Workflows](Event-Sources-Cadence-Workflows) and [Event Sources: Cadence Activities](Event-Sources-Cadence-Activities). The [Determinism Linter](Development-Tools-Determinism-Linter) reference covers the publish-time guardrail this tutorial demonstrates.
@@ -14,7 +22,7 @@ The shape is intentionally small. Real workflows have many more activities, erro
 
 ## How SOUS hosts a Cadence workflow
 
-Before any code, the reader should hold a clear picture of what SOUS is doing on each side of the Cadence boundary. The cluster's `cs-cadence-poller` long-polls a Cadence task list for two kinds of work: activity tasks and decision tasks. Activity tasks land on the activity tier — each one becomes a single invocation of an activity function in `cs-invoker-pool`, producing one activation, with full capability mediation. Decision tasks land on the decision tier — each one becomes one re-execution of the workflow function from the start, against the history Cadence delivered, with the deterministic `cs.cadence.scheduleActivity` host call substituted for real activity scheduling.
+Before any code, the reader should hold a clear picture of what SOUS is doing on each side of the Cadence boundary. The Cadence poller long-polls a Cadence task list for two kinds of work: activity tasks and decision tasks. Activity tasks land on the activity tier — each one becomes a single invocation of an activity function in the invoker, producing one activation, with full capability mediation. Decision tasks land on the decision tier — each one becomes one re-execution of the workflow function from the start, against the history Cadence delivered, with the deterministic `cs.cadence.scheduleActivity` host call substituted for real activity scheduling.
 
 That distinction is the model. An activity function runs once per attempt, can perform IO, and is free to use the platform's full capability surface. A workflow function runs once per decision task — many times across the lifetime of a single workflow execution — and must produce identical output on every replay against the same history. The platform enforces the second half of that contract two ways. At publish time, the determinism linter scans the workflow source and rejects bundles that use banned APIs (`Date.now`, `Math.random`, `setTimeout`, and friends). At runtime, the `scheduleActivity` host call detects an activity-type mismatch between history and current code and fails the decision task with a typed nondeterminism error.
 
@@ -106,7 +114,7 @@ A WorkerBinding tells the poller which task list to long-poll and which SOUS fun
   --activity bind_resources=bind_resources@prod
 ```
 
-The `--activity` flag carries the mapping from Cadence's `ActivityType` string to a SOUS function reference. The poller will now long-poll `(provision, provision-activities)` for activity tasks, and on receiving one will route it to either `reserve_capacity@prod` or `bind_resources@prod` based on the activity type. See [Cadence Integration](Cadence-Integration) for the full binding shape.
+The `--activity` flag carries the mapping from Cadence's `ActivityType` string to a SOUS function reference. The poller will now long-poll `(provision, provision-activities)` for activity tasks, and on receiving one will route it to either `reserve_capacity@prod` or `bind_resources@prod` based on the activity type. See [Cadence Integration](Event-Sources-Cadence-Activities) for the full binding shape.
 
 The reader can list bindings to confirm:
 
@@ -226,9 +234,9 @@ Running this starter writes a `WorkflowExecutionStarted` event into Cadence hist
 
 The reader who wants to internalise the deterministic-replay model should walk through what the poller and the workflow function do across the lifetime of this workflow.
 
-The first decision task arrives at `cs-cadence-poller`. The poller maps it to `provision_workflow@prod` from the WorkerBinding, fetches the bundle from CefasDB, and hands history plus input to the workflow runtime. The runtime calls the user's `workflow` function from the start. The function hits `cs.cadence.scheduleActivity("reserve_capacity", ...)`. The runtime walks history looking for an outcome for `act-0` (the deterministic activity ID it assigns). History contains no outcome yet — this is the first decision task — so the runtime records a `ScheduleActivityTask` decision and suspends the workflow. The poller responds to Cadence with that decision. Cadence schedules an activity task on `provision-activities`.
+The first decision task arrives at the Cadence poller. The poller maps it to `provision_workflow@prod` from the WorkerBinding, fetches the bundle from CefasDB, and hands history plus input to the workflow runtime. The runtime calls the user's `workflow` function from the start. The function hits `cs.cadence.scheduleActivity("reserve_capacity", ...)`. The runtime walks history looking for an outcome for `act-0` (the deterministic activity ID it assigns). History contains no outcome yet — this is the first decision task — so the runtime records a `ScheduleActivityTask` decision and suspends the workflow. The poller responds to Cadence with that decision. Cadence schedules an activity task on `provision-activities`.
 
-A second `cs-cadence-poller` (or the same one wearing a different hat — they share the binary) picks up the activity task from `provision-activities`. It maps the `reserve_capacity` activity type to `reserve_capacity@prod`, publishes an `InvocationRequest`, the invoker pool runs the activity, the activity returns the reservation record, and the poller responds to Cadence with the success payload. Cadence writes `ActivityTaskCompleted` to history and enqueues a second decision task.
+The poller's loop for the activity binding (the same process, polling the other task list) picks up the activity task from `provision-activities`. It maps the `reserve_capacity` activity type to `reserve_capacity@prod` and hands an `InvocationRequest` straight to the invoker, without a queue in between. The invoker runs the activity, the activity returns the reservation record, and the poller responds to Cadence with the success payload. Cadence writes `ActivityTaskCompleted` to history and enqueues a second decision task.
 
 The second decision task arrives. The runtime re-executes the workflow function from the start — this is the replay model — and the user's code hits `cs.cadence.scheduleActivity("reserve_capacity", ...)` again. This time history has an outcome for `act-0`: success, with the reservation payload. The runtime returns that payload synchronously from the host call. The function then hits `cs.cadence.scheduleActivity("bind_resources", ...)`. History has no outcome for `act-1` yet, so the runtime records a second `ScheduleActivityTask` decision and suspends. The poller responds. Cadence schedules the activity.
 
@@ -240,7 +248,7 @@ The mental model the reader should keep is: every decision task is one re-run of
 
 The reader inspects the workflow's progress through two channels. The first is Cadence history itself, available from the cluster's UI or its client library; that is the ground truth for "what happened in this workflow execution." The second is the SOUS activation stream, which records every activity invocation as a normal activation with `trigger.type == "cadence"`. Cross-referencing the two gives the full picture: history says which activities ran, in what order, with what attempts; activations say what the activity actually did, what it logged, and how long it took.
 
-A typical investigation starts from one attempt of an activity. `cs-control` reads an activation by its ID; it has no endpoint that lists the activations of a function or of a workflow execution. The ID is the value the activity itself sees as `ctx.activation_id`, the one whose first eight characters the `reserve_capacity` handler in step 1 puts into the reservation ID. With the whole ID in `ACTIVATION_ID`:
+A typical investigation starts from one attempt of an activity. The control plane reads an activation by its ID; it has no endpoint that lists the activations of a function or of a workflow execution. The ID is the value the activity itself sees as `ctx.activation_id`, the one whose first eight characters the `reserve_capacity` handler in step 1 puts into the reservation ID. With the whole ID in `ACTIVATION_ID`:
 
 ```bash
 curl -H "Authorization: Bearer $(../bin/cs auth token)" \
@@ -252,10 +260,10 @@ curl -H "Authorization: Bearer $(../bin/cs auth token)" \
 ```mermaid
 sequenceDiagram
   participant K as Cadence
-  participant WP as cs-cadence-poller (workflow)
+  participant WP as Cadence poller (workflow)
   participant WR as workflow runtime
-  participant AP as cs-cadence-poller (activity)
-  participant IP as cs-invoker-pool
+  participant AP as Cadence poller (activity)
+  participant IP as invoker
 
   K-->>WP: DecisionTask 1 (history: started)
   WP->>WR: replay provision_workflow
@@ -287,7 +295,7 @@ On the next decision task the runtime re-executes the workflow function. The fir
 
 The mental model is: activity failures arrive at the workflow as thrown exceptions on the `scheduleActivity` call that scheduled them. The workflow handles failures with the same control-flow primitives the workflow uses for happy-path logic. There is no separate retry harness the reader has to learn; there is just the language's try/catch.
 
-Cadence's own retry policy is the other layer. A WorkerBinding can declare activity retry policy that re-attempts a failing activity automatically before surfacing the failure to the workflow function. In v0.1 the SOUS surface for retry policy is the binding's defaults; per-call overrides on `scheduleActivity` are tracked in the roadmap.
+Cadence's own retry policy is the other layer. SOUS never repeats an activity by itself: a Cadence activity has a caller that waits, so the invoker runs the function once and the poller reports that one outcome to Cadence. Whether a failed activity is attempted again is decided by Cadence, by the retry policy the activity was scheduled with. A WorkerBinding carries no retry policy, and in v0.1 `cs.cadence.scheduleActivity` does not set one on the activities it schedules.
 
 ## 10. What the reader has internalised
 
@@ -302,4 +310,4 @@ The reader who understands the loop the workflow function went through across th
 - [Event Sources: Cadence Workflows](Event-Sources-Cadence-Workflows) is the reference companion for the workflow surface.
 - [Event Sources: Cadence Activities](Event-Sources-Cadence-Activities) covers the activity tier in depth.
 - [Determinism Linter](Development-Tools-Determinism-Linter) lists the banned APIs and the override mechanism.
-- [Cadence Integration](Cadence-Integration) describes the poller's wire-level contract.
+- [Cadence Integration](Event-Sources-Cadence-Activities) describes the poller's wire-level contract.

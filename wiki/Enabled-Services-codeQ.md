@@ -1,6 +1,6 @@
 # Enabled Services: codeQ
 
-[codeQ](https://github.com/osvaldoandrade/codeq) is the task queue behind everything asynchronous in Sous: invocations waiting for an executor, messages that functions publish, and the subscriptions that turn messages into invocations. Sous does not start serving without it: `/readyz` of every service fails while codeQ is unreachable or refuses the installation's credential.
+[codeQ](https://github.com/osvaldoandrade/codeq) is the task queue behind everything asynchronous in Sous: invocations that nobody waits for, the ticks of schedules, messages that functions publish, and the subscriptions that turn messages into invocations. An invocation whose caller waits (the HTTP gateway, a synchronous API call, a Cadence activity) does not pass through codeQ: it goes straight to an invoker. Sous still does not start serving without codeQ: `/readyz` of every listener of the server fails while codeQ is unreachable or refuses the installation's credential.
 
 This page is for the operator who connects the two. [codeQ Topics](Event-Sources-codeQ-Topics) describes the messages.
 
@@ -10,10 +10,20 @@ codeQ takes the tenant of a request only from its access token. Sous uses that t
 
 | Queue | Whose credential reaches it | What it carries |
 | --- | --- | --- |
-| Platform queues | The installation's | `cs.invoke`, `cs.dlq.invoke`, `cs.audit.<tenant>`, `cs.cadence.heartbeat` |
+| Platform queues | The installation's | `cs.invoke`, `cs.schedule`, `cs.dlq.invoke`, `cs.audit.<tenant>`, `cs.cadence.heartbeat` |
 | Tenant queues | The tenant's own | Topics the tenant's functions publish to and subscribe to |
 
-The platform queues live in a Tikti tenant reserved for the installation, for example `sous-platform`. **Nobody else may belong to that tenant.** Whoever can write to `cs.invoke` can ask Sous to run any function of any tenant.
+The platform topics that carry work are three:
+
+| Topic | Setting | What it carries |
+| --- | --- | --- |
+| `cs.invoke` | `plugins.messaging.codeq.topics.invoke` | Invocations that nobody waits for: API calls with `"mode":"async"` |
+| `cs.schedule` | `plugins.messaging.codeq.topics.schedule` | The ticks of schedules, which codeQ's own cron produces |
+| `cs.dlq.invoke` | `plugins.messaging.codeq.topics.dlq_invoke` | Dead letters: work that failed for good |
+
+There is no topic for results. A synchronous caller gets its answer from the invoker directly, and the outcome of queued work is the answer of its codeQ task.
+
+The platform queues live in a Tikti tenant reserved for the installation, for example `sous-platform`. **Nobody else may belong to that tenant.** Whoever can write to `cs.invoke` can ask Sous to run any function of any tenant. A token of the installation's key is also how the processes of one installation recognize each other when the invoker runs apart from the other roles (see [Tikti IAM](Enabled-Services-Tikti-IAM)).
 
 The tenant queues are the tenant's regular codeQ queues. Its own services can produce to and consume from the same topics with their own credentials. No call in Sous can cross from one kind to the other: a topic that starts with `cs.` is refused to functions and to subscriptions, and a tenant without a credential gets `CS_CODEQ_NOT_CONNECTED`, never the installation's access.
 
@@ -46,7 +56,7 @@ PERSISTENCE_CONFIG='{"path":"/var/lib/codeq/data","fsyncOnCommit":true}'
 
 Sous authenticates with Tikti API keys (the OAuth 2.0 `client_credentials` grant). Tikti needs `iam.apiKeys.enabled: true`.
 
-Each tenant, the platform's included, needs a client for the codeQ audience and a key for it. The caller must be an administrator of that tenant (`code-admin:identity:write`):
+Each tenant, the platform's included, needs a client for the codeQ audience and a key for it. The caller must be an administrator of that tenant (`code-admin:identity:write`). For a tenant that runs functions:
 
 ```bash
 BASE=https://tikti.example.com/v1/admin/tenants/$TENANT
@@ -62,6 +72,14 @@ curl -X POST "$BASE/api-keys" -H "X-API-Key: $TIKTI_API_KEY" -H "Authorization: 
 ```
 
 The second answer carries the key in `credential`, once. Do not add the scope `codeq:publish`: codeQ reserves it for workload-bound tokens and refuses any other token that has it.
+
+The platform's key needs one scope more, `codeq:admin`, in the client's `defaultScopes` and in the key's `scopes`:
+
+```bash
+SCOPES='["codeq:claim","codeq:heartbeat","codeq:nack","codeq:abandon","codeq:result","codeq:admin"]'
+```
+
+Sous keeps the schedules of all tenants on its own queues, and codeQ lets only administrators of a tenant manage that tenant's schedules. Without the scope, creating a schedule fails with `503 CS_CODEQ_UNAVAILABLE` and a message that names it. The tenants' own keys do not need it.
 
 Where each key goes:
 
@@ -85,20 +103,35 @@ plugins:
 
 [Configuration Reference](Operators-Configuration-Reference) lists every field.
 
+## Schedules
+
+Sous has no scheduler of its own. The ticks of a schedule are produced by codeQ's cron, which Sous manages through `PUT`, `GET` and `DELETE` on `/v1/codeq/admin/schedules`, with the installation's credential and on the installation's tenant.
+
+- Creating a schedule in Sous first registers its rule on codeQ and then stores the record. A rule that codeQ refuses is answered `400 CS_VALIDATION_FAILED` and nothing is stored. Deleting a schedule removes the record and then the rule.
+- An interval schedule becomes the rule `@every <n>s`. A cron schedule passes its five-field expression and its timezone through.
+- The name of a rule on codeQ is `cs-` followed by a digest of the tenant, the namespace and the schedule's name. Rules with other names are not Sous's and are left alone.
+- At every slot codeQ puts one message on `cs.schedule`. The message names the schedule and nothing else; the invoker reads the schedule's record when it takes the tick, so a schedule that changed in between runs as it is now.
+- The control plane compares the rules on codeQ with the schedule records once a minute. It creates or corrects the rule of every record and removes the rules that have no record. This is also what gives the schedules of an installation that had the old scheduler their rules on codeQ.
+
+Ticks produced while Sous is down wait on the queue and run when it is back. [Schedule](Event-Sources-Schedule) describes what this means for a function.
+
 ## Delivery
 
-- **At least once.** An executor leases an invocation for 60 seconds and renews the lease while the function runs. If the executor dies, the lease runs out and another executor takes the invocation.
-- **One result per activation.** An invocation that is delivered again after it finished is answered with the stored result. The function does not run again.
+- **At least once.** An invoker leases a message for 60 seconds and renews the lease while the function runs, so a function that runs longer than the lease still runs once. If the invoker dies, the lease runs out and another invoker takes the message.
+- **One result per activation.** A message that is delivered again after its work finished runs nothing: it is answered with the stored outcome.
+- **The outcome answers the task.** Work that succeeded completes its codeQ task with the function's result, and work that failed for good fails the task with that result and a reason. For a subscription this is what the producer of the message reads back from codeQ.
 - **Idempotent publishing.** The codeQ task ID of an invocation is its `request_id`, so a publish that is repeated after a network error does not create a second invocation.
-- **Failures stay local.** A message whose handling fails goes back to its queue and the consumer continues with the next one. It waits 1 s, 4 s, 16 s and so on, up to five minutes. codeQ dead-letters an invocation after ten deliveries, about 25 minutes, so an outage of the storage does not lose queued work. Messages on a tenant's queue follow codeQ's `maxAttemptsDefault`. codeQ counts a delivery and its return separately, so its default of five means three deliveries.
-- **Nobody waiting, nothing run.** A synchronous call or a Cadence activity that is still queued at its deadline is answered as a timeout and the function does not run, because its caller was already told that it failed. Asynchronous calls, schedules and subscriptions run however late.
+- **Retries use deliveries.** A failed attempt that the retry policy repeats returns the message to codeQ with the wait of the policy, and codeQ, not an invoker, holds it meanwhile. codeQ counts waits in whole seconds, with a minimum of one. See [Retries and dead letters](Managing-Functions-Retries).
+- **Failures that are not the function's stay local.** A message that could not be handled because the storage or codeQ did not answer goes back to its queue, and the consumer continues with the next one. It waits 1 s, 4 s, 16 s and so on, up to five minutes. Such deliveries do not count as attempts of the retry policy. codeQ dead-letters a platform message after twenty deliveries, which leaves room for the attempts of a retry policy, at most ten, and for an outage of the storage of half an hour or more. Messages on a tenant's queue follow codeQ's `maxAttemptsDefault`. codeQ counts a delivery and its return separately, so its default of five means three deliveries, and that bounds the retries of a subscription as well.
+- **Callers that wait are not queued.** A synchronous call or a Cadence activity never reaches codeQ. A message for such a caller that an earlier version of Sous left on `cs.invoke` is answered as failed without running the function, because its caller gave up long ago; see [Migrations](Operators-Migrations).
 - **Outages are waited out.** When codeQ is down, consumers retry with increasing pauses of up to ten seconds, publishing fails with `503 CS_CODEQ_UNAVAILABLE`, and everything resumes without a restart.
+- **Stopping finishes the message in hand.** When the server is asked to stop, its consumers take no new messages and the one in hand runs to its end and is settled.
 
-codeQ checks for new work four times per second on behalf of each waiting consumer. An idle queue therefore adds up to 250 ms before an invocation starts.
+codeQ checks for new work four times per second on behalf of each waiting consumer. An idle queue therefore adds up to 250 ms before queued work starts. Synchronous invocations do not wait on it.
 
 ## Capacity
 
-The number of invocations one executor runs at a time is `cs_invoker_pool.workers.threads`. Each thread keeps one request to codeQ open while it waits. Add executors to drain the queue faster; there is nothing to configure in codeQ when their number changes.
+The number of queued invocations one invoker process takes at a time is `cs_invoker_pool.workers.threads`. Each thread keeps one request to codeQ open while it waits. The ticks of schedules have consumers of their own, at most four per process, and every enabled subscription has, in each invoker process, one consumer, or as many as its `max_concurrency` when it is unordered. Queued work shares the limit `cs_invoker_pool.workers.max_inflight` with the synchronous invocations; it waits for a place instead of being refused. Add invoker processes to drain the queues faster; there is nothing to configure in codeQ when their number changes.
 
 codeQ v0.5.14 keeps finished tasks, with payload and result, for 24 hours. Size its disk for that, and treat it as a place where the bodies of requests are stored.
 
@@ -110,9 +143,11 @@ codeQ v0.5.14 keeps finished tasks, with payload and result, for 24 hours. Size 
 | `/readyz` answers `CS_CODEQ_NOT_CONNECTED` | Tikti refused the platform's key: wrong, expired or revoked. |
 | `/readyz` answers `CS_IDENTITY_UNAVAILABLE` | Tikti is unreachable, or `token_url` is wrong. |
 | A function fails with `CS_CODEQ_NOT_CONNECTED` | The tenant has no `codeq/credential` secret, or stored a key of another tenant. |
-| A subscription never fires | Look for `cannot consume topic` in the cs-control log; it is written once per cause. Without it, check the filter: messages that do not match are consumed and dropped. |
-| The same task is logged as `returned to the queue` several times | Its handling keeps failing. After the last delivery it is in codeQ's dead-letter queue of that topic. |
+| Creating a schedule fails with `503 CS_CODEQ_UNAVAILABLE` and names `codeq:admin` | The installation's key lacks the scope. Create a client and a key that have it. |
+| Creating a schedule fails with `400 CS_VALIDATION_FAILED` and codeQ's message | codeQ refused the rule. It does not accept `7` for Sunday, for example; use `0`. |
+| A subscription never fires | Subscriptions are consumed by the invoker. Look for `cannot consume topic` in the log of the process that has the `invoker` role; it is written once per cause. Without it, check the filter: a message that does not match is answered `{"skipped":"filter"}` and the function does not run. |
+| The same task is logged as `returned to the queue` several times | Its handling keeps failing for a reason that is not the function's, such as storage that does not answer. After the last delivery it is in codeQ's dead-letter queue of that topic. |
 
 ## Local development
 
-`make stack-up` builds the pinned Tikti and codeQ from source, runs them, and creates a platform tenant and two development tenants with their credentials. `make stack-config` prints the path of a Sous configuration that uses them, and `make test-stack` runs the tests of this integration against them.
+`make stack-up` builds the pinned Tikti and codeQ from source, runs them, and creates a platform tenant and two development tenants with their credentials. The platform's key is created with `codeq:admin`; a local stack that was created before schedules moved to codeQ has a key without it and needs `make stack-reset` followed by `make stack-up`. `make stack-config` prints the path of a Sous configuration that uses them, and `make test-stack` runs the tests of this integration against them.

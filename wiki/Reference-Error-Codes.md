@@ -1,10 +1,10 @@
 # Reference: Error Codes
 
-Every Sous error response carries the same JSON envelope: `{"error": {"code": "CS_*", "message": "...", "request_id": "..."}}`. The `code` field is the stable machine-readable identifier; the `message` field is a short human-readable summary; the `request_id` field correlates the failure with the gateway, scheduler, or invoker log line that produced it. Callers should switch on the code, not the message. HTTP status is derived from the code by `internal/errors/errors.go` (`StatusCode`), so a given code always maps to the same status — this lets clients build retry policies on the code alone. The categories below enumerate the codes the platform emits today; the source of truth is `internal/errors/errors.go`.
+Every Sous error response carries the same JSON envelope: `{"error": {"code": "CS_*", "message": "...", "request_id": "..."}}`. The `code` field is the stable machine-readable identifier; the `message` field is a short human-readable summary; the `request_id` field correlates the failure with the control plane, gateway, or invoker log line that produced it. Callers should switch on the code, not the message. HTTP status is derived from the code by `internal/errors/errors.go` (`StatusCode`), so a given code always maps to the same status — this lets clients build retry policies on the code alone. The categories below enumerate the codes the platform emits today; the source of truth is `internal/errors/errors.go`.
 
 ## Authentication (HTTP 401)
 
-These codes come from the Tikti introspection driver wired into `cs-http-gateway` and `cs-control`. They mean the platform could not verify who is making the call.
+These codes come from the Tikti driver that the HTTP gateway and the control plane verify tokens with. They mean the platform could not verify who is making the call.
 
 | Code | HTTP | Description | Recovery |
 |------|------|-------------|----------|
@@ -56,12 +56,21 @@ These codes mean the path or reference is well-formed but the backing record is 
 |------|------|-------------|----------|
 | `CS_IDEMPOTENCY_CONFLICT` | 409 | A retried mutation found a record with a different identity (for example, a re-create with a different runtime). | Send the original payload or pick a new resource name. |
 
-## Rate Limit (HTTP 429)
+## Rate and Concurrency Limits (HTTP 429)
+
+The two concurrency codes are answered to a caller that waits (HTTP, a synchronous API call) at once and with `Retry-After: 1`. The function did not run, so the request may be repeated. Queued work is never refused this way: it waits for a place.
 
 | Code | HTTP | Description | Recovery |
 |------|------|-------------|----------|
 | `CS_RATE_LIMITED` | 429 | The caller exceeded the per-token rate budget at the gateway. | Back off; the response carries `Retry-After`. |
-| `CS_TENANT_INFLIGHT_LIMIT` | 429 | The tenant is at its inflight-activation cap. | Wait for activations to drain or raise the tenant cap. |
+| `CS_TENANT_INFLIGHT_LIMIT` | 429 | The tenant already runs as many invocations at once as its share of an invoker allows (64 by default, `CS_INVOKER_TENANT_INFLIGHT`). | Repeat after `Retry-After`; wait for activations to drain or raise the tenant cap. |
+| `CS_CONCURRENCY_LIMIT` | 429 | The invoker is at its own limit (`cs_invoker_pool.workers.max_inflight`), or the function ran `max_concurrency` times for as long as this invocation could wait: until the deadline set by the version's timeout. | Repeat after `Retry-After`; raise `max_inflight`, add invokers, or raise the function's `maxConcurrency`. |
+
+## Invoker (HTTP 503)
+
+| Code | HTTP | Description | Recovery |
+|------|------|-------------|----------|
+| `CS_INVOKER_UNAVAILABLE` | 503 | No invoker could be reached to run the function for a caller that waits. It is answered at once, by a process that does not have the `invoker` role itself, when the invoker named by `cs_invoker_pool.url` does not answer or refuses the process. | Check that processes with the `invoker` role run and that `cs_invoker_pool.url` reaches them; then repeat the request. |
 
 ## Storage (HTTP 5xx)
 
@@ -82,7 +91,7 @@ These codes surface failures of the database, [CefasDB](Enabled-Services-CefasDB
 | `CS_CODEQ_NOT_CONNECTED` | 409 | The codeQ credential of a tenant, or of the installation, is missing or was refused by Tikti. | Store a valid Tikti API key in the tenant's secret `codeq/credential`, or in the installation's configuration. |
 | `CS_CODEQ_PUBLISH_FAILED` | 500 | codeQ refused a message, or its topic is reserved for the platform. | Read the message; check the topic name and the credential's scopes. |
 | `CS_CODEQ_SUBSCRIBE_FAILED` | 500 | A topic cannot be consumed, or codeQ refused to return a result. | Check the topic name and the credential's scopes. |
-| `CS_CODEQ_CORRELATION_TIMEOUT` | 504 | The gateway waited beyond `deadline_ms` for the matching `InvocationResult`. | Increase the deadline, or inspect the invoker's tail for a stuck activation. |
+| `CS_CODEQ_CORRELATION_TIMEOUT` | 504 | Not returned any more. Before synchronous invocations went straight to an invoker, the gateway and the control plane answered it when the result of a queued invocation did not arrive in time. The code is still defined. | None. A function that reaches its timeout ends with status `timeout`. |
 
 ## Runtime (HTTP 200 or 500, depending on path)
 
@@ -103,7 +112,7 @@ Runtime errors occur inside the sandbox. When the function returns a structured 
 | `CS_CADENCE_POLL_FAILED` | 500 | The Cadence long-poll failed (network or auth). | Inspect the Cadence client; the poller retries with backoff. |
 | `CS_CADENCE_RESPOND_FAILED` | 500 | Responding the task back to Cadence failed. | The poller retries with backoff; persistent failures indicate Cadence-side trouble. |
 | `CS_CADENCE_HEARTBEAT_FAILED` | 500 | A heartbeat for a long-running activity failed. | Inspect the Cadence client; the poller will let the task expire. |
-| `CS_RETRY_EXHAUSTED` | 502 | A trigger-level retry policy used all attempts and forwarded to DLQ. | Inspect the DLQ topic; fix the downstream and re-submit. |
+| `CS_RETRY_EXHAUSTED` | 502 | Defined, but nothing returns it. Work that used up its attempts is answered on codeQ as failed, with the result of its last attempt, and a copy goes to the dead-letter topic; the envelope there carries the error of the last attempt in `last_error_code`. | See [Retries and dead letters](Managing-Functions-Retries). |
 
 ## Internal (HTTP 5xx / 413)
 
@@ -115,8 +124,8 @@ These codes are emitted by limit checks and miscellaneous internal failures.
 | `CS_BODY_TOO_LARGE` | 413 | An invoke body exceeds the request-size cap. | Send a smaller request or chunk the upload. |
 | `CS_RESULT_TOO_LARGE` | 413 | The function's response exceeds the response-size cap. | Return less, or store the content with `cs.kv` and return its key. |
 | `CS_LOG_LIMIT_EXCEEDED` | 413 | An activation produced more log bytes than allowed. | Reduce logging; long-running work should sample. |
-| `CS_SCHEDULER_STATE_WRITE_FAILED` | 500 | The scheduler could not persist its tick state. | Check CefasDB; the scheduler retries on the next tick. |
+| `CS_SCHEDULER_STATE_WRITE_FAILED` | 500 | Not returned any more. It reported a failed write of the tick state of the scheduler, which no longer exists: codeQ produces the ticks of schedules. The code is still defined. | None. |
 
 ## How a client should react
 
-A robust caller switches on the code and chooses one of three actions: re-authenticate (the `CS_AUTHN_*` family), fix and retry (`CS_VALIDATION_*`, `CS_AUTHZ_*`, `CS_*_NOT_FOUND`, `CS_IDEMPOTENCY_CONFLICT`), or back off and retry (`CS_RATE_LIMITED`, `CS_*_UNAVAILABLE`, `CS_CODEQ_*`, `CS_CADENCE_*`). Anything in the 5xx range that is not in the back-off list should be surfaced to a human — those are the cases where the platform itself is misbehaving. See [Observability](Observability) for the matching metric labels.
+A robust caller switches on the code and chooses one of three actions: re-authenticate (the `CS_AUTHN_*` family), fix and retry (`CS_VALIDATION_*`, `CS_AUTHZ_*`, `CS_*_NOT_FOUND`, `CS_IDEMPOTENCY_CONFLICT`), or back off and retry (`CS_RATE_LIMITED`, `CS_TENANT_INFLIGHT_LIMIT`, `CS_CONCURRENCY_LIMIT`, `CS_*_UNAVAILABLE`, `CS_CODEQ_*`, `CS_CADENCE_*`). Anything in the 5xx range that is not in the back-off list should be surfaced to a human — those are the cases where the platform itself is misbehaving. See [Observability](Observability) for the matching metric labels.

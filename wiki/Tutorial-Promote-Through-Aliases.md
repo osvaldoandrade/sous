@@ -169,7 +169,7 @@ Production traffic is on v2. The `staging` alias is still pinned to v2 as well, 
 
 ## 7. Read the audit trail
 
-The control plane emits an audit event on every successful mutation, to the sink set in `plugins.audit.sink`. In the local configuration that is the standard output of `cs-control`. It also keeps the recent events of each tenant, which the reader can fetch:
+The control plane emits an audit event on every successful mutation, to the sink set in `plugins.audit.sink`. In the local configuration that is the standard output of the server, `cs-server`. It also keeps the recent events of each tenant, which the reader can fetch:
 
 ```bash
 curl -H "Authorization: Bearer $(make -s stack-token)" \
@@ -227,7 +227,7 @@ The `staging` alias still points at v2, which the reader can use as a staging en
 sequenceDiagram
   participant U as Reader
   participant CLI as cs CLI
-  participant CTRL as cs-control
+  participant CTRL as control plane
   participant KV as CefasDB
   participant LDG as ledgerDB stream
 
@@ -274,4 +274,4 @@ This shape is the one the rest of the platform builds on. Scheduled invocations 
 - [Tutorial: Building a Workflow](Tutorial-Building-a-Workflow) extends the model to durable, multi-activity orchestration.
 - [Managing Functions: Versioning and Aliases](Managing-Functions-Versioning-and-Aliases) is the reference companion to this tutorial.
 - [Enabled Services: ledgerDB Audit](Enabled-Services-ledgerDB-Audit) covers consumer patterns for the audit stream.
-- [Concepts: Function Lifecycle](Concepts-Function-Lifecycle) details the draft-version-alias state machine.
+- [Concepts: Function Lifecycle](Managing-Functions-Versioning-and-Aliases) details the draft-version-alias state machine.

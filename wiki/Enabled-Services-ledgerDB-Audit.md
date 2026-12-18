@@ -35,7 +35,7 @@ The control plane attaches the `X-Request-Id` header value to `request_id` so a 
 
 ## Event types
 
-Each control-plane handler emits exactly one `action` value. The vocabulary below mirrors the call sites in `cmd/cs-control/main.go` and the auxiliary handlers under `cmd/cs-control/`.
+Each control-plane handler emits exactly one `action` value. The vocabulary below mirrors the call sites in `internal/roles/control/main.go` and the auxiliary handlers under `internal/roles/control/`.
 
 ### FunctionCreated
 
@@ -151,7 +151,7 @@ Detail:
 - `denied_hosts` — count of explicit deny entries
 - `default_deny` — boolean controlling the default behaviour
 
-This is the audit hook for per-tenant network egress allowlists; see `cmd/cs-control/egress.go` for the call site and [Security](Security) for the broader policy model.
+This is the audit hook for per-tenant network egress allowlists; see `internal/roles/control/egress.go` for the call site and [Security](Security) for the broader policy model.
 
 ### SecretRead
 
@@ -163,7 +163,7 @@ Three drivers ship in v0.1. Each implements the `audit.Sink` interface (`interna
 
 ### stdout
 
-The simplest sink writes one JSON line per event to the cs-control process stdout. Container log shippers (Fluent Bit, Vector, Promtail) ingest the stream without additional configuration and forward to Elasticsearch, Loki, or any object store. This is the default in dev and the CI baseline.
+The simplest sink writes one JSON line per event to the standard output of the process that has the `control` role of `cs-server`. Container log shippers (Fluent Bit, Vector, Promtail) ingest the stream without additional configuration and forward to Elasticsearch, Loki, or any object store. This is the default in dev and the CI baseline.
 
 ```yaml
 plugins:
@@ -216,7 +216,7 @@ Operators rotate the shared secret by updating both ends in lock-step. The sink 
 
 ## Recorder lifecycle
 
-The `audit.Recorder` (`internal/audit/recorder.go`) is the integration point cs-control handlers call after a successful mutation. The control plane constructs a single recorder at process start and shares it across every handler goroutine. The recorder holds three collaborators:
+The `audit.Recorder` (`internal/audit/recorder.go`) is the integration point the control plane's handlers call after a successful mutation. The control plane constructs a single recorder at process start and shares it across every handler goroutine. The recorder holds three collaborators:
 
 - A `Sink` chosen from the three drivers above.
 - A `HistoryStore`, satisfied by the persistence provider, which keeps the history in CefasDB.
@@ -231,7 +231,7 @@ type HistoryStore interface {
 }
 ```
 
-Each event is a record of its own, so events from several handlers and several `cs-control` replicas never overwrite each other.
+Each event is a record of its own, so events from several handlers and several control-plane processes never overwrite each other.
 
 The two public emission methods carry the same envelope shape but signal different outcomes. `AfterCommit` is the success path; it defaults `Outcome` to `success`, generates an `event_id` if the caller left one empty, and sets `Timestamp` to wall-clock UTC. `EmitFailure` is the explicit failure path; it forces `Outcome` to `error` (or honours an explicit `denied`) and otherwise reuses the same emission machinery. The two-method split is the contract that prevents accidental phantom records: a handler must choose one, and `AfterCommit` is unreachable on the error path because the mutation hasn't happened yet. The handlers of v0.1 call only `AfterCommit`, so denied and failed requests leave no audit event.
 
@@ -239,7 +239,7 @@ The two public emission methods carry the same envelope shape but signal differe
 
 Audit events are emitted after the mutation is stored. The handler calls `recorder.AfterCommit` only on the success path; the `AfterCommit` name is the load-bearing contract that prevents a phantom audit line for a write that did not happen.
 
-Sink failures do not undo the mutation. It already happened; reversing it would leave the system in a state worse than the one the audit miss would describe. Instead the recorder logs the warning `audit sink ... emit failed` and returns the sink error to the caller, who ignores it (`_ = s.recorder.AfterCommit(...)` in `cmd/cs-control/main.go`). Operators detect sustained sink lag through the warning logs and the SIEM's own ingest-rate dashboards.
+Sink failures do not undo the mutation. It already happened; reversing it would leave the system in a state worse than the one the audit miss would describe. Instead the recorder logs the warning `audit sink ... emit failed` and returns the sink error to the caller, who ignores it (`_ = s.recorder.AfterCommit(...)` in `internal/roles/control/main.go`). Operators detect sustained sink lag through the warning logs and the SIEM's own ingest-rate dashboards.
 
 Retry on transient sink failure is a roadmap item. The current implementation makes a single best-effort emission; the history in CefasDB still has the event for the replay endpoint while the operator's monitoring catches the gap on the sink side. A bounded backoff queue with a local DLQ on retry exhaustion is tracked as future work; the design assumes the sink is the long-retention store and that operators detect missing events through their own coverage checks rather than through Sous-internal queues.
 
@@ -283,7 +283,7 @@ Adding a new driver means implementing the interface, wiring construction into `
 
 ## Tenant isolation
 
-Audit events are tagged with `tenant` at construction by `audit.NewEvent` and the tag is immutable for the lifetime of the event. The `codeq` sink routes each event to `cs.audit.{tenant}`. A consumer of one topic sees one tenant's events, but the credential that opens one of these topics opens all of them, so it must stay with the operator. The replay endpoint reads only the history of the tenant in the URL, and the IAM check in `cmd/cs-control/audit.go` rejects principals whose Tikti tenant claim does not match it.
+Audit events are tagged with `tenant` at construction by `audit.NewEvent` and the tag is immutable for the lifetime of the event. The `codeq` sink routes each event to `cs.audit.{tenant}`. A consumer of one topic sees one tenant's events, but the credential that opens one of these topics opens all of them, so it must stay with the operator. The replay endpoint reads only the history of the tenant in the URL, and the IAM check in `internal/roles/control/audit.go` rejects principals whose Tikti tenant claim does not match it.
 
 The `stdout` and `webhook` sinks emit untagged at the transport layer — a single stdout stream and a single webhook endpoint receive events for every tenant — but each line still carries `tenant` in the JSON body. Operators who run a single SIEM across multiple tenants index on `tenant` and apply per-tenant access controls in the SIEM itself; operators who want the events separated per tenant at the transport choose the `codeq` sink, which keeps one topic per tenant.
 
@@ -303,4 +303,4 @@ The second is replay divergence: when the history disagrees with the sink-side s
 
 ### Observability signals
 
-In v0.1 the recorder surfaces sink health through structured log warnings rather than through dedicated metrics; the `audit sink ... emit failed` log line is the primary operator signal and is correlated with the existing cs-control request logs via `request_id`. A future iteration is expected to add dedicated Prometheus counters (per-sink emit totals) so that SLOs on audit coverage are alert-able rather than log-grepped. The broader signal vocabulary the control plane exposes is documented in [Observability](Observability).
+In v0.1 the recorder surfaces sink health through structured log warnings rather than through dedicated metrics; the `audit sink ... emit failed` log line is the primary operator signal and is correlated with the existing control-plane request logs (the lines whose `service` is `cs-control`) via `request_id`. A future iteration is expected to add dedicated Prometheus counters (per-sink emit totals) so that SLOs on audit coverage are alert-able rather than log-grepped. The broader signal vocabulary the control plane exposes is documented in [Observability](Observability).

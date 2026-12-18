@@ -16,17 +16,18 @@ current build, the answer says so in prose. Roadmap context is tracked in
 Sous is a function-execution platform for agent-built automation. It
 accepts small pieces of code as UTF-8 text, stores them addressed by
 content hash, and runs them under guarded language runtimes when an HTTP
-request, a scheduled tick, or a Cadence activity task arrives. The
-control plane is `cs-control`; the execution plane is `cs-invoker-pool`;
-the data plane is `cs-http-gateway` for synchronous HTTP, `cs-scheduler`
-for time-based triggers, and `cs-cadence-poller` for Cadence-driven
-invocations. A single CLI, `cs`, drives all of these surfaces locally
-and remotely.
+request, a scheduled tick, a message on a topic, or a Cadence activity
+task arrives. The server is one binary, `cs-server`, and a process does
+the roles it is started with: `control` is the control plane API,
+`gateway` is the HTTP gateway for web requests, `invoker` runs the
+functions and takes the queued work from codeQ, and `cadence` polls
+Cadence. By default one process has the first three. A single CLI, `cs`,
+drives all of these surfaces locally and remotely.
 
 The shape of the platform is borrowed from Apache OpenWhisk: control-plane
 resources for packages, functions, versions, aliases, and triggers; a
-topic-based data plane that decouples request producers from invokers;
-and an explicit capability model that defines what user code may do once
+data plane in which invokers run the code and a queue carries the work
+that nobody waits for; and an explicit capability model that defines what user code may do once
 it is running. The opinionated additions on top of that shape are
 runtime parity (a single test harness governs all three runtimes),
 text-first packaging (no build step, no container image), and an
@@ -44,9 +45,10 @@ trails — is what makes that delegation safe.
 ## How does Sous compare to OpenWhisk and AWS Lambda?
 
 Sous shares OpenWhisk's vocabulary and most of its mechanical decisions.
-Both treat a function as a versioned artifact with a manifest, both route
-invocations through a topic that connects gateways to a pool of invokers,
-and both expose the resulting activations as queryable records. The main
+Both treat a function as a versioned artifact with a manifest, and both
+expose the resulting activations as queryable records. Sous queues only
+the work that nobody waits for: an invocation whose caller waits goes
+straight to an invoker, without a topic in between. The other
 practical differences are that Sous packages are text-only — there is no
 Docker-based action runtime — and that Sous's capability model is more
 granular: a function declares the specific side-effects it intends to
@@ -65,11 +67,11 @@ activation history as a first-class resource rather than as a side-effect
 of CloudWatch logs.
 
 The biggest behavioral overlap with Lambda is the activation contract:
-input and output are JSON, handlers are async, cold starts are bounded by
-the runtime's warm-pool policy, and timeouts are enforced from outside
-the function. Where Lambda offers provisioned concurrency, Sous offers
-warm-pool sizing in `cs-invoker-pool` configuration; the operator-facing
-knobs are documented under
+input and output are JSON, handlers are async, and timeouts are enforced
+from outside the function. Sous has no counterpart to provisioned
+concurrency and no pool of warm runtimes: the invoker keeps the bundles
+it has read in a cache (`cs_invoker_pool.cache`) and starts the runtime
+for every activation. The operator-facing knobs are documented under
 [Operators: Capacity and Limits](Operators-Capacity-and-Limits).
 
 ## Which runtimes are supported?
@@ -107,10 +109,10 @@ harness — is documented under
 ## Does Sous support child workflows or signals?
 
 Cadence integration in the MVP is intentionally scoped to activity
-execution and decision-task scheduling. `cs-cadence-poller` polls a
-Cadence service for activity tasks, hands each task off to
-`cs-invoker-pool` as a normal `InvocationRequest`, and reports the
-result back. A decision-task path also exists for workflows that
+execution and decision-task scheduling. The Cadence poller (the
+`cadence` role of `cs-server`) polls a Cadence service for activity
+tasks, hands each task straight to an invoker as a normal
+`InvocationRequest`, waits for the outcome, and reports it back. A decision-task path also exists for workflows that
 orchestrate activities; the MVP shipped under E8.01 implements scheduling
 of activities from a workflow function, with the workflow's deterministic
 replay validated by the determinism linter described in
@@ -242,50 +244,67 @@ to a commercial layer if and when one exists.
 
 ## How are activations retried?
 
-Retry behavior depends on the trigger family. HTTP invocations through
-`cs-http-gateway` are not retried by the platform for synchronous calls
-— a 5xx response is returned to the caller, who is expected to retry.
-Scheduled, subscription and Cadence-driven invocations follow the retry
-policy of the invoker pool (`cs_invoker_pool.retry`), which by default
-allows one attempt. When the attempts are used up, the original request
-goes to the dead-letter topic `cs.dlq.invoke` and the activation record
-keeps its terminal failure status.
+Retry behavior depends on whether somebody waits for the answer. A
+caller that waits is never retried by Sous. An HTTP request through the
+gateway and a synchronous API call get the outcome of the function, or a
+refusal such as `429` when the invoker is at a limit, and the caller
+decides whether to repeat the request. A Cadence activity is retried by
+Cadence, by the retry policy of the activity; the Cadence poller is a
+translator, not a retry engine, for that path.
+
+Work that nobody waits for (an API call in async mode, a tick of a
+schedule, a message of a subscription) follows the retry policy of the
+invoker (`cs_invoker_pool.retry`), which by default allows one attempt
+and therefore does not retry. With more attempts, a failure that the
+policy lists returns the message to codeQ for the wait the policy sets,
+and the next delivery runs the function again. Each attempt is an
+activation of its own, listed under the first. When no attempt is left,
+the message is answered on codeQ as failed and a dead-letter envelope
+goes to the topic `cs.dlq.invoke`.
+[Retries and dead letters](Managing-Functions-Retries) describes the
+mechanism in full.
 
 A second mechanism covers failures of the platform itself. codeQ leases
-each invocation to one executor. If the executor dies, the lease runs out
-and another executor takes over; if the invocation could not be carried
-out, its task goes back to the queue with a growing pause, and codeQ
-dead-letters it after ten deliveries, about 25 minutes. An invocation that is delivered again
-after it finished is answered with the stored result, without running the
-function a second time. Cadence-driven activities also use Cadence's
-own retry semantics: the activity task remains owned by the Cadence
-service, which decides when to re-dispatch it based on the activity's
-retry policy. `cs-cadence-poller` is a translator, not a retry engine,
-for that path.
+each message to one invoker, and the invoker renews the lease while the
+function runs. If the invoker dies, the lease runs out and codeQ
+delivers the message again. If the work could not be carried out because
+storage or codeQ did not answer, the message goes back to the queue with
+a growing pause (1 s, 4 s, 16 s and so on, up to five minutes); this
+does not count as an attempt of the retry policy. codeQ dead-letters a
+message of the installation's own topics after twenty deliveries; a
+message on a tenant's topic follows the limit codeQ itself is configured
+with. A message that is delivered again
+after its work finished is answered with the stored outcome, without
+running the function a second time.
 
-Idempotency is the user function's responsibility. The platform provides
-a stable activation ID per attempt and a request ID that is constant
-across attempts so that downstream systems can deduplicate. The
+Idempotency is the user function's responsibility. Each attempt has an
+activation ID of its own (`ctx.activation_id`). From the second attempt
+on, `ctx.trigger.source.retry_of` carries the activation ID of the first
+attempt, which is the same for every attempt of one piece of work, and
+`ctx.trigger.source.attempt` carries the number of the attempt, so that
+the function and downstream systems can deduplicate. The
 function can keep markers in `cs.kv` to recognize work it has already
 done; a check followed by a write is not atomic, so overlapping attempts
 need a downstream system that refuses duplicates. See
 [Operators: Capacity and Limits](Operators-Capacity-and-Limits) for the
-configurable retry bounds and
-[Operators: Runbooks](Operators-Runbooks) for how to drain a poisoned
-DLQ.
+configurable bounds and [Operators: Runbooks](Operators-Runbooks) for
+what to do with dead-lettered work.
 
 ## What is codeQ?
 
-codeQ is the task queue that ties the Sous data plane together. It is a
-separate service with an HTTP API, developed at
+codeQ is the task queue that Sous uses for everything asynchronous. It
+is a separate service with an HTTP API, developed at
 [github.com/osvaldoandrade/codeq](https://github.com/osvaldoandrade/codeq).
-Function invocations wait on the topic `cs.invoke`, and the executor that
-claims one answers it on the same codeQ task, so there is no topic for
-results. Invocations whose attempts are used up go to `cs.dlq.invoke`. The
-queue is what decouples the request producers (`cs-http-gateway`,
-`cs-scheduler`, `cs-cadence-poller`) from the invoker pool, and it is also
-what lets user functions emit events for downstream consumers under the
-`codeq.publish` capability.
+The work that nobody waits for goes through it: API calls in async mode
+wait on the topic `cs.invoke`, the ticks of schedules, which codeQ's own
+cron produces, on `cs.schedule`, and the messages of subscriptions on
+the tenants' own topics. The invoker that claims a task answers it on
+the same codeQ task, so there is no topic for results. Work whose
+attempts are used up leaves a copy on `cs.dlq.invoke`. An invocation
+whose caller waits (an HTTP request, a synchronous API call, a Cadence
+activity) does not pass through codeQ: it goes straight to an invoker.
+codeQ is also what lets user functions emit events for downstream
+consumers under the `codeq.publish` capability.
 
 The message format is documented under `spec/cs.invoke.v1.json` and the
 related schemas; the topics are described in
@@ -295,16 +314,18 @@ queue: each message goes to one consumer, at least once. There are no
 partitions, offsets or consumer groups. For local development,
 `make stack-up` builds and runs the codeQ release Sous is tested with.
 
-User functions can subscribe to topics of their own tenant. The platform's
-topics, which start with `cs.`, live in a codeQ tenant reserved for the
-installation and cannot be reached from functions. A tenant connects its
+User functions can subscribe to topics of their own tenant. A function
+bound to a topic is the worker of that topic: what it returns is the
+result of the codeQ task, which whoever created the task reads there. The
+platform's topics, which start with `cs.`, live in a codeQ tenant
+reserved for the installation and cannot be reached from functions. A tenant connects its
 queues by storing a Tikti API key in its secret `codeq/credential`; a
 tenant that neither publishes nor subscribes needs none.
 
 ## How is local development kept in parity with the cluster?
 
 The `cs` CLI links against the same runtime libraries that
-`cs-invoker-pool` uses, so `cs fn test --path mine` exercises the
+the invoker uses, so `cs fn test --path mine` exercises the
 function under the same `goja` (or Python, or `wazero`) host that the
 cluster will use. Capability enforcement, host APIs, timeout handling,
 and error mapping are identical because they are the same code. The

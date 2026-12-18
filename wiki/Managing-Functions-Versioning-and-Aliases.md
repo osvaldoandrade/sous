@@ -10,13 +10,13 @@ moves; the underlying bytes never change once published.
 Sous distinguishes two kinds of entities in the lifecycle.
 
 A version is a permanent, content-addressed snapshot. Once
-`cs-control` allocates a monotonic version number and writes the
+the control plane allocates a monotonic version number and writes the
 `VersionRecord`, the bytes under that record never change. The
 canonical sha256 of the bundle is fixed; the manifest is fixed; the
 signing record (if any) is fixed. Publishing the same bytes from a new
 draft allocates a new version number, not an in-place update. See
 `internal/api/types.go` for the `VersionRecord` shape and
-`publishVersion` in `cmd/cs-control/main.go` for the publish path.
+`publishVersion` in `internal/roles/control/main.go` for the publish path.
 
 An alias is a mutable named pointer at a version. The alias name is a
 short, lowercase token (regex `^[a-z][a-z0-9_-]{1,31}$`,
@@ -75,7 +75,7 @@ the sha at publish time and rejects any mismatch.
 `cs_control.limits.draft_ttl_seconds` in `config.example.yaml` sets
 the lifetime. The default is 86 400 seconds (24 hours). A draft whose
 `ExpiresAtMS` has passed cannot be published; the `draftExpired`
-helper in `cmd/cs-control/lifecycle.go` rejects the publish with
+helper in `internal/roles/control/lifecycle.go` rejects the publish with
 `CS_VALIDATION_FAILED` ("draft expired"). The stored record expires at
 the same time, after which the answer is "draft not found or expired".
 
@@ -103,8 +103,8 @@ explicit.
 A draft write requires the `cs:function:draft:upload` action. A
 publish requires `cs:function:publish`. An alias write requires
 `cs:function:alias:set`. The action map is consulted by the
-`authorize` helper in `cmd/cs-control/main.go` and resolved against
-the principal returned by [IAM with Tikti](IAM-with-Tikti).
+`authorize` helper in `internal/roles/control/main.go` and resolved against
+the principal returned by [IAM with Tikti](Enabled-Services-Tikti-IAM).
 
 Tenants typically grant `draft:upload` and `publish` to a CI service
 account and reserve `alias:set` for a smaller human-controlled role,
@@ -124,7 +124,10 @@ A version is an immutable record of a successful publish. The
   bytes that this version names. See
   [Managing Functions: Packages](Managing-Functions-Packages).
 - `Config` — the publish-time configuration applied to the version
-  (timeout overrides, retry policy, sampling). Frozen on the record.
+  (timeout, memory, `max_concurrency`, the role allowlists per trigger,
+  secret references). Frozen on the record. The retry policy is not
+  part of a version: it is the operator's `cs_invoker_pool.retry`
+  (see [Retries and dead letters](Managing-Functions-Retries)).
 - `PublishedAtMS` — the server-side timestamp at publish.
 - `Signature` — the publish-time signature record, when one was
   supplied. See
@@ -147,12 +150,12 @@ version already exists.
 There is no `PATCH /versions/{v}` and no `DELETE /versions/{v}` in
 v0.1. The only way to influence an already-published version is to
 point its aliases elsewhere. This is deliberate: the audit ledger
-([ledgerDB Audit](ledgerDB-Audit)) records every alias move, and a
+([ledgerDB Audit](Enabled-Services-ledgerDB-Audit)) records every alias move, and a
 post-incident investigation can replay exactly which bytes served
 which window of time.
 
 The CycloneDX SBOM is written by the same publish, before the version
-appears (see `cmd/cs-control/sbom.go` and
+appears (see `internal/roles/control/sbom.go` and
 [Managing Functions: Signing and SBOM](Managing-Functions-Signing-and-SBOM)).
 The SBOM is part of the version's permanent record; it is not
 regenerated on subsequent reads.
@@ -178,7 +181,7 @@ flag is false, a publish without a signature succeeds and the
 `VersionRecord.Signature` field is left nil. The invoker treats
 `Signature == nil` as "this is a legacy or operator-opted-out
 version" and skips re-verification. See
-`cmd/cs-invoker-pool/signature.go` and
+`internal/roles/invoker/signature.go` and
 [Managing Functions: Signing and SBOM](Managing-Functions-Signing-and-SBOM).
 
 ## Alias semantics
@@ -194,13 +197,15 @@ The `AliasRecord` shape lives in `internal/api/types.go`:
 
 ### Mutable pointer
 
-`setAlias` (`cmd/cs-control/main.go`) accepts a `version` in the
+`setAlias` (`internal/roles/control/main.go`) accepts a `version` in the
 request body, verifies that the version exists, and writes the
 `AliasRecord` in a single write. Readers observe one of two
 states; there is no torn-write window. The HTTP invocation path
-(see [HTTP Invoke Path](HTTP-Invoke-Path)) resolves the alias to a
+(see [HTTP Invoke Path](Event-Sources-HTTP)) resolves the alias to a
 version on every request, so an alias move takes effect on the next
-request without any cache invalidation step.
+request without any cache invalidation step. The invoker's bundle
+cache is keyed by the sha256 of the bundle, not by alias, so it needs
+no invalidation either.
 
 The alias write does not delete the prior target. The previous
 version remains addressable by its integer version number and by any
@@ -219,7 +224,7 @@ the two aliases disagree.
 Every `setAlias` call writes a structured audit entry via
 `auditAfterCommit`. The audit record carries the principal, the
 target alias, the new version number, and the request ID; see
-[ledgerDB Audit](ledgerDB-Audit) for the schema. The same mechanism
+[ledgerDB Audit](Enabled-Services-ledgerDB-Audit) for the schema. The same mechanism
 captures `function.draft.upload` and `function.publish`, so a
 complete reconstruction of "who put which bytes behind which alias
 when" is always one audit query away. Prior versions are recovered
@@ -241,7 +246,7 @@ The simplest topology has two aliases:
   traffic.
 
 A publish updates `staging` (the publisher passes `alias: "staging"`
-to the publish body, which causes `cs-control` to set the alias once the
+to the publish body, which causes the control plane to set the alias once the
 version exists). A manual promotion is a separate
 `PUT /aliases/prod` call that names the version `staging` currently
 resolves to. Traffic flips on the next invocation.
@@ -254,7 +259,7 @@ team that wants 0 % → 5 % → 100 % rollout can:
 1. Publish v(N+1) and let `staging` follow it.
 2. Set `canary` to v(N+1) but route only a small fraction of traffic
    through `canary` from the gateway side (out-of-band traffic
-   shifting in the calling client, the [HTTP Invoke Path](HTTP-Invoke-Path)
+   shifting in the calling client, the [HTTP Invoke Path](Event-Sources-HTTP)
    front door, or an external load balancer).
 3. After observation, set `prod` to v(N+1).
 
@@ -282,12 +287,12 @@ stops it until it is published again.
 The flow:
 
 1. Identify the last-known-good version number from
-   [Observability](Observability), the activation log, or the audit
+   [Observability](Operators-Observability), the activation log, or the audit
    trail.
 2. `PUT /aliases/prod` with that version number.
 3. Verify a synthetic invocation resolves to the rolled-back version
    (the response carries the resolved `version` in its envelope; see
-   [REST API](REST-API)).
+   [REST API](Developers-REST-API)).
 
 Rollback is identical to a forward promotion in mechanism; only the
 direction of the pointer move differs. The audit ledger does not
@@ -303,7 +308,7 @@ A rollback must target an already-published version. This avoids the
 
 Three of the lifecycle handlers carry explicit idempotency guarantees.
 
-`createFunctionIdempotent` in `cmd/cs-control/lifecycle.go` makes
+`createFunctionIdempotent` in `internal/roles/control/lifecycle.go` makes
 `POST /functions` safe to retry: a second create of the same logical
 function (same tenant, namespace, name, runtime, entry, handler) is a
 no-op that returns the existing record. A second create with
@@ -331,9 +336,15 @@ audit ledger records each call separately.
 ## How invocations resolve a reference
 
 A caller invokes a function by reference — either a numeric
-`version` or an alias name; see [REST API](REST-API). The resolution
-happens once per invocation, in `store.ResolveVersion` (called from
-`cmd/cs-control/main.go:invokeAPI`).
+`version` or an alias name; see [REST API](Developers-REST-API). The resolution
+happens in `store.ResolveVersion`. For a caller that waits, the role
+that takes the call resolves the reference once (`invokeAPI` in
+`internal/roles/control/main.go`, `invokeHTTP` in
+`internal/roles/gateway/main.go`, the Cadence poller for an activity)
+and hands the invoker the version number. A tick of a schedule and a
+message of a subscription are resolved when the invoker takes them
+from the queue, so a schedule bound to an alias runs the version the
+alias names at that moment.
 
 Resolution order:
 
@@ -364,12 +375,12 @@ truth is the file under `docs/`.
   the bundle shape and the publish-time hash.
 - [Managing Functions: Signing and SBOM](Managing-Functions-Signing-and-SBOM)
   for the signature envelope on every immutable version.
-- [REST API](REST-API) for the wire-level endpoints
+- [REST API](Developers-REST-API) for the wire-level endpoints
   (`/draft`, `/versions`, `/aliases/{name}`).
-- [CLI](CLI) for the `cs` tooling that wraps the above.
-- [HTTP Invoke Path](HTTP-Invoke-Path) for how an alias resolves at
+- [CLI](Developers-CLI) for the `cs` tooling that wraps the above.
+- [HTTP Invoke Path](Event-Sources-HTTP) for how an alias resolves at
   request time.
-- [ledgerDB Audit](ledgerDB-Audit) for the audit-trail shape produced
+- [ledgerDB Audit](Enabled-Services-ledgerDB-Audit) for the audit-trail shape produced
   by every lifecycle mutation.
-- [Use Cases: Local Dev, Publish, Promote](Use-Cases-Local-Dev-Publish-Promote)
+- [Use Cases: Local Dev, Publish, Promote](Tutorial-Local-Dev-to-Publish)
   for an end-to-end walkthrough of the lifecycle in practice.

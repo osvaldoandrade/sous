@@ -87,7 +87,7 @@ The Go struct that backs the manifest at runtime — `FunctionManifest` in `inte
 
 ## 2. InvocationRequest
 
-Every trigger emits an `InvocationRequest` onto the cs.invoke topic. The schema is the contract between trigger and invoker — the gateway, scheduler, Cadence poller, and SDK all produce it; `cs-invoker-pool` is the sole consumer. Consumers: [HTTP-Invoke-Path](HTTP-Invoke-Path), [Scheduler](Scheduler), [Cadence-Integration](Cadence-Integration), [codeQ-Protocol](codeQ-Protocol).
+Every invocation is described by an `InvocationRequest`. The schema is the contract between whatever starts an invocation and the invoker, which is its sole consumer. For a caller that waits, the HTTP gateway, the control plane (a synchronous `:invoke`), and the Cadence poller build the request and hand it straight to an invoker: a function call when the `invoker` role is in the same process, `POST /internal/v1/invoke` on the invoker's listener otherwise. For an API call in async mode the control plane puts the request on the topic `cs.invoke`. For a tick of a schedule and a message of a subscription the invoker builds the request itself, from the tick or the message it took from codeQ. Consumers: [HTTP](Event-Sources-HTTP), [Schedule](Event-Sources-Schedule), [Cadence Activities](Event-Sources-Cadence-Activities), [codeQ Topics](Event-Sources-codeQ-Topics).
 
 Source: `spec/cs.invoke.v1.json`.
 
@@ -126,7 +126,7 @@ Source: `spec/cs.invoke.v1.json`.
       "type": "object",
       "required": ["type", "source"],
       "properties": {
-        "type": { "enum": ["http", "schedule", "cadence", "api"] },
+        "type": { "enum": ["http", "schedule", "cadence", "api", "subscription"] },
         "source": { "type": "object" }
       },
       "additionalProperties": false
@@ -151,11 +151,23 @@ Source: `spec/cs.invoke.v1.json`.
 }
 ```
 
-The `event` field is intentionally open: each trigger type fills it with the input the user code will see (the HTTP request body, the schedule payload, the Cadence activity input). The runtime decodes `event` through the per-binding codec when the trigger is Cadence.
+The `event` field is intentionally open: each trigger type fills it with the input the user code will see (the HTTP request, the schedule payload, the message of a subscription, the Cadence activity input). The runtime decodes `event` through the per-binding codec when the trigger is Cadence.
+
+The `trigger.source` object says where the invocation came from, and the function reads it as `ctx.trigger.source`. Its keys depend on the trigger type:
+
+| `trigger.type` | Keys of `trigger.source` |
+|----------------|--------------------------|
+| `http` | `path`, `traceparent`, and `parent_activation_id` when the request carried `X-CS-Parent-Activation` |
+| `api` | `path`, `mode` (`sync` or `async`) |
+| `schedule` | `schedule_name`, `tick_id` |
+| `subscription` | `binding`, `topic`, `envelope_id`, `delivery` |
+| `cadence` | `domain`, `tasklist`, `workflowId`, `runId`, `activityId`, `activityType`, `attempt` |
+
+Work that came from a queue (an API call in async mode, a tick, a message) also carries `attempt`, the number of the attempt, and from the second attempt on `retry_of`, the activation ID of the first attempt. See [Retries and dead letters](Managing-Functions-Retries).
 
 ## 3. InvocationResult
 
-After user code runs (or the activation times out), `cs-invoker-pool` stores an `InvocationResult` and submits it to codeQ as the result of the invocation's task. The gateway correlates the stored result back to the originating HTTP request by `request_id`; the Cadence poller waits for the task's result. There is no results topic: `cs.results.v1` is only the name of the schema. Consumers: [HTTP-Invoke-Path](HTTP-Invoke-Path), [codeQ-Protocol](codeQ-Protocol), [Observability](Observability).
+After user code runs (or the activation times out), the invoker returns an `InvocationResult`. A caller that waits (the HTTP gateway, the control plane for a synchronous `:invoke`, the Cadence poller) receives it as the answer of its direct call, after the activation was recorded. For work that came from a queue the invoker submits it to codeQ as the result of the task, where whoever created the task reads it. There is no results topic and no stored result that a caller polls for: `cs.results.v1` is only the name of the schema. Consumers: [HTTP](Event-Sources-HTTP), [codeQ Topics](Event-Sources-codeQ-Topics), [Observability](Operators-Observability).
 
 Source: `spec/cs.results.v1.json`.
 
@@ -198,7 +210,7 @@ The `result` and `error` fields are mutually exclusive: a `success` status carri
 
 ## 4. Audit event envelope
 
-Audit events are emitted by `cs-control` on the success path of every mutation and shipped to one or more sinks (stdout JSON, codeQ topic, HMAC-signed webhook). The envelope is the wire shape the sinks marshal — the in-process Go view is `audit.Event` in `internal/audit/event.go`, and the schema below documents the JSON it produces. The contract is append-only: new fields may be added but existing ones are never renamed or removed. The `schema_version` field exists so consumers can fan out on the wire schema independently of the Go struct. Consumers: [ledgerDB-Audit](ledgerDB-Audit), [Security](Security), [Observability](Observability).
+Audit events are emitted by the control plane on the success path of every mutation and shipped to one or more sinks (stdout JSON, codeQ topic, HMAC-signed webhook). The envelope is the wire shape the sinks marshal — the in-process Go view is `audit.Event` in `internal/audit/event.go`, and the schema below documents the JSON it produces. The contract is append-only: new fields may be added but existing ones are never renamed or removed. The `schema_version` field exists so consumers can fan out on the wire schema independently of the Go struct. Consumers: [ledgerDB-Audit](ledgerDB-Audit), [Security](Security), [Observability](Observability).
 
 Source: `internal/audit/event.go` (no separate JSON file; the schema below is the transcribed contract).
 
@@ -231,7 +243,7 @@ Source: `internal/audit/event.go` (no separate JSON file; the schema below is th
 
 ## 5. WorkerBinding
 
-A `WorkerBinding` ties a Cadence task list to a function. The poller in `cs-cadence-poller` reads bindings to learn which domain and task list to long-poll, how to map activity names to function refs, and which codecs to apply on the wire. The Go struct lives at `internal/api/types.go` (`WorkerBinding`); the schema below documents the JSON form. Consumers: [Cadence-Integration](Cadence-Integration), [REST-API](REST-API).
+A `WorkerBinding` ties a Cadence task list to a function. The Cadence poller (the `cadence` role of `cs-server`) reads bindings to learn which domain and task list to long-poll, how to map activity names to function refs, and which codecs to apply on the wire. The Go struct lives at `internal/api/types.go` (`WorkerBinding`); the schema below documents the JSON form. Consumers: [Cadence-Integration](Cadence-Integration), [REST-API](REST-API).
 
 ```json
 {
@@ -299,7 +311,7 @@ The create-time request shape, `CreateWorkerBindingRequest`, omits the server-ow
 
 ## 6. Schedule
 
-A `ScheduleRecord` periodically emits an `InvocationRequest` for a function ref. The v0.1 form uses `every_seconds`; the E4.01 form adds cron expressions with timezone and jitter. An overlap policy controls what happens when the previous tick is still running. The Go struct lives at `internal/api/types.go` (`ScheduleRecord`); the schema below documents the JSON form. Consumers: [Scheduler](Scheduler), [REST-API](REST-API).
+A `ScheduleRecord` makes a function run periodically: the control plane registers it as a rule on codeQ, codeQ produces a tick at every slot of the rule, and the invoker runs the function for each tick. The v0.1 form uses `every_seconds`; the E4.01 form adds cron expressions with timezone and jitter. An overlap policy controls what happens when the previous tick is still running. The Go struct lives at `internal/api/types.go` (`ScheduleRecord`); the schema below documents the JSON form. Consumers: [Schedule](Event-Sources-Schedule), [REST API](Developers-REST-API).
 
 ```json
 {
@@ -344,22 +356,8 @@ A `ScheduleRecord` periodically emits an `InvocationRequest` for a function ref.
 }
 ```
 
-Validation rejects schedules that mix `every_seconds` and `cron` — a schedule is either interval-based (`kind: "interval"`, default when `every_seconds` is set) or cron-based (`kind: "cron"`, used when `cron` is set). `tz` defaults to UTC when empty. `jitter_ms` adds a deterministic offset to each computed fire time so a fleet of schedules with the same period does not tick in lock-step.
+Validation rejects schedules that mix `every_seconds` and `cron` — a schedule is either interval-based (`kind: "interval"`, default when `every_seconds` is set) or cron-based (`kind: "cron"`, used when `cron` is set). `tz` defaults to UTC when empty. A cron rule must also be one that codeQ accepts: in particular Sunday is `0`, not `7`. `jitter_ms` delays every tick of a schedule by the same part of that many milliseconds, which differs from schedule to schedule, so that schedules with the same rule do not all start at once.
 
-The current state of a schedule — when it should fire next, which tick sequence it is on — lives in `ScheduleState`:
-
-```json
-{
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "cs.api.schedule.state.v1",
-  "type": "object",
-  "required": ["next_tick_ms", "tick_seq"],
-  "properties": {
-    "next_tick_ms": { "type": "integer", "minimum": 0 },
-    "tick_seq": { "type": "integer", "minimum": 0 }
-  },
-  "additionalProperties": false
-}
-```
+Sous stores no tick state for a schedule. The former `ScheduleState` (`next_tick_ms`, `tick_seq`) no longer exists, because codeQ produces the ticks. The message of a tick names only the schedule (`tenant`, `namespace`, `name`); what runs is read from the record when the tick is handled, so a schedule that changed in between runs as it is now.
 
 The create-time request shape, `CreateScheduleRequest`, omits the server-owned fields (`tenant`, `namespace`, `enabled`, `created_at_ms`) and otherwise mirrors the record.

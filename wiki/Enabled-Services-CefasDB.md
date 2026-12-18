@@ -1,6 +1,6 @@
 # Enabled Services: CefasDB
 
-[CefasDB](https://github.com/CefasDB/cefasdb-core) is the database of Sous. Functions, versions, bundles, aliases, activations, logs, schedules, bindings, policies, signing keys and everything functions store through `cs.kv` live there. Sous does not start serving without it: `/readyz` of every service fails while CefasDB is unreachable or refuses the installation's credential.
+[CefasDB](https://github.com/CefasDB/cefasdb-core) is the database of Sous. Functions, versions, bundles, aliases, activations, logs, schedules, bindings, policies, signing keys and everything functions store through `cs.kv` live there. Sous does not start serving without it: `/readyz` of every listener of the server fails while CefasDB is unreachable or refuses the installation's credential.
 
 This page is for the operator who connects the two.
 
@@ -19,9 +19,9 @@ cefasdb -data /var/lib/cefasdb -fsync \
 
 - **`-fsync`** is off by default. Without it, CefasDB acknowledges writes that a crash then loses.
 - **`-identity-jwks-url`** turns authentication on. Without it, CefasDB accepts every caller, and whoever reaches the port can read and change the functions of all tenants.
-- **`-storage-ttl-reaper-enabled`** lets CefasDB delete expired rows. Sous never shows an expired row, but without the reaper they stay on disk. One sweep deletes at most the batch size per table, so interval and batch size have to keep up with the rows that expire: about five for every activation.
+- **`-storage-ttl-reaper-enabled`** lets CefasDB delete expired rows. Sous never shows an expired row, but without the reaper they stay on disk. One sweep deletes at most the batch size per table, so interval and batch size have to keep up with the rows that expire: about four for every activation.
 
-Sous keeps working when the node restarts. While it is down, calls fail with `503 CS_STORAGE_UNAVAILABLE`, queued invocations wait in codeQ for about 25 minutes, and everything resumes without restarting a service. A single node is also a single point of failure: CefasDB v0.9.4 in its multi-node modes does not give the guarantees Sous relies on, so plan for its restart time and back up its data directory.
+Sous keeps working when the node restarts. While it is down, calls fail with `503 CS_STORAGE_UNAVAILABLE`, queued work goes back to codeQ and is delivered again after waits that grow up to five minutes, for up to twenty deliveries, which covers an outage of half an hour or more, and everything resumes without restarting Sous. A single node is also a single point of failure: CefasDB v0.9.4 in its multi-node modes does not give the guarantees Sous relies on, so plan for its restart time and back up its data directory.
 
 Sous is tested with the CefasDB release pinned in `hack/stack/versions.env`.
 
@@ -48,7 +48,7 @@ curl -X POST "$BASE/api-keys" -H "X-API-Key: $TIKTI_API_KEY" -H "Authorization: 
 
 The second answer carries the key in `credential`, once. Give it to Sous as `plugins.persistence.cefasdb.credential_file` or the variable `CS_CEFASDB_CREDENTIAL`.
 
-Whoever holds this key can read and change the data of every tenant. Do not give it to anybody but the Sous services. `cefas:table:create` is needed only until the tables exist.
+Whoever holds this key can read and change the data of every tenant. Do not give it to anybody but the processes of the Sous server. `cefas:table:create` is needed only until the tables exist.
 
 ## Configuration
 
@@ -72,8 +72,8 @@ Sous creates three tables on the first start. Their separation lets access, back
 
 | Table | Content | Expires |
 | --- | --- | --- |
-| `<prefix>_registry` | Functions, drafts, versions, bundles, SBOMs, aliases, schedules, bindings, egress policies, signing keys, audit history, the scheduler's lease | Drafts, audit events and the lease |
-| `<prefix>_activations` | Activations, logs, results that a caller waits for, answers to requests with an `Idempotency-Key` | Everything |
+| `<prefix>_registry` | Functions, drafts, versions, bundles, SBOMs, aliases, schedules, bindings, egress policies, signing keys, audit history, the mark of a schedule whose tick is running | Drafts, audit events and the mark |
+| `<prefix>_activations` | Activations, logs, answers to requests with an `Idempotency-Key` | Everything |
 | `<prefix>_kv` | What functions store with `cs.kv`, one partition per tenant | When the function sets `ttlSeconds` |
 
 Every table has the keys `pk` and `sk` and the TTL attribute `ttl`. A partition key names the kind of record and its identity, such as `function/<tenant>/<namespace>/<function>`. A sort key repeats the partition key and adds the row, such as `…|version/00000000000000000007`.
@@ -84,15 +84,17 @@ Treat the rows as internal to Sous. Their layout can change between releases.
 
 ## What Sous relies on
 
-- **Conditional writes of one row.** Whatever may happen only once is one row written under a condition: the creation of a function, a version, the final state of an activation, a lease.
+- **Conditional writes of one row.** Whatever may happen only once is one row written under a condition: the creation of a function, a version, the start and the final state of an activation that came from a queue, the mark of a schedule whose tick is running.
 - **Order of writes.** Records that refer to others are written after them. A version appears only once its bundle and SBOM are complete, and the alias moves after that. A publish that stops halfway leaves no visible version, and repeating it with the same draft finishes it under the same number.
-- **Clocks.** Expiry and the scheduler's lease compare times written by one process with the clock of another. Keep the clocks of the installation synchronized to well within a second.
+- **Clocks.** Expiry and the mark of a running tick compare times written by one process with the clock of another. Keep the clocks of the installation synchronized to well within a second.
 
 Bundles and drafts larger than CefasDB's 4 MiB message limit are stored in parts. A record that is stored in one row limits two settings: `cs_invoker_pool.limits.max_result_bytes` to 512 KiB and `max_log_bytes` to 3 MiB. A value written with `cs.kv` can have 3.5 MiB.
 
 ## Capacity
 
-Each recorded invocation makes three writes that wait for the disk: the start, the final state, and one for logs and result together. Their cost is the time the disk takes to sync, so prefer storage with fast syncs. CefasDB groups the syncs of concurrent writes.
+An invocation whose caller waits makes one write that waits for the disk: the final state of the activation and its log together, after the function returned. The activation is not recorded before the function runs, so there is no `running` record for such an invocation, and the caller is answered only after that write, so the activation and its log can be read back at once. A log too large for one batch takes more than one write. Work that comes from a queue makes three writes: the start, the final state, and the log. The cost of each is the time the disk takes to sync, so prefer storage with fast syncs. CefasDB groups the syncs of concurrent writes.
+
+On the development machine where Sous was measured (Apple M1 Max, macOS, CefasDB with `-fsync`), that one write took about 7 ms, which is most of the latency of a synchronous call through the gateway there: p50 about 9 ms and p95 about 15 ms with one caller at a time. These are measurements of one machine, not guarantees. `make bench-sync` repeats them on the running stack.
 
 Disk use is dominated by logs and results, kept for `cs_control.limits.activation_ttl_seconds`, and by bundles, kept forever. Versions of a function with the same code share their bundle.
 
@@ -109,4 +111,4 @@ Disk use is dominated by logs and results, kept for `cs_control.limits.activatio
 
 ## Local development
 
-`make stack-up` builds the pinned CefasDB from source and runs it with the options above, and `make stack-config` writes a Sous configuration that uses it. Its data is in `.stack/run/cefasdb`. `make test-stack` runs the storage tests against it, and against processes of their own that they kill while writing.
+`make stack-up` builds the pinned CefasDB from source and runs it with the options above, and `make stack-config` writes a Sous configuration that uses it. Its data is in `.stack/run/cefasdb`. `make test-stack` runs the storage tests against it, and against processes of their own that they kill while writing. `make bench-sync` prints what one durable write of an activation takes on that machine.

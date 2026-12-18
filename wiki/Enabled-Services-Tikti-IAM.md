@@ -1,6 +1,6 @@
 # Enabled Services: Tikti IAM
 
-Tikti is the identity provider Sous runs with. Every call to the control plane (`cs-control`) and to the HTTP gateway (`cs-http-gateway`) carries `Authorization: Bearer <access token>`, and the token is an access token issued by Tikti for the Sous installation. Sous owns no credentials, passwords or token issuance: accounts, sign-in, sessions and key rotation are Tikti's.
+Tikti is the identity provider Sous runs with. Every call to the control plane and to the HTTP gateway (the `control` and `gateway` roles of `cs-server`) carries `Authorization: Bearer <access token>`, and the token is an access token issued by Tikti for the Sous installation. Sous owns no credentials, passwords or token issuance: accounts, sign-in, sessions and key rotation are Tikti's.
 
 Sous does not start without Tikti configured. There is no development driver, static token list or "skip auth" mode.
 
@@ -93,12 +93,26 @@ The CLI exchanges the key at `<issuer_url>/v1/oauth2/token` with the OAuth 2.0 `
 
 An administrator can revoke a key before that. The source of Tikti v0.2.146 registers `DELETE /v1/admin/tenants/{tenant}/api-keys/{key id}` for it; the local stack and its tests do not call this route. `cs auth whoami` shows the key id after `apikey:`. Because Sous verifies tokens locally, a token issued before the revocation stays valid until it expires. Tikti refuses the next renewal, so the CLI's session ends within ten minutes.
 
+## Between the processes of an installation
+
+When the invoker runs in a process of its own (`cs-server --roles invoker`), the processes with the other roles send it the invocations their callers wait for, on `POST /internal/v1/invoke` of the invoker's listener. That endpoint is only for the processes of the installation, and they recognize each other with Tikti as well. No extra secret or setting is involved.
+
+Every process of an installation is configured with the installation's API key for codeQ (`plugins.messaging.codeq.credential`), a key of the tenant that is reserved for the installation. The sender shows an access token of that key. The invoker accepts a bearer token when it is signed by the configured Tikti, has not expired, and carries the same tenant (`tid`) and the same audience as the invoker's own token of that key. The code is in `internal/invoke/installation.go`.
+
+A user's access token for Sous has another audience and another tenant, and a tenant's own codeQ key has another tenant, so both are refused. The check grants nothing new: whoever holds a token of the installation's key can already put invocations for any tenant on the installation's queue. See [codeQ](Enabled-Services-codeQ) for how that key is created.
+
 ## Local stack
 
-`make stack-up` builds the Tikti release pinned in `hack/stack/versions.env`, starts it with its Redis and with API keys enabled, and creates the development tenant `acme-dev` with its `sous` client, a development user and an API key. The key is written to `.stack/run/sous-acme-dev.credential`. It carries the same 20 actions as the development user: every action except `cs:tenant:signing-key:rotate`. With `cs-control` running, the CLI logs in with it:
+`make stack-up` builds the Tikti release pinned in `hack/stack/versions.env`, starts it with its Redis and with API keys enabled, and creates the development tenant `acme-dev` with its `sous` client, a development user and an API key. The key is written to `.stack/run/sous-acme-dev.credential`. It carries the same 20 actions as the development user: every action except `cs:tenant:signing-key:rotate`. Start the server in one terminal:
 
 ```bash
-make stack-up
+make stack-up && make build && make stack-config
+./bin/cs-server --config .stack/run/sous.yaml
+```
+
+With the server running, the CLI logs in with the key from another terminal:
+
+```bash
 ./bin/cs auth login --api-url http://localhost:8080 --credential-file .stack/run/sous-acme-dev.credential
 ```
 
@@ -118,3 +132,4 @@ make stack-up
 | `403 CS_AUTHZ_DENIED` | The client's scopes do not include the action. |
 | `403 CS_AUTHZ_RESOURCE_MISMATCH` | The URL names a tenant other than the token's `tid`. |
 | `503 CS_IDENTITY_UNAVAILABLE` | Tikti's key set could not be fetched and none is cached. |
+| `503 CS_INVOKER_UNAVAILABLE` "the invoker refused this process" | The invoker did not accept the token of the process that called it. The two processes are not configured with the same installation key for codeQ, or not with the same Tikti. |

@@ -1,69 +1,76 @@
 # Operators: Runbooks
 
-This page collects the incident playbooks operators run when an alert fires or a tenant escalates. Each runbook is keyed off the symptoms the operator observes — almost always a burn-rate alert, a queue-lag spike, or a tenant report — and unfolds into a triage path, a list of likely root causes ordered by frequency, the remediation steps that resolve each cause, and the escalation path when the runbook does not close the incident.
+This page collects the incident playbooks operators run when an alert fires or a tenant escalates. Each runbook is keyed off the symptoms the operator observes — almost always a burn-rate alert, a rise in refusals or queue lag, or a tenant report — and unfolds into a triage path, a list of likely root causes ordered by frequency, the remediation steps that resolve each cause, and the escalation path when the runbook does not close the incident.
 
-The platform-wide posture is "respond fast, recover safely, then write up." Sous emits enough signal that an operator with paged context can usually mitigate within ten minutes; the post-incident write-up updates this page or the [Operators Administrative Operations](Operators-Administrative-Operations) page so the next on-call sees the lesson. Runbook commands assume `kubectl` reaches the cluster and `cscli` is on the operator's PATH; substitute the equivalent tooling for clusters that do not use Kubernetes.
+The platform-wide posture is "respond fast, recover safely, then write up." Sous emits enough signal that an operator with paged context can usually mitigate within ten minutes; the post-incident write-up updates this page or the [Operators Administrative Operations](Operators-Administrative-Operations) page so the next on-call sees the lesson. Runbook commands assume `kubectl` reaches the cluster and `cscli` is on the operator's PATH; substitute the equivalent tooling for clusters that do not use Kubernetes. The runbooks name the Deployments of the Helm chart (`cs-control`, `cs-http-gateway`, `cs-invoker-pool`, `cs-cadence-poller`), each of which runs `cs-server` with one role. In an installation that runs every role in one process, read them as that one process.
 
 For non-incident procedures — credential rotation, scheduled key rolls, backup and restore — see [Operators Administrative Operations](Operators-Administrative-Operations). For the signals these runbooks consume, see [Operators Observability](Operators-Observability).
 
-## 1. Elevated HTTP 5xx on cs-http-gateway
+## 1. Elevated HTTP 5xx on the gateway
 
 **Symptoms.** The `CSControlPlaneAvailabilityBurnFast` or `CSDataPlaneLatencyBurnFast` burn-rate alert fires. The Grafana control-plane dashboard shows a spike in `cs_api_requests_total{status=~"5.."}`. Tenants report `503` responses against `/v1/web/...`.
 
 **Triage.**
 
 1. Confirm the burn rate is genuine. The `_PageFast` alert pairs a 1h burn-rate window with a 5m confirmation; a single isolated spike has already cleared the short window if it has recovered.
-2. Inspect the status breakdown: `sum(rate(cs_api_requests_total[1m])) by (status, route)`.
-3. Inspect the queue lag: `cs_invoker_queue_lag_ms{topic="cs.invoke"}`.
-4. Inspect the per-tenant inflight rejection rate: `rate(cs_invoker_inflight_rejected_total[5m])`.
-5. Check codeQ: `/readyz` of any Sous service, and the depth of `cs.invoke` (`codeq_queue_depth{command="cs.invoke"}` on codeQ's `/metrics`).
-6. Check CefasDB: `/readyz` of any Sous service, and the latency of its disk.
+2. Inspect the status breakdown: `sum(rate(cs_api_requests_total{service="gateway"}[1m])) by (status, route)`.
+3. Read the error code of a failing answer. The body is `{"error":{"code":...,"message":...}}`, and the code names the cause.
+4. Check that the invoker is up and reachable: `/readyz` of the `cs-invoker-pool` pods, and the endpoints of its Service.
+5. Check CefasDB: `/readyz` of any pod, and the latency of its disk.
+6. Check codeQ: `/readyz` of any pod. A synchronous call does not use codeQ, but a pod is not ready while codeQ does not answer.
 
 **Likely causes, ordered by frequency.**
 
-- **Invoker pool saturated.** `cs_invoker_inflight` plateaus at `workers.max_inflight`, `cs_invoker_inflight_rejected_total` increases, and `cs_invoker_queue_lag_ms` grows. Remediation: scale `cs-invoker-pool` replicas; if a single tenant dominates, lower their `rate_limits.tenant_rps` at the gateway.
-- **codeQ unavailable.** The gateway cannot publish to `cs.invoke` and answers `503 CS_CODEQ_UNAVAILABLE`; the invoker stops receiving envelopes. Remediation: see runbook 8.
-- **CefasDB slow or unavailable.** The gateway resolves functions and reads results from CefasDB, and the invoker loads bundles and records activations there. When it is down, the gateway answers `503 CS_STORAGE_UNAVAILABLE`. Remediation: see runbook 7.
-- **Tenant-specific runtime regression.** A recently published version throws on warm-up. The breakdown by `function` on `cs_invocations_total{status="error"}` isolates the offender. Remediation: instruct the tenant to roll back through `PUT .../aliases/prod`; alias updates are atomic.
+- **No invoker reachable: `503 CS_INVOKER_UNAVAILABLE`.** The gateway hands every call to an invoker at `cs_invoker_pool.url` and answers this at once when none answers. The `cs-invoker-pool` pods are down or not ready, the address is wrong, a NetworkPolicy cuts port 8082, or the invoker refuses the gateway's token because the two Deployments do not hold the same codeQ key (the message then starts with `the invoker refused this process`). Remediation: restore the invoker Deployment; make every Deployment read the same config and the same `cs-codeq` Secret.
+- **CefasDB slow or unavailable.** The gateway resolves functions in CefasDB, and the invoker loads bundles and records activations there. When it is down, the gateway answers `503 CS_STORAGE_UNAVAILABLE`. A function that ran but whose activation could not be written is answered with the storage error too, not with the function's answer. Remediation: see runbook 7.
+- **codeQ unavailable.** Every pod reports not ready, Kubernetes takes it out of its Service, and callers get the load balancer's `503`. Remediation: see runbook 8.
+- **Tenant-specific runtime regression.** A recently published version throws or times out, and the gateway answers `500 CS_RUNTIME_EXCEPTION` for it. The breakdown by `function` on `cs_invocations_total{status!="success"}` isolates the offender. Remediation: instruct the tenant to roll back through `PUT .../aliases/prod`; alias updates are atomic.
 
-**Escalation.** If two scale-outs of `cs-invoker-pool` and `cs-http-gateway` do not reduce the burn rate, escalate to the platform owner channel and engage the codeQ on-call.
+A saturated invoker does not show here: it answers `429`, not `5xx`. See runbook 11.
 
-## 2. Schedule lag
+**Escalation.** If restoring the invoker and scaling out `cs-http-gateway` do not reduce the burn rate, escalate to the platform owner channel.
 
-**Symptoms.** `rate(cs_scheduler_ticks_total[5m])` flatlines or drops well below the expected `1 / tick_ms` rate. Schedules fire late or skip. Tenants report missed schedule fires. The control-plane dashboard's schedule-tick panel drops or goes flat.
+## 2. Schedules do not fire, or fire late
+
+Sous has no scheduler process. codeQ's cron produces one tick per slot of a schedule on the topic `cs.schedule`; the control plane registers the rules and reconciles them once a minute; the invoker takes the ticks and runs the functions. A schedule that does not fire is missing its rule, its tick, or an invoker to run it.
+
+**Symptoms.** `rate(cs_schedule_ticks_total[5m])` flatlines or drops well below what the schedules should produce. Tenants report missed or late schedule fires. The control-plane dashboard's panels "Schedule ticks by outcome" and "Schedule ticks that failed" show the change.
 
 **Triage.**
 
-1. Inspect `cs_scheduler_ticks_total` — is the rate zero or stalled?
-2. Check `/readyz` of the scheduler pods. The leader's lease is a record in CefasDB, not a Kubernetes lease, and a replica that cannot renew it stops publishing.
-3. Inspect the scheduler logs for `tick failed` and `schedule state write failed`.
-4. Inspect `cs_scheduler_publish_errors_total` for codeQ publish failures.
+1. Inspect the outcomes: `sum by (outcome) (rate(cs_schedule_ticks_total[5m]))`. `ran` is a tick whose function ran, `retry` a tick returned to the queue, `failed` a tick whose function failed for good, `skipped` a tick that was answered without running.
+2. Read the log of `cs-control` for `cannot bring the schedules of the queue in line with the records`. The line is written when the reconciliation starts to fail and names the cause; `the schedules of the queue are in line with the records again` follows when it recovers.
+3. Read the log of `cs-invoker-pool` for `schedule consumer failed` and for `cannot consume topic cs.schedule`.
+4. Check `/readyz` of the invoker pods and of codeQ, and look at the depth of `cs.schedule` on codeQ.
 
 **Likely causes.**
 
-- **Leadership churn.** The lease lasts 5 seconds and is renewed every 2 seconds; both are fixed. Replicas alternate when renewals take longer than 2 seconds or when their clocks differ. Remediation: check the latency of CefasDB and the clock synchronization of the nodes.
-- **Too many schedules for the database.** On every tick the leader reads the state of every enabled schedule, one after the other, and writes the state of those that fired, which waits for CefasDB's disk. Remediation: delete schedules that are no longer needed, raise `cs_scheduler.tick_ms`, or give CefasDB a disk with faster syncs.
-- **codeQ publish errors.** The scheduler computes the next fire but cannot enqueue. Remediation: see runbook 8.
-- **Excessive missed ticks after restart.** A restart that exceeded `max_catchup_ticks * tick_ms` deliberately drops the backlog. Operators expecting recovery raise `cs_scheduler.max_catchup_ticks`, but only when the surge will not flood downstream.
+- **The codeQ key lacks `codeq:admin`.** codeQ lets only administrators of a tenant manage its schedules. Creating a schedule then fails with `503 CS_CODEQ_UNAVAILABLE` and a message that names the scope, and the reconciliation logs the same. Remediation: give the installation's codeQ key the scope (with Tikti, a client whose scopes include it), store the key in the `cs-codeq` Secret and restart the Deployments.
+- **No rule yet.** After an upgrade from a version with its own scheduler, the reconciliation registers the existing schedules on codeQ within a minute of the first start of the control plane. A new schedule fires first at the first slot of its rule, not at creation.
+- **No invoker takes the ticks.** The ticks wait on `cs.schedule` and run when an invoker is back; none is lost. Remediation: restore `cs-invoker-pool`.
+- **codeQ was down.** No ticks were produced. codeQ does not make up for the missed slots one by one; it fires one tick and resumes. Remediation: see runbook 8.
+- **Ticks are skipped.** `outcome="skipped"` rises when the previous tick of a schedule with `overlap_policy: skip` is still running, when the version behind the schedule does not list `role:worker` or `sp:cs-scheduler` in `invoke_schedule_roles`, or when the schedule was deleted and its rule is being removed. Remediation: the tenant shortens the function, changes the policy, or publishes a version that allows schedules.
+- **Ticks fail.** `outcome="failed"` rises when the function fails for good or when the function or alias of the schedule does not exist. Each such tick leaves a dead-letter envelope on `cs.dlq.invoke`. Remediation: read the activations of the schedule; see [Retries and dead letters](Managing-Functions-Retries).
+- **The invoker is full.** A tick waits for a place under `workers.max_inflight` and the tenant's share. Remediation: see runbook 11.
 
-**Remediation.** Raise `cs_scheduler.max_catchup_ticks` for planned catch-up; address downstream causes through the linked runbooks otherwise.
+**Remediation.** There is nothing to tune in Sous for catch-up: the settings under `cs_scheduler` are ignored. Address the cause through the linked runbooks.
 
-**Escalation.** If schedule lag persists after a clean leadership election against a healthy CefasDB and codeQ, the schedule-set itself may be pathological (a tenant publishing thousands of sub-minute schedules). Engage the platform owner to negotiate a quota or to enable a tenant-scoped rate limit.
+**Escalation.** If schedules lag against a healthy codeQ and idle invokers, the schedule-set itself may be pathological (a tenant creating thousands of sub-minute schedules). Engage the platform owner to negotiate a quota.
 
 ## 3. Cadence ActivityTask timeouts spiking
 
-**Symptoms.** `cs_cadence_tasks_total{status="timeout"}` increases against a binding. The Cadence frontend reports activity timeouts on the corresponding workflow runs.
+**Symptoms.** `cs_invocations_total{trigger="cadence",status="timeout"}` increases. The Cadence frontend reports activity timeouts or failures on the corresponding workflow runs.
 
 **Triage.**
 
-1. Inspect `cs_cadence_polls_total` — is the poller still polling?
+1. Read the log of `cs-cadence-poller` for `cadence poll failed` — is the poller still polling?
 2. Inspect the inflight count against `limits.max_inflight_tasks` for the binding.
-3. Inspect `cs_invoker_queue_lag_ms` — is the invoker backed up?
-4. Search for `cs_cadence_respond_failed` log entries from `cs-cadence-poller`.
+3. Inspect `rate(cs_invoker_refused_total[5m])` — does the invoker refuse calls for lack of room?
+4. Search the poller's log for `did not run` (the invoker refused the activity or could not be reached) and for `cadence did not accept the result`.
 
 **Likely causes.**
 
-- **Invoker pool saturated.** Activities reach the invoker but cannot acquire a slot before Cadence times them out. Remediation: scale `cs-invoker-pool`.
+- **Invoker full or unreachable.** The poller hands an activity straight to an invoker. An invoker without room refuses it at once, and an invoker that cannot be reached does not answer; in both cases the poller fails the activity, and Cadence retries it by the activity's own retry policy. Sous does not retry activities itself. Remediation: scale `cs-invoker-pool`, or restore it; give the activities a retry policy in the workflow.
 - **Cadence frontend slow.** Polls succeed but completion responses time out. Remediation: scale `cs-cadence-poller` replicas; check Cadence frontend health.
 - **Heartbeat starvation.** Long activities exhaust the heartbeat budget (`heartbeat.max_per_second`) and Cadence times them out as unresponsive. Remediation: raise `heartbeat.max_per_second`; instruct tenants to chunk long activities.
 - **Tenant activity exceeds its declared timeout.** The `WorkerBinding`'s configured activity timeout is shorter than the activity's actual duration. Remediation: tenant updates the binding to match the workload.
@@ -72,7 +79,7 @@ For non-incident procedures — credential rotation, scheduled key rolls, backup
 
 ## 4. Cadence DecisionTask determinism violations
 
-**Symptoms.** Cadence frontend logs `NonDeterministicWorkflowPolicyError` against workflows that previously ran clean. The `cs-cadence-poller` logs emit `determinism_violation` warnings.
+**Symptoms.** Cadence frontend logs `NonDeterministicWorkflowPolicyError` against workflows that previously ran clean. The log of `cs-cadence-poller` emits `determinism_violation` warnings.
 
 **Triage.**
 
@@ -92,7 +99,7 @@ For non-incident procedures — credential rotation, scheduled key rolls, backup
 
 ## 5. Audit sink drop
 
-**Symptoms.** The `cs-control` logs repeat the warning `audit sink ... emit failed`. Audit events stop arriving in the configured webhook target or codeq topic. Tenants depending on `GET .../audit` still see recent history, which is kept in CefasDB.
+**Symptoms.** The log of `cs-control` repeats the warning `audit sink ... emit failed`. Audit events stop arriving in the configured webhook target or codeq topic. Tenants depending on `GET .../audit` still see recent history, which is kept in CefasDB.
 
 **Triage.**
 
@@ -132,11 +139,11 @@ For non-incident procedures — credential rotation, scheduled key rolls, backup
 
 ## 7. CefasDB unavailable
 
-**Symptoms.** `/readyz` of every service answers `CS_STORAGE_UNAVAILABLE`. The gateway returns `503` with the same code on every invocation, and the invoker logs that tasks are `returned to the queue`.
+**Symptoms.** `/readyz` of every pod answers `CS_STORAGE_UNAVAILABLE`. The gateway returns `503` with the same code on every invocation, and the invoker logs that tasks are `returned to the queue`.
 
 **Triage.**
 
-1. Read the error of `/readyz` on any service. If the message says that a credential was refused, the key is the problem, not the node.
+1. Read the error of `/readyz` on any pod. If the message says that a credential was refused, the key is the problem, not the node.
 2. Check the CefasDB pod state.
 3. Check the CefasDB logs for OOM or disk-full.
 4. Check the disk fill on the CefasDB volume.
@@ -145,20 +152,20 @@ For non-incident procedures — credential rotation, scheduled key rolls, backup
 
 - **Disk full.** Activation logs and results dominate disk use; a sustained traffic spike at the default 1 MiB log cap fills the volume. See runbook 10.
 - **Pod evicted.** Kubernetes evicted the CefasDB pod under node pressure. Remediation: reschedule onto a node with adequate resources; raise the pod's priority class to protect it from future evictions.
-- **Network partition.** A NetworkPolicy or service-mesh change cut off the services from CefasDB. Remediation: roll back the network change.
+- **Network partition.** A NetworkPolicy or service-mesh change cut off the Sous pods from CefasDB. Remediation: roll back the network change.
 - **Credential expired or rotated.** The Secret behind `CS_CEFASDB_CREDENTIAL` still holds a key that Tikti no longer accepts. Remediation: store the current key and restart the deployments (see [CefasDB credential rotation](Operators-Administrative-Operations#cefasdb-credential-rotation)).
 
-**Remediation.** Bring the node back; there is no replica to fail over to. The services reconnect on their own, and the scheduler then fires up to `max_catchup_ticks` missed ticks per schedule. HTTP requests fail with `503` during the outage. Invocations that were already queued go back to the queue with growing pauses of up to five minutes and run after the recovery. An outage longer than about 25 minutes uses up their ten deliveries; then requeue the ones that still matter from codeQ's dead-letter queue of `cs.invoke`, or trigger the work again. codeQ drops them 24 hours after they were queued.
+**Remediation.** Bring the node back; there is no replica to fail over to. The Sous pods reconnect on their own. HTTP requests and synchronous API calls fail with `503` during the outage; nothing of them is queued, so their callers repeat them. Work that was already queued — asynchronous API calls, the ticks codeQ goes on producing, subscription messages — goes back to the queue each time an invoker fails to handle it, with pauses that grow (1 s, 4 s, 16 s, up to five minutes), and runs after the recovery. Such a failure does not count as an attempt of the function. An outage of more than an hour uses up the 20 deliveries of a message that was queued at its start; then requeue the ones that still matter from codeQ's dead-letter queue of the topic, or trigger the work again. codeQ drops them 24 hours after they were queued.
 
 **Escalation.** If CefasDB's data is lost or corrupted, restore from the most recent backup (see [CefasDB backup and restore](Operators-Administrative-Operations#cefasdb-backup-and-restore)).
 
 ## 8. codeQ unavailable
 
-**Symptoms.** The gateway returns `503 CS_CODEQ_UNAVAILABLE`. `/readyz` of every service fails. Schedulers emit `cs_scheduler_publish_errors_total` increments. The invoker pool drains and idles.
+**Symptoms.** `/readyz` of every pod fails with `CS_CODEQ_UNAVAILABLE`. Asynchronous `:invoke` calls and the creation and deletion of schedules fail with a `CS_CODEQ_*` error. `cs_schedule_ticks_total` stops growing, and no queued work reaches the invoker. In Kubernetes the pods are taken out of their Services while they are not ready, so HTTP callers get the load balancer's `503` although a synchronous call does not use codeQ.
 
 **Triage.**
 
-1. Read the error of `/readyz` on any service. `CS_CODEQ_UNAVAILABLE` points to codeQ, `CS_CODEQ_NOT_CONNECTED` to the installation's credential, and `CS_IDENTITY_UNAVAILABLE` to Tikti.
+1. Read the error of `/readyz` on any pod. `CS_CODEQ_UNAVAILABLE` points to codeQ, `CS_CODEQ_NOT_CONNECTED` to the installation's credential, and `CS_IDENTITY_UNAVAILABLE` to Tikti.
 2. Check the codeQ pod state, its logs and its disk.
 3. From inside the cluster: `curl -fsS <plugins.messaging.codeq.base_url>/metrics`.
 
@@ -168,13 +175,13 @@ For non-incident procedures — credential rotation, scheduled key rolls, backup
 - **Credential expired or rotated.** The Secret behind `CS_CODEQ_CREDENTIAL` still holds a key that Tikti no longer accepts. Remediation: store the current key and restart the deployments (see [codeQ credential rotation](Operators-Administrative-Operations#codeq-credential-rotation)).
 - **Tikti down.** Sous cannot obtain access tokens for codeQ once the current ones expire. Remediation: restore Tikti.
 
-**Remediation.** Once codeQ recovers, the services reconnect without a restart and queued invocations drain at the invoker pool's service rate. Invocations that could not be published during the outage were refused, not buffered: HTTP callers retry, missed schedule ticks are not replayed, and Cadence retries its activities by policy.
+**Remediation.** Once codeQ recovers, the Sous pods reconnect without a restart, become ready again, and the queued work drains at the rate the invoker's consumers take it. Asynchronous API calls that could not be published during the outage were refused, not buffered: their callers repeat them. codeQ does not make up for the schedule slots it missed one by one; it fires one tick per schedule and resumes. The control plane's reconciliation restores, within a minute, the schedule rules that codeQ may have lost.
 
 **Escalation.** If codeQ data loss is suspected, engage the codeQ on-call to recover its volume.
 
 ## 9. Invoker OOM kills
 
-**Symptoms.** Kubernetes restarts `cs-invoker-pool` pods with `OOMKilled` exit reason. The Grafana execution-plane dashboard shows the inflight panel reset on each pod restart.
+**Symptoms.** Kubernetes restarts `cs-invoker-pool` pods with `OOMKilled` exit reason. The Grafana execution-plane dashboard shows the inflight panel reset on each pod restart. Callers that waited on the killed pod get `503 CS_INVOKER_UNAVAILABLE`; the queued work it held is delivered again when its lease runs out.
 
 **Triage.**
 
@@ -185,7 +192,7 @@ For non-incident procedures — credential rotation, scheduled key rolls, backup
 
 **Likely causes.**
 
-- **Cache budget too high.** `cache.bytes_max` plus the steady-state working set of in-flight activations exceeds the pod's memory limit. Remediation: lower `cache.bytes_max` or raise the pod memory limit in the Helm values.
+- **Cache budget too high.** The invoker keeps bundles in memory, up to `cache.bundles_max` bundles and `cache.bytes_max` bytes. `cache.bytes_max` plus the steady-state working set of in-flight activations exceeds the pod's memory limit. Remediation: lower `cache.bytes_max` or raise the pod memory limit in the Helm values.
 - **Tenant function leaks memory.** A `cs-js` or `cs-wasm` function allocates beyond its declared memory bound. Remediation: enforce the manifest memory cap; instruct the tenant to fix the leak.
 - **Concurrency too high for the workload.** `workers.max_inflight` and the average activation footprint together exceed the pod's memory limit. Remediation: lower `workers.max_inflight`.
 
@@ -211,6 +218,27 @@ For non-incident procedures — credential rotation, scheduled key rolls, backup
 **Remediation.** Lower `max_log_bytes` or shorten `activation_ttl_seconds`. These affect new activations only; the ones already stored keep their size and expiry. Under immediate disk pressure, enlarge the volume.
 
 **Escalation.** If the disk fills up before retention catches up, continue with runbook 7 (CefasDB unavailable).
+
+## 11. Callers refused with 429
+
+**Symptoms.** Tenants report `429` answers from `/v1/web/...` or from synchronous `:invoke` calls. `sum by (reason) (rate(cs_invoker_refused_total[5m]))` is above zero, or `cs_api_requests_total{status="429"}` rises.
+
+**Triage.**
+
+1. Read the error code of a refused call. `CS_RATE_LIMITED` comes from the gateway's per-tenant rate limit, before any invoker is asked. `CS_TENANT_INFLIGHT_LIMIT` and `CS_CONCURRENCY_LIMIT` come from the invoker and carry `Retry-After: 1`.
+2. Break the invoker's refusals down by `reason`: `invoker`, `tenant` or `function`.
+3. Compare `sum(cs_invoker_inflight)` per pod with `workers.max_inflight`, and `cs_invoker_inflight{tenant=...}` with the tenant's share (64 by default).
+
+**Likely causes.**
+
+- **`reason="invoker"`: a process is at `workers.max_inflight`.** Remediation: add `cs-invoker-pool` replicas, or raise `workers.max_inflight` if the pods have CPU and memory to spare.
+- **`reason="tenant"`: a tenant is at its share.** The invoker's log names the tenant (`tenant inflight rejection tenant=...`). The limit is per invoker process, so more replicas also give the tenant more room. Remediation: lower the tenant's `rate_limits.tenant_rps` if the traffic is unwanted; raise the share with `CS_INVOKER_TENANT_INFLIGHT` on the invoker Deployment if it is legitimate.
+- **`reason="function"`: callers gave up waiting for `max_concurrency`.** The function already ran as many times at once as its version allows, and the deadline of the waiting call came first. Remediation: the tenant publishes a version with a higher `max_concurrency` or a faster function.
+- **`CS_RATE_LIMITED`.** The tenant exceeds `rate_limits.tenant_rps`, which every gateway replica applies on its own.
+
+**Remediation.** A refused call ran nothing, so clients may repeat it; a client that honors `Retry-After` recovers on its own once there is room. A request with an `Idempotency-Key` that was refused is not stored under the key, so repeating it runs the function.
+
+**Escalation.** If refusals persist with idle invokers, compare the limits the pods actually run with (`workers.max_inflight`, `CS_INVOKER_TENANT_INFLIGHT`) against the intended ones; a missing `workers.max_inflight` means `1`.
 
 ## Cross-references
 

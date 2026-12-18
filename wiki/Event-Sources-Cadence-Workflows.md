@@ -41,7 +41,7 @@ v0.1 MVP.
 
 ## DecisionTask polling
 
-The Cadence poller (`cs-cadence-poller`) now long-polls `code-flow` on
+The Cadence poller (the `cadence` role of `cs-server`) long-polls `code-flow` on
 two endpoints rather than one. The pre-E8.01 surface (`PollActivityTask`)
 keeps the v0.1 activity contract documented under
 [Event Sources: Cadence Activities](Event-Sources-Cadence-Activities);
@@ -82,7 +82,7 @@ that implements each one.
 Pre-E8.01 bindings have an empty `kind` field and keep their
 ActivityTask semantics. The field is append-only and defaults to
 activity for back-compat, so existing tenants are unaffected by the
-upgrade. The control plane (`cmd/cs-control/main.go`'s
+upgrade. The control plane (`internal/roles/control/main.go`'s
 `createWorkerBinding` handler) accepts the new field unchanged; the
 poller picks it up on the next `refresh_seconds` cycle and rotates
 the poll loops accordingly.
@@ -122,7 +122,7 @@ event stream is preserved on the wire but opaque to the v0.1 MVP.
 
 A workflow handler looks like a regular Sous function: it lives in
 `function.js`, exports a default function, and is published through
-the standard `cs publish` flow described in
+the standard `cs fn publish` flow described in
 [Concepts: Function Lifecycle](Concepts-Function-Lifecycle). The
 only authoring-time difference is the manifest opt-in:
 
@@ -136,7 +136,7 @@ only authoring-time difference is the manifest opt-in:
 }
 ```
 
-The `cadence.kind: "workflow"` flag tells `cs-control` to route the
+The `cadence.kind: "workflow"` flag tells the control plane to route the
 bundle through the determinism linter at publish time. Bundles
 without the flag (or with `kind: "activity"`) are not linted and may
 freely call any of the banned-in-workflows APIs — activities run
@@ -619,7 +619,7 @@ The end-to-end run, in three DecisionTasks:
 ```mermaid
 sequenceDiagram
   participant C as Cadence
-  participant P as cs-cadence-poller
+  participant P as Cadence poller
   participant E as workflow executor
   participant H as workflow handler
   participant A as activity worker

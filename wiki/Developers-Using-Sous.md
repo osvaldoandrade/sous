@@ -21,7 +21,7 @@ Every artifact in Sous lives under a hierarchical path that mirrors how teams al
 
 The HTTP invoke path uses a slightly different prefix that omits the lifecycle verbs and exposes only the public surface: `/v1/web/{tenant}/{namespace}/{function}/{ref}`, where `ref` is either an alias or a numeric version.
 
-This is the surface served by `cs-http-gateway`, defined in `cmd/cs-http-gateway/main.go`, and described in [HTTP Invoke Path](HTTP-Invoke-Path).
+This is the surface served by the HTTP gateway, the `gateway` role of `cs-server`. It is defined in `internal/roles/gateway/main.go` and described in [HTTP](Event-Sources-HTTP).
 
 Two consequences follow from this layout.
 
@@ -31,7 +31,7 @@ Second, because aliases are versioned pointers rather than copy-on-write clones,
 
 ## Identities come from Tikti
 
-Sous never issues credentials. Every principal that calls a control-plane endpoint or an invoke endpoint carries an access token from Tikti, which the daemons verify with Tikti's published signing keys.
+Sous never issues credentials. Every principal that calls a control-plane endpoint or an invoke endpoint carries an access token from Tikti, which the server verifies with Tikti's published signing keys.
 
 The claims are documented in [IAM with Tikti](IAM-with-Tikti), but the load-bearing fields of the resulting principal are simple:
 
@@ -41,19 +41,19 @@ The claims are documented in [IAM with Tikti](IAM-with-Tikti), but the load-bear
 
 ### The CLI surface
 
-`cs auth login` exchanges a Tikti API key of the tenant for an access token, asks `cs-control` whether it accepts that token, and then stores the session: the API URL, the tenant, the token and the key. The session is the file `auth.json` under the user's configuration directory, `$XDG_CONFIG_HOME/code-sous/` on Linux. Every subsequent `cs` invocation builds its request URL from the stored tenant and attaches the stored token as a `Bearer` header. A token of an API key lasts ten minutes; the CLI replaces one that is about to expire before it sends a request.
+`cs auth login` exchanges a Tikti API key of the tenant for an access token, asks the control plane whether it accepts that token, and then stores the session: the API URL, the tenant, the token and the key. The session is the file `auth.json` under the user's configuration directory, `$XDG_CONFIG_HOME/code-sous/` on Linux. Every subsequent `cs` invocation builds its request URL from the stored tenant and attaches the stored token as a `Bearer` header. A token of an API key lasts ten minutes; the CLI replaces one that is about to expire before it sends a request.
 
-The CLI does not verify the token. `cs-control` does, and the tenant the CLI stores is the one `cs-control` read from the token. The CLI implementation is in `cmd/cs-cli/auth.go` and `cmd/cs-cli/main.go`.
+The CLI does not verify the token. The control plane does, and the tenant the CLI stores is the one the control plane read from the token. The CLI implementation is in `cmd/cs-cli/auth.go` and `cmd/cs-cli/main.go`.
 
 ### The REST surface
 
-`cs-control` verifies the token of every request before touching the database. The action map (`cs:function:publish`, `cs:function:alias:set`, and so on) is enumerated under [IAM with Tikti](IAM-with-Tikti).
+The control plane verifies the token of every request before touching the database. The action map (`cs:function:publish`, `cs:function:alias:set`, and so on) is enumerated under [IAM with Tikti](IAM-with-Tikti).
 
-If the token is missing, invalid or expired, the daemon refuses the request with a `CS_AUTHN_*` code (HTTP 401); if it is valid but the principal's roles do not authorize the action, the daemon refuses with `CS_AUTHZ_DENIED` (HTTP 403).
+If the token is missing, invalid or expired, the control plane refuses the request with a `CS_AUTHN_*` code (HTTP 401); if it is valid but the principal's roles do not authorize the action, the control plane refuses with `CS_AUTHZ_DENIED` (HTTP 403).
 
 ### The HTTP invoke surface
 
-`cs-http-gateway` validates the same token, then checks that the principal's roles intersect the function version's `authz.invoke_http_roles[]` allowlist before forwarding an `InvocationRequest`.
+The HTTP gateway validates the same token, then checks that the principal's roles intersect the function version's `authz.invoke_http_roles[]` allowlist before it hands the invocation to an invoker.
 
 A version published with an empty HTTP role allowlist is unreachable through the gateway by design; this is documented under [Concepts Capabilities and Isolation](Concepts-Capabilities-and-Isolation).
 
@@ -77,7 +77,7 @@ The lifecycle a developer walks every time they ship a change is the same: draft
 
 A **draft** is a mutable upload pinned to a function name. The CLI command `cs fn draft upload <name> --path .` reads `function.js` and `manifest.json` from the current directory, base64-encodes them, and PUTs them to `/v1/tenants/{tenant}/namespaces/{namespace}/functions/{name}/draft`.
 
-`cs-control` computes a canonical bundle hash, stores the draft, and returns a draft identifier of the shape `drf_...`. The manifest is validated when the draft is published.
+The control plane computes a canonical bundle hash, stores the draft, and returns a draft identifier of the shape `drf_...`. The manifest is validated when the draft is published.
 
 Another upload against the same function creates another draft with its own identifier. Drafts that are never promoted expire silently after `draft_ttl_seconds`.
 
@@ -102,9 +102,9 @@ Because aliases are first-class resources rather than mutable copies of a versio
 1. `cs fn alias set <name> staging --version 18` makes the new code reachable through any trigger pinned to the `staging` alias.
 2. After verification, `cs fn alias set <name> prod --version 18` cuts production traffic over.
 
-Rollback is the inverse PUT — `cs fn alias set <name> prod --version 17` — and is instantaneous in the sense that the gateway resolves alias-to-version on every invocation and caches it for a short window only. The cache TTL is documented under [HTTP Invoke Path](HTTP-Invoke-Path).
+Rollback is the inverse PUT — `cs fn alias set <name> prod --version 17` — and is instantaneous in the sense that the gateway resolves alias-to-version on every invocation, by reading the alias record.
 
-Schedule and Cadence triggers can be pinned to either an alias or a specific version. A schedule pinned to an alias follows promotions automatically; a schedule pinned to a version is locked. See [Scheduler](Scheduler) and [Cadence Integration](Cadence-Integration) for the trade-offs.
+Schedule and Cadence triggers can be pinned to either an alias or a specific version. A schedule pinned to an alias follows promotions automatically; a schedule pinned to a version is locked. See [Schedule](Event-Sources-Schedule) and [Cadence Activities](Event-Sources-Cadence-Activities) for the trade-offs.
 
 ## What happens when the same identity hits three surfaces
 
@@ -112,21 +112,21 @@ A developer who walks the same function through three trigger paths sees the pla
 
 ### HTTP invoke
 
-`cs-http-gateway` verifies the bearer token, builds a principal from its claims, and checks `authz.invoke_http_roles[]` on the version before forwarding the request through codeQ to the invoker pool.
+The HTTP gateway verifies the bearer token, builds a principal from its claims, and checks `authz.invoke_http_roles[]` on the version. It then hands the request straight to an invoker and waits for the outcome: the caller waits, so nothing is queued.
 
 The activation record records both the principal and the trigger source.
 
 ### CLI invoke
 
-`cs fn invoke <function>@<alias>` posts to `/v1/tenants/{tenant}/namespaces/{namespace}/functions/{name}:invoke` on `cs-control`. `cs-control` enforces `cs:function:invoke:api`, then resolves the alias, then enqueues an `InvocationRequest`.
+`cs fn invoke <function>@<alias>` posts to `/v1/tenants/{tenant}/namespaces/{namespace}/functions/{name}:invoke` on the control plane. The control plane enforces `cs:function:invoke:api`, resolves the alias, and checks `authz.invoke_http_roles[]` on the version. In sync mode, the default, it hands the request straight to an invoker and answers with the outcome. With `--mode async` it puts the request on the `cs.invoke` queue and answers `202` with the activation ID; an invoker takes it from there.
 
 The activation records the CLI principal verbatim, including the `sub` and `roles[]` from the token of the CLI's session. After a login with an API key the `sub` is `apikey:<key id>`.
 
-### Scheduler invoke
+### Schedule invoke
 
-When a schedule fires, `cs-scheduler` uses its own service principal to enqueue the invocation; the version's `authz.invoke_schedule_roles[]` allowlist must include the scheduler's role.
+When a schedule fires, codeQ puts a tick on the installation's queue, and the invoker that takes the tick runs the function as the schedules' own service principal, `sp:cs-scheduler` with the roles `role:worker` and `sp:cs-scheduler`. The version's `authz.invoke_schedule_roles[]` allowlist must include one of those roles; a tick for a version that does not allow them is answered as skipped and the function does not run.
 
-The activation records the schedule binding as the trigger source, not the human who created the schedule. This separation lets an operator answer two distinct questions from the same activation: who configured the trigger, and who actually fired it.
+The activation records the schedule and the tick (`schedule_name`, `tick_id`) as the trigger source, not the human who created the schedule. This separation lets an operator answer two distinct questions from the same activation: who configured the trigger, and who actually fired it.
 
 In all three cases the activation record — discoverable through `cs fn logs --activation <id>` and the `/v1/tenants/{tenant}/activations/{id}` endpoint — captures the same fields, so an operator chasing a bug does not need to know which surface produced the request to read its outcome. The activation model is documented in detail under [Concepts Invocations and Activations](Concepts-Invocations-and-Activations).
 
@@ -152,7 +152,7 @@ Before publishing anything, the user decides which namespace the new function be
 
 ### Day two: drafting and publishing
 
-The user scaffolds a function with `cs fn init <name>`, edits `function.js` and `manifest.json`, and iterates locally with `cs fn test`. Each loop is offline; no daemon is involved.
+The user scaffolds a function with `cs fn init <name>`, edits `function.js` and `manifest.json`, and iterates locally with `cs fn test`. Each loop is offline; no server is involved.
 
 When the function behaves, the user uploads it with `cs fn draft upload`, promotes the draft with `cs fn publish`, and points an alias at the new version with `cs fn alias set`.
 

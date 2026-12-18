@@ -12,9 +12,10 @@ see `wiki/README.md` for the publishing workflow.
 
 ## Repository layout
 
-- Control plane: `cmd/cs-control`
-- Data plane ingress: `cmd/cs-http-gateway`, `cmd/cs-scheduler`, `cmd/cs-cadence-poller`
-- Execution plane: `cmd/cs-invoker-pool`
+- Server: `cmd/cs-server`, one binary whose `--roles` choose what a process
+  does. The roles are under `internal/roles/`: `control` (control plane API),
+  `gateway` (HTTP gateway), `invoker` (runs the functions) and `poller`
+  (Cadence).
 - CLI: `cmd/cs-cli`
 - Shared libraries under `internal/`
 
@@ -86,18 +87,24 @@ make build
 make stack-config      # writes .stack/run/sous.yaml for the local stack
 ```
 
-Then run each service in its own terminal:
+Then start the server:
 
 ```bash
-./bin/cs-control --config .stack/run/sous.yaml
-./bin/cs-http-gateway --config .stack/run/sous.yaml
-./bin/cs-invoker-pool --config .stack/run/sous.yaml
-./bin/cs-scheduler --config .stack/run/sous.yaml
-./bin/cs-cadence-poller --config .stack/run/sous.yaml
+./bin/cs-server --config .stack/run/sous.yaml
 ```
 
+That is a whole installation in one process: the control plane on `:8080`,
+the HTTP gateway on `:8081` and the invoker. `--roles` runs a part of it, for
+example `--roles invoker` in one process and `--roles control,gateway` in
+another, which then needs `cs_invoker_pool.url` in the configuration;
+`--roles cadence` adds the Cadence poller.
+
+A call whose caller waits runs the function directly, without a queue. What
+nobody waits for (async calls, schedules, subscriptions) goes through codeQ.
+
 `make test-stack` runs the tests that need these services, among them the
-whole path from publishing a function to rolling it back.
+whole path from publishing a function to rolling it back. `make bench-sync`
+measures the latency of a synchronous call on the running stack.
 
 ## CLI quickstart
 

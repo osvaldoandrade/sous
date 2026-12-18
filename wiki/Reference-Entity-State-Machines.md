@@ -1,6 +1,6 @@
 # Reference: Entity State Machines
 
-This page is the canonical FSM reference for the entities Sous persists. The transitions and invariants below are pinned by the contract test suite at `cmd/cs-control/lifecycle_contract_test.go` (the E1.01 deliverable) and `cmd/cs-control/signing_keys_test.go`. The contract suite is the executable form of this page — any code that changes a transition must update the suite in the same commit, and any documentation drift is a bug. Each section gives a mermaid state diagram and a prose walkthrough; the walkthrough is authoritative and the diagram exists to make the prose easier to scan.
+This page is the canonical FSM reference for the entities Sous persists. The transitions and invariants below are pinned by the contract test suite at `internal/roles/control/lifecycle_contract_test.go` (the E1.01 deliverable) and `internal/roles/control/signing_keys_test.go`. The contract suite is the executable form of this page — any code that changes a transition must update the suite in the same commit, and any documentation drift is a bug. Each section gives a mermaid state diagram and a prose walkthrough; the walkthrough is authoritative and the diagram exists to make the prose easier to scan.
 
 ## 1. Function
 
@@ -56,23 +56,22 @@ Contract invariants for Alias: `PUT .../aliases/{alias}` with a `version` that h
 
 ## 5. Schedule
 
-A schedule has three observable states: `active` (the scheduler ticks it), `paused` (the record exists but no ticks fire), and `deleted` (the record is gone). The interesting wrinkle is the inflight marker — when `overlap_policy` is `skip`, the scheduler holds a per-schedule "inflight" flag while the previous tick's activation is still running, and refuses to enqueue a second tick until the flag clears. With `queue` and `parallel` it fires regardless.
+A schedule is `active` from the moment it is created until it is deleted, and `deleted` afterwards (the record is gone). The API creates and deletes schedules and has no call that pauses one: `POST .../schedules` stores the record with `enabled: true`. The `enabled` field is honoured where the record is read: for a record with `enabled: false` the rule on codeQ is paused, and a tick that arrives anyway is answered as skipped.
 
 ```mermaid
 stateDiagram-v2
     [*] --> active: POST /schedules
-    active --> paused: PUT /schedules/{name} enabled=false
-    paused --> active: PUT /schedules/{name} enabled=true
     active --> deleted: DELETE /schedules/{name}
-    paused --> deleted: DELETE /schedules/{name}
     deleted --> [*]
 ```
 
-Inflight semantics: the scheduler persists `ScheduleState` (`next_tick_ms`, `tick_seq`) per schedule. On each evaluation tick the scheduler computes `next_tick_ms` from `every_seconds` (interval mode) or the cron expression in `tz` (cron mode), applies `jitter_ms`, and decides whether to publish an `InvocationRequest`. If `overlap_policy` is `skip` and the prior activation has not finished yet, the tick is dropped silently. The flag also clears on its own, five seconds after the function's timeout. A `deleted` schedule cannot be revived — re-create with the same name produces a new record. See [Scheduler](Scheduler) for the wire-level behaviour.
+Sous keeps no tick state of its own: codeQ produces the ticks. Creating a schedule first registers its rule on codeQ (`@every <n>s` for `every_seconds`, the cron expression and its timezone otherwise) and then stores the record. A rule that codeQ refuses is a `400 CS_VALIDATION_FAILED` and nothing is stored. codeQ puts one tick per slot of the rule on the topic `cs.schedule`, and the invoker runs the function for each tick. Deleting removes the record and then the rule. Once a minute the control plane compares the rules on codeQ with the records: a record without its rule gets one, a rule that differs from its record is corrected, and a rule without a record is removed. The former `ScheduleState` (`next_tick_ms`, `tick_seq`) no longer exists.
+
+Overlap semantics: when `overlap_policy` is `skip`, the invoker marks the schedule as running when it takes a tick, and a tick that is taken while the mark of another tick is there is answered as skipped. The mark is removed when the attempt of its tick ends, and it expires on its own five seconds after the function's timeout. With `queue` and `parallel` no mark is kept and every tick runs. A `deleted` schedule cannot be revived — re-create with the same name produces a new record. See [Schedule](Event-Sources-Schedule) for the behaviour of ticks.
 
 ## 6. WorkerBinding
 
-A worker binding has the same three states as a schedule (`active`, `paused`, `deleted`) but the polling consequence is different. While `active`, the poller in `cs-cadence-poller` long-polls the configured task list and dispatches every received task through `activity_map` (for `kind: "activity"`) or to the workflow executor (for `kind: "workflow"`). While `paused`, the poller backs off — the long-poll loop is suspended and no `InvocationRequest` is emitted from this binding. While `deleted`, the binding record is gone and the poller stops polling that task list.
+A worker binding has the same three states as a schedule (`active`, `paused`, `deleted`) but the polling consequence is different. While `active`, the Cadence poller (the `cadence` role of `cs-server`) long-polls the configured task list and dispatches every received task through `activity_map` (for `kind: "activity"`) or to the workflow executor (for `kind: "workflow"`). While `paused`, the poller backs off — the long-poll loop is suspended and no `InvocationRequest` is emitted from this binding. While `deleted`, the binding record is gone and the poller stops polling that task list.
 
 ```mermaid
 stateDiagram-v2
@@ -100,3 +99,24 @@ stateDiagram-v2
 ```
 
 Verification consequence: when a bundle's recorded `signature.key_id` resolves to an `active` or `rotated` key, the invoker verifies and loads the bundle as usual. When it resolves to a `revoked` key, the invoker fails the activation with `CS_SIGNATURE_INVALID` — the bundle is treated as untrusted. When it resolves to no key at all, the activation fails with `CS_SIGNATURE_KEY_NOT_FOUND`. Operators rotate keys by moving the old key to `rotated`, importing a new `active` key, re-publishing critical functions, and only then promoting the old key to `revoked`. See [Security](Security) for the operational playbook.
+
+## 8. Activation
+
+An activation is the record of one run of a function. Its final states are `success`, `error`, and `timeout`; `running` is the only state that can change. How the record comes to be depends on whether somebody waits for the answer.
+
+```mermaid
+stateDiagram-v2
+    [*] --> running: queued work starts
+    running --> success
+    running --> error
+    running --> timeout
+    [*] --> success: caller waits
+    [*] --> error: caller waits
+    [*] --> timeout: caller waits
+```
+
+For a caller that waits (an HTTP request, a synchronous API call, a Cadence activity) nothing is stored before the function runs. After it returns, the final state of the activation and its log are stored in one write, and only then is the caller answered. Such an activation never has a stored `running` state, and `GET .../activations/{id}` returns its final state as soon as the caller has its answer.
+
+Queued work (an API call in async mode, a tick of a schedule, a message of a subscription) is recorded as `running` when it starts and moved to its final state when it ends, so that a second delivery of the same message finds the first. A `running` record left behind by a delivery that never finished is replaced by the next delivery. An invocation whose activation already reached a final state is not run again: it is answered from the record. When queued work is retried, each attempt is an activation of its own; see [Retries and dead letters](Managing-Functions-Retries).
+
+A function that reaches its timeout ends as `timeout` with error type `Timeout`. A function whose caller stopped waiting is interrupted and ends as `error`; the cs-js runtime records the error type `Canceled` for it. A gateway request that carries an `Idempotency-Key` is the exception: its function runs to its end even when the client has gone. Activation records expire after `cs_control.limits.activation_ttl_seconds`; reading one after that returns `410 CS_ACTIVATION_TTL_EXPIRED`.

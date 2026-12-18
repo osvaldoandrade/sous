@@ -12,7 +12,7 @@ An **activity** is a single function invocation: a unit of work that may succeed
 
 A **workflow** is the coordination logic above the activities: it schedules them, awaits their results, branches on outcomes, and ultimately returns a final value.
 
-Activities run in the invoker pool just like any other Sous function.
+Activities run in the invoker just like any other Sous function. The Cadence poller hands each activity straight to the invoker and waits for its outcome; no queue sits in between.
 
 Workflows run in a separate executor that produces Cadence decisions rather than side effects.
 
@@ -114,9 +114,9 @@ This time the history contains the activity's completion, so the same `scheduleA
 ```mermaid
 sequenceDiagram
     participant CADENCE as Cadence cluster
-    participant POLLER as cs-cadence-poller
+    participant POLLER as Cadence poller
     participant EXEC as workflow executor
-    participant INVOKER as cs-invoker-pool
+    participant INVOKER as Invoker
     participant ACT as activity function
 
     CADENCE->>POLLER: DecisionTask (history)
@@ -216,6 +216,8 @@ At the activity layer, an individual activity can fail.
 The workflow author chooses the retry policy when scheduling the activity (in the MVP, the policy is carried on the `scheduleActivity` options block; richer retry-policy support follows in the E8.01 follow-up).
 
 Cadence retries failed activities according to the policy without re-running the workflow handler between attempts.
+
+Sous never retries an activity itself: the poller reports a failed invocation to Cadence as a failed activity, and does the same when the invoker refused the invocation for lack of room or could not be reached.
 
 The workflow only sees the final outcome (success or terminal failure).
 
