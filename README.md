@@ -68,6 +68,17 @@ and creates a development tenant, `acme-dev`. No container runtime is needed,
 only `git`, `go`, `redis-server` (Tikti's own storage), `openssl`, `curl` and
 `python3`. `make stack-down` stops them.
 
+With Docker, one command runs the same services and Sous itself as
+containers, and the next section can be skipped:
+
+```bash
+make compose-up        # build and start everything; Sous answers on :8080 and :8081
+make compose-login     # log the cs CLI in as acme-dev
+```
+
+The two stacks use the same ports, so run one at a time. See the wiki's
+Operators-Deployment-Docker-Compose page for both.
+
 ## Run services locally
 
 ```bash

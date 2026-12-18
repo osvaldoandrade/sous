@@ -68,6 +68,23 @@ jobs:
         if: failure()
         run: tail -n 100 .stack/run/*.log
 
+  # The same services and Sous itself as containers, built from the same
+  # pinned releases.
+  compose:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Start the Compose stack
+        run: make compose-up
+      - name: Use it as a user would
+        run: make test-compose
+      - name: Service logs
+        if: failure()
+        run: docker compose --env-file hack/stack/versions.env -f deploy/compose/compose.yaml logs --tail 100
+
   govulncheck:
     runs-on: ubuntu-latest
     steps:

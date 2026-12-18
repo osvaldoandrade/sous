@@ -5,7 +5,8 @@ WORKDIR /src
 COPY go.mod go.sum ./
 RUN --mount=type=cache,target=/go/pkg/mod go mod download
 COPY . .
-RUN case "$SOUS_COMPONENT" in \
+RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
+    case "$SOUS_COMPONENT" in \
       cs-control|cs-http-gateway|cs-invoker-pool|cs-scheduler) ;; \
       *) echo "unsupported SOUS_COMPONENT" >&2; exit 1 ;; \
     esac && \

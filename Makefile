@@ -110,3 +110,33 @@ stack-config:
 test-stack:
 	env $$(hack/stack/stack.sh env | xargs) go test -tags stack -count=1 ./test/stack/... ./internal/plugins/messaging/codeq/ ./internal/plugins/persistence/cefasdb/
 
+
+# The same services and Sous itself as containers. See deploy/compose/compose.yaml.
+COMPOSE := docker compose --env-file hack/stack/versions.env -f deploy/compose/compose.yaml
+
+.PHONY: compose-up compose-down compose-reset compose-credential compose-login test-compose
+compose-up:
+	$(COMPOSE) up --build --detach --wait
+
+compose-down:
+	$(COMPOSE) down
+
+# Stops the containers and deletes their volumes: identities, keys, queues
+# and the database.
+compose-reset:
+	$(COMPOSE) down --volumes
+
+# Prints the API key of the development tenant.
+compose-credential:
+	@$(COMPOSE) run --rm --no-deps -T setup credential
+
+# Logs the CLI in as the development tenant. The key goes from the container
+# to the CLI without touching a file.
+compose-login:
+	$(GO) build -o $(BIN_DIR)/cs ./cmd/cs-cli
+	@set -o pipefail; $(COMPOSE) run --rm --no-deps -T setup credential | \
+		$(BIN_DIR)/cs auth login --api-url "http://127.0.0.1:$${SOUS_CONTROL_PORT:-8080}"
+
+# Uses the running Compose stack as a user would: login, publish, invoke.
+test-compose:
+	deploy/compose/smoke.sh
