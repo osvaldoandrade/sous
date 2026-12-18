@@ -33,41 +33,32 @@ func (s *Store) ListAllSchedules(ctx context.Context) ([]api.ScheduleRecord, err
 func (s *Store) DeleteSchedule(ctx context.Context, tenant, namespace, name string) error {
 	return writeFailure("schedule", s.db.remove(ctx,
 		schedules.row(tenant, namespace, name),
-		scheduleStates.row(tenant, namespace, name),
 		scheduleInflight.row(tenant, namespace, name)))
 }
 
-func (s *Store) GetScheduleState(ctx context.Context, tenant, namespace, name string) (api.ScheduleState, error) {
-	var state api.ScheduleState
-	_, err := s.getJSON(ctx, "schedule state", scheduleStates.row(tenant, namespace, name), &state)
-	if errors.Is(err, persistence.ErrNotFound) {
-		return api.ScheduleState{}, nil
-	}
-	return state, err
+func (s *Store) GetSchedule(ctx context.Context, tenant, namespace, name string) (api.ScheduleRecord, error) {
+	var rec api.ScheduleRecord
+	_, err := s.getJSON(ctx, "schedule", schedules.row(tenant, namespace, name), &rec)
+	return rec, err
 }
 
-func (s *Store) PutScheduleState(ctx context.Context, tenant, namespace, name string, state api.ScheduleState) error {
-	if err := s.putJSON(ctx, "schedule state", scheduleStates.row(tenant, namespace, name), state, 0); err != nil {
-		return cserrors.Wrap(cserrors.CSSchedulerStateWrite, "failed to write schedule state", err)
-	}
-	return nil
+// BeginScheduleRun marks the schedule as running for holder. It returns
+// false while another holder's mark is there. Asking again for the same
+// holder renews the mark, so a tick that is delivered a second time goes on.
+func (s *Store) BeginScheduleRun(ctx context.Context, tenant, namespace, name, holder string, ttl time.Duration) (bool, error) {
+	r := row{key: scheduleInflight.row(tenant, namespace, name), attrs: map[string]string{attrHolder: holder}, expires: s.db.expiry(ttl)}
+	began, err := s.db.put(ctx, r, s.db.absentOr("holder = :holder", map[string]string{"holder": holder}))
+	return began, writeFailure("running tick", err)
 }
 
-func (s *Store) SetScheduleInflight(ctx context.Context, tenant, namespace, name, activationID string, ttl time.Duration) error {
-	return s.putJSON(ctx, "running tick", scheduleInflight.row(tenant, namespace, name), activationID, ttl)
-}
-
-func (s *Store) GetScheduleInflight(ctx context.Context, tenant, namespace, name string) (string, error) {
-	var activationID string
-	_, err := s.getJSON(ctx, "running tick", scheduleInflight.row(tenant, namespace, name), &activationID)
-	if errors.Is(err, persistence.ErrNotFound) {
-		return "", nil
-	}
-	return activationID, err
-}
-
-func (s *Store) ClearScheduleInflight(ctx context.Context, tenant, namespace, name string) error {
-	return writeFailure("running tick", s.db.remove(ctx, scheduleInflight.row(tenant, namespace, name)))
+// EndScheduleRun takes holder's mark away. The mark of another holder, who
+// took over after this one's expired, stays.
+func (s *Store) EndScheduleRun(ctx context.Context, tenant, namespace, name, holder string) error {
+	// A mark that has expired counts as none, and only a conditional write
+	// can tell whose mark is there.
+	r := row{key: scheduleInflight.row(tenant, namespace, name), attrs: map[string]string{attrHolder: holder}, expires: s.db.now()}
+	_, err := s.db.put(ctx, r, condition{expression: "holder = :holder", values: map[string]string{"holder": holder}})
+	return writeFailure("running tick", err)
 }
 
 func (s *Store) PutWorkerBinding(ctx context.Context, rec api.WorkerBinding) error {

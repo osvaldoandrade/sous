@@ -1,4 +1,4 @@
-// Cadence activity handler. The poller (cs-cadence-poller) delivers the
+// Cadence activity handler. The Cadence poller delivers the
 // activity payload as `event` and sets ctx.trigger.type === "cadence".
 // See docs/12-cadence-integration.md for the WorkerBinding contract.
 export default async function handle(event, ctx) {

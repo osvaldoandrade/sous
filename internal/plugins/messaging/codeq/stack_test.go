@@ -6,7 +6,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
+	"net/http"
 	"os"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -41,9 +45,11 @@ func stackProvider(t *testing.T, change ...func(*config.Config)) *Provider {
 	q.BaseURL = stackEnv(t, "SOUS_STACK_CODEQ_URL")
 	q.TokenURL = stackEnv(t, "SOUS_STACK_TIKTI_URL") + "/v1/oauth2/token"
 	q.Credential = stackEnv(t, "SOUS_STACK_PLATFORM_CREDENTIAL")
-	// A topic per test keeps runs independent of each other's leftovers.
+	// A topic per test keeps runs independent of each other's leftovers, and
+	// of the Sous that the stack may be running.
 	q.Topics.Invoke = "cs.invoke." + uuid.NewString()
 	q.Topics.DLQInvoke = "cs.dlq.invoke"
+	q.Topics.Schedule = "cs.schedule." + uuid.NewString()
 	cfg.Plugins.Secrets.Driver = "memory"
 	cfg.Plugins.Secrets.Memory.Seed = map[string]string{
 		stackEnv(t, "SOUS_STACK_TENANT") + "/" + TenantCredentialPath:       stackEnv(t, "SOUS_STACK_TENANT_CREDENTIAL"),
@@ -95,6 +101,53 @@ func receive[T any](t *testing.T, ch <-chan T, what string) T {
 	}
 }
 
+// stackResult reads what codeQ holds as the answer of a platform task, as
+// anyone who can see the task may.
+func stackResult(t *testing.T, p *Provider, id string) (status string, result json.RawMessage, message string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	token, err := p.client.tokens.Token(ctx, platform)
+	if err != nil {
+		t.Fatalf("token: %v", err)
+	}
+	for {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, p.client.baseURL+apiPrefix+taskPath(id, "/result?waitSeconds=5"), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+		resp, err := p.client.http.Do(req)
+		if err != nil {
+			t.Fatalf("read the result of task %s: %v", id, err)
+		}
+		raw, err := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if err != nil {
+			t.Fatalf("read the result of task %s: %v", id, err)
+		}
+		// 404 means that the task has no result yet.
+		if resp.StatusCode == http.StatusNotFound && ctx.Err() == nil {
+			time.Sleep(100 * time.Millisecond)
+			continue
+		}
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("codeQ answered %d to the read of the result of task %s: %s", resp.StatusCode, id, raw)
+		}
+		var out struct {
+			Result struct {
+				Status string          `json:"status"`
+				Result json.RawMessage `json:"result"`
+				Error  string          `json:"error"`
+			} `json:"result"`
+		}
+		if err := json.Unmarshal(raw, &out); err != nil {
+			t.Fatalf("the result of task %s is not JSON: %s", id, raw)
+		}
+		return out.Result.Status, out.Result.Result, out.Result.Error
+	}
+}
+
 func wantCode(t *testing.T, err error, code cserrors.Code) {
 	t.Helper()
 	var cserr *cserrors.CSError
@@ -115,19 +168,23 @@ func TestStackPing(t *testing.T) {
 	}
 }
 
-// The process that publishes and waits shares nothing with the one that
-// executes, and the whole result crosses the queue, error type included.
+// The process that publishes shares nothing with the one that executes. What
+// the executor decides is the answer codeQ keeps for the task, the whole
+// result with its error type included, and an answered invocation does not
+// run again.
 func TestStackInvocationRoundTrip(t *testing.T) {
 	gateway := stackProvider(t)
 	executor := stackProvider(t, func(c *config.Config) { c.Plugins.Messaging.CodeQ.Topics.Invoke = gateway.invokeTopic })
 	var runs atomic.Int32
+	delivered := make(chan messaging.Delivery, 4)
 	run(t, func(ctx context.Context) error {
-		return executor.ConsumeInvocations(ctx, func(env messaging.Envelope, req api.InvocationRequest) error {
+		return executor.ConsumeInvocations(ctx, func(_ context.Context, d messaging.Delivery, req api.InvocationRequest) (messaging.Outcome, error) {
 			runs.Add(1)
-			return executor.PublishResult(ctx, req.Tenant, api.InvocationResult{
+			delivered <- d
+			return messaging.Outcome{Failed: true, Reason: "it broke", Result: api.InvocationResult{
 				ActivationID: req.ActivationID, RequestID: req.RequestID, Status: "error", DurationMS: 7,
 				Error: &api.InvocationError{Type: "Boom", Message: "it broke"},
-			})
+			}}, nil
 		})
 	})
 
@@ -139,11 +196,18 @@ func TestStackInvocationRoundTrip(t *testing.T) {
 			t.Fatalf("PublishInvocation: %v", err)
 		}
 	}
-	res, err := gateway.WaitForResult(ctx, req.RequestID)
-	if err != nil {
-		t.Fatalf("WaitForResult: %v", err)
+	if d := receive(t, delivered, "the invocation"); d.ID != req.RequestID || d.Tenant != req.Tenant || d.Number != 1 || d.Type != "InvocationRequest" {
+		t.Fatalf("delivery = %+v", d)
 	}
-	if res.ActivationID != req.ActivationID || res.Status != "error" || res.DurationMS != 7 || res.Error == nil || res.Error.Type != "Boom" {
+	status, raw, message := stackResult(t, gateway, req.RequestID)
+	var res api.InvocationResult
+	if err := json.Unmarshal(raw, &res); err != nil {
+		t.Fatalf("the answer %s is not a result: %v", raw, err)
+	}
+	if status != statusFailed || message != "it broke" {
+		t.Fatalf("codeQ keeps the status %q and the error %q, want %s and the reason", status, message, statusFailed)
+	}
+	if res.ActivationID != req.ActivationID || res.RequestID != req.RequestID || res.Status != "error" || res.DurationMS != 7 || res.Error == nil || res.Error.Type != "Boom" {
 		t.Fatalf("result = %+v", res)
 	}
 	if err := gateway.PublishInvocation(ctx, req); err != nil {
@@ -153,11 +217,37 @@ func TestStackInvocationRoundTrip(t *testing.T) {
 	if n := runs.Load(); n != 1 {
 		t.Fatalf("the invocation ran %d times, want 1", n)
 	}
+}
 
-	short, stop := context.WithTimeout(context.Background(), 300*time.Millisecond)
-	defer stop()
-	_, err = gateway.WaitForResult(short, "req_"+uuid.NewString())
-	wantCode(t, err, cserrors.CSCodeQTimeout)
+// A consumer that answers a message completes its task with that answer.
+func TestStackAnswerIsKeptByCodeQ(t *testing.T) {
+	p := stackProvider(t)
+	topic := "cs.test." + uuid.NewString()
+	ids := make(chan string, 4)
+	run(t, func(ctx context.Context) error {
+		return p.ConsumePlatform(ctx, topic, func(_ context.Context, d messaging.Delivery) (messaging.Outcome, error) {
+			ids <- d.ID
+			if string(d.Body) == `"silent"` {
+				return messaging.Outcome{}, nil
+			}
+			return messaging.Outcome{Result: map[string]any{"echo": json.RawMessage(d.Body), "delivery": d.Number}}, nil
+		})
+	})
+	ctx := context.Background()
+	for body, want := range map[string]string{"loud": `{"delivery":1,"echo":"loud"}`, "silent": `{"ok":true}`} {
+		if err := p.PublishPlatform(ctx, topic, stackEnv(t, "SOUS_STACK_TENANT"), "x", body); err != nil {
+			t.Fatalf("PublishPlatform: %v", err)
+		}
+		status, raw, message := stackResult(t, p, receive(t, ids, "the message "+body))
+		var got, wanted any
+		if err := json.Unmarshal(raw, &got); err != nil {
+			t.Fatalf("the answer %s is not JSON: %v", raw, err)
+		}
+		_ = json.Unmarshal([]byte(want), &wanted)
+		if status != statusCompleted || message != "" || fmt.Sprint(got) != fmt.Sprint(wanted) {
+			t.Fatalf("codeQ keeps the status %q, the error %q and the answer %s for %s, want %s", status, message, raw, body, want)
+		}
+	}
 }
 
 // Two tenants use a topic with the same name. codeQ keeps them apart, even
@@ -169,7 +259,10 @@ func TestStackTenantQueuesAreIsolated(t *testing.T) {
 	mine, theirs := make(chan messaging.Envelope, 4), make(chan messaging.Envelope, 4)
 	consume := func(tenant string, into chan<- messaging.Envelope) {
 		run(t, func(ctx context.Context) error {
-			return p.ConsumeTopic(ctx, tenant, topic, func(env messaging.Envelope) error { into <- env; return nil })
+			return p.ConsumeTopic(ctx, tenant, topic, func(_ context.Context, d messaging.Delivery) (messaging.Outcome, error) {
+				into <- d.Envelope
+				return messaging.Outcome{}, nil
+			})
 		})
 	}
 	consume(tenant, mine)
@@ -214,29 +307,42 @@ func TestStackTenantCredentialIsRequiredAndBound(t *testing.T) {
 	wantCode(t, p.Publish(ctx, "orders", "", "x", 1), cserrors.CSCodeQNotConnected)
 }
 
-// A handler that fails gets its message again and does not stop the consumer.
+// A handler that fails, or that asks for another delivery, gets its message
+// again with the next delivery number, and does not stop the consumer.
 func TestStackFailedMessageIsRedelivered(t *testing.T) {
 	p := stackProvider(t)
 	tenant, topic := stackEnv(t, "SOUS_STACK_TENANT"), "retry-"+uuid.NewString()
-	done := make(chan string, 4)
-	var failures atomic.Int32
+	type handled struct {
+		body   string
+		number int
+	}
+	done := make(chan handled, 4)
 	run(t, func(ctx context.Context) error {
-		return p.ConsumeTopic(ctx, tenant, topic, func(env messaging.Envelope) error {
-			if string(env.Body) == `"fails once"` && failures.Add(1) == 1 {
-				return errors.New("not yet")
+		return p.ConsumeTopic(ctx, tenant, topic, func(_ context.Context, d messaging.Delivery) (messaging.Outcome, error) {
+			if d.Number == 1 {
+				switch string(d.Body) {
+				case `"fails once"`:
+					return messaging.Outcome{}, errors.New("not yet")
+				case `"asks again"`:
+					return messaging.Outcome{RetryAfter: time.Second}, nil
+				}
 			}
-			done <- string(env.Body)
-			return nil
+			done <- handled{string(d.Body), d.Number}
+			return messaging.Outcome{}, nil
 		})
 	})
-	for _, body := range []string{"fails once", "works"} {
+	for _, body := range []string{"fails once", "asks again", "works"} {
 		if err := p.Publish(context.Background(), topic, tenant, "x", body); err != nil {
 			t.Fatal(err)
 		}
 	}
-	seen := map[string]bool{receive(t, done, "the first message"): true, receive(t, done, "the second message"): true}
-	if !seen[`"fails once"`] || !seen[`"works"`] {
-		t.Fatalf("handled %v", seen)
+	seen := map[string]int{}
+	for _, what := range []string{"the first message", "the second message", "the third message"} {
+		h := receive(t, done, what)
+		seen[h.body] = h.number
+	}
+	if len(seen) != 3 || seen[`"fails once"`] != 2 || seen[`"asks again"`] != 2 || seen[`"works"`] != 1 {
+		t.Fatalf("handled, by delivery number: %v", seen)
 	}
 }
 
@@ -249,11 +355,11 @@ func TestStackLeaseIsRenewedWhileRunning(t *testing.T) {
 	finished := make(chan struct{}, 4)
 	for range 2 {
 		run(t, func(ctx context.Context) error {
-			return p.ConsumeInvocations(ctx, func(messaging.Envelope, api.InvocationRequest) error {
+			return p.ConsumeInvocations(ctx, func(context.Context, messaging.Delivery, api.InvocationRequest) (messaging.Outcome, error) {
 				deliveries.Add(1)
 				time.Sleep(6 * time.Second)
 				finished <- struct{}{}
-				return nil
+				return messaging.Outcome{}, nil
 			})
 		})
 	}
@@ -280,7 +386,10 @@ func TestStackAbandonedLeaseIsTakenOver(t *testing.T) {
 	}
 	taken := make(chan string, 1)
 	run(t, func(ctx context.Context) error {
-		return p.ConsumeInvocations(ctx, func(_ messaging.Envelope, r api.InvocationRequest) error { taken <- r.RequestID; return nil })
+		return p.ConsumeInvocations(ctx, func(_ context.Context, _ messaging.Delivery, r api.InvocationRequest) (messaging.Outcome, error) {
+			taken <- r.RequestID
+			return messaging.Outcome{}, nil
+		})
 	})
 	if id := receive(t, taken, "the takeover"); id != req.RequestID {
 		t.Fatalf("took over %s, want %s", id, req.RequestID)
@@ -307,5 +416,104 @@ func TestStackAttemptsPerDelivery(t *testing.T) {
 	}
 	if got, ok, err := p.client.claim(ctx, platform, p.invokeTopic, p.lease, time.Second); ok || err != nil {
 		t.Fatalf("the task was delivered once more: %+v err=%v", got, err)
+	}
+}
+
+// scheduled reports whether the installation has a schedule of this name that
+// produces messages for this provider.
+func scheduled(t *testing.T, p *Provider, name string) (messaging.Schedule, bool) {
+	t.Helper()
+	list, err := p.ListSchedules(context.Background())
+	if err != nil {
+		t.Fatalf("ListSchedules: %v", err)
+	}
+	for _, s := range list {
+		if s.Name == name {
+			return s, true
+		}
+	}
+	return messaging.Schedule{}, false
+}
+
+// codeQ itself produces the messages of a schedule: one per slot, in the
+// envelope every platform consumer reads, until the schedule is deleted.
+func TestStackScheduleTicks(t *testing.T) {
+	p := stackProvider(t)
+	ctx := context.Background()
+	tenant := stackEnv(t, "SOUS_STACK_TENANT")
+	schedule := messaging.Schedule{
+		Name: "tick-" + uuid.NewString(), Rule: "@every 1s", Tenant: tenant,
+		Body: map[string]any{"namespace": "default", "name": "every-second"},
+	}
+	t.Cleanup(func() { _ = p.DeleteSchedule(context.Background(), schedule.Name) })
+	// Putting a schedule as it already is changes nothing.
+	for range 2 {
+		if err := p.PutSchedule(ctx, schedule); err != nil {
+			t.Fatalf("PutSchedule: %v", err)
+		}
+	}
+	if listed, ok := scheduled(t, p, schedule.Name); !ok || listed.Rule != "@every 1s" || listed.Paused {
+		t.Fatalf("the schedule is listed as %+v (found %v)", listed, ok)
+	}
+
+	ticks := make(chan messaging.Delivery, 64)
+	run(t, func(ctx context.Context) error {
+		return p.ConsumeSchedules(ctx, func(_ context.Context, d messaging.Delivery) (messaging.Outcome, error) {
+			ticks <- d
+			return messaging.Outcome{Result: map[string]any{"ticked": true}}, nil
+		})
+	})
+	first, second := receive(t, ticks, "the first tick"), receive(t, ticks, "the second tick")
+	for _, tick := range []messaging.Delivery{first, second} {
+		if tick.Schema != messaging.EnvelopeSchema || tick.Tenant != tenant || tick.Type != "ScheduleTick" || tick.Number != 1 ||
+			string(tick.Body) != `{"name":"every-second","namespace":"default"}` {
+			t.Fatalf("tick = %+v with the body %s", tick, tick.Body)
+		}
+	}
+	if first.ID == "" || first.ID == second.ID {
+		t.Fatalf("two slots gave the messages %q and %q, want one of its own for each", first.ID, second.ID)
+	}
+
+	if err := p.DeleteSchedule(ctx, schedule.Name); err != nil {
+		t.Fatalf("DeleteSchedule: %v", err)
+	}
+	if listed, ok := scheduled(t, p, schedule.Name); ok {
+		t.Fatalf("the deleted schedule is still listed: %+v", listed)
+	}
+	// One that does not exist is no error.
+	if err := p.DeleteSchedule(ctx, schedule.Name); err != nil {
+		t.Fatalf("deleting the schedule again: %v", err)
+	}
+	// The slots that were due before the delete may still arrive. No new one
+	// does.
+	time.Sleep(2 * time.Second)
+	for len(ticks) > 0 {
+		<-ticks
+	}
+	time.Sleep(3 * time.Second)
+	if n := len(ticks); n != 0 {
+		t.Fatalf("%d messages were produced for a deleted schedule", n)
+	}
+}
+
+// A rule that codeQ cannot read is the caller's mistake, and nothing is kept
+// of the schedule.
+func TestStackScheduleWithAnInvalidRuleIsRefused(t *testing.T) {
+	p := stackProvider(t)
+	ctx := context.Background()
+	tenant := stackEnv(t, "SOUS_STACK_TENANT")
+	for what, schedule := range map[string]messaging.Schedule{
+		"a rule that is none":    {Name: "bad-" + uuid.NewString(), Rule: "every now and then", Tenant: tenant, Body: 1},
+		"a rule with six fields": {Name: "bad-" + uuid.NewString(), Rule: "* * * * * *", Tenant: tenant, Body: 1},
+	} {
+		t.Cleanup(func() { _ = p.DeleteSchedule(context.Background(), schedule.Name) })
+		err := p.PutSchedule(ctx, schedule)
+		wantCode(t, err, cserrors.CSValidationFailed)
+		if !strings.Contains(err.Error(), "invalid cron") {
+			t.Fatalf("%s: the error does not carry what codeQ said: %v", what, err)
+		}
+		if listed, ok := scheduled(t, p, schedule.Name); ok {
+			t.Fatalf("%s: the refused schedule is listed: %+v", what, listed)
+		}
 	}
 }

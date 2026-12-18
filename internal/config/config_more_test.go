@@ -168,3 +168,40 @@ func TestLoadErrors(t *testing.T) {
 		t.Fatal("expected yaml unmarshal error")
 	}
 }
+
+// What tells the roles of the server how to work together is checked when
+// the configuration is loaded.
+func TestInvokerSettingsAreChecked(t *testing.T) {
+	for name, tc := range map[string]struct {
+		change func(*Config)
+		want   string
+	}{
+		"more attempts than the queue delivers": {func(c *Config) { c.CSInvokerPool.Retry.MaxAttempts = MaxRetryAttempts + 1 }, "cs_invoker_pool.retry.max_attempts"},
+		"a negative number of attempts":         {func(c *Config) { c.CSInvokerPool.Retry.MaxAttempts = -1 }, "cs_invoker_pool.retry.max_attempts"},
+		"an invoker address without a scheme":   {func(c *Config) { c.CSInvokerPool.URL = "cs-invoker-pool:8082" }, "cs_invoker_pool.url"},
+		"an invoker address that is not HTTP":   {func(c *Config) { c.CSInvokerPool.URL = "grpc://cs-invoker-pool:8082" }, "cs_invoker_pool.url"},
+	} {
+		cfg := validConfigForTests()
+		tc.change(&cfg)
+		if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: Validate() = %v, want an error about %s", name, err, tc.want)
+		}
+	}
+	cfg := validConfigForTests()
+	cfg.CSInvokerPool.Retry.MaxAttempts = MaxRetryAttempts
+	cfg.CSInvokerPool.URL = " http://cs-invoker-pool:8082 "
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("a valid invoker configuration was refused: %v", err)
+	}
+}
+
+// The scheduler is gone. A file written for it still loads, and what it says
+// there has no effect.
+func TestSettingsOfTheFormerSchedulerAreIgnored(t *testing.T) {
+	cfg := validConfigForTests()
+	cfg.CSScheduler.TickMS = -5
+	cfg.CSScheduler.LeaderElection.Enabled = true
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("Validate() = %v", err)
+	}
+}

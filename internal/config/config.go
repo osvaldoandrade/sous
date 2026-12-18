@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -86,6 +87,8 @@ type Config struct {
 				Topics         struct {
 					Invoke    string `yaml:"invoke"`
 					DLQInvoke string `yaml:"dlq_invoke"`
+					// Schedule is where codeQ puts the ticks of schedules.
+					Schedule string `yaml:"schedule"`
 				} `yaml:"topics"`
 			} `yaml:"codeq"`
 		} `yaml:"messaging"`
@@ -175,6 +178,10 @@ type Config struct {
 		HTTP struct {
 			Addr string `yaml:"addr"`
 		} `yaml:"http"`
+		// URL is where the processes without the invoker role reach the
+		// ones that have it: http://host:port of their http.addr, or of what
+		// balances several of them.
+		URL     string `yaml:"url"`
 		Workers struct {
 			Threads     int `yaml:"threads"`
 			MaxInflight int `yaml:"max_inflight"`
@@ -201,6 +208,9 @@ type Config struct {
 		} `yaml:"retry"`
 	} `yaml:"cs_invoker_pool"`
 
+	// CSScheduler is ignored. Schedules are produced by codeQ, and Sous has
+	// no scheduler of its own any more; the block is still read so that
+	// older files load.
 	CSScheduler struct {
 		TickMS         int `yaml:"tick_ms"`
 		MaxCatchupTick int `yaml:"max_catchup_ticks"`
@@ -335,6 +345,9 @@ func syncPluginConfig(cfg *Config) {
 	if codeq.Topics.Invoke == "" {
 		codeq.Topics.Invoke = "cs.invoke"
 	}
+	if codeq.Topics.Schedule == "" {
+		codeq.Topics.Schedule = "cs.schedule"
+	}
 	if codeq.Topics.DLQInvoke == "" {
 		codeq.Topics.DLQInvoke = "cs.dlq.invoke"
 	}
@@ -445,5 +458,18 @@ func (c Config) Validate() error {
 	if c.CSControl.Limits.ActTTLSeconds <= 0 {
 		return fmt.Errorf("cs_control.limits.activation_ttl_seconds must be > 0")
 	}
+	// Every attempt but the last uses up a delivery of its message, and the
+	// queue dead-letters a message that was delivered too often.
+	if attempts := c.CSInvokerPool.Retry.MaxAttempts; attempts < 0 || attempts > MaxRetryAttempts {
+		return fmt.Errorf("cs_invoker_pool.retry.max_attempts must be between 0 and %d (got %d)", MaxRetryAttempts, attempts)
+	}
+	if raw := strings.TrimSpace(c.CSInvokerPool.URL); raw != "" {
+		if u, err := url.Parse(raw); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return fmt.Errorf("cs_invoker_pool.url must be an http or https URL (got %q)", raw)
+		}
+	}
 	return nil
 }
+
+// MaxRetryAttempts is how often, at most, work that nobody waits for runs.
+const MaxRetryAttempts = 10

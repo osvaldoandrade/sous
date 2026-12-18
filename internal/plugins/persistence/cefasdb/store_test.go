@@ -12,7 +12,6 @@ import (
 	"github.com/osvaldoandrade/sous/internal/api"
 	"github.com/osvaldoandrade/sous/internal/config"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
-	"github.com/osvaldoandrade/sous/internal/plugins/persistence"
 	"github.com/osvaldoandrade/sous/internal/testutil/cefastest"
 )
 
@@ -96,9 +95,40 @@ func TestLostAnswersAreResolved(t *testing.T) {
 			got, err := s.Idempotency().Reserve(ctx, tenant, "act", "body", time.Hour)
 			return wantTrue(got.Created, err)
 		},
-		"save an output": func(s *Store, tenant string) error {
-			out := persistence.InvocationOutput{Tenant: tenant, Recorded: true, Logs: []string{"x"}, Result: api.InvocationResult{ActivationID: "existing", RequestID: "r"}}
-			return s.SaveInvocationOutput(ctx, out, time.Hour)
+		"record an activation": func(s *Store, tenant string) error {
+			if err := s.RecordActivation(ctx, finished(tenant, "a2"), []string{"x"}, time.Hour); err != nil {
+				return err
+			}
+			terminal, _, err := s.IsActivationTerminal(ctx, tenant, "a2")
+			if err == nil && !terminal {
+				return errors.New("the recorded activation is not finished")
+			}
+			return err
+		},
+		"save the log of an activation": func(s *Store, tenant string) error {
+			if err := s.SaveActivationLogs(ctx, tenant, "existing", []string{"x"}, time.Hour); err != nil {
+				return err
+			}
+			page, err := s.ListLogs(ctx, tenant, "existing", 0, 10)
+			if err == nil && len(page.Lines) != 1 {
+				return fmt.Errorf("the log has %d lines, want 1", len(page.Lines))
+			}
+			return err
+		},
+		"begin a schedule run": func(s *Store, tenant string) error {
+			return wantTrue(s.BeginScheduleRun(ctx, tenant, "default", "s", "me", time.Minute))
+		},
+		"end a schedule run": func(s *Store, tenant string) error {
+			if err := s.EndScheduleRun(ctx, tenant, "default", "running", "other"); err != nil {
+				return err
+			}
+			return wantTrue(s.BeginScheduleRun(ctx, tenant, "default", "running", "me", time.Minute))
+		},
+		"delete a schedule": func(s *Store, tenant string) error {
+			if err := s.DeleteSchedule(ctx, tenant, "default", "running"); err != nil {
+				return err
+			}
+			return wantTrue(s.BeginScheduleRun(ctx, tenant, "default", "running", "me", time.Minute))
 		},
 		"delete a key": func(s *Store, tenant string) error { return s.KVDel(ctx, tenant, "k") },
 	} {
@@ -107,6 +137,7 @@ func TestLostAnswersAreResolved(t *testing.T) {
 			s, tenant := openStore(t, server.Config()), newTenant()
 			check(t, s.CreateFunction(ctx, api.FunctionRecord{Tenant: tenant, Namespace: "default", Name: "existing"}))
 			check(t, wantTrue(s.StartActivation(ctx, running(tenant, "existing"), time.Hour)))
+			check(t, wantTrue(s.BeginScheduleRun(ctx, tenant, "default", "running", "other", time.Minute)))
 			// Every other write loses its answer.
 			var writes atomic.Int64
 			server.Inject(func(method string) cefastest.Fault {
@@ -140,6 +171,12 @@ func TestRefusalAfterAnUnansweredAttempt(t *testing.T) {
 	if held := must(s.AcquireLease(ctx, "l", "me", time.Minute)); held || !first.Load() {
 		t.Fatalf("held = %v, an attempt went unanswered = %v", held, first.Load())
 	}
+	// The same holds for the mark of a schedule that another tick runs.
+	check(t, wantTrue(s.BeginScheduleRun(ctx, "acme", "default", "s", "other", time.Minute)))
+	first.Store(false)
+	if began := must(s.BeginScheduleRun(ctx, "acme", "default", "s", "me", time.Minute)); began || !first.Load() {
+		t.Fatalf("began = %v, an attempt went unanswered = %v", began, first.Load())
+	}
 }
 
 // Only a condition that does not hold means "somebody else was first".
@@ -151,6 +188,52 @@ func TestMisroutedWriteIsAnError(t *testing.T) {
 	server.Inject(func(string) cefastest.Fault { return cefastest.Misroute })
 	if started, err := s.StartActivation(ctx, running("acme", "a1"), time.Hour); started || codeOf(err) != cserrors.CSStorageWriteFailed {
 		t.Fatalf("started = %v, err = %v", started, err)
+	}
+	// A tick must not take it for another tick that runs its schedule.
+	if began, err := s.BeginScheduleRun(ctx, "acme", "default", "s", "me", time.Minute); began || codeOf(err) != cserrors.CSStorageWriteFailed {
+		t.Fatalf("began = %v, err = %v", began, err)
+	}
+}
+
+// What an invocation leaves behind when it is over fits one message of
+// CefasDB at the default limits, so it appears at once or not at all.
+func TestActivationOutputIsOneWrite(t *testing.T) {
+	ctx := context.Background()
+	server := cefastest.Start(t)
+	s := openStore(t, server.Config())
+	check(t, s.Ping(ctx))
+	writes := func() (batches, puts int) { return server.Calls("BatchWriteItem"), server.Calls("PutItem") }
+	lines := []string{strings.Repeat("x", s.limits.MaxLogBytes/2), strings.Repeat("y", s.limits.MaxLogBytes/2)}
+	rec := finished("acme", "a1")
+	rec.Result = &api.FunctionResponse{StatusCode: 200, Body: strings.Repeat("\x01", s.limits.MaxResultBytes)}
+
+	batches, puts := writes()
+	check(t, s.RecordActivation(ctx, rec, lines, time.Hour))
+	if b, p := writes(); b-batches != 1 || p != puts {
+		t.Fatalf("recording an activation took %d batches and %d single writes, want one batch", b-batches, p-puts)
+	}
+	batches, puts = writes()
+	check(t, s.SaveActivationLogs(ctx, "acme", "a2", lines, time.Hour))
+	if b, p := writes(); b-batches != 1 || p != puts {
+		t.Fatalf("saving a log took %d batches and %d single writes, want one batch", b-batches, p-puts)
+	}
+
+	// A write that CefasDB never took leaves no trace of the activation.
+	server.Inject(func(method string) cefastest.Fault {
+		if method == "BatchWriteItem" {
+			return cefastest.Refuse
+		}
+		return cefastest.None
+	})
+	rec.ActivationID = "a3"
+	if err := s.RecordActivation(ctx, rec, lines, time.Hour); codeOf(err) != cserrors.CSStorageUnavailable {
+		t.Fatalf("recording during an outage: err = %v", err)
+	}
+	server.Inject(nil)
+	_, err := s.GetActivation(ctx, "acme", "a3")
+	wantNotFound(t, err)
+	if page := must(s.ListLogs(ctx, "acme", "a3", 0, 10)); len(page.Lines) != 0 {
+		t.Fatalf("an activation that was not recorded has %d log lines", len(page.Lines))
 	}
 }
 
@@ -248,6 +331,9 @@ func TestOutagesAreRetriedAndThenReported(t *testing.T) {
 	for what, err := range map[string]error{
 		"read": errorOf(s.KVGet(ctx, "acme", "k")), "write": s.KVSet(ctx, "acme", "k", "v", 0),
 		"list": errorOf(s.ListAllSchedules(ctx)), "delete": s.KVDel(ctx, "acme", "k"), "ping": s.Ping(ctx),
+		"record an activation": s.RecordActivation(ctx, finished("acme", "a1"), []string{"x"}, time.Hour),
+		"read a schedule":      errorOf(s.GetSchedule(ctx, "acme", "default", "s")),
+		"begin a schedule run": errorOf(s.BeginScheduleRun(ctx, "acme", "default", "s", "me", time.Minute)),
 	} {
 		if codeOf(err) != cserrors.CSStorageUnavailable {
 			t.Errorf("%s during an outage: err = %v", what, err)

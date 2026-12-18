@@ -19,7 +19,7 @@ type Envelope = messaging.Envelope
 // subscription. It reads only the tenant's own queues. A handler that returns
 // nil completes the message; an error returns it to the queue.
 type SubscriptionConsumer interface {
-	ConsumeTopic(ctx context.Context, tenant, topic string, handler func(Envelope) error) error
+	ConsumeTopic(ctx context.Context, tenant, topic string, handler messaging.Handler) error
 }
 
 // Filter parses the minimal subscription expression grammar:
@@ -167,10 +167,9 @@ func jsonLookup(raw json.RawMessage, path []string) string {
 	}
 }
 
-// SubscriptionHandler is invoked once per matching message. Implementations
-// publish an InvocationRequest to the invoke pipeline. Returning an error
-// puts the message back on the queue for another attempt.
-type SubscriptionHandler func(ctx context.Context, env Envelope) error
+// SubscriptionHandler handles one message of a subscription and decides what
+// becomes of it: its answer, a failure, or another delivery later.
+type SubscriptionHandler = messaging.Handler
 
 // RunSubscription dispatches the matching messages of a tenant's topic to
 // handler, with up to concurrency messages in flight, until ctx ends. Every
@@ -204,11 +203,13 @@ func RunSubscription(
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			errs <- consumer.ConsumeTopic(ctx, tenant, topic, func(env Envelope) error {
-				if !filter.Matches(env) {
-					return nil
+			errs <- consumer.ConsumeTopic(ctx, tenant, topic, func(ctx context.Context, d messaging.Delivery) (messaging.Outcome, error) {
+				if !filter.Matches(d.Envelope) {
+					// The message is not for this subscription. It is answered,
+					// so that it does not come back.
+					return messaging.Outcome{Result: map[string]any{"skipped": "filter"}}, nil
 				}
-				return handler(ctx, env)
+				return handler(ctx, d)
 			})
 			// One consumer that cannot go on ends the subscription, which
 			// the caller restarts as a whole.

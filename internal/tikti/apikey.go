@@ -64,6 +64,17 @@ type APIKey struct {
 	request *tokenRequest
 }
 
+// NewAPIKey returns the token source of one API key that does not change
+// while the process runs.
+func NewAPIKey(tokenURL, credential string) *APIKey {
+	return &APIKey{
+		TokenURL:   tokenURL,
+		Client:     NewHTTPClient(2),
+		Now:        time.Now,
+		Credential: func(context.Context) (string, error) { return credential, nil },
+	}
+}
+
 type tokenRequest struct {
 	done  chan struct{}
 	token string
@@ -194,21 +205,34 @@ func Exchange(ctx context.Context, client *http.Client, tokenURL, credential str
 // The signature is not checked again: the service the token is for does that
 // on every call.
 func TokenTenant(token string) (string, error) {
+	tenant, _, err := TokenIdentity(token)
+	return tenant, err
+}
+
+// TokenIdentity reads the tenant and the audience of a token that came
+// straight from Tikti, without checking its signature.
+func TokenIdentity(token string) (tenant, audience string, err error) {
 	parts := strings.Split(token, ".")
 	if len(parts) != 3 {
-		return "", cserrors.New(cserrors.CSIdentityUnavailable, "Tikti issued a malformed access token")
+		return "", "", cserrors.New(cserrors.CSIdentityUnavailable, "Tikti issued a malformed access token")
 	}
 	raw, err := base64.RawURLEncoding.DecodeString(parts[1])
 	if err != nil {
-		return "", cserrors.Wrap(cserrors.CSIdentityUnavailable, "decode the access token issued by Tikti", err)
+		return "", "", cserrors.Wrap(cserrors.CSIdentityUnavailable, "decode the access token issued by Tikti", err)
 	}
 	var claims struct {
-		Tenant string `json:"tid"`
+		Tenant   string          `json:"tid"`
+		Audience json.RawMessage `json:"aud"`
 	}
 	if err := json.Unmarshal(raw, &claims); err != nil {
-		return "", cserrors.Wrap(cserrors.CSIdentityUnavailable, "decode the access token issued by Tikti", err)
+		return "", "", cserrors.Wrap(cserrors.CSIdentityUnavailable, "decode the access token issued by Tikti", err)
 	}
-	return claims.Tenant, nil
+	// RFC 7519 allows one audience or a list of them.
+	var many []string
+	if json.Unmarshal(claims.Audience, &audience) != nil && json.Unmarshal(claims.Audience, &many) == nil && len(many) > 0 {
+		audience = many[0]
+	}
+	return claims.Tenant, audience, nil
 }
 
 // ReadCredential returns the API key a configuration section names, given

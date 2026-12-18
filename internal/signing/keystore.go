@@ -2,8 +2,8 @@ package signing
 
 // LoadActiveTenantKey is the shared persistence-aware loader for the
 // tenant's active Ed25519 public-key record. It lives here (rather
-// than in cs-control's main package) so cmd/cs-control and
-// cmd/cs-invoker-pool can both call it without cross-importing each
+// than in cs-control's main package) so internal/roles/control and
+// internal/roles/invoker can both call it without cross-importing each
 // other's main package.
 
 import (

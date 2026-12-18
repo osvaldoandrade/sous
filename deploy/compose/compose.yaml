@@ -1,6 +1,6 @@
 # Sous with the real services it runs on, as containers: Tikti (identity) and
 # its Redis, CefasDB (database) and codeQ (queue), built from the releases
-# pinned in hack/stack/versions.env, and the Sous services built from this
+# pinned in hack/stack/versions.env, and the Sous server built from this
 # checkout. It is a development stack: one node of each, secrets generated on
 # the first start, ports open on the loopback interface only.
 #
@@ -26,14 +26,6 @@ x-setup: &setup
     SOUS_STACK_TIKTI_PORT: ${SOUS_STACK_TIKTI_PORT:-18081}
   volumes:
     - stack:/stack
-
-x-sous: &sous
-  command: ["--config", "/stack/sous.yaml"]
-  volumes:
-    - stack:/stack:ro
-  depends_on:
-    setup:
-      condition: service_completed_successfully
 
 services:
   redis:
@@ -124,41 +116,23 @@ services:
       codeq:
         condition: service_started
 
-  cs-control:
-    <<: *sous
+  # The whole server in one process: control plane, HTTP gateway and invoker.
+  # An installation that keeps the functions apart from its APIs starts one
+  # container with `--roles invoker` and another with `--roles control,gateway`
+  # and cs_invoker_pool.url pointing at the first.
+  sous:
     build:
       context: ../..
       dockerfile: deploy/codecloud-local.Dockerfile
-      args:
-        SOUS_COMPONENT: cs-control
+    command: ["--config", "/stack/sous.yaml"]
+    volumes:
+      - stack:/stack:ro
     ports:
       - 127.0.0.1:${SOUS_CONTROL_PORT:-8080}:8080
-
-  cs-http-gateway:
-    <<: *sous
-    build:
-      context: ../..
-      dockerfile: deploy/codecloud-local.Dockerfile
-      args:
-        SOUS_COMPONENT: cs-http-gateway
-    ports:
       - 127.0.0.1:${SOUS_GATEWAY_PORT:-8081}:8081
-
-  cs-invoker-pool:
-    <<: *sous
-    build:
-      context: ../..
-      dockerfile: deploy/codecloud-local.Dockerfile
-      args:
-        SOUS_COMPONENT: cs-invoker-pool
-
-  cs-scheduler:
-    <<: *sous
-    build:
-      context: ../..
-      dockerfile: deploy/codecloud-local.Dockerfile
-      args:
-        SOUS_COMPONENT: cs-scheduler
+    depends_on:
+      setup:
+        condition: service_completed_successfully
 
 volumes:
   stack:

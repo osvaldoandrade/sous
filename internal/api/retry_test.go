@@ -91,12 +91,13 @@ func TestValidate(t *testing.T) {
 }
 
 func TestIsRetryableTrigger(t *testing.T) {
-	for _, tt := range []string{"schedule", "subscription", "cadence"} {
+	for _, tt := range []string{"schedule", "subscription", "api"} {
 		if !IsRetryableTrigger(tt) {
 			t.Fatalf("%q should be retryable", tt)
 		}
 	}
-	for _, tt := range []string{"http", "api", "", "unknown"} {
+	// Cadence repeats its activities itself.
+	for _, tt := range []string{"http", "cadence", "", "unknown"} {
 		if IsRetryableTrigger(tt) {
 			t.Fatalf("%q must not be retryable", tt)
 		}
@@ -121,7 +122,8 @@ func TestShouldRetry(t *testing.T) {
 		{"empty code never retries", "schedule", "", 1, false},
 		{"unknown code never retries", "schedule", "CS_SOMETHING_ELSE", 1, false},
 		{"subscription retries", "subscription", "CS_RATE_LIMITED", 1, true},
-		{"cadence retries", "cadence", "CS_RUNTIME_DEPENDENCY_ERROR", 2, true},
+		{"queued api call retries", "api", "CS_RUNTIME_DEPENDENCY_ERROR", 2, true},
+		{"cadence repeats by its own policy", "cadence", "CS_RUNTIME_DEPENDENCY_ERROR", 2, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

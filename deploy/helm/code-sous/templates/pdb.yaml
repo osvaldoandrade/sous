@@ -1,4 +1,6 @@
-{{- range $name := list "cs-control" "cs-http-gateway" "cs-invoker-pool" "cs-scheduler" "cs-cadence-poller" }}
+{{- $replicas := dict "cs-control" .Values.replicas.control "cs-http-gateway" .Values.replicas.httpGateway "cs-invoker-pool" .Values.replicas.invokerPool "cs-cadence-poller" .Values.replicas.cadencePoller }}
+{{- range $name, $count := $replicas }}
+{{- if gt (int $count) 0 }}
 ---
 apiVersion: policy/v1
 kind: PodDisruptionBudget
@@ -10,4 +12,5 @@ spec:
   selector:
     matchLabels:
       app: {{ $name }}
+{{- end }}
 {{- end }}

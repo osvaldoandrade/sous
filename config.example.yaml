@@ -38,17 +38,21 @@ plugins:
       base_url: http://127.0.0.1:18082
       # A Tikti API key (client_credentials) of the tenant reserved for this
       # installation's own queues. Nobody else may belong to that tenant: its
-      # members could enqueue invocations for every tenant. `credential` or
-      # the variable CS_CODEQ_CREDENTIAL set it directly.
+      # members could enqueue invocations for every tenant. The key needs the
+      # scope codeq:admin besides the worker scopes, because the schedules of
+      # all tenants are kept on those queues. A token of this key is also how
+      # the processes of the installation recognize each other. `credential`
+      # or the variable CS_CODEQ_CREDENTIAL set it directly.
       credential_file: .stack/run/codeq-sous-platform.credential
       # Functions use their own tenant's queues with the tenant's own API key,
       # read from the tenant secret "codeq/credential" (see plugins.secrets).
       #
       # token_url defaults to <plugins.authn.tikti.issuer_url>/v1/oauth2/token
-      # and topics to cs.invoke and cs.dlq.invoke.
+      # and topics to cs.invoke (invocations nobody waits for), cs.schedule
+      # (ticks of schedules) and cs.dlq.invoke (work that failed for good).
   audit:
     # E6.03: control-plane audit log stream. Sink drivers:
-    #   stdout  - one JSON line per event on cs-control stdout (default).
+    #   stdout  - one JSON line per event on the server's stdout (default).
     #   codeq   - publish to <topic_prefix>.<tenant>, on the installation's
     #             own queues.
     #   webhook - HMAC-signed POST to webhook_url.
@@ -101,11 +105,10 @@ cs_control:
     draft_ttl_seconds: 86400
     activation_ttl_seconds: 604800
   subscriptions:
-    # E4.02 codeQ subscription trigger. cs-control starts an in-process
-    # consumer per enabled SubscriptionBinding and reconciles the set on
-    # this interval. worker_pool_default seeds max_concurrency for new
-    # unordered bindings; ordered bindings always run with a single
-    # goroutine. See docs/07-codeq-protocol.md.
+    # E4.02 codeQ subscription trigger. The invoker role runs a consumer per
+    # enabled SubscriptionBinding and reconciles the set on this interval.
+    # worker_pool_default seeds max_concurrency for new unordered bindings;
+    # ordered bindings always run with a single goroutine.
     worker_pool_default: 4
     refresh_seconds: 10
   publish:
@@ -136,6 +139,10 @@ cs_http_gateway:
 cs_invoker_pool:
   http:
     addr: :8082
+  # Where the processes without the invoker role reach the ones that have it,
+  # for example http://cs-invoker-pool:8082. Not needed when every role runs
+  # in one process, which is the default of cs-server.
+  # url: ""
   workers:
     # E1.04: max_inflight is the global concurrency cap inside one replica.
     # The per-tenant cap is fixed at internal/limits.DefaultTenantMaxInflight
@@ -150,21 +157,27 @@ cs_invoker_pool:
     max_result_bytes: 262144
     max_error_bytes: 65536
     max_log_bytes: 1048576
-  # E4.03: trigger-level retry & DLQ defaults applied to async invocations
-  # (schedule, subscription, cadence). HTTP is excluded — the client owns
-  # retry for synchronous triggers. See docs/02-requirements.md
-  # "Retry & DLQ" and docs/07-codeq-protocol.md for the envelope shape.
+  # Retries of the work nobody waits for: API calls in async mode, ticks of
+  # schedules and messages of subscriptions. A failed attempt returns the
+  # message to codeQ, which delivers it again after the wait; every attempt
+  # is an activation of its own, listed under the first. Work that fails for
+  # good answers its message as failed and leaves a copy on the dead-letter
+  # topic. A caller that waits (HTTP, a synchronous API call) is never
+  # retried here. See the wiki page Managing-Functions-Retries.
   retry:
-    max_attempts: 1          # 1 disables retry; matches pre-E4.03 behaviour
+    max_attempts: 1          # 1 disables retry; at most 10
     base_ms: 500
     max_ms: 30000
     jitter_pct: 20
+    # A failure is named by the error type the runtime reported ("Timeout",
+    # "Exception", ...) or by the code of its status (CS_RUNTIME_TIMEOUT,
+    # CS_RUNTIME_EXCEPTION).
     retryable_errors:
       - CS_RUNTIME_TIMEOUT
       - CS_RUNTIME_DEPENDENCY_ERROR
       - CS_RATE_LIMITED
       - Timeout
-    dlq_topic: ""            # empty = use platform-default cs.dlq.invoke
+    dlq_topic: ""            # empty = plugins.messaging.codeq.topics.dlq_invoke
 
 # E7.02: activation sampling lives on each trigger record, not in this
 # YAML. The example below shows the shape cs-control accepts when
@@ -182,13 +195,6 @@ cs_invoker_pool:
 #     tail_on_error: true   # required (with tail_on_slow_ms) when mode == tail
 #     tail_on_slow_ms: 250
 #     probability: 0.05     # required when mode == probabilistic
-
-cs_scheduler:
-  tick_ms: 1000
-  max_catchup_ticks: 60
-  leader_election:
-    enabled: true
-    lease_name: cs-scheduler
 
 cs_cadence_poller:
   cadence:

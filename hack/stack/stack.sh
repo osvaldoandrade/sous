@@ -77,6 +77,9 @@ SCOPES="$SCOPES,cs:cadence:worker:create,cs:cadence:worker:delete,cs:tenant:sign
 SOUS_SCOPES="[\"${SCOPES//,/\",\"}\"]"
 SOUS_GRANTS='["client_credentials","token_exchange"]'
 CODEQ_SCOPES='["codeq:claim","codeq:heartbeat","codeq:nack","codeq:abandon","codeq:result"]'
+# Sous also keeps the schedules of its tenants on its own queues, which codeQ
+# leaves to administrators of the tenant that owns them.
+CODEQ_PLATFORM_SCOPES='["codeq:claim","codeq:heartbeat","codeq:nack","codeq:abandon","codeq:result","codeq:admin"]'
 # What Sous does in CefasDB: create its tables and work on them, no others.
 CEFASDB_SCOPES='["cefas:table:create","cefas:table:describe"'
 for table in sous_registry sous_activations sous_kv; do
@@ -258,7 +261,7 @@ start_cefasdb() {
 # their keys for codeQ and, for the first, the key that logs the CLI in.
 identities() {
   api_key "$PLATFORM_TENANT" platform@example.com "$CEFASDB_AUDIENCE" "$CEFASDB_SCOPES" cefasdb.credential
-  api_key "$PLATFORM_TENANT" platform@example.com "$CODEQ_AUDIENCE" "$CODEQ_SCOPES" "codeq-$PLATFORM_TENANT.credential"
+  api_key "$PLATFORM_TENANT" platform@example.com "$CODEQ_AUDIENCE" "$CODEQ_PLATFORM_SCOPES" "codeq-$PLATFORM_TENANT.credential"
   api_key "$TENANT" "$EMAIL" "$CODEQ_AUDIENCE" "$CODEQ_SCOPES" "codeq-$TENANT.credential"
   api_key "$OTHER_TENANT" other@example.com "$CODEQ_AUDIENCE" "$CODEQ_SCOPES" "codeq-$OTHER_TENANT.credential"
   api_key "$TENANT" "$EMAIL" "$AUDIENCE" "$SOUS_SCOPES" "sous-$TENANT.credential" "$SOUS_GRANTS"

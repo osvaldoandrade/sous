@@ -48,7 +48,7 @@ func New(seed map[string]string) *Provider {
 // Set inserts (or replaces) a literal secret value at path, which must be
 // tenant-qualified ("<tenant>/<path>") to be readable. Test-only —
 // production callers configure the driver through YAML. It is exported so
-// the invoker integration test in cmd/cs-invoker-pool can stage fixtures
+// the invoker integration test in internal/roles/invoker can stage fixtures
 // without poking at unexported fields.
 func (p *Provider) Set(path, value string) {
 	p.mu.Lock()

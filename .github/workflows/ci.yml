@@ -39,11 +39,7 @@ jobs:
         run: make lint
       - name: Build
         run: |
-          go build ./cmd/cs-control
-          go build ./cmd/cs-http-gateway
-          go build ./cmd/cs-invoker-pool
-          go build ./cmd/cs-scheduler
-          go build ./cmd/cs-cadence-poller
+          go build ./cmd/cs-server
           go build ./cmd/cs-cli
 
   # The tests that run against the real Tikti and codeQ, built from the
@@ -64,6 +60,10 @@ jobs:
         run: make stack-up
       - name: Test against the stack
         run: make test-stack
+      # A measurement, printed for the record. SOUS_BENCH_MAX_P95_MS would
+      # turn it into a gate.
+      - name: Latency of a synchronous invocation
+        run: make bench-sync
       - name: Service logs
         if: failure()
         run: tail -n 100 .stack/run/*.log

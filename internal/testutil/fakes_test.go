@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/osvaldoandrade/sous/internal/api"
+	"github.com/osvaldoandrade/sous/internal/plugins/messaging"
+	"github.com/osvaldoandrade/sous/internal/plugins/persistence"
 )
 
 var contextType = reflect.TypeOf((*context.Context)(nil)).Elem()
@@ -42,8 +44,21 @@ func TestFakePersistence_DefaultBehavior(t *testing.T) {
 	if _, err := f.GetActivation(ctx, "t", "act"); err == nil {
 		t.Fatal("GetActivation should return not implemented by default")
 	}
-	if _, err := f.GetResultByRequestID(ctx, "t", "req"); err == nil {
-		t.Fatal("GetResultByRequestID should return not implemented by default")
+	// A schedule that was never stored is missing, and nothing else runs it.
+	if _, err := f.GetSchedule(ctx, "t", "n", "s"); !errors.Is(err, persistence.ErrNotFound) {
+		t.Fatalf("GetSchedule default returned %v, want persistence.ErrNotFound", err)
+	}
+	if began, err := f.BeginScheduleRun(ctx, "t", "n", "s", "holder", time.Minute); err != nil || !began {
+		t.Fatalf("BeginScheduleRun default got (%v, %v), want (true, nil)", began, err)
+	}
+	if err := f.EndScheduleRun(ctx, "t", "n", "s", "holder"); err != nil {
+		t.Fatalf("EndScheduleRun default returned error: %v", err)
+	}
+	if err := f.RecordActivation(ctx, api.ActivationRecord{ActivationID: "act"}, []string{"line"}, time.Hour); err != nil {
+		t.Fatalf("RecordActivation default returned error: %v", err)
+	}
+	if err := f.SaveActivationLogs(ctx, "t", "act", []string{"line"}, time.Hour); err != nil {
+		t.Fatalf("SaveActivationLogs default returned error: %v", err)
 	}
 	v, err := f.ResolveVersion(ctx, "t", "n", "fn", "", 9)
 	if err != nil || v != 9 {
@@ -71,6 +86,72 @@ func TestFakePersistence_FunctionDelegationForAllMethods(t *testing.T) {
 	}
 }
 
+// The functions behind the activation records and the schedule runs get the
+// arguments in the order of the interface, and what they return reaches the
+// caller.
+func TestFakePersistence_ActivationAndScheduleRunDelegation(t *testing.T) {
+	ctx := context.Background()
+	want := errors.New("boom")
+	var recorded, saved, begun, ended, read string
+	f := &FakePersistence{
+		RecordActivationFn: func(_ context.Context, rec api.ActivationRecord, logs []string, ttl time.Duration) error {
+			recorded = strings.Join([]string{rec.Tenant, rec.ActivationID, strings.Join(logs, "+"), ttl.String()}, " ")
+			return want
+		},
+		SaveActivationLogsFn: func(_ context.Context, tenant, activationID string, logs []string, ttl time.Duration) error {
+			saved = strings.Join([]string{tenant, activationID, strings.Join(logs, "+"), ttl.String()}, " ")
+			return want
+		},
+		GetScheduleFn: func(_ context.Context, tenant, namespace, name string) (api.ScheduleRecord, error) {
+			read = strings.Join([]string{tenant, namespace, name}, " ")
+			return api.ScheduleRecord{Tenant: tenant, Namespace: namespace, Name: name, EverySeconds: 60}, nil
+		},
+		BeginScheduleRunFn: func(_ context.Context, tenant, namespace, name, holder string, ttl time.Duration) (bool, error) {
+			begun = strings.Join([]string{tenant, namespace, name, holder, ttl.String()}, " ")
+			return false, nil
+		},
+		EndScheduleRunFn: func(_ context.Context, tenant, namespace, name, holder string) error {
+			ended = strings.Join([]string{tenant, namespace, name, holder}, " ")
+			return want
+		},
+	}
+	if err := f.RecordActivation(ctx, api.ActivationRecord{Tenant: "t", ActivationID: "act"}, []string{"a", "b"}, time.Hour); !errors.Is(err, want) || recorded != "t act a+b 1h0m0s" {
+		t.Fatalf("RecordActivation got %v with %q", err, recorded)
+	}
+	if err := f.SaveActivationLogs(ctx, "t", "act", []string{"a", "b"}, time.Hour); !errors.Is(err, want) || saved != "t act a+b 1h0m0s" {
+		t.Fatalf("SaveActivationLogs got %v with %q", err, saved)
+	}
+	if rec, err := f.GetSchedule(ctx, "t", "n", "s"); err != nil || rec.Name != "s" || rec.EverySeconds != 60 || read != "t n s" {
+		t.Fatalf("GetSchedule got (%+v, %v) with %q", rec, err, read)
+	}
+	// Another holder runs the schedule: the function's false is not replaced
+	// by the default.
+	if began, err := f.BeginScheduleRun(ctx, "t", "n", "s", "holder", time.Minute); err != nil || began || begun != "t n s holder 1m0s" {
+		t.Fatalf("BeginScheduleRun got (%v, %v) with %q", began, err, begun)
+	}
+	if err := f.EndScheduleRun(ctx, "t", "n", "s", "holder"); !errors.Is(err, want) || ended != "t n s holder" {
+		t.Fatalf("EndScheduleRun got %v with %q", err, ended)
+	}
+}
+
+// consumeMethods are the methods of FakeMessaging that block until their
+// context ends when no function is set.
+var consumeMethods = []string{"ConsumeInvocations", "ConsumePlatform", "ConsumeSchedules", "ConsumeTopic"}
+
+// withContext makes invokeAllMethods call the Consume methods with ctx.
+func withContext(ctx context.Context) map[string]func(paramIdx int, typ reflect.Type) (reflect.Value, bool) {
+	overrides := map[string]func(paramIdx int, typ reflect.Type) (reflect.Value, bool){}
+	for _, method := range consumeMethods {
+		overrides[method] = func(paramIdx int, typ reflect.Type) (reflect.Value, bool) {
+			if paramIdx == 0 && typ == contextType {
+				return reflect.ValueOf(ctx), true
+			}
+			return reflect.Value{}, false
+		}
+	}
+	return overrides
+}
+
 func TestFakeMessaging_DefaultBehavior(t *testing.T) {
 	f := &FakeMessaging{}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -82,8 +163,17 @@ func TestFakeMessaging_DefaultBehavior(t *testing.T) {
 	if err := f.Publish(context.Background(), "topic", "tenant", "Type", map[string]any{"x": 1}); err != nil {
 		t.Fatalf("Publish default returned error: %v", err)
 	}
-	if _, err := f.WaitForResult(context.Background(), "req_1"); err == nil || !strings.Contains(err.Error(), "not implemented") {
-		t.Fatalf("WaitForResult default should return not implemented error, got: %v", err)
+	if err := f.PublishDLQInvoke(context.Background(), "tenant", "", "req_1", map[string]any{"x": 1}); err != nil {
+		t.Fatalf("PublishDLQInvoke default returned error: %v", err)
+	}
+	if err := f.PutSchedule(context.Background(), messaging.Schedule{Name: "s", Rule: "@hourly"}); err != nil {
+		t.Fatalf("PutSchedule default returned error: %v", err)
+	}
+	if err := f.DeleteSchedule(context.Background(), "s"); err != nil {
+		t.Fatalf("DeleteSchedule default returned error: %v", err)
+	}
+	if list, err := f.ListSchedules(context.Background()); err != nil || len(list) != 0 {
+		t.Fatalf("ListSchedules default got (%v, %v), want no schedules", list, err)
 	}
 
 	if err := f.ConsumeInvocations(ctx, nil); err != nil {
@@ -95,29 +185,51 @@ func TestFakeMessaging_DefaultBehavior(t *testing.T) {
 	if err := f.ConsumeTopic(ctx, "t", "topic", nil); err != nil {
 		t.Fatalf("ConsumeTopic default returned error: %v", err)
 	}
+	if err := f.ConsumeSchedules(ctx, nil); err != nil {
+		t.Fatalf("ConsumeSchedules default returned error: %v", err)
+	}
 
 	// Exercise all default method branches.
-	overrides := map[string]func(paramIdx int, typ reflect.Type) (reflect.Value, bool){
-		"ConsumeInvocations": func(paramIdx int, typ reflect.Type) (reflect.Value, bool) {
-			if paramIdx == 0 && typ == contextType {
-				return reflect.ValueOf(ctx), true
-			}
-			return reflect.Value{}, false
-		},
-		"ConsumePlatform": func(paramIdx int, typ reflect.Type) (reflect.Value, bool) {
-			if paramIdx == 0 && typ == contextType {
-				return reflect.ValueOf(ctx), true
-			}
-			return reflect.Value{}, false
-		},
-		"ConsumeTopic": func(paramIdx int, typ reflect.Type) (reflect.Value, bool) {
-			if paramIdx == 0 && typ == contextType {
-				return reflect.ValueOf(ctx), true
-			}
-			return reflect.Value{}, false
-		},
+	invokeAllMethods(t, f, withContext(ctx))
+}
+
+// A consumer of an empty queue waits: a Consume method without a function
+// returns only when its context ends, and never calls the handler.
+func TestFakeMessaging_ConsumeBlocksUntilTheContextEnds(t *testing.T) {
+	f := &FakeMessaging{}
+	handled := func(context.Context, messaging.Delivery) (messaging.Outcome, error) {
+		t.Error("a handler was called without a message")
+		return messaging.Outcome{}, nil
 	}
-	invokeAllMethods(t, f, overrides)
+	for name, consume := range map[string]func(context.Context) error{
+		"ConsumeTopic":    func(ctx context.Context) error { return f.ConsumeTopic(ctx, "tenant", "topic", handled) },
+		"ConsumePlatform": func(ctx context.Context) error { return f.ConsumePlatform(ctx, "topic", handled) },
+		"ConsumeInvocations": func(ctx context.Context) error {
+			return f.ConsumeInvocations(ctx, func(ctx context.Context, d messaging.Delivery, _ api.InvocationRequest) (messaging.Outcome, error) {
+				return handled(ctx, d)
+			})
+		},
+		"ConsumeSchedules": func(ctx context.Context) error { return f.ConsumeSchedules(ctx, handled) },
+	} {
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+		go func() { done <- consume(ctx) }()
+		select {
+		case err := <-done:
+			cancel()
+			t.Fatalf("%s returned %v while its context was alive", name, err)
+		case <-time.After(50 * time.Millisecond):
+		}
+		cancel()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatalf("%s returned %v when its context ended", name, err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("%s did not return when its context ended", name)
+		}
+	}
 }
 
 func TestFakeMessaging_FunctionDelegationForAllMethods(t *testing.T) {
@@ -126,28 +238,7 @@ func TestFakeMessaging_FunctionDelegationForAllMethods(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	overrides := map[string]func(paramIdx int, typ reflect.Type) (reflect.Value, bool){
-		"ConsumeInvocations": func(paramIdx int, typ reflect.Type) (reflect.Value, bool) {
-			if paramIdx == 0 && typ == contextType {
-				return reflect.ValueOf(ctx), true
-			}
-			return reflect.Value{}, false
-		},
-		"ConsumePlatform": func(paramIdx int, typ reflect.Type) (reflect.Value, bool) {
-			if paramIdx == 0 && typ == contextType {
-				return reflect.ValueOf(ctx), true
-			}
-			return reflect.Value{}, false
-		},
-		"ConsumeTopic": func(paramIdx int, typ reflect.Type) (reflect.Value, bool) {
-			if paramIdx == 0 && typ == contextType {
-				return reflect.ValueOf(ctx), true
-			}
-			return reflect.Value{}, false
-		},
-	}
-
-	invokeAllMethods(t, f, overrides)
+	invokeAllMethods(t, f, withContext(ctx))
 
 	for field, count := range calls {
 		if count == 0 {
@@ -251,17 +342,90 @@ func defaultArgValue(typ reflect.Type) reflect.Value {
 	return reflect.Zero(typ)
 }
 
-func TestFakeMessagingWaitForResultCustomError(t *testing.T) {
+// A function set on the fake decides what a consumer handles and sees what the
+// handler answered, which is how the tests of the roles feed them messages.
+func TestFakeMessagingConsumeFunctionsDriveTheHandler(t *testing.T) {
 	want := errors.New("boom")
+	delivery := messaging.Delivery{Envelope: messaging.Envelope{ID: "m1", Tenant: "t"}, Number: 2}
+	var answered []messaging.Outcome
+	feed := func(ctx context.Context, handler messaging.Handler) error {
+		outcome, err := handler(ctx, delivery)
+		answered = append(answered, outcome)
+		return err
+	}
 	f := &FakeMessaging{
-		WaitForResultFn: func(ctx context.Context, requestID string) (api.InvocationResult, error) {
-			_ = ctx
-			_ = requestID
-			return api.InvocationResult{}, want
+		ConsumeTopicFn:    func(ctx context.Context, _, _ string, h messaging.Handler) error { return feed(ctx, h) },
+		ConsumePlatformFn: func(ctx context.Context, _ string, h messaging.Handler) error { return feed(ctx, h) },
+		ConsumeSchedulesFn: func(ctx context.Context, h messaging.Handler) error {
+			return feed(ctx, h)
+		},
+		ConsumeInvocationsFn: func(ctx context.Context, h messaging.InvocationHandler) error {
+			return feed(ctx, func(ctx context.Context, d messaging.Delivery) (messaging.Outcome, error) {
+				return h(ctx, d, api.InvocationRequest{RequestID: "req_1"})
+			})
 		},
 	}
-	_, err := f.WaitForResult(context.Background(), "req_1")
-	if !errors.Is(err, want) {
-		t.Fatalf("WaitForResult error = %v, want %v", err, want)
+	handler := func(_ context.Context, d messaging.Delivery) (messaging.Outcome, error) {
+		if d.ID != "m1" || d.Number != 2 {
+			t.Errorf("delivery = %+v", d)
+		}
+		return messaging.Outcome{Failed: true, Reason: "no", RetryAfter: time.Second}, want
+	}
+	ctx := context.Background()
+	for name, err := range map[string]error{
+		"ConsumeTopic":     f.ConsumeTopic(ctx, "t", "topic", handler),
+		"ConsumePlatform":  f.ConsumePlatform(ctx, "topic", handler),
+		"ConsumeSchedules": f.ConsumeSchedules(ctx, handler),
+		"ConsumeInvocations": f.ConsumeInvocations(ctx, func(ctx context.Context, d messaging.Delivery, req api.InvocationRequest) (messaging.Outcome, error) {
+			if req.RequestID != "req_1" {
+				t.Errorf("invocation = %+v", req)
+			}
+			return handler(ctx, d)
+		}),
+	} {
+		if !errors.Is(err, want) {
+			t.Fatalf("%s error = %v, want %v", name, err, want)
+		}
+	}
+	if len(answered) != 4 {
+		t.Fatalf("%d outcomes reached the functions, want 4", len(answered))
+	}
+	for _, outcome := range answered {
+		if !outcome.Failed || outcome.Reason != "no" || outcome.RetryAfter != time.Second {
+			t.Fatalf("outcome = %+v", outcome)
+		}
+	}
+}
+
+// The schedule methods hand their arguments to the functions and return what
+// those return.
+func TestFakeMessagingScheduleFunctions(t *testing.T) {
+	want := errors.New("boom")
+	var put messaging.Schedule
+	var deleted, dead string
+	f := &FakeMessaging{
+		PutScheduleFn:    func(_ context.Context, s messaging.Schedule) error { put = s; return want },
+		DeleteScheduleFn: func(_ context.Context, name string) error { deleted = name; return want },
+		ListSchedulesFn: func(context.Context) ([]messaging.Schedule, error) {
+			return []messaging.Schedule{{Name: "a"}, {Name: "b", Paused: true}}, nil
+		},
+		PublishDLQInvokeFn: func(_ context.Context, tenant, topic, id string, body any) error {
+			dead = strings.Join([]string{tenant, topic, id, body.(string)}, " ")
+			return want
+		},
+	}
+	ctx := context.Background()
+	schedule := messaging.Schedule{Name: "s", Rule: "@every 30s", Timezone: "UTC", Tenant: "t", Body: 1}
+	if err := f.PutSchedule(ctx, schedule); !errors.Is(err, want) || !reflect.DeepEqual(put, schedule) {
+		t.Fatalf("PutSchedule got %v with %+v", err, put)
+	}
+	if err := f.DeleteSchedule(ctx, "s"); !errors.Is(err, want) || deleted != "s" {
+		t.Fatalf("DeleteSchedule got %v with %q", err, deleted)
+	}
+	if list, err := f.ListSchedules(ctx); err != nil || len(list) != 2 || list[0].Name != "a" || !list[1].Paused {
+		t.Fatalf("ListSchedules got (%+v, %v)", list, err)
+	}
+	if err := f.PublishDLQInvoke(ctx, "t", "cs.dlq.x", "req_1", "body"); !errors.Is(err, want) || dead != "t cs.dlq.x req_1 body" {
+		t.Fatalf("PublishDLQInvoke got %v with %q", err, dead)
 	}
 }

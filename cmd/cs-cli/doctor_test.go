@@ -79,8 +79,8 @@ func TestProbeControlPlaneUnreachable(t *testing.T) {
 	if check.Status != statusFail {
 		t.Fatalf("status = %v, want fail", check.Status)
 	}
-	if !strings.Contains(check.Hint, "cs-control") {
-		t.Fatalf("hint should reference cs-control, got %q", check.Hint)
+	if !strings.Contains(check.Hint, "cs-server") {
+		t.Fatalf("hint should reference cs-server, got %q", check.Hint)
 	}
 }
 
@@ -199,8 +199,8 @@ func TestRunDoctorUnreachableControlPlaneFails(t *testing.T) {
 	if cli.ExitCode() != 2 {
 		t.Fatalf("expected server-error exit code (2), got %d", cli.ExitCode())
 	}
-	if !strings.Contains(err.Error(), "cs-control") {
-		t.Fatalf("error should mention cs-control hint, got:\n%s", err.Error())
+	if !strings.Contains(err.Error(), "cs-server") {
+		t.Fatalf("error should mention the cs-server hint, got:\n%s", err.Error())
 	}
 }
 

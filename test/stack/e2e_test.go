@@ -19,25 +19,54 @@ import (
 	"time"
 )
 
-// installation runs the Sous services as processes, with the configuration that
-// `make stack-config` writes and ports of their own.
+// installation runs Sous as processes of the real binary, with the
+// configuration that `make stack-config` writes and ports of their own.
 type installation struct {
 	t       *testing.T
 	dir     string
 	config  string
 	control string
 	gateway string
+	invoker string
 	ready   []string
+	// roles holds the --roles of each process. One entry with the default
+	// roles is a whole installation in one process.
+	roles   []string
+	env     []string
 	running []*exec.Cmd
 	token   string
 	tenant  string
 }
 
-var services = []string{"cs-control", "cs-http-gateway", "cs-invoker-pool", "cs-scheduler"}
+// setup changes an installation before it starts.
+type setup func(in *installation, config string) string
 
-func install(t *testing.T) *installation {
+// apart runs the invoker in a process of its own, away from the roles that
+// take calls, which reach it over HTTP.
+func apart(in *installation, config string) string {
+	in.roles = []string{"invoker", "control,gateway"}
+	return strings.Replace(config, "cs_invoker_pool:\n", "cs_invoker_pool:\n  url: "+in.invoker+"\n", 1)
+}
+
+// retrying lets work that nobody waits for run up to three times, also after
+// an exception, with a second between the attempts.
+func retrying(in *installation, config string) string {
+	for old, replacement := range map[string]string{
+		"    max_attempts: 1 ": "    max_attempts: 3 ",
+		"    base_ms: 500\n":   "    base_ms: 1000\n",
+		"      - Timeout\n":    "      - Timeout\n      - Exception\n",
+	} {
+		if !strings.Contains(config, old) {
+			in.t.Fatalf("the configuration has no %q", strings.TrimSpace(old))
+		}
+		config = strings.Replace(config, old, replacement, 1)
+	}
+	return config
+}
+
+func install(t *testing.T, setups ...setup) *installation {
 	t.Helper()
-	in := &installation{t: t, dir: t.TempDir(), token: stackEnv(t, "SOUS_STACK_ACCESS_TOKEN"), tenant: stackEnv(t, "SOUS_STACK_TENANT")}
+	in := &installation{t: t, dir: t.TempDir(), token: stackEnv(t, "SOUS_STACK_ACCESS_TOKEN"), tenant: stackEnv(t, "SOUS_STACK_TENANT"), roles: []string{""}}
 	build := exec.Command("go", "build", "-o", in.dir+string(filepath.Separator), "../../cmd/...")
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build Sous: %v\n%s", err, out)
@@ -47,16 +76,17 @@ func install(t *testing.T) *installation {
 		t.Fatal(err)
 	}
 	config := string(raw)
-	for port, target := range map[string]*string{"8080": &in.control, "8081": &in.gateway, "8082": nil} {
+	for port, target := range map[string]*string{"8080": &in.control, "8081": &in.gateway, "8082": &in.invoker} {
 		addr := freeAddr(t)
 		if !strings.Contains(config, "addr: :"+port+"\n") {
 			t.Fatalf("the configuration has no service on port %s", port)
 		}
 		config = strings.Replace(config, "addr: :"+port+"\n", "addr: "+addr+"\n", 1)
 		in.ready = append(in.ready, "http://"+addr+"/readyz")
-		if target != nil {
-			*target = "http://" + addr
-		}
+		*target = "http://" + addr
+	}
+	for _, change := range setups {
+		config = change(in, config)
 	}
 	in.config = filepath.Join(in.dir, "config.yaml")
 	if err := os.WriteFile(in.config, []byte(config), 0o600); err != nil {
@@ -79,19 +109,38 @@ func freeAddr(t *testing.T) string {
 
 func (in *installation) start() {
 	in.t.Helper()
-	for _, name := range services {
-		log, err := os.OpenFile(filepath.Join(in.dir, name+".log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
-		if err != nil {
-			in.t.Fatal(err)
-		}
-		cmd := exec.Command(filepath.Join(in.dir, name), "--config", in.config)
-		cmd.Stdout, cmd.Stderr = log, log
-		if err := cmd.Start(); err != nil {
-			in.t.Fatal(err)
-		}
-		_ = log.Close()
-		in.running = append(in.running, cmd)
+	for i := range in.roles {
+		in.startProcess(i)
 	}
+	in.awaitReady()
+}
+
+// startProcess starts the process with the roles of entry i.
+func (in *installation) startProcess(i int) {
+	in.t.Helper()
+	log, err := os.OpenFile(filepath.Join(in.dir, fmt.Sprintf("cs-server-%d.log", i)), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		in.t.Fatal(err)
+	}
+	args := []string{"--config", in.config}
+	if in.roles[i] != "" {
+		args = append(args, "--roles", in.roles[i])
+	}
+	cmd := exec.Command(filepath.Join(in.dir, "cs-server"), args...)
+	cmd.Env = append(os.Environ(), in.env...)
+	cmd.Stdout, cmd.Stderr = log, log
+	if err := cmd.Start(); err != nil {
+		in.t.Fatal(err)
+	}
+	_ = log.Close()
+	for len(in.running) <= i {
+		in.running = append(in.running, nil)
+	}
+	in.running[i] = cmd
+}
+
+func (in *installation) awaitReady() {
+	in.t.Helper()
 	for _, url := range in.ready {
 		in.eventually("ready at "+url, func() error {
 			resp, err := http.Get(url)
@@ -107,18 +156,25 @@ func (in *installation) start() {
 	}
 }
 
-// kill stops every service without giving it a chance to finish anything.
+// kill stops every process without giving it a chance to finish anything.
 func (in *installation) kill() {
-	for _, cmd := range in.running {
-		_ = cmd.Process.Signal(syscall.SIGKILL)
-		_ = cmd.Wait()
+	for i := range in.running {
+		in.killProcess(i)
 	}
 	in.running = nil
 	if in.t.Failed() {
-		for _, name := range services {
-			raw, _ := os.ReadFile(filepath.Join(in.dir, name+".log"))
-			in.t.Logf("%s:\n%s", name, raw[max(0, len(raw)-2000):])
+		for i := range in.roles {
+			raw, _ := os.ReadFile(filepath.Join(in.dir, fmt.Sprintf("cs-server-%d.log", i)))
+			in.t.Logf("process %d (%s):\n%s", i, in.roles[i], raw[max(0, len(raw)-2000):])
 		}
+	}
+}
+
+func (in *installation) killProcess(i int) {
+	if cmd := in.running[i]; cmd != nil {
+		_ = cmd.Process.Signal(syscall.SIGKILL)
+		_ = cmd.Wait()
+		in.running[i] = nil
 	}
 }
 
@@ -182,12 +238,18 @@ func (in *installation) functionPath(name string) string {
 	return "/namespaces/default/functions/" + name
 }
 
-// publish uploads a source file and publishes it under an alias.
+// publish uploads a source file and publishes it under an alias, with a
+// timeout of five seconds.
 func (in *installation) publish(name, source, alias string) int64 {
 	in.t.Helper()
-	manifest := `{"schema":"cs.function.script.v1","runtime":"cs-js","entry":"function.js","handler":"default",
- "limits":{"timeoutMs":5000,"memoryMb":64,"maxConcurrency":4},
- "capabilities":{"kv":{"prefixes":["e2e:"],"ops":["get","set","del"]},"codeq":{"publishTopics":["e2e.*"]},"http":{"allowHosts":[],"timeoutMs":1000}}}`
+	return in.publishWith(name, source, alias, 5000)
+}
+
+func (in *installation) publishWith(name, source, alias string, timeoutMS int) int64 {
+	in.t.Helper()
+	manifest := fmt.Sprintf(`{"schema":"cs.function.script.v1","runtime":"cs-js","entry":"function.js","handler":"default",
+ "limits":{"timeoutMs":%d,"memoryMb":64,"maxConcurrency":4},
+ "capabilities":{"kv":{"prefixes":["e2e:"],"ops":["get","set","del"]},"codeq":{"publishTopics":["e2e.*"]},"http":{"allowHosts":[],"timeoutMs":1000}}}`, timeoutMS)
 	encode := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
 	var draft struct {
 		ID string `json:"draft_id"`
@@ -200,7 +262,7 @@ func (in *installation) publish(name, source, alias string) int64 {
 	}
 	in.api(http.StatusCreated, http.MethodPost, in.functionPath(name)+"/versions", map[string]any{
 		"draft_id": draft.ID, "alias": alias,
-		"config": map[string]any{"authz": map[string]any{
+		"config": map[string]any{"timeout_ms": timeoutMS, "max_concurrency": 4, "authz": map[string]any{
 			"invoke_http_roles": []string{"cs:function:invoke:http", "cs:function:invoke:api"}, "invoke_schedule_roles": []string{"role:worker"},
 		}},
 	}, &version)

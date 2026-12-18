@@ -3,6 +3,7 @@
 package codeq
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -32,10 +33,11 @@ const (
 
 	defaultLease = 60 * time.Second
 	// A task whose handling failed waits 1 s, 4 s, 16 s and so on, up to
-	// five minutes. With ten deliveries, invocations survive an outage of
-	// Sous's storage of about 25 minutes before codeQ dead-letters them.
+	// five minutes. Twenty deliveries leave room for the attempts of a retry
+	// policy, at most ten, and for an outage of Sous's storage of half an
+	// hour or more, before codeQ dead-letters the task.
 	maxNackDelay       = 5 * time.Minute
-	platformDeliveries = 10
+	platformDeliveries = 20
 	// codeQ counts an attempt when it hands a task out and another when the
 	// task comes back, by nack or by an expired lease.
 	attemptsPerDelivery = 2
@@ -45,15 +47,12 @@ const (
 	// callAttempts is how often a call that is safe to repeat is tried
 	// before its failure reaches the caller.
 	callAttempts = 3
-	// notFoundPause spaces reads of a result whose task is not there yet.
-	notFoundPause = 100 * time.Millisecond
 )
 
 // Provider implements messaging.Provider on codeQ.
 //
-// Invocations use the request ID as the codeQ task ID. That makes publishing
-// one idempotent and lets any process submit or await its result without a
-// table of request-to-task correlations.
+// Invocations use the request ID as the codeQ task ID, which makes
+// publishing one idempotent.
 type Provider struct {
 	client  *client
 	logger  *observability.Logger
@@ -61,12 +60,10 @@ type Provider struct {
 
 	invokeTopic    string
 	dlqInvokeTopic string
+	scheduleTopic  string
 	lease          time.Duration
 
 	mu sync.Mutex
-	// answered holds the invocations this process is executing, with true
-	// once a result was submitted for them.
-	answered map[string]bool
 	// failures holds the last failure logged per consumed queue, so that the
 	// consumers of one queue report an outage once and not each on its own.
 	failures map[string]string
@@ -120,8 +117,8 @@ func NewFromConfig(cfg config.Config) (messaging.Provider, error) {
 		closeFn:        tenantSecrets.Close,
 		invokeTopic:    settings.Topics.Invoke,
 		dlqInvokeTopic: settings.Topics.DLQInvoke,
+		scheduleTopic:  cmp.Or(settings.Topics.Schedule, "cs.schedule"),
 		lease:          defaultLease,
-		answered:       map[string]bool{},
 		failures:       map[string]string{},
 	}, nil
 }
@@ -158,11 +155,14 @@ func (p *Provider) PublishInvocation(ctx context.Context, req api.InvocationRequ
 	return p.publish(ctx, platform, p.invokeTopic, req.RequestID, req.Tenant, "InvocationRequest", req)
 }
 
-func (p *Provider) PublishDLQInvoke(ctx context.Context, tenant string, req api.InvocationRequest) error {
-	if p.dlqInvokeTopic == "" {
+func (p *Provider) PublishDLQInvoke(ctx context.Context, tenant, topic, id string, body any) error {
+	if topic == "" {
+		topic = p.dlqInvokeTopic
+	}
+	if topic == "" {
 		return nil
 	}
-	return p.PublishPlatform(ctx, p.dlqInvokeTopic, tenant, "InvocationRequest", req)
+	return p.publish(ctx, platform, topic, id, tenant, "DeadLetter", body)
 }
 
 // publish wraps the body in an envelope and enqueues it under id.
@@ -190,47 +190,118 @@ func (p *Provider) publish(ctx context.Context, o owner, topic, id, tenant, typ 
 	return nil
 }
 
-func (p *Provider) ConsumeTopic(ctx context.Context, tenant, topic string, handler func(messaging.Envelope) error) error {
+func (p *Provider) ConsumeTopic(ctx context.Context, tenant, topic string, handler messaging.Handler) error {
 	if api.IsReservedTopic(topic) {
 		return cserrors.New(cserrors.CSCodeQSubFailed, "topic "+topic+" is reserved for the platform")
 	}
 	if strings.TrimSpace(tenant) == "" {
 		return cserrors.New(cserrors.CSCodeQSubFailed, "a tenant is required to consume topic "+topic)
 	}
-	return p.consume(ctx, tenantOwner(tenant), topic, func(t task) error {
-		return handler(tenantEnvelope(tenant, t))
+	return p.consume(ctx, tenantOwner(tenant), topic, func(ctx context.Context, t task) (messaging.Outcome, error) {
+		return handler(ctx, delivery(tenantEnvelope(tenant, t), t))
 	})
 }
 
-func (p *Provider) ConsumePlatform(ctx context.Context, topic string, handler func(messaging.Envelope) error) error {
-	return p.consume(ctx, platform, topic, func(t task) error {
+func (p *Provider) ConsumePlatform(ctx context.Context, topic string, handler messaging.Handler) error {
+	return p.consume(ctx, platform, topic, func(ctx context.Context, t task) (messaging.Outcome, error) {
 		env, err := platformEnvelope(t)
 		if err != nil {
-			return err
+			return messaging.Outcome{}, err
 		}
-		return handler(env)
+		return handler(ctx, delivery(env, t))
 	})
 }
 
-func (p *Provider) ConsumeInvocations(ctx context.Context, handler func(messaging.Envelope, api.InvocationRequest) error) error {
-	return p.consume(ctx, platform, p.invokeTopic, func(t task) error {
+func (p *Provider) ConsumeInvocations(ctx context.Context, handler messaging.InvocationHandler) error {
+	return p.consume(ctx, platform, p.invokeTopic, func(ctx context.Context, t task) (messaging.Outcome, error) {
 		env, err := platformEnvelope(t)
 		if err != nil {
-			return err
+			return messaging.Outcome{}, err
 		}
 		var req api.InvocationRequest
 		if err := json.Unmarshal(env.Body, &req); err != nil {
-			return fmt.Errorf("decode the invocation in task %s: %w", t.ID, err)
+			return messaging.Outcome{}, fmt.Errorf("decode the invocation in task %s: %w", t.ID, err)
 		}
-		return handler(env, req)
+		return handler(ctx, delivery(env, t), req)
 	})
 }
 
+func (p *Provider) ConsumeSchedules(ctx context.Context, handler messaging.Handler) error {
+	return p.ConsumePlatform(ctx, p.scheduleTopic, handler)
+}
+
+// PutSchedule makes codeQ put the schedule's message, in the envelope that
+// platform consumers read, on the schedules topic at every slot.
+func (p *Provider) PutSchedule(ctx context.Context, s messaging.Schedule) error {
+	body, err := json.Marshal(s.Body)
+	if err != nil {
+		return cserrors.Wrap(cserrors.CSValidationFailed, "encode the message of schedule "+s.Name, err)
+	}
+	payload, err := json.Marshal(messaging.Envelope{Schema: messaging.EnvelopeSchema, Tenant: s.Tenant, Type: "ScheduleTick", Body: body})
+	if err != nil {
+		return cserrors.Wrap(cserrors.CSValidationFailed, "encode the message of schedule "+s.Name, err)
+	}
+	spec := scheduleSpec{
+		Cron:        s.Rule,
+		Timezone:    s.Timezone,
+		Command:     p.scheduleTopic,
+		Payload:     payload,
+		MaxAttempts: platformDeliveries * attemptsPerDelivery,
+		Paused:      s.Paused,
+	}
+	err = p.retry(ctx, func() error { return p.client.putSchedule(ctx, platform, s.Name, spec) })
+	var refused *statusError
+	if errors.As(err, &refused) && (refused.status == http.StatusUnprocessableEntity || refused.status == http.StatusBadRequest) {
+		return cserrors.New(cserrors.CSValidationFailed, "the schedule is not valid: "+refused.code)
+	}
+	return p.scheduleError(err, "set schedule "+s.Name)
+}
+
+func (p *Provider) DeleteSchedule(ctx context.Context, name string) error {
+	err := p.retry(ctx, func() error { return p.client.deleteSchedule(ctx, platform, name) })
+	return p.scheduleError(err, "delete schedule "+name)
+}
+
+func (p *Provider) ListSchedules(ctx context.Context) ([]messaging.Schedule, error) {
+	var entries []scheduleEntry
+	err := p.retry(ctx, func() (err error) {
+		entries, err = p.client.listSchedules(ctx, platform)
+		return err
+	})
+	if err != nil {
+		return nil, p.scheduleError(err, "list the schedules")
+	}
+	out := make([]messaging.Schedule, 0, len(entries))
+	for _, e := range entries {
+		if e.Spec.Command == p.scheduleTopic {
+			out = append(out, messaging.Schedule{Name: e.Name, Rule: e.Spec.Cron, Timezone: e.Spec.Timezone, Paused: e.Spec.Paused})
+		}
+	}
+	return out, nil
+}
+
+// scheduleError explains the one failure that is a matter of setup: codeQ
+// lets only administrators of a tenant manage its schedules.
+func (p *Provider) scheduleError(err error, action string) error {
+	if err == nil {
+		return nil
+	}
+	if hasStatus(err, http.StatusUnauthorized) || hasStatus(err, http.StatusForbidden) {
+		return cserrors.Wrap(cserrors.CSCodeQUnavailable,
+			"codeQ does not let the installation manage schedules; its credential needs the scope codeq:admin", err)
+	}
+	return asCSError(err, cserrors.CSCodeQPublishFailed, action)
+}
+
+func delivery(env messaging.Envelope, t task) messaging.Delivery {
+	return messaging.Delivery{Envelope: env, Number: deliveryNumber(t.Attempts)}
+}
+
 // consume leases tasks one at a time and hands them to handle until ctx ends.
-// The lease is renewed while handle runs. A handled task is completed unless
-// the handler already answered it; a failed one goes back to the queue, where
-// codeQ counts the attempt and dead-letters it after the last.
-func (p *Provider) consume(ctx context.Context, o owner, topic string, handle func(task) error) error {
+// The lease is renewed while handle runs. What happens to the task then is
+// the handler's decision: it is answered, or it goes back to the queue, where
+// codeQ counts the attempt and dead-letters the task after its last one.
+func (p *Provider) consume(ctx context.Context, o owner, topic string, handle func(context.Context, task) (messaging.Outcome, error)) error {
 	queue := fmt.Sprintf("topic %s of %s", topic, o)
 	backoff := minBackoff
 	for ctx.Err() == nil {
@@ -271,38 +342,58 @@ func (p *Provider) reportConsumer(ctx context.Context, queue string, err error) 
 	}
 }
 
-func (p *Provider) process(ctx context.Context, o owner, topic string, t task, handle func(task) error) {
-	p.mu.Lock()
-	p.answered[t.ID] = false
-	p.mu.Unlock()
+func (p *Provider) process(ctx context.Context, o owner, topic string, t task, handle func(context.Context, task) (messaging.Outcome, error)) {
 	stop := p.keepLease(ctx, o, t.ID)
-	err := handle(t)
+	// A consumer that is being stopped takes no more tasks, and lets the one
+	// in hand finish: ending it half-way would count as its failure.
+	outcome, err := handle(context.WithoutCancel(ctx), t)
 	stop()
-	p.mu.Lock()
-	answered := p.answered[t.ID]
-	delete(p.answered, t.ID)
-	p.mu.Unlock()
 
 	// The task is settled even when the consumer is being stopped, so it
 	// does not stay leased until the lease runs out.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), requestTimeout)
 	defer cancel()
+	delivery := deliveryNumber(t.Attempts)
 	switch {
 	case err != nil:
-		delivery := deliveryNumber(t.Attempts)
 		p.logger.Warn(ctx, fmt.Sprintf("task %s of topic %s returned to the queue (delivery %d): %v", t.ID, topic, delivery, err))
 		err = p.client.nack(ctx, o, t.ID, nackDelay(delivery), "handler failed")
-	case !answered:
-		err = p.retry(ctx, func() error {
-			return p.client.submit(ctx, o, t.ID, statusCompleted, map[string]any{"ok": true}, "")
-		})
+	case outcome.RetryAfter > 0:
+		// codeQ counts in seconds: a shorter wait would be none.
+		err = p.client.nack(ctx, o, t.ID, max(outcome.RetryAfter, time.Second), "retry")
 	default:
-		return
+		status, reason := statusCompleted, ""
+		if outcome.Failed {
+			// codeQ takes a failure only with its reason.
+			status, reason = statusFailed, strings.TrimSpace(outcome.Reason)
+			if reason == "" {
+				reason = "failed"
+			}
+		}
+		result := answerObject(outcome)
+		err = p.retry(ctx, func() error { return p.client.submit(ctx, o, t.ID, status, result, reason) })
 	}
 	if err != nil && !settled(err) {
 		// The lease runs out and codeQ delivers the task again.
 		p.logger.Warn(ctx, fmt.Sprintf("cannot settle task %s of topic %s: %v", t.ID, topic, err))
 	}
+}
+
+// answerObject returns the answer of a task in the form codeQ stores: a JSON
+// object. An outcome without a result says only whether the work was done,
+// and a result of another form is carried under "value".
+func answerObject(outcome messaging.Outcome) any {
+	if outcome.Result == nil {
+		return map[string]any{"ok": !outcome.Failed}
+	}
+	raw, err := json.Marshal(outcome.Result)
+	if err != nil {
+		return map[string]any{"ok": !outcome.Failed, "unencodable": err.Error()}
+	}
+	if len(raw) == 0 || raw[0] != '{' {
+		return map[string]any{"value": json.RawMessage(raw)}
+	}
+	return json.RawMessage(raw)
 }
 
 // deliveryNumber turns the attempts of a task in hand into its delivery, 1
@@ -341,69 +432,6 @@ func (p *Provider) keepLease(ctx context.Context, o owner, id string) (stop func
 	return func() {
 		cancel()
 		<-done
-	}
-}
-
-// PublishResult answers an invocation. The whole result travels in both
-// outcomes, so the waiter sees the error type and not only its message.
-func (p *Provider) PublishResult(ctx context.Context, tenant string, result api.InvocationResult) error {
-	status, message := statusCompleted, ""
-	if result.Status != "success" {
-		status, message = statusFailed, "the function ended with status "+result.Status
-		if result.Error != nil && strings.TrimSpace(result.Error.Message) != "" {
-			message = result.Error.Message
-		}
-	}
-	err := p.retry(ctx, func() error { return p.client.submit(ctx, platform, result.RequestID, status, result, message) })
-	if err != nil && !settled(err) {
-		return asCSError(err, cserrors.CSCodeQPublishFailed, "submit the result of "+result.RequestID)
-	}
-	p.mu.Lock()
-	if _, executing := p.answered[result.RequestID]; executing {
-		p.answered[result.RequestID] = true
-	}
-	p.mu.Unlock()
-	return nil
-}
-
-func (p *Provider) WaitForResult(ctx context.Context, requestID string) (api.InvocationResult, error) {
-	backoff := minBackoff
-	for {
-		wait := maxWait
-		if deadline, ok := ctx.Deadline(); ok {
-			wait = max(0, min(wait, time.Until(deadline)))
-		}
-		res, ok, err := p.client.result(ctx, platform, requestID, wait)
-		switch {
-		case ok:
-			return invocationResult(requestID, res), nil
-		case ctx.Err() != nil:
-			return api.InvocationResult{}, cserrors.New(cserrors.CSCodeQTimeout, "result wait timed out")
-		case err != nil && !retryable(err):
-			return api.InvocationResult{}, asCSError(err, cserrors.CSCodeQSubFailed, "wait for the result of "+requestID)
-		case err != nil:
-			pause(ctx, backoff)
-			backoff = min(backoff*2, maxBackoff)
-		default:
-			pause(ctx, notFoundPause)
-		}
-	}
-}
-
-func invocationResult(requestID string, res taskResult) api.InvocationResult {
-	var out api.InvocationResult
-	if err := json.Unmarshal(res.Result, &out); err == nil && out.RequestID == requestID {
-		return out
-	}
-	// codeQ itself ended the task, for example after its last attempt.
-	message := res.Error
-	if message == "" {
-		message = "codeQ ended the invocation without a result"
-	}
-	return api.InvocationResult{
-		RequestID: requestID,
-		Status:    "error",
-		Error:     &api.InvocationError{Type: "DeliveryFailed", Message: message},
 	}
 }
 

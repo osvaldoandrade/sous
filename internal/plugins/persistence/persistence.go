@@ -39,17 +39,6 @@ type Publication struct {
 	Alias string
 }
 
-// InvocationOutput is what an invocation leaves behind besides the final state
-// of its activation.
-type InvocationOutput struct {
-	Tenant string
-	// Recorded is false for an activation that sampling kept no record of.
-	// Only its result is stored, for the caller that waits for it.
-	Recorded bool
-	Logs     []string
-	Result   api.InvocationResult
-}
-
 // LogPage is a part of an activation's log.
 type LogPage struct {
 	Lines []string
@@ -105,10 +94,13 @@ type Provider interface {
 	// finished activation expired, and as not found otherwise.
 	GetActivation(ctx context.Context, tenant, activationID string) (api.ActivationRecord, error)
 	IsActivationTerminal(ctx context.Context, tenant, activationID string) (bool, api.ActivationRecord, error)
-	// SaveInvocationOutput stores the logs and the result of an invocation.
-	// The result becomes readable last.
-	SaveInvocationOutput(ctx context.Context, out InvocationOutput, ttl time.Duration) error
-	GetResultByRequestID(ctx context.Context, tenant, requestID string) (api.InvocationResult, error)
+	// RecordActivation stores, in one write, an activation that was not
+	// recorded when it started: its final state and its log. It is for
+	// invocations whose caller waits, which nothing delivers a second time.
+	RecordActivation(ctx context.Context, rec api.ActivationRecord, logs []string, ttl time.Duration) error
+	// SaveActivationLogs stores the log of an activation that
+	// StartActivation and CompleteActivation recorded.
+	SaveActivationLogs(ctx context.Context, tenant, activationID string, logs []string, ttl time.Duration) error
 	ListLogs(ctx context.Context, tenant, activationID string, offset, limit int64) (LogPage, error)
 	// AppendActivationChild links an activation to the one that triggered
 	// it. GetActivationChildren lists the children, oldest first.
@@ -116,13 +108,15 @@ type Provider interface {
 	GetActivationChildren(ctx context.Context, tenant, parentID string) ([]string, error)
 
 	PutSchedule(ctx context.Context, rec api.ScheduleRecord) error
+	GetSchedule(ctx context.Context, tenant, namespace, name string) (api.ScheduleRecord, error)
 	ListAllSchedules(ctx context.Context) ([]api.ScheduleRecord, error)
 	DeleteSchedule(ctx context.Context, tenant, namespace, name string) error
-	GetScheduleState(ctx context.Context, tenant, namespace, name string) (api.ScheduleState, error)
-	PutScheduleState(ctx context.Context, tenant, namespace, name string, state api.ScheduleState) error
-	SetScheduleInflight(ctx context.Context, tenant, namespace, name, activationID string, ttl time.Duration) error
-	GetScheduleInflight(ctx context.Context, tenant, namespace, name string) (string, error)
-	ClearScheduleInflight(ctx context.Context, tenant, namespace, name string) error
+	// BeginScheduleRun marks a schedule as running for holder, for at most
+	// ttl. It returns false while the mark of another holder is there, and
+	// renews the mark when asked again for the same holder.
+	BeginScheduleRun(ctx context.Context, tenant, namespace, name, holder string, ttl time.Duration) (bool, error)
+	// EndScheduleRun removes holder's mark, and no other.
+	EndScheduleRun(ctx context.Context, tenant, namespace, name, holder string) error
 
 	PutWorkerBinding(ctx context.Context, rec api.WorkerBinding) error
 	ListAllWorkerBindings(ctx context.Context) ([]api.WorkerBinding, error)

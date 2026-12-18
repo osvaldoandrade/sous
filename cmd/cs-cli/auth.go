@@ -367,7 +367,7 @@ func authGet(ctx context.Context, apiURL, path, token string, out any) error {
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
-	unreachable := fmt.Sprintf("check --api-url and that cs-control is running at %s", apiURL)
+	unreachable := fmt.Sprintf("check --api-url and that the Sous server (cs-server) is running at %s", apiURL)
 	resp, err := authClient.Do(req)
 	if err != nil {
 		return newServerError("could not reach the control plane at "+apiURL, unreachable, err)

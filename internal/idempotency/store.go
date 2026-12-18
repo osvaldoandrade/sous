@@ -6,7 +6,7 @@
 //
 //  1. The caller derives an activation_id from (tenant, function, ref,
 //     idempotency_key) using UUIDv5 — see deriveActivationID in
-//     cmd/cs-http-gateway/main.go. The same input MUST always produce the
+//     internal/roles/gateway/main.go. The same input MUST always produce the
 //     same activation_id.
 //
 //  2. Before executing a function the caller invokes Reserve(ctx, key, body).

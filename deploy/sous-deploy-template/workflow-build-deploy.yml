@@ -48,20 +48,19 @@ jobs:
           cd sous
           make build
 
-      - name: Build and push service images
+      - name: Build and push the server image
         run: |
           set -euo pipefail
           TAG=${{ inputs.sous_ref }}-${GITHUB_SHA::8}
-          for svc in cs-control cs-http-gateway cs-invoker-pool cs-scheduler cs-cadence-poller; do
-            cat > /tmp/Dockerfile.$svc <<DOCKER
+          # One image for every Deployment; the chart starts it with one role.
+          cat > /tmp/Dockerfile.cs-server <<DOCKER
           FROM gcr.io/distroless/base-debian12
           WORKDIR /
-          COPY sous/bin/$svc /$svc
-          ENTRYPOINT ["/$svc"]
+          COPY sous/bin/cs-server /cs-server
+          ENTRYPOINT ["/cs-server"]
           DOCKER
-            docker build -f /tmp/Dockerfile.$svc -t $REGISTRY/$svc:$TAG .
-            docker push $REGISTRY/$svc:$TAG
-          done
+          docker build -f /tmp/Dockerfile.cs-server -t $REGISTRY/cs-server:$TAG .
+          docker push $REGISTRY/cs-server:$TAG
           echo "TAG=$TAG" >> $GITHUB_ENV
 
       - name: Setup kubectl

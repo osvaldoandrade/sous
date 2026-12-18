@@ -4,24 +4,28 @@ image:
   tag: latest
   pullPolicy: IfNotPresent
 
+# Every Deployment runs the image <repository>/cs-server with one role of the
+# server. A role with no replicas is left out; an installation without
+# Cadence sets cadencePoller to 0.
 replicas:
   control: 2
   httpGateway: 3
   invokerPool: 10
-  scheduler: 2
   cadencePoller: 2
 
 service:
   control: 8080
   httpGateway: 8081
   invokerPool: 8082
-  scheduler: 8083
   cadencePoller: 8084
 
 resources: {}
 
 # Secret with the Tikti API key of the tenant reserved for this installation's
-# own codeQ queues. The services read it as CS_CODEQ_CREDENTIAL.
+# own codeQ queues. The services read it as CS_CODEQ_CREDENTIAL. The key
+# needs the scope codeq:admin besides the worker scopes: the schedules of all
+# tenants are kept on those queues. A token of this key is also how the
+# Deployments recognize each other.
 codeqCredentialSecret:
   name: cs-codeq
   key: credential
@@ -79,6 +83,9 @@ config: |
   cs_invoker_pool:
     http:
       addr: :8082
+    # Where cs-control, cs-http-gateway and cs-cadence-poller reach the
+    # invoker: its Service in this chart's namespace.
+    url: http://cs-invoker-pool.code-sous-system.svc.cluster.local:8082
     workers:
       threads: 32
       max_inflight: 2048
@@ -89,12 +96,6 @@ config: |
       max_result_bytes: 262144
       max_error_bytes: 65536
       max_log_bytes: 1048576
-  cs_scheduler:
-    tick_ms: 1000
-    max_catchup_ticks: 60
-    leader_election:
-      enabled: true
-      lease_name: cs-scheduler
   cs_cadence_poller:
     cadence:
       addr: code-flow:7933

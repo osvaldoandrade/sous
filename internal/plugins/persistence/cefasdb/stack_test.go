@@ -20,10 +20,8 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
-	"github.com/osvaldoandrade/sous/internal/api"
 	"github.com/osvaldoandrade/sous/internal/config"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
-	"github.com/osvaldoandrade/sous/internal/plugins/persistence"
 	"github.com/osvaldoandrade/sous/internal/plugins/persistence/cefasdb/cefaspb"
 )
 
@@ -96,8 +94,12 @@ func TestStackExpiredRowsAreRemoved(t *testing.T) {
 	check(t, s.KVSet(ctx, tenant, "renewed", "v", time.Second))
 	check(t, s.KVSet(ctx, tenant, "renewed", "v", time.Hour))
 	check(t, s.KVSet(ctx, tenant, "forever", "v", 0))
-	check(t, s.SaveInvocationOutput(ctx, outputOf(tenant, "a1"), time.Second))
-	expiring := []rowKey{kvKey(tenant, "short"), activationPartition(tenant, "a1").row(logRow)}
+	check(t, s.SaveActivationLogs(ctx, tenant, "a1", []string{"line"}, time.Second))
+	check(t, s.RecordActivation(ctx, finished(tenant, "a2"), []string{"line"}, time.Second))
+	expiring := []rowKey{
+		kvKey(tenant, "short"), activationPartition(tenant, "a1").row(logRow),
+		activationPartition(tenant, "a2").row(recordRow), activationPartition(tenant, "a2").row(logRow),
+	}
 	deadline := time.Now().Add(30 * time.Second)
 	for _, key := range expiring {
 		for {
@@ -345,10 +347,18 @@ func TestStackWriteLatency(t *testing.T) {
 	for name, call := range map[string]func(i int) error{
 		"read a version": func(int) error { _, err := s.GetVersion(ctx, tenant, "default", "pay", 1); return ignoreMissing(err) },
 		"start":          func(i int) error { return wantTrue(s.StartActivation(ctx, running(tenant, fmt.Sprint(i)), time.Hour)) },
-		"output of 100 lines": func(i int) error {
-			out := outputOf(tenant, fmt.Sprint(i))
-			out.Logs = make([]string, 100)
-			return s.SaveInvocationOutput(ctx, out, time.Hour)
+		"log of 100 lines": func(i int) error {
+			return s.SaveActivationLogs(ctx, tenant, fmt.Sprint(i), make([]string, 100), time.Hour)
+		},
+		"record with 100 lines": func(i int) error {
+			return s.RecordActivation(ctx, finished(tenant, fmt.Sprint("waited-", i)), make([]string, 100), time.Hour)
+		},
+		"begin and end a run": func(i int) error {
+			name := fmt.Sprint("s", i)
+			if err := wantTrue(s.BeginScheduleRun(ctx, tenant, "default", name, "tick", time.Minute)); err != nil {
+				return err
+			}
+			return s.EndScheduleRun(ctx, tenant, "default", name, "tick")
 		},
 	} {
 		samples := make([]time.Duration, 200)
@@ -357,7 +367,7 @@ func TestStackWriteLatency(t *testing.T) {
 			check(t, call(i))
 			samples[i] = time.Since(start)
 		}
-		t.Logf("%-20s %s", name, summarize(samples))
+		t.Logf("%-22s %s", name, summarize(samples))
 	}
 }
 
@@ -366,10 +376,6 @@ func ignoreMissing(err error) error {
 		return nil
 	}
 	return err
-}
-
-func outputOf(tenant, id string) persistence.InvocationOutput {
-	return persistence.InvocationOutput{Tenant: tenant, Recorded: true, Logs: []string{"line"}, Result: api.InvocationResult{ActivationID: id, RequestID: "r-" + id}}
 }
 
 func summarize(samples []time.Duration) string {

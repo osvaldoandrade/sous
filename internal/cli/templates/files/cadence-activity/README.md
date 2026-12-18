@@ -1,4 +1,4 @@
-Cadence activity handler dispatched by `cs-cadence-poller`.
+Cadence activity handler dispatched by the Cadence poller (`cs-server --roles cadence`).
 
 ## Trigger
 

@@ -77,12 +77,6 @@ type task struct {
 	Attempts int    `json:"attempts"`
 }
 
-type taskResult struct {
-	Status string          `json:"status"`
-	Result json.RawMessage `json:"result"`
-	Error  string          `json:"error"`
-}
-
 // client speaks codeQ's HTTP API. Every call names the owner whose queues it
 // reaches; codeQ derives the tenant from that owner's token.
 type client struct {
@@ -133,22 +127,46 @@ func (c *client) nack(ctx context.Context, o owner, id string, delay time.Durati
 	return c.call(ctx, o, "return a task", http.MethodPost, taskPath(id, "/nack"), body, 0, http.StatusOK, nil)
 }
 
-// result waits up to wait for the result of a task. The second value is
-// false when there is none yet.
-func (c *client) result(ctx context.Context, o owner, id string, wait time.Duration) (taskResult, bool, error) {
-	var out struct {
-		Result taskResult `json:"result"`
-	}
-	path := taskPath(id, fmt.Sprintf("/result?waitSeconds=%d", seconds(wait)))
-	err := c.call(ctx, o, "read a result", http.MethodGet, path, nil, wait, http.StatusOK, &out)
-	if hasStatus(err, http.StatusNotFound) {
-		return taskResult{}, false, nil
-	}
-	if err != nil {
-		return taskResult{}, false, err
-	}
-	return out.Result, true, nil
+// scheduleSpec is a codeQ schedule as its admin API takes and lists it.
+type scheduleSpec struct {
+	Cron        string          `json:"cron"`
+	Timezone    string          `json:"timezone,omitempty"`
+	Command     string          `json:"command"`
+	Payload     json.RawMessage `json:"payload,omitempty"`
+	MaxAttempts int             `json:"maxAttempts,omitempty"`
+	Paused      bool            `json:"paused,omitempty"`
 }
+
+type scheduleEntry struct {
+	Name string       `json:"name"`
+	Spec scheduleSpec `json:"spec"`
+}
+
+func (c *client) putSchedule(ctx context.Context, o owner, name string, spec scheduleSpec) error {
+	err := c.call(ctx, o, "set a schedule", http.MethodPut, schedulePath(name), spec, 0, http.StatusOK, nil)
+	if hasStatus(err, http.StatusCreated) {
+		return nil
+	}
+	return err
+}
+
+func (c *client) deleteSchedule(ctx context.Context, o owner, name string) error {
+	err := c.call(ctx, o, "delete a schedule", http.MethodDelete, schedulePath(name), nil, 0, http.StatusNoContent, nil)
+	if hasStatus(err, http.StatusNotFound) {
+		return nil
+	}
+	return err
+}
+
+func (c *client) listSchedules(ctx context.Context, o owner) ([]scheduleEntry, error) {
+	var out struct {
+		Schedules []scheduleEntry `json:"schedules"`
+	}
+	err := c.call(ctx, o, "list the schedules", http.MethodGet, "/admin/schedules", nil, 0, http.StatusOK, &out)
+	return out.Schedules, err
+}
+
+func schedulePath(name string) string { return "/admin/schedules/" + url.PathEscape(name) }
 
 // call performs one request. A refused token is replaced once: Tikti may have
 // rotated its signing key or revoked the credential since it was cached.

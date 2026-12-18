@@ -15,7 +15,7 @@
       }
     ]
   },
-  "cs_dashboard_version": "1.0.0",
+  "cs_dashboard_version": "1.1.0",
   "description": "code-sous execution-plane reference dashboard (cs_dashboard_version=1.0.0). Per-tenant invocation rate / latency / errors split by trigger type (http, schedule, cadence, codeq), invoker inflight, queue lag, cold starts, runtime cache occupancy, and a per-function top-N table. Queries operate against metrics documented in docs/14-observability.md.",
   "editable": true,
   "fiscalYearStartMonth": 0,
@@ -399,7 +399,7 @@
         "type": "prometheus",
         "uid": "${datasource}"
       },
-      "description": "Active invocations across the invoker pool, by function. cs_invoker_inflight gauge.",
+      "description": "Invocations the invokers hold a place for, by tenant. cs_invoker_inflight gauge.",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -453,13 +453,13 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum by (function) (cs_invoker_inflight{tenant=~\"$tenant\"})",
-          "legendFormat": "{{function}}",
+          "expr": "sum by (tenant) (cs_invoker_inflight{tenant=~\"$tenant\"})",
+          "legendFormat": "{{tenant}}",
           "range": true,
           "refId": "A"
         }
       ],
-      "title": "Invoker inflight by function",
+      "title": "Invoker inflight by tenant",
       "type": "timeseries"
     },
     {

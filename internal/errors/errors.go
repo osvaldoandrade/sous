@@ -34,6 +34,13 @@ const (
 	// Quota errors carry HTTP 429 semantics.
 	CSRateLimited       Code = "CS_RATE_LIMITED"
 	CSTenantInflightLim Code = "CS_TENANT_INFLIGHT_LIMIT"
+	// CSConcurrencyLimit refuses an invocation whose caller waits because
+	// the function already runs max_concurrency times, or the invoker is at
+	// its own limit. Nothing was run; the caller may repeat the request.
+	CSConcurrencyLimit Code = "CS_CONCURRENCY_LIMIT"
+	// CSInvokerUnavailable means no invoker could be reached to run a
+	// function for a caller that waits.
+	CSInvokerUnavailable Code = "CS_INVOKER_UNAVAILABLE"
 	// Idempotency conflict carries HTTP 409 semantics.
 	CSIdempotencyConflict Code = "CS_IDEMPOTENCY_CONFLICT"
 	// Activation TTL expiry carries HTTP 410 semantics.
@@ -166,7 +173,7 @@ func StatusCode(code Code) int {
 	switch code {
 	case CSBundleTooLarge, CSBodyTooLarge, CSResultTooLarge, CSLogLimitExceeded:
 		return http.StatusRequestEntityTooLarge // 413
-	case CSRateLimited, CSTenantInflightLim:
+	case CSRateLimited, CSTenantInflightLim, CSConcurrencyLimit:
 		return http.StatusTooManyRequests // 429
 	case CSIdempotencyConflict, CSCodeQNotConnected:
 		return http.StatusConflict // 409

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math/bits"
 	"math/rand/v2"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -36,11 +37,12 @@ func runSuite(t *testing.T, open func(t *testing.T) *Store) {
 		"publishing":                                  testPublish,
 		"a publish cannot change a version":           testPublishTwice,
 		"activations complete once":                   testActivations,
+		"an activation recorded in one write":         testRecordActivation,
 		"logs":                                        testLogs,
-		"results":                                     testResults,
 		"children of an activation":                   testChildren,
 		"bindings are listed by exact namespace":      testBindings,
 		"schedules":                                   testSchedules,
+		"a schedule runs for one holder at a time":    testScheduleRuns,
 		"function data is separate per tenant":        testKV,
 		"colliding partition keys do not mix tenants": testPartitionCollision,
 		"leases":         testLeases,
@@ -323,6 +325,13 @@ func running(tenant, id string) api.ActivationRecord {
 	return api.ActivationRecord{ActivationID: id, Tenant: tenant, Namespace: "default", Function: "pay", Status: "running", StartMS: 1}
 }
 
+// finished is the final state of an activation.
+func finished(tenant, id string) api.ActivationRecord {
+	rec := running(tenant, id)
+	rec.Status, rec.DurationMS = "success", 7
+	return rec
+}
+
 func testActivations(t *testing.T, a, b *Store) {
 	ctx, tenant := context.Background(), newTenant()
 	_, err := a.GetActivation(ctx, tenant, "a1")
@@ -360,7 +369,8 @@ func testActivations(t *testing.T, a, b *Store) {
 		t.Fatal("a finished activation started again")
 	}
 
-	check(t, a.SaveInvocationOutput(ctx, persistence.InvocationOutput{Tenant: tenant, Recorded: true, Result: api.InvocationResult{ActivationID: "a1", RequestID: "r1"}}, time.Hour))
+	// The log, here an empty one, brings the tombstone.
+	check(t, a.SaveActivationLogs(ctx, tenant, "a1", nil, time.Hour))
 	_, err = later(b, 2*time.Hour).GetActivation(ctx, tenant, "a1")
 	if codeOf(err) != cserrors.CSActivationTTLExpired {
 		t.Fatalf("expired activation: err = %v", err)
@@ -380,11 +390,12 @@ func testActivations(t *testing.T, a, b *Store) {
 
 func testLogs(t *testing.T, a, b *Store) {
 	ctx, tenant := context.Background(), newTenant()
+	// The log of an activation that was recorded when it started.
 	save := func(id string, lines []string) {
 		t.Helper()
-		check(t, a.SaveInvocationOutput(ctx, persistence.InvocationOutput{
-			Tenant: tenant, Recorded: true, Logs: lines, Result: api.InvocationResult{ActivationID: id, RequestID: "r-" + id},
-		}, time.Hour))
+		check(t, wantTrue(a.StartActivation(ctx, running(tenant, id), time.Hour)))
+		check(t, wantTrue(a.CompleteActivation(ctx, finished(tenant, id), time.Hour)))
+		check(t, a.SaveActivationLogs(ctx, tenant, id, lines, time.Hour))
 	}
 	var lines []string
 	for i := 0; i < 1000; i++ {
@@ -424,34 +435,101 @@ func testLogs(t *testing.T, a, b *Store) {
 	if page := must(b.ListLogs(ctx, tenant, "none", 0, 10)); page.Truncated || page.Lines == nil || len(page.Lines) != 0 {
 		t.Fatalf("log of an unknown activation = %+v", page)
 	}
+	// Saving the log leaves the state of the activation as it was.
+	if rec := must(b.GetActivation(ctx, tenant, "long")); rec.Status != "success" || rec.DurationMS != 7 {
+		t.Fatalf("the record after its log was saved = %+v", rec)
+	}
+	if page := must(b.ListLogs(ctx, newTenant(), "long", 0, 10)); len(page.Lines) != 0 {
+		t.Fatalf("another tenant reads %d lines of the log", len(page.Lines))
+	}
+	if page := must(later(b, 2*time.Hour).ListLogs(ctx, tenant, "long", 0, 10)); len(page.Lines) != 0 {
+		t.Fatalf("%d lines of the log outlived it", len(page.Lines))
+	}
 }
 
-func testResults(t *testing.T, a, b *Store) {
+// An activation whose caller waited is not recorded when it starts. Its final
+// state, its log and its tombstone are stored in one write when it is over.
+func testRecordActivation(t *testing.T, a, b *Store) {
 	ctx, tenant := context.Background(), newTenant()
-	_, err := b.GetResultByRequestID(ctx, tenant, "r1")
-	if codeOf(err) != cserrors.CSCodeQTimeout || !strings.Contains(err.Error(), "result not found") {
-		t.Fatalf("a result that is not there yet: err = %v", err)
-	}
 	// Control characters take six bytes each in JSON: the worst case for a
 	// result next to a full log.
-	body := strings.Repeat("\x01", a.limits.MaxResultBytes)
-	out := persistence.InvocationOutput{
-		Tenant: tenant, Recorded: true, Logs: []string{strings.Repeat("x", a.limits.MaxLogBytes)},
-		Result: api.InvocationResult{ActivationID: "a1", RequestID: "r1", Status: "success", Result: &api.FunctionResponse{StatusCode: 201, Body: body}},
-	}
-	check(t, a.SaveInvocationOutput(ctx, out, time.Hour))
-	got := must(b.GetResultByRequestID(ctx, tenant, "r1"))
-	if got.Status != "success" || got.Result.StatusCode != 201 || got.Result.Body != body {
-		t.Fatalf("result = %+v", got.Status)
-	}
-	_, err = b.GetResultByRequestID(ctx, newTenant(), "r1")
-	wantNotFound(t, err)
+	rec := finished(tenant, "a1")
+	rec.Result = &api.FunctionResponse{StatusCode: 201, Body: strings.Repeat("\x01", a.limits.MaxResultBytes)}
+	lines := []string{"first", "", "\x00\xff not text é", strings.Repeat("x", a.limits.MaxLogBytes-32)}
+	check(t, a.RecordActivation(ctx, rec, lines, time.Hour))
 
-	out.Recorded, out.Result.ActivationID, out.Result.RequestID = false, "a2", "r2"
-	check(t, a.SaveInvocationOutput(ctx, out, time.Hour))
-	must(b.GetResultByRequestID(ctx, tenant, "r2"))
-	if page := must(b.ListLogs(ctx, tenant, "a2", 0, 10)); len(page.Lines) != 0 {
-		t.Fatal("an activation without a record has logs")
+	got := must(b.GetActivation(ctx, tenant, "a1"))
+	if got.Status != "success" || got.DurationMS != 7 || got.Function != "pay" || got.ResultTruncated || got.Result == nil || got.Result.StatusCode != 201 || got.Result.Body != rec.Result.Body {
+		t.Fatalf("record = %s of %s after %d ms, truncated = %v", got.Status, got.Function, got.DurationMS, got.ResultTruncated)
+	}
+	if terminal, seen, err := b.IsActivationTerminal(ctx, tenant, "a1"); err != nil || !terminal || seen.Status != "success" {
+		t.Fatalf("terminal = %v, record = %s, err = %v", terminal, seen.Status, err)
+	}
+	if page := must(b.ListLogs(ctx, tenant, "a1", 0, 10)); page.Truncated || strings.Join(page.Lines, "\n") != strings.Join(lines, "\n") {
+		t.Fatalf("%d lines came back, or not the same; truncated = %v", len(page.Lines), page.Truncated)
+	}
+	// It is over: a delivery of the same activation neither starts nor
+	// completes it again.
+	if started := must(b.StartActivation(ctx, running(tenant, "a1"), time.Hour)); started {
+		t.Fatal("a recorded activation started again")
+	}
+	if done := must(b.CompleteActivation(ctx, finished(tenant, "a1"), time.Hour)); done {
+		t.Fatal("a recorded activation was completed again")
+	}
+
+	// Another tenant sees nothing of it.
+	other := newTenant()
+	_, err := b.GetActivation(ctx, other, "a1")
+	wantNotFound(t, err)
+	if terminal, _, err := b.IsActivationTerminal(ctx, other, "a1"); err != nil || terminal {
+		t.Fatalf("for another tenant: terminal = %v, err = %v", terminal, err)
+	}
+	if page := must(b.ListLogs(ctx, other, "a1", 0, 10)); len(page.Lines) != 0 {
+		t.Fatalf("another tenant reads %d lines of the log", len(page.Lines))
+	}
+
+	// The limits on the result and on the log hold here as well.
+	capped := finished(tenant, "capped")
+	capped.Result = &api.FunctionResponse{StatusCode: 200, Body: strings.Repeat("é", a.limits.MaxResultBytes)}
+	check(t, a.RecordActivation(ctx, capped, []string{strings.Repeat("a", a.limits.MaxLogBytes), "never"}, time.Hour))
+	got = must(b.GetActivation(ctx, tenant, "capped"))
+	if n := len(got.Result.Body); !got.ResultTruncated || n > a.limits.MaxResultBytes || n < a.limits.MaxResultBytes-1 || strings.Trim(got.Result.Body, "é") != "" {
+		t.Fatalf("result of %d bytes, truncated = %v", n, got.ResultTruncated)
+	}
+	if capped.ResultTruncated || len(capped.Result.Body) != 2*a.limits.MaxResultBytes {
+		t.Fatal("recording changed the caller's result")
+	}
+	if page := must(b.ListLogs(ctx, tenant, "capped", 0, 10)); !page.Truncated || len(page.Lines) != 2 || !strings.Contains(page.Lines[1], LogTruncationReason) {
+		t.Fatalf("log truncated = %v with %d lines", page.Truncated, len(page.Lines))
+	}
+
+	// An activation that logged nothing has an empty log, not a missing one.
+	check(t, a.RecordActivation(ctx, finished(tenant, "quiet"), nil, time.Hour))
+	if page := must(b.ListLogs(ctx, tenant, "quiet", 0, 10)); page.Truncated || page.Lines == nil || len(page.Lines) != 0 {
+		t.Fatalf("log of a quiet activation = %+v", page)
+	}
+
+	// The record and the log go when their time is over. The tombstone tells
+	// the expired activation from one that never existed, and goes later.
+	for _, id := range []string{"a1", "quiet"} {
+		_, err = later(b, 2*time.Hour).GetActivation(ctx, tenant, id)
+		if codeOf(err) != cserrors.CSActivationTTLExpired {
+			t.Fatalf("expired activation %s: err = %v", id, err)
+		}
+		if terminal, _, err := later(b, 2*time.Hour).IsActivationTerminal(ctx, tenant, id); err != nil || terminal {
+			t.Fatalf("expired activation %s: terminal = %v, err = %v", id, terminal, err)
+		}
+		_, err = later(b, 5*time.Hour).GetActivation(ctx, tenant, id)
+		wantNotFound(t, err)
+	}
+	if page := must(later(b, 2*time.Hour).ListLogs(ctx, tenant, "a1", 0, 10)); len(page.Lines) != 0 {
+		t.Fatalf("%d lines of the log outlived the activation", len(page.Lines))
+	}
+	_, err = later(b, 2*time.Hour).GetActivation(ctx, other, "a1")
+	wantNotFound(t, err)
+	// The same request may run again once its activation is forgotten.
+	if started := must(later(a, 2*time.Hour).StartActivation(ctx, running(tenant, "a1"), time.Hour)); !started {
+		t.Fatal("an expired activation cannot start")
 	}
 }
 
@@ -516,21 +594,26 @@ func testBindings(t *testing.T, a, b *Store) {
 
 func testSchedules(t *testing.T, a, b *Store) {
 	ctx, tenant := context.Background(), newTenant()
-	check(t, a.PutSchedule(ctx, api.ScheduleRecord{Tenant: tenant, Namespace: "default", Name: "s", EverySeconds: 60, Enabled: true}))
-	check(t, a.PutScheduleState(ctx, tenant, "default", "s", api.ScheduleState{NextTickMS: 5, TickSeq: 2}))
-	check(t, a.SetScheduleInflight(ctx, tenant, "default", "s", "act", time.Minute))
-	if state := must(b.GetScheduleState(ctx, tenant, "default", "s")); state.TickSeq != 2 || state.NextTickMS != 5 {
-		t.Fatalf("state = %+v", state)
+	_, err := a.GetSchedule(ctx, tenant, "default", "s")
+	wantNotFound(t, err)
+	rec := api.ScheduleRecord{
+		Tenant: tenant, Namespace: "default", Name: "s", Kind: "cron", Cron: "*/5 * * * *", TZ: "America/Sao_Paulo", Enabled: true,
+		OverlapPolicy: "skip", Ref: api.ScheduleRef{Function: "pay", Alias: "prod"}, CreatedAtMS: 5,
 	}
-	if id := must(b.GetScheduleInflight(ctx, tenant, "default", "s")); id != "act" {
-		t.Fatalf("running tick = %q", id)
+	check(t, a.PutSchedule(ctx, rec))
+	if got := must(b.GetSchedule(ctx, tenant, "default", "s")); !reflect.DeepEqual(got, rec) {
+		t.Fatalf("schedule = %+v, want %+v", got, rec)
 	}
-	if id := must(later(b, 2*time.Minute).GetScheduleInflight(ctx, tenant, "default", "s")); id != "" {
-		t.Fatalf("running tick after its time = %q", id)
+	// Putting it again changes it.
+	rec.Enabled, rec.Cron = false, "0 * * * *"
+	check(t, b.PutSchedule(ctx, rec))
+	if got := must(a.GetSchedule(ctx, tenant, "default", "s")); got.Enabled || got.Cron != "0 * * * *" {
+		t.Fatalf("schedule after the change = %+v", got)
 	}
-	check(t, b.ClearScheduleInflight(ctx, tenant, "default", "s"))
-	if id := must(a.GetScheduleInflight(ctx, tenant, "default", "s")); id != "" {
-		t.Fatalf("running tick after it was cleared = %q", id)
+	// A schedule is found only under its own tenant, namespace and name.
+	for _, miss := range [][3]string{{newTenant(), "default", "s"}, {tenant, "other", "s"}, {tenant, "default", "s2"}, {tenant, "default/s", ""}} {
+		_, err := b.GetSchedule(ctx, miss[0], miss[1], miss[2])
+		wantNotFound(t, err)
 	}
 	listed := func() (n int) {
 		for _, rec := range must(b.ListAllSchedules(ctx)) {
@@ -544,8 +627,77 @@ func testSchedules(t *testing.T, a, b *Store) {
 		t.Fatal("the schedule is not listed")
 	}
 	check(t, b.DeleteSchedule(ctx, tenant, "default", "s"))
-	if state := must(a.GetScheduleState(ctx, tenant, "default", "s")); listed() != 0 || state != (api.ScheduleState{}) {
-		t.Fatalf("after the delete: %d listed, state %+v", listed(), state)
+	if _, err := a.GetSchedule(ctx, tenant, "default", "s"); listed() != 0 || !errors.Is(err, persistence.ErrNotFound) {
+		t.Fatalf("after the delete: %d listed, err = %v", listed(), err)
+	}
+	// Deleting what is not there is no error.
+	check(t, a.DeleteSchedule(ctx, tenant, "default", "s"))
+}
+
+// A tick marks its schedule as running, so that the next tick can tell that
+// the one before it is not over. A tick that codeQ delivers again finds its
+// own mark and goes on.
+func testScheduleRuns(t *testing.T, a, b *Store) {
+	ctx, tenant := context.Background(), newTenant()
+	begin := func(s *Store, name, holder string) bool {
+		t.Helper()
+		return must(s.BeginScheduleRun(ctx, tenant, "default", name, holder, time.Minute))
+	}
+	began := race(t, 16, a, b, func(s *Store, i int) (bool, error) {
+		return s.BeginScheduleRun(ctx, tenant, "default", "raced", fmt.Sprint("tick-", i), time.Minute)
+	})
+	if began != 1 {
+		t.Fatalf("%d of 16 ticks run the schedule at once, want 1", began)
+	}
+
+	if !begin(a, "s", "tick-1") {
+		t.Fatal("a schedule that does not run was refused")
+	}
+	if begin(b, "s", "tick-2") {
+		t.Fatal("two ticks run the schedule")
+	}
+	// The mark is of one schedule only.
+	if !begin(b, "s2", "tick-2") || !must(b.BeginScheduleRun(ctx, newTenant(), "default", "s", "tick-2", time.Minute)) || !must(b.BeginScheduleRun(ctx, tenant, "other", "s", "tick-2", time.Minute)) {
+		t.Fatal("the mark of one schedule holds back another")
+	}
+	if !begin(later(b, 50*time.Second), "s", "tick-1") {
+		t.Fatal("the tick that runs the schedule could not go on")
+	}
+	if begin(later(b, 70*time.Second), "s", "tick-2") {
+		t.Fatal("a renewed mark was taken")
+	}
+	// A tick that died leaves its mark, which stops counting after its time.
+	if !begin(later(b, 111*time.Second), "s", "tick-2") {
+		t.Fatal("an expired mark holds the schedule back")
+	}
+	if begin(later(a, 112*time.Second), "s", "tick-1") {
+		t.Fatal("the tick whose mark expired still runs the schedule")
+	}
+
+	// The tick whose mark expired ends at last. The mark is no longer its
+	// own, and stays.
+	check(t, a.EndScheduleRun(ctx, tenant, "default", "s", "tick-1"))
+	if begin(b, "s", "tick-3") {
+		t.Fatal("a tick that ended late took away the mark of the one running now")
+	}
+	check(t, b.EndScheduleRun(ctx, tenant, "default", "s", "tick-2"))
+	if !begin(a, "s", "tick-3") {
+		t.Fatal("the schedule is still marked after its run ended")
+	}
+	// Ending a run that is not marked is no error, and marks nothing.
+	check(t, a.EndScheduleRun(ctx, tenant, "default", "never", "tick-3"))
+	if !begin(b, "never", "tick-3") {
+		t.Fatal("ending a run that never began marked the schedule")
+	}
+
+	// A schedule deleted while it runs and created again starts unmarked.
+	check(t, a.PutSchedule(ctx, api.ScheduleRecord{Tenant: tenant, Namespace: "default", Name: "s", EverySeconds: 60, Enabled: true}))
+	if begin(a, "s", "tick-4") {
+		t.Fatal("two ticks run the schedule")
+	}
+	check(t, b.DeleteSchedule(ctx, tenant, "default", "s"))
+	if !begin(a, "s", "tick-4") {
+		t.Fatal("the mark outlived its schedule")
 	}
 }
 
@@ -800,24 +952,25 @@ func testLargestOutput(t *testing.T, cfg config.Config) {
 	cfg.CSInvokerPool.Limits.MaxResultBytes = maxResultLimit
 	s := openStore(t, cfg)
 	result := &api.FunctionResponse{StatusCode: 200, Body: strings.Repeat("\x01", maxResultLimit)}
-	check(t, wantTrue(s.StartActivation(ctx, running(tenant, "a1"), time.Hour)))
-	rec := running(tenant, "a1")
-	rec.Status, rec.Result = "success", result
-	check(t, wantTrue(s.CompleteActivation(ctx, rec, time.Hour)))
 	lines := make([]string, 3000)
 	for i := range lines {
 		lines[i] = strings.Repeat("\x02", maxLogLimit/len(lines))
 	}
-	check(t, s.SaveInvocationOutput(ctx, persistence.InvocationOutput{
-		Tenant: tenant, Recorded: true, Logs: lines, Result: api.InvocationResult{ActivationID: "a1", RequestID: "r1", Status: "success", Result: result},
-	}, time.Hour))
-	if got := must(s.GetResultByRequestID(ctx, tenant, "r1")); got.Result.Body != result.Body {
-		t.Fatalf("the result has %d bytes", len(got.Result.Body))
-	}
-	if got := must(s.GetActivation(ctx, tenant, "a1")); got.Result.Body != result.Body {
-		t.Fatalf("the recorded result has %d bytes", len(got.Result.Body))
-	}
-	if page := must(s.ListLogs(ctx, tenant, "a1", 2900, 500)); len(page.Lines) != 100 || page.Lines[99] != lines[2999] || page.Truncated {
-		t.Fatalf("the last page has %d lines, truncated = %v", len(page.Lines), page.Truncated)
+	// Recorded when it started, as queued work is.
+	check(t, wantTrue(s.StartActivation(ctx, running(tenant, "a1"), time.Hour)))
+	rec := running(tenant, "a1")
+	rec.Status, rec.Result = "success", result
+	check(t, wantTrue(s.CompleteActivation(ctx, rec, time.Hour)))
+	check(t, s.SaveActivationLogs(ctx, tenant, "a1", lines, time.Hour))
+	// Recorded in one call when it was over, as work whose caller waits is.
+	rec.ActivationID = "a2"
+	check(t, s.RecordActivation(ctx, rec, lines, time.Hour))
+	for _, id := range []string{"a1", "a2"} {
+		if got := must(s.GetActivation(ctx, tenant, id)); got.Status != "success" || got.ResultTruncated || got.Result.Body != result.Body {
+			t.Fatalf("the recorded result of %s has %d bytes, truncated = %v", id, len(got.Result.Body), got.ResultTruncated)
+		}
+		if page := must(s.ListLogs(ctx, tenant, id, 2900, 500)); len(page.Lines) != 100 || page.Lines[99] != lines[2999] || page.Truncated {
+			t.Fatalf("the last page of %s has %d lines, truncated = %v", id, len(page.Lines), page.Truncated)
+		}
 	}
 }

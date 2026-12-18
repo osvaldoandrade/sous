@@ -1,4 +1,4 @@
-Scheduled job invoked by `cs-scheduler` on a fixed interval.
+Scheduled job that a schedule invokes on a fixed interval.
 
 ## Trigger
 

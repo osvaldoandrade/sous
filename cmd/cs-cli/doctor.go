@@ -222,7 +222,7 @@ func probeControlPlane(client *http.Client, apiURL string) doctorCheck {
 			Name:   "control-plane",
 			Status: statusFail,
 			Detail: err.Error(),
-			Hint:   fmt.Sprintf("control plane unreachable at %s — start `./bin/cs-control` or pass `--api-url`", apiURL),
+			Hint:   fmt.Sprintf("control plane unreachable at %s — start `./bin/cs-server` or pass `--api-url`", apiURL),
 		}
 	}
 	defer resp.Body.Close()
@@ -232,7 +232,7 @@ func probeControlPlane(client *http.Client, apiURL string) doctorCheck {
 			Name:   "control-plane",
 			Status: statusFail,
 			Detail: fmt.Sprintf("GET %s returned %d", healthURL, resp.StatusCode),
-			Hint:   "check `cs-control` logs; the service is up but rejecting healthz",
+			Hint:   "check the logs of `cs-server`; the service is up but rejecting healthz",
 		}
 	}
 	return doctorCheck{

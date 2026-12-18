@@ -101,10 +101,6 @@ func activationPartition(tenant, activationID string) partition {
 	return newPartition(activationsTable, "activation", tenant, activationID)
 }
 
-func resultKey(tenant, requestID string) rowKey {
-	return newPartition(activationsTable, "result", tenant, requestID).row("result")
-}
-
 func kvKey(tenant, key string) rowKey {
 	return newPartition(kvTable, "kv", tenant).row(key)
 }
@@ -113,7 +109,6 @@ func kvKey(tenant, key string) rowKey {
 // that runs them.
 var (
 	schedules        = newPartition(registryTable, "schedules")
-	scheduleStates   = newPartition(registryTable, "schedule-states")
 	scheduleInflight = newPartition(registryTable, "schedule-inflight")
 	workerBindings   = newPartition(registryTable, "worker-bindings")
 	subscriptions    = newPartition(registryTable, "subscriptions")

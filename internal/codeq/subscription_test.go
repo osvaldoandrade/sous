@@ -5,10 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/osvaldoandrade/sous/internal/plugins/messaging"
 )
 
 // stubConsumer is a work queue holding a fixed list of envelopes: however
@@ -20,6 +23,8 @@ type stubConsumer struct {
 	active int
 	done   context.CancelFunc
 	tenant string
+	// outcomes holds what the handler decided about each message, by its ID.
+	outcomes map[string]messaging.Outcome
 }
 
 func (s *stubConsumer) next() (Envelope, bool) {
@@ -34,16 +39,20 @@ func (s *stubConsumer) next() (Envelope, bool) {
 	return env, true
 }
 
-func (s *stubConsumer) finish() {
+func (s *stubConsumer) finish(id string, outcome messaging.Outcome) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.outcomes == nil {
+		s.outcomes = map[string]messaging.Outcome{}
+	}
+	s.outcomes[id] = outcome
 	s.active--
 	if s.active == 0 && len(s.envs) == 0 {
 		s.done()
 	}
 }
 
-func (s *stubConsumer) ConsumeTopic(ctx context.Context, tenant, topic string, handler func(Envelope) error) error {
+func (s *stubConsumer) ConsumeTopic(ctx context.Context, tenant, topic string, handler messaging.Handler) error {
 	s.mu.Lock()
 	s.tenant = tenant
 	s.mu.Unlock()
@@ -53,8 +62,8 @@ func (s *stubConsumer) ConsumeTopic(ctx context.Context, tenant, topic string, h
 			<-ctx.Done()
 			return nil
 		}
-		err := handler(env)
-		s.finish()
+		outcome, err := handler(ctx, messaging.Delivery{Envelope: env, Number: 1})
+		s.finish(env.ID, outcome)
 		if err != nil {
 			return err
 		}
@@ -148,15 +157,15 @@ func TestRunSubscriptionOrderedPreservesOrder(t *testing.T) {
 
 	var got []int
 	var mu sync.Mutex
-	handler := func(ctx context.Context, env Envelope) error {
+	handler := func(ctx context.Context, d messaging.Delivery) (messaging.Outcome, error) {
 		var body struct{ Seq int }
-		if err := json.Unmarshal(env.Body, &body); err != nil {
-			return err
+		if err := json.Unmarshal(d.Body, &body); err != nil {
+			return messaging.Outcome{}, err
 		}
 		mu.Lock()
 		got = append(got, body.Seq)
 		mu.Unlock()
-		return nil
+		return messaging.Outcome{}, nil
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -190,7 +199,7 @@ func TestRunSubscriptionUnorderedUsesConcurrency(t *testing.T) {
 	gate := make(chan struct{})
 	var gateOnce sync.Once
 
-	handler := func(ctx context.Context, env Envelope) error {
+	handler := func(ctx context.Context, d messaging.Delivery) (messaging.Outcome, error) {
 		cur := atomic.AddInt64(&inflight, 1)
 		for {
 			p := atomic.LoadInt64(&peak)
@@ -210,7 +219,7 @@ func TestRunSubscriptionUnorderedUsesConcurrency(t *testing.T) {
 		}
 		atomic.AddInt64(&processed, 1)
 		atomic.AddInt64(&inflight, -1)
-		return nil
+		return messaging.Outcome{}, nil
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -227,6 +236,9 @@ func TestRunSubscriptionUnorderedUsesConcurrency(t *testing.T) {
 	}
 }
 
+// A message the filter rejects is answered as skipped, so that it does not come
+// back, and never reaches the handler. What the handler decides about the
+// others reaches the queue as it is.
 func TestRunSubscriptionFilterRejectsNonMatching(t *testing.T) {
 	envs := []Envelope{
 		envelopeWithBody(t, "msg_1", "t_abc123", "T", map[string]any{"kind": "yes"}),
@@ -236,10 +248,16 @@ func TestRunSubscriptionFilterRejectsNonMatching(t *testing.T) {
 	consumer := &stubConsumer{envs: envs}
 	filter, _ := ParseFilter(`body.kind == "yes"`)
 
+	decided := map[string]messaging.Outcome{
+		"msg_1": {Result: map[string]any{"activation_id": "a1"}},
+		"msg_3": {RetryAfter: 30 * time.Second},
+	}
 	var got []string
-	handler := func(ctx context.Context, env Envelope) error {
-		got = append(got, env.ID)
-		return nil
+	var numbers []int
+	handler := func(ctx context.Context, d messaging.Delivery) (messaging.Outcome, error) {
+		got = append(got, d.ID)
+		numbers = append(numbers, d.Number)
+		return decided[d.ID], nil
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -252,12 +270,24 @@ func TestRunSubscriptionFilterRejectsNonMatching(t *testing.T) {
 	if fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Fatalf("filter rejection mismatch: got %v want %v", got, want)
 	}
+	if fmt.Sprint(numbers) != "[1 1]" {
+		t.Fatalf("the handler saw the delivery numbers %v, want those of the queue", numbers)
+	}
+	skipped := messaging.Outcome{Result: map[string]any{"skipped": "filter"}}
+	if got := consumer.outcomes["msg_2"]; !reflect.DeepEqual(got, skipped) {
+		t.Fatalf("a rejected message was answered with %+v, want %+v", got, skipped)
+	}
+	for id, want := range decided {
+		if got := consumer.outcomes[id]; !reflect.DeepEqual(got, want) {
+			t.Fatalf("the queue got %+v for %s, want what the handler decided: %+v", got, id, want)
+		}
+	}
 }
 
 // deadAndIdle fails its first consumer and keeps the others waiting.
 type deadAndIdle struct{ started atomic.Int32 }
 
-func (d *deadAndIdle) ConsumeTopic(ctx context.Context, _, _ string, _ func(Envelope) error) error {
+func (d *deadAndIdle) ConsumeTopic(ctx context.Context, _, _ string, _ messaging.Handler) error {
 	if d.started.Add(1) == 1 {
 		return errors.New("no credential")
 	}
@@ -270,7 +300,9 @@ func (d *deadAndIdle) ConsumeTopic(ctx context.Context, _, _ string, _ func(Enve
 func TestRunSubscriptionEndsWithItsFirstDeadConsumer(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	err := RunSubscription(ctx, &deadAndIdle{}, "t_abc123", "topic", 3, nil, func(context.Context, Envelope) error { return nil })
+	err := RunSubscription(ctx, &deadAndIdle{}, "t_abc123", "topic", 3, nil, func(context.Context, messaging.Delivery) (messaging.Outcome, error) {
+		return messaging.Outcome{}, nil
+	})
 	if err == nil || ctx.Err() != nil {
 		t.Fatalf("error = %v, context = %v", err, ctx.Err())
 	}

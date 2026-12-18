@@ -107,36 +107,38 @@ expression or template-variable definition changes.
 
 ### Prometheus scrape requirements
 
-The dashboards assume a Prometheus that scrapes the `/metrics` endpoint on
-every `cs-*` binary. A minimal `scrape_configs` block:
+The dashboards assume a Prometheus that scrapes `/metrics` of every Sous
+process. A process serves the same measurements on every port it listens on,
+whatever roles it has, so each process is scraped once: on any one of its
+ports. Scraping two ports of one process counts everything twice.
+
+For an installation in one process (`cs-server` with its default roles):
 
 ```yaml
 scrape_configs:
-  - job_name: cs-control
+  - job_name: sous
     metrics_path: /metrics
     static_configs:
-      - targets: ['cs-control:8080']
-  - job_name: cs-http-gateway
+      - targets: ['sous:8080']
+```
+
+With the roles in separate processes, one job per kind of process:
+
+```yaml
+scrape_configs:
+  - job_name: sous-api        # cs-server --roles control,gateway
     metrics_path: /metrics
     static_configs:
-      - targets: ['cs-http-gateway:8081']
-  - job_name: cs-invoker-pool
+      - targets: ['sous-api:8080']
+  - job_name: sous-invoker    # cs-server --roles invoker
     metrics_path: /metrics
     static_configs:
-      - targets: ['cs-invoker-pool:8082']
-  - job_name: cs-scheduler
-    metrics_path: /metrics
-    static_configs:
-      - targets: ['cs-scheduler:8083']
-  - job_name: cs-cadence-poller
-    metrics_path: /metrics
-    static_configs:
-      - targets: ['cs-cadence-poller:8084']
+      - targets: ['sous-invoker:8082']
 ```
 
 For Kubernetes, pair the bundled Helm chart in `deploy/helm/code-sous`
-with `ServiceMonitor` resources that target each `cs-*` Service on the
-`/metrics` path.
+with `ServiceMonitor` resources that target one port of each Deployment on
+the `/metrics` path.
 
 ### Template variables
 

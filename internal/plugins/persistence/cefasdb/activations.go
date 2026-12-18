@@ -27,7 +27,6 @@ const (
 	attrStatus   = "status"    // of the activation
 	attrAt       = "at"        // when the child was linked
 	statusActive = "running"   // the only state that can change
-	resultTTL    = 10 * time.Minute
 	// tombstoneFactor is how many times longer than the record a tombstone
 	// stays.
 	tombstoneFactor = 4
@@ -92,35 +91,43 @@ func (s *Store) IsActivationTerminal(ctx context.Context, tenant, activationID s
 	return rec.Status != statusActive, rec, nil
 }
 
-func (s *Store) SaveInvocationOutput(ctx context.Context, out persistence.InvocationOutput, ttl time.Duration) error {
-	var rows []row
-	if out.Recorded {
-		p := activationPartition(out.Tenant, out.Result.ActivationID)
-		rows = append(rows, row{key: p.row(tombstoneRow), expires: s.db.expiry(ttl * tombstoneFactor)})
-		logs, err := s.logRows(p, out.Logs, s.db.expiry(ttl))
-		if err != nil {
-			return err
-		}
-		rows = append(rows, logs...)
-	}
-	rec := api.ActivationRecord{Result: out.Result.Result}
+// RecordActivation stores, in one write, an activation that was not recorded
+// when it started: its final state and its log.
+func (s *Store) RecordActivation(ctx context.Context, rec api.ActivationRecord, logs []string, ttl time.Duration) error {
 	s.capResult(&rec)
-	out.Result.Result = rec.Result
-	doc, err := json.Marshal(out.Result)
+	doc, err := json.Marshal(rec)
 	if err != nil {
 		return err
 	}
-	rows = append(rows, row{key: resultKey(out.Tenant, out.Result.RequestID), doc: doc, expires: s.db.expiry(resultTTL)})
-	return writeFailure("invocation output", s.db.putAll(ctx, rows))
+	p := activationPartition(rec.Tenant, rec.ActivationID)
+	logRows, err := s.logOf(p, logs, ttl)
+	if err != nil {
+		return err
+	}
+	// The record leads. Should the rows need more than one write and a later
+	// one fail, what is left is an activation with part of its log, not a log
+	// or a tombstone of an activation that is not there.
+	rows := append([]row{{key: p.row(recordRow), doc: doc, attrs: map[string]string{attrStatus: rec.Status}, expires: s.db.expiry(ttl)}}, logRows...)
+	return writeFailure("activation", s.db.putAll(ctx, rows))
 }
 
-func (s *Store) GetResultByRequestID(ctx context.Context, tenant, requestID string) (api.InvocationResult, error) {
-	var res api.InvocationResult
-	_, err := s.getJSON(ctx, "result", resultKey(tenant, requestID), &res)
-	if errors.Is(err, persistence.ErrNotFound) {
-		return res, cserrors.Wrap(cserrors.CSCodeQTimeout, "result not found", persistence.ErrNotFound)
+// SaveActivationLogs stores the log of an activation whose state StartActivation
+// and CompleteActivation recorded.
+func (s *Store) SaveActivationLogs(ctx context.Context, tenant, activationID string, logs []string, ttl time.Duration) error {
+	rows, err := s.logOf(activationPartition(tenant, activationID), logs, ttl)
+	if err != nil {
+		return err
 	}
-	return res, err
+	return writeFailure("activation log", s.db.putAll(ctx, rows))
+}
+
+// logOf returns the rows of a log and the tombstone of its activation.
+func (s *Store) logOf(p partition, logs []string, ttl time.Duration) ([]row, error) {
+	rows, err := s.logRows(p, logs, s.db.expiry(ttl))
+	if err != nil {
+		return nil, err
+	}
+	return append(rows, row{key: p.row(tombstoneRow), expires: s.db.expiry(ttl * tombstoneFactor)}), nil
 }
 
 // logRows cuts a log at the size limit and packs its lines into rows.

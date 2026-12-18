@@ -153,13 +153,15 @@ func (p RetryPolicy) Validate() error {
 	return nil
 }
 
-// IsRetryableTrigger reports whether triggerType participates in the policy.
-// HTTP is excluded by design: the caller is waiting for a response, so the
-// retry decision belongs to the client. Schedule, subscription and cadence
-// are async/queued so the platform owns the retry contract for them.
+// IsRetryableTrigger reports whether work of this trigger may be retried by
+// the platform. That is the work nobody waits for: a tick of a schedule, a
+// message of a subscription, and an API call in async mode, the only kind
+// of API call that reaches the retry policy. Where a caller waits (HTTP, a
+// synchronous API call, a Cadence activity) repeating is the caller's
+// decision; Cadence applies the retry policy of the activity.
 func IsRetryableTrigger(triggerType string) bool {
 	switch triggerType {
-	case "schedule", "subscription", "cadence":
+	case "schedule", "subscription", "api":
 		return true
 	default:
 		return false
@@ -225,7 +227,10 @@ type DLQEnvelope struct {
 // DLQAttemptRecord records one attempt in the history embedded on a DLQ
 // envelope. Producers may omit Message to keep DLQ payloads small.
 type DLQAttemptRecord struct {
-	Attempt      int    `json:"attempt"`
+	Attempt int `json:"attempt"`
+	// ActivationID names the activation of the attempt, where its result
+	// and its log are.
+	ActivationID string `json:"activation_id,omitempty"`
 	StartedAtMS  int64  `json:"started_at_ms"`
 	DurationMS   int64  `json:"duration_ms"`
 	ErrorCode    string `json:"error_code,omitempty"`

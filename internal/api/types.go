@@ -332,11 +332,6 @@ type ScheduleRecord struct {
 	JitterMs int64 `json:"jitter_ms,omitempty"`
 }
 
-type ScheduleState struct {
-	NextTickMS int64 `json:"next_tick_ms"`
-	TickSeq    int64 `json:"tick_seq"`
-}
-
 type WorkerBindingRef struct {
 	Function string `json:"function"`
 	Alias    string `json:"alias,omitempty"`

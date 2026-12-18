@@ -3,6 +3,7 @@ package messaging
 import (
 	"context"
 	"encoding/json"
+	"time"
 
 	"github.com/osvaldoandrade/sous/internal/api"
 )
@@ -22,17 +23,68 @@ type Envelope struct {
 	Body   json.RawMessage `json:"body"`
 }
 
-// Provider is the asynchronous side of Sous. It distinguishes two kinds of
-// queue, and no call can cross from one to the other:
+// Delivery is a message handed to a consumer.
+type Delivery struct {
+	Envelope
+	// Number counts how often the queue handed this message out, 1 being the
+	// first time.
+	Number int
+}
+
+// Outcome is what a consumer decided about a delivery.
+type Outcome struct {
+	// Result answers the message. Whoever put it on the queue reads it there,
+	// as a JSON object: a result that encodes to anything else is carried
+	// under "value".
+	Result any
+	// Failed says that the work failed for good. Result still travels, and
+	// Reason says in a few words why ("failed" when it is empty).
+	Failed bool
+	Reason string
+	// RetryAfter, when positive, asks the queue to deliver the message again
+	// after that long, instead of answering it.
+	RetryAfter time.Duration
+}
+
+// Handler handles one delivery. An error means that the message could not
+// be handled now, for a reason that is not the message's own, such as
+// storage that does not answer: it returns to the queue and comes back
+// later, after waits that grow.
+type Handler func(ctx context.Context, d Delivery) (Outcome, error)
+
+// InvocationHandler is the Handler of the invocations queue.
+type InvocationHandler func(ctx context.Context, d Delivery, req api.InvocationRequest) (Outcome, error)
+
+// Schedule is a rule by which the queue itself produces messages: one on the
+// installation's schedules topic at every slot of Rule.
+type Schedule struct {
+	// Name identifies the schedule in the installation: lower-case letters,
+	// digits and hyphens, at most 63.
+	Name string
+	// Rule is a five-field cron expression or a descriptor such as
+	// "@hourly" or "@every 30s", evaluated in Timezone (UTC when empty).
+	Rule     string
+	Timezone string
+	// Paused keeps the schedule without producing messages.
+	Paused bool
+	// Tenant and Body are the message of every slot. A list of schedules
+	// does not carry them.
+	Tenant string
+	Body   any
+}
+
+// Provider is the asynchronous side of Sous: the work that nobody waits for.
+// It distinguishes two kinds of queue, and no call can cross from one to the
+// other:
 //
 //   - tenant queues belong to a tenant and are reached with that tenant's own
 //     credential (Publish, ConsumeTopic);
 //   - platform queues carry Sous's internal work and are reached only with
 //     the installation's credential (the remaining methods).
 //
-// Delivery is at least once. A Consume method blocks until its context ends:
-// it waits out transport failures, and a handler error returns that one
-// message to the queue without stopping the consumer.
+// Delivery is at least once. A Consume method blocks until its context ends
+// and waits out transport failures. The lease of a message is kept while its
+// handler runs, however long that takes.
 type Provider interface {
 	Close() error
 
@@ -41,19 +93,32 @@ type Provider interface {
 	Ping(ctx context.Context) error
 
 	Publish(ctx context.Context, topic, tenant, typ string, body any) error
-	ConsumeTopic(ctx context.Context, tenant, topic string, handler func(Envelope) error) error
+	ConsumeTopic(ctx context.Context, tenant, topic string, handler Handler) error
 
 	// PublishPlatform and ConsumePlatform use the installation's queues. The
 	// tenant of a platform message is the one the message is about.
 	PublishPlatform(ctx context.Context, topic, tenant, typ string, body any) error
-	ConsumePlatform(ctx context.Context, topic string, handler func(Envelope) error) error
+	ConsumePlatform(ctx context.Context, topic string, handler Handler) error
 
+	// PublishInvocation queues an invocation that nobody waits for. Its
+	// request ID names it on the queue, so publishing it twice queues it once.
 	PublishInvocation(ctx context.Context, req api.InvocationRequest) error
-	ConsumeInvocations(ctx context.Context, handler func(Envelope, api.InvocationRequest) error) error
-	// PublishResult answers the invocation the result belongs to and
-	// WaitForResult blocks until that answer exists. Both are keyed by the
-	// request ID, so any process can wait.
-	PublishResult(ctx context.Context, tenant string, result api.InvocationResult) error
-	WaitForResult(ctx context.Context, requestID string) (api.InvocationResult, error)
-	PublishDLQInvoke(ctx context.Context, tenant string, req api.InvocationRequest) error
+	ConsumeInvocations(ctx context.Context, handler InvocationHandler) error
+	// PublishDLQInvoke puts what is known about work that failed for good on
+	// a dead-letter topic of the installation: topic, or the configured one
+	// when it is empty. id names the message, so repeating it adds nothing.
+	PublishDLQInvoke(ctx context.Context, tenant, topic, id string, body any) error
+
+	// PutSchedule creates the schedule or changes it to what is given. A
+	// rule the queue does not accept fails with CS_VALIDATION_FAILED.
+	// Putting a schedule as it already is changes nothing, in particular not
+	// its next slot. The first slot of a new schedule is the next one of
+	// its rule, and slots missed while the queue was down are not made up
+	// for one by one.
+	PutSchedule(ctx context.Context, s Schedule) error
+	// DeleteSchedule removes a schedule. One that does not exist is no error.
+	DeleteSchedule(ctx context.Context, name string) error
+	ListSchedules(ctx context.Context) ([]Schedule, error)
+	// ConsumeSchedules handles the messages that schedules produce.
+	ConsumeSchedules(ctx context.Context, handler Handler) error
 }

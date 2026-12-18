@@ -3,7 +3,7 @@ SHELL := /bin/bash
 GO ?= go
 BIN_DIR := bin
 
-CMDS := cs-control cs-http-gateway cs-invoker-pool cs-scheduler cs-cadence-poller cs-cli
+CMDS := cs-server cs-cli
 
 .PHONY: test lint build clean integration test-contract slo-validate dashboards-validate test-parity
 
@@ -15,11 +15,7 @@ lint:
 
 build:
 	mkdir -p $(BIN_DIR)
-	$(GO) build -o $(BIN_DIR)/cs-control ./cmd/cs-control
-	$(GO) build -o $(BIN_DIR)/cs-http-gateway ./cmd/cs-http-gateway
-	$(GO) build -o $(BIN_DIR)/cs-invoker-pool ./cmd/cs-invoker-pool
-	$(GO) build -o $(BIN_DIR)/cs-scheduler ./cmd/cs-scheduler
-	$(GO) build -o $(BIN_DIR)/cs-cadence-poller ./cmd/cs-cadence-poller
+	$(GO) build -o $(BIN_DIR)/cs-server ./cmd/cs-server
 	$(GO) build -o $(BIN_DIR)/cs ./cmd/cs-cli
 
 integration:
@@ -30,7 +26,7 @@ integration:
 # subset of `make test` but is exposed as its own target so CI can
 # surface contract regressions independently of unit failures.
 test-contract:
-	$(GO) test -run TestLifecycle -count=1 ./cmd/cs-control/...
+	$(GO) test -run TestLifecycle -count=1 ./internal/roles/control/...
 
 clean:
 	rm -rf $(BIN_DIR)
@@ -87,7 +83,7 @@ proto:
 # The real services Sous runs with (Tikti, CefasDB and codeQ), built from the
 # releases pinned in hack/stack/versions.env and run as local processes. See
 # hack/stack/stack.sh.
-.PHONY: stack-up stack-down stack-reset stack-token stack-config test-stack
+.PHONY: stack-up stack-down stack-reset stack-token stack-config test-stack test-stack-long bench-sync
 stack-up:
 	hack/stack/stack.sh up
 
@@ -109,6 +105,19 @@ stack-config:
 # stack is not up: a stack test that did not run proves nothing.
 test-stack:
 	env $$(hack/stack/stack.sh env | xargs) go test -tags stack -count=1 ./test/stack/... ./internal/plugins/messaging/codeq/ ./internal/plugins/persistence/cefasdb/
+
+# The two acceptance tests that take minutes: a function that runs for 400 s
+# and a schedule that ticks every minute for ten, with a restart in between.
+test-stack-long:
+	env $$(hack/stack/stack.sh env | xargs) SOUS_STACK_LONG=1 go test -tags stack -count=1 -timeout 30m -v \
+		-run 'TestALongFunctionRunsOnce|TestAScheduleTicksAcrossARestart' ./test/stack/
+
+# Measures the latency of a synchronous invocation through the gateway on the
+# running stack and prints p50, p95 and p99. SOUS_BENCH_MAX_P95_MS makes it
+# fail above a limit.
+bench-sync:
+	@env $$(hack/stack/stack.sh env | xargs) SOUS_STACK_BENCH=1 go test -tags stack -count=1 -v -run TestBenchSyncInvocation ./test/stack/ \
+		| grep -E 'bench:|^(ok|FAIL|---)'
 
 
 # The same services and Sous itself as containers. See deploy/compose/compose.yaml.

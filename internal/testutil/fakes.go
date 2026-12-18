@@ -37,19 +37,17 @@ type FakePersistence struct {
 	CompleteActivationFn          func(context.Context, api.ActivationRecord, time.Duration) (bool, error)
 	GetActivationFn               func(context.Context, string, string) (api.ActivationRecord, error)
 	IsActivationTerminalFn        func(context.Context, string, string) (bool, api.ActivationRecord, error)
-	SaveInvocationOutputFn        func(context.Context, persistence.InvocationOutput, time.Duration) error
-	GetResultByRequestIDFn        func(context.Context, string, string) (api.InvocationResult, error)
+	RecordActivationFn            func(context.Context, api.ActivationRecord, []string, time.Duration) error
+	GetScheduleFn                 func(context.Context, string, string, string) (api.ScheduleRecord, error)
+	BeginScheduleRunFn            func(context.Context, string, string, string, string, time.Duration) (bool, error)
+	EndScheduleRunFn              func(context.Context, string, string, string, string) error
+	SaveActivationLogsFn          func(context.Context, string, string, []string, time.Duration) error
 	ListLogsFn                    func(context.Context, string, string, int64, int64) (persistence.LogPage, error)
 	AppendActivationChildFn       func(context.Context, string, string, string, time.Duration) error
 	GetActivationChildrenFn       func(context.Context, string, string) ([]string, error)
 	PutScheduleFn                 func(context.Context, api.ScheduleRecord) error
 	ListAllSchedulesFn            func(context.Context) ([]api.ScheduleRecord, error)
 	DeleteScheduleFn              func(context.Context, string, string, string) error
-	GetScheduleStateFn            func(context.Context, string, string, string) (api.ScheduleState, error)
-	PutScheduleStateFn            func(context.Context, string, string, string, api.ScheduleState) error
-	SetScheduleInflightFn         func(context.Context, string, string, string, string, time.Duration) error
-	GetScheduleInflightFn         func(context.Context, string, string, string) (string, error)
-	ClearScheduleInflightFn       func(context.Context, string, string, string) error
 	PutWorkerBindingFn            func(context.Context, api.WorkerBinding) error
 	ListAllWorkerBindingsFn       func(context.Context) ([]api.WorkerBinding, error)
 	DeleteWorkerBindingFn         func(context.Context, string, string, string) error
@@ -230,18 +228,18 @@ func (f *FakePersistence) IsActivationTerminal(ctx context.Context, tenant strin
 	return false, api.ActivationRecord{}, nil
 }
 
-func (f *FakePersistence) SaveInvocationOutput(ctx context.Context, out persistence.InvocationOutput, ttl time.Duration) error {
-	if f.SaveInvocationOutputFn != nil {
-		return f.SaveInvocationOutputFn(ctx, out, ttl)
+func (f *FakePersistence) RecordActivation(ctx context.Context, rec api.ActivationRecord, logs []string, ttl time.Duration) error {
+	if f.RecordActivationFn != nil {
+		return f.RecordActivationFn(ctx, rec, logs, ttl)
 	}
 	return nil
 }
 
-func (f *FakePersistence) GetResultByRequestID(ctx context.Context, tenant string, requestID string) (api.InvocationResult, error) {
-	if f.GetResultByRequestIDFn != nil {
-		return f.GetResultByRequestIDFn(ctx, tenant, requestID)
+func (f *FakePersistence) SaveActivationLogs(ctx context.Context, tenant string, activationID string, logs []string, ttl time.Duration) error {
+	if f.SaveActivationLogsFn != nil {
+		return f.SaveActivationLogsFn(ctx, tenant, activationID, logs, ttl)
 	}
-	return api.InvocationResult{}, errors.New("not implemented")
+	return nil
 }
 
 func (f *FakePersistence) ListLogs(ctx context.Context, tenant string, activationID string, offset int64, limit int64) (persistence.LogPage, error) {
@@ -286,37 +284,23 @@ func (f *FakePersistence) DeleteSchedule(ctx context.Context, tenant string, nam
 	return nil
 }
 
-func (f *FakePersistence) GetScheduleState(ctx context.Context, tenant string, namespace string, name string) (api.ScheduleState, error) {
-	if f.GetScheduleStateFn != nil {
-		return f.GetScheduleStateFn(ctx, tenant, namespace, name)
+func (f *FakePersistence) GetSchedule(ctx context.Context, tenant string, namespace string, name string) (api.ScheduleRecord, error) {
+	if f.GetScheduleFn != nil {
+		return f.GetScheduleFn(ctx, tenant, namespace, name)
 	}
-	return api.ScheduleState{}, nil
+	return api.ScheduleRecord{}, persistence.ErrNotFound
 }
 
-func (f *FakePersistence) PutScheduleState(ctx context.Context, tenant string, namespace string, name string, state api.ScheduleState) error {
-	if f.PutScheduleStateFn != nil {
-		return f.PutScheduleStateFn(ctx, tenant, namespace, name, state)
+func (f *FakePersistence) BeginScheduleRun(ctx context.Context, tenant string, namespace string, name string, holder string, ttl time.Duration) (bool, error) {
+	if f.BeginScheduleRunFn != nil {
+		return f.BeginScheduleRunFn(ctx, tenant, namespace, name, holder, ttl)
 	}
-	return nil
+	return true, nil
 }
 
-func (f *FakePersistence) SetScheduleInflight(ctx context.Context, tenant string, namespace string, name string, activationID string, ttl time.Duration) error {
-	if f.SetScheduleInflightFn != nil {
-		return f.SetScheduleInflightFn(ctx, tenant, namespace, name, activationID, ttl)
-	}
-	return nil
-}
-
-func (f *FakePersistence) GetScheduleInflight(ctx context.Context, tenant string, namespace string, name string) (string, error) {
-	if f.GetScheduleInflightFn != nil {
-		return f.GetScheduleInflightFn(ctx, tenant, namespace, name)
-	}
-	return "", nil
-}
-
-func (f *FakePersistence) ClearScheduleInflight(ctx context.Context, tenant string, namespace string, name string) error {
-	if f.ClearScheduleInflightFn != nil {
-		return f.ClearScheduleInflightFn(ctx, tenant, namespace, name)
+func (f *FakePersistence) EndScheduleRun(ctx context.Context, tenant string, namespace string, name string, holder string) error {
+	if f.EndScheduleRunFn != nil {
+		return f.EndScheduleRunFn(ctx, tenant, namespace, name, holder)
 	}
 	return nil
 }
@@ -457,14 +441,16 @@ func (f *FakePersistence) Idempotency() idempotency.Store {
 type FakeMessaging struct {
 	PingFn               func(context.Context) error
 	PublishFn            func(context.Context, string, string, string, any) error
-	ConsumeTopicFn       func(context.Context, string, string, func(messaging.Envelope) error) error
+	ConsumeTopicFn       func(context.Context, string, string, messaging.Handler) error
 	PublishPlatformFn    func(context.Context, string, string, string, any) error
-	ConsumePlatformFn    func(context.Context, string, func(messaging.Envelope) error) error
+	ConsumePlatformFn    func(context.Context, string, messaging.Handler) error
 	PublishInvocationFn  func(context.Context, api.InvocationRequest) error
-	ConsumeInvocationsFn func(context.Context, func(messaging.Envelope, api.InvocationRequest) error) error
-	PublishResultFn      func(context.Context, string, api.InvocationResult) error
-	WaitForResultFn      func(context.Context, string) (api.InvocationResult, error)
-	PublishDLQInvokeFn   func(context.Context, string, api.InvocationRequest) error
+	ConsumeInvocationsFn func(context.Context, messaging.InvocationHandler) error
+	PublishDLQInvokeFn   func(context.Context, string, string, string, any) error
+	PutScheduleFn        func(context.Context, messaging.Schedule) error
+	DeleteScheduleFn     func(context.Context, string) error
+	ListSchedulesFn      func(context.Context) ([]messaging.Schedule, error)
+	ConsumeSchedulesFn   func(context.Context, messaging.Handler) error
 	CloseFn              func() error
 }
 
@@ -489,7 +475,9 @@ func (f *FakeMessaging) Publish(ctx context.Context, topic, tenant, typ string, 
 	return nil
 }
 
-func (f *FakeMessaging) ConsumeTopic(ctx context.Context, tenant, topic string, handler func(messaging.Envelope) error) error {
+// The Consume methods without a function wait until ctx ends, as a consumer
+// of an empty queue does.
+func (f *FakeMessaging) ConsumeTopic(ctx context.Context, tenant, topic string, handler messaging.Handler) error {
 	if f.ConsumeTopicFn != nil {
 		return f.ConsumeTopicFn(ctx, tenant, topic, handler)
 	}
@@ -504,7 +492,7 @@ func (f *FakeMessaging) PublishPlatform(ctx context.Context, topic, tenant, typ 
 	return nil
 }
 
-func (f *FakeMessaging) ConsumePlatform(ctx context.Context, topic string, handler func(messaging.Envelope) error) error {
+func (f *FakeMessaging) ConsumePlatform(ctx context.Context, topic string, handler messaging.Handler) error {
 	if f.ConsumePlatformFn != nil {
 		return f.ConsumePlatformFn(ctx, topic, handler)
 	}
@@ -519,7 +507,7 @@ func (f *FakeMessaging) PublishInvocation(ctx context.Context, req api.Invocatio
 	return nil
 }
 
-func (f *FakeMessaging) ConsumeInvocations(ctx context.Context, handler func(messaging.Envelope, api.InvocationRequest) error) error {
+func (f *FakeMessaging) ConsumeInvocations(ctx context.Context, handler messaging.InvocationHandler) error {
 	if f.ConsumeInvocationsFn != nil {
 		return f.ConsumeInvocationsFn(ctx, handler)
 	}
@@ -527,23 +515,38 @@ func (f *FakeMessaging) ConsumeInvocations(ctx context.Context, handler func(mes
 	return nil
 }
 
-func (f *FakeMessaging) PublishResult(ctx context.Context, tenant string, result api.InvocationResult) error {
-	if f.PublishResultFn != nil {
-		return f.PublishResultFn(ctx, tenant, result)
+func (f *FakeMessaging) PublishDLQInvoke(ctx context.Context, tenant, topic, id string, body any) error {
+	if f.PublishDLQInvokeFn != nil {
+		return f.PublishDLQInvokeFn(ctx, tenant, topic, id, body)
 	}
 	return nil
 }
 
-func (f *FakeMessaging) WaitForResult(ctx context.Context, requestID string) (api.InvocationResult, error) {
-	if f.WaitForResultFn != nil {
-		return f.WaitForResultFn(ctx, requestID)
+func (f *FakeMessaging) PutSchedule(ctx context.Context, s messaging.Schedule) error {
+	if f.PutScheduleFn != nil {
+		return f.PutScheduleFn(ctx, s)
 	}
-	return api.InvocationResult{}, errors.New("not implemented")
+	return nil
 }
 
-func (f *FakeMessaging) PublishDLQInvoke(ctx context.Context, tenant string, req api.InvocationRequest) error {
-	if f.PublishDLQInvokeFn != nil {
-		return f.PublishDLQInvokeFn(ctx, tenant, req)
+func (f *FakeMessaging) DeleteSchedule(ctx context.Context, name string) error {
+	if f.DeleteScheduleFn != nil {
+		return f.DeleteScheduleFn(ctx, name)
 	}
+	return nil
+}
+
+func (f *FakeMessaging) ListSchedules(ctx context.Context) ([]messaging.Schedule, error) {
+	if f.ListSchedulesFn != nil {
+		return f.ListSchedulesFn(ctx)
+	}
+	return nil, nil
+}
+
+func (f *FakeMessaging) ConsumeSchedules(ctx context.Context, handler messaging.Handler) error {
+	if f.ConsumeSchedulesFn != nil {
+		return f.ConsumeSchedulesFn(ctx, handler)
+	}
+	<-ctx.Done()
 	return nil
 }
