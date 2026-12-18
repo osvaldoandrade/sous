@@ -3,7 +3,7 @@ Cadence activity handler dispatched by the Cadence poller (`cs-server --roles ca
 ## Trigger
 
 Bind the function to an activity via a WorkerBinding (see
-`docs/12-cadence-integration.md`):
+`https://github.com/osvaldoandrade/sous/wiki/Event-Sources-Cadence-Activities`):
 
 ```
 cs cadence worker create {{.Name}}-worker \

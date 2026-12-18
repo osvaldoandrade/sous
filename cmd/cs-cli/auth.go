@@ -5,7 +5,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"net"
@@ -62,35 +61,17 @@ type authConfig struct {
 	Credential string `json:"credential,omitempty"`
 }
 
-func handleAuth(args []string) error {
-	if len(args) < 1 {
-		return usageError("auth subcommand required: login|whoami|token|logout")
-	}
-	switch args[0] {
-	case "login":
-		return authLogin(args[1:])
-	case "whoami":
-		return authWhoami()
-	case "token":
-		return authToken()
-	case "logout":
-		return authLogout()
-	default:
-		return fmt.Errorf("unknown auth subcommand: %s", args[0])
-	}
-}
-
 // authLogin gets an access token, asks the control plane whether it accepts
 // the token, and only then stores the session.
 func authLogin(args []string) error {
-	fs := flag.NewFlagSet("auth login", flag.ContinueOnError)
+	fs := newFlags("auth login")
 	var apiURL, tiktiURL, credentialFile, tenant, token string
 	fs.StringVar(&apiURL, "api-url", "http://localhost:8080", "Control plane URL")
 	fs.StringVar(&tiktiURL, "tikti-url", "", "Tikti URL (default: the one the control plane names)")
 	fs.StringVar(&credentialFile, "credential-file", "", "File with the Tikti API key (default: CS_CREDENTIAL, or standard input)")
 	fs.StringVar(&tenant, "tenant", "", "Tenant the login must be for (default: the tenant of the key)")
 	fs.StringVar(&token, "token", "", "Log in with an access token issued elsewhere, instead of an API key")
-	if err := fs.Parse(reorderFlags(fs, args)); err != nil {
+	if err := fs.parse(args); err != nil {
 		return err
 	}
 	if fs.NArg() > 0 {
@@ -146,6 +127,12 @@ func authLogin(args []string) error {
 		return err
 	}
 	path, _ := authPath()
+	if fs.json() {
+		return printJSON(authStdout, map[string]any{
+			"api_url": cfg.APIURL, "subject": who.Sub, "tenant": who.Tenant,
+			"renews": cfg.Credential != "", "token_expires_at": cfg.TokenExpiresAt, "session_file": path,
+		})
+	}
 	fmt.Fprintf(authStdout, "logged in to %s as %s (tenant %s)\n", cfg.APIURL, who.Sub, who.Tenant)
 	if cfg.Credential == "" && cfg.TokenExpiresAt > 0 {
 		fmt.Fprintf(authStdout, "the token expires at %s; log in again after that\n", time.Unix(cfg.TokenExpiresAt, 0).UTC().Format(time.RFC3339))
@@ -154,7 +141,14 @@ func authLogin(args []string) error {
 	return nil
 }
 
-func authWhoami() error {
+func authWhoami(args []string) error {
+	fs := newFlags("auth whoami")
+	if err := fs.parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() > 0 {
+		return usageError("usage: cs auth whoami")
+	}
 	cfg, err := loadAuthConfig()
 	if err != nil {
 		return err
@@ -171,28 +165,53 @@ func authWhoami() error {
 	} else if cfg.TokenExpiresAt > 0 {
 		login = "access token, expires at " + time.Unix(cfg.TokenExpiresAt, 0).UTC().Format(time.RFC3339)
 	}
+	if fs.json() {
+		return printJSON(authStdout, map[string]any{
+			"subject": who.Sub, "tenant": who.Tenant, "api_url": cfg.APIURL, "login": login, "roles": who.Roles,
+		})
+	}
 	fmt.Fprintf(authStdout, "subject: %s\ntenant:  %s\napi_url: %s\nlogin:   %s\nroles:   %s\n",
 		who.Sub, who.Tenant, cfg.APIURL, login, strings.Join(who.Roles, " "))
 	return nil
 }
 
 // authToken prints an access token that is still valid, for other tools.
-func authToken() error {
+func authToken(args []string) error {
+	fs := newFlags("auth token")
+	if err := fs.parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() > 0 {
+		return usageError("usage: cs auth token")
+	}
 	cfg, err := loadAuthConfig()
 	if err != nil {
 		return err
+	}
+	if fs.json() {
+		return printJSON(authStdout, map[string]any{"token": cfg.Token, "expires_at": cfg.TokenExpiresAt})
 	}
 	fmt.Fprintln(authStdout, cfg.Token)
 	return nil
 }
 
-func authLogout() error {
+func authLogout(args []string) error {
+	fs := newFlags("auth logout")
+	if err := fs.parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() > 0 {
+		return usageError("usage: cs auth logout")
+	}
 	path, err := authPath()
 	if err != nil {
 		return err
 	}
 	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
+	}
+	if fs.json() {
+		return printJSON(authStdout, map[string]any{"removed": path})
 	}
 	fmt.Fprintln(authStdout, "logged out: removed", path)
 	return nil

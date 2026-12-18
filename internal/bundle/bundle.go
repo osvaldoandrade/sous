@@ -31,6 +31,10 @@ func entryFileForRuntime(runtime string) string {
 	}
 }
 
+// EntryFile is the file a bundle of the runtime must have: function.js,
+// function.py or module.wasm.
+func EntryFile(runtime string) string { return entryFileForRuntime(runtime) }
+
 // peekRuntime extracts the manifest.runtime field from the raw bundle
 // map. It tolerates a missing or malformed manifest by returning the
 // empty string; downstream callers either fail on the missing

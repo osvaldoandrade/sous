@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"flag"
 	"fmt"
 	"io"
 	"net/http"
@@ -58,19 +57,22 @@ type doctorReport struct {
 // handleDoctor is the dispatcher entry point. It parses flags then runs the
 // probes against the resolved options.
 func handleDoctor(args []string) error {
-	fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
+	fs := newFlags("doctor")
 	var apiURL string
 	var jsonOut bool
 	var timeoutMS int
 	fs.StringVar(&apiURL, "api-url", "", "Override the control-plane URL (defaults to auth config)")
-	fs.BoolVar(&jsonOut, "json", false, "Emit results as JSON")
+	fs.BoolVar(&jsonOut, "json", false, "Emit results as JSON (the same as -o json)")
 	fs.IntVar(&timeoutMS, "timeout-ms", 2000, "HTTP probe timeout in milliseconds")
-	if err := fs.Parse(reorderFlags(fs, args)); err != nil {
+	if err := fs.parse(args); err != nil {
 		return err
+	}
+	if fs.NArg() > 0 {
+		return usageError("usage: cs doctor [--api-url <url>] [-o json]")
 	}
 	opts := doctorOptions{
 		APIURL:  apiURL,
-		JSON:    jsonOut,
+		JSON:    jsonOut || fs.json(),
 		Timeout: time.Duration(timeoutMS) * time.Millisecond,
 	}
 	return runDoctor(opts, os.Stdout)

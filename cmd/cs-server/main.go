@@ -36,6 +36,7 @@ import (
 	"github.com/osvaldoandrade/sous/internal/roles/invoker"
 	"github.com/osvaldoandrade/sous/internal/roles/poller"
 	"github.com/osvaldoandrade/sous/internal/tikti"
+	"github.com/osvaldoandrade/sous/internal/version"
 	"github.com/osvaldoandrade/sous/internal/worker"
 )
 
@@ -50,9 +51,15 @@ func main() {
 	worker.Protect()
 
 	var configPath, rolesFlag string
+	var showVersion bool
 	flag.StringVar(&configPath, "config", "config.yaml", "Path to config YAML")
 	flag.StringVar(&rolesFlag, "roles", defaultRoles, "Jobs this process does, comma separated: control, gateway, invoker, cadence")
+	flag.BoolVar(&showVersion, "version", false, "Print the version and exit")
 	flag.Parse()
+	if showVersion {
+		fmt.Println("cs-server", version.Get())
+		return
+	}
 	if err := run(configPath, rolesFlag); err != nil {
 		fmt.Fprintln(os.Stderr, "cs-server:", err)
 		os.Exit(1)
@@ -116,7 +123,7 @@ func run(configPath, rolesFlag string) error {
 	if executor != nil {
 		run[roles.Invoker] = executor.Run
 	}
-	fmt.Fprintf(os.Stderr, "cs-server: roles %s\n", strings.Join(wanted, ","))
+	fmt.Fprintf(os.Stderr, "cs-server %s: roles %s\n", version.Get(), strings.Join(wanted, ","))
 
 	// The first role to fail stops the others, and the process with them:
 	// whatever restarts it finds every role again.
