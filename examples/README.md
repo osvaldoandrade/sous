@@ -42,5 +42,10 @@ and the gateway. A version published without it cannot be invoked by
 anyone. The development tenant's key carries the two roles above.
 
 Invoke it twice and the count goes up: on the platform, `cs.kv` is the
-tenant's store in CefasDB. `cs fn create hello-python --runtime cs-python`
-creates a Python function the same way.
+tenant's store in CefasDB.
+
+`cs fn create hello-python --runtime cs-python` creates a Python function
+the same way. It runs only where `cs-server` finds `python3`: on the server
+that `make stack-up` and [Getting Started](../wiki/Developers-Getting-Started.md)
+run on this machine, but not in the server image of `make quickstart`, which
+has no Python and answers `RuntimeUnavailable`.
