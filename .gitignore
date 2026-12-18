@@ -1,5 +1,8 @@
 .DS_Store
 bin/
+# The launcher of the npm package is source; the binary it runs is downloaded.
+!npm/cs/bin/
+npm/cs/bin/cs-bin*
 __pycache__/
 dist/
 npm/**/node_modules/

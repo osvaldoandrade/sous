@@ -41,6 +41,13 @@ jobs:
         run: |
           go build ./cmd/cs-server
           go build ./cmd/cs-cli
+      # The same build a tag runs: every platform, SBOMs and checksums.
+      - name: Rehearse a release
+        if: runner.os == 'Linux'
+        run: hack/release/build.sh v0.0.0-ci
+      - name: Lint the workflows
+        if: runner.os == 'Linux'
+        run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
 
   # The tests that run against the real Tikti and codeQ, built from the
   # releases pinned in hack/stack/versions.env.

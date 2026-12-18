@@ -32,23 +32,15 @@ jobs:
       - name: Configure Pages
         uses: actions/configure-pages@v5
 
-      - name: Build static site (safe subset)
+      # The site is the one page index.html. The documentation is the GitHub
+      # wiki, which wiki/publish.sh updates from wiki/.
+      - name: Build the site
         shell: bash
         run: |
           set -euo pipefail
-
           rm -rf public
-          mkdir -p public/wiki
-
+          mkdir -p public
           cp index.html public/index.html
-
-          # Publish only wiki portal assets + markdown.
-          rsync -a wiki/ public/wiki/ \
-            --exclude='.git/' \
-            --exclude='.DS_Store' \
-            --exclude='publish.sh'
-
-          # Ensure Mermaid + SPA routing works without Jekyll interference.
           touch public/.nojekyll
 
       - name: Upload artifact
