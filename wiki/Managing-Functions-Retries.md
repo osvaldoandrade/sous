@@ -68,7 +68,9 @@ the API has no field for one.
 
 An attempt failed when the function did not reach an outcome with
 status `success`: it threw, it returned something that is not a valid
-result, or it ran into its timeout. A function that returns a response
+result, it ran into its timeout, it passed one of its limits (memory,
+processor time, call depth), or its process ended without an answer.
+A function that returns a response
 with a `5xx` `statusCode` succeeded as far as the platform is
 concerned, and is not retried.
 
@@ -76,16 +78,23 @@ A failed attempt is repeated when it has a name on `retryable_errors`
 and attempts are left. A failure has two names, and either one
 matches:
 
-- the error type the runtime reported, such as `Timeout` or
-  `Exception`;
+- the error type the runtime reported, such as `Timeout`,
+  `Exception`, `MemoryLimitExceeded`, `CPULimitExceeded`,
+  `StackOverflow` or `RuntimeCrashed` (see
+  [Error Codes](Reference-Error-Codes#error-types));
 - the code of its status: `CS_RUNTIME_TIMEOUT` for an attempt that
   ended with status `timeout`, `CS_RUNTIME_EXCEPTION` for one that
-  ended with status `error`.
+  ended with status `error`, whatever its error type.
 
 The default list repeats timeouts and does not repeat exceptions. To
 repeat exceptions as well, add `Exception` or `CS_RUNTIME_EXCEPTION`
-to the list. A few codes are never repeated, whatever the list says:
-`CS_VALIDATION_FAILED`, `CS_VALIDATION_MANIFEST_INVALID`,
+to the list. `CS_RUNTIME_EXCEPTION` repeats every failure with status
+`error`, the limits and `RuntimeCrashed` included; to repeat only
+some, name their error types. `CS_RUNTIME_MEMORY_LIMIT`, the code the
+HTTP gateway answers for a memory failure, is not a name the policy
+matches: write `MemoryLimitExceeded`. None of the error types of the
+limits is in the default list. A few codes are never repeated,
+whatever the list says: `CS_VALIDATION_FAILED`, `CS_VALIDATION_MANIFEST_INVALID`,
 `CS_VALIDATION_BUNDLE_TOO_LARGE`, `CS_VALIDATION_NAME_INVALID`,
 `CS_NOT_FOUND` and `CS_IDEMPOTENCY_CONFLICT`
 (`internal/api/retry.go`).

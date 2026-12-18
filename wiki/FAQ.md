@@ -71,19 +71,25 @@ input and output are JSON, handlers are async, and timeouts are enforced
 from outside the function. Sous has no counterpart to provisioned
 concurrency and no pool of warm runtimes: the invoker keeps the bundles
 it has read in a cache (`cs_invoker_pool.cache`) and starts the runtime
-for every activation. The operator-facing knobs are documented under
+for every activation. It keeps a few function processes ready, and
+keeps the process of a function for its next invocation, but nothing of
+an earlier invocation is left in the runtime. The operator-facing knobs
+are documented under
 [Operators: Capacity and Limits](Operators-Capacity-and-Limits).
 
 ## Which runtimes are supported?
 
 Three runtimes are supported in the main build. `cs-js` is a JavaScript
-runtime built on `goja`, which executes ES2015+ code inside the invoker
-process without spawning a separate interpreter. It is the default
-runtime and the reference implementation for the capability contract.
-`cs-python` is a subprocess-based Python runtime: the invoker spawns a
-Python interpreter, hands it the bundle and the request, and reads back
-a JSON response over a controlled IPC channel. `cs-wasm` is a
-WebAssembly runtime built on `wazero`; it accepts modules compiled from
+runtime built on `goja`, which executes ES2015+ code in Go, without a
+separate interpreter: by default in a process of its own for the
+function, which the invoker starts from `cs-server` itself, or inside
+the invoker when `cs_invoker_pool.isolation.mode` is `none`. It is the
+default runtime and the reference implementation for the capability
+contract. `cs-python` is a subprocess-based Python runtime: the
+function's process (or the invoker) spawns a Python interpreter, hands
+it the bundle and the request, and reads back a JSON response over a
+controlled IPC channel. `cs-wasm` is a WebAssembly runtime built on
+`wazero`; it accepts modules compiled from
 any language that targets WASI and offers the strongest isolation of the
 three.
 

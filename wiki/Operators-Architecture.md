@@ -2,7 +2,7 @@
 
 Sous is a function-execution platform built as a two-plane system. The control plane owns lifecycle state and policy. The data plane takes invocations in (the HTTP gateway, schedules, subscriptions and the Cadence poller) and runs them (the invoker). All of it is one server binary, `cs-server`, and the `--roles` flag chooses which of these jobs a process does: `control`, `gateway`, `invoker` and `cadence`. The default, `control,gateway,invoker`, is a whole installation in one process.
 
-The two planes have different reliability budgets. The control plane must be strongly validated and consistent — every mutation goes through one authoritative API that writes to CefasDB, emits an audit event, and only then returns success. The control plane is small, low-throughput, and survives by being correct. The data plane, by contrast, must scale horizontally and tolerate user-code failures without compromising the platform. It runs untrusted code inside a sandbox and persists activations as side effects.
+The two planes have different reliability budgets. The control plane must be strongly validated and consistent — every mutation goes through one authoritative API that writes to CefasDB, emits an audit event, and only then returns success. The control plane is small, low-throughput, and survives by being correct. The data plane, by contrast, must scale horizontally and tolerate user-code failures without compromising the platform. It runs untrusted code inside a sandbox, by default in a process of its own for each function, and persists activations as side effects.
 
 An invocation takes one of two paths, and which one depends on whether somebody waits for the answer. A call whose caller waits — an HTTP request to the gateway, a synchronous `:invoke` call to the control plane, a Cadence activity — goes straight to an invoker: a function call when the invoker role is in the same process, an HTTP request to the invoker's listener when it is in another. Nothing is queued on this path, and nobody polls for a result. Work that nobody waits for — an API call in `async` mode, a tick of a schedule, a message of a subscription — goes through the task queue codeQ. The queue holds that work while the invoker is busy or down, delivers it again when an invoker dies with it, and holds it between the attempts of a retry.
 
@@ -111,13 +111,13 @@ Cited at internal/roles/gateway/main.go, the gateway role terminates the public 
 5. Optionally honors `Idempotency-Key`, answering a repeated identical request with the stored answer to the first one (internal/roles/gateway/idempotency_mw.go).
 6. Maps the HTTP request into an API Gateway v2-shaped event payload and packs it into an `InvocationRequest` whose deadline is now plus the version's timeout.
 7. Hands the request to an invoker — the one in its process, or one it reaches at `cs_invoker_pool.url` — and waits for the outcome.
-8. Maps the result back to an HTTP response — status code, headers, body — and writes it to the client.
+8. Maps the result back to an HTTP response — status code, headers, body — and writes it to the client. A function that failed is answered `500` with `CS_RUNTIME_TIMEOUT` when it timed out, `CS_RUNTIME_MEMORY_LIMIT` when it passed its memory limit, and `CS_RUNTIME_EXCEPTION` otherwise.
 
 The gateway keeps only its rate-limit buckets and Tikti's signing keys in memory and is sized for capacity: N replicas behind a service. Idempotency records are in CefasDB and shared by all replicas.
 
 When the invoker has no room, the gateway answers `429` at once: `CS_CONCURRENCY_LIMIT` when the invoker runs as many functions as `cs_invoker_pool.workers.max_inflight` allows, `CS_TENANT_INFLIGHT_LIMIT` when the tenant uses its whole share. Both answers carry `Retry-After: 1`. Nothing ran, so the client may repeat the request. When no invoker can be reached — the role is in another process and that process is down — the gateway answers `503 CS_INVOKER_UNAVAILABLE`, also at once.
 
-When the client disconnects, the function is interrupted. With the `cs-js` runtime the activation is recorded with status `error` and error type `Canceled`; `cs-python` and `cs-wasm` functions are stopped as well (the Python process is killed, the WebAssembly module is closed), and their activations are recorded as an ordinary `error`. A request with an `Idempotency-Key` is the exception: its client means to ask again for the answer of this one run, so the run goes on to its end and its answer is stored. A function that reaches its timeout ends with status `timeout` and error type `Timeout`.
+When the client disconnects, the function is interrupted. With the `cs-js` runtime the activation is recorded with status `error` and error type `Canceled`; `cs-python` and `cs-wasm` functions are stopped as well (the Python process is killed, the WebAssembly module is closed), and their activations are recorded as an ordinary `error`. A function process that has not answered 500 ms after the invoker passed the cancellation on is ended, and its activation is recorded with error type `Canceled`, whatever the runtime. A request with an `Idempotency-Key` is the exception: its client means to ask again for the answer of this one run, so the run goes on to its end and its answer is stored. A function that reaches its timeout ends with status `timeout` and error type `Timeout`.
 
 The gateway also serves egress callbacks from user code. When a function makes an outbound HTTP call through the runtime's egress shim, the shim stamps `X-CS-Parent-Activation` on the outbound request; if the call lands back on the gateway (a function-calling-function pattern), the gateway propagates the parent activation ID into the new `InvocationRequest` so the control plane can later materialize an agent decision tree (internal/roles/control/activation_tree.go).
 
@@ -161,8 +161,8 @@ Cited at internal/roles/invoker, the invoker is the only role that runs user cod
 7. **Wait for the function's turn**: a version runs at most `max_concurrency` times at once in one invoker process. Further invocations wait in line. A caller that waits does so until the deadline of its invocation (the version's timeout); if the deadline comes first, it gets `429 CS_CONCURRENCY_LIMIT` and the function did not run for it.
 8. **Record the start (queued work only)**: for work from the queue the invoker writes an `ActivationRecord` with `status=running` before the function runs, so that a second delivery of the same message finds it. For a caller that waits, nothing is written before the function runs.
 9. **Resolve secrets**: VersionConfig.Secrets references are resolved through the configured secrets provider (memory for dev, Vault for production). The resolved values are exposed to user code via `cs.env.get`.
-10. **Execute the runtime**: one of cs-js, cs-python, or cs-wasm runs the function inside its sandbox.
-11. **Truncate oversized fields**: `max_result_bytes`, `max_error_bytes`, and `max_log_bytes` are enforced at the boundary. Overflows set `result_truncated=true`.
+10. **Run the function**: one of cs-js, cs-python, or cs-wasm runs the function inside its sandbox. With `cs_invoker_pool.isolation.mode: process`, the default, that happens in a function process of its own (see [Function processes](#function-processes)); with `mode: none`, inside the invoker.
+11. **Redact and truncate**: the values of the version's secrets are replaced by `[redacted]` in the log and in the error of the activation. `max_result_bytes`, `max_error_bytes`, and `max_log_bytes` are enforced at the boundary. Overflows set `result_truncated=true`.
 12. **Record the outcome**: for a caller that waits, the final state of the activation and its log are written in one durable write, and only then is the caller answered, so `GET /activations/{id}` and its logs can be read back immediately. If that write fails, the caller gets the storage error (5xx), not the function's answer. For queued work, the final state is written over the running record, and the log after it.
 
 The invoker also implements the retry policy for queued work (internal/roles/invoker/queued.go and retry.go), activation sampling, which decides whether an activation is recorded (internal/roles/invoker/sampling.go), and the subscription consumers (internal/roles/invoker/subscriptions.go). It is sized for capacity: N replicas, each with its own limits.
@@ -170,6 +170,19 @@ The invoker also implements the retry policy for queued work (internal/roles/inv
 Three concurrency layers compose inside one invoker process (internal/roles/invoker/inflight.go and the per-version semaphores in executor.go). The `max_inflight` cap bounds the total number of invocations the process holds a place for. The per-tenant cap provides a fairness floor so a single tenant cannot monopolize a process. The per-version `max_concurrency` cap (declared in `VersionConfig`) bounds how many copies of one function version run at once, which keeps one runaway function from starving the others. All three are per process: with several invoker replicas, each applies its own.
 
 Idempotency is built into the execution path. Every `InvocationRequest` carries an `activation_id`; if its activation record is already terminal, the invoker answers with the stored result rather than re-running user code. The same invocation arriving twice at the same moment in one invoker process runs once, and both callers get the same outcome. A queued message that is delivered again after it finished — for example because the process died before codeQ learned the answer — therefore runs nothing. If an invoker dies while a queued function runs, the lease of the message runs out and another invoker runs the function again, so delivery of queued work to user code is at least once. A caller that waited for an invoker that died gets an error and decides itself whether to repeat the call.
+
+### Function processes
+
+With `cs_invoker_pool.isolation.mode: process`, the default, the invoker runs every invocation in a process of its own (internal/worker). The process is `cs-server` itself, started again by the invoker; it knows its job from the variable `SOUS_FUNCTION_PROCESS=1` in its environment and talks to the invoker over two pipes. Nothing else has to be installed. Function processes are children of the invoker and run on its machine, in its container.
+
+- A function process runs one version of one function of one tenant, one invocation at a time, and nothing else for as long as it lives.
+- An invocation takes a process that ran the same version before and was kept, else a spare one started ahead of time (`isolation.spare`), else it starts one. `cs_invoker_function_processes_total{start}` counts which.
+- The invoker hands the process the bundle (once per process), the request, the secrets of the version, the tenant's egress policy and the limits. `cs.kv` and `cs.codeq` calls come back to the invoker, which serves them as the tenant of the invocation; `cs.http.fetch` calls leave from the function process. The log lines of cs-js and cs-wasm functions reach the invoker as they are written, so a process that is ended loses none of them; cs-python hands its log over with its answer.
+- A process that answered is kept for the next invocation of the same version (`isolation.keep`), also when the answer is a failure of the function, such as an exception. Each invocation still starts with a fresh interpreter. A process whose function was stopped at its deadline or by a cancellation, whose runtime failed (`RuntimePanic`), or that ended without an answer is not kept.
+- The process holds the function to its memory and processor time, as [Capacity and Limits](Operators-Capacity-and-Limits#limits-of-a-running-function) describes for each runtime.
+- When the invoker cannot start or reach a process, the invocation fails with `503 CS_INVOKER_UNAVAILABLE` and the function did not run; queued work goes back to the queue. When the invoker ends, its function processes end too.
+
+With `mode: none` the runtimes run inside the invoker, and none of this applies.
 
 ## Queue: codeQ
 
@@ -248,7 +261,7 @@ sequenceDiagram
   I->>I: wait for a max_concurrency place
   I->>V: read secrets (if referenced)
   V-->>I: secret values
-  I->>I: execute runtime sandbox
+  I->>I: run the function in its function process, or in place with mode none
   I->>K: write activation + logs (one write)
   I-->>G: InvocationResult
   G-->>U: HTTP response
@@ -256,7 +269,7 @@ sequenceDiagram
 
 The contract worth noting is that the caller's request and the function's run are one call. The deadline of the invocation is set by the gateway from the version's timeout, and the invoker interrupts the function at that deadline. When the client goes away, the request's context ends and the function is interrupted, unless the request carries an `Idempotency-Key`. The answer reaches the client only after the activation was written, so what the client was told can be read back.
 
-Measured on one development machine (Apple M1 Max, macOS, CefasDB with `-fsync`), a synchronous web call through the gateway with one caller at a time took about 9 ms at the median and about 15 ms at the 95th percentile. Most of it is the one durable write, about 7 ms on that machine's disk. These are measurements of one machine, not guarantees; `make bench-sync` repeats them on a running stack.
+Most of the time of a small synchronous call is the one durable write. Measurements of this path, with functions in processes of their own and inside the invoker, are in [Capacity and Limits](Operators-Capacity-and-Limits#latency-of-a-synchronous-call); `make bench-sync` repeats them on a running stack.
 
 Idempotency adds a correlation key. When the client sends `Idempotency-Key`, the gateway stores the function's answer in CefasDB, and for an hour any gateway replica answers a repetition of the request with it. The record belongs to the caller and the function, and the gateway looks for it only after it has authorized the caller. The gateway also derives a stable `activation_id` from the record and the request. If it died before it could store the answer, the repeated request has the same `activation_id`, and the invoker answers it with the stored result of the finished activation. This protects against client-side retries, network failures between client and gateway, and gateway crashes. Only what the function answered is stored under the key: a request that was refused before the function ran (`429`, `503`) is not stored, so repeating it runs the function.
 
@@ -400,6 +413,7 @@ Tenancy is enforced at every boundary, redundantly and on purpose.
 - **Stored records**: every record of a tenant is stored under a key that contains the tenant. The server takes the tenant from the checked request, not from the client's data, and names are encoded, so no name of a function or key reaches into another tenant. Functions see only their own tenant's `cs.kv` data.
 - **codeQ queues**: codeQ derives the tenant from the caller's token. A tenant's topics are reached only with that tenant's credential and the platform's topics only with the installation's. A message from a tenant's queue takes its tenant from the queue, whatever its body says, and the invoker stamps the tenant onto every activation it writes.
 - **The internal invoke endpoint**: `POST /internal/v1/invoke` on the invoker's listener accepts only tokens of the installation's own codeQ key. A tenant's token is refused there, whatever its scopes.
+- **Function processes**: with `isolation.mode: process` a function process runs one version of one function of one tenant and is never given to another. The invoker serves its `cs.kv` and `cs.codeq` calls as the tenant of the invocation, whatever the process sends.
 - **Secret paths**: Vault paths are namespaced as `{base}/{tenant}/...`; the secrets provider never crosses the prefix.
 - **Audit event tenant tagging**: audit events carry `tenant` as a top-level field. The audit replay endpoint enforces the tenant claim against the URL tenant before returning any event.
 
@@ -418,6 +432,10 @@ How far a failure reaches depends on how the roles are divided over processes. I
 **Invoker down (all replicas)**: callers that wait are answered `503 CS_INVOKER_UNAVAILABLE` at once; Cadence activities are failed, and Cadence retries them by policy. Work on the queue is not lost: asynchronous API calls, ticks and subscription messages wait on codeQ and run when invokers return, and codeQ goes on producing ticks meanwhile. Messages that an invoker held when it died come back when their lease runs out. Recovery: scale up.
 
 **Invoker at its limit**: callers that wait are refused with `429` and `Retry-After: 1`, counted in `cs_invoker_refused_total`. Queued work waits for a place, which shows as growing `cs_invoker_queue_lag_ms`. Recovery: add invoker replicas, or raise `max_inflight` if the replicas have room.
+
+**A function passes a limit, or its process ends**: with `isolation.mode: process`, only that invocation fails, with error type `MemoryLimitExceeded`, `CPULimitExceeded`, `StackOverflow`, `RuntimeCrashed`, `Timeout` or `Canceled`. The invoker and the other functions it runs go on, and `cs_invoker_functions_stopped_total{reason}` counts the processes that ended without an answer. With `mode: none` a cs-js function has no memory limit, and one that fills the memory of the invoker takes the invoker, and the work of every tenant in it, with it. Recovery: nothing on the platform side; the tenant fixes the function or publishes a version with a larger `memoryMb`. See [Runbooks](Operators-Runbooks).
+
+**No function process can be started**: the invoker logs `cannot start a process for functions`. Invocations that find neither a kept nor a spare process fail with `503 CS_INVOKER_UNAVAILABLE`, and queued work goes back to the queue. An invoker with `mode: process` that cannot start its first function process does not start at all. Recovery: give the invoker's machine or container the memory and processes it needs.
 
 **codeQ down**: every role reports not ready on `/readyz`, so whatever routes by readiness stops sending traffic, although synchronous invocations themselves do not use codeQ. Asynchronous API calls fail, schedules cannot be created or deleted, and no ticks are produced. Consumers keep trying, with pauses of up to ten seconds. Recovery: restore codeQ. The platform resumes from where it left off without a restart; codeQ does not make up for the slots a schedule missed one by one, it fires one tick and resumes.
 
@@ -441,7 +459,7 @@ Each role has a distinct scaling profile, and matching that profile to the opera
 
 **The gateway** scales with HTTP request rate. Each in-flight request holds a goroutine and, when the invoker is another process, one HTTP connection to it for as long as the function runs. The gateway does not poll for results.
 
-**The invoker** scales with invocation throughput times function CPU/memory cost. Its resource consumption is dominated by the runtime — cs-js is the lightest, cs-wasm next, cs-python the heaviest. `max_inflight`, the tenant's share and `max_concurrency` are per process, so adding replicas adds room. Mixed-runtime fleets often benefit from separate node pools or NodeAffinity rules to keep memory-heavy Python invocations off the CPU-heavy JS invokers.
+**The invoker** scales with invocation throughput times function CPU/memory cost. Its resource consumption is dominated by the runtime — cs-js is the lightest, cs-wasm next, cs-python the heaviest. `max_inflight`, the tenant's share and `max_concurrency` are per process, so adding replicas adds room. With `isolation.mode: process` every running function is a process of its own, and the spare and kept processes wait beside them; size the memory of a replica by [Capacity and Limits](Operators-Capacity-and-Limits#sizing-with-a-process-per-running-function). Mixed-runtime fleets often benefit from separate node pools or NodeAffinity rules to keep memory-heavy Python invocations off the CPU-heavy JS invokers.
 
 **Schedules** need no process of their own. Their cost is one codeQ rule per schedule and one queued tick per slot, which an invoker runs.
 

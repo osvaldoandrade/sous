@@ -24,7 +24,8 @@ For non-incident procedures — credential rotation, scheduled key rolls, backup
 - **No invoker reachable: `503 CS_INVOKER_UNAVAILABLE`.** The gateway hands every call to an invoker at `cs_invoker_pool.url` and answers this at once when none answers. The `cs-invoker-pool` pods are down or not ready, the address is wrong, a NetworkPolicy cuts port 8082, or the invoker refuses the gateway's token because the two Deployments do not hold the same codeQ key (the message then starts with `the invoker refused this process`). Remediation: restore the invoker Deployment; make every Deployment read the same config and the same `cs-codeq` Secret.
 - **CefasDB slow or unavailable.** The gateway resolves functions in CefasDB, and the invoker loads bundles and records activations there. When it is down, the gateway answers `503 CS_STORAGE_UNAVAILABLE`. A function that ran but whose activation could not be written is answered with the storage error too, not with the function's answer. Remediation: see runbook 7.
 - **codeQ unavailable.** Every pod reports not ready, Kubernetes takes it out of its Service, and callers get the load balancer's `503`. Remediation: see runbook 8.
-- **Tenant-specific runtime regression.** A recently published version throws or times out, and the gateway answers `500 CS_RUNTIME_EXCEPTION` for it. The breakdown by `function` on `cs_invocations_total{status!="success"}` isolates the offender. Remediation: instruct the tenant to roll back through `PUT .../aliases/prod`; alias updates are atomic.
+- **No function process for the call: `503 CS_INVOKER_UNAVAILABLE`** with the message `the invoker could not give the invocation to a process`. The invoker could not start a function process, or three processes in a row did not take the invocation; when it cannot start processes, its log repeats `cannot start a process for functions` with the reason. The function did not run. Remediation: see runbooks 9 and 13.
+- **Tenant-specific runtime regression.** A recently published version throws, times out or passes its memory limit, and the gateway answers `500 CS_RUNTIME_EXCEPTION`, `500 CS_RUNTIME_TIMEOUT` or `500 CS_RUNTIME_MEMORY_LIMIT` for it. The breakdown by `function` on `cs_invocations_total{status!="success"}` isolates the offender. Remediation: instruct the tenant to roll back through `PUT .../aliases/prod`; alias updates are atomic. See runbook 12 for functions that end at their limits.
 
 A saturated invoker does not show here: it answers `429`, not `5xx`. See runbook 11.
 
@@ -183,17 +184,21 @@ Sous has no scheduler process. codeQ's cron produces one tick per slot of a sche
 
 **Symptoms.** Kubernetes restarts `cs-invoker-pool` pods with `OOMKilled` exit reason. The Grafana execution-plane dashboard shows the inflight panel reset on each pod restart. Callers that waited on the killed pod get `503 CS_INVOKER_UNAVAILABLE`; the queued work it held is delivered again when its lease runs out.
 
+With `cs_invoker_pool.isolation.mode: process` the function processes run in the invoker's container and count against its memory limit. Each raises its `oom_score_adj` to 500, so that the kernel, when the container runs out of memory, ends a function process before the invoker: the invocation it ran ends with error type `RuntimeCrashed`, `cs_invoker_functions_stopped_total{reason="crash"}` rises, and the pod stays. Where the pod's own `oom_score_adj` is already above 500, the function processes keep it and the kernel chooses by memory alone (see [Deployment: Kubernetes](Operators-Deployment-Kubernetes#cs-invoker-pool)).
+
 **Triage.**
 
 1. Confirm the OOM through `kubectl describe pod cs-invoker-pool-...`.
 2. Inspect `cs_invoker_cache_bytes` — is it near `cs_invoker_pool.cache.bytes_max`?
 3. Inspect per-tenant inflight (`cs_invoker_inflight`) — is one tenant dominating?
 4. Inspect the runtime metrics for an outlier function holding excessive memory.
+5. Read the isolation settings the pods run with: `isolation.mode`, `spare`, `keep`, and `workers.max_inflight`.
 
 **Likely causes.**
 
 - **Cache budget too high.** The invoker keeps bundles in memory, up to `cache.bundles_max` bundles and `cache.bytes_max` bytes. `cache.bytes_max` plus the steady-state working set of in-flight activations exceeds the pod's memory limit. Remediation: lower `cache.bytes_max` or raise the pod memory limit in the Helm values.
-- **Tenant function leaks memory.** A `cs-js` or `cs-wasm` function allocates beyond its declared memory bound. Remediation: enforce the manifest memory cap; instruct the tenant to fix the leak.
+- **More function processes than the pod holds.** With `mode: process` every running function is a process that holds up to its version's `memory_mb`, and the spare and kept processes wait beside them. `workers.max_inflight`, `isolation.spare` and `isolation.keep` together exceed what the pod's memory limit holds. Remediation: lower them, or raise the memory limit, by the bound in [Capacity and Limits](Operators-Capacity-and-Limits#sizing-with-a-process-per-running-function).
+- **Tenant function leaks memory, with `mode: none`.** Inside the invoker a `cs-js` function has no memory limit, and its memory is the invoker's. Remediation: switch to `mode: process`, where the function is ended at its `memory_mb` with `MemoryLimitExceeded`; instruct the tenant to fix the leak.
 - **Concurrency too high for the workload.** `workers.max_inflight` and the average activation footprint together exceed the pod's memory limit. Remediation: lower `workers.max_inflight`.
 
 **Remediation.** Lower `cache.bytes_max` or `workers.max_inflight` first; both are safe rollouts. Raise the pod memory limit only after confirming the cause is not a regressive function.
@@ -239,6 +244,50 @@ Sous has no scheduler process. codeQ's cron produces one tick per slot of a sche
 **Remediation.** A refused call ran nothing, so clients may repeat it; a client that honors `Retry-After` recovers on its own once there is room. A request with an `Idempotency-Key` that was refused is not stored under the key, so repeating it runs the function.
 
 **Escalation.** If refusals persist with idle invokers, compare the limits the pods actually run with (`workers.max_inflight`, `CS_INVOKER_TENANT_INFLIGHT`) against the intended ones; a missing `workers.max_inflight` means `1`.
+
+## 12. Functions end with MemoryLimitExceeded or RuntimeCrashed
+
+**Symptoms.** `cs_invocations_total{status="error"}` rises for some functions. Their activations carry the error type `MemoryLimitExceeded`, `CPULimitExceeded`, `StackOverflow` or `RuntimeCrashed`, and HTTP callers get `500 CS_RUNTIME_MEMORY_LIMIT` or `500 CS_RUNTIME_EXCEPTION`. `sum by (reason) (rate(cs_invoker_functions_stopped_total[5m]))` is above zero.
+
+**Triage.**
+
+1. Break the stopped processes down by `reason`: `memory`, `cpu`, `stack`, `crash`, `timeout`, `canceled`. A memory failure that the runtime reports itself (a cs-wasm module refused memory, a Python `MemoryError`) is not in this counter; it shows only as the activation's error type.
+2. Find the functions: `sum by (tenant, function) (rate(cs_invocations_total{status="error"}[5m]))`, then read the error type and message of a few activations with `GET /v1/tenants/{tenant}/activations/{id}`.
+3. For `crash`, read the invoker's log for `the process of a function ended unexpectedly`. The line names the tenant and the activation, the way the process ended, and what it printed.
+4. Compare the memory of the invoker's container with its limit.
+
+**Likely causes.**
+
+- **The function needs more memory than its version allows.** `MemoryLimitExceeded` with the message `the function used more memory than its limit of N MB`. Remediation: the tenant publishes a version with a larger `memoryMb` (up to 4096), or makes the function hold less. A version's `memory_mb` cannot be changed after publish.
+- **The function computes past its processor time.** `CPULimitExceeded`, typically a cs-python function that keeps several threads busy. Remediation: the tenant fixes the function or raises its timeout.
+- **Endless recursion.** `StackOverflow` with `the function nested more than 10000 calls`. Remediation: the tenant fixes the function.
+- **The container ran out of memory.** `RuntimeCrashed` on many functions at once, with the container at its memory limit: the kernel ended function processes. Remediation: see runbook 9.
+- **A fault of the runtime.** `RuntimeCrashed` on one function with the container well below its limit. Remediation: escalate.
+
+**Remediation.** Each such failure ends only its own invocation; the invoker and the other functions go on. Queued work is repeated only when the retry policy names the error type (`cs_invoker_pool.retry.retryable_errors`; see [Retries and dead letters](Managing-Functions-Retries)). Repeating a memory failure rarely helps.
+
+**Escalation.** For `RuntimeCrashed` that is not explained by the memory of the container, engage the runtime owner with the log line of step 3 and the bundle of the version.
+
+## 13. Invocations wait for function processes to start
+
+**Symptoms.** `cs_invoker_function_processes_total{start="on_demand"}` grows in step with the traffic, and the latency of short synchronous calls rises by a few milliseconds.
+
+**Triage.**
+
+1. Compare the ways invocations came by their process: `sum by (start) (rate(cs_invoker_function_processes_total[5m]))`.
+2. Read the invoker's log for `cannot start a process for functions`.
+3. Count the distinct function versions that run on one replica within a minute, against `isolation.keep`.
+
+**Likely causes.**
+
+- **Bursts of functions without a kept process.** More invocations at once find no kept process than there are spare ones. Remediation: raise `cs_invoker_pool.isolation.spare` (at most 256), if the memory of the replica allows.
+- **Too few kept processes.** More versions run than `isolation.keep` holds, so a kept process is ended before its function comes again, and its next invocation needs a spare or a new process. Remediation: raise `isolation.keep` (at most 4096), if the memory allows. A function invoked less than once a minute finds no kept process in any case.
+- **`keep: 0`.** Every invocation needs a fresh process by design; `on_demand` under load is expected. Remediation: none, or allow kept processes.
+- **The invoker cannot start processes.** The log line of step 2 repeats with the reason, and calls fail with `503 CS_INVOKER_UNAVAILABLE` once no process is ready. Remediation: give the container the memory and processes it needs; see runbook 9.
+
+**Remediation.** Raise `spare` first; each spare or kept process holds memory while it waits, so check the bound in [Capacity and Limits](Operators-Capacity-and-Limits#sizing-with-a-process-per-running-function) before raising either setting.
+
+**Escalation.** If `on_demand` stays high after `spare` was raised, compare the settings the pods actually run with against the intended ones.
 
 ## Cross-references
 

@@ -245,6 +245,10 @@ cs_invoker_pool:
   workers:
     threads: 32
     max_inflight: 2048
+  isolation:
+    mode: process
+    spare: 4
+    keep: 32
   cache:
     bundles_max: 1000
     bytes_max: 536870912
@@ -270,7 +274,10 @@ cs_invoker_pool:
 - `http.addr` — listen address of the invoker. Required. Besides `/healthz`, `/readyz` and `/metrics` it serves `POST /internal/v1/invoke`, where the other processes of the installation send the invocations whose callers wait. Standard pattern `:8082`.
 - `url` — where the processes without the `invoker` role reach the ones that have it: `http://host:port` of the invoker's `http.addr`, or of a load balancer in front of several, for example `http://cs-invoker-pool:8082`. It must be an `http` or `https` URL. Not needed when every role runs in one process, which is the default of `cs-server`; required in a process without the `invoker` role, which refuses to start without it. The invoker accepts a call only with a Tikti token of the installation's own codeQ key (`plugins.messaging.codeq.credential`), so no further secret or setting is needed.
 - `workers.threads` — the number of consumers of `cs.invoke` in one process. Each takes one message at a time. The ticks of schedules have consumers of their own, as many as `threads` and at most 4. The example sets `32`; a missing value means `1`.
-- `workers.max_inflight` — how many invocations one process holds a place for at once, counting both the calls whose callers wait and the queued work. A caller that waits is refused at once with `429 CS_CONCURRENCY_LIMIT` when no place is free; queued work waits for one. The example sets `2048`; a missing value means `1`. The tenant's share is separate: 64 at once per tenant in one process (`internal/limits.DefaultTenantMaxInflight`), changed at process start with `CS_INVOKER_TENANT_INFLIGHT`. A waiting caller above it is refused with `429 CS_TENANT_INFLIGHT_LIMIT`. Both answers carry `Retry-After: 1`.
+- `workers.max_inflight` — how many invocations one process holds a place for at once, counting both the calls whose callers wait and the queued work. A caller that waits is refused at once with `429 CS_CONCURRENCY_LIMIT` when no place is free; queued work waits for one. The example sets `2048`; a missing value means `1`. The tenant's share is separate: 64 at once per tenant in one process (`internal/limits.DefaultTenantMaxInflight`), changed at process start with `CS_INVOKER_TENANT_INFLIGHT`. A waiting caller above it is refused with `429 CS_TENANT_INFLIGHT_LIMIT`. Both answers carry `Retry-After: 1`. With `isolation.mode: process`, every place in use is a function process: size `max_inflight` to the memory of the machine (see [Capacity and Limits](Operators-Capacity-and-Limits#sizing-with-a-process-per-running-function)).
+- `isolation.mode` — where the code of functions runs. `process`: every function runs in a process of its own, which the invoker starts from its own program; nothing else has to be installed. A process runs one version of one function of one tenant and nothing else, it is held to the function's memory (`memory_mb`) and processor time as far as its runtime allows, and when it breaks or is ended only its invocation fails. `none`: functions run inside the invoker process; there is no hand-over to a process, a cs-js function has no memory limit, and a function that fills the memory of the process takes the invoker, and everything else it runs, with it. `none` is for installations that run only code they trust. A file without the setting means `process`, and `none` on Windows, where process isolation is not available. Any other value fails the load of the file. With `process`, the server does not start when it cannot start a function process, which is always the case on Windows.
+- `isolation.spare` — how many fresh function processes wait ready for functions that have none of their own. An invocation that finds none starts one, which takes a few milliseconds more and is counted in `cs_invoker_function_processes_total{start="on_demand"}`. Default `4`; a missing value or one below `1` means the default; a value above `256` fails the load of the file. Used only with `mode: process`.
+- `isolation.keep` — how many processes that ran a function are kept, in all, for the next invocation of the same version of that function. A kept process waits up to one minute and runs at most 1000 invocations; neither is configurable. Default `32`; `0` keeps none, so that every invocation runs in a process that nothing ran in before, at the cost of starting one each time; a value below `0` or above `4096` fails the load of the file. Used only with `mode: process`.
 - `cache.bundles_max`, `cache.bytes_max` — bounds of the invoker's bundle cache: how many bundles it keeps and how many bytes they may be together. Bundles are cached by their SHA-256, so an entry never goes stale; when a bound is passed, the bundle used longest ago is dropped. A bundle is verified against its digest when it is read from storage. A missing or zero value for either turns the cache off, and every invocation reads its bundle from the database.
 - `limits.max_result_bytes` — maximum size of the body a function returns. A longer one is cut, and the answer carries `X-CS-Truncated`. Default `262144` (256 KiB), at most `524288`.
 - `limits.max_error_bytes` — maximum size of the error payload. Above the cap the error is truncated and `X-CS-Truncated: error` is stamped on the response. Default `65536` (64 KiB).
@@ -279,10 +286,10 @@ cs_invoker_pool:
 - `retry.base_ms` — the wait after the first failed attempt, in milliseconds. It doubles with each further attempt. Default `500`.
 - `retry.max_ms` — cap on the wait. Default `30000`.
 - `retry.jitter_pct` — how far, in percent, a wait is moved at random, either way. Default `20`. codeQ counts in whole seconds, so no wait is shorter than one second.
-- `retry.retryable_errors` — the failures that are repeated. A failure is named by the error type the runtime reported (`Timeout`, `Exception`, ...) or by the code of its status (`CS_RUNTIME_TIMEOUT`, `CS_RUNTIME_EXCEPTION`). The default list, shown above, repeats timeouts and not exceptions.
+- `retry.retryable_errors` — the failures that are repeated. A failure is named by the error type the runtime reported (`Timeout`, `Exception`, `MemoryLimitExceeded`, `CPULimitExceeded`, `StackOverflow`, `RuntimeCrashed`, ...) or by the code of its status (`CS_RUNTIME_TIMEOUT` for status `timeout`, `CS_RUNTIME_EXCEPTION` for status `error`, whatever the error type). `CS_RUNTIME_MEMORY_LIMIT` is not one of these names; a policy names a memory failure `MemoryLimitExceeded`. The default list, shown above, repeats timeouts and nothing else.
 - `retry.dlq_topic` — the topic for the dead-letter envelopes of work that failed for good. Empty means `plugins.messaging.codeq.topics.dlq_invoke`, which is `cs.dlq.invoke` by default.
 
-How attempts, waits and dead letters work is described in [Retries and dead letters](Managing-Functions-Retries).
+How attempts, waits and dead letters work is described in [Retries and dead letters](Managing-Functions-Retries). The limits of a function, and what each isolation mode enforces, are described in [Capacity and Limits](Operators-Capacity-and-Limits#limits-of-a-running-function).
 
 ## cs_scheduler
 
@@ -344,6 +351,8 @@ Sous deliberately keeps the YAML as the main configuration surface. The environm
 - `CS_CODEQ_BASE_URL`, `CS_CODEQ_CREDENTIAL` — override `plugins.messaging.codeq.base_url` and `credential`.
 - `CS_INVOKER_TENANT_INFLIGHT` — how many invocations of one tenant an invoker process runs at once, instead of the default `64`. Read at the start of a process with the `invoker` role. There is no YAML key for it.
 - `VAULT_TOKEN` — read by the `vault` secrets driver when `plugins.secrets.vault.token` is blank.
+
+`SOUS_FUNCTION_PROCESS` is not a setting. The invoker sets it to `1` in the environment of the function processes it starts, and a `cs-server` that finds it set runs one function for an invoker instead of starting as a server. Do not set it: a `cs-server` started with it does not become a server. It finds no invoker on the other end, says so on stderr and exits.
 
 No other field documented above accepts an environment-variable override; operators that need per-environment differences template the YAML at deployment time.
 

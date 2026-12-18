@@ -79,7 +79,7 @@ The control plane and the HTTP gateway count the requests they answer:
 
 The invoker counts the function runs and its own state:
 
-- `cs_invocations_total{tenant,namespace,function,trigger,runtime,status}` — counter of function runs that reached an outcome. `trigger` is the trigger type (`http`, `api`, `schedule`, `subscription`, `cadence`), `runtime` the runtime that ran the function, and `status` one of `success`, `error`, `timeout`. Every attempt of retried work counts as a run of its own. Drives the data-plane availability SLO.
+- `cs_invocations_total{tenant,namespace,function,trigger,runtime,status}` — counter of function runs that reached an outcome. `trigger` is the trigger type (`http`, `api`, `schedule`, `subscription`, `cadence`), `runtime` the runtime that ran the function, and `status` one of `success`, `error`, `timeout`. For a function whose process ended without an answer, the invoker reads the runtime from the manifest of the bundle; `runtime="unknown"` appears only for a bundle whose manifest cannot be read. Every attempt of retried work counts as a run of its own. Drives the data-plane availability SLO.
 - `cs_invocation_duration_ms{tenant,trigger}` — histogram of how long function runs took, in milliseconds. Drives the data-plane latency SLO and the per-trigger latency panels.
 - `cs_invoker_inflight{tenant}` — gauge of the invocations the invoker holds a place for right now. Watch this against `cs_invoker_pool.workers.max_inflight` and the tenant's share (64 by default).
 - `cs_invoker_refused_total{reason}` — counter of invocations with a caller waiting that the invoker refused for lack of room. `reason` is `invoker` (the process is at `max_inflight`), `tenant` (the tenant is at its share) or `function` (the caller's deadline came while it waited for the function's `max_concurrency`). Each is a `429` to a caller. A non-zero rate indicates load-shedding.
@@ -87,11 +87,15 @@ The invoker counts the function runs and its own state:
 - `cs_invoker_cache_items` — gauge of bundles the invoker keeps in its cache.
 - `cs_invoker_cache_bytes` — gauge of the bytes of those bundles. Watch against `cs_invoker_pool.cache.bytes_max`.
 - `cs_invoker_cold_starts_total{runtime}` — counter of runs that had to read the function's bundle from storage first because it was not in the cache.
+- `cs_invoker_function_processes_total{start}` — counter of invocations by how they came by their function process: `kept` (a process that ran the same version before), `spare` (a fresh process that was ready) or `on_demand` (no process was ready, and the invocation waited for one to start). A growing share of `on_demand` means too few spare processes for the bursts of functions that have no kept process; see `cs_invoker_pool.isolation.spare`. Only with `isolation.mode: process`.
+- `cs_invoker_functions_stopped_total{reason}` — counter of invocations whose function process ended without an answer. `reason` is `timeout` (no answer after the deadline), `canceled` (no answer 500 ms after the caller went away), `memory` (the process passed the memory limit of the function, or the system refused it memory), `cpu` (it used up its processor time), `stack` (its stack was full) or `crash` (any other end; the invoker logs `the process of a function ended unexpectedly` with what the process printed). A limit that the runtime reports itself, such as a cs-wasm module refused memory or a Python `MemoryError`, ends the invocation with an answer and is not counted here; it shows in the activation's error type. Only with `isolation.mode: process`.
 - `cs_invoke_retry_total` — counter of failed attempts of queued work that will be repeated.
 - `cs_invoke_retry_success_total` — counter of queued work that succeeded after a failed attempt. Pair with `cs_invoke_retry_total` to compute retry effectiveness.
 - `cs_invoke_dlq_total` — counter of queued work that failed for good and was dead-lettered.
 
 The three retry counters have no labels. [Retries and dead letters](Managing-Functions-Retries) describes what they count.
+
+The bundled dashboards do not chart the two counters of function processes yet. [Runbooks](Operators-Runbooks) has the queries for them, and [Capacity and Limits](Operators-Capacity-and-Limits#limits-of-a-running-function) describes the limits behind `cs_invoker_functions_stopped_total`.
 
 ### Schedules
 

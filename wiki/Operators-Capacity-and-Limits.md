@@ -17,8 +17,11 @@ Every numeric limit below is centralised in the `internal/limits` package, loade
 | Function result | bytes | 262,144 (256 KiB) | invoker, runtime | truncated, `X-CS-Truncated: response` |
 | Function error | bytes | 65,536 (64 KiB) | invoker, runtime | truncated, `X-CS-Truncated: error` |
 | Activation logs | bytes | 1,048,576 (1 MiB) | invoker, runtime | truncated + sentinel `CS_LOG_LIMIT_EXCEEDED`, `X-CS-Truncated: logs` |
-| Function timeout | ms | the version's `timeout_ms` | invoker, runtime | the function is interrupted; the activation ends with status `timeout`, error type `Timeout` |
+| Function timeout | ms | the version's `timeout_ms` | invoker, runtime | the function is interrupted; the activation ends with status `timeout`, error type `Timeout`; the gateway answers `500 CS_RUNTIME_TIMEOUT` |
 | Function timeout max | ms | 900,000 | control plane, publish validation | `400 CS_VALIDATION_FAILED` |
+| Function memory | MB | the version's `memory_mb`, 16 to 4,096 | the function's process or its runtime; see [Limits of a running function](#limits-of-a-running-function) | the activation ends with status `error`, error type `MemoryLimitExceeded`; the gateway answers `500 CS_RUNTIME_MEMORY_LIMIT` |
+| Function processor time | seconds | derived from the timeout | operating system | the activation ends with status `error`, error type `CPULimitExceeded` |
+| Call depth of a cs-js function | nested calls | 10,000 | runtime | the activation ends with status `error`, error type `StackOverflow` |
 | Function concurrency | runs at once | the version's `max_concurrency`, 1 to 100 | invoker, per process | callers that wait stand in line until the deadline of their invocation, then `429 CS_CONCURRENCY_LIMIT`; queued work waits |
 | Schedule interval min | seconds | 1 | control plane, schedule validation | `400 CS_VALIDATION_FAILED` |
 | Schedule interval max | seconds | 86,400 (24 h) | control plane, schedule validation | `400 CS_VALIDATION_FAILED` |
@@ -26,6 +29,47 @@ Every numeric limit below is centralised in the `internal/limits` package, loade
 A version has one timeout. For a caller that waits, the gateway or the control plane sets the deadline of the invocation when it accepts the call, to now plus that timeout; the time a call stands in line for `max_concurrency` counts against it. Queued work gets its whole timeout from the moment it starts, however long it waited on the queue. There is no separate timeout for the wait itself and no `CS_CODEQ_CORRELATION_TIMEOUT` on the path of a call: nothing waits for a result on a queue.
 
 The bundle and timeout caps map to `cs_control.limits.max_bundle_bytes`, `cs_control.limits.draft_ttl_seconds`, and `cs_control.limits.activation_ttl_seconds` in `config.example.yaml`. The HTTP request caps map to `cs_http_gateway.limits.*`. The function-output caps map to `cs_invoker_pool.limits.*`. The storage limits two of them: the server does not start with `max_result_bytes` above 512 KiB or `max_log_bytes` above 3 MiB. A value that a function stores with `cs.kv` can have up to 3.5 MiB. The platform reserves the right to lower the function-timeout max in a future release; operators that depend on long-running activities migrate them to Cadence workflows.
+
+## Limits of a running function
+
+By default the invoker runs every function in a process of its own (`cs_invoker_pool.isolation.mode: process`; see [Configuration Reference](Operators-Configuration-Reference#cs_invoker_pool)). A function process runs one version of one function of one tenant, one invocation at a time. With `mode: none` functions run inside the invoker process. Process isolation needs a Unix system; on Windows the default is `none`. Which limits apply depends on the runtime and on the mode.
+
+**Memory.** The limit is the version's `memory_mb`, between 16 and 4,096. It is set when the version is published: `config.memory_mb` of the publish request, or the manifest's `limits.memoryMb` when the request leaves it out. `cs fn publish` always sends its `--memory-mb`, which is `64` unless given.
+
+| Runtime | `mode: process` | `mode: none` |
+|---|---|---|
+| cs-js | A guard in the function's process looks every 2 ms at the memory the process holds beyond what it held when the invocation began, the request included; in a process that ran the function before, what the earlier invocations left is collected first. Over the limit, it has the process collect its garbage and looks again; still over, it ends the process. Over twice the limit, it ends the process at once. | Not limited. |
+| cs-wasm | The module's linear memory cannot grow beyond the limit: `memory.grow` answers -1. The guard also holds the whole process to the limit plus 256 MB, which is for the runtime that compiles and runs the module. | The module's linear memory is limited in the same way. |
+| cs-python | On Linux, the interpreter limits the size of its own data (`RLIMIT_DATA`) to what it holds before the function's code runs plus the limit; an allocation beyond it fails, which Python raises as `MemoryError`. On other systems, such as macOS, not limited. | The same as with `mode: process`. |
+
+Garbage is not held against a cs-js function; memory it holds is. A spike shorter than the 2 ms between two looks of the guard can pass unnoticed. A cs-wasm module or a cs-python function that handles the refusal goes on and is not failed; one that fails after it fails with the memory error. A cs-wasm module that declares more initial memory than the limit fails the same way. The failure is an activation with status `error`, error type `MemoryLimitExceeded` and the message `the function used more memory than its limit of N MB`. The HTTP gateway answers it `500 CS_RUNTIME_MEMORY_LIMIT`.
+
+The limit is kept by the function's process and by the runtimes. Sous sets up no cgroup for a function.
+
+**Processor time.** The timeout ends a function in every ordinary case, and two limits of the operating system (`RLIMIT_CPU`) stand behind it. A function process may use, for each invocation, twice the time left until the deadline of the invocation, rounded up to whole seconds, plus 2 seconds, of processor time; at the limit it ends itself. The Python interpreter of a cs-python function may use the time left until the deadline, rounded up to whole seconds, plus 1 second, in both modes, on Linux and macOS; a function that keeps several threads busy reaches that before its timeout. The activation ends with status `error`, error type `CPULimitExceeded` and the message `the function used more than N seconds of processor time`. With `mode: none`, cs-js and cs-wasm functions have no limit of processor time besides the timeout.
+
+**Call depth.** A cs-js function may nest 10,000 calls, in both modes. Beyond that it fails with error type `StackOverflow` and the message `the function nested more than 10000 calls`; a `try`/`catch` in the function does not catch it. A function process whose stack fills up in another way also ends with `StackOverflow`, with the message `the function nested calls until the stack of its process was full`.
+
+**A process that ends.** When the process of a function ends without an answer, for a reason that is none of these limits, the activation ends with status `error` and error type `RuntimeCrashed`. Only that invocation fails; what the process printed goes to the invoker's log. The invoker also ends a process that has not answered 1 second after the deadline of its invocation (`Timeout`), or 500 ms after it was told that the caller went away (`Canceled`). Every invocation whose process ended without an answer is counted in `cs_invoker_functions_stopped_total{reason}`; see [Observability](Operators-Observability#invocations).
+
+## Sizing with a process per running function
+
+With `mode: process`, every invocation holds a process for as long as its function runs, so one invoker has at most `workers.max_inflight` function processes running. Two settings add processes that wait:
+
+- `isolation.spare` (default 4, at most 256): fresh processes kept ready. An invocation whose function has no kept process takes one, and the invoker starts another in its place. When none is ready, the invocation starts its own, which takes a few milliseconds more and is counted in `cs_invoker_function_processes_total{start="on_demand"}`.
+- `isolation.keep` (default 32, at most 4,096): processes that ran a function and answered, kept for the next invocation of the same version of that function. A process whose invocation timed out, was canceled or met a failure of the runtime itself (`RuntimePanic`) is ended instead. A kept process waits up to one minute and runs at most 1,000 invocations; when there are more than `keep`, the one that waited longest is ended. After one second without work a kept process gives the memory of its last invocation back to the system. With `keep: 0` every invocation runs in a process that nothing ran in before.
+
+A function process is the server's own program, started again by the invoker. It runs on at most two processors (`GOMAXPROCS=2`). Measured on Linux in the Compose stack, with the server image, the container of the server with 7 idle function processes (4 spare, 3 kept) used 69 MiB in all, about 6 MB for each idle function process. A process that runs a function adds what the function holds, up to the version's `memory_mb`; a cs-wasm function adds up to 256 MB more for its runtime, and a cs-python function adds its Python interpreter, which is a process of its own. The memory of one invoker is therefore bounded by
+
+```
+the invoker itself + cache.bytes_max
+  + (spare + keep) * idle_process
+  + sum over the running functions of (idle_process + memory_mb)
+```
+
+The last term is at most `max_inflight * (idle_process + largest memory_mb)`. Set `workers.max_inflight`, `spare` and `keep` so that the bound, or the part of it the workload reaches, fits the memory of the machine or the memory limit of the container. The function processes are children of the invoker and count against the same container. On Linux a function process sets its `oom_score_adj` to 500, so that a kernel that runs out of memory chooses it before the invoker. The kernel does not let a process without privileges lower that value below what was set for its container; where the invoker runs with a value above 500, the function processes keep the invoker's value, and the kernel chooses between them by their memory alone (see [Deployment: Kubernetes](Operators-Deployment-Kubernetes#cs-invoker-pool)).
+
+With `mode: none` there are no function processes, and `spare` and `keep` are not used.
 
 ## Hard limits per tenant
 
@@ -55,7 +99,7 @@ All of these caps are per invoker process: each replica has its own `max_infligh
 
 The throughput of one invoker process follows from how many invocations it runs at once and how long each takes. The two kinds of work are bounded differently.
 
-**Calls whose callers wait** do not pass through a queue or a worker pool. The number that run at once in one process is bounded by `workers.max_inflight`, for one tenant by the tenant's share, and for one function version by its `max_concurrency`; below those bounds it is whatever the CPUs of the process sustain. With `N` invocations running at once and an average duration of `D_seconds`:
+**Calls whose callers wait** do not pass through a queue or a worker pool. The number that run at once in one process is bounded by `workers.max_inflight`, for one tenant by the tenant's share, and for one function version by its `max_concurrency`; below those bounds it is whatever the CPUs of the machine sustain; with `mode: process`, each running function is a process that uses up to two of them. With `N` invocations running at once and an average duration of `D_seconds`:
 
 ```
 max_rps_per_process = N / D_seconds
@@ -83,9 +127,16 @@ The model excludes downstream limits. The write capacity of CefasDB (an invocati
 
 ## Latency of a synchronous call
 
-A synchronous call goes from the gateway straight to an invoker and is answered after the activation was written, in one durable write. Measured on one development machine (Apple M1 Max, macOS, CefasDB with `-fsync`), a web call through the gateway with one caller at a time took about 9 ms at the median and about 15 ms at the 95th percentile. Before invocations were direct, the same call went through the queue and took 62 ms at the median and 160 to 210 ms at the 95th percentile. Most of what is left is the one durable write, about 7 ms on that machine's disk.
+A synchronous call goes from the gateway straight to an invoker and is answered after the activation was written, in one durable write. With `mode: process` the invoker hands the invocation to the function's process over a pipe and reads the outcome back. Measured on one development machine (Apple M1 Max, macOS, CefasDB with `-fsync`) with `make bench-sync`, as 400 web calls through the gateway to a small function:
 
-These are measurements of one machine, not guarantees. `make bench-sync` repeats them against a running local stack (`make stack-up`), in one process and with the invoker in a process of its own, and prints p50, p95 and p99; the variable `SOUS_BENCH_MAX_P95_MS` makes it fail above a limit.
+| Layout | 1 caller, p50 | 1 caller, p95 | 8 callers, p50 | 8 callers, p95 |
+|---|---:|---:|---:|---:|
+| Function in a process (`mode: process`, the default) | 7.2 ms | 8.7 ms | 9.4 ms | 19.0 ms |
+| Function inside the invoker (`mode: none`) | 7.5 ms | 9.3 ms | 10.6 ms | 26.4 ms |
+
+One durable write took 7.2 ms at the median and 10.7 ms at the 95th percentile in the same run, so most of a call is that write. From one run to the next the figures moved by more than the difference between the two layouts: with a process kept for the function, the hand-over to it costs less than the variation of the write. With `keep: 0`, which starts a process for every invocation, an earlier run measured 8.8 ms at the median and 19.5 ms at the 95th percentile with one caller, and 25.8 ms at the median with eight. Before invocations were direct, the same call went through the queue and took 62 ms at the median and 160 to 210 ms at the 95th percentile.
+
+These are measurements of one machine, not guarantees. `make bench-sync` repeats them against a running local stack (`make stack-up`): with functions in processes of their own, with functions inside the invoker, and with the invoker in a process apart from the gateway. It prints p50, p95 and p99; the variable `SOUS_BENCH_MAX_P95_MS` makes it fail when the p95 of one caller at a time, in the first of these layouts, is above a limit.
 
 ## Queueing model
 
@@ -104,15 +155,19 @@ The two kinds of work surface saturation differently:
 
 Operators decide whether to scale out or shed load by reading the dashboards:
 
-- `cs_invoker_refused_total{reason="invoker"}` rising → the invoker processes are full; add invoker replicas, or raise `workers.max_inflight` if they have CPU and memory to spare.
+- `cs_invoker_refused_total{reason="invoker"}` rising → the invoker processes are full; add invoker replicas, or raise `workers.max_inflight` if they have CPU and memory to spare. With `mode: process`, every place in use is a function process.
 - `cs_invoker_refused_total{reason="tenant"}` rising → a tenant is at its share and the per-tenant semaphore is doing its job; the invoker's log names the tenant. Tighten that tenant's gateway rate limit, or raise the share.
 - `cs_invoker_refused_total{reason="function"}` rising → callers gave up waiting for a function's `max_concurrency`; raise it in the next version, or make the function faster.
 - `cs_invoker_queue_lag_ms` rising with stable `cs_invocations_total` → the queued work is behind; add invoker replicas or raise `workers.threads`.
+- `cs_invoker_function_processes_total{start="on_demand"}` rising → invocations wait for a process to start because no spare one is ready; raise `isolation.spare`.
+- `cs_invoker_functions_stopped_total{reason}` rising → function processes end without an answer; see [Runbooks](Operators-Runbooks).
 - `cs_invocations_total{status="error"}` rising → investigate a tenant regression rather than scale.
 
 ## Sizing recommendations
 
 The defaults in `config.example.yaml` size a development installation — one process with every role, modest concurrency. The recommendations below are for installations that run the roles in separate processes, as the Helm chart does with one Deployment per role (`cs-control`, `cs-http-gateway`, `cs-invoker-pool`, `cs-cadence-poller`). Schedules need no process of their own. Production deployments scale linearly along the dimensions below.
+
+The `workers.max_inflight` values below are numbers of places, not amounts of memory. With `mode: process` a place in use is a function process, so check each value against [Sizing with a process per running function](#sizing-with-a-process-per-running-function) and the memory of the replica, and lower it where the bound does not fit.
 
 **Small deployment** — a few tenants, predictable workload, <100 rps aggregate.
 

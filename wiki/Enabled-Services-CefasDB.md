@@ -94,7 +94,7 @@ Bundles and drafts larger than CefasDB's 4 MiB message limit are stored in parts
 
 An invocation whose caller waits makes one write that waits for the disk: the final state of the activation and its log together, after the function returned. The activation is not recorded before the function runs, so there is no `running` record for such an invocation, and the caller is answered only after that write, so the activation and its log can be read back at once. A log too large for one batch takes more than one write. Work that comes from a queue makes three writes: the start, the final state, and the log. The cost of each is the time the disk takes to sync, so prefer storage with fast syncs. CefasDB groups the syncs of concurrent writes.
 
-On the development machine where Sous was measured (Apple M1 Max, macOS, CefasDB with `-fsync`), that one write took about 7 ms, which is most of the latency of a synchronous call through the gateway there: p50 about 9 ms and p95 about 15 ms with one caller at a time. These are measurements of one machine, not guarantees. `make bench-sync` repeats them on the running stack.
+On the development machine where Sous was measured, that one write is most of the latency of a synchronous call through the gateway. The figures, for the write and for the whole call, are in [Capacity and Limits](Operators-Capacity-and-Limits#latency-of-a-synchronous-call). They are measurements of one machine, not guarantees. `make bench-sync` repeats them on the running stack.
 
 Disk use is dominated by logs and results, kept for `cs_control.limits.activation_ttl_seconds`, and by bundles, kept forever. Versions of a function with the same code share their bundle.
 

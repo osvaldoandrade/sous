@@ -70,7 +70,7 @@ The two concurrency codes are answered to a caller that waits (HTTP, a synchrono
 
 | Code | HTTP | Description | Recovery |
 |------|------|-------------|----------|
-| `CS_INVOKER_UNAVAILABLE` | 503 | No invoker could be reached to run the function for a caller that waits. It is answered at once, by a process that does not have the `invoker` role itself, when the invoker named by `cs_invoker_pool.url` does not answer or refuses the process. | Check that processes with the `invoker` role run and that `cs_invoker_pool.url` reaches them; then repeat the request. |
+| `CS_INVOKER_UNAVAILABLE` | 503 | No invoker could be reached to run the function for a caller that waits. It is answered at once, by a process that does not have the `invoker` role itself, when the invoker named by `cs_invoker_pool.url` does not answer or refuses the process. The invoker answers it too, with the message `the invoker could not give the invocation to a process`, when it could not start or reach a function process. In both cases the function did not run. | Check that processes with the `invoker` role run and that `cs_invoker_pool.url` reaches them, or read the invoker's log for why it cannot start function processes; then repeat the request. |
 
 ## Storage (HTTP 5xx)
 
@@ -95,15 +95,34 @@ These codes surface failures of the database, [CefasDB](Enabled-Services-CefasDB
 
 ## Runtime (HTTP 200 or 500, depending on path)
 
-Runtime errors occur inside the sandbox. When the function returns a structured response, the gateway returns 200 with the function's `statusCode`. The codes below cover the cases where the runtime aborted before a response could form.
+Runtime errors occur inside the sandbox. When the function returns a structured response, the gateway returns 200 with the function's `statusCode`. The codes below cover the cases where the function failed before a response could form. The HTTP gateway answers such a failure `500` with one of the first three codes, chosen by the status and the error type of the activation (`failureCode` in `internal/roles/gateway/main.go`). A synchronous `:invoke` call through the control plane answers `200` instead, with the `status` and the `error` (type and message) of the activation in the body.
 
 | Code | HTTP | Description | Recovery |
 |------|------|-------------|----------|
-| `CS_RUNTIME_TIMEOUT` | 500 | User code exceeded `limits.timeoutMs`. | Increase the timeout in the manifest, or speed up the function. |
-| `CS_RUNTIME_MEMORY_LIMIT` | 500 | User code exceeded `limits.memoryMb`. | Raise the memory limit or reduce in-memory work. |
-| `CS_RUNTIME_EXCEPTION` | 500 | User code threw an uncaught exception. | Inspect the activation log; fix the function. |
-| `CS_RUNTIME_CAPABILITY_DENIED` | 500 | User code attempted a side effect outside the declared capability block. | Add the required capability to `manifest.json` and re-publish. |
+| `CS_RUNTIME_TIMEOUT` | 500 | The function did not finish by its deadline: the activation has status `timeout` and error type `Timeout`. | Increase the timeout in the manifest, or speed up the function. |
+| `CS_RUNTIME_MEMORY_LIMIT` | 500 | The function held more than its version's `memory_mb`: error type `MemoryLimitExceeded`. | Publish a version with a larger `limits.memoryMb`, or hold less in memory. |
+| `CS_RUNTIME_EXCEPTION` | 500 | Every other failure of the function: an uncaught exception, an invalid result, a capability denial, a cancellation, a limit of processor time or call depth, a process that ended. The error type in the activation tells them apart. | Read the error type and the activation log; fix the function. |
+| `CS_RUNTIME_CAPABILITY_DENIED` | 500 | User code attempted a side effect outside the declared capability block. The code appears in the error message; the HTTP gateway answers the failure with `CS_RUNTIME_EXCEPTION`. | Add the required capability to `manifest.json` and re-publish. |
 | `CS_SECRET_UNAVAILABLE` | 503 | The secret provider could not be reached or rejected the request. | Inspect the secret provider health; activations retry against other replicas. |
+
+The values of the version's secrets are replaced by `[redacted]` in the message of a failed function, as in its log.
+
+### Error types
+
+The `error.type` of a failed activation says what happened. It is what the [retry policy](Managing-Functions-Retries) matches in `retryable_errors`, next to the codes `CS_RUNTIME_TIMEOUT` and `CS_RUNTIME_EXCEPTION`.
+
+| Error type | Status | HTTP gateway | When |
+|------------|--------|--------------|------|
+| `Timeout` | `timeout` | `500 CS_RUNTIME_TIMEOUT` | The function did not finish by its deadline. |
+| `Canceled` | `error` | `500 CS_RUNTIME_EXCEPTION` | The caller stopped waiting and the function was stopped. cs-js reports it; for any runtime, a function process that does not stop within 500 ms is ended and reported so. |
+| `Exception` | `error` | `500 CS_RUNTIME_EXCEPTION` | The function threw, or the cs-python interpreter exited with an error. |
+| `MemoryLimitExceeded` | `error` | `500 CS_RUNTIME_MEMORY_LIMIT` | The function held more than its version's `memory_mb`. Message: `the function used more memory than its limit of N MB`. |
+| `CPULimitExceeded` | `error` | `500 CS_RUNTIME_EXCEPTION` | The function's process, or its Python interpreter, used up its processor time. Message: `the function used more than N seconds of processor time`. |
+| `StackOverflow` | `error` | `500 CS_RUNTIME_EXCEPTION` | A cs-js function nested more than 10,000 calls, or the stack of a function process was full. |
+| `RuntimeCrashed` | `error` | `500 CS_RUNTIME_EXCEPTION` | The function's process ended without an answer for another reason. Message: `the process that ran the function ended unexpectedly`. |
+| `RuntimePanic` | `error` | `500 CS_RUNTIME_EXCEPTION` | The runtime itself failed while it ran the function. |
+
+The runtimes report further types for failures of their own, such as `ValidationError` for an invalid result, `CapabilityDenied` for a cs-python audit-hook denial and `ForbiddenImport` for a cs-wasm module; see the pages of [JavaScript](Creating-Functions-JavaScript), [Python](Creating-Functions-Python) and [WebAssembly](Creating-Functions-WebAssembly). Where each limit applies is in [Capacity and Limits](Operators-Capacity-and-Limits#limits-of-a-running-function).
 
 ## Cadence (HTTP 5xx)
 

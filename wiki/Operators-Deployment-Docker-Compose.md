@@ -34,7 +34,7 @@ Everything the script generates (sources, binaries, data, logs, keys) is under `
 - `make stack-token`: prints an access token of the development user for `acme-dev`, valid for an hour. Once the CLI is logged in, `./bin/cs auth token` prints one of the API key.
 - `make test-stack`: runs the tests that need the real services. They start Sous themselves, in one process and with the roles in separate processes, and fail, rather than skip, when the stack is not up.
 - `make test-stack-long`: runs the two acceptance tests that take minutes: a function that runs for 400 seconds and must run once, and a schedule that ticks every minute for ten minutes with a restart of Sous in the middle.
-- `make bench-sync`: measures the latency of a synchronous web call through the gateway on the running stack, in one process and with the invoker apart, and the time of one durable write, and prints p50, p95 and p99. `SOUS_BENCH_MAX_P95_MS` makes it fail above a limit.
+- `make bench-sync`: measures the latency of a synchronous web call through the gateway on the running stack, with functions in processes of their own, with functions inside the invoker, and with the invoker apart from the gateway, and the time of one durable write, and prints p50, p95 and p99. `SOUS_BENCH_MAX_P95_MS` makes it fail when the p95 of one caller at a time, in the first layout, is above a limit.
 - `make stack-down`: stops the four processes and keeps their data.
 - `make stack-reset`: stops them and deletes their data.
 
@@ -54,7 +54,7 @@ make stack-config
 ./bin/cs-server --config .stack/run/sous.yaml
 ```
 
-This one process is a whole installation: the control plane on `:8080`, the HTTP gateway on `:8081` and the invoker on `:8082`. Schedules need no process of their own, because codeQ produces their ticks.
+This one process is a whole installation: the control plane on `:8080`, the HTTP gateway on `:8081` and the invoker on `:8082`. Schedules need no process of their own, because codeQ produces their ticks. The invoker runs each function in a process of its own, which it starts from `bin/cs-server` itself, so there is nothing else to build; `ps` shows these as children of the server. The configuration that `make stack-config` writes takes `cs_invoker_pool.isolation.mode: process` from config.example.yaml; set `mode: none` there to run the functions inside the invoker. See [Capacity and Limits](Operators-Capacity-and-Limits#limits-of-a-running-function).
 
 `--roles` chooses what a process does. The roles are `control`, `gateway`, `invoker` and `cadence`, and the default is `control,gateway,invoker`. A name the server does not know is refused before anything starts. To run the Cadence poller, name it, alone or added to the list; it listens on `:8084` and needs a Cadence at `cs_cadence_poller.cadence.addr`:
 
@@ -124,9 +124,9 @@ A stack created before schedules moved to codeQ has a codeQ key for `sous-platfo
 
 A refused credential usually comes from before a reset. Run `make stack-config` and restart Sous, which reads its credentials at start.
 
-**A call is answered `503 CS_INVOKER_UNAVAILABLE`**: the process that took the call has no invoker role and cannot reach one at `cs_invoker_pool.url`. Start the process with `--roles invoker`, or run every role in one process.
+**A call is answered `503 CS_INVOKER_UNAVAILABLE`**: the process that took the call has no invoker role and cannot reach one at `cs_invoker_pool.url`. Start the process with `--roles invoker`, or run every role in one process. With the message `the invoker could not give the invocation to a process`, the invoker could not start a function process; its log says why.
 
-**The server does not start**: `this process does not have the invoker role, so it needs cs_invoker_pool.url` means what it says; `unknown role` names a role that `--roles` does not know.
+**The server does not start**: `this process does not have the invoker role, so it needs cs_invoker_pool.url` means what it says; `unknown role` names a role that `--roles` does not know. An error that starts with `cs_invoker_pool.isolation.mode "process"` means the invoker could not start its first function process; the rest of the message says why.
 
 ## With containers
 
@@ -145,7 +145,7 @@ make compose-login    # log ./bin/cs in as acme-dev
 | `cefasdb`, `codeq`, `redis` | not published | the pinned releases; Redis from its public image |
 | `prepare`, `setup` | run once and exit | this checkout and the pinned Tikti release |
 
-The container `sous` runs the server with its default roles: control plane, HTTP gateway and invoker in one process. Its image, built from deploy/codecloud-local.Dockerfile, contains only `/app/cs-server`; the roles of a container are chosen by its arguments. The invoker's port 8082 is not published.
+The container `sous` runs the server with its default roles: control plane, HTTP gateway and invoker in one process. Its image, built from deploy/codecloud-local.Dockerfile, contains only `/app/cs-server`; the roles of a container are chosen by its arguments. The invoker's port 8082 is not published. The function processes are `/app/cs-server` started again by the invoker, in the same container, and they count against its memory; the container sets no memory limit. The image has no `python3`, so cs-python functions do not run in it.
 
 `prepare` and `setup` run hack/stack/stack.sh in a container. The first writes the secrets and the configuration of Tikti and codeQ before they start. The second creates the tenants and their API keys in Tikti, writes the configuration of Sous, and waits for CefasDB and codeQ, so that Sous starts with everything in place. What they write is in the volume `stack`, readable only by the user the services run as. Nothing secret is in the compose file or in an image. The `cadence` role is not started in this stack, since there is no Cadence in it.
 

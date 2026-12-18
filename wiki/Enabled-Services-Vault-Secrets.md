@@ -122,7 +122,7 @@ A common operational mistake is granting the platform token broader policy than 
 
 ## ctx.env.get(name)
 
-The runtime exposes secrets to user code through `cs.env`. The host binding is wired in `internal/runtime/runner.go` `bindEnv`, which pulls the per-activation env map out of the context that the invoker stamped with `runtime.WithEnv`:
+The runtime exposes secrets to user code through `cs.env`. The host binding is wired in `internal/runtime/runner.go` `bindEnv`, which pulls the per-activation env map out of the context stamped with `runtime.WithEnv`: by the invoker, or, when the function runs in a function process of its own, by that process with the values the invoker sent it over its pipe. The values are in no process environment:
 
 ```js
 export default async function handle(event, ctx) {
@@ -138,7 +138,7 @@ The first call per activation hits the driver via the invoker's pre-activation r
 
 Missing names resolve to `null` rather than throwing. This is a deliberate three-state design: `null` means "declared but unset" or "not declared", `""` means "declared and explicitly empty", and a non-empty string carries the resolved value. Function authors typically guard on `null` before using a credential so a missing secret turns into a controlled application error rather than an opaque runtime crash. Tooling that lints manifests can flag every `cs.env.get` call against the declared list at publish time, catching typos before the function ever runs.
 
-The runtime never logs the env map. Console logging goes through `internal/runtime/runner.go`'s log collector, which caps line length and total bytes; the env binding lives on a separate `cs.env` object and the collector has no path that reaches into it. A function that writes a secret to `console.log` will see that log truncated alongside every other log line, but the platform does not redact the line — secrets that user code chooses to print are still printed. The contract is "the platform does not leak; user code is responsible for not printing what it asked for."
+The runtime never logs the env map. Console logging goes through `internal/runtime/runner.go`'s log collector, which caps line length and total bytes; the env binding lives on a separate `cs.env` object and the collector has no path that reaches into it. A function that writes a secret to its log does not leak it to whoever reads the activation: before the activation is recorded, and before a caller that waits is answered, the invoker replaces every value of the version's secrets by `[redacted]` in the log lines and in the message and stack of the error (`redactSecrets` in `internal/roles/invoker/executor.go`). It also finds a value written as a JSON string, with its characters escaped. The replacement has limits: values shorter than 4 characters are not looked for, only the exact value is found (not its base64, not a part of it), and the result the function returns is its answer to its caller and is not touched. It applies in every runtime and in both isolation modes, but not under `cs fn test`, where no invoker runs. The contract is "the platform does not leak; user code is responsible for not handing out what it asked for."
 
 The Python runtime mirrors the JavaScript binding exactly. A `cs-python` function reads secrets through `ctx.env.get("NAME")` — same name, same null-on-missing semantics, same per-activation cache. The cs-python adapter is documented separately, but the secrets contract is identical so a function ported between runtimes does not need a manifest change for its secret declarations. The host-side path is also identical: the invoker resolves the manifest's secret list and stamps the resulting map onto the context, and the cs-python adapter exposes that map through its own host bridge. Adding a third runtime (cs-wasm is on the roadmap) will follow the same template.
 
@@ -164,7 +164,7 @@ Operators worried about the thundering-herd window can warm the cache after rota
 
 ## Audit
 
-Secret material never appears in activation logs. The runtime's log collector strips nothing — it doesn't have to, because secrets are not iterated through stdout/stderr unless user code chooses to write them, and even then the log collector caps line length and total bytes so accidental dumps are bounded. The audit stream takes the opposite view: every secret read is logged as a `SecretRead` event with the secret NAME but not the VALUE, so operators can answer "which functions read which credentials" without ever observing the credential itself.
+Secret material does not appear in activation logs. The runtime's log collector strips nothing, because secrets are not iterated through stdout/stderr unless user code chooses to write them; when it does, the invoker replaces each value of the version's secrets by `[redacted]` in the log and the error before they are stored, within the limits described under [ctx.env.get(name)](#ctxenvgetname). The audit stream takes the opposite view: every secret read is logged as a `SecretRead` event with the secret NAME but not the VALUE, so operators can answer "which functions read which credentials" without ever observing the credential itself.
 
 A `SecretRead` audit entry carries:
 

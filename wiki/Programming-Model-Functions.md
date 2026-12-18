@@ -212,7 +212,7 @@ An audit of past behavior can replay against the exact manifest that was in forc
 The two layers run on different machines, against different inputs, at different moments in the request path:
 
 - **Role enforcement** happens at the trigger boundary, before the function runs. For HTTP, that is the gateway; for a schedule, that is the invoker, when it takes the tick from the queue; for Cadence, that is the poller. A caller that fails the role check never runs the function.
-- **Capability enforcement** happens at the runtime boundary, inside the invoker, immediately before each host API call. A function that issues `cs.http.fetch` against an undeclared host never produces an outbound connection — the runtime rejects the call before any DNS resolution occurs.
+- **Capability enforcement** happens at the runtime boundary, in the process that runs the function (a function process of its own by default, the invoker with `cs_invoker_pool.isolation.mode: none`), immediately before each host API call. A function that issues `cs.http.fetch` against an undeclared host never produces an outbound connection — the runtime rejects the call before any DNS resolution occurs.
 
 This split keeps the trust boundary explicit.
 
@@ -423,13 +423,19 @@ The runtime preempts the handler when the deadline passes; any work in flight at
 
 Outbound HTTP calls inside the handler are independently bounded by `capabilities.http.timeoutMs`, so a misbehaving downstream cannot consume the function's entire budget on a single hung request.
 
-**Memory** caps heap allocation.
+**Memory** caps what the function holds.
 
-The runtime allocates the bundle's V8 isolate (for `cs-js`), the Wasm linear memory (for `cs-wasm`), or the Python subprocess heap (for `cs-python`) with `memoryMb` as the hard ceiling.
+The limit is the version's `memory_mb`, which publish takes from `memoryMb` unless the publish request sets it.
 
-Allocations above the ceiling fail inside the runtime as out-of-memory errors.
+For `cs-js`, the process that runs the function ends it when the function holds more than its limit; memory the function has let go of does not count. For `cs-wasm`, the module's linear memory cannot grow beyond the limit: `memory.grow` answers -1. For `cs-python` on Linux, an allocation beyond the limit fails, which Python raises as `MemoryError`.
 
-The activation records the peak memory observed for the invocation, so an operator can size limits against real usage.
+A function that passes its limit fails with error type `MemoryLimitExceeded`, and the HTTP gateway answers `500 CS_RUNTIME_MEMORY_LIMIT`. A cs-wasm module or a cs-python function that handles the refusal goes on.
+
+The limit does not hold everywhere: a cs-js function inside the invoker (`cs_invoker_pool.isolation.mode: none`) and a cs-python function outside Linux are not limited. [Capacity and Limits](Operators-Capacity-and-Limits#limits-of-a-running-function) has the details for each runtime.
+
+The activation does not record how much memory the function used.
+
+Two further limits need no field. The processor time of a function is limited, from its timeout, as a backstop for the timeout; a function that passes it fails with `CPULimitExceeded`. A cs-js function may nest 10,000 calls; beyond that it fails with `StackOverflow`.
 
 **Concurrency** caps how many invocations of a version may execute simultaneously in one invoker process.
 
@@ -487,7 +493,7 @@ The platform does not forbid them, but operators should treat them as warning si
 
 The runtime intentionally does not preserve state between invocations of a function.
 
-A handler that caches values in a module-level variable will see those values on warm invocations and not on cold ones, which makes its behavior non-reproducible.
+A handler that caches values in a module-level variable does not find them at its next invocation: every invocation starts with a fresh interpreter, also when it runs in a function process that ran the same version before.
 
 Long-lived state belongs in KV under a declared prefix, where the access pattern is visible in the manifest.
 

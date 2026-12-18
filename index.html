@@ -433,7 +433,7 @@
                         <span class="transition group-open:rotate-180"><i class="fa-solid fa-chevron-down text-brand-primary"></i></span>
                     </summary>
                     <div class="text-brand-muted text-sm leading-relaxed px-5 pb-5 pt-0 border-t border-brand-border font-sans mt-4">
-                        Security is enforced at the runtime level. A function must declare its <code>capabilities</code> (e.g., network egress to a specific domain) in its manifest. By default, the sandbox blocks all filesystem access, process spawning, and private network ranges.
+                        Security is enforced at the runtime level. A function must declare its <code>capabilities</code> (e.g., network egress to a specific domain) in its manifest, and the runtime refuses keys, topics and hosts the manifest does not name, as well as private network ranges. Each function runs in a process of its own, held to its memory and processor time: a function that fills or breaks its process takes nothing else with it. cs-python functions run on the host's Python interpreter, which can read the files the server's user can read.
                     </div>
                 </details>
 
@@ -453,7 +453,7 @@
                         <span class="transition group-open:rotate-180"><i class="fa-solid fa-chevron-down text-brand-primary"></i></span>
                     </summary>
                     <div class="text-brand-muted text-sm leading-relaxed px-5 pb-5 pt-0 border-t border-brand-border font-sans mt-4">
-                        Total response time for synchronous calls in <strong>sous</strong> may be higher than AWS Lambda or Google Cloud Functions due to the mandatory decoupling through the <strong>codeQ</strong> bus for reliability. However, the trade-off is massive efficiency: our memory footprint is <strong>90.6% lower</strong> (approx. 12MB vs 128MB minimums), allowing for extreme tenant density and significantly lower infrastructure costs.
+                        A synchronous call does not pass through <strong>codeQ</strong>: it goes straight to an invoker, which runs the function and answers once the activation is stored. On one development machine a web call to a small function took about 8 ms at the median and 10 ms at the 95th percentile, most of it the one durable write of the activation. These are measurements of one machine, not a comparison with other platforms; <code>make bench-sync</code> repeats them on a local stack.
                     </div>
                 </details>
 
@@ -566,7 +566,7 @@
                 {
                     title: "6. Sandbox Isolation",
                     tag: "SECURITY",
-                    content: "Inside the <strong>Sandbox</strong>, user code is restricted. Network access is allowed only via explicit manifest allowlists; FS and process spawning are blocked.",
+                    content: "Each function runs in a process of its own, held to its memory and processor time. Network access is allowed only via explicit manifest allowlists, and keys and topics only as the manifest declares them.",
                     nodes: ["node-invoker", "node-sandbox"],
                     links: [["node-invoker", "node-sandbox"]]
                 },

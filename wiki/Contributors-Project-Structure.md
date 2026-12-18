@@ -22,7 +22,8 @@ Each has its own `main.go` under `cmd/`.
   One binary does every job of the platform, and the `--roles` flag chooses which of them a process does: `control` (the control-plane API), `gateway` (the HTTP gateway), `invoker` (runs the functions) and `cadence` (polls Cadence).
   The default, `control,gateway,invoker`, is a whole installation in one process.
   The `cadence` role starts only when it is named, and an unknown role name is refused before anything starts.
-  `main.go` loads the configuration, builds what the roles share (persistence, messaging, secrets, authentication and metrics), and runs the chosen roles until the process is told to stop.
+  `main.go` first calls `worker.RunIfChild()`: a `cs-server` that an invoker started to run a function (`SOUS_FUNCTION_PROCESS=1`) does that and nothing else.
+  Otherwise it loads the configuration, builds what the roles share (persistence, messaging, secrets, authentication and metrics), and runs the chosen roles until the process is told to stop.
   When one role fails, the process exits.
   The code of the roles is not here; it lives in `internal/roles/`, described below.
 
@@ -82,6 +83,7 @@ Tests live next to the package they test — for example, `internal/roles/contro
   Adapters register themselves through `init()`, so a blank import is enough to advertise a runtime.
   The cs-js path is implemented directly on `*Runner` in `runtime/runner.go` and uses Goja for in-process JS evaluation.
   Egress policy, environment binding, and the import-map enforcement helpers all live here.
+  `runtime/limits.go` holds the error types of the limits (`MemoryLimitExceeded`, `CPULimitExceeded`, `StackOverflow`, `RuntimeCrashed`), the call depth of cs-js, and the hooks through which a runtime learns its memory limit, arms the memory guard of its process and streams its log lines.
 
 - **`internal/runtime/python`** is the cs-python adapter.
   It runs the user's `function.py` as a `python3` subprocess in a per-activation scratch directory.
@@ -90,6 +92,11 @@ Tests live next to the package they test — for example, `internal/roles/contro
 - **`internal/runtime/wasm`** is the cs-wasm adapter.
   It executes wasm bundles through wazero.
   The adapter validates the imported ABI against a stable allowlist and threads the same KV and CodeQ providers that cs-js uses, so capability semantics stay identical across runtimes.
+
+- **`internal/worker`** runs functions in processes of their own.
+  The invoker's `Executor` uses its `Pool` when `cs_invoker_pool.isolation.mode` is `process`: it keeps spare processes ready, keeps processes that ran a function for the next invocation of the same version, and serves the `cs.kv` and `cs.codeq` calls of the function as the tenant of the invocation.
+  `child_unix.go` is the side that runs in the function process, `guard_unix.go` its memory guard, and `limits_unix.go` its limit of processor time; the two sides talk in frames over two pipes (`protocol.go`).
+  On systems other than Unix the package reports that it is not supported.
 
 - **`internal/runtime/parity`** is the cross-runtime parity harness.
   It loads JSON fixtures from `test/parity/fixtures/`, dispatches each fixture against every adapter registered with `runtime.DefaultRegistry`, and fails the build if any runtime drifts from the canonical result.
@@ -212,7 +219,7 @@ Besides the end-to-end path of a user, they cover the roles in separate processe
 
 Two more targets use the same directory and the same running stack.
 `make test-stack-long` runs the two acceptance tests that take minutes: a function that runs for 400 seconds and must run once, and a schedule that ticks every minute for ten minutes with a restart in the middle.
-`make bench-sync` measures the latency of a synchronous call through the gateway, with everything in one process and with the invoker apart, and what one durable write of an activation costs; it prints p50, p95 and p99, and setting `SOUS_BENCH_MAX_P95_MS` makes it fail when the p95 of one caller in one process is above that limit.
+`make bench-sync` measures the latency of a synchronous call through the gateway, with functions in processes of their own, with functions inside the invoker, and with the invoker apart from the gateway, and what one durable write of an activation costs; it prints p50, p95 and p99, and setting `SOUS_BENCH_MAX_P95_MS` makes it fail when the p95 of one caller, with functions in processes of their own, is above that limit.
 
 ## `npm/cs/` — npm wrapper
 

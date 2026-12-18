@@ -258,7 +258,7 @@ Second, CORS is the function's responsibility. The gateway does not synthesize `
 
 Third, when the function does not return a structured response — for example, a bare JSON value or a string — the result envelope's `result` field arrives with empty defaults, the status code defaults to 200 if the function did not set one, and the body is whatever the function returned. Functions are encouraged to return the structured shape because it is the only path to setting custom headers, but the gateway tolerates the unstructured case.
 
-A function that fails (the runtime throws or times out) does not produce a `result` block. Instead, the result carries an `error` block which the gateway maps to `CS_RUNTIME_EXCEPTION`. The full error model is covered below.
+A function that fails (it throws, times out, or passes one of its limits) does not produce a `result` block. Instead, the result carries an `error` block which the gateway maps to `CS_RUNTIME_TIMEOUT`, `CS_RUNTIME_MEMORY_LIMIT` or `CS_RUNTIME_EXCEPTION`. The full error model is covered below.
 
 The response shape is deliberately minimal. There is no streaming, no chunked transfer for function-controlled progress, and no server-sent events. A client that needs intermediate state uses an async pattern — it starts the function through the control plane with `mode: async`, the function writes its progress to an external store, or to `cs.kv` from where another function serves it, and the client polls. The synchronous HTTP path is for request-response, not for long-lived bidirectional channels. Functions that need streaming behaviour are a non-goal for the gateway today and are tracked separately on the roadmap.
 
@@ -284,13 +284,13 @@ An invoker without room refuses the call instead of queueing it:
 - When the tenant already runs as many functions as its share allows (64 at once per tenant by default; the environment variable `CS_INVOKER_TENANT_INFLIGHT` changes it), the answer is `429 CS_TENANT_INFLIGHT_LIMIT`, at once.
 - Both answers carry `Retry-After: 1`. Nothing ran, so the client may repeat the request.
 - The function's own `max_concurrency` does not refuse at once. Callers wait in line for the function until the deadline of their invocation, which is the version's timeout. A caller whose deadline comes while it waits gets `429 CS_CONCURRENCY_LIMIT`, and the function did not run for it.
-- When the invoker role is in another process and cannot be reached, the answer is `503 CS_INVOKER_UNAVAILABLE`, at once.
+- When the invoker role is in another process and cannot be reached, or the invoker cannot start a process for the function, the answer is `503 CS_INVOKER_UNAVAILABLE`, at once.
 
 An asynchronous mode where the gateway returns 202 with an activation id and the result is fetched later through the REST API is on the roadmap but not yet implemented. There is no `?async=true` query parameter or `X-CS-Async` header today; every request waits until the function completes or the call is refused. Clients that need fire-and-forget semantics use the control plane's invoke endpoint with `mode: async`, a schedule, or a message on a codeQ topic the function subscribes to.
 
 The handler passes the request's context to the invoker. When the client cancels the request (closes the TCP connection, hits its own client-side timeout), that context ends and the function is interrupted; the test of the cs-js runtime requires it to stop within 100 ms of the cancellation. The activation is recorded with status `error`. For a cs-js function the error type is `Canceled`. A cs-python or cs-wasm function is stopped as well, and its activation is recorded as an ordinary error. The exception is a request with an `Idempotency-Key`: it runs to its end whatever its client does, and its answer is stored under the key (see "Idempotency").
 
-Because the queue is no longer on this path, a call costs little more than the function and one write. On the development machine where this was measured (Apple M1 Max, macOS, CefasDB with `-fsync`), a synchronous web call through the gateway, one caller at a time, took about 9 ms at the median and about 15 ms at the 95th percentile. Most of it is the one durable write, about 7 ms on that machine's disk. Before this change, through the queue, the same call took 62 ms at the median and 160 to 210 ms at the 95th percentile. These are measurements of one machine, not guarantees. `make bench-sync` repeats the measurement on a running local stack.
+Because the queue is no longer on this path, a call costs little more than the function, the hand-over to the function's process, and one write. The measurements, with functions in processes of their own and inside the invoker, are in [Capacity and Limits](Operators-Capacity-and-Limits#latency-of-a-synchronous-call). `make bench-sync` repeats them on a running local stack.
 
 ## Timeouts
 
@@ -300,7 +300,7 @@ Two layers of timeout bound a call. The inner layer is the function's wall-time 
 deadline := time.Now().Add(time.Duration(meta.Config.TimeoutMS) * time.Millisecond).UnixMilli()
 ```
 
-The invoker hands `deadline_ms` to the runtime, which stops the function when wall-clock time exceeds it. The activation is recorded with status `timeout` and error type `Timeout`. The gateway answers the client with HTTP 500 and `CS_RUNTIME_EXCEPTION`, as it does for every outcome without a result; that the failure was a timeout shows in the message and on the activation record. The same deadline bounds the wait for a place under `max_concurrency`, so the time a call spends in line is taken from the time its function has left to run.
+The invoker hands `deadline_ms` to the runtime, which stops the function when wall-clock time exceeds it. The activation is recorded with status `timeout` and error type `Timeout`. The gateway answers the client with HTTP 500 and `CS_RUNTIME_TIMEOUT`. The same deadline bounds the wait for a place under `max_concurrency`, so the time a call spends in line is taken from the time its function has left to run.
 
 There is no correlation timeout any more. `CS_CODEQ_CORRELATION_TIMEOUT` (HTTP 504) does not occur on this path, because the gateway no longer waits for a result to appear in the database. When the invoker is in another process, the gateway's request to it ends two seconds after the function's deadline at the latest, and an invoker that has not answered by then is reported as `503 CS_INVOKER_UNAVAILABLE`.
 
@@ -332,18 +332,21 @@ if errors.As(err, &csErr) && (csErr.Code == cserrors.CSConcurrencyLimit || csErr
 
 A refused call is not stored under an `Idempotency-Key`, so repeating it runs the function.
 
-The third category is failures of the function. When the function throws or times out, the invoker returns an InvocationResult whose `result` is nil and whose `error.message` carries the text of the failure. The gateway translates that into `CS_RUNTIME_EXCEPTION` (HTTP 500) and forwards the message verbatim:
+The third category is failures of the function. When the function throws, times out, passes one of its limits, or its process ends, the invoker returns an InvocationResult whose `result` is nil and whose `error` carries the type and the text of the failure, with the values of the version's secrets replaced by `[redacted]`. The gateway answers HTTP 500 with a code chosen by `failureCode` and forwards the message verbatim:
 
 ```go
-if result.Result == nil {
-    if result.Error != nil {
-        cserrors.WriteHTTP(w, cserrors.New(cserrors.CSRuntimeException, result.Error.Message), requestID(r))
-        return
+func failureCode(result api.InvocationResult) cserrors.Code {
+    switch {
+    case result.Status == "timeout":
+        return cserrors.CSRuntimeTimeout
+    case result.Error != nil && result.Error.Type == runtime.ErrorTypeMemoryLimit:
+        return cserrors.CSRuntimeMemory
     }
-    cserrors.WriteHTTP(w, cserrors.New(cserrors.CSRuntimeException, "missing function result"), requestID(r))
-    return
+    return cserrors.CSRuntimeException
 }
 ```
+
+`CS_RUNTIME_TIMEOUT` is a timeout, `CS_RUNTIME_MEMORY_LIMIT` a function that held more than its `memory_mb` (error type `MemoryLimitExceeded`), and `CS_RUNTIME_EXCEPTION` every other failure: an exception, a capability denial, `CPULimitExceeded`, `StackOverflow`, `RuntimeCrashed`. A result with neither a `result` nor an `error` is answered `CS_RUNTIME_EXCEPTION` with the message `missing function result`. The error types are listed in [Error Codes](Reference-Error-Codes#error-types).
 
 Functions that want to return a 4xx or 5xx without the gateway intercepting it should set `statusCode` explicitly in the structured response. A function that returns `{"statusCode": 400, "body": "..."}` produces an HTTP 400 with the function's body; a function that throws produces an HTTP 500 with the platform's error envelope. The split lets functions distinguish business-logic failures (validation, not-found) from infrastructure failures (unhandled exception).
 
@@ -501,9 +504,9 @@ Four failure modes recur frequently enough in operational practice to deserve ex
 
 The first is "the invoker has no room". The client sees a 429 with `CS_CONCURRENCY_LIMIT` or `CS_TENANT_INFLIGHT_LIMIT` and `Retry-After: 1`. Nothing ran and no activation exists; the client repeats the request. `cs_invoker_refused_total{reason}` says which limit was hit. The reason `invoker` means the invoker process was at `cs_invoker_pool.workers.max_inflight`: raise it or add invoker processes. The reason `tenant` means the tenant was at its share. The reason `function` means callers waited for a place under the version's `max_concurrency` until their deadline: the function is too slow for its traffic, or its `max_concurrency` is too low. `cs_invoker_inflight{tenant}` shows how many invocations each tenant holds a place for.
 
-The second is "no invoker can be reached". The client sees a 503 with `CS_INVOKER_UNAVAILABLE`, at once. It occurs only in installations that run the invoker in other processes than the gateway. Check that processes with `--roles invoker` are running and that `cs_invoker_pool.url` names them. A message that says the invoker refused this process means the two processes do not have the same installation credential (`plugins.messaging.codeq.credential`).
+The second is "no invoker can be reached". The client sees a 503 with `CS_INVOKER_UNAVAILABLE`, at once. Most often it occurs in installations that run the invoker in other processes than the gateway. Check that processes with `--roles invoker` are running and that `cs_invoker_pool.url` names them. A message that says the invoker refused this process means the two processes do not have the same installation credential (`plugins.messaging.codeq.credential`). The invoker itself answers the same code, in any installation, with the message `the invoker could not give the invocation to a process` when it could not start a function process; its log says why.
 
-The third is "the function timed out". The function exceeded its `TimeoutMS` and the runtime stopped it. The client sees a 500 with `CS_RUNTIME_EXCEPTION`, and the activation record has status `timeout` and error type `Timeout`. The fix is application-level: either reduce the function's work or increase `TimeoutMS` on the version.
+The third is "the function timed out". The function exceeded its `TimeoutMS` and the runtime stopped it. The client sees a 500 with `CS_RUNTIME_TIMEOUT`, and the activation record has status `timeout` and error type `Timeout`. The fix is application-level: either reduce the function's work or increase `TimeoutMS` on the version. A function that passed its memory limit is the same kind of failure: the client sees a 500 with `CS_RUNTIME_MEMORY_LIMIT`, and the fix is a version with a larger `memoryMb` or a function that holds less.
 
 The fourth is "the client went away". The client closed the TCP socket before the function completed (mobile network drop, browser tab close, intermediate proxy timeout). The function is interrupted and the activation is recorded with status `error` (error type `Canceled` on cs-js). Side effects the function had already produced stay. A request with an `Idempotency-Key` is treated differently: its run goes on to its end, its answer is stored, and the client gets that answer when it asks again with the same key. Clients that must learn the outcome of a call despite a lost connection therefore send an idempotency key.
 

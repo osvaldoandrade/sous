@@ -162,6 +162,9 @@ That is a design change, not an adapter.
 
 User code does not get unrestricted access to the host.
 
+By default every adapter runs inside a function process of its own (`internal/worker`), which runs one version of one function of one tenant; with `cs_invoker_pool.isolation.mode: none` it runs inside the invoker.
+An adapter must work in both.
+
 The cs-js adapter runs in a Goja isolate with no filesystem, no process spawn, no host network, and no native modules.
 Egress goes through the bound `cs.http` helper that enforces the manifest allowlist and the private-IP block.
 
@@ -187,12 +190,15 @@ The adapter must propagate this cancellation to the user code as well.
 The reference adapters do: cs-js interrupts the Goja runtime and reports the status `error` with the error type `Canceled`; cs-python runs the interpreter under `exec.CommandContext`, which kills it; cs-wasm creates its wazero runtime with `WithCloseOnContextDone`, which closes the module.
 The last two report an ordinary `error`.
 
-Memory caps are enforced by the runtime layer.
-Goja handles it for cs-js.
-Wazero memory limits handle it for cs-wasm.
-OS-level limits handle it for cs-python.
+Memory caps are enforced by the runtime layer and by the function process around it.
+The limit of an invocation is `runtime.MemoryLimitMB(ctx, manifest)`: the version's `memory_mb`, or the manifest's when the context carries none (`internal/runtime/limits.go`).
+cs-js calls `runtime.ArmMemoryGuard` just before user code runs, and the guard of the function process ends the process when the function holds more than the limit.
+cs-wasm hands the module its linear memory through a limiter that refuses to grow beyond the limit (`internal/runtime/wasm/memory.go`), and arms the guard with the limit plus 256 MB for wazero itself.
+cs-python has the interpreter put `RLIMIT_DATA` and `RLIMIT_CPU` on itself before user code runs (`limitsSource` in `internal/runtime/python/host.go`); the memory limit holds on Linux only.
 
 Any new runtime must offer a comparable knob.
+A failure at the memory limit is reported with the error type `runtime.ErrorTypeMemoryLimit` (`MemoryLimitExceeded`), the code `CS_RUNTIME_MEMORY_LIMIT` and the message `runtime.MemoryLimitMessage`.
+An adapter whose user code logs should also hand each line to `runtime.LogSink(ctx)` as it is written, so that a function process that is ended keeps the lines written until then.
 
 ### Result and log truncation
 

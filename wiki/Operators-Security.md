@@ -2,19 +2,19 @@
 
 Sous executes untrusted code authored by tenants on shared infrastructure. The security model treats the platform as a multi-tenant compute layer that must enforce isolation across every dimension a tenant might exploit: process boundaries, network reachability, persistent storage, credential material, and the supply chain that produces the bundle in the first place. This page walks through the threat model, the defences the platform composes to mitigate each branch, and the pre-deployment checklist that operators run before opening a cluster to production traffic.
 
-The defences fall into four categories that map cleanly onto the codebase. Process isolation lives in `internal/runtime/` (the Goja interpreter for `cs-js`, wazero for `cs-wasm`, and the Python subprocess for `cs-python`). Network isolation lives in `internal/runtime/egress/` and the per-runtime host shims. Identity and access control delegate to [Tikti IAM](Enabled-Services-Tikti-IAM). Supply-chain integrity composes SHA-256 verification, Ed25519 signing, and CycloneDX SBOMs — all detailed in [Signing and SBOM](Managing-Functions-Signing-and-SBOM).
+The defences fall into four categories that map cleanly onto the codebase. Process isolation lives in `internal/worker/` (a process for each function) and `internal/runtime/` (the Goja interpreter for `cs-js`, wazero for `cs-wasm`, and the Python subprocess for `cs-python`). Network isolation lives in `internal/runtime/egress/` and the per-runtime host shims. Identity and access control delegate to [Tikti IAM](Enabled-Services-Tikti-IAM). Supply-chain integrity composes SHA-256 verification, Ed25519 signing, and CycloneDX SBOMs — all detailed in [Signing and SBOM](Managing-Functions-Signing-and-SBOM).
 
 ## Threat model
 
 Sous is designed against the following adversaries, ordered by how often they appear in real incidents.
 
-**Malicious tenant code.** A tenant publishes a function that attempts to read another tenant's stored data, dial an internal-only service, exfiltrate the platform's signing key, or escape the sandbox into the host process. Mitigation: the runtime sandbox, capability allowlists, the per-tenant inflight semaphore, and the private-IP block.
+**Malicious tenant code.** A tenant publishes a function that attempts to read another tenant's stored data, dial an internal-only service, exfiltrate the platform's signing key, or escape the sandbox into the host process. Mitigation: a process for each function, the runtime sandbox, capability allowlists, the per-tenant inflight semaphore, and the private-IP block.
 
-**Credential exfiltration.** A function captures the secret material the invoker injects, then leaks it through a response body, a log line, an outbound HTTP call, or a side-channel encoded into a deliberate timing pattern. Mitigation: the secret injection contract redacts values from logs, results, and DLQ envelopes; the egress allowlist limits where leaked material can travel; the per-version egress policy default-denies new tenants.
+**Credential exfiltration.** A function captures the secret material the invoker injects, then leaks it through a response body, a log line, an outbound HTTP call, or a side-channel encoded into a deliberate timing pattern. Mitigation: the invoker replaces the values of a version's secrets by `[redacted]` in the activation's log and in its error; the egress allowlist limits where leaked material can travel; the per-version egress policy default-denies new tenants. The result a function returns is not searched: a function can hand a secret to its caller.
 
 **Supply-chain forgery.** An attacker who compromised a tenant's deploy pipeline pushes a tampered bundle. The bundle SHA matches what the publisher uploaded, but the bundle did not originate from the tenant. Mitigation: Ed25519 publish-time signatures pinned to the tenant's active public key, plus invoke-time re-verification.
 
-**Denial of service.** A tenant — or a single misbehaving function — saturates the gateway, the invoker pool, codeQ, or CefasDB. Mitigation: per-tenant rate limits at the gateway, per-tenant inflight semaphore at the invoker, body/header/query caps, max-log-bytes truncation, retry budgets, and DLQ overflow.
+**Denial of service.** A tenant — or a single misbehaving function — saturates the gateway, the invoker pool, codeQ, or CefasDB. Mitigation: per-tenant rate limits at the gateway, per-tenant inflight semaphore at the invoker, the memory, processor-time and call-depth limits of a function, body/header/query caps, max-log-bytes truncation, retry budgets, and DLQ overflow.
 
 **Side channels.** A tenant attempts to infer another tenant's behaviour by observing shared metric labels, shared log streams, or shared timing on common infrastructure. Mitigation: per-tenant labelling on every metric and log line; activation records always stored under their tenant.
 
@@ -22,22 +22,53 @@ The threat model explicitly does not cover defence against a compromised operato
 
 ## Sandbox model
 
-Every activation runs inside a per-runtime isolate. The invoker never reuses an isolate across tenants, and the runtimes share a uniform set of host functions exposed through the `cs.*` global object.
+User code is held by two layers: the process it runs in, and the runtime inside that process. The runtimes share a uniform set of host functions exposed through the `cs.*` global object.
 
-`cs-js` runs JavaScript inside a Goja interpreter. Goja is a pure-Go ECMAScript implementation with no FFI surface: there is no `require`, no `process`, no `fs`, no native module loader, and no way for user code to obtain a reference to a host pointer. The interpreter executes inside the same OS process as the invoker (the `invoker` role of `cs-server`), which means the OS does not enforce memory boundaries between the runtime and the host. The boundary is enforced at the language level by Goja: a hostile script cannot construct a runtime value that escalates outside the interpreter.
+### A process for each function
 
-`cs-wasm` runs WebAssembly modules inside the wazero runtime. wazero is a pure-Go WebAssembly interpreter that enforces linear-memory bounds and refuses every import the host has not explicitly registered. The runtime exposes the same `cs.*` host functions as `cs-js`. User code cannot allocate memory outside the module's linear-memory region.
+With `cs_invoker_pool.isolation.mode: process`, which is the default, the invoker runs every function in a process of its own (`internal/worker/`). The process is the server's own program, started again by the invoker; there is no second binary. It talks to the invoker over two pipes.
 
-`cs-python` runs Python source inside a subprocess of the invoker. The subprocess launches `python3` with the `-I` (isolated) and `-S` (no site init) flags, which disable user site-packages, ignore the `PYTHON*` environment variables, and skip the usual import-site bootstrap. The child inherits a minimal environment (`PATH` and a scratch directory) — neither the operator's environment nor the resolved secrets reach the subprocess; secrets are delivered exclusively through the structured stdin/stdout protocol the runner speaks. The activation deadline is enforced through `exec.CommandContext`, which kills the child when the context expires, and also when the caller of a synchronous invocation goes away.
+What this gives:
 
-All three runtimes block the same host primitives:
+- **One function, one tenant.** A process runs one version of one function of one tenant and nothing else for as long as it lives. A process that answered may be kept for the next invocation of the same version of the same function; it is never given to another function, and so never to another tenant. Each invocation still gets a fresh interpreter, so nothing one invocation left in memory is visible to the next.
+- **Limits.** The process is held to the function's memory (`memory_mb`) and to a limit of processor time. [Capacity and Limits](Operators-Capacity-and-Limits#limits-of-a-running-function) says how, for each runtime.
+- **Containment.** When the process passes a limit, crashes, or is ended, its invocation fails and nothing else does. The invoker and the functions of other tenants go on.
+- **A small environment.** The process gets none of the invoker's environment except `PATH`, `TMPDIR`, `LANG`, `LC_ALL`, `TZ` and `GORACE`, plus `SOUS_FUNCTION_PROCESS=1` and `GOMAXPROCS=2`. The credentials that reach the server through its environment (`CS_CEFASDB_CREDENTIAL`, `CS_CODEQ_CREDENTIAL`, `VAULT_TOKEN`) are not in it. The process holds no connection to CefasDB, codeQ or Vault.
+- **Platform calls stay with the invoker.** The process is handed the bundle, the request, the secrets of the version, the tenant's egress policy and the limits. `cs.kv` and `cs.codeq` calls go back to the invoker, which serves them as the tenant of the invocation, whatever the process says. `cs.http.fetch` calls leave from the function's process, under the same checks as before.
+- **Clean endings.** The process runs in a process group of its own, so that it and whatever it started are ended together. When the invoker ends, its function processes end too. On Linux the process raises its `oom_score_adj` to 500, so that a kernel that runs out of memory chooses it before the invoker; where the value it inherited is already higher, it keeps that, and the kernel chooses by memory alone.
+- **Closed to other processes of the same user, on Linux.** The server and every function process mark themselves as not dumpable (`PR_SET_DUMPABLE`), so their entries under `/proc` (open files, environment, memory) are open only to root with `CAP_SYS_PTRACE`. A cs-python function, which can open files under `/proc`, cannot read the server's credentials from its environment, nor open the pipes between the invoker and the processes of other functions to read or forge what passes there. In exchange these processes write no core dumps, and a debugger running as the same user cannot attach to them.
 
-- No filesystem access. The runtimes refuse the standard library's file operations.
-- No process spawning. The runtimes refuse `fork`, `exec`, `os/exec` equivalents.
+What this does not give:
+
+- **No cgroups, no seccomp filter, no namespaces, no filesystem sandbox.** A function process runs as the same user as the server, in the same container, with the same network and the same view of the filesystem. Nothing but the runtime inside it keeps user code from the system.
+- **No exact memory limit for cs-js.** The limit is kept by a guard inside the process that looks every 2 ms; a spike shorter than that can pass, and the process can be over the limit for as long as one collection of its garbage takes.
+- **Nothing on Windows.** Process isolation needs a Unix system. On Windows the default mode is `none`.
+- **cs-python is still not a sandbox.** See below.
+
+With `mode: none` functions run inside the invoker process, as they did before process isolation: a cs-js function has no memory limit, and a function that fills the memory of the process takes the invoker and the work of every tenant with it. Use it only for installations that run only code they trust.
+
+Process isolation and the memory limit of cs-python were tested on Linux in a container and on macOS. The Helm chart was not run on a cluster with them.
+
+### The runtimes
+
+`cs-js` runs JavaScript inside a Goja interpreter. Goja is a pure-Go ECMAScript implementation with no FFI surface: there is no `require`, no `process`, no `fs`, no native module loader, and no way for user code to obtain a reference to a host pointer. The boundary between user code and the process around it is enforced at the language level by Goja: a hostile script cannot construct a runtime value that escalates outside the interpreter. With `mode: process` that process is the function's own; with `mode: none` it is the invoker, and the OS enforces no memory boundary between the function and the invoker.
+
+`cs-wasm` runs WebAssembly modules inside the wazero runtime. wazero is a pure-Go WebAssembly runtime that enforces linear-memory bounds and refuses every import the host has not explicitly registered. The runtime exposes the same `cs.*` host functions as `cs-js`. User code cannot allocate memory outside the module's linear-memory region, and that region cannot grow beyond the version's `memory_mb`.
+
+`cs-python` runs Python source in a `python3` subprocess, started by the function's process or, with `mode: none`, by the invoker. The subprocess launches `python3` with the `-I` (isolated) and `-S` (no site init) flags, which disable user site-packages, ignore the `PYTHON*` environment variables, and skip the usual import-site bootstrap. The child inherits a minimal environment (`PATH` and a scratch directory): neither the operator's environment nor the resolved secrets reach it, and cs-python has no `cs.env` to read secrets with. Before any code of the function runs, the interpreter takes on a limit of processor time, a limit on the size of the files it writes, writes no core files and, on Linux, a limit of memory; the audit hook refuses `resource.setrlimit` and `resource.prlimit`, so the function cannot lift them. The hook also refuses signals (`os.kill`, `os.killpg`, `signal.pthread_kill`), so a function cannot end the server or other functions, and shared memory (`mmap`), which the memory limit would not count. On Linux the interpreter is ended by the system when the process that started it ends, even if it left that process's group. The activation deadline is enforced through `exec.CommandContext`, which kills the child when the context expires, and also when the caller of a synchronous invocation goes away.
+
+cs-python is not a sandbox. Its audit hook denies process spawning, raw sockets and native loading on a best-effort basis, and the limits above bound its memory and processor time. Nothing else is bounded: a cs-python function can read every file that the user the server runs as can read, the server's configuration and credential files among them, and it can make HTTPS requests through the standard library that no allowlist checks. The interpreters of different functions run as the same user and are not closed to one another: one cs-python function can read, under `/proc`, the input and the working directory, and so the code, of another cs-python function that runs at the same time on the same invoker, whatever its tenant. Run cs-python functions only for tenants trusted with that. The server image has no `python3`, so cs-python functions do not run in it as shipped.
+
+`cs-js` and `cs-wasm` block the same host primitives:
+
+- No filesystem access. The runtimes have no file operations.
+- No process spawning. The runtimes have no `fork`, `exec`, `os/exec` equivalents.
 - No raw network sockets. User code cannot open TCP, UDP, or Unix sockets directly; it dials through `cs.http.fetch`, which routes through the egress matcher.
 - No native module loading. User code cannot load shared libraries or invoke FFI.
 
-User code accesses external state exclusively through the `cs.*` host functions: `cs.env.get`, `cs.http.fetch`, `cs.kv.*`, `cs.codeq.publish`. Every host function is implemented by the invoker, runs under the activation's tenant identity, and applies the capability checks described below before performing the underlying operation.
+`cs-python` refuses process spawning, raw sockets and native loading through its audit hook, and does not refuse file access, as described above.
+
+In `cs-js` and `cs-wasm`, user code accesses external state exclusively through the `cs.*` host functions: `cs.env.get`, `cs.http.fetch`, `cs.kv.*`, `cs.codeq.publish`. Every host function runs under the activation's tenant identity and applies the capability checks described below before performing the underlying operation. With `mode: process` the checks run in the function's process, and the invoker carries out `cs.kv` and `cs.codeq` calls for the tenant of the invocation.
 
 ## Egress allowlists
 
@@ -123,9 +154,9 @@ The shipped providers are `memory` (development) and `vault` (production). The p
 The injection contract guarantees:
 
 - Secret material never lands in the bundle. The publisher only stores names.
-- Sous does not store secret material in CefasDB. The invoker resolves it through the provider and stamps the values onto the runtime context via `runtime.WithEnv`. A function that logs a secret or stores it with `cs.kv` does put it there.
-- Secret material never lands in invocation results or DLQ envelopes.
-- The runtime never appends secret material to activation logs.
+- Sous does not store secret material in CefasDB. The invoker resolves it through the provider and hands the values to the runtime (`runtime.WithEnv`); with `mode: process` they cross the pipe to the function's process and are in no process environment. A function that stores a secret with `cs.kv` does put it there.
+- The runtime itself never appends secret material to activation logs. When a function logs a secret, or fails with one in its error, the invoker replaces the value by `[redacted]` before the activation is recorded or answered (`redactSecrets` in `internal/roles/invoker/executor.go`): in every log line, and in the message and the stack of the error, also where the value appears escaped as a JSON string. A dead-letter envelope carries the error after this replacement.
+- The replacement has limits. Values shorter than 4 characters are not looked for. Only the exact value is found, not an encoding of it such as base64 or a part of it. The result a function returns is its answer to its caller and is not touched.
 - `cs.env.list()` returns the declared names only; values do not appear in the output.
 
 A missing secret fails the activation with `CS_SECRET_NOT_FOUND` (HTTP 404) before any code executes; an unreachable provider fails with `CS_SECRET_UNAVAILABLE` (HTTP 503). A caller that waits gets that error and may repeat the call; queued work goes back to the queue and is delivered again later, without using up an attempt of its retry policy.
@@ -154,12 +185,16 @@ The list below is the final gate operators run before opening a cluster to produ
 
 ### 1. Isolation
 
+- [ ] `cs_invoker_pool.isolation.mode` is `process` (the default) on every process with the `invoker` role, unless the installation runs only code it trusts.
+- [ ] `workers.max_inflight`, `isolation.spare` and `isolation.keep` fit the memory of the invoker's machine or container.
+- [ ] `SOUS_FUNCTION_PROCESS` is not set in the environment of any Deployment.
 - [ ] User code runs inside a per-runtime isolate (`cs-js` Goja, `cs-wasm` wazero, `cs-python` subprocess).
-- [ ] User code cannot import host filesystem modules.
+- [ ] `cs-js` and `cs-wasm` code cannot import host filesystem modules.
 - [ ] User code cannot spawn processes.
 - [ ] User code cannot open raw sockets.
 - [ ] User code cannot load native modules (`.so`, `.dll`, `.dylib`, Python C extensions).
 - [ ] The Python subprocess runs `python3 -I -S` with a minimal inherited environment and an activation-deadline-bound context.
+- [ ] cs-python functions are published only by tenants trusted to read what the server's user can read; the files of that user are kept to what the server needs.
 
 ### 2. Capability enforcement
 
@@ -197,7 +232,7 @@ The list below is the final gate operators run before opening a cluster to produ
 
 - [ ] CefasDB runs with `-fsync` and its TTL reaper on, and its data directory is backed up.
 - [ ] Activation logs and results are stored under their tenant.
-- [ ] Log redaction strips known secret formats (JWT, AWS access keys, Vault tokens) on best-effort.
+- [ ] The values of a version's secrets are replaced by `[redacted]` in activation logs and errors; functions do not return secrets in their results.
 - [ ] Result truncation enforces `cs_invoker_pool.limits.max_result_bytes`.
 - [ ] Log truncation enforces `cs_invoker_pool.limits.max_log_bytes` and stamps the `CS_LOG_LIMIT_EXCEEDED` sentinel.
 - [ ] Activation records carry the `sampling_decision` field so operators can reconstruct retention choices.
@@ -207,6 +242,7 @@ The list below is the final gate operators run before opening a cluster to produ
 - [ ] The gateway enforces `limits.max_body_bytes`, `limits.max_header_bytes`, `limits.max_query_bytes`.
 - [ ] The gateway rate-limits by tenant (`rate_limits.tenant_rps`).
 - [ ] The invoker enforces `workers.max_inflight` per process and `DefaultTenantMaxInflight` per tenant, and refuses callers that wait with `429` when there is no room.
+- [ ] Versions carry a `memory_mb` that fits their function; with `mode: process` a function that passes it is ended alone.
 - [ ] The Cadence poller enforces `limits.max_inflight_tasks_default` per binding.
 - [ ] The retry policy is bounded (`retry.max_attempts` is at most 10; `retry.max_ms`).
 - [ ] Schedule interval validation rejects sub-second schedules.

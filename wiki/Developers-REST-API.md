@@ -548,7 +548,7 @@ also be refused before the function runs:
 |--------|-----------------------------|----------------------------------------------------------------------|
 | 429    | `CS_TENANT_INFLIGHT_LIMIT`  | The tenant already runs as many invocations at once as its share of the invoker allows (64 by default). Carries `Retry-After: 1`. |
 | 429    | `CS_CONCURRENCY_LIMIT`      | The invoker is at `cs_invoker_pool.workers.max_inflight`, or the function ran `max_concurrency` times for as long as this call could wait, which is until its deadline. Carries `Retry-After: 1`. |
-| 503    | `CS_INVOKER_UNAVAILABLE`    | The control plane runs without the `invoker` role and could not reach the invoker at `cs_invoker_pool.url`. |
+| 503    | `CS_INVOKER_UNAVAILABLE`    | The control plane runs without the `invoker` role and could not reach the invoker at `cs_invoker_pool.url`, or the invoker could not start a process for the function. |
 
 After a `429` or a `503` nothing ran, so the request may be repeated. If the
 write that records the activation fails, the caller gets the storage error
@@ -1324,8 +1324,10 @@ Error responses surface as the `CS_*` envelope at the gateway boundary:
 | 429    | `CS_RATE_LIMITED`              | Tenant token bucket empty; carries `Retry-After`.           |
 | 429    | `CS_TENANT_INFLIGHT_LIMIT`     | The tenant's share of the invoker is in use; `Retry-After: 1`. |
 | 429    | `CS_CONCURRENCY_LIMIT`         | The invoker is at `max_inflight`, or the function ran `max_concurrency` times until the deadline; `Retry-After: 1`. |
-| 500    | `CS_RUNTIME_EXCEPTION`         | The function failed, reached its timeout, or returned no result. |
-| 503    | `CS_INVOKER_UNAVAILABLE`       | The gateway runs without the `invoker` role and could not reach the invoker at `cs_invoker_pool.url`. |
+| 500    | `CS_RUNTIME_TIMEOUT`           | The function reached its timeout (status `timeout`). |
+| 500    | `CS_RUNTIME_MEMORY_LIMIT`      | The function held more than its version's `memory_mb` (error type `MemoryLimitExceeded`). |
+| 500    | `CS_RUNTIME_EXCEPTION`         | The function failed in any other way, or returned no result. |
+| 503    | `CS_INVOKER_UNAVAILABLE`       | The gateway runs without the `invoker` role and could not reach the invoker at `cs_invoker_pool.url`, or the invoker could not start a process for the function. |
 | 5xx    | `CS_STORAGE_*`                 | The activation could not be recorded; the caller gets the storage error, not the function's answer. |
 
 See [HTTP](Event-Sources-HTTP) for the end-to-end flow.
