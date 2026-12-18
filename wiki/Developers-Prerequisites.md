@@ -38,11 +38,11 @@ Sous delegates all identity decisions to Tikti. The platform never issues creden
 
 Every authenticated request that reaches `cs-control` or `cs-http-gateway` carries a bearer token that one of those daemons verifies with Tikti's published signing keys. The token's claims shape the principal record (`sub`, `tenant`, `roles[]`) used downstream by authorization checks.
 
-`make stack-up` provides this for local development. It creates the tenant `acme-dev` and a user whose tokens carry the actions the developer plans to exercise — `cs:function:create`, `cs:function:publish`, `cs:function:invoke:http`, and so on, as described in [Tikti IAM](Enabled-Services-Tikti-IAM). `make stack-token` prints an access token for that user.
+`make stack-up` provides this for local development. It creates the tenant `acme-dev` and a user whose tokens carry the actions the developer plans to exercise — `cs:function:create`, `cs:function:publish`, `cs:function:invoke:http`, and so on, as described in [Tikti IAM](Enabled-Services-Tikti-IAM). `make stack-token` prints an access token for that user. `make stack-up` also writes an API key of the tenant, with the same actions, to `.stack/run/sous-acme-dev.credential`; the CLI logs in with that key.
 
-A team that already operates Tikti centrally can use it instead: set `plugins.authn.tikti.issuer_url` and `audience` to the team's installation, and obtain an access token for a tenant there. CefasDB and codeQ must then trust the same Tikti.
+A team that already operates Tikti centrally can use it instead: set `plugins.authn.tikti.issuer_url` and `audience` to the team's installation, and have an administrator of a tenant there create an API key for that audience. CefasDB and codeQ must then trust the same Tikti.
 
-The CLI command `cs auth login --tenant <t> --token <bearer>` then writes the credentials into `$XDG_CONFIG_HOME/code-sous/auth.json` for reuse by subsequent commands. The token is held only on the developer's workstation; the daemons never persist it.
+The CLI command `cs auth login --credential-file <file>` exchanges the key for an access token at Tikti, asks `cs-control` whether it accepts the token, and then stores the session in `auth.json` under the user's configuration directory (`$XDG_CONFIG_HOME/code-sous/` on Linux, `~/Library/Application Support/code-sous/` on macOS) for reuse by subsequent commands. The CLI replaces the token before it expires. The key and the token are held only on the developer's workstation, in a file that only the user can read; the key goes only to Tikti, and the daemons never persist the token.
 
 ## Optional: Cadence cluster
 
@@ -123,13 +123,14 @@ It prints the path of the file, `.stack/run/sous.yaml`.
 A developer who needs to reset the local state — for example after experimenting with publish-time signing — can tear everything down and start fresh:
 
 ```bash
-make stack-down
-rm -rf .stack/run
+make stack-reset
 make stack-up
 make stack-config
 ```
 
-Removing `.stack/run` wipes the functions, versions and activations, the queues, the accounts and their keys. The Sous daemons themselves keep no on-disk state.
+`make stack-reset` stops the stack and removes `.stack/run`, which wipes the functions, versions and activations, the queues, the accounts and their keys. The API key of the CLI is one of those keys, so log in again with the new credential file afterwards. The Sous daemons themselves keep no on-disk state.
+
+A stack that was created by an older version of `hack/stack/stack.sh` must be reset once, because its `sous` client in Tikti does not accept API keys; `make stack-up` says so when that is the case.
 
 After that, the workstation is ready for the daemons described in [Developers Getting Started](Developers-Getting-Started). The next page, [Developers Using Sous](Developers-Using-Sous), explains the mental model behind the addressing scheme and identity flow before the first function is published.
 
@@ -155,7 +156,7 @@ A small number of issues come up repeatedly when a developer brings the stack up
 - **Wrong Go version.** Builds fail with confusing errors about `slog` or `errors.Is`. The fix is to install Go 1.26 or newer.
 - **Port already in use.** `make stack-up` stops with `port ... is in use by another process`. The fix is either to free the port or to choose another one.
 - **Stack not running.** `/readyz` of every daemon returns an error that names the dependency: `CS_STORAGE_UNAVAILABLE` (CefasDB), `CS_CODEQ_UNAVAILABLE` or `CS_IDENTITY_UNAVAILABLE` (Tikti). The fix is to start it with `make stack-up`.
-- **Expired token.** Calls return `CS_AUTHN_EXPIRED_TOKEN`. The fix is to log in again with the output of `make -s stack-token`.
-- **Wrong tenant on the token.** `cs auth login` succeeds but `cs fn create` fails with `CS_AUTHZ_RESOURCE_MISMATCH`. The fix is to pass the token's own tenant to `cs auth login --tenant`; for the local stack that is `acme-dev`.
+- **Expired token.** A session created with an API key replaces its token before it expires, so this happens only with a token obtained in another way. After a login with `--token`, commands stop with `the access token expired at ...`; a token passed to `curl` by hand is answered `CS_AUTHN_EXPIRED_TOKEN`. The fix is to log in with the API key, `cs auth login --credential-file .stack/run/sous-acme-dev.credential`, and to take tokens for `curl` from `cs auth token`.
+- **Wrong tenant.** The tenant of a session is the tenant of its API key, and `cs auth whoami` prints it. `cs auth login --tenant <tenant>` fails when the key belongs to another tenant, and a request whose URL names another tenant is answered `CS_AUTHZ_RESOURCE_MISMATCH`. The fix is to log in with a key of the intended tenant; for the local stack that is `acme-dev`.
 
 These pitfalls are covered in more detail under [Runbooks](Runbooks), which doubles as a quick-reference once the stack is in routine use.

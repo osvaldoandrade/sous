@@ -12,7 +12,7 @@ The first step is the same one described under [Developers Prerequisites](Develo
 make stack-up
 ```
 
-It ends with one line each for Tikti (`http://127.0.0.1:18081`), CefasDB (`127.0.0.1:18083`) and codeQ (`http://127.0.0.1:18082`), saying that they are ready. If one is missing, the daemons started in step 3 will not become ready; resolve that first.
+It ends with one line each for Tikti (`http://127.0.0.1:18081`), CefasDB (`127.0.0.1:18083`) and codeQ (`http://127.0.0.1:18082`), saying that they are ready, and a line that names the file with the API key that step 4 logs in with. If one is missing, the daemons started in step 3 will not become ready; resolve that first.
 
 ## 2. Build the binaries
 
@@ -67,19 +67,24 @@ A developer who has no plans to exercise Cadence triggers can skip `cs-cadence-p
 
 ## 4. Authenticate the CLI
 
-The CLI keeps its credentials in `$XDG_CONFIG_HOME/code-sous/auth.json` (the exact path is computed by `os.UserConfigDir` in `cmd/cs-cli/main.go`). A single login command writes the file:
+`make stack-up` wrote an API key of the tenant `acme-dev` to `.stack/run/sous-acme-dev.credential`. It carries the same actions as the development user. The CLI logs in with it:
 
 ```bash
-export CS_TOKEN="$(make -s stack-token)"
 ./bin/cs auth login \
   --api-url http://localhost:8080 \
-  --tenant acme-dev \
-  --token "$CS_TOKEN"
+  --credential-file .stack/run/sous-acme-dev.credential
 ```
 
-The `--api-url` flag points the CLI at the local `cs-control`. The `--tenant` flag must match the tenant in the token, which for the local stack is `acme-dev`; mismatches surface as `CS_AUTHZ_RESOURCE_MISMATCH` on the first call. The token expires; when calls start to fail with `CS_AUTHN_EXPIRED_TOKEN`, run the two commands again. A developer who exports `CS_TOKEN` in the shell can omit `--token` and let the CLI pick it up from the environment.
+The `--api-url` flag points the CLI at the local `cs-control`. The CLI asks it where Tikti is, exchanges the key there for an access token, and asks `cs-control` whether it accepts that token. Only then does it store the session, and it reports:
 
-`cs auth whoami` prints the stored tenant, API URL, and a short prefix of the token, which is a quick way to confirm the CLI is reading the config it just wrote.
+```
+logged in to http://localhost:8080 as apikey:ak_... (tenant acme-dev)
+saved the session to /home/me/.config/code-sous/auth.json
+```
+
+The tenant comes from the key, so there is no tenant to pass. The session is the file `auth.json` under the user's configuration directory, which `os.UserConfigDir` computes in `cmd/cs-cli/auth.go`: `$XDG_CONFIG_HOME/code-sous/` on Linux, `~/Library/Application Support/code-sous/` on macOS. It holds the key, and only the user can read it. Tokens of the key last ten minutes and the CLI replaces them before they expire, so this step is done once.
+
+`cs auth whoami` asks `cs-control` how it reads the token and prints the subject, the tenant, the API URL, the kind of login and the actions the token grants. It is a quick way to confirm that the session works.
 
 ## 5. Scaffold a function
 
@@ -112,7 +117,7 @@ Once the function behaves locally, the developer uploads it as a draft and promo
 ./bin/cs fn draft upload --path reconcile reconcile
 ```
 
-Flags go before the function name. The response to the upload includes a draft identifier of the form `drf_...`. Feed that identifier into `cs fn publish` along with the limits and role allowlists the function needs:
+Flags may go before or after the function name; both orders work. The response to the upload includes a draft identifier of the form `drf_...`. Feed that identifier into `cs fn publish` along with the limits and role allowlists the function needs:
 
 ```bash
 ./bin/cs fn publish \
@@ -124,7 +129,7 @@ Flags go before the function name. The response to the upload includes a draft i
   reconcile
 ```
 
-The HTTP allowlist names a scope that the token of the development user carries. The schedule allowlist names the role of the scheduler, which the schedule below needs.
+The HTTP allowlist names an action that the tokens of the API key carry. The schedule allowlist names the role of the scheduler, which the schedule below needs.
 
 The response returns the new version number. The developer then points an alias at the version so trigger configs can refer to it by a stable name:
 
@@ -140,13 +145,13 @@ After this point, the function is reachable through every trigger family that ha
 
 ```bash
 curl -sS -X POST \
-  -H "Authorization: Bearer $CS_TOKEN" \
+  -H "Authorization: Bearer $(./bin/cs auth token)" \
   -H "Content-Type: application/json" \
   -d @reconcile/event.json \
   http://localhost:8081/v1/web/acme-dev/default/reconcile/dev
 ```
 
-The gateway responds with the status, headers and body that the function returned. The same call shape is documented end-to-end under [HTTP Invoke Path](HTTP-Invoke-Path).
+`cs auth token` prints a valid access token of the session, so the `curl` acts as the same principal as the CLI. The gateway responds with the status, headers and body that the function returned. The same call shape is documented end-to-end under [HTTP Invoke Path](HTTP-Invoke-Path).
 
 If the response is `403 CS_AUTHZ_ROLE_MISSING`, the principal does not carry a role in `authz.invoke_http_roles[]`. If the response is `400 CS_VALIDATION_FAILED`, the alias either does not exist or points at a version the gateway cannot resolve. If the response is `429 CS_RATE_LIMITED`, the gateway's per-tenant token bucket is empty; the relevant knobs are `cs_http_gateway.rate_limits` in `config.example.yaml`.
 
@@ -277,17 +282,18 @@ make stack-down
 The functions, activations, accounts and queues are in `.stack/run` and survive `make stack-down`. To wipe state entirely:
 
 ```bash
-make stack-down
-rm -rf .stack/run
+make stack-reset
 ```
 
-The next `make stack-up` and `make stack-config` start from a clean slate, with new keys and a new token.
+It stops the stack and deletes `.stack/run`. The next `make stack-up` and `make stack-config` start from a clean slate, with new keys. The API key of the CLI is one of them: log in again with the new credential file.
 
 ## Troubleshooting the walkthrough
 
 A small number of failure modes are common during the first walkthrough.
 
-- **`cs auth login` succeeds but `cs fn draft upload` returns `CS_AUTHN_EXPIRED_TOKEN` or `CS_AUTHN_INVALID_TOKEN`.** `cs auth login` only stores the token. Log in again with `make -s stack-token`, and call `cs auth whoami` to confirm what the CLI has stored.
+- **`cs auth login` fails.** A login that fails stores nothing, and its message names the cause and the next step. `could not reach the control plane` means that `cs-control` is not running at the `--api-url`. `Tikti refused the API key` means that the running Tikti did not issue the key, for example because it is a copy from before a `make stack-reset`: log in with the current `.stack/run/sous-acme-dev.credential`. `cs auth whoami` shows what the CLI is logged in as.
+- **A command that worked before fails with `Tikti refused the API key`, or returns `CS_AUTHN_INVALID_TOKEN`.** The stack was reset after the login, so the key of the session no longer exists. Log in again.
+- **`make stack-up` stops with `Tikti gave no API key for the sous client`.** The stack was created by an older version of `hack/stack/stack.sh`, whose `sous` client does not accept API keys. Run `make stack-reset`, then `make stack-up` and `make stack-config`. This deletes the local functions and accounts.
 - **The `curl` returns `504 CS_CODEQ_CORRELATION_TIMEOUT`.** No executor answered in time. Check that `cs-invoker-pool` is running and that its `/readyz` says `ready`.
 - **The publish call returns `CS_VALIDATION` complaining about `manifest.json`.** The manifest schema is strict; the message identifies the offending field. The reference is in [Schemas](Schemas).
 - **The `curl` returns `400 CS_VALIDATION_FAILED`.** Either the alias does not exist or the alias points at a version that is not reachable through HTTP. Confirm the alias with a GET against `/v1/tenants/{tenant}/namespaces/{namespace}/functions/{name}/aliases`.

@@ -30,6 +30,10 @@ const (
 	maxTokenBytes = 64 << 10
 )
 
+// TokenPath is where Tikti exchanges an API key for access tokens, relative
+// to its issuer URL.
+const TokenPath = "/v1/oauth2/token"
+
 // RefusedError is Tikti's answer to an API key it does not accept.
 type RefusedError struct{ Reason string }
 
@@ -139,13 +143,28 @@ func (k *APIKey) issue(ctx context.Context) (string, time.Duration, error) {
 	if err != nil {
 		return "", 0, err
 	}
+	token, lifetime, err := Exchange(ctx, k.Client, k.TokenURL, credential)
+	if err != nil {
+		return "", 0, err
+	}
+	if k.Accept != nil {
+		if err := k.Accept(token); err != nil {
+			return "", 0, err
+		}
+	}
+	return token, lifetime, nil
+}
+
+// Exchange trades an API key for one access token and reports how long the
+// token is valid. A key that Tikti does not accept gives a *RefusedError.
+func Exchange(ctx context.Context, client *http.Client, tokenURL, credential string) (string, time.Duration, error) {
 	form := url.Values{"grant_type": {"client_credentials"}, "client_secret": {credential}}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, k.TokenURL, strings.NewReader(form.Encode()))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, tokenURL, strings.NewReader(form.Encode()))
 	if err != nil {
 		return "", 0, err
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	resp, err := k.Client.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return "", 0, cserrors.Wrap(cserrors.CSIdentityUnavailable, "request an access token from Tikti", err)
 	}
@@ -167,11 +186,6 @@ func (k *APIKey) issue(ctx context.Context) (string, time.Duration, error) {
 		return "", 0, cserrors.New(cserrors.CSIdentityUnavailable, fmt.Sprintf("Tikti answered %d to a token request", resp.StatusCode))
 	case body.AccessToken == "" || body.ExpiresIn <= 0:
 		return "", 0, cserrors.New(cserrors.CSIdentityUnavailable, "Tikti answered a token request without a token")
-	}
-	if k.Accept != nil {
-		if err := k.Accept(body.AccessToken); err != nil {
-			return "", 0, err
-		}
 	}
 	return body.AccessToken, time.Duration(body.ExpiresIn) * time.Second, nil
 }

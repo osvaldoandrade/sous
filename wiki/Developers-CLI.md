@@ -2,7 +2,7 @@
 
 The `cs` command-line tool is the primary developer-facing entry point for SOUS. It is a single static Go binary built from [`cmd/cs-cli/main.go`](https://github.com/osvaldoandrade/sous/blob/main/cmd/cs-cli/main.go) and shipped without external runtime dependencies. Every operation the CLI performs against a running cluster is a direct call to the SOUS control plane over HTTPS; the CLI is a convenience wrapper around the same JSON endpoints documented in [REST API](Developers-REST-API). An operator who prefers `curl` or a generated SDK can substitute either at any time without loss of functionality.
 
-The mental model is intentionally narrow. A single `cs` binary, configured by a per-user JSON file at `$XDG_CONFIG_HOME/code-sous/auth.json` (or `$HOME/.config/code-sous/auth.json` on platforms that lack `XDG_CONFIG_HOME`), authenticates with a [Tikti](IAM-with-Tikti) bearer token and operates against a configured control-plane URL. The config file holds three fields — `api_url`, `tenant`, and `token` — and is written by `cs auth login`. There are no profiles, no per-command credential overrides, and no implicit token refresh; the assumption is that the developer issues short-lived tokens out-of-band from Tikti and re-runs `cs auth login` when one expires. This keeps the CLI's surface small enough to be auditable in a single sitting and predictable enough to script against.
+The mental model is intentionally narrow. A single `cs` binary keeps one session per user in a JSON file, `auth.json`, under the user's configuration directory (`$XDG_CONFIG_HOME/code-sous/` or `$HOME/.config/code-sous/` on Linux; [Config file location](#config-file-location) lists the other platforms). `cs auth login` creates the session: it exchanges a [Tikti](IAM-with-Tikti) API key of the tenant for an access token, asks the control plane whether it accepts that token, and stores the control-plane URL, the tenant, the token and the key. Every other command reads the session and sends the token as a bearer token. A token of an API key lasts ten minutes, and the CLI replaces it before it expires, so the developer logs in once per key. There are no profiles and no per-command credential overrides. This keeps the CLI's surface small enough to be auditable in a single sitting and predictable enough to script against.
 
 One feature deserves a callout up front because it is the keystone of the SOUS developer experience: `cs fn test` runs the function bundle through the exact same `cs-js` runtime that the cluster's [Invoker Pool](Invoker-Pool) uses to serve production traffic. There is no in-process mock and no host-language shim. The bytes of `function.js` and `manifest.json` are canonicalised into a bundle ([`internal/bundle`](https://github.com/osvaldoandrade/sous/blob/main/internal/bundle)) and handed to [`internal/runtime.NewRunner`](https://github.com/osvaldoandrade/sous/blob/main/internal/runtime), wired against an in-memory KV and a no-op codeQ publisher, with the same time and memory limits the cluster would apply. The activation envelope (`activation_id`, `tenant`, `namespace`, `principal`, `trigger`, `deadline_ms`) is fabricated locally with the trigger type pinned to `api`. This means a function that passes `cs fn test` against a representative event will exhibit the same successful behaviour in production; conversely, runtime regressions surface offline before any code reaches the cluster.
 
@@ -16,7 +16,7 @@ The remainder of this page is the exhaustive reference. Subcommands are document
 cs <auth|fn|http|schedule|cadence|doctor> <subcommand> [flags]
 ```
 
-When invoked without any arguments the binary prints the synopsis above and exits `1`. Unknown top-level commands and unknown subcommands also exit `1` after writing a one-line `error:` message to standard error. The dispatcher table is fixed at compile time in [`cmd/cs-cli/main.go`](https://github.com/osvaldoandrade/sous/blob/main/cmd/cs-cli/main.go); the CLI does not load plugins or look up subcommand names dynamically.
+When invoked without any arguments the binary prints a one-line synopsis and the line `start with: cs auth login`, and exits `1`. Unknown top-level commands and unknown subcommands also exit `1` after writing a one-line `error:` message to standard error. The dispatcher table is fixed at compile time in [`cmd/cs-cli/main.go`](https://github.com/osvaldoandrade/sous/blob/main/cmd/cs-cli/main.go); the CLI does not load plugins or look up subcommand names dynamically.
 
 A typical local-development session walks through the lifecycle from blank directory to live invocation:
 
@@ -35,50 +35,140 @@ The same flow can be driven end-to-end via the [REST API](Developers-REST-API); 
 
 ## cs auth
 
-The `auth` group manages the local credential file. There are exactly two subcommands today: `login` writes the file, `whoami` reads it back. The CLI does not implement OAuth flows, device-code prompts, or token refresh — those concerns are owned by [Tikti](IAM-with-Tikti). The expectation is that developers fetch a token from Tikti (browser-based login, machine-account exchange, or short-lived CI credential) and feed it to `cs auth login` either as a flag or via the `CS_TOKEN` environment variable.
+The `auth` group manages the session that every other command uses. It has four subcommands: `login` creates the session, `whoami` asks the control plane how it reads the session's token, `token` prints a valid access token for other tools, and `logout` deletes the session. Accounts, keys and token issuance belong to [Tikti](IAM-with-Tikti); the CLI holds one Tikti API key and exchanges it for access tokens.
+
+Without a session, every command that needs one fails the same way:
+
+```
+$ cs fn create reconcile
+error: not logged in
+cause: open /home/me/.config/code-sous/auth.json: no such file or directory
+next step: run `cs auth login`
+```
 
 ### cs auth login
 
-`cs auth login` collects the tenant identifier, a bearer token, and the control-plane URL, validates that the required fields are non-empty, and writes them to `auth.json` with mode `0600`. The token may be passed directly via `--token` or sourced from the `CS_TOKEN` environment variable; the latter is preferred in CI to avoid argv leakage. The `--tikti-url` flag is accepted for forward compatibility with a future browser-based device-code flow, but is currently ignored — tokens are expected to be obtained out-of-band from Tikti and pasted in.
+`cs auth login` logs in with a Tikti API key of the tenant, issued for the audience this Sous installation accepts (the tenant's `sous` client in Tikti). A tenant administrator creates the key in Tikti, as described in [Tikti IAM](Enabled-Services-Tikti-IAM#api-keys-for-the-cli), and hands it to the developer together with the control-plane URL.
+
+The key is never a flag value. The CLI reads it from the file named by `--credential-file`; without that flag, from the `CS_CREDENTIAL` environment variable; without either, from standard input. When standard input is a terminal the CLI prompts for the key and does not echo it; piped input is read as it is. Whitespace around the key is dropped.
+
+The login then takes four steps, and stores the session only when all of them succeed:
+
+1. It asks the control plane where Tikti is, with `GET /v1/auth/provider`, which needs no token. `--tikti-url` replaces this step.
+2. It exchanges the key for an access token at Tikti's `/v1/oauth2/token` (OAuth 2.0 `client_credentials`; the key is sent as `client_secret`).
+3. It asks the control plane how it reads that token, with `GET /v1/auth/whoami`.
+4. It stores the session.
+
+The tenant comes from the token. `--tenant` is optional and only checks it: when the token is for another tenant, the login fails and nothing is stored. A login that fails at any step leaves an existing session as it was.
 
 | Flag | Default | Description |
 | --- | --- | --- |
-| `--tenant <id>` | (required) | Tenant identifier (e.g. `t_abc123`). The value is written verbatim into `auth.json` and used as a path segment for every subsequent control-plane call. |
-| `--token <bearer>` | `$CS_TOKEN` | Bearer token issued by Tikti. Required either by flag or via `CS_TOKEN`. |
-| `--api-url <url>` | `http://localhost:8080` | Control-plane base URL. Trailing slashes are tolerated. |
-| `--tikti-url <url>` | (none) | Reserved for the future device-code flow. Currently accepted and ignored. |
+| `--api-url <url>` | `http://localhost:8080` | Control-plane base URL, with the scheme `http` or `https`. Trailing slashes are dropped. |
+| `--credential-file <file>` | (none) | File that holds the API key. Without it the key is read from `CS_CREDENTIAL`, or from standard input. |
+| `--tikti-url <url>` | (the Tikti the control plane names) | Base URL of Tikti. The key is exchanged at `<url>/v1/oauth2/token` and the control plane is not asked where Tikti is. |
+| `--tenant <tenant>` | (the tenant of the key) | Tenant the login must be for. A key of another tenant is an error. |
+| `--token <token>` | `$CS_TOKEN` | Log in with an access token issued elsewhere, instead of an API key. See below. |
 
-Example:
+Example, with the key that `make stack-up` writes for the local stack:
 
 ```
-$ cs auth login --tenant t_abc123 --token tok_demo --api-url https://sous.example.com
-saved auth config to /home/me/.config/code-sous/auth.json
+$ cs auth login --api-url http://localhost:8080 --credential-file .stack/run/sous-acme-dev.credential
+logged in to http://localhost:8080 as apikey:ak_x7k2mqp4wnd5rtv3hjlc (tenant acme-dev)
+saved the session to /home/me/.config/code-sous/auth.json
 ```
 
-The CLI prints the resolved path so the user can inspect or back up the file. The file format is:
+The subject of an API key is `apikey:<key id>`. The second line names the session file, which [File schema](#file-schema) describes. Neither the key nor the token is printed.
 
-```json
-{
-  "api_url": "https://sous.example.com",
-  "tenant": "t_abc123",
-  "token": "tok_demo"
-}
+Example, typing the key at the prompt, which names the host the key is sent to:
+
+```
+$ cs auth login --api-url https://sous.example.com
+Tikti API key for tikti.example.com:
+logged in to https://sous.example.com as apikey:ak_x7k2mqp4wnd5rtv3hjlc (tenant acme-dev)
+saved the session to /home/me/.config/code-sous/auth.json
 ```
 
-Exit codes: `0` on success; `1` when `--tenant` is missing or no token can be resolved.
+Tikti issues the tokens of an API key for ten minutes by default. Before each command the CLI looks at the stored token; when it has less than 60 seconds left, the CLI exchanges the key for a new token and stores it. `cs fn logs --follow` does the same while it runs. The developer therefore logs in once per key. When the key is revoked in Tikti, or expires there, the next renewal is refused, so the session ends within ten minutes.
+
+The requests that carry the key do not follow redirects, so the key goes only to the address that the control plane or `--tikti-url` named. When the key would travel over plain `http://` to a host that is not loopback, the CLI prints `warning: the API key goes to <host> without TLS` on standard error and continues. It also warns when it was the control plane that named Tikti and the control plane was asked over plain `http://` on a host that is not loopback, because whoever can alter that answer chooses where the key is sent; `--tikti-url` removes the question.
+
+`--token`, or the `CS_TOKEN` environment variable, logs in with an access token that was issued elsewhere. On the local stack, `make -s stack-token` prints one for the development user. The CLI checks the token with `GET /v1/auth/whoami` as it does for a key, and prints when it expires:
+
+```
+$ cs auth login --token "$(make -s stack-token)"
+logged in to http://localhost:8080 as 0b6f6d0e-52c1-4f5c-9a55-2c1d3f6c7a10 (tenant acme-dev)
+the token expires at 2026-12-18T02:10:19Z; log in again after that
+saved the session to /home/me/.config/code-sous/auth.json
+```
+
+Such a session cannot be renewed. It ends when the token expires, and commands then fail with `the access token expired at <time>` and the next step. `--token` together with `--credential-file` is refused. `CS_TOKEN` is used only when there is no `--credential-file` and `CS_CREDENTIAL` is not set: when both variables are set, the key wins.
+
+A failed login says what went wrong on the first line and what to do on the `next step:` line:
+
+| First line | Meaning | Exit code |
+| --- | --- | --- |
+| `could not reach the control plane at <api_url>` | `cs-control` does not answer at `--api-url`. | `2` |
+| `no API key given` | There is no `--credential-file`, `CS_CREDENTIAL` is not set, and standard input is empty. | `1` |
+| `Tikti refused the API key` | The key is mistyped, expired or revoked, or belongs to another Tikti. | `1` |
+| `could not get an access token from Tikti at <token_url>` | Tikti cannot be reached, or did not answer the exchange. | `2` |
+| `Sous at <api_url> refused the token: <code> <message>` | Tikti issued a token, but this Sous does not accept it: the key is for another audience, or of another Tikti, than the one this installation is configured with. | `1` |
+| `the login is for tenant "<a>", not "<b>"` | `--tenant` names a tenant other than the key's. | `1` |
+
+Exit codes: `0` on success; `1` when the usage is wrong, no key is given, or the key or the token is refused; `2` when the control plane or Tikti cannot be reached.
 
 ### cs auth whoami
 
-`cs auth whoami` reads `auth.json` and prints a single line summarising the active credentials. The token is truncated to the first eight characters so the output is safe to paste into chat logs and tickets. The command does not contact the control plane; it answers only "which file does the CLI currently read from?" — to confirm that the token is still valid against a live cluster, run [`cs doctor`](#cs-doctor) instead.
+`cs auth whoami` asks the control plane how it reads the session's token (`GET /v1/auth/whoami`) and prints five lines: the subject, the tenant, the control-plane URL, how the session was created, and the roles. The roles are the actions the token grants, which are the scopes of the key in Tikti; they are printed on one line, separated by spaces. Because the answer comes from the control plane, a `whoami` that succeeds shows that the session works against the running installation. Neither the key nor the token is printed.
+
+The command takes no flags.
+
+Example (the `roles:` line is shortened here):
+
+```
+$ cs auth whoami
+subject: apikey:ak_x7k2mqp4wnd5rtv3hjlc
+tenant:  acme-dev
+api_url: http://localhost:8080
+login:   API key, the token is renewed when it expires
+roles:   cs:activation:read cs:audit:read cs:cadence:worker:create ... cs:tenant:signing-key:read
+```
+
+For a session created with `--token`, the `login:` line reads `access token, expires at 2026-12-18T02:10:19Z`.
+
+Exit codes: `0` on success; `1` when there is no session, the session file is not valid, the access token of a `--token` session has expired, Tikti refuses the key at a renewal, or Sous refuses the token; `2` when the control plane or Tikti cannot be reached.
+
+### cs auth token
+
+`cs auth token` prints an access token that is valid now, and nothing else, so that other tools can use the session. Like every other command it first replaces a token that is about to expire, when the session has an API key. The token grants what the session grants until it expires; treat it as a secret.
+
+The command takes no flags.
 
 Example:
 
 ```
-$ cs auth whoami
-tenant=t_abc123 api_url=https://sous.example.com token_prefix=tok_demo
+$ cs auth token
+eyJhbGciOiJSUzI1NiIsImtpZCI6...
+
+$ curl -H "Authorization: Bearer $(cs auth token)" \
+    http://localhost:8080/v1/tenants/acme-dev/namespaces/default/functions/reconcile
 ```
 
-Exit codes: `0` on success; `1` when `auth.json` is missing, unreadable, or fails validation.
+Exit codes: `0` on success; `1` when there is no session, the session file is not valid, the access token of a `--token` session has expired, or Tikti refuses the key at a renewal; `2` when Tikti cannot be reached for a renewal.
+
+### cs auth logout
+
+`cs auth logout` deletes the session file, and with it the stored key and token. It contacts neither Tikti nor the control plane: the key stays valid in Tikti until it expires or an administrator revokes it there. Without a session the command does nothing and still succeeds.
+
+The command takes no flags.
+
+Example:
+
+```
+$ cs auth logout
+logged out: removed /home/me/.config/code-sous/auth.json
+```
+
+Exit codes: `0` on success, also when there was no session; `1` when the file cannot be removed.
 
 ## cs fn
 
@@ -161,7 +251,7 @@ Example:
 
 ```
 $ cs fn create reconcile --namespace payments
-{"tenant":"t_abc123","namespace":"payments","name":"reconcile","created_at_ms":1730000000000}
+{"tenant":"acme-dev","namespace":"payments","name":"reconcile","created_at_ms":1730000000000}
 ```
 
 The control-plane response is printed verbatim. Exit codes: `0` on success; `1` on usage errors; `2` when the server returns a 4xx or 5xx.
@@ -315,12 +405,12 @@ Exit codes: `0` on clean exit (including `Ctrl-C` in `--follow` mode); `1` on us
 | `-X <method>` | `POST` | HTTP method. |
 | `-d <data>` | (empty body) | Request body. Prefix with `@` to read from a file (e.g. `-d @event.json`). |
 
-Positional argument: the request path. Joined to `auth_url` with trailing-slash trimming.
+Positional argument: the request path. Joined to `api_url` with trailing-slash trimming.
 
 Example:
 
 ```
-$ cs http invoke /v1/web/t_abc123/payments/reconcile/prod -X POST -d @event.json
+$ cs http invoke /v1/web/acme-dev/payments/reconcile/prod -X POST -d @event.json
 status=200
 {"ok":true}
 ```
@@ -408,7 +498,7 @@ Exit codes: `0` on success; `1` on usage errors (malformed activity map or funct
 
 Probes (in order):
 
-1. **auth** — `auth.json` exists, is parseable, and contains `tenant` + `token`.
+1. **auth** — a session is stored and can be used: `auth.json` exists and is valid, and its token has not expired. For a session with an API key, a token that is about to expire is renewed first, as before any other command.
 2. **control-plane** — `GET <api_url>/healthz` returns 2xx within the timeout.
 3. **runtime** — the bundled `cs-js` runtime executes the same canary bundle used by `cs fn test`.
 4. **config-dir** — the user config directory (`$XDG_CONFIG_HOME/code-sous` or `$HOME/.config/code-sous`) is writable.
@@ -424,7 +514,7 @@ Example (healthy stack):
 ```
 $ cs doctor
 check          status  detail
-auth           pass    tenant=t_abc123 api_url=http://localhost:8080
+auth           pass    tenant=acme-dev api_url=http://localhost:8080
 control-plane  pass    GET http://localhost:8080/healthz -> 200
 runtime        pass    cs-js canary executed successfully
 config-dir     pass    /home/me/.config/code-sous
@@ -435,7 +525,7 @@ Example (control plane unreachable):
 ```
 $ cs doctor --api-url http://localhost:65535
 check          status  detail
-auth           pass    tenant=t_abc123 api_url=http://localhost:8080
+auth           pass    tenant=acme-dev api_url=http://localhost:8080
 control-plane  fail    Get "http://localhost:65535/healthz": dial tcp ... — control plane unreachable at http://localhost:65535 — start `./bin/cs-control` or pass `--api-url`
 runtime        pass    cs-js canary executed successfully
 config-dir     pass    /home/me/.config/code-sous
@@ -451,7 +541,7 @@ Example (JSON):
 $ cs doctor --json
 {
   "checks": [
-    {"name":"auth","status":"pass","detail":"tenant=t_abc123 api_url=http://localhost:8080"},
+    {"name":"auth","status":"pass","detail":"tenant=acme-dev api_url=http://localhost:8080"},
     {"name":"control-plane","status":"pass","detail":"GET http://localhost:8080/healthz -> 200"},
     {"name":"runtime","status":"pass","detail":"cs-js canary executed successfully"},
     {"name":"config-dir","status":"pass","detail":"/home/me/.config/code-sous"}
@@ -494,11 +584,13 @@ Templates are embedded into the binary at build time via `//go:embed all:files`.
 
 ## End-to-end example
 
-The following session combines the subcommands above into a single reproducible flow. It assumes a running control plane reachable at `http://localhost:8080` and a Tikti token in `$CS_TOKEN`.
+The following session combines the subcommands above into a single reproducible flow. It assumes the local stack of [Getting Started](Developers-Getting-Started): a control plane reachable at `http://localhost:8080`, and the API key of the tenant `acme-dev` that `make stack-up` wrote to `.stack/run/sous-acme-dev.credential`.
 
 ```
-# 1. One-time setup — write the auth config.
-$ cs auth login --tenant t_abc123 --api-url http://localhost:8080
+# 1. One-time setup — log in with the API key of the tenant.
+$ cs auth login --api-url http://localhost:8080 --credential-file .stack/run/sous-acme-dev.credential
+logged in to http://localhost:8080 as apikey:ak_x7k2mqp4wnd5rtv3hjlc (tenant acme-dev)
+saved the session to /home/me/.config/code-sous/auth.json
 
 # 2. Scaffold a new function from the default http-handler template.
 $ cs fn init reconcile
@@ -511,7 +603,7 @@ $ cs fn test --path reconcile
 
 # 4. Allocate the function record on the control plane.
 $ cs fn create reconcile --namespace payments
-{"tenant":"t_abc123","namespace":"payments","name":"reconcile","created_at_ms":...}
+{"tenant":"acme-dev","namespace":"payments","name":"reconcile","created_at_ms":...}
 
 # 5. Upload the bundle as a draft.
 $ cs fn draft upload reconcile --namespace payments --path ./reconcile
@@ -544,30 +636,47 @@ The same eight steps mapped onto raw REST calls are documented in [Use Cases: Lo
 | macOS | `$HOME/Library/Application Support/code-sous/auth.json` |
 | Windows | `%AppData%\code-sous\auth.json` |
 
-The directory is created with mode `0700` and the file with mode `0600` by `cs auth login`. The path is resolved through Go's `os.UserConfigDir`; see [`authPath` in cmd/cs-cli/main.go](https://github.com/osvaldoandrade/sous/blob/main/cmd/cs-cli/main.go) for the canonical implementation.
+The path is resolved through Go's `os.UserConfigDir`; see [`authPath` in cmd/cs-cli/auth.go](https://github.com/osvaldoandrade/sous/blob/main/cmd/cs-cli/auth.go) for the canonical implementation. The directory is created with mode `0700`. The file is written with mode `0600` and replaced in one step: the CLI writes a temporary file in the same directory and renames it, so a command that runs at the same time reads either the old session or the new one.
 
 ### File schema
 
+The file is the session that `cs auth login` stores. After a login with an API key it looks like this:
+
 ```json
 {
-  "api_url": "https://sous.example.com",
-  "tenant": "t_abc123",
-  "token": "tok_..."
+  "api_url": "http://localhost:8080",
+  "tenant": "acme-dev",
+  "token": "eyJhbGciOiJSUzI1NiIsImtpZCI6...",
+  "token_expires_at": 1797559819,
+  "token_url": "http://127.0.0.1:18081/v1/oauth2/token",
+  "credential": "tk_..."
 }
 ```
 
-All three fields are required at load time. `loadAuthConfig` rejects a file with any field empty and surfaces an `invalid auth config` error, which causes downstream commands to exit `1` with a `next step:` hint pointing at `cs auth login`.
+| Field | Meaning |
+| --- | --- |
+| `api_url` | Control-plane URL given at login. |
+| `tenant` | Tenant of the session, as the control plane read it from the token. |
+| `token` | Access token that the commands send to Sous. |
+| `token_expires_at` | When `token` expires, in Unix seconds. |
+| `token_url` | Where Tikti exchanges the key for access tokens. Absent in a session created with `--token`. |
+| `credential` | The Tikti API key, in clear text. Absent in a session created with `--token`. |
+
+The key is stored in clear text and is protected only by the mode of the file: whoever can read the file can act as the key until it expires or is revoked in Tikti. `cs auth logout` deletes the file.
+
+At load time `api_url` and `tenant` are required, and so is `token` or `credential`; a `credential` needs its `token_url`. A file that breaks these rules is rejected with `invalid auth config`, and a file that is not JSON with `the stored session at <path> is not valid JSON`. Both make the command exit `1` with a `next step:` hint to run `cs auth login` again.
 
 ### Environment variables
 
 | Variable | Effect |
 | --- | --- |
-| `CS_TOKEN` | Token fallback for `cs auth login` when `--token` is omitted. |
+| `CS_CREDENTIAL` | Tikti API key for `cs auth login`, used when neither `--credential-file` nor `--token` is given. |
+| `CS_TOKEN` | Access token for `cs auth login`, used when neither `--token` nor `--credential-file` is given and `CS_CREDENTIAL` is not set. |
 | `XDG_CONFIG_HOME` | Overrides the base directory for `auth.json` on Linux. |
 | `HOME` | Used by `os.UserConfigDir` when `XDG_CONFIG_HOME` is unset. |
 | `NO_COLOR` | Disables ANSI colour codes in `cs fn logs` pretty output. |
 
-The CLI deliberately does not source the API URL or tenant from environment variables; both come from `auth.json` so that scripts cannot accidentally publish to the wrong cluster by leaking a single shell variable. To target multiple environments, run `cs auth login` once per environment and switch by re-running it; profile selection is on the roadmap but not yet shipped.
+Only `cs auth login` reads `CS_CREDENTIAL` and `CS_TOKEN`; every other command uses the stored session. The CLI deliberately does not source the API URL or tenant from environment variables; both come from `auth.json` so that scripts cannot accidentally publish to the wrong cluster by leaking a single shell variable. To target multiple environments, run `cs auth login` once per environment and switch by re-running it; profile selection is on the roadmap but not yet shipped.
 
 ## Exit codes
 
@@ -576,8 +685,8 @@ The CLI uses a small, stable exit-code vocabulary defined in [`cmd/cs-cli/errors
 | Code | Meaning |
 | --- | --- |
 | `0` | Success. |
-| `1` | Client error: missing/invalid flags, missing or malformed config, validation failures observed locally. |
-| `2` | Server error: control plane unreachable or returned 4xx/5xx. |
+| `1` | Client error: missing/invalid flags, no session or a malformed one, validation failures observed locally, an API key that Tikti refuses, or a token that Sous refuses at login. |
+| `2` | Server error: control plane or Tikti unreachable, or the control plane returned 4xx/5xx. |
 | `3` | Runtime error: the local `cs-js` runtime returned a non-success status (timeout, capability violation, uncaught error in user code). |
 
 Errors are rendered in a three-line shape so users and agents can extract the actionable hint without parsing free-form prose:
@@ -588,12 +697,12 @@ cause: <wrapped error>
 next step: <action the user should take>
 ```
 
-For example, a control-plane outage reports:
+For example, a login while the control plane is down reports, and exits `2`:
 
 ```
-error: control plane unreachable at http://localhost:8080
-cause: Get "http://localhost:8080/v1/...": dial tcp 127.0.0.1:8080: connect: connection refused
-next step: start `./bin/cs-control` or pass `--api-url`; run `cs doctor` for details
+error: could not reach the control plane at http://localhost:8080
+cause: Get "http://localhost:8080/v1/auth/provider": dial tcp [::1]:8080: connect: connection refused
+next step: check --api-url and that cs-control is running at http://localhost:8080
 ```
 
 ## Roadmap-only commands
@@ -612,8 +721,9 @@ When any of the above ship they will be added in source-of-truth order under the
 - Use the JSON output of `cs doctor --json` to gate CI jobs on local environment health rather than parsing the table format.
 - Pipe `cs fn logs --format json` through `jq` to extract specific levels (`jq 'select(.level=="error")'`) or to enrich downstream observability tooling.
 - The exit-code vocabulary is intentionally narrow so shell scripts can distinguish a flaky network (`2`) from a real local fault (`1` or `3`) and retry only the former.
-- Authentication is per-machine, not per-shell. Treat `cs auth login` as a one-time setup per environment; re-run only when the token rotates.
-- For ephemeral or build-bot environments, set `XDG_CONFIG_HOME` to a per-job directory and run `cs auth login` non-interactively with `CS_TOKEN` set in the environment to avoid leaking the token through argv.
+- The session is stored per user, not per shell. Treat `cs auth login` as a one-time setup per environment: a session created with an API key renews its own tokens, so log in again only when the key is replaced or revoked.
+- For ephemeral or build-bot environments, give each job its own session: set `XDG_CONFIG_HOME` to a per-job directory and run `cs auth login --api-url <url>` with the API key in `CS_CREDENTIAL`. The key then never appears in argv, and the session file, which holds the key, goes away with the job's directory. `XDG_CONFIG_HOME` applies on Linux; on macOS the directory follows `HOME`.
+- To call the REST API from a script, take the token from the session: `curl -H "Authorization: Bearer $(cs auth token)" ...`.
 - The CLI mirrors the [REST API](Developers-REST-API) one-to-one. Anything `cs` does is reproducible with `curl` against the documented endpoints; this is the recommended path for SDKs and language-specific tooling.
 
 ## See also

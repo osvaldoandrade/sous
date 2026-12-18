@@ -29,7 +29,7 @@ The request body (`api.CreateWorkerBindingRequest` in `internal/api/types.go`) c
 | `input_codec` | no | Codec used to decode the activity input bytes. Defaults to `json`. See [Codecs (E8.02)](#codecs-e802). |
 | `output_codec` | no | Codec used to encode the activity output bytes. Defaults to `json`. See [Codecs (E8.02)](#codecs-e802). |
 
-The control-plane handler `createWorkerBinding` (at `cmd/cs-control/main.go`) authorises the caller with action `cs:cadence:worker:create`, validates the payload via `validateWorkerBindingRequest`, fills server-owned fields (`tenant`, `namespace`, `enabled`), persists the record through `store.PutWorkerBinding`, and emits an audit event of kind `cadence.worker.create`. Deletes flow through `deleteWorkerBinding` at the same file and emit `cadence.worker.delete`. Both handlers require Tikti-issued credentials; without the corresponding action the call returns `403 CS_FORBIDDEN`.
+The control-plane handler `createWorkerBinding` (at `cmd/cs-control/main.go`) authorises the caller with action `cs:cadence:worker:create`, validates the payload via `validateWorkerBindingRequest`, fills server-owned fields (`tenant`, `namespace`, `enabled`), persists the record through `store.PutWorkerBinding`, and emits an audit event of kind `cadence.worker.create`. Deletes flow through `deleteWorkerBinding` at the same file and emit `cadence.worker.delete`. Both handlers require Tikti-issued credentials; without the corresponding action the call returns `403 CS_AUTHZ_DENIED`.
 
 The `validateWorkerBindingRequest` function (at `cmd/cs-control/main.go`) is the single point of binding-shape enforcement. It rejects:
 

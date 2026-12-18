@@ -33,35 +33,6 @@ func mustWriteJSON(t *testing.T, path string, v any) {
 	}
 }
 
-func TestAuthConfigAndHandleAuth(t *testing.T) {
-	setupConfigHome(t)
-
-	if err := handleAuth([]string{"login", "--tenant", "t_abc123", "--token", "tok_1", "--api-url", "http://localhost:8080"}); err != nil {
-		t.Fatalf("handleAuth login failed: %v", err)
-	}
-
-	cfg, err := loadAuthConfig()
-	if err != nil {
-		t.Fatalf("loadAuthConfig failed: %v", err)
-	}
-	if cfg.Tenant != "t_abc123" || cfg.Token != "tok_1" {
-		t.Fatalf("unexpected auth config: %+v", cfg)
-	}
-
-	if err := handleAuth([]string{"whoami"}); err != nil {
-		t.Fatalf("handleAuth whoami failed: %v", err)
-	}
-	if err := handleAuth([]string{"unknown"}); err == nil {
-		t.Fatal("expected unknown auth subcommand error")
-	}
-
-	setupConfigHome(t)
-	t.Setenv("CS_TOKEN", "token_from_env")
-	if err := handleAuth([]string{"login", "--tenant", "t_abc123"}); err != nil {
-		t.Fatalf("handleAuth login with env token failed: %v", err)
-	}
-}
-
 func TestFnInitAndFnTest(t *testing.T) {
 	setupConfigHome(t)
 
@@ -362,13 +333,6 @@ func TestDoJSONServerError(t *testing.T) {
 
 	if _, err := doJSON("tok", " ", srv.URL, nil); err == nil {
 		t.Fatal("expected request creation error with invalid method")
-	}
-}
-
-func TestHandleAuthValidationError(t *testing.T) {
-	setupConfigHome(t)
-	if err := handleAuth([]string{"login", "--tenant", "t_abc123"}); err == nil {
-		t.Fatal("expected validation error when token is missing")
 	}
 }
 

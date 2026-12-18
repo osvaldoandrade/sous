@@ -29,7 +29,7 @@ plugins:
 
 `plugins.authn.driver` selects the authentication backend. The shipped driver is `tikti`, which verifies access tokens issued by a [Tikti IAM](Enabled-Services-Tikti-IAM) installation against its published signing keys. Sous does not start without it.
 
-- `tikti.issuer_url` — base URL of the Tikti installation. Required; it must equal the `iss` claim of the access tokens.
+- `tikti.issuer_url` — base URL of the Tikti installation. Required; it must equal the `iss` claim of the access tokens. `cs-control` gives it to clients in `GET /v1/auth/provider`, and `cs auth login` exchanges its API key at `<issuer_url>/v1/oauth2/token`, so it has to be an address that users reach. When Sous itself reaches Tikti by another address, set `tikti.jwks_url` and the two `token_url` settings below to that address.
 - `tikti.audience` — the Tikti client that tokens for this Sous installation are issued to. Required; it must appear in the `aud` claim.
 - `tikti.jwks_url` — where the signing keys are fetched. Default `<issuer_url>/v1/.well-known/jwks.json`.
 - `tikti.jwks_cache_seconds` — how long the key set is cached. Default `300`.

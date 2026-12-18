@@ -59,6 +59,23 @@ One release closes several ways a function could reach outside its own tenant. T
 
 **Bundle file paths must stay inside the bundle.** Absolute paths, `.`/`..` segments and backslashes are rejected when a bundle is built and when it is unpacked.
 
+## The CLI logs in with a Tikti API key
+
+`cs auth login` used to store whatever token it was given and check nothing. It now takes a Tikti API key of the tenant, asks `cs-control` where Tikti is and whether it accepts the token, and renews the token while the key is valid. See [Developers: CLI](Developers-CLI#cs-auth-login).
+
+1. In Tikti, give each tenant a `sous` client that accepts API keys, and create a key for every person or job that uses the CLI, as described in [Tikti IAM](Enabled-Services-Tikti-IAM#api-keys-for-the-cli). A `sous` client created by `tikti-bootstrap` does not accept API keys and cannot be changed.
+2. Make sure `plugins.authn.tikti.issuer_url` is an address that the users of the CLI reach: `cs-control` now hands it to them.
+3. Log each CLI in again with `cs auth login --credential-file <file>`.
+
+What changes for users and scripts:
+
+- **`--token` and `CS_TOKEN` still log in**, with a token issued elsewhere, but the token is now checked against `cs-control`, so a login without a running control plane fails. `--tenant` is optional and only checks the tenant of the token.
+- **`cs auth whoami` prints other lines**, read from the control plane: `subject:`, `tenant:`, `api_url:`, `login:` and `roles:`. Scripts that parsed `tenant=... api_url=... token_prefix=...` need the new form.
+- **Flags are accepted after the name** in every command. They used to be ignored there without a word, so a script with `cs fn create <name> --namespace <ns>` acted on the `default` namespace and now acts on `<ns>`.
+- **A session stored by an earlier version keeps working** until its token expires.
+
+The local stack needs `make stack-reset` once, for the reason in step 1.
+
 ## codeQ replaces the Kafka transport
 
 Sous no longer speaks the Kafka protocol. Asynchronous work runs on codeQ over HTTP, authenticated by Tikti. There is no compatibility mode, and messages still on Kafka are not carried over, so drain `cs.invoke` before the upgrade.

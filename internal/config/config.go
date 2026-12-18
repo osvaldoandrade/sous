@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/osvaldoandrade/sous/internal/tikti"
 )
 
 type Config struct {
@@ -312,7 +314,7 @@ func syncPluginConfig(cfg *Config) {
 
 	tokenURL := ""
 	if issuer := strings.TrimRight(cfg.Plugins.AuthN.Tikti.IssuerURL, "/"); issuer != "" {
-		tokenURL = issuer + "/v1/oauth2/token"
+		tokenURL = issuer + tikti.TokenPath
 	}
 
 	cefasdb := &cfg.Plugins.Persistence.CefasDB

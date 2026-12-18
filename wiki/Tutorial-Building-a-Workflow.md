@@ -240,14 +240,14 @@ The mental model the reader should keep is: every decision task is one re-run of
 
 The reader inspects the workflow's progress through two channels. The first is Cadence history itself, available from the cluster's UI or its client library; that is the ground truth for "what happened in this workflow execution." The second is the SOUS activation stream, which records every activity invocation as a normal activation with `trigger.type == "cadence"`. Cross-referencing the two gives the full picture: history says which activities ran, in what order, with what attempts; activations say what the activity actually did, what it logged, and how long it took.
 
-A typical investigation looks like:
+A typical investigation starts from one attempt of an activity. `cs-control` reads an activation by its ID; it has no endpoint that lists the activations of a function or of a workflow execution. The ID is the value the activity itself sees as `ctx.activation_id`, the one whose first eight characters the `reserve_capacity` handler in step 1 puts into the reservation ID. With the whole ID in `ACTIVATION_ID`:
 
 ```bash
-curl -H "Authorization: Bearer $TOKEN" \
-  "http://localhost:8080/v1/tenants/t_local/activations?function=reserve_capacity&since=1h"
+curl -H "Authorization: Bearer $(../bin/cs auth token)" \
+  "http://localhost:8080/v1/tenants/acme-dev/activations/$ACTIVATION_ID"
 ```
 
-The returned list contains one activation per attempt of the `reserve_capacity` activity. Each activation carries the workflow ID, run ID, and activity ID under `trigger.source`, which is how the operator joins back to the workflow execution in Cadence's UI.
+`cs auth token` prints a valid access token of the CLI's session, and `acme-dev` is the tenant of the local stack from the first tutorial. The answer is the record of that one attempt of the `reserve_capacity` activity. It carries the workflow ID, run ID, and activity ID under `trigger.source`, as `workflowId`, `runId` and `activityId`, which is how the operator joins back to the workflow execution in Cadence's UI.
 
 ```mermaid
 sequenceDiagram

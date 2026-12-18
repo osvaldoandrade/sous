@@ -24,12 +24,6 @@ import (
 	"github.com/osvaldoandrade/sous/internal/runtime"
 )
 
-type authConfig struct {
-	APIURL string `json:"api_url"`
-	Tenant string `json:"tenant"`
-	Token  string `json:"token"`
-}
-
 func main() {
 	if len(os.Args) < 2 {
 		usage()
@@ -62,42 +56,7 @@ func main() {
 
 func usage() {
 	fmt.Println("cs <auth|fn|http|schedule|cadence|doctor> ...")
-}
-
-func handleAuth(args []string) error {
-	if len(args) < 1 {
-		return errors.New("auth subcommand required: login|whoami")
-	}
-	switch args[0] {
-	case "login":
-		fs := flag.NewFlagSet("auth login", flag.ContinueOnError)
-		var tiktiURL, tenant, token, apiURL string
-		fs.StringVar(&tiktiURL, "tikti-url", "", "Tikti URL")
-		fs.StringVar(&tenant, "tenant", "", "Tenant")
-		fs.StringVar(&token, "token", "", "Bearer token")
-		fs.StringVar(&apiURL, "api-url", "http://localhost:8080", "Control plane URL")
-		if err := fs.Parse(reorderFlags(fs, args[1:])); err != nil {
-			return err
-		}
-		_ = tiktiURL
-		if token == "" {
-			token = os.Getenv("CS_TOKEN")
-		}
-		if token == "" || tenant == "" {
-			return errors.New("--tenant and token (--token or CS_TOKEN) are required")
-		}
-		cfg := authConfig{APIURL: apiURL, Tenant: tenant, Token: token}
-		return saveAuthConfig(cfg)
-	case "whoami":
-		cfg, err := loadAuthConfig()
-		if err != nil {
-			return err
-		}
-		fmt.Printf("tenant=%s api_url=%s token_prefix=%s\n", cfg.Tenant, cfg.APIURL, safePrefix(cfg.Token, 8))
-		return nil
-	default:
-		return fmt.Errorf("unknown auth subcommand: %s", args[0])
-	}
+	fmt.Println("start with: cs auth login")
 }
 
 func handleFunction(args []string) error {
@@ -652,50 +611,6 @@ func doJSON(token, method, url string, body any) ([]byte, error) {
 		return nil, fmt.Errorf("server error (%d): %s", resp.StatusCode, string(raw))
 	}
 	return raw, nil
-}
-
-func authPath() (string, error) {
-	dir, err := os.UserConfigDir()
-	if err != nil {
-		return "", err
-	}
-	path := filepath.Join(dir, "code-sous", "auth.json")
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return "", err
-	}
-	return path, nil
-}
-
-func saveAuthConfig(cfg authConfig) error {
-	path, err := authPath()
-	if err != nil {
-		return err
-	}
-	raw, _ := json.MarshalIndent(cfg, "", "  ")
-	if err := os.WriteFile(path, raw, 0o600); err != nil {
-		return err
-	}
-	fmt.Println("saved auth config to", path)
-	return nil
-}
-
-func loadAuthConfig() (authConfig, error) {
-	var cfg authConfig
-	path, err := authPath()
-	if err != nil {
-		return cfg, err
-	}
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return cfg, err
-	}
-	if err := json.Unmarshal(raw, &cfg); err != nil {
-		return cfg, err
-	}
-	if cfg.APIURL == "" || cfg.Token == "" || cfg.Tenant == "" {
-		return cfg, errors.New("invalid auth config")
-	}
-	return cfg, nil
 }
 
 func safePrefix(v string, n int) string {

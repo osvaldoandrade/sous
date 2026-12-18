@@ -87,12 +87,16 @@ proto:
 # The real services Sous runs with (Tikti, CefasDB and codeQ), built from the
 # releases pinned in hack/stack/versions.env and run as local processes. See
 # hack/stack/stack.sh.
-.PHONY: stack-up stack-down stack-token stack-config test-stack
+.PHONY: stack-up stack-down stack-reset stack-token stack-config test-stack
 stack-up:
 	hack/stack/stack.sh up
 
 stack-down:
 	hack/stack/stack.sh down
+
+# Stops the stack and deletes what its services stored.
+stack-reset:
+	hack/stack/stack.sh reset
 
 stack-token:
 	@hack/stack/stack.sh token

@@ -102,7 +102,7 @@ Issue a request against the `staging` label:
 
 ```bash
 curl -X POST \
-  -H "Authorization: Bearer $TOKEN" \
+  -H "Authorization: Bearer $(./bin/cs auth token)" \
   -H "content-type: application/json" \
   -d '{"trace":"staging-canary"}' \
   http://localhost:8081/v1/web/acme-dev/default/reconcile/staging
@@ -114,7 +114,7 @@ For confidence, send a request against `prod` in the same shell:
 
 ```bash
 curl -X POST \
-  -H "Authorization: Bearer $TOKEN" \
+  -H "Authorization: Bearer $(./bin/cs auth token)" \
   -H "content-type: application/json" \
   -d '{"trace":"prod-baseline"}' \
   http://localhost:8081/v1/web/acme-dev/default/reconcile/prod
@@ -136,9 +136,9 @@ The gateway returns only what the function returned. `cs fn invoke` also reports
 Then fetch both records:
 
 ```bash
-curl -H "Authorization: Bearer $TOKEN" \
+curl -H "Authorization: Bearer $(./bin/cs auth token)" \
   http://localhost:8080/v1/tenants/acme-dev/activations/$STAGING_ACT
-curl -H "Authorization: Bearer $TOKEN" \
+curl -H "Authorization: Bearer $(./bin/cs auth token)" \
   http://localhost:8080/v1/tenants/acme-dev/activations/$PROD_ACT
 ```
 

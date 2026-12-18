@@ -91,9 +91,13 @@ whole path from publishing a function to rolling it back.
 ## CLI quickstart
 
 ```bash
-./bin/cs auth login --tenant acme-dev --token "$(make -s stack-token)" --api-url http://localhost:8080
+./bin/cs auth login --credential-file .stack/run/sous-acme-dev.credential
+./bin/cs auth whoami
 ./bin/cs fn init reconcile
 ./bin/cs fn test --path reconcile
 ```
 
-See the wiki's Developers-CLI page for the full command reference.
+`cs auth login` takes a Tikti API key of the tenant, here the one that
+`make stack-up` created, asks `cs-control` where Tikti is, and keeps the
+session alive by renewing its access token. See the wiki's Developers-CLI page
+for the full command reference.

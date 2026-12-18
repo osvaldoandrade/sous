@@ -178,7 +178,7 @@ func probeAuth(loader func() (authConfig, error)) (doctorCheck, authConfig) {
 			Name:   "auth",
 			Status: statusFail,
 			Detail: err.Error(),
-			Hint:   "run `cs auth login --tenant <tenant_id> --token <token>` to create the auth config",
+			Hint:   "run `cs auth login` to create the session",
 		}, cfg
 	}
 	if cfg.Tenant == "" {
@@ -186,7 +186,7 @@ func probeAuth(loader func() (authConfig, error)) (doctorCheck, authConfig) {
 			Name:   "auth",
 			Status: statusFail,
 			Detail: "missing tenant in auth config",
-			Hint:   "run `cs auth login --tenant <tenant_id> --token <token>`",
+			Hint:   "run `cs auth login`",
 		}, cfg
 	}
 	if cfg.Token == "" {
@@ -194,7 +194,7 @@ func probeAuth(loader func() (authConfig, error)) (doctorCheck, authConfig) {
 			Name:   "auth",
 			Status: statusFail,
 			Detail: "missing bearer token in auth config",
-			Hint:   "set CS_TOKEN or pass --token to `cs auth login`",
+			Hint:   "run `cs auth login`",
 		}, cfg
 	}
 	return doctorCheck{

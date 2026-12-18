@@ -19,7 +19,7 @@ invokes. Resource names follow the regular expressions documented in
 
 | Token            | Pattern                                |
 |------------------|----------------------------------------|
-| `tenant`         | `t_[a-z0-9]{6,32}`                     |
+| `tenant`         | `[a-z][a-z0-9-]{1,62}`, or `t_[a-z0-9]{6,32}` |
 | `namespace`      | `[a-z][a-z0-9_-]{2,63}`                |
 | `function` / `name` | `[a-z][a-z0-9_-]{2,63}`             |
 | `alias`          | `[a-z][a-z0-9_-]{1,31}`                |
@@ -27,8 +27,13 @@ invokes. Resource names follow the regular expressions documented in
 | `activation_id`  | UUID v4                                |
 | `draft_id`       | `drf_` + 32 hex characters             |
 
-Every request carries `Authorization: Bearer <tikti-token>`. The Tikti
-integration is the source of truth for tenant scoping (see
+A tenant id is the `tid` of the identity provider. The first tenant form is
+the one Tikti and codeQ share; the second is the form Sous used on its own
+and is still accepted for existing data.
+
+Every request carries `Authorization: Bearer <tikti-token>`, except the
+health and metrics endpoints and `GET /v1/auth/provider` (section 1.15.1).
+The Tikti integration is the source of truth for tenant scoping (see
 [IAM with Tikti](IAM-with-Tikti)); the gateway middleware validates the token,
 extracts the principal, and rejects mismatches between the URL `{tenant}` and
 the principal's tenant claim with `403 CS_AUTHZ_RESOURCE_MISMATCH`. Each
@@ -91,7 +96,8 @@ through `go-chi`. The middleware stack is, in order:
 1. `middleware.Recoverer` — panics become a `500 CS_RUNTIME_EXCEPTION`.
 2. `observability.RequestIDMiddleware` — stamps `X-Request-Id`.
 3. `authz.AuthnMiddleware(authnProvider)` — Tikti bearer validation
-   (skipped for `/healthz`, `/readyz`, `/metrics`).
+   (skipped for `/healthz`, `/readyz`, `/metrics`, and
+   `/v1/auth/provider`).
 
 Each handler then calls `s.authorize(...)` to extract the principal, match
 the URL tenant against the principal's tenant claim, and check the requested
@@ -1041,6 +1047,78 @@ Response `200`:
 
 See [ledgerDB Audit](ledgerDB-Audit) for the persistence backend and
 durability story.
+
+### 1.15 Authentication
+
+Two endpoints serve a client that logs in, such as `cs auth login` (see
+[CLI](Developers-CLI)): the first says where to get a token, the second
+says how the installation reads one. Neither is scoped to a tenant. The
+handlers live in `cmd/cs-control/auth.go`; the wire types are defined in
+`internal/api/auth.go`.
+
+#### 1.15.1 Identity provider
+
+```
+GET /v1/auth/provider
+```
+
+Returns what a client needs to obtain a token that this installation
+accepts. No authentication is required: everything in the answer is public,
+and the issuer is written in every token.
+
+Response `200` (the local stack):
+
+```json
+{
+  "provider":  "tikti",
+  "issuer":    "http://127.0.0.1:18081",
+  "token_url": "http://127.0.0.1:18081/v1/oauth2/token",
+  "audience":  "sous"
+}
+```
+
+| Field       | Notes                                                        |
+|-------------|--------------------------------------------------------------|
+| `provider`  | The authentication driver, `plugins.authn.driver`.           |
+| `issuer`    | `plugins.authn.tikti.issuer_url` without a trailing slash; the `iss` of the tokens the installation accepts. |
+| `token_url` | `issuer` plus `/v1/oauth2/token`: where Tikti exchanges an API key for access tokens (OAuth 2.0 `client_credentials`). |
+| `audience`  | `plugins.authn.tikti.audience`: the Tikti client the tokens must be issued for. |
+
+#### 1.15.2 Who am I
+
+```
+GET /v1/auth/whoami
+```
+
+Returns how the installation reads the bearer token of the request: whose
+it is, its tenant, and what it may do. A bearer token is required. Required
+action: none — every token that the installation accepts gets an answer,
+whatever its scopes. A client calls it to confirm that a login worked and
+to learn the tenant of its token.
+
+Response `200`:
+
+```json
+{
+  "sub":        "apikey:ak_x7k2mqp4wnd5rtv3hjlc",
+  "tenant":     "acme-dev",
+  "roles":      ["cs:function:create", "cs:function:read"],
+  "expires_at": 1797559819
+}
+```
+
+| Field        | Notes                                                       |
+|--------------|-------------------------------------------------------------|
+| `sub`        | Subject of the token. For a token of a Tikti API key it is `apikey:<key id>`. |
+| `tenant`     | Tenant of the token.                                        |
+| `roles`      | The actions and roles the token grants; `[]` when it grants none. |
+| `expires_at` | When the token expires, in UNIX seconds.                    |
+
+Without a token that the installation accepts the response is `401` with
+the error envelope of section 3.1: `CS_AUTHN_MISSING_TOKEN` when the
+request carries no bearer token, `CS_AUTHN_INVALID_TOKEN` when the token is
+not valid for this installation, and `CS_AUTHN_EXPIRED_TOKEN` when it has
+expired. See [Tikti IAM](Enabled-Services-Tikti-IAM) for the checks.
 
 ---
 

@@ -18,7 +18,7 @@ SOUS needs three services: CefasDB, its database; Tikti, which issues the tokens
 make stack-up
 ```
 
-Tikti listens on `127.0.0.1:18081`, codeQ on `127.0.0.1:18082` and CefasDB on `127.0.0.1:18083`. `make stack-up` also creates a development tenant, `acme-dev`, with a user and a codeQ credential. It must end by reporting all three services ready. If it does not, do not continue: a missing dependency here surfaces later as errors in the gateway, and reading the log that the message names, for example `.stack/run/cefasdb.log`, once is cheaper than chasing those.
+Tikti listens on `127.0.0.1:18081`, codeQ on `127.0.0.1:18082` and CefasDB on `127.0.0.1:18083`. `make stack-up` also creates a development tenant, `acme-dev`, with a user, a codeQ credential and an API key for the CLI. It must end by reporting all three services ready. If it does not, do not continue: a missing dependency here surfaces later as errors in the gateway, and reading the log that the message names, for example `.stack/run/cefasdb.log`, once is cheaper than chasing those.
 
 The command does not start a SOUS service. The platform is run as a set of native processes for local development so that the reader can attach a debugger to any one of them, swap a single binary without recycling state, and read logs interleaved with the runtime's own JSON output.
 
@@ -84,22 +84,30 @@ for port in 8080 8081 8082 8083 8084; do curl -s "http://localhost:$port/readyz"
 
 ## 5. Authenticate the CLI
 
-The CLI keeps an auth token on disk under `$HOME/.config/code-sous/auth.json`. A fresh checkout has no such file, so the first command is:
+The CLI keeps its session on disk, in the file `auth.json` under the user's configuration directory: `$HOME/.config/code-sous/` on Linux, `$HOME/Library/Application Support/code-sous/` on macOS. A fresh checkout has no such file, so the first command is:
 
 ```bash
-export TOKEN="$(make -s stack-token)"
-./bin/cs auth login --tenant acme-dev --token "$TOKEN"
+./bin/cs auth login --credential-file .stack/run/sous-acme-dev.credential
 ```
 
-`make stack-token` signs in to the local Tikti as the development user and prints an access token. The token expires; when calls start to fail with `CS_AUTHN_EXPIRED_TOKEN`, run both commands again. The `--tenant` argument is the logical owner of every artifact this tutorial will create. Function names, namespaces, schedules, and aliases all hang off a tenant ID, which means the same function name can exist independently across tenants without colliding.
+The file holds an API key of the tenant `acme-dev`, which `make stack-up` created in the local Tikti. The CLI asks `cs-control`, at the default `http://localhost:8080`, where Tikti is; exchanges the key there for an access token; asks `cs-control` whether it accepts that token; and only then stores the session, which holds the key. A token of the key lasts ten minutes and the CLI replaces it before it expires, so the reader logs in once.
 
-A successful login writes the auth file and prints nothing. The reader can confirm with:
+There is no tenant to pass: the tenant comes from the key. It is the logical owner of every artifact this tutorial will create. Function names, namespaces, schedules, and aliases all hang off a tenant ID, which means the same function name can exist independently across tenants without colliding.
+
+A successful login prints who the CLI is logged in as and where it saved the session:
+
+```
+logged in to http://localhost:8080 as apikey:ak_... (tenant acme-dev)
+saved the session to /home/me/.config/code-sous/auth.json
+```
+
+The reader can confirm with:
 
 ```bash
 ./bin/cs auth whoami
 ```
 
-If `whoami` prints the expected tenant and API URL, the CLI is ready to talk to `cs-control`.
+`whoami` asks `cs-control` how it reads the token, and prints the subject, the tenant, the API URL, the kind of login and the actions the token grants. If it prints the tenant `acme-dev`, the CLI is ready to talk to `cs-control`.
 
 ## 6. Scaffold a function
 
@@ -152,7 +160,7 @@ This step deserves the slow read. Running the function locally before publish ca
 
 The parity guarantee is precise: `cs fn test` runs the same handler with the same runtime and the same capability gates. It does not, however, simulate the full cluster environment. Two differences are worth naming so the reader is not surprised later.
 
-The first is authentication. `cs fn test` runs the function with a `ctx.principal` derived from the CLI's auth file, but it does not consult the per-version role allowlists that the gateway enforces. A function that will reject the reader's role at the gateway can still pass `cs fn test`. The reader should therefore include a smoke-test invocation through the gateway (step 9) as part of the publish loop, not skip it.
+The first is authentication. `cs fn test` does not read the CLI's session and contacts no service, so it works without a login. It runs the function locally with a fixed principal, `sub` `cli` with the roles `["role:app"]`, and the tenant `t_local`, and it does not consult the per-version role allowlists that the gateway enforces. A function whose allowlist will refuse the reader's token at the gateway can still pass `cs fn test`. The reader should therefore include a smoke-test invocation through the gateway (step 9) as part of the publish loop, not skip it.
 
 The second is concurrency. The local runner runs the handler once per `cs fn test` call. The cluster invoker can run many concurrent activations of the same function, bounded by the manifest's `limits.maxConcurrency` and the tenant's rate limit. A function that mutates shared state must be designed for that: a `cs.kv.get` followed by a `cs.kv.set` is not atomic, so overlapping activations can lose an update of a counter. It must also be tested for concurrent-update correctness in some other harness; local single-shot testing will not surface a race condition. [Testing](Testing) describes the integration harness that exercises concurrency.
 
@@ -165,7 +173,7 @@ A function exists in two phases: a draft is an opaque bundle of bytes on the con
 ./bin/cs fn draft upload --path reconcile reconcile
 ```
 
-Flags go before the function name. The CLI reads `function.js` and `manifest.json` and posts the bundle to the control plane. The server computes the SHA-256 of the bundle, stores the draft in CefasDB, and returns a draft ID. Every upload gets a new ID, which is valid for 24 hours by default.
+Flags may go before or after the function name; both orders work. The CLI reads `function.js` and `manifest.json` and posts the bundle to the control plane. The server computes the SHA-256 of the bundle, stores the draft in CefasDB, and returns a draft ID. Every upload gets a new ID, which is valid for 24 hours by default.
 
 ```bash
 ./bin/cs fn publish \
@@ -178,7 +186,7 @@ Flags go before the function name. The CLI reads `function.js` and `manifest.jso
   reconcile
 ```
 
-The publish call materializes a version from a draft. The `--timeout-ms` and `--memory-mb` flags pin the runtime budget at version-create time; once published they cannot be edited (a stronger guarantee than the manifest itself, which is part of the bundle and could in principle change between drafts). The three `--invoke-*-roles` flags name the Tikti roles allowed to invoke this version through each trigger surface. In this tutorial the reader is the only caller, and the HTTP allowlist names a scope that the development user's token carries. On a real tenant the role allowlist is the platform's authorization gate: a function with `--invoke-http-roles role:app` cannot be reached by a caller carrying only `role:scheduled`, even if the gateway can otherwise resolve the alias.
+The publish call materializes a version from a draft. The `--timeout-ms` and `--memory-mb` flags pin the runtime budget at version-create time; once published they cannot be edited (a stronger guarantee than the manifest itself, which is part of the bundle and could in principle change between drafts). The three `--invoke-*-roles` flags name the Tikti roles allowed to invoke this version through each trigger surface. In this tutorial the reader is the only caller, and the HTTP allowlist names an action that the tokens of the reader's API key carry. On a real tenant the role allowlist is the platform's authorization gate: a function with `--invoke-http-roles role:app` cannot be reached by a caller carrying only `role:scheduled`, even if the gateway can otherwise resolve the alias.
 
 The server stores the version record, emits a `FunctionPublished` audit event to the ledgerDB stream ([ledgerDB Audit](ledgerDB-Audit) describes the envelope), and returns the version number. Versions are monotonic per `(tenant, namespace, function)` and are immutable forever; that immutability is what makes alias-based promotion safe, as the next tutorial explores.
 
@@ -194,13 +202,13 @@ With `prod` pointing at version 1, the function is reachable:
 
 ```bash
 curl -X POST \
-  -H "Authorization: Bearer $TOKEN" \
+  -H "Authorization: Bearer $(./bin/cs auth token)" \
   -H "content-type: application/json" \
   -d '{"message":"hello from curl"}' \
   http://localhost:8081/v1/web/acme-dev/default/reconcile/prod
 ```
 
-The gateway verifies the bearer token, resolves `reconcile@prod` to version 1, publishes an `InvocationRequest` envelope onto `cs.invoke`, blocks until the matching `InvocationResult` is in CefasDB, and returns the function's body to the caller.
+`cs auth token` prints a valid access token of the session, so `curl` calls the gateway as the same principal as the CLI. The gateway verifies the bearer token, resolves `reconcile@prod` to version 1, publishes an `InvocationRequest` envelope onto `cs.invoke`, blocks until the matching `InvocationResult` is in CefasDB, and returns the function's body to the caller.
 
 ### What happens between curl and response
 
@@ -221,7 +229,7 @@ Every invocation, regardless of trigger, produces an activation record. The acti
 With that ID in `ACTIVATION_ID`, read the record:
 
 ```bash
-curl -H "Authorization: Bearer $TOKEN" \
+curl -H "Authorization: Bearer $(./bin/cs auth token)" \
   http://localhost:8080/v1/tenants/acme-dev/activations/$ACTIVATION_ID
 ```
 
@@ -233,7 +241,7 @@ Activations expire after `cs_control.limits.activation_ttl_seconds` (7 days by d
 
 A handful of failure modes catch most readers on their first walk-through.
 
-The most common is a tenant mismatch between the auth login and the URL path. The CLI persists the tenant the reader logged in as, and the gateway resolves the tenant from the URL segment immediately after `/v1/web/`. If the URL names a tenant other than the token's, the gateway returns `403` with `CS_AUTHZ_RESOURCE_MISMATCH`. The fix is to either re-login against the correct tenant or to update the URL.
+The most common is a tenant mismatch between the session and the URL path. The tenant of the session always comes from the API key, and `cs auth whoami` prints it; the gateway resolves the tenant from the URL segment immediately after `/v1/web/`. If the URL names a tenant other than the token's, the gateway returns `403` with `CS_AUTHZ_RESOURCE_MISMATCH`. The CLI builds its own URLs from the tenant of the session, so this happens with a hand-written `curl` URL. The fix is to correct the URL, or to log in with a key of the tenant that the URL names.
 
 The second is a stale `bin/`. After editing source the reader must rebuild and restart the affected service: `make build` recompiles, but a running `cs-control` keeps the old binary in memory. The local loop tolerates this — restart the one process that changed and the rest will reconnect — but new readers occasionally chase a "fix that did not take effect" through several layers before realizing the binary on disk is not the one running.
 

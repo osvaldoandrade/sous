@@ -41,9 +41,9 @@ The claims are documented in [IAM with Tikti](IAM-with-Tikti), but the load-bear
 
 ### The CLI surface
 
-`cs auth login` stores the API URL, tenant, and token in `$XDG_CONFIG_HOME/code-sous/auth.json`. Every subsequent `cs` invocation builds its request URL from the stored tenant and attaches the stored token as a `Bearer` header.
+`cs auth login` exchanges a Tikti API key of the tenant for an access token, asks `cs-control` whether it accepts that token, and then stores the session: the API URL, the tenant, the token and the key. The session is the file `auth.json` under the user's configuration directory, `$XDG_CONFIG_HOME/code-sous/` on Linux. Every subsequent `cs` invocation builds its request URL from the stored tenant and attaches the stored token as a `Bearer` header. A token of an API key lasts ten minutes; the CLI replaces one that is about to expire before it sends a request.
 
-The CLI does not interpret the token; it just relays it. The CLI implementation is in `cmd/cs-cli/main.go`.
+The CLI does not verify the token. `cs-control` does, and the tenant the CLI stores is the one `cs-control` read from the token. The CLI implementation is in `cmd/cs-cli/auth.go` and `cmd/cs-cli/main.go`.
 
 ### The REST surface
 
@@ -57,7 +57,7 @@ If the token is missing, invalid or expired, the daemon refuses the request with
 
 A version published with an empty HTTP role allowlist is unreachable through the gateway by design; this is documented under [Concepts Capabilities and Isolation](Concepts-Capabilities-and-Isolation).
 
-A developer who keeps the addressing model and the principal model side by side will find very few authorization surprises. If a request fails with `CS_FORBIDDEN`, the question is always one of three: wrong tenant in the URL, wrong role on the token, or missing role on the version's allowlist.
+A developer who keeps the addressing model and the principal model side by side will find very few authorization surprises. If a request is refused with a `CS_AUTHZ_*` code (HTTP 403), the code says which of three it is: `CS_AUTHZ_RESOURCE_MISMATCH` for a tenant in the URL that is not the token's, `CS_AUTHZ_DENIED` for an action the token does not grant, and `CS_AUTHZ_ROLE_MISSING` for a caller that holds none of the roles on the version's allowlist.
 
 ## Choosing a namespace
 
@@ -120,7 +120,7 @@ The activation record records both the principal and the trigger source.
 
 `cs fn invoke <function>@<alias>` posts to `/v1/tenants/{tenant}/namespaces/{namespace}/functions/{name}:invoke` on `cs-control`. `cs-control` enforces `cs:function:invoke:api`, then resolves the alias, then enqueues an `InvocationRequest`.
 
-The activation records the CLI principal verbatim, including the `sub` and `roles[]` from the token used at `cs auth login` time.
+The activation records the CLI principal verbatim, including the `sub` and `roles[]` from the token of the CLI's session. After a login with an API key the `sub` is `apikey:<key id>`.
 
 ### Scheduler invoke
 
@@ -134,17 +134,17 @@ In all three cases the activation record — discoverable through `cs fn logs --
 
 It is useful to walk through the experience of an engineer who joins a team that already runs Sous in production. The path is the same regardless of whether the user is human or an agent, and it touches every concept the previous sections introduced.
 
-### Day one: receiving a token
+### Day one: receiving an API key
 
-Someone with administrative access — typically the platform team — issues the new user a Tikti bearer token bound to the right tenant and the right set of roles. The token may be long-lived or short-lived depending on policy.
+Someone with administrative access to the tenant in Tikti — typically the platform team — creates an API key for the new user: a key of the right tenant, for the audience of the Sous installation, whose scopes are the actions the user may perform. [Tikti IAM](Enabled-Services-Tikti-IAM) describes how. The key has an expiry date, and an administrator can revoke it in Tikti before that.
 
-The new user receives, at minimum, three values: the tenant identifier, the bearer token, and the control-plane URL. These are the three arguments `cs auth login` needs.
+The new user receives two values: the control-plane URL and the API key. There is no tenant identifier to hand over, because a key belongs to exactly one tenant, and no bearer token, because the CLI obtains its tokens with the key.
 
 ### Day one: configuring the CLI
 
-The user runs `cs auth login --api-url <url> --tenant <t> --token <bearer>`. The CLI writes `auth.json` under the platform's standard config directory. From that point forward, every CLI invocation uses the stored credentials without further prompting.
+The user runs `cs auth login --api-url <url>` and enters the key at the prompt, or names a file that holds it with `--credential-file <file>`. The CLI asks the control plane where Tikti is, exchanges the key for an access token, asks the control plane whether it accepts the token, and writes `auth.json` under the platform's standard config directory. From that point forward, every CLI invocation uses the stored session without further prompting, and the CLI renews the token when it is about to expire.
 
-`cs auth whoami` is the quickest way to confirm the credentials landed.
+`cs auth whoami` is the quickest way to confirm the login: it prints the subject, the tenant and the actions that the control plane reads from the token.
 
 ### Day one: picking a namespace
 

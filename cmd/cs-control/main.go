@@ -102,9 +102,11 @@ func (s *server) serve() error {
 	r.Get("/readyz", s.readyz)
 
 	r.Handle("/metrics", observability.MetricsHandler(prometheus.NewRegistry()))
+	r.Get("/v1/auth/provider", s.loginInfo)
 
 	r.Group(func(pr chi.Router) {
 		pr.Use(authz.AuthnMiddleware(authnProvider))
+		s.whoamiRoutes(pr)
 		pr.Post("/v1/tenants/{tenant}/namespaces/{namespace}/functions", s.createFunction)
 		pr.Get("/v1/tenants/{tenant}/namespaces/{namespace}/functions/{name}", s.readFunction)
 		pr.Delete("/v1/tenants/{tenant}/namespaces/{namespace}/functions/{name}", s.deleteFunction)
