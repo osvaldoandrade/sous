@@ -16,6 +16,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/osvaldoandrade/sous/internal/api"
+	"github.com/osvaldoandrade/sous/internal/api/openapi"
 	"github.com/osvaldoandrade/sous/internal/authz"
 	"github.com/osvaldoandrade/sous/internal/config"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
@@ -60,6 +61,8 @@ func (s *server) router(authnProvider authz.Provider) http.Handler {
 		api.WriteJSON(w, http.StatusOK, map[string]any{"status": "ok"})
 	})
 	r.Get("/readyz", s.readyz)
+	r.Method(http.MethodGet, openapi.JSONPath, openapi.Handler())
+	r.Method(http.MethodGet, openapi.YAMLPath, openapi.Handler())
 	r.Handle("/metrics", s.metrics.Handler())
 
 	r.Group(func(pr chi.Router) {
@@ -192,7 +195,7 @@ func (s *server) runInvocation(w http.ResponseWriter, r *http.Request, principal
 	// X-CS-Parent-Activation on outbound HTTP calls; we forward the value
 	// onto the new InvocationRequest so the invoker can persist
 	// ParentActivationID/RootActivationID and the control plane can later
-	// materialize an agent decision tree. See docs/14-observability.md.
+	// materialize an agent decision tree. See wiki/Operators-Observability.md.
 	if parent := strings.TrimSpace(r.Header.Get(observability.ParentActivationHeader)); parent != "" {
 		triggerSource["parent_activation_id"] = parent
 	}

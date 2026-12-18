@@ -17,6 +17,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/osvaldoandrade/sous/internal/api"
+	"github.com/osvaldoandrade/sous/internal/api/openapi"
 	"github.com/osvaldoandrade/sous/internal/audit"
 	"github.com/osvaldoandrade/sous/internal/authz"
 	"github.com/osvaldoandrade/sous/internal/bundle"
@@ -86,6 +87,8 @@ func (s *server) router(authnProvider authz.Provider) http.Handler {
 
 	r.Handle("/metrics", s.metrics.Handler())
 	r.Get("/v1/auth/provider", s.loginInfo)
+	r.Method(http.MethodGet, openapi.JSONPath, openapi.Handler())
+	r.Method(http.MethodGet, openapi.YAMLPath, openapi.Handler())
 
 	r.Group(func(pr chi.Router) {
 		pr.Use(authz.AuthnMiddleware(authnProvider))
@@ -111,7 +114,7 @@ func (s *server) router(authnProvider authz.Provider) http.Handler {
 		pr.Get("/v1/tenants/{tenant}/audit", s.getAuditHistory)
 		// E5.02: tenant Ed25519 signing-key management. Rotate returns
 		// the private key bytes exactly once; subsequent GETs expose
-		// only the public half. See docs/15-security.md.
+		// only the public half. See wiki/Operators-Security.md.
 		pr.Post("/v1/tenants/{tenant}/signing-keys/rotate", s.rotateSigningKey)
 		pr.Get("/v1/tenants/{tenant}/signing-keys/active", s.getActiveSigningKey)
 	})
@@ -161,7 +164,7 @@ func requestID(r *http.Request) string {
 // auditAfterCommit emits a success-outcome audit event for a
 // control-plane mutation handler. Call after the kv mutation commits
 // — the function name is the load-bearing contract documented in
-// docs/14-observability.md (we never log a phantom mutation).
+// wiki/Operators-Observability.md (we never log a phantom mutation).
 //
 // principal carries the actor sub. resource is a URN-style identifier
 // (e.g., fn://tenant/ns/name@v3). detail is an optional structured
@@ -410,7 +413,7 @@ func (s *server) publishVersion(w http.ResponseWriter, r *http.Request) {
 	// agent gets actionable feedback before the bad code reaches
 	// production. Activity-kind functions (the default) skip this hook
 	// because they only run forward and may freely call nondeterministic
-	// APIs. See docs/12-cadence-integration.md "Determinism rules".
+	// APIs. See wiki/Development-Tools-Determinism-Linter.md "Determinism rules".
 	if manifest.Cadence != nil && manifest.Cadence.Kind == api.CadenceKindWorkflow {
 		if violations := determinism.ScanWorkflow(decoded); len(violations) > 0 {
 			writeDeterminismViolations(w, violations, requestID(r))
@@ -421,7 +424,7 @@ func (s *server) publishVersion(w http.ResponseWriter, r *http.Request) {
 	// E5.01: resolve declared imports into a frozen deps/ subtree and a
 	// generated import-map.json. The resolver applies the curated mirror
 	// allowlist and a per-import size cap from config; bytes never leave
-	// the control plane at invoke time. See docs/08-runtime-cs-js.md.
+	// the control plane at invoke time. See wiki/Creating-Functions-JavaScript.md.
 	resolver := bundle.NewResolver(bundle.ResolverOptions{
 		AllowedMirrors:    s.cfg.CSControl.Publish.Imports.AllowedMirrors,
 		MaxBytesPerImport: s.cfg.CSControl.Publish.Imports.MaxBytesPerImport,
@@ -438,13 +441,13 @@ func (s *server) publishVersion(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// The frozen bundle (uploaded files + deps/ + import-map.json) must
-	// still fit the 16 MiB cap. Hard ceiling per docs/26-capacity-and-limits.md.
+	// still fit the 16 MiB cap. Hard ceiling per wiki/Operators-Capacity-and-Limits.md.
 	if size > s.cfg.CSControl.Limits.MaxBundleBytes {
 		cserrors.WriteHTTP(w, cserrors.New(cserrors.CSBundleTooLarge, "bundle too large after freezing imports"), requestID(r))
 		return
 	}
 
-	// E5.02: publish-time signature gate. See docs/15-security.md.
+	// E5.02: publish-time signature gate. See wiki/Operators-Security.md.
 	sig, sigErr := verifyPublishSignature(r, s.store, s.cfg.Plugins.Signing.Required, sha, tenant, namespace, name)
 	if sigErr != nil {
 		cserrors.WriteHTTP(w, sigErr, requestID(r))
@@ -476,7 +479,7 @@ func (s *server) publishVersion(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// The CycloneDX 1.5 SBOM describes the files of the draft, which are
-	// already decoded here. See docs/15-security.md "Supply chain artifacts"
+	// already decoded here. See wiki/Operators-Security.md "Supply chain artifacts"
 	// and E5.03 (#15).
 	sbomDoc, err := buildSBOM(tenant, namespace, name, version, manifest, decoded, len(bundleBytes), sha)
 	if err != nil {
@@ -640,8 +643,8 @@ func (s *server) getActivation(w http.ResponseWriter, r *http.Request) {
 	if rec.ResultTruncated {
 		// Surface the truncation flag in the response header so CLIs and
 		// dashboards can flag oversized results without having to inspect
-		// the body. See docs/04-api-rest.md "Activations" and
-		// docs/26-capacity-and-limits.md.
+		// the body. See wiki/Developers-REST-API.md "Activations" and
+		// wiki/Operators-Capacity-and-Limits.md.
 		w.Header().Set("X-CS-Truncated", "result")
 	}
 	api.WriteJSON(w, http.StatusOK, rec)
@@ -672,7 +675,7 @@ func (s *server) getActivationLogs(w http.ResponseWriter, r *http.Request) {
 	// presence of application/x-ndjson or text/event-stream in Accept (or the
 	// equivalent ?format=ndjson|sse query knob) flips the response into a
 	// chunked stream so CLIs can tail without buffering. See
-	// docs/04-api-rest.md "Activations" for the contract.
+	// wiki/Developers-REST-API.md "Activations" for the contract.
 	streamMode := negotiateLogStream(r)
 
 	page, err := s.store.ListLogs(r.Context(), tenant, activationID, cursor, limit)
@@ -693,7 +696,7 @@ func (s *server) getActivationLogs(w http.ResponseWriter, r *http.Request) {
 	default:
 		// Backwards-compatible JSON body: emit both "cursor" (the legacy
 		// field name) and "next_cursor" (the contract documented in
-		// docs/04-api-rest.md) so existing CLI callers keep working while
+		// wiki/Developers-REST-API.md) so existing CLI callers keep working while
 		// new clients can rely on the documented name.
 		nextCursor := ""
 		if int64(len(chunks)) >= limit {
@@ -1094,7 +1097,7 @@ func debugf(format string, args ...any) string {
 // least one banned-API call site. The body extends the standard error
 // envelope with a `violations[]` array so the publishing agent (cs CLI
 // or any other client) can render a per-call-site diagnostic without
-// re-parsing the message string. See docs/12-cadence-integration.md
+// re-parsing the message string. See wiki/Event-Sources-Cadence-Activities.md
 // "Determinism rules" and roadmap task E8.03.
 func writeDeterminismViolations(w http.ResponseWriter, violations []determinism.Violation, reqID string) {
 	api.WriteJSON(w, cserrors.StatusCode(cserrors.CSWorkflowNonDeterministic), map[string]any{
