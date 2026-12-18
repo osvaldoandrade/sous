@@ -5,7 +5,7 @@ package invoker
 // key on every cold load. Versions persisted without a signature
 // (legacy or unsigned upload under plugins.signing.required=false) skip
 // this path entirely — the caller checks Signature != nil before
-// invoking us. See docs/15-security.md.
+// invoking us. See wiki/Operators-Security.md.
 
 import (
 	"context"

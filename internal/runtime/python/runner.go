@@ -40,7 +40,7 @@
 //	object — `{statusCode, headers, body, isBase64Encoded}` or a bare value
 //	wrapped to {statusCode:200,body:<json>}). Anything the child writes to
 //	stderr is captured line-by-line as log output, mirroring cs.log.* in
-//	cs-js. The protocol is documented in docs/08c-runtime-cs-python.md.
+//	cs-js. The protocol is documented in wiki/Creating-Functions-Python.md.
 package python
 
 import (

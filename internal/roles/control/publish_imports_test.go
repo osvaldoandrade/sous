@@ -87,7 +87,7 @@ func freezeDraftBundle(t *testing.T, files map[string][]byte) (api.DraftRecord, 
 // and the control plane freezes them into a single bundle. The
 // resulting sha256 in the response reflects the *uploaded* sha (the
 // agent's local hash) so the contract from
-// docs/19-entity-state-machines.md "Publish atomically allocates a
+// wiki/Reference-Entity-State-Machines.md "Publish atomically allocates a
 // monotonic version" remains untouched.
 func TestPublishVersionWithLocalPathImport(t *testing.T) {
 	files := map[string][]byte{
@@ -142,7 +142,7 @@ func TestPublishVersionWithLocalPathImport(t *testing.T) {
 }
 
 // TestPublishVersionRejectsDisallowedMirror enforces the curated-mirror
-// contract from docs/15-security.md: when a manifest references an http
+// contract from wiki/Operators-Security.md: when a manifest references an http
 // URL whose host is not in publish.imports.allowed_mirrors the control
 // plane refuses publish with CSValidationFailed. The error message
 // contains "allowed_mirrors" so the publishing agent has actionable
@@ -182,7 +182,7 @@ func TestPublishVersionRejectsDisallowedMirror(t *testing.T) {
 }
 
 // TestPublishVersionEnforcesBundleSizeAfterFreeze guards the 16 MiB
-// bundle cap from docs/26-capacity-and-limits.md. The frozen bundle
+// bundle cap from wiki/Operators-Capacity-and-Limits.md. The frozen bundle
 // must include the dep bytes when computing the cap, so a 17 MiB local
 // dep should be rejected with CSBundleTooLarge (413) even when the
 // uploaded sha was under the cap.
@@ -261,7 +261,7 @@ func TestPublishVersionIntegrityMismatch(t *testing.T) {
 // bytes that actually run in the invoker) rather than the agent's
 // upload-time sha. Two publishes of the same draft must produce the
 // same response sha — that is the determinism contract from the
-// acceptance criteria. See docs/19-entity-state-machines.md.
+// acceptance criteria. See wiki/Reference-Entity-State-Machines.md.
 func TestPublishVersionSHA256RoundTrip(t *testing.T) {
 	files := map[string][]byte{
 		"function.js":   []byte(`import { z } from "zod"; export default function(){ return { statusCode: 200, body: "ok" } }`),

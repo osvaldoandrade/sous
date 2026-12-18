@@ -15,9 +15,9 @@ monitoring stack without touching Go code.
 | `control-plane.json` | Reference Grafana dashboard for the cs-control surface (API rate / latency, publish & alias, 30d error-budget burn). |
 | `execution.json` | Reference Grafana dashboard for the execution plane (per-tenant invocation rate / latency / errors, invoker inflight, queue lag, cold starts, cache occupancy, top-N functions). |
 
-The canonical SLO targets are defined in `docs/02-requirements.md`
+The canonical SLO targets are defined in `wiki/Operators-Observability.md`
 ("Availability targets"). The narrative section that backs these files
-lives in `docs/14-observability.md` ("SLO reporting" and "Burn-rate
+lives in `wiki/Operators-Observability.md` ("SLO reporting" and "Burn-rate
 alerting").
 
 ## SLO burn-rate alerts (`alerts.rules.yaml`)
@@ -80,7 +80,7 @@ automatically; until then the two files are hand-kept in sync.
 ### Metric dependencies
 
 The alert expressions reference the metrics catalogued in
-`docs/14-observability.md`:
+`wiki/Operators-Observability.md`:
 
 - `cs_api_requests_total` (control-plane availability) — emitted by
   `cs-control` and `cs-http-gateway`.
@@ -236,4 +236,4 @@ the first failure. `make slo-validate` covers the YAML files.
    new panels, major for breaking PromQL or variable renames.
 3. Run `make dashboards-validate` and `go test ./...`.
 4. Update the `Reference dashboards` section in
-   `docs/14-observability.md` if you add panels or change variables.
+   `wiki/Operators-Observability.md` if you add panels or change variables.

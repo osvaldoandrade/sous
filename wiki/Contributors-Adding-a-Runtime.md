@@ -8,8 +8,8 @@ The manifest's `runtime` field is matched against a process-wide registry.
 Adding a runtime to Sous therefore means registering an adapter with that registry and implementing the execution contract.
 
 This page is the contract every new adapter must meet.
-It exists because the platform makes a hard promise to callers.
-The capability model, the egress posture, the timeout budget, the deterministic-mode constraints, and the parity guarantees are identical across runtimes.
+It exists because the platform means to make a hard promise to callers: that the capability model, the egress posture, the timeout budget, the deterministic-mode constraints, and the parity guarantees are identical across runtimes.
+The in-tree adapters do not all keep that promise yet; the sections below say where cs-python and cs-wasm fall short.
 
 A new adapter that meets those constraints is a candidate for inclusion.
 An adapter that bends them — even slightly, for a "convenient" deviation — is not.
@@ -34,7 +34,7 @@ It validates imports against a stable ABI allowlist (`internal/runtime/wasm/abi.
 
 All three implement the same `Executor` interface.
 All three are registered through an `init()` function in their package.
-All three pass the same parity fixtures.
+The parity fixtures carry code for cs-js only, so today they exercise cs-js alone; the cs-python and cs-wasm cells are skipped.
 
 Read them before you start.
 
@@ -135,8 +135,7 @@ There is no other dispatch path.
 The interface surface is small, but the platform's behavioural contract is not.
 
 A new runtime must meet every constraint below.
-The reference adapters meet them today.
-The parity harness locks them in across the matrix.
+cs-js meets them. cs-python and cs-wasm meet only some of them, as the sections below say, and the parity harness exercises cs-js alone today.
 
 ### Capability model
 
@@ -144,16 +143,18 @@ User code reaches the outside world only through host APIs that the runtime expl
 
 cs-js exposes `cs.kv`, `cs.codeq`, `cs.http`, `cs.cadence`, `cs.env`, and `cs.log` — nothing else.
 
-A new runtime must expose the same surface.
+The other adapters fall short of that: cs-wasm exports `cs_kv_get`, `cs_kv_set`, `cs_kv_del`, `cs_codeq_publish`, `cs_http_fetch` and `cs_log_write` (`internal/runtime/wasm/host.go`), with no secrets and no Cadence calls; cs-python binds only a `cs_log` helper (`internal/runtime/python/host.go`), so its functions have no key-value store, no codeQ, no secrets and no checked HTTP.
+
+A new runtime must expose the cs-js surface.
 The names must match.
 The arguments must match.
 The error shapes must match.
-The capability gates (manifest `kv.allowKeys`, `codeq.allowTopics`, `http.allowHosts`, etc.) must be honoured identically.
+The capability gates (manifest `kv.prefixes` and `kv.ops`, `codeq.publishTopics`, `http.allowHosts`, etc.) must be honoured identically.
 
 The `ctx` value handed to the function must match as well.
 In particular, every adapter passes `ctx.trigger.source` as `runtime.TriggerSource(request.Trigger)` returns it: what started the invocation, without the platform's own `retry_policy` entry.
 
-The capability model is documented in [Concepts: Capabilities and Isolation](Concepts-Capabilities-and-Isolation).
+The capability model is documented in [Functions: roles and capabilities](Programming-Model-Functions#two-privilege-layers-roles-and-capabilities).
 
 If your runtime exposes a host API that another runtime does not, you have widened the platform contract.
 That is a design change, not an adapter.
@@ -171,10 +172,11 @@ Egress goes through the bound `cs.http` helper that enforces the manifest allowl
 The cs-wasm adapter runs in wazero with a validated import list.
 The list admits only the ABI under `internal/runtime/wasm/abi.go`.
 
-The cs-python adapter runs CPython as a subprocess in a scratch directory with a curated environment (`childEnv` in `runner.go`).
-It cannot reach the parent's secrets, sockets, or environment.
+The cs-python adapter runs CPython as a subprocess in a scratch directory with a curated environment (`childEnv` in `runner.go`) and an audit hook (`internal/runtime/python/host.go`).
+The child does not inherit the parent's environment, and the hook refuses process spawning, sockets and native loading on a best-effort basis.
+It is not a sandbox: the interpreter can read every file the server's user can read, its credential files included (see [Security](Operators-Security#the-runtimes)). It does not meet the posture below.
 
-A new runtime must enforce an equivalent posture.
+A new runtime must enforce the posture of cs-js and cs-wasm.
 No host syscalls without a capability check.
 No implicit egress.
 No shared filesystem with the parent.
@@ -223,16 +225,16 @@ See E8 and the cs-js implementation in `internal/cadence/workflow/executor.go`.
 
 ### Parity harness
 
-Every registered runtime is automatically dispatched against every fixture under `test/parity/fixtures/` by the suite in `internal/runtime/parity`.
+The suite in `internal/runtime/parity` dispatches every registered runtime against every fixture under `test/parity/fixtures/` that carries code for it (the fixture's `files.<runtime>`); a fixture without code for a runtime is skipped for it.
 
-A new adapter joins the matrix the moment its `init()` registers.
+A new adapter joins the matrix the moment its `init()` registers, but it is only exercised once fixtures carry code for it.
 If any fixture diverges, the build fails.
 
-New runtimes must pass the full fixture set unmodified.
+A new runtime should come with its version of every fixture in the set, unmodified in what it asserts.
 Adding a new fixture is fine.
 Subsetting an existing one is not.
 
-See [Testing](Testing) for the fixture format.
+See [Parity Harness](Development-Tools-Parity-Harness) for the fixture format.
 
 ## The bar for inclusion
 

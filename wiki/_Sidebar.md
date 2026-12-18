@@ -43,10 +43,10 @@
 - [ledgerDB Audit](Enabled-Services-ledgerDB-Audit)
 
 ## Sample Applications
-- [HTTP Handler](Sample-Applications-HTTP-Handler)
-- [Scheduled Job](Sample-Applications-Scheduled-Job)
-- [Cadence Activity](Sample-Applications-Cadence-Activity)
-- [Cadence Workflow](Sample-Applications-Cadence-Workflow)
+- [HTTP Handler](Sample-Apps-HTTP-Handler)
+- [Scheduled Job](Sample-Apps-Scheduled-Job)
+- [Cadence Activity](Sample-Apps-Cadence-Activity)
+- [Cadence Workflow](Sample-Apps-Cadence-Workflow)
 
 ## Tutorial
 - [Local Dev to Publish](Tutorial-Local-Dev-to-Publish)

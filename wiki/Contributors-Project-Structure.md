@@ -87,11 +87,11 @@ Tests live next to the package they test — for example, `internal/roles/contro
 
 - **`internal/runtime/python`** is the cs-python adapter.
   It runs the user's `function.py` as a `python3` subprocess in a per-activation scratch directory.
-  The adapter marshals the invocation envelope over stdin and stdout and reports execution metrics back through the standard `ExecutionOutput` shape.
+  The adapter marshals the invocation envelope over stdin and stdout and reports the outcome back through the standard `ExecutionOutput` shape. It binds no `cs.*` host APIs besides a `cs_log` helper, and it is not a sandbox (see [Security](Operators-Security#the-runtimes)).
 
 - **`internal/runtime/wasm`** is the cs-wasm adapter.
   It executes wasm bundles through wazero.
-  The adapter validates the imported ABI against a stable allowlist and threads the same KV and CodeQ providers that cs-js uses, so capability semantics stay identical across runtimes.
+  The adapter validates the imported ABI against a stable allowlist (WASI is not registered) and threads the same KV and CodeQ providers that cs-js uses, so key-value and codeQ capabilities behave as in cs-js; it has no host calls for secrets or Cadence.
 
 - **`internal/worker`** runs functions in processes of their own.
   The invoker's `Executor` uses its `Pool` when `cs_invoker_pool.isolation.mode` is `process`: it keeps spare processes ready, keeps processes that ran a function for the next invocation of the same version, and serves the `cs.kv` and `cs.codeq` calls of the function as the tenant of the invocation.
@@ -99,8 +99,8 @@ Tests live next to the package they test — for example, `internal/roles/contro
   On systems other than Unix the package reports that it is not supported.
 
 - **`internal/runtime/parity`** is the cross-runtime parity harness.
-  It loads JSON fixtures from `test/parity/fixtures/`, dispatches each fixture against every adapter registered with `runtime.DefaultRegistry`, and fails the build if any runtime drifts from the canonical result.
-  See [Testing](Testing) for the fixture format.
+  It loads JSON fixtures from `test/parity/fixtures/`, dispatches each fixture against every adapter registered with `runtime.DefaultRegistry` for which the fixture carries code, and fails the build if a runtime drifts from the expected result. The fixtures carry code for cs-js only today.
+  See [Parity Harness](Development-Tools-Parity-Harness) for the fixture format.
 
 ### Cadence layer
 
@@ -170,13 +170,13 @@ Today it holds three files.
 `cs.results.v1.json` is the activation result.
 
 The schemas are referenced by integration tests and by the schema-rendering page.
-See [Schemas](Schemas) for the rendered view.
+See [Schemas](Reference-Schemas) for the rendered view.
 
 ## `deploy/` — deployment artifacts
 
 `deploy/` collects everything an operator needs to run Sous in a real environment.
 
-`deploy/helm/code-sous` is the Helm chart used by the Kubernetes path documented in [Deployment: Kubernetes](Deployment-Kubernetes).
+`deploy/helm/code-sous` is the Helm chart used by the Kubernetes path documented in [Deployment: Kubernetes](Operators-Deployment-Kubernetes).
 The chart ships one Deployment per role (`cs-control`, `cs-http-gateway`, `cs-invoker-pool`, `cs-cadence-poller`), each running the `cs-server` image with `--roles` set to its role, plus the supporting `ConfigMap`, `NetworkPolicy`, `HorizontalPodAutoscaler`, and `PodDisruptionBudget` templates under `deploy/helm/code-sous/templates/`.
 
 `deploy/codecloud-local.Dockerfile` builds the server image.
@@ -185,7 +185,7 @@ The image contains only `/app/cs-server`; the roles of a container are chosen by
 `deploy/compose` runs Sous and the services it depends on (Tikti, CefasDB and codeQ) as containers, for development.
 `compose.yaml` starts one `sous` container with the default roles, and `smoke.sh` is the check behind `make test-compose`.
 
-`deploy/observability` ships the bundled Grafana dashboards, the SLO definitions, and the Prometheus alert rules referenced from [Observability](Observability).
+`deploy/observability` ships the bundled Grafana dashboards, the SLO definitions, and the Prometheus alert rules referenced from [Observability](Operators-Observability).
 The two dashboard JSON files (`control-plane.json` and `execution.json`) match the two-plane decomposition.
 The `slo.yaml` and `alerts.rules.yaml` files define the burn-rate alerts validated by `make slo-validate` and `make dashboards-validate`.
 
@@ -200,7 +200,7 @@ Each epic has an `epic.md` plus per-task `task-NN.md` files under `e1-v01-harden
 
 The Markdown files are written-once specifications.
 GitHub issues are the source of truth for status.
-See [Roadmap](Roadmap) for the rendered view and [Contributors: What to Contribute](Contributors-What-to-Contribute) for entry points.
+See [Roadmap](Reference-Roadmap) for the rendered view and [Contributors: What to Contribute](Contributors-What-to-Contribute) for entry points.
 
 ## `test/` — integration and parity corpora
 
@@ -209,8 +209,8 @@ The suite runs only under `-tags=integration`, so the default `go test ./...` st
 
 `test/parity/fixtures` carries the JSON fixtures consumed by the runtime parity harness.
 The current corpus is `simple-echo.json`, `kv-roundtrip.json`, `log-emission.json`, `capability-denied.json`, and `timeout.json`.
-Every registered runtime is exercised against every fixture by `make test-parity`.
-See [Testing](Testing) for the fixture format.
+`make test-parity` exercises every registered runtime against every fixture that carries code for it; today that is cs-js alone.
+See [Parity Harness](Development-Tools-Parity-Harness) for the fixture format.
 
 `test/stack` holds the tests that need the real Tikti, CefasDB and codeQ.
 They run under `-tags stack` through `make test-stack`, together with the stack tests of the CefasDB and codeQ drivers, against the services that `make stack-up` builds and starts with `hack/stack/stack.sh`.

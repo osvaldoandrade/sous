@@ -126,7 +126,7 @@ Detail on create:
 - `domain` — the Cadence domain the binding registers under
 - `tasklist` — the tasklist the poller serves
 
-See [Cadence-Integration](Cadence-Integration) for the surrounding lifecycle.
+See [Cadence activities](Event-Sources-Cadence-Activities) for the surrounding lifecycle.
 
 ### SigningKeyRotated
 
@@ -151,7 +151,7 @@ Detail:
 - `denied_hosts` — count of explicit deny entries
 - `default_deny` — boolean controlling the default behaviour
 
-This is the audit hook for per-tenant network egress allowlists; see `internal/roles/control/egress.go` for the call site and [Security](Security) for the broader policy model.
+This is the audit hook for per-tenant network egress allowlists; see `internal/roles/control/egress.go` for the call site and [Security](Operators-Security) for the broader policy model.
 
 ### SecretRead
 
@@ -263,7 +263,7 @@ There is no native query interface on the audit stream beyond the recent-history
 - For `codeq`, query the store the ingestor writes to. Reading the topic directly takes the events away from the ingestor.
 - For `webhook`, the receiver (commonly a SIEM) provides query and alerting; Sous emits, the SIEM stores and queries.
 
-The replay endpoint at `GET /v1/tenants/{tenant}/audit` supports `?since={unix_ms}&actor={sub}&action={dotted_action}&limit={n}` for tenant-scoped recent reads. It returns the latest `limit` matching events (default 100, at most 500), oldest first. The endpoint reads from the history in CefasDB, never from the sink; it is designed for first-response triage, not for long-history search. The full wire contract is in [REST-API](REST-API), and the IAM action that gates access is `cs:audit:read`, documented in [IAM-with-Tikti](IAM-with-Tikti).
+The replay endpoint at `GET /v1/tenants/{tenant}/audit` supports `?since={unix_ms}&actor={sub}&action={dotted_action}&limit={n}` for tenant-scoped recent reads. It returns the latest `limit` matching events (default 100, at most 500), oldest first. The endpoint reads from the history in CefasDB, never from the sink; it is designed for first-response triage, not for long-history search. The full wire contract is in [REST-API](Developers-REST-API), and the IAM action that gates access is `cs:audit:read`, documented in [IAM-with-Tikti](Enabled-Services-Tikti-IAM).
 
 ## Plugin interface
 
@@ -303,4 +303,4 @@ The second is replay divergence: when the history disagrees with the sink-side s
 
 ### Observability signals
 
-In v0.1 the recorder surfaces sink health through structured log warnings rather than through dedicated metrics; the `audit sink ... emit failed` log line is the primary operator signal and is correlated with the existing control-plane request logs (the lines whose `service` is `cs-control`) via `request_id`. A future iteration is expected to add dedicated Prometheus counters (per-sink emit totals) so that SLOs on audit coverage are alert-able rather than log-grepped. The broader signal vocabulary the control plane exposes is documented in [Observability](Observability).
+In v0.1 the recorder surfaces sink health through structured log warnings rather than through dedicated metrics; the `audit sink ... emit failed` log line is the primary operator signal and is correlated with the existing control-plane request logs (the lines whose `service` is `cs-control`) via `request_id`. A future iteration is expected to add dedicated Prometheus counters (per-sink emit totals) so that SLOs on audit coverage are alert-able rather than log-grepped. The broader signal vocabulary the control plane exposes is documented in [Observability](Operators-Observability).

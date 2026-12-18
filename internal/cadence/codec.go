@@ -12,7 +12,7 @@ import (
 // cs-cadence-poller and a Cadence-compatible workflow service. The
 // interface intentionally mirrors `encoding/json` so a binding can swap
 // serialization formats without touching the poller's task-handling
-// machinery — see docs/12-cadence-integration.md for the per-tasklist
+// machinery — see wiki/Event-Sources-Cadence-Activities.md for the per-tasklist
 // negotiation contract.
 type Codec interface {
 	// Encode serializes a Go value into the wire bytes shipped to Cadence.

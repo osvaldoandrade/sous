@@ -294,7 +294,7 @@ func (p *poller) pollLoop(ctx context.Context, binding api.WorkerBinding, sem ch
 // embedded history, no parent-workflow/signal routing. The executor
 // itself (internal/cadence/workflow) is the seam where deferred
 // features (Timer, Signal, ContinueAsNew, ...) plug in later. See
-// docs/12-cadence-integration.md "Workflows (E8.01)".
+// wiki/Event-Sources-Cadence-Activities.md "Workflows (E8.01)".
 func (p *poller) pollDecisionLoop(ctx context.Context, binding api.WorkerBinding, sem chan struct{}) {
 	principal := api.Principal{Sub: "sp:cs-cadence-poller", Roles: []string{"role:cadence", "sp:cs-cadence-poller"}}
 	exec := &workflow.Executor{}

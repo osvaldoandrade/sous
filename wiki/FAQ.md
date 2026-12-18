@@ -39,8 +39,9 @@ Sous is intended to be authored by agents as well as humans. The CLI,
 REST API, and SDKs are designed to be self-describing enough for a model
 to generate a function, run it locally, publish it, and reason about its
 trigger surface without out-of-band knowledge. The platform's
-contract-first stance — capability declarations, signed bundles, ledger
-trails — is what makes that delegation safe.
+contract-first stance — capability declarations, bundle signatures where
+the installation requires them, an audit event for every change — is what
+makes that delegation safe.
 
 ## How does Sous compare to OpenWhisk and AWS Lambda?
 
@@ -52,9 +53,9 @@ straight to an invoker, without a topic in between. The other
 practical differences are that Sous packages are text-only — there is no
 Docker-based action runtime — and that Sous's capability model is more
 granular: a function declares the specific side-effects it intends to
-perform (KV reads, KV writes, codeQ publish, HTTP fetch with an
-allowlisted hostname, ledgerDB append), and the runtime refuses any
-operation outside that declaration.
+perform (KV operations under declared key prefixes, codeQ publish to
+declared topics, HTTP fetch to allowlisted hostnames), and the runtime
+refuses any operation outside that declaration.
 
 The comparison with AWS Lambda is more about deployment model than
 runtime. Lambda functions are bundled into zip files or container images,
@@ -85,13 +86,16 @@ separate interpreter: by default in a process of its own for the
 function, which the invoker starts from `cs-server` itself, or inside
 the invoker when `cs_invoker_pool.isolation.mode` is `none`. It is the
 default runtime and the reference implementation for the capability
-contract. `cs-python` is a subprocess-based Python runtime: the
-function's process (or the invoker) spawns a Python interpreter, hands
+contract. `cs-python` runs the host's CPython: the function's process
+(or the invoker) starts a separate `python3` interpreter process, hands
 it the bundle and the request, and reads back a JSON response over a
-controlled IPC channel. `cs-wasm` is a WebAssembly runtime built on
-`wazero`; it accepts modules compiled from
-any language that targets WASI and offers the strongest isolation of the
-three.
+pipe. The interpreter runs with resource limits and an audit hook that
+refuses some operations, but it is not a sandbox and does not isolate
+tenants from each other. `cs-wasm` is a WebAssembly runtime built on
+`wazero`. WASI is not registered: a module may import only the host
+functions Sous provides, so modules built for a WASI target fail to
+load, while modules built for `wasm32-unknown-unknown` (Rust, TinyGo
+with `-target wasm`, AssemblyScript and others) run.
 
 All three runtimes implement the same handler contract — a single async
 function that takes a request object and returns a response object — and
@@ -114,54 +118,52 @@ harness — is documented under
 
 ## Does Sous support child workflows or signals?
 
-Cadence integration in the MVP is intentionally scoped to activity
-execution and decision-task scheduling. The Cadence poller (the
+No. What works today is activity execution. The Cadence poller (the
 `cadence` role of `cs-server`) polls a Cadence service for activity
 tasks, hands each task straight to an invoker as a normal
-`InvocationRequest`, waits for the outcome, and reports it back. A decision-task path also exists for workflows that
-orchestrate activities; the MVP shipped under E8.01 implements scheduling
-of activities from a workflow function, with the workflow's deterministic
-replay validated by the determinism linter described in
-[Development Tools: Determinism Linter](Development-Tools-Determinism-Linter).
+`InvocationRequest`, waits for the outcome, and reports it back. The
+workflow itself is written with a Cadence client library and runs in a
+Cadence worker of its own; it calls Sous functions as activities.
 
-What is not in the MVP is the rest of Cadence's surface area. Child
-workflow invocation, external signals, queries, continue-as-new, and
-cancellation propagation are deferred. A workflow that needs any of
-those primitives can still be modeled as an activity-only sequence
-today; the missing primitives are tracked under the E8 epic in
-[Reference Roadmap](Reference-Roadmap).
+The poller also contains a decision-task path for workflows written as
+Sous functions (E8.01), and the control plane runs the determinism
+linter described in
+[Development Tools: Determinism Linter](Development-Tools-Determinism-Linter)
+when a manifest declares a workflow. But a worker binding of kind
+`workflow` cannot be created: the API and `cs cadence worker create` do
+not set a binding's kind, so every binding polls activity tasks. Until
+that changes, a Cadence workflow cannot be run as a Sous function.
 
-The reason for this scope is the same as the reason Sous holds the line
-on capability declarations: every new workflow primitive widens the
-contract that an agent has to reason about, and a narrower MVP gives the
-parity harness and the determinism linter a smaller surface to cover.
-The integration is designed so that adding signals or child workflows is
-additive on the existing decision-task path rather than a redesign.
+Child workflow invocation, external signals, queries, continue-as-new,
+and cancellation propagation are not implemented on either path; they
+are tracked under the E8 epic in [Reference Roadmap](Reference-Roadmap).
+[Building a Workflow](Tutorial-Building-a-Workflow) shows what can be
+built today.
 
 ## How is the supply chain hardened?
 
-Every published version is a signed bundle. The control plane requires
-that the upload include an `ed25519` signature over the canonical bundle
-bytes, produced by a key registered to the tenant, and a CycloneDX SBOM
-that enumerates every file and dependency in the bundle. The signature
-is validated before the version is admitted; an unsigned upload, a
-signature produced by a key the tenant has not registered, or a bundle
-whose hash does not match the SBOM is rejected and the rejection is
-appended to ledgerDB.
+Every published version is a content-addressed bundle: the control plane
+stores it under its SHA-256 and generates a CycloneDX SBOM that lists
+its files. A publish may carry an `ed25519` signature over the canonical
+bundle payload, made with the tenant's active signing key, in the
+`X-CS-Signature` header. Whether it must depends on the installation:
+with `plugins.signing.required: true` an unsigned publish is refused
+with `CS_SIGNATURE_MISSING`; with the default, `false`, it is accepted
+and only a signature that is given is checked. A signature that does not
+verify against the tenant's active key is refused with
+`CS_SIGNATURE_INVALID` either way.
 
-At invocation time, the invoker re-validates the bundle hash against the
-signed manifest before loading the runtime. This catches storage
-corruption and tampering between publish and execute. The capability
-model layers on top: even if a signed bundle is loaded, the runtime
-refuses to execute any capability the manifest did not declare. The two
-checks compose into a defense-in-depth posture in which neither the
-identity of the signer nor the integrity of the bytes nor the
-authorization of the operation can be skipped.
+At invocation time, the invoker checks the bytes it loads against the
+version's SHA-256, and re-verifies the signature of a signed version
+against the tenant's active key when it loads the bundle. This catches
+storage corruption and tampering between publish and execute. The
+capability model layers on top: even if a signed bundle is loaded, the
+runtime refuses to execute any capability the manifest did not declare.
 
 The implementation lives under E5 (Packaging, dependencies and supply
-chain) on the roadmap. The signing primitives shipped under E5.02 use a
-tenant-scoped keyring; the SBOM enforcement and dependency manifest
-validation are in the same epic. Operators who need a deeper walkthrough
+chain) on the roadmap. The signing keys of E5.02 are kept per tenant,
+one active key at a time; the SBOM of E5.03 is generated at publish and
+read back with `GET .../versions/{version}/sbom`. Operators who need a deeper walkthrough
 of the threat model and the verification path should read
 [Operators: Security](Operators-Security) and
 [Managing Functions: Signing and SBOM](Managing-Functions-Signing-and-SBOM).
@@ -204,15 +206,15 @@ queue). Each driver implements a small interface;
 alternative implementations can be wired in by registering a new driver
 name and pointing the config at it.
 
-The same pattern extends to secrets and the audit ledger. Secrets are
+The same pattern extends to secrets and the audit trail. Secrets are
 read through a driver that today targets a Vault-style backend, described
-in [Enabled Services: Vault Secrets](Enabled-Services-Vault-Secrets). The
-audit ledger is fronted by a driver that today targets ledgerDB,
-described in
-[Enabled Services: ledgerDB Audit](Enabled-Services-ledgerDB-Audit).
-Either can be replaced by an implementation that matches its interface,
-and the choice is reflected in the manifest capabilities that user
-functions are allowed to use.
+in [Enabled Services: Vault Secrets](Enabled-Services-Vault-Secrets).
+Audit events go to a sink chosen with `plugins.audit.sink`: standard
+output (the default), a codeQ topic, or an HMAC-signed webhook, as
+[Enabled Services: ledgerDB Audit](Enabled-Services-ledgerDB-Audit)
+describes; CefasDB keeps each tenant's recent events for
+`GET /v1/tenants/{tenant}/audit`. Either can be replaced by an
+implementation that matches its interface.
 
 Pluggability is a deliberate choice for self-hosting. Sous does not bake
 in a single vendor's identity or storage; what it does bake in is the
@@ -359,8 +361,8 @@ production-equivalent load.
 ## How are versions, aliases, and packages organized?
 
 A package is a namespace for related functions; a function is a named
-entity within a package; a version is an immutable, signed bundle
-attached to a function; and an alias is a mutable pointer from a stable
+entity within a package; a version is an immutable bundle (signed, when
+the publisher signs it) attached to a function; and an alias is a mutable pointer from a stable
 name to a version. Production traffic typically targets aliases rather
 than raw versions because changing an alias is an atomic, auditable
 operation that does not modify history. The model is described in
@@ -369,15 +371,15 @@ detail under
 [Managing Functions: Versioning and Aliases](Managing-Functions-Versioning-and-Aliases).
 
 Versions are addressed by a monotonically increasing integer per
-function and also by their bundle hash; either form is accepted by the
-invoker. Once a version is published, neither its code nor its manifest
-can change — a new version must be published instead. Aliases can be
-moved between versions freely, and the move is recorded in ledgerDB so
-that the alias's history is recoverable.
+function; each also records the SHA-256 of its bundle. Once a version is
+published, neither its code nor its manifest can change — a new version
+must be published instead. Aliases can be moved between versions freely
+with `cs fn alias set`, and each move is a `function.alias.set` audit event, so
+the alias's history can be read back from the audit stream.
 
 Promotion workflows — for example, promoting a function from `dev` to
 `staging` to `prod` — are expressed as alias moves. The
 [Promote Through Aliases](Tutorial-Promote-Through-Aliases) tutorial
 walks through the recommended pattern, including how to gate promotion
-behind the role allowlist and how to use ledgerDB queries to
+behind the role allowlist and how to read the audit events to
 reconstruct who promoted what and when.

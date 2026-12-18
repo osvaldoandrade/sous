@@ -50,17 +50,17 @@ One command starts the whole of SOUS:
 ./bin/cs-server --config .stack/run/sous.yaml
 ```
 
-Without `--roles` the server runs its three default roles in one process, and says so when it starts: `cs-server: roles control,gateway,invoker`. Each role keeps a listener of its own.
+Without `--roles` the server runs its three default roles in one process, and says so on standard error when it starts: `cs-server <version>: roles control,gateway,invoker`. Each role keeps a listener of its own.
 
 The control plane, on `:8080`, is the system's brain. It owns the function catalog, version metadata, alias pointers, schedule definitions, and WorkerBindings. Every CLI mutation flows through it, which is also why it emits the audit stream that [Tutorial: Promote Through Aliases](Tutorial-Promote-Through-Aliases) will read later. Its startup line includes `cs-control starting on :8080`.
 
 The HTTP gateway, on `:8081`, is the only public ingress in the system. It terminates HTTP, authenticates the caller against Tikti, looks up the function/alias pair in CefasDB, and invokes synchronously: it hands the invocation straight to the invoker and answers with the function's result. No queue sits between the two. See [HTTP](Event-Sources-HTTP) for the wire-level contract.
 
-The invoker, on `:8082`, is the execution plane. It runs the function inside an isolated runtime adapter (cs-js, cs-python, or cs-wasm), in a process of its own that it starts from `cs-server`, and records the activation. Besides the calls that the gateway and the control plane hand it directly, it takes from codeQ the work nobody waits for: API calls in async mode, ticks of schedules and messages of subscriptions. One invoker can host many concurrent activations, bounded by its own limit (`cs_invoker_pool.workers.max_inflight`) and by a share per tenant. The local invoker has the same boundaries that protect a real cluster.
+The invoker, on `:8082`, is the execution plane. It runs the function in the runtime its manifest names (cs-js, cs-python, or cs-wasm), in a process of its own that it starts from `cs-server` and holds to the function's memory and processor limits, and records the activation. Besides the calls that the gateway and the control plane hand it directly, it takes from codeQ the work nobody waits for: API calls in async mode, ticks of schedules and messages of subscriptions. One invoker can host many concurrent activations, bounded by its own limit (`cs_invoker_pool.workers.max_inflight`) and by a share per tenant. The local invoker has the same boundaries that protect a real cluster.
 
 There is no scheduler process. The ticks of a schedule are produced by codeQ itself, and the invoker runs the function for each tick, so a later `cs schedule create` call works with what is already running.
 
-A fourth role, `cadence`, polls a Cadence service for activity and decision tasks. It is only started when it is named in `--roles`, and it needs a Cadence to talk to; [Tutorial: Building a Workflow](Tutorial-Building-a-Workflow) will exercise it. A larger installation can also run the roles in separate processes, for example one with `--roles invoker` and another with `--roles control,gateway`; [Architecture](Operators-Architecture) describes that layout.
+A fourth role, `cadence`, polls for Cadence activity tasks and runs the functions bound to them. It is only started when it is named in `--roles`, and it needs a service that answers its JSON-over-HTTP protocol at `cs_cadence_poller.cadence.addr`; [Tutorial: Building a Workflow](Tutorial-Building-a-Workflow) describes it. A larger installation can also run the roles in separate processes, for example one with `--roles invoker` and another with `--roles control,gateway`; [Architecture](Operators-Architecture) describes that layout.
 
 At this point the server is running and the gateway is accepting traffic on `localhost:8081`. The reader can confirm that each role reaches CefasDB and codeQ with `GET /readyz`:
 
@@ -128,7 +128,7 @@ The reader should treat manifest edits as a deliberate act, not a copy-paste. A 
 ./bin/cs fn test --path reconcile --event event.json
 ```
 
-`cs fn test` is the most important command in the local loop. It executes the function inside the same cs-js runtime that the cluster invoker uses — the exact same goja-based adapter, the exact same capability gates, the exact same JSON event encoding. The contract is identical because the runtime is the same code path: `cs fn test` calls into `internal/runtime` directly.
+`cs fn test` is the most important command in the local loop. It executes the function inside the same cs-js runtime that the cluster invoker uses — the exact same goja-based adapter, the exact same capability gates, the exact same JSON event encoding. The contract is identical because the runtime is the same code path: `cs fn test` calls into `internal/runtime` directly. The same holds for a `cs-python` or `cs-wasm` function: `cs fn test` picks the runner from the manifest's `runtime`.
 
 The reader will need to create a small `event.json` first:
 
@@ -138,7 +138,7 @@ cat > event.json <<'JSON'
 JSON
 ```
 
-The CLI loads `function.js` and `manifest.json` from the directory in `--path`, constructs a synthetic `ctx` with `trigger.type === "api"`, and calls the default export. Stdout shows the function's return value and any structured log lines.
+The CLI loads `function.js` and `manifest.json` from the directory in `--path`, constructs a synthetic `ctx` with `trigger.type === "api"`, and calls the default export. Stdout shows the outcome as JSON: the status, the function's return value under `Result`, and the structured log lines under `Logs`. The function's `cs.kv` lasts only as long as the command, and `cs.codeq.publish` sends nothing.
 
 This step deserves the slow read. Running the function locally before publish catches the entire class of bugs that would otherwise show up as a failed activation in the cluster: missing imports, syntax errors that pass `node` but not goja, capability requests the manifest forgot to declare. Each round trip through publish-and-invoke costs seconds; each round trip through `cs fn test` costs milliseconds. The discipline that produces reliable functions is the one that fails locally first.
 
@@ -146,9 +146,9 @@ This step deserves the slow read. Running the function locally before publish ca
 
 The parity guarantee is precise: `cs fn test` runs the same handler with the same runtime and the same capability gates. It does not, however, simulate the full cluster environment. Two differences are worth naming so the reader is not surprised later.
 
-The first is authentication. `cs fn test` does not read the CLI's session and contacts no service, so it works without a login. It runs the function locally with a fixed principal, `sub` `cli` with the roles `["role:app"]`, and the tenant `t_local`, and it does not consult the per-version role allowlists that the gateway enforces. A function whose allowlist will refuse the reader's token at the gateway can still pass `cs fn test`. The reader should therefore include a smoke-test invocation through the gateway (step 9) as part of the publish loop, not skip it.
+The first is authentication. `cs fn test` does not read the CLI's session and contacts no service, so it works without a login. It runs the function locally with a fixed principal, `sub` `cli` with the roles `["role:app"]`, and the tenant `local`, and it does not consult the per-version role allowlists that the gateway enforces. A function whose allowlist will refuse the reader's token at the gateway can still pass `cs fn test`. The reader should therefore include a smoke-test invocation through the gateway (step 9) as part of the publish loop, not skip it.
 
-The second is concurrency. The local runner runs the handler once per `cs fn test` call. The cluster invoker can run many concurrent activations of the same function, bounded by the manifest's `limits.maxConcurrency` and the tenant's rate limit. A function that mutates shared state must be designed for that: a `cs.kv.get` followed by a `cs.kv.set` is not atomic, so overlapping activations can lose an update of a counter. It must also be tested for concurrent-update correctness in some other harness; local single-shot testing will not surface a race condition. [Testing](Testing) describes the integration harness that exercises concurrency.
+The second is concurrency. The local runner runs the handler once per `cs fn test` call. The cluster invoker can run many concurrent activations of the same function, bounded by the manifest's `limits.maxConcurrency` and the tenant's rate limit. A function that mutates shared state must be designed for that: a `cs.kv.get` followed by a `cs.kv.set` is not atomic, so overlapping activations can lose an update of a counter. It must also be tested for concurrent-update correctness against a running stack, with concurrent invocations; local single-shot testing will not surface a race condition, and neither will the [Parity Harness](Development-Tools-Parity-Harness), which holds the three runtimes to the same behaviour one invocation at a time.
 
 ## 8. Upload and publish
 
@@ -174,7 +174,7 @@ Flags may go before or after the function name; both orders work. The CLI reads 
 
 The publish call materializes a version from a draft. The `--timeout-ms` and `--memory-mb` flags pin the runtime budget at version-create time; once published they cannot be edited (a stronger guarantee than the manifest itself, which is part of the bundle and could in principle change between drafts). The three `--invoke-*-roles` flags name the Tikti roles allowed to invoke this version through each trigger surface. In this tutorial the reader is the only caller, and the HTTP allowlist names an action that the tokens of the reader's API key carry. On a real tenant the role allowlist is the platform's authorization gate: a function with `--invoke-http-roles role:app` cannot be reached by a caller carrying only `role:scheduled`, even if the gateway can otherwise resolve the alias.
 
-The server stores the version record, emits a `FunctionPublished` audit event to the ledgerDB stream ([ledgerDB Audit](Enabled-Services-ledgerDB-Audit) describes the envelope), and returns the version number. Versions are monotonic per `(tenant, namespace, function)` and are immutable forever; that immutability is what makes alias-based promotion safe, as the next tutorial explores.
+The server stores the version record, emits a `function.publish` audit event to the configured audit sink ([ledgerDB Audit](Enabled-Services-ledgerDB-Audit) describes the envelope), and returns the version number. A signature is not needed here: the local configuration leaves `plugins.signing.required` at `false`, and the CLI sends none. Versions are monotonic per `(tenant, namespace, function)` and are immutable forever; that immutability is what makes alias-based promotion safe, as the next tutorial explores.
 
 ## 9. Wire an alias and invoke
 
@@ -219,9 +219,9 @@ curl -H "Authorization: Bearer $(./bin/cs auth token)" \
   http://localhost:8080/v1/tenants/acme-dev/activations/$ACTIVATION_ID
 ```
 
-The response includes the status (`success`, `error` or `timeout`), the duration in milliseconds, and either the function's return value or the error envelope. The record is there as soon as the answer is: the invoker writes it before it answers a caller that waits. The `cs fn logs --activation <id>` command does the same thing with the convenience of `--follow` and a tail-friendly format; see the CLI reference for the full surface.
+The response includes the status (`success`, `error` or `timeout`), the duration in milliseconds, and either the function's return value or the error envelope. The record is there as soon as the answer is: the invoker writes it before it answers a caller that waits. The `cs fn logs --activation <id>` command prints the log lines of the same activation, with the convenience of `--follow` and a tail-friendly format; see the CLI reference for the full surface.
 
-Activations expire after `cs_control.limits.activation_ttl_seconds` (7 days by default), and their results and logs are size-capped to bound the storage they use. For long-lived audit needs the reader subscribes to the ledgerDB stream rather than relying on activation retention.
+Activations expire after `cs_control.limits.activation_ttl_seconds` (7 days by default), and their results and logs are size-capped to bound the storage they use. The audit stream records changes to the control plane, not activations, so a function whose outcomes must be kept longer writes them somewhere durable itself, for example by publishing them to a codeQ topic that a consumer stores.
 
 ### Common first-time stumbles
 
@@ -253,7 +253,7 @@ flowchart LR
   GW -->|invoke, directly| INV
   CTRL -->|invoke in sync mode, directly| INV
   CTRL -->|reads/writes| KV[(CefasDB)]
-  CTRL -->|audit stream| LDG[ledgerDB]
+  CTRL -->|audit stream| LDG[audit sink]
   GW -->|resolve alias| KV
   INV -->|fetch bundle, record activation| KV
   CTRL -.->|async invocations, schedule rules| Q[codeQ]
@@ -265,6 +265,6 @@ The dashed edges are not exercised by this tutorial but exist in the running sta
 ## Next steps
 
 - [Tutorial: Promote Through Aliases](Tutorial-Promote-Through-Aliases) ships v2 of this function safely.
-- [Tutorial: Building a Workflow](Tutorial-Building-a-Workflow) wires two activities into a durable Cadence workflow.
-- [Concepts: Function Lifecycle](Managing-Functions-Versioning-and-Aliases) covers the draft-to-version-to-alias state machine in detail.
+- [Tutorial: Building a Workflow](Tutorial-Building-a-Workflow) runs two Sous functions as the activities of a Cadence workflow that runs in the reader's own Cadence worker.
+- [Versioning and Aliases](Managing-Functions-Versioning-and-Aliases) covers the draft-to-version-to-alias state machine in detail.
 - [CLI](Developers-CLI) lists every subcommand and flag the tutorial referenced.

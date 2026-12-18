@@ -14,7 +14,7 @@ import "fmt"
 // rebinding sys.audit; the production capability model lives in the
 // embedded CPython adapter follow-up where host bridges replace the
 // stdout pipe. See the package doc in runner.go for the threat model
-// caveats and docs/08c-runtime-cs-python.md "Security caveats".
+// caveats and wiki/Creating-Functions-Python.md "Security caveats".
 //
 // The script is kept as raw bytes (not //go:embed) to avoid a build-
 // time file dependency and to make the gate easy to audit inline.
@@ -84,7 +84,7 @@ def _cs_log(level, message):
 # Expose the helper under the bare name "cs_log" so user code can do
 # cs_log("info", "hello") without an import. The richer cs.* surface
 # (cs.kv, cs.codeq, cs.http) is intentionally absent in v0.1 -- see the
-# follow-up issue referenced in docs/08c-runtime-cs-python.md.
+# follow-up issue referenced in wiki/Creating-Functions-Python.md.
 import builtins as _b
 _b.cs_log = _cs_log
 `)

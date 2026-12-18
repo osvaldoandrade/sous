@@ -28,7 +28,7 @@ Sous defines three trigger families today. Each one solves a different problem a
 
 - **HTTP triggers** serve synchronous request/response traffic. They are low-latency and the caller blocks on the result. The boundary is the HTTP gateway (the `gateway` role of `cs-server`), which calls the invoker directly. The caller's identity is the Tikti bearer token on the request.
 - **Schedule triggers** fire periodically without a caller. They are fire-and-forget: codeQ's cron produces a tick at every slot of the schedule, the invoker takes the tick from the queue and runs the function, and nobody awaits the result. There is no scheduler process. The identity on the envelope is a fixed service principal, `sp:cs-scheduler`.
-- **Cadence triggers** drive activities inside durable workflows. They are owned by the Cadence poller and dispatched against an external Cadence cluster. The boundary is the Cadence poller (the `cadence` role of `cs-server`), which calls the invoker directly while Cadence waits. The identity on the envelope is the poller's service principal, `sp:cs-cadence-poller`.
+- **Cadence triggers** drive activities inside durable workflows. They are owned by the Cadence poller, which speaks a JSON-over-HTTP protocol (`internal/cadence/client.go`) to the address of the Cadence service it is configured with; the workflow itself runs in a Cadence worker outside Sous. The boundary is the Cadence poller (the `cadence` role of `cs-server`), which calls the invoker directly while Cadence waits. The identity on the envelope is the poller's service principal, `sp:cs-cadence-poller`.
 
 A fourth shape — `api` — appears in the invocation schema's `trigger.type` enum (see `spec/cs.invoke.v1.json`).
 
@@ -62,7 +62,7 @@ The request and response payloads must fit the gateway limits (6 MiB request bod
 
 A schedule trigger fits cron-like reconciliations, periodic exports, ledger fold operations, and any maintenance work that should run on a wall-clock cadence.
 
-Each schedule has an overlap policy (`skip`, `queue`, or `parallel`) that says what happens to a tick whose predecessor is still running.
+Each schedule has an overlap policy (`skip`, `queue`, or `parallel`) that says what happens to a tick whose predecessor is still running. Only `skip` changes anything today: the invoker answers such a tick as skipped. `queue` and `parallel` are accepted, and both let the tick run next to its predecessor.
 
 Result delivery is asynchronous — the activation record carries the outcome, but no caller is consuming it.
 
@@ -138,13 +138,13 @@ The HTTP gateway requires `Authorization: Bearer <tikti_token>` on every request
 - `principal.sub` — the user or service identity from the token.
 - `principal.roles` — the role set the token presents.
 
-The gateway then enforces the action `cs:function:invoke:http` against Tikti before building the envelope.
+The gateway then checks that the principal holds the action `cs:function:invoke:http` (one of its roles, read from the token; Tikti is not called) before building the envelope.
 
 The gateway also enforces the version's `authz.invoke_http_roles` allowlist against the same principal, before it calls the invoker.
 
-The caller's identity is visible end-to-end: an HTTP function sees the real user that invoked it.
+The caller's identity is visible to the function: an HTTP function sees the real user that invoked it in `ctx.principal`.
 
-Audit records preserve the same identity across the gateway, the invoker, and any side effects the function produces.
+The activation record does not keep it, and invocations are not audit events; the audit stream records changes to the control plane.
 
 The HTTP trigger family covers webhooks and public APIs equally well.
 
@@ -182,7 +182,7 @@ The version's `authz.invoke_cadence_roles` allowlist must include one of these r
 
 The principal is the same for every domain and tasklist, so the allowlist admits the Cadence path as a whole.
 
-The `trigger.source` block carries the Cadence identifiers — `domain`, `tasklist`, `workflowId`, `runId`, `activityId`, `activityType`, `attempt` — so the activation record can be correlated back to the workflow execution.
+The `trigger.source` block carries the Cadence identifiers — `domain`, `tasklist`, `workflowId`, `runId`, `activityId`, `activityType`, `attempt` — so the activation record can be correlated back to the workflow execution. The `event` repeats them under `event.cadence`, and the activity's input arrives undecoded in `event.input`, as `{raw_base64, codec, content_type}`.
 
 The Cadence path is unique in that it also produces an asynchronous response back to Cadence: the poller calls the invoker, waits for the result of that call, matches its `activation_id` to the original `taskToken`, and calls Cadence's respond API with the result bytes.
 
@@ -258,11 +258,11 @@ Every additional trigger family slots into the same shape, as the codeQ subscrip
 
 Each trigger family carries its own configuration model, and each model lives on the tenant's side of the platform.
 
-HTTP triggers are routes mapped to function refs.
+HTTP triggers need no configuration object of their own.
 
-A tenant exposes a function over HTTP by creating an HTTP route that resolves to `(function, ref)`; the gateway looks the route up on every request, then enforces the version's `authz` rules before producing the envelope.
+Every published function is addressable at `/v1/web/{tenant}/{namespace}/{function}/{ref}`; what decides whether a caller reaches it is the version's `authz.invoke_http_roles` allowlist, which the gateway checks on every request before producing the envelope. A version published with an empty allowlist is not reachable over HTTP.
 
-Routes are managed through the control plane and visible in [REST API](Reference-REST-API).
+The gateway path is described in [Event Sources: HTTP](Event-Sources-HTTP).
 
 Schedule triggers are durable schedule records.
 
@@ -278,7 +278,7 @@ A WorkerBinding names a Cadence `domain`, `tasklist`, the poller's `worker_id`, 
 
 A tenant onboards a Cadence integration by registering a WorkerBinding; the poller refreshes the binding list on a configurable interval and starts or stops poll loops as bindings appear and disappear.
 
-All three configuration shapes are persisted in the same control plane that owns functions, versions, and aliases.
+Schedules and WorkerBindings are persisted in the same control plane that owns functions, versions, and aliases, next to the allowlists of each version.
 
 A trigger that points at a function ref pins itself to that ref's resolution at invoke time — if the ref names an alias, the trigger gets whatever version the alias currently resolves to.
 
@@ -300,7 +300,7 @@ The narrowness of this seam is what makes the platform's behavior predictable.
 
 A function whose HTTP invocation works correctly will work correctly in a schedule or a Cadence context, provided its `authz` block admits the new trigger.
 
-A function whose Cadence retries surface a subtle bug will surface that same bug under repeated HTTP retries with the same `Idempotency-Key`.
+A function whose Cadence retries surface a subtle bug will surface that same bug when the same input arrives as repeated HTTP requests. (Requests with the same `Idempotency-Key` do not show it: the gateway answers them from the first activation without running the function again.)
 
 The trigger choice is operational, not behavioral.
 
@@ -326,7 +326,7 @@ This is the platform's primary extension point and the place where future produc
 
 Every trigger family operates per tenant.
 
-The HTTP gateway dispatches against a route mounted in the tenant's namespace; a route in tenant A cannot resolve to a function in tenant B.
+The HTTP gateway dispatches against the tenant named in the path, which must be the tenant of the caller's token (`CS_AUTHZ_RESOURCE_MISMATCH` otherwise); a request for tenant A cannot resolve to a function in tenant B.
 
 The ticks of all tenants' schedules are produced on the installation's own queues in codeQ; each tick names the tenant of its schedule, and the invocation carries that tenant.
 
@@ -334,9 +334,9 @@ The Cadence poller binds to a tenant's WorkerBindings; activity invocations carr
 
 The platform enforces this at the storage layer.
 
-Every record is stored under its tenant, each tenant's `cs.kv` data is a key space of its own, each tenant's codeQ topics live in its own codeQ tenant, ledgerDB entries carry the tenant as the partition key.
+Every record is stored under its tenant, each tenant's `cs.kv` data is a key space of its own, each tenant's codeQ topics live in its own codeQ tenant, and audit events carry the tenant.
 
-A misbehaving tenant cannot starve another tenant of resources because the budgets that apply to one tenant's traffic do not aggregate against another tenant's.
+The gateway's rate limits and the invoker's share of places are kept per tenant, so one tenant's traffic is bounded before it can take the whole invoker; the invoker's overall limit (`cs_invoker_pool.workers.max_inflight`) is shared by all tenants.
 
 The model means an operator can reason about a tenant's behavior in isolation, and a tenant can reason about its own behavior without modeling what other tenants are doing.
 

@@ -17,13 +17,13 @@ import (
 // subscriptionMaxConcurrencyCap bounds the per-binding worker pool size for
 // unordered mode. Tenants can request any value up to this ceiling; values
 // above it are clamped at create time. The cap is intentionally small for
-// v0.1 — see docs/07-codeq-protocol.md ("Subscription triggers") for the
+// v0.1 — see wiki/Event-Sources-codeQ-Topics.md ("Subscription triggers") for the
 // design rationale.
 const subscriptionMaxConcurrencyCap = 64
 
 // subscriptionRoutes wires the CRUD surface for codeQ subscription bindings.
 // The route layout mirrors schedules and worker bindings to keep the API
-// uniform (see docs/04-api-rest.md). The control plane owns the bindings;
+// uniform (see wiki/Developers-REST-API.md). The control plane owns the bindings;
 // the invoker role reads them on a refresh tick and runs their consumers.
 func (s *server) subscriptionRoutes(pr chi.Router) {
 	pr.Post("/v1/tenants/{tenant}/namespaces/{namespace}/subscriptions", s.createSubscription)

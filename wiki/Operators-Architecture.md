@@ -139,9 +139,9 @@ Managing schedules on codeQ needs the scope `codeq:admin` on the installation's 
 
 Cited at internal/roles/poller/main.go, the `cadence` role is the Cadence integration. For each enabled WorkerBinding it spawns N polling goroutines (per `binding.Pollers.Activity`) that long-poll Cadence's `PollForActivityTask` (or `PollForDecisionTask` for workflow-kind bindings) and convert the returned task into an `InvocationRequest`. Behavior:
 
-- **Two kinds of bindings**: activity bindings (the default) and workflow bindings (E8.01, internal/roles/poller/main.go: `pollDecisionLoop`). Activity bindings hand the task to an invoker and wait for its outcome; workflow bindings run the workflow executor inline on the delivered history and ship the resulting decisions back via `RespondDecisionTaskCompleted`.
+- **Two kinds of bindings, one reachable**: the poller handles activity bindings (the default) and workflow bindings (E8.01, internal/roles/poller/main.go: `pollDecisionLoop`). Activity bindings hand the task to an invoker and wait for its outcome; workflow bindings run the workflow executor inline on the delivered history and ship the resulting decisions back via `RespondDecisionTaskCompleted`. The control plane, however, stores every binding it creates without a `kind`, which the poller reads as `activity` (`createWorkerBinding` in internal/roles/control/main.go), so a workflow binding cannot be created through the API.
 - **Dedup by task token**: every Cadence task carries a unique `task_token`. The poller hashes it and reserves an idempotency record; a redelivery of the same token short-circuits to the cached completion.
-- **Heartbeats**: the poller consumes the platform topic `cs.cadence.heartbeat` and forwards what arrives there to Cadence with `RecordActivityTaskHeartbeat`, throttled to `heartbeat.max_per_second` per activation.
+- **Heartbeats**: the poller consumes the platform topic `cs.cadence.heartbeat` and forwards what arrives there to Cadence with `RecordActivityTaskHeartbeat`, throttled to `heartbeat.max_per_second` per activation. Nothing publishes to that topic: `cs.cadence.heartbeat()` in cs-js returns without sending anything, so no heartbeat reaches Cadence today. With more than one poller replica, a heartbeat would also be lost whenever the replica that takes it from the queue is not the one that holds the activity's task token.
 - **Concurrency**: each binding has its own in-flight semaphore (`binding.Limits.MaxInflightTasks`), preventing a single tenant or task list from saturating the poller.
 
 The poller scales as N replicas per binding, with the binding's poller count tunable per-tenant. It is the only role that holds open long-lived RPC connections to an external workflow engine; this makes its replica-count tuning more nuanced than that of the other roles. Each binding spawns `binding.Pollers.Activity` goroutines per replica, so a binding with 8 pollers and 2 replicas creates 16 concurrent long-polls against Cadence.
@@ -192,7 +192,7 @@ codeQ is the task queue that carries the work nobody waits for. Sous reaches it 
 - `cs.schedule`: the ticks of schedules. codeQ's cron produces them; the invoker consumes.
 - `cs.dlq.invoke`: the dead-letter topic for queued work that failed for good.
 - `cs.audit.{tenant}`: audit events, when the audit sink is `codeq`.
-- `cs.cadence.heartbeat`: heartbeats for running Cadence activities.
+- `cs.cadence.heartbeat`: meant for heartbeats of running Cadence activities. The poller consumes it, but nothing publishes to it.
 
 There is no topic for results. The invoker answers the codeQ task of the work it ran, and that answer is the task's result on codeQ. The task ID of an asynchronous API call is its `request_id`, so publishing it twice queues it once.
 
@@ -222,11 +222,11 @@ Sous integrates with four external systems besides CefasDB and codeQ. Tikti is a
 
 **Tikti** is the identity provider. Sous verifies each caller's access token against Tikti's published signing keys (`internal/plugins/authn/tikti`) and trusts its tenant claim as the canonical tenant ID. Tikti also issues the access tokens Sous uses on CefasDB and codeQ, in exchange for the API keys described in [CefasDB](Enabled-Services-CefasDB) and [codeQ](Enabled-Services-codeQ). A token of the installation's codeQ key is also what the processes of an installation show each other.
 
-**Vault** is the secrets backend. Sous resolves `VersionConfig.Secrets` references through `internal/plugins/secrets/vault`, which speaks the KV v2 API using a long-lived token or AppRole credential. The resolved values are exposed to user code via `cs.env.get`. Sous holds the Vault token at boot; rotation is documented in [Operators: Administrative Operations](Operators-Administrative-Operations).
+**Vault** is the secrets backend. Sous resolves `VersionConfig.Secrets` references through `internal/plugins/secrets/vault`, which speaks the KV v2 API using a static token; it supports no other Vault auth method. The resolved values are exposed to user code via `cs.env.get`. Sous holds the Vault token at boot; rotation is documented in [Operators: Administrative Operations](Operators-Administrative-Operations).
 
 **ledgerDB sink** is the tamper-evident audit destination. Sous's audit recorder writes every successful control-plane mutation to a configured `Sink` (stdout, codeq, or webhook); operators wire the webhook or codeq topic to a ledgerDB ingest pipeline for cryptographic chaining. See [ledgerDB Audit](Enabled-Services-ledgerDB-Audit).
 
-**Cadence** (operated as code-flow) is the workflow engine. The Cadence poller speaks Cadence's RPC for ActivityTask and DecisionTask polling and for activity heartbeats and completions. Sous publishes no events back to Cadence beyond completions and decisions; Cadence holds the workflow state. The poller is configured per-binding (a record in CefasDB), not per-cluster, which lets each tenant target a separate Cadence domain and task list. The Cadence address itself (`cs_cadence_poller.cadence.addr`) is cluster-wide; tenants share the Cadence cluster but isolate via domain.
+**Cadence** is the workflow engine. The Cadence poller speaks Cadence's RPC for ActivityTask and DecisionTask polling and for activity heartbeats and completions. Sous publishes no events back to Cadence beyond completions and decisions; Cadence holds the workflow state. The poller is configured per-binding (a record in CefasDB), not per-cluster, which lets each tenant target a separate Cadence domain and task list. The Cadence address itself (`cs_cadence_poller.cadence.addr`) is cluster-wide; tenants share the Cadence cluster but isolate via domain.
 
 Sous exposes its metrics in the Prometheus format at `/metrics` on every listener and writes structured logs through the `observability.Logger`. Alert sinks such as Slack or PagerDuty are wired by the operator, to Prometheus alerts or to the audit topics.
 
@@ -338,11 +338,11 @@ sequenceDiagram
 
 The poller bridges two protocols: Cadence RPC on one side and the invoker on the other. The bridge is durable because Cadence will redeliver any unacked task. While the poller runs, its dedup record answers a redelivery of the same token; after a restart, the stored activation does.
 
-The poller's in-process activation map is the operationally important detail here. When the poller starts an invocation, it stashes a `taskInfo` entry keyed by `activation_id` containing the `task_token`, binding key, and result codec. One goroutine per invocation then waits for the `InvocationResult`, looks up the entry, formats the response per the configured codec (JSON by default; `msgpack` or `raw` if configured), and calls `RespondActivityTaskCompleted` or `RespondActivityTaskFailed`. If the poller restarts in between, the map and the dedup record are lost, because both live in memory, and Cadence delivers the activity again after its own timeout. The `activation_id` derives from the task token, so if the same token comes back the invoker answers with the stored result instead of running the function again. This is the durability seam: in-process state survives normal operation; the activation record in CefasDB survives restarts.
+The poller's in-process activation map is the operationally important detail here. When the poller starts an invocation, it stashes a `taskInfo` entry keyed by `activation_id` containing the `task_token`, binding key, and result codec. One goroutine per invocation then waits for the `InvocationResult`, looks up the entry, formats the response per the binding's output codec, and calls `RespondActivityTaskCompleted` or `RespondActivityTaskFailed`. The codec is always JSON in practice: the control plane does not store the `input_codec` and `output_codec` of a create request. If the poller restarts in between, the map and the dedup record are lost, because both live in memory, and Cadence delivers the activity again after its own timeout. The `activation_id` derives from the task token, so if the same token comes back the invoker answers with the stored result instead of running the function again. This is the durability seam: in-process state survives normal operation; the activation record in CefasDB survives restarts.
 
 ## Data flow: Cadence Workflow (DecisionTask)
 
-Workflow bindings are a different animal. Decision-task execution must be deterministic, so the workflow code runs inside the poller — not in the invoker — against the embedded history that Cadence delivers with each decision task. The invoker is not in the loop.
+Workflow bindings are a different animal. As said above, the API cannot create one today; this is what the poller does with one that exists. Decision-task execution must be deterministic, so the workflow code runs inside the poller — not in the invoker — against the embedded history that Cadence delivers with each decision task. The invoker is not in the loop.
 
 ```mermaid
 sequenceDiagram
@@ -445,7 +445,7 @@ How far a failure reaches depends on how the roles are divided over processes. I
 
 **Vault down**: invocations that reference secrets fail before the function runs, with `CS_SECRET_UNAVAILABLE`. Invocations that do not reference secrets keep running. Recovery: restore Vault.
 
-**Cadence down**: workflow and activity triggers stop. The Cadence poller logs poll failures and backs off; it does not crash. Other triggers unaffected. Recovery: restore Cadence; the poller resumes.
+**Cadence down**: workflow and activity triggers stop. The Cadence poller logs poll failures and polls again after 200 ms; it does not crash. Other triggers unaffected. Recovery: restore Cadence; the poller resumes.
 
 The pattern is consistent: each failure is surfaced through a typed error and is recoverable by restoring the failed component. The state of record is always CefasDB plus codeQ; the Sous processes themselves are interchangeable replicas.
 
@@ -459,7 +459,7 @@ Each role has a distinct scaling profile, and matching that profile to the opera
 
 **The gateway** scales with HTTP request rate. Each in-flight request holds a goroutine and, when the invoker is another process, one HTTP connection to it for as long as the function runs. The gateway does not poll for results.
 
-**The invoker** scales with invocation throughput times function CPU/memory cost. Its resource consumption is dominated by the runtime — cs-js is the lightest, cs-wasm next, cs-python the heaviest. `max_inflight`, the tenant's share and `max_concurrency` are per process, so adding replicas adds room. With `isolation.mode: process` every running function is a process of its own, and the spare and kept processes wait beside them; size the memory of a replica by [Capacity and Limits](Operators-Capacity-and-Limits#sizing-with-a-process-per-running-function). Mixed-runtime fleets often benefit from separate node pools or NodeAffinity rules to keep memory-heavy Python invocations off the CPU-heavy JS invokers.
+**The invoker** scales with invocation throughput times function CPU/memory cost. Its resource consumption is dominated by the runtime — cs-js is the lightest, cs-wasm next, cs-python the heaviest. `max_inflight`, the tenant's share and `max_concurrency` are per process, so adding replicas adds room. With `isolation.mode: process` every running function is a process of its own, and the spare and kept processes wait beside them; size the memory of a replica by [Capacity and Limits](Operators-Capacity-and-Limits#sizing-with-a-process-per-running-function). Mixed-runtime fleets often benefit from separate node pools or NodeAffinity rules to keep memory-heavy Python invocations off the CPU-heavy JS invokers. cs-python functions run only on invokers whose image has `python3`; the shipped server image has none.
 
 **Schedules** need no process of their own. Their cost is one codeQ rule per schedule and one queued tick per slot, which an invoker runs.
 

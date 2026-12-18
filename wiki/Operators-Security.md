@@ -53,7 +53,7 @@ Process isolation and the memory limit of cs-python were tested on Linux in a co
 
 `cs-js` runs JavaScript inside a Goja interpreter. Goja is a pure-Go ECMAScript implementation with no FFI surface: there is no `require`, no `process`, no `fs`, no native module loader, and no way for user code to obtain a reference to a host pointer. The boundary between user code and the process around it is enforced at the language level by Goja: a hostile script cannot construct a runtime value that escalates outside the interpreter. With `mode: process` that process is the function's own; with `mode: none` it is the invoker, and the OS enforces no memory boundary between the function and the invoker.
 
-`cs-wasm` runs WebAssembly modules inside the wazero runtime. wazero is a pure-Go WebAssembly runtime that enforces linear-memory bounds and refuses every import the host has not explicitly registered. The runtime exposes the same `cs.*` host functions as `cs-js`. User code cannot allocate memory outside the module's linear-memory region, and that region cannot grow beyond the version's `memory_mb`.
+`cs-wasm` runs WebAssembly modules inside the wazero runtime. wazero is a pure-Go WebAssembly runtime that enforces linear-memory bounds and refuses every import the host has not explicitly registered. The runtime exports host functions for key-value access, codeQ publishing, outbound HTTP and logging (`cs_kv_get`, `cs_kv_set`, `cs_kv_del`, `cs_codeq_publish`, `cs_http_fetch`, `cs_log_write`), under the same checks as their `cs-js` counterparts; it has none for secrets, and WASI is not registered. User code cannot allocate memory outside the module's linear-memory region, and that region cannot grow beyond the version's `memory_mb`.
 
 `cs-python` runs Python source in a `python3` subprocess, started by the function's process or, with `mode: none`, by the invoker. The subprocess launches `python3` with the `-I` (isolated) and `-S` (no site init) flags, which disable user site-packages, ignore the `PYTHON*` environment variables, and skip the usual import-site bootstrap. The child inherits a minimal environment (`PATH` and a scratch directory): neither the operator's environment nor the resolved secrets reach it, and cs-python has no `cs.env` to read secrets with. Before any code of the function runs, the interpreter takes on a limit of processor time, a limit on the size of the files it writes, writes no core files and, on Linux, a limit of memory; the audit hook refuses `resource.setrlimit` and `resource.prlimit`, so the function cannot lift them. The hook also refuses signals (`os.kill`, `os.killpg`, `signal.pthread_kill`), so a function cannot end the server or other functions, and shared memory (`mmap`), which the memory limit would not count. On Linux the interpreter is ended by the system when the process that started it ends, even if it left that process's group. The activation deadline is enforced through `exec.CommandContext`, which kills the child when the context expires, and also when the caller of a synchronous invocation goes away.
 
@@ -68,7 +68,7 @@ cs-python is not a sandbox. Its audit hook denies process spawning, raw sockets 
 
 `cs-python` refuses process spawning, raw sockets and native loading through its audit hook, and does not refuse file access, as described above.
 
-In `cs-js` and `cs-wasm`, user code accesses external state exclusively through the `cs.*` host functions: `cs.env.get`, `cs.http.fetch`, `cs.kv.*`, `cs.codeq.publish`. Every host function runs under the activation's tenant identity and applies the capability checks described below before performing the underlying operation. With `mode: process` the checks run in the function's process, and the invoker carries out `cs.kv` and `cs.codeq` calls for the tenant of the invocation.
+In `cs-js` and `cs-wasm`, user code accesses external state exclusively through the `cs.*` host functions: `cs.env.get` (cs-js only), `cs.http.fetch`, `cs.kv.*`, `cs.codeq.publish`. Every host function runs under the activation's tenant identity and applies the capability checks described below before performing the underlying operation. With `mode: process` the checks run in the function's process, and the invoker carries out `cs.kv` and `cs.codeq` calls for the tenant of the invocation.
 
 ## Egress allowlists
 
@@ -125,7 +125,7 @@ User code reaches the platform through `cs.*` host functions. Each host function
 - `cs.http.fetch` validates the hostname against the manifest `http.allowHosts` list, then through the EgressPolicy matcher, then through the private-IP block.
 - `cs.env.get` resolves only the secret names the function declared in `VersionConfig.Secrets`. Names not in the declaration return `null`.
 
-A capability violation fails the activation with `CS_RUNTIME_CAP_DENIED` and a reason naming the rule that fired. The invoker stamps the violation onto the activation record so operators can audit it through the standard `GET /v1/tenants/{tenant}/activations/{id}` endpoint.
+A capability violation fails the activation with `CS_RUNTIME_CAPABILITY_DENIED` and a reason naming the rule that fired. The invoker stamps the violation onto the activation record so operators can audit it through the standard `GET /v1/tenants/{tenant}/activations/{id}` endpoint.
 
 The capability declarations are immutable per version: changing the allowlist requires publishing a new version, which is signed and recorded under a new monotonic version number. This makes capability changes auditable through the version history rather than mutable through a separate API.
 
@@ -133,7 +133,7 @@ The capability declarations are immutable per version: changing the allowlist re
 
 Every external request to a Sous cluster carries a bearer token issued by [Tikti IAM](Enabled-Services-Tikti-IAM). The control plane and the HTTP gateway verify the token with the signing keys Tikti publishes and reject requests with invalid or expired tokens. They do not ask Tikti about each token, so a revoked one is accepted until it expires.
 
-The token resolves to a `sub` (the subject identifier) and a list of roles. The control plane enforces Tikti actions on every mutation; the action name follows the dotted convention (`cs:function:create`, `cs:function:publish`, `cs:schedule:create`, `cs:egress:policy:write`, `cs:audit:read`). The action map is the authoritative authorization surface; new endpoints register their action in `internal/api/authz.go` alongside the handler.
+The token resolves to a `sub` (the subject identifier) and a list of roles. The control plane enforces Tikti actions on every mutation; the action name follows the colon-separated convention (`cs:function:create`, `cs:function:publish`, `cs:schedule:create`, `cs:egress:policy:write`, `cs:audit:read`). There is no central action map: each handler names its action when it calls `authorize` (`internal/roles/control/main.go`), and `authz.CheckAction` (`internal/authz/authz.go`) checks it against the principal's roles. A new endpoint names its action the same way.
 
 When the invoker runs in a process of its own, the other processes of the installation send it the invocations whose callers wait, on `POST /internal/v1/invoke` of the invoker's listener. The processes recognize each other by a Tikti access token of the installation's own codeQ API key (`plugins.messaging.codeq.credential`): the invoker accepts a bearer token when the configured Tikti signed it, it has not expired, and it carries the same tenant and the same audience as the invoker's own token (`internal/invoke/installation.go`). A user's token for Sous, or a tenant's own codeQ key, is refused. No separate secret or setting exists for this, and the trust is not wider than before: whoever holds a token of that key can already put invocations for any tenant on the installation's queue. The endpoint takes the tenant and the principal of an invocation from the request it is sent, because the calling role has already authenticated and authorized the caller; this is why nothing but the installation's own processes may reach it. Operators rotate the key through the Kubernetes Secret behind `CS_CODEQ_CREDENTIAL`; the Deployments restart to pick up the new value.
 
@@ -212,7 +212,7 @@ The list below is the final gate operators run before opening a cluster to produ
 - [ ] The invoker's listener (port 8082, with `POST /internal/v1/invoke`) is reachable only from the other Sous processes and from monitoring.
 - [ ] CefasDB is reachable only from the Sous processes.
 - [ ] Invokers reach CefasDB, codeQ, Tikti and Vault, plus the hosts functions may call; a NetworkPolicy denies every other egress.
-- [ ] Pollers reach `code-flow` (Cadence), CefasDB, codeQ, Tikti and the invoker only.
+- [ ] Pollers reach Cadence, CefasDB, codeQ, Tikti and the invoker only.
 - [ ] Vault is reachable only from the processes with the `invoker` role.
 - [ ] The metrics endpoints (`/metrics`) are reachable only from the monitoring namespace.
 
@@ -273,7 +273,7 @@ The list below is the final gate operators run before opening a cluster to produ
 
 - [Operators Configuration Reference](Operators-Configuration-Reference) — the YAML knobs that gate the controls on this page.
 - [Operators Runbooks](Operators-Runbooks) — incident playbooks for security events (signing-key compromise, audit-sink drop).
-- [Operators Observability](Operators-Observability) — the signals that surface security failures (`CS_RUNTIME_CAP_DENIED`, `CS_EGRESS_DENIED`, `CS_AUTHZ_RESOURCE_MISMATCH`).
+- [Operators Observability](Operators-Observability) — the signals that surface security failures (`CS_RUNTIME_CAPABILITY_DENIED`, `CS_EGRESS_DENIED`, `CS_AUTHZ_RESOURCE_MISMATCH`).
 - [Tikti IAM](Enabled-Services-Tikti-IAM) — authentication and authorization.
 - [Vault Secrets](Enabled-Services-Vault-Secrets) — production secret provider.
 - [Signing and SBOM](Managing-Functions-Signing-and-SBOM) — Ed25519 signing and CycloneDX SBOM generation.

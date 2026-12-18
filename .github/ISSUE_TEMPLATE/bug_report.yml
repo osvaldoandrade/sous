@@ -1,0 +1,49 @@
+name: Bug report
+description: Something in Sous does not do what its documentation says.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        A security problem does not belong here: report it privately, as [SECURITY.md](https://github.com/osvaldoandrade/sous/blob/main/SECURITY.md) explains.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: How to reproduce it
+      description: The smallest function, manifest, configuration and commands that show the problem.
+      placeholder: |
+        1. make stack-up
+        2. bin/cs fn ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The output of `cs version` and `cs-server --version`, or the commit you built.
+    validations:
+      required: true
+  - type: dropdown
+    id: where
+    attributes:
+      label: Where it runs
+      options:
+        - make stack-up (local processes)
+        - make compose-up (Docker Compose)
+        - Kubernetes (Helm chart)
+        - other
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs and output
+      description: The output of the command, the activation's logs (`cs fn logs --activation <id>`) or the server's log. Remove tokens and keys first.
+      render: text

@@ -35,7 +35,7 @@ type SubscriptionConsumer interface {
 // "syntax errors rejected at create time" acceptance criteria requires.
 //
 // A richer expression language (AND/OR, comparison, JSONPath) is explicitly
-// deferred per docs/07-codeq-protocol.md ("Subscription triggers — filter
+// deferred per wiki/Event-Sources-codeQ-Topics.md ("Subscription triggers — filter
 // grammar").
 type Filter struct {
 	raw      string

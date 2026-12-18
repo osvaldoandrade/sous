@@ -15,7 +15,7 @@ import (
 // egressRoutes wires the per-tenant egress allowlist CRUD surface
 // (roadmap E6.02). Routes mirror the other tenant-scoped, non-namespaced
 // resources (e.g. signing keys) so the API surface stays uniform — see
-// docs/04-api-rest.md "Egress policy".
+// wiki/Developers-REST-API.md "Egress policy".
 func (s *server) egressRoutes(pr chi.Router) {
 	pr.Get("/v1/tenants/{tenant}/egress-policy", s.getEgressPolicy)
 	pr.Put("/v1/tenants/{tenant}/egress-policy", s.putEgressPolicy)

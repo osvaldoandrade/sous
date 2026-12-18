@@ -5,7 +5,7 @@ package control
 // This file groups the helpers that lock the contract between the HTTP
 // handlers in main.go and the persistence layer. The behavior here is
 // covered by lifecycle_contract_test.go and documented in
-// docs/19-entity-state-machines.md ("Lifecycle invariants").
+// wiki/Reference-Entity-State-Machines.md ("Lifecycle invariants").
 //
 // Invariants implemented here:
 //
@@ -48,7 +48,7 @@ func functionIdentityMatches(a, b api.FunctionRecord) bool {
 }
 
 // createFunctionIdempotent enforces the "same ref returns same record"
-// contract from docs/19-entity-state-machines.md.
+// contract from wiki/Reference-Entity-State-Machines.md.
 //
 // Outcomes:
 //   - rec did not exist: created and (rec, true, nil) is returned.

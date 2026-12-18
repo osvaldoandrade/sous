@@ -163,9 +163,9 @@ The same order applies to the calls that do not use the queue. When the invoker 
 
 ## Manifest and trigger schemas
 
-Function manifests carry `manifest_schema` strings like `cs.function.script.v1`. The control plane writes only the latest schema; the invoker executes bundles whose manifest schema is listed in its configuration. Unknown schemas refuse to execute with `CS_VALIDATION_FAILED` at publish time and `CS_RUNTIME_VALIDATION_FAILED` at invoke time. The schema list is forwarded-compatible: a `v1` invoker accepts a `v1`-marked manifest produced by a future control plane only when every required field at `v1` is still present.
+Function manifests carry a `schema` string. The only one accepted is `cs.function.script.v1`; it is fixed in the code (`FunctionManifest.Validate` in `internal/api/types.go`), not listed in the configuration. A manifest with another schema is refused at publish time with `400 CS_VALIDATION_MANIFEST_INVALID`, and a stored bundle whose manifest is refused at invoke time fails its activation with error type `ManifestError` and the same code. A future schema needs a release whose code accepts it.
 
-Trigger records (`http`, `schedule`, `cadence`, `codeq`) carry their own `schema_version`. The most recent additive change introduced the `sampling` block (E7.02). Old triggers without `sampling` continue to record every activation; new triggers with a `sampling` block flow through the per-mode `Decider`. Operators do not need to rewrite existing triggers when the platform adds a sampling field; the missing block is treated as `mode: always`.
+The trigger of an invocation has no schema version of its own. The most recent additive change to it introduced the `sampling` block (E7.02). A trigger without `sampling` records every activation, as `mode: always`; one with a `sampling` block flows through the per-mode `Decider`.
 
 ## Rollback rules
 
@@ -176,7 +176,7 @@ Sous separates reversible operations from irreversible ones explicitly.
 - **Alias updates.** `PUT /v1/tenants/{tenant}/namespaces/{namespace}/functions/{name}/aliases/{alias}` swaps the version an alias points at atomically. A rollback is a second `PUT` against the previous version. Old versions are immutable and remain executable.
 - **Deployment image rollback.** Operators pin the previous image digest in `deploy/helm/code-sous/values.yaml` and re-apply. This does not work across the change from KVRocks to CefasDB, and across the change to one server binary it leaves the schedules' rules on codeQ; see the end of the steps of that change.
 - **Configuration rollback.** A YAML change rolls back by reverting the ConfigMap and restarting the affected deployment. No persisted state remembers the previous configuration.
-- **Trigger updates.** A trigger update is itself a control-plane mutation; the audit history says who changed what.
+- **Schedule and binding changes.** Schedules and worker bindings change only through their create and delete calls; each is a control-plane mutation, and the audit history says who made it.
 
 **Irreversible (or hard to reverse).**
 
@@ -190,7 +190,7 @@ A rollback that crosses a major release is unsupported. Operators that need to r
 
 Every release passes through three gates before it cuts.
 
-The **parity harness** under `internal/runtime/parity/` runs every public runtime contract against `cs-js`, `cs-wasm`, and `cs-python`. A new release lands only when the parity matrix is green: the same input on the same manifest produces the same output and the same observable side effects across every runtime. The harness covers `cs.kv.*`, `cs.codeq.publish`, `cs.http.fetch`, `cs.env.get`, and the trigger envelopes.
+The **parity harness** under `internal/runtime/parity/` runs the fixtures in `test/parity/fixtures/` against every registered runtime for which a fixture carries code, and checks that each produces the expected outcome. The five fixtures (`simple-echo`, `kv-roundtrip`, `log-emission`, `capability-denied`, `timeout`) carry code for `cs-js` only, so the `cs-python` and `cs-wasm` cells are skipped: the harness does not compare the runtimes with each other today. It does not cover `cs.codeq.publish`, `cs.http.fetch` or `cs.env.get`.
 
 The **contract tests** (introduced by E1.01) pin the wire shape of every cross-service exchange: REST API request/response pairs, codeQ envelopes.
 

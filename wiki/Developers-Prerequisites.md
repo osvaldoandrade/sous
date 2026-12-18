@@ -4,7 +4,7 @@ Sous is an execution layer that runs on a small set of other services. Before a 
 
 This page walks through each prerequisite, explains why Sous depends on it, and ends with the commands that start the local stack. Items marked optional may be deferred until the developer first needs them.
 
-The intended audience is a contributor or an early integrator running the platform on their own machine. Production operators who deploy Sous to Kubernetes should also read [Deployment Kubernetes](Deployment-Kubernetes); the dependency list there is the same, but the operational shape — TLS, replicated codeQ, hardened Tikti, Vault HA, database backups — is different.
+The intended audience is a contributor or an early integrator running the platform on their own machine. Production operators who deploy Sous to Kubernetes should also read [Deployment Kubernetes](Operators-Deployment-Kubernetes); the dependency list there is the same, but the operational shape — TLS, replicated codeQ, hardened Tikti, Vault HA, database backups — is different.
 
 ## Go toolchain
 
@@ -46,13 +46,13 @@ The CLI command `cs auth login --credential-file <file>` exchanges the key for a
 
 ## Optional: Cadence cluster
 
-Sous integrates with Cadence as a workflow source through the Cadence poller, the `cadence` role of `cs-server`. The poller long-polls a Cadence frontend for Activity tasks bound to registered tasklists and hands each one straight to an invoker, where it becomes a regular activation. The role is not among the defaults: a process has it only when `--roles` names it.
+Sous integrates with Cadence through the Cadence poller, the `cadence` role of `cs-server`. The poller long-polls for Activity tasks bound to registered tasklists and hands each one straight to an invoker, where it becomes a regular activation. The role is not among the defaults: a process has it only when `--roles` names it.
 
-A developer who is only exploring HTTP and schedule triggers can skip Cadence entirely; the rest of the stack runs cleanly without a Cadence frontend on the network.
+A developer who is only exploring HTTP and schedule triggers can skip Cadence entirely; the rest of the stack runs cleanly without Cadence on the network.
 
-For developers who do plan to exercise the Cadence path, the recommended setup is the upstream `ubercadence/cadence` Docker image (or the maintained `uber/cadence-server` derivative), exposed on `localhost:7933`, the address in `cs_cadence_poller.cadence.addr`. The settings of the poller itself live under `cs_cadence_poller` in `config.example.yaml`; domain, tasklist, worker identity and poller counts are part of each worker binding.
+The poller does not use a Cadence client library. It speaks JSON over HTTP to the address in `cs_cadence_poller.cadence.addr` (`localhost:7933` by default): `POST /v1/poll-activity-task`, `/v1/respond-activity-completed`, `/v1/respond-activity-failed` and `/v1/record-activity-heartbeat`, as `internal/cadence/client.go` defines them. A stock Cadence frontend does not serve these paths, and the repository ships no service that does, so exercising the Cadence path needs a bridge in front of Cadence that answers them. The settings of the poller itself live under `cs_cadence_poller` in `config.example.yaml`; domain, tasklist, worker identity and poller counts are part of each worker binding.
 
-The integration story, including how Activity Type maps to a Sous function ref and how heartbeats translate into log chunks, is described end-to-end in [Cadence Integration](Cadence-Integration).
+The integration story, including how Activity Type maps to a Sous function ref, is described end-to-end in [Cadence Integration](Event-Sources-Cadence-Activities).
 
 ## Optional: HashiCorp Vault for secrets
 
@@ -60,13 +60,13 @@ Sous loads function secrets through a pluggable provider interface. The default 
 
 A second driver, `vault`, delegates secret resolution to a HashiCorp Vault cluster's KV v2 engine and is the recommended path for production.
 
-A developer who wants to validate their Vault integration locally should run the official `vault` container in dev mode, populate a few paths under the configured `kv_mount`, export `VAULT_TOKEN`, and flip `plugins.secrets.driver` to `vault` in `config.yaml`. The Vault wiring, including how a manifest entry like `STRIPE_KEY=payments/stripe_key` is resolved at activation time, is documented under [Security](Security).
+A developer who wants to validate their Vault integration locally should run the official `vault` container in dev mode, populate a few paths under the configured `kv_mount`, export `VAULT_TOKEN`, and flip `plugins.secrets.driver` to `vault` in `config.yaml`. The Vault wiring, including how an entry like `STRIPE_KEY=payments/stripe_key` in the secrets of a version's configuration is resolved at activation time, is documented under [Security](Operators-Security).
 
 ## Optional: A modern editor
 
-Functions on Sous today ship as plain text bundles — `function.js` plus `manifest.json` — that the runtime parses on demand. There is no build step. Any editor that produces UTF-8 JavaScript is sufficient.
+Functions on Sous ship as bundles of two files: `manifest.json` and the entry file of the runtime. For `cs-js` and `cs-python` the entry file is plain text (`function.js`, `function.py`) that the runtime parses on demand, so there is no build step and any editor that produces UTF-8 is sufficient. A `cs-wasm` function ships a compiled `module.wasm`, so it needs the toolchain of its source language (for example Rust or TinyGo) to build the module.
 
-Many developers reach for VS Code with the built-in JavaScript language service because it surfaces syntax issues before `cs fn test` is invoked. Future runtimes (`cs-python`, `cs-wasm`) are described under [Runtime cs-js](Runtime-cs-js) and the language-specific pages that follow, but they share the same "text bundle, no build" contract.
+Many developers reach for VS Code with the built-in JavaScript language service because it surfaces syntax issues before `cs fn test` is invoked. `cs-python` (the host's `python3`, which `cs fn test` also needs on the `PATH`) and `cs-wasm` are described under [Python](Creating-Functions-Python) and [WebAssembly](Creating-Functions-WebAssembly), next to [JavaScript](Creating-Functions-JavaScript).
 
 ## Sizing the local stack
 
@@ -92,7 +92,7 @@ Each role keeps its own listener, also when one process has several roles, and e
 
 ## Network egress from user code
 
-Once the local stack is up, function code that calls outbound HTTP needs a path out. The runtime's egress story is gated by the manifest's capability list (`net.fetch.allowed_hosts[]`); a function with no such capability is denied at the runtime layer regardless of network topology.
+Once the local stack is up, function code that calls outbound HTTP needs a path out. The runtime's egress story is gated by the manifest's capability list (`capabilities.http.allowHosts`), and by the tenant's egress policy when it has one; a `cs.http.fetch` to a host outside the list is denied at the runtime layer regardless of network topology. A `cs-python` function has no `cs.http` at all, and its audit hook refuses socket connections.
 
 A developer who wants to test a function that hits a third-party API should expect the workstation to need standard outbound HTTPS access on the usual ports. There is no inbound port mapping required for the function to make outbound calls.
 
@@ -153,4 +153,4 @@ A small number of issues come up repeatedly when a developer brings the stack up
 - **Expired token.** A session created with an API key replaces its token before it expires, so this happens only with a token obtained in another way. After a login with `--token`, commands stop with `the access token expired at ...`; a token passed to `curl` by hand is answered `CS_AUTHN_EXPIRED_TOKEN`. The fix is to log in with the API key, `cs auth login --credential-file .stack/run/sous-acme-dev.credential`, and to take tokens for `curl` from `cs auth token`.
 - **Wrong tenant.** The tenant of a session is the tenant of its API key, and `cs auth whoami` prints it. `cs auth login --tenant <tenant>` fails when the key belongs to another tenant, and a request whose URL names another tenant is answered `CS_AUTHZ_RESOURCE_MISMATCH`. The fix is to log in with a key of the intended tenant; for the local stack that is `acme-dev`.
 
-These pitfalls are covered in more detail under [Runbooks](Runbooks), which doubles as a quick-reference once the stack is in routine use.
+These pitfalls are covered in more detail under [Runbooks](Operators-Runbooks), which doubles as a quick-reference once the stack is in routine use.

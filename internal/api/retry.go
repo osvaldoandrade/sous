@@ -9,8 +9,8 @@ import (
 // result on an asynchronous trigger (schedule, subscription, cadence).
 // HTTP triggers are synchronous and let the client drive its own retry, so
 // this policy is intentionally not consulted on the HTTP path. The contract
-// is documented in docs/02-requirements.md "Retry & DLQ" and the on-the-wire
-// envelope shape in docs/07-codeq-protocol.md.
+// is documented in wiki/Managing-Functions-Retries.md "Retry & DLQ" and the on-the-wire
+// envelope shape in wiki/Event-Sources-codeQ-Topics.md.
 //
 // Defaults are deliberately conservative: MaxAttempts=1 means no retry,
 // matching the pre-E4.03 behaviour. Callers opt in by raising MaxAttempts
@@ -45,12 +45,12 @@ type RetryPolicy struct {
 	// DLQTopic optionally overrides the default tenant DLQ topic
 	// (cs.dlq.invoke). When set, exhausted retries land on that topic
 	// instead. The string must follow the codeQ topic-naming rules
-	// described in docs/07-codeq-protocol.md.
+	// described in wiki/Event-Sources-codeQ-Topics.md.
 	DLQTopic string `json:"dlq_topic,omitempty" yaml:"dlq_topic"`
 }
 
 // Retry tuning defaults. The values match the recommendations in
-// docs/02-requirements.md "Retry & DLQ" and were chosen so a misconfigured
+// wiki/Managing-Functions-Retries.md "Retry & DLQ" and were chosen so a misconfigured
 // tenant policy never starves the worker pool with unbounded backoff.
 const (
 	DefaultRetryMaxAttempts = 1
@@ -62,7 +62,7 @@ const (
 // DefaultRetryableErrors enumerates the error codes that the platform treats
 // as transient. Validation/auth/idempotency-class failures intentionally stay
 // out: re-invoking them with the same payload would just reproduce the same
-// terminal error. Keep in sync with docs/21-errors.md.
+// terminal error. Keep in sync with wiki/Reference-Error-Codes.md.
 //
 // The list mixes CS_-prefixed codes (used by the platform internals and the
 // HTTP error envelope) and short runtime-friendly labels (used by
@@ -212,7 +212,7 @@ func (p RetryPolicy) MarshalJSON() ([]byte, error) {
 // DLQEnvelope is the body of messages published to the tenant DLQ topic when
 // a retry budget is exhausted. It carries enough context for a future replay
 // tool (`cs dlq replay`) to re-enqueue the original payload. The shape is
-// documented in docs/07-codeq-protocol.md "Retry & DLQ".
+// documented in wiki/Event-Sources-codeQ-Topics.md "Retry & DLQ".
 type DLQEnvelope struct {
 	Schema           string             `json:"schema"`
 	OriginalPayload  InvocationRequest  `json:"original_payload"`

@@ -182,7 +182,7 @@ type ManifestCapabilities struct {
 //     fetches the bytes at publish time, verifies them, and freezes them
 //     into the bundle under deps/. The host must appear in the configured
 //     allowlist (see publish.imports.allowed_mirrors in
-//     docs/20-config-reference.md).
+//     wiki/Operators-Configuration-Reference.md).
 //   - Path: a path inside the uploaded bundle (e.g. "lib/zod.js"). The
 //     control plane copies the bytes into deps/ unchanged.
 //
@@ -216,14 +216,14 @@ type FunctionManifest struct {
 	// import statements against the frozen copy with zero network egress.
 	// An optional field — when nil or empty the bundle has no
 	// dependencies and behaves exactly like a v0.1 single-file function.
-	// See docs/08-runtime-cs-js.md and roadmap task E5.01.
+	// See wiki/Creating-Functions-JavaScript.md and roadmap task E5.01.
 	Imports map[string]ManifestImport `json:"imports,omitempty"`
 	// Cadence is the optional Cadence-aware section of the manifest. When
 	// nil the function defaults to Cadence Activity semantics (the v0.1
 	// behaviour). When Cadence.Kind == "workflow" the control plane runs
 	// the publish-time static determinism linter from
 	// internal/cadence/determinism and rejects any banned API usage with
-	// CS_WORKFLOW_NON_DETERMINISTIC. See docs/12-cadence-integration.md
+	// CS_WORKFLOW_NON_DETERMINISTIC. See wiki/Event-Sources-Cadence-Activities.md
 	// "Determinism rules" and roadmap task E8.03.
 	Cadence *CadenceConfig `json:"cadence,omitempty"`
 }
@@ -254,7 +254,7 @@ type VersionConfig struct {
 	// (E6.01) to resolve each reference and exposes the values to
 	// user code via cs.env.get(NAME). Secret material is never
 	// persisted in the bundle, the database, or activation results — see
-	// docs/15-security.md "Secrets" and internal/plugins/secrets.
+	// wiki/Operators-Security.md "Secrets" and internal/plugins/secrets.
 	Secrets []string `json:"secrets,omitempty"`
 }
 
@@ -289,7 +289,7 @@ type VersionRecord struct {
 	// missing signatures in that mode). nil for legacy versions
 	// published before E5.02 — the invoker enforces re-verification
 	// only when this field is non-nil, so the roll-out is backward
-	// compatible. See docs/15-security.md.
+	// compatible. See wiki/Operators-Security.md.
 	Signature *BundleSignature `json:"signature,omitempty"`
 }
 
@@ -399,7 +399,7 @@ type ActivationRecord struct {
 	// ParentActivationID links a child activation back to the activation
 	// whose user code triggered it. Empty for root activations (i.e. the
 	// first hop of a call chain). Propagated via the X-CS-Parent-Activation
-	// header injected by the runtime egress shim. See docs/14-observability.md.
+	// header injected by the runtime egress shim. See wiki/Operators-Observability.md.
 	ParentActivationID string `json:"parent_activation_id,omitempty"`
 	// RootActivationID identifies the top of the call tree this activation
 	// belongs to. Roots have RootActivationID == ActivationID; children

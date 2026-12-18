@@ -25,7 +25,7 @@ PRs target `main`.
 
 There is no separate develop branch.
 `main` is always shippable.
-The release workflow tags every push to `main` with a fresh semantic version.
+Merging to `main` does not release anything: a release is made by pushing a version tag (see [How releases ship](#how-releases-ship)).
 
 ## The contribution flow
 
@@ -133,9 +133,9 @@ The project favours a small required-checks surface and reviewer judgement over 
 
 Two adjacent workflows complete the automation picture.
 
-`.github/workflows/static.yml` builds and deploys the docs site (this wiki) when the documentation tree changes.
+`.github/workflows/static.yml` deploys the docs site (`index.html` and the `wiki/` folder) to GitHub Pages on every push to `main`, whatever changed.
 
-`.github/workflows/release.yml` runs on every push to `main` and handles the release dance described below.
+`.github/workflows/release.yml` runs when a version tag is pushed and makes the release described below.
 
 ## Commit message conventions
 
@@ -178,30 +178,22 @@ Hand-edited co-author trailers should follow the same `Co-Authored-By: Name <ema
 
 ## How releases ship
 
-`.github/workflows/release.yml` runs on every push to `main`.
+A release is made on purpose, by pushing a version tag: `git tag -a v1.2.3 -m "Sous v1.2.3" && git push origin v1.2.3`. `.github/workflows/release.yml` runs on tags of the form `vX.Y.Z` and `vX.Y.Z-suffix`; a tag with a suffix, such as `v1.2.3-rc.1`, makes a prerelease.
 
-The workflow resolves the next semantic-version tag.
-It reads the highest existing `vX.Y.Z` tag and increments the patch component.
-It then re-runs the full test suite with that tag in scope.
+The workflow first runs `go test -race ./...`. It then builds, with `hack/release/build.sh`:
 
-Once tests pass, the workflow cross-compiles the `cs` CLI under `cmd/cs-cli` for `{linux, darwin, windows} × {amd64, arm64}`.
-Each of the six artifacts is named `cs-{GOOS}-{GOARCH}` (with `.exe` on windows) and uploaded to a fresh GitHub Release.
-The server binary (`cs-server`) is built from source by the `sous-deploy` workflow into a container image, not shipped as a release artifact.
+- the `cs` CLI for `{linux, darwin, windows} × {amd64, arm64}`, named `cs-{GOOS}-{GOARCH}` (with `.exe` on Windows);
+- the server `cs-server` for `{linux, darwin} × {amd64, arm64}`, named `cs-server-{GOOS}-{GOARCH}`; Windows is left out because the server runs functions in processes of their own on Unix;
+- a CycloneDX SBOM (`.cdx.json`) for each binary, and `SHA256SUMS.txt`.
 
-Release notes are generated automatically from the merged-PR list since the last tag.
-The release title is the version tag.
+Each binary records the version, the commit and the commit's time (`cs version`, `cs-server --version`), and the same commit gives the same bytes. The workflow attests where the binaries were built, builds the server image and pushes it to `ghcr.io/<repository>/cs-server` (a prerelease does not move its `latest` tag), and creates the GitHub Release with the files, the digest of the image, and notes generated from the merged pull requests. `hack/release/build.sh v1.2.3` in a checkout rehearses the build.
 
 The npm wrapper under `npm/cs/` is published in the same workflow when an `NPM_TOKEN` secret is configured.
-The wrapper version is rewritten to match the new tag via `npm version`.
-`npm publish --access public` ships the package to the public registry as `@osvaldoandrade/cs`.
+The wrapper version is rewritten to match the tag via `npm version`, and a prerelease is published under the npm tag `next` instead of `latest`.
 
 The published package is a thin postinstall shim.
 The actual binary is downloaded from the GitHub Release artifacts on `npm install`.
-If `NPM_TOKEN` is not set, the workflow logs a skip message and continues.
-
-Contributors do not cut releases manually.
-Merging to `main` is the release trigger.
-The version bump and tag are deterministic from the previous tag and the merge time.
+If `NPM_TOKEN` is not set, the publish step is skipped.
 
 ## Where the CLI ends up
 
@@ -227,6 +219,6 @@ If a change spans several issues or needs design before implementation, open an 
 Roadmap planning happens through `roadmap/README.md` and the per-epic folders under `roadmap/`.
 See [Contributors: What to Contribute](Contributors-What-to-Contribute) for a tour of entry points and good-first-contribution shapes.
 
-For operational topics — running Sous locally, debugging activations, reproducing CI failures — the relevant deep-dives live in [Get Started](Get-Started), [Testing](Testing), and [Runbooks](Runbooks).
+For operational topics — running Sous locally, debugging activations, reproducing CI failures — the relevant deep-dives live in [Get Started](Developers-Getting-Started), [Parity Harness](Development-Tools-Parity-Harness), and [Runbooks](Operators-Runbooks).
 
 For the layout of the codebase itself, see [Contributors: Project Structure](Contributors-Project-Structure).

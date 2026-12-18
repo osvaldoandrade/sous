@@ -1,8 +1,8 @@
 package control
 
 // End-to-end contract suite for the function lifecycle (E1.01).
-// Locks the HTTP contract documented in docs/04-api-rest.md and the
-// invariants in docs/19-entity-state-machines.md. Persistence is the
+// Locks the HTTP contract documented in wiki/Developers-REST-API.md and the
+// invariants in wiki/Reference-Entity-State-Machines.md. Persistence is the
 // real storage driver, so torn writes of the publish pipeline surface in
 // CI.
 
@@ -36,7 +36,7 @@ import (
 // lifecycleHarness wires a cs-control server against the storage driver
 // and exposes an httptest.Server bound to the lifecycle routes.
 // Tests should use the helper methods (create, draft, publish, ...) so
-// the URL shapes stay aligned with docs/04-api-rest.md.
+// the URL shapes stay aligned with wiki/Developers-REST-API.md.
 type lifecycleHarness struct {
 	t      *testing.T
 	server *httptest.Server
@@ -551,7 +551,7 @@ func TestLifecyclePublishIsResumedWithTheSameDraft(t *testing.T) {
 }
 
 func TestLifecyclePublishedVersionsAreImmutable(t *testing.T) {
-	// docs/19-entity-state-machines.md: versions are immutable. A
+	// wiki/Reference-Entity-State-Machines.md: versions are immutable. A
 	// re-publish of the same draft should produce a *new* version
 	// rather than mutating the previous one.
 	h := newLifecycleHarness(t)
@@ -704,7 +704,7 @@ func TestLifecycleAliasSwapIsAtomic(t *testing.T) {
 }
 
 func TestLifecycleAliasRejectsUnknownVersion(t *testing.T) {
-	// docs/19-entity-state-machines.md: an alias must point at an
+	// wiki/Reference-Entity-State-Machines.md: an alias must point at an
 	// existing version. PUT alias for an unpublished version returns
 	// CS_VALIDATION_FAILED (400) so callers can't pin a phantom.
 	h := newLifecycleHarness(t)

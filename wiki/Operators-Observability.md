@@ -103,7 +103,7 @@ The invoker counts the ticks of schedules it takes from the queue:
 
 - `cs_schedule_ticks_total{outcome}` — counter of ticks by what became of them: `ran` (the function ran and the tick was answered), `retry` (the tick was returned to the queue, for a retry of the function or for its jitter), `failed` (the function failed for good, or the tick could not be used) and `skipped` (the schedule was deleted or disabled, the previous tick was still running under `overlap_policy: skip`, or the version does not let schedules invoke it).
 
-`cs_scheduler_ticks_total` and `cs_scheduler_publish_errors_total` no longer exist, because Sous has no scheduler any more. The control-plane dashboard reads `cs_schedule_ticks_total` instead.
+The metrics of the former scheduler process are gone, because Sous has no scheduler any more; [Migrations](Operators-Migrations#one-server-binary-direct-invocation-and-schedules-on-codeq) names them. The control-plane dashboard reads `cs_schedule_ticks_total` instead.
 
 ### Cadence poller
 

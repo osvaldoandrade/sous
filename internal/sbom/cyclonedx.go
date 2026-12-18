@@ -17,8 +17,8 @@
 //   - any import-map components recorded on the version metadata when
 //     E5.01 ships them (see Input.Imports).
 //
-// See docs/15-security.md "Supply chain artifacts" and
-// docs/04-api-rest.md "Functions" for the public contract.
+// See wiki/Operators-Security.md "Supply chain artifacts" and
+// wiki/Developers-REST-API.md "Functions" for the public contract.
 package sbom
 
 import (
@@ -116,7 +116,7 @@ func Build(in Input) ([]byte, error) {
 
 	// Encode with MarshalIndent so the document is human-inspectable
 	// (compliance reviewers commonly diff SBOMs by eye). The 2-space
-	// indent matches the convention used by ./docs/25-schemas.md
+	// indent matches the convention used by wiki/Reference-Schemas.md
 	// examples; encoding/json walks struct fields in declaration order
 	// so determinism is preserved.
 	out, err := json.MarshalIndent(doc, "", "  ")

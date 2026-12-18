@@ -1,5 +1,5 @@
 // Package audit implements the control-plane audit log stream described
-// in docs/14-observability.md (Audit section) and Roadmap epic E6.03.
+// in wiki/Operators-Observability.md (Audit section) and Roadmap epic E6.03.
 //
 // The package is intentionally narrow: it defines a stable Event
 // envelope, a Sink abstraction with three first-party implementations
@@ -41,7 +41,7 @@ const (
 
 // Event is the canonical audit record for a control-plane mutation.
 //
-// The shape mirrors the docs/14-observability.md "Audit" section. The
+// The shape mirrors the wiki/Operators-Observability.md "Audit" section. The
 // docs are the authoritative contract; this struct is the in-process
 // view of that contract.
 type Event struct {

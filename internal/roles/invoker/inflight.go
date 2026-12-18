@@ -87,7 +87,7 @@ func (t *tenantInflight) acquireAsync(ctx context.Context, tenant string) (relea
 
 // rejectCount returns the number of synchronous acquires that were rejected.
 // Used by tests and exposed for future metrics integration
-// (cs_invoker_inflight_rejected_total per docs/14-observability.md).
+// (cs_invoker_inflight_rejected_total per wiki/Operators-Observability.md).
 func (t *tenantInflight) rejectCount() uint64 {
 	t.mu.Lock()
 	defer t.mu.Unlock()

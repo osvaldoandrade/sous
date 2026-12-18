@@ -3,6 +3,8 @@
 This folder contains the live product roadmap for `code-sous` — a function-execution layer for AI agents. The roadmap is organized into **8 epics across 3 phases (Now / Next / Later)**. Each epic and each task is mirrored as a GitHub issue so progress is tracked publicly.
 
 > Source of truth: the GitHub issues. The Markdown files in this folder are written-once specifications; the issues are where status moves.
+>
+> These specifications refer to files under `docs/`, the documentation as it stood when they were written. That folder was later replaced by the [wiki](../wiki/Home.md); the specifications keep their original wording, and [the folder at that time](https://github.com/osvaldoandrade/sous/tree/a2c4bd46b3cf3f7e2fa49458ca35b5a2a40df476/docs) is still readable in the history.
 
 ## How to read this
 
@@ -66,6 +68,6 @@ This folder contains the live product roadmap for `code-sous` — a function-exe
 
 ## See also
 
-- [`/docs/18-roadmap.md`](../docs/18-roadmap.md) — the original bullet list this roadmap supersedes.
-- [`/docs/02-requirements.md`](../docs/02-requirements.md) — product invariants every task must respect.
-- [`/docs/03-architecture.md`](../docs/03-architecture.md) — system boundaries.
+- [`/docs/18-roadmap.md`](https://github.com/osvaldoandrade/sous/blob/a2c4bd46b3cf3f7e2fa49458ca35b5a2a40df476/docs/18-roadmap.md) — the original bullet list this roadmap supersedes.
+- [`/docs/02-requirements.md`](https://github.com/osvaldoandrade/sous/blob/a2c4bd46b3cf3f7e2fa49458ca35b5a2a40df476/docs/02-requirements.md) — product invariants every task must respect.
+- [`/docs/03-architecture.md`](https://github.com/osvaldoandrade/sous/blob/a2c4bd46b3cf3f7e2fa49458ca35b5a2a40df476/docs/03-architecture.md) — system boundaries.

@@ -4,7 +4,7 @@ This page consolidates the JSON schemas Sous uses for persisted records and on-t
 
 ## 1. Function manifest
 
-The function manifest (`manifest.json` inside the bundle) declares the runtime, entry, handler, limits, and capabilities a function needs at activation time. The control plane validates the manifest at draft upload and again at publish, refusing any value outside the schema. Capability fields are the operative authorisation surface — the runtime enforces them at invoke time. Consumers: [Concepts-Function-Lifecycle](Concepts-Function-Lifecycle), [Runtime-cs-js](Runtime-cs-js), [Security](Security).
+The function manifest (`manifest.json` inside the bundle) declares the runtime, entry, handler, limits, and capabilities a function needs at activation time. The control plane validates the manifest at draft upload and again at publish, refusing any value outside the schema. Capability fields are the operative authorisation surface — the runtime enforces them at invoke time. Consumers: [Functions: lifecycle](Programming-Model-Functions#lifecycle-draft-version-alias), [JavaScript](Creating-Functions-JavaScript), [Security](Operators-Security).
 
 Source: `spec/cs.function.script.v1.json`.
 
@@ -210,7 +210,7 @@ The `result` and `error` fields are mutually exclusive: a `success` status carri
 
 ## 4. Audit event envelope
 
-Audit events are emitted by the control plane on the success path of every mutation and shipped to one or more sinks (stdout JSON, codeQ topic, HMAC-signed webhook). The envelope is the wire shape the sinks marshal — the in-process Go view is `audit.Event` in `internal/audit/event.go`, and the schema below documents the JSON it produces. The contract is append-only: new fields may be added but existing ones are never renamed or removed. The `schema_version` field exists so consumers can fan out on the wire schema independently of the Go struct. Consumers: [ledgerDB-Audit](ledgerDB-Audit), [Security](Security), [Observability](Observability).
+Audit events are emitted by the control plane on the success path of every mutation and shipped to one or more sinks (stdout JSON, codeQ topic, HMAC-signed webhook). The envelope is the wire shape the sinks marshal — the in-process Go view is `audit.Event` in `internal/audit/event.go`, and the schema below documents the JSON it produces. The contract is append-only: new fields may be added but existing ones are never renamed or removed. The `schema_version` field exists so consumers can fan out on the wire schema independently of the Go struct. Consumers: [ledgerDB-Audit](Enabled-Services-ledgerDB-Audit), [Security](Operators-Security), [Observability](Operators-Observability).
 
 Source: `internal/audit/event.go` (no separate JSON file; the schema below is the transcribed contract).
 
@@ -239,11 +239,11 @@ Source: `internal/audit/event.go` (no separate JSON file; the schema below is th
 }
 ```
 
-`action` follows the dotted form `<entity>.<verb>` — for example `function.publish`, `alias.set`, `binding.update`. `resource` is a URN-style identifier such as `fn://tenant/ns/name@v3` or `alias://tenant/ns/name/prod`. `detail` is an open map for additional structured context (`draft_id`, `version`, `alias`); the audit recorder never places secret material or bundle bytes there.
+`action` follows the dotted form `<entity>.<verb>` — for example `function.publish`, `function.alias.set`, `cadence.worker.create`. `resource` is a URN-style identifier such as `fn://tenant/ns/name@v3` or `fn://tenant/ns/name/alias/prod`. `detail` is an open map for additional structured context (`draft_id`, `version`, `alias`); the audit recorder never places secret material or bundle bytes there.
 
 ## 5. WorkerBinding
 
-A `WorkerBinding` ties a Cadence task list to a function. The Cadence poller (the `cadence` role of `cs-server`) reads bindings to learn which domain and task list to long-poll, how to map activity names to function refs, and which codecs to apply on the wire. The Go struct lives at `internal/api/types.go` (`WorkerBinding`); the schema below documents the JSON form. Consumers: [Cadence-Integration](Cadence-Integration), [REST-API](REST-API).
+A `WorkerBinding` ties a Cadence task list to a function. The Cadence poller (the `cadence` role of `cs-server`) reads bindings to learn which domain and task list to long-poll, how to map activity names to function refs, and which codecs to apply on the wire. The Go struct lives at `internal/api/types.go` (`WorkerBinding`); the schema below documents the JSON form. Consumers: [Cadence activities](Event-Sources-Cadence-Activities), [REST-API](Developers-REST-API).
 
 ```json
 {
@@ -307,7 +307,7 @@ A `WorkerBinding` ties a Cadence task list to a function. The Cadence poller (th
 
 `kind` selects which Cadence task surface the binding polls: `activity` (the v0.1 default, also used when omitted) long-polls ActivityTasks and routes them through `activity_map`; `workflow` long-polls DecisionTasks and dispatches them to the workflow executor. Workflow bundles are subject to the determinism linter at publish time and fail with `CS_WORKFLOW_NON_DETERMINISTIC` if they call banned APIs.
 
-The create-time request shape, `CreateWorkerBindingRequest`, omits the server-owned fields (`tenant`, `namespace`, `enabled`) — the path parameters carry tenant and namespace and the server initialises `enabled` to true.
+The create-time request shape, `CreateWorkerBindingRequest`, omits the server-owned fields (`tenant`, `namespace`, `enabled`) — the path parameters carry tenant and namespace and the server initialises `enabled` to true. It has no `kind` either, and a request that carries one is refused as an unknown field, so every binding created through the API is stored with an empty `kind`, an activity binding. The request accepts `input_codec` and `output_codec`, but `createWorkerBinding` does not copy them into the record, which therefore always has them empty (JSON).
 
 ## 6. Schedule
 

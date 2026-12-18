@@ -6,6 +6,10 @@ It runs on top of an external Cadence cluster and inherits Cadence's durability 
 
 The platform's role is to host the workflow handler, dispatch activity invocations through the same envelope every other trigger family uses, and bridge results back to Cadence so the workflow can advance.
 
+Today only the activity half of that role works. The Cadence poller runs activities for any WorkerBinding. It runs a workflow handler only for a binding whose `kind` is `workflow`, and no binding can have that kind: neither `cs cadence worker create` nor the request body of `POST /v1/tenants/{tenant}/namespaces/{namespace}/cadence/workers` has a `kind` field, and the control plane stores every binding as an activity binding. A function published with `"cadence": { "kind": "workflow" }` is checked by the determinism linter, but nothing runs it. Until that changes, a workflow runs in a Cadence worker written with a Cadence client library, and Sous runs its activities; [Tutorial: Building a Workflow](Tutorial-Building-a-Workflow) shows how. The rest of this page describes the model and the executor that the poller runs for a workflow binding.
+
+The poller does not use a Cadence client library either: it speaks a JSON-over-HTTP protocol (`POST /v1/poll-activity-task`, `/v1/poll-decision-task`, and the matching `respond` paths, in `internal/cadence/client.go`) to the address in `cs_cadence_poller.cadence.addr`. Sous does not ship a service that serves these paths; one must sit in front of the Cadence cluster.
+
 The model rests on a clean separation between two roles.
 
 An **activity** is a single function invocation: a unit of work that may succeed, fail, or time out, and that Cadence will retry according to a policy declared on the workflow side.
@@ -50,7 +54,7 @@ The function's manifest enforces its capabilities the same way it does for any o
 
 A **workflow** is a piece of orchestration code that decides which activities to schedule.
 
-Its only output is a list of Cadence decisions: schedule this activity, complete the workflow with this value, fail the workflow with this reason.
+Its only output is a list of Cadence decisions. The executor emits two kinds: schedule this activity, and complete the workflow with this value. It has no decision that fails the workflow.
 
 A workflow does not perform side effects directly.
 
@@ -80,7 +84,7 @@ There is no support yet for the broader Cadence surface:
 
 These are scheduled as follow-up work and tracked in the roadmap.
 
-The MVP scope is narrow on purpose: it covers the activity-orchestration pattern — fan out N activities, await results, decide next step — which is the dominant use case for the platform's first Cadence-integrated tenants.
+The MVP scope is narrow on purpose: it covers the activity-orchestration pattern — schedule an activity, await its result, decide the next step — which is the dominant use case for the platform's first Cadence-integrated tenants. Activities are scheduled one at a time; see [Composition patterns](#composition-patterns).
 
 The executor itself is implemented at `internal/cadence/workflow/executor.go`; the package doc lists the deferred features that the E8.01 follow-up will land.
 
@@ -110,6 +114,8 @@ When the activity eventually completes, Cadence dispatches a new DecisionTask.
 The worker runs the workflow handler from the beginning again.
 
 This time the history contains the activity's completion, so the same `scheduleActivity` call resolves immediately, the handler advances past that point, and execution continues until it either schedules another activity or returns a final value.
+
+The diagram shows that loop as the poller code runs it for a workflow binding; as said above, no such binding can be created yet.
 
 ```mermaid
 sequenceDiagram
@@ -153,7 +159,7 @@ The mechanism is also why **determinism is a hard requirement**.
 
 If the handler takes a different path through its code on the second replay than it did on the first, the matched decisions will not line up, and the workflow's state will diverge from the history.
 
-Cadence detects this as a non-determinism error and fails the workflow.
+The executor detects the plainest case: when the code asks for a different activity type at a position where the history recorded another, `scheduleActivity` throws a nondeterminism error naming both types.
 
 There is no graceful recovery: a non-deterministic workflow is a broken workflow.
 
@@ -190,16 +196,18 @@ The executor binds `cs.cadence.scheduleActivity` as the only platform API and pr
 
 The handler is called with `(input, ctx)`:
 
-- `input` is the payload from `WorkflowExecutionStarted` in the history.
+- `input` is the payload from `WorkflowExecutionStarted` in the history, decoded from JSON. A JSON object is passed as it is, any other JSON value as `{ value }`, and a missing or undecodable payload as `{}`.
 - `ctx` is `{workflow_id, run_id, workflow_type}` — the durable identifiers for the run.
+
+`cs.cadence.scheduleActivity(type, input)` takes the activity type and a value that it sends, as JSON, as the activity's input. It has no third argument. When the history holds the activity's completion it returns the result, decoded from JSON; the result of an activity that Sous ran is `{ statusCode, headers, body }`, with the data in `body`.
 
 Two outcomes are possible.
 
 If the handler returns a value, the executor encodes it as JSON and emits a `CompleteWorkflowExecution` decision.
 
-If the handler suspends on an unresolved `scheduleActivity` (the executor signals suspension internally with an opaque marker), the executor emits one or more `ScheduleActivityTask` decisions and returns.
+If the handler suspends on an unresolved `scheduleActivity`, the executor emits the `ScheduleActivityTask` decision for it, if the history does not already hold one, and returns.
 
-The opaque marker is intentionally invisible to user code — workflow authors should not catch it.
+The executor signals suspension by throwing an opaque marker from `scheduleActivity`. The marker is an exception like any other to user code, so a `try` / `catch` around `scheduleActivity` also catches the suspension; a `catch` block must rethrow every error it does not handle itself, or the workflow carries on past a suspension it should have stopped at.
 
 The MVP guards against truly pending async patterns (timers, network promises): if the handler returns a pending promise that did not arise from `scheduleActivity`, the executor surfaces a clear "use cs.cadence.scheduleActivity" error to the operator.
 
@@ -213,9 +221,9 @@ A workflow handles failure at two layers: the activity layer and the workflow la
 
 At the activity layer, an individual activity can fail.
 
-The workflow author chooses the retry policy when scheduling the activity (in the MVP, the policy is carried on the `scheduleActivity` options block; richer retry-policy support follows in the E8.01 follow-up).
+In Cadence, the retry policy of an activity is chosen by the workflow that schedules it. The executor's `scheduleActivity` sets none: it takes no options, and the `ScheduleActivityTask` decision it emits carries only the activity ID, type and input. Retry-policy support is part of the E8.01 follow-up.
 
-Cadence retries failed activities according to the policy without re-running the workflow handler between attempts.
+Cadence retries failed activities according to the policy, when there is one, without re-running the workflow handler between attempts.
 
 Sous never retries an activity itself: the poller reports a failed invocation to Cadence as a failed activity, and does the same when the invoker refused the invocation for lack of room or could not be reached.
 
@@ -227,11 +235,11 @@ The author can catch it, log it, schedule a compensating activity, or rethrow to
 
 At the workflow layer, the workflow itself can fail.
 
-A workflow that throws an uncaught exception in the handler produces a `RespondDecisionTaskFailed` reply.
+A workflow that throws an uncaught exception in the handler does not fail in Cadence.
 
-Cadence will replay the handler on the next DecisionTask, and if the exception is deterministic (as it should be), the workflow will fail consistently and Cadence will mark the workflow execution as failed.
+The executor returns the exception as an error, and the poller logs it and answers the DecisionTask as completed with no decisions. The poller does the same when the workflow type is not mapped, its version cannot be resolved or read, or its version does not grant the poller's role.
 
-The MVP's executor surfaces these as Go-level errors; production wiring routes them to Cadence as `DecisionTaskFailed` responses.
+The client has no `RespondDecisionTaskFailed` call yet; until it does, nothing tells Cadence that the decision failed.
 
 The model's overall failure handling is straightforward: activities own retry, workflows own composition.
 
@@ -249,15 +257,13 @@ The pattern fits ETL-shaped work where each step depends on the previous step's 
 
 Cadence persists the intermediate result, so a worker crash between A and B does not lose A's work.
 
-**Parallel fan-out.**
+**No parallel fan-out.**
 
-A workflow schedules N activities concurrently and awaits all of them.
+A workflow cannot schedule several activities at once.
 
-In JavaScript this is `Promise.all([scheduleActivity(...), scheduleActivity(...), ...])`.
+`scheduleActivity` is synchronous, and a call for an activity the history has not seen suspends the handler on the spot, so the calls in `Promise.all([scheduleActivity(...), scheduleActivity(...), ...])` schedule only the first activity in that DecisionTask.
 
-The executor records all N `ScheduleActivityTask` decisions in a single DecisionTask, Cadence dispatches them in parallel, and the workflow advances only after all N have either completed or failed.
-
-The pattern fits batch processing where independent items can run side by side.
+The executor emits one `ScheduleActivityTask` decision per DecisionTask, and N independent items take N round trips through Cadence, one after another.
 
 **Conditional branch.**
 
@@ -277,7 +283,7 @@ The saga pattern is how workflows model multi-step transactions that span system
 
 These patterns compose freely.
 
-A real workflow might fan out across a list of items, conditionally branch on the aggregate result, then run a saga to clean up partial state on failure.
+A real workflow might process a list of items one by one, conditionally branch on the aggregate result, then run a saga to clean up partial state on failure.
 
 The executor does not see any of these patterns — it sees a list of `scheduleActivity` calls produced by the handler — but the workflow author can reason about them as familiar control-flow shapes.
 
@@ -289,27 +295,27 @@ The manifest declares the runtime, the entry, the handler, and the limits — th
 
 The workflow's manifest differs from an activity's in three ways:
 
-1. The capability arrays are empty.
+1. The capability arrays should be empty.
 
-A workflow cannot read KV, publish to codeQ, or call HTTP — those side-effect APIs are not bound into the workflow runtime.
+A workflow cannot read KV, publish to codeQ, or call HTTP — those side-effect APIs are not bound into the workflow runtime, whatever the manifest grants.
 
-A non-empty capability array on a workflow manifest is rejected at publish time by the same schema validation that every function goes through.
+The arrays must still be present, as in every manifest, because publish validates every manifest against the same schema; that validation does not look at `cadence.kind`, so a workflow manifest that grants capabilities is accepted, and the grants have no effect.
 
-2. The handler is the workflow function, not an activity handler.
+2. The manifest says it is a workflow.
 
-The control plane distinguishes workflow versions from activity versions by an explicit field on the publish request; the same source bundle is never both.
+The control plane tells a workflow from an activity by the manifest's `cadence.kind`: `"workflow"`, or `"activity"`, which is also what a manifest without the field means. The publish request has no such field.
 
 3. Determinism lint runs.
 
-The determinism linter is gated on the workflow flag and applies the rules described above.
+The determinism linter runs only when `cadence.kind` is `"workflow"`, and applies the rules described above to `function.js` and every `deps/*.js` file.
 
-A bundle that lints clean as an activity can still fail to lint as a workflow.
+A bundle that publishes as an activity can still fail to lint as a workflow.
 
 These constraints make the workflow's contract tight by construction.
 
-A workflow that publishes successfully is a workflow that the platform believes is deterministic and side-effect-free.
+A workflow that publishes successfully is a workflow that passed the linter's patterns.
 
-The runtime then enforces both properties at execution time by simply not exposing the APIs a non-deterministic or side-effecting workflow would need.
+The executor then keeps it side-effect-free at execution time by simply not exposing the APIs a side-effecting workflow would need.
 
 ## Workflow versions and replay
 
@@ -317,17 +323,19 @@ Workflow versions are immutable, like activity versions.
 
 A workflow that was published at version 3 yesterday is exactly the same bytes today, regardless of what version 4 and 5 contain.
 
-This is essential for replay: a workflow that started against version 3 must continue replaying against version 3 for the rest of its life.
+Replay needs more than that: a workflow that started against version 3 must continue replaying against version 3 for the rest of its life.
 
-Cadence stores the workflow's `workflow_type` in the history.
+The poller does not hold it there.
 
-The poller resolves that type back to a Sous function ref using the WorkerBinding's `workflow_map`, and the resolution pins the version that the executor loads.
+Cadence stores the workflow's `workflow_type` in the history, and on every DecisionTask the poller looks that type up in the binding's `activity_map` (there is no separate `workflow_map`) and resolves the reference again.
 
-A WorkerBinding update that retargets the workflow alias only affects new workflow starts; running workflows continue against the bundle they were originally bound to.
+When the reference names an alias, moving the alias moves running workflows too: their next DecisionTask replays the history against the new version.
 
-This is the asymmetric counterpart to alias retargets for activities: activities run their version at scheduling time, workflows pin their version at the start of the execution.
+Activities behave the same way, which is harmless for them, because an activity is a single attempt and the version that runs it is simply the one the alias names at that moment.
 
-The asymmetry exists because activities are single attempts (their version-at-time-of-execution is what runs), while workflows are long-running deterministic programs (their version must remain stable across replays).
+For a workflow, a new version that schedules different activities in a different order breaks the running executions at their next replay.
+
+A workflow binding that names a version number rather than an alias, or a new version started under a new workflow type, avoids this.
 
 ## Where to read next
 

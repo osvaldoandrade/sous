@@ -1,6 +1,6 @@
 # Tutorial: Promote Through Aliases
 
-This tutorial assumes the reader has already worked through [Tutorial: From Local Dev to Publish](Tutorial-Local-Dev-to-Publish) and has v1 of a `reconcile` function published, with the `prod` alias pointing at it. The reader has been asked to ship a v2 of that function safely, with a manual canary period and a clear rollback path. The goal is to build the muscle memory for a promotion loop that is atomic at the routing layer, audit-trailed in ledgerDB, and reversible in a single command.
+This tutorial assumes the reader has already worked through [Tutorial: From Local Dev to Publish](Tutorial-Local-Dev-to-Publish) and has v1 of a `reconcile` function published, with the `prod` alias pointing at it. The reader has been asked to ship a v2 of that function safely, with a manual canary period and a clear rollback path. The goal is to build the muscle memory for a promotion loop that is atomic at the routing layer, recorded in the audit stream, and reversible in a single command.
 
 The page expands on the abbreviated reference at [Managing Functions: Versioning and Aliases](Managing-Functions-Versioning-and-Aliases) and should be read end to end the first time through. By the end the reader will have shipped a v2, exercised it on a `staging` alias, promoted it to `prod`, and rolled it back to v1 while reading the audit stream that records each step.
 
@@ -10,7 +10,7 @@ In a SOUS tenant, every version is immutable. Once `cs fn publish` records versi
 
 What the platform does have is the alias. An alias is a `(tenant, namespace, function, label) → version` pointer, where the label is any string the tenant chooses (`prod`, `staging`, `canary`, `eu-rollout`) and the version is one of the published numbers. Aliases are mutable: a single `cs fn alias set` call rewrites the pointer atomically, and that one write is what "promotion" actually is.
 
-Two consequences follow from this model and they shape everything else in this tutorial. First, promotion and rollback are symmetric operations: pointing `prod` at v2 is the same kind of write as pointing it back at v1, with the same atomicity and the same audit envelope. Second, the version itself is never "promoted" — there is no record on v1 that says "was prod from T0 to T1, then prod from T2 onwards." The promotion history lives in the ledgerDB stream, not on the version, which keeps version metadata small and the audit stream the canonical source of truth.
+Two consequences follow from this model and they shape everything else in this tutorial. First, promotion and rollback are symmetric operations: pointing `prod` at v2 is the same kind of write as pointing it back at v1, with the same atomicity and the same audit envelope. Second, the version itself is never "promoted" — there is no record on v1 that says "was prod from T0 to T1, then prod from T2 onwards." The promotion history lives in the audit stream, not on the version, which keeps version metadata small and the audit stream the canonical source of truth.
 
 ## What the reader will do
 
@@ -21,7 +21,7 @@ Walk through a complete promotion loop:
 3. Exercise `staging` manually with curl while leaving `prod` on v1.
 4. Read the activations from both aliases to confirm the shape of the change.
 5. Promote `staging` to `prod` by repointing the alias.
-6. Read the ledgerDB stream to see the two `AliasUpdated` events.
+6. Read the audit stream to see the two `function.alias.set` events.
 7. Roll back by repointing `prod` back at v1.
 
 The reader can complete the entire sequence in about ten minutes against the local stack from the first tutorial.
@@ -58,7 +58,7 @@ The publish loop is identical to the one used for v1; the platform does not dist
 ./bin/cs fn draft upload --path reconcile reconcile
 ```
 
-The control plane responds with a new draft ID. Because the function bytes changed, the SHA-256 differs from v1. The audit stream records a `DraftUploaded` event with the SHA and size, which becomes useful when reconstructing what was published when.
+The control plane responds with a new draft ID. Because the function bytes changed, the SHA-256 differs from v1. The audit stream records a `function.draft.upload` event with the SHA and size, which becomes useful when reconstructing what was published when.
 
 Publish the draft as v2:
 
@@ -73,7 +73,7 @@ Publish the draft as v2:
   reconcile
 ```
 
-The server assigns the next monotonic version number for `(acme-dev, default, reconcile)`, which is 2. It emits a `FunctionPublished` audit event carrying the version number, the SHA, and a `config_hash` that summarises the immutable limits and role allowlist. After this call the platform has two viable versions of `reconcile` in storage, and exactly one alias (`prod`, pointing at v1) on the routing surface.
+The server assigns the next monotonic version number for `(acme-dev, default, reconcile)`, which is 2. It emits a `function.publish` audit event whose resource names the version (`fn://acme-dev/default/reconcile@v2`) and whose detail carries the SHA, the draft ID and the alias the publish set, if any. After this call the platform has two viable versions of `reconcile` in storage, and exactly one alias (`prod`, pointing at v1) on the routing surface.
 
 A critical observation: nothing about publishing v2 changed the behaviour of any caller. The `prod` alias still points at v1, the gateway still resolves traffic to v1, and the activation stream is still filling with v1 records. Publish is decoupled from rollout by design. The reader can publish freely without worrying about a half-applied change, because there is no concept of "applying" a version until an alias points at it.
 
@@ -85,7 +85,7 @@ The convention this tutorial follows is to canary new versions on a separate ali
 ./bin/cs fn alias set --version 2 reconcile staging
 ```
 
-The control plane writes the alias pointer to CefasDB and emits an `AliasUpdated` audit event. The data block carries `namespace`, `function`, `alias`, and `version` — the same envelope shape that will record the eventual promotion to `prod`, which means a single audit query against the stream returns the full alias history without joining tables.
+The control plane writes the alias pointer to CefasDB and emits a `function.alias.set` audit event. Its resource names the namespace, the function and the alias (`fn://acme-dev/default/reconcile/alias/staging`), and its detail carries the `version` — the same envelope shape that will record the eventual promotion to `prod`, which means a single audit query against the stream returns the full alias history without joining tables.
 
 After this call the routing table for `reconcile` looks like:
 
@@ -142,7 +142,7 @@ curl -H "Authorization: Bearer $(./bin/cs auth token)" \
   http://localhost:8080/v1/tenants/acme-dev/activations/$PROD_ACT
 ```
 
-The activation record includes the version number that handled the request, the duration, the structured log lines the function emitted, and the result body. The reader should see `version: 2` and `version: 1` on the two records respectively, confirming end-to-end that the alias indirection is doing what the documentation claims.
+The activation record includes the version that handled the request (`resolved_version`), the duration, the status and the result body; the structured log lines are read with `cs fn logs --activation <id>`. The reader should see `resolved_version: 2` and `resolved_version: 1` on the two records respectively, confirming end-to-end that the alias indirection is doing what the documentation claims.
 
 This step is the one that catches the most subtle promotion bugs in practice. A function whose response body looks identical on `staging` and `prod` is almost always a sign that the alias write did not land — most commonly because the version flag was wrong on the `alias set` call, occasionally because the reader was looking at a stale activation. Reading the activation before promoting is cheap; reading it after promoting is too late.
 
@@ -156,7 +156,7 @@ With v2 validated on `staging`, the promotion is a single command:
 
 The control plane rewrites the `prod` alias pointer to version 2, atomically with respect to in-flight resolves. Any request that arrives at the gateway after this write resolves to v2; any request that the gateway started resolving before this write completes against v1. There is no inconsistent middle state where some callers see v1 and others see v2 within the resolution of a single request — the alias pointer is a single record, written in one step.
 
-A second `AliasUpdated` event lands in the ledgerDB stream. The data block is identical in shape to the one from step 3, but with `alias: "prod"` and `version: 2`. The two records together — step 3's `staging → 2` and step 6's `prod → 2` — are the full audit trail of this promotion. If the tenant's compliance regime later asks "when did v2 reach production traffic," the answer is the timestamp on the step-6 event.
+A second `function.alias.set` event lands in the audit stream. It is identical in shape to the one from step 3, but its resource ends in `/alias/prod` and its detail is `version: 2`. The two records together — step 3's `staging → 2` and step 6's `prod → 2` — are the full audit trail of this promotion. If the tenant's compliance regime later asks "when did v2 reach production traffic," the answer is the timestamp on the step-6 event.
 
 The routing table is now:
 
@@ -204,7 +204,7 @@ If v2 turns out to be wrong — a regression caught in production, a metric that
 ./bin/cs fn alias set --version 1 reconcile prod
 ```
 
-The control plane rewrites the `prod` alias pointer back to version 1. The traffic shape returns to the pre-promotion state, atomically, in the same way that the forward promotion was atomic. A third `AliasUpdated` audit event records the rollback.
+The control plane rewrites the `prod` alias pointer back to version 1. The traffic shape returns to the pre-promotion state, atomically, in the same way that the forward promotion was atomic. A third `function.alias.set` audit event records the rollback.
 
 Two properties of the platform make this safe in ways that matter under pressure.
 
@@ -229,35 +229,35 @@ sequenceDiagram
   participant CLI as cs CLI
   participant CTRL as control plane
   participant KV as CefasDB
-  participant LDG as ledgerDB stream
+  participant LDG as audit sink
 
   U->>CLI: fn draft upload reconcile
   CLI->>CTRL: PUT draft
   CTRL->>KV: write draft
-  CTRL->>LDG: DraftUploaded
+  CTRL->>LDG: function.draft.upload
   U->>CLI: fn publish reconcile (v2)
   CLI->>CTRL: POST publish
   CTRL->>KV: write bundle and SBOM, then version record
-  CTRL->>LDG: FunctionPublished
+  CTRL->>LDG: function.publish
   U->>CLI: fn alias set staging --version 2
   CLI->>CTRL: PUT alias
   CTRL->>KV: write alias pointer
-  CTRL->>LDG: AliasUpdated (staging → 2)
+  CTRL->>LDG: function.alias.set (staging → 2)
   U->>CLI: fn alias set prod --version 2
   CLI->>CTRL: PUT alias
   CTRL->>KV: write alias pointer
-  CTRL->>LDG: AliasUpdated (prod → 2)
+  CTRL->>LDG: function.alias.set (prod → 2)
   U->>CLI: fn alias set prod --version 1
   CLI->>CTRL: PUT alias
   CTRL->>KV: write alias pointer
-  CTRL->>LDG: AliasUpdated (prod → 1)
+  CTRL->>LDG: function.alias.set (prod → 1)
 ```
 
 ## Common variants of this loop
 
 A few variations on the basic loop are worth naming. None of them require new platform primitives; they all compose on the same alias-set primitive used above.
 
-Some tenants use three labels rather than two: a `next` alias that always points at the latest version regardless of validation state, a `staging` alias that points at the candidate currently under canary, and a `prod` alias that points at the active production version. The promotion path is then `next → staging → prod`, with each transition recorded as a separate `AliasUpdated` event. The audit trail this produces is richer, at the cost of one extra alias write per promotion cycle.
+Some tenants use three labels rather than two: a `next` alias that always points at the latest version regardless of validation state, a `staging` alias that points at the candidate currently under canary, and a `prod` alias that points at the active production version. The promotion path is then `next → staging → prod`, with each transition recorded as a separate `function.alias.set` event. The audit trail this produces is richer, at the cost of one extra alias write per promotion cycle.
 
 Some tenants set both `prod` and a `prod-prev` alias on every promotion, where `prod-prev` becomes the previous version's pointer. Rollback then becomes "swap the two pointers" rather than "remember what version was previously live." The pattern reduces operator cognitive load during an incident, since the rollback target is named rather than discovered. The trade-off is that `prod-prev` consumes a routable label and may be a temptation for callers who should be using `prod`.
 
@@ -265,7 +265,7 @@ Some tenants never use `staging` and instead canary by routing a fraction of `pr
 
 ## What the reader has just internalised
 
-The promotion loop reduces to one primitive (`cs fn alias set`) used three times: once to canary, once to promote, optionally once to roll back. The atomicity comes from a single write per alias change. The audit comes from a single `AliasUpdated` event per write. The safety comes from versions being immutable, so rollback is bit-exact rather than approximate.
+The promotion loop reduces to one primitive (`cs fn alias set`) used three times: once to canary, once to promote, optionally once to roll back. The atomicity comes from a single write per alias change. The audit comes from a single `function.alias.set` event per write. The safety comes from versions being immutable, so rollback is bit-exact rather than approximate.
 
 This shape is the one the rest of the platform builds on. Scheduled invocations target an alias; Cadence WorkerBindings target an alias; codeQ subscriptions target an alias. Promoting any one of those workloads is the same sequence the reader just walked. Once the alias loop is muscle memory the rest of the platform's release surface is essentially the same loop in a different costume.
 
@@ -274,4 +274,4 @@ This shape is the one the rest of the platform builds on. Scheduled invocations 
 - [Tutorial: Building a Workflow](Tutorial-Building-a-Workflow) extends the model to durable, multi-activity orchestration.
 - [Managing Functions: Versioning and Aliases](Managing-Functions-Versioning-and-Aliases) is the reference companion to this tutorial.
 - [Enabled Services: ledgerDB Audit](Enabled-Services-ledgerDB-Audit) covers consumer patterns for the audit stream.
-- [Concepts: Function Lifecycle](Managing-Functions-Versioning-and-Aliases) details the draft-version-alias state machine.
+- [Functions: draft, version, alias](Programming-Model-Functions#lifecycle-draft-version-alias) details the draft-version-alias state machine.

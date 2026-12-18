@@ -245,7 +245,7 @@ Metrics:
 - `cs_schedule_ticks_total{outcome}` counts the ticks an invoker took from the queue, by what became of them. `ran` is a tick whose function ran, `skipped` a tick that was answered without a run, `failed` a tick that failed for good, and `retry` a tick that was returned to the queue to come back later, either for a retry of a failed attempt or for the wait of `jitter_ms`. A tick that went back because storage or codeQ did not answer is not counted.
 - `cs_invocations_total{trigger="schedule"}` and `cs_invocation_duration_ms{trigger="schedule"}` count and time the function runs themselves.
 
-`cs_scheduler_ticks_total` and `cs_scheduler_publish_errors_total` no longer exist. The bundled Grafana dashboard `deploy/observability/control-plane.json` reads `cs_schedule_ticks_total`.
+The metrics of the former scheduler process are gone; [Migrations](Operators-Migrations#one-server-binary-direct-invocation-and-schedules-on-codeq) names them. The bundled Grafana dashboard `deploy/observability/control-plane.json` reads `cs_schedule_ticks_total`.
 
 Structured logs (JSON, one line per event):
 

@@ -156,6 +156,8 @@ func TestDashboardsReadMetricsThatExist(t *testing.T) {
 	m.QueueLag("cs.invoke", time.Second)
 	m.ColdStart("cs-js")
 	m.ScheduleTick("ran")
+	m.FunctionProcess("kept")
+	m.FunctionStopped("memory")
 	m.Middleware("control")(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil))
 	exposed := map[string]bool{}
 	for _, line := range strings.Split(scrape(t, m), "\n") {

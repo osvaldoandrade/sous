@@ -1,8 +1,8 @@
 # Creating Functions: JavaScript
 
-The cs-js runtime is the reference JavaScript execution surface for Sous. It is a [goja](https://github.com/dop251/goja) interpreter embedded in `cs-server` — there is no separate Node binary and no JIT. When an invocation of a `cs-js` function reaches the invoker (the `invoker` role of `cs-server`) — directly from the HTTP gateway, the control plane or the Cadence poller when a caller waits for the answer, or from codeQ when nobody does — the invoker takes the canonical tar from its bundle cache or reads it from CefasDB and, by default, hands it to a function process: a process of its own for that version of the function, which is `cs-server` started again by the invoker. There `Runner.Execute` (`internal/runtime/runner.go`) evaluates the publisher's `function.js` in a fresh goja runtime. With `cs_invoker_pool.isolation.mode: none` the same happens inside the invoker. Every host capability — KV, codeQ, HTTP, secrets, Cadence — is bound into that isolate as a Go-backed function on a single global object named `cs`.
+The cs-js runtime is the reference JavaScript execution surface for Sous. It is a [goja](https://github.com/dop251/goja) interpreter embedded in `cs-server` — there is no separate Node binary and no JIT. When an invocation of a `cs-js` function reaches the invoker (the `invoker` role of `cs-server`) — directly from the HTTP gateway, the control plane or the Cadence poller when a caller waits for the answer, or from codeQ when nobody does — the invoker takes the canonical tar from its bundle cache or reads it from CefasDB and, by default, hands it to a function process: a process of its own for that version of the function, which is `cs-server` started again by the invoker. There `Runner.Execute` (`internal/runtime/runner.go`) evaluates the publisher's `function.js` in a fresh goja runtime. With `cs_invoker_pool.isolation.mode: none` the same happens inside the invoker. Every host capability — KV, codeQ, HTTP, secrets, Cadence — is bound into that goja runtime as a Go-backed function on a single global object named `cs`.
 
-The choice of goja over a Node subprocess is deliberate. A traditional Node-subprocess model carries a per-invocation tax: process spawn, V8 warm-up, module resolution against `node_modules`, IPC framing for every host call. For Sous-sized workloads — short-lived, capability-gated handlers — that tax is a poor trade. goja is a pure-Go ECMAScript implementation that runs inside a Go process: the function's process, which the invoker keeps ready or keeps from an earlier invocation, or the invoker itself. The start of an activation is dominated by source parsing rather than process creation, host calls are Go function dispatch (in a function process, `cs.kv` and `cs.codeq` calls cross a pipe to the invoker), and there is no language-level concurrency that could escape the interpreter. The result is a start-up cost that follows the size of the source, and deterministic timing for workflow handlers (no JIT warm-up to perturb replay).
+The choice of goja over a Node subprocess is deliberate. A traditional Node-subprocess model carries a per-invocation tax: process spawn, JavaScript engine warm-up, module resolution against `node_modules`, IPC framing for every host call. For Sous-sized workloads — short-lived, capability-gated handlers — that tax is a poor trade. goja is a pure-Go ECMAScript implementation that runs inside a Go process: the function's process, which the invoker keeps ready or keeps from an earlier invocation, or the invoker itself. The start of an activation is dominated by source parsing rather than process creation, host calls are Go function dispatch (in a function process, `cs.kv` and `cs.codeq` calls cross a pipe to the invoker), and there is no language-level concurrency that could escape the interpreter. The result is a start-up cost that follows the size of the source, and deterministic timing for workflow handlers (no JIT warm-up to perturb replay).
 
 Isolation is enforced at the interpreter boundary and, by default, also by the process: a function process runs one version of one function of one tenant, is held to the function's memory, and when it ends only its invocation fails. goja has no syscall surface: there is no `fs`, no `child_process`, no native module loader, and no networking primitive that the runtime did not explicitly install. Every privileged operation — reading KV, publishing to codeQ, opening an outbound HTTP request, reading a secret — flows through a Go host hook bound to a property on `cs`, and every host hook consults the manifest's `capabilities` block before reaching the underlying provider. A denial surfaces as a thrown JavaScript error that propagates back to the runner as `InvocationResult.error` with `CS_RUNTIME_CAPABILITY_DENIED` (or `CS_EGRESS_DENIED` for the tenant-level egress matcher). The privilege boundary is therefore declared in source control (the manifest) and enforced at execution time by the same code that runs in the cluster and in the `cs fn test` local runner.
 
@@ -70,7 +70,7 @@ The shape of `event` depends on the trigger:
 - **API invocation** (`trigger.type === "api"`): `event` is the `event` field of the request body sent to the control plane's `:invoke` endpoint, in sync or async mode.
 - **Schedule trigger** (`trigger.type === "schedule"`): `event` is the `payload` field configured on the `ScheduleRecord`, unchanged on every tick. The schedule and the tick are named in `ctx.trigger.source` (see [Schedule](Event-Sources-Schedule)).
 - **Subscription** (`trigger.type === "subscription"`): `event` is the message taken from the topic, decoded from JSON; a message that is not JSON arrives as a string. See [codeQ Topics](Event-Sources-codeQ-Topics).
-- **Cadence activity** (`trigger.type === "cadence"`): `event` is the decoded Activity input. The decoder is selected by the `WorkerBinding.InputCodec` — `json` is the default and matches the v0.1 behaviour. Workflow handlers (E8.01) receive a different shape; see [Cadence Workflows](Event-Sources-Cadence-Workflows).
+- **Cadence activity** (`trigger.type === "cadence"`): `event` is an object the Cadence poller builds (`internal/roles/poller`): `{ type: "cadence.activity", cadence: { domain, tasklist, workflowId, runId, activityId, activityType, attempt }, input: { raw_base64, codec, content_type } }`. The activity input is not decoded: `input.raw_base64` holds the bytes Cadence delivered, base64-encoded, and `codec` is `json` (the control plane does not yet store a codec given when a worker binding is created). goja has no `atob`, so a handler that needs the input decodes the base64 itself. Workflow handlers (E8.01) receive a different shape; see [Cadence Workflows](Event-Sources-Cadence-Workflows).
 
 The runner enforces no schema on `event` beyond "must be JSON-serialisable". Validation is the function author's responsibility; the determinism linter does not look at `event`.
 
@@ -106,11 +106,11 @@ These fields are stable: the invoker will add new fields over time, but the v0.1
 
 `activation_id` is the identifier of this run, set by whatever built the `InvocationRequest`. The HTTP gateway and the control plane's `:invoke` endpoint generate a new one per request, except that a gateway request with an `Idempotency-Key` gets an id derived from the key and the request, so a repeated request names the same activation. For a tick of a schedule, a message of a subscription and a Cadence activity the id is derived from the tick, the message or the task token, so the same work delivered again continues the same activation instead of starting a second one. Queued work that is retried is the exception to "one id per piece of work": every attempt is an activation of its own, the later ones with ids derived from the first and listed as its children (see [Retries and dead letters](Managing-Functions-Retries)). The id identifies the stored activation record. Logs emitted through `cs.log.*` are tagged with this id; the `/activations/{id}` endpoint dereferences it. Authors who want their handler logs to correlate with an external trace ID can include the activation id in their downstream calls via a header.
 
-`deadline_ms` is a Unix-millisecond timestamp: the moment the invocation was accepted plus the timeout of the function version. When a caller waits (HTTP, a synchronous API call, a Cadence activity), the gateway, the control plane or the Cadence poller sets it when it takes the call, so time spent waiting in line for the function's `maxConcurrency` counts against it. For queued work (an async API call, a tick, a subscription message) the invoker sets it when the function starts, so the function gets its whole timeout however long the message waited. A handler that wants to budget its own work can compute `remaining = ctx.deadline_ms - Date.now()` and bail out when `remaining` falls below a safety margin. (Note: `Date.now()` is forbidden in workflow handlers — use `cs.workflow.now()` there.)
+`deadline_ms` is a Unix-millisecond timestamp: the moment the invocation was accepted plus the timeout of the function version. When a caller waits (HTTP, a synchronous API call, a Cadence activity), the gateway, the control plane or the Cadence poller sets it when it takes the call, so time spent waiting in line for the function's `maxConcurrency` counts against it. For queued work (an async API call, a tick, a subscription message) the invoker sets it when the function starts, so the function gets its whole timeout however long the message waited. A handler that wants to budget its own work can compute `remaining = ctx.deadline_ms - Date.now()` and bail out when `remaining` falls below a safety margin. (Note: `Date.now()` is forbidden in workflow handlers, and there is no deterministic clock helper for them yet; see [Determinism for workflow handlers](#determinism-for-workflow-handlers).)
 
 `principal.sub` is the subject the function is invoked as: the caller's subject for an HTTP or API invocation, `sp:cs-scheduler` for a tick of a schedule, `subscription:<binding>` for a message of a subscription, and `sp:cs-cadence-poller` for a Cadence trigger. `principal.roles` is the list of roles attached to that subject; for HTTP and API invocations it is the scopes and roles of the caller's verified Tikti access token (see [Tikti IAM](Enabled-Services-Tikti-IAM)), for the other triggers it is a fixed set (`role:worker` and `sp:cs-scheduler` for schedules, `role:subscription` for subscriptions, `role:cadence` and `sp:cs-cadence-poller` for Cadence). The function's `VersionAuthz` configuration already gates which roles can invoke through which trigger; the values exposed to user code are informational and let a handler do finer-grained checks (e.g., "only role:admin can pass `force: true`").
 
-`ref` carries the alias the gateway resolved (when invoked through `/v1/web/.../<alias>`) and the concrete version the alias pointed at. Functions that want to log "this is version 17 running under alias prod" can include both. `function` and `namespace` are the canonical identifiers; `tenant` is the resolved tenant id (always of the form `t_<lowercase-id>`).
+`ref` carries the alias the gateway resolved (when invoked through `/v1/web/.../<alias>`) and the concrete version the alias pointed at. Functions that want to log "this is version 17 running under alias prod" can include both. `function` and `namespace` are the canonical identifiers; `tenant` is the resolved tenant id, either a lowercase name such as `acme-dev` or of the form `t_<lowercase-id>` (`tenantPattern` in `internal/api/types.go`); under `cs fn test` it is `local`.
 
 `trigger.type` is one of `"http"`, `"api"`, `"schedule"`, `"subscription"`, or `"cadence"`. The values are stable and authors should pattern-match on them rather than infer from the shape of `event`. A defensive handler that wants to refuse non-HTTP invocations starts with `if (ctx.trigger.type !== "http") return { statusCode: 405 }`.
 
@@ -126,7 +126,7 @@ These fields are stable: the invoker will add new fields over time, but the v0.1
 
 Queued work (an async API call, a tick of a schedule, a message of a subscription) also carries `attempt`, the number of the attempt starting at 1, and from the second attempt on `retry_of`, the activation id of the first attempt. A handler can use `ctx.trigger.source.attempt` to tell a first run from a retry. The retry policy itself is not passed to the function.
 
-Layered on top of the data fields, the runner binds a single global `cs` object whose properties are capability namespaces. Each namespace is created unconditionally — the property exists even when the manifest grants no operations — and each method on the namespace performs its own permission check before reaching the underlying provider. The five namespaces below are exhaustively those installed by `bindLog`, `bindKV`, `bindCodeQ`, `bindHTTP`, `bindCadence`, and `bindEnv` in `internal/runtime/runner.go`.
+Layered on top of the data fields, the runner binds a single global `cs` object whose properties are capability namespaces. Each namespace is created unconditionally — the property exists even when the manifest grants no operations — and each method on the namespace performs its own permission check before reaching the underlying provider. The six namespaces below are exhaustively those installed by `bindLog`, `bindKV`, `bindCodeQ`, `bindHTTP`, `bindCadence`, and `bindEnv` in `internal/runtime/runner.go`.
 
 The composition lives in `runJS` (`runner.go`): a fresh `csObj := rt.NewObject()`, then `bindLog(rt, csObj, logs)`, `bindKV(ctx, rt, csObj, manifest.Capabilities.KV)`, `bindCodeQ(ctx, rt, csObj, manifest.Capabilities.CodeQ)`, `bindHTTP(ctx, rt, csObj, manifest.Capabilities.HTTP)`, `bindCadence(rt, csObj, request)`, `bindEnv(ctx, rt, csObj)`, and finally `rt.Set("cs", csObj)`. Every binding consults the manifest before reaching for a provider, and every binding is per-activation: the closures captured by each `cs.*` method are fresh on each `Execute` call, so a misbehaving handler cannot mutate the capability surface seen by a sibling activation. The cost is a handful of pointer assignments per call, which the cold-start phase absorbs without measurable impact.
 
@@ -191,11 +191,11 @@ const resp = await cs.http.fetch("https://api.example.com/v1/charge", {
 });
 ```
 
-The shape returned is `{ status, headers, body, isBase64Encoded: true }` — the body is always base64-encoded so binary responses round-trip unmolested. Three guards run on every call, in order: (1) the tenant-level egress matcher (when one has been stamped onto the context by `WithEgressMatcher`) rejects any host the operator has not allow-listed for the tenant, surfacing `CS_EGRESS_DENIED`; (2) the manifest's `http.allowHosts` list rejects any host the publisher did not declare, surfacing `CS_RUNTIME_CAPABILITY_DENIED`; (3) the private-IP block (`isPrivateIP` in `runner.go`) rejects RFC 1918 addresses, link-local addresses, and loopback so a leaked SSRF cannot reach in-cluster services. The private-IP guard is on by default and can be disabled by the runner's owning binary for unit tests that target a loopback `httptest.Server`. The request timeout is the minimum of `http.timeoutMs` from the manifest and the optional `timeoutMs` option on the call. Operators tune the egress matcher through `EgressPolicy` documents — see [Operators Security](Operators-Security).
+The shape returned is `{ status, headers, body, isBase64Encoded: true }` — the body is always base64-encoded so binary responses round-trip unmolested. Three guards run on every call, in order: (1) the tenant-level egress matcher (when one has been stamped onto the context by `WithEgressMatcher`) rejects any host the operator has not allow-listed for the tenant, surfacing `CS_EGRESS_DENIED`; (2) the manifest's `http.allowHosts` list rejects any host the publisher did not declare, surfacing `CS_RUNTIME_CAPABILITY_DENIED`; (3) the private-IP block (`isPrivateIP` in `runner.go`) rejects RFC 1918 addresses, link-local addresses, and loopback so a leaked SSRF cannot reach in-cluster services. The private-IP guard is on by default, also under `cs fn test`, and only Go code that builds a runner can disable it, for unit tests that target a loopback `httptest.Server`. The request timeout is the minimum of `http.timeoutMs` from the manifest and the optional `timeoutMs` option on the call. Operators tune the egress matcher through `EgressPolicy` documents — see [Operators Security](Operators-Security).
 
 The supported options on the second argument are `method` (defaults to `"GET"`), `headers` (string map), `body` (string), and `timeoutMs` (clamped to the manifest cap). `body` must be a string in v0.1 — passing an object yields the JS string `"[object Object]"`, which is almost certainly not what the author intended. Handlers that want to send JSON should `JSON.stringify` themselves and set `content-type: application/json` explicitly. Multi-part uploads, streaming bodies, and HTTP/2 server-push are out of scope; the underlying transport is the standard Go `*http.Client` with a 5-second client-wide timeout that the invoker overrides with a per-request context deadline derived from the manifest.
 
-Response decoding is always base64. The runner does this because the byte stream is otherwise lost when goja converts a Go `[]byte` to a JS string — non-UTF-8 bytes mojibake silently. Handlers that know the response is text should `atob(resp.body)`; handlers expecting binary can pass the base64 string directly into a downstream KV write or codeQ publish without ever materialising the bytes as a string. Response headers are lower-cased and joined with commas (`Set-Cookie: a; ...` from a server that sends two headers becomes a single comma-joined string in `headers["set-cookie"]`) — this matches the conventional Go `http.Header.Get` behaviour and is the shape the gateway's response synthesiser expects.
+Response decoding is always base64. The runner does this because the byte stream is otherwise lost when goja converts a Go `[]byte` to a JS string — non-UTF-8 bytes mojibake silently. goja has no built-in base64 decoder — `atob`, `Buffer` and `TextDecoder` are all undefined — so a handler that needs the response as text decodes the base64 with code of its own (a small decoder in `function.js` or in a frozen dependency); handlers expecting binary can pass the base64 string directly into a downstream KV write or codeQ publish without ever materialising the bytes as a string. Response headers are lower-cased and joined with commas (`Set-Cookie: a; ...` from a server that sends two headers becomes a single comma-joined string in `headers["set-cookie"]`) — this matches the conventional Go `http.Header.Get` behaviour and is the shape the gateway's response synthesiser expects.
 
 The runner injects an `X-CS-Parent-Activation` header on every outbound request through `observability.InjectParentHeader` so a downstream cs function (reached through the HTTP gateway) can link its activation back to the parent. The injection is automatic; user code does not need to (and should not) set the header manually. Authors who want to suppress the header — for outbound calls to third-party APIs that reject unknown headers — can override it by setting `headers["x-cs-parent-activation"]` to the empty string, but the recommended path is to leave it alone.
 
@@ -222,18 +222,18 @@ NAME=provider/path#json-field:key -> extracts a JSON field from the resolved val
 
 The `#json-field:` suffix is useful when a single secret object holds multiple values (e.g., Vault's `kv/payments/stripe` returns `{ api_key, webhook_secret }`). The handler then reads `cs.env.get("API_KEY")` and gets just the `api_key` field rather than the entire JSON blob.
 
-Authors should not log secret material. The runner does not sanitize log output, and a `cs.log.info({ key: cs.env.get("STRIPE_KEY") })` will write the secret into the activation log buffer, which is persisted to CefasDB. Operators with the right capabilities could then read it. The convention is to never pass `cs.env.get(...)` to `cs.log.*`; if a handler needs to confirm a secret is configured, it should log its presence (`cs.log.info({ stripeConfigured: cs.env.get("STRIPE_KEY") !== null })`) rather than its value.
+Authors should not log secret material. The runner replaces every value of the version's secrets by `[redacted]` in log lines and error messages before they are recorded (see [cs.log](#cslog)), but only the values as they are: a secret of fewer than four characters, or one the handler encoded, sliced or hashed before logging it, reaches the activation log buffer, which is persisted to CefasDB, where operators with the right capabilities could read it. The convention is to never pass `cs.env.get(...)` to `cs.log.*`; if a handler needs to confirm a secret is configured, it should log its presence (`cs.log.info({ stripeConfigured: cs.env.get("STRIPE_KEY") !== null })`) rather than its value.
 
 ### cs.cadence
 
 Cadence-aware affordances. Two methods are bound on the activity-side runtime, both with strict trigger gating.
 
 ```js
-cs.cadence.heartbeat();                                        // activity only
-await cs.cadence.scheduleActivity(type, args, opts);           // workflow only
+cs.cadence.heartbeat();                                   // activity only
+const result = cs.cadence.scheduleActivity(type, input);  // workflow only
 ```
 
-`heartbeat` is a no-op outside the Cadence trigger and panics with `CS_RUNTIME_CAPABILITY_DENIED` for HTTP or schedule activations. `scheduleActivity` always panics in an activation that the invoker runs: it is a *workflow-only* API whose real implementation lives in the workflow executor's own goja runtime under `internal/cadence/workflow/executor.go`. The denial in the activity-side binding (`bindCadence` in `runner.go`) exists so an author who writes `cs.cadence.scheduleActivity(...)` in an activity handler gets a clear "this is the wrong runtime" message instead of an `undefined is not a function` TypeError. See [Cadence Workflows](Event-Sources-Cadence-Workflows) for the workflow handler shape and the available `cs.workflow.*` surface.
+`heartbeat` is a no-op under the Cadence trigger and panics with `CS_RUNTIME_CAPABILITY_DENIED` for any other trigger (HTTP, API, schedule, subscription). `scheduleActivity` always panics in an activation that the invoker runs: it is a *workflow-only* API whose real implementation lives in the workflow executor's own goja runtime under `internal/cadence/workflow/executor.go`. The denial in the activity-side binding (`bindCadence` in `runner.go`) exists so an author who writes `cs.cadence.scheduleActivity(...)` in an activity handler gets a clear "this is the wrong runtime" message instead of an `undefined is not a function` TypeError. In the workflow executor it is the only host call there is: there is no `cs.workflow` object. See [Cadence Workflows](Event-Sources-Cadence-Workflows) for the workflow handler shape.
 
 The heartbeat surface in v0.1 is a stub — it accepts the call and returns `undefined`, but the actual Cadence `RecordActivityTaskHeartbeat` round-trip is performed by the Cadence poller on a fixed timer for the duration of the activity. Authors should call `cs.cadence.heartbeat()` at progress milestones for forward compatibility (a future runner will plumb the call through to the poller), but the v0.1 contract is that the poller is responsible for keeping the task alive. A long-running activity that exceeds `scheduleToCloseTimeoutSeconds` will be aborted by Cadence regardless of how often it calls `heartbeat`; authors who need finer-grained progress reporting should split the activity into smaller activities.
 
@@ -251,7 +251,7 @@ Capabilities are declared in the function manifest at publish time and bound to 
 }
 ```
 
-The control plane validates this block at publish time, rejects unknown ops, and persists it as part of the `VersionRecord`. At runtime the invoker re-parses the manifest and threads it into `Runner.Execute`, which validates the structural shape a second time (defense in depth: a corrupted stored bundle cannot widen the privilege surface) before binding the per-call host hooks. The double-validate is intentional and is documented in [Concepts Capabilities and Isolation](Concepts-Capabilities-and-Isolation).
+The control plane validates this block at publish time, rejects unknown ops, and persists it as part of the `VersionRecord`. At runtime the invoker re-parses the manifest and threads it into `Runner.Execute`, which validates the structural shape a second time (defense in depth: a corrupted stored bundle cannot widen the privilege surface) before binding the per-call host hooks. The double-validate is intentional and is documented in [Concepts Capabilities and Isolation](Programming-Model-Functions#two-privilege-layers-roles-and-capabilities).
 
 The semantics are default-deny. A capability namespace that is absent from the manifest binds the host hook with an empty allow-list, so the very first call from user code panics. The five denial codes are:
 
@@ -303,7 +303,7 @@ Concurrency is enforced *outside* the runner. `Runner.Execute` is fully re-entra
 
 ## What is blocked
 
-The goja interpreter does not ship the host-platform surface that a Node author would expect. The omissions are not bugs — they are the entire point of running inside an isolate.
+The goja interpreter does not ship the host-platform surface that a Node author would expect. The omissions are not bugs — they are the point of running in an interpreter that reaches the host only through the hooks the runtime installs.
 
 Filesystem access is absent. There is no `require("fs")`, no `import("node:fs")`, no `Bun.file`, no synchronous `readFileSync`. The bundle's bytes are visible to the runtime through the frozen import map, but they are not visible to user code as a filesystem.
 
@@ -317,13 +317,13 @@ The networking surface is exactly `cs.http.fetch`. The global `fetch` is not bou
 
 `Promise` and `async`/`await` *are* supported — goja implements the ES2017 surface and the runner's `awaitValue` helper drives the microtask queue to completion before reading the resolved value. The constraint is that every Promise must resolve synchronously *with respect to the host*: a Promise that depends on a `setTimeout` callback to settle will hang because there is no event loop to deliver the callback, and the runner will report `"pending promise is not supported"`. Promises returned from host calls (`cs.http.fetch`, `cs.kv.*`, `cs.codeq.publish`) are driven by Go and settle correctly.
 
-The `globalThis` surface is minimal: the ECMAScript built-ins (`Object`, `Array`, `Map`, `Set`, `Date`, `Math`, `JSON`, `Error`, `Promise`, `RegExp`, `Symbol`, `Proxy`, `Reflect`, `BigInt`, the typed-array constructors), `console` (mapped to `cs.log` via the runtime wiring, see notes in `runner.go`), and the `cs` host object. Anything else is a reference error.
+The `globalThis` surface is minimal: the ECMAScript built-ins (`Object`, `Array`, `Map`, `Set`, `Date`, `Math`, `JSON`, `Error`, `Promise`, `RegExp`, `Symbol`, `Proxy`, `Reflect`, `BigInt`, the typed-array constructors) and the `cs` host object. There is no `console`: log through `cs.log`. Anything else is a reference error.
 
 `Date` is supported but yields the host's wall clock — which is fine in an HTTP, schedule, or Cadence-activity trigger, and forbidden in a workflow handler. `Math.random` is supported but is *not* a CSPRNG; functions that need cryptographic randomness in an activity-side handler should call out to a `cs.http.fetch`-mediated downstream that owns the entropy source, or read a seeded value from `cs.env.get`. Workflows must not call `Math.random` at all — the linter rejects it at publish time.
 
 `crypto.subtle` is *not* bound. The Go-side `crypto/*` packages are not exposed to goja, and goja does not implement the WebCrypto API. Authors who need HMAC or AEAD for an outbound API signature should pre-compute the signature in a previous step (e.g., a Cadence activity whose only job is to mint a signature) and pass the result through `cs.env.get`, or use a downstream API that accepts a bearer token instead of a signed envelope.
 
-`TextEncoder` and `TextDecoder` are bound by goja's built-ins and work for UTF-8. `URL` and `URLSearchParams` are also bound. `Blob`, `File`, `FormData`, and `Response`/`Request`/`Headers` (the Fetch API DOM types) are *not* bound — `cs.http.fetch` returns a plain object rather than a `Response`, intentionally, so handlers do not develop a dependency on a browser-shaped surface that the runtime would have to keep emulating across goja versions.
+The Web and Node helpers are not bound either: `TextEncoder`, `TextDecoder`, `URL`, `URLSearchParams`, `atob`, `btoa`, `Buffer`, `queueMicrotask`, `Blob`, `File`, `FormData`, and `Response`/`Request`/`Headers` (the Fetch API DOM types) are all undefined. A handler that needs base64 or UTF-8 byte handling brings its own code for it. `cs.http.fetch` returns a plain object rather than a `Response`, intentionally, so handlers do not develop a dependency on a browser-shaped surface that the runtime would have to keep emulating across goja versions.
 
 ## ES module support
 
@@ -339,9 +339,9 @@ import x, { a } from "spec";
 import "spec";
 ```
 
-At publish time, the control plane walks the `imports` block in the manifest, fetches or copies each entry's bytes, computes (or verifies) the SubResource Integrity digest, writes the bytes under `deps/<safe-name>` in the canonical tar, and emits an `import-map.json` at the bundle root that maps each specifier to its frozen path and digest. The schema for the frozen map is `cs.importmap.v1`; the bundle is signed (E5.02) so any subsequent tampering invalidates the publish.
+At publish time, the control plane walks the `imports` block in the manifest, fetches or copies each entry's bytes, computes (or verifies) the SubResource Integrity digest, writes the bytes under `deps/<safe-name>` in the canonical tar, and emits an `import-map.json` at the bundle root that maps each specifier to its frozen path and digest. The schema for the frozen map is `cs.importmap.v1`; the SHA-256 of the frozen bundle is what a publish signature (E5.02) covers, when the installation requires one, so tampering after the signature was made fails its check.
 
-At invoke time, `rewriteImportStatements` (in `imports.go`) rewrites the source into `const ... = __cs_require("spec")` form before evaluation, and `bindImports` installs `__cs_require` as a goja-bound host helper. The helper looks the specifier up in the frozen import map, verifies the SRI digest against the bytes in the bundle (defense in depth even though the bundle is signed), evaluates the dep module in the same goja runtime, and caches the resulting `exports` object. A specifier that is not declared in `manifest.imports` raises `CS_IMPORT_NOT_FOUND` (HTTP 422); a digest mismatch surfaces the same code with an integrity-failed message.
+At invoke time, `rewriteImportStatements` (in `imports.go`) rewrites the source into `const ... = __cs_require("spec")` form before evaluation, and `bindImports` installs `__cs_require` as a goja-bound host helper. The helper looks the specifier up in the frozen import map, verifies the SRI digest against the bytes in the bundle (defense in depth, whether or not the bundle was signed), evaluates the dep module in the same goja runtime, and caches the resulting `exports` object. A specifier that is not declared in `manifest.imports` raises `CS_IMPORT_NOT_FOUND` (HTTP 422); a digest mismatch surfaces the same code with an integrity-failed message.
 
 There are three hard rules. First, there is no build step — the publisher uploads UTF-8 source plus the manifest and the control plane is the only thing that touches the network on the publisher's behalf. Second, there is no network egress at invoke time; specifiers resolve against the frozen bundle or they fail. Third, the 16 MiB bundle cap covers the *frozen* bundle, including the `deps/` subtree and `import-map.json` (see [Capacity and Limits](Operators-Capacity-and-Limits)). For the full publish flow and the curated-mirror configuration, see [Managing Functions Packages](Managing-Functions-Packages).
 
@@ -366,9 +366,9 @@ The `imports` manifest block has its own validation rules (`internal/api/types.g
 
 ## Cold-start
 
-Starting a cs-js activation has three phases: getting the bundle, parsing, and evaluation. The invoker keeps the bundles it has read in a cache keyed by their SHA-256 digest, bounded by `cs_invoker_pool.cache.bundles_max` and `cs_invoker_pool.cache.bytes_max`. A bundle that is not in the cache is read from CefasDB and checked against its digest before it is used; the digest names the content, so a cached bundle never goes stale. The second phase is `bundle.ExtractTar` plus the `transformESModule` / `rewriteImportStatements` text passes; goja's parser is the dominant cost on a fresh isolate. The third phase is `rt.RunString(compiled)` which evaluates the top-level of `function.js` and any dep modules pulled in by `__cs_require`.
+Starting a cs-js activation has three phases: getting the bundle, parsing, and evaluation. The invoker keeps the bundles it has read in a cache keyed by their SHA-256 digest, bounded by `cs_invoker_pool.cache.bundles_max` and `cs_invoker_pool.cache.bytes_max`. A bundle that is not in the cache is read from CefasDB and checked against its digest before it is used; the digest names the content, so a cached bundle never goes stale. The second phase is `bundle.ExtractTar` plus the `transformESModule` / `rewriteImportStatements` text passes; goja's parser is the dominant cost on a fresh goja runtime. The third phase is `rt.RunString(compiled)` which evaluates the top-level of `function.js` and any dep modules pulled in by `__cs_require`.
 
-Only the first phase is saved on later activations: each one still gets a fresh goja runtime. The rationale is correctness — a long-lived isolate would accumulate global state across tenants and across versions, and the workflow determinism story requires that replays start from a clean slate. For handlers where the cost of parsing matters, the recommended pattern is to keep the module body small (push initialisation into a memoized helper) and to keep deps lean.
+Only the first phase is saved on later activations: each one still gets a fresh goja runtime. The rationale is correctness — a long-lived goja runtime would accumulate global state across tenants and across versions, and the workflow determinism story requires that replays start from a clean slate. For handlers where the cost of parsing matters, the recommended pattern is to keep the module body small (push initialisation into a memoized helper) and to keep deps lean.
 
 Concretely, the construction `rt := goja.New()` allocates a fresh runtime per call (in `runJS`). Each capability binding (`bindLog`, `bindKV`, `bindCodeQ`, `bindHTTP`, `bindCadence`, `bindEnv`) installs a small closure on the freshly minted `cs` object. The closures themselves are cheap; the dominant cost is the goja parse of the compiled source, which grows with the size of the bundle. Operators who need to budget the start-up cost should measure against the actual bundle, not against a synthetic micro-benchmark.
 
@@ -384,39 +384,39 @@ A cs function whose manifest declares `cadence.kind == "workflow"` is a Cadence 
 
 The control plane runs a publish-time static linter (`internal/cadence/determinism/scan.go`) against the JS source of any workflow bundle and rejects the publish with `CS_WORKFLOW_NON_DETERMINISTIC` on any violation. The banned-API table in v0.1 covers:
 
-- `Date.now`, `Date()` (the no-arg constructor), `Math.random`, `crypto.randomUUID` — wall-clock and entropy reads.
-- `setTimeout`, `setInterval`, `setImmediate`, `queueMicrotask` — async timers (these are unbound in cs-js anyway, but the linter flags the reference so the author sees the error at publish time rather than at first replay).
-- bare `fetch(` — the global, which is unbound; `cs.http.fetch` is the mediated alternative and is allowed in activities but *not* in workflows (workflows must schedule activities for I/O, not perform it directly).
+- `Date.now`, `new Date()` (the no-arg constructor), `performance.now`, `Math.random`, `crypto.getRandomValues` — clock and entropy reads. `crypto.randomUUID` is not in the table.
+- `setTimeout`, `setInterval`, `setImmediate` — async timers (these are unbound in cs-js anyway, but the linter flags the reference so the author sees the error at publish time rather than at first replay). `queueMicrotask` is not in the table.
+- bare `fetch(` — the global, which is unbound. The workflow executor binds no `cs.http` at all: workflows must schedule activities for I/O, not perform it directly.
 
-Authors who need wall-clock time inside a workflow read it through the workflow runtime's `cs.workflow.now()` helper, which returns the deterministic decision-task time. Authors who need randomness use `cs.workflow.sideEffect(() => ...)` to capture the value into history once.
+The workflow executor (`internal/cadence/workflow`) offers one host call, `cs.cadence.scheduleActivity(type, input)`. There is no `cs.workflow` object: the `cs.workflow.now()` and `cs.workflow.sideEffect` helpers that the linter's messages name are not implemented. A workflow that needs the time or a random value takes it from its input, or has an activity produce it and uses the activity's result, which history records.
 
 A single line can opt out of a violation by suffixing it with `// cs-determinism-allow` — operator review at code-review time is the override gate. The scan implementation, the full table, and the override semantics are documented in [Determinism Linter](Development-Tools-Determinism-Linter).
 
 The full v0.1 banned-API table is:
 
-| Pattern                  | Why it is banned                                                  | Replacement                                     |
-| ------------------------ | ----------------------------------------------------------------- | ----------------------------------------------- |
-| `Date.now`               | Reads the host wall clock.                                        | `cs.workflow.now()`                             |
-| `new Date()`             | Same; no-arg constructor reads the wall clock.                    | `cs.workflow.now()`                             |
-| `Math.random`            | Host entropy source.                                              | `cs.workflow.sideEffect(() => Math.random())`   |
-| `crypto.getRandomValues` | Same.                                                             | `cs.workflow.sideEffect(...)`                   |
-| `setTimeout`             | Schedules real-time callbacks.                                    | `cs.workflow.sleep(durationMs)`                 |
-| `setInterval`            | Same; recurrence must model through the workflow loop.            | recurrence via the workflow loop                |
-| `setImmediate`           | Yields to host event loop.                                        | workflows are synchronous between awaits        |
-| `performance.now`        | Reads the monotonic clock.                                        | `cs.workflow.now()`                             |
-| `fetch(`                 | Unmediated network IO bypasses replay.                            | schedule an Activity that performs the fetch    |
+| Pattern                  | Why it is banned                                                  | What to do today                                     |
+| ------------------------ | ----------------------------------------------------------------- | ---------------------------------------------------- |
+| `Date.now`               | Reads the host wall clock.                                        | take the time from the input or an activity result   |
+| `new Date()`             | Same; no-arg constructor reads the wall clock.                    | same                                                 |
+| `Math.random`            | Host entropy source.                                              | have an activity produce the value                   |
+| `crypto.getRandomValues` | Same.                                                             | same                                                 |
+| `setTimeout`             | Schedules real-time callbacks.                                    | none: durable timers are not implemented             |
+| `setInterval`            | Same; recurrence must model through the workflow loop.            | none                                                 |
+| `setImmediate`           | Yields to host event loop.                                        | workflows are synchronous between activity calls     |
+| `performance.now`        | Reads the monotonic clock.                                        | take the time from the input or an activity result   |
+| `fetch(`                 | Unmediated network IO bypasses replay.                            | schedule an activity that performs the fetch         |
 
-The linter is a regex pass over `function.js` and every `.js` file under `deps/`. It does not parse the source, so a `Date.now` reference that is a comment is *not* flagged (regexes don't see comments as comments), but `Math.random123` is *not* flagged either (the `\b` anchor stops the match). The opt-out marker is a substring match on the same line as the violation, case-sensitive: `// cs-determinism-allow` opts out, `// cs-determinism-Allow` does not. The marker is intentionally noisy in code review so a reviewer sees every opt-out.
+The linter is a regex pass over `function.js` and every `.js` file under `deps/` in the draft as uploaded; it runs before the manifest's `imports` are frozen into `deps/`, so frozen dependencies are not scanned. It does not parse the source, so a `Date.now` reference inside a comment *is* flagged (regexes don't see comments as comments), while `Math.random123` is *not* flagged (the `\b` anchor stops the match). The opt-out marker is a substring match on the same line as the violation, case-sensitive: `// cs-determinism-allow` opts out, `// cs-determinism-Allow` does not. The marker is intentionally noisy in code review so a reviewer sees every opt-out.
 
 A workflow that ships without violations still has to survive replay correctness — the linter is a quick first guardrail, not a proof. A handler that imports a dep which dynamically constructs identifiers (`globalThis["Date" + ".now"]()`) will bypass the linter and fail at replay. Authors writing non-trivial workflow logic should pair the linter with replay tests; the workflow executor and its tests live in `internal/cadence/workflow`.
 
 ## Local parity with cs fn test
 
-The `cs` CLI ships the same `internal/runtime` package as the invoker. `cs fn test` constructs a `runtime.Runner` with the in-memory `KVProvider` and `NopCodeQ` shipped from `internal/runtime/providers.go`, parses the local manifest, packs the working directory into the canonical tar shape, and calls `Runner.Execute` exactly as the cluster invoker would. The capability checks fire the same way; a denial that fails in production fails identically in `cs fn test`, and a happy-path test that passes locally does not depend on any cluster-specific affordance.
+The `cs` CLI ships the same `internal/runtime` package as the invoker. For a `cs-js` manifest, `cs fn test` constructs a `runtime.Runner` with the in-memory `KVProvider` and `NopCodeQ` shipped from `internal/runtime/providers.go`, packs `manifest.json` and `function.js` — and nothing else from the directory — into the canonical tar shape, and calls `Runner.Execute` exactly as the cluster invoker would. Its `cs.kv` lasts as long as the command, and `cs.codeq.publish` sends nothing. The capability checks fire the same way; a denial that fails in production fails identically in `cs fn test`, and a happy-path test that passes locally does not depend on any cluster-specific affordance.
 
 Two practical implications follow. First, the local CLI is the lowest-cost way to surface a capability misdeclaration: a handler that calls `cs.codeq.publish("jobs.foo")` with `publishTopics: ["jobs.bar"]` in the manifest fails the *first* time the test runs, not at 3 a.m. after promotion. Authors who want to validate the capability surface without exercising every code path can write a smoke test that just calls each `cs.*` method behind a feature flag and asserts no `CS_RUNTIME_CAPABILITY_DENIED` is raised. Second, the local CLI defaults the egress matcher to nil, so `cs.http.fetch` to an allow-listed host succeeds even when the tenant-level `EgressPolicy` in production would deny it. Operators who need to validate the tenant-level allow-list should run a smoke test against a staging installation with the policy in place; the local CLI is intentionally permissive for developer iteration.
 
-The command takes two flags. `--path` names the directory with `function.js` and `manifest.json`, and `--event` names a file with the JSON payload that becomes `request.Event`. The KV store is always the in-memory one, and the deadline is three seconds. The outcome, including result and logs, is printed to stdout as JSON. See [CLI](Developers-CLI) for the full flag catalogue.
+The command takes two flags. `--path` names the directory with `function.js` and `manifest.json`, and `--event` names a file with the JSON payload that becomes `request.Event`. The KV store is always the in-memory one, the deadline is the manifest's `limits.timeoutMs` (three seconds when it has none), and the function runs as tenant `local`, namespace `local`, principal `cli` with the role `role:app`. The outcome, including result and logs, is printed to stdout as JSON. See [CLI](Developers-CLI) for the full flag catalogue.
 
 A complete local round-trip looks like:
 
@@ -615,16 +615,30 @@ The same KV-and-publish pattern, this time fronted by a Cadence Activity tasklis
 `function.js`:
 
 ```js
+// goja has no atob: a few lines decode base64 into a string of bytes.
+function decodeBase64(s) {
+  const abc = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  let bits = 0, n = 0, out = "";
+  for (const ch of s.replace(/=+$/, "")) {
+    bits = (bits << 6) | abc.indexOf(ch);
+    n += 6;
+    if (n >= 8) {
+      n -= 8;
+      out += String.fromCharCode((bits >> n) & 0xff);
+    }
+  }
+  return out;
+}
+
 export default async function handle(event, ctx) {
   if (ctx.trigger.type !== "cadence") {
     return { statusCode: 400, body: JSON.stringify({ error: "wrong trigger" }) };
   }
 
-  cs.log.info({ activity: event.activity_type, accountId: event.input.accountId });
-
-  // The decoded Activity input. The codec is set on the WorkerBinding
-  // (json by default); event.input is the already-decoded JS value.
-  const { accountId, amount } = event.input;
+  // The poller does not decode the Activity input: event.input.raw_base64
+  // holds the bytes Cadence delivered, here a JSON object in ASCII.
+  const { accountId, amount } = JSON.parse(decodeBase64(event.input.raw_base64));
+  cs.log.info({ activity: event.cadence.activityType, accountId });
 
   const lockKey = `ctr:lock:${accountId}`;
   const existing = await cs.kv.get(lockKey);
@@ -665,7 +679,7 @@ export default async function handle(event, ctx) {
 }
 ```
 
-Four notes. First, the function checks `ctx.trigger.type` explicitly because a Cadence-bound handler should refuse non-Cadence invocations — running the same code through the HTTP gateway would skip the at-most-once semantics Cadence provides. Second, `cs.cadence.heartbeat()` is a no-op when the trigger is `cadence` but panics for any other trigger; the explicit `if` above is redundant if heartbeat is the first call, but defensive guards on `trigger.type` are still the recommended pattern. Third, the function uses `cs.kv.del` to release the lock, which means the manifest must include `"del"` in `kv.ops` — a common manifest-and-code drift bug to watch for in code review. Fourth, the lock is advisory: two activations that overlap can both find it absent and both go on, so the downstream API must still refuse a duplicate charge. See [Cadence Activity Invoke](Event-Sources-Cadence-Activities) for the binding side and the at-most-once semantics; see [Cadence Workflows](Event-Sources-Cadence-Workflows) for the workflow-handler shape (which is *not* this contract — workflows have their own runtime and their own `cs.workflow.*` surface).
+Four notes. First, the function checks `ctx.trigger.type` explicitly because a Cadence-bound handler should refuse non-Cadence invocations — running the same code through the HTTP gateway would skip the at-most-once semantics Cadence provides. Second, `cs.cadence.heartbeat()` is a no-op when the trigger is `cadence` but panics for any other trigger; the explicit `if` above is redundant if heartbeat is the first call, but defensive guards on `trigger.type` are still the recommended pattern. Third, the function uses `cs.kv.del` to release the lock, which means the manifest must include `"del"` in `kv.ops` — a common manifest-and-code drift bug to watch for in code review. Fourth, the lock is advisory: two activations that overlap can both find it absent and both go on, so the downstream API must still refuse a duplicate charge. See [Cadence Activity Invoke](Event-Sources-Cadence-Activities) for the binding side and the at-most-once semantics; see [Cadence Workflows](Event-Sources-Cadence-Workflows) for the workflow-handler shape (which is *not* this contract — workflows run in an executor of their own whose only host call is `cs.cadence.scheduleActivity`).
 
 ## Troubleshooting common failures
 
@@ -681,7 +695,7 @@ A handful of failure modes recur in practice. The pattern is always the same: th
 
 **`CS_EGRESS_DENIED: egress denied: <reason>`** — The handler called `cs.http.fetch(...)` and the host *is* in the manifest's `http.allowHosts`, but the per-tenant egress matcher (operator-controlled, separate from the manifest) refused the host. Fix is operator-side: update the `EgressPolicy` for the tenant, or escalate to the operator on call. Authors cannot widen the egress matcher from inside the function.
 
-**`CS_RUNTIME_CAPABILITY_DENIED: private ip denied`** — The handler called `cs.http.fetch(...)` against a host that resolved to an RFC 1918 address, link-local address, or loopback. This is the SSRF guard and is non-negotiable in production. The local CLI disables the guard for `httptest.Server` testing; the cluster never does. Fix: do not call internal services from a cs-js function — internal calls should go through the HTTP gateway with a service-account token, not through a leaked private-IP egress.
+**`CS_RUNTIME_CAPABILITY_DENIED: private ip denied`** — The handler called `cs.http.fetch(...)` against a host that resolved to an RFC 1918 address, link-local address, or loopback. This is the SSRF guard and is non-negotiable in production. `cs fn test` keeps it on as well; only Go tests that build a runner turn it off (`SetAllowPrivateIPCheck(false)`), to reach an `httptest.Server`. Fix: do not call internal services from a cs-js function — internal calls should go through the HTTP gateway with a service-account token, not through a leaked private-IP egress.
 
 **`CS_IMPORT_NOT_FOUND: import "x" not declared in manifest.imports`** — A `function.js` did `import x from "x"` but the manifest's `imports` block has no `"x"` entry. Fix: add the import to the manifest (and re-upload the draft so the control plane freezes the dep into `deps/`). The author cannot bypass this with a runtime require — there is no runtime require to bypass.
 
@@ -693,7 +707,7 @@ A handful of failure modes recur in practice. The pattern is always the same: th
 
 **`SyntaxError: Unexpected token ...`** — goja could not parse the source. The most common cause is a TypeScript-only construct (`interface`, `as const`, type annotations on parameters) that survived because the publisher forgot to compile to JS. Fix: cs-js is a JavaScript runtime; TypeScript is not supported in v0.1. Authors who want types should write their `function.js` with JSDoc annotations, or compile TypeScript to plain JS before upload (the control plane will not run a compiler on the publisher's behalf).
 
-**`ReferenceError: <name> is not defined`** — A global the handler relied on is not bound by the runtime. Common offenders: `process`, `Buffer`, `__dirname`, `__filename`, `require`, `globalThis.fetch`. Fix: use the `cs.*` host surface instead. `Buffer` in particular is a Node-only API; `cs.http.fetch` returns base64-encoded bodies so a handler that needs to manipulate bytes should use `Uint8Array` plus `atob`/`btoa`.
+**`ReferenceError: <name> is not defined`** — A global the handler relied on is not bound by the runtime. Common offenders: `process`, `Buffer`, `__dirname`, `__filename`, `require`, `globalThis.fetch`. Fix: use the `cs.*` host surface instead. `Buffer` in particular is a Node-only API, and `atob`/`btoa` are not bound either; `cs.http.fetch` returns base64-encoded bodies, so a handler that needs to manipulate bytes decodes the base64 into a `Uint8Array` with code of its own.
 
 **`the invocation was canceled: its caller stopped waiting`** — The caller went away before the handler returned, and the runner interrupted the handler. The activation has status `error` and type `Canceled`. Nothing is wrong with the function; a client that must get the answer of a run it started should send an `Idempotency-Key` and ask again with the same key.
 
@@ -705,7 +719,7 @@ A handful of failure modes recur in practice. The pattern is always the same: th
 
 **`[redacted]` in a log line or an error** — The line held the value of one of the version's secrets, which the invoker replaced. The value was printed, for example in an error message of a downstream API; log something else instead.
 
-**`CS_VALIDATION_MANIFEST: ...`** — The invoker tried to parse the manifest and failed. This should be impossible for a manifest that already passed publish-time validation; if it happens, the stored bundle has been corrupted. Fix: re-publish the version. Operators should investigate the integrity of CefasDB's data if the failure recurs.
+**`CS_VALIDATION_MANIFEST_INVALID: ...`** — The invoker tried to parse the manifest and failed. This should be impossible for a manifest that already passed publish-time validation; if it happens, the stored bundle has been corrupted. Fix: re-publish the version. Operators should investigate the integrity of CefasDB's data if the failure recurs.
 
 When in doubt the recovery procedure is the same: pull the activation record (`GET /v1/tenants/{tenant}/activations/{id}`) and its logs (`cs fn logs --activation <id>`), read the error type and message, cross-reference it against the table in [Error Codes](Reference-Error-Codes), and fix the manifest or the source. The cluster invoker and the local CLI share the same code path, so a reproduction case is always a `cs fn test --event ...` away. Two things happen only in the cluster: the memory limit, which the function's process keeps, and the replacement of secret values by `[redacted]`, which the invoker does.
 
@@ -725,7 +739,7 @@ A small set of patterns recurs across well-behaved cs-js functions.
 
 **Validate the event shape.** The runner does not enforce a schema on `event`. A handler that crashes on a malformed event surfaces as `CS_RUNTIME_EXCEPTION`; a handler that returns `{ statusCode: 400, body: "..." }` surfaces as `success` with a 4xx. The second shape is easier to diagnose and is the recommended pattern: validate the event at the top of the handler, return a structured 4xx for bad input, and let the unexpected exceptions surface as 5xx-equivalent errors.
 
-**Minimise the dependency graph.** Each dep is parsed once per cold-start; a handler that pulls in a 500 KiB dep pays the parse cost on every fresh isolate. Authors who only need `zod` to validate a payload shape should consider writing the validator by hand for the two fields that matter, rather than pulling in the full library. The 16 MiB bundle cap is a ceiling, not a target.
+**Minimise the dependency graph.** Each dep is parsed once per cold-start; a handler that pulls in a 500 KiB dep pays the parse cost on every fresh goja runtime. Authors who only need `zod` to validate a payload shape should consider writing the validator by hand for the two fields that matter, rather than pulling in the full library. The 16 MiB bundle cap is a ceiling, not a target.
 
 **Prefer JSON-friendly payloads.** `cs.kv.set`, `cs.codeq.publish`, and the handler's return value all flow through `json.Marshal`. Authors who pass values that don't round-trip cleanly (e.g., `BigInt`, `Map`, `Set`, `undefined` in an object position) get surprising behaviour. The simplest shape is "objects of strings, numbers, booleans, arrays, and nested objects"; anything else should be converted at the boundary.
 
@@ -735,12 +749,12 @@ A small set of patterns recurs across well-behaved cs-js functions.
 
 ## See also
 
-- [Creating Functions](Creating-Functions) — the runtime-agnostic introduction to authoring cs functions.
+- [Creating Functions](Programming-Model-Functions) — the runtime-agnostic introduction to authoring cs functions.
 - [Managing Functions Packages](Managing-Functions-Packages) — the publish pipeline, dependency freezing, and the curated mirror.
 - [HTTP](Event-Sources-HTTP) — how an HTTP request becomes an `InvocationRequest` and the event shape the gateway produces.
 - [Schedule](Event-Sources-Schedule) — how codeQ produces the ticks of a schedule, and the overlap-policy contract.
 - [Retries and dead letters](Managing-Functions-Retries) — which failures of queued work are repeated, and where work that failed for good ends up.
-- [Cadence Workflows](Event-Sources-Cadence-Workflows) — the workflow-handler runtime, the `cs.workflow.*` surface, and the determinism story.
+- [Cadence Workflows](Event-Sources-Cadence-Workflows) — the workflow-handler runtime, `cs.cadence.scheduleActivity`, and the determinism story.
 - [Cadence Activity Invoke](Event-Sources-Cadence-Activities) — the activity-handler binding model and the at-most-once semantics.
 - [CefasDB](Enabled-Services-CefasDB) — the database behind `cs.kv`.
 - [Vault Secrets](Enabled-Services-Vault-Secrets) — the secret-reference grammar and provider configuration.
@@ -749,4 +763,4 @@ A small set of patterns recurs across well-behaved cs-js functions.
 - [Error Codes](Reference-Error-Codes) — the canonical `CS_*` code list.
 - [Observability](Operators-Observability) — the metric catalogue, the activation tree-walk, and sampling policies.
 - [Capacity and Limits](Operators-Capacity-and-Limits) — bundle, activation, and runtime budgets.
-- [Concepts Capabilities and Isolation](Concepts-Capabilities-and-Isolation) — the high-level model the rest of this page implements.
+- [Concepts Capabilities and Isolation](Programming-Model-Functions#two-privilege-layers-roles-and-capabilities) — the high-level model the rest of this page implements.

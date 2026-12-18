@@ -31,27 +31,19 @@ Sous holds no credential for authenticating callers. The control plane and the g
 
 The Tikti credentials that Sous does hold are the API keys for CefasDB and codeQ. See [CefasDB credential rotation](#cefasdb-credential-rotation) and [codeQ credential rotation](#codeq-credential-rotation).
 
-## Vault token / AppRole rotation
+## Vault token rotation
 
-The invoker resolves secrets from Vault before a function runs, and reads the tenants' codeQ credentials from it, for the functions that publish to their tenant's topics and for the subscription consumers. The credential Sous uses is either a long-lived token (`plugins.secrets.vault.token`) or an AppRole (`plugins.secrets.vault.role_id` + `secret_id`). Rotation depends on which credential type your Vault deployment requires.
+The invoker resolves secrets from Vault before a function runs, and every process reads the tenants' codeQ credentials from it, for the functions that publish to their tenant's topics and for the subscription consumers. The credential Sous uses is a static token: `plugins.secrets.vault.token`, or, when that is empty, the environment variable named by `plugins.secrets.vault.token_env` (default `VAULT_TOKEN`). The driver supports no other auth method; AppRole, Kubernetes auth and lease renewal are not implemented (`internal/plugins/secrets/vault/vault.go`). Each process reads the token once, when it starts.
 
-When to rotate: scheduled per Vault token TTL or AppRole policy, suspected compromise, or before any change to the Vault auth method.
+When to rotate: before the token's TTL runs out, on suspected compromise, or before any change to the Vault auth method.
 
-**Procedure (token)**:
+**Procedure**:
 
-1. In Vault, mint a new token with the required policy attached. Confirm the new token can read the paths Sous needs: `vault kv get secret/{tenant}/some-key`.
-2. Update `plugins.secrets.vault.token` in the deployment config and roll out the Deployments, which share that config: `kubectl rollout restart deployment/cs-invoker-pool deployment/cs-control -n code-sous-system`.
-3. Wait for rollout: `kubectl rollout status deployment/cs-invoker-pool -n code-sous-system`, then the same for `deployment/cs-control`.
+1. In Vault, mint a new token with the required policy attached. Confirm the new token can read the paths Sous needs: `vault kv get secret/sous/{tenant}/some-key`.
+2. Put the new token where the processes take it from (`plugins.secrets.vault.token` in the deployment config, or the variable named by `token_env`) and roll out every Deployment, since each process builds the driver whatever its role: `kubectl rollout restart deployment/cs-control deployment/cs-http-gateway deployment/cs-invoker-pool deployment/cs-cadence-poller -n code-sous-system`.
+3. Wait for rollout: `kubectl rollout status deployment/cs-invoker-pool -n code-sous-system`, then the same for the other Deployments.
 4. Verify by invoking a function that resolves a secret. Confirm the function reads the expected value and that no `CS_SECRET_UNAVAILABLE` or `CS_SECRET_NOT_FOUND` errors appear in the invoker logs.
 5. In Vault, revoke the old token: `vault token revoke <old-token>`.
-
-**Procedure (AppRole)**:
-
-1. In Vault, regenerate the secret_id for the existing role_id: `vault write -force auth/approle/role/sous/secret-id`. Capture the new secret_id.
-2. Update `plugins.secrets.vault.secret_id` in the deployment config (the role_id remains stable). Roll out `cs-invoker-pool` and `cs-control`.
-3. Verify and revoke the previous secret_id: `vault write auth/approle/role/sous/secret-id-accessor/destroy accessor=<old-accessor>`.
-
-AppRole is the recommended pattern for long-running services; token rotation is acceptable when the operator's tooling is centered on Vault tokens.
 
 ## Audit sink switching
 

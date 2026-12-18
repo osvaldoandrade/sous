@@ -66,7 +66,7 @@ plugins:
     # "memory" reads from the seed map below and is intended for local
     # development and tests. Production deployments select "vault" to
     # delegate to a HashiCorp Vault KV v2 cluster — see
-    # docs/15-security.md "Secrets" and docs/20-config-reference.md.
+    # wiki/Operators-Security.md "Secrets" and wiki/Operators-Configuration-Reference.md.
     driver: memory
     memory:
       # Map of <tenant>/<path> -> <value>. A VersionConfig.Secrets entry like
@@ -94,7 +94,7 @@ plugins:
     # pre-E5.02 contract: signatures are recorded when provided but not
     # required. Flip to true once every active tenant has rotated a
     # signing key; the publish handler then rejects unsigned uploads
-    # with CS_SIGNATURE_MISSING. See docs/15-security.md.
+    # with CS_SIGNATURE_MISSING. See wiki/Operators-Security.md.
     required: false
 
 cs_control:
@@ -115,8 +115,8 @@ cs_control:
     # E5.01: frozen-import-map resolver. The allowlist is empty by
     # default so no remote fetching is permitted; only local-path
     # imports resolve. Add hostnames (no scheme, no port) here to opt
-    # into a curated mirror. See docs/08-runtime-cs-js.md and
-    # docs/15-security.md.
+    # into a curated mirror. See wiki/Creating-Functions-JavaScript.md and
+    # wiki/Operators-Security.md.
     imports:
       allowed_mirrors: []
       max_bytes_per_import: 4194304
@@ -203,8 +203,8 @@ cs_invoker_pool:
 
 # E7.02: activation sampling lives on each trigger record, not in this
 # YAML. The example below shows the shape cs-control accepts when
-# creating an HTTP trigger; see docs/14-observability.md and
-# docs/20-config-reference.md for the full reference.
+# creating an HTTP trigger; see wiki/Operators-Observability.md and
+# wiki/Operators-Configuration-Reference.md for the full reference.
 #
 # trigger:
 #   type: http

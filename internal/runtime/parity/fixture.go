@@ -1,6 +1,6 @@
 // Package parity defines a runtime-agnostic fixture suite that the
 // control plane uses to enforce the runtime-parity invariant stated in
-// docs/02-requirements.md: for the same input, every adapter
+// wiki/Development-Tools-Parity-Harness.md: for the same input, every adapter
 // (cs-js, cs-python, cs-wasm, ...) must produce the same response shape,
 // the same typed error code, and the same observable side effects.
 //

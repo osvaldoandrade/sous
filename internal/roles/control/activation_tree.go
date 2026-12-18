@@ -14,13 +14,13 @@ import (
 // activationTreeMaxDepth caps how deep the /tree endpoint traverses the
 // children index. The cap exists to bound work for pathological agent loops
 // (cycles, accidental fan-out) so a single API call cannot exhaust the
-// control plane. See docs/14-observability.md.
+// control plane. See wiki/Operators-Observability.md.
 const activationTreeMaxDepth = 10
 
 // activationTreeMaxNodes caps the total number of nodes returned in a single
 // /tree response. When the cap is hit the response sets "truncated": true so
 // CLIs and dashboards can surface the partial view without misleading the
-// operator. See docs/14-observability.md.
+// operator. See wiki/Operators-Observability.md.
 const activationTreeMaxNodes = 1000
 
 // activationTreeNode is the JSON shape returned by the /tree endpoint. It

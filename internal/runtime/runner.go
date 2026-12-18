@@ -114,7 +114,7 @@ func EgressMatcherFromContext(ctx context.Context) *egress.Matcher {
 // Tests that target a loopback HTTP server (httptest.NewServer binds
 // 127.0.0.1) need to disable the guard so the call reaches the
 // test server. Production code must leave it enabled — the private-IP
-// block is a non-negotiable invariant from docs/02-requirements.md.
+// block is a non-negotiable invariant from wiki/Operators-Security.md.
 func (r *Runner) SetAllowPrivateIPCheck(enabled bool) {
 	r.allowPrivateIPCheck = enabled
 }
@@ -729,7 +729,7 @@ func (r *Runner) bindHTTP(ctx context.Context, rt *goja.Runtime, csObj *goja.Obj
 		// link the child activation back to this one. The invoker stamps
 		// the current activation ID onto ctx via observability.WithParent
 		// before running user code; if it's missing this is a no-op. See
-		// docs/14-observability.md.
+		// wiki/Operators-Observability.md.
 		observability.InjectParentHeader(req, ctx)
 		resp, err := egress.WithRedirectCheck(r.httpClient, checkHost).Do(req)
 		if err != nil {

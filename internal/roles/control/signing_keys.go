@@ -5,7 +5,7 @@ package control
 // private half is returned exactly once on rotate; the control plane
 // keeps only the public material.
 //
-// See docs/15-security.md ("Signing") and docs/04-api-rest.md
+// See wiki/Operators-Security.md ("Signing") and wiki/Developers-REST-API.md
 // ("Signing keys").
 
 import (
@@ -27,21 +27,21 @@ import (
 
 // SignatureHeader is the canonical HTTP header the publishing agent
 // stamps with the base64-encoded detached signature. Documented in
-// docs/04-api-rest.md "Publish".
+// wiki/Developers-REST-API.md "Publish".
 const SignatureHeader = "X-CS-Signature"
 
 // publishSignedVersion is the contract-bearing version stamped into
 // CanonicalPayload at publish time. The publisher cannot know the
 // monotonically-allocated version yet, so we sign with the sentinel
 // value 0; the persisted (sha256, tenant, namespace, function) tuple
-// is itself unique once stored. Documented in docs/15-security.md.
+// is itself unique once stored. Documented in wiki/Operators-Security.md.
 const publishSignedVersion = int64(0)
 
 // rotateSigningKeyResponse is the rotate-endpoint return shape. The
 // PrivateKey field is the *only* place the private bytes are ever
 // returned by the control plane; subsequent GETs return the public
 // half only. Callers must persist PrivateKey before discarding the
-// response. See docs/15-security.md "Key lifecycle".
+// response. See wiki/Operators-Security.md "Key lifecycle".
 type rotateSigningKeyResponse struct {
 	KID         string `json:"kid"`
 	Algorithm   string `json:"algorithm"`

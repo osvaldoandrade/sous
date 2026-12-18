@@ -17,7 +17,7 @@
 //     `import-map.json`.
 //   - LoadImportMap: read-side helper used by the runtime.
 //
-// See docs/08-runtime-cs-js.md (Imports section) and docs/15-security.md
+// See wiki/Creating-Functions-JavaScript.md (Imports section) and wiki/Operators-Security.md
 // (curated mirror allowlist).
 package bundle
 

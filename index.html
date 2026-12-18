@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>sous | The Execution Layer for AI Agents</title>
-    <meta name="description" content="sous is a high-performance function execution layer for agent-built automation. Secure sandboxing, immutable versions, and multi-tenant isolation.">
+    <meta name="description" content="sous runs functions for agent-built automation: immutable versions, capability limits and a process of its own for each function.">
     <meta name="theme-color" content="#020617">
 
     <!-- Open Graph -->
@@ -14,9 +14,6 @@
 
     <!-- Tailwind CSS -->
     <script src="https://cdn.tailwindcss.com"></script>
-    
-    <!-- Chart.js -->
-    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
     
     <!-- Font Awesome -->
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
@@ -142,7 +139,7 @@
             </div>
 
             <div class="flex items-center gap-4">
-                <a href="https://osvaldoandrade.github.io/sous/wiki" target="_blank" class="hidden sm:inline-flex items-center justify-center px-4 py-2 text-xs font-bold text-brand-muted hover:text-white uppercase tracking-wide transition-colors">
+                <a href="https://github.com/osvaldoandrade/sous/wiki" target="_blank" class="hidden sm:inline-flex items-center justify-center px-4 py-2 text-xs font-bold text-brand-muted hover:text-white uppercase tracking-wide transition-colors">
                     Docs
                 </a>
                 <a href="#get-started" class="hidden sm:inline-flex items-center justify-center px-4 py-2 text-xs font-bold text-black bg-white uppercase tracking-wide hover:bg-emerald-500 hover:text-white transition-colors">
@@ -222,7 +219,7 @@
                     </div>
                     <h3 class="text-white font-bold uppercase mb-3 tracking-wide">No Build Step</h3>
                     <p class="text-brand-muted text-sm leading-relaxed font-sans">
-                        Publish functions instantly as UTF-8 text and JSON manifests. No Docker builds, no CI wait times, just code to execution.
+                        JavaScript and Python functions are published as source with a JSON manifest; WebAssembly as one compiled module. No images to build, no CI wait.
                     </p>
                 </div>
                 <!-- Card 2 -->
@@ -232,7 +229,7 @@
                     </div>
                     <h3 class="text-white font-bold uppercase mb-3 tracking-wide">Capability Security</h3>
                     <p class="text-brand-muted text-sm leading-relaxed font-sans">
-                        Strict allowlists for network egress and side effects. The runtime blocks filesystem access and process spawning by default.
+                        The manifest lists the keys, topics and hosts a function may reach; everything else is refused. cs-js and cs-wasm have no filesystem or process access; cs-python is not a sandbox.
                     </p>
                 </div>
                 <!-- Card 3 -->
@@ -262,7 +259,7 @@
                     </div>
                     <h3 class="text-white font-bold uppercase mb-3 tracking-wide">Runtime Parity</h3>
                     <p class="text-brand-muted text-sm leading-relaxed font-sans">
-                        The CLI uses the exact same <code>cs-js</code> runtime as the server. If it works on your machine, it works in the cluster.
+                        <code>cs fn test</code> runs a function with the same runtimes as the server. Only the platform is missing: its key-value store lasts as long as the command, and queue messages go nowhere.
                     </p>
                 </div>
                 <!-- Card 6 -->
@@ -294,64 +291,55 @@
                     </div>
 
                     <div id="content-cli" class="p-6 bg-black font-mono text-xs overflow-x-auto h-[350px] text-brand-text">
-<pre><code class="language-bash"><span class="text-brand-muted"># 1. Initialize (creates function.js + manifest.json)</span>
-<span class="text-brand-primary">$</span> cs fn init reconcile --runtime cs-js
+<pre><code class="language-bash"><span class="text-brand-muted"># 1. Write a function from a template (function.js, manifest.json, cs.d.ts)</span>
+<span class="text-brand-primary">$</span> cs fn init reconcile
 
-<span class="text-brand-muted"># 2. Test locally (runs in the local sandbox)</span>
-<span class="text-brand-primary">$</span> cs fn test reconcile --event ./event.json
+<span class="text-brand-muted"># 2. Run it on this machine</span>
+<span class="text-brand-primary">$</span> cs fn test --path reconcile --event event.json
 
-<span class="text-brand-muted"># 3. Upload code as a Draft (This sends function.js to cloud)</span>
-<span class="text-brand-primary">$</span> cs fn draft upload reconcile --path .
-<span class="text-brand-success">> Draft created: drf_01J2...</span>
+<span class="text-brand-muted"># 3. Create it and upload its code as a draft</span>
+<span class="text-brand-primary">$</span> cs fn create reconcile
+<span class="text-brand-primary">$</span> cs fn draft upload reconcile --path reconcile
+<span class="text-brand-muted">{"draft_id":"drf_8c1f...","sha256":"...",...}</span>
 
-<span class="text-brand-muted"># 4. Publish immutable version from Draft</span>
-<span class="text-brand-primary">$</span> cs fn publish reconcile --draft drf_01J2... --memory-mb 128
+<span class="text-brand-muted"># 4. Publish the draft as an immutable version, with who may invoke it</span>
+<span class="text-brand-primary">$</span> cs fn publish reconcile --draft drf_8c1f... --memory-mb 128 --invoke-http-roles cs:function:invoke:http
 
-<span class="text-brand-muted"># 5. Point 'prod' alias to version 42</span>
-<span class="text-brand-primary">$</span> cs fn alias set reconcile prod --version 42
-
-<span class="text-brand-success">✔ Success. Function promoted to production.</span><span class="blink">_</span></code></pre>
+<span class="text-brand-muted"># 5. Point the 'prod' alias at it, and call it</span>
+<span class="text-brand-primary">$</span> cs fn alias set reconcile prod --version 1
+<span class="text-brand-primary">$</span> cs fn invoke reconcile@prod --event event.json<span class="blink">_</span></code></pre>
                     </div>
 
                     <div id="content-js" class="p-6 bg-black font-mono text-xs overflow-x-auto h-[350px] text-brand-text hidden">
-<pre><code class="language-js"><span class="text-brand-muted">// Agent-generated automation: reconcile.js</span>
-<span class="text-brand-primary">export default async function</span>(event, context) {
-  <span class="text-brand-muted">// 1. Destructure input from the agent task</span>
-  <span class="text-brand-primary">const</span> { orderId, expectedTotal } = event;
+<pre><code class="language-js"><span class="text-brand-muted">// function.js: reconcile an order and report a new mismatch once</span>
+<span class="text-brand-primary">export default async function</span>(event, ctx) {
+  <span class="text-brand-primary">const</span> key = <span class="text-brand-success">`recon:${event.orderId}`</span>;
+  <span class="text-brand-primary">const</span> before = cs.kv.get(key);
+  <span class="text-brand-primary">const</span> status = event.amount === event.expectedTotal ? <span class="text-brand-success">"MATCH"</span> : <span class="text-brand-error">"MISMATCH"</span>;
+  cs.kv.set(key, status);
 
-  <span class="text-brand-muted">// 2. Execute side-effect (requires capability)</span>
-  <span class="text-brand-primary">const</span> res = <span class="text-brand-primary">await</span> fetch(<span class="text-brand-success">`https://api.stripe.com/v1/orders/${orderId}`</span>);
-  <span class="text-brand-primary">const</span> order = <span class="text-brand-primary">await</span> res.json();
+  <span class="text-brand-muted">// Allowed by the manifest; any other topic is refused.</span>
+  <span class="text-brand-primary">if</span> (status === <span class="text-brand-error">"MISMATCH"</span> && before !== <span class="text-brand-error">"MISMATCH"</span>) {
+    cs.codeq.publish(<span class="text-brand-success">"recon.mismatch"</span>, { orderId: event.orderId });
+  }
+  cs.log.info({ orderId: event.orderId, status, activation: ctx.activation_id });
 
-  <span class="text-brand-muted">// 3. Pure logic: compare and reconcile</span>
-  <span class="text-brand-primary">const</span> status = order.amount === expectedTotal ? <span class="text-brand-success">'MATCH'</span> : <span class="text-brand-error">'MISMATCH'</span>;
-
-  <span class="text-brand-muted">// 4. Return serializable result</span>
-  <span class="text-brand-primary">return</span> {
-    orderId,
-    reconciled: <span class="text-brand-primary">true</span>,
-    status,
-    timestamp: <span class="text-brand-primary">new Date</span>().toISOString()
-  };
+  <span class="text-brand-primary">return</span> { statusCode: <span class="text-brand-primary">200</span>, body: JSON.stringify({ orderId: event.orderId, status }) };
 }</code></pre>
                     </div>
 
                     <div id="content-manifest" class="p-6 bg-black font-mono text-xs overflow-x-auto h-[350px] text-brand-text hidden">
 <pre><code class="language-json">{
   <span class="text-brand-secondary">"name"</span>: <span class="text-brand-success">"reconcile"</span>,
+  <span class="text-brand-secondary">"schema"</span>: <span class="text-brand-success">"cs.function.script.v1"</span>,
   <span class="text-brand-secondary">"runtime"</span>: <span class="text-brand-success">"cs-js"</span>,
-  <span class="text-brand-secondary">"privileges"</span>: {
-    <span class="text-brand-secondary">"capabilities"</span>: [
-      <span class="text-brand-success">"network:egress:api.stripe.com"</span>,
-      <span class="text-brand-success">"network:egress:internal-db.local"</span>
-    ],
-    <span class="text-brand-secondary">"roles"</span>: {
-      <span class="text-brand-secondary">"invoke-http"</span>: [<span class="text-brand-success">"admin"</span>, <span class="text-brand-success">"worker"</span>]
-    }
-  },
-  <span class="text-brand-secondary">"limits"</span>: {
-    <span class="text-brand-secondary">"timeout_ms"</span>: <span class="text-brand-primary">3000</span>,
-    <span class="text-brand-secondary">"memory_mb"</span>: <span class="text-brand-primary">64</span>
+  <span class="text-brand-secondary">"entry"</span>: <span class="text-brand-success">"function.js"</span>,
+  <span class="text-brand-secondary">"handler"</span>: <span class="text-brand-success">"default"</span>,
+  <span class="text-brand-secondary">"limits"</span>: { <span class="text-brand-secondary">"timeoutMs"</span>: <span class="text-brand-primary">3000</span>, <span class="text-brand-secondary">"memoryMb"</span>: <span class="text-brand-primary">64</span>, <span class="text-brand-secondary">"maxConcurrency"</span>: <span class="text-brand-primary">1</span> },
+  <span class="text-brand-secondary">"capabilities"</span>: {
+    <span class="text-brand-secondary">"kv"</span>: { <span class="text-brand-secondary">"prefixes"</span>: [<span class="text-brand-success">"recon:"</span>], <span class="text-brand-secondary">"ops"</span>: [<span class="text-brand-success">"get"</span>, <span class="text-brand-success">"set"</span>] },
+    <span class="text-brand-secondary">"codeq"</span>: { <span class="text-brand-secondary">"publishTopics"</span>: [<span class="text-brand-success">"recon.*"</span>] },
+    <span class="text-brand-secondary">"http"</span>: { <span class="text-brand-secondary">"allowHosts"</span>: [], <span class="text-brand-secondary">"timeoutMs"</span>: <span class="text-brand-primary">1500</span> }
   }
 }</code></pre>
                     </div>
@@ -359,53 +347,63 @@
             </div>
         </section>
 
-        <!-- SECTION: PERFORMANCE / CAPABILITIES -->
+        <!-- SECTION: PERFORMANCE -->
+        <!-- The numbers below come from test/stack/results/sync.json, which
+             `make bench-sync-record` writes; a test keeps them equal. -->
         <section id="performance" class="container mx-auto px-4 reveal">
             <div class="text-center mb-16">
-                <h2 class="text-2xl md:text-3xl font-display font-bold mb-2 text-white uppercase tracking-tight">Benchmark & Density</h2>
+                <h2 class="text-2xl md:text-3xl font-display font-bold mb-2 text-white uppercase tracking-tight">Measured Latency</h2>
                 <div class="h-1 w-10 bg-brand-primary mx-auto"></div>
                 <p class="text-brand-muted mt-4 font-sans text-sm max-w-2xl mx-auto">
-                    sous balances aggressive isolation with low-overhead execution. Designed to run thousands of short-lived functions with predictable latency.
+                    A web call to a function that answers "ok", timed by the client through the gateway, with the real Tikti, CefasDB and codeQ on one machine
+                    (<span data-bench="machine">darwin/arm64, 10 processors</span>, <span data-bench="measured">2026-12-18</span>, <span data-bench="calls">400</span> calls for each line).
+                    Every call waits for one durable write of its activation, which is most of the time. These numbers describe that machine only;
+                    <code>make bench-sync</code> measures yours.
                 </p>
             </div>
 
-            <div class="grid lg:grid-cols-2 gap-8 max-w-6xl mx-auto">
-                
-                <!-- Chart 1: Isolation Performance -->
-                <div class="glass-panel p-6">
-                    <div class="flex justify-between items-center mb-6">
-                        <h3 class="text-sm font-bold uppercase tracking-widest text-white">Cold Start vs Complexity</h3>
-                        <span class="text-[10px] bg-brand-primary/20 text-brand-primary px-2 py-1 border border-brand-primary/30">RUNTIME</span>
-                    </div>
-                    <div class="chart-container">
-                        <canvas id="latencyVolumeChart"></canvas>
-                    </div>
-                    <p class="text-[10px] text-brand-muted mt-4 font-sans italic text-center">
-                        sous (cs-js) maintains sub-50ms cold starts by avoiding heavy container overhead, using lightweight process isolation.
-                    </p>
-                </div>
-
-                <!-- Chart 2: Multi-tenant Density -->
-                <div class="glass-panel p-6">
-                    <div class="flex justify-between items-center mb-6">
-                        <h3 class="text-sm font-bold uppercase tracking-widest text-white">Memory Footprint per Function</h3>
-                        <span class="text-[10px] bg-brand-success/20 text-brand-success px-2 py-1 border border-brand-success/30">DENSITY</span>
-                    </div>
-                    <div class="chart-container">
-                        <canvas id="accuracyCostChart"></canvas>
-                    </div>
-                    <div class="grid grid-cols-2 gap-4 mt-4">
-                        <div class="stat-card">
-                            <div class="text-brand-primary font-bold text-lg">&lt; 50ms</div>
-                            <div class="text-[9px] text-brand-muted uppercase">Median Execution overhead</div>
-                        </div>
-                        <div class="stat-card border-brand-success">
-                            <div class="text-brand-success font-bold text-lg">1000+</div>
-                            <div class="text-[9px] text-brand-muted uppercase">Concurrent Tasks / Node</div>
-                        </div>
-                    </div>
-                </div>
-
+            <div class="max-w-4xl mx-auto glass-panel p-6 overflow-x-auto">
+                <table class="w-full text-left font-mono text-xs text-brand-text">
+                    <thead class="text-brand-muted uppercase tracking-widest text-[10px]">
+                        <tr>
+                            <th class="py-2 pr-4">Where the function runs</th>
+                            <th class="py-2 pr-4">1 caller p50</th>
+                            <th class="py-2 pr-4">1 caller p95</th>
+                            <th class="py-2 pr-4">8 callers p50</th>
+                            <th class="py-2">8 callers p95</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr class="border-t border-brand-border">
+                            <td class="py-2 pr-4 font-sans">In a process of its own (the default)</td>
+                            <td class="py-2 pr-4"><span data-bench="function in a process|1|p50">9.4</span> ms</td>
+                            <td class="py-2 pr-4"><span data-bench="function in a process|1|p95">11.3</span> ms</td>
+                            <td class="py-2 pr-4"><span data-bench="function in a process|8|p50">12.0</span> ms</td>
+                            <td class="py-2"><span data-bench="function in a process|8|p95">27.9</span> ms</td>
+                        </tr>
+                        <tr class="border-t border-brand-border">
+                            <td class="py-2 pr-4 font-sans">Inside the invoker</td>
+                            <td class="py-2 pr-4"><span data-bench="function in the invoker|1|p50">9.4</span> ms</td>
+                            <td class="py-2 pr-4"><span data-bench="function in the invoker|1|p95">12.7</span> ms</td>
+                            <td class="py-2 pr-4"><span data-bench="function in the invoker|8|p50">11.2</span> ms</td>
+                            <td class="py-2"><span data-bench="function in the invoker|8|p95">23.5</span> ms</td>
+                        </tr>
+                        <tr class="border-t border-brand-border">
+                            <td class="py-2 pr-4 font-sans">On an invoker apart from the gateway</td>
+                            <td class="py-2 pr-4"><span data-bench="invoker apart|1|p50">9.2</span> ms</td>
+                            <td class="py-2 pr-4"><span data-bench="invoker apart|1|p95">11.9</span> ms</td>
+                            <td class="py-2 pr-4"><span data-bench="invoker apart|8|p50">12.1</span> ms</td>
+                            <td class="py-2"><span data-bench="invoker apart|8|p95">25.2</span> ms</td>
+                        </tr>
+                        <tr class="border-t border-brand-border text-brand-muted">
+                            <td class="py-2 pr-4 font-sans">One durable write of an activation</td>
+                            <td class="py-2 pr-4"><span data-bench="durable write|p50">7.2</span> ms</td>
+                            <td class="py-2 pr-4"><span data-bench="durable write|p95">11.2</span> ms</td>
+                            <td class="py-2 pr-4"></td>
+                            <td class="py-2"></td>
+                        </tr>
+                    </tbody>
+                </table>
             </div>
         </section>
 
@@ -423,7 +421,7 @@
                         <span class="transition group-open:rotate-180"><i class="fa-solid fa-chevron-down text-brand-primary"></i></span>
                     </summary>
                     <div class="text-brand-muted text-sm leading-relaxed px-5 pb-5 pt-0 border-t border-brand-border font-sans mt-4">
-                        Unlike traditional serverless platforms that require Docker builds or compilation, <strong>sous</strong> accepts function code as plain UTF-8 text. This allows agents to generate, upload, and execute code in seconds without CI/CD overhead.
+                        <strong>sous</strong> accepts JavaScript and Python functions as source and WebAssembly functions as a compiled module, with a JSON manifest: nothing is built on the platform. An agent can write, upload and run a function in seconds.
                     </div>
                 </details>
 
@@ -449,11 +447,11 @@
 
                 <details class="group bg-brand-surface border border-brand-border">
                     <summary class="flex justify-between items-center font-bold cursor-pointer list-none p-5 text-white text-sm uppercase tracking-wide hover:bg-brand-border/50 transition-colors">
-                        <span>How does sous latency compare to AWS Lambda?</span>
+                        <span>How fast is a synchronous call?</span>
                         <span class="transition group-open:rotate-180"><i class="fa-solid fa-chevron-down text-brand-primary"></i></span>
                     </summary>
                     <div class="text-brand-muted text-sm leading-relaxed px-5 pb-5 pt-0 border-t border-brand-border font-sans mt-4">
-                        A synchronous call does not pass through <strong>codeQ</strong>: it goes straight to an invoker, which runs the function and answers once the activation is stored. On one development machine a web call to a small function took about 8 ms at the median and 10 ms at the 95th percentile, most of it the one durable write of the activation. These are measurements of one machine, not a comparison with other platforms; <code>make bench-sync</code> repeats them on a local stack.
+                        A synchronous call does not pass through <strong>codeQ</strong>: it goes straight to an invoker, which runs the function and answers once the activation is stored. On the machine of the table above, a web call to a small function took <span data-bench="function in a process|1|p50">9.4</span> ms at the median and <span data-bench="function in a process|1|p95">11.3</span> ms at the 95th percentile, one caller at a time; most of it is the one durable write of the activation. These are measurements of one machine, not a comparison with other platforms; <code>make bench-sync</code> repeats them on a local stack.
                     </div>
                 </details>
 
@@ -463,7 +461,7 @@
                         <span class="transition group-open:rotate-180"><i class="fa-solid fa-chevron-down text-brand-primary"></i></span>
                     </summary>
                     <div class="text-brand-muted text-sm leading-relaxed px-5 pb-5 pt-0 border-t border-brand-border font-sans mt-4">
-                        Yes. The <code>cs</code> CLI uses the exact same <code>cs-js</code> runtime semantics and host APIs as the server. This "Runtime Parity" ensures that if a function passes locally via <code>cs fn test</code>, it will behave identically in the cluster.
+                        For the code of the function, yes: <code>cs fn test</code> runs it with the same runtimes and host APIs as the server. The platform around it is not there: <code>cs.kv</code> lasts as long as the command and <code>cs.codeq.publish</code> sends nothing. To run a function with the real services, start them with <code>make quickstart</code> or <code>make stack-up</code>.
                     </div>
                 </details>
             </div>
@@ -497,7 +495,6 @@
                         <li><a href="https://osvaldoandrade.github.io/codeq" target="_blank" class="hover:text-brand-primary hover:underline">codeQ</a></li>
                         <li><a href="https://osvaldoandrade.github.io/ledgerdb" target="_blank" class="hover:text-brand-primary hover:underline">LedgerDB</a></li>
                         <li><a href="https://osvaldoandrade.github.io/tikti" target="_blank" class="hover:text-brand-primary hover:underline">Tikti</a></li>
-                        <li><a href="https://osvaldoandrade.github.io/neuron" target="_blank" class="hover:text-brand-primary hover:underline">Neuron</a></li>
                     </ul>
                 </div>
                 
@@ -505,7 +502,7 @@
                     <h5 class="font-bold text-white mb-4 uppercase tracking-widest">Resources</h5>
                     <ul class="space-y-2 text-brand-muted">
                         <li><a href="https://github.com/osvaldoandrade/sous" target="_blank" class="hover:text-brand-primary hover:underline">GitHub</a></li>
-                        <li><a href="https://osvaldoandrade.github.io/sous/wiki" target="_blank" class="hover:text-brand-primary hover:underline">Documentation</a></li>
+                        <li><a href="https://github.com/osvaldoandrade/sous/wiki" target="_blank" class="hover:text-brand-primary hover:underline">Documentation</a></li>
                     </ul>
                 </div>
             </div>
@@ -514,24 +511,12 @@
 
     <script>
         (function() {
-            const colors = {
-                primary: '#10b981',
-                secondary: '#f59e0b',
-                success: '#10b981',
-                muted: '#64748b',
-                white: '#f8fafc'
-            };
-
-            Chart.defaults.color = colors.muted;
-            Chart.defaults.borderColor = '#1e293b';
-            Chart.defaults.font.family = "'JetBrains Mono', monospace";
-
             // Configuration for the Architecture Trace
             const archSteps = [
                 {
                     title: "1. Function Publish",
                     tag: "DEVELOPMENT",
-                    content: "The Agent uses the CLI <code>cs fn publish</code> to send the code bundle and manifest to <strong>cs-control</strong>. No build step is required; the code is sent as plain text.",
+                    content: "The agent uploads the code and manifest with <code>cs fn draft upload</code> and publishes a version with <code>cs fn publish</code>, both through the <strong>control plane</strong>. Nothing is built on the platform.",
                     nodes: ["node-agent", "node-control"],
                     links: [["node-agent", "node-control"]]
                 },
@@ -778,7 +763,6 @@
                     entries.forEach(entry => { if(entry.isIntersecting) entry.target.classList.add('active'); });
                 }, { threshold: 0.1 });
                 reveals.forEach(el => observer.observe(el));
-                initCharts();
             });
 
             window.switchTab = function(tabName) {
@@ -792,60 +776,6 @@
                     } else {
                         content.classList.add('hidden');
                         btn.className = 'px-6 py-3 text-xs font-bold text-brand-muted hover:text-white hover:bg-black/50 tracking-wider transition-all';
-                    }
-                });
-            }
-
-            function initCharts() {
-                const ctxLV = document.getElementById('latencyVolumeChart').getContext('2d');
-                new Chart(ctxLV, {
-                    type: 'line',
-                    data: {
-                        labels: ['1kb', '10kb', '100kb', '1mb', '10mb'],
-                        datasets: [
-                            {
-                                label: 'Docker/Lambda (ms)',
-                                data: [250, 300, 450, 800, 2000],
-                                borderColor: colors.secondary,
-                                backgroundColor: colors.secondary,
-                                borderWidth: 2,
-                                tension: 0.4
-                            },
-                            {
-                                label: 'sous Runtime (ms)',
-                                data: [15, 20, 35, 60, 150],
-                                borderColor: colors.primary,
-                                backgroundColor: colors.primary,
-                                borderWidth: 2,
-                                tension: 0.4,
-                                fill: true
-                            }
-                        ]
-                    },
-                    options: {
-                        responsive: true,
-                        maintainAspectRatio: false,
-                        scales: { y: { title: { display: true, text: 'Startup Latency (ms)', font: { size: 10 } } } },
-                        plugins: { legend: { display: true, position: 'bottom', labels: { boxWidth: 10, font: { size: 10 } } } }
-                    }
-                });
-
-                const ctxAC = document.getElementById('accuracyCostChart').getContext('2d');
-                new Chart(ctxAC, {
-                    type: 'bar',
-                    data: {
-                        labels: ['Lambda', 'Fargate', 'sous Node'],
-                        datasets: [{
-                            label: 'Memory per Idle (MB)',
-                            data: [128, 512, 12],
-                            backgroundColor: [colors.secondary, colors.secondary, colors.primary],
-                        }]
-                    },
-                    options: {
-                        responsive: true,
-                        maintainAspectRatio: false,
-                        scales: { y: { title: { display: true, text: 'Memory (MB)', font: { size: 10 } } } },
-                        plugins: { legend: { display: false } }
                     }
                 });
             }

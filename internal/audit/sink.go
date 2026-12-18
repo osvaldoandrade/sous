@@ -163,7 +163,7 @@ func computeSignature(secret, body []byte) string {
 
 // VerifySignature returns true when sig matches the HMAC-SHA256 of
 // body keyed by secret. Used by test suites and the webhook
-// verification helper documented in docs/14-observability.md.
+// verification helper documented in wiki/Operators-Observability.md.
 func VerifySignature(secret, body []byte, sig string) bool {
 	expected := computeSignature(secret, body)
 	return hmac.Equal([]byte(expected), []byte(sig))

@@ -1,10 +1,10 @@
 // Package egress holds the per-tenant outbound network policy enforced by
 // the runtime host APIs (cs.http.fetch today; cs.tcp once added). The
 // policy layers on top of the non-negotiable private-IP block from
-// docs/02-requirements.md: an entry that resolves to a private range is
+// wiki/Operators-Security.md: an entry that resolves to a private range is
 // still rejected by the runtime, regardless of what the allowlist says.
 //
-// See docs/15-security.md "Network egress" for the contract and
+// See wiki/Operators-Security.md "Network egress" for the contract and
 // roadmap E6.02 (#24) for the design.
 package egress
 

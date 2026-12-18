@@ -2,8 +2,8 @@
 // typed value loaded from configuration. Every enforcement site in the
 // platform — cs-control draft upload, cs-http-gateway invoke, cs-invoker-pool
 // result/log writes, codeQ producers — is expected to consult this package so
-// that the limits documented in docs/26-capacity-and-limits.md and
-// docs/02-requirements.md are enforced uniformly.
+// that the limits documented in wiki/Operators-Capacity-and-Limits.md and
+// wiki/Operators-Capacity-and-Limits.md are enforced uniformly.
 //
 // The package is intentionally stateless and side-effect free; configuration
 // is captured at server start time via FromConfig and threaded through. See
@@ -12,7 +12,7 @@ package limits
 
 import "github.com/osvaldoandrade/sous/internal/config"
 
-// Default limits per docs/26-capacity-and-limits.md.
+// Default limits per wiki/Operators-Capacity-and-Limits.md.
 const (
 	DefaultMaxBundleBytes    = 16 * 1024 * 1024 // 16 MiB
 	DefaultMaxBodyBytes      = 6 * 1024 * 1024  // 6 MiB

@@ -1,6 +1,6 @@
 // Idempotency middleware for cs-http-gateway.
 //
-// This middleware enforces the contract described in docs/10-http-invoke.md:
+// This middleware enforces the contract described in wiki/Event-Sources-HTTP.md:
 //
 //   - A request that carries an `Idempotency-Key` header is identified by the
 //     caller, the function reference and the key. Its answer is stored with a
@@ -8,7 +8,7 @@
 //   - The same request again gets the stored answer, marked with the header
 //     `X-CS-Idempotency-Replay: 1`.
 //   - Another request with the same key gets `409 CS_IDEMPOTENCY_CONFLICT`
-//     per docs/21-errors.md, and the function does not run.
+//     per wiki/Reference-Error-Codes.md, and the function does not run.
 //   - Both requests share one activation ID, so the function runs once even
 //     if the first answer was lost with the gateway that produced it.
 //
@@ -48,7 +48,7 @@ const idempotencyReplayHeader = "X-CS-Idempotency-Replay"
 
 // defaultIdempotencyTTL is used when no per-function timeout is available.
 // Production deployments should override this via configuration; the value
-// here mirrors the docs/10-http-invoke.md default of (function_timeout +
+// here mirrors the wiki/Event-Sources-HTTP.md default of (function_timeout +
 // 3600s) for a 1h function timeout floor.
 const defaultIdempotencyTTL = time.Hour
 
@@ -56,7 +56,7 @@ const defaultIdempotencyTTL = time.Hour
 const idempotencyCommitTimeout = 5 * time.Second
 
 // idempotencyKeyPattern enforces the wire format documented in
-// docs/10-http-invoke.md ("Idempotency"): `[A-Za-z0-9_-]{8,128}`.
+// wiki/Event-Sources-HTTP.md ("Idempotency"): `[A-Za-z0-9_-]{8,128}`.
 var idempotencyKeyPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{8,128}$`)
 
 // cachedResponse is the persisted payload for replayed idempotent calls.

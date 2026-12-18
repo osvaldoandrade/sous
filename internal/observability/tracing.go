@@ -10,7 +10,7 @@ import (
 // function invokes another `cs` function (HTTP fan-out or codeQ enqueue).
 // The receiving gateway stamps the parsed value into the new activation's
 // ParentActivationID so the control plane can later materialize an agent
-// decision tree. See docs/14-observability.md.
+// decision tree. See wiki/Operators-Observability.md.
 const ParentActivationHeader = "X-CS-Parent-Activation"
 
 type parentActivationKey struct{}

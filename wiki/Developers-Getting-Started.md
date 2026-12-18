@@ -2,6 +2,8 @@
 
 In about ten minutes a developer can publish a real function to a local Sous cluster and invoke it over HTTP. This walkthrough assumes the workstation already satisfies [Developers Prerequisites](Developers-Prerequisites) — Go 1.26 or newer and the tools `make stack-up` needs — and that the developer has the [Developers Using Sous](Developers-Using-Sous) mental model in mind for what an address, a draft, a version, and an alias actually mean.
 
+With Docker, `make quickstart` does all of this in one command: it starts the services and Sous in Docker Compose, logs `bin/cs` in, and publishes and invokes [examples/hello](https://github.com/osvaldoandrade/sous/tree/main/examples/hello). The steps below do the same by hand, without Docker, so each part can be seen.
+
 The path below is the same one used by the maintainers when they smoke-test a new build. Every command is run from the repository root. Output snippets are illustrative; identifiers like draft IDs, activation IDs, and version numbers will differ each run.
 
 ## 1. Start the dependency stack
@@ -74,7 +76,7 @@ The tenant comes from the key, so there is no tenant to pass. The session is the
 
 ## 5. Scaffold a function
 
-The CLI ships a small library of templates embedded under `internal/cli/templates/files/`. The default template `http-handler` produces a `function.js` that echoes the inbound event and a `manifest.json` whose role allowlist is wired for the role `role:app`. That is the simplest path to a working HTTP invoke.
+The CLI ships a small library of templates embedded under `internal/cli/templates/files/`. The default template `http-handler` produces a `cs-js` `function.js` that echoes the inbound event and a `manifest.json` that grants KV under the prefix `ctr:`, codeQ publish on `jobs.*` and outbound HTTP to `api.example.com`. Who may invoke the function is not in the manifest: the role allowlists come with `cs fn publish` in step 7. That is the simplest path to a working HTTP invoke.
 
 ```bash
 ./bin/cs fn init reconcile
@@ -85,18 +87,18 @@ The generated directory contains `function.js`, `manifest.json`, and a `README.m
 
 ## 6. Test the function offline
 
-Before publishing, the developer can exercise the same `cs-js` runtime that the invoker runs in-cluster. `cs fn test --path <dir>` reads `function.js` and `manifest.json` from the supplied directory, builds a canonical bundle, and invokes the runtime against an empty event by default. Passing `--event` swaps in real input.
+Before publishing, the developer can exercise the same runtime code that the invoker runs in-cluster. `cs fn test --path <dir>` reads `manifest.json` and the entry file of the runtime the manifest names (`function.js` here; `function.py` for `cs-python`, `module.wasm` for `cs-wasm`) from the supplied directory, builds a canonical bundle, and invokes the runtime against an empty event by default. Passing `--event` swaps in real input. The function's `cs.kv` lasts only as long as the command, and `cs.codeq.publish` sends nothing.
 
 ```bash
 echo '{"hello":"world"}' > reconcile/event.json
 ./bin/cs fn test --path reconcile --event reconcile/event.json
 ```
 
-The output is the runtime's full `InvocationResult` envelope, including `status`, `result`, `logs`, and any reported errors. The exit code matches the runtime status: `0` for success, non-zero for runtime errors. This is the loop a developer iterates in while developing; no server is involved.
+The output is the runner's outcome as JSON, with the fields `Status`, `Result`, `Error`, `Logs`, `Truncated`, `DurationMS`, `ResolvedCode` and `Runtime`. The exit code matches the runtime status: `0` for success, `3` for a runtime error, `1` when the directory or the event file cannot be read. This is the loop a developer iterates in while developing; no server is involved.
 
 ## 7. Publish a draft and promote it to a version
 
-Once the function behaves locally, the developer uploads it as a draft and promotes the draft to a published version. The CLI splits this into two calls — `cs fn draft upload` and `cs fn publish` — because the platform treats drafts as TTL-bounded uploads and versions as immutable artifacts (see [Concepts Function Lifecycle](Concepts-Function-Lifecycle)).
+Once the function behaves locally, the developer uploads it as a draft and promotes the draft to a published version. The CLI splits this into two calls — `cs fn draft upload` and `cs fn publish` — because the platform treats drafts as TTL-bounded uploads and versions as immutable artifacts (see [Functions: draft, version, alias](Programming-Model-Functions#lifecycle-draft-version-alias)).
 
 ```bash
 ./bin/cs fn create reconcile
@@ -143,7 +145,7 @@ If the response is `403 CS_AUTHZ_ROLE_MISSING`, the principal does not carry a r
 
 ## 9. Read the activation record
 
-Every invocation produces an activation record, which the invoker writes and the control plane serves. For a call whose caller waits, the record and its log are written before the caller is answered, so they can be read back at once. The CLI exposes the record through `cs fn logs --activation <id>`, which is the canonical way to inspect the result, the logs, and any reported error in detail. The gateway does not return the `activation_id`; invoking through the CLI does:
+Every invocation produces an activation record, which the invoker writes and the control plane serves. For a call whose caller waits, the record and its log are written before the caller is answered, so they can be read back at once. `cs fn logs --activation <id>` prints the log of the activation; the record itself, with the status, the result and any reported error, is `GET /v1/tenants/{tenant}/activations/{id}`, which `cs http invoke /v1/tenants/acme-dev/activations/<id> -X GET` reads. The gateway does not return the `activation_id`, and Sous has no listing of activations; invoking through the CLI returns the id:
 
 ```bash
 ./bin/cs fn invoke --event reconcile/event.json reconcile@dev
@@ -161,7 +163,7 @@ For a function that is being exercised repeatedly, `--follow` plus a generous `-
 ./bin/cs fn logs --activation <activation_id> --follow --since 5m
 ```
 
-The activation schema, including the fields the invoker records on success and on failure, is documented under [Concepts Invocations and Activations](Concepts-Invocations-and-Activations).
+The activation schema, including the fields the invoker records on success and on failure, is documented under [Functions: the activation](Programming-Model-Functions#the-activation-the-durable-record).
 
 ## End-to-end flow
 
@@ -214,13 +216,13 @@ The control plane, the gateway and the invoker are roles of the one `cs-server` 
 
 It is worth narrating what the platform did during the steps above, because the same pattern repeats for every future function.
 
-When the developer ran `cs fn draft upload`, the CLI assembled the bundle, base64-encoded the files, and PUT them to the control plane. The control plane computed a canonical SHA-256 over the bundle, stored the draft in CefasDB with an expiry of 24 hours, and returned a draft identifier.
+When the developer ran `cs fn draft upload`, the CLI read `manifest.json` and `function.js`, base64-encoded the two files, and PUT them to the control plane. The control plane computed a canonical SHA-256 over the bundle, stored the draft in CefasDB with an expiry of 24 hours, and returned a draft identifier.
 
-When the developer ran `cs fn publish`, the control plane validated the manifest against the schema enumerated in [Schemas](Schemas) and materialised an immutable version record from the draft, attaching the timeout, memory ceiling, and role allowlists from the CLI flags. The version number was assigned monotonically. The draft was marked as consumed and expires on its own.
+When the developer ran `cs fn publish`, the control plane validated the manifest against the schema enumerated in [Schemas](Reference-Schemas) and materialised an immutable version record from the draft, attaching the timeout, memory ceiling, and role allowlists from the CLI flags. The version number was assigned monotonically. The draft was marked as consumed and expires on its own.
 
 When the developer ran `cs fn alias set`, the control plane wrote a small alias record that points the name `dev` at version 1. The HTTP gateway treats this record as authoritative on every invocation.
 
-When the developer issued the `curl`, the HTTP gateway verified the bearer token with Tikti's signing keys, built a principal, resolved the alias to version 1, intersected the principal's roles with `authz.invoke_http_roles[]`, and handed an `InvocationRequest` straight to the invoker. The invoker took a place for the invocation, loaded the bundle from CefasDB (or from its cache, on a later call), executed the function in the `cs-js` runtime, and wrote the final state of the activation and its log to CefasDB in one write. Only then did it return the `InvocationResult` to the gateway, which answered the developer's `curl`. codeQ was not involved: it carries only the work that nobody waits for.
+When the developer issued the `curl`, the HTTP gateway verified the bearer token with Tikti's signing keys, built a principal, resolved the alias to version 1, intersected the principal's roles with `authz.invoke_http_roles[]`, and handed an `InvocationRequest` straight to the invoker. The invoker took a place for the invocation, loaded the bundle from CefasDB (or from its cache, on a later call), executed the function in the `cs-js` runtime in a process of the function's own, and wrote the final state of the activation and its log to CefasDB in one write. Only then did it return the `InvocationResult` to the gateway, which answered the developer's `curl`. codeQ was not involved: it carries only the work that nobody waits for.
 
 When the developer ran `cs fn logs`, the CLI requested the activation record and its log chunks from the control plane and rendered them locally.
 
@@ -250,7 +252,7 @@ For completeness, here is what wiring a schedule looks like once the function is
 
 The control plane registers the schedule as a rule on codeQ and stores the record in CefasDB. codeQ's own cron then puts a tick on the queue at every slot of the rule, and the invoker, which is already running from step 3, takes each tick and runs the function. The first tick comes at the first slot of the rule, not at the moment the schedule is created.
 
-Activations produced by a schedule are readable through the same `cs fn logs --activation <id>` command used for HTTP invocations. The trigger source on the activation identifies the schedule by name and the tick by its ID.
+Activations produced by a schedule are readable through the same `cs fn logs --activation <id>` command used for HTTP invocations, and the trigger source on the activation identifies the schedule by name and the tick by its ID. Their ids are derived from the schedule and the codeQ task of the tick, and Sous does not list them; the metric `cs_schedule_ticks_total` on the server's `/metrics` counts the ticks by what became of them (`ran`, `skipped`, `retry`, `failed`).
 
 The schedule lifecycle, including overlap policies and what happens to ticks while a service is down, is documented under [Schedule](Event-Sources-Schedule).
 
@@ -280,21 +282,21 @@ A small number of failure modes are common during the first walkthrough.
 - **`make stack-up` stops with `Tikti gave no API key for the sous client`.** The stack was created by an older version of `hack/stack/stack.sh`, whose `sous` client does not accept API keys. Run `make stack-reset`, then `make stack-up` and `make stack-config`. This deletes the local functions and accounts.
 - **The `curl` returns `503 CS_INVOKER_UNAVAILABLE`.** The process that took the call has no `invoker` role and could not reach the one named in `cs_invoker_pool.url`. This only happens when the roles run in separate processes: check that the process started with `--roles invoker` is running and that its `/readyz` says `ready`.
 - **`cs schedule create` returns `503 CS_CODEQ_UNAVAILABLE` with a message that names the scope `codeq:admin`.** The local stack was created before schedules moved to codeQ, and its API key for the installation's queues lacks that scope. Run `make stack-reset`, then `make stack-up` and `make stack-config`.
-- **The publish call returns `CS_VALIDATION` complaining about `manifest.json`.** The manifest schema is strict; the message identifies the offending field. The reference is in [Schemas](Schemas).
+- **The publish call returns `CS_VALIDATION_MANIFEST_INVALID`.** The manifest is validated at publish and the rules are strict; the message identifies the offending field (for example `timeoutMs out of range`). The reference is in [Schemas](Reference-Schemas).
 - **The `curl` returns `400 CS_VALIDATION_FAILED`.** Either the alias does not exist or the alias points at a version that is not reachable through HTTP. Confirm the alias with a GET against `/v1/tenants/{tenant}/namespaces/{namespace}/functions/{name}/aliases`.
 - **The `curl` returns `403 CS_AUTHZ_ROLE_MISSING`.** The principal's roles do not intersect `authz.invoke_http_roles[]`. Republish with the correct `--invoke-http-roles` flag, or re-issue the token with the missing role.
-- **`cs fn logs --follow` exits immediately with no output.** The activation may already be terminal; rerun without `--follow` and pass a wider `--since` window. The CLI flag set is described in [Developers CLI](Developers-CLI).
+- **`cs fn logs` exits immediately with no output.** With `--since`, an activation that started longer ago than the window is skipped without a word; widen the window or drop `--since`. Without it, the activation has written no log lines yet, or none at all. The CLI flag set is described in [Developers CLI](Developers-CLI).
 
-The platform's full error model, including the meaning of every `CS_*` code, lives under [Error Model](Error-Model).
+The platform's full error model, including the meaning of every `CS_*` code, lives under [Error Model](Reference-Error-Codes).
 
 ## Common next steps
 
 A developer who has reached this point has the full developer loop working: scaffold, test, publish, alias, invoke, inspect. The natural next directions are:
 
 - Wire a schedule trigger that fires the same function on an interval — see [Schedule](Event-Sources-Schedule) and `cs schedule create` in [Developers CLI](Developers-CLI).
-- Wire a Cadence Activity binding — see [Cadence Integration](Cadence-Integration) and `cs cadence worker create`.
-- Tighten role allowlists, set per-version capability allowlists, and rotate signing keys — see [Concepts Capabilities and Isolation](Concepts-Capabilities-and-Isolation) and [Security](Security).
-- Move beyond `function.js` into the other runtimes — see [Runtime cs-js](Runtime-cs-js) for the reference contract.
+- Wire a Cadence Activity binding — see [Cadence Integration](Event-Sources-Cadence-Activities) and `cs cadence worker create`.
+- Tighten role allowlists, set per-version capability allowlists, and rotate signing keys — see [Functions: roles and capabilities](Programming-Model-Functions#two-privilege-layers-roles-and-capabilities) and [Security](Operators-Security).
+- Move beyond `function.js` into the other runtimes — `cs fn create <name> --runtime cs-python` or `--runtime cs-wasm`, then the same draft, test and publish commands; see [JavaScript](Creating-Functions-JavaScript) for the reference contract, and [Python](Creating-Functions-Python) and [WebAssembly](Creating-Functions-WebAssembly).
 
 The full surface of CLI subcommands lives under [Developers CLI](Developers-CLI); the REST endpoints invoked by every CLI call live under [Developers REST API](Developers-REST-API).
 
@@ -303,7 +305,7 @@ The full surface of CLI subcommands lives under [Developers CLI](Developers-CLI)
 The loop a developer settles into once the platform is running tends to look like this:
 
 1. Edit `function.js` locally.
-2. Run `cs fn test --path .` to exercise the runtime offline. The runtime contract is identical to the cluster runtime, so behaviour observed locally matches behaviour observed in production.
+2. Run `cs fn test --path .` to exercise the runtime offline. The runtime code is the cluster's, so the handler behaves the same; what differs is that `cs.kv` starts empty, `cs.codeq.publish` sends nothing, and no memory limit applies.
 3. Upload a fresh draft with `cs fn draft upload`.
 4. Publish a new version with `cs fn publish`. The new version number is monotonic; nothing is overwritten.
 5. Move the relevant alias with `cs fn alias set`. Traffic that targets the alias picks up the new version on the next invocation.

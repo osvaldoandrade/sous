@@ -1,121 +1,98 @@
-# code-sous
+# Sous
 
-`code-sous` is a function execution layer for agent-built automation.
+Sous runs functions for automation that agents and people write. You
+publish a JavaScript, Python or WebAssembly function with the `cs` CLI and
+call it over HTTP, on a schedule, from a codeQ queue or as a Cadence
+activity.
+
+- **Versioned and recorded.** Versions are immutable, and aliases move
+  between them. Every call is recorded with its logs.
+- **Limited.** Each function runs in a process of its own, within its
+  memory, time and output limits. It reaches the key-value store, queues and
+  hosts only as its manifest allows.
+- **No fake modes.** Sous runs with three services, locally as in
+  production: [Tikti](https://github.com/osvaldoandrade/tikti) for identity,
+  [CefasDB](https://github.com/CefasDB/cefasdb-core) for state and
+  [codeQ](https://github.com/osvaldoandrade/codeq) for queues.
+
+## Quickstart
+
+With Docker and Go:
+
+```bash
+git clone https://github.com/osvaldoandrade/sous.git && cd sous
+make quickstart
+```
+
+This builds and starts Tikti, CefasDB, codeQ and Sous in Docker Compose. It
+logs `bin/cs` in as a development tenant, then publishes and invokes
+[examples/hello](examples/hello). The first run builds every image and takes
+several minutes. Then:
+
+```bash
+bin/cs help                    # every command; each one takes -o json
+bin/cs fn init myfn            # a new function from a template
+bin/cs fn test --path myfn     # run it on this machine
+make compose-down              # stop
+```
+
+[examples/](examples) has more functions to publish, and
+[CONTRIBUTING.md](CONTRIBUTING.md) shows how to run the same services
+without Docker.
+
+## Install the CLI
+
+- **Release:** download `cs-<os>-<arch>` from the
+  [latest release](https://github.com/osvaldoandrade/sous/releases/latest)
+  and check it against `SHA256SUMS.txt`.
+- **npm:** `npm install -g @osvaldoandrade/cs` downloads the binary of the
+  matching release.
+- **From source,** with `git` and `go`:
+
+  ```bash
+  curl -fsSL https://raw.githubusercontent.com/osvaldoandrade/sous/main/install.sh | sh
+  ```
+
+`cs auth login` takes a Tikti API key of your tenant. See
+[CLI](wiki/Developers-CLI.md).
+
+## Run the server
+
+`cs-server` is one binary, and `--roles` chooses what a process does:
+
+- `control`: the API that publishes and manages functions, on `:8080`;
+- `gateway`: HTTP calls to functions, on `:8081`;
+- `invoker`: runs the functions;
+- `cadence`: polls Cadence for activities.
+
+The default is the first three in one process. Each release publishes the
+binary and the image `ghcr.io/osvaldoandrade/sous/cs-server`.
+[deploy/helm/code-sous](deploy/helm/code-sous) runs it on Kubernetes, and
+[config.example.yaml](config.example.yaml) shows every setting. Start with
+[Architecture](wiki/Operators-Architecture.md) and
+[Configuration Reference](wiki/Operators-Configuration-Reference.md).
 
 ## Documentation
 
-Complete documentation lives at the project's GitHub wiki:
-https://github.com/osvaldoandrade/sous/wiki — start with the Home page for
-role-based reading paths (developers, operators, contributors). The local
-`wiki/` directory in this repository is the writable source for those pages;
-see `wiki/README.md` for the publishing workflow.
+The [wiki](https://github.com/osvaldoandrade/sous/wiki) is the manual. Its
+source is [wiki/](wiki/Home.md), and `make test` checks it like code.
 
-## Repository layout
+- [Getting Started](wiki/Developers-Getting-Started.md)
+- Functions in [JavaScript](wiki/Creating-Functions-JavaScript.md),
+  [Python](wiki/Creating-Functions-Python.md) and
+  [WebAssembly](wiki/Creating-Functions-WebAssembly.md). The types of what a
+  function receives are in [internal/runtime/types](internal/runtime/types).
+- [REST API](wiki/Developers-REST-API.md). The server also serves its
+  OpenAPI document at `/v1/openapi.json`.
+- [Security](wiki/Operators-Security.md): what Sous promises and what it
+  does not.
 
-- Server: `cmd/cs-server`, one binary whose `--roles` choose what a process
-  does. The roles are under `internal/roles/`: `control` (control plane API),
-  `gateway` (HTTP gateway), `invoker` (runs the functions) and `poller`
-  (Cadence).
-- CLI: `cmd/cs-cli`
-- Shared libraries under `internal/`
+## Contributing
 
-## Build and test
+See [CONTRIBUTING.md](CONTRIBUTING.md) and the
+[code of conduct](CODE_OF_CONDUCT.md). Report vulnerabilities privately, as
+[SECURITY.md](SECURITY.md) explains.
 
-```bash
-make test
-make build
-```
+## License
 
-## Install CLI
-
-Requires `git` and `go`.
-
-macOS, Linux, and Windows via Git Bash/MSYS2/Cygwin/WSL:
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/osvaldoandrade/sous/main/install.sh | sh
-```
-
-Or via npm, which installs a prebuilt binary from GitHub Releases:
-
-```bash
-npm install -g @osvaldoandrade/cs@latest
-```
-
-## Configuration
-
-Copy and edit the example file, then point each service at it:
-
-```bash
-cp config.example.yaml config.yaml
-```
-
-Each service reads `--config config.yaml`. Plugin drivers are configured under
-the `plugins` block (`plugins.authn.driver`, `plugins.persistence.driver`,
-`plugins.messaging.driver`). The wiki's Operators-Configuration-Reference page
-documents every field.
-
-## Local dependencies
-
-Sous runs with Tikti (identity), CefasDB (database) and codeQ (queue), and
-does not become ready without any of them:
-
-```bash
-make stack-up
-```
-
-This builds the pinned release of each service, runs them as local processes
-and creates a development tenant, `acme-dev`. No container runtime is needed,
-only `git`, `go`, `redis-server` (Tikti's own storage), `openssl`, `curl` and
-`python3`. `make stack-down` stops them.
-
-With Docker, one command runs the same services and Sous itself as
-containers, and the next section can be skipped:
-
-```bash
-make compose-up        # build and start everything; Sous answers on :8080 and :8081
-make compose-login     # log the cs CLI in as acme-dev
-```
-
-The two stacks use the same ports, so run one at a time. See the wiki's
-Operators-Deployment-Docker-Compose page for both.
-
-## Run services locally
-
-```bash
-make build
-make stack-config      # writes .stack/run/sous.yaml for the local stack
-```
-
-Then start the server:
-
-```bash
-./bin/cs-server --config .stack/run/sous.yaml
-```
-
-That is a whole installation in one process: the control plane on `:8080`,
-the HTTP gateway on `:8081` and the invoker. `--roles` runs a part of it, for
-example `--roles invoker` in one process and `--roles control,gateway` in
-another, which then needs `cs_invoker_pool.url` in the configuration;
-`--roles cadence` adds the Cadence poller.
-
-A call whose caller waits runs the function directly, without a queue. What
-nobody waits for (async calls, schedules, subscriptions) goes through codeQ.
-
-`make test-stack` runs the tests that need these services, among them the
-whole path from publishing a function to rolling it back. `make bench-sync`
-measures the latency of a synchronous call on the running stack.
-
-## CLI quickstart
-
-```bash
-./bin/cs auth login --credential-file .stack/run/sous-acme-dev.credential
-./bin/cs auth whoami
-./bin/cs fn init reconcile
-./bin/cs fn test --path reconcile
-```
-
-`cs auth login` takes a Tikti API key of the tenant, here the one that
-`make stack-up` created, asks `cs-control` where Tikti is, and keeps the
-session alive by renewing its access token. See the wiki's Developers-CLI page
-for the full command reference.
+[MIT](LICENSE).

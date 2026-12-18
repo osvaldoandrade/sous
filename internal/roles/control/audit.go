@@ -1,7 +1,7 @@
 package control
 
 // Audit replay endpoint for cs-control. The wire contract is documented
-// in docs/14-observability.md ("Audit") and wiki/Enabled-Services-Tikti-IAM.md
+// in wiki/Operators-Observability.md ("Audit") and wiki/Enabled-Services-Tikti-IAM.md
 // ("Resource x action matrix": cs:audit:read).
 //
 // Tenant scoping is enforced by the existing authorize() helper which

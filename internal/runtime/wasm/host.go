@@ -84,7 +84,7 @@ const (
 // runtime is allowlist-first. WASI snapshot_preview1 imports are
 // deliberately NOT registered — modules that need them will fail to
 // instantiate, which is the documented "deny fs / proc / sock"
-// invariant from docs/15-security.md.
+// invariant from wiki/Operators-Security.md.
 func registerHostModule(ctx context.Context, runtime wazero.Runtime, bridge *hostBridge) error {
 	builder := runtime.NewHostModuleBuilder(hostName)
 

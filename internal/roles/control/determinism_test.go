@@ -16,7 +16,7 @@ package control
 //
 // The fixtures use the local-path import resolver so the test stays
 // hermetic. See internal/cadence/determinism for the scanner under
-// test and docs/12-cadence-integration.md "Determinism rules" for the
+// test and wiki/Development-Tools-Determinism-Linter.md "Determinism rules" for the
 // publish-time contract.
 
 import (
@@ -169,7 +169,7 @@ func TestPublishWorkflowAcceptsCleanCode(t *testing.T) {
 // TestPublishActivityAllowsBannedAPI proves the linter is workflow-only.
 // Activity functions run forward once per attempt and may legitimately
 // call Date.now / Math.random / fetch — refusing to publish them would
-// break the v0.1 contract documented in docs/12-cadence-integration.md
+// break the v0.1 contract documented in wiki/Event-Sources-Cadence-Activities.md
 // and force every activity author to discover the linter exists.
 func TestPublishActivityAllowsBannedAPI(t *testing.T) {
 	files := map[string][]byte{

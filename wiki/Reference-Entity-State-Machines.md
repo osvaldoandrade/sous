@@ -71,34 +71,30 @@ Overlap semantics: when `overlap_policy` is `skip`, the invoker marks the schedu
 
 ## 6. WorkerBinding
 
-A worker binding has the same three states as a schedule (`active`, `paused`, `deleted`) but the polling consequence is different. While `active`, the Cadence poller (the `cadence` role of `cs-server`) long-polls the configured task list and dispatches every received task through `activity_map` (for `kind: "activity"`) or to the workflow executor (for `kind: "workflow"`). While `paused`, the poller backs off — the long-poll loop is suspended and no `InvocationRequest` is emitted from this binding. While `deleted`, the binding record is gone and the poller stops polling that task list.
+A worker binding is created by `POST /v1/tenants/{tenant}/namespaces/{namespace}/cadence/workers` and deleted by `DELETE .../cadence/workers/{name}`; there is no endpoint that changes one. While it exists, the Cadence poller (the `cadence` role of `cs-server`) long-polls the configured task list and dispatches every received task through `activity_map`. Once it is deleted, the poller stops polling that task list on its next refresh.
 
 ```mermaid
 stateDiagram-v2
-    [*] --> active: POST /worker-bindings
-    active --> paused: PUT /worker-bindings/{name} enabled=false
-    paused --> active: PUT /worker-bindings/{name} enabled=true
-    active --> deleted: DELETE /worker-bindings/{name}
-    paused --> deleted: DELETE /worker-bindings/{name}
+    [*] --> active: POST .../cadence/workers
+    active --> deleted: DELETE .../cadence/workers/{name}
     deleted --> [*]
 ```
 
-Polling consequence: a paused binding does not "lose" tasks from Cadence's perspective — Cadence retains the task on the task list and a different worker (or this worker, once re-enabled) will pick it up. A deleted binding orphans its `worker_id` from Cadence's heartbeat view; operators should ensure the Cadence task list has at least one other worker before deleting.
+The record also has an `enabled` flag, which the poller honours: a binding with `enabled: false` is not polled. The control plane sets it to `true` when it creates a binding and has no way to change it, so a binding cannot be paused through the API. Likewise the record's `kind` is always empty, an activity binding (see [Cadence workflows](Event-Sources-Cadence-Workflows)).
+
+Polling consequence: deleting a binding does not "lose" tasks from Cadence's perspective — Cadence retains them on the task list until a worker polls it again. Operators should ensure the Cadence task list has another worker before deleting.
 
 ## 7. Signing key
 
-A tenant signing key has three states: `active` (the keystore will use it for new signatures and accept it for verification), `rotated` (the keystore no longer uses it for new signatures but still accepts it for verification of older bundles), and `revoked` (the keystore rejects it for verification, which fails the activation of any bundle still signed with that key).
+A tenant has at most one signing key, its active one. There are no `rotated` or `revoked` states. `POST /v1/tenants/{tenant}/signing-keys/rotate` creates a new Ed25519 key pair, returns the private key once, and overwrites the active key; the first rotation is how a tenant gets a key. `GET /v1/tenants/{tenant}/signing-keys/active` reads the public half.
 
 ```mermaid
 stateDiagram-v2
-    [*] --> active: POST /signing-keys
-    active --> rotated: PUT /signing-keys/{id} state=rotated
-    rotated --> revoked: PUT /signing-keys/{id} state=revoked
-    active --> revoked: PUT /signing-keys/{id} state=revoked
-    revoked --> [*]
+    [*] --> active: POST /signing-keys/rotate
+    active --> active: POST /signing-keys/rotate (replaces the key)
 ```
 
-Verification consequence: when a bundle's recorded `signature.key_id` resolves to an `active` or `rotated` key, the invoker verifies and loads the bundle as usual. When it resolves to a `revoked` key, the invoker fails the activation with `CS_SIGNATURE_INVALID` — the bundle is treated as untrusted. When it resolves to no key at all, the activation fails with `CS_SIGNATURE_KEY_NOT_FOUND`. Operators rotate keys by moving the old key to `rotated`, importing a new `active` key, re-publishing critical functions, and only then promoting the old key to `revoked`. See [Security](Security) for the operational playbook.
+Verification consequence: the publish handler checks a signed publish against the active key, and answers `CS_SIGNATURE_KEY_NOT_FOUND` when the tenant has none. The invoker checks a signed version again before it runs, against the key that is active then; a version signed with an earlier key, or a tenant without a key, fails the activation with `CS_SIGNATURE_INVALID`. Rotating therefore stops every version signed with the old key until it is published again with the new one. See [Administrative Operations](Operators-Administrative-Operations#signing-key-rotation) for the procedure.
 
 ## 8. Activation
 

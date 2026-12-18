@@ -95,8 +95,8 @@ type Config struct {
 		} `yaml:"messaging"`
 		Audit struct {
 			// Sink selects the audit driver: "stdout" (default),
-			// "codeq", or "webhook". See docs/14-observability.md
-			// "Audit" and docs/20-config-reference.md "plugins.audit".
+			// "codeq", or "webhook". See wiki/Operators-Observability.md
+			// "Audit" and wiki/Operators-Configuration-Reference.md "plugins.audit".
 			Sink         string `yaml:"sink"`
 			TopicPrefix  string `yaml:"topic_prefix"`
 			WebhookURL   string `yaml:"webhook_url"`
@@ -137,7 +137,7 @@ type Config struct {
 		} `yaml:"limits"`
 		// Subscriptions configures the in-process codeQ subscription
 		// consumer launched by cs-control for E4.02 subscription triggers.
-		// See docs/07-codeq-protocol.md ("Subscription triggers").
+		// See wiki/Event-Sources-codeQ-Topics.md ("Subscription triggers").
 		Subscriptions struct {
 			// WorkerPoolDefault is the default pool size for unordered
 			// bindings when the caller omits max_concurrency. Defaults to
@@ -212,7 +212,7 @@ type Config struct {
 		} `yaml:"limits"`
 		// Retry holds the operator-wide default RetryPolicy applied to
 		// async invocations whose trigger envelope does not embed an
-		// explicit policy. See docs/02-requirements.md "Retry & DLQ".
+		// explicit policy. See wiki/Managing-Functions-Retries.md "Retry & DLQ".
 		Retry struct {
 			MaxAttempts     int      `yaml:"max_attempts"`
 			BaseMs          int64    `yaml:"base_ms"`

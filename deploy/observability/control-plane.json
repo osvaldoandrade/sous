@@ -16,7 +16,7 @@
     ]
   },
   "cs_dashboard_version": "1.1.0",
-  "description": "code-sous control-plane reference dashboard (cs_dashboard_version=1.0.0). Tracks the cs-control API surface: request rate, latency, publish workflow, alias swaps, audit emissions, and 30d error budget burn for the 99.9% availability SLO. All queries operate against metrics documented in docs/14-observability.md.",
+  "description": "code-sous control-plane reference dashboard (cs_dashboard_version=1.0.0). Tracks the cs-control API surface: request rate, latency, publish workflow, alias swaps, audit emissions, and 30d error budget burn for the 99.9% availability SLO. All queries operate against metrics documented in wiki/Operators-Observability.md.",
   "editable": true,
   "fiscalYearStartMonth": 0,
   "graphTooltip": 0,

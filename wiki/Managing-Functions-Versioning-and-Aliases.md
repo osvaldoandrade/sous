@@ -43,7 +43,7 @@ by their version number tomorrow.
 stateDiagram-v2
     [*] --> FunctionCreated: POST /functions
     FunctionCreated --> DraftCreated: PUT /draft
-    DraftCreated --> DraftCreated: PUT /draft (replace)
+    DraftCreated --> DraftCreated: PUT /draft (another draft)
     DraftCreated --> DraftExpired: TTL exceeded
     DraftCreated --> DraftConsumed: POST /versions
     DraftConsumed --> VersionPublished: monotonic version allocated
@@ -66,9 +66,9 @@ be invoked by its number. Sous does not delete versions.
 ## Draft semantics
 
 A draft is the only mutable artifact a publisher writes directly.
-Drafts hold the uploaded files plus the canonical sha256 the
-publisher believes those files produce. The control plane recomputes
-the sha at publish time and rejects any mismatch.
+Drafts hold the uploaded files plus the canonical sha256 the control
+plane computed from them at upload. The control plane recomputes the
+sha at publish time and rejects any mismatch.
 
 ### TTL
 
@@ -175,10 +175,12 @@ once and the metadata twice.
 
 ### Signed manifest
 
-When `plugins.signing.required` is true, a publish without a valid
+When `plugins.signing.required` is true, a publish without an
 `X-CS-Signature` header fails with `CS_SIGNATURE_MISSING`. When the
-flag is false, a publish without a signature succeeds and the
-`VersionRecord.Signature` field is left nil. The invoker treats
+flag is false, the default, a publish without a signature succeeds and the
+`VersionRecord.Signature` field is left nil. Either way a header that
+is sent must verify, or the publish fails with `CS_SIGNATURE_INVALID`
+(`CS_SIGNATURE_KEY_NOT_FOUND` when the tenant has no key). The invoker treats
 `Signature == nil` as "this is a legacy or operator-opted-out
 version" and skips re-verification. See
 `internal/roles/invoker/signature.go` and
@@ -246,10 +248,12 @@ The simplest topology has two aliases:
   traffic.
 
 A publish updates `staging` (the publisher passes `alias: "staging"`
-to the publish body, which causes the control plane to set the alias once the
-version exists). A manual promotion is a separate
-`PUT /aliases/prod` call that names the version `staging` currently
-resolves to. Traffic flips on the next invocation.
+to the publish body, or `--alias staging` to `cs fn publish`, which
+causes the control plane to set the alias once the version exists). A
+manual promotion is a separate `PUT /aliases/prod` call that names the
+version `staging` currently resolves to; with the CLI it is
+`cs fn alias set <name> prod --version <n>`. `GET .../aliases` lists the
+version each alias points at. Traffic flips on the next invocation.
 
 ### Canary by alias mirroring
 
@@ -265,7 +269,7 @@ team that wants 0 % → 5 % → 100 % rollout can:
 
 In v0.1 the platform itself does not split traffic between aliases.
 Splitting lives at the caller — the gateway, an external router, or
-a client library. The control plane's contribution is that both
+a client library. The control plane's contribution is that
 each alias is one atomic write; the canary alias can be moved
 independently of `prod`.
 
@@ -289,10 +293,12 @@ The flow:
 1. Identify the last-known-good version number from
    [Observability](Operators-Observability), the activation log, or the audit
    trail.
-2. `PUT /aliases/prod` with that version number.
-3. Verify a synthetic invocation resolves to the rolled-back version
-   (the response carries the resolved `version` in its envelope; see
-   [REST API](Developers-REST-API)).
+2. `PUT /aliases/prod` with that version number
+   (`cs fn alias set <name> prod --version <n>`).
+3. Verify that a synthetic invocation ran the rolled-back version: the
+   invoke answer does not name the version, but its activation does
+   (`resolved_version` in `GET /v1/tenants/{tenant}/activations/{id}`;
+   see [REST API](Developers-REST-API)).
 
 Rollback is identical to a forward promotion in mechanism; only the
 direction of the pointer move differs. The audit ledger does not
@@ -362,12 +368,7 @@ next request that references the alias.
 ## State-machine reference
 
 For the precise textual statement of every entity's state machine,
-see the runtime reference in `docs/19-entity-state-machines.md`. The
-wiki page that previously held a compressed version of the same
-information has been superseded by this lifecycle treatment. Future
-wiki work will lift the full state-machine reference into the wiki
-under a `Reference: State Machines` page; until then, the source of
-truth is the file under `docs/`.
+see [Reference: Entity State Machines](Reference-Entity-State-Machines).
 
 ## Cross-references
 

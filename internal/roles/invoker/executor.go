@@ -281,12 +281,12 @@ func (e *Executor) executeAlone(ctx context.Context, req api.InvocationRequest) 
 	// When the trigger carries parent_activation_id (set by the gateway after
 	// reading X-CS-Parent-Activation), inherit the parent's root if known.
 	// Otherwise this is a root activation whose RootActivationID equals its
-	// own ID. See docs/14-observability.md.
+	// own ID. See wiki/Operators-Observability.md.
 	resolveTraceParent(ctx, e.store, &activation)
 
 	// E7.02: ask the sampler whether to persist this activation at all,
 	// keep only a skeleton row, or keep everything in full. See
-	// docs/14-observability.md for the contract.
+	// wiki/Operators-Observability.md for the contract.
 	decider := e.sampler(req.Trigger)
 	samplingMeta := samplingMetaFromRequest(req)
 	initialDecision := decider.OnStart(samplingMeta)
@@ -321,12 +321,12 @@ func (e *Executor) executeAlone(ctx context.Context, req api.InvocationRequest) 
 	// E6.01: resolve secret material after the bundle was verified, so a
 	// tampered bundle never triggers a vault fetch, and before user code
 	// runs, so a missing secret fails the activation with
-	// CS_SECRET_NOT_FOUND. See docs/15-security.md "Secrets".
+	// CS_SECRET_NOT_FOUND. See wiki/Operators-Security.md "Secrets".
 	envVars, secretErr := e.resolveSecrets(execCtx, req, versionMeta.Config.Secrets)
 	if secretErr != nil {
 		return api.InvocationResult{}, false, secretErr
 	}
-	// E6.02: the tenant's egress allowlist. See docs/15-security.md
+	// E6.02: the tenant's egress allowlist. See wiki/Operators-Security.md
 	// "Network egress".
 	out, err := e.run(execCtx, bundleBytes, req, versionMeta, envVars, e.loadEgressPolicy(ctx, req.Tenant))
 	if err != nil {
@@ -349,7 +349,7 @@ func (e *Executor) executeAlone(ctx context.Context, req api.InvocationRequest) 
 	leaveVersion()
 	// The runtime has already truncated to limits.MaxResultBytes /
 	// MaxLogBytes; the sentinel header lets callers detect it. See
-	// docs/26-capacity-and-limits.md.
+	// wiki/Operators-Capacity-and-Limits.md.
 	if out.Truncated {
 		out.Result = annotateTruncatedResult(out.Result)
 		if e.logger != nil {
@@ -542,7 +542,7 @@ func (e *Executor) exposeCounts() {
 // independent of the global worker pool capacity: a single tenant must not
 // be able to exhaust the pool for everyone else. The CS_INVOKER_TENANT_INFLIGHT
 // env var allows an operator override without a config-schema change. See
-// docs/26-capacity-and-limits.md.
+// wiki/Operators-Capacity-and-Limits.md.
 func tenantInflightCapacity() int {
 	if v := os.Getenv("CS_INVOKER_TENANT_INFLIGHT"); v != "" {
 		if n, err := strconv.Atoi(v); err == nil && n > 0 {

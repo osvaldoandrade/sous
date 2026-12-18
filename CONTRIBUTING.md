@@ -1,0 +1,117 @@
+# Contributing to Sous
+
+Thank you for helping. This page takes you from a clone to a change that is
+ready for review. The [wiki](wiki/Home.md) explains the platform. For
+ideas of what to work on, see
+[What to Contribute](wiki/Contributors-What-to-Contribute.md); for how the
+code is laid out, see [Project Structure](wiki/Contributors-Project-Structure.md).
+
+Please do not report security problems in issues or pull requests. Follow
+[SECURITY.md](SECURITY.md) instead.
+
+## What you need
+
+- Go, at the version in [go.mod](go.mod) (Go downloads it for you when yours
+  is older), `git` and `make`.
+- For the platform itself, either:
+  - Docker with Compose, or
+  - `redis-server`, `openssl`, `curl` and `python3`, to run the services as
+    local processes.
+- `python3` on your `PATH` also runs the cs-python tests, which are skipped
+  without it.
+
+## 1. Build and run the unit tests
+
+```bash
+git clone https://github.com/osvaldoandrade/sous.git
+cd sous
+make test
+make build          # bin/cs-server and bin/cs
+```
+
+`make test` needs no service and no network once Go has fetched the
+modules. It also checks the documentation:
+
+- every link in the wiki, the README and the site leads somewhere;
+- every `cs` command shown exists, with its flags;
+- every error code, metric and setting named exists in the code.
+
+A change to a command, a code or a page that breaks one of these fails the
+tests.
+
+CI runs the same tests with the race detector, on Linux and on macOS:
+
+```bash
+go test -race ./...
+go vet ./...
+```
+
+## 2. Run the platform
+
+Sous runs with three services: Tikti (identity), CefasDB (state) and codeQ
+(queue). There is no mode without them. With Docker, one command builds and
+starts the services and Sous, then publishes and invokes a function as a
+user would:
+
+```bash
+make quickstart
+```
+
+The first run builds every image and takes several minutes. Afterwards:
+
+```bash
+make compose-login                 # log bin/cs in as the development tenant
+bin/cs fn invoke hello@prod
+make compose-down                  # stop; make compose-reset also deletes the data
+```
+
+Without Docker, `make stack-up` builds the same pinned services and runs
+them as local processes, and `make test-stack` runs the tests that need
+them. See [Local Stack](wiki/Operators-Deployment-Docker-Compose.md) for
+both ways.
+
+## 3. Make the change
+
+- **Keep a pull request to one change**, and describe the problem it
+  solves.
+- **Add a test that fails without your change.** Code that needs the
+  services gets a test under `test/stack` (build tag `stack`). Everything
+  else gets a unit test next to the code.
+- **Run `gofmt` and `go vet`.** Comments explain why the code is the way it
+  is, in plain sentences.
+- **Update the wiki page that describes what you changed,** in the same pull
+  request. `wiki/` is the source of the
+  [GitHub wiki](https://github.com/osvaldoandrade/sous/wiki), which
+  maintainers publish with `wiki/publish.sh`.
+- **The HTTP API** is described in `internal/api/openapi/openapi.yaml`. A
+  route added to the control plane or the gateway needs its operation
+  there, or a test fails.
+
+## 4. Open the pull request
+
+Push your branch to your fork and open a pull request against `main`. The
+template asks what changed and how you tested it. CI must pass: unit tests
+on Linux and macOS, the stack tests, the Compose stack, a rehearsal of the
+release build and `govulncheck`. A maintainer reviews it. Expect questions;
+they are about the code, not about you.
+
+## Releases
+
+Maintainers release by pushing a version tag (`v1.2.3`). The release workflow
+publishes:
+
+- the `cs` and `cs-server` binaries, with an SBOM each and their checksums;
+- the server image on `ghcr.io`, named by digest;
+- the npm package of the CLI.
+
+To build the same files locally:
+
+```bash
+hack/release/build.sh v0.0.0-local    # into dist/
+```
+
+## Conduct and license
+
+Everyone who takes part follows the [code of conduct](CODE_OF_CONDUCT.md).
+Sous is under the [MIT license](LICENSE); a contribution is offered under the
+same license.

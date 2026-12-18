@@ -8,14 +8,14 @@ package api
 // The struct mirrors internal/runtime/egress.Policy. The duplication is
 // intentional: api/ owns the wire shape (no imports of runtime
 // packages), runtime/egress/ owns the compiled matcher and validation
-// rules. See docs/15-security.md "Network egress" and roadmap E6.02.
+// rules. See wiki/Operators-Security.md "Network egress" and roadmap E6.02.
 type EgressPolicy struct {
 	// AllowedHosts permits specific hostnames or "*.subdomain"
 	// wildcards. Matching is case-insensitive.
 	AllowedHosts []string `json:"allowed_hosts,omitempty"`
 
 	// AllowedCIDRs permits literal IPs or IPv4/IPv6 CIDR ranges. The
-	// private-IP block from docs/02-requirements.md still applies on
+	// private-IP block from wiki/Operators-Security.md still applies on
 	// top.
 	AllowedCIDRs []string `json:"allowed_cidrs,omitempty"`
 

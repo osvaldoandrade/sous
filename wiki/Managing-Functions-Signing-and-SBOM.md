@@ -10,15 +10,24 @@ produce these bytes?" and "what is inside them?".
 
 ## Supply-chain story in two acts
 
-At publish time, a tenant agent (a developer's CLI or a CI runner)
-computes the canonical bundle's sha256 — see
+At publish time, a tenant agent (a CI runner or another client of the
+REST API; the `cs` CLI does not sign) computes the canonical bundle's
+sha256 — see
 [Managing Functions: Packages](Managing-Functions-Packages) — and
 signs that sha (plus the tenant/namespace/function tuple) with the
-tenant's Ed25519 private key. The signature travels in the
+tenant's Ed25519 private key. The sha is that of the bundle the
+version will hold: when the manifest declares `imports`, the bundle
+after they were frozen into it, otherwise the draft's own sha. The
+signature travels in the
 `X-CS-Signature` HTTP header on the publish request. The control plane
 loads the tenant's active public key, verifies the signature, and
 persists the result as part of the immutable `VersionRecord`. See
 `internal/roles/control/signing_keys.go` and `internal/signing/ed25519.go`.
+
+Signing is optional unless the operator requires it: with
+`plugins.signing.required: false`, the default in
+`config.example.yaml`, a publish without the header succeeds and the
+version has no signature. See [Configuration](#configuration).
 
 Before every invocation, the invoker re-verifies the persisted
 signature against the tenant's current active public key. A signature that no longer verifies (because the
@@ -279,17 +288,17 @@ GET /v1/tenants/{tenant}/namespaces/{namespace}/functions/{name}/versions/{versi
 ```
 
 The handler `getVersionSBOM` (`internal/roles/control/sbom.go`) requires the
-`cs:function:read` action (the same role check that gates
-`GET .../versions/{version}`). The response body is the raw CycloneDX
+`cs:function:read` action (the same action that
+`GET .../functions/{name}` requires). The response body is the raw CycloneDX
 JSON document with the IANA content type, so a downstream tool such as
 Grype, Trivy, or a custom regulator script can curl the URL and pipe
 the bytes straight into its parser.
 
-A missing version returns 404 `CS_VALIDATION_FAILED` rather than a
-synthesised empty body. The distinction matters: "this version
-predates SBOM emission" (re-publish to backfill) versus "this version
-does not exist" (the caller has the wrong ref) are two different
-audit conclusions.
+A missing version returns `400 CS_VALIDATION_FAILED` ("sbom not
+found") rather than a synthesised empty body. A version that exists
+but has no SBOM stored gets the same answer, so the endpoint does not
+tell "this version predates SBOM emission" (re-publish to backfill)
+from "this version does not exist" (the caller has the wrong ref).
 
 ## Threat model
 
@@ -308,6 +317,9 @@ the manifest produces a new sha256, which produces a new canonical
 signing payload, which the tenant's private key did not sign.
 Verification fails at publish (`verifyPublishSignature`) or at
 invocation (`verifyInvokeSignature`); either way the bytes never run.
+The gate is only closed with `plugins.signing.required: true`. With
+the default, `false`, the attacker publishes the forged bundle without
+a signature, and the version runs.
 
 ### Key compromise
 
@@ -367,11 +379,13 @@ Two settings govern the signing posture:
 
 - `plugins.signing.required` — when true, publishes without
   `X-CS-Signature` fail with `CS_SIGNATURE_MISSING`. When false
-  (legacy), publishes without a signature succeed and the version is
-  marked `Signature == nil`. See `internal/roles/control/signing_keys.go`.
-- The tenant must call `rotate` at least once before its first
-  publish if `required=true`; otherwise `CS_SIGNATURE_KEY_NOT_FOUND`
-  fires at verification.
+  (the default in `config.example.yaml`), publishes without a signature
+  succeed and the version is marked `Signature == nil`. Either way, a
+  header that is sent must verify. See
+  `internal/roles/control/signing_keys.go`.
+- A signed publish needs a tenant key: the tenant must call `rotate`
+  at least once before it. A signature sent before then fails with
+  `CS_SIGNATURE_KEY_NOT_FOUND`, whatever `required` says.
 
 Operators rolling out signing for the first time should set
 `required=false`, encourage tenants to rotate keys and start signing,

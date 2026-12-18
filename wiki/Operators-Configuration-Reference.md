@@ -121,16 +121,16 @@ plugins:
 - `memory` — reads from the seed map below. Suitable for local development and integration tests. Tenants in production are expected to switch to `vault`.
 - `vault` — speaks HashiCorp Vault KV v2 over plain HTTP through the standard library, with no Vault SDK dependency.
 
-`memory.seed` is a flat `<tenant>/<path>` → `<value>` map. A `VersionConfig.Secrets` entry like `"STRIPE_KEY=payments/stripe_key"` of a function of tenant `acme` looks up `seed["acme/payments/stripe_key"]` and exposes the result to user code as `cs.env.get("STRIPE_KEY")`. The entry `<tenant>/codeq/credential` connects the tenant's codeQ queues.
+`memory.seed` is a flat `<tenant>/<path>` → `<value>` map. A `VersionConfig.Secrets` entry like `"STRIPE_KEY=payments/stripe_key"` of a function of tenant `acme` looks up `seed["acme/payments/stripe_key"]` and exposes the result to user code as `cs.env.get("STRIPE_KEY")` (cs-js only; cs-python and cs-wasm functions do not receive secrets). The entry `<tenant>/codeq/credential` connects the tenant's codeQ queues.
 
 Vault-specific settings:
 
 - `vault.addr` — base URL of the Vault cluster, including scheme and port. Required when `driver == "vault"`.
-- `vault.token` — static authentication token. Leaving this empty is the recommended posture; the driver reads `token_env` instead so the YAML can stay sealed.
+- `vault.token` — static authentication token, the only Vault auth method the driver supports (no AppRole, no Kubernetes auth, no lease renewal). Leaving this empty is the recommended posture; the driver reads `token_env` instead so the YAML can stay sealed. Either way the token is read once, when the process starts.
 - `vault.token_env` — name of the environment variable the driver consults when `token` is blank. Default `VAULT_TOKEN`.
-- `vault.kv_mount` — name of the KV v2 mount. The driver rewrites `SecretRef.Path` to `<kv_mount>/data/<path>` before issuing the read.
+- `vault.kv_mount` — name of the KV v2 mount. The driver reads `<kv_mount>/data/sous/<tenant>/<path>` for a `SecretRef.Path`.
 - `vault.namespace` — Vault Enterprise namespace forwarded as `X-Vault-Namespace`. Leave blank for OSS Vault.
-- `vault.timeout_ms` — per-request HTTP timeout. The runtime additionally caps the lookup at the remaining activation deadline.
+- `vault.timeout_ms` — per-request HTTP timeout, default `2000`. The activation's deadline does not shorten a lookup; a caller that goes away does cancel it.
 
 The injection contract and redaction guarantees are covered in [Operators Security](Operators-Security) and [Vault Secrets](Enabled-Services-Vault-Secrets).
 
@@ -319,9 +319,9 @@ cs_cadence_poller:
 
 `cs_cadence_poller` tunes the `cadence` role, the Cadence poller. The role starts only when `--roles` names it, and it listens on `:8084`, which is not configurable.
 
-- `cadence.addr` — `host:port` of the Cadence frontend (typically the `code-flow` service).
+- `cadence.addr` — `host:port` of the Cadence frontend (the Cadence frontend service).
 - `refresh_seconds` — interval at which the poller re-reads `WorkerBinding` records and reconciles its long-poll loops. Bindings added since the last refresh start polling on the next iteration; deleted bindings stop. Default `10`.
-- `heartbeat.max_per_second` — heartbeat cap. The poller forwards the heartbeats of one activity to Cadence at most this often.
+- `heartbeat.max_per_second` — heartbeat cap. The poller forwards the heartbeats of one activity, taken from `cs.cadence.heartbeat`, to Cadence at most this often. Nothing in Sous publishes such heartbeats today, so the setting has no effect (see [Heartbeats](Event-Sources-Cadence-Activities#heartbeats)).
 - `limits.max_inflight_tasks_default` — default inflight-task cap applied to a binding that omits `limits.max_inflight_tasks`. Cadence DecisionTasks and ActivityTasks share the cap. Default `256`.
 
 ## Activation sampling

@@ -2,7 +2,7 @@
 
 This page collects the incident playbooks operators run when an alert fires or a tenant escalates. Each runbook is keyed off the symptoms the operator observes — almost always a burn-rate alert, a rise in refusals or queue lag, or a tenant report — and unfolds into a triage path, a list of likely root causes ordered by frequency, the remediation steps that resolve each cause, and the escalation path when the runbook does not close the incident.
 
-The platform-wide posture is "respond fast, recover safely, then write up." Sous emits enough signal that an operator with paged context can usually mitigate within ten minutes; the post-incident write-up updates this page or the [Operators Administrative Operations](Operators-Administrative-Operations) page so the next on-call sees the lesson. Runbook commands assume `kubectl` reaches the cluster and `cscli` is on the operator's PATH; substitute the equivalent tooling for clusters that do not use Kubernetes. The runbooks name the Deployments of the Helm chart (`cs-control`, `cs-http-gateway`, `cs-invoker-pool`, `cs-cadence-poller`), each of which runs `cs-server` with one role. In an installation that runs every role in one process, read them as that one process.
+The platform-wide posture is "respond fast, recover safely, then write up." Sous emits enough signal that an operator with paged context can usually mitigate within ten minutes; the post-incident write-up updates this page or the [Operators Administrative Operations](Operators-Administrative-Operations) page so the next on-call sees the lesson. Runbook commands assume `kubectl` reaches the cluster and the CLI `cs` is on the operator's PATH; substitute the equivalent tooling for clusters that do not use Kubernetes. The runbooks name the Deployments of the Helm chart (`cs-control`, `cs-http-gateway`, `cs-invoker-pool`, `cs-cadence-poller`), each of which runs `cs-server` with one role. In an installation that runs every role in one process, read them as that one process.
 
 For non-incident procedures — credential rotation, scheduled key rolls, backup and restore — see [Operators Administrative Operations](Operators-Administrative-Operations). For the signals these runbooks consume, see [Operators Observability](Operators-Observability).
 
@@ -73,20 +73,22 @@ Sous has no scheduler process. codeQ's cron produces one tick per slot of a sche
 
 - **Invoker full or unreachable.** The poller hands an activity straight to an invoker. An invoker without room refuses it at once, and an invoker that cannot be reached does not answer; in both cases the poller fails the activity, and Cadence retries it by the activity's own retry policy. Sous does not retry activities itself. Remediation: scale `cs-invoker-pool`, or restore it; give the activities a retry policy in the workflow.
 - **Cadence frontend slow.** Polls succeed but completion responses time out. Remediation: scale `cs-cadence-poller` replicas; check Cadence frontend health.
-- **Heartbeat starvation.** Long activities exhaust the heartbeat budget (`heartbeat.max_per_second`) and Cadence times them out as unresponsive. Remediation: raise `heartbeat.max_per_second`; instruct tenants to chunk long activities.
-- **Tenant activity exceeds its declared timeout.** The `WorkerBinding`'s configured activity timeout is shorter than the activity's actual duration. Remediation: tenant updates the binding to match the workload.
+- **A heartbeat timeout on the activity.** No heartbeat of a Sous activity reaches Cadence (see [Heartbeats](Event-Sources-Cadence-Activities#heartbeats)), so an activity whose workflow sets a `HeartbeatTimeout` shorter than its run is timed out by Cadence as unresponsive. Raising `heartbeat.max_per_second` changes nothing. Remediation: the tenant removes the `HeartbeatTimeout` from the activity options, or makes it longer than the activity runs.
+- **Tenant activity exceeds its declared timeout.** The function runs past its version's `timeout_ms`; a binding has no timeout of its own. Remediation: the tenant publishes a version with a longer timeout, below the activity's `StartToCloseTimeout`.
 
-**Escalation.** If Cadence frontend latency drives the symptom, engage the [code-flow](https://example/code-flow) team.
+**Escalation.** If Cadence frontend latency drives the symptom, engage whoever runs the Cadence cluster.
 
 ## 4. Cadence DecisionTask determinism violations
 
-**Symptoms.** Cadence frontend logs `NonDeterministicWorkflowPolicyError` against workflows that previously ran clean. The log of `cs-cadence-poller` emits `determinism_violation` warnings.
+This applies only to a workflow binding that exists in storage: the API cannot create one today (see [Cadence workflows](Event-Sources-Cadence-Workflows)).
+
+**Symptoms.** Cadence frontend logs `NonDeterministicWorkflowPolicyError` against workflows that previously ran clean. The log of `cs-cadence-poller` shows `workflow executor error: workflow: nondeterministic activity at ...` when the executor catches the mismatch itself.
 
 **Triage.**
 
 1. Identify the workflow type from the Cadence error.
 2. Inspect the function ref the workflow targets through the `WorkerBinding.activity_map`.
-3. Pull the function's recent publish history: `cscli versions list <tenant>/<namespace>/<function>`.
+3. Pull the function's recent publish history from the audit history: `GET /v1/tenants/{tenant}/audit?action=function.publish`. There is no endpoint or command that lists versions.
 4. Compare the bundle SHA of the version Cadence loaded against the alias the binding resolves to.
 
 **Likely causes.**
@@ -126,7 +128,7 @@ Sous has no scheduler process. codeQ's cron produces one tick per slot of a sche
 
 1. Confirm the leak with the tenant. Capture the suspected disclosure channel and the timestamp.
 2. Identify the active key: `GET /v1/tenants/{tenant}/signing-keys/active`.
-3. Enumerate recent publishes: `cscli versions list <tenant>/...` and compare timestamps against the tenant's expected schedule.
+3. Enumerate recent publishes from the audit history, `GET /v1/tenants/{tenant}/audit?action=function.publish`, and compare timestamps against the tenant's expected schedule.
 
 **Remediation.**
 

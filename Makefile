@@ -66,7 +66,7 @@ dashboards-validate:
 # every runtime registered with runtime.DefaultRegistry. Today that's
 # only cs-js; cs-python and cs-wasm auto-join the matrix once their
 # init() registrations land and the fixtures grow per-runtime "files"
-# entries. See docs/17-testing.md "Runtime parity harness".
+# entries. See wiki/Development-Tools-Parity-Harness.md.
 test-parity:
 	$(GO) test ./internal/runtime/parity/...
 
@@ -119,6 +119,13 @@ bench-sync:
 	@env $$(hack/stack/stack.sh env | xargs) SOUS_STACK_BENCH=1 go test -tags stack -count=1 -v -run TestBenchSyncInvocation ./test/stack/ \
 		| grep -E 'bench:|^(ok|FAIL|---)'
 
+# The same measurement, written to test/stack/results/sync.json. The site's
+# numbers come from that file, and a test keeps the two equal.
+.PHONY: bench-sync-record
+bench-sync-record:
+	@set -o pipefail; env $$(hack/stack/stack.sh env | xargs) SOUS_STACK_BENCH=1 SOUS_BENCH_RESULT=$(CURDIR)/test/stack/results/sync.json \
+		go test -tags stack -count=1 -v -run TestBenchSyncInvocation ./test/stack/ | grep -E 'bench:|^(ok|FAIL|---)'
+	$(GO) test -count=1 ./internal/doccheck -run TestTheSiteShowsTheRecordedBenchmark -update-site
 
 # The same services and Sous itself as containers. See deploy/compose/compose.yaml.
 COMPOSE := docker compose --env-file hack/stack/versions.env -f deploy/compose/compose.yaml
@@ -149,3 +156,15 @@ compose-login:
 # Uses the running Compose stack as a user would: login, publish, invoke.
 test-compose:
 	deploy/compose/smoke.sh
+
+# From a clone to a function answering: starts the Compose stack, logs bin/cs
+# in and publishes and invokes examples/hello. See CONTRIBUTING.md.
+.PHONY: quickstart
+quickstart:
+	hack/quickstart.sh
+
+# Builds the files of a release into dist/ (binaries, SBOMs, checksums) as
+# the release workflow does for a tag: make release-build VERSION=v1.2.3
+.PHONY: release-build
+release-build:
+	hack/release/build.sh $(or $(VERSION),v0.0.0-local)

@@ -1,0 +1,55 @@
+{
+  "measured": "2026-12-18",
+  "machine": "darwin/arm64, 10 processors",
+  "go": "go1.26.12",
+  "calls": 400,
+  "layouts": [
+    {
+      "name": "function in a process",
+      "callers": 1,
+      "p50_ms": 9.41,
+      "p95_ms": 11.35,
+      "p99_ms": 12.59
+    },
+    {
+      "name": "function in a process",
+      "callers": 8,
+      "p50_ms": 12.03,
+      "p95_ms": 27.88,
+      "p99_ms": 35.12
+    },
+    {
+      "name": "function in the invoker",
+      "callers": 1,
+      "p50_ms": 9.43,
+      "p95_ms": 12.67,
+      "p99_ms": 16.31
+    },
+    {
+      "name": "function in the invoker",
+      "callers": 8,
+      "p50_ms": 11.18,
+      "p95_ms": 23.54,
+      "p99_ms": 32.87
+    },
+    {
+      "name": "invoker apart",
+      "callers": 1,
+      "p50_ms": 9.18,
+      "p95_ms": 11.95,
+      "p99_ms": 13.3
+    },
+    {
+      "name": "invoker apart",
+      "callers": 8,
+      "p50_ms": 12.14,
+      "p95_ms": 25.16,
+      "p99_ms": 31.44
+    }
+  ],
+  "durable_write": {
+    "p50_ms": 7.2,
+    "p95_ms": 11.16,
+    "p99_ms": 13.75
+  }
+}

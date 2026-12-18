@@ -15,8 +15,8 @@
       }
     ]
   },
-  "cs_dashboard_version": "1.1.0",
-  "description": "code-sous execution-plane reference dashboard (cs_dashboard_version=1.0.0). Per-tenant invocation rate / latency / errors split by trigger type (http, schedule, cadence, codeq), invoker inflight, queue lag, cold starts, runtime cache occupancy, and a per-function top-N table. Queries operate against metrics documented in docs/14-observability.md.",
+  "cs_dashboard_version": "1.2.0",
+  "description": "code-sous execution-plane reference dashboard (cs_dashboard_version=1.2.0). Per-tenant invocation rate / latency / errors split by trigger type (http, schedule, cadence, codeq), invoker inflight, queue lag, cold starts, runtime cache occupancy, a per-function top-N table, and how functions got their processes and why processes stopped. Queries operate against metrics documented in wiki/Operators-Observability.md.",
   "editable": true,
   "fiscalYearStartMonth": 0,
   "graphTooltip": 0,
@@ -825,6 +825,150 @@
         }
       ],
       "title": "Activation-log volume (per tenant)",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "description": "Invocations by how they came by their process: kept from an earlier run of the same function, a spare one that was ready, or one started on demand. A rise of on_demand means there are too few spare or kept processes for the load (the isolation settings spare and keep of the invoker).",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 10,
+            "lineWidth": 2,
+            "pointSize": 5,
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": {
+              "group": "A",
+              "mode": "normal"
+            }
+          },
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "unit": "ops"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 50
+      },
+      "id": 12,
+      "options": {
+        "legend": {
+          "calcs": ["mean", "max"],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "sum by (start) (rate(cs_invoker_function_processes_total[5m]))",
+          "legendFormat": "{{start}}",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "title": "Function processes by start",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "description": "Invocations whose process ended without an answer: timeout, canceled, memory (over memoryMb), cpu, stack or crash. Memory and cpu point at functions that need larger limits or have a bug.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 10,
+            "lineWidth": 2,
+            "pointSize": 5,
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": {
+              "group": "A",
+              "mode": "normal"
+            }
+          },
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "unit": "ops"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 50
+      },
+      "id": 13,
+      "options": {
+        "legend": {
+          "calcs": ["mean", "max"],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "sum by (reason) (rate(cs_invoker_functions_stopped_total[5m]))",
+          "legendFormat": "{{reason}}",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "title": "Functions stopped by reason",
       "type": "timeseries"
     }
   ],

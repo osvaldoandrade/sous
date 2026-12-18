@@ -24,7 +24,7 @@ type rateLimitConfig struct {
 
 // rateLimitConfigFromLimits projects a limits.Limits value into the
 // middleware configuration. Burst defaults to TenantRPS when no explicit
-// burst is documented (matches the contract in docs/26-capacity-and-limits.md).
+// burst is documented (matches the contract in wiki/Operators-Capacity-and-Limits.md).
 func rateLimitConfigFromLimits(l limits.Limits) rateLimitConfig {
 	rps := float64(l.TenantRPS)
 	if rps <= 0 {
@@ -116,7 +116,7 @@ type rateLimiter struct {
 
 	// rejects counts 429 responses produced by this limiter. It is a
 	// best-effort, in-process counter used by tests and surfaced via the
-	// /metrics handler in future work (see docs/14-observability.md).
+	// /metrics handler in future work (see wiki/Operators-Observability.md).
 	rejects map[string]uint64
 }
 

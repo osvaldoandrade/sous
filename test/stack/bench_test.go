@@ -3,9 +3,12 @@
 package stack
 
 import (
+	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"os"
+	goruntime "runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -27,9 +30,42 @@ func (l latencies) at(p float64) time.Duration {
 	return sorted[min(len(sorted)-1, int(float64(len(sorted))*p))]
 }
 
+func ms(d time.Duration) float64 { return float64(d.Microseconds()) / 1000 }
+
+// BenchResult is what `make bench-sync-record` writes to
+// test/stack/results/sync.json, the file the site's numbers come from.
+type BenchResult struct {
+	// Measured is the day of the run, and Machine the system and processors
+	// that ran it: the numbers describe that machine only.
+	Measured string        `json:"measured"`
+	Machine  string        `json:"machine"`
+	Go       string        `json:"go"`
+	Calls    int           `json:"calls"`
+	Layouts  []BenchLayout `json:"layouts"`
+	// DurableWrite is one write of an activation, which every call waits for.
+	DurableWrite BenchLatency `json:"durable_write"`
+}
+
+type BenchLayout struct {
+	Name    string `json:"name"`
+	Callers int    `json:"callers"`
+	BenchLatency
+}
+
+type BenchLatency struct {
+	P50 float64 `json:"p50_ms"`
+	P95 float64 `json:"p95_ms"`
+	P99 float64 `json:"p99_ms"`
+}
+
+func (l latencies) summary() BenchLatency {
+	round := func(d time.Duration) float64 { return math.Round(ms(d)*100) / 100 }
+	return BenchLatency{P50: round(l.at(0.50)), P95: round(l.at(0.95)), P99: round(l.at(0.99))}
+}
+
 func (l latencies) String() string {
-	ms := func(d time.Duration) string { return strconv.FormatFloat(float64(d.Microseconds())/1000, 'f', 2, 64) }
-	return fmt.Sprintf("n=%d p50=%s ms p95=%s ms p99=%s ms", len(l), ms(l.at(0.50)), ms(l.at(0.95)), ms(l.at(0.99)))
+	f := func(d time.Duration) string { return strconv.FormatFloat(ms(d), 'f', 2, 64) }
+	return fmt.Sprintf("n=%d p50=%s ms p95=%s ms p99=%s ms", len(l), f(l.at(0.50)), f(l.at(0.95)), f(l.at(0.99)))
 }
 
 // measure calls the function through the gateway from `callers` clients at
@@ -96,7 +132,8 @@ func (in *installation) measure(name string, calls, callers int) latencies {
 //	make bench-sync
 //
 // SOUS_BENCH_MAX_P95_MS, when set, fails the run if the p95 of one caller at
-// a time, in the first of those layouts, is above it.
+// a time, in the first of those layouts, is above it. SOUS_BENCH_RESULT, when
+// set, names a file to write the numbers to as JSON (make bench-sync-record).
 func TestBenchSyncInvocation(t *testing.T) {
 	if os.Getenv("SOUS_STACK_BENCH") == "" {
 		t.Skip("a measurement, not a check; run it with `make bench-sync`")
@@ -105,6 +142,12 @@ func TestBenchSyncInvocation(t *testing.T) {
 	source := `export default async function(event, ctx){ return { statusCode: 200, body: "ok" }; }`
 
 	var gate latencies
+	result := BenchResult{
+		Measured: time.Now().UTC().Format("2006-01-02"),
+		Machine:  fmt.Sprintf("%s/%s, %d processors", goruntime.GOOS, goruntime.GOARCH, goruntime.NumCPU()),
+		Go:       goruntime.Version(),
+		Calls:    calls,
+	}
 	// The gateway's rate limit per tenant would refuse eight callers going
 	// as fast as they can. What is measured here is the path, not the limit.
 	unthrottled := func(in *installation, config string) string {
@@ -128,6 +171,9 @@ func TestBenchSyncInvocation(t *testing.T) {
 		eight := in.measure(name, calls, 8)
 		t.Logf("bench: %-23s  1 caller:  %s", layout.name, one)
 		t.Logf("bench: %-23s  8 callers: %s", layout.name, eight)
+		result.Layouts = append(result.Layouts,
+			BenchLayout{Name: layout.name, Callers: 1, BenchLatency: one.summary()},
+			BenchLayout{Name: layout.name, Callers: 8, BenchLatency: eight.summary()})
 		if gate == nil {
 			gate = one
 		}
@@ -156,6 +202,17 @@ func TestBenchSyncInvocation(t *testing.T) {
 		}
 	}
 	t.Logf("bench: one durable write of an activation: %s", writes)
+	result.DurableWrite = writes.summary()
+	if path := os.Getenv("SOUS_BENCH_RESULT"); path != "" {
+		raw, err := json.MarshalIndent(result, "", "  ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, append(raw, '\n'), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("bench: wrote %s", path)
+	}
 
 	if limit, err := strconv.ParseFloat(os.Getenv("SOUS_BENCH_MAX_P95_MS"), 64); err == nil {
 		if p95 := float64(gate.at(0.95).Microseconds()) / 1000; p95 > limit {

@@ -3,13 +3,13 @@ package api
 // SubscriptionBinding describes a codeQ subscription that triggers a function
 // once per matching envelope on a topic. Bindings are owned by cs-control and
 // consumed by an in-process subscription worker. The wire shape is documented
-// in docs/07-codeq-protocol.md ("Subscription triggers").
+// in wiki/Event-Sources-codeQ-Topics.md ("Subscription triggers").
 //
 // Fields:
 //   - Tenant / Namespace / Name: identity. (tenant, namespace, name) is unique.
 //   - Topic: topic of the tenant's own codeQ queues to consume. codeQ hands
 //     each message to one consumer, so a topic has at most one subscription.
-//   - Filter: minimal expression string (see docs/07-codeq-protocol.md);
+//   - Filter: minimal expression string (see wiki/Event-Sources-codeQ-Topics.md);
 //     empty means "match every envelope". Examples: `event.tenant == "t_x"`,
 //     `body.kind != "ignored"`.
 //   - FunctionRef: function to invoke per matching message.
