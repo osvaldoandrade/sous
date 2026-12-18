@@ -185,7 +185,15 @@ func (r *Runner) Execute(ctx context.Context, bundleBytes []byte, request api.In
 	runCtx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
 
-	collector := &logCollector{maxBytes: r.maxLogBytes}
+	// Secrets are taken out of what the function logs or fails with before
+	// either is cut to its limit: a cut could leave part of a secret behind,
+	// which nothing would recognize afterwards.
+	secrets := EnvFromContext(ctx)
+	collector := &logCollector{maxBytes: r.maxLogBytes, sink: LogSink(ctx), secrets: secrets}
+
+	// From here on the memory the process takes is the function's.
+	memoryMB := MemoryLimitMB(ctx, manifest)
+	ArmMemoryGuard(ctx, int64(memoryMB)<<20)
 
 	res, execErr := r.runJS(runCtx, files["function.js"], manifest, request, collector, importMap, files)
 	out.Logs = collector.Logs()
@@ -204,6 +212,11 @@ func (r *Runner) Execute(ctx context.Context, bundleBytes []byte, request api.In
 			errType = "Canceled"
 			execErr = errors.New("the invocation was canceled: its caller stopped waiting")
 		}
+		var overflow *goja.StackOverflowError
+		if errors.As(execErr, &overflow) {
+			errType = ErrorTypeStackOverflow
+			execErr = fmt.Errorf("the function nested more than %d calls", MaxCallStackSize)
+		}
 		// goja wraps host errors in GoError; the original CS_* code
 		// shows up inside the error message ("CS_IMPORT_NOT_FOUND: ...").
 		// Surface it as ResolvedCode so cs-invoker-pool returns the
@@ -219,7 +232,7 @@ func (r *Runner) Execute(ctx context.Context, bundleBytes []byte, request api.In
 			mappedCode = cserrors.CSEgressDenied
 			errType = "EgressDenied"
 		}
-		msg := execErr.Error()
+		msg := Redact(execErr.Error(), secrets)
 		if len(msg) > r.maxErrorBytes {
 			msg = msg[:r.maxErrorBytes]
 			out.Truncated = true
@@ -274,6 +287,9 @@ func TriggerSource(trigger api.Trigger) map[string]any {
 // behaves exactly like the v0.1 single-file path.
 func (r *Runner) runJS(ctx context.Context, code []byte, manifest api.FunctionManifest, request api.InvocationRequest, logs *logCollector, importMap bundle.FrozenImportMap, files map[string][]byte) (*api.FunctionResponse, error) {
 	rt := goja.New()
+	// A function that recurses without end stops here, with an error of its
+	// own, instead of growing the stack of the process until it dies.
+	rt.SetMaxCallStackSize(MaxCallStackSize)
 
 	timeout := time.Until(time.UnixMilli(request.DeadlineMS))
 	if timeout <= 0 {
@@ -833,24 +849,33 @@ type logCollector struct {
 	bytesUsed int
 	truncated bool
 	lines     []string
+	// sink, when set, gets each line as it is written.
+	sink func(line string)
+	// secrets are taken out of each line before it is measured.
+	secrets map[string]string
+}
+
+func (l *logCollector) keep(line string) {
+	l.lines = append(l.lines, line)
+	l.bytesUsed += len(line)
+	if l.sink != nil {
+		l.sink(line)
+	}
 }
 
 func (l *logCollector) Append(level string, value any) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	line := fmt.Sprintf("[%s] %s", level, JSONString(value))
+	line := Redact(fmt.Sprintf("[%s] %s", level, JSONString(value)), l.secrets)
 	if l.bytesUsed+len(line) > l.maxBytes {
 		remaining := l.maxBytes - l.bytesUsed
 		if remaining > 0 {
-			line = line[:remaining]
-			l.lines = append(l.lines, line)
-			l.bytesUsed += len(line)
+			l.keep(line[:remaining])
 		}
 		l.truncated = true
 		return
 	}
-	l.lines = append(l.lines, line)
-	l.bytesUsed += len(line)
+	l.keep(line)
 }
 
 func (l *logCollector) Logs() []string {

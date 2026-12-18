@@ -49,9 +49,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
 	"time"
 
@@ -232,7 +234,13 @@ func (r *Runner) Execute(ctx context.Context, bundleBytes []byte, request api.In
 	// keep this inline rather than calling exec via a file because a
 	// single -c argument prevents the user from shadowing the audit
 	// bootstrap by shipping their own __cs_audit.py.
-	bootstrap := `import os, sys; ` +
+	//
+	// Before either, the interpreter takes on the limits of the function
+	// (limitsSource), which nothing that runs afterwards can lift.
+	memoryMB := rt.MemoryLimitMB(ctx, manifest)
+	cpuSeconds := int(math.Ceil(timeout.Seconds())) + 1
+	bootstrap := limitsSource(memoryMB, cpuSeconds) +
+		`import os, sys; ` +
 		`exec(open(os.path.join(os.getcwd(), '` + auditFile + `'), 'rb').read(), {'__name__': '__cs_audit__'}); ` +
 		`exec(open(os.path.join(os.getcwd(), '` + entryFile + `'), 'rb').read(), {'__name__': '__main__'})`
 
@@ -252,7 +260,9 @@ func (r *Runner) Execute(ctx context.Context, bundleBytes []byte, request api.In
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
 
-	execErr := cmd.Run()
+	// The interpreter ends with the process that started it, even if it left
+	// that process's group (see diesWithParent).
+	execErr := runTiedToParent(cmd)
 	durationMS := time.Since(start).Milliseconds()
 
 	out.Logs = stderr.Lines()
@@ -285,6 +295,24 @@ func (r *Runner) Execute(ctx context.Context, bundleBytes []byte, request api.In
 		if strings.Contains(tail, string(cserrors.CSRuntimeCapDenied)) {
 			mapped = cserrors.CSRuntimeCapDenied
 			errType = "CapabilityDenied"
+		}
+		// The interpreter ran into the memory limit of its process, and the
+		// function did not handle it: the traceback ends in MemoryError, or,
+		// with no memory left to print one, Python names the exception it
+		// could not print. Only where the limit exists; elsewhere a
+		// MemoryError is the machine's, not the function's limit.
+		if memoryLimited && endedInMemoryError(stderr.TailString(4096)) {
+			mapped = cserrors.CSRuntimeMemory
+			errType = rt.ErrorTypeMemoryLimit
+			tail = rt.MemoryLimitMessage(memoryMB)
+		}
+		// The system ended the interpreter at its limit of processor time.
+		// A function that computes on several threads reaches it before its
+		// timeout. The system counts in ticks, and reports a hair less than
+		// the limit it enforced.
+		if state := cmd.ProcessState; state != nil && state.UserTime()+state.SystemTime() >= time.Duration(cpuSeconds)*time.Second-rt.CPUTimeSlack {
+			errType = rt.ErrorTypeCPULimit
+			tail = fmt.Sprintf("the function used more than %d seconds of processor time", cpuSeconds)
 		}
 		out.Status = "error"
 		out.Error = &api.InvocationError{Type: errType, Message: tail}
@@ -323,6 +351,21 @@ func (r *Runner) Execute(ctx context.Context, bundleBytes []byte, request api.In
 	out.Result = res
 	out.ResolvedCode = ""
 	return out
+}
+
+// memoryLimited says whether the interpreter is held to the function's
+// memory on this system (see limitsSource).
+const memoryLimited = goruntime.GOOS == "linux"
+
+// endedInMemoryError reports whether what Python printed as it ended says it
+// ended for want of memory.
+func endedInMemoryError(stderr string) bool {
+	lines := strings.Split(strings.TrimRight(stderr, "\n"), "\n")
+	last := strings.TrimSpace(lines[len(lines)-1])
+	if last == "MemoryError" || strings.HasPrefix(last, "MemoryError:") {
+		return true
+	}
+	return strings.Contains(stderr, "object type name: MemoryError")
 }
 
 // writeBundleFiles spills every file in the bundle into dir. Path

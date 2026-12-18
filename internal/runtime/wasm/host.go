@@ -543,6 +543,16 @@ type logBuffer struct {
 	bytesUsed int
 	truncated bool
 	lines     []string
+	// sink, when set, gets each line as it is written.
+	sink func(line string)
+}
+
+func (l *logBuffer) keep(line string) {
+	l.lines = append(l.lines, line)
+	l.bytesUsed += len(line)
+	if l.sink != nil {
+		l.sink(line)
+	}
 }
 
 func newLogBuffer(maxBytes int) *logBuffer {
@@ -559,15 +569,12 @@ func (l *logBuffer) append(level, msg string) {
 	if l.bytesUsed+len(line) > l.maxBytes {
 		remaining := l.maxBytes - l.bytesUsed
 		if remaining > 0 {
-			line = line[:remaining]
-			l.lines = append(l.lines, line)
-			l.bytesUsed += len(line)
+			l.keep(line[:remaining])
 		}
 		l.truncated = true
 		return
 	}
-	l.lines = append(l.lines, line)
-	l.bytesUsed += len(line)
+	l.keep(line)
 }
 
 func (l *logBuffer) snapshot() ([]string, bool) {
