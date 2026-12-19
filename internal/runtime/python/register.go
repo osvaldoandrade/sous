@@ -10,7 +10,7 @@ import rt "github.com/osvaldoandrade/sous/internal/runtime"
 //
 // This mirrors the cs-wasm registration at
 // internal/runtime/wasm/runner.go init(): importing the package is
-// enough to advertise the runtime, so cmd/cs-invoker-pool just needs a
+// enough to advertise the runtime, so internal/roles/invoker just needs a
 // blank import.
 func init() {
 	rt.DefaultRegistry.Register(NewRunner(nil, nil, 0, 0, 0))

@@ -8,7 +8,7 @@
 // cs-control runs ScanWorkflow against the JS source files of any
 // bundle whose manifest declares cadence.kind == "workflow" and rejects
 // the publish with CS_WORKFLOW_NON_DETERMINISTIC when violations are
-// found. See docs/12-cadence-integration.md "Determinism rules" and
+// found. See wiki/Development-Tools-Determinism-Linter.md "Determinism rules" and
 // roadmap task E8.03.
 //
 // v0.1 is a text-scan over function.js plus any deps/*.js files using

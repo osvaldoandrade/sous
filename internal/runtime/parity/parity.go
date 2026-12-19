@@ -24,7 +24,7 @@ import (
 // does not own a default fixtures path so unit tests and the CLI can
 // reuse the same type without a hidden global.
 //
-// The Suite is the central type referenced by docs/17-testing.md
+// The Suite is the central type referenced by wiki/Development-Tools-Parity-Harness.md
 // "Runtime parity harness": a fixture either passes for every
 // registered runtime or the build fails.
 type Suite struct {

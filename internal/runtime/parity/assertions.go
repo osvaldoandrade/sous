@@ -143,7 +143,7 @@ func flattenResponse(r *api.FunctionResponse) map[string]any {
 // jsonEqual normalises two values through json.Marshal/Unmarshal so
 // they compare structurally even when one came from a Go struct and the
 // other from a JSON literal. This is the same trick we use elsewhere in
-// the repo (e.g. cmd/cs-control tests).
+// the repo (e.g. internal/roles/control tests).
 func jsonEqual(a, b any) bool {
 	ab, err := json.Marshal(a)
 	if err != nil {

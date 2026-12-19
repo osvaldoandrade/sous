@@ -26,37 +26,34 @@ type recordingKV struct {
 	ops  []string
 }
 
-func (k *recordingKV) Get(ctx context.Context, key string) (string, error) {
-	_ = ctx
+func (k *recordingKV) Get(_ context.Context, tenant, key string) (string, error) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	k.ops = append(k.ops, "get:"+key)
-	return k.data[key], nil
+	k.ops = append(k.ops, "get:"+tenant+" "+key)
+	return k.data[tenant+" "+key], nil
 }
 
-func (k *recordingKV) Set(ctx context.Context, key, value string, ttlSeconds int) error {
-	_ = ctx
-	_ = ttlSeconds
+func (k *recordingKV) Set(_ context.Context, tenant, key, value string, _ int) error {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	if k.data == nil {
 		k.data = make(map[string]string)
 	}
-	k.ops = append(k.ops, "set:"+key)
-	k.data[key] = value
+	k.ops = append(k.ops, "set:"+tenant+" "+key)
+	k.data[tenant+" "+key] = value
 	return nil
 }
 
-func (k *recordingKV) Del(ctx context.Context, key string) error {
-	_ = ctx
+func (k *recordingKV) Del(_ context.Context, tenant, key string) error {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	k.ops = append(k.ops, "del:"+key)
-	delete(k.data, key)
+	k.ops = append(k.ops, "del:"+tenant+" "+key)
+	delete(k.data, tenant+" "+key)
 	return nil
 }
 
 type publishCall struct {
+	tenant  string
 	topic   string
 	payload any
 }
@@ -66,11 +63,11 @@ type recordingCodeQ struct {
 	calls []publishCall
 }
 
-func (c *recordingCodeQ) Publish(ctx context.Context, topic string, payload any) error {
+func (c *recordingCodeQ) Publish(ctx context.Context, tenant, topic string, payload any) error {
 	_ = ctx
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.calls = append(c.calls, publishCall{topic: topic, payload: payload})
+	c.calls = append(c.calls, publishCall{tenant: tenant, topic: topic, payload: payload})
 	return nil
 }
 
@@ -263,7 +260,8 @@ export default async function handle(event, ctx) {
 	kv.mu.Lock()
 	ops := append([]string(nil), kv.ops...)
 	kv.mu.Unlock()
-	if len(ops) < 3 || ops[0] != "set:ctr:key" || ops[1] != "get:ctr:key" || ops[2] != "del:ctr:key" {
+	// The provider only ever sees keys inside the invoking tenant's space.
+	if len(ops) < 3 || ops[0] != "set:t_abc123 ctr:key" || ops[1] != "get:t_abc123 ctr:key" || ops[2] != "del:t_abc123 ctr:key" {
 		t.Fatalf("unexpected kv ops: %#v", ops)
 	}
 

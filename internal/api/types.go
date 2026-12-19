@@ -8,7 +8,10 @@ import (
 )
 
 var (
-	tenantPattern         = regexp.MustCompile(`^t_[a-z0-9]{6,32}$`)
+	// A tenant id is the `tid` of the identity provider. The first form is
+	// the one shared by Tikti and codeQ; the second is the form Sous used
+	// on its own and is still accepted for existing data.
+	tenantPattern         = regexp.MustCompile(`^(?:[a-z][a-z0-9-]{1,62}|t_[a-z0-9]{6,32})$`)
 	namespacePattern      = regexp.MustCompile(`^[a-z][a-z0-9_-]{2,63}$`)
 	functionPattern       = regexp.MustCompile(`^[a-z][a-z0-9_-]{2,63}$`)
 	aliasPattern          = regexp.MustCompile(`^[a-z][a-z0-9_-]{1,31}$`)
@@ -104,6 +107,26 @@ type InvocationRequest struct {
 	Event        any         `json:"event"`
 }
 
+// The values of InvokeAPIRequest.Mode, also recorded in the trigger source.
+const (
+	InvokeModeSync  = "sync"
+	InvokeModeAsync = "async"
+)
+
+// CallerWaits reports whether somebody waits for the result of the invocation
+// until its deadline: an HTTP client, a synchronous API call or a Cadence
+// activity.
+func (r InvocationRequest) CallerWaits() bool {
+	switch r.Trigger.Type {
+	case "http", "cadence":
+		return true
+	case "api":
+		mode, _ := r.Trigger.Source["mode"].(string)
+		return mode == InvokeModeSync
+	}
+	return false
+}
+
 type InvocationError struct {
 	Type    string `json:"type,omitempty"`
 	Message string `json:"message,omitempty"`
@@ -159,7 +182,7 @@ type ManifestCapabilities struct {
 //     fetches the bytes at publish time, verifies them, and freezes them
 //     into the bundle under deps/. The host must appear in the configured
 //     allowlist (see publish.imports.allowed_mirrors in
-//     docs/20-config-reference.md).
+//     wiki/Operators-Configuration-Reference.md).
 //   - Path: a path inside the uploaded bundle (e.g. "lib/zod.js"). The
 //     control plane copies the bytes into deps/ unchanged.
 //
@@ -193,14 +216,14 @@ type FunctionManifest struct {
 	// import statements against the frozen copy with zero network egress.
 	// An optional field — when nil or empty the bundle has no
 	// dependencies and behaves exactly like a v0.1 single-file function.
-	// See docs/08-runtime-cs-js.md and roadmap task E5.01.
+	// See wiki/Creating-Functions-JavaScript.md and roadmap task E5.01.
 	Imports map[string]ManifestImport `json:"imports,omitempty"`
 	// Cadence is the optional Cadence-aware section of the manifest. When
 	// nil the function defaults to Cadence Activity semantics (the v0.1
 	// behaviour). When Cadence.Kind == "workflow" the control plane runs
 	// the publish-time static determinism linter from
 	// internal/cadence/determinism and rejects any banned API usage with
-	// CS_WORKFLOW_NON_DETERMINISTIC. See docs/12-cadence-integration.md
+	// CS_WORKFLOW_NON_DETERMINISTIC. See wiki/Event-Sources-Cadence-Activities.md
 	// "Determinism rules" and roadmap task E8.03.
 	Cadence *CadenceConfig `json:"cadence,omitempty"`
 }
@@ -230,8 +253,8 @@ type VersionConfig struct {
 	// The cs-invoker-pool asks the configured secrets provider
 	// (E6.01) to resolve each reference and exposes the values to
 	// user code via cs.env.get(NAME). Secret material is never
-	// persisted in the bundle, KVRocks, or activation results — see
-	// docs/15-security.md "Secrets" and internal/plugins/secrets.
+	// persisted in the bundle, the database, or activation results — see
+	// wiki/Operators-Security.md "Secrets" and internal/plugins/secrets.
 	Secrets []string `json:"secrets,omitempty"`
 }
 
@@ -266,7 +289,7 @@ type VersionRecord struct {
 	// missing signatures in that mode). nil for legacy versions
 	// published before E5.02 — the invoker enforces re-verification
 	// only when this field is non-nil, so the roll-out is backward
-	// compatible. See docs/15-security.md.
+	// compatible. See wiki/Operators-Security.md.
 	Signature *BundleSignature `json:"signature,omitempty"`
 }
 
@@ -307,11 +330,6 @@ type ScheduleRecord struct {
 	// in [0, JitterMs) milliseconds to the next computed fire time.
 	// Optional; 0 disables jitter.
 	JitterMs int64 `json:"jitter_ms,omitempty"`
-}
-
-type ScheduleState struct {
-	NextTickMS int64 `json:"next_tick_ms"`
-	TickSeq    int64 `json:"tick_seq"`
 }
 
 type WorkerBindingRef struct {
@@ -381,7 +399,7 @@ type ActivationRecord struct {
 	// ParentActivationID links a child activation back to the activation
 	// whose user code triggered it. Empty for root activations (i.e. the
 	// first hop of a call chain). Propagated via the X-CS-Parent-Activation
-	// header injected by the runtime egress shim. See docs/14-observability.md.
+	// header injected by the runtime egress shim. See wiki/Operators-Observability.md.
 	ParentActivationID string `json:"parent_activation_id,omitempty"`
 	// RootActivationID identifies the top of the call tree this activation
 	// belongs to. Roots have RootActivationID == ActivationID; children
@@ -549,6 +567,9 @@ func (m FunctionManifest) Validate() error {
 	for _, topic := range m.Capabilities.CodeQ.PublishTopics {
 		if len(topic) < 1 || len(topic) > 256 {
 			return fmt.Errorf("codeq publishTopic length out of range")
+		}
+		if IsReservedTopic(topic) {
+			return fmt.Errorf("codeq publishTopic %q is in the reserved %q namespace", topic, ReservedTopicPrefix)
 		}
 	}
 	if m.Capabilities.HTTP.AllowHosts == nil {

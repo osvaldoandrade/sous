@@ -1,16 +1,17 @@
 # Reference: Error Codes
 
-Every Sous error response carries the same JSON envelope: `{"error": {"code": "CS_*", "message": "...", "request_id": "..."}}`. The `code` field is the stable machine-readable identifier; the `message` field is a short human-readable summary; the `request_id` field correlates the failure with the gateway, scheduler, or invoker log line that produced it. Callers should switch on the code, not the message. HTTP status is derived from the code by `internal/errors/errors.go` (`StatusCode`), so a given code always maps to the same status — this lets clients build retry policies on the code alone. The categories below enumerate the codes the platform emits today; the source of truth is `internal/errors/errors.go`.
+Every Sous error response carries the same JSON envelope: `{"error": {"code": "CS_*", "message": "...", "request_id": "..."}}`. The `code` field is the stable machine-readable identifier; the `message` field is a short human-readable summary; the `request_id` field correlates the failure with the control plane, gateway, or invoker log line that produced it. Callers should switch on the code, not the message. HTTP status is derived from the code by `internal/errors/errors.go` (`StatusCode`), so a given code always maps to the same status — this lets clients build retry policies on the code alone. The categories below enumerate the codes the platform emits today; the source of truth is `internal/errors/errors.go`.
 
-## Authentication (HTTP 401)
+## Authentication (HTTP 401 / 503)
 
-These codes come from the Tikti introspection driver wired into `cs-http-gateway` and `cs-control`. They mean the platform could not verify who is making the call.
+These codes come from the Tikti driver that the HTTP gateway and the control plane verify tokens with. They mean the platform could not verify who is making the call. Sous checks a token itself, against the signing keys Tikti publishes (JWKS); it does not ask Tikti about each token.
 
 | Code | HTTP | Description | Recovery |
 |------|------|-------------|----------|
 | `CS_AUTHN_MISSING_TOKEN` | 401 | The request did not carry an `Authorization: Bearer` header. | Attach a valid token from Tikti. |
-| `CS_AUTHN_INVALID_TOKEN` | 401 | The token failed signature or audience checks at the IdP. | Re-issue the token; verify Tikti audience and clock skew. |
+| `CS_AUTHN_INVALID_TOKEN` | 401 | The token is malformed, or failed the signature, issuer, audience or tenant check. | Re-issue the token; verify Tikti audience and clock skew. |
 | `CS_AUTHN_EXPIRED_TOKEN` | 401 | The token's `exp` claim is in the past. | Refresh the token through the standard OAuth2 flow. |
+| `CS_IDENTITY_UNAVAILABLE` | 503 | Tikti's signing keys could not be fetched, so the token could be neither accepted nor refused. The token may be valid. | Check that Tikti's JWKS endpoint answers; repeat the request. |
 
 ## Authorization (HTTP 403)
 
@@ -30,15 +31,15 @@ Validation codes come from the manifest and payload validators. They indicate th
 | Code | HTTP | Description | Recovery |
 |------|------|-------------|----------|
 | `CS_VALIDATION_FAILED` | 400 | Generic validation failure; the message names the offending field. | Fix the payload per the schema in [Reference-Schemas](Reference-Schemas). |
-| `CS_VALIDATION_MANIFEST_INVALID` | 400 | `manifest.json` violates `cs.function.script.v1`. | Re-run `cs pack` and inspect the schema validator output. |
-| `CS_VALIDATION_BUNDLE_TOO_LARGE` | 400 | The draft bundle exceeds the configured byte cap before persistence. | Reduce bundle size or request a larger limit from the operator. |
+| `CS_VALIDATION_MANIFEST_INVALID` | 400 | `manifest.json` violates `cs.function.script.v1`. | Fix `manifest.json` and upload the draft again with `cs fn draft upload`. |
+| `CS_VALIDATION_BUNDLE_TOO_LARGE` | 400 | Defined, but nothing returns it. A bundle over the cap is refused with `CS_BUNDLE_TOO_LARGE` (413). | None. |
 | `CS_VALIDATION_NAME_INVALID` | 400 | A tenant/namespace/function/alias identifier does not match its pattern. | Use the patterns documented in [Reference-Schemas](Reference-Schemas). |
-| `CS_VALIDATION_UNSUPPORTED_CODEC` | 400 | A `WorkerBinding` references a codec name not in the registry. | Use `json`, `msgpack`, `raw`, or leave the field empty. |
+| `CS_VALIDATION_UNSUPPORTED_CODEC` | 400 | Defined, but nothing returns it. The control plane does not keep the codecs of a worker binding, so none is checked; see [Cadence activities](Event-Sources-Cadence-Activities#codecs-e802). | None. |
 | `CS_RUNTIME_UNSUPPORTED` | 400 | The manifest declares a runtime that has no registered adapter. | Use `cs-js`, `cs-python`, or `cs-wasm` — whatever the cluster has installed. |
 | `CS_SIGNATURE_MISSING` | 400 | The cluster requires signed bundles and this publish has none. | Sign the bundle with a tenant key. |
 | `CS_SIGNATURE_INVALID` | 400 | The bundle signature failed verification. | Re-sign with the correct key; verify bundle integrity. |
 | `CS_IMPORT_NOT_FOUND` | 422 | cs-js code referenced a bare specifier that is not in the frozen import map. | Declare the import in `manifest.json` and re-publish. |
-| `CS_WORKFLOW_NON_DETERMINISTIC` | 422 | The publish-time determinism linter flagged banned APIs in a workflow bundle. | Replace `Date.now`/`Math.random`/`setTimeout`/etc. with the workflow-safe equivalents in `cs.workflow.*`. |
+| `CS_WORKFLOW_NON_DETERMINISTIC` | 422 | The publish-time determinism linter flagged banned APIs in a workflow bundle. | Move the clock read, randomness or timer into an activity. The `cs.workflow.*` replacements that the linter's messages name are not implemented. |
 
 ## Not Found (HTTP 404 / 410)
 
@@ -47,7 +48,7 @@ These codes mean the path or reference is well-formed but the backing record is 
 | Code | HTTP | Description | Recovery |
 |------|------|-------------|----------|
 | `CS_SECRET_NOT_FOUND` | 404 | The secret reference does not resolve in the configured vault. | Create the secret or fix the path in `VersionConfig.Secrets`. |
-| `CS_SIGNATURE_KEY_NOT_FOUND` | 404 | The signing key id on the bundle is unknown to the keystore. | Re-import the key or sign with an active key. |
+| `CS_SIGNATURE_KEY_NOT_FOUND` | 404 | The tenant has no signing key: a signed publish, or a read of the active key, before the tenant's first rotation. | Create the key with `POST /v1/tenants/{tenant}/signing-keys/rotate`. |
 | `CS_ACTIVATION_TTL_EXPIRED` | 410 | The requested activation record has aged past its retention window. | Refer to fresh activations; lengthen retention if needed. |
 
 ## Conflict (HTTP 409)
@@ -56,52 +57,82 @@ These codes mean the path or reference is well-formed but the backing record is 
 |------|------|-------------|----------|
 | `CS_IDEMPOTENCY_CONFLICT` | 409 | A retried mutation found a record with a different identity (for example, a re-create with a different runtime). | Send the original payload or pick a new resource name. |
 
-## Rate Limit (HTTP 429)
+## Rate and Concurrency Limits (HTTP 429)
+
+The two concurrency codes are answered to a caller that waits (HTTP, a synchronous API call) at once and with `Retry-After: 1`. The function did not run, so the request may be repeated. Queued work is never refused this way: it waits for a place.
 
 | Code | HTTP | Description | Recovery |
 |------|------|-------------|----------|
-| `CS_RATE_LIMITED` | 429 | The caller exceeded the per-token rate budget at the gateway. | Back off; the response carries `Retry-After`. |
-| `CS_TENANT_INFLIGHT_LIMIT` | 429 | The tenant is at its inflight-activation cap. | Wait for activations to drain or raise the tenant cap. |
+| `CS_RATE_LIMITED` | 429 | The tenant exceeded its request rate at the gateway (a token bucket per tenant). | Back off; the response carries `Retry-After`. |
+| `CS_TENANT_INFLIGHT_LIMIT` | 429 | The tenant already runs as many invocations at once as its share of an invoker allows (64 by default, `CS_INVOKER_TENANT_INFLIGHT`). | Repeat after `Retry-After`; wait for activations to drain or raise the tenant cap. |
+| `CS_CONCURRENCY_LIMIT` | 429 | The invoker is at its own limit (`cs_invoker_pool.workers.max_inflight`), or the function ran `max_concurrency` times for as long as this invocation could wait: until the deadline set by the version's timeout. | Repeat after `Retry-After`; raise `max_inflight`, add invokers, or raise the function's `maxConcurrency`. |
+
+## Invoker (HTTP 503)
+
+| Code | HTTP | Description | Recovery |
+|------|------|-------------|----------|
+| `CS_INVOKER_UNAVAILABLE` | 503 | No invoker could be reached to run the function for a caller that waits. It is answered at once, by a process that does not have the `invoker` role itself, when the invoker named by `cs_invoker_pool.url` does not answer or refuses the process. The invoker answers it too, with the message `the invoker could not give the invocation to a process`, when it could not start or reach a function process. In both cases the function did not run. | Check that processes with the `invoker` role run and that `cs_invoker_pool.url` reaches them, or read the invoker's log for why it cannot start function processes; then repeat the request. |
 
 ## Storage (HTTP 5xx)
 
-These codes surface failures from KVRocks. A `_UNAVAILABLE` suffix maps to 503; other failures default to 500.
+These codes surface failures of the database, [CefasDB](Enabled-Services-CefasDB). The names they replaced are in [Migrations](Operators-Migrations#cefasdb-replaces-kvrocks). A `_UNAVAILABLE` suffix maps to 503; other failures default to 500.
 
 | Code | HTTP | Description | Recovery |
 |------|------|-------------|----------|
-| `CS_KVROCKS_UNAVAILABLE` | 503 | The KV store is unreachable or refusing connections. | Investigate the KVRocks pod; check the connection pool health metric. |
-| `CS_KVROCKS_WRITE_FAILED` | 500 | A write reached KVRocks but did not commit. | Inspect the KVRocks log; retries are safe on idempotent writes. |
-| `CS_KVROCKS_READ_FAILED` | 500 | A read reached KVRocks but errored. | Retry; if persistent, fail over to the replica. |
-| `CS_KVROCKS_CAS_FAILED` | 500 | A compare-and-swap operation lost the race. | Reload the record and retry; this is expected under high contention. |
+| `CS_STORAGE_UNAVAILABLE` | 503 | CefasDB is unreachable or refused the credential of the installation. | Retry; `/readyz` and the service log name the cause. |
+| `CS_STORAGE_WRITE_FAILED` | 500 | CefasDB refused a write, for example because the record is too large. | The service log has the reason. Repeating the same request will not help. |
+| `CS_STORAGE_READ_FAILED` | 500 | A record could not be read or decoded. | The service log names the record. |
+| `CS_STORAGE_CAS_FAILED` | 500 | Two executions of one activation ended, and the other one was recorded. | None; the invocation is answered with the recorded result. |
 
-## codeQ (HTTP 5xx / 504)
+## codeQ (HTTP 409 / 5xx / 504)
 
 | Code | HTTP | Description | Recovery |
 |------|------|-------------|----------|
-| `CS_CODEQ_PUBLISH_FAILED` | 500 | The trigger could not publish an `InvocationRequest`. | Check the codeQ broker; the trigger retries with backoff. |
-| `CS_CODEQ_SUBSCRIBE_FAILED` | 500 | A consumer (gateway, poller, invoker) could not subscribe to the response topic. | Check the codeQ broker; restart the service if necessary. |
-| `CS_CODEQ_CORRELATION_TIMEOUT` | 504 | The gateway waited beyond `deadline_ms` for the matching `InvocationResult`. | Increase the deadline, or inspect the invoker's tail for a stuck activation. |
+| `CS_CODEQ_UNAVAILABLE` | 503 | codeQ could not be reached or is not ready. | Check the codeQ service; Sous reconnects without a restart. |
+| `CS_CODEQ_NOT_CONNECTED` | 409 | The codeQ credential of a tenant, or of the installation, is missing or was refused by Tikti. | Store a valid Tikti API key in the tenant's secret `codeq/credential`, or in the installation's configuration. |
+| `CS_CODEQ_PUBLISH_FAILED` | 500 | codeQ refused a message, or its topic is reserved for the platform. | Read the message; check the topic name and the credential's scopes. |
+| `CS_CODEQ_SUBSCRIBE_FAILED` | 500 | A topic cannot be consumed, or codeQ refused to return a result. | Check the topic name and the credential's scopes. |
+| `CS_CODEQ_CORRELATION_TIMEOUT` | 504 | Not returned any more. Before synchronous invocations went straight to an invoker, the gateway and the control plane answered it when the result of a queued invocation did not arrive in time. The code is still defined. | None. A function that reaches its timeout ends with status `timeout`. |
 
 ## Runtime (HTTP 200 or 500, depending on path)
 
-Runtime errors occur inside the sandbox. When the function returns a structured response, the gateway returns 200 with the function's `statusCode`. The codes below cover the cases where the runtime aborted before a response could form.
+Runtime errors occur while the function runs. When the function returns a structured response, the gateway returns 200 with the function's `statusCode`. The codes below cover the cases where the function failed before a response could form. The HTTP gateway answers such a failure `500` with one of the first three codes, chosen by the status and the error type of the activation (`failureCode` in `internal/roles/gateway/main.go`). A synchronous `:invoke` call through the control plane answers `200` instead, with the `status` and the `error` (type and message) of the activation in the body.
 
 | Code | HTTP | Description | Recovery |
 |------|------|-------------|----------|
-| `CS_RUNTIME_TIMEOUT` | 500 | User code exceeded `limits.timeoutMs`. | Increase the timeout in the manifest, or speed up the function. |
-| `CS_RUNTIME_MEMORY_LIMIT` | 500 | User code exceeded `limits.memoryMb`. | Raise the memory limit or reduce in-memory work. |
-| `CS_RUNTIME_EXCEPTION` | 500 | User code threw an uncaught exception. | Inspect the activation log; fix the function. |
-| `CS_RUNTIME_CAPABILITY_DENIED` | 500 | User code attempted a side effect outside the declared capability block. | Add the required capability to `manifest.json` and re-publish. |
+| `CS_RUNTIME_TIMEOUT` | 500 | The function did not finish by its deadline: the activation has status `timeout` and error type `Timeout`. | Increase the timeout in the manifest, or speed up the function. |
+| `CS_RUNTIME_MEMORY_LIMIT` | 500 | The function held more than its version's `memory_mb`: error type `MemoryLimitExceeded`. | Publish a version with a larger `limits.memoryMb`, or hold less in memory. |
+| `CS_RUNTIME_EXCEPTION` | 500 | Every other failure of the function: an uncaught exception, an invalid result, a capability denial, a cancellation, a limit of processor time or call depth, a process that ended. The error type in the activation tells them apart. | Read the error type and the activation log; fix the function. |
+| `CS_RUNTIME_CAPABILITY_DENIED` | 500 | User code attempted a side effect outside the declared capability block. The code appears in the error message; the HTTP gateway answers the failure with `CS_RUNTIME_EXCEPTION`. | Add the required capability to `manifest.json` and re-publish. |
 | `CS_SECRET_UNAVAILABLE` | 503 | The secret provider could not be reached or rejected the request. | Inspect the secret provider health; activations retry against other replicas. |
+
+The values of the version's secrets are replaced by `[redacted]` in the message of a failed function, as in its log.
+
+### Error types
+
+The `error.type` of a failed activation says what happened. It is what the [retry policy](Managing-Functions-Retries) matches in `retryable_errors`, next to the codes `CS_RUNTIME_TIMEOUT` and `CS_RUNTIME_EXCEPTION`.
+
+| Error type | Status | HTTP gateway | When |
+|------------|--------|--------------|------|
+| `Timeout` | `timeout` | `500 CS_RUNTIME_TIMEOUT` | The function did not finish by its deadline. |
+| `Canceled` | `error` | `500 CS_RUNTIME_EXCEPTION` | The caller stopped waiting and the function was stopped. cs-js reports it; for any runtime, a function process that does not stop within 500 ms is ended and reported so. |
+| `Exception` | `error` | `500 CS_RUNTIME_EXCEPTION` | The function threw, or the cs-python interpreter exited with an error. |
+| `MemoryLimitExceeded` | `error` | `500 CS_RUNTIME_MEMORY_LIMIT` | The function held more than its version's `memory_mb`. Message: `the function used more memory than its limit of N MB`. |
+| `CPULimitExceeded` | `error` | `500 CS_RUNTIME_EXCEPTION` | The function's process, or its Python interpreter, used up its processor time. Message: `the function used more than N seconds of processor time`. |
+| `StackOverflow` | `error` | `500 CS_RUNTIME_EXCEPTION` | A cs-js function nested more than 10,000 calls, or the stack of a function process was full. |
+| `RuntimeCrashed` | `error` | `500 CS_RUNTIME_EXCEPTION` | The function's process ended without an answer for another reason. Message: `the process that ran the function ended unexpectedly`. |
+| `RuntimePanic` | `error` | `500 CS_RUNTIME_EXCEPTION` | The runtime itself failed while it ran the function. |
+
+The runtimes report further types for failures of their own, such as `ValidationError` for an invalid result, `CapabilityDenied` for a cs-python audit-hook denial and `ForbiddenImport` for a cs-wasm module; see the pages of [JavaScript](Creating-Functions-JavaScript), [Python](Creating-Functions-Python) and [WebAssembly](Creating-Functions-WebAssembly). Where each limit applies is in [Capacity and Limits](Operators-Capacity-and-Limits#limits-of-a-running-function).
 
 ## Cadence (HTTP 5xx)
 
 | Code | HTTP | Description | Recovery |
 |------|------|-------------|----------|
-| `CS_CADENCE_POLL_FAILED` | 500 | The Cadence long-poll failed (network or auth). | Inspect the Cadence client; the poller retries with backoff. |
-| `CS_CADENCE_RESPOND_FAILED` | 500 | Responding the task back to Cadence failed. | The poller retries with backoff; persistent failures indicate Cadence-side trouble. |
-| `CS_CADENCE_HEARTBEAT_FAILED` | 500 | A heartbeat for a long-running activity failed. | Inspect the Cadence client; the poller will let the task expire. |
-| `CS_RETRY_EXHAUSTED` | 502 | A trigger-level retry policy used all attempts and forwarded to DLQ. | Inspect the DLQ topic; fix the downstream and re-submit. |
+| `CS_CADENCE_POLL_FAILED` | 500 | Defined, but nothing returns it. A failed long-poll is logged (`cadence poll failed`) and repeated after 200 ms. | Inspect the Cadence address and the poller's log. |
+| `CS_CADENCE_RESPOND_FAILED` | 500 | Responding the task back to Cadence failed. The poller logs it and does not repeat the call. | Cadence times the activity out and retries it by its own policy; persistent failures indicate Cadence-side trouble. |
+| `CS_CADENCE_HEARTBEAT_FAILED` | 500 | Cadence refused a heartbeat the poller relayed. No runtime publishes heartbeats today (see [Cadence activities](Event-Sources-Cadence-Activities#heartbeats)), so it does not occur. | None. |
+| `CS_RETRY_EXHAUSTED` | 502 | Defined, but nothing returns it. Work that used up its attempts is answered on codeQ as failed, with the result of its last attempt, and a copy goes to the dead-letter topic; the envelope there carries the error of the last attempt in `last_error_code`. | See [Retries and dead letters](Managing-Functions-Retries). |
 
 ## Internal (HTTP 5xx / 413)
 
@@ -111,10 +142,10 @@ These codes are emitted by limit checks and miscellaneous internal failures.
 |------|------|-------------|----------|
 | `CS_BUNDLE_TOO_LARGE` | 413 | The bundle bytes exceed the configured cap. | Trim the bundle or request a larger limit. |
 | `CS_BODY_TOO_LARGE` | 413 | An invoke body exceeds the request-size cap. | Send a smaller request or chunk the upload. |
-| `CS_RESULT_TOO_LARGE` | 413 | The function's response exceeds the response-size cap. | Return less; consider streaming to KVRocks or codeQ instead. |
+| `CS_RESULT_TOO_LARGE` | 413 | The function's response exceeds the response-size cap. | Return less, or store the content with `cs.kv` and return its key. |
 | `CS_LOG_LIMIT_EXCEEDED` | 413 | An activation produced more log bytes than allowed. | Reduce logging; long-running work should sample. |
-| `CS_SCHEDULER_STATE_WRITE_FAILED` | 500 | The scheduler could not persist its tick state. | Inspect KVRocks; the scheduler will retry on the next tick. |
+| `CS_SCHEDULER_STATE_WRITE_FAILED` | 500 | Not returned any more. It reported a failed write of the tick state of the scheduler, which no longer exists: codeQ produces the ticks of schedules. The code is still defined. | None. |
 
 ## How a client should react
 
-A robust caller switches on the code and chooses one of three actions: re-authenticate (the `CS_AUTHN_*` family), fix and retry (`CS_VALIDATION_*`, `CS_AUTHZ_*`, `CS_*_NOT_FOUND`, `CS_IDEMPOTENCY_CONFLICT`), or back off and retry (`CS_RATE_LIMITED`, `CS_*_UNAVAILABLE`, `CS_CODEQ_*`, `CS_CADENCE_*`). Anything in the 5xx range that is not in the back-off list should be surfaced to a human — those are the cases where the platform itself is misbehaving. See [Observability](Observability) for the matching metric labels.
+A robust caller switches on the code and chooses one of three actions: re-authenticate (the `CS_AUTHN_*` family), fix and retry (`CS_VALIDATION_*`, `CS_AUTHZ_*`, `CS_*_NOT_FOUND`, `CS_IDEMPOTENCY_CONFLICT`), or back off and retry (`CS_RATE_LIMITED`, `CS_TENANT_INFLIGHT_LIMIT`, `CS_CONCURRENCY_LIMIT`, `CS_*_UNAVAILABLE`, `CS_CODEQ_*`, `CS_CADENCE_*`). Anything in the 5xx range that is not in the back-off list should be surfaced to a human — those are the cases where the platform itself is misbehaving. See [Observability](Operators-Observability) for the matching metric labels.

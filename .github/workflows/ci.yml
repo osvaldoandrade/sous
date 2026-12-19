@@ -5,25 +5,102 @@ on:
     branches: ["main", "master"]
   pull_request:
 
+permissions:
+  contents: read
+
+# A newer run for the same branch or pull request supersedes the older one.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build-test:
+    strategy:
+      # Let the other OS finish so an OS-specific failure is easy to tell apart.
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Test (race detector)
+        run: go test -race ./...
+      - name: Contract (lifecycle E1.01)
+        run: make test-contract
+      - name: Vet
+        run: go vet ./...
+      # `make lint` only runs `go vet ./...` today and needs no extra tools.
+      # It has its own step so that linters added to the Makefile target
+      # later run here too; install whatever they need before this step.
+      - name: Lint
+        run: make lint
+      - name: Build
+        run: |
+          go build ./cmd/cs-server
+          go build ./cmd/cs-cli
+      # The same build a tag runs: every platform, SBOMs and checksums.
+      - name: Rehearse a release
+        if: runner.os == 'Linux'
+        run: hack/release/build.sh v0.0.0-ci
+      - name: Lint the workflows
+        if: runner.os == 'Linux'
+        run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+
+  # The tests that run against the real Tikti and codeQ, built from the
+  # releases pinned in hack/stack/versions.env.
+  stack:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-      - name: Test
-        run: go test ./...
-      - name: Contract (lifecycle E1.01)
-        run: make test-contract
-      - name: Vet
-        run: go vet ./...
-      - name: Build
+      - name: Install Redis
         run: |
-          go build ./cmd/cs-control
-          go build ./cmd/cs-http-gateway
-          go build ./cmd/cs-invoker-pool
-          go build ./cmd/cs-scheduler
-          go build ./cmd/cs-cadence-poller
-          go build ./cmd/cs-cli
+          sudo apt-get update
+          sudo apt-get install -y redis-server
+          sudo systemctl stop redis-server
+      - name: Start the stack
+        run: make stack-up
+      - name: Test against the stack
+        run: make test-stack
+      # A measurement, printed for the record. SOUS_BENCH_MAX_P95_MS would
+      # turn it into a gate.
+      - name: Latency of a synchronous invocation
+        run: make bench-sync
+      - name: Service logs
+        if: failure()
+        run: tail -n 100 .stack/run/*.log
+
+  # The same services and Sous itself as containers, built from the same
+  # pinned releases.
+  compose:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Start the Compose stack
+        run: make compose-up
+      - name: Use it as a user would
+        run: make test-compose
+      - name: Service logs
+        if: failure()
+        run: docker compose --env-file hack/stack/versions.env -f deploy/compose/compose.yaml logs --tail 100
+
+  govulncheck:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      # Pinned release of the scanner; the vulnerability database itself is
+      # always fetched fresh. The Go standard library is scanned too, so a
+      # finding there is fixed by raising the `go` line in go.mod.
+      - name: govulncheck
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...

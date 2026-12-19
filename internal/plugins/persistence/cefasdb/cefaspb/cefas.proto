@@ -1,0 +1,107 @@
+// The part of CefasDB's gRPC API that Sous uses, copied from
+// pkg/protocol/cefas.proto of CefasDB v0.9.4 (MIT, (c) 2026 CefasDB). Package,
+// names and field numbers are CefasDB's, so the messages are the same on the
+// wire. Regenerate with `make proto`.
+syntax = "proto3";
+
+package cefas.v1;
+
+option go_package = "github.com/osvaldoandrade/sous/internal/plugins/persistence/cefasdb/cefaspb";
+
+service Cefas {
+  rpc CreateTable(CreateTableRequest) returns (CreateTableResponse);
+  rpc DescribeTable(DescribeTableRequest) returns (DescribeTableResponse);
+
+  rpc PutItem(PutItemRequest) returns (PutItemResponse);
+  rpc GetItem(GetItemRequest) returns (GetItemResponse);
+  rpc BatchWriteItem(BatchWriteItemRequest) returns (BatchWriteItemResponse);
+
+  rpc Query(QueryRequest) returns (stream Item);
+}
+
+message AttributeValue {
+  oneof value {
+    string s = 1;
+    string n = 2; // canonical decimal text
+    bytes b = 3;
+  }
+}
+
+message Item {
+  map<string, AttributeValue> attributes = 1;
+}
+
+message KeySchema {
+  string pk = 1;
+  string sk = 2;
+}
+
+message TableDescriptor {
+  string name = 1;
+  KeySchema key_schema = 2;
+  string ttl_attribute = 13;
+}
+
+message CreateTableRequest {
+  TableDescriptor descriptor = 1;
+}
+message CreateTableResponse {
+  TableDescriptor descriptor = 1;
+}
+
+message DescribeTableRequest {
+  string name = 1;
+}
+message DescribeTableResponse {
+  TableDescriptor descriptor = 1;
+}
+
+message PutItemRequest {
+  string table = 1;
+  map<string, AttributeValue> item = 2;
+  string condition = 3;
+  map<string, AttributeValue> binds = 4;
+}
+message PutItemResponse {}
+
+enum Consistency {
+  CONSISTENCY_UNSPECIFIED = 0;
+  CONSISTENCY_EVENTUAL = 1;
+  CONSISTENCY_STRONG = 2;
+}
+
+message GetItemRequest {
+  string table = 1;
+  map<string, AttributeValue> key = 2;
+  Consistency consistency = 3;
+}
+message GetItemResponse {
+  bool found = 1;
+  map<string, AttributeValue> item = 2;
+}
+
+message BatchWriteOp {
+  enum Kind {
+    KIND_UNSPECIFIED = 0;
+    KIND_PUT = 1;
+    KIND_DELETE = 2;
+  }
+  Kind kind = 1;
+  map<string, AttributeValue> item = 2; // for PUT
+  map<string, AttributeValue> key = 3;  // for DELETE
+}
+message BatchWriteItemRequest {
+  string table = 1;
+  repeated BatchWriteOp ops = 2;
+}
+message BatchWriteItemResponse {}
+
+// Query returns the items of one partition with sk_low <= sk < sk_high.
+message QueryRequest {
+  string table = 1;
+  AttributeValue pk_value = 3;
+  AttributeValue sk_low = 4;
+  AttributeValue sk_high = 5;
+  int32 limit = 6;
+  Consistency consistency = 7;
+}

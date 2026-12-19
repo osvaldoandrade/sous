@@ -48,6 +48,9 @@ type ExecutionOutput struct {
 	Truncated    bool
 	DurationMS   int64
 	ResolvedCode cserrors.Code
+	// Runtime names the runtime that ran the function, once the manifest
+	// was read.
+	Runtime string
 }
 
 func NewRunner(kv KVProvider, codeq CodeQProvider, maxResultBytes, maxErrorBytes, maxLogBytes int) *Runner {
@@ -66,15 +69,16 @@ func NewRunner(kv KVProvider, codeq CodeQProvider, maxResultBytes, maxErrorBytes
 	if maxLogBytes <= 0 {
 		maxLogBytes = 1 * 1024 * 1024
 	}
-	return &Runner{
+	r := &Runner{
 		kv:                  kv,
 		codeq:               codeq,
-		httpClient:          &http.Client{Timeout: 5 * time.Second},
 		maxResultBytes:      maxResultBytes,
 		maxErrorBytes:       maxErrorBytes,
 		maxLogBytes:         maxLogBytes,
 		allowPrivateIPCheck: true,
 	}
+	r.httpClient = egress.NewHTTPClient(5*time.Second, func() bool { return r.allowPrivateIPCheck })
+	return r
 }
 
 // egressCtxKey is the context key the runner uses to thread a
@@ -99,18 +103,30 @@ func egressMatcherFromContext(ctx context.Context) *egress.Matcher {
 	return m
 }
 
+// EgressMatcherFromContext returns the tenant egress matcher stamped by
+// WithEgressMatcher, or nil. Runtime adapters outside this package use it
+// to apply the same tenant policy as cs-js.
+func EgressMatcherFromContext(ctx context.Context) *egress.Matcher {
+	return egressMatcherFromContext(ctx)
+}
+
 // SetAllowPrivateIPCheck toggles the runner-level private-IP guard.
 // Tests that target a loopback HTTP server (httptest.NewServer binds
 // 127.0.0.1) need to disable the guard so the call reaches the
 // test server. Production code must leave it enabled — the private-IP
-// block is a non-negotiable invariant from docs/02-requirements.md.
+// block is a non-negotiable invariant from wiki/Operators-Security.md.
 func (r *Runner) SetAllowPrivateIPCheck(enabled bool) {
 	r.allowPrivateIPCheck = enabled
 }
 
-func (r *Runner) Execute(ctx context.Context, bundleBytes []byte, request api.InvocationRequest) ExecutionOutput {
+// errInvocationCanceled is what interrupts a function whose invocation was
+// canceled. It is a value of its own, so that nothing a function throws can
+// pass for it.
+var errInvocationCanceled = errors.New("invocation canceled")
+
+func (r *Runner) Execute(ctx context.Context, bundleBytes []byte, request api.InvocationRequest) (out ExecutionOutput) {
 	start := time.Now()
-	out := ExecutionOutput{Status: "error"}
+	out = ExecutionOutput{Status: "error"}
 
 	files, err := bundle.ExtractTar(bundleBytes)
 	if err != nil {
@@ -126,6 +142,8 @@ func (r *Runner) Execute(ctx context.Context, bundleBytes []byte, request api.In
 		out.DurationMS = time.Since(start).Milliseconds()
 		return out
 	}
+	// Whichever runtime runs the function, the outcome says which it was.
+	defer func() { out.Runtime = api.NormalizeRuntime(manifest.Runtime) }()
 	// Dispatch on manifest.runtime. The cs-js fast path falls through
 	// unchanged: every byte that follows in this function is the v0.1
 	// behaviour, only reached when the manifest targets cs-js (the
@@ -167,7 +185,15 @@ func (r *Runner) Execute(ctx context.Context, bundleBytes []byte, request api.In
 	runCtx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
 
-	collector := &logCollector{maxBytes: r.maxLogBytes}
+	// Secrets are taken out of what the function logs or fails with before
+	// either is cut to its limit: a cut could leave part of a secret behind,
+	// which nothing would recognize afterwards.
+	secrets := EnvFromContext(ctx)
+	collector := &logCollector{maxBytes: r.maxLogBytes, sink: LogSink(ctx), secrets: secrets}
+
+	// From here on the memory the process takes is the function's.
+	memoryMB := MemoryLimitMB(ctx, manifest)
+	ArmMemoryGuard(ctx, int64(memoryMB)<<20)
 
 	res, execErr := r.runJS(runCtx, files["function.js"], manifest, request, collector, importMap, files)
 	out.Logs = collector.Logs()
@@ -180,6 +206,16 @@ func (r *Runner) Execute(ctx context.Context, bundleBytes []byte, request api.In
 			mappedCode = cserrors.CSRuntimeTimeout
 			status = "timeout"
 			errType = "Timeout"
+		}
+		var interrupted *goja.InterruptedError
+		if errors.As(execErr, &interrupted) && interrupted.Value() == errInvocationCanceled {
+			errType = "Canceled"
+			execErr = errors.New("the invocation was canceled: its caller stopped waiting")
+		}
+		var overflow *goja.StackOverflowError
+		if errors.As(execErr, &overflow) {
+			errType = ErrorTypeStackOverflow
+			execErr = fmt.Errorf("the function nested more than %d calls", MaxCallStackSize)
 		}
 		// goja wraps host errors in GoError; the original CS_* code
 		// shows up inside the error message ("CS_IMPORT_NOT_FOUND: ...").
@@ -196,7 +232,7 @@ func (r *Runner) Execute(ctx context.Context, bundleBytes []byte, request api.In
 			mappedCode = cserrors.CSEgressDenied
 			errType = "EgressDenied"
 		}
-		msg := execErr.Error()
+		msg := Redact(execErr.Error(), secrets)
 		if len(msg) > r.maxErrorBytes {
 			msg = msg[:r.maxErrorBytes]
 			out.Truncated = true
@@ -231,6 +267,19 @@ func (r *Runner) Execute(ctx context.Context, bundleBytes []byte, request api.In
 	return out
 }
 
+// TriggerSource is what a function sees, as ctx.trigger.source, of where its
+// invocation came from. Every runtime passes it.
+func TriggerSource(trigger api.Trigger) map[string]any {
+	source := make(map[string]any, len(trigger.Source))
+	for k, v := range trigger.Source {
+		// The retry policy is the platform's business.
+		if k != "retry_policy" {
+			source[k] = v
+		}
+	}
+	return source
+}
+
 // runJS executes the publisher's function.js in a fresh goja isolate.
 // importMap and files come from the bundle and let bare-specifier
 // imports resolve against the frozen deps/ subtree; both are zero
@@ -238,6 +287,9 @@ func (r *Runner) Execute(ctx context.Context, bundleBytes []byte, request api.In
 // behaves exactly like the v0.1 single-file path.
 func (r *Runner) runJS(ctx context.Context, code []byte, manifest api.FunctionManifest, request api.InvocationRequest, logs *logCollector, importMap bundle.FrozenImportMap, files map[string][]byte) (*api.FunctionResponse, error) {
 	rt := goja.New()
+	// A function that recurses without end stops here, with an error of its
+	// own, instead of growing the stack of the process until it dies.
+	rt.SetMaxCallStackSize(MaxCallStackSize)
 
 	timeout := time.Until(time.UnixMilli(request.DeadlineMS))
 	if timeout <= 0 {
@@ -247,16 +299,23 @@ func (r *Runner) runJS(ctx context.Context, code []byte, manifest api.FunctionMa
 		rt.Interrupt("runtime timeout")
 	})
 	defer timer.Stop()
+	// Whoever waited for this invocation went away: the function stops too.
+	stopOnCancel := context.AfterFunc(ctx, func() {
+		if errors.Is(context.Cause(ctx), context.Canceled) {
+			rt.Interrupt(errInvocationCanceled)
+		}
+	})
+	defer stopOnCancel()
 	defer rt.ClearInterrupt()
 
 	csObj := rt.NewObject()
 	if err := r.bindLog(rt, csObj, logs); err != nil {
 		return nil, err
 	}
-	if err := r.bindKV(ctx, rt, csObj, manifest.Capabilities.KV); err != nil {
+	if err := r.bindKV(ctx, rt, csObj, manifest.Capabilities.KV, ScopeKV(r.kv, request.Tenant)); err != nil {
 		return nil, err
 	}
-	if err := r.bindCodeQ(ctx, rt, csObj, manifest.Capabilities.CodeQ); err != nil {
+	if err := r.bindCodeQ(ctx, rt, csObj, manifest.Capabilities.CodeQ, request.Tenant); err != nil {
 		return nil, err
 	}
 	if err := r.bindHTTP(ctx, rt, csObj, manifest.Capabilities.HTTP); err != nil {
@@ -309,7 +368,9 @@ func (r *Runner) runJS(ctx context.Context, code []byte, manifest api.FunctionMa
 			"alias":   request.Ref.Alias,
 			"version": request.Ref.Version,
 		},
-		"trigger": map[string]any{"type": request.Trigger.Type},
+		// What started the invocation: for example the schedule and tick, the
+		// topic of a subscription, and "attempt" for work that is retried.
+		"trigger": map[string]any{"type": request.Trigger.Type, "source": TriggerSource(request.Trigger)},
 		"principal": map[string]any{
 			"sub":   request.Principal.Sub,
 			"roles": request.Principal.Roles,
@@ -442,7 +503,9 @@ func (r *Runner) bindLog(rt *goja.Runtime, csObj *goja.Object, logs *logCollecto
 	return csObj.Set("log", logObj)
 }
 
-func (r *Runner) bindKV(ctx context.Context, rt *goja.Runtime, csObj *goja.Object, caps api.ManifestKVCaps) error {
+// bindKV exposes cs.kv. kv is already confined to the invoking tenant (see
+// ScopeKV); the manifest prefixes only narrow access inside that tenant.
+func (r *Runner) bindKV(ctx context.Context, rt *goja.Runtime, csObj *goja.Object, caps api.ManifestKVCaps, kv TenantKV) error {
 	ops := map[string]struct{}{}
 	for _, op := range caps.Ops {
 		ops[op] = struct{}{}
@@ -468,7 +531,7 @@ func (r *Runner) bindKV(ctx context.Context, rt *goja.Runtime, csObj *goja.Objec
 		if err := check("get", key); err != nil {
 			panic(rt.NewGoError(err))
 		}
-		value, err := r.kv.Get(ctx, key)
+		value, err := kv.Get(ctx, key)
 		if err != nil {
 			panic(rt.NewGoError(err))
 		}
@@ -491,11 +554,13 @@ func (r *Runner) bindKV(ctx context.Context, rt *goja.Runtime, csObj *goja.Objec
 		value := JSONString(call.Argument(1).Export())
 		ttl := 0
 		if len(call.Arguments) >= 3 {
-			if opt := call.Argument(2).ToObject(rt); opt != nil {
-				ttl = int(opt.Get("ttlSeconds").ToInteger())
+			if opt, ok := call.Argument(2).(*goja.Object); ok {
+				if seconds := opt.Get("ttlSeconds"); seconds != nil {
+					ttl = int(seconds.ToInteger())
+				}
 			}
 		}
-		if err := r.kv.Set(ctx, key, value, ttl); err != nil {
+		if err := kv.Set(ctx, key, value, ttl); err != nil {
 			panic(rt.NewGoError(err))
 		}
 		return goja.Undefined()
@@ -507,7 +572,7 @@ func (r *Runner) bindKV(ctx context.Context, rt *goja.Runtime, csObj *goja.Objec
 		if err := check("del", key); err != nil {
 			panic(rt.NewGoError(err))
 		}
-		if err := r.kv.Del(ctx, key); err != nil {
+		if err := kv.Del(ctx, key); err != nil {
 			panic(rt.NewGoError(err))
 		}
 		return goja.Undefined()
@@ -517,7 +582,7 @@ func (r *Runner) bindKV(ctx context.Context, rt *goja.Runtime, csObj *goja.Objec
 	return csObj.Set("kv", kvObj)
 }
 
-func (r *Runner) bindCodeQ(ctx context.Context, rt *goja.Runtime, csObj *goja.Object, caps api.ManifestCodeQCaps) error {
+func (r *Runner) bindCodeQ(ctx context.Context, rt *goja.Runtime, csObj *goja.Object, caps api.ManifestCodeQCaps, tenant string) error {
 	codeqObj := rt.NewObject()
 	allowed := append([]string(nil), caps.PublishTopics...)
 	sort.Strings(allowed)
@@ -539,6 +604,11 @@ func (r *Runner) bindCodeQ(ctx context.Context, rt *goja.Runtime, csObj *goja.Ob
 
 	if err := codeqObj.Set("publish", func(call goja.FunctionCall) goja.Value {
 		topic := call.Argument(0).String()
+		// The platform namespace is checked before the manifest list so a
+		// wildcard such as "*" can never open it.
+		if IsReservedTopic(topic) {
+			panic(rt.NewGoError(cserrors.New(cserrors.CSRuntimeCapDenied, "codeq topic is reserved for the platform")))
+		}
 		if !matches(topic) {
 			panic(rt.NewGoError(cserrors.New(cserrors.CSRuntimeCapDenied, "codeq topic not allowed")))
 		}
@@ -546,7 +616,7 @@ func (r *Runner) bindCodeQ(ctx context.Context, rt *goja.Runtime, csObj *goja.Ob
 		if len(call.Arguments) > 1 {
 			payload = call.Argument(1).Export()
 		}
-		if err := r.codeq.Publish(ctx, topic, payload); err != nil {
+		if err := r.codeq.Publish(ctx, tenant, topic, payload); err != nil {
 			panic(rt.NewGoError(err))
 		}
 		return goja.Undefined()
@@ -584,25 +654,37 @@ func (r *Runner) bindHTTP(ctx context.Context, rt *goja.Runtime, csObj *goja.Obj
 		if err != nil {
 			panic(rt.NewGoError(err))
 		}
-		hostname := u.Hostname()
-		// Per-tenant egress allowlist runs FIRST so a denial surfaces as
-		// CS_EGRESS_DENIED (403) rather than the generic capability-
-		// denied 403. The manifest http.allowHosts list and the private-
-		// IP block from docs/02-requirements.md still run afterwards;
-		// the egress matcher only widens the denial surface, never the
-		// allow surface. See docs/15-security.md "Network egress".
-		if matcher != nil && !matcher.Allowed(hostname) {
-			panic(rt.NewGoError(cserrors.New(cserrors.CSEgressDenied, "egress denied: "+matcher.DenyReason(hostname))))
-		}
-		if !isAllowedHost(hostname) {
-			panic(rt.NewGoError(cserrors.New(cserrors.CSRuntimeCapDenied, "http host not allowed")))
-		}
-		if r.allowPrivateIPCheck {
-			if denied, err := denyPrivateHost(hostname); err != nil {
-				panic(rt.NewGoError(err))
-			} else if denied {
-				panic(rt.NewGoError(cserrors.New(cserrors.CSRuntimeCapDenied, "private ip denied")))
+		// checkHost is applied to the requested URL and again to every
+		// redirect target. The per-tenant egress allowlist runs FIRST so
+		// a denial surfaces as CS_EGRESS_DENIED (403) rather than the
+		// generic capability-denied 403. The manifest http.allowHosts
+		// list and the blocked-address check still run afterwards; the
+		// egress matcher only widens the denial surface, never the allow
+		// surface. The connection itself is checked again at dial time
+		// (egress.DialControl).
+		checkHost := func(hostname string) error {
+			if matcher != nil && !matcher.Allowed(hostname) {
+				return cserrors.New(cserrors.CSEgressDenied, "egress denied: "+matcher.DenyReason(hostname))
 			}
+			if !isAllowedHost(hostname) {
+				return cserrors.New(cserrors.CSRuntimeCapDenied, "http host not allowed")
+			}
+			if r.allowPrivateIPCheck {
+				denied, err := egress.HostBlocked(hostname)
+				if err != nil {
+					return err
+				}
+				if denied {
+					return cserrors.New(cserrors.CSRuntimeCapDenied, "private ip denied")
+				}
+			}
+			return nil
+		}
+		if err := checkHost(u.Hostname()); err != nil {
+			panic(rt.NewGoError(err))
+		}
+		if u.Scheme != "http" && u.Scheme != "https" {
+			panic(rt.NewGoError(cserrors.New(cserrors.CSRuntimeCapDenied, "http scheme not allowed")))
 		}
 
 		method := http.MethodGet
@@ -647,14 +729,17 @@ func (r *Runner) bindHTTP(ctx context.Context, rt *goja.Runtime, csObj *goja.Obj
 		// link the child activation back to this one. The invoker stamps
 		// the current activation ID onto ctx via observability.WithParent
 		// before running user code; if it's missing this is a no-op. See
-		// docs/14-observability.md.
+		// wiki/Operators-Observability.md.
 		observability.InjectParentHeader(req, ctx)
-		resp, err := r.httpClient.Do(req)
+		resp, err := egress.WithRedirectCheck(r.httpClient, checkHost).Do(req)
 		if err != nil {
 			panic(rt.NewGoError(err))
 		}
 		defer resp.Body.Close()
-		bytes, _ := io.ReadAll(resp.Body)
+		bytes, _ := io.ReadAll(io.LimitReader(resp.Body, egress.MaxResponseBodyBytes+1))
+		if len(bytes) > egress.MaxResponseBodyBytes {
+			panic(rt.NewGoError(cserrors.New(cserrors.CSRuntimeCapDenied, "http response body exceeds the host limit")))
+		}
 		hdr := map[string]string{}
 		for k, values := range resp.Header {
 			if len(values) > 0 {
@@ -764,24 +849,33 @@ type logCollector struct {
 	bytesUsed int
 	truncated bool
 	lines     []string
+	// sink, when set, gets each line as it is written.
+	sink func(line string)
+	// secrets are taken out of each line before it is measured.
+	secrets map[string]string
+}
+
+func (l *logCollector) keep(line string) {
+	l.lines = append(l.lines, line)
+	l.bytesUsed += len(line)
+	if l.sink != nil {
+		l.sink(line)
+	}
 }
 
 func (l *logCollector) Append(level string, value any) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	line := fmt.Sprintf("[%s] %s", level, JSONString(value))
+	line := Redact(fmt.Sprintf("[%s] %s", level, JSONString(value)), l.secrets)
 	if l.bytesUsed+len(line) > l.maxBytes {
 		remaining := l.maxBytes - l.bytesUsed
 		if remaining > 0 {
-			line = line[:remaining]
-			l.lines = append(l.lines, line)
-			l.bytesUsed += len(line)
+			l.keep(line[:remaining])
 		}
 		l.truncated = true
 		return
 	}
-	l.lines = append(l.lines, line)
-	l.bytesUsed += len(line)
+	l.keep(line)
 }
 
 func (l *logCollector) Logs() []string {
@@ -799,19 +893,7 @@ func (l *logCollector) Truncated() bool {
 }
 
 func denyPrivateHost(hostname string) (bool, error) {
-	if ip := net.ParseIP(hostname); ip != nil {
-		return isPrivateIP(ip), nil
-	}
-	ips, err := net.LookupIP(hostname)
-	if err != nil {
-		return false, err
-	}
-	for _, ip := range ips {
-		if isPrivateIP(ip) {
-			return true, nil
-		}
-	}
-	return false, nil
+	return egress.HostBlocked(hostname)
 }
 
 // selectRunner returns the registered Executor for a non-cs-js
@@ -852,19 +934,5 @@ func isCSJS(runtime string) bool {
 }
 
 func isPrivateIP(ip net.IP) bool {
-	privateCIDRs := []string{
-		"10.0.0.0/8",
-		"172.16.0.0/12",
-		"192.168.0.0/16",
-		"127.0.0.0/8",
-		"::1/128",
-		"fc00::/7",
-	}
-	for _, cidr := range privateCIDRs {
-		_, block, _ := net.ParseCIDR(cidr)
-		if block.Contains(ip) {
-			return true
-		}
-	}
-	return false
+	return egress.IsBlockedIP(ip)
 }

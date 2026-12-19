@@ -26,6 +26,7 @@
 - [Packages](Managing-Functions-Packages)
 - [Versioning and Aliases](Managing-Functions-Versioning-and-Aliases)
 - [Signing and SBOM](Managing-Functions-Signing-and-SBOM)
+- [Retries](Managing-Functions-Retries)
 
 ## Event Sources
 - [HTTP](Event-Sources-HTTP)
@@ -36,16 +37,16 @@
 
 ## Enabled Services
 - [Tikti IAM](Enabled-Services-Tikti-IAM)
-- [KVRocks](Enabled-Services-KVRocks)
+- [CefasDB](Enabled-Services-CefasDB)
 - [codeQ](Enabled-Services-codeQ)
 - [Vault Secrets](Enabled-Services-Vault-Secrets)
 - [ledgerDB Audit](Enabled-Services-ledgerDB-Audit)
 
 ## Sample Applications
-- [HTTP Handler](Sample-Applications-HTTP-Handler)
-- [Scheduled Job](Sample-Applications-Scheduled-Job)
-- [Cadence Activity](Sample-Applications-Cadence-Activity)
-- [Cadence Workflow](Sample-Applications-Cadence-Workflow)
+- [HTTP Handler](Sample-Apps-HTTP-Handler)
+- [Scheduled Job](Sample-Apps-Scheduled-Job)
+- [Cadence Activity](Sample-Apps-Cadence-Activity)
+- [Cadence Workflow](Sample-Apps-Cadence-Workflow)
 
 ## Tutorial
 - [Local Dev to Publish](Tutorial-Local-Dev-to-Publish)
@@ -66,7 +67,7 @@
 ## Operators
 - [Architecture](Operators-Architecture)
 - [Deployment: Kubernetes](Operators-Deployment-Kubernetes)
-- [Deployment: Docker Compose](Operators-Deployment-Docker-Compose)
+- [Local Stack](Operators-Deployment-Docker-Compose)
 - [Administrative Operations](Operators-Administrative-Operations)
 - [Configuration Reference](Operators-Configuration-Reference)
 - [Observability](Operators-Observability)

@@ -303,7 +303,7 @@ globalThis.__util_side_effect = "ran"
 // TestRunnerImportIntegrityFailure asserts that a tampered dep — bytes
 // in the bundle that no longer match the frozen SRI digest — is rejected
 // with CS_IMPORT_NOT_FOUND rather than silently executing. This is the
-// supply-chain guard from docs/15-security.md.
+// supply-chain guard from wiki/Operators-Security.md.
 func TestRunnerImportIntegrityFailure(t *testing.T) {
 	manifest := importTestManifest(map[string]api.ManifestImport{
 		"util": {Path: "lib/util.js"},

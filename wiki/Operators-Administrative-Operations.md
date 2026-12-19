@@ -1,65 +1,49 @@
 # Operators: Administrative Operations
 
-This page documents the routine operations that Sous operators run during the lifetime of a cluster. The procedures here are scheduled, planned changes — key rotations, credential rotations, sink migrations, topic rebalances, and backup/restore drills. Incident-specific procedures (a service is down, a queue is overflowing, a tenant is rate-limited unexpectedly) live in [Operators: Runbooks](Operators-Runbooks).
+This page documents the routine operations that Sous operators run during the lifetime of a cluster. The procedures here are scheduled, planned changes — key rotations, credential rotations, sink migrations, and backup/restore drills. Incident-specific procedures (a process is down, a queue is overflowing, a tenant is rate-limited unexpectedly) live in [Operators: Runbooks](Operators-Runbooks).
+
+The commands name the Deployments of the Helm chart: `cs-control`, `cs-http-gateway`, `cs-invoker-pool` and `cs-cadence-poller`, each of which runs the server `cs-server` with one role. An installation that runs every role in one process restarts that one process wherever a procedure rolls out one or more of these Deployments.
 
 The operations below are written as runnable procedures with a short rationale, the steps in order, and the verification step that confirms success. Each procedure assumes the operator has admin-level access to the cluster, kubectl/helm tooling, and the credentials for any external system it touches.
 
 ## Signing key rotation
 
-Tenant signing keys (Ed25519) sign published bundle versions. The publish handler in cs-control verifies the signature on every publish against the tenant's active public key (cited at cmd/cs-control/signing_keys.go). The private half exists only on the publisher's machine; the public half lives in KVRocks under `cs:tenant:{tenant}:signing-keys`. Rotation creates a new key pair, returns the new private key once, and overwrites the active slot.
+Tenant signing keys (Ed25519) sign published bundle versions. The publish handler of the control plane verifies the signature on every publish against the tenant's active public key (cited at internal/roles/control/signing_keys.go). The private half exists only on the publisher's machine; the public half is stored in CefasDB. Rotation creates a new key pair, returns the new private key once, and overwrites the active slot.
+
+The invoker checks the signature of a signed version again before every invocation, against the key that is active then. **Rotation therefore stops every version signed with the old key** until it is published again. Versions without a signature are not affected.
 
 When to rotate: scheduled rotation per the operator's key-lifecycle policy (typically annually), suspected private-key compromise, or before a publisher's machine changes hands.
 
 **Procedure**:
 
-1. Notify the publisher (the agent or human that signs bundles) that a rotation is imminent. They will need to switch to the new private key before their next publish.
+1. Notify the publisher (the agent or human that signs bundles) that a rotation is imminent. They will need to switch to the new private key before their next publish, and to publish the signed versions in use again right after the rotation.
 2. Call the rotation endpoint as the tenant admin: `POST /v1/tenants/{tenant}/signing-keys/rotate`. The response body contains `kid`, `algorithm`, `public_key`, `private_key`, and `created_at_ms`. The `private_key` field is the only place the private bytes are ever exposed — capture it immediately.
 3. Hand the new private key to the publisher via the operator's secret-distribution channel. Confirm the publisher persisted it.
 4. Verify the active key has changed: `GET /v1/tenants/{tenant}/signing-keys/active`. The response should show the new `kid` and `created_at_ms`.
-5. Re-sign existing published versions if your policy requires it. Sous's publish handler verifies the signature at publish time, not at invoke time, so previously-published versions remain invocable even after rotation. If your policy requires every active version to be signed by the current key, run the publisher's re-publish flow against each version (this allocates new version numbers and updates aliases accordingly).
+5. Publish every signed version that is still in use again, signed with the new key, and move its aliases to the new version. Until then, its invocations do not run: the invoker refuses them with `CS_SIGNATURE_INVALID`, which a caller that waits gets as a `400` with that code.
 6. Audit verification: `GET /v1/tenants/{tenant}/audit?action=tenant.signing_key.rotate` confirms a single `tenant.signing_key.rotate` event with the new `kid` in the detail map.
 
 The rotation overwrites the active slot — there is no key-history surface in v0.1. If a publisher loses the new private key before persisting it, the operator must rotate again. The previously-rotated public key is overwritten and cannot be recovered.
 
 ## Tikti token rotation
 
-Sous calls Tikti's introspection endpoint to authenticate every authenticated REST request. The service-account credential Sous uses is configured via `plugins.authn.tikti.api_key` in the YAML config. This credential is long-lived and rotated per the operator's identity-credential policy.
+Sous holds no credential for authenticating callers. The control plane and the gateway verify access tokens with the signing keys Tikti publishes, and fetch them again when a token names a key they do not know, so a rotation of Tikti's signing keys needs no action in Sous.
 
-When to rotate: scheduled per Tikti policy, suspected compromise, or when the Tikti service account is reissued.
+The Tikti credentials that Sous does hold are the API keys for CefasDB and codeQ. See [CefasDB credential rotation](#cefasdb-credential-rotation) and [codeQ credential rotation](#codeq-credential-rotation).
+
+## Vault token rotation
+
+The invoker resolves secrets from Vault before a function runs, and every process reads the tenants' codeQ credentials from it, for the functions that publish to their tenant's topics and for the subscription consumers. The credential Sous uses is a static token: `plugins.secrets.vault.token`, or, when that is empty, the environment variable named by `plugins.secrets.vault.token_env` (default `VAULT_TOKEN`). The driver supports no other auth method; AppRole, Kubernetes auth and lease renewal are not implemented (`internal/plugins/secrets/vault/vault.go`). Each process reads the token once, when it starts.
+
+When to rotate: before the token's TTL runs out, on suspected compromise, or before any change to the Vault auth method.
 
 **Procedure**:
 
-1. In Tikti, provision a new API key for the Sous service account. Capture the new key value.
-2. Update `plugins.authn.tikti.api_key` in the deployment config. For Kubernetes, this means updating the `cs-config` ConfigMap (or the upstream Secret if the operator has refactored credential injection) and triggering a rollout of cs-control and cs-http-gateway: `kubectl rollout restart deployment/cs-control deployment/cs-http-gateway -n code-sous-system`.
-3. Wait for the rollout to complete: `kubectl rollout status deployment/cs-control deployment/cs-http-gateway -n code-sous-system`.
-4. Verify introspection succeeds: send a test request through cs-http-gateway with a valid bearer token and confirm it authenticates. The introspection cache may hold stale entries for up to `plugins.authn.tikti.cache_ttl_seconds` (default 60 seconds); cache entries are keyed by the user token, not the service key, so existing valid tokens continue to authenticate during the transition.
-5. In Tikti, revoke the old API key. Sous should now reject any attempt to use the old key.
-
-The cs-scheduler and cs-cadence-poller do not call Tikti — they stamp synthetic principals — so they do not need restart for this rotation. The cs-invoker-pool does not call Tikti either (the principal is delivered in the `InvocationRequest` envelope).
-
-If your Sous deployment does not use Tikti (the `plugins.authn.driver` is set to `memory` or another driver), this procedure does not apply.
-
-## Vault token / AppRole rotation
-
-cs-invoker-pool resolves secrets from Vault at activation start. The credential Sous uses is either a long-lived token (`plugins.secrets.vault.token`) or an AppRole (`plugins.secrets.vault.role_id` + `secret_id`). Rotation depends on which credential type your Vault deployment requires.
-
-When to rotate: scheduled per Vault token TTL or AppRole policy, suspected compromise, or before any change to the Vault auth method.
-
-**Procedure (token)**:
-
-1. In Vault, mint a new token with the required policy attached. Confirm the new token can read the paths Sous needs: `vault kv get secret/{tenant}/some-key`.
-2. Update `plugins.secrets.vault.token` in the deployment config and roll out cs-invoker-pool: `kubectl rollout restart deployment/cs-invoker-pool -n code-sous-system`.
-3. Wait for rollout: `kubectl rollout status deployment/cs-invoker-pool -n code-sous-system`.
-4. Verify by invoking a function that resolves a secret. Confirm the function reads the expected value and that no `CS_SECRETS_*` errors appear in the invoker logs.
+1. In Vault, mint a new token with the required policy attached. Confirm the new token can read the paths Sous needs: `vault kv get secret/sous/{tenant}/some-key`.
+2. Put the new token where the processes take it from (`plugins.secrets.vault.token` in the deployment config, or the variable named by `token_env`) and roll out every Deployment, since each process builds the driver whatever its role: `kubectl rollout restart deployment/cs-control deployment/cs-http-gateway deployment/cs-invoker-pool deployment/cs-cadence-poller -n code-sous-system`.
+3. Wait for rollout: `kubectl rollout status deployment/cs-invoker-pool -n code-sous-system`, then the same for the other Deployments.
+4. Verify by invoking a function that resolves a secret. Confirm the function reads the expected value and that no `CS_SECRET_UNAVAILABLE` or `CS_SECRET_NOT_FOUND` errors appear in the invoker logs.
 5. In Vault, revoke the old token: `vault token revoke <old-token>`.
-
-**Procedure (AppRole)**:
-
-1. In Vault, regenerate the secret_id for the existing role_id: `vault write -force auth/approle/role/sous/secret-id`. Capture the new secret_id.
-2. Update `plugins.secrets.vault.secret_id` in the deployment config (the role_id remains stable). Roll out cs-invoker-pool.
-3. Verify and revoke the previous secret_id: `vault write auth/approle/role/sous/secret-id-accessor/destroy accessor=<old-accessor>`.
-
-AppRole is the recommended pattern for long-running services; token rotation is acceptable when the operator's tooling is centered on Vault tokens.
 
 ## Audit sink switching
 
@@ -69,14 +53,14 @@ When to switch: production cutover, sink-provider change (new ledgerDB endpoint,
 
 **Procedure**:
 
-1. Provision the destination sink. For codeq, ensure the `cs.audit.{tenant}` topics exist on the broker with appropriate retention. For webhook, provision the receiver and confirm it accepts and verifies the HMAC signature.
-2. Drain in-flight audit events from the current sink. The recorder is asynchronous; before switching, pause control-plane mutations for a brief window. The recorder's history limit in KVRocks acts as a buffer — events written there are durable through the switch.
+1. Provision the destination sink. For codeq, the topics `cs.audit.{tenant}` need no setup, but a consumer that holds the installation's codeQ credential must be ready to take the events off them. For webhook, provision the receiver and confirm it accepts and verifies the HMAC signature.
+2. Pause control-plane mutations for the switch. The recorder sends each event while its request is handled and does not try again, so nothing is left to drain, but an event that the sink does not take is only in the audit history in CefasDB.
 3. Update `plugins.audit.sink` in the config. Set `plugins.audit.topic_prefix` (codeq), `plugins.audit.webhook_url`, and `plugins.audit.hmac_secret` (webhook) as appropriate.
-4. Roll out cs-control: `kubectl rollout restart deployment/cs-control -n code-sous-system`.
-5. Resume control-plane mutations. Verify the new sink is receiving events: for codeq, consume from `cs.audit.{tenant}` and confirm events arrive; for webhook, check the receiver's logs.
-6. If migrating from one durable sink to another, replay the events the old sink received during the drain window. The audit ring buffer in KVRocks holds the last `plugins.audit.history_limit` events per tenant and is reachable via `GET /v1/tenants/{tenant}/audit?since=<ms>`; export the events and post them to the new sink out-of-band.
+4. Roll out the control plane: `kubectl rollout restart deployment/cs-control -n code-sous-system`.
+5. Resume control-plane mutations. Verify the new sink is receiving events: for codeq, confirm that the consumer of `cs.audit.{tenant}` receives them; for webhook, check the receiver's logs.
+6. Fill gaps from the audit history. `GET /v1/tenants/{tenant}/audit?since=<ms>&limit=500` returns a tenant's latest events since then, at most 500 in one answer. Export the missing events and post them to the new sink out-of-band.
 
-The drain window depends on traffic. For most operators, a 30-second pause is sufficient; the recorder flushes to the sink within milliseconds of a mutation. The audit ring buffer in KVRocks is the safety net — even if the sink is unreachable during the switch, the events are durably stored and recoverable via the replay endpoint.
+The history looks back over a tenant's latest `plugins.audit.history_limit` events (default 1000), which are kept for `cs_control.limits.activation_ttl_seconds`.
 
 ## Alias snapshots
 
@@ -92,54 +76,73 @@ When to snapshot: before a major migration, before a deployment that touches man
 
 Sous does not provide a bulk alias-snapshot endpoint in v0.1. The procedure above is operator-side scripting against the existing REST surface. The audit trail records every alias change with `function.alias.set` events; the snapshot is a deliberate operator artifact independent of the audit history.
 
-## KVRocks backup and restore
+## CefasDB backup and restore
 
-KVRocks is the source of truth. Backup is therefore the most consequential routine operation Sous operators run. KVRocks uses RocksDB under the hood; backups are RocksDB snapshots taken with `BACKUP` or via the underlying RocksDB `CreateBackup` API.
+CefasDB is the source of truth and runs as a single node, so its backup is the only protection against the loss of its disk. The procedure below copies the data directory (`-data`) while the node is stopped, which gives a consistent copy. Sous is unavailable meanwhile: calls fail with `503 CS_STORAGE_UNAVAILABLE`, and queued work (asynchronous calls, ticks of schedules, subscription messages) waits in codeQ. CefasDB also has backups of its own that run while it serves. The tests of Sous do not cover them, so rehearse a restore before relying on them.
 
-When to back up: on a schedule (hourly snapshots, daily exports), before major migrations, and before any cluster-wide upgrade.
+When to back up: on a schedule, before major migrations, and before any cluster-wide upgrade.
 
-**Procedure (snapshot)**:
+**Procedure (backup)**:
 
-1. Issue a snapshot command to the KVRocks instance: from a Redis CLI client, `BGSAVE` triggers an asynchronous background save to the configured backup directory. KVRocks acknowledges immediately and the snapshot completes in the background.
-2. Verify the snapshot completed: `LASTSAVE` returns the Unix timestamp of the most recent successful save. The timestamp should be after the BGSAVE command.
-3. Copy the snapshot files from the KVRocks data directory to durable backup storage (S3, GCS, on-prem object store). KVRocks writes snapshots to a configured backup path; consult the KVRocks documentation for the exact path on your image.
-4. Verify the backup is readable: in a non-production sandbox, restore the snapshot and run a Sous service against it; confirm a handful of tenant reads return the expected data.
+1. Stop CefasDB: `kubectl scale statefulset/cefasdb --replicas=0 -n cefasdb-system` (or the equivalent for your deployment).
+2. Copy the data directory to durable backup storage, or take a snapshot of its volume, and note the time.
+3. Start CefasDB again and wait for `/readyz` of the Sous pods to return 200. They do not need a restart.
+4. Verify the backup: in a non-production sandbox, start CefasDB on the copy and a `cs-server` against it; confirm that a handful of tenant reads return the expected data.
 
 **Procedure (restore)**:
 
-1. Stop all Sous services to prevent writes during the restore: `kubectl scale deployment/cs-control deployment/cs-http-gateway deployment/cs-invoker-pool deployment/cs-scheduler deployment/cs-cadence-poller --replicas=0 -n code-sous-system`.
-2. Stop KVRocks: `kubectl scale statefulset/kvrocks --replicas=0 -n kvrocks-system` (or equivalent for your KVRocks deployment).
-3. Replace the KVRocks data directory with the backup snapshot. The exact mechanism depends on how the data directory is mounted — typically a PVC, which the operator overwrites by mounting the backup to a one-shot job that copies it into place.
-4. Restart KVRocks: scale the StatefulSet back to its original replica count and wait for it to report Ready.
-5. Restart Sous services: scale each Deployment back to its original replica count and wait for `/readyz` to return 200.
-6. Verify by listing functions and activations for a few tenants. Recent activations may be missing if the snapshot is older than the failure event.
+1. Stop all Sous processes to prevent writes during the restore: `kubectl scale deployment/cs-control deployment/cs-http-gateway deployment/cs-invoker-pool deployment/cs-cadence-poller --replicas=0 -n code-sous-system`.
+2. Stop CefasDB as above.
+3. Replace its data directory with the backup. The exact mechanism depends on how the directory is mounted — typically a PVC, which the operator overwrites with a one-shot job that copies the backup into place.
+4. Start CefasDB with the same options as before, `-fsync` included.
+5. Restart Sous: scale each Deployment back to its original replica count and wait for `/readyz` to return 200.
+6. Verify by reading a few functions and their aliases (`GET /v1/tenants/{tenant}/namespaces/{namespace}/functions/{name}`) and by invoking one.
 
-The restore is destructive — every key written after the snapshot is lost. Operators should always document the snapshot timestamp and communicate the recovery point objective to tenants before performing a restore in production.
+Everything written after the backup is lost. Versions published since then no longer exist, and their numbers are given out again to other code, so publish them again before moving traffic back. Schedules follow the restored records: within a minute of its start, the control plane's reconciliation removes from codeQ the rules of schedules that were created after the backup, and registers again the rules of schedules that were deleted after it. Communicate the time of the backup to tenants before performing a restore in production.
 
-## codeQ topic rebalancing
+## CefasDB credential rotation
 
-codeQ topics (`cs.invoke`, `cs.results`, `cs.dlq.invoke`, `cs.dlq.results`, audit topics, subscription topics) are partitioned for parallel consumption. As tenant volume grows, the original partition count may become a bottleneck. Adding partitions is a routine scale-up operation; it is also the trickiest of the routine operations because Kafka's partition semantics constrain what is safe to do online.
+Every Sous process reaches CefasDB with one Tikti API key of the tenant reserved for the installation. Whoever holds it can read and change the data of all tenants. [CefasDB](Enabled-Services-CefasDB) explains how the key is created.
 
-When to rebalance: sustained consumer lag on `cs.invoke` or `cs.results` that does not respond to scaling cs-invoker-pool, observed partition skew where one partition is consistently hotter than others, or planned capacity expansion.
+When to rotate: before the key expires (its `ttlDays` is set when it is created), on suspected compromise, or when someone who had access to it leaves.
 
-**Procedure (add partitions)**:
+**Procedure**:
 
-1. Confirm the new partition count is greater than the existing count. Kafka does not support reducing partition count online; reductions require a topic recreation, which is a separate, more invasive procedure.
-2. Issue the partition increase: `rpk topic alter-config cs.invoke --set partitions=<N>` (Redpanda) or `kafka-topics.sh --alter --topic cs.invoke --partitions <N>` (Apache Kafka).
-3. Restart cs-invoker-pool to trigger a consumer-group rebalance: `kubectl rollout restart deployment/cs-invoker-pool -n code-sous-system`. The new partitions become assigned to consumer instances as they reconnect.
-4. Verify the rebalance: `rpk group describe cs-invoker-pool-{hostname}` should show the consumer group with assignments across all partitions including the new ones.
+1. In Tikti, call `rotate` on the key and capture the new value. The old key keeps working during Tikti's overlap period.
+2. Store the new value where `plugins.persistence.cefasdb.credential_file` or the variable `CS_CEFASDB_CREDENTIAL` takes it from. The Helm chart reads it from the Secret named in `cefasdbCredentialSecret` (by default `cs-cefasdb`, key `credential`).
+3. The key is read at start, so roll out every Deployment: `kubectl rollout restart deployment/cs-control deployment/cs-http-gateway deployment/cs-invoker-pool deployment/cs-cadence-poller -n code-sous-system`.
+4. Verify that `/readyz` returns 200 on every pod. It answers `CS_STORAGE_UNAVAILABLE` and says so when Tikti or CefasDB refuses the credential.
 
-**Procedure (drain old topic, switch to new)**:
+## codeQ credential rotation
 
-For changes that cannot be done as a partition-count alter — partition-count reduction, topic-key change, retention-policy change that requires recreation — the safe pattern is:
+Sous reaches its own codeQ queues with a Tikti API key of the tenant reserved for the installation, and a tenant's queues with that tenant's own key. [codeQ](Enabled-Services-codeQ) explains how the keys are created. The installation's key does two more things: it manages the schedule rules on codeQ, for which it needs the scope `codeq:admin`, and a token of it is how the processes of the installation recognize each other when the invoker runs apart from the other roles.
 
-1. Create a new topic with the desired configuration: e.g., `cs.invoke.v2`.
-2. Deploy a temporary consumer that reads from the old topic and republishes to the new topic. This preserves the in-flight backlog.
-3. Update Sous's config to use the new topic: `plugins.messaging.codeq.topics.invoke=cs.invoke.v2`. Roll out cs-http-gateway, cs-scheduler, cs-cadence-poller (the publishers) first, so they start publishing to the new topic.
-4. Wait for the old topic to drain: when `rpk group describe cs-invoker-pool-{hostname}` shows zero lag on the old topic, the drain is complete.
-5. Roll out cs-invoker-pool to consume from the new topic. The temporary bridge consumer can be retired.
-6. Delete the old topic.
+When to rotate: before a key expires (its `ttlDays` is set when it is created), on suspected compromise, or when someone who had access to a key leaves.
 
-The drain pattern is more involved but applies to any change that cannot be expressed as an online alter. For most rebalances, the partition-count alter is sufficient.
+**Procedure (the installation's key)**:
 
-For incident-specific procedures (a consumer-group is stuck, a partition is hot, a tenant's traffic is spiking) see [Operators: Runbooks](Operators-Runbooks).
+1. In Tikti, call `rotate` on the key and capture the new value. The old key keeps working during Tikti's overlap period. The new key must belong to the same tenant and the same client, with the same scopes, `codeq:admin` included.
+2. Store the new value where `plugins.messaging.codeq.credential_file` or the variable `CS_CODEQ_CREDENTIAL` takes it from. The Helm chart reads it from the Secret named in `codeqCredentialSecret` (by default `cs-codeq`, key `credential`).
+3. The key is read at start, so roll out every Deployment: `kubectl rollout restart deployment/cs-control deployment/cs-http-gateway deployment/cs-invoker-pool deployment/cs-cadence-poller -n code-sous-system`. During the rollout, processes with the old key and with the new one call each other; that works, because the invoker accepts any valid token of the same tenant and audience.
+4. Verify that `/readyz` returns 200 on every pod. It answers `CS_CODEQ_NOT_CONNECTED` when Tikti refuses the key. Then invoke a function through the gateway, which proves that the gateway and the invoker still recognize each other, and create and delete a schedule, which proves that the key has `codeq:admin`.
+
+**Procedure (a tenant's key)**:
+
+1. In Tikti, call `rotate` on the tenant's key and capture the new value.
+2. Store it in the tenant's secret `codeq/credential`. With the Vault driver that is `{kv_mount}/data/sous/{tenant}/codeq/credential`.
+3. No restart is needed with the Vault driver: the invoker reads the key again when it renews the tenant's access token. With the `memory` driver the value is part of the configuration, so the processes must be restarted.
+4. Verify with a function of the tenant that publishes to a topic, or with a message on a topic it subscribes to. A refused key fails with `CS_CODEQ_NOT_CONNECTED`.
+
+## Draining a codeQ backlog
+
+A codeQ topic is a single work queue. It has no partitions to add and nothing to rebalance, so scaling consumption is a change in Sous alone. Only the work nobody waits for is on the queue: asynchronous API calls on `cs.invoke`, the ticks of schedules on `cs.schedule`, and the messages of subscriptions on the tenants' topics. Calls whose callers wait never queue.
+
+When to act: the ready depth of `cs.invoke` (`codeq_queue_depth{command="cs.invoke"}` on codeQ's `/metrics`) or `cs_invoker_queue_lag_ms` keeps growing.
+
+**Procedure**:
+
+1. Add `cs-invoker-pool` replicas, or raise `cs_invoker_pool.workers.threads` and roll the Deployment out. Each of the `threads` consumers of `cs.invoke` runs one invocation at a time, and new replicas start taking work as soon as they are ready. A consumer also needs a place under `workers.max_inflight` and the tenant's share, which the synchronous calls use too.
+2. Verify that the depth falls.
+3. If it does not, look for invocations that return to the queue: the invoker logs `returned to the queue` with the cause when the failure is not the function's, and `retry scheduled` when the retry policy repeats a failed function. A message whose handling keeps failing is in codeQ's own dead-letter queue of the topic after its 20th delivery; work whose function failed for good leaves a dead-letter envelope on `cs.dlq.invoke` (see [Retries and dead letters](Managing-Functions-Retries)).
+
+For incident-specific procedures (codeQ is unavailable, a tenant's traffic is spiking) see [Operators: Runbooks](Operators-Runbooks).

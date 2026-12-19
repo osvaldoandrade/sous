@@ -1,7 +1,7 @@
 // Package signing implements the publish-time bundle signature primitives
 // used by E5.02. The control plane records tenant Ed25519 public keys,
 // publish verifies the agent's signature against the active key, and the
-// invoker re-verifies on bundle load (see docs/15-security.md).
+// invoker re-verifies on bundle load (see wiki/Operators-Security.md).
 //
 // Only stdlib crypto is used. Ed25519 is fixed because (a) signature
 // verification is a few microseconds — cheap enough to do on every cold
@@ -25,7 +25,7 @@ const Algorithm = "ed25519"
 // KeyPair carries the raw Ed25519 key material. The Private field is
 // returned to a caller exactly once (on rotate) and immediately dropped
 // from the control plane. The Public field is the long-lived value the
-// control plane stores under cs:tenant:{tenant}:signing:ed25519:active.
+// control plane stores.
 type KeyPair struct {
 	Public  []byte
 	Private []byte

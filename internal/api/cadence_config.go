@@ -14,7 +14,7 @@ package api
 //   - "workflow": the function executes as a Cadence Workflow. Workflow
 //     code is replayed against its history on every decision, so it must
 //     be deterministic — see internal/cadence/determinism and
-//     docs/12-cadence-integration.md for the banned-API list enforced
+//     wiki/Event-Sources-Cadence-Activities.md for the banned-API list enforced
 //     at publish time (E8.03).
 //
 // Append-only: new Cadence-aware fields land at the bottom of this struct

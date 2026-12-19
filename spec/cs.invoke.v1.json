@@ -32,7 +32,7 @@
       "type": "object",
       "required": ["type", "source"],
       "properties": {
-        "type": { "enum": ["http", "schedule", "cadence", "api"] },
+        "type": { "enum": ["http", "schedule", "cadence", "api", "subscription"] },
         "source": { "type": "object" }
       },
       "additionalProperties": false

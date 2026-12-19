@@ -26,7 +26,7 @@ type ActivityTask struct {
 // worker. The poller hands the task to the workflow executor which
 // replays history, runs the user's workflow function, collects the
 // new decisions it emits, and ships them back via
-// RespondDecisionTaskCompleted. See docs/12-cadence-integration.md
+// RespondDecisionTaskCompleted. See wiki/Event-Sources-Cadence-Activities.md
 // "Workflows (E8.01)" and roadmap task E8.01.
 //
 // History is the ordered list of HistoryEvent entries Cadence has

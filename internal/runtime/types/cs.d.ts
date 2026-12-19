@@ -1,0 +1,110 @@
+// Types of the cs-js runtime of Sous: the handler, its event and context,
+// and the global `cs` object. `cs fn init` writes this file next to a new
+// function; with `// @ts-check` at the top of function.js, an editor checks
+// the calls. The source is internal/runtime/types/cs.d.ts, and a test there
+// fails when the runtime gives a function something this file does not
+// declare, or the other way round.
+
+/** What started an invocation. */
+interface CsTrigger {
+  /** "api", "http", "schedule", "cadence", "codeq" or "subscription". */
+  type: string;
+  /** Details of the trigger, such as the schedule and its tick, the topic
+   * of a subscription, or the attempt of work that is retried. */
+  source: Record<string, unknown>;
+}
+
+/** The second argument of the handler. */
+interface CsContext {
+  activation_id: string;
+  /** When the invocation must end, in Unix milliseconds. */
+  deadline_ms: number;
+  tenant: string;
+  namespace: string;
+  function: string;
+  /** The alias or version the caller named. */
+  ref: { alias: string; version: number };
+  trigger: CsTrigger;
+  /** Who invoked the function. */
+  principal: { sub: string; roles: string[] };
+}
+
+/** An HTTP answer. `body` is text; set isBase64Encoded for bytes. */
+interface CsResponse {
+  statusCode?: number;
+  headers?: Record<string, string>;
+  body?: string;
+  isBase64Encoded?: boolean;
+}
+
+/**
+ * The default export of function.js. An object it returns is read as a
+ * CsResponse (other fields are dropped, and `body` must be a string); any
+ * other value is sent as JSON with status 200.
+ */
+type CsHandler = (event: any, ctx: CsContext) => unknown | Promise<unknown>;
+
+declare namespace cs {
+  /** Lines of the activation's log, read with `cs fn logs`. */
+  namespace log {
+    function info(value: unknown): void;
+    function warn(value: unknown): void;
+    function error(value: unknown): void;
+  }
+
+  /**
+   * The tenant's key-value store. A key must start with one of the
+   * manifest's capabilities.kv.prefixes, and the operation must be in
+   * capabilities.kv.ops; otherwise the call throws CS_RUNTIME_CAPABILITY_DENIED.
+   */
+  namespace kv {
+    /** The value, decoded from JSON when it is JSON, or null. */
+    function get(key: string): unknown;
+    /** Stores the value as JSON; ttlSeconds makes it expire. */
+    function set(key: string, value: unknown, options?: { ttlSeconds?: number }): void;
+    function del(key: string): void;
+  }
+
+  /**
+   * Publishes to a codeQ topic of the tenant. The topic must match one of
+   * capabilities.codeq.publishTopics; topics under "cs." are the platform's.
+   */
+  namespace codeq {
+    function publish(topic: string, payload?: unknown): void;
+  }
+
+  /**
+   * Calls a host in capabilities.http.allowHosts (and in the tenant's egress
+   * policy). Private addresses are refused, also after a redirect.
+   */
+  namespace http {
+    function fetch(
+      url: string,
+      options?: { method?: string; headers?: Record<string, string>; body?: string; timeoutMs?: number }
+    ): {
+      status: number;
+      /** Header names in lower case. */
+      headers: Record<string, string>;
+      /** The body, base64 encoded. */
+      body: string;
+      isBase64Encoded: true;
+    };
+  }
+
+  /** Only for functions bound as Cadence activities. */
+  namespace cadence {
+    /** Allowed when the trigger is "cadence"; it records nothing yet. */
+    function heartbeat(details?: unknown): void;
+    /** Always throws: workflows cannot be bound through the API. */
+    function scheduleActivity(...args: unknown[]): never;
+  }
+
+  /** The secrets the version's configuration names (config.secrets),
+   * fetched from the secrets provider when the invocation starts. */
+  namespace env {
+    /** The value of a secret, or null. */
+    function get(name: string): string | null;
+    /** The names of the secrets, sorted. */
+    function list(): string[];
+  }
+}

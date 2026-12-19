@@ -1,114 +1,125 @@
 # Event Sources: codeQ Topics
 
-codeQ is the Kafka-compatible message bus that decouples Sous's ingress services (`cs-http-gateway`, `cs-scheduler`, `cs-cadence-poller`, and any tenant-owned producer) from the execution fabric (`cs-invoker-pool`). Every interaction between an ingress component and the invoker pool travels as a structured envelope across one of four named topics. No service in Sous calls another over a synchronous RPC for the purpose of triggering a function; the only synchronous edge a request sees is the HTTP gateway pinning a goroutine to await a result on `cs.results`, and even that is implemented as a consumer rather than a callback. That single design choice is what makes the system horizontally scalable and crash-safe.
+Functions exchange messages through [codeQ](Enabled-Services-codeQ), and Sous carries on it the work that nobody waits for: API calls in async mode, ticks of schedules, and messages of subscriptions. This page covers publishing from a function, subscribing a function to a topic, and the messages Sous uses internally. A call whose caller waits (an HTTP request, a synchronous API call, a Cadence activity) does not go through codeQ; see [HTTP](Event-Sources-HTTP).
 
-The protocol comprises four topics, a canonical envelope format, and a few hard rules about correlation and idempotency. The envelope is JSON, the schemas live under `spec/`, and the wire types are produced by `internal/codeq` (see `internal/codeq/codeq.go`). Concretely, codeQ in v0.1 is implemented atop Redpanda — a Kafka-protocol-compatible broker — using the `github.com/segmentio/kafka-go` client. The `messaging.Provider` interface (`internal/plugins/messaging/messaging.go`) is the platform's seam: alternative drivers (an in-process bus for tests, an HTTP-proxied transport for hosted deployments, or a different Kafka-protocol broker entirely) plug in by registering a factory with `internal/plugins/registry`.
+A codeQ topic is a work queue. Each message goes to one consumer, which completes it or returns it. There are no partitions, offsets or consumer groups.
 
-The choice of a topic-and-consumer-group model gives Sous backpressure, independent scaling, and the ability to replay history when investigating an incident. Backpressure flows naturally: if invokers fall behind, the broker buffers `cs.invoke` and consumer lag rises until publishers slow or fan out. Independent scaling means `cs-http-gateway` and `cs-invoker-pool` resize on different axes — gateway replicas match request concurrency, invoker replicas match execution concurrency. Replay means an operator who needs to understand why a tenant's reconcile job failed can rewind a consumer-group offset to a known timestamp and re-run the trace, without re-issuing the original HTTP call.
+## Publishing from a function
 
-## 1. Topics
+The manifest lists the topics a function may publish to, literally or with a trailing wildcard:
 
-Sous defines four well-known topics. Their names are configurable under `plugins.messaging.codeq.topics` in `config.example.yaml`; the defaults — and the names used everywhere in this document — are:
-
-- `cs.invoke` — `InvocationRequest` messages produced by ingress services and consumed by `cs-invoker-pool`. This is the load-bearing topic of the platform; every function activation begins as an envelope on `cs.invoke`.
-- `cs.results` — `InvocationResult` messages produced by `cs-invoker-pool` after each activation completes. Consumed by `cs-http-gateway` (for synchronous HTTP responses), `cs-cadence-poller` (to report back to `code-flow`), and any other service that needs to await a result.
-- `cs.dlq.invoke` — `InvocationRequest` envelopes that exhausted their retry budget (see E4.03 and `internal/api/retry.go`). Messages here are wrapped in a typed `DLQEnvelope` that carries the original payload plus a per-attempt history.
-- `cs.dlq.results` — `InvocationResult` envelopes that could not be correlated or delivered to a waiting consumer. Reserved for result-side failures.
-
-### Producers and consumers
-
-```mermaid
-graph LR
-  GW[cs-http-gateway] -->|publish InvocationRequest| INV([cs.invoke])
-  SCH[cs-scheduler] -->|publish InvocationRequest| INV
-  CAD[cs-cadence-poller] -->|publish InvocationRequest| INV
-  THIRD[Tenant producer] -.->|publish InvocationRequest| INV
-
-  INV -->|consume| POOL[cs-invoker-pool]
-
-  POOL -->|publish InvocationResult| RES([cs.results])
-  RES -->|consume by request_id| GW
-  RES -->|consume by activation_id| CAD
-
-  POOL -->|retry exhausted| DLQI([cs.dlq.invoke])
-  POOL -.->|correlation failure| DLQR([cs.dlq.results])
-
-  DLQI -.->|replay tool, future| REPLAY[Operator tooling]
+```json
+"capabilities": { "codeq": { "publishTopics": ["orders.created", "jobs.*"] } }
 ```
 
-### Partitioning
+```js
+cs.codeq.publish("orders.created", { order: 42 });
+```
 
-Every envelope is keyed by tenant when published. The producer path in `internal/codeq.Kafka.publishWithID` writes each message with `Key: []byte(tenant)`, which is what Kafka and Redpanda hash into the partition assignment. This has two consequences worth understanding before sizing a cluster.
+The message goes to the queue of the tenant the function runs for, with that tenant's codeQ credential. Any consumer of the tenant can read it there, inside or outside Sous. If the tenant has no credential the call throws `CS_CODEQ_NOT_CONNECTED`; [Enabled Services: codeQ](Enabled-Services-codeQ) explains how to connect a tenant.
 
-- Tenant-local ordering is preserved. All envelopes for a single tenant land on the same partition, so a consumer that owns that partition observes them in publish order. Cross-tenant ordering is not preserved and is not promised — different tenants can interleave freely.
-- The platform tolerates skew but does not balance it. A single high-traffic tenant pins one partition, so capacity planning should be done at the partition level rather than the topic level. Operators who anticipate a long-tail of small tenants and a few large ones should provision enough partitions per topic that no large tenant exceeds a single partition's throughput.
+Topics starting with `cs.` belong to the platform and are refused.
 
-Per-tenant DLQ topics (the `cs.dlq.tenant.<tenant>` convention recognized by `RetryPolicy.DLQTopic`) inherit the same keying.
+## Subscribing a function
 
-### Retention
+```bash
+curl -X POST "$API/v1/tenants/acme/namespaces/default/subscriptions" \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"name":"ship-orders","topic":"orders.created","filter":"body.priority == \"high\"",
+       "function_ref":{"function":"ship","alias":"prod"},"mode":"ordered"}'
+```
 
-Retention is set on the broker, not in Sous configuration. The repository's `docker-compose.yml` does not pin a retention value, so the local stack inherits the Redpanda default (currently seven days, broker-wide). Production deployments should tune retention per topic — `cs.invoke` and `cs.results` can run with hours rather than days because the activation record in KVRocks is the durable record of execution, while `cs.dlq.invoke` and `cs.dlq.results` benefit from longer retention so an operator has time to investigate before replay material disappears. See [Observability](Observability) for guidance on alerting before retention bites a backlog.
+The control plane stores the subscription. The invoker (the `invoker` role of `cs-server`) reads the enabled subscriptions when it starts and then every `cs_control.subscriptions.refresh_seconds` (10 seconds by default), and consumes the topic of each one from its tenant's queue. The function bound to a topic is the worker of that topic: the invoker runs it once for each matching message, and what the function returns answers the codeQ task of the message.
 
-### Consumer-group semantics
+The function receives the message as its event: the decoded JSON of the message body, or a string when the body is not JSON. `trigger.type` is `subscription`, and `trigger.source` carries `binding` (the name of the subscription), `topic`, `envelope_id` (the ID of the codeQ task), `delivery` (how often codeQ has handed the message out, 1 the first time) and `attempt`. The message can come from a function or from any other codeQ producer of the tenant; a payload without the Sous envelope is delivered as it is.
 
-The four topics are consumed via Kafka consumer groups. Each `cs-invoker-pool` replica derives its group as `cs-invoker-pool-<hostname>` (see `cmd/cs-invoker-pool/main.go`); all worker goroutines within that replica share the group, so the broker balances partitions of `cs.invoke` across the replica's workers. The HTTP gateway's `WaitForResult` is the deliberate exception: it joins a unique per-request group (`cs-http-gateway-wait-<uuid>` from `internal/codeq/codeq.go`), so its read of `cs.results` does not affect anyone else's offsets and ends when the goroutine exits.
+- **One subscription per topic.** Two would split the messages between them, so a second one on the same topic is refused.
+- **Filter.** `<path> == "<value>"` or `<path> != "<value>"`, where the path looks into the body (`body.kind`, or just `kind`) or the envelope (`event.type`). A message that does not match is not handed to the function. Its task is answered with `{"skipped":"filter"}`, so that it does not come back. An empty filter matches everything.
+- **Mode.** `ordered` handles one message at a time in each invoker process. `unordered` handles up to `max_concurrency` in each. Neither guarantees a global order: several invoker processes consume at once, and a message that failed comes back later.
+- **Answer.** Whoever created the task reads, as the result of the task on codeQ, an object with `activation_id`, `request_id`, `status`, `duration_ms`, `result` (`statusCode`, `headers`, `body`) and `error`. A task whose function succeeded is completed. A task whose function failed for good is marked failed, with the same object as its result.
+- **Delivery.** Delivery is at least once. The activation ID follows from the subscription and the ID of the task, so a message that is delivered again, for example because the invoker died before codeQ learned the answer, continues the same invocation: if it had finished, the stored outcome answers the task and the function does not run a second time. The lease of the message is renewed while the function runs, so a function that runs longer than the lease (60 seconds) still runs once.
+- **Failures.** A function that fails is run again only if the installation's retry policy says so. See "Retries and dead letters" below.
+- **Identity.** The function runs as the principal `subscription:<name>` with the role `role:subscription`.
 
-Subscription bindings (see `cmd/cs-control/subscriptions.go`) follow the same model: each binding has a stable `group_id` derived as `cs-sub-<tenant>-<namespace>-<name>`, and cs-control replicas joining the same group cooperate on a single offset cursor. This is the standard Kafka partition-balance contract; it is what makes binding fan-out safe under replica scaling.
+## Platform topics
 
-## 2. Envelope format
+These live on the installation's own queues. Tenants can neither read nor write them.
 
-Every message on every codeQ topic is wrapped in the same envelope. The wire shape is defined by the `Envelope` struct in `internal/codeq/codeq.go`:
+| Topic | Message | Producer | Consumer |
+| --- | --- | --- | --- |
+| `cs.invoke` | `InvocationRequest` of an API call with `"mode":"async"` | control plane | invoker |
+| `cs.schedule` | `ScheduleTick`, one per slot of a schedule | codeQ's cron, by the rules the control plane registers | invoker |
+| `cs.dlq.invoke` | `DeadLetter`, the envelope `cs.dlq.invoke.v1` | invoker | operators |
+| `cs.audit.<tenant>` | `AuditEvent` | control plane, when `plugins.audit.sink` is `codeq` | operators |
+| `cs.cadence.heartbeat` | heartbeat of a Cadence activity | nothing in Sous; see [Heartbeats](Event-Sources-Cadence-Activities#heartbeats) | Cadence poller |
+
+The names of the first three come from `plugins.messaging.codeq.topics` (`invoke`, `schedule`, `dlq_invoke`); the table shows the defaults.
+
+```mermaid
+flowchart LR
+  CTL[Control plane] -->|async API call| INV([cs.invoke])
+  CRON[codeQ cron] -->|tick| SCH([cs.schedule])
+  INV --> I[Invoker]
+  SCH --> I
+  T([tenant topic]) -->|subscription| I
+  I -->|answers the task| Q[(codeQ)]
+  I -.->|failed for good| DLQ([cs.dlq.invoke])
+  I -->|cs.codeq.publish| T
+  GW[HTTP gateway] ==>|direct, no queue| I
+  CAD[Cadence poller] ==>|direct, no queue| I
+```
+
+There is no topic for results. A call whose caller waits does not touch codeQ: the HTTP gateway, the control plane (for a synchronous API call) and the Cadence poller hand the invocation straight to an invoker and get the result as the answer of that call. For queued work, the invoker answers the codeQ task with the result.
+
+## Envelope
+
+Sous wraps what it publishes in an envelope, defined by `Envelope` in `internal/plugins/messaging/messaging.go`:
 
 ```json
 {
   "schema": "cs.envelope.v1",
-  "id": "msg_a1b2c3...",
+  "id": "msg_2f1c...",
   "ts_ms": 1730000000000,
-  "tenant": "t_abc123",
-  "type": "InvocationRequest",
-  "body": { }
+  "tenant": "acme",
+  "type": "RuntimePublish",
+  "body": { "order": 42 }
 }
 ```
 
-The fields have load-bearing semantics:
+- `schema` tells Sous messages from the payloads of other producers.
+- `id` is the codeQ task ID. On reception Sous takes it from the task.
+- `tenant` is the tenant the message is about. For a tenant's own queue, Sous sets it from the queue and ignores what the message says.
+- `type` says how to read `body`: `InvocationRequest`, `ScheduleTick`, `DeadLetter`, `RuntimePublish` or `AuditEvent`. Payloads without an envelope get `codeq.task`.
+- `ts_ms` is the publish time. It is informative and does not order messages.
 
-- `schema` — a version discriminator. v0.1 emits the literal string `cs.envelope.v1`; consumers MUST reject envelopes whose schema they do not recognize. See "Schema evolution" below.
-- `id` — the unique-per-logical-message identifier used for consumer-side deduplication. Producers SHOULD use `DeterministicMessageID(tenant, activation_id, seq)` from `internal/codeq/dedup.go` to derive an id that collapses on retry. Legacy random ids (`msg_` + UUID) remain valid and the consumer simply marks them seen.
-- `ts_ms` — publish timestamp in Unix milliseconds. Used for observability (lag computation) and as a tiebreaker in incident reconstruction. Not used for ordering.
-- `tenant` — the owning tenant, lifted out of the payload for fast routing and for keying. The body MUST agree with this field.
-- `type` — the discriminator that tells the consumer how to decode `body`. Values in v0.1 are `InvocationRequest`, `InvocationResult`, and `DLQInvocation`.
-- `body` — the inner payload, encoded as raw JSON. The shape is determined by `type`. The body is itself versioned via the `$id` in the corresponding JSON Schema document under `spec/`.
+## InvocationRequest
 
-The envelope is what allows the topic-and-payload contract to evolve independently. A new payload type can ride the same envelope; a new envelope schema can carry the same payloads. See `spec/cs.invoke.v1.json` and `spec/cs.results.v1.json` for the canonical body schemas.
-
-## 3. InvocationRequest schema
-
-The `InvocationRequest` body is described by `spec/cs.invoke.v1.json` (`$id: cs.invoke.v1`). It is the unit of work the invoker pool consumes. Every field below is part of the schema; required fields are flagged in the JSON Schema document.
+The `InvocationRequest` is described by `spec/cs.invoke.v1.json` (`$id: cs.invoke.v1`). It is the unit of work the invoker runs, whether it arrives directly from a role with a caller waiting or as the body of a message on `cs.invoke`. Every field below is part of the schema; required fields are flagged in the JSON Schema document.
 
 Required fields:
 
-- `activation_id` — a UUID v4 minted at ingress. This is the platform-wide identifier of the activation; logs, metrics, and persisted activation records all key on it. The invoker pool uses it for activation-level deduplication.
-- `request_id` — an opaque caller-correlation token, 8 to 64 characters. Synchronous callers (the HTTP gateway, the Cadence poller) wait on this id when joining `cs.results`. The id is not platform-globally unique — it is unique per ingress request.
-- `tenant` — the owning tenant identifier, mirrored from the envelope. Validated at ingress and re-validated at the invoker.
+- `activation_id` — a UUID. This is the platform-wide identifier of the activation; logs and persisted activation records key on it. API calls and HTTP requests without an `Idempotency-Key` get a random one. The others are derived, so that the same work delivered again finds its activation: from the key and the request for an `Idempotency-Key`, from the tick for a schedule, from the subscription and the task for a message, and from the task token for a Cadence activity. An invocation whose activation has already finished is answered from the record and does not run again.
+- `request_id` — an opaque correlation token, 8 to 64 characters. For an API call in async mode it is also the ID of the codeQ task on `cs.invoke`, which makes publishing the invocation twice queue it once. Sous generates it.
+- `tenant` — the owning tenant identifier, validated at ingress.
 - `namespace` — the namespace within the tenant. Functions are addressed as `(tenant, namespace, function)`.
 - `ref` — a function reference with required field `function` and optional `alias` and `version`. When `version` is missing, the invoker resolves the alias to a concrete version at activation time.
-- `trigger` — an object with required `type` (one of `http`, `schedule`, `cadence`, `api`) and `source` (a free-form object whose shape depends on `type`). Subscription triggers (`type: subscription`) ride on the same envelope and are documented in [HTTP Invoke Path](HTTP-Invoke-Path) and [Scheduler](Scheduler).
+- `trigger` — an object with required `type` (one of `http`, `api`, `schedule`, `cadence`, `subscription`) and `source` (a free-form object whose shape depends on `type`).
 - `principal` — the authenticated subject, with required `sub` and `roles` fields. Set by ingress after authentication; the invoker uses it for downstream authorization checks and audit attribution.
-- `deadline_ms` — a wall-clock deadline (Unix milliseconds) past which the invoker MUST short-circuit. Producers MUST set this; the invoker computes the remaining budget at dispatch time.
+- `deadline_ms` — a wall-clock time (Unix milliseconds). For an invocation whose caller waits (`http`, `cadence`, synchronous `api`) it is the end of the function's time: it bounds the wait for a place under `max_concurrency` and the run itself. Work from a queue is given its whole timeout from the moment it starts, however long it waited.
 - `event` — the user-visible payload. The shape is opaque to the platform.
 
 Optional fields:
 
-- `trigger.source.attempt` — a 1-indexed retry counter, normalized by the invoker on re-publish.
-- `trigger.source.retry_policy` — the per-trigger retry-and-DLQ policy (see "Retry and DLQ" below).
+- `trigger.source.attempt` — for work from a queue, the number of the attempt, starting at 1. From the second attempt on, `trigger.source.retry_of` names the activation of the first attempt.
+- `trigger.source.retry_policy` — a retry policy carried by the invocation itself. The invoker uses it when it is present and valid, and the installation's default otherwise; no API sets it today. The function does not see this key.
 - `trigger.source.parent_activation_id` — a back-pointer set by the gateway when an invocation was initiated by another activation; used for child-activation lineage.
 - `trigger.source.traceparent` — W3C trace context injected at ingress.
 
-For the full machine-readable schema and a side-by-side reference of all platform schemas, see [Schemas](Schemas).
+For the full machine-readable schema and a side-by-side reference of all platform schemas, see [Schemas](Reference-Schemas).
 
-## 4. InvocationResult schema
+## InvocationResult
 
-The `InvocationResult` body is described by `spec/cs.results.v1.json` (`$id: cs.results.v1`). It is what the invoker publishes after every activation, regardless of outcome.
+The `InvocationResult` is described by `spec/cs.results.v1.json` (`$id: cs.results.v1`). A caller that waits gets it as the answer of its call. For work from a queue, the invoker submits it to codeQ as the result of the task: codeQ marks the task `COMPLETED` when the function succeeded and `FAILED` when it failed for good, and the whole body travels in both cases. A failed attempt that will be repeated does not answer the task; the task returns to the queue instead.
 
 Required fields:
 
@@ -122,67 +133,19 @@ Optional fields:
 - `result` — an HTTP-like response object for the sync-HTTP path: `statusCode` (100–599), `headers` (string-keyed string map), `body` (string, possibly base64-encoded), and `isBase64Encoded`. Functions that do not target HTTP responses leave this empty.
 - `error` — a structured error object with `type` (error class name), `message` (free-form text), and `stack` (truncated to 8,192 bytes by the invoker).
 
-The invoker publishes exactly one result per activation. A consumer that observes two `InvocationResult` envelopes with the same `activation_id` SHOULD treat the second as a redelivery and rely on consumer-side dedup (see "Idempotency" below). The invoker enforces single-publish; the dedup contract protects against at-least-once redeliveries.
+## Retries and dead letters
 
-For the full schema, see [Schemas](Schemas).
+Two mechanisms are involved, and they answer different failures.
 
-## 5. Correlation
+**codeQ redelivers.** If work from a queue could not be carried out or answered for a reason that is not the function's, for example because storage was down, its task goes back to the queue and is delivered again after a pause that grows from 1 second (1 s, 4 s, 16 s, and so on) up to 5 minutes. Such deliveries do not count as attempts of the function. After 20 deliveries codeQ moves a task of a platform topic to its own dead-letter queue.
 
-Sous uses two correlation ids, generated at ingress, that serve different audiences.
+**The invoker applies a retry policy** to functions that ran and failed, for API calls in async mode, ticks of schedules and messages of subscriptions. `cs_invoker_pool.retry` sets the policy. The default is `max_attempts: 1`, which means no retry; the most is 10. A failed attempt that the policy repeats returns the message to codeQ with the wait of the policy, and each attempt is an activation of its own. When no attempt is left, or the failure is not one the policy repeats, the task is answered as failed with the function's result, and a dead-letter envelope (`cs.dlq.invoke.v1`) with the original invocation, the last error and the history of the attempts goes to the dead-letter topic (`cs.dlq.invoke` unless `dlq_topic` names another). With the default policy that is after the first failed run.
 
-Pollers — `cs-http-gateway` for sync HTTP, `cs-cadence-poller` for activity completion — await results by joining on `request_id`. The id is short-lived and request-scoped: the ingress service sets it, embeds it in the `InvocationRequest`, and then waits on `cs.results` for an `InvocationResult` carrying the same value. `WaitForResult` in `internal/codeq/codeq.go` is the canonical implementation. The id does not survive past the synchronous return; it is not persisted on the activation record.
+Callers that wait are never retried by Sous. An HTTP client or the caller of a synchronous API call repeats the request itself, and Cadence applies the retry policy of the activity.
 
-Activations — the persisted record of execution — are joined by `activation_id`. The id is generated at ingress as a UUID v4 and threaded through every subsequent record: the `InvocationRequest`, the `InvocationResult`, the per-activation log stream, the metrics labels, and the trace span. Operators investigating an incident search by `activation_id`; tenants viewing their dashboards search by `activation_id`; auditors reconstructing a control-plane mutation search by `activation_id`. It is the long-lived correlation handle.
+[Retries and dead letters](Managing-Functions-Retries) describes the policy, the attempts and the dead-letter envelope in full.
 
-Both ids are generated at ingress. The gateway mints them; the scheduler mints them; the Cadence poller mints them. The invoker never mints either id — it only echoes them — and that property is what makes activations safe to deduplicate.
-
-## 6. Idempotency
-
-codeQ is an at-least-once transport. A producer that retries after a transient broker error, or a consumer that crashes after handling but before committing its offset, will cause the same logical message to be delivered twice. Sous closes this gap with a two-layer scheme.
-
-The first layer is a deterministic envelope id. Producers that have a stable `(tenant, activation_id, seq)` tuple — which every ingress service has by construction — derive their envelope id via `DeterministicMessageID(tenant, activation_id, seq)` from `internal/codeq/dedup.go`. The seq is `0` for `InvocationRequest` and `1` for `InvocationResult`. A retried publish yields the same id; the broker sees an indistinguishable duplicate.
-
-The second layer is consumer-side dedup. Every `Kafka` consumer maintains a `SeenSet` keyed by `envelope.id`. The first delivery records the id; any subsequent delivery within the TTL window (one hour by default; see `dedupTTLDefault` in `internal/codeq/codeq.go`) is acknowledged but not dispatched to the handler. Producers that want to bypass dedup for tests can do so by injecting a nil `SeenSet` via `WithDedup`.
-
-The dedup `SeenSet` defaults to the in-memory `NewMemorySeenSet` (suitable for single-node dev and unit tests); production deployments back it with a KVRocks-resident store so dedup state survives invoker restarts and load-balances across replicas (see [Storage: KVRocks](Storage-KVRocks)). The HTTP gateway carries the same idea further with its own request-level idempotency store (`internal/idempotency`), which collapses retried HTTP calls before they ever reach the topic.
-
-Function authors should still treat their own side effects as at-least-once. The platform guarantees one activation per logical `(tenant, activation_id)` pair, but it cannot reason about external mutations. HTTP writes, database upserts, and queue publishes inside user code should carry their own idempotency tokens.
-
-## 7. Retry and DLQ (E4.03)
-
-Asynchronous triggers — schedule, subscription, cadence — participate in a retry-and-DLQ protocol implemented in `cmd/cs-invoker-pool/retry.go` and described by `internal/api.RetryPolicy`. HTTP triggers are excluded because synchronous clients own their own retry behaviour.
-
-The policy is carried in `trigger.source.retry_policy` on the `InvocationRequest`. Each retry is a re-execution of the same envelope: the same `activation_id`, the same `request_id`, and an incremented `trigger.source.attempt`. The invoker sleeps `min(max_ms, base_ms * 2^(attempt-1)) ± jitter_pct%` between attempts and only retries when the failure code matches `retryable_errors`. The platform defaults — `max_attempts: 1` (retry disabled), `base_ms: 500`, `max_ms: 30000`, `jitter_pct: 20` — live in `config.example.yaml` under `cs_invoker_pool.retry`.
-
-When the retry budget is exhausted, the invoker publishes a `DLQEnvelope` (see `internal/api/retry.go`) to the configured DLQ topic. The default is `cs.dlq.invoke`; tenants who prefer demultiplexed DLQs can set `retry_policy.dlq_topic` to `cs.dlq.tenant.<tenant>`. The envelope schema is `cs.dlq.invoke.v1` and carries:
-
-```json
-{
-  "schema": "cs.dlq.invoke.v1",
-  "original_payload": { "activation_id": "...", "request_id": "...", "...": "..." },
-  "last_error_code": "Timeout",
-  "last_error_message": "exceeded 300ms",
-  "attempt_count": 4,
-  "first_seen_at_ms": 1730000000000,
-  "last_seen_at_ms":  1730000017000,
-  "attempts": [
-    { "attempt": 1, "started_at_ms": 1730000000000, "duration_ms": 300, "error_code": "Timeout" },
-    { "attempt": 4, "started_at_ms": 1730000017000, "duration_ms": 300, "error_code": "Timeout" }
-  ]
-}
-```
-
-The DLQ topic is producer-only from `cs-invoker-pool` in v0.1. Operators consume the DLQ either via standard Kafka tooling (`rpk topic consume cs.dlq.invoke`) or via a dedicated investigation script. A first-class replay worker is explicit future scope; the `cs dlq replay` CLI surface is reserved.
-
-## 8. Producing as a third party
-
-A tenant's own service can produce `InvocationRequest` envelopes directly to `cs.invoke`, bypassing the HTTP gateway, for internal event-driven pipelines. The envelope shape is exactly the same as the platform produces. The minimum the producer must set: a fresh `activation_id` (UUID v4), a `request_id` they will not await (unless they also subscribe to `cs.results`), the correct `tenant` and `namespace`, a valid `ref`, a `trigger` whose `type` is `api`, a `principal` describing the actor on whose behalf the work is being done, and a `deadline_ms`.
-
-The security implication is deliberate and worth being explicit about: codeQ is not authenticated per-message. The broker authenticates the connection (mTLS or SASL, configured at the Redpanda layer), but the platform does not re-verify the `principal` on every envelope. Whatever credential a tenant gives to a producer effectively delegates the right to invoke any function in that tenant's namespaces. Tenants must therefore treat producer credentials as carefully as they treat publish-time credentials, and operators must scope the broker ACLs to the tenant's topic-key prefix. See [Security](Security) and [IAM with Tikti](IAM-with-Tikti).
-
-Producing as a third party is the right fit for internal pipelines that already run inside the trusted boundary — a control-plane reconciler that fires a function on every config-map change, for instance, or a Cadence workflow that delegates a step to a Sous function. It is the wrong fit for untrusted edge traffic; that traffic should always traverse the HTTP gateway so authentication, rate-limiting, and the per-tenant invoke budget all apply.
-
-## 9. Schema evolution
+## Schema evolution
 
 The `schema` field on every envelope and the `$id` on every JSON Schema document together enable forward-compatible additions. Adding an optional field to `cs.invoke.v1` does not bump the version: producers emit the new field, consumers that do not understand it ignore it, and `additionalProperties: false` in the schema is relaxed only at validation boundaries that the platform controls (the invoker is the strict validator; pass-through paths are tolerant).
 
@@ -190,14 +153,10 @@ Removing a field, renaming a field, or changing a field's type requires a new ma
 
 Message schemas themselves are immutable once published. A consumer that observes a `cs.invoke.v1` envelope must continue to handle it correctly as long as that version is supported. The DLQ envelope follows the same rule: `cs.dlq.invoke.v1` is frozen; a future enrichment of the per-attempt record would ship as `cs.dlq.invoke.v2`.
 
-See [Migrations](Migrations) for the platform-wide migration policy and the `cs-migrate` job that rewrites stored records when KVRocks-side layouts evolve in parallel.
+See [Migrations](Operators-Migrations) for the platform-wide migration policy.
 
-## 10. Observability
+## Related pages
 
-The four topics emit the standard Kafka consumer-group metrics that operators tune the platform from. Consumer lag — `cs_invoker_queue_lag_ms{topic="cs.invoke"}` — is the canonical signal: a rising number means invokers are not keeping up with ingress, and the response is either to scale `cs-invoker-pool` or to throttle the producers. The metric is computed from the difference between the broker high-water mark and the consumer-group committed offset.
-
-DLQ depth is the second signal worth alerting on. A non-zero count on `cs.dlq.invoke` (or any tenant-scoped DLQ) means at least one activation exhausted its retry budget and now requires operator attention. Depth that grows monotonically means a systemic issue — a stuck dependency, a misconfigured function, or a runtime regression — rather than the occasional transient failure.
-
-The platform exports per-topic publish counters and per-consumer-group offsets; the precise list of metric names, labels, and recommended alert thresholds is documented in [Observability](Observability). Trace context (`trigger.source.traceparent`) survives the codeQ hop unchanged, so a distributed trace started at the gateway stitches naturally to the invoker span.
-
-For the daily operator workflow — inspecting a stuck consumer, replaying from a known offset, scoping DLQ noise to a single tenant — see the codeQ section of [Runbooks](Runbooks).
+- [Enabled Services: codeQ](Enabled-Services-codeQ) for setup, credentials and troubleshooting.
+- [Schemas](Reference-Schemas) for the machine-readable contracts.
+- [REST API](Developers-REST-API) for the subscription endpoints.

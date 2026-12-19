@@ -1,17 +1,24 @@
-HTTP handler invoked via `cs http invoke` or `cs fn invoke` with a JSON event.
+HTTP handler. Try it with `cs fn test --path . --event event.json`, invoke a
+published version with `cs fn invoke <name>@<alias> --event event.json`, or
+call it through the HTTP gateway:
+
+```bash
+curl -X POST -H "Authorization: Bearer $(cs auth token)" -d '{"id":"o_1"}' \
+  http://localhost:8081/v1/web/<tenant>/<namespace>/<name>/<alias>
+```
 
 ## Event shape
 
-The `event` argument is the JSON body posted to the gateway, e.g.
-
-```json
-{ "method": "POST", "path": "/orders", "body": { "id": "o_1" } }
-```
+With `cs fn invoke` or `cs fn test`, `event` is the JSON you pass with
+`--event`. Through the gateway, it is the HTTP request: `rawPath`,
+`rawQueryString`, `headers`, `requestContext.http.method`, and `body`, which
+is always base64 encoded (`isBase64Encoded: true`). See
+https://github.com/osvaldoandrade/sous/wiki/Event-Sources-HTTP.
 
 ## Context
 
 `ctx` exposes `activation_id`, `deadline_ms`, `tenant`, `namespace`,
-`function`, `ref`, `trigger`, and `principal`. See `docs/06-runtime-js.md`.
+`function`, `ref`, `trigger`, and `principal`. See `https://github.com/osvaldoandrade/sous/wiki/Creating-Functions-JavaScript`.
 
 ## Capabilities
 

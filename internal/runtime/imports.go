@@ -18,7 +18,7 @@
 //     letting any byte reach the isolate. Unknown specifiers raise
 //     CS_IMPORT_NOT_FOUND (HTTP 422).
 //
-// See docs/08-runtime-cs-js.md "Imports" and docs/15-security.md.
+// See wiki/Creating-Functions-JavaScript.md "Imports" and wiki/Operators-Security.md.
 
 package runtime
 
@@ -58,7 +58,7 @@ var (
 //
 // All of these compile to references that, at execution time, call the
 // host-bound __cs_require which looks the specifier up in the frozen
-// import map. See docs/08-runtime-cs-js.md.
+// import map. See wiki/Creating-Functions-JavaScript.md.
 func rewriteImportStatements(src string) string {
 	// Side-effect imports first so a bare `import "x"` does not get
 	// mis-parsed by the more specific regexes below.
@@ -123,7 +123,7 @@ func normaliseNamedBindings(group string) string {
 // The transform is line-oriented for simplicity. Anything else is left
 // alone and will surface as a goja parse error — that is fine: deps that
 // use exotic export forms (re-exports, namespace re-exports, etc.) are
-// out of scope for v0.1 of cs-js per docs/08-runtime-cs-js.md.
+// out of scope for v0.1 of cs-js per wiki/Creating-Functions-JavaScript.md.
 var (
 	exportDefaultExprRegex = regexp.MustCompile(`(?m)^\s*export\s+default\s+`)
 	exportConstRegex       = regexp.MustCompile(`(?m)^\s*export\s+(const|let|var)\s+([A-Za-z_$][\w$]*)\s*=`)

@@ -13,10 +13,13 @@ import (
 	"time"
 
 	"github.com/tetratelabs/wazero"
+	"github.com/tetratelabs/wazero/api"
+	"github.com/tetratelabs/wazero/experimental"
 
 	apipkg "github.com/osvaldoandrade/sous/internal/api"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	rt "github.com/osvaldoandrade/sous/internal/runtime"
+	"github.com/osvaldoandrade/sous/internal/runtime/egress"
 )
 
 // entryFile is the canonical name of the WebAssembly module inside a
@@ -64,15 +67,16 @@ func NewRunner(kv rt.KVProvider, codeq rt.CodeQProvider, maxResultBytes, maxErro
 	if maxLogBytes <= 0 {
 		maxLogBytes = 1 << 20
 	}
-	return &Runner{
+	r := &Runner{
 		kv:                  kv,
 		codeq:               codeq,
-		httpClient:          &http.Client{Timeout: 5 * time.Second},
 		maxResultBytes:      maxResultBytes,
 		maxErrorBytes:       maxErrorBytes,
 		maxLogBytes:         maxLogBytes,
 		allowPrivateIPCheck: true,
 	}
+	r.httpClient = egress.NewHTTPClient(5*time.Second, func() bool { return r.allowPrivateIPCheck })
+	return r
 }
 
 // Execute runs the wasm module shipped in bundleBytes. The signature
@@ -115,15 +119,24 @@ func (r *Runner) Execute(ctx context.Context, bundleBytes []byte, request apipkg
 
 	bridge := &hostBridge{
 		caps:      manifest.Capabilities,
-		kv:        r.kv,
+		tenant:    request.Tenant,
+		kv:        rt.ScopeKV(r.kv, request.Tenant),
 		codeq:     r.codeq,
 		http:      r.httpClient,
 		denyLocal: r.allowPrivateIPCheck,
 		logger:    newLogBuffer(r.maxLogBytes),
 	}
+	bridge.logger.sink = rt.LogSink(ctx)
 	bridge.SetContext(runCtx)
 
-	res, execErr := r.runWasm(runCtx, moduleBytes, manifest, request, bridge)
+	// The memory of the module is limited exactly, by what it is given to
+	// grow into. The guard of the process, when there is one, covers what
+	// the runtime itself needs on top of it to compile and run the module.
+	memoryMB := rt.MemoryLimitMB(ctx, manifest)
+	memory := &memoryLimiter{limit: uint64(memoryMB) << 20}
+	rt.ArmMemoryGuard(ctx, int64(memoryMB)<<20+runtimeOverheadBytes)
+
+	res, execErr := r.runWasm(runCtx, moduleBytes, manifest, request, bridge, memory)
 
 	lines, truncated := bridge.logger.snapshot()
 	out.Logs = lines
@@ -142,6 +155,15 @@ func (r *Runner) Execute(ctx context.Context, bundleBytes []byte, request apipkg
 		if errors.Is(execErr, errForbiddenImport) {
 			mapped = cserrors.CSRuntimeCapDenied
 			errType = "ForbiddenImport"
+		}
+		// The module asked for more memory than it may have, and then
+		// trapped, as allocators do when they are refused. One that took
+		// the refusal and failed for another reason, such as a call the
+		// host refused, failed for that reason.
+		if memory.exceeded.Load() && status != "timeout" && (errors.Is(execErr, errMemoryLimit) || strings.Contains(msg, "wasm error:")) {
+			mapped = cserrors.CSRuntimeMemory
+			errType = rt.ErrorTypeMemoryLimit
+			msg = rt.MemoryLimitMessage(memoryMB)
 		}
 		if len(msg) > r.maxErrorBytes {
 			msg = msg[:r.maxErrorBytes]
@@ -191,6 +213,7 @@ func (r *Runner) runWasm(
 	manifest apipkg.FunctionManifest,
 	request apipkg.InvocationRequest,
 	bridge *hostBridge,
+	memory *memoryLimiter,
 ) (*apipkg.FunctionResponse, error) {
 
 	config := wazero.NewRuntimeConfig().WithCloseOnContextDone(true)
@@ -212,10 +235,8 @@ func (r *Runner) runWasm(
 	// Memory and wall-time caps:
 	//   - timeoutMs is enforced by wazero's CloseOnContextDone wiring
 	//     against runCtx, set up by the caller via context.WithDeadline.
-	//   - memoryMb is upper-bounded by the manifest validator (16..4096)
-	//     and indirectly by the deadline (a runaway memory.grow loop
-	//     will trip the deadline first). A future patch may add a
-	//     hard page cap once wazero exposes one in its public API.
+	//   - memoryMb is enforced by the memoryLimiter: the module's memory
+	//     is whatever the limiter hands out, and it hands out no more.
 	modCfg := wazero.NewModuleConfig().
 		WithName("cs-wasm-guest").
 		WithStartFunctions(). // no implicit _start; we'll call it ourselves if present
@@ -223,8 +244,11 @@ func (r *Runner) runWasm(
 		WithSysWalltime().
 		WithRandSource(nil) // deny non-deterministic randomness; user must request explicit cs.random in a future epic
 
-	mod, err := runtime.InstantiateModule(ctx, compiled, modCfg)
+	mod, err := instantiate(experimental.WithMemoryAllocator(ctx, memory), runtime, compiled, modCfg, memory)
 	if err != nil {
+		if errors.Is(err, errMemoryLimit) {
+			return nil, err
+		}
 		// Wazero packages forbidden-import failures as
 		// "module[...] imports[name] not exported in module[env]".
 		if strings.Contains(err.Error(), "not exported in module") {
@@ -278,7 +302,7 @@ func (r *Runner) runWasm(
 				"alias":   request.Ref.Alias,
 				"version": request.Ref.Version,
 			},
-			"trigger": map[string]any{"type": request.Trigger.Type},
+			"trigger": map[string]any{"type": request.Trigger.Type, "source": rt.TriggerSource(request.Trigger)},
 			"principal": map[string]any{
 				"sub":   request.Principal.Sub,
 				"roles": request.Principal.Roles,
@@ -319,6 +343,21 @@ func (r *Runner) runWasm(
 		return &apipkg.FunctionResponse{StatusCode: 200, Headers: map[string]string{}, Body: ""}, nil
 	}
 	return decodeResponse(respBytes)
+}
+
+// instantiate creates the module. One that declares more memory than it may
+// have cannot be given its first pages; the runtime has no way to refuse that
+// short of failing, so the failure is caught here and named.
+func instantiate(ctx context.Context, runtime wazero.Runtime, compiled wazero.CompiledModule, cfg wazero.ModuleConfig, memory *memoryLimiter) (mod api.Module, err error) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			if !memory.exceeded.Load() {
+				panic(rec)
+			}
+			mod, err = nil, errMemoryLimit
+		}
+	}()
+	return runtime.InstantiateModule(ctx, compiled, cfg)
 }
 
 // decodeResponse normalises the bytes returned by the guest into a
@@ -451,3 +490,8 @@ func (r *Runner) applyOptions(opts ...runnerOption) *Runner {
 	}
 	return r
 }
+
+// SetAllowPrivateIPCheck turns the check against private addresses on or
+// off, as the cs-js runner's method of the same name does. Tests that serve
+// on loopback turn it off.
+func (r *Runner) SetAllowPrivateIPCheck(enabled bool) { r.allowPrivateIPCheck = enabled }

@@ -158,7 +158,7 @@ raise RuntimeError("kaboom from user code")
 // TestRunnerBannedSubprocessDenied confirms the audit hook fires on
 // subprocess.Popen and the failure surfaces as
 // CS_RUNTIME_CAPABILITY_DENIED. This is the v0.1 best-effort gate
-// described in docs/08c-runtime-cs-python.md.
+// described in wiki/Creating-Functions-Python.md.
 func TestRunnerBannedSubprocessDenied(t *testing.T) {
 	skipIfNoPython3(t)
 	src := `

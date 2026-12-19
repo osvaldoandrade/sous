@@ -8,17 +8,18 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
+	"github.com/osvaldoandrade/sous/internal/plugins/messaging"
 )
 
-// SubscriptionConsumer is the contract a codeQ-backed transport must satisfy
-// to drive an event subscription. The Kafka transport implements this directly
-// through its ConsumeTopic method; tests inject in-memory fakes.
-//
-// The handler receives the raw envelope plus the JSON-decoded body. Returning
-// an error stops the consumer; returning nil (after handler completion)
-// is the signal to advance the offset for that message.
+// Envelope is the message a subscription receives.
+type Envelope = messaging.Envelope
+
+// SubscriptionConsumer is the part of messaging.Provider that drives a
+// subscription. It reads only the tenant's own queues. A handler that returns
+// nil completes the message; an error returns it to the queue.
 type SubscriptionConsumer interface {
-	ConsumeTopic(ctx context.Context, topic, groupID string, handler func(Envelope) error) error
+	ConsumeTopic(ctx context.Context, tenant, topic string, handler messaging.Handler) error
 }
 
 // Filter parses the minimal subscription expression grammar:
@@ -34,7 +35,7 @@ type SubscriptionConsumer interface {
 // "syntax errors rejected at create time" acceptance criteria requires.
 //
 // A richer expression language (AND/OR, comparison, JSONPath) is explicitly
-// deferred per docs/07-codeq-protocol.md ("Subscription triggers — filter
+// deferred per wiki/Event-Sources-codeQ-Topics.md ("Subscription triggers — filter
 // grammar").
 type Filter struct {
 	raw      string
@@ -166,34 +167,22 @@ func jsonLookup(raw json.RawMessage, path []string) string {
 	}
 }
 
-// SubscriptionHandler is invoked once per matching envelope. Implementations
-// publish an InvocationRequest to the invoke pipeline. Returning an error
-// halts the subscription's consumer loop (the caller is responsible for
-// surfacing the failure or recreating the consumer).
-type SubscriptionHandler func(ctx context.Context, env Envelope) error
+// SubscriptionHandler handles one message of a subscription and decides what
+// becomes of it: its answer, a failure, or another delivery later.
+type SubscriptionHandler = messaging.Handler
 
-// RunSubscription dispatches matching envelopes from a topic to handler
-// according to mode. The function blocks until ctx is cancelled or the
-// underlying consumer returns an error.
+// RunSubscription dispatches the matching messages of a tenant's topic to
+// handler, with up to concurrency messages in flight, until ctx ends. Every
+// message is completed only after its handler returned, so a crash delivers
+// it again instead of losing it.
 //
-//   - mode "ordered" (or anything that is not "unordered") runs a single
-//     goroutine that invokes handler synchronously, preserving per-partition
-//     order. The consumer only advances after handler returns, so a slow
-//     handler applies back-pressure.
-//   - mode "unordered" launches a worker pool of size max(maxConcurrency, 1).
-//     The dispatcher fans matched envelopes out via a buffered channel; order
-//     is not preserved across workers but per-partition order is preserved if
-//     the codeQ broker delivers a single partition per consumer goroutine
-//     (the v0.1 in-memory and Kafka backends both satisfy that).
-//
-// Non-matching envelopes are silently skipped (consumed but not dispatched),
-// matching the codeQ at-least-once + dedup contract: the offset still
-// advances so the broker stops redelivering.
+// A codeQ topic is a work queue: each message goes to one consumer. Messages
+// the filter rejects are completed without being dispatched.
 func RunSubscription(
 	ctx context.Context,
 	consumer SubscriptionConsumer,
-	topic, groupID, mode string,
-	maxConcurrency int,
+	tenant, topic string,
+	concurrency int,
 	filter *Filter,
 	handler SubscriptionHandler,
 ) error {
@@ -203,61 +192,36 @@ func RunSubscription(
 	if handler == nil {
 		return fmt.Errorf("codeq: subscription handler is nil")
 	}
-	if mode != "unordered" {
-		// Ordered path: handler runs inline so the consumer's commit only
-		// fires after the invocation request has been published.
-		return consumer.ConsumeTopic(ctx, topic, groupID, func(env Envelope) error {
-			if !filter.Matches(env) {
-				return nil
-			}
-			return handler(ctx, env)
-		})
+	if concurrency < 1 {
+		concurrency = 1
 	}
-	// Unordered path.
-	if maxConcurrency < 1 {
-		maxConcurrency = 1
-	}
-	type task struct{ env Envelope }
-	q := make(chan task, maxConcurrency)
-	wg := &sync.WaitGroup{}
-	errCh := make(chan error, maxConcurrency)
-	for i := 0; i < maxConcurrency; i++ {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	errs := make(chan error, concurrency)
+	var wg sync.WaitGroup
+	for range concurrency {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			for t := range q {
-				if err := handler(ctx, t.env); err != nil {
-					select {
-					case errCh <- err:
-					default:
-					}
-					return
+			errs <- consumer.ConsumeTopic(ctx, tenant, topic, func(ctx context.Context, d messaging.Delivery) (messaging.Outcome, error) {
+				if !filter.Matches(d.Envelope) {
+					// The message is not for this subscription. It is answered,
+					// so that it does not come back.
+					return messaging.Outcome{Result: map[string]any{"skipped": "filter"}}, nil
 				}
-			}
+				return handler(ctx, d)
+			})
+			// One consumer that cannot go on ends the subscription, which
+			// the caller restarts as a whole.
+			cancel()
 		}()
 	}
-	consumeErr := consumer.ConsumeTopic(ctx, topic, groupID, func(env Envelope) error {
-		if !filter.Matches(env) {
-			return nil
-		}
-		select {
-		case q <- task{env: env}:
-			return nil
-		case <-ctx.Done():
-			return ctx.Err()
-		case err := <-errCh:
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
 			return err
 		}
-	})
-	close(q)
-	wg.Wait()
-	if consumeErr != nil {
-		return consumeErr
 	}
-	select {
-	case err := <-errCh:
-		return err
-	default:
-		return nil
-	}
+	return nil
 }

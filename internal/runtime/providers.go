@@ -7,24 +7,33 @@ import (
 	"time"
 )
 
+// KVProvider stores the data of functions. tenant is the tenant of the running
+// invocation, supplied by the runtime; providers must keep the keys of
+// different tenants apart.
 type KVProvider interface {
-	Get(ctx context.Context, key string) (string, error)
-	Set(ctx context.Context, key string, value string, ttlSeconds int) error
-	Del(ctx context.Context, key string) error
+	Get(ctx context.Context, tenant, key string) (string, error)
+	Set(ctx context.Context, tenant, key, value string, ttlSeconds int) error
+	Del(ctx context.Context, tenant, key string) error
 }
 
+// CodeQProvider publishes a message on behalf of a function. tenant is the
+// tenant of the running invocation, supplied by the runtime; providers must
+// not take it from the payload, which is written by the function.
 type CodeQProvider interface {
-	Publish(ctx context.Context, topic string, payload any) error
+	Publish(ctx context.Context, tenant, topic string, payload any) error
 }
 
 type NopCodeQ struct{}
 
-func (NopCodeQ) Publish(context.Context, string, any) error { return nil }
+func (NopCodeQ) Publish(context.Context, string, string, any) error { return nil }
 
+// MemoryKV keeps the data of functions for `cs fn test` and unit tests.
 type MemoryKV struct {
 	mu   sync.RWMutex
-	data map[string]memoryItem
+	data map[memoryKey]memoryItem
 }
+
+type memoryKey struct{ tenant, key string }
 
 type memoryItem struct {
 	value     string
@@ -32,43 +41,34 @@ type memoryItem struct {
 }
 
 func NewMemoryKV() *MemoryKV {
-	return &MemoryKV{data: make(map[string]memoryItem)}
+	return &MemoryKV{data: make(map[memoryKey]memoryItem)}
 }
 
-func (m *MemoryKV) Get(ctx context.Context, key string) (string, error) {
-	_ = ctx
+func (m *MemoryKV) Get(_ context.Context, tenant, key string) (string, error) {
 	m.mu.RLock()
-	item, ok := m.data[key]
-	m.mu.RUnlock()
-	if !ok {
-		return "", nil
-	}
+	defer m.mu.RUnlock()
+	item := m.data[memoryKey{tenant, key}]
 	if !item.expiresAt.IsZero() && time.Now().After(item.expiresAt) {
-		m.mu.Lock()
-		delete(m.data, key)
-		m.mu.Unlock()
 		return "", nil
 	}
 	return item.value, nil
 }
 
-func (m *MemoryKV) Set(ctx context.Context, key string, value string, ttlSeconds int) error {
-	_ = ctx
+func (m *MemoryKV) Set(_ context.Context, tenant, key, value string, ttlSeconds int) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	it := memoryItem{value: value}
+	item := memoryItem{value: value}
 	if ttlSeconds > 0 {
-		it.expiresAt = time.Now().Add(time.Duration(ttlSeconds) * time.Second)
+		item.expiresAt = time.Now().Add(time.Duration(ttlSeconds) * time.Second)
 	}
-	m.data[key] = it
+	m.data[memoryKey{tenant, key}] = item
 	return nil
 }
 
-func (m *MemoryKV) Del(ctx context.Context, key string) error {
-	_ = ctx
+func (m *MemoryKV) Del(_ context.Context, tenant, key string) error {
 	m.mu.Lock()
-	delete(m.data, key)
-	m.mu.Unlock()
+	defer m.mu.Unlock()
+	delete(m.data, memoryKey{tenant, key})
 	return nil
 }
 

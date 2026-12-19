@@ -3,7 +3,7 @@
 Beyond Activity execution, Sous v0.1 supports Cadence Workflow execution
 via DecisionTask polling (E8.01). A workflow is a Sous function that
 orchestrates activities: it reads its event input, calls
-`ctx.cadence.scheduleActivity(type, args, opts)` one or more times,
+`cs.cadence.scheduleActivity(type, args)` one or more times,
 awaits the results, and returns the final outcome. The workflow itself
 never reaches into the network, the filesystem, or the system clock;
 every observable side effect of a workflow run flows through an activity
@@ -12,6 +12,17 @@ produces the same decisions in the same order. The result is a
 durable orchestration primitive that survives poller restarts,
 control-plane upgrades, and Cadence-side failures without losing the
 work the workflow had already done.
+
+**A workflow binding cannot be created through the API today.** The
+poller runs a binding whose stored `kind` is `"workflow"` as this page
+describes, but the create request (`api.CreateWorkerBindingRequest`)
+has no `kind` field: a body that carries one is refused with
+`400 CS_VALIDATION_FAILED` (unknown field), and every binding the
+control plane creates is stored as an activity binding
+(`createWorkerBinding` in `internal/roles/control/main.go`).
+`cs cadence worker create` has no `--kind` flag either. The rest of
+this page describes what the poller and the executor do with a
+workflow binding that exists in storage.
 
 Cadence achieves that durability by replaying the workflow function on
 every DecisionTask. Each replay starts from the original workflow
@@ -41,7 +52,7 @@ v0.1 MVP.
 
 ## DecisionTask polling
 
-The Cadence poller (`cs-cadence-poller`) now long-polls `code-flow` on
+The Cadence poller (the `cadence` role of `cs-server`) long-polls Cadence on
 two endpoints rather than one. The pre-E8.01 surface (`PollActivityTask`)
 keeps the v0.1 activity contract documented under
 [Event Sources: Cadence Activities](Event-Sources-Cadence-Activities);
@@ -50,8 +61,9 @@ the new surface (`PollDecisionTask`, defined on the
 returns a DecisionTask carrying a workflow id, a run id, and the full
 event history Cadence has recorded for the run so far.
 
-Each WorkerBinding declares which surface it polls through a new `kind`
-field (`internal/api/types.go`):
+The stored WorkerBinding record says which surface it polls in its
+`kind` field (`api.WorkerBinding` in `internal/api/types.go`). A
+workflow binding would look like this:
 
 ```json
 {
@@ -79,13 +91,9 @@ workflow-type-to-FunctionRef lookup: its keys are the `workflow_type`
 values Cadence may deliver, and the values point at the Sous function
 that implements each one.
 
-Pre-E8.01 bindings have an empty `kind` field and keep their
-ActivityTask semantics. The field is append-only and defaults to
-activity for back-compat, so existing tenants are unaffected by the
-upgrade. The control plane (`cmd/cs-control/main.go`'s
-`createWorkerBinding` handler) accepts the new field unchanged; the
-poller picks it up on the next `refresh_seconds` cycle and rotates
-the poll loops accordingly.
+A binding with an empty `kind` keeps ActivityTask semantics. That is
+every binding the control plane creates: as said above, its
+`createWorkerBinding` handler neither accepts nor stores the field.
 
 The DecisionTask itself is a JSON envelope returned over
 `POST /v1/poll-decision-task`:
@@ -122,8 +130,8 @@ event stream is preserved on the wire but opaque to the v0.1 MVP.
 
 A workflow handler looks like a regular Sous function: it lives in
 `function.js`, exports a default function, and is published through
-the standard `cs publish` flow described in
-[Concepts: Function Lifecycle](Concepts-Function-Lifecycle). The
+the standard `cs fn publish` flow described in
+[Functions: lifecycle](Programming-Model-Functions#lifecycle-draft-version-alias). The
 only authoring-time difference is the manifest opt-in:
 
 ```json
@@ -136,14 +144,14 @@ only authoring-time difference is the manifest opt-in:
 }
 ```
 
-The `cadence.kind: "workflow"` flag tells `cs-control` to route the
+The `cadence.kind: "workflow"` flag tells the control plane to route the
 bundle through the determinism linter at publish time. Bundles
 without the flag (or with `kind: "activity"`) are not linted and may
 freely call any of the banned-in-workflows APIs — activities run
 forward once per attempt and have no replay constraint.
 
 The handler signature is the same as the activity handler signature
-(see [Runtime: cs-js](Runtime-cs-js)), but the meanings of `event` and
+(see [JavaScript](Creating-Functions-JavaScript)), but the meanings of `event` and
 `ctx` shift:
 
 ```js
@@ -312,31 +320,21 @@ where Sous uses a marker exception — same shape, lighter runtime.
 
 ## Codec sharing
 
-Workflow input/output and activity input/output share the codec
-configuration on the WorkerBinding. The `input_codec` field controls
-how the workflow's input bytes are decoded before they reach the
-handler, and how each activity's input bytes are encoded before they
-ride on the `ScheduleActivityTask` decision; `output_codec` controls
-how the workflow's return value (the
-`CompleteWorkflowExecution.result_base64` field) and each activity's
-result payload are encoded. The MVP uses JSON for both directions by
-default, which matches the v0.1 cs-js handler return contract and
-avoids the operational complexity of mixed codecs in a single
-workflow run. msgpack and raw codecs are recognised by the same
-registry the activity surface uses; flipping a workflow binding to
-msgpack therefore also flips the activities it schedules. See
-[Event Sources: Cadence Activities](Event-Sources-Cadence-Activities)
-for the full codec table and the migration recipe for switching
-codecs on a live tasklist.
+The workflow executor uses JSON and nothing else. It JSON-decodes the
+workflow input and each activity result before they re-enter the JS
+runtime (`workflowInput` and `scheduleActivity`'s `json.Unmarshal`
+step in `executor.go`), JSON-encodes each activity's input before it
+rides on the `ScheduleActivityTask` decision, and JSON-encodes the
+handler's return value before base64-wrapping it into the
+`CompleteWorkflowExecution` decision. The `input_codec` and
+`output_codec` of a binding are not read on this path, and the control
+plane does not store them anyway (see
+[Event Sources: Cadence Activities](Event-Sources-Cadence-Activities#codecs-e802)).
 
-The workflow handler itself never sees encoded bytes. The executor
-JSON-decodes activity results before they re-enter the JS runtime
-(`scheduleActivity`'s `json.Unmarshal` step in `executor.go`), and
-JSON-encodes the handler's return value before base64-wrapping it
-into the `CompleteWorkflowExecution` decision. A workflow author who
-wants to push binary payloads through must wrap the bytes as a
+The workflow handler itself never sees encoded bytes. A workflow author
+who wants to push binary payloads through must wrap the bytes as a
 base64 string at the JS level and let the consumer of the result
-decode them — opaque-bytes-on-the-wire is the activity-side concern.
+decode them.
 
 ## Determinism requirements
 
@@ -365,10 +363,9 @@ canonical nondeterministic globals. The v0.1 banned list is:
 
 Filesystem and process APIs (`fs.readFile`, `process.env`,
 `child_process.spawn`) are not on the scanner's list because the
-cs-js runtime does not expose them in the first place — the isolate
-that runs workflow code has no Node.js shim. Future runtimes (cs-wasm,
-cs-python) that do expose filesystem APIs will need to extend the
-banned list; the determinism package is the seam.
+cs-js runtime does not expose them in the first place — the goja
+interpreter that runs workflow code has no Node.js shim. Workflows run
+only as cs-js, so the list covers only what cs-js could reach.
 
 Workflows must not make network calls of any kind. The only path to
 external IO from a workflow is to schedule an activity whose handler
@@ -478,13 +475,14 @@ export default function(input, ctx) {
 }
 ```
 
-When the handler does not catch the error, the executor surfaces it
-as a workflow-failed response (the v0.1 MVP returns a non-marker
-error from `Execute`; the poller maps that to
-`RespondDecisionTaskFailed` in production, see the E8.01 follow-up
-issue for the wire path). Cadence then either retries the workflow
-according to its retry policy or marks the run as failed for the
-caller to observe through the standard history APIs.
+When the handler does not catch the error, `Execute` returns it as an
+error. The poller logs `workflow executor error: ...` and answers the
+decision task with `RespondDecisionTaskCompleted` and no decisions
+(`runWorkflowDecision` in `internal/roles/poller/main.go`); it never
+sends `RespondDecisionTaskFailed`. The run is therefore not failed: it
+stays open with nothing scheduled until Cadence's own timeout for the
+run closes it. The same happens when the poller cannot resolve the
+workflow's function, version, role or bundle.
 
 The retry policy is configured on the activity, not on the workflow.
 Authors set the policy through the Cadence-side workflow start API
@@ -495,20 +493,17 @@ backs each activity type; the activity's resilience profile is part
 of the workflow contract Cadence already owns.
 
 Workflow-level retries (the workflow's own retry policy that fires
-when the workflow itself fails) are again a Cadence-side concern. A
-workflow that throws an uncaught error is replayed only when the
-caller asked Cadence to retry the workflow execution; otherwise the
-failure is terminal and the workflow run is closed.
+when the workflow itself fails) are again a Cadence-side concern. They
+do not come into play for an uncaught handler error, since the poller
+does not fail the run, as described above.
 
 A note on idempotency: Cadence delivers DecisionTasks with
 at-least-once semantics, the same way it delivers ActivityTasks. The
-poller's existing dedup machinery (`internal/idempotency.Store`)
-applies to decision responses too — a redelivered DecisionTask with
-the same token resolves to the same activation and the executor
-replays the same decisions, byte-for-byte. The determinism contract
-is what makes this safe: the second activation produces an identical
-decision sequence, so Cadence's idempotent decision-merge logic
-accepts the redelivery as a no-op.
+decision loop keeps no dedup record (`pollDecisionLoop` does not use
+the idempotency store that the activity loop uses); a redelivered
+DecisionTask simply runs the handler again against the same history.
+The determinism contract is what makes this safe: the second run
+produces an identical decision sequence.
 
 ## Worked example
 
@@ -544,7 +539,9 @@ WorkerBindings on their own (or the same) tasklist — see
 [Event Sources: Cadence Activities](Event-Sources-Cadence-Activities)
 for how to publish and bind an activity function.
 
-The workflow binding (`POST /v1/tenants/<tenant>/namespaces/<ns>/cadence/workers`):
+The workflow binding, as the stored record would have to look (the
+create endpoint `POST /v1/tenants/<tenant>/namespaces/<ns>/cadence/workers`
+refuses the `kind` field, see the top of this page):
 
 ```json
 {
@@ -561,17 +558,16 @@ The workflow binding (`POST /v1/tenants/<tenant>/namespaces/<ns>/cadence/workers
 }
 ```
 
-The activity binding for the same tenant (a separate WorkerBinding
-on the activities tasklist; declared on its own row because the
-`kind` field selects the surface and a single binding cannot poll
-both):
+The activity binding for the same tenant, which the API can create.
+It is a separate WorkerBinding because a binding polls one surface.
+It polls the workflow's own tasklist, because that is where the
+executor schedules the activities (see below):
 
 ```json
 {
   "name": "orders-activities",
-  "kind": "activity",
   "domain": "orders",
-  "tasklist": "orders-activities",
+  "tasklist": "orders-workflows",
   "worker_id": "cs-orders-act-01",
   "pollers": { "activity": 8 },
   "limits": { "max_inflight_tasks": 128 },
@@ -582,14 +578,11 @@ both):
 }
 ```
 
-The workflow's `scheduleActivity` call does not name the tasklist
-directly — the executor schedules each activity on the workflow's
-own binding's tasklist by default. Operators who want to fan
-activities out to a different tasklist than the workflow's own can
-override the `Tasklist` field on the ScheduleActivityTaskDecision; the
-v0.1 cs-js surface does not expose the override yet (the field is on
-the Go-side decision struct in `internal/cadence/client.go` for a
-follow-up).
+The workflow's `scheduleActivity` call does not name the tasklist,
+and the executor leaves the `Tasklist` of the ScheduleActivityTask
+decision empty, so Cadence schedules each activity on the workflow's
+own tasklist. The field exists on the Go-side decision struct in
+`internal/cadence/client.go`, but nothing sets it.
 
 The end-to-end run, in three DecisionTasks:
 
@@ -598,7 +591,8 @@ The end-to-end run, in three DecisionTasks:
    the executor allocates `act-0`, appends a ScheduleActivityTask
    decision, and throws the pending marker. The handler unwinds.
    The poller ships the decision; Cadence schedules the
-   `ChargeCard` activity on the `orders-activities` tasklist.
+   `ChargeCard` activity on the `orders-workflows` tasklist, where
+   the activity binding takes it.
 2. **Second DecisionTask.** History has the `act-0` schedule and the
    `ActivityTaskCompleted` event for `charge_id: "ch_1"`. The
    handler runs from the top, `scheduleActivity("ChargeCard", ...)`
@@ -619,7 +613,7 @@ The end-to-end run, in three DecisionTasks:
 ```mermaid
 sequenceDiagram
   participant C as Cadence
-  participant P as cs-cadence-poller
+  participant P as Cadence poller
   participant E as workflow executor
   participant H as workflow handler
   participant A as activity worker

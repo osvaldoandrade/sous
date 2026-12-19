@@ -1,18 +1,18 @@
 # Operators: Observability
 
-Sous exposes three operational signals: structured JSON logs that every service writes to stdout, Prometheus metrics scraped from each binary's `/metrics` endpoint, and W3C trace context that flows from the gateway through the invoker into downstream services. Together they form the observability contract operators rely on to keep the platform inside its SLOs and to investigate incidents.
+Sous exposes three operational signals: structured JSON logs that every process writes to stdout, Prometheus metrics scraped from the `/metrics` endpoint of each process, and the links between activations that call each other, together with the W3C trace context the gateway records. Together they form the observability contract operators rely on to keep the platform inside its SLOs and to investigate incidents.
 
-The signals share two cross-cutting identifiers that operators chase from end to end: `request_id` correlates every record produced for a single external request, and `activation_id` correlates every record produced for a single function execution. The gateway stamps `request_id` on entry; the invoker stamps `activation_id` when it allocates an activation record. Both identifiers ride along through log entries, metric labels (where cardinality allows), audit events, and trace attributes.
+The signals share two cross-cutting identifiers that operators chase from end to end: `request_id` correlates every record produced for a single external request, and `activation_id` correlates every record produced for a single function execution. The gateway stamps `request_id` on entry; the invoker stamps `activation_id` when it allocates an activation record. Both identifiers ride along through log entries and audit events.
 
 ## Structured logs
 
-Every service writes JSON to stdout, one line per record, produced by `internal/observability.Logger`. The record shape is fixed:
+Every process writes JSON to stdout, one line per record, produced by `internal/observability.Logger`. The record shape is fixed:
 
 ```json
 {
   "ts_ms": 1737302400123,
   "level": "info",
-  "service": "cs-invoker-pool",
+  "service": "cs-invoker",
   "message": "activation completed",
   "request_id": "req_2f9c…",
   "tenant": "t_acme",
@@ -22,63 +22,96 @@ Every service writes JSON to stdout, one line per record, produced by `internal/
 }
 ```
 
-`ts_ms` is the millisecond Unix timestamp, `level` is one of `info`, `warn`, `error`, and `service` is the short name of the binary that produced the record. The correlation fields are omitted when absent (e.g. the boot record carries no `request_id`) and never logged with empty strings.
+`ts_ms` is the millisecond Unix timestamp, `level` is one of `info`, `warn`, `error`, and `service` names the part of the server that produced the record: `cs-control`, `cs-http-gateway`, `cs-invoker`, `cs-cadence-poller`, or the drivers `codeq` and `cefasdb`. One process with several roles writes lines of several of these names to the same stdout. The correlation fields are omitted when absent (e.g. the boot record carries no `request_id`) and never logged with empty strings.
 
 Three streams flow through the log pipeline:
 
-- **Service logs** — operator-facing records that describe lifecycle, configuration, and unexpected conditions. Written to stdout on every service.
-- **Activation logs** — user-facing records captured from the function runtime. `cs-invoker-pool` chunks the captured stdout/stderr and persists each chunk into KVRocks under the tenant's activation key. Operators do not read activation logs from stdout; tenants read them through the [REST API](REST-API) at `GET /v1/tenants/{tenant}/activations/{id}/logs?cursor=…&format=ndjson|sse`. The persistence layer caps cumulative bytes at `cs_invoker_pool.limits.max_log_bytes` (default 1 MiB). Writes that exceed the cap are truncated cleanly on a UTF-8 boundary and the chunk index gets a trailing `{"truncated": true, "reason": "log_limit_exceeded", "limit_bytes": N}` sentinel.
+- **Service logs** — operator-facing records that describe lifecycle, configuration, and unexpected conditions. Written to stdout by every process.
+- **Activation logs** — user-facing records captured from the function runtime. The invoker writes the captured lines to CefasDB when the function has returned; for a caller that waits, they are written together with the final state of the activation, in one write, before the caller is answered. Operators do not read activation logs from stdout; tenants read them through the [REST API](Developers-REST-API) at `GET /v1/tenants/{tenant}/activations/{id}/logs?cursor=…&format=ndjson|sse`. The persistence layer caps cumulative bytes at `cs_invoker_pool.limits.max_log_bytes` (default 1 MiB). A log that exceeds the cap is cut, and its last line is `{"truncated": true, "reason": "log_limit_exceeded", "limit_bytes": N}`.
 - **Audit events** — control-plane mutation logs covered separately in [ledgerDB Audit](Enabled-Services-ledgerDB-Audit). The audit sink is `plugins.audit.sink` and is configured independently from the service-log stream.
 
 Production deployments scrape stdout through a node-level collector (fluent-bit, Vector, the Loki agent) and route records to whatever long-term store the operator already runs. Sous does not bundle a log aggregator.
 
 ## Metrics
 
-Every binary exposes a Prometheus endpoint at `/metrics` on the address the binary listens on (`cs_control.http.addr`, `cs_http_gateway.http.addr`, `cs_invoker_pool.http.addr`, plus the `:8083` and `:8084` defaults for `cs-scheduler` and `cs-cadence-poller`). The registry is unauthenticated; operators put it behind a NetworkPolicy or a service mesh allowlist.
+Every listener of the server serves a Prometheus endpoint at `/metrics`: `cs_control.http.addr`, `cs_http_gateway.http.addr`, `cs_invoker_pool.http.addr`, and `:8084` for the Cadence poller. The endpoint is unauthenticated; operators put it behind a NetworkPolicy or a service mesh allowlist. The measurements are in `internal/observability/metrics.go`.
 
-The metric inventory below is the contract honoured by the dashboards and alert rules in `deploy/observability/`. Adding a metric is additive; removing one is a breaking change tracked through [Operators Migrations](Operators-Migrations).
+### Scrape each process once
 
-### Control plane
+A process keeps one set of measurements and serves the same set on every port it listens on, whatever roles it has. Scrape each process once, on one port. Scraping two ports of one process counts everything twice.
 
-`cs-control` and `cs-http-gateway` co-emit the request-level series:
+For an installation in one process (`cs-server` with its default roles):
 
-- `cs_api_requests_total{route,method,status}` — counter of API requests labelled by templated route, HTTP method, and integer status code. Drives the control-plane availability SLO.
-- `cs_api_request_duration_ms_bucket{route,method}` — histogram of API request latency in milliseconds. Drives the control-plane latency panels on the Grafana dashboard.
+```yaml
+scrape_configs:
+  - job_name: sous
+    metrics_path: /metrics
+    static_configs:
+      - targets: ['sous:8080']
+```
 
-### Data plane
+With the roles in separate processes, one job per kind of process:
 
-`cs-invoker-pool` emits the activation-level series:
+```yaml
+scrape_configs:
+  - job_name: sous-api        # cs-server --roles control,gateway
+    metrics_path: /metrics
+    static_configs:
+      - targets: ['sous-api:8080']
+  - job_name: sous-invoker    # cs-server --roles invoker
+    metrics_path: /metrics
+    static_configs:
+      - targets: ['sous-invoker:8082']
+```
 
-- `cs_invocations_total{tenant,namespace,function,version,trigger,status}` — counter of completed activations labelled by function ref, trigger type, and terminal status. `status` is one of `success`, `error`, `timeout`. Drives the data-plane availability SLO.
-- `cs_invocation_duration_ms_bucket{tenant,namespace,function,version,trigger}` — histogram of activation duration in milliseconds. Drives the data-plane latency SLO and the per-trigger latency panels.
-- `cs_invoker_inflight{tenant,namespace,function,version}` — gauge of currently executing activations. Watch this against `cs_invoker_pool.workers.max_inflight` and `internal/limits.DefaultTenantMaxInflight`.
-- `cs_invoker_inflight_rejected_total` — counter of synchronous activations rejected because the per-tenant or global semaphore was saturated. A non-zero rate indicates load-shedding.
-- `cs_invoker_queue_lag_ms{topic="cs.invoke"}` — gauge of the oldest in-flight envelope's queue residency. The single most useful capacity signal — sustained growth means arrival exceeds service rate.
-- `cs_invoker_cache_items` — gauge of bundles resident in the per-replica LRU cache.
-- `cs_invoker_cache_bytes` — gauge of bytes resident in the same LRU cache. Watch against `cs_invoker_pool.cache.bytes_max`.
-- `cs_invoker_cold_starts_total{runtime}` — counter of activations that paid the warm-up cost because the bundle was not cache-resident.
-- `cs_invoke_retry_total{trigger,error_code}` — counter of async invocations that consumed a retry attempt.
-- `cs_invoke_retry_success_total{trigger}` — counter of async invocations that succeeded on a retry (`attempt > 1`). Pair with `cs_invoke_retry_total` to compute retry effectiveness.
-- `cs_invoke_dlq_total{trigger,error_code}` — counter of envelopes routed to the dead-letter topic after the retry budget was exhausted.
+A series appears on the process whose role produces it: the request-level series on the processes with the `control` or `gateway` role, the invocation-level series on the processes with the `invoker` role. A counter with labels appears once its first event was counted.
 
-### Scheduler
+The metric inventory below is the contract honoured by the dashboards and alert rules in `deploy/observability/`; a test keeps the two in line. Adding a metric is additive; removing one is a breaking change tracked through [Operators Migrations](Operators-Migrations).
 
-`cs-scheduler` emits:
+### Requests
 
-- `cs_scheduler_ticks_total{tenant,namespace,schedule}` — counter of schedule fires. Drives the per-schedule rate panels.
-- `cs_scheduler_publish_errors_total` — counter of schedule fires that failed to publish to codeQ. A non-zero rate paired with `cs_invoker_queue_lag_ms` growth indicates a broker or persistence issue.
+The control plane and the HTTP gateway count the requests they answer:
+
+- `cs_api_requests_total{service,route,method,status}` — counter of HTTP requests. `service` is `control` or `gateway`; `route` is the route pattern the request matched, such as `/v1/web/{tenant}/{namespace}/{function}/{ref}`, or `unmatched` for a request that matched no route, so that tenants and function names do not multiply the series; `status` is the integer status code. Drives the control-plane availability SLO.
+- `cs_api_request_duration_ms{service,route}` — histogram of request latency in milliseconds (`_bucket`, `_sum`, `_count`). Drives the control-plane latency panels on the Grafana dashboard.
+
+### Invocations
+
+The invoker counts the function runs and its own state:
+
+- `cs_invocations_total{tenant,namespace,function,trigger,runtime,status}` — counter of function runs that reached an outcome. `trigger` is the trigger type (`http`, `api`, `schedule`, `subscription`, `cadence`), `runtime` the runtime that ran the function, and `status` one of `success`, `error`, `timeout`. For a function whose process ended without an answer, the invoker reads the runtime from the manifest of the bundle; `runtime="unknown"` appears only for a bundle whose manifest cannot be read. Every attempt of retried work counts as a run of its own. Drives the data-plane availability SLO.
+- `cs_invocation_duration_ms{tenant,trigger}` — histogram of how long function runs took, in milliseconds. Drives the data-plane latency SLO and the per-trigger latency panels.
+- `cs_invoker_inflight{tenant}` — gauge of the invocations the invoker holds a place for right now. Watch this against `cs_invoker_pool.workers.max_inflight` and the tenant's share (64 by default).
+- `cs_invoker_refused_total{reason}` — counter of invocations with a caller waiting that the invoker refused for lack of room. `reason` is `invoker` (the process is at `max_inflight`), `tenant` (the tenant is at its share) or `function` (the caller's deadline came while it waited for the function's `max_concurrency`). Each is a `429` to a caller. A non-zero rate indicates load-shedding.
+- `cs_invoker_queue_lag_ms{topic}` — gauge of how long the message last taken from a queue had waited there, in milliseconds. It is reported for the invoke topic (`cs.invoke`), at the first delivery of a message. Sustained growth means that queued work arrives faster than it is run.
+- `cs_invoker_cache_items` — gauge of bundles the invoker keeps in its cache.
+- `cs_invoker_cache_bytes` — gauge of the bytes of those bundles. Watch against `cs_invoker_pool.cache.bytes_max`.
+- `cs_invoker_cold_starts_total{runtime}` — counter of runs that had to read the function's bundle from storage first because it was not in the cache.
+- `cs_invoker_function_processes_total{start}` — counter of invocations by how they came by their function process: `kept` (a process that ran the same version before), `spare` (a fresh process that was ready) or `on_demand` (no process was ready, and the invocation waited for one to start). A growing share of `on_demand` means too few spare processes for the bursts of functions that have no kept process; see `cs_invoker_pool.isolation.spare`. Only with `isolation.mode: process`.
+- `cs_invoker_functions_stopped_total{reason}` — counter of invocations whose function process ended without an answer. `reason` is `timeout` (no answer after the deadline), `canceled` (no answer 500 ms after the caller went away), `memory` (the process passed the memory limit of the function, or the system refused it memory), `cpu` (it used up its processor time), `stack` (its stack was full) or `crash` (any other end; the invoker logs `the process of a function ended unexpectedly` with what the process printed). A limit that the runtime reports itself, such as a cs-wasm module refused memory or a Python `MemoryError`, ends the invocation with an answer and is not counted here; it shows in the activation's error type. Only with `isolation.mode: process`.
+- `cs_invoke_retry_total` — counter of failed attempts of queued work that will be repeated.
+- `cs_invoke_retry_success_total` — counter of queued work that succeeded after a failed attempt. Pair with `cs_invoke_retry_total` to compute retry effectiveness.
+- `cs_invoke_dlq_total` — counter of queued work that failed for good and was dead-lettered.
+
+The three retry counters have no labels. [Retries and dead letters](Managing-Functions-Retries) describes what they count.
+
+The bundled dashboards do not chart the two counters of function processes yet. [Runbooks](Operators-Runbooks) has the queries for them, and [Capacity and Limits](Operators-Capacity-and-Limits#limits-of-a-running-function) describes the limits behind `cs_invoker_functions_stopped_total`.
+
+### Schedules
+
+The invoker counts the ticks of schedules it takes from the queue:
+
+- `cs_schedule_ticks_total{outcome}` — counter of ticks by what became of them: `ran` (the function ran and the tick was answered), `retry` (the tick was returned to the queue, for a retry of the function or for its jitter), `failed` (the function failed for good, or the tick could not be used) and `skipped` (the schedule was deleted or disabled, the previous tick was still running under `overlap_policy: skip`, or the version does not let schedules invoke it).
+
+The metrics of the former scheduler process are gone, because Sous has no scheduler any more; [Migrations](Operators-Migrations#one-server-binary-direct-invocation-and-schedules-on-codeq) names them. The control-plane dashboard reads `cs_schedule_ticks_total` instead.
 
 ### Cadence poller
 
-`cs-cadence-poller` emits:
-
-- `cs_cadence_polls_total{tenant,domain,tasklist}` — counter of long-poll cycles completed against the Cadence frontend.
-- `cs_cadence_tasks_total{tenant,domain,tasklist,status}` — counter of tasks dispatched to the invoker, labelled by terminal status (`completed`, `failed`, `timeout`, `cancelled`).
-- `cs_cadence_heartbeat_total{tenant,domain,tasklist}` — counter of heartbeat calls issued back to Cadence during long-running activities.
+The Cadence poller has no series of its own. A process with the `cadence` role serves the same set as any other; the activities it hands to the invoker are counted there, in `cs_invocations_total{trigger="cadence"}`.
 
 ### Cardinality budget
 
-Tenant and function labels appear on the data-plane series; operators that run many tenants pre-aggregate these series at scrape time through a Prometheus `metric_relabel_configs` rule or pair the dashboards with a sufficiently sized Prometheus. The control-plane series intentionally omit tenant labels because the route templates are sufficient.
+Tenant and function labels appear on `cs_invocations_total`; operators that run many tenants pre-aggregate this series at scrape time through a Prometheus `metric_relabel_configs` rule or pair the dashboards with a sufficiently sized Prometheus. The request series intentionally omit tenant labels: a request is named by the route pattern it matched, not by its path.
 
 ## Service Level Objectives
 
@@ -86,7 +119,7 @@ The platform pins three SLOs in `deploy/observability/slo.yaml`. The file is dec
 
 ### control_plane_availability
 
-Tier `control-plane`, objective `99.9%`, window `30d`, owner `cs-control`. The SLI is the fraction of API requests that do not return a 5xx response:
+Tier `control-plane`, objective `99.9%`, window `30d`, owner `cs-control` (the name `slo.yaml` gives the control plane). The SLI is the fraction of API requests that do not return a 5xx response:
 
 ```
 sum(rate(cs_api_requests_total{status!~"5.."}[5m]))
@@ -98,7 +131,7 @@ sum(rate(cs_api_requests_total[5m]))
 
 ### data_plane_availability
 
-Tier `data-plane`, objective `99.9%`, window `30d`, owner `cs-invoker-pool`. The SLI is the fraction of invocations that complete with `status="success"`:
+Tier `data-plane`, objective `99.9%`, window `30d`, owner `cs-invoker-pool` (the invoker). The SLI is the fraction of invocations that complete with `status="success"`:
 
 ```
 sum(rate(cs_invocations_total{status="success"}[5m]))
@@ -110,7 +143,7 @@ Every trigger type (HTTP, codeQ, schedule, Cadence) shares the same series becau
 
 ### data_plane_latency_http
 
-Tier `data-plane`, objective `99.0%`, window `30d`, owner `cs-http-gateway`. The SLI is the fraction of synchronous HTTP invocations faster than the 3000 ms default invoke timeout pinned in `docs/02-requirements.md`:
+Tier `data-plane`, objective `99.0%`, window `30d`, owner `cs-http-gateway` (the gateway). The SLI is the fraction of HTTP invocations whose function ran in less than 3000 ms, the default timeout that `cs fn publish` gives a version:
 
 ```
 sum(rate(cs_invocation_duration_ms_bucket{trigger="http",le="3000"}[5m]))
@@ -118,7 +151,7 @@ sum(rate(cs_invocation_duration_ms_bucket{trigger="http",le="3000"}[5m]))
 sum(rate(cs_invocation_duration_ms_bucket{trigger="http",le="+Inf"}[5m]))
 ```
 
-Operators that loosen the platform invoke timeout adjust the latency threshold to match.
+The histogram measures the run of the function in the invoker, not the whole request as the client sees it; `cs_api_request_duration_ms{service="gateway"}` measures the request. Operators whose functions have longer timeouts adjust the latency threshold to match; `3000` is one of the histogram's bucket bounds.
 
 ### Multi-window multi-burn-rate alerts
 
@@ -151,8 +184,8 @@ Sous bundles two Grafana dashboards under `deploy/observability/`. Both target G
 
 | File | Title | UID | Focus |
 |------|-------|-----|-------|
-| `control-plane.json` | code-sous / Control plane | `cs-control-plane` | API request rate, p50/p95/p99 latency, publish latency, alias-swap rate, function-create rate, version growth, draft uploads, control-plane error rate, 30-day error-budget burn. |
-| `execution.json` | code-sous / Execution plane | `cs-execution-plane` | Per-tenant invocations/s by trigger, success vs error split, p50/p95/p99 invocation latency by trigger, error rate by error-code, rate-limit deny rate, invoker inflight, queue lag, cold-start rate, runtime cache occupancy, top-N functions, activation-log volume. |
+| `control-plane.json` | code-sous / Control plane | `cs-control-plane` | API request rate, p50/p95/p99 latency, publish latency, alias-swap rate, function-create rate, version growth, draft uploads, control-plane error rate, 30-day error-budget burn, schedule ticks by outcome and the ticks that failed (`cs_schedule_ticks_total`; dashboard version 1.1.0). |
+| `execution.json` | code-sous / Execution plane | `cs-execution-plane` | Per-tenant invocations/s by trigger, success vs error split, p50/p95/p99 invocation latency by trigger, error rate by status, rate of `429` answers, invoker inflight, queue lag, cold-start rate, bundle cache occupancy, top-N functions. |
 
 Both dashboards expose `$datasource` and `$tenant` template variables. `$tenant` is multi-select and derived from `label_values(cs_invocations_total, tenant)`; choosing `All` keeps every tenant in view, while picking a subset filters every per-tenant panel without manual editing.
 
@@ -166,9 +199,9 @@ which JSON-parses every `.json` under `deploy/observability/`.
 
 ## Activation sampling
 
-Long-running clusters can drown KVRocks in activation rows, logs, and result blobs. Sampling caps the volume on a per-trigger basis. Sampling is opt-in: an empty `sampling` block keeps the historical "record everything" behaviour byte-for-byte.
+Busy clusters write many activation records, logs, and results to CefasDB. Sampling caps the volume on a per-trigger basis. Sampling is opt-in: without a `sampling` block, everything is recorded. At present nothing sets that block: the API and the CLI have no field for it, so every activation is recorded in full. This section describes what the invoker does with it.
 
-`cs-invoker-pool` reads the policy from the trigger record (`http`, `schedule`, `cadence`, `codeq`) and dispatches the activation through the matching `Decider` defined in `internal/observability/sampling.go`. Four modes are supported.
+The invoker reads the policy from the trigger of the invocation and dispatches the activation through the matching `Decider` defined in `internal/observability/sampling.go`. Four modes are supported. Queued work whose retry policy allows more than one attempt is always recorded in full, whatever the policy says: the attempts are counted by their records.
 
 ### always
 
@@ -176,11 +209,11 @@ Default when the policy is unset. Records every activation in full — metadata 
 
 ### head
 
-Records the first `head_per_minute` activations per (tenant, function-ref) per rolling minute. Once the cap fires, subsequent activations in that window are dropped entirely: no metadata row, no logs, no result blob. `GET /v1/tenants/{tenant}/activations/{id}` returns `404` for dropped activations. Use head sampling when a flood of identical activations would otherwise dominate retention.
+Records the first `head_per_minute` activations per (tenant, function-ref) per rolling minute. Once the cap fires, subsequent activations in that window are dropped entirely: no metadata row and no logs. A caller that waits still gets its answer, because the invoker hands it the outcome directly; nothing of it is stored. `GET /v1/tenants/{tenant}/activations/{id}` answers `400 CS_VALIDATION_FAILED` ("activation not found") for dropped activations. Use head sampling when a flood of identical activations would otherwise dominate retention.
 
 ### tail
 
-Writes a skeleton row (`id`, `status`, `started_at`, `duration_ms`) at start and promotes to a full record only when the outcome matches one of the configured rules:
+Keeps a skeleton record (`id`, `status`, `started_at`, `duration_ms`) and promotes it to a full record, with result, error and logs, only when the outcome matches one of the configured rules:
 
 - `tail_on_error: true` — promote whenever the terminal status is not `success`.
 - `tail_on_slow_ms: N` — promote whenever the activation duration is at least `N` milliseconds.
@@ -216,26 +249,21 @@ Validation lives in `api.SamplingPolicy.Normalize`:
 - `mode: probabilistic` requires `probability ∈ [0, 1]`.
 - An unparseable or unknown policy falls back to `always` so a misconfigured trigger never silently drops production traffic.
 
-Every persisted activation record carries the `sampling_decision` field (`always`, `head`, `tail`, `probabilistic`, `skipped`) so operators can audit the choice through the activation read API or through a KVRocks dump.
+Every persisted activation record carries the `sampling_decision` field (`always`, `head`, `tail`, `probabilistic`, `skipped`) so operators can audit the choice through the activation read API.
 
 ## Tracing
 
-`cs-http-gateway` accepts a `traceparent` header and forwards it into `InvocationRequest.trigger.source.traceparent`. `cs-invoker-pool` creates a `cs.invoke` span per activation and attaches:
+Sous does not export spans. The gateway accepts a `traceparent` header and records it in `InvocationRequest.trigger.source.traceparent`, which the activation record keeps and the function sees as `ctx.trigger.source.traceparent`, so an activation can be matched with the trace of its caller.
 
-- `activation_id`
-- `function`
-- `version`
-- `trigger.type`
+The runtime egress shim (`cs.http.fetch`) injects `X-CS-Parent-Activation: <current_activation_id>` on every outbound HTTP call, so a downstream Sous function automatically becomes a child node. The invoker stamps `parent_activation_id` and `root_activation_id` onto every `ActivationRecord`; `GET /v1/tenants/{tenant}/activations/{id}/tree` returns a bounded BFS of the call graph rooted at `id`, capped at `max_depth = 10` levels and `max_nodes = 1000` nodes. Operators reconstructing an agent's decision tree from an incident bookmark this endpoint. The same tree lists the retries of queued work: each attempt after the first is an activation of its own and a child of the first attempt.
 
-The runtime egress shim (`cs.http.fetch`) injects `X-CS-Parent-Activation: <current_activation_id>` on every outbound HTTP call, so a downstream Sous function automatically becomes a child node. The control plane stamps `parent_activation_id` and `root_activation_id` onto every `ActivationRecord`; `GET /v1/tenants/{tenant}/activations/{id}/tree` returns a bounded BFS of the call graph rooted at `id`, capped at `max_depth = 10` levels and `max_nodes = 1000` nodes. Operators reconstructing an agent's decision tree from an incident bookmark this endpoint.
-
-The W3C trace context is opaque to Sous beyond propagation; operators wire their preferred collector (Tempo, Jaeger, Honeycomb) into the OTLP exporter that the runtime ships with.
+The W3C trace context is opaque to Sous beyond that; there is no OTLP exporter in the server.
 
 ## Cross-references
 
 - [Operators Runbooks](Operators-Runbooks) — the alert-to-action wiring that consumes the signals on this page.
 - [Operators Configuration Reference](Operators-Configuration-Reference) — YAML knobs that shape the signals (`cs_invoker_pool.limits.max_log_bytes`, sampling cap defaults, port bindings).
-- [Operators Capacity and Limits](Operators-Capacity-and-Limits) — how the queue-lag and inflight metrics relate to the throughput model.
+- [Operators Capacity and Limits](Operators-Capacity-and-Limits) — how the refusal, queue-lag and inflight metrics relate to the throughput model.
 - [ledgerDB Audit](Enabled-Services-ledgerDB-Audit) — the audit stream that complements service logs.
 - `deploy/observability/slo.yaml` — declarative source of truth for the SLOs.
 - `deploy/observability/alerts.rules.yaml` — Prometheus rule file.

@@ -11,14 +11,19 @@ import (
 func TestNewProvidersFromRegisteredDrivers(t *testing.T) {
 	cfg := config.Config{}
 	cfg.Plugins.AuthN.Driver = "tikti"
-	cfg.Plugins.AuthN.Tikti.IntrospectionURL = "http://tikti.example.com/introspect"
+	cfg.Plugins.AuthN.Tikti.IssuerURL = "http://tikti.example.com"
+	cfg.Plugins.AuthN.Tikti.Audience = "sous"
 	cfg.Plugins.AuthN.Tikti.CacheTTLSeconds = 60
-	cfg.Plugins.Persistence.Driver = "kvrocks"
-	cfg.Plugins.Persistence.KVRocks.Addr = "localhost:6666"
+	cfg.Plugins.Persistence.Driver = "cefasdb"
+	cfg.Plugins.Persistence.CefasDB.Addr = "localhost:9090"
+	cfg.Plugins.Persistence.CefasDB.TokenURL = "http://tikti.example.com/v1/oauth2/token"
+	cfg.Plugins.Persistence.CefasDB.Credential = "tk_test"
+	cfg.Plugins.Persistence.CefasDB.TablePrefix = "sous"
 	cfg.Plugins.Messaging.Driver = "codeq"
-	cfg.Plugins.Messaging.CodeQ.Brokers = []string{"localhost:9092"}
+	cfg.Plugins.Messaging.CodeQ.BaseURL = "http://localhost:8080"
+	cfg.Plugins.Messaging.CodeQ.TokenURL = "http://tikti.example.com/v1/oauth2/token"
+	cfg.Plugins.Messaging.CodeQ.Credential = "tk_test"
 	cfg.Plugins.Messaging.CodeQ.Topics.Invoke = "cs.invoke"
-	cfg.Plugins.Messaging.CodeQ.Topics.Results = "cs.results"
 	cfg.Plugins.Secrets.Driver = "memory"
 
 	authnProvider, err := registry.NewAuthN(cfg)

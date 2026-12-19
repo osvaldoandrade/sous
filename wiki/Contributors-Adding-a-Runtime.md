@@ -8,8 +8,8 @@ The manifest's `runtime` field is matched against a process-wide registry.
 Adding a runtime to Sous therefore means registering an adapter with that registry and implementing the execution contract.
 
 This page is the contract every new adapter must meet.
-It exists because the platform makes a hard promise to callers.
-The capability model, the egress posture, the timeout budget, the deterministic-mode constraints, and the parity guarantees are identical across runtimes.
+It exists because the platform means to make a hard promise to callers: that the capability model, the egress posture, the timeout budget, the deterministic-mode constraints, and the parity guarantees are identical across runtimes.
+The in-tree adapters do not all keep that promise yet; the sections below say where cs-python and cs-wasm fall short.
 
 A new adapter that meets those constraints is a candidate for inclusion.
 An adapter that bends them — even slightly, for a "convenient" deviation — is not.
@@ -34,7 +34,7 @@ It validates imports against a stable ABI allowlist (`internal/runtime/wasm/abi.
 
 All three implement the same `Executor` interface.
 All three are registered through an `init()` function in their package.
-All three pass the same parity fixtures.
+The parity fixtures carry code for cs-js only, so today they exercise cs-js alone; the cs-python and cs-wasm cells are skipped.
 
 Read them before you start.
 
@@ -115,10 +115,13 @@ The slot stubs exist so the control plane accepts publishes for those runtimes e
 
 The net effect: importing the adapter package is enough to wire the runtime in.
 
-Binaries that want the runtime add a blank import.
-For example: `_ "github.com/osvaldoandrade/sous/internal/runtime/python"`.
+A program that wants the runtime imports the adapter package.
+A blank import is enough: `_ "github.com/osvaldoandrade/sous/internal/runtime/python"`.
 
-Binaries that do not want it (test binaries, the control plane's own publish path) get a slot stub.
+The Sous server gets its adapters through the invoker role.
+`internal/roles/invoker/executor.go` imports the cs-python and cs-wasm packages, and when the invoker is built its `registerRuntimeAdapters` registers runners wired to the real store, the real publisher and the configured limits in place of the ones the packages' `init()` registered.
+
+Programs that do not import the adapter package (test binaries that only exercise the JS path) get a slot stub.
 The stub surfaces `CS_RUNTIME_UNSUPPORTED` if a caller actually tries to execute.
 
 When an `Execute` call lands in the cs-js `*Runner.Execute` path with a non-cs-js runtime name, `selectRunner` consults `DefaultRegistry`.
@@ -132,8 +135,7 @@ There is no other dispatch path.
 The interface surface is small, but the platform's behavioural contract is not.
 
 A new runtime must meet every constraint below.
-The reference adapters meet them today.
-The parity harness locks them in across the matrix.
+cs-js meets them. cs-python and cs-wasm meet only some of them, as the sections below say, and the parity harness exercises cs-js alone today.
 
 ### Capability model
 
@@ -141,13 +143,18 @@ User code reaches the outside world only through host APIs that the runtime expl
 
 cs-js exposes `cs.kv`, `cs.codeq`, `cs.http`, `cs.cadence`, `cs.env`, and `cs.log` — nothing else.
 
-A new runtime must expose the same surface.
+The other adapters fall short of that: cs-wasm exports `cs_kv_get`, `cs_kv_set`, `cs_kv_del`, `cs_codeq_publish`, `cs_http_fetch` and `cs_log_write` (`internal/runtime/wasm/host.go`), with no secrets and no Cadence calls; cs-python binds only a `cs_log` helper (`internal/runtime/python/host.go`), so its functions have no key-value store, no codeQ, no secrets and no checked HTTP.
+
+A new runtime must expose the cs-js surface.
 The names must match.
 The arguments must match.
 The error shapes must match.
-The capability gates (manifest `kv.allowKeys`, `codeq.allowTopics`, `http.allowHosts`, etc.) must be honoured identically.
+The capability gates (manifest `kv.prefixes` and `kv.ops`, `codeq.publishTopics`, `http.allowHosts`, etc.) must be honoured identically.
 
-The capability model is documented in [Concepts: Capabilities and Isolation](Concepts-Capabilities-and-Isolation).
+The `ctx` value handed to the function must match as well.
+In particular, every adapter passes `ctx.trigger.source` as `runtime.TriggerSource(request.Trigger)` returns it: what started the invocation, without the platform's own `retry_policy` entry.
+
+The capability model is documented in [Functions: roles and capabilities](Programming-Model-Functions#two-privilege-layers-roles-and-capabilities).
 
 If your runtime exposes a host API that another runtime does not, you have widened the platform contract.
 That is a design change, not an adapter.
@@ -156,16 +163,20 @@ That is a design change, not an adapter.
 
 User code does not get unrestricted access to the host.
 
+By default every adapter runs inside a function process of its own (`internal/worker`), which runs one version of one function of one tenant; with `cs_invoker_pool.isolation.mode: none` it runs inside the invoker.
+An adapter must work in both.
+
 The cs-js adapter runs in a Goja isolate with no filesystem, no process spawn, no host network, and no native modules.
 Egress goes through the bound `cs.http` helper that enforces the manifest allowlist and the private-IP block.
 
 The cs-wasm adapter runs in wazero with a validated import list.
 The list admits only the ABI under `internal/runtime/wasm/abi.go`.
 
-The cs-python adapter runs CPython as a subprocess in a scratch directory with a curated environment (`childEnv` in `runner.go`).
-It cannot reach the parent's secrets, sockets, or environment.
+The cs-python adapter runs CPython as a subprocess in a scratch directory with a curated environment (`childEnv` in `runner.go`) and an audit hook (`internal/runtime/python/host.go`).
+The child does not inherit the parent's environment, and the hook refuses process spawning, sockets and native loading on a best-effort basis.
+It is not a sandbox: the interpreter can read every file the server's user can read, its credential files included (see [Security](Operators-Security#the-runtimes)). It does not meet the posture below.
 
-A new runtime must enforce an equivalent posture.
+A new runtime must enforce the posture of cs-js and cs-wasm.
 No host syscalls without a capability check.
 No implicit egress.
 No shared filesystem with the parent.
@@ -173,17 +184,23 @@ No shared filesystem with the parent.
 ### Wall-time and memory caps
 
 Every `Execute` call carries a `deadline_ms` in the invocation envelope.
-The call runs inside a `context.Context` that the invoker cancels on deadline.
+The adapter must stop the user code when that deadline passes, and report the status `timeout` with the error type `Timeout` and the code `CS_RUNTIME_TIMEOUT`.
 
-The adapter must propagate cancellation to the user code.
-It must return a typed error when wall time is exceeded (`CSTimeout`).
+The `context.Context` of the call can end before the deadline.
+For an invocation whose caller waits, the invoker's context ends when that caller goes away.
+The adapter must propagate this cancellation to the user code as well.
+The reference adapters do: cs-js interrupts the Goja runtime and reports the status `error` with the error type `Canceled`; cs-python runs the interpreter under `exec.CommandContext`, which kills it; cs-wasm creates its wazero runtime with `WithCloseOnContextDone`, which closes the module.
+The last two report an ordinary `error`.
 
-Memory caps are enforced by the runtime layer.
-Goja handles it for cs-js.
-Wazero memory limits handle it for cs-wasm.
-OS-level limits handle it for cs-python.
+Memory caps are enforced by the runtime layer and by the function process around it.
+The limit of an invocation is `runtime.MemoryLimitMB(ctx, manifest)`: the version's `memory_mb`, or the manifest's when the context carries none (`internal/runtime/limits.go`).
+cs-js calls `runtime.ArmMemoryGuard` just before user code runs, and the guard of the function process ends the process when the function holds more than the limit.
+cs-wasm hands the module its linear memory through a limiter that refuses to grow beyond the limit (`internal/runtime/wasm/memory.go`), and arms the guard with the limit plus 256 MB for wazero itself.
+cs-python has the interpreter put `RLIMIT_DATA` and `RLIMIT_CPU` on itself before user code runs (`limitsSource` in `internal/runtime/python/host.go`); the memory limit holds on Linux only.
 
 Any new runtime must offer a comparable knob.
+A failure at the memory limit is reported with the error type `runtime.ErrorTypeMemoryLimit` (`MemoryLimitExceeded`), the code `CS_RUNTIME_MEMORY_LIMIT` and the message `runtime.MemoryLimitMessage`.
+An adapter whose user code logs should also hand each line to `runtime.LogSink(ctx)` as it is written, so that a function process that is ended keeps the lines written until then.
 
 ### Result and log truncation
 
@@ -208,16 +225,16 @@ See E8 and the cs-js implementation in `internal/cadence/workflow/executor.go`.
 
 ### Parity harness
 
-Every registered runtime is automatically dispatched against every fixture under `test/parity/fixtures/` by the suite in `internal/runtime/parity`.
+The suite in `internal/runtime/parity` dispatches every registered runtime against every fixture under `test/parity/fixtures/` that carries code for it (the fixture's `files.<runtime>`); a fixture without code for a runtime is skipped for it.
 
-A new adapter joins the matrix the moment its `init()` registers.
+A new adapter joins the matrix the moment its `init()` registers, but it is only exercised once fixtures carry code for it.
 If any fixture diverges, the build fails.
 
-New runtimes must pass the full fixture set unmodified.
+A new runtime should come with its version of every fixture in the set, unmodified in what it asserts.
 Adding a new fixture is fine.
 Subsetting an existing one is not.
 
-See [Testing](Testing) for the fixture format.
+See [Parity Harness](Development-Tools-Parity-Harness) for the fixture format.
 
 ## The bar for inclusion
 
@@ -258,7 +275,7 @@ A new in-tree adapter is ready for review when every box below is ticked.
 - Wall-time and memory caps wired to the same `NewRunner` knobs the reference adapters use.
 - Result, error, and log truncation that honour `maxResultBytes`, `maxErrorBytes`, `maxLogBytes` and set `ExecutionOutput.Truncated`.
 - A unit test next to `runner.go` covering at least the happy path, the capability-denied path, the timeout path, and the bundle-error path.
-- A blank import in the binaries that should host the runtime (typically `cmd/cs-invoker-pool/main.go`).
+- An import of the adapter package where the server hosts its runtimes (`internal/roles/invoker/executor.go`), and a line in `registerRuntimeAdapters` there when the adapter needs the invoker's providers and limits.
 - A green run of `make test-parity` with the new adapter active in the matrix.
 - A roadmap task issue under E3 (or its successor epic) tracking the work, with the standard `E{epic}.{task}: {summary}` commit prefix on every PR.
 

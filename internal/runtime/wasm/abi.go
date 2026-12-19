@@ -18,7 +18,8 @@
 //  2. Calls that produce an output buffer return an i64 that packs a
 //     (ptr, len) pair: the high 32 bits are the pointer, the low 32
 //     bits are the length. A return value of 0 means "no payload"
-//     (the call still succeeded or denied silently).
+//     (the call still succeeded or denied silently). When cs_kv_get
+//     cannot reach the storage, the invocation ends with an error.
 //
 // The guest module must export the following symbols so the host can
 // hand it bytes for input and read bytes back out:

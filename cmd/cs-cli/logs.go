@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"net/http"
@@ -107,8 +106,7 @@ func newLogsContext() (context.Context, context.CancelFunc) {
 
 // parseLogsArgs parses the flag set for `cs fn logs`.
 func parseLogsArgs(args []string) (logsOptions, error) {
-	fs := flag.NewFlagSet("fn logs", flag.ContinueOnError)
-	fs.SetOutput(os.Stderr)
+	fs := newFlags("fn logs")
 
 	var (
 		function     string
@@ -131,8 +129,17 @@ func parseLogsArgs(args []string) (logsOptions, error) {
 	fs.Int64Var(&limit, "limit", 100, "Maximum chunks per poll (1-500)")
 	fs.StringVar(&apiURL, "api-url", "", "Override control-plane URL (defaults to auth config)")
 
-	if err := fs.Parse(reorderFlags(fs, args)); err != nil {
+	if err := fs.parse(args); err != nil {
 		return logsOptions{}, err
+	}
+	if fs.NArg() > 0 {
+		return logsOptions{}, usageError("usage: cs fn logs --activation <id>")
+	}
+	if fs.json() {
+		if format != "pretty" && format != "json" {
+			return logsOptions{}, usageError(fmt.Sprintf("--format %s and -o json ask for two formats: pass one", format))
+		}
+		format = "json"
 	}
 
 	switch format {
@@ -247,10 +254,17 @@ func getAuthed(ctx context.Context, cfg authConfig, endpoint string, v any) erro
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Authorization", "Bearer "+cfg.Token)
-	resp, err := http.DefaultClient.Do(req)
+	token, err := cfg.currentToken()
 	if err != nil {
 		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		if ctx.Err() != nil {
+			return err
+		}
+		return unreachable(req, err)
 	}
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(resp.Body)

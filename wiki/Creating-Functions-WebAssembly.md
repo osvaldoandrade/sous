@@ -1,10 +1,10 @@
 # Creating Functions: WebAssembly (cs-wasm)
 
-`cs-wasm` is the WebAssembly runtime for Sous. It is implemented on top of [wazero](https://github.com/tetratelabs/wazero), a pure-Go WebAssembly runtime that requires no CGo, no external Wasmtime binary, and no system-installed `wasi-libc`. The runtime ships in the same Go process as the invoker and the local CLI; nothing has to be installed on the host to publish or execute a `.wasm` module. The adapter source lives at `internal/runtime/wasm/runner.go`, the host ABI definitions at `internal/runtime/wasm/abi.go`, and the host-import bridge at `internal/runtime/wasm/host.go`.
+`cs-wasm` is the WebAssembly runtime for Sous. It is implemented on top of [wazero](https://github.com/tetratelabs/wazero), a pure-Go WebAssembly runtime that requires no CGo, no external Wasmtime binary, and no system-installed `wasi-libc`. The runtime is part of `cs-server` and of the local CLI; nothing has to be installed on the host to publish or execute a `.wasm` module. The adapter source lives at `internal/runtime/wasm/runner.go`, the host ABI definitions at `internal/runtime/wasm/abi.go`, and the host-import bridge at `internal/runtime/wasm/host.go`.
 
-The guest module runs inside the same OS process as the invoker. wazero compiles the publisher's `module.wasm` into a wazero-internal IR on first load, instantiates it with linear memory bounded by the runtime, and tears the runtime down at the end of every activation. Because wazero is embedded — not forked — `cs-wasm` has no subprocess fan-out, no IPC layer, and no shared-state surface. Wall time is enforced through wazero's `CloseOnContextDone` wiring against a `context.WithDeadline` derived from `manifest.limits.timeoutMs`. Linear memory growth is bounded by the value the manifest declares in `limits.memoryMb`; modules that try to grow past the cap trap.
+The guest module runs in a Go process: by default a function process of its own, which the invoker starts from `cs-server` and which runs only this version of this function; with `cs_invoker_pool.isolation.mode: none`, inside the invoker. wazero compiles the publisher's `module.wasm` into a wazero-internal IR on first load, instantiates it with linear memory bounded by the version's memory limit, and tears the runtime down at the end of every activation. Because wazero is embedded — not forked — `cs-wasm` starts no subprocess of its own and has no shared-state surface; in a function process, its `cs_kv_*` and `cs_codeq_publish` calls cross a pipe to the invoker. Wall time is enforced through wazero's `CloseOnContextDone` wiring against a `context.WithDeadline` set to the deadline of the invocation (`request.DeadlineMS`, or now plus `manifest.limits.timeoutMs` when the request carries none); a module that runs into it ends with status `timeout` and error type `Timeout`. The same wiring stops a module whose caller went away: when the client of a synchronous invocation disconnects, the context is cancelled and wazero closes the module without waiting for the deadline. The cs-wasm adapter records that as an ordinary failure (status `error`, error type `Exception`), not as the `Canceled` type that cs-js reports. A request to the HTTP gateway that carries an `Idempotency-Key` runs to its end even when its client disconnects. Linear memory is limited to the version's `memory_mb` (from `limits.memoryMb`), in both isolation modes; see [Memory model](#memory-model).
 
-`cs-wasm` is the only Sous runtime in which the publisher chooses the source language. Anything that targets `wasm32-unknown-unknown` — Rust, AssemblyScript, TinyGo, C/C++ via Emscripten without `-s WASI=1`, Zig — produces a module the runtime can execute. Sous deliberately chose wazero over Wasmtime so the binary stays embeddable and trivially cross-compilable; the tradeoff is that **WASI is not registered**. Guests cannot resolve `wasi_snapshot_preview1` imports, which means they cannot read `stdin`, write `stdout`, open files, spawn processes, or call sockets even by name. The capability surface is the cs.* host module described under [Concepts Capabilities and Isolation](Concepts-Capabilities-and-Isolation); a guest that imports anything else fails to instantiate with `CS_RUNTIME_CAPABILITY_DENIED` before its first instruction runs.
+`cs-wasm` is the only Sous runtime in which the publisher chooses the source language. Anything that targets `wasm32-unknown-unknown` and imports nothing but the `cs_*` host functions — Rust, AssemblyScript, TinyGo, C/C++ through Clang's `wasm32` target, Zig — produces a module the runtime can execute. Emscripten output does not, because its glue code imports functions of its own from `env`. Sous deliberately chose wazero over Wasmtime so the binary stays embeddable and trivially cross-compilable; the tradeoff is that **WASI is not registered**. Guests cannot resolve `wasi_snapshot_preview1` imports, which means they cannot read `stdin`, write `stdout`, open files, spawn processes, or call sockets even by name. The capability surface is the cs.* host module described under [Concepts Capabilities and Isolation](Programming-Model-Functions#two-privilege-layers-roles-and-capabilities); a guest that imports anything else fails to instantiate with `CS_RUNTIME_CAPABILITY_DENIED` before its first instruction runs.
 
 ## Guest ABI
 
@@ -33,16 +33,18 @@ The request document the host stages in linear memory has the shape:
     "namespace": "payments",
     "function": "reconcile",
     "ref":     { "alias": "prod", "version": 17 },
-    "trigger": { "type": "http" },
+    "trigger": { "type": "http", "source": { "path": "/v1/web/t_abc123/payments/reconcile/prod", "traceparent": "" } },
     "principal": { "sub": "user:123", "roles": ["role:app"] }
   }
 }
 ```
 
+`ctx.trigger.type` is one of `http`, `api`, `schedule`, `subscription` or `cadence`. `ctx.trigger.source` is an object that says where the invocation came from; every runtime passes the same one. For example, a scheduled invocation carries `schedule_name` and `tick_id`, a message of a subscription carries `binding`, `topic`, `envelope_id` and `delivery`, and queued work that may be retried carries `attempt` (and `retry_of` from the second attempt on). The keys per trigger are listed in [Creating Functions: JavaScript](Creating-Functions-JavaScript#the-ctx-object).
+
 The `handle` return value follows three rules:
 
 - A return of `0` is equivalent to `{"statusCode":200,"headers":{},"body":""}`. Guests that already produced their entire output via host calls (e.g. by publishing to codeQ and returning nothing) take this path.
-- A non-zero return packs `(ptr, len)`. The host reads the bytes and tries to decode them as a [FunctionResponse](Schemas) envelope (`{"statusCode","headers","body","isBase64Encoded"}`). If decoding succeeds and `statusCode` is non-zero, the response is forwarded verbatim.
+- A non-zero return packs `(ptr, len)`. The host reads the bytes and tries to decode them as a [FunctionResponse](Reference-Schemas) envelope (`{"statusCode","headers","body","isBase64Encoded"}`). If decoding succeeds and `statusCode` is non-zero, the response is forwarded verbatim.
 - If the bytes fail to decode as a FunctionResponse, the host wraps them as a `200 OK` with the raw bytes as `body`. This lets guests in languages without a JSON encoder produce plain-text responses.
 
 When `handle` is absent and only `_start` is exported, the runtime synthesises a `200 OK` with an empty body. This is the documented escape hatch for purely side-effectful modules.
@@ -53,13 +55,21 @@ When `handle` is absent and only `_start` is exported, the runtime synthesises a
 
 Allocations are guest-side. The host owns no heap inside guest memory. When the host needs to hand bytes to the guest — the initial request, or a value returned from `cs_kv_get`, or an envelope returned from `cs_http_fetch` — it calls the guest's exported `cs_alloc(size)` and writes the bytes into the returned pointer. This keeps the ABI symmetric and the host stateless with respect to guest memory: the guest controls its own allocator (typically the language's default allocator: Rust's `alloc::alloc`, AssemblyScript's `__new`, TinyGo's runtime allocator).
 
-The maximum payload size that can cross the boundary in either direction is `math.MaxUint32` (4 GiB) because the ABI uses i32 pointers and lengths. In practice, the runtime caps result bytes via `maxResultBytes` (default 256 KiB), error bytes via `maxErrorBytes` (default 64 KiB), and log bytes via `maxLogBytes` (default 1 MiB). Linear memory growth is upper-bounded by `manifest.limits.memoryMb`, which the manifest validator constrains to the range 16..4096. A runaway `memory.grow` loop is also bounded by the wall-time deadline, which fires first in practice.
+The maximum payload size that can cross the boundary in either direction is `math.MaxUint32` (4 GiB) because the ABI uses i32 pointers and lengths. In practice, the runtime caps result bytes via `maxResultBytes` (default 256 KiB), error bytes via `maxErrorBytes` (default 64 KiB), and log bytes via `maxLogBytes` (default 1 MiB).
+
+Linear memory is limited exactly, in both isolation modes (`internal/runtime/wasm/memory.go`). The limit is the version's `memory_mb`, which publish takes from `manifest.limits.memoryMb` (16..4096) unless the publish request sets it. The host hands the module its memory and no more than the limit: a `memory.grow` beyond it answers -1, as the WebAssembly specification allows a host to do. What happens then is up to the module's code:
+
+- A module that fails after the refusal — most allocators trap — fails with status `error`, error type `MemoryLimitExceeded` and the message `the function used more memory than its limit of N MB`, whatever the trap says. The HTTP gateway answers `500 CS_RUNTIME_MEMORY_LIMIT`.
+- A module that handles the refusal and goes on to answer has not failed.
+- A module that declares more initial memory than the limit cannot be instantiated and fails the same way, before `handle` runs.
+
+In a function process, a guard also holds the whole process to `memory_mb` plus 256 MB, for what wazero needs to compile and run the module; a process past that is ended with the same error type.
 
 The `ReadMemory` helper in `internal/runtime/wasm/abi.go` always defensively copies the bytes it returns. The rationale is that the wasm spec permits a `memory.grow` call between the host's `Memory.Read` and the host's first use of the returned slice; a growth reallocates the underlying buffer and invalidates the slice. Sous chose correctness over micro-optimisation here: every host-side use of guest data sees a stable Go-owned slice. The cost is one allocation and one `copy` per crossing, which is negligible relative to the JSON marshal/unmarshal pass that surrounds it.
 
 The `WriteToGuest` helper performs the inverse: it calls `cs_alloc` for `len(data)`, writes the bytes via `Memory.Write`, and returns the packed `(ptr, len)` pair. The host-to-guest direction is single-shot — there is no incremental writer — so the guest's allocator must be able to satisfy the largest single request the function will ever receive. For most functions this is the request envelope itself, which the manifest's KV / event size budget already bounds.
 
-The ABI deliberately uses i32 (not i64) for pointers and lengths. wazero supports 32-bit linear memory only (the wasm64 proposal has not stabilised), and an i32 pointer is the natural fit. The 4 GiB upper bound has never been hit in practice; the manifest-declared `memoryMb` cap fires long before.
+The ABI deliberately uses i32 (not i64) for pointers and lengths. wazero supports 32-bit linear memory only (the wasm64 proposal has not stabilised), and an i32 pointer is the natural fit. The 4 GiB upper bound has never been hit in practice; the version's `memory_mb` limit, at most 4096 MB, comes first.
 
 ## Host imports
 
@@ -94,13 +104,13 @@ The status codes are defined in `internal/runtime/wasm/abi.go`:
 
 `cs_log_write(level, msg_ptr, msg_len)` writes a single line to the activation's log buffer. The level encoding is numeric so the ABI stays language-neutral: `0` is info, `1` is warn, `2` is error, any other value is treated as info. The host prepends the level token (e.g. `[info]`) and persists the line into the activation record. The log buffer is bounded by `maxLogBytes`; once the cap is reached, further writes are silently truncated and `ExecutionOutput.Truncated` is set.
 
-The host does not interpret the message bytes — they are treated as opaque UTF-8 and recorded verbatim. Guests that want structured logging are expected to emit JSON themselves, the same way cs-js guests would call `cs.log.info(JSON.stringify({event:"hit",count:1}))`. The activation log line format matches the cs-js side exactly so downstream log consumers (the activation viewer, audit pipelines) need not branch on the runtime identifier.
+The host does not interpret the message bytes — they are treated as opaque UTF-8 and recorded verbatim, with one exception: before the activation is recorded, the invoker replaces every value of the version's secrets by `[redacted]` in the log lines and in the error. In a function process each line reaches the invoker as it is written, so the lines of a module that was ended at a limit are kept. Guests that want structured logging are expected to emit JSON themselves, the same way cs-js guests would call `cs.log.info(JSON.stringify({event:"hit",count:1}))`. The activation log line format matches the cs-js side exactly so downstream log consumers (the activation viewer, audit pipelines) need not branch on the runtime identifier.
 
 ### KV access
 
-`cs_kv_get(key_ptr, key_len)` reads the key from guest memory, consults the manifest's KV allowlist, and — on success — writes the JSON-encoded value back into a fresh guest allocation. The return is the packed `(ptr, len)` of that allocation, or `0` when the key is absent or the call was denied. The guest cannot distinguish "absent" from "denied" through the return value alone; the StatusErrCapDenied surface is reserved for set/del. This mirrors the cs-js semantics, where a denied read on `cs.kv.get` returns `undefined`.
+`cs_kv_get(key_ptr, key_len)` reads the key from guest memory, consults the manifest's KV allowlist, and — on success — writes the JSON-encoded value back into a fresh guest allocation. The return is the packed `(ptr, len)` of that allocation, or `0` when the key is absent or the call was denied. The guest cannot tell these apart through the return value; the StatusErrCapDenied surface is reserved for set/del. When the database cannot be read, the invocation ends with an error. In cs-js, a denied or failed `cs.kv.get` throws instead.
 
-`cs_kv_set(key_ptr, key_len, val_ptr, val_len, ttl_seconds)` stores `value` under `key` with an optional TTL. A TTL of `0` means "no expiry". The return is an `i32` status. The host validates the op against `manifest.capabilities.kv.ops` and the key against the prefix allowlist before forwarding to the [KVRocks](Storage-KVRocks) provider.
+`cs_kv_set(key_ptr, key_len, val_ptr, val_len, ttl_seconds)` stores `value` under `key` with an optional TTL. A TTL of `0` means "no expiry". The return is an `i32` status. The host validates the op against `manifest.capabilities.kv.ops` and the key against the prefix allowlist before it stores the value in [CefasDB](Enabled-Services-CefasDB). A value can have up to 3.5 MiB. There are no transactions: a get followed by a set is not atomic.
 
 `cs_kv_del(key_ptr, key_len)` removes `key` if it exists. The return is an `i32` status.
 
@@ -110,7 +120,7 @@ The TTL is in seconds, not milliseconds, to match the cs-js `ttlSeconds` field. 
 
 ### codeQ publish
 
-`cs_codeq_publish(topic_ptr, topic_len, payload_ptr, payload_len)` publishes a message to a [codeQ](codeQ-Protocol) topic. The host first checks the topic against `manifest.capabilities.codeq.publishTopics` (with `*` wildcard suffix supported), then tries to decode the payload bytes as JSON. If the bytes are valid JSON the decoded value is forwarded as-is; otherwise the bytes are forwarded as a string, which lets guests written without a native JSON encoder still publish a readable message. The return is an `i32` status.
+`cs_codeq_publish(topic_ptr, topic_len, payload_ptr, payload_len)` publishes a message to a [codeQ](Enabled-Services-codeQ) topic. The host first checks the topic against `manifest.capabilities.codeq.publishTopics` (with `*` wildcard suffix supported), then tries to decode the payload bytes as JSON. If the bytes are valid JSON the decoded value is forwarded as-is; otherwise the bytes are forwarded as a string, which lets guests written without a native JSON encoder still publish a readable message. The return is an `i32` status.
 
 ### HTTP fetch
 
@@ -127,7 +137,7 @@ The TTL is in seconds, not milliseconds, to match the cs-js `ttlSeconds` field. 
 }
 ```
 
-The host parses the URL, checks the hostname against `manifest.capabilities.http.allowHosts`, and refuses RFC1918 / loopback addresses unless the runner was configured with `allowPrivateIPCheck=false` for local-only testing. The effective timeout is `min(req.timeoutMs, manifest.capabilities.http.timeoutMs)`. The response envelope follows the cs-js shape verbatim:
+The host parses the URL, checks the hostname against `manifest.capabilities.http.allowHosts`, and refuses RFC1918 / loopback addresses unless the runner's `allowPrivateIPCheck` is turned off, which only Go code that builds a runner (tests) can do. The effective timeout is `min(req.timeoutMs, manifest.capabilities.http.timeoutMs)`. The response envelope follows the cs-js shape verbatim:
 
 ```json
 {
@@ -160,7 +170,7 @@ The contrast with imports outside `env` is intentional. Those failures are catas
 forbidden import: import "fd_write" from module "wasi_snapshot_preview1" is not allowed
 ```
 
-The activation log will also contain the wazero-formatted underlying error string for diagnostic purposes. See [Error Model](Error-Model) for the full taxonomy and how downstream HTTP responses map.
+The activation log will also contain the wazero-formatted underlying error string for diagnostic purposes. See [Error Codes](Reference-Error-Codes) for the full taxonomy and how downstream HTTP responses map.
 
 ### KV prefix matching
 
@@ -174,7 +184,7 @@ The codeQ topic check supports a single trailing `*` wildcard. A manifest that d
 
 The HTTP host check is a case-insensitive exact match against the hostname component of the request URL. A manifest that declares `["api.example.com"]` allows `https://api.example.com/foo` and `https://API.EXAMPLE.COM/foo`, but rejects `https://other.example.com/foo` and `https://example.com/foo`. Subdomain wildcards are not supported in v0.1; that decision is intentional because the cs-js runtime takes the same line and parity is more valuable than expressivity.
 
-The runner also refuses RFC1918 addresses (10/8, 172.16/12, 192.168/16, 127/8) and IPv6 loopback / unique-local prefixes by default. The check resolves the hostname via `net.LookupIP` and inspects every returned address. A guest that tries to fetch `http://10.0.0.5/secrets` is denied even if `10.0.0.5` literally appears in `allowHosts`; the prohibition is on the address class, not the string. Operators running the runner in an isolated test environment can disable this check via `disablePrivateIPCheck()` — that's exclusively for the local-runner code path and is not exposed to publishers.
+The runner also refuses RFC1918 addresses (10/8, 172.16/12, 192.168/16, 127/8) and IPv6 loopback / unique-local prefixes by default. The check resolves the hostname via `net.LookupIP` and inspects every returned address. A guest that tries to fetch `http://10.0.0.5/secrets` is denied even if `10.0.0.5` literally appears in `allowHosts`; the prohibition is on the address class, not the string. Go tests that build a runner can disable this check via `disablePrivateIPCheck()` or `SetAllowPrivateIPCheck(false)`; neither the CLI nor the server configuration exposes it, and `cs fn test` keeps the check on.
 
 ## Host-side lifecycle
 
@@ -204,15 +214,17 @@ flowchart TD
   R --> S[Return ExecutionOutput]
 ```
 
-Every transition between phases is fail-fast. A failure in phase B (bundle extract) returns immediately with `CS_VALIDATION_MANIFEST`; a failure in phase J (import validation) returns with `CS_RUNTIME_CAPABILITY_DENIED`; a failure in phase O (handler call) returns with either `CS_RUNTIME_EXCEPTION` or `CS_RUNTIME_TIMEOUT` depending on whether the deadline elapsed. The full error taxonomy is documented under [Error Model](Error-Model).
+Every transition between phases is fail-fast. A failure in phase B (bundle extract), a missing `module.wasm`, or a manifest that does not validate returns immediately with `CS_VALIDATION_MANIFEST_INVALID`; a failure in phase J (import validation) returns with `CS_RUNTIME_CAPABILITY_DENIED`; a module whose declared memory is above the limit fails in phase K with `CS_RUNTIME_MEMORY_LIMIT`; a failure in phase O (handler call) returns with `CS_RUNTIME_TIMEOUT` when the deadline elapsed, `CS_RUNTIME_MEMORY_LIMIT` when the module had been refused memory, and `CS_RUNTIME_EXCEPTION` otherwise. The full error taxonomy is documented under [Error Codes](Reference-Error-Codes).
 
-The wazero runtime constructed in phase G is local to the `Execute` call and is closed in a `defer` before the function returns. This is the central simplification of v0.1: there is no compiled-module cache, no shared runtime, no warm pool. Every activation pays the full cold-start cost. Future epics may introduce caching keyed by the bundle SHA, but the public Runner API does not change in that scenario.
+The wazero runtime constructed in phase G is local to the `Execute` call and is closed in a `defer` before the function returns. This is the central simplification of v0.1: there is no compiled-module cache, no shared runtime, no warm pool. The invoker caches the bytes of the bundle, by their SHA-256 digest, but the runner compiles them again for every activation. Future epics may introduce caching keyed by the bundle SHA, but the public Runner API does not change in that scenario.
+
+This holds also when the invocation runs in a function process that the invoker kept from an earlier invocation of the same version: the process is reused, the wazero runtime is not. Nothing in one activation's linear memory or globals is there for the next.
 
 ## Cold-start
 
 Every activation pays the cost of:
 
-1. Tar-extracting the bundle from KVRocks (`extractBundle`).
+1. Getting the bundle and extracting the tar (`extractBundle`). The invoker keeps the bundles it has read in a cache keyed by their SHA-256 digest (`cs_invoker_pool.cache.bundles_max`, `bytes_max`); a bundle that is not cached is read from CefasDB and checked against its digest. This step is the only one that later activations of the same version save.
 2. Parsing `manifest.json` (`apipkg.ParseManifest`).
 3. Constructing a wazero runtime (`wazero.NewRuntimeWithConfig`).
 4. Registering the `env` host module (`registerHostModule`).
@@ -223,15 +235,15 @@ Every activation pays the cost of:
 9. Staging the request payload and calling `handle`.
 10. Tearing the runtime down on return.
 
-Step 5 — compilation — is the dominant cost. wazero compiles the module ahead of execution; the compiler is single-threaded and proportional to module size. A small Rust handler (~50 KiB of wasm) compiles in single-digit milliseconds on modern hardware; a TinyGo build that drags in the full Go runtime (1–4 MiB) may compile in tens to hundreds of milliseconds. The instantiation step (7) is fast: it walks imports and allocates linear memory.
+Step 5 — compilation — is the dominant cost. wazero compiles the module ahead of execution; the compiler is single-threaded and proportional to module size. A small Rust handler (~50 KiB of wasm) compiles much faster than a TinyGo build that drags in the full Go runtime (1–4 MiB). The instantiation step (7) is cheap by comparison: it walks imports and allocates linear memory.
 
 In the current implementation the wazero runtime is constructed and torn down per activation. There is no shared compiled-module cache. This is a deliberate v0.1 simplification: it keeps `Execute` stateless and lets the invoker reuse a single Runner across activations without worrying about cache coherency under hot reload. A future patch may introduce a `wazero.CompilationCache` keyed by the bundle SHA so subsequent activations of the same version skip step 5; the public ABI does not change in that case.
 
 The compile-time vs run-time tradeoff matters for build pipelines:
 
 - Rust with `--release` and `strip` produces small modules (typically 30–200 KiB) with the lowest cold-start cost.
-- AssemblyScript produces small modules (10–100 KiB) but ships its own runtime; the cold-start cost is dominated by AssemblyScript's `__new` allocator setup, which is sub-millisecond.
-- TinyGo produces larger modules because it embeds the Go scheduler and GC; cold start is in the 10–100 ms range depending on the package surface. Prefer `tinygo build -no-debug -opt=z` for production.
+- AssemblyScript produces small modules (10–100 KiB) but ships its own runtime.
+- TinyGo produces larger modules because it embeds the Go scheduler and GC; the compilation cost grows with the package surface. Prefer `tinygo build -no-debug -opt=z` for production.
 
 ## Build pipeline
 
@@ -318,7 +330,7 @@ The manifest declares the runtime and the path to the compiled module. The schem
   "runtime": "cs-wasm",
   "runtimeVersion": "wasm32",
   "entry": "module.wasm",
-  "handler": "handle",
+  "handler": "default",
   "limits": { "timeoutMs": 3000, "memoryMb": 64, "maxConcurrency": 1 },
   "capabilities": {
     "kv":    { "prefixes": ["ctr:"], "ops": ["get","set"] },
@@ -332,8 +344,9 @@ Field notes:
 
 - `runtime` must be `cs-wasm`. The control plane dispatches on this field at publish time.
 - `runtimeVersion` is informational; `wasm32` for `wasm32-unknown-unknown` builds and `wasi-preview1` for the (currently unsupported) WASI target.
-- `entry` is the path inside the tar bundle. The runtime hard-codes the canonical name `module.wasm`; bundles using any other entry name are rejected.
-- `handler` is the name of the exported function the host calls. The current runtime calls a fixed export named `handle`, so this field is informational in v0.1.
+- `entry` should be `module.wasm`. The control plane only checks that the field is present and well formed; the runtime hard-codes the canonical name `module.wasm` and loads that file whatever `entry` says, so a bundle without it fails with `bundle missing module.wasm`. `cs fn create <name> --runtime cs-wasm` writes `module.wasm` as the entry.
+- `handler` must be `default`, as in every runtime; the control plane refuses any other value (`handler must be default`). The runtime always calls the export named `handle`.
+- `capabilities.kv`, `capabilities.codeq` and `capabilities.http` are all required, even when the module imports none of the matching host functions; give an empty list to grant nothing. `capabilities.http.timeoutMs` must be between 1 and 30000.
 - `imports` from the cs-js manifest is ignored for cs-wasm. WebAssembly modules ship their dependencies inline at compile time.
 
 ## Worked example: Rust handler with KV access
@@ -420,23 +433,34 @@ pub extern "C" fn handle(_req_ptr: *const u8, _req_len: i32) -> i64 {
   "schema": "cs.function.script.v1",
   "runtime": "cs-wasm",
   "entry": "module.wasm",
-  "handler": "handle",
+  "handler": "default",
   "limits": { "timeoutMs": 3000, "memoryMb": 32, "maxConcurrency": 1 },
   "capabilities": {
-    "kv": { "prefixes": ["ctr:"], "ops": ["get"] }
+    "kv":    { "prefixes": ["ctr:"], "ops": ["get"] },
+    "codeq": { "publishTopics": [] },
+    "http":  { "allowHosts": [], "timeoutMs": 1500 }
   }
 }
 ```
 
-Build and bundle:
+Build the module next to the manifest:
 
 ```sh
 cargo build --target wasm32-unknown-unknown --release
 cp target/wasm32-unknown-unknown/release/counter_reader.wasm module.wasm
-tar -cf bundle.tar manifest.json module.wasm
 ```
 
-Publish through `cs publish`, then invoke. The activation log will contain `[info] reading counter` and the response body will be `hits=<value>`. See [CLI](CLI) for the publish/invoke commands.
+The `cs` CLI handles cs-wasm functions as it does the other runtimes, and builds the bundle itself from `manifest.json` and `module.wasm`; nothing else in the directory goes into it:
+
+```sh
+cs fn test --path .
+cs fn create counter-reader --runtime cs-wasm
+cs fn draft upload counter-reader --path .
+cs fn publish counter-reader --draft <draft_id> --alias prod --invoke-http-roles cs:function:invoke:http
+cs fn invoke counter-reader@prod
+```
+
+`cs fn test` runs the module through the same `wasm.Runner` the invoker uses, under the deadline of the manifest's `limits.timeoutMs` (3 seconds without one), as tenant `local` and namespace `local`. Its `cs_kv_*` calls go to an in-memory store that lasts as long as the command, so `cs_kv_get` returns `0` here and the body is `hits=0`; its `cs_codeq_publish` calls send nothing. After the publish, the activation log of an invocation will contain `[info] reading counter` and the response body will be `hits=<value>`.
 
 ### AssemblyScript variant
 
@@ -489,7 +513,7 @@ Build with `npx asc assembly/index.ts -o module.wasm --optimize --runtime stub`.
 
 ```mermaid
 sequenceDiagram
-  participant I as cs-invoker-pool
+  participant I as invoker
   participant W as wazero runtime
   participant G as guest module
   participant H as host bridge
@@ -514,8 +538,8 @@ sequenceDiagram
 
 - **No WASI.** The runtime does not register `wasi_snapshot_preview1` or `wasi_unstable`. Guests built with `--target wasi` will not instantiate. Stdout, stderr, the filesystem, sockets, and process control are all unavailable; the only side-effect channel is the cs.* host module.
 - **No threads or shared memory.** The `threads` and `shared-memory` proposals are not enabled. `memory.atomic.*` instructions trap. Each activation runs on a single OS thread.
-- **No SIMD.** The wazero runtime does not enable the SIMD proposal in v0.1. SIMD-targeted modules will trap on the first vector instruction. This will change when the proposal stabilises in wazero's default feature set.
-- **No async at the guest level.** The guest is synchronous from its own perspective: it calls `cs_http_fetch`, the host blocks until the underlying `http.Client.Do` returns, and then the host returns to the guest. Concurrency at the host level (multiple parallel activations across the invoker pool) is opaque to any single guest.
+- **WebAssembly 2.0 features only.** The runner uses wazero's default feature set (`api.CoreFeaturesV2`): bulk memory, multi-value, reference types, sign extension, non-trapping float-to-int conversion and 128-bit SIMD are available. Proposals outside it, such as threads, are not, and a module that uses them fails to compile.
+- **No async at the guest level.** The guest is synchronous from its own perspective: it calls `cs_http_fetch`, the host blocks until the underlying `http.Client.Do` returns, and then the host returns to the guest. Concurrency at the host level (multiple parallel activations, each in a function process of its own or inside the invoker) is opaque to any single guest.
 - **No streaming responses.** The response is a single contiguous byte slice. There is no per-byte channel between the guest and the gateway.
 - **No imports outside `env`.** Tables, memories, globals, and functions imported from any other module — including `wasi_snapshot_preview1` — fail the validate step.
 - **`runtimeVersion: wasi-preview1` is reserved.** The string is accepted in the manifest for forward compatibility but the runtime currently rejects WASI imports. WASI Preview 2 (component model, `wasi-sockets`) will land as `cs-wasm@2` without breaking the v1 manifest contract.
@@ -532,13 +556,15 @@ A short field guide for the most common failure modes.
 
 **"guest does not export memory"** — WebAssembly modules export linear memory by default; this error usually means the linker stripped the `memory` export. Pass `-Wl,--export=memory` to `wasm-ld` (Clang) or `--exportRuntime` to `asc` (AssemblyScript).
 
-**"compile: ..."** — wazero rejected the bytes during `CompileModule`. The full wazero error follows the prefix and typically points to an invalid section or an unsupported feature (SIMD, threads). Recompile with the feature disabled.
+**"the function used more memory than its limit of N MB"** — The module asked to grow its linear memory beyond the version's `memory_mb`, was refused, and failed afterwards; or it declares more initial memory than the limit (error type `MemoryLimitExceeded`). Fix: publish a version with a larger `limits.memoryMb`, lower the initial memory of the module at link time, or make the allocator handle a failed `memory.grow`.
 
-**Cold-start budget regression** — A module that used to compile in 5 ms now takes 200 ms. The usual cause is a switch from `--release` to `--debug` or `-opt=z` to `-opt=0`. Re-enable release-mode optimisations and verify with `wc -c module.wasm`; a sudden 10x size increase confirms the suspicion.
+**"compile: ..."** — wazero rejected the bytes during `CompileModule`. The full wazero error follows the prefix and typically points to an invalid section or a feature outside WebAssembly 2.0 (threads, for example). Recompile with the feature disabled.
+
+**Cold-start budget regression** — A module takes much longer to compile than it used to. The usual cause is a switch from `--release` to `--debug` or `-opt=z` to `-opt=0`. Re-enable release-mode optimisations and verify with `wc -c module.wasm`; a sudden 10x size increase confirms the suspicion.
 
 **KV writes silently disappear** — The guest receives `StatusOK` but the value is gone on the next invocation. Two common causes: `ttl_seconds` was set to a small positive value (the entry expired between calls), or the guest is writing to a key whose prefix is not declared in the manifest. Inspect the activation log for `kv prefix not allowed`; a denied `set` returns `StatusErrCapDenied`, not `StatusOK`.
 
-**HTTP fetch returns 0 for an allowlisted host** — The hostname resolves to an RFC1918 address. This is the private-IP guard at work. For local-runner testing, the CLI exposes a flag to disable the check; in production, route the request through a proxy on a public address.
+**HTTP fetch returns 0 for an allowlisted host** — The hostname resolves to an RFC1918 address. This is the private-IP guard at work, under `cs fn test` as in the cluster; the CLI has no flag to disable it. Route the request through a proxy on a public address.
 
 **Response decoded as a 200 with raw body** — The guest returned bytes that did not match the `FunctionResponse` envelope shape. This is the documented fallback: any non-JSON bytes (or JSON with `statusCode=0`) are wrapped as `200 OK` with the bytes as `body`. To return a specific status, emit a full envelope: `{"statusCode":418,"headers":{},"body":"teapot"}`.
 
@@ -546,6 +572,6 @@ A short field guide for the most common failure modes.
 
 The runtime parity harness defined under `internal/runtime/parity/` exercises the same fixture against every registered runtime — cs-js, cs-python, cs-wasm. Fixtures live at `test/parity/fixtures/`; each fixture declares per-runtime guest code under its `files` map. The harness loads each fixture, builds the canonical tar bundle for every runtime that supplies code, runs the bundle through the runtime's Runner, and asserts the recorded golden shape (status, resolved error code, response, log substrings, response headers). The comparison rules normalise runtime-specific noise — timing jitter, header casing, log slice prefixes — so a fixture that asserts `statusCode + body` does not have to enumerate the entire headers map. See [Development Tools Parity Harness](Development-Tools-Parity-Harness) for the full matrix.
 
-A fixture that does not declare a `cs-wasm` entry under `files` is silently skipped for the wasm runtime, which lets the cs-js corpus continue to land before a wasm equivalent exists. When both entries are present, the harness compares the two outputs against the same `expected` shape — that is the parity invariant from `docs/02-requirements.md`: for the same input, every adapter must produce the same response shape, the same typed error code, and the same observable side effects.
+A fixture that does not declare a `cs-wasm` entry under `files` is silently skipped for the wasm runtime, which lets the cs-js corpus continue to land before a wasm equivalent exists. When both entries are present, the harness compares the two outputs against the same `expected` shape — that is the parity invariant of the [Parity Harness](Development-Tools-Parity-Harness): for the same input, every adapter must produce the same response shape, the same typed error code, and the same observable side effects.
 
 The fixtures currently shipped under `test/parity/fixtures/` cover capability denial, KV round-trip, log emission, simple echo, and timeout. As wasm guest code lands under each fixture's `cs-wasm` map, the harness will start asserting that a Rust or AssemblyScript build of the same scenario produces byte-identical output to the cs-js handler. The expected response shapes are kept in the fixture itself, not in per-runtime golden files, so adding a new runtime to the matrix does not require duplicating expectations.

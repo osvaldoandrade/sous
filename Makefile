@@ -3,7 +3,7 @@ SHELL := /bin/bash
 GO ?= go
 BIN_DIR := bin
 
-CMDS := cs-control cs-http-gateway cs-invoker-pool cs-scheduler cs-cadence-poller cs-cli
+CMDS := cs-server cs-cli
 
 .PHONY: test lint build clean integration test-contract slo-validate dashboards-validate test-parity
 
@@ -15,11 +15,7 @@ lint:
 
 build:
 	mkdir -p $(BIN_DIR)
-	$(GO) build -o $(BIN_DIR)/cs-control ./cmd/cs-control
-	$(GO) build -o $(BIN_DIR)/cs-http-gateway ./cmd/cs-http-gateway
-	$(GO) build -o $(BIN_DIR)/cs-invoker-pool ./cmd/cs-invoker-pool
-	$(GO) build -o $(BIN_DIR)/cs-scheduler ./cmd/cs-scheduler
-	$(GO) build -o $(BIN_DIR)/cs-cadence-poller ./cmd/cs-cadence-poller
+	$(GO) build -o $(BIN_DIR)/cs-server ./cmd/cs-server
 	$(GO) build -o $(BIN_DIR)/cs ./cmd/cs-cli
 
 integration:
@@ -30,7 +26,7 @@ integration:
 # subset of `make test` but is exposed as its own target so CI can
 # surface contract regressions independently of unit failures.
 test-contract:
-	$(GO) test -run TestLifecycle -count=1 ./cmd/cs-control/...
+	$(GO) test -run TestLifecycle -count=1 ./internal/roles/control/...
 
 clean:
 	rm -rf $(BIN_DIR)
@@ -70,6 +66,105 @@ dashboards-validate:
 # every runtime registered with runtime.DefaultRegistry. Today that's
 # only cs-js; cs-python and cs-wasm auto-join the matrix once their
 # init() registrations land and the fixtures grow per-runtime "files"
-# entries. See docs/17-testing.md "Runtime parity harness".
+# entries. See wiki/Development-Tools-Parity-Harness.md.
 test-parity:
 	$(GO) test ./internal/runtime/parity/...
+
+# proto regenerates the CefasDB client from the part of its gRPC API that Sous
+# uses. It needs protoc; the Go plugins are the versions pinned here.
+.PHONY: proto
+PROTO_DIR := internal/plugins/persistence/cefasdb/cefaspb
+proto:
+	GOBIN=$(CURDIR)/$(BIN_DIR)/proto $(GO) install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.12
+	GOBIN=$(CURDIR)/$(BIN_DIR)/proto $(GO) install google.golang.org/grpc/cmd/protoc-gen-go-grpc@v1.6.2
+	PATH="$(CURDIR)/$(BIN_DIR)/proto:$$PATH" protoc -I $(PROTO_DIR) --go_out=$(PROTO_DIR) --go_opt=paths=source_relative \
+		--go-grpc_out=$(PROTO_DIR) --go-grpc_opt=paths=source_relative cefas.proto
+
+# The real services Sous runs with (Tikti, CefasDB and codeQ), built from the
+# releases pinned in hack/stack/versions.env and run as local processes. See
+# hack/stack/stack.sh.
+.PHONY: stack-up stack-down stack-reset stack-token stack-config test-stack test-stack-long bench-sync
+stack-up:
+	hack/stack/stack.sh up
+
+stack-down:
+	hack/stack/stack.sh down
+
+# Stops the stack and deletes what its services stored.
+stack-reset:
+	hack/stack/stack.sh reset
+
+stack-token:
+	@hack/stack/stack.sh token
+
+# A configuration for the Sous services that uses the running stack.
+stack-config:
+	@hack/stack/stack.sh config
+
+# Tests against the running stack. They fail, rather than skip, when the
+# stack is not up: a stack test that did not run proves nothing.
+test-stack:
+	env $$(hack/stack/stack.sh env | xargs) go test -tags stack -count=1 ./test/stack/... ./internal/plugins/messaging/codeq/ ./internal/plugins/persistence/cefasdb/
+
+# The two acceptance tests that take minutes: a function that runs for 400 s
+# and a schedule that ticks every minute for ten, with a restart in between.
+test-stack-long:
+	env $$(hack/stack/stack.sh env | xargs) SOUS_STACK_LONG=1 go test -tags stack -count=1 -timeout 30m -v \
+		-run 'TestALongFunctionRunsOnce|TestAScheduleTicksAcrossARestart' ./test/stack/
+
+# Measures the latency of a synchronous invocation through the gateway on the
+# running stack and prints p50, p95 and p99. SOUS_BENCH_MAX_P95_MS makes it
+# fail above a limit.
+bench-sync:
+	@env $$(hack/stack/stack.sh env | xargs) SOUS_STACK_BENCH=1 go test -tags stack -count=1 -v -run TestBenchSyncInvocation ./test/stack/ \
+		| grep -E 'bench:|^(ok|FAIL|---)'
+
+# The same measurement, written to test/stack/results/sync.json. The site's
+# numbers come from that file, and a test keeps the two equal.
+.PHONY: bench-sync-record
+bench-sync-record:
+	@set -o pipefail; env $$(hack/stack/stack.sh env | xargs) SOUS_STACK_BENCH=1 SOUS_BENCH_RESULT=$(CURDIR)/test/stack/results/sync.json \
+		go test -tags stack -count=1 -v -run TestBenchSyncInvocation ./test/stack/ | grep -E 'bench:|^(ok|FAIL|---)'
+	$(GO) test -count=1 ./internal/doccheck -run TestTheSiteShowsTheRecordedBenchmark -update-site
+
+# The same services and Sous itself as containers. See deploy/compose/compose.yaml.
+COMPOSE := docker compose --env-file hack/stack/versions.env -f deploy/compose/compose.yaml
+
+.PHONY: compose-up compose-down compose-reset compose-credential compose-login test-compose
+compose-up:
+	$(COMPOSE) up --build --detach --wait
+
+compose-down:
+	$(COMPOSE) down
+
+# Stops the containers and deletes their volumes: identities, keys, queues
+# and the database.
+compose-reset:
+	$(COMPOSE) down --volumes
+
+# Prints the API key of the development tenant.
+compose-credential:
+	@$(COMPOSE) run --rm --no-deps -T setup credential
+
+# Logs the CLI in as the development tenant. The key goes from the container
+# to the CLI without touching a file.
+compose-login:
+	$(GO) build -o $(BIN_DIR)/cs ./cmd/cs-cli
+	@set -o pipefail; $(COMPOSE) run --rm --no-deps -T setup credential | \
+		$(BIN_DIR)/cs auth login --api-url "http://127.0.0.1:$${SOUS_CONTROL_PORT:-8080}"
+
+# Uses the running Compose stack as a user would: login, publish, invoke.
+test-compose:
+	deploy/compose/smoke.sh
+
+# From a clone to a function answering: starts the Compose stack, logs bin/cs
+# in and publishes and invokes examples/hello. See CONTRIBUTING.md.
+.PHONY: quickstart
+quickstart:
+	hack/quickstart.sh
+
+# Builds the files of a release into dist/ (binaries, SBOMs, checksums) as
+# the release workflow does for a tag: make release-build VERSION=v1.2.3
+.PHONY: release-build
+release-build:
+	hack/release/build.sh $(or $(VERSION),v0.0.0-local)

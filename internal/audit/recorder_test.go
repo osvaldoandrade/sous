@@ -8,25 +8,28 @@ import (
 	"time"
 )
 
-// fakeIndex implements IndexStore with an in-memory map.
+// fakeIndex implements HistoryStore in memory.
 type fakeIndex struct {
-	mu sync.Mutex
-	m  map[string]string
+	mu     sync.Mutex
+	events map[string][][]byte
 }
 
-func newFakeIndex() *fakeIndex { return &fakeIndex{m: map[string]string{}} }
+func newFakeIndex() *fakeIndex { return &fakeIndex{events: map[string][][]byte{}} }
 
-func (f *fakeIndex) KVGet(_ context.Context, key string) (string, error) {
+func (f *fakeIndex) AppendAuditEvent(_ context.Context, tenant, eventID string, at time.Time, event []byte, ttl time.Duration) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.m[key], nil
-}
-
-func (f *fakeIndex) KVSet(_ context.Context, key, value string, _ time.Duration) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.m[key] = value
+	if eventID == "" || at.IsZero() || ttl <= 0 {
+		return errors.New("an event needs an ID, a time and a lifetime")
+	}
+	f.events[tenant] = append([][]byte{event}, f.events[tenant]...)
 	return nil
+}
+
+func (f *fakeIndex) ListAuditEvents(_ context.Context, tenant string, limit int) ([][]byte, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.events[tenant][:min(limit, len(f.events[tenant]))], nil
 }
 
 type fakeLogger struct {
@@ -118,8 +121,8 @@ func TestRecorderHistoryFiltering(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadHistory: %v", err)
 	}
-	if len(all) != 3 {
-		t.Fatalf("all len=%d", len(all))
+	if len(all) != 3 || all[0].Timestamp.UnixMilli() != 1000 || all[1].Timestamp.UnixMilli() != 2000 || all[2].Timestamp.UnixMilli() != 3000 {
+		t.Fatalf("all = %+v, want three events, oldest first", all)
 	}
 
 	since, err := rec.ReadHistory(ctx, "t1", 1500, "", "", 100)

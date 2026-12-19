@@ -1,6 +1,12 @@
+// @ts-check
+/// <reference path="./cs.d.ts" />
 // codeQ consumer handler. The control plane forwards each subscribed message
 // as `event`; idempotency is enforced via cs.kv under the `idem:` prefix so
 // at-least-once delivery becomes effectively-once.
+/**
+ * @param {any} event
+ * @param {CsContext} ctx
+ */
 export default async function handle(event, ctx) {
   const id = (event && event.id) || ctx.activation_id
   const key = "idem:" + id

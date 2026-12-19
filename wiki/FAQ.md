@@ -16,17 +16,18 @@ current build, the answer says so in prose. Roadmap context is tracked in
 Sous is a function-execution platform for agent-built automation. It
 accepts small pieces of code as UTF-8 text, stores them addressed by
 content hash, and runs them under guarded language runtimes when an HTTP
-request, a scheduled tick, or a Cadence activity task arrives. The
-control plane is `cs-control`; the execution plane is `cs-invoker-pool`;
-the data plane is `cs-http-gateway` for synchronous HTTP, `cs-scheduler`
-for time-based triggers, and `cs-cadence-poller` for Cadence-driven
-invocations. A single CLI, `cs`, drives all of these surfaces locally
-and remotely.
+request, a scheduled tick, a message on a topic, or a Cadence activity
+task arrives. The server is one binary, `cs-server`, and a process does
+the roles it is started with: `control` is the control plane API,
+`gateway` is the HTTP gateway for web requests, `invoker` runs the
+functions and takes the queued work from codeQ, and `cadence` polls
+Cadence. By default one process has the first three. A single CLI, `cs`,
+drives all of these surfaces locally and remotely.
 
 The shape of the platform is borrowed from Apache OpenWhisk: control-plane
 resources for packages, functions, versions, aliases, and triggers; a
-topic-based data plane that decouples request producers from invokers;
-and an explicit capability model that defines what user code may do once
+data plane in which invokers run the code and a queue carries the work
+that nobody waits for; and an explicit capability model that defines what user code may do once
 it is running. The opinionated additions on top of that shape are
 runtime parity (a single test harness governs all three runtimes),
 text-first packaging (no build step, no container image), and an
@@ -38,21 +39,23 @@ Sous is intended to be authored by agents as well as humans. The CLI,
 REST API, and SDKs are designed to be self-describing enough for a model
 to generate a function, run it locally, publish it, and reason about its
 trigger surface without out-of-band knowledge. The platform's
-contract-first stance — capability declarations, signed bundles, ledger
-trails — is what makes that delegation safe.
+contract-first stance — capability declarations, bundle signatures where
+the installation requires them, an audit event for every change — is what
+makes that delegation safe.
 
 ## How does Sous compare to OpenWhisk and AWS Lambda?
 
 Sous shares OpenWhisk's vocabulary and most of its mechanical decisions.
-Both treat a function as a versioned artifact with a manifest, both route
-invocations through a topic that connects gateways to a pool of invokers,
-and both expose the resulting activations as queryable records. The main
+Both treat a function as a versioned artifact with a manifest, and both
+expose the resulting activations as queryable records. Sous queues only
+the work that nobody waits for: an invocation whose caller waits goes
+straight to an invoker, without a topic in between. The other
 practical differences are that Sous packages are text-only — there is no
 Docker-based action runtime — and that Sous's capability model is more
 granular: a function declares the specific side-effects it intends to
-perform (KV reads, KV writes, codeQ publish, HTTP fetch with an
-allowlisted hostname, ledgerDB append), and the runtime refuses any
-operation outside that declaration.
+perform (KV operations under declared key prefixes, codeQ publish to
+declared topics, HTTP fetch to allowlisted hostnames), and the runtime
+refuses any operation outside that declaration.
 
 The comparison with AWS Lambda is more about deployment model than
 runtime. Lambda functions are bundled into zip files or container images,
@@ -65,25 +68,34 @@ activation history as a first-class resource rather than as a side-effect
 of CloudWatch logs.
 
 The biggest behavioral overlap with Lambda is the activation contract:
-input and output are JSON, handlers are async, cold starts are bounded by
-the runtime's warm-pool policy, and timeouts are enforced from outside
-the function. Where Lambda offers provisioned concurrency, Sous offers
-warm-pool sizing in `cs-invoker-pool` configuration; the operator-facing
-knobs are documented under
+input and output are JSON, handlers are async, and timeouts are enforced
+from outside the function. Sous has no counterpart to provisioned
+concurrency and no pool of warm runtimes: the invoker keeps the bundles
+it has read in a cache (`cs_invoker_pool.cache`) and starts the runtime
+for every activation. It keeps a few function processes ready, and
+keeps the process of a function for its next invocation, but nothing of
+an earlier invocation is left in the runtime. The operator-facing knobs
+are documented under
 [Operators: Capacity and Limits](Operators-Capacity-and-Limits).
 
 ## Which runtimes are supported?
 
 Three runtimes are supported in the main build. `cs-js` is a JavaScript
-runtime built on `goja`, which executes ES2015+ code inside the invoker
-process without spawning a separate interpreter. It is the default
-runtime and the reference implementation for the capability contract.
-`cs-python` is a subprocess-based Python runtime: the invoker spawns a
-Python interpreter, hands it the bundle and the request, and reads back
-a JSON response over a controlled IPC channel. `cs-wasm` is a
-WebAssembly runtime built on `wazero`; it accepts modules compiled from
-any language that targets WASI and offers the strongest isolation of the
-three.
+runtime built on `goja`, which executes ES2015+ code in Go, without a
+separate interpreter: by default in a process of its own for the
+function, which the invoker starts from `cs-server` itself, or inside
+the invoker when `cs_invoker_pool.isolation.mode` is `none`. It is the
+default runtime and the reference implementation for the capability
+contract. `cs-python` runs the host's CPython: the function's process
+(or the invoker) starts a separate `python3` interpreter process, hands
+it the bundle and the request, and reads back a JSON response over a
+pipe. The interpreter runs with resource limits and an audit hook that
+refuses some operations, but it is not a sandbox and does not isolate
+tenants from each other. `cs-wasm` is a WebAssembly runtime built on
+`wazero`. WASI is not registered: a module may import only the host
+functions Sous provides, so modules built for a WASI target fail to
+load, while modules built for `wasm32-unknown-unknown` (Rust, TinyGo
+with `-target wasm`, AssemblyScript and others) run.
 
 All three runtimes implement the same handler contract — a single async
 function that takes a request object and returns a response object — and
@@ -106,54 +118,52 @@ harness — is documented under
 
 ## Does Sous support child workflows or signals?
 
-Cadence integration in the MVP is intentionally scoped to activity
-execution and decision-task scheduling. `cs-cadence-poller` polls a
-Cadence service for activity tasks, hands each task off to
-`cs-invoker-pool` as a normal `InvocationRequest`, and reports the
-result back. A decision-task path also exists for workflows that
-orchestrate activities; the MVP shipped under E8.01 implements scheduling
-of activities from a workflow function, with the workflow's deterministic
-replay validated by the determinism linter described in
-[Development Tools: Determinism Linter](Development-Tools-Determinism-Linter).
+No. What works today is activity execution. The Cadence poller (the
+`cadence` role of `cs-server`) polls a Cadence service for activity
+tasks, hands each task straight to an invoker as a normal
+`InvocationRequest`, waits for the outcome, and reports it back. The
+workflow itself is written with a Cadence client library and runs in a
+Cadence worker of its own; it calls Sous functions as activities.
 
-What is not in the MVP is the rest of Cadence's surface area. Child
-workflow invocation, external signals, queries, continue-as-new, and
-cancellation propagation are deferred. A workflow that needs any of
-those primitives can still be modeled as an activity-only sequence
-today; the missing primitives are tracked under the E8 epic in
-[Reference Roadmap](Reference-Roadmap).
+The poller also contains a decision-task path for workflows written as
+Sous functions (E8.01), and the control plane runs the determinism
+linter described in
+[Development Tools: Determinism Linter](Development-Tools-Determinism-Linter)
+when a manifest declares a workflow. But a worker binding of kind
+`workflow` cannot be created: the API and `cs cadence worker create` do
+not set a binding's kind, so every binding polls activity tasks. Until
+that changes, a Cadence workflow cannot be run as a Sous function.
 
-The reason for this scope is the same as the reason Sous holds the line
-on capability declarations: every new workflow primitive widens the
-contract that an agent has to reason about, and a narrower MVP gives the
-parity harness and the determinism linter a smaller surface to cover.
-The integration is designed so that adding signals or child workflows is
-additive on the existing decision-task path rather than a redesign.
+Child workflow invocation, external signals, queries, continue-as-new,
+and cancellation propagation are not implemented on either path; they
+are tracked under the E8 epic in [Reference Roadmap](Reference-Roadmap).
+[Building a Workflow](Tutorial-Building-a-Workflow) shows what can be
+built today.
 
 ## How is the supply chain hardened?
 
-Every published version is a signed bundle. The control plane requires
-that the upload include an `ed25519` signature over the canonical bundle
-bytes, produced by a key registered to the tenant, and a CycloneDX SBOM
-that enumerates every file and dependency in the bundle. The signature
-is validated before the version is admitted; an unsigned upload, a
-signature produced by a key the tenant has not registered, or a bundle
-whose hash does not match the SBOM is rejected and the rejection is
-appended to ledgerDB.
+Every published version is a content-addressed bundle: the control plane
+stores it under its SHA-256 and generates a CycloneDX SBOM that lists
+its files. A publish may carry an `ed25519` signature over the canonical
+bundle payload, made with the tenant's active signing key, in the
+`X-CS-Signature` header. Whether it must depends on the installation:
+with `plugins.signing.required: true` an unsigned publish is refused
+with `CS_SIGNATURE_MISSING`; with the default, `false`, it is accepted
+and only a signature that is given is checked. A signature that does not
+verify against the tenant's active key is refused with
+`CS_SIGNATURE_INVALID` either way.
 
-At invocation time, the invoker re-validates the bundle hash against the
-signed manifest before loading the runtime. This catches storage
-corruption and tampering between publish and execute. The capability
-model layers on top: even if a signed bundle is loaded, the runtime
-refuses to execute any capability the manifest did not declare. The two
-checks compose into a defense-in-depth posture in which neither the
-identity of the signer nor the integrity of the bytes nor the
-authorization of the operation can be skipped.
+At invocation time, the invoker checks the bytes it loads against the
+version's SHA-256, and re-verifies the signature of a signed version
+against the tenant's active key when it loads the bundle. This catches
+storage corruption and tampering between publish and execute. The
+capability model layers on top: even if a signed bundle is loaded, the
+runtime refuses to execute any capability the manifest did not declare.
 
 The implementation lives under E5 (Packaging, dependencies and supply
-chain) on the roadmap. The signing primitives shipped under E5.02 use a
-tenant-scoped keyring; the SBOM enforcement and dependency manifest
-validation are in the same epic. Operators who need a deeper walkthrough
+chain) on the roadmap. The signing keys of E5.02 are kept per tenant,
+one active key at a time; the SBOM of E5.03 is generated at publish and
+read back with `GET .../versions/{version}/sbom`. Operators who need a deeper walkthrough
 of the threat model and the verification path should read
 [Operators: Security](Operators-Security) and
 [Managing Functions: Signing and SBOM](Managing-Functions-Signing-and-SBOM).
@@ -190,39 +200,38 @@ Yes. The integration points are pluggable drivers, configured under the
 defaults are documented in `config.example.yaml` and in
 [Operators: Configuration Reference](Operators-Configuration-Reference):
 `plugins.authn.driver` defaults to `tikti`,
-`plugins.persistence.driver` defaults to `kvrocks`, and
-`plugins.messaging.driver` defaults to `codeq` (the project's
-Kafka-compatible bus). Each driver implements a small interface;
+`plugins.persistence.driver` defaults to `cefasdb`, and
+`plugins.messaging.driver` defaults to `codeq` (the project's task
+queue). Each driver implements a small interface;
 alternative implementations can be wired in by registering a new driver
 name and pointing the config at it.
 
-The same pattern extends to secrets and the audit ledger. Secrets are
+The same pattern extends to secrets and the audit trail. Secrets are
 read through a driver that today targets a Vault-style backend, described
-in [Enabled Services: Vault Secrets](Enabled-Services-Vault-Secrets). The
-audit ledger is fronted by a driver that today targets ledgerDB,
-described in
-[Enabled Services: ledgerDB Audit](Enabled-Services-ledgerDB-Audit).
-Either can be replaced by an implementation that matches its interface,
-and the choice is reflected in the manifest capabilities that user
-functions are allowed to use.
+in [Enabled Services: Vault Secrets](Enabled-Services-Vault-Secrets).
+Audit events go to a sink chosen with `plugins.audit.sink`: standard
+output (the default), a codeQ topic, or an HMAC-signed webhook, as
+[Enabled Services: ledgerDB Audit](Enabled-Services-ledgerDB-Audit)
+describes; CefasDB keeps each tenant's recent events for
+`GET /v1/tenants/{tenant}/audit`. Either can be replaced by an
+implementation that matches its interface.
 
 Pluggability is a deliberate choice for self-hosting. Sous does not bake
 in a single vendor's identity or storage; what it does bake in is the
 contract — what an authn driver must answer, what a persistence driver
 must guarantee for idempotency, what a messaging driver must promise
-about ordering — so that a swap is a mechanical exercise rather than a
+about delivery — so that a swap is a mechanical exercise rather than a
 semantic one. The contract documents are listed under
 [Contributors: Resources](Contributors-Resources).
 
 ## Is there a managed offering?
 
 No. Sous is self-hosted. The repository ships everything required to run
-the platform — Helm charts under `deploy/` for Kubernetes, a
-`docker-compose.yml` for local and small-footprint installations, and
-the CLI for both local development and remote operation. Operators are
-responsible for provisioning KVRocks, a codeQ-compatible bus, a Cadence
-service (if Cadence workflows are in scope), and the identity provider
-behind Tikti.
+the platform — a Helm chart under `deploy/` for Kubernetes, a local stack
+of Tikti, CefasDB and codeQ (`make stack-up`), and the CLI for both
+local development and remote operation. Operators are responsible for
+provisioning CefasDB, codeQ, Tikti, and a Cadence service if Cadence
+workflows are in scope.
 
 The absence of a managed offering is intentional. The platform is
 positioned for organizations that want their function-execution layer
@@ -230,8 +239,8 @@ under their own control plane, frequently because the functions interact
 with internal systems that should not be exposed to a SaaS provider. The
 deployment guides under
 [Operators: Deployment Kubernetes](Operators-Deployment-Kubernetes) and
-[Operators: Deployment Docker Compose](Operators-Deployment-Docker-Compose)
-cover the supported topologies, and
+[Operators: Local Stack](Operators-Deployment-Docker-Compose)
+cover production and local development, and
 [Operators: Capacity and Limits](Operators-Capacity-and-Limits)
 documents the sizing knobs.
 
@@ -243,66 +252,88 @@ to a commercial layer if and when one exists.
 
 ## How are activations retried?
 
-Retry behavior depends on the trigger family. HTTP invocations through
-`cs-http-gateway` are not retried by the platform for synchronous calls
-— a 5xx response is returned to the caller, who is expected to retry.
-Asynchronous HTTP invocations land on the `cs.invoke` topic and inherit
-the same retry policy as scheduled and Cadence-driven invocations: on a
-transient failure, the invoker republishes the request with an
-incremented attempt counter, up to the limit set in the function
-manifest. Once the limit is exhausted, the message is moved to a
-dead-letter topic under the `cs.dlq.*` namespace and an activation
-record is written with a terminal failure status.
+Retry behavior depends on whether somebody waits for the answer. A
+caller that waits is never retried by Sous. An HTTP request through the
+gateway and a synchronous API call get the outcome of the function, or a
+refusal such as `429` when the invoker is at a limit, and the caller
+decides whether to repeat the request. A Cadence activity is retried by
+Cadence, by the retry policy of the activity; the Cadence poller is a
+translator, not a retry engine, for that path.
 
-Scheduled invocations from `cs-scheduler` use the same retry path. The
-scheduler emits the request, the invoker consumes it, and the retry
-counter is carried in the message envelope so that retries are visible
-across the entire data plane. Cadence-driven activities use Cadence's
-own retry semantics: the activity task remains owned by the Cadence
-service, which decides when to re-dispatch it based on the activity's
-retry policy. `cs-cadence-poller` is a translator, not a retry engine,
-for that path.
+Work that nobody waits for (an API call in async mode, a tick of a
+schedule, a message of a subscription) follows the retry policy of the
+invoker (`cs_invoker_pool.retry`), which by default allows one attempt
+and therefore does not retry. With more attempts, a failure that the
+policy lists returns the message to codeQ for the wait the policy sets,
+and the next delivery runs the function again. Each attempt is an
+activation of its own, listed under the first. When no attempt is left,
+the message is answered on codeQ as failed and a dead-letter envelope
+goes to the topic `cs.dlq.invoke`.
+[Retries and dead letters](Managing-Functions-Retries) describes the
+mechanism in full.
 
-Idempotency is the user function's responsibility. The platform provides
-a stable activation ID per attempt and a request ID that is constant
-across attempts so that downstream systems can deduplicate. The
-capability model gives functions the primitives they need — conditional
-KV writes, ledgerDB-keyed appends, codeQ publish-with-key — to be safely
-retried. See
+A second mechanism covers failures of the platform itself. codeQ leases
+each message to one invoker, and the invoker renews the lease while the
+function runs. If the invoker dies, the lease runs out and codeQ
+delivers the message again. If the work could not be carried out because
+storage or codeQ did not answer, the message goes back to the queue with
+a growing pause (1 s, 4 s, 16 s and so on, up to five minutes); this
+does not count as an attempt of the retry policy. codeQ dead-letters a
+message of the installation's own topics after twenty deliveries; a
+message on a tenant's topic follows the limit codeQ itself is configured
+with. A message that is delivered again
+after its work finished is answered with the stored outcome, without
+running the function a second time.
+
+Idempotency is the user function's responsibility. Each attempt has an
+activation ID of its own (`ctx.activation_id`). From the second attempt
+on, `ctx.trigger.source.retry_of` carries the activation ID of the first
+attempt, which is the same for every attempt of one piece of work, and
+`ctx.trigger.source.attempt` carries the number of the attempt, so that
+the function and downstream systems can deduplicate. The
+function can keep markers in `cs.kv` to recognize work it has already
+done; a check followed by a write is not atomic, so overlapping attempts
+need a downstream system that refuses duplicates. See
 [Operators: Capacity and Limits](Operators-Capacity-and-Limits) for the
-configurable retry bounds and
-[Operators: Runbooks](Operators-Runbooks) for how to drain a poisoned
-DLQ.
+configurable bounds and [Operators: Runbooks](Operators-Runbooks) for
+what to do with dead-lettered work.
 
 ## What is codeQ?
 
-codeQ is the Kafka-compatible event bus that ties the Sous data plane
-together. Function invocations flow through `cs.invoke`, results flow
-through `cs.results`, and exhausted retries flow through one of the
-`cs.dlq.*` topics. The bus is what decouples the request producers
-(`cs-http-gateway`, `cs-scheduler`, `cs-cadence-poller`) from the
-invoker pool, and it is also what lets user functions emit events for
-downstream consumers under the `codeq.publish` capability.
+codeQ is the task queue that Sous uses for everything asynchronous. It
+is a separate service with an HTTP API, developed at
+[github.com/osvaldoandrade/codeq](https://github.com/osvaldoandrade/codeq).
+The work that nobody waits for goes through it: API calls in async mode
+wait on the topic `cs.invoke`, the ticks of schedules, which codeQ's own
+cron produces, on `cs.schedule`, and the messages of subscriptions on
+the tenants' own topics. The invoker that claims a task answers it on
+the same codeQ task, so there is no topic for results. Work whose
+attempts are used up leaves a copy on `cs.dlq.invoke`. An invocation
+whose caller waits (an HTTP request, a synchronous API call, a Cadence
+activity) does not pass through codeQ: it goes straight to an invoker.
+codeQ is also what lets user functions emit events for downstream
+consumers under the `codeq.publish` capability.
 
-The wire format is documented under `spec/cs.invoke.v1.json` and the
-related schemas; the operator-facing protocol is described in
-[Event Sources: codeQ Topics](Event-Sources-codeQ-Topics) and
-[Enabled Services: codeQ](Enabled-Services-codeQ). Any Kafka-compatible
-broker that honors the topic, partition, and offset semantics codeQ
-relies on can stand in for the reference deployment — the project's
-`docker-compose.yml` uses Redpanda for local development.
+The message format is documented under `spec/cs.invoke.v1.json` and the
+related schemas; the topics are described in
+[Event Sources: codeQ Topics](Event-Sources-codeQ-Topics) and the setup in
+[Enabled Services: codeQ](Enabled-Services-codeQ). A topic is a work
+queue: each message goes to one consumer, at least once. There are no
+partitions, offsets or consumer groups. For local development,
+`make stack-up` builds and runs the codeQ release Sous is tested with.
 
-User functions can subscribe to codeQ topics through the upcoming
-event-trigger surface (E4 on the roadmap). Until that lands, codeQ is
-best thought of as the platform's internal nervous system: required for
-the platform to function, available to user functions as an outbound
-publish target, and queryable through the same admin tooling that
-inspects invocation history.
+User functions can subscribe to topics of their own tenant. A function
+bound to a topic is the worker of that topic: what it returns is the
+result of the codeQ task, which whoever created the task reads there. The
+platform's topics, which start with `cs.`, live in a codeQ tenant
+reserved for the installation and cannot be reached from functions. A tenant connects its
+queues by storing a Tikti API key in its secret `codeq/credential`; a
+tenant that neither publishes nor subscribes needs none.
 
 ## How is local development kept in parity with the cluster?
 
 The `cs` CLI links against the same runtime libraries that
-`cs-invoker-pool` uses, so `cs fn test --path mine` exercises the
+the invoker uses, so `cs fn test --path mine` exercises the
 function under the same `goja` (or Python, or `wazero`) host that the
 cluster will use. Capability enforcement, host APIs, timeout handling,
 and error mapping are identical because they are the same code. The
@@ -313,12 +344,12 @@ every change; a behavior that differs between local and cluster is
 treated as a bug.
 
 The deliberate parity has two corollaries. The first is that local
-development does not need a Docker stack to test basic behavior — a
+development does not need a running stack to test basic behavior — a
 single CLI command suffices. The second is that anything a function can
 do in the cluster, it can do locally if the operator wires up the right
-back-ends. The `docker-compose.yml` at the repository root brings up
-KVRocks and a Kafka-compatible bus for tests that exercise persistence
-and messaging without spinning up a full cluster.
+back-ends. `make stack-up` brings up Tikti, CefasDB and codeQ for tests
+that exercise identity, persistence and messaging without spinning up a
+full cluster.
 
 The boundary of the parity guarantee is the runtime contract itself:
 handler shape, capability surface, error codes, and host APIs. It does
@@ -330,8 +361,8 @@ production-equivalent load.
 ## How are versions, aliases, and packages organized?
 
 A package is a namespace for related functions; a function is a named
-entity within a package; a version is an immutable, signed bundle
-attached to a function; and an alias is a mutable pointer from a stable
+entity within a package; a version is an immutable bundle (signed, when
+the publisher signs it) attached to a function; and an alias is a mutable pointer from a stable
 name to a version. Production traffic typically targets aliases rather
 than raw versions because changing an alias is an atomic, auditable
 operation that does not modify history. The model is described in
@@ -340,15 +371,15 @@ detail under
 [Managing Functions: Versioning and Aliases](Managing-Functions-Versioning-and-Aliases).
 
 Versions are addressed by a monotonically increasing integer per
-function and also by their bundle hash; either form is accepted by the
-invoker. Once a version is published, neither its code nor its manifest
-can change — a new version must be published instead. Aliases can be
-moved between versions freely, and the move is recorded in ledgerDB so
-that the alias's history is recoverable.
+function; each also records the SHA-256 of its bundle. Once a version is
+published, neither its code nor its manifest can change — a new version
+must be published instead. Aliases can be moved between versions freely
+with `cs fn alias set`, and each move is a `function.alias.set` audit event, so
+the alias's history can be read back from the audit stream.
 
 Promotion workflows — for example, promoting a function from `dev` to
 `staging` to `prod` — are expressed as alias moves. The
 [Promote Through Aliases](Tutorial-Promote-Through-Aliases) tutorial
 walks through the recommended pattern, including how to gate promotion
-behind the role allowlist and how to use ledgerDB queries to
+behind the role allowlist and how to read the audit events to
 reconstruct who promoted what and when.

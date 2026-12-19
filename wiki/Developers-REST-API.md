@@ -1,96 +1,118 @@
 # Developers: REST API
 
-Sous exposes two production HTTP surfaces. The control plane (`cs-control`)
-hosts the lifecycle and management API — function CRUD, draft upload, version
-publish, alias bookkeeping, schedules, Cadence worker bindings, codeQ
-subscription bindings, tenant signing keys, tenant egress policy, activation
-introspection, and audit replay. The synchronous invocation surface lives in
-`cs-http-gateway`, a thin admission-controlled router that turns an authenticated
-HTTPS request into a codeQ invocation envelope and waits for the correlated
-result. Both binaries are written in Go, both speak JSON over HTTPS, both share
-the same authentication and error-envelope contracts, and both expose
-`/healthz`, `/readyz`, and `/metrics` for platform operators.
+Sous exposes two production HTTP surfaces. The control plane (the `control`
+role of the server, `cs-server`) hosts the lifecycle and management API —
+function CRUD, draft upload, version publish, alias bookkeeping, schedules,
+Cadence worker bindings, codeQ subscription bindings, tenant signing keys,
+tenant egress policy, activation records and logs, and audit history. The
+synchronous invocation surface is the HTTP gateway (the `gateway` role), a thin
+admission-controlled router that turns an authenticated HTTPS request into an
+invocation, hands it straight to an invoker, and waits for the result. The two
+are roles of one server binary and run in one process or apart; each keeps its
+own listener. Both speak JSON over HTTPS, both share the same authentication
+and error-envelope contracts, and both expose `/healthz`, `/readyz`, and
+`/metrics` for platform operators.
 
 Every URL is versioned at `/v1` and namespaced by tenant. The path layout is
-the same on both binaries: `/v1/tenants/{tenant}/...` for control-plane
+the same on both surfaces: `/v1/tenants/{tenant}/...` for control-plane
 resources and `/v1/web/{tenant}/{namespace}/{function}/{ref}` for synchronous
 invokes. Resource names follow the regular expressions documented in
-[Architecture](Architecture) and validated by `internal/api`:
+[Architecture](Operators-Architecture) and validated by `internal/api`:
 
 | Token            | Pattern                                |
 |------------------|----------------------------------------|
-| `tenant`         | `t_[a-z0-9]{6,32}`                     |
+| `tenant`         | `[a-z][a-z0-9-]{1,62}`, or `t_[a-z0-9]{6,32}` |
 | `namespace`      | `[a-z][a-z0-9_-]{2,63}`                |
 | `function` / `name` | `[a-z][a-z0-9_-]{2,63}`             |
 | `alias`          | `[a-z][a-z0-9_-]{1,31}`                |
 | `version`        | positive int64                         |
-| `activation_id`  | UUID v4                                |
+| `activation_id`  | UUID: v4 (random) or v5 (derived), depending on how the work started; see section 1.8 |
 | `draft_id`       | `drf_` + 32 hex characters             |
 
-Every request carries `Authorization: Bearer <tikti-token>`. The Tikti
-integration is the source of truth for tenant scoping (see
-[IAM with Tikti](IAM-with-Tikti)); the gateway middleware validates the token,
+A tenant id is the `tid` of the identity provider. The first tenant form is
+the one Tikti and codeQ share; the second is the form Sous used on its own
+and is still accepted for existing data.
+
+Every request carries `Authorization: Bearer <tikti-token>`, except the
+health and metrics endpoints, the OpenAPI document (below) and
+`GET /v1/auth/provider` (section 1.15.1).
+The Tikti integration is the source of truth for tenant scoping (see
+[IAM with Tikti](Enabled-Services-Tikti-IAM)); the gateway middleware validates the token,
 extracts the principal, and rejects mismatches between the URL `{tenant}` and
 the principal's tenant claim with `403 CS_AUTHZ_RESOURCE_MISMATCH`. Each
 endpoint declares a single permission action (e.g. `cs:function:publish`); the
 caller's role-set must include it or the response is
-`403 CS_AUTHZ_DENIED`. Mutating endpoints emit a Tikti audit event after the
-underlying KVRocks write commits — see [Observability](Observability) for the
-durability and shape contract.
+`403 CS_AUTHZ_DENIED`. Mutating endpoints emit an audit event after the change is stored — see
+[ledgerDB Audit](Enabled-Services-ledgerDB-Audit) for the durability and shape
+contract.
 
 Two idempotency mechanisms apply. Lifecycle endpoints (`POST .../functions`,
 publish) are intrinsically idempotent on their natural keys: re-posting an
 identical `CreateFunctionRequest` returns the existing record with `200 OK`
-rather than allocating a duplicate; re-publishing a draft that has already
-been consumed returns `400 CS_VALIDATION_FAILED`. The synchronous invoke
-surface honors an `Idempotency-Key` header: when present, the gateway derives
-a deterministic activation ID from `(tenant, function, ref, key)` and replays
-the cached terminal response on retry — see the gateway section below.
+rather than allocating a duplicate; a publish that failed halfway can be
+repeated with the same draft and finishes under the same version number, and
+re-publishing a draft that has already been consumed returns
+`400 CS_VALIDATION_FAILED`. The synchronous invoke
+surface honors an `Idempotency-Key` header: when present, the gateway replays
+the stored response when the same request is repeated — see section 2.2.
 
-Errors share a single envelope across both binaries. Every non-2xx response
+Errors share a single envelope across both surfaces. Every non-2xx response
 carries a JSON body of the form `{"error": {"code": "CS_*", "message": "...",
 "request_id": "req_..."}}`. The `request_id` is the value of the
 `X-Request-Id` header that the observability middleware stamps on every
 incoming request; clients should echo it back when reporting incidents. The
-canonical mapping from `CS_*` code to HTTP status is enumerated in
-[Error Model](Error-Model). The detailed code catalogue lives at
-[Reference: Error Codes](Reference-Error-Codes).
+mapping from `CS_*` code to HTTP status, and the full catalogue of codes,
+are in [Reference: Error Codes](Reference-Error-Codes).
 
 Rate limits apply at two layers. The HTTP gateway enforces a per-tenant
 token-bucket on the invoke path (`/v1/web/...`) with the rate and burst
-sourced from `cs_http_gateway.limits.tenant_rps`; exceeding the bucket
+sourced from `cs_http_gateway.rate_limits.tenant_rps`; exceeding the bucket
 returns `429 CS_RATE_LIMITED` with a `Retry-After` header in whole seconds.
+Apart from the rate, an invocation whose caller waits is refused at once when
+the invoker has no room for it: `429 CS_TENANT_INFLIGHT_LIMIT` or
+`429 CS_CONCURRENCY_LIMIT`, both with `Retry-After: 1` (sections 1.7 and 2.1).
 The control plane does not currently enforce a per-tenant request quota at
-the HTTP layer — the natural backpressure is the KVRocks store — but
+the HTTP layer — the natural backpressure is the database — but
 publish-bound bundle, log, and result sizes are bounded by
 `internal/limits.Limits` and surface as `CS_BUNDLE_TOO_LARGE` /
 `CS_BODY_TOO_LARGE` / `CS_LOG_LIMIT_EXCEEDED`. See
-[Capacity and Limits](Capacity-and-Limits) for the configured ceilings.
+[Capacity and Limits](Operators-Capacity-and-Limits) for the configured ceilings.
 
-Both binaries register Prometheus metrics under `/metrics` and a Tikti-free
+Both listeners serve Prometheus metrics under `/metrics` and a Tikti-free
 liveness probe under `/healthz` / `/readyz`. `/healthz` always returns `200`;
-`/readyz` returns `200` when the KVRocks store is reachable via `Ping` and a
-`5xx` error envelope otherwise. The full observability layer is described in
-[Observability](Observability).
+`/readyz` returns `200` when CefasDB and codeQ accept the installation's
+credentials, and a `5xx` or `409` error envelope otherwise. A process serves
+the same measurements on every port it listens on, so a scraper reads one port
+of each process. The full observability layer is described in
+[Observability](Operators-Observability).
 
 The rest of this document is a reference, endpoint by endpoint, organised by
-binary and by resource. Endpoints are documented in the form they appear in
-`cmd/cs-control/main.go` and `cmd/cs-http-gateway/main.go`; the request and
+surface and by resource. Endpoints are documented in the form they appear in
+`internal/roles/control/main.go` and `internal/roles/gateway/main.go`; the request and
 response schemas link to [Reference: Schemas](Reference-Schemas) for the
 canonical JSON-Schema definitions.
 
+The control plane and the gateway also serve the OpenAPI document of this
+API, at `GET /v1/openapi.json` and, in YAML, at `GET /v1/openapi.yaml`.
+Neither needs a token. The document's source is
+`internal/api/openapi/openapi.yaml`.
+
 ---
 
-## 1. Control plane (`cs-control`)
+## 1. Control plane
 
 The control-plane HTTP server listens on `cs_control.http.addr` (default
-`:8080`). Routes are defined in `cmd/cs-control/main.go` and dispatched
+`:8080`). Routes are defined in `internal/roles/control/main.go` and dispatched
 through `go-chi`. The middleware stack is, in order:
 
 1. `middleware.Recoverer` — panics become a `500 CS_RUNTIME_EXCEPTION`.
 2. `observability.RequestIDMiddleware` — stamps `X-Request-Id`.
-3. `authz.AuthnMiddleware(authnProvider)` — Tikti bearer validation
-   (skipped for `/healthz`, `/readyz`, `/metrics`).
+3. `Metrics.Middleware("control")` — counts and times the request under the
+   route pattern it matched (`cs_api_requests_total`,
+   `cs_api_request_duration_ms`).
+4. `authz.AuthnMiddleware(authnProvider)` — Tikti bearer validation
+   (skipped for `/healthz`, `/readyz`, `/metrics`, the OpenAPI document,
+   and `/v1/auth/provider`).
 
 Each handler then calls `s.authorize(...)` to extract the principal, match
 the URL tenant against the principal's tenant claim, and check the requested
@@ -105,18 +127,23 @@ GET /metrics
 ```
 
 `GET /healthz` returns `{"status": "ok"}` once the process is past
-`http.Serve`. `GET /readyz` calls `persistence.Provider.Ping(ctx)` and
-returns `{"status": "ready"}` only when KVRocks acknowledges; on failure it
-returns the underlying `CS_KVROCKS_UNAVAILABLE` envelope. `GET /metrics`
-serves the Prometheus exposition format from `observability.MetricsHandler`.
+`http.Serve`. `GET /readyz` calls `Ping` on the persistence and messaging
+providers and returns `{"status": "ready"}` only when both answer; on
+failure it returns the underlying envelope: `CS_STORAGE_UNAVAILABLE`,
+`CS_CODEQ_UNAVAILABLE`, `CS_CODEQ_NOT_CONNECTED` when the codeQ credential
+was refused, or `CS_IDENTITY_UNAVAILABLE` when Tikti cannot issue the token
+for codeQ. `GET /metrics`
+serves the measurements of the process in the Prometheus exposition format
+(`observability.Metrics`); the series are listed in
+[Observability](Operators-Observability).
 None of these endpoints require authentication; deployments should restrict
-them to the cluster network. See cited source `cmd/cs-control/main.go:100-104`.
+them to the cluster network. See cited source `internal/roles/control/main.go`.
 
 ### 1.2 Functions
 
 A `FunctionRecord` is the durable identity of a function (tenant, namespace,
 name, runtime, entry, handler, creation/deletion timestamps). The handler
-helpers live in `cmd/cs-control/lifecycle.go`; the wire types are defined in
+helpers live in `internal/roles/control/lifecycle.go`; the wire types are defined in
 `internal/api/types.go`.
 
 #### 1.2.1 Create function
@@ -140,9 +167,15 @@ Allocates a new function in the tenant namespace. The body is the
 Required action: `cs:function:create`. Tenant, namespace, and `name` are
 validated against the patterns in section 0; invalid identifiers return
 `400 CS_VALIDATION_NAME_INVALID`. `runtime`, `entry`, and `handler` default
-to `cs-js`, `function.js`, and `default` respectively when omitted; accepted
-runtimes are `cs-js`, `cs-python`, and `cs-wasm` (see
-[Runtime cs-js](Runtime-cs-js) for the full list).
+to `cs-js`, `function.js`, and `default` respectively when omitted; `entry`
+defaults to `function.js` whatever the runtime, so a client that creates a
+`cs-python` or `cs-wasm` function sends `function.py` or `module.wasm`
+itself, as `cs fn create --runtime` does. This endpoint does not check
+`runtime`; the runtimes are `cs-js`, `cs-python`, and `cs-wasm`, and the
+manifest's `runtime` is checked at publish (see
+[JavaScript](Creating-Functions-JavaScript),
+[Python](Creating-Functions-Python) and
+[WebAssembly](Creating-Functions-WebAssembly)).
 
 Idempotency: when a function with the same `(tenant, namespace, name,
 runtime, entry, handler)` already exists, the response is `200 OK` with the
@@ -150,7 +183,7 @@ existing record; when the existing record's runtime, entry, or handler
 differ, the response is `409 CS_IDEMPOTENCY_CONFLICT`. Re-creating a
 soft-deleted function is rejected with `409 CS_IDEMPOTENCY_CONFLICT`. The
 contract is enforced in `createFunctionIdempotent` in
-`cmd/cs-control/lifecycle.go`.
+`internal/roles/control/lifecycle.go`.
 
 Response `201 Created` (new) or `200 OK` (idempotent hit):
 
@@ -195,8 +228,11 @@ Response `200`:
 ```
 
 The `latest_version` field is `null` when no version exists. See
-[Concepts: Function Lifecycle](Concepts-Function-Lifecycle) for state
+[Programming Model: Functions](Programming-Model-Functions#lifecycle-draft-version-alias) for state
 transitions.
+
+There is no endpoint that lists the functions of a namespace; a function is
+read by its name.
 
 #### 1.2.3 Delete function
 
@@ -204,10 +240,9 @@ transitions.
 DELETE /v1/tenants/{tenant}/namespaces/{namespace}/functions/{name}
 ```
 
-Soft-deletes the function record: `deleted_at_ms` is stamped, versions and
-aliases are retained for audit until the activation TTL elapses. The
-function name cannot be re-created while the soft-deleted record is present
-(see Create idempotency rules above). Required action:
+Soft-deletes the function record: `deleted_at_ms` is stamped, and versions
+and aliases are retained. The record stays, so the function name cannot be
+created again (see Create idempotency rules above). Required action:
 `cs:function:delete`.
 
 Response `200`:
@@ -243,7 +278,7 @@ Request body:
 Limits:
 
 - Decoded bundle size must be `<= cs_control.limits.max_bundle_bytes`
-  (default 16 MiB). Larger bundles return `400 CS_BUNDLE_TOO_LARGE`.
+  (default 16 MiB). Larger bundles return `413 CS_BUNDLE_TOO_LARGE`.
 - TTL: drafts expire `cs_control.limits.draft_ttl_seconds` after creation
   (default 24 h). Expired drafts cannot be published; the publish handler
   rejects them with `400 CS_VALIDATION_FAILED`.
@@ -272,9 +307,16 @@ POST /v1/tenants/{tenant}/namespaces/{namespace}/functions/{name}/versions
 Promotes a draft to an immutable version. The control plane re-derives the
 canonical SHA, verifies it against the draft record (defence against
 in-flight tampering), parses the manifest, resolves declared imports into a
-frozen `deps/` subtree, builds the canonical tar bundle, allocates a
-monotonic `version` integer, persists the version record plus the CycloneDX
-1.5 SBOM, and (optionally) attaches the alias supplied in the request body.
+frozen `deps/` subtree, builds the canonical tar bundle, reserves the next
+`version` integer for the draft, and stores the bundle, the CycloneDX 1.5 SBOM,
+the version record and (optionally) the alias supplied in the request body, in
+this order. The version exists once its record is stored.
+
+A publish that fails halfway can be repeated with the same `draft_id` and the
+same body, and finishes under the same version number. If the version already
+exists with other code or configuration, the answer is
+`409 CS_IDEMPOTENCY_CONFLICT`. The number of an abandoned publish is never used,
+so versions can have gaps.
 
 Required action: `cs:function:publish`.
 
@@ -321,9 +363,12 @@ Optional request header `X-CS-Signature`: a base64-encoded Ed25519
 signature over the canonical payload
 `signing.CanonicalPayloadFromHexSHA(sha, tenant, namespace, function, 0)`.
 When `plugins.signing.required` is `true`, the header is mandatory; when
-it is `false`, the header is optional but, if supplied, must verify. See
-[Security](Security) for the trust model and section 1.10 below for the
-key-management endpoints.
+it is `false` (the default in `config.example.yaml`), the header is
+optional but, if supplied, must verify. The signed sha is the one the
+response returns: that of the bundle after the declared imports were
+frozen into it, which is the draft's sha when the manifest declares no
+imports. See [Security](Operators-Security) for the trust model and
+section 1.13 below for the key-management endpoints.
 
 Signature outcomes:
 
@@ -381,28 +426,29 @@ GET /v1/tenants/{tenant}/namespaces/{namespace}/functions/{name}/versions/{versi
 ```
 
 Returns the persisted CycloneDX 1.5 Software Bill of Materials for the
-named version. The handler lives in `cmd/cs-control/sbom.go`. Required
+named version. The handler lives in `internal/roles/control/sbom.go`. Required
 action: `cs:function:read` (the same as version metadata read).
 
 Response `200`:
 
 - Header: `Content-Type: application/vnd.cyclonedx+json; version=1.5`
-- Body: the canonical CycloneDX 1.5 JSON document, byte-identical across
-  re-publishes of the same canonical bundle. The document lists the
-  runtime, every bundled file with its SHA-256, every resolved import
-  with its SRI hash, and exposes the bundle digest and signing identity
-  (when present) as `cs:bundle.sha256` and `cs:signing.*` properties.
+- Body: the canonical CycloneDX 1.5 JSON document. It names the version,
+  and is byte-identical when the same publish is repeated. The document lists the
+  runtime and every file of the draft with its SHA-256, and gives the
+  bundle digest as the `cs:bundle.sha256` property. The document format
+  has room for resolved imports and for the signing identity
+  (`cs:signing.*`), but the publish path does not fill them in today.
 
 Errors:
 
 | Status | Code                     | When                                              |
 |--------|--------------------------|---------------------------------------------------|
 | 400    | `CS_VALIDATION_FAILED`   | `version` is non-numeric or `<= 0`                |
-| 400    | `CS_VALIDATION_FAILED`   | Version exists but no SBOM persisted (pre-E5.03)  |
+| 400    | `CS_VALIDATION_FAILED`   | No such version, or no SBOM stored for it (`sbom not found`) |
 | 403    | `CS_AUTHZ_DENIED`        | Principal lacks `cs:function:read`                |
 
 Versions published before SBOM persistence shipped must be re-published to
-backfill their SBOM. See [Security](Security) for the supply-chain trust
+backfill their SBOM. See [Security](Operators-Security) for the supply-chain trust
 model.
 
 ### 1.6 Aliases
@@ -434,7 +480,7 @@ Response `200`:
 { "alias": "prod", "version": 17, "updated_at_ms": 1731600000000 }
 ```
 
-Alias mutations are single-key writes; concurrent readers see either the
+An alias mutation writes one record; concurrent readers see either the
 previous or the new value, never a torn state. There is no DELETE
 endpoint for aliases in the current control plane — re-point or leave
 stale; the wire surface is intentionally narrow until a use case emerges.
@@ -467,7 +513,9 @@ POST /v1/tenants/{tenant}/namespaces/{namespace}/functions/{name}:invoke
 Direct invocation via the control plane. This path is intended for
 operators and administrative tooling — the production application flow is
 the gateway invoke described in section 2.1. Required action:
-`cs:function:invoke:api`.
+`cs:function:invoke:api`. The caller must also hold one of the roles in the
+version's `config.authz.invoke_http_roles`, or the response is
+`403 CS_AUTHZ_ROLE_MISSING`.
 
 Request body (`InvokeAPIRequest`):
 
@@ -482,6 +530,13 @@ Request body (`InvokeAPIRequest`):
 `ref.version` is also accepted; when both are set, `version` wins (the
 resolver matches the gateway). `mode` is `sync` (wait for the result, the
 default) or `async` (return immediately with the activation ID).
+
+In `sync` mode the control plane hands the invocation straight to an invoker:
+a function call when the `invoker` role is in the same process,
+`POST /internal/v1/invoke` on the invoker's listener otherwise. Nothing is
+queued. The invoker answers after the function returned and the final state of
+the activation and its log were stored in one write, so the activation can be
+read back as soon as this call returns.
 
 Response `200` (sync, function returned successfully):
 
@@ -501,15 +556,59 @@ Response `202` (async):
 { "activation_id": "8c3f...", "status": "queued" }
 ```
 
-The sync path is bounded by the function's `timeout_ms` plus 250 ms
-correlation slack; exceeding it returns `408 CS_CODEQ_CORRELATION_TIMEOUT`.
+A sync call whose function fails or reaches its timeout is still a `200`:
+`status` is `error` or `timeout`, `result` is `null`, and `error` carries the
+type and the message. The function's deadline is the version's `timeout_ms`,
+counted from the moment the control plane accepted the call. A sync call can
+also be refused before the function runs:
+
+| Status | Code                        | When                                                                 |
+|--------|-----------------------------|----------------------------------------------------------------------|
+| 429    | `CS_TENANT_INFLIGHT_LIMIT`  | The tenant already runs as many invocations at once as its share of the invoker allows (64 by default). Carries `Retry-After: 1`. |
+| 429    | `CS_CONCURRENCY_LIMIT`      | The invoker is at `cs_invoker_pool.workers.max_inflight`, or the function ran `max_concurrency` times for as long as this call could wait, which is until its deadline. Carries `Retry-After: 1`. |
+| 503    | `CS_INVOKER_UNAVAILABLE`    | The control plane runs without the `invoker` role and could not reach the invoker at `cs_invoker_pool.url`, or the invoker could not start a process for the function. |
+
+After a `429` or a `503` nothing ran, so the request may be repeated. If the
+write that records the activation fails, the caller gets the storage error
+(`5xx`), not the function's answer. When the client disconnects while it
+waits, the function is interrupted and the activation is recorded with the
+status `error`; the cs-js runtime records the error type `Canceled`.
+
+In `async` mode the control plane puts the invocation on the codeQ topic
+`cs.invoke` and answers `202`. An invoker takes it from the queue; the outcome
+is read from the activation (section 1.8.1). Queued work is not refused for
+lack of room: it waits for a place. A failed attempt is repeated when the
+installation's retry policy allows it, each attempt as an activation of its
+own, listed as a child of the first (section 1.8.3). Sous never retries a sync
+call. See [Retries and dead letters](Managing-Functions-Retries).
 
 ### 1.8 Activations
 
 The control plane exposes the durable activation record produced by the
-invoker pool. Records are tenant-scoped; the `{namespace}` and function
+invoker. An invocation whose caller waited (HTTP, a sync API call, a Cadence
+activity) is recorded in one write after the function returned and before the
+caller is answered, so it never shows the status `running`. Queued work (an
+async API call, a tick of a schedule, a message of a subscription) is recorded
+as `running` when it starts and updated when it ends. Records are tenant-scoped; the `{namespace}` and function
 name are not in the path because activation IDs are globally unique within
 a tenant. Required action: `cs:activation:read` for all three endpoints.
+
+An activation ID is a UUID. Where it comes from depends on how the work
+started:
+
+| Work | `activation_id` |
+|------|-----------------|
+| `POST .../functions/{name}:invoke`, sync or async | Random, UUID v4. |
+| Gateway request without `Idempotency-Key` | Random, UUID v4. |
+| Gateway request with `Idempotency-Key` | UUID v5 of the caller, the function reference, the key and the request fingerprint (section 2.2). |
+| Cadence activity task | UUID v5 of the tenant and the task token, so a task delivered again keeps its activation. |
+| Tick of a schedule | UUID v5 of the schedule and the tick. |
+| Message of a subscription | UUID v5 of the binding and the message. |
+| Second and later attempt of retried work | UUID v5 of the first attempt's ID and the attempt number (section 1.8.3). |
+
+There is no endpoint that lists activations. A client keeps the
+`activation_id` it was given (in the invoke answer, or in the activation
+tree) and reads the activation by it.
 
 #### 1.8.1 Get activation
 
@@ -547,9 +646,9 @@ cs_invoker_pool.limits.max_result_bytes`, default 256 KiB), the response
 sets `result_truncated: true` and stamps the header `X-CS-Truncated:
 result`. When the activation record has aged past
 `cs_control.limits.activation_ttl_seconds` (default 7 days), the response
-is `410 CS_ACTIVATION_TTL_EXPIRED` rather than `404` — the platform
-retains a small tombstone marker that distinguishes "expired" from "never
-existed" for a generous window after expiry.
+is `410 CS_ACTIVATION_TTL_EXPIRED` for three more lifetimes (21 days with the
+default). After that, and for an ID that never existed, it is
+`400 CS_VALIDATION_FAILED` ("activation not found").
 
 #### 1.8.2 Activation logs
 
@@ -561,7 +660,7 @@ Returns the log chunks the runtime wrote for the activation. The response
 shape switches between a JSON envelope (default), newline-delimited JSON
 (`Accept: application/x-ndjson` or `?format=ndjson`), and Server-Sent
 Events (`Accept: text/event-stream` or `?format=sse`). The mode is
-negotiated in `negotiateLogStream` in `cmd/cs-control/main.go`.
+negotiated in `negotiateLogStream` in `internal/roles/control/main.go`.
 
 Query parameters:
 
@@ -642,10 +741,17 @@ Activations that have aged out of the tree but whose children still
 exist appear as placeholder nodes with empty function/status so callers
 can still see the shape of the partial tree.
 
+The attempts of retried work show up here as well: every attempt after the
+first is an activation of its own and a child of the first attempt, whose ID is
+the one an async caller was given.
+
 ### 1.9 Schedules
 
 Schedules let an operator drive a function on an interval or a cron
-expression. The poller process is `cs-scheduler`; see [Scheduler](Scheduler).
+expression. There is no scheduler process: the control plane registers each
+schedule as a rule on codeQ, codeQ's own cron puts a tick on the installation's
+queue at every slot of the rule, and the invoker runs the function for each
+tick. See [Schedule](Event-Sources-Schedule).
 
 #### 1.9.1 Create schedule
 
@@ -689,12 +795,22 @@ Validation (enforced by `validateScheduleRequest`):
   must agree; mixing `cron` with `every_seconds` returns
   `400 CS_VALIDATION_FAILED`.
 - `every_seconds` (when interval) must be `1..86400`.
-- `cron` (when cron) must parse with `internal/scheduler.ValidateCron`.
+- `cron` (when cron) must parse with `internal/scheduler.ValidateCron`, and
+  codeQ must accept it as well. codeQ does not accept `7` for Sunday; use `0`.
 - `tz` must resolve via `time.LoadLocation` (default `UTC`).
 - `jitter_ms` is `0..3_600_000`.
 - `overlap_policy` is one of `skip` (default), `queue`, `parallel`.
 - `ref.function` is the function name within the namespace; `ref.alias`
   is optional and validated against the alias pattern.
+
+The handler first registers the rule on codeQ and then stores the record. An
+interval schedule becomes the rule `@every <n>s`; a cron schedule passes its
+expression and its timezone through. A rule that codeQ refuses returns
+`400 CS_VALIDATION_FAILED` with codeQ's reason, and nothing is stored. When
+the installation's codeQ credential lacks the scope `codeq:admin`, the
+response is `503 CS_CODEQ_UNAVAILABLE` with a message that names the scope.
+The first tick of a new schedule comes at the first slot of its rule, not at
+creation.
 
 Response `201`: the persisted `ScheduleRecord` (the request shape plus
 `tenant`, `namespace`, `enabled`, and `created_at_ms`).
@@ -713,17 +829,25 @@ Response `200`:
 { "status": "deleted" }
 ```
 
-There is no `GET /schedules` listing endpoint in the current surface; the
-scheduler reads bindings directly from KVRocks on a refresh tick. Operator
-dashboards that need a listing should query KVRocks via the platform tools
-described in [Storage: KVRocks](Storage-KVRocks).
+The record is removed first and the rule on codeQ after it. If codeQ cannot
+be told at that moment, the call still succeeds: the next tick finds no record
+and removes the rule, and so does the reconciliation that the control plane
+runs once a minute.
+
+There is no `GET /schedules` listing endpoint in the current surface. The
+audit history (section 1.14) with `action=schedule.create` shows which ones
+were created recently.
 
 ### 1.10 Cadence worker bindings
 
 A `WorkerBinding` registers a Cadence domain/tasklist pair with the
-`cs-cadence-poller`. Each binding maps Cadence activity types (or workflow
-types when `kind == "workflow"`) to a function reference. See
-[Cadence Integration](Cadence-Integration).
+Cadence poller (the `cadence` role of `cs-server`). Each binding maps Cadence
+activity types to a function reference. The stored `WorkerBinding` record
+also has a `kind` field (`activity` or `workflow`) and input and output
+codecs, but this endpoint cannot set them: the request has no `kind`, and a
+request that sends one is refused as an unknown field. Every binding it
+creates is an activity binding with the JSON codec. See
+[Cadence Integration](Event-Sources-Cadence-Activities).
 
 #### 1.10.1 Create worker binding
 
@@ -745,9 +869,7 @@ Request body (`CreateWorkerBindingRequest`):
     "SousInvokeActivity": { "function": "reconcile", "alias": "prod" }
   },
   "pollers":      { "activity": 8 },
-  "limits":       { "max_inflight_tasks": 256 },
-  "input_codec":  "json",
-  "output_codec": "json"
+  "limits":       { "max_inflight_tasks": 256 }
 }
 ```
 
@@ -762,9 +884,9 @@ Validation (enforced by `validateWorkerBindingRequest`):
 - `pollers.activity` is `0..256` (defaults to 1 when zero).
 - `limits.max_inflight_tasks` is `0..100000` (defaults to
   `cs_cadence_poller.limits.max_inflight_tasks_default` when zero).
-- `input_codec` / `output_codec` (when set) must be recognised by the
-  codec registry; unknown values return
-  `400 CS_VALIDATION_UNSUPPORTED_CODEC`.
+- `input_codec` / `output_codec` are accepted in the request but neither
+  checked nor stored: the binding keeps the default JSON codec whatever
+  they say.
 
 Response `201`: the persisted `WorkerBinding`.
 
@@ -782,17 +904,29 @@ Response `200`:
 { "status": "deleted" }
 ```
 
-There is no GET on worker bindings at the HTTP layer; the poller reads
-them directly from KVRocks. Dashboards that need an inventory should
-introspect storage directly.
+There is no GET on worker bindings at the HTTP layer. The audit history
+(section 1.14) with `action=cadence.worker.create` shows which ones were
+created recently.
 
 ### 1.11 codeQ subscription bindings
 
 Subscription bindings turn a codeQ topic into a function trigger. The
-in-process subscription worker in `cs-control` reconciles the binding map
-on a refresh interval and spawns per-binding goroutines that long-poll the
-topic and invoke the bound function once per matching envelope. See
-[codeQ Protocol](codeQ-Protocol).
+control plane serves this API and stores the bindings; the consumers run in
+the invoker. The invoker reconciles the set of enabled bindings on a refresh
+interval (`cs_control.subscriptions.refresh_seconds`, 10 s by default) and,
+for each binding, takes the messages of the topic and runs the bound function
+once per matching message. The topic belongs to the tenant's own codeQ
+queues, which are read with the tenant's credential (the secret
+`codeq/credential`).
+
+The function is the worker of the topic: what it returns answers the codeQ
+task. Whoever created the task reads, as its result, an object with
+`activation_id`, `request_id`, `status`, `duration_ms`, `result`
+(`statusCode`, `headers`, `body`) and `error`. A message that the binding's
+`filter` rejects is answered `{"skipped":"filter"}`. A run that fails is
+repeated when the retry policy allows it; see
+[Retries and dead letters](Managing-Functions-Retries) and
+[codeQ Topics](Event-Sources-codeQ-Topics).
 
 #### 1.11.1 Create subscription
 
@@ -811,7 +945,6 @@ Request body (`CreateSubscriptionRequest`):
   "filter":          "body.kind != \"ignored\"",
   "function_ref":    { "function": "fanout", "alias": "prod" },
   "mode":            "unordered",
-  "group_id":        "cs-sub-t_abc123-payments-order-placed-fanout",
   "max_concurrency": 8
 }
 ```
@@ -819,17 +952,21 @@ Request body (`CreateSubscriptionRequest`):
 Validation:
 
 - `name` length is 3..64.
-- `topic` is non-empty and `<= 256` chars.
+- `topic` is non-empty and `<= 256` chars. Topics starting with `cs.` are
+  reserved for the platform and return `400 CS_VALIDATION_FAILED`.
+- A topic has at most one enabled subscription per tenant, because codeQ
+  gives each message to one consumer. A second one returns
+  `400 CS_VALIDATION_FAILED`.
 - `function_ref.function` is non-empty.
-- `mode` is one of `ordered` (single goroutine per partition) or
-  `unordered` (pool of `max_concurrency` workers). Defaults to
-  `ordered`.
+- `mode` is one of `ordered` (one message at a time in each invoker
+  process) or `unordered` (up to `max_concurrency` messages at a time).
+  Defaults to `ordered`. Neither mode guarantees a global order.
 - `filter` is an expression parsed by `internal/codeq.ParseFilter`;
   an invalid filter returns `400 CS_VALIDATION_FAILED`.
 - `max_concurrency` is bounded by the per-binding cap
   (`subscriptionMaxConcurrencyCap = 64`). Defaults to
   `cs_control.subscriptions.worker_pool_default` (4 when unset).
-- `group_id` defaults to a derived value when empty.
+- Unknown fields are rejected with `400 CS_VALIDATION_FAILED`.
 
 Response `201`: the persisted `SubscriptionBinding`.
 
@@ -876,7 +1013,7 @@ Response `200`:
 
 The per-tenant egress allowlist constrains runtime HTTP fetches. The shape
 mirrors `internal/runtime/egress.Policy`; the wire definition lives in
-`internal/api/egress.go`. See [Security](Security) for semantics.
+`internal/api/egress.go`. See [Security](Operators-Security) for semantics.
 
 #### 1.12.1 Get egress policy
 
@@ -930,7 +1067,7 @@ Response `200`: the persisted policy, including the server-stamped
 ### 1.13 Signing keys
 
 Tenant-scoped Ed25519 keys verify the `X-CS-Signature` header at publish
-time. The handlers live in `cmd/cs-control/signing_keys.go`. Only the
+time. The handlers live in `internal/roles/control/signing_keys.go`. Only the
 public half is retained by the control plane; the private bytes are
 returned exactly once on rotate.
 
@@ -942,9 +1079,10 @@ POST /v1/tenants/{tenant}/signing-keys/rotate
 
 Required action: `cs:tenant:signing-key:rotate`.
 
-The handler generates a fresh Ed25519 keypair, persists the public half
-under `cs:tenant:{tenant}:signing:ed25519:active`, and returns the private
-half once.
+The handler generates a fresh Ed25519 keypair, stores the public half as the
+tenant's active key, and returns the private half once. The previous key is
+overwritten, and versions signed with it stop running until they are published
+again.
 
 Response `200`:
 
@@ -989,14 +1127,18 @@ rotated.
 GET /v1/tenants/{tenant}/audit
 ```
 
-Returns the per-tenant audit ring buffer maintained by
-`internal/audit.Recorder`. Required action: `cs:audit:read`.
+Returns a tenant's recent audit events, which `internal/audit.Recorder` keeps
+in CefasDB. Required action: `cs:audit:read`.
+
+The endpoint looks at the latest `plugins.audit.history_limit` events (default
+1000) that have not expired (`cs_control.limits.activation_ttl_seconds`). It
+returns the latest `limit` of those that match the filters, oldest first.
 
 Query parameters:
 
 | Param    | Type    | Default | Notes                                                |
 |----------|---------|---------|------------------------------------------------------|
-| `since`  | int64   | 0       | UNIX millis; events with `ts_ms <= since` are skipped. |
+| `since`  | int64   | 0       | UNIX millis; events before it are skipped.                        |
 | `actor`  | string  | (any)   | Filter by principal `sub`.                           |
 | `action` | string  | (any)   | Filter by event `action` (e.g. `function.publish`).  |
 | `limit`  | int     | 100     | Max 500.                                             |
@@ -1020,12 +1162,84 @@ Response `200`:
 }
 ```
 
-See [ledgerDB Audit](ledgerDB-Audit) for the persistence backend and
+See [ledgerDB Audit](Enabled-Services-ledgerDB-Audit) for the persistence backend and
 durability story.
+
+### 1.15 Authentication
+
+Two endpoints serve a client that logs in, such as `cs auth login` (see
+[CLI](Developers-CLI)): the first says where to get a token, the second
+says how the installation reads one. Neither is scoped to a tenant. The
+handlers live in `internal/roles/control/auth.go`; the wire types are defined in
+`internal/api/auth.go`.
+
+#### 1.15.1 Identity provider
+
+```
+GET /v1/auth/provider
+```
+
+Returns what a client needs to obtain a token that this installation
+accepts. No authentication is required: everything in the answer is public,
+and the issuer is written in every token.
+
+Response `200` (the local stack):
+
+```json
+{
+  "provider":  "tikti",
+  "issuer":    "http://127.0.0.1:18081",
+  "token_url": "http://127.0.0.1:18081/v1/oauth2/token",
+  "audience":  "sous"
+}
+```
+
+| Field       | Notes                                                        |
+|-------------|--------------------------------------------------------------|
+| `provider`  | The authentication driver, `plugins.authn.driver`.           |
+| `issuer`    | `plugins.authn.tikti.issuer_url` without a trailing slash; the `iss` of the tokens the installation accepts. |
+| `token_url` | `issuer` plus `/v1/oauth2/token`: where Tikti exchanges an API key for access tokens (OAuth 2.0 `client_credentials`). |
+| `audience`  | `plugins.authn.tikti.audience`: the Tikti client the tokens must be issued for. |
+
+#### 1.15.2 Who am I
+
+```
+GET /v1/auth/whoami
+```
+
+Returns how the installation reads the bearer token of the request: whose
+it is, its tenant, and what it may do. A bearer token is required. Required
+action: none — every token that the installation accepts gets an answer,
+whatever its scopes. A client calls it to confirm that a login worked and
+to learn the tenant of its token.
+
+Response `200`:
+
+```json
+{
+  "sub":        "apikey:ak_x7k2mqp4wnd5rtv3hjlc",
+  "tenant":     "acme-dev",
+  "roles":      ["cs:function:create", "cs:function:read"],
+  "expires_at": 1797559819
+}
+```
+
+| Field        | Notes                                                       |
+|--------------|-------------------------------------------------------------|
+| `sub`        | Subject of the token. For a token of a Tikti API key it is `apikey:<key id>`. |
+| `tenant`     | Tenant of the token.                                        |
+| `roles`      | The actions and roles the token grants; `[]` when it grants none. |
+| `expires_at` | When the token expires, in UNIX seconds.                    |
+
+Without a token that the installation accepts the response is `401` with
+the error envelope of section 3.1: `CS_AUTHN_MISSING_TOKEN` when the
+request carries no bearer token, `CS_AUTHN_INVALID_TOKEN` when the token is
+not valid for this installation, and `CS_AUTHN_EXPIRED_TOKEN` when it has
+expired. See [Tikti IAM](Enabled-Services-Tikti-IAM) for the checks.
 
 ---
 
-## 2. HTTP gateway (`cs-http-gateway`)
+## 2. HTTP gateway
 
 The gateway is a single-route, admission-controlled invocation surface. It
 listens on `cs_http_gateway.http.addr` (configurable) and exists so that
@@ -1034,10 +1248,13 @@ middleware stack:
 
 1. `middleware.Recoverer`.
 2. `observability.RequestIDMiddleware`.
-3. `rateLimitMiddleware(newRateLimiter(...))` — per-tenant token bucket.
+3. `Metrics.Middleware("gateway")` — counts and times the request.
 4. `authz.AuthnMiddleware(authnProvider)` — Tikti bearer validation.
-5. `idempotencyMiddleware(s.idemStore, 0)` — `Idempotency-Key`
-   deduplication.
+5. `ownTenantMiddleware` — refuses callers of other tenants.
+6. `rateLimitMiddleware(newRateLimiter(...))` — per-tenant token bucket.
+
+The handler then authorizes the caller for the function, and applies
+`idempotencyMiddleware(s.idemStore, 0)` for `Idempotency-Key` deduplication.
 
 ### 2.1 Synchronous invoke
 
@@ -1051,7 +1268,7 @@ The trailing path catch-all is preserved verbatim in the `event.rawPath`
 field so handlers can implement path-based routing without a separate
 router. Required action: `cs:function:invoke:http`. The version's
 `config.authz.invoke_http_roles` must intersect with the principal's
-role-set or the response is `403 CS_AUTHZ_DENIED`.
+role-set or the response is `403 CS_AUTHZ_ROLE_MISSING`.
 
 Path parameters:
 
@@ -1073,7 +1290,7 @@ Request headers honored by the gateway:
 |---------------------------|---------------------------------------------------------------------|
 | `Authorization`           | Bearer token; required.                                             |
 | `Idempotency-Key`         | `[A-Za-z0-9_-]{8,128}`; opts the request into dedup (see 2.2).       |
-| `traceparent`             | Propagated to the function as `event.requestContext.http.traceparent` and `trigger.source.traceparent`. |
+| `traceparent`             | Reaches the function in `event.headers` and as `ctx.trigger.source.traceparent`. |
 | `X-CS-Parent-Activation`  | Set by the runtime egress shim on internal function-to-function calls; recorded as `trigger.source.parent_activation_id` so the activation tree wire correctly. |
 
 Limit checks (defaults from `internal/limits`):
@@ -1083,15 +1300,37 @@ Limit checks (defaults from `internal/limits`):
 | Query string length  | `cs_http_gateway.limits.max_query_bytes` (default 16 KiB) | `CS_VALIDATION_FAILED`     |
 | Headers size         | `cs_http_gateway.limits.max_header_bytes` (default 64 KiB) | `CS_VALIDATION_FAILED`     |
 | Body size            | `cs_http_gateway.limits.max_body_bytes` (default 6 MiB)   | `CS_BODY_TOO_LARGE`        |
-| Per-tenant RPS       | `cs_http_gateway.limits.tenant_rps`                       | `CS_RATE_LIMITED` + `Retry-After` header |
+| Per-tenant RPS       | `cs_http_gateway.rate_limits.tenant_rps`                  | `CS_RATE_LIMITED` + `Retry-After` header |
 
 The gateway resolves the version (`ResolveVersion(ref)`), reads the
-version metadata to obtain the timeout and authz roles, publishes an
-`InvocationRequest` envelope onto codeQ, and waits up to `timeout_ms +
-250 ms` for the correlated `InvocationResult` keyed by the synthetic
-`request_id`. The activation ID is deterministic when an
-`Idempotency-Key` is supplied (UUID v5 over `tenant:function:ref:key`)
-and a fresh UUID v4 otherwise.
+version metadata to obtain the timeout and authz roles, and builds an
+`InvocationRequest` whose deadline is the version's `timeout_ms` from now.
+It hands the request straight to an invoker: a function call when the
+`invoker` role is in the same process, `POST /internal/v1/invoke` on the
+invoker's listener otherwise. Nothing is published to codeQ, and nobody polls
+the database for a result. The invoker answers after the function returned
+and the final state of the activation and its log were stored in one write.
+The activation ID is deterministic when an
+`Idempotency-Key` is supplied (a UUID v5 of caller, function, key and
+request, see section 2.2) and a fresh UUID v4 otherwise.
+
+The invoker admits the call or refuses it at once. When its own limit
+(`cs_invoker_pool.workers.max_inflight`) is reached, the answer is
+`429 CS_CONCURRENCY_LIMIT`. When the tenant already runs its share of
+invocations (64 at once by default), the answer is
+`429 CS_TENANT_INFLIGHT_LIMIT`. Both carry `Retry-After: 1`, and nothing ran,
+so the client may repeat the request. The function's own `max_concurrency`
+does not refuse a call: the call waits in line for the function until its
+deadline, and only when the deadline comes first is it answered
+`429 CS_CONCURRENCY_LIMIT`, without having run.
+
+When the client disconnects, the function is interrupted and the activation
+is recorded with the status `error`; the cs-js runtime records the error type
+`Canceled`. A request that carries an `Idempotency-Key` is the exception: it
+runs to its end and its answer is stored for the client that asks again
+(section 2.2). A function that reaches its timeout ends with the status
+`timeout` and the error type `Timeout`. Sous never retries a call through the
+gateway.
 
 Response: the function's `FunctionResponse` rendered as HTTP. The
 gateway copies `result.headers` onto the response, writes
@@ -1113,37 +1352,64 @@ Error responses surface as the `CS_*` envelope at the gateway boundary:
 | Status | Code                           | When                                                        |
 |--------|--------------------------------|-------------------------------------------------------------|
 | 400    | `CS_VALIDATION_FAILED`         | Query/header oversize, bad `ref`.                           |
-| 401    | `CS_AUTHN_INVALID_TOKEN`       | Bearer missing/invalid/expired.                             |
-| 403    | `CS_AUTHZ_DENIED`              | Missing `cs:function:invoke:http` or role intersection.     |
+| 401    | `CS_AUTHN_MISSING_TOKEN`       | No bearer token.                                            |
+| 401    | `CS_AUTHN_INVALID_TOKEN`       | The token is not valid for this installation.               |
+| 401    | `CS_AUTHN_EXPIRED_TOKEN`       | The token has expired.                                      |
+| 403    | `CS_AUTHZ_DENIED`              | Missing `cs:function:invoke:http`.                          |
+| 403    | `CS_AUTHZ_ROLE_MISSING`        | The caller holds none of the version's `invoke_http_roles`. |
 | 403    | `CS_AUTHZ_RESOURCE_MISMATCH`   | Principal tenant != URL tenant.                             |
-| 408    | `CS_CODEQ_CORRELATION_TIMEOUT` | Result not received within timeout + 250 ms.                |
 | 409    | `CS_IDEMPOTENCY_CONFLICT`      | Key reused with a different body fingerprint.               |
 | 413    | `CS_BODY_TOO_LARGE`            | Body exceeds `max_body_bytes`.                              |
 | 429    | `CS_RATE_LIMITED`              | Tenant token bucket empty; carries `Retry-After`.           |
-| 500    | `CS_RUNTIME_EXCEPTION`         | Function returned an error envelope or no result body.      |
+| 429    | `CS_TENANT_INFLIGHT_LIMIT`     | The tenant's share of the invoker is in use; `Retry-After: 1`. |
+| 429    | `CS_CONCURRENCY_LIMIT`         | The invoker is at `max_inflight`, or the function ran `max_concurrency` times until the deadline; `Retry-After: 1`. |
+| 500    | `CS_RUNTIME_TIMEOUT`           | The function reached its timeout (status `timeout`). |
+| 500    | `CS_RUNTIME_MEMORY_LIMIT`      | The function held more than its version's `memory_mb` (error type `MemoryLimitExceeded`). |
+| 500    | `CS_RUNTIME_EXCEPTION`         | The function failed in any other way, or returned no result. |
+| 503    | `CS_INVOKER_UNAVAILABLE`       | The gateway runs without the `invoker` role and could not reach the invoker at `cs_invoker_pool.url`, or the invoker could not start a process for the function. |
+| 5xx    | `CS_STORAGE_*`                 | The activation could not be recorded; the caller gets the storage error, not the function's answer. |
 
-See [HTTP Invoke Path](HTTP-Invoke-Path) for the end-to-end flow.
+See [HTTP](Event-Sources-HTTP) for the end-to-end flow.
 
 ### 2.2 Idempotency contract
 
-When the request carries `Idempotency-Key`, the middleware:
+When the request carries `Idempotency-Key` and the caller may invoke the
+function, the gateway:
 
 1. Validates the key against `^[A-Za-z0-9_-]{8,128}$`. Bad keys return
    `400 CS_VALIDATION_FAILED`.
-2. Computes a SHA-256 fingerprint of the request body.
-3. Reserves the dedup slot keyed by `idem:{tenant}:{namespace}:{function}:{ref}:{key}`
-   in the in-memory store (production deployments back this with KVRocks).
+2. Computes a SHA-256 fingerprint of the method, path, query string and body.
+3. Reserves a record for the caller, namespace, function, ref and key in
+   CefasDB, which all gateway replicas share. Different callers can use the
+   same key.
 4. On a cache hit with the same fingerprint: replays the terminal
    response verbatim and stamps `X-CS-Idempotency-Replay: 1`.
 5. On a cache hit with a different fingerprint: returns
    `409 CS_IDEMPOTENCY_CONFLICT` without re-executing.
 6. On a miss: forwards the request, captures the terminal status,
-   headers, and body, and commits them on success (status `< 500`).
+   headers, and body, and commits them when the function ran and the status
+   is below 500. Only what the function answered is stored: a request that
+   was refused before the function ran (`429`, `503`) leaves nothing under
+   the key, so repeating it runs the function.
 
-Reservations expire after `defaultIdempotencyTTL` (1 h) unless the
-function timeout dictates a longer window. Per-request correlation
-headers (`X-Request-Id`, `X-CS-Idempotency-Replay`) are stripped from
-the cached headers before replay.
+Reservations expire after `defaultIdempotencyTTL` (1 h). Per-request
+correlation headers (`X-Request-Id`, `X-CS-Idempotency-Replay`) are stripped
+from the cached headers before replay.
+
+The record and the fingerprint also determine the `activation_id`, so a repeated
+request always asks for the same activation. While that activation is stored,
+the invoker answers with its result instead of running the function again. This
+holds after the reservation expired, and also when the function failed. Use a new
+key to run an identical request again.
+
+Two requests with the same key that overlap ask for the same activation. When
+both reach the same invoker process, the function runs once and both get its
+outcome. The guarantee is per process: overlapping requests that reach
+different invoker processes can each run the function.
+
+A request with an `Idempotency-Key` is not interrupted when its client
+disconnects. The function runs to its end and the answer is stored, so the
+client that asks again with the same key gets the answer of that one run.
 
 ### 2.3 Health and metrics
 
@@ -1155,8 +1421,12 @@ GET /metrics
 
 Same contract as the control plane: `/healthz` always returns
 `200 {"status": "ok"}`; `/readyz` returns `200 {"status": "ready"}` only
-when KVRocks is reachable; `/metrics` serves the Prometheus exposition
-format. None of these endpoints require authentication.
+when CefasDB and codeQ accept the installation's credentials; `/metrics`
+serves the Prometheus exposition format, with the same measurements as every
+other listener of the process. None of these endpoints require
+authentication. The gateway also serves the OpenAPI document,
+`GET /v1/openapi.json` and `GET /v1/openapi.yaml`, without a token, as
+the control plane does.
 
 ---
 
@@ -1164,7 +1434,7 @@ format. None of these endpoints require authentication.
 
 ### 3.1 Error envelope
 
-Every non-2xx response across both binaries shares this structure:
+Every non-2xx response across both surfaces shares this structure:
 
 ```json
 {
@@ -1187,29 +1457,28 @@ The canonical mapping from `CS_*` code to HTTP status lives in
 
 ### 3.2 Pagination model
 
-Only the activation-logs and audit-history endpoints currently paginate.
-Both use opaque cursors:
+Only the activation-logs endpoint currently paginates, with `cursor` /
+`next_cursor` strings and a `limit` query parameter (default 100, ceiling
+500).
 
-- `cs_control` logs: `cursor` / `next_cursor` strings; `limit` query
-  parameter with default 100 and ceiling 500.
-- `cs_control` audit: `since` (UNIX millis), `actor`, `action`, and
-  `limit` (default 100, ceiling 500). When more events exist than
-  `limit`, callers should advance `since` to the last event's `ts_ms`.
+The audit history takes `since` (UNIX millis), `actor`, `action`, and `limit`
+(default 100, ceiling 500) and returns the latest matching events. When more
+than `limit` match, the older ones are left out and there is no cursor to reach
+them; narrow the request with `actor` and `action`.
 
 There is no global cursor convention for list endpoints — schedules,
 worker bindings, and subscription bindings either return the full set
-(subscriptions) or are not listed via HTTP (schedules, worker bindings;
-operators introspect KVRocks directly).
+(subscriptions) or are not listed via HTTP (schedules, worker bindings).
 
 ### 3.3 Idempotency headers
 
-Two distinct mechanisms apply, both keyed by a request header.
+The control plane reads no idempotency header: its lifecycle endpoints are
+idempotent on their natural keys (see the introduction).
 
-`X-Sous-Request-Id` is the legacy lifecycle idempotency knob. The control
-plane does not currently consume it (lifecycle endpoints are natively
-idempotent on their identity tuples); future revisions may add it for
-publish replay safety. Clients should still send a `request_id` for
-observability and tracing.
+`X-Request-Id` is not an idempotency header. Both surfaces take the value a
+client sends, or make one up, return it in the response header of the same
+name and put it in the `request_id` of an error envelope. Send one to
+correlate a request with the server's logs.
 
 `Idempotency-Key` is the gateway invoke dedup knob (section 2.2). It is
 purely an invocation-time contract and is not consumed by the control
@@ -1223,7 +1492,7 @@ bodies; new endpoints may be added under the same prefix; new error codes
 may appear; existing fields and codes will not be repurposed.
 Backward-incompatible changes ship under a new prefix (`/v2`) with a
 deprecation window for `/v1`. The migration playbook for operators is
-[Operators: Migrations](Operators-Migrations). See [Roadmap](Roadmap)
+[Operators: Migrations](Operators-Migrations). See [Roadmap](Reference-Roadmap)
 for upcoming endpoint additions.
 
 Schema-level evolution (manifest, invoke envelope, result envelope) is
@@ -1236,19 +1505,22 @@ document links to a canonical `$id`.
 The endpoints documented here are consumed and produced by:
 
 - [CLI](Developers-CLI) — the `cs` binary, the reference REST client.
-- [Concepts: Function Lifecycle](Concepts-Function-Lifecycle) — the
+- [Programming Model: Functions, lifecycle](Programming-Model-Functions#lifecycle-draft-version-alias) — the
   state transitions that lifecycle endpoints implement.
-- [Concepts: Invocations and Activations](Concepts-Invocations-and-Activations)
+- [Programming Model: Functions, the activation](Programming-Model-Functions#the-activation-the-durable-record)
   — what happens after the gateway accepts an invoke.
-- [HTTP Invoke Path](HTTP-Invoke-Path) — sequence diagrams for the
+- [HTTP](Event-Sources-HTTP) — sequence diagrams for the
   end-to-end synchronous path.
-- [Scheduler](Scheduler), [Cadence Integration](Cadence-Integration),
-  and [codeQ Protocol](codeQ-Protocol) — the trigger surfaces whose
+- [Schedule](Event-Sources-Schedule),
+  [Cadence Activities](Event-Sources-Cadence-Activities),
+  and [codeQ Topics](Event-Sources-codeQ-Topics) — the trigger surfaces whose
   bindings live behind the control-plane endpoints in 1.9–1.11.
-- [Security](Security) and [Security Checklist](Security-Checklist) —
-  the signature and egress contracts at 1.12–1.13.
-- [Observability](Observability) — the request-ID, audit, and metrics
+- [Retries and dead letters](Managing-Functions-Retries) — what happens to
+  queued work when a function fails.
+- [Security](Operators-Security) — the signature and egress contracts at
+  1.12–1.13.
+- [Observability](Operators-Observability) — the request-ID, audit, and metrics
   contracts.
-- [Capacity and Limits](Capacity-and-Limits) — the numeric ceilings
+- [Capacity and Limits](Operators-Capacity-and-Limits) — the numeric ceilings
   applied at every endpoint.
-- [Error Model](Error-Model) — the typed error catalogue.
+- [Error Codes](Reference-Error-Codes) — the typed error catalogue.

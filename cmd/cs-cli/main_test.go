@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -30,35 +31,6 @@ func mustWriteJSON(t *testing.T, path string, v any) {
 	}
 	if err := os.WriteFile(path, raw, 0o600); err != nil {
 		t.Fatalf("write json: %v", err)
-	}
-}
-
-func TestAuthConfigAndHandleAuth(t *testing.T) {
-	setupConfigHome(t)
-
-	if err := handleAuth([]string{"login", "--tenant", "t_abc123", "--token", "tok_1", "--api-url", "http://localhost:8080"}); err != nil {
-		t.Fatalf("handleAuth login failed: %v", err)
-	}
-
-	cfg, err := loadAuthConfig()
-	if err != nil {
-		t.Fatalf("loadAuthConfig failed: %v", err)
-	}
-	if cfg.Tenant != "t_abc123" || cfg.Token != "tok_1" {
-		t.Fatalf("unexpected auth config: %+v", cfg)
-	}
-
-	if err := handleAuth([]string{"whoami"}); err != nil {
-		t.Fatalf("handleAuth whoami failed: %v", err)
-	}
-	if err := handleAuth([]string{"unknown"}); err == nil {
-		t.Fatal("expected unknown auth subcommand error")
-	}
-
-	setupConfigHome(t)
-	t.Setenv("CS_TOKEN", "token_from_env")
-	if err := handleAuth([]string{"login", "--tenant", "t_abc123"}); err != nil {
-		t.Fatalf("handleAuth login with env token failed: %v", err)
 	}
 }
 
@@ -365,13 +337,6 @@ func TestDoJSONServerError(t *testing.T) {
 	}
 }
 
-func TestHandleAuthValidationError(t *testing.T) {
-	setupConfigHome(t)
-	if err := handleAuth([]string{"login", "--tenant", "t_abc123"}); err == nil {
-		t.Fatal("expected validation error when token is missing")
-	}
-}
-
 func TestHandleFunctionDispatches(t *testing.T) {
 	setupConfigHome(t)
 
@@ -434,6 +399,42 @@ func TestDoJSONNetworkError(t *testing.T) {
 	}
 	if errors.Is(err, context.Canceled) {
 		t.Fatalf("unexpected canceled context error: %v", err)
+	}
+	if exitCodeFor(err) != 2 || !strings.Contains(err.Error(), "could not reach the control plane at http://127.0.0.1:1") {
+		t.Fatalf("an unreachable control plane: exit %d, %v", exitCodeFor(err), err)
+	}
+}
+
+// Every command that calls the control plane reports one that does not
+// answer as the server's failure, exit code 2.
+func TestAnUnreachableControlPlaneExitsTwo(t *testing.T) {
+	setupConfigHome(t)
+	if err := saveAuthConfig(authConfig{APIURL: "http://127.0.0.1:1", Tenant: "acme-dev", Token: "tok"}); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(t.TempDir(), "fn")
+	captureStdout(t, func() {
+		if err := fnInit([]string{dir}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	for _, args := range [][]string{
+		{"fn", "create", "f"},
+		{"fn", "draft", "upload", "f", "--path", dir},
+		{"fn", "publish", "f", "--draft", "d"},
+		{"fn", "alias", "set", "f", "prod", "--version", "1"},
+		{"fn", "invoke", "f@prod"},
+		{"fn", "logs", "--activation", "a"},
+		{"http", "invoke", "/v1/x"},
+		{"schedule", "create", "s", "--fn", "f@prod"},
+		{"schedule", "delete", "s"},
+		{"cadence", "worker", "create", "w", "--domain", "d", "--tasklist", "t", "--worker-id", "w1", "--activity", "A=f@prod"},
+	} {
+		var err error
+		captureStdout(t, func() { err = dispatch(args) })
+		if exitCodeFor(err) != 2 || !strings.Contains(fmt.Sprint(err), "could not reach the control plane") {
+			t.Errorf("cs %v: exit %d, %v", args, exitCodeFor(err), err)
+		}
 	}
 }
 

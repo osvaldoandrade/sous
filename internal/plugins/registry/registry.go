@@ -21,7 +21,7 @@ type (
 	// so cs-invoker-pool can construct the provider from operator config
 	// without depending on the concrete driver at compile time. See
 	// internal/plugins/secrets/secrets.go for the provider contract and
-	// docs/15-security.md "Secrets" for the operator-facing model.
+	// wiki/Operators-Security.md "Secrets" for the operator-facing model.
 	SecretsFactory func(cfg config.Config) (secrets.Provider, error)
 )
 

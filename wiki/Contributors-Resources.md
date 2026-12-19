@@ -25,7 +25,7 @@ PRs target `main`.
 
 There is no separate develop branch.
 `main` is always shippable.
-The release workflow tags every push to `main` with a fresh semantic version.
+Merging to `main` does not release anything: a release is made by pushing a version tag (see [How releases ship](#how-releases-ship)).
 
 ## The contribution flow
 
@@ -52,9 +52,10 @@ For example, a branch for E3.04 might be called `impl/e3-04-parity-harness`.
 Sous uses Go's table-driven test style.
 
 Unit tests live alongside the implementation (`runner_test.go` next to `runner.go`).
-Contract tests for the lifecycle API live at `cmd/cs-control/lifecycle_contract_test.go`.
+Contract tests for the lifecycle API live at `internal/roles/control/lifecycle_contract_test.go`.
 Parity fixtures live under `test/parity/fixtures/`.
 Build-tagged integration tests live under `test/integration/`.
+Tests that need the real Tikti, CefasDB and codeQ live under `test/stack/`.
 
 Every new code path should have at least one test that locks its observable behaviour.
 Reviewers will ask "where is the test that fails before your change?" — be ready to point at it.
@@ -71,16 +72,26 @@ The three canonical commands are:
   The project relies on `go vet` plus the standard library's formatter.
   There is no separate linter to install.
 
-- `make build` builds every binary under `cmd/` into `bin/`.
+- `make build` builds the server and the CLI into `bin/`, as `bin/cs-server` and `bin/cs`.
   Use this to catch dead-code build errors that `go test` would otherwise mask.
 
-Two additional targets are worth knowing about.
+Some additional commands are worth knowing about.
 
-`make test-contract` re-runs only the lifecycle contract suite under `cmd/cs-control`.
-It is the same step CI runs as a separate guardrail.
+`go test -run TestLifecycle -count=1 ./internal/roles/control/...` re-runs only the lifecycle contract suite of the control plane.
+CI runs the same suite as a separate guardrail.
 
 `make test-parity` runs the cross-runtime parity matrix in `internal/runtime/parity`.
 A new runtime adapter, a new fixture, or a new host API change should be re-run against this target.
+
+`make test-stack` runs the tests under `test/stack/` and the stack tests of the CefasDB and codeQ drivers against the real services, which `make stack-up` starts first.
+These tests fail, rather than skip, when the stack is not up.
+They cover what the unit tests cannot: the roles of the server in separate processes, retries through codeQ, a codeQ task answered with a function's result, and a schedule that ticks across a restart.
+A change to the invocation path, to retries, to schedules or to subscriptions should be run against this target.
+
+`make test-stack-long` runs the two acceptance tests that take minutes (a function that runs for 400 seconds, and a schedule that ticks every minute for ten minutes with a restart in the middle).
+`make bench-sync` measures the latency of a synchronous call through the gateway on the running stack.
+
+`make test-compose` uses the Compose stack as a user would (login, publish, invoke), after `make compose-up` started it.
 
 ### 5. Open the pull request
 
@@ -105,14 +116,14 @@ Incremental commits make re-review fast.
 CI is defined in `.github/workflows/ci.yml`.
 
 The workflow runs on `push` to `main` and `master` and on every pull request.
-Each run executes four steps in order.
+Each run has four jobs.
 
-1. `go test ./...` exercises the full module.
-2. `make test-contract` re-runs the lifecycle CRUD contract subset under `cmd/cs-control`.
-3. `go vet ./...` performs the static-analysis pass.
-4. `go build ./cmd/...` compiles every service binary.
+1. `build-test`, on Linux and on macOS, runs `go test -race ./...` over the full module, the lifecycle CRUD contract subset of the control plane as a step of its own, `go vet ./...`, `make lint`, and a build of `./cmd/cs-server` and `./cmd/cs-cli`.
+2. `stack` starts the real Tikti, CefasDB and codeQ with `make stack-up`, runs `make test-stack` against them, and prints the latency of a synchronous invocation with `make bench-sync`.
+3. `compose` starts the same services and Sous as containers with `make compose-up` and runs `make test-compose`.
+4. `govulncheck` scans the module for known vulnerabilities.
 
-All four must pass before a PR is mergeable.
+All of them must pass before a PR is mergeable.
 
 The workflow uses `go-version-file: go.mod` to pin the Go toolchain to whatever the module declares.
 Bumping Go is therefore a `go.mod` edit, not a workflow edit.
@@ -122,9 +133,9 @@ The project favours a small required-checks surface and reviewer judgement over 
 
 Two adjacent workflows complete the automation picture.
 
-`.github/workflows/static.yml` builds and deploys the docs site (this wiki) when the documentation tree changes.
+`.github/workflows/static.yml` deploys the docs site (`index.html` and the `wiki/` folder) to GitHub Pages on every push to `main`, whatever changed.
 
-`.github/workflows/release.yml` runs on every push to `main` and handles the release dance described below.
+`.github/workflows/release.yml` runs when a version tag is pushed and makes the release described below.
 
 ## Commit message conventions
 
@@ -167,30 +178,22 @@ Hand-edited co-author trailers should follow the same `Co-Authored-By: Name <ema
 
 ## How releases ship
 
-`.github/workflows/release.yml` runs on every push to `main`.
+A release is made on purpose, by pushing a version tag: `git tag -a v1.2.3 -m "Sous v1.2.3" && git push origin v1.2.3`. `.github/workflows/release.yml` runs on tags of the form `vX.Y.Z` and `vX.Y.Z-suffix`; a tag with a suffix, such as `v1.2.3-rc.1`, makes a prerelease.
 
-The workflow resolves the next semantic-version tag.
-It reads the highest existing `vX.Y.Z` tag and increments the patch component.
-It then re-runs the full test suite with that tag in scope.
+The workflow first runs `go test -race ./...`. It then builds, with `hack/release/build.sh`:
 
-Once tests pass, the workflow cross-compiles the `cs` CLI under `cmd/cs-cli` for `{linux, darwin, windows} × {amd64, arm64}`.
-Each of the six artifacts is named `cs-{GOOS}-{GOARCH}` (with `.exe` on windows) and uploaded to a fresh GitHub Release.
-Server-side binaries (`cs-control`, `cs-http-gateway`, and the other services) are built from source by the `sous-deploy` workflow into container images, not shipped as release artifacts.
+- the `cs` CLI for `{linux, darwin, windows} × {amd64, arm64}`, named `cs-{GOOS}-{GOARCH}` (with `.exe` on Windows);
+- the server `cs-server` for `{linux, darwin} × {amd64, arm64}`, named `cs-server-{GOOS}-{GOARCH}`; Windows is left out because the server runs functions in processes of their own on Unix;
+- a CycloneDX SBOM (`.cdx.json`) for each binary, and `SHA256SUMS.txt`.
 
-Release notes are generated automatically from the merged-PR list since the last tag.
-The release title is the version tag.
+Each binary records the version, the commit and the commit's time (`cs version`, `cs-server --version`), and the same commit gives the same bytes. The workflow attests where the binaries were built, builds the server image and pushes it to `ghcr.io/<repository>/cs-server` (a prerelease does not move its `latest` tag), and creates the GitHub Release with the files, the digest of the image, and notes generated from the merged pull requests. `hack/release/build.sh v1.2.3` in a checkout rehearses the build.
 
 The npm wrapper under `npm/cs/` is published in the same workflow when an `NPM_TOKEN` secret is configured.
-The wrapper version is rewritten to match the new tag via `npm version`.
-`npm publish --access public` ships the package to the public registry as `@osvaldoandrade/cs`.
+The wrapper version is rewritten to match the tag via `npm version`, and a prerelease is published under the npm tag `next` instead of `latest`.
 
 The published package is a thin postinstall shim.
 The actual binary is downloaded from the GitHub Release artifacts on `npm install`.
-If `NPM_TOKEN` is not set, the workflow logs a skip message and continues.
-
-Contributors do not cut releases manually.
-Merging to `main` is the release trigger.
-The version bump and tag are deterministic from the previous tag and the merge time.
+If `NPM_TOKEN` is not set, the publish step is skipped.
 
 ## Where the CLI ends up
 
@@ -216,6 +219,6 @@ If a change spans several issues or needs design before implementation, open an 
 Roadmap planning happens through `roadmap/README.md` and the per-epic folders under `roadmap/`.
 See [Contributors: What to Contribute](Contributors-What-to-Contribute) for a tour of entry points and good-first-contribution shapes.
 
-For operational topics — running Sous locally, debugging activations, reproducing CI failures — the relevant deep-dives live in [Get Started](Get-Started), [Testing](Testing), and [Runbooks](Runbooks).
+For operational topics — running Sous locally, debugging activations, reproducing CI failures — the relevant deep-dives live in [Get Started](Developers-Getting-Started), [Parity Harness](Development-Tools-Parity-Harness), and [Runbooks](Operators-Runbooks).
 
 For the layout of the codebase itself, see [Contributors: Project Structure](Contributors-Project-Structure).

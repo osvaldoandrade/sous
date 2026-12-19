@@ -12,7 +12,16 @@ func TestValidationHelpers(t *testing.T) {
 	if err := ValidateTenant("t_abc123"); err != nil {
 		t.Fatalf("tenant should be valid: %v", err)
 	}
-	if err := ValidateTenant("bad"); err == nil {
+	// The ecosystem form shared with Tikti and codeQ is accepted too.
+	if err := ValidateTenant("acme-dev"); err != nil {
+		t.Fatalf("tenant in the ecosystem format rejected: %v", err)
+	}
+	for _, bad := range []string{"", "a", "Bad", "1abc", "t_ab", "acme_dev", "acme:dev", "acme/dev", "-acme"} {
+		if err := ValidateTenant(bad); err == nil {
+			t.Fatalf("expected %q to be an invalid tenant", bad)
+		}
+	}
+	if err := ValidateTenant("BAD"); err == nil {
 		t.Fatal("expected invalid tenant")
 	}
 	if err := ValidateNamespace("payments"); err != nil {

@@ -13,7 +13,7 @@ package api
 //   - SignedAt: agent-recorded UNIX millis of the signing moment.
 //     Informational only; the canonical signed payload does NOT include
 //     this field so clock skew between agents never invalidates a
-//     signature. See docs/15-security.md.
+//     signature. See wiki/Operators-Security.md.
 type BundleSignature struct {
 	KID       string `json:"kid"`
 	Algorithm string `json:"algorithm"`

@@ -2,13 +2,13 @@
 
 SOUS does not ship language-specific SDKs in v0.1. A search of the repository under `cmd/`, `internal/`, and the root tree turns up no `sdk/` or `clients/` directory, and the only client surface that lives outside the Go monorepo is the npm wrapper at `npm/cs/`, which is not a programmatic SDK at all but a thin installer for the prebuilt Go CLI binary. There is therefore no `@sous/client`, no `sous-python`, and no `sous-go` library — and there is no plan to publish one until tenants demonstrate concrete demand.
 
-The two supported integration paths are deliberately narrow. The first is the `cs` CLI binary, written in Go (see `cmd/cs-cli`), distributed either by the shell installer at `install.sh` (`curl … | sh`) or by `npm install -g @osvaldoandrade/cs`. The CLI handles authentication against Tikti, local development, draft upload, publish, alias management, and invoke. The second path is raw HTTP against the documented REST surface in [REST API](REST-API), authenticated with a Tikti bearer token. Every operation the CLI performs is a thin wrapper over those HTTP calls, which means any HTTP client in any language is sufficient.
+The two supported integration paths are deliberately narrow. The first is the `cs` CLI binary, written in Go (see `cmd/cs-cli`), distributed either by the shell installer at `install.sh` (`curl … | sh`) or by `npm install -g @osvaldoandrade/cs`. The CLI handles authentication against Tikti, local development, draft upload, publish, alias management, and invoke. The second path is raw HTTP against the documented REST surface in [REST API](Developers-REST-API), authenticated with a Tikti bearer token. Every operation the CLI performs is a thin wrapper over those HTTP calls, which means any HTTP client in any language is sufficient.
 
-The decision to skip SDKs in v0.1 is intentional. The control-plane surface is small and stable — fewer than twenty endpoints, all JSON over HTTPS — and the synchronous invoke envelope is fixed in `spec/cs.invoke.v1.json` and `spec/cs.results.v1.json`. The CLI is the ergonomic path for humans and agents; the REST API is the integration path for services. Generating idiomatic SDKs in three or four languages and keeping them in sync with the control plane is not a fight worth picking before there is a steady stream of clients asking for one. When that demand materializes, the schemas under `spec/` are designed to drive code generation rather than hand-written wrappers.
+The decision to skip SDKs in v0.1 is intentional. The control-plane surface is small and stable — about thirty endpoints, all JSON over HTTPS — and the synchronous invoke envelope is fixed in `spec/cs.invoke.v1.json` and `spec/cs.results.v1.json`. Both the control plane and the gateway serve an OpenAPI document of the API at `GET /v1/openapi.json` (and `/v1/openapi.yaml`), without a token, which a client generator can read; see [REST API](Developers-REST-API). The CLI is the ergonomic path for humans and agents; the REST API is the integration path for services. Generating idiomatic SDKs in three or four languages and keeping them in sync with the control plane is not a fight worth picking before there is a steady stream of clients asking for one. When that demand materializes, the schemas under `spec/` are designed to drive code generation rather than hand-written wrappers.
 
 ## Calling SOUS from any language
 
-Every endpoint accepts `application/json` and returns `application/json`. Authentication is `Authorization: Bearer <tikti_token>` on every call (see [IAM with Tikti](IAM-with-Tikti)). The base URL is the host running `cmd/cs-control` for lifecycle operations and the host running `cmd/cs-http-gateway` for HTTP invokes; in many deployments both ride on the same fronting LB under different path prefixes.
+Every endpoint accepts `application/json` and returns `application/json`. Authentication is `Authorization: Bearer <tikti_token>` on every call (see [IAM with Tikti](Enabled-Services-Tikti-IAM)). The base URL is the control plane's listener for lifecycle operations and the HTTP gateway's listener for HTTP invokes (ports 8080 and 8081 of `cs-server` by default); in many deployments both ride on the same fronting LB under different path prefixes.
 
 Publish a new version of a previously-uploaded draft:
 
@@ -56,7 +56,7 @@ curl -sS "https://control.example.com/v1/tenants/t_abc123/activations/$ACTIVATIO
   -H "Authorization: Bearer $TIKTI_TOKEN"
 ```
 
-These four shapes — publish, sync invoke (API), HTTP invoke (gateway), and activation read — are the working set for almost every integration.
+These four shapes — publish, sync invoke (API), HTTP invoke (gateway), and activation read — are the working set for almost every integration. A version published without `authz.invoke_http_roles` refuses every caller of both invoke paths with `403 CS_AUTHZ_ROLE_MISSING`, so the publish above names the role the callers hold.
 
 ## Node.js
 
@@ -80,7 +80,11 @@ async function publish(tenant, ns, fn, draftId) {
       headers,
       body: JSON.stringify({
         draft_id: draftId,
-        config: { timeout_ms: 3000, memory_mb: 64 },
+        config: {
+          timeout_ms: 3000,
+          memory_mb: 64,
+          authz: { invoke_http_roles: ["role:app"] },
+        },
       }),
     },
   );
@@ -93,9 +97,10 @@ async function invokeHTTP(tenant, ns, fn, ref, payload) {
     `${GATEWAY}/v1/web/${tenant}/${ns}/${fn}/${ref}`,
     { method: "POST", headers, body: JSON.stringify(payload) },
   );
-  // A 5xx is infrastructure; a 2xx with an error envelope is function-returned.
-  if (res.status >= 500) throw new Error(`gateway error: ${res.status}`);
-  return res.json();
+  // The body is whatever the function answered, with its statusCode.
+  // A CS_* error envelope means the platform answered instead: see
+  // "Result-failure vs internal-error" below.
+  return { status: res.status, body: await res.text() };
 }
 
 const { version } = await publish("t_abc123", "payments", "reconcile", "drf_01H...");
@@ -124,19 +129,23 @@ def publish(tenant: str, ns: str, fn: str, draft_id: str) -> dict:
     url = f"{CONTROL}/v1/tenants/{tenant}/namespaces/{ns}/functions/{fn}/versions"
     body = {
         "draft_id": draft_id,
-        "config":   {"timeout_ms": 3000, "memory_mb": 64},
+        "config":   {
+            "timeout_ms": 3000,
+            "memory_mb": 64,
+            "authz": {"invoke_http_roles": ["role:app"]},
+        },
     }
     r = requests.post(url, json=body, headers=HEADERS, timeout=10)
     r.raise_for_status()
     return r.json()
 
-def invoke_http(tenant: str, ns: str, fn: str, ref: str, event: dict) -> dict:
+def invoke_http(tenant: str, ns: str, fn: str, ref: str, event: dict) -> tuple:
     url = f"{GATEWAY}/v1/web/{tenant}/{ns}/{fn}/{ref}"
     r = requests.post(url, json=event, headers=HEADERS, timeout=10)
-    # 5xx is infrastructure; 2xx may still encode a function-returned error.
-    if r.status_code >= 500:
-        r.raise_for_status()
-    return r.json()
+    # The body is whatever the function answered, with its statusCode. A
+    # CS_* error envelope means the platform answered instead: see
+    # "Result-failure vs internal-error" below.
+    return r.status_code, r.text
 
 if __name__ == "__main__":
     v = publish("t_abc123", "payments", "reconcile", "drf_01H...")
@@ -213,7 +222,11 @@ func (c *Client) Publish(ctx context.Context, tenant, ns, fn, draftID string) (m
 	url := fmt.Sprintf("%s/v1/tenants/%s/namespaces/%s/functions/%s/versions", c.Control, tenant, ns, fn)
 	in := map[string]any{
 		"draft_id": draftID,
-		"config":   map[string]any{"timeout_ms": 3000, "memory_mb": 64},
+		"config": map[string]any{
+			"timeout_ms": 3000,
+			"memory_mb":  64,
+			"authz":      map[string]any{"invoke_http_roles": []string{"role:app"}},
+		},
 	}
 	out := map[string]any{}
 	if err := c.do(ctx, http.MethodPost, url, in, &out); err != nil {
@@ -239,7 +252,7 @@ cs --help
 Pin to a specific version (recommended for CI):
 
 ```bash
-npm install -g @osvaldoandrade/cs@0.3.1
+npm install -g @osvaldoandrade/cs@<version>   # a release, such as 1.2.3
 ```
 
 The version in `npm/cs/package.json` is the source of truth: the postinstall script reads it, builds the GitHub Release tag as `v<version>`, and downloads `cs-<goos>-<goarch>[.exe]` along with `SHA256SUMS.txt`. The wrapper supports `linux`, `darwin`, and `windows` on `amd64` and `arm64`; any other host fails the postinstall step with a clear error. Two environment variables override the download source for forks or mirrors:
@@ -259,21 +272,25 @@ Installs that do not need the binary at all (for example, npm projects that pull
 
 ## Authentication
 
-Every HTTP call carries a Tikti bearer token in the `Authorization` header. The CLI obtains and stores its token via `cs auth login --tikti-url … --tenant t_…`, writing the result to `$HOME/.config/code-sous/auth.json`; programmatic clients should obtain a token from Tikti directly with the same OIDC flow they would use for any other Tikti-protected service. Tokens are short-lived; long-running clients refresh on `CS_AUTHN_EXPIRED_TOKEN`.
+Every HTTP call carries a Tikti bearer token in the `Authorization` header. The CLI obtains its token with `cs auth login`: it exchanges a Tikti API key of the tenant for an access token at Tikti's `/v1/oauth2/token` (OAuth 2.0 `client_credentials`), stores the key and the token in `auth.json` under the user's configuration directory (`$HOME/.config/code-sous/` on Linux), and replaces the token before it expires; `cs auth token` prints the current one. Programmatic clients should obtain a token from Tikti directly with the same OIDC flow they would use for any other Tikti-protected service; `GET /v1/auth/provider` on the control plane names the Tikti, the token endpoint and the audience that the installation accepts. Tokens are short-lived; long-running clients refresh on `CS_AUTHN_EXPIRED_TOKEN`.
 
-The gateway validates the token on every request and forwards `X-Tikti-Subject`, `X-Tikti-Tenant`, and `X-Tikti-Roles` into the control plane. Authorization is enforced both at ingress (action allowlist) and again at the per-function level (`authz.invoke_http_roles` and siblings), so a client with a valid token for tenant A cannot invoke functions belonging to tenant B even if the URL targets them.
+The gateway validates the token on every request and then checks three things. The tenant in the URL must be the tenant of the token (`403 CS_AUTHZ_RESOURCE_MISMATCH` otherwise), so a client with a valid token for tenant A cannot invoke functions belonging to tenant B even if the URL targets them. The token must grant the action `cs:function:invoke:http` (`403 CS_AUTHZ_DENIED`). And the caller must hold one of the roles in the version's `authz.invoke_http_roles` (`403 CS_AUTHZ_ROLE_MISSING`).
 
-The full token lifecycle, action vocabulary, and resource model live in [IAM with Tikti](IAM-with-Tikti). Programmatic clients should read that page before integrating; the action names (`cs:function:invoke:http`, `cs:function:invoke:api`, `cs:activation:read`, etc.) drive every 403 the gateway emits.
+The gateway does not pass the token on. The invocation it hands to the invoker carries the verified caller as the principal, its `sub` and `roles`, which the function reads as `ctx.principal`, and the `Authorization` header is left out of the `headers` of the event.
+
+The full token lifecycle, action vocabulary, and resource model live in [IAM with Tikti](Enabled-Services-Tikti-IAM). Programmatic clients should read that page before integrating; the action names (`cs:function:invoke:http`, `cs:function:invoke:api`, `cs:activation:read`, etc.) drive every 403 the gateway emits.
 
 ## Idempotency and retries
 
-The HTTP gateway accepts an `Idempotency-Key` request header for client-supplied idempotency keys. The key must match `[A-Za-z0-9_-]{8,128}` (enforced in `cmd/cs-http-gateway/idempotency_mw.go`). When present, the gateway:
+The HTTP gateway accepts an `Idempotency-Key` request header for client-supplied idempotency keys. The key must match `[A-Za-z0-9_-]{8,128}` (enforced in `internal/roles/gateway/idempotency_mw.go`). When present, the gateway:
 
-1. derives a deterministic `activation_id` from `(tenant, function-ref, key)`,
-2. fingerprints the request body with SHA-256, and
-3. consults the dedup store keyed by `(tenant, function-ref, key)` plus that fingerprint.
+1. fingerprints the request (method, path, query string and body) with SHA-256,
+2. looks for a stored answer under the caller, the function reference and the key, and
+3. derives a deterministic `activation_id` from both.
 
-If the client retries with the same key and the same body, the gateway replays the cached response verbatim and stamps `X-CS-Idempotency-Replay: 1` so the client can distinguish a replay from a fresh execution. If the client retries with the same key but a different body, the gateway returns `409 CS_IDEMPOTENCY_CONFLICT` without re-invoking — the protocol assumes the key uniquely identifies the request, not just the operation.
+If the client repeats the same request with the same key, the gateway replays the cached response verbatim and stamps `X-CS-Idempotency-Replay: 1` so the client can distinguish a replay from a fresh execution. If the client sends a different request with the same key, the gateway returns `409 CS_IDEMPOTENCY_CONFLICT` without re-invoking — the protocol assumes the key uniquely identifies the request, not just the operation.
+
+Only what the function answered is stored under the key. A request that was refused before the function ran, for example with `429` because the invoker was at a limit or with `503` because no invoker could be reached, is not stored, so repeating it with the same key runs the function. A request that carries a key is also not interrupted when its client disconnects: the function runs to its end and the answer is stored, so the client that asks again with the same key gets the answer of that one run. A request without a key is interrupted when its client goes away.
 
 A retry strategy on top of that looks like exponential backoff with full jitter:
 
@@ -295,28 +312,31 @@ def with_retry(call, *, attempts=5, base=0.2, cap=5.0):
 Two rules that prevent the common bugs:
 
 - Generate the idempotency key once per logical operation, before the first attempt. Reusing a fresh key on every retry defeats the entire mechanism.
-- Retry on `5xx` and on connection-level failures. Do not retry on `4xx`; those are client errors and a retry will produce the same response.
+- Retry on `5xx` and on connection-level failures. Retry on `429` after the time its `Retry-After` header names: the request was refused for lack of room or for its rate, and the function did not run. Do not retry on any other `4xx`; those are client errors and a retry will produce the same response.
 
-Idempotency reservations have a TTL — the default in `cmd/cs-http-gateway/idempotency_mw.go` is one hour, with deployments encouraged to set `function_timeout + 3600s` per [HTTP Invoke Path](HTTP-Invoke-Path). After that TTL, the key is reusable for a new request.
+The gateways replay a stored answer for one hour. After that, the same request with the same key still gets the result of its first activation for as long as that activation is stored, without the replay header. To run an identical request again, use a new key.
 
 ## Result-failure vs internal-error
 
 A clean separation between platform failures and function failures is the most important contract a client must internalize, and it does not match the HTTP status code one-for-one.
 
-A `5xx` response is an infrastructure failure. The gateway, control plane, or downstream messaging layer could not complete the request: KVRocks unreachable, codeQ correlation timeout, queue publish failed. These are safe to retry (with idempotency) because the function was either never invoked or never produced a terminal result.
+The two invoke paths report a function's failure differently.
 
-A `2xx` response is the gateway's report that *something* terminal happened. The body may still describe an error, in one of two shapes:
+The HTTP gateway answers with the function's own response when the function returned one: its `statusCode`, its headers and its body, whatever the status. A function that chooses `400` or `500` gets exactly that, with its own body. When the function failed instead, the gateway answers `500` with a `CS_*` error envelope: `CS_RUNTIME_EXCEPTION` (it threw, or returned no valid result), `CS_RUNTIME_TIMEOUT` (it reached its timeout) or `CS_RUNTIME_MEMORY_LIMIT` (it held more than its memory). The body tells the two apart: a `{"error": {"code": "CS_..."}}` envelope came from the platform, anything else from the function.
 
-- An `InvocationResult` with `result: null` and `error: { type, message, stack }` — the function ran and threw, hit its timeout, or exceeded its memory limit. The shape is defined in `spec/cs.results.v1.json`. Do not retry blindly: the failure is deterministic with respect to the input.
-- An HTTP-gateway invoke that returned an HTTP-shaped error from the function itself — a `200` from the gateway carrying the function's chosen `statusCode` (which might itself be `400` or `500`). The gateway transcribes whatever the function returned. The error model in [Error Model](Error-Model) puts it this way: "runtime errors inside function → 200 with function-defined statusCode, when the function returns a valid response object."
+The other `5xx` answers are infrastructure failures. The gateway or the control plane could not complete the request: CefasDB unreachable, no invoker reachable (`503 CS_INVOKER_UNAVAILABLE`), the write that records the activation failed, or, for an API call in async mode, the queue did not take the invocation. These are safe to retry with the same idempotency key: if the function finished in the meantime, the retry gets its result. After a `CS_RUNTIME_*` answer the function itself failed: a retry with the same key returns the same failure, and running the function again takes a new key.
 
-Concretely, a robust client distinguishes three buckets:
+The control plane's API invoke path (`POST …/functions/{name}:invoke`) answers a synchronous call that ran with `200` and an `InvocationResult`: `status` is `success`, `error` or `timeout`; on a failure `result` is `null` and `error` carries `{ type, message, stack }`. The shape is defined in `spec/cs.results.v1.json`. Do not retry a failure blindly: it is usually deterministic with respect to the input.
 
-| Symptom                                  | Bucket          | Action                                  |
-| ---------------------------------------- | --------------- | --------------------------------------- |
-| Transport error, `5xx` from gateway      | Infrastructure  | Retry with idempotency key + backoff    |
-| `2xx` with `error` field populated       | Function failure| Surface to caller; do not retry blindly |
-| `2xx` with `result.statusCode >= 400`    | Function HTTP   | Surface to caller; treat like upstream  |
-| `2xx` with `result.statusCode < 400`     | Success         | Use the response                        |
+Concretely, a robust client distinguishes these buckets:
 
-The same bucketing applies to the API invoke path (`POST …/functions/{name}:invoke`): a `200` may carry `status: "error"` or `status: "timeout"` per `spec/cs.results.v1.json`. Treating any non-2xx status as failure is wrong; treating any 2xx as success is also wrong. Clients must inspect the envelope.
+| Symptom                                                   | Bucket           | Action                                  |
+| --------------------------------------------------------- | ---------------- | --------------------------------------- |
+| Transport error; `5xx` with a `CS_*` code other than `CS_RUNTIME_*` | Infrastructure | Retry with idempotency key + backoff |
+| `429` with `Retry-After`                                  | At a limit       | Nothing ran; wait, then repeat          |
+| Other `4xx` with a `CS_*` envelope                        | Client error     | Fix the request; do not retry           |
+| Gateway `500` with `CS_RUNTIME_*`; API `200` with `status` `error` or `timeout` | Function failure | Surface to caller; do not retry blindly |
+| Gateway answer without a `CS_*` envelope, status `>= 400` | Function HTTP    | Surface to caller; treat like upstream  |
+| Gateway answer without a `CS_*` envelope, status `< 400`; API `200` with `status` `success` | Success | Use the response |
+
+Treating any non-2xx status as a platform failure is wrong, and so is treating any 2xx as success. Clients must inspect the body.

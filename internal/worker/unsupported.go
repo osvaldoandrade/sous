@@ -1,0 +1,72 @@
+//go:build !unix
+
+package worker
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/osvaldoandrade/sous/internal/api"
+	"github.com/osvaldoandrade/sous/internal/observability"
+	"github.com/osvaldoandrade/sous/internal/runtime"
+	"github.com/osvaldoandrade/sous/internal/runtime/egress"
+)
+
+// Supported reports whether this system can run functions in processes of
+// their own.
+const Supported = false
+
+var errUnsupported = errors.New("worker: this system cannot run functions in processes of their own")
+
+// Protect does nothing on this system.
+func Protect() {}
+
+// RunIfChild does nothing on this system.
+func RunIfChild() {}
+
+// IsChild reports false on this system.
+func IsChild() bool { return false }
+
+// Config is what a Pool needs.
+type Config struct {
+	Command           []string
+	Spare             int
+	Keep              int
+	KeptIdle          time.Duration
+	MaxUses           int
+	KV                runtime.KVProvider
+	CodeQ             runtime.CodeQProvider
+	MaxResultBytes    int
+	MaxErrorBytes     int
+	MaxLogBytes       int
+	AllowPrivateHosts bool
+	Logger            *observability.Logger
+	Started           func(how string)
+	Stopped           func(reason string)
+}
+
+// Job is one invocation.
+type Job struct {
+	Function string
+	Bundle   []byte
+	Request  api.InvocationRequest
+	Env      map[string]string
+	Egress   *egress.Policy
+	MemoryMB int
+	Deadline time.Time
+}
+
+// Pool cannot be had on this system.
+type Pool struct{}
+
+// New fails on this system.
+func New(Config) (*Pool, error) { return nil, errUnsupported }
+
+// Close does nothing.
+func (*Pool) Close() {}
+
+// Execute fails on this system.
+func (*Pool) Execute(context.Context, Job) (runtime.ExecutionOutput, error) {
+	return runtime.ExecutionOutput{}, errUnsupported
+}

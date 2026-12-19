@@ -1,0 +1,58 @@
+package main
+
+import (
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/osvaldoandrade/sous/internal/config"
+)
+
+func TestParseRoles(t *testing.T) {
+	for flag, want := range map[string][]string{
+		defaultRoles:               {"control", "gateway", "invoker"},
+		"invoker":                  {"invoker"},
+		" Gateway , control ,":     {"gateway", "control"},
+		"control,control,gateway":  {"control", "gateway"},
+		"control,gateway,cadence":  {"control", "gateway", "cadence"},
+		"invoker,cadence,gateway,": {"invoker", "cadence", "gateway"},
+	} {
+		got, err := parseRoles(flag)
+		if err != nil || !slices.Equal(got, want) {
+			t.Errorf("parseRoles(%q) = %v, %v; want %v", flag, got, err, want)
+		}
+	}
+	for _, flag := range []string{"", " , ", "scheduler", "control,all", "cs-control"} {
+		if got, err := parseRoles(flag); err == nil || !strings.Contains(err.Error(), "control, gateway, invoker, cadence") {
+			t.Errorf("parseRoles(%q) = %v, %v; want an error that names the roles", flag, got, err)
+		}
+	}
+}
+
+// A process that does not run functions itself has to be told where the
+// ones that do are.
+func TestWithoutTheInvokerRoleTheAddressOfOneIsRequired(t *testing.T) {
+	cfg := config.Config{}
+	if _, err := remoteInvoker(cfg); err == nil || !strings.Contains(err.Error(), "cs_invoker_pool.url") {
+		t.Fatalf("remoteInvoker without an address = %v", err)
+	}
+	cfg.CSInvokerPool.URL = "http://invoker:8082"
+	if _, err := remoteInvoker(cfg); err == nil || !strings.Contains(err.Error(), "credential") {
+		t.Fatalf("remoteInvoker without the installation's credential = %v", err)
+	}
+	cfg.Plugins.Messaging.CodeQ.Credential = "key"
+	cfg.Plugins.Messaging.CodeQ.TokenURL = "http://tikti/v1/oauth2/token"
+	if inv, err := remoteInvoker(cfg); err != nil || inv == nil {
+		t.Fatalf("remoteInvoker = %v, %v", inv, err)
+	}
+}
+
+// Nothing is started for a set of roles that is wrong.
+func TestRunRefusesUnknownRolesBeforeReadingTheConfiguration(t *testing.T) {
+	if err := run("/does/not/exist.yaml", "control,nonsense"); err == nil || !strings.Contains(err.Error(), "nonsense") {
+		t.Fatalf("run with an unknown role = %v", err)
+	}
+	if err := run("/does/not/exist.yaml", defaultRoles); err == nil || strings.Contains(err.Error(), "role") {
+		t.Fatalf("run without a configuration = %v", err)
+	}
+}

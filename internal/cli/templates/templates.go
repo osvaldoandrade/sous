@@ -15,6 +15,8 @@ import (
 	"io/fs"
 	"sort"
 	"strings"
+
+	"github.com/osvaldoandrade/sous/internal/runtime/types"
 )
 
 //go:embed all:files
@@ -70,7 +72,7 @@ func Description(name string) string {
 }
 
 // Render returns the rendered files of the template, keyed by filename,
-// with `{{.Name}}` (and other Variables fields) substituted.
+// with `{{.Name}}` (and other Variables fields) substituted, and cs.d.ts.
 // The README.md is included so that consumers may write it alongside the
 // scaffold; callers that want only the runnable bundle can drop it.
 func Render(name string, vars Variables) (map[string][]byte, error) {
@@ -97,6 +99,10 @@ func Render(name string, vars Variables) (map[string][]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	// The declarations of cs, ctx and the handler, for an editor. They stay
+	// out of the bundle: cs fn draft upload sends only the manifest and the
+	// entry file.
+	out["cs.d.ts"] = append([]byte(nil), types.JavaScript...)
 	return out, nil
 }
 

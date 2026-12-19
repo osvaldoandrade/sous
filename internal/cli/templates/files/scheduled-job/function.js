@@ -1,6 +1,12 @@
+// @ts-check
+/// <reference path="./cs.d.ts" />
 // Scheduled job handler. The control plane fires this on the cadence
 // configured via `cs schedule create ... --every <seconds>`; the event is the
 // schedule payload merged with the timer tick metadata (cs.timer).
+/**
+ * @param {any} event
+ * @param {CsContext} ctx
+ */
 export default async function handle(event, ctx) {
   cs.log.info({ template: "scheduled-job", name: "{{.Name}}", trigger: ctx.trigger && ctx.trigger.type, activation_id: ctx.activation_id })
   // Idempotency anchor keyed on the activation id so retries are safe.

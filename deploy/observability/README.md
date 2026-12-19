@@ -15,9 +15,9 @@ monitoring stack without touching Go code.
 | `control-plane.json` | Reference Grafana dashboard for the cs-control surface (API rate / latency, publish & alias, 30d error-budget burn). |
 | `execution.json` | Reference Grafana dashboard for the execution plane (per-tenant invocation rate / latency / errors, invoker inflight, queue lag, cold starts, cache occupancy, top-N functions). |
 
-The canonical SLO targets are defined in `docs/02-requirements.md`
+The canonical SLO targets are defined in `wiki/Operators-Observability.md`
 ("Availability targets"). The narrative section that backs these files
-lives in `docs/14-observability.md` ("SLO reporting" and "Burn-rate
+lives in `wiki/Operators-Observability.md` ("SLO reporting" and "Burn-rate
 alerting").
 
 ## SLO burn-rate alerts (`alerts.rules.yaml`)
@@ -80,7 +80,7 @@ automatically; until then the two files are hand-kept in sync.
 ### Metric dependencies
 
 The alert expressions reference the metrics catalogued in
-`docs/14-observability.md`:
+`wiki/Operators-Observability.md`:
 
 - `cs_api_requests_total` (control-plane availability) — emitted by
   `cs-control` and `cs-http-gateway`.
@@ -107,36 +107,38 @@ expression or template-variable definition changes.
 
 ### Prometheus scrape requirements
 
-The dashboards assume a Prometheus that scrapes the `/metrics` endpoint on
-every `cs-*` binary. A minimal `scrape_configs` block:
+The dashboards assume a Prometheus that scrapes `/metrics` of every Sous
+process. A process serves the same measurements on every port it listens on,
+whatever roles it has, so each process is scraped once: on any one of its
+ports. Scraping two ports of one process counts everything twice.
+
+For an installation in one process (`cs-server` with its default roles):
 
 ```yaml
 scrape_configs:
-  - job_name: cs-control
+  - job_name: sous
     metrics_path: /metrics
     static_configs:
-      - targets: ['cs-control:8080']
-  - job_name: cs-http-gateway
+      - targets: ['sous:8080']
+```
+
+With the roles in separate processes, one job per kind of process:
+
+```yaml
+scrape_configs:
+  - job_name: sous-api        # cs-server --roles control,gateway
     metrics_path: /metrics
     static_configs:
-      - targets: ['cs-http-gateway:8081']
-  - job_name: cs-invoker-pool
+      - targets: ['sous-api:8080']
+  - job_name: sous-invoker    # cs-server --roles invoker
     metrics_path: /metrics
     static_configs:
-      - targets: ['cs-invoker-pool:8082']
-  - job_name: cs-scheduler
-    metrics_path: /metrics
-    static_configs:
-      - targets: ['cs-scheduler:8083']
-  - job_name: cs-cadence-poller
-    metrics_path: /metrics
-    static_configs:
-      - targets: ['cs-cadence-poller:8084']
+      - targets: ['sous-invoker:8082']
 ```
 
 For Kubernetes, pair the bundled Helm chart in `deploy/helm/code-sous`
-with `ServiceMonitor` resources that target each `cs-*` Service on the
-`/metrics` path.
+with `ServiceMonitor` resources that target one port of each Deployment on
+the `/metrics` path.
 
 ### Template variables
 
@@ -234,4 +236,4 @@ the first failure. `make slo-validate` covers the YAML files.
    new panels, major for breaking PromQL or variable renames.
 3. Run `make dashboards-validate` and `go test ./...`.
 4. Update the `Reference dashboards` section in
-   `docs/14-observability.md` if you add panels or change variables.
+   `wiki/Operators-Observability.md` if you add panels or change variables.

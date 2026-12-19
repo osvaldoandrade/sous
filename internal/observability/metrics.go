@@ -2,14 +2,228 @@ package observability
 
 import (
 	"net/http"
+	"strconv"
+	"time"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 )
 
-func MetricsHandler(reg *prometheus.Registry) http.Handler {
-	if reg == nil {
-		reg = prometheus.NewRegistry()
+// Metrics are the measurements a Sous process exposes at /metrics. One set
+// serves every role of the process.
+//
+// The names and labels are the ones the dashboards, alerts and objectives
+// under deploy/observability read; a test keeps the two in line. A nil
+// *Metrics measures nothing, so code that takes one needs no checks.
+type Metrics struct {
+	registry *prometheus.Registry
+
+	invocations        *prometheus.CounterVec
+	invocationDuration *prometheus.HistogramVec
+	apiRequests        *prometheus.CounterVec
+	apiDuration        *prometheus.HistogramVec
+	inflight           *prometheus.GaugeVec
+	refused            *prometheus.CounterVec
+	queueLag           *prometheus.GaugeVec
+	coldStarts         *prometheus.CounterVec
+	scheduleTicks      *prometheus.CounterVec
+	processes          *prometheus.CounterVec
+	stopped            *prometheus.CounterVec
+}
+
+// durationBuckets are milliseconds. 3000 is the bound of the latency
+// objective, and 900000 the longest a function may run.
+var durationBuckets = []float64{1, 2, 5, 10, 25, 50, 100, 250, 500, 1000, 3000, 10_000, 30_000, 60_000, 300_000, 900_000}
+
+// NewMetrics returns a set of measurements with a registry of its own.
+func NewMetrics() *Metrics {
+	m := &Metrics{
+		registry: prometheus.NewRegistry(),
+		invocations: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "cs_invocations_total",
+			Help: "Function runs that reached an outcome, by that outcome.",
+		}, []string{"tenant", "namespace", "function", "trigger", "runtime", "status"}),
+		invocationDuration: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Name:    "cs_invocation_duration_ms",
+			Help:    "How long function runs took, in milliseconds.",
+			Buckets: durationBuckets,
+		}, []string{"tenant", "trigger"}),
+		apiRequests: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "cs_api_requests_total",
+			Help: "HTTP requests answered by the control plane and the gateway.",
+		}, []string{"service", "route", "method", "status"}),
+		apiDuration: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Name:    "cs_api_request_duration_ms",
+			Help:    "How long HTTP requests took, in milliseconds.",
+			Buckets: durationBuckets,
+		}, []string{"service", "route"}),
+		inflight: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "cs_invoker_inflight",
+			Help: "Invocations the invoker holds a place for right now.",
+		}, []string{"tenant"}),
+		refused: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "cs_invoker_refused_total",
+			Help: "Invocations with a caller waiting that the invoker refused for lack of room.",
+		}, []string{"reason"}),
+		queueLag: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "cs_invoker_queue_lag_ms",
+			Help: "How long the message last taken from a queue had waited there, in milliseconds.",
+		}, []string{"topic"}),
+		coldStarts: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "cs_invoker_cold_starts_total",
+			Help: "Runs that had to read the function's bundle from storage first.",
+		}, []string{"runtime"}),
+		scheduleTicks: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "cs_schedule_ticks_total",
+			Help: "Ticks of schedules taken from the queue, by what became of them.",
+		}, []string{"outcome"}),
+		processes: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "cs_invoker_function_processes_total",
+			Help: "Invocations by how they came by their process: kept from an earlier run of the function, a spare one that was ready, or one started on demand.",
+		}, []string{"start"}),
+		stopped: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "cs_invoker_functions_stopped_total",
+			Help: "Invocations whose process ended without an answer, by reason: timeout, canceled, memory, cpu, stack or crash.",
+		}, []string{"reason"}),
 	}
-	return promhttp.HandlerFor(reg, promhttp.HandlerOpts{})
+	m.registry.MustRegister(m.invocations, m.invocationDuration, m.apiRequests, m.apiDuration, m.inflight, m.refused, m.queueLag, m.coldStarts, m.scheduleTicks, m.processes, m.stopped)
+	return m
+}
+
+// Handler serves the measurements in the format Prometheus reads.
+func (m *Metrics) Handler() http.Handler {
+	if m == nil {
+		return promhttp.HandlerFor(prometheus.NewRegistry(), promhttp.HandlerOpts{})
+	}
+	return promhttp.HandlerFor(m.registry, promhttp.HandlerOpts{})
+}
+
+// Invocation counts a function run that reached an outcome.
+func (m *Metrics) Invocation(tenant, namespace, function, trigger, runtime, status string, took time.Duration) {
+	if m == nil {
+		return
+	}
+	m.invocations.WithLabelValues(tenant, namespace, function, trigger, runtime, status).Inc()
+	m.invocationDuration.WithLabelValues(tenant, trigger).Observe(float64(took.Milliseconds()))
+}
+
+// Admitted counts an invocation in while it holds a place in the invoker. The
+// returned function counts it out.
+func (m *Metrics) Admitted(tenant string) (left func()) {
+	if m == nil {
+		return func() {}
+	}
+	gauge := m.inflight.WithLabelValues(tenant)
+	gauge.Inc()
+	return gauge.Dec
+}
+
+// Refused counts an invocation the invoker had no room for.
+func (m *Metrics) Refused(reason string) {
+	if m != nil {
+		m.refused.WithLabelValues(reason).Inc()
+	}
+}
+
+// QueueLag records how long the message just taken had waited on its topic.
+func (m *Metrics) QueueLag(topic string, waited time.Duration) {
+	if m != nil {
+		m.queueLag.WithLabelValues(topic).Set(float64(max(waited, 0).Milliseconds()))
+	}
+}
+
+// ColdStart counts a run whose bundle was not at hand.
+func (m *Metrics) ColdStart(runtime string) {
+	if m != nil {
+		m.coldStarts.WithLabelValues(runtime).Inc()
+	}
+}
+
+// FunctionProcess counts how an invocation came by the process it ran in:
+// "kept" from an earlier run of the same function, "spare" when a fresh one
+// was ready, or "on_demand" when the invocation waited for its own to start,
+// which an operator answers with more spare processes.
+func (m *Metrics) FunctionProcess(start string) {
+	if m != nil {
+		m.processes.WithLabelValues(start).Inc()
+	}
+}
+
+// FunctionStopped counts an invocation whose process ended without an
+// answer, by the reason.
+func (m *Metrics) FunctionStopped(reason string) {
+	if m != nil {
+		m.stopped.WithLabelValues(reason).Inc()
+	}
+}
+
+// ScheduleTick counts a tick by its outcome: ran, retry, failed or skipped.
+func (m *Metrics) ScheduleTick(outcome string) {
+	if m != nil {
+		m.scheduleTicks.WithLabelValues(outcome).Inc()
+	}
+}
+
+// Observe exposes a value that something else keeps: a count that only grows
+// when counter is set, a level otherwise.
+func (m *Metrics) Observe(name, help string, counter bool, read func() float64) {
+	if m == nil {
+		return
+	}
+	if counter {
+		m.registry.MustRegister(prometheus.NewCounterFunc(prometheus.CounterOpts{Name: name, Help: help}, read))
+		return
+	}
+	m.registry.MustRegister(prometheus.NewGaugeFunc(prometheus.GaugeOpts{Name: name, Help: help}, read))
+}
+
+// Middleware counts and times the requests of a chi router. A request is
+// named by the route it matched, not by its path, so that tenants and
+// function names do not multiply the series; one that matched no route
+// counts under "unmatched".
+func (m *Metrics) Middleware(service string) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		if m == nil {
+			return next
+		}
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			started := time.Now()
+			recorder := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+			defer func() {
+				route := "unmatched"
+				if rc := chi.RouteContext(r.Context()); rc != nil && rc.RoutePattern() != "" {
+					route = rc.RoutePattern()
+				}
+				m.apiRequests.WithLabelValues(service, route, r.Method, strconv.Itoa(recorder.status)).Inc()
+				m.apiDuration.WithLabelValues(service, route).Observe(float64(time.Since(started).Milliseconds()))
+			}()
+			next.ServeHTTP(recorder, r)
+		})
+	}
+}
+
+type statusRecorder struct {
+	http.ResponseWriter
+	status  int
+	written bool
+}
+
+func (r *statusRecorder) WriteHeader(status int) {
+	if !r.written {
+		r.status, r.written = status, true
+	}
+	r.ResponseWriter.WriteHeader(status)
+}
+
+func (r *statusRecorder) Write(b []byte) (int, error) {
+	r.written = true
+	return r.ResponseWriter.Write(b)
+}
+
+// Flush lets handlers that stream keep doing so through the recorder.
+func (r *statusRecorder) Flush() {
+	if f, ok := r.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
 }

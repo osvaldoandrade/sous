@@ -62,7 +62,7 @@ func fakeVault(t *testing.T, token string, store map[string]any, errors map[stri
 
 func TestVaultSuccessSingleField(t *testing.T) {
 	srv := fakeVault(t, "tok", map[string]any{
-		"payments/stripe": map[string]any{"value": "sk_live_abc"},
+		"sous/t_acme/payments/stripe": map[string]any{"value": "sk_live_abc"},
 	}, nil)
 	p := vault.New(srv.URL, "tok", "secret", "", srv.Client())
 	t.Cleanup(func() { _ = p.Close() })
@@ -81,7 +81,7 @@ func TestVaultSuccessSingleField(t *testing.T) {
 
 func TestVaultJSONField(t *testing.T) {
 	srv := fakeVault(t, "tok", map[string]any{
-		"payments/multi": map[string]any{
+		"sous/t_acme/payments/multi": map[string]any{
 			"api_key": "sk_live_xyz",
 			"tier":    float64(7),
 			"sandbox": true,
@@ -179,7 +179,7 @@ func TestVaultEmptyToken(t *testing.T) {
 func TestVaultNamespaceHeaderForwarded(t *testing.T) {
 	var seenNS string
 	mux := http.NewServeMux()
-	mux.HandleFunc("/v1/secret/data/p", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/v1/secret/data/sous/t_acme/p", func(w http.ResponseWriter, r *http.Request) {
 		seenNS = r.Header.Get("X-Vault-Namespace")
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"data":{"data":{"value":"v"}}}`))
@@ -199,7 +199,7 @@ func TestVaultNamespaceHeaderForwarded(t *testing.T) {
 
 func TestVaultUnknownFieldMissing(t *testing.T) {
 	srv := fakeVault(t, "tok", map[string]any{
-		"p": map[string]any{"value": "x"},
+		"sous/t_acme/p": map[string]any{"value": "x"},
 	}, nil)
 	p := vault.New(srv.URL, "tok", "secret", "", srv.Client())
 
@@ -228,4 +228,45 @@ func TestVaultFactoryReadsConfig(t *testing.T) {
 		t.Fatalf("NewFromConfig: %v", err)
 	}
 	t.Cleanup(func() { _ = p.Close() })
+}
+
+// The Vault path is built from the activation's tenant: the same logical
+// reference resolves to a different subtree for each tenant, and a path
+// that tries to climb out is refused before any request is sent.
+func TestVaultPathIsTenantScoped(t *testing.T) {
+	var requested []string
+	mux := http.NewServeMux()
+	mux.HandleFunc("/v1/", func(w http.ResponseWriter, r *http.Request) {
+		requested = append(requested, r.URL.Path)
+		if r.URL.Path != "/v1/secret/data/sous/t_acme/stripe_key" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":{"data":{"value":"acme-secret"}}}`))
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	p := vault.New(srv.URL, "tok", "secret", "", srv.Client())
+	ctx := context.Background()
+
+	got, err := p.Get(ctx, "t_acme", secrets.SecretRef{Name: "K", Path: "stripe_key"})
+	if err != nil || got != "acme-secret" {
+		t.Fatalf("owner read: got=%q err=%v", got, err)
+	}
+	if _, err := p.Get(ctx, "t_widgets", secrets.SecretRef{Name: "K", Path: "stripe_key"}); err == nil {
+		t.Fatal("another tenant must not resolve the same reference to t_acme's secret")
+	}
+	if last := requested[len(requested)-1]; last != "/v1/secret/data/sous/t_widgets/stripe_key" {
+		t.Fatalf("unexpected vault path for t_widgets: %s", last)
+	}
+	sent := len(requested)
+	for _, path := range []string{"../t_acme/stripe_key", "a/../../t_acme/stripe_key", "..", "a//b"} {
+		if _, err := p.Get(ctx, "t_widgets", secrets.SecretRef{Name: "K", Path: path}); err == nil {
+			t.Fatalf("path %q must be refused", path)
+		}
+	}
+	if len(requested) != sent {
+		t.Fatalf("a refused path reached vault: %v", requested[sent:])
+	}
 }

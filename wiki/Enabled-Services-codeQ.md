@@ -1,311 +1,153 @@
 # Enabled Services: codeQ
 
-This page documents codeQ as an operational dependency of Sous: the broker
-that carries InvocationRequest and InvocationResult envelopes between the
-gateway, the invoker pool, and the auxiliary pollers. Where the companion
-page [Event Sources: codeQ Topics](Event-Sources-codeQ-Topics) describes the
-on-the-wire protocol — which topics exist, what messages flow on them, and
-how `request_id` and `activation_id` correlate one end to the other — this
-page treats codeQ as a deployable component. It answers the operator's
-questions: what binary actually runs, how to configure Sous to reach it,
-how to size its topics and consumer groups, what to watch, and what to do
-when it breaks.
+[codeQ](https://github.com/osvaldoandrade/codeq) is the task queue behind everything asynchronous in Sous: invocations that nobody waits for, the ticks of schedules, messages that functions publish, and the subscriptions that turn messages into invocations. An invocation whose caller waits (the HTTP gateway, a synchronous API call, a Cadence activity) does not pass through codeQ: it goes straight to an invoker. Sous still does not start serving without codeQ: `/readyz` of every listener of the server fails while codeQ is unreachable or refuses the installation's credential.
 
-In v0.1 codeQ is realized by Redpanda. Redpanda speaks the Kafka wire
-protocol but ships as a single binary with no ZooKeeper or Kraft quorum
-service to operate separately, which keeps the local-dev story to a single
-container and keeps the production story to a single managed or
-self-hosted broker fleet. Sous never imports a Redpanda-specific client;
-the driver in `internal/codeq/codeq.go` uses `segmentio/kafka-go` against
-the broker's Kafka listener, so every claim on this page applies equally
-to a Kafka cluster pretending to be codeQ.
+This page is for the operator who connects the two. [codeQ Topics](Event-Sources-codeQ-Topics) describes the messages.
 
-The contract that the rest of Sous depends on is narrow. Producers call
-`Publish`, `PublishInvocation`, `PublishResult`, and the DLQ variants;
-consumers join a group and call `ConsumeInvocations`, `ConsumeResults`, or
-`ConsumeTopic`; the synchronous HTTP gateway uses `WaitForResult`, which
-mounts a private consumer group on `cs.results` for the lifetime of one
-request. Anything codeQ-compatible that exposes those primitives is a
-valid backing service.
+## Two kinds of queue
 
-## Deployment options
+codeQ takes the tenant of a request only from its access token. Sous uses that to keep two kinds of queue apart:
 
-Sous supports three deployment shapes for codeQ.
+| Queue | Whose credential reaches it | What it carries |
+| --- | --- | --- |
+| Platform queues | The installation's | `cs.invoke`, `cs.schedule`, `cs.dlq.invoke`, `cs.audit.<tenant>`, `cs.cadence.heartbeat` |
+| Tenant queues | The tenant's own | Topics the tenant's functions publish to and subscribe to |
 
-**Local development.** The repository's `docker-compose.yml` provisions
-Redpanda alongside KVRocks. The service starts in single-node mode with
-`--smp=1 --memory=1G --overprovisioned`, advertises the Kafka listener at
-`localhost:9092`, and exposes the admin API on `9644`. This is the
-canonical setup for `make e2e` and for hand-running services with the
-defaults in `config.example.yaml`. Topics auto-create on first publish in
-this mode, which keeps the developer onboarding flow short but produces
-single-partition topics that are useless for performance work.
+The platform topics that carry work are three:
 
-**Self-hosted Redpanda or Kafka.** Operators who want full control run
-their own broker cluster — typically a Redpanda Helm release on Kubernetes
-or a Kafka StatefulSet wired through Strimzi. Sous treats the two
-interchangeably as long as the Kafka protocol level matches what
-`segmentio/kafka-go` advertises (see `go.mod` for the exact version).
+| Topic | Setting | What it carries |
+| --- | --- | --- |
+| `cs.invoke` | `plugins.messaging.codeq.topics.invoke` | Invocations that nobody waits for: API calls with `"mode":"async"` |
+| `cs.schedule` | `plugins.messaging.codeq.topics.schedule` | The ticks of schedules, which codeQ's own cron produces |
+| `cs.dlq.invoke` | `plugins.messaging.codeq.topics.dlq_invoke` | Dead letters: work that failed for good |
 
-**Managed Kafka-compatible service.** In hosted environments, operators
-point Sous at a managed broker — AWS MSK, Confluent Cloud, Aiven for
-Kafka, Redpanda Cloud, or equivalent. The Sous side is identical; only
-the connection string and credential plumbing change. Managed services
-are the recommended production posture for v0.1 because they remove the
-broker-operations burden from the Sous SRE team.
+There is no topic for results. A synchronous caller gets its answer from the invoker directly, and the outcome of queued work is the answer of its codeQ task.
 
-## Connection configuration
+The platform queues live in a Tikti tenant reserved for the installation, for example `sous-platform`. **Nobody else may belong to that tenant.** Whoever can write to `cs.invoke` can ask Sous to run any function of any tenant. A token of the installation's key is also how the processes of one installation recognize each other when the invoker runs apart from the other roles (see [Tikti IAM](Enabled-Services-Tikti-IAM)).
 
-Every Sous service that talks to codeQ reads its connection settings from
-the `plugins.messaging.codeq` block of `config.example.yaml`. The driver
-is selected by `plugins.messaging.driver`; when set to `codeq` and
-`brokers` is populated, the driver in
-`internal/plugins/messaging/codeq/codeq.go` constructs a Kafka client. An
-alternate `base_url` setting selects the HTTP transport
-(`http_provider.go`); operators who want raw Kafka leave `base_url`
-empty.
+The tenant queues are the tenant's regular codeQ queues. Its own services can produce to and consume from the same topics with their own credentials. No call in Sous can cross from one kind to the other: a topic that starts with `cs.` is refused to functions and to subscriptions, and a tenant without a credential gets `CS_CODEQ_NOT_CONNECTED`, never the installation's access.
+
+## Setting up codeQ
+
+Sous is developed and tested against the codeQ release pinned in `hack/stack/versions.env`. codeQ has to trust the same Tikti as Sous:
+
+```yaml
+env: prod
+identityJwksUrl: https://tikti.example.com/v1/.well-known/jwks.json
+identityIssuer: https://tikti.example.com
+identityAudience: codeq-producer
+workerJwksUrl: https://tikti.example.com/v1/.well-known/jwks.json
+workerIssuer: https://tikti.example.com
+workerAudience: codeq-worker
+allowProducerAsWorker: true
+```
+
+`allowProducerAsWorker` is required. Tikti does not issue API-key tokens for the `codeq-worker` audience, so Sous consumes with the same token it publishes with. codeQ still limits that token to its own tenant, but inside a tenant every holder of a producer token can also consume.
+
+Set `fsyncOnCommit` if an accepted invocation must survive a machine crash. codeQ v0.5.14 reads its storage settings as JSON from a variable, and does not load them from YAML:
+
+```bash
+PERSISTENCE_CONFIG='{"path":"/var/lib/codeq/data","fsyncOnCommit":true}'
+```
+
+`env: prod` matters: with `env: dev`, codeQ lets a request choose its own role in a header.
+
+## Creating the credentials
+
+Sous authenticates with Tikti API keys (the OAuth 2.0 `client_credentials` grant). Tikti needs `iam.apiKeys.enabled: true`.
+
+Each tenant, the platform's included, needs a client for the codeQ audience and a key for it. The caller must be an administrator of that tenant (`code-admin:identity:write`). For a tenant that runs functions:
+
+```bash
+BASE=https://tikti.example.com/v1/admin/tenants/$TENANT
+SCOPES='["codeq:claim","codeq:heartbeat","codeq:nack","codeq:abandon","codeq:result"]'
+
+curl -X POST "$BASE/clients" -H "X-API-Key: $TIKTI_API_KEY" -H "Authorization: Bearer $ADMIN_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d "{\"clientId\":\"codeq-producer\",\"type\":\"SERVICE\",\"allowedGrantTypes\":[\"client_credentials\"],\"defaultScopes\":$SCOPES}"
+
+curl -X POST "$BASE/api-keys" -H "X-API-Key: $TIKTI_API_KEY" -H "Authorization: Bearer $ADMIN_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d "{\"name\":\"sous\",\"audience\":\"codeq-producer\",\"scopes\":$SCOPES,\"ttlDays\":90}"
+```
+
+The second answer carries the key in `credential`, once. Do not add the scope `codeq:publish`: codeQ reserves it for workload-bound tokens and refuses any other token that has it.
+
+The platform's key needs one scope more, `codeq:admin`, in the client's `defaultScopes` and in the key's `scopes`:
+
+```bash
+SCOPES='["codeq:claim","codeq:heartbeat","codeq:nack","codeq:abandon","codeq:result","codeq:admin"]'
+```
+
+Sous keeps the schedules of all tenants on its own queues, and codeQ lets only administrators of a tenant manage that tenant's schedules. Without the scope, creating a schedule fails with `503 CS_CODEQ_UNAVAILABLE` and a message that names it. The tenants' own keys do not need it.
+
+Where each key goes:
+
+- **The platform's key** goes to the Sous configuration, as `plugins.messaging.codeq.credential_file` or the variable `CS_CODEQ_CREDENTIAL`.
+- **A tenant's key** goes to that tenant's secret `codeq/credential`. With the Vault driver that is `{kv_mount}/data/sous/{tenant}/codeq/credential`. Sous checks that the key really belongs to the tenant before using it.
+
+A tenant that neither publishes nor subscribes needs no key. Its functions can still be invoked.
+
+To rotate a key, call Tikti's `rotate` on it and store the new value. The old one keeps working during Tikti's overlap period. A tenant's key is read again when its access token is renewed, about every eight minutes with Tikti's defaults; the platform's key is read at start.
+
+## Configuration
 
 ```yaml
 plugins:
   messaging:
     driver: codeq
     codeq:
-      # Leave base_url empty to use the Kafka-compatible transport.
-      base_url: ""
-      brokers:
-        - redpanda-0.broker.svc:9092
-        - redpanda-1.broker.svc:9092
-        - redpanda-2.broker.svc:9092
-      topics:
-        invoke: cs.invoke
-        results: cs.results
-        dlq_invoke: cs.dlq.invoke
-        dlq_results: cs.dlq.results
+      base_url: https://codeq.example.com
+      credential_file: /run/secrets/codeq
 ```
 
-The `brokers` list is the standard Kafka bootstrap-server list. Sous
-deliberately keeps the schema small in v0.1: SASL credentials, TLS
-material, and explicit `client_id` overrides are not yet exposed in
-`internal/config/config.go`. Operators who deploy against a managed
-service that requires those features set them through the environment of
-the broker library — see [Deployment: Kubernetes](Deployment-Kubernetes)
-for the recommended Secret-and-env approach — until a dedicated YAML
-block lands. The intent is that the schema grows toward an explicit
-`sasl`, `tls`, and `client_id` section without breaking the
-`brokers` / `topics` shape already in place.
+[Configuration Reference](Operators-Configuration-Reference) lists every field.
 
-The four topic names are operator-visible knobs. The defaults
-(`cs.invoke`, `cs.results`, `cs.dlq.invoke`, `cs.dlq.results`) match
-every code path in the repository; renaming them is supported but
-unusual. Setting `dlq_invoke` or `dlq_results` to the empty string
-disables that DLQ surface — `PublishDLQInvoke` and `PublishDLQResult`
-return `nil` without writing anything when the topic is unset, which is
-the right behaviour for tests but not for production.
+## Schedules
 
-## Topic creation
+Sous has no scheduler of its own. The ticks of a schedule are produced by codeQ's cron, which Sous manages through `PUT`, `GET` and `DELETE` on `/v1/codeq/admin/schedules`, with the installation's credential and on the installation's tenant.
 
-In development, Redpanda auto-creates topics with one partition and the
-broker default retention on first publish. This is sufficient for `make
-e2e` and for the worked examples in [Get Started](Get-Started), and it is
-what lets a fresh developer clone the repo and see green tests without
-touching the broker.
+- Creating a schedule in Sous first registers its rule on codeQ and then stores the record. A rule that codeQ refuses is answered `400 CS_VALIDATION_FAILED` and nothing is stored. Deleting a schedule removes the record and then the rule.
+- An interval schedule becomes the rule `@every <n>s`. A cron schedule passes its five-field expression and its timezone through.
+- The name of a rule on codeQ is `cs-` followed by a digest of the tenant, the namespace and the schedule's name. Rules with other names are not Sous's and are left alone.
+- At every slot codeQ puts one message on `cs.schedule`. The message names the schedule and nothing else; the invoker reads the schedule's record when it takes the tick, so a schedule that changed in between runs as it is now.
+- The control plane compares the rules on codeQ with the schedule records once a minute. It creates or corrects the rule of every record and removes the rules that have no record. This is also what gives the schedules of an installation that had the old scheduler their rules on codeQ.
 
-In production, operators pre-create topics with explicit partition counts
-and retention. The recommended posture:
+Ticks produced while Sous is down wait on the queue and run when it is back. [Schedule](Event-Sources-Schedule) describes what this means for a function.
 
-- `cs.invoke` — partitions sized for peak invocation RPS divided by the
-  per-replica throughput target; replication factor at least 3 in
-  multi-broker clusters.
-- `cs.results` — partitions sized like `cs.invoke`; result throughput
-  matches invocation throughput one-for-one because the invoker writes
-  exactly one result per activation.
-- `cs.dlq.invoke` and `cs.dlq.results` — one partition each, replication
-  factor at least 3, retention measured in weeks. DLQ topics are
-  low-volume in steady state and are read by humans, not by hot
-  consumers, so partition parallelism is wasted.
+## Delivery
 
-Creating these topics through `rpk topic create` or the equivalent Kafka
-admin tool is part of the cluster-bring-up runbook; Sous does not
-implement an "ensure topics" step inside the services because doing so
-would require admin credentials on the producer path.
+- **At least once.** An invoker leases a message for 60 seconds and renews the lease while the function runs, so a function that runs longer than the lease still runs once. If the invoker dies, the lease runs out and another invoker takes the message.
+- **One result per activation.** A message that is delivered again after its work finished runs nothing: it is answered with the stored outcome.
+- **The outcome answers the task.** Work that succeeded completes its codeQ task with the function's result, and work that failed for good fails the task with that result and a reason. For a subscription this is what the producer of the message reads back from codeQ.
+- **Idempotent publishing.** The codeQ task ID of an invocation is its `request_id`, so a publish that is repeated after a network error does not create a second invocation.
+- **Retries use deliveries.** A failed attempt that the retry policy repeats returns the message to codeQ with the wait of the policy, and codeQ, not an invoker, holds it meanwhile. codeQ counts waits in whole seconds, with a minimum of one. See [Retries and dead letters](Managing-Functions-Retries).
+- **Failures that are not the function's stay local.** A message that could not be handled because the storage or codeQ did not answer goes back to its queue, and the consumer continues with the next one. It waits 1 s, 4 s, 16 s and so on, up to five minutes. Such deliveries do not count as attempts of the retry policy. codeQ dead-letters a platform message after twenty deliveries, which leaves room for the attempts of a retry policy, at most ten, and for an outage of the storage of half an hour or more. Messages on a tenant's queue follow codeQ's `maxAttemptsDefault`. codeQ counts a delivery and its return separately, so its default of five means three deliveries, and that bounds the retries of a subscription as well.
+- **Callers that wait are not queued.** A synchronous call or a Cadence activity never reaches codeQ. A message for such a caller that an earlier version of Sous left on `cs.invoke` is answered as failed without running the function, because its caller gave up long ago; see [Migrations](Operators-Migrations).
+- **Outages are waited out.** When codeQ is down, consumers retry with increasing pauses of up to ten seconds, publishing fails with `503 CS_CODEQ_UNAVAILABLE`, and everything resumes without a restart.
+- **Stopping finishes the message in hand.** When the server is asked to stop, its consumers take no new messages and the one in hand runs to its end and is settled.
 
-## Partitioning strategy
+codeQ checks for new work four times per second on behalf of each waiting consumer. An idle queue therefore adds up to 250 ms before queued work starts. Synchronous invocations do not wait on it.
 
-The producer in `internal/codeq/codeq.go` keys every message by the
-tenant id (`kafka.Message{Key: []byte(tenant), ...}`). This sends all
-traffic for a single tenant to the same partition and therefore preserves
-per-tenant ordering on each topic. It does not preserve per-activation
-ordering across producers, because the only per-activation guarantee
-needed by the protocol is that the invoker writes its single
-InvocationResult after it consumes the InvocationRequest — a guarantee
-the activation lifecycle provides on its own.
+## Capacity
 
-The trade-off is the standard Kafka one: a single hot tenant cannot
-parallelise across partitions of `cs.invoke`. Operators who run with a
-small number of very large tenants should monitor per-partition lag (see
-"Observability" below) and either increase the partition count or move
-the hot tenant onto a dedicated topic via the YAML override.
+The number of queued invocations one invoker process takes at a time is `cs_invoker_pool.workers.threads`. Each thread keeps one request to codeQ open while it waits. The ticks of schedules have consumers of their own, at most four per process, and every enabled subscription has, in each invoker process, one consumer, or as many as its `max_concurrency` when it is unordered. Queued work shares the limit `cs_invoker_pool.workers.max_inflight` with the synchronous invocations; it waits for a place instead of being refused. Add invoker processes to drain the queues faster; there is nothing to configure in codeQ when their number changes.
 
-Producers across all Sous services use the same partitioner — the
-`kafka.LeastBytes` balancer wrapped around the tenant key — so messages
-written by `cs-http-gateway`, `cs-scheduler`, `cs-cadence-poller`, and
-`cs-control` (subscription consumer republish) land on the same partition
-for the same tenant. Operators who add a non-Sous producer to the same
-topics must match the keying scheme to keep ordering intact.
+codeQ v0.5.14 keeps finished tasks, with payload and result, for 24 hours. Size its disk for that, and treat it as a place where the bodies of requests are stored.
 
-## Retention
+## Troubleshooting
 
-`cs.invoke` and `cs.results` are working-set topics. A message on
-`cs.invoke` is consumed within milliseconds of being written under
-healthy conditions, and a message on `cs.results` is consumed by the
-gateway's `WaitForResult` group within the request timeout. Recommended
-retention is short — hours to one day — which keeps disk usage bounded
-and limits the blast radius of a replay during incident response.
+| Symptom | Likely cause |
+| --- | --- |
+| `/readyz` answers `CS_CODEQ_UNAVAILABLE` and names `allowProducerAsWorker` | codeQ accepts the token to publish but not to consume. Set the option. |
+| `/readyz` answers `CS_CODEQ_NOT_CONNECTED` | Tikti refused the platform's key: wrong, expired or revoked. |
+| `/readyz` answers `CS_IDENTITY_UNAVAILABLE` | Tikti is unreachable, or `token_url` is wrong. |
+| A function fails with `CS_CODEQ_NOT_CONNECTED` | The tenant has no `codeq/credential` secret, or stored a key of another tenant. |
+| Creating a schedule fails with `503 CS_CODEQ_UNAVAILABLE` and names `codeq:admin` | The installation's key lacks the scope. Create a client and a key that have it. |
+| Creating a schedule fails with `400 CS_VALIDATION_FAILED` and codeQ's message | codeQ refused the rule. It does not accept `7` for Sunday, for example; use `0`. |
+| A subscription never fires | Subscriptions are consumed by the invoker. Look for `cannot consume topic` in the log of the process that has the `invoker` role; it is written once per cause. Without it, check the filter: a message that does not match is answered `{"skipped":"filter"}` and the function does not run. |
+| The same task is logged as `returned to the queue` several times | Its handling keeps failing for a reason that is not the function's, such as storage that does not answer. After the last delivery it is in codeQ's dead-letter queue of that topic. |
 
-`cs.dlq.invoke` and `cs.dlq.results` are forensic topics. Messages land
-there only when the invoker has exhausted its retry policy or when a
-result fails correlation. Recommended retention is long — weeks to
-months — because the value of a DLQ message is precisely that an
-operator can read it days after the fact and reconstruct what happened.
-The audit and incident-response procedures in [Runbooks](Runbooks)
-assume DLQ messages survive at least the post-incident review window.
+## Local development
 
-Retention is set at topic-creation time and changed in place via
-`rpk topic alter-config`. Sous does not read or enforce a retention value
-itself.
-
-## Consumer groups
-
-Sous uses several stable consumer-group names. The mapping today, as
-written in the source:
-
-- `cs-invoker-pool-<hostname>` — one group per invoker replica, set in
-  `cmd/cs-invoker-pool/main.go`. Each replica's threads share the
-  group and divide `cs.invoke` partitions among themselves. Distinct
-  replicas, by contrast, hold distinct groups and therefore each receive
-  the full stream; the v0.1 invoker pool relies on this to keep work
-  visible to every replica until the dispatch layer applies its own
-  inflight and tenant caps. This is a deliberate simplification that
-  will tighten in a future epic.
-- `cs-cadence-poller-results` and `cs-cadence-poller-heartbeats` — the
-  Cadence poller's two stable groups on `cs.results`, set in
-  `cmd/cs-cadence-poller/main.go`. They consume independently of the
-  invoker.
-- `cs-http-gateway-wait-<uuid>` — an ephemeral group created per
-  synchronous HTTP request in `WaitForResult`. Each request mounts its
-  own group, scans for the matching `request_id`, and tears the group
-  down on completion. This wastes broker bookkeeping at scale and is one
-  of the known follow-ups for hardening the HTTP path.
-- `cs-sub-<tenant>-<namespace>-<name>` — derived by cs-control for
-  subscription bindings when the operator omits an explicit `GroupID`
-  on the binding (see `internal/codeq/subscription.go` and
-  `cmd/cs-control/subscriptions.go`). Each binding gets a distinct
-  group so two bindings on the same source topic do not steal messages
-  from each other.
-
-Each group commits offsets through the standard Kafka group protocol;
-Sous does not maintain its own offset store.
-
-## Scaling and rebalancing
-
-Within a single invoker-pool replica, scaling is a configuration knob:
-`cs_invoker_pool.workers.threads` in `config.example.yaml` controls the
-number of consumer goroutines that share the per-host group. Increasing
-threads beyond the partition count of `cs.invoke` adds idle consumers but
-does not increase throughput, because Kafka assigns at most one
-consumer per partition per group.
-
-Across replicas, the v0.1 group-naming choice (one group per hostname)
-means horizontal scaling does not partition the work; each replica sees
-the full stream and is gated by its own inflight caps. The practical
-implication for operators is that adding replicas increases total
-capacity but not pure parallelism on a single hot tenant — the tenant's
-messages all land on one partition because of the tenant-keyed
-partitioner, and every replica reads that partition. Capacity planning
-should treat the invoker pool as a fleet whose ceiling is the product of
-per-replica `max_inflight` and replica count, with partition count of
-`cs.invoke` chosen to keep per-partition lag bounded under that fleet's
-target load.
-
-Rebalances happen on the standard Kafka triggers: a thread joining or
-leaving its group, a broker becoming the new group coordinator, or a
-session timing out. During a rebalance, `FetchMessage` blocks; Sous
-tolerates the pause by virtue of the at-least-once delivery and dedup
-machinery in `internal/codeq/dedup.go`, which collapses any messages the
-broker redelivers across the rebalance boundary.
-
-## Observability
-
-The metrics emitted by Sous (see [Observability](Observability)) cover
-the producer and consumer paths but not the broker itself. Operators
-should layer broker-side metrics onto the same dashboards. The minimum
-set:
-
-- per-topic produce and consume rate, segmented at least by `cs.invoke`
-  and `cs.results`;
-- consumer-group lag for every group named in the previous section,
-  with `cs-invoker-pool-*` lag treated as the leading indicator of
-  invoker-pool saturation;
-- in-sync replica (ISR) shrinks and under-replicated partitions on
-  multi-broker clusters — these correlate with broker-host issues that
-  precede an outage;
-- broker availability and disk usage on self-hosted clusters; managed
-  services expose equivalent metrics through their own dashboards.
-
-Sous-side counterparts that pair with the broker view:
-`cs_invoker_queue_lag_ms{topic="cs.invoke"}` (Sous's own lag estimate
-from envelope `ts_ms` to consumption time) and the runtime metrics on
-`cs-invocations-total`. When Sous's lag metric and the broker's
-consumer-group lag disagree, one of them is broken; both pointing at the
-same lag is the expected steady state. See
-[Operators: Observability](Operators-Observability) for the full
-dashboard recipe.
-
-## Operational runbooks
-
-Two failure modes are common enough to call out here; the full set lives
-in [Operators: Runbooks](Operators-Runbooks).
-
-**Broker outage.** When the broker is unreachable, every Sous producer
-fails fast: the publish path wraps the broker error as
-`CS_CODEQ_PUBLISH_FAILED` (see `internal/errors/errors.go`). The HTTP
-gateway surfaces this as a 5xx response on synchronous invokes; the
-scheduler and Cadence poller surface it through their own retry paths.
-Sous does not buffer unsent messages, which makes the outage symptom
-loud and short rather than quiet and long. Recovery is to restore
-broker quorum and let the publishers retry naturally — no manual replay
-step is required because the protocol assumes nothing was written.
-
-**DLQ accumulation.** A non-zero, growing depth on `cs.dlq.invoke` or
-`cs.dlq.results` means the invoker is exhausting its retry policy on
-some class of messages. Alert at a configurable depth threshold; the
-investigation procedure is to drain a sample of the DLQ topic with `rpk
-topic consume cs.dlq.invoke --num 50` (or the Kafka equivalent),
-classify the failures by `error.type` in the payload, and either patch
-the offending function version, raise the retry policy, or accept the
-drop. The DLQ topic is never auto-drained by Sous; operators reset
-offsets explicitly when they have decided the backlog is processed.
-
-The other runbooks for codeQ — topic rebalancing, broker version
-upgrades, credential rotation — follow the broker product's own
-documentation. Sous adds no Sous-specific procedure to those flows.
-
-## Alternative drivers
-
-The `messaging.Provider` interface in
-`internal/plugins/messaging/messaging.go` is the seam where alternate
-transports plug in. Today the registry in
-`internal/plugins/registry` knows about a single driver, `codeq`,
-implemented both as a Kafka client and as an HTTP shim
-(`http_provider.go`) that targets a hosted codeQ control plane. The
-HTTP shim is the path operators take when they want to outsource the
-broker entirely; it keeps the same `Publish` / `Consume` surface but
-moves the message store behind an HTTPS endpoint.
-
-A future in-memory driver is the obvious next addition. It would
-register under a new name (`memory` or `inproc`), share no code with
-the Kafka path, and exist primarily to remove the Redpanda container
-from single-node test deployments and to speed up the unit-test suite.
-Because every Sous service depends on `messaging.Provider` rather than
-on `*codeq.Kafka`, adding such a driver is a single-package change with
-no fan-out into the rest of the codebase.
+`make stack-up` builds the pinned Tikti and codeQ from source, runs them, and creates a platform tenant and two development tenants with their credentials. The platform's key is created with `codeq:admin`; a local stack that was created before schedules moved to codeQ has a key without it and needs `make stack-reset` followed by `make stack-up`. `make stack-config` prints the path of a Sous configuration that uses them, and `make test-stack` runs the tests of this integration against them.

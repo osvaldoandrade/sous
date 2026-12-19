@@ -1,10 +1,10 @@
 // Package egress holds the per-tenant outbound network policy enforced by
 // the runtime host APIs (cs.http.fetch today; cs.tcp once added). The
 // policy layers on top of the non-negotiable private-IP block from
-// docs/02-requirements.md: an entry that resolves to a private range is
+// wiki/Operators-Security.md: an entry that resolves to a private range is
 // still rejected by the runtime, regardless of what the allowlist says.
 //
-// See docs/15-security.md "Network egress" for the contract and
+// See wiki/Operators-Security.md "Network egress" for the contract and
 // roadmap E6.02 (#24) for the design.
 package egress
 
@@ -14,9 +14,8 @@ import (
 	"strings"
 )
 
-// Policy is the persisted shape stored under the tenant's egress key in
-// KVRocks (see internal/kv.TenantEgressPolicyKey). It is intentionally
-// small and JSON-friendly so the control-plane CRUD endpoints can round
+// Policy is the shape in which a tenant's egress policy is stored (see
+// persistence.Provider.GetEgressPolicy). It is intentionally small and JSON-friendly so the control-plane CRUD endpoints can round
 // trip it without a translation layer.
 type Policy struct {
 	// AllowedHosts is the list of hostnames a tenant may dial. Entries

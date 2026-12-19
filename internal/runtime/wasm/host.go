@@ -18,8 +18,10 @@ import (
 	"github.com/tetratelabs/wazero/api"
 
 	apipkg "github.com/osvaldoandrade/sous/internal/api"
+	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/observability"
 	rt "github.com/osvaldoandrade/sous/internal/runtime"
+	"github.com/osvaldoandrade/sous/internal/runtime/egress"
 )
 
 // hostBridge is the per-invocation state shared by every host function
@@ -32,8 +34,11 @@ import (
 // strictly request-scoped and the bridge is discarded with the
 // wazero.Runtime when Execute returns.
 type hostBridge struct {
-	caps      apipkg.ManifestCapabilities
-	kv        rt.KVProvider
+	caps apipkg.ManifestCapabilities
+	// tenant is the tenant of the running invocation. kv is already
+	// confined to it (rt.ScopeKV) and codeq publishes carry it.
+	tenant    string
+	kv        rt.TenantKV
 	codeq     rt.CodeQProvider
 	http      *http.Client
 	denyLocal bool
@@ -79,7 +84,7 @@ const (
 // runtime is allowlist-first. WASI snapshot_preview1 imports are
 // deliberately NOT registered — modules that need them will fail to
 // instantiate, which is the documented "deny fs / proc / sock"
-// invariant from docs/15-security.md.
+// invariant from wiki/Operators-Security.md.
 func registerHostModule(ctx context.Context, runtime wazero.Runtime, bridge *hostBridge) error {
 	builder := runtime.NewHostModuleBuilder(hostName)
 
@@ -203,10 +208,10 @@ func (b *hostBridge) alloc() api.Function {
 // kvGet implements cs.kv.get. Reads the key from guest memory, calls
 // the KV provider, and writes the (JSON-encoded) value back into a
 // fresh guest allocation. Returns 0 when the key is missing or when
-// the capability gate denies the call. The latter is observable via
-// the StatusErrCapDenied surfaced through cs_log_write side-effects
-// in tests; v0.1 guests are expected to treat 0 as "absent or
-// denied" and recover.
+// the capability gate denies the call; v0.1 guests are expected to treat
+// 0 as "absent or denied" and recover. A failure of the storage ends the
+// invocation instead: taken for a missing key, it could make the guest
+// overwrite what it failed to read.
 func (b *hostBridge) kvGet(ctx context.Context, mod api.Module, stack []uint64) {
 	keyPtr := uint32(stack[0])
 	keyLen := uint32(stack[1])
@@ -222,7 +227,10 @@ func (b *hostBridge) kvGet(ctx context.Context, mod api.Module, stack []uint64) 
 	}
 
 	value, err := b.kv.Get(b.withCallContext(ctx), key)
-	if err != nil || value == "" {
+	if err != nil {
+		panic(fmt.Errorf("cs_kv_get: %w", err)) // wazero returns it as the error of the call
+	}
+	if value == "" {
 		return
 	}
 	packed, err := WriteToGuest(b.withCallContext(ctx), b.alloc(), mem, []byte(value))
@@ -302,7 +310,7 @@ func (b *hostBridge) codeqPublish(ctx context.Context, mod api.Module, stack []u
 		stack[0] = uint64(EncodeStatusU32(StatusErrInvalidArg))
 		return
 	}
-	if !b.codeqTopicAllowed(topic) {
+	if rt.IsReservedTopic(topic) || !b.codeqTopicAllowed(topic) {
 		stack[0] = uint64(EncodeStatusU32(StatusErrCapDenied))
 		return
 	}
@@ -316,7 +324,7 @@ func (b *hostBridge) codeqPublish(ctx context.Context, mod api.Module, stack []u
 	if len(payload) > 0 && json.Unmarshal(payload, &decoded) != nil {
 		decoded = string(payload)
 	}
-	if err := b.codeq.Publish(b.withCallContext(ctx), topic, decoded); err != nil {
+	if err := b.codeq.Publish(b.withCallContext(ctx), b.tenant, topic, decoded); err != nil {
 		stack[0] = uint64(EncodeStatusU32(StatusErrHostFailure))
 		return
 	}
@@ -346,13 +354,34 @@ func (b *hostBridge) httpFetch(ctx context.Context, mod api.Module, stack []uint
 	if err != nil {
 		return
 	}
-	if !b.httpHostAllowed(u.Hostname()) {
+	// checkHost is applied to the requested URL and to every redirect
+	// target: tenant egress policy first, then the manifest allowHosts,
+	// then the blocked-address check. The connection is checked again at
+	// dial time (egress.DialControl).
+	matcher := rt.EgressMatcherFromContext(b.withCallContext(ctx))
+	checkHost := func(hostname string) error {
+		if matcher != nil && !matcher.Allowed(hostname) {
+			return cserrors.New(cserrors.CSEgressDenied, "egress denied: "+matcher.DenyReason(hostname))
+		}
+		if !b.httpHostAllowed(hostname) {
+			return cserrors.New(cserrors.CSRuntimeCapDenied, "http host not allowed")
+		}
+		if b.denyLocal {
+			denied, err := denyPrivateHost(hostname)
+			if err != nil {
+				return err
+			}
+			if denied {
+				return cserrors.New(cserrors.CSRuntimeCapDenied, "private ip denied")
+			}
+		}
+		return nil
+	}
+	if err := checkHost(u.Hostname()); err != nil {
 		return
 	}
-	if b.denyLocal {
-		if denied, err := denyPrivateHost(u.Hostname()); err != nil || denied {
-			return
-		}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return
 	}
 
 	method := req.Method
@@ -384,12 +413,15 @@ func (b *hostBridge) httpFetch(ctx context.Context, mod api.Module, stack []uint
 		httpReq.Header.Set(k, v)
 	}
 	observability.InjectParentHeader(httpReq, callCtx)
-	resp, err := b.http.Do(httpReq)
+	resp, err := egress.WithRedirectCheck(b.http, checkHost).Do(httpReq)
 	if err != nil {
 		return
 	}
 	defer resp.Body.Close()
-	bodyBytes, _ := io.ReadAll(resp.Body)
+	bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, egress.MaxResponseBodyBytes+1))
+	if len(bodyBytes) > egress.MaxResponseBodyBytes {
+		return
+	}
 	hdr := map[string]string{}
 	for k, values := range resp.Header {
 		if len(values) > 0 {
@@ -511,6 +543,16 @@ type logBuffer struct {
 	bytesUsed int
 	truncated bool
 	lines     []string
+	// sink, when set, gets each line as it is written.
+	sink func(line string)
+}
+
+func (l *logBuffer) keep(line string) {
+	l.lines = append(l.lines, line)
+	l.bytesUsed += len(line)
+	if l.sink != nil {
+		l.sink(line)
+	}
 }
 
 func newLogBuffer(maxBytes int) *logBuffer {
@@ -527,15 +569,12 @@ func (l *logBuffer) append(level, msg string) {
 	if l.bytesUsed+len(line) > l.maxBytes {
 		remaining := l.maxBytes - l.bytesUsed
 		if remaining > 0 {
-			line = line[:remaining]
-			l.lines = append(l.lines, line)
-			l.bytesUsed += len(line)
+			l.keep(line[:remaining])
 		}
 		l.truncated = true
 		return
 	}
-	l.lines = append(l.lines, line)
-	l.bytesUsed += len(line)
+	l.keep(line)
 }
 
 func (l *logBuffer) snapshot() ([]string, bool) {
@@ -550,35 +589,9 @@ func (l *logBuffer) snapshot() ([]string, bool) {
 // local so the wasm runtime does not need to import the runtime
 // package's helpers, which would introduce a cycle.
 func denyPrivateHost(hostname string) (bool, error) {
-	if ip := net.ParseIP(hostname); ip != nil {
-		return isPrivateIP(ip), nil
-	}
-	ips, err := net.LookupIP(hostname)
-	if err != nil {
-		return false, err
-	}
-	for _, ip := range ips {
-		if isPrivateIP(ip) {
-			return true, nil
-		}
-	}
-	return false, nil
+	return egress.HostBlocked(hostname)
 }
 
 func isPrivateIP(ip net.IP) bool {
-	cidrs := []string{
-		"10.0.0.0/8",
-		"172.16.0.0/12",
-		"192.168.0.0/16",
-		"127.0.0.0/8",
-		"::1/128",
-		"fc00::/7",
-	}
-	for _, c := range cidrs {
-		_, block, _ := net.ParseCIDR(c)
-		if block.Contains(ip) {
-			return true
-		}
-	}
-	return false
+	return egress.IsBlockedIP(ip)
 }

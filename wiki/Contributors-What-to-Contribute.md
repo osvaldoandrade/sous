@@ -1,5 +1,7 @@
 # What to contribute
 
+[CONTRIBUTING.md](https://github.com/osvaldoandrade/sous/blob/main/CONTRIBUTING.md) at the root of the repository takes a contributor from a clone to a pull request: building, the tests, running the platform, and what a pull request needs. This page is about what to work on.
+
 Sous is planned through an epic-and-task roadmap rather than an ad-hoc backlog.
 
 The `roadmap/` folder at the repo root organises committed work into eight epics (E1 through E8) spread across three phases.
@@ -66,9 +68,10 @@ See [Contributors: Adding a Runtime](Contributors-Adding-a-Runtime) for the bar 
 Folder: `roadmap/e4-triggers/`.
 
 E4 fills in the missing trigger types.
-The tasks are the cron schedule trigger with timezone and jitter (E4.01), the codeQ subscription trigger (E4.02), and the retry-and-DLQ story for every trigger (E4.03).
+The tasks are the cron schedule trigger with timezone and jitter (E4.01), the codeQ subscription trigger (E4.02), and the retry-and-DLQ policy for the work that nobody waits for (E4.03).
 
 Mostly shipped.
+Schedules are produced by codeQ's own cron, and retries run through codeQ, one attempt per delivery of a message; see [Retries and dead letters](Managing-Functions-Retries).
 Open work is around deeper backoff strategies and DLQ replay tooling.
 
 ### E5 — Packaging, dependencies, and supply chain
@@ -159,25 +162,26 @@ The cross-runtime parity harness in `internal/runtime/parity` consumes JSON fixt
 Today the corpus has five fixtures: `simple-echo`, `kv-roundtrip`, `log-emission`, `capability-denied`, and `timeout`.
 
 Adding a fixture is a single JSON file plus the assertions in the fixture body.
-Every registered runtime is automatically exercised against it.
+A runtime is exercised against a fixture only when the fixture carries code for it under `files`; the cells of the other runtimes are skipped.
+All five fixtures carry code for cs-js only, so cs-python and cs-wasm versions of them are the most useful additions.
 New fixtures lock parity behaviour and pay for themselves the next time a runtime adapter regresses.
 
-See [Testing](Testing) for the fixture format.
+See [Parity Harness](Development-Tools-Parity-Harness) for the fixture format.
 
 ### New sample apps
 
-The CLI ships templates surfaced through `cs init`.
+The CLI ships templates surfaced through `cs fn init` (`cs fn init --list` names them): `http-handler`, `scheduled-job`, `codeq-consumer` and `cadence-activity`.
 
 A well-shaped sample is a self-contained PR.
-Candidates include an HTTP handler that calls KV, a cron-triggered job that publishes to codeQ, and a Cadence activity that returns a typed payload.
-Samples live alongside the template registry in `cmd/cs-cli/`.
+Candidates include an HTTP handler that calls KV and a scheduled job that publishes to codeQ.
+Templates live in `internal/cli/templates/`: the registry in `templates.go`, the files under `files/`.
 
 ### New error-code documentation
 
 Every typed error lives in `internal/errors/`.
 
 Each code has a canonical description, an example trigger, and a remediation path.
-Documenting an under-covered code in [Error Model](Error-Model) is high-leverage and requires no platform changes.
+Documenting an under-covered code in [Error Codes](Reference-Error-Codes) is high-leverage and requires no platform changes.
 
 ### New dashboard panels
 
@@ -196,7 +200,7 @@ Run `make slo-validate` and `make dashboards-validate` locally before pushing.
 
 ### Runbooks for incident shapes
 
-[Runbooks](Runbooks) collects the operator-side playbooks.
+[Runbooks](Operators-Runbooks) collects the operator-side playbooks.
 
 New runbooks for incident shapes that the team has hit but not yet written up are immediately useful.
 A runbook does not need to be long.
@@ -211,5 +215,5 @@ The task's `task-NN.md` file in the epic folder becomes your written brief.
 
 Branch from `main`, follow the [Contributors: Resources](Contributors-Resources) flow, and tag your commits with the `E{epic}.{task}:` prefix so the log stays scannable.
 
-For broader context — how the project is structured, where each binary lives, how the wiring fits together — see [Contributors: Project Structure](Contributors-Project-Structure).
-For the rendered roadmap and its themes, see [Roadmap](Roadmap).
+For broader context — how the project is structured, where the server, its roles and the CLI live, how the wiring fits together — see [Contributors: Project Structure](Contributors-Project-Structure).
+For the rendered roadmap and its themes, see [Roadmap](Reference-Roadmap).

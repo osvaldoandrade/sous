@@ -4,19 +4,17 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"sync"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
 )
 
-// IndexStore is the KV contract the Recorder uses to materialise a
-// tenant-scoped history for the GET /v1/audit replay endpoint. It is
-// satisfied by persistence.Provider (KVGet/KVSet/KVDel) without an
-// adapter — the methods match by signature.
-type IndexStore interface {
-	KVGet(ctx context.Context, key string) (string, error)
-	KVSet(ctx context.Context, key, value string, ttl time.Duration) error
+// HistoryStore keeps the audit history that GET /v1/tenants/{tenant}/audit
+// reads. persistence.Provider satisfies it.
+type HistoryStore interface {
+	AppendAuditEvent(ctx context.Context, tenant, eventID string, at time.Time, event []byte, ttl time.Duration) error
+	ListAuditEvents(ctx context.Context, tenant string, limit int) ([][]byte, error)
 }
 
 // Logger captures the small slice of internal/observability.Logger
@@ -25,39 +23,24 @@ type Logger interface {
 	Warn(ctx context.Context, message string)
 }
 
-// defaultHistoryLimit caps the per-tenant ring buffer so a single
-// chatty tenant cannot exhaust the KV with audit history. Anything
-// older drops off the tail; the codeQ topic remains the
-// long-retention source of truth (see docs/14-observability.md).
+// defaultHistoryLimit is how many of a tenant's latest events the history
+// endpoint looks at. The codeQ topic or the webhook is the long-term record.
 const defaultHistoryLimit = 1000
 
-// IndexKeyPrefix is the KVRocks namespace under which we hold the
-// per-tenant audit history. Tests and runbooks may key off the same
-// prefix.
-const IndexKeyPrefix = "cs:audit:"
-
-// Recorder is the integration point cs-control handlers call after a
-// successful kv mutation. It fans out to the configured Sink and
-// records a ring-buffered copy in the IndexStore so the replay
-// endpoint can serve recent history without re-reading the topic.
+// Recorder is what cs-control handlers call after a successful mutation. It
+// sends the event to the configured Sink and adds it to the tenant's history.
 type Recorder struct {
 	sink         Sink
-	index        IndexStore
+	history      HistoryStore
 	logger       Logger
 	historyTTL   time.Duration
 	historyLimit int
-	mu           sync.Mutex
 }
 
-// NewRecorder wires a Recorder. Passing a nil Sink disables sink
-// emission entirely (the index continues to be populated); this is
-// useful in tests that only care about the replay endpoint.
-//
-// historyTTL is the TTL on the per-tenant index key. Defaults match
-// the activation TTL configured for cs-control; pass 0 to use a 7-day
-// fallback. historyLimit caps the number of records retained per
-// tenant; pass 0 to use defaultHistoryLimit (1000).
-func NewRecorder(sink Sink, index IndexStore, logger Logger, historyTTL time.Duration, historyLimit int) *Recorder {
+// NewRecorder wires a Recorder. A nil sink or history disables that part.
+// historyTTL is how long an event stays in the history (7 days when 0), and
+// historyLimit how many of the latest ones are read (1000 when 0).
+func NewRecorder(sink Sink, history HistoryStore, logger Logger, historyTTL time.Duration, historyLimit int) *Recorder {
 	if historyTTL <= 0 {
 		historyTTL = 7 * 24 * time.Hour
 	}
@@ -66,7 +49,7 @@ func NewRecorder(sink Sink, index IndexStore, logger Logger, historyTTL time.Dur
 	}
 	return &Recorder{
 		sink:         sink,
-		index:        index,
+		history:      history,
 		logger:       logger,
 		historyTTL:   historyTTL,
 		historyLimit: historyLimit,
@@ -120,67 +103,36 @@ func (r *Recorder) emit(ctx context.Context, event Event) error {
 }
 
 func (r *Recorder) recordHistory(ctx context.Context, event Event) error {
-	if r.index == nil {
+	if r.history == nil {
 		return nil
 	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	key := IndexKeyPrefix + event.Tenant
-	history, err := r.loadHistory(ctx, key)
+	raw, err := json.Marshal(event)
 	if err != nil {
 		return err
 	}
-	history = append(history, event)
-	if len(history) > r.historyLimit {
-		history = history[len(history)-r.historyLimit:]
-	}
-	raw, err := json.Marshal(history)
-	if err != nil {
-		return err
-	}
-	return r.index.KVSet(ctx, key, string(raw), r.historyTTL)
+	return r.history.AppendAuditEvent(ctx, event.Tenant, event.EventID, event.Timestamp, raw, r.historyTTL)
 }
 
-func (r *Recorder) loadHistory(ctx context.Context, key string) ([]Event, error) {
-	raw, err := r.index.KVGet(ctx, key)
-	if err != nil {
-		// The persistence layer returns CS_KVROCKS_READ_FAILED for
-		// genuine read errors and an empty string for missing keys.
-		// We treat unknown errors as fatal so callers see the
-		// problem rather than silently dropping history.
-		return nil, err
-	}
-	if raw == "" {
-		return nil, nil
-	}
-	var out []Event
-	if err := json.Unmarshal([]byte(raw), &out); err != nil {
-		// Corrupt index — rotate by starting fresh rather than
-		// poisoning the next write.
-		return nil, nil
-	}
-	return out, nil
-}
-
-// ReadHistory returns the in-order audit events held in the KV index
-// for tenant, optionally filtered by sinceMS / actor / action and
-// capped at limit. Callers (the replay endpoint) are expected to
-// enforce tenant scoping before invoking this method.
+// ReadHistory returns a tenant's latest events in the order they happened,
+// optionally filtered by sinceMS, actor and action, and capped at limit.
+// Callers are expected to enforce tenant scoping before.
 func (r *Recorder) ReadHistory(ctx context.Context, tenant string, sinceMS int64, actor, action string, limit int) ([]Event, error) {
-	if r.index == nil {
+	if r.history == nil {
 		return nil, nil
 	}
 	if limit <= 0 || limit > r.historyLimit {
 		limit = r.historyLimit
 	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	history, err := r.loadHistory(ctx, IndexKeyPrefix+tenant)
+	newestFirst, err := r.history.ListAuditEvents(ctx, tenant, r.historyLimit)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]Event, 0, len(history))
-	for _, e := range history {
+	out := []Event{}
+	for _, raw := range newestFirst {
+		var e Event
+		if err := json.Unmarshal(raw, &e); err != nil {
+			return nil, fmt.Errorf("decode an audit event: %w", err)
+		}
 		if sinceMS > 0 && e.Timestamp.UnixMilli() < sinceMS {
 			continue
 		}
@@ -191,9 +143,10 @@ func (r *Recorder) ReadHistory(ctx context.Context, tenant string, sinceMS int64
 			continue
 		}
 		out = append(out, e)
+		if len(out) == limit {
+			break
+		}
 	}
-	if len(out) > limit {
-		out = out[len(out)-limit:]
-	}
+	slices.Reverse(out)
 	return out, nil
 }

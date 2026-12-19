@@ -1,0 +1,11 @@
+# What a build of the Sous images does not need. .stack and config.yaml hold
+# generated secrets, which must not reach an image layer or the build cache.
+.stack/
+config.yaml
+.git/
+.claude/
+bin/
+dist/
+npm/
+coverage.out
+*.test

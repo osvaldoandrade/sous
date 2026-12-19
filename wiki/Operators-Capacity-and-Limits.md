@@ -1,84 +1,142 @@
 # Operators: Capacity and Limits
 
-Sous enforces two families of limits. **Hard limits** are byte caps, time caps, and concurrency caps that the platform rejects at the edge — a request that exceeds a hard limit fails with a typed error and an HTTP status code. **Soft limits** are advisory throughput knobs that bound steady-state behaviour through rate limiting and queue backpressure. The first half of this page enumerates both families; the second half walks through the throughput and queueing models operators use to size a deployment.
+Sous enforces two families of limits. **Hard limits** are byte caps, time caps, and concurrency caps that the platform rejects at the edge — a request that exceeds a hard limit fails with a typed error and an HTTP status code. **Soft limits** are advisory throughput knobs that bound steady-state behaviour through rate limiting, refusal and queue backpressure. The first half of this page enumerates both families; the second half walks through the throughput and queueing models operators use to size a deployment.
 
-Every numeric limit below is centralised in the `internal/limits` package, loaded through `limits.FromConfig`. Every enforcement site consults that package so the contract is uniform across `cs-control`, `cs-http-gateway`, `cs-invoker-pool`, and `cs-cadence-poller`. Operators who change a limit through the YAML do not need to grep for every call site — the load path picks up the new value once the binary restarts.
+Every numeric limit below is centralised in the `internal/limits` package, loaded through `limits.FromConfig`. Every enforcement site consults that package so the contract is uniform across the roles of the server: the control plane, the HTTP gateway, the invoker and the Cadence poller. Operators who change a limit through the YAML do not need to grep for every call site — the load path picks up the new value once `cs-server` restarts.
 
 ## Hard limits per function
 
 | Surface | Limit | Default | Enforced at | On violation |
 |---|---:|---:|---|---|
-| Published bundle | bytes | 16,777,216 (16 MiB) | `cs-control` `PUT .../draft` | `413 CS_BUNDLE_TOO_LARGE` |
-| Draft TTL | seconds | 86,400 (24 h) | `cs-control` KV write | draft becomes unresolvable; publish rejected |
-| Activation TTL | seconds | 604,800 (7 d) | `cs-invoker-pool` / `internal/kv` | read returns `410 CS_ACTIVATION_TTL_EXPIRED` |
-| HTTP request body | bytes | 6,291,456 (6 MiB) | `cs-http-gateway` invoke | `413 CS_BODY_TOO_LARGE` |
-| HTTP header bytes | bytes | 65,536 (64 KiB) | `cs-http-gateway` invoke | `400 CS_VALIDATION_FAILED` |
-| HTTP query bytes | bytes | 16,384 (16 KiB) | `cs-http-gateway` invoke | `400 CS_VALIDATION_FAILED` |
-| Function result | bytes | 262,144 (256 KiB) | `cs-invoker-pool` result write | `413 CS_RESULT_TOO_LARGE` |
-| Function error | bytes | 65,536 (64 KiB) | `cs-invoker-pool` error write | truncated, `X-CS-Truncated: error` |
-| Activation logs | bytes | 1,048,576 (1 MiB) | `cs-invoker-pool` log write | truncated + sentinel `CS_LOG_LIMIT_EXCEEDED`, `X-CS-Truncated: logs` |
-| HTTP timeout | ms | 3,000 | `cs-http-gateway` per-version | `504 CS_CODEQ_CORRELATION_TIMEOUT` |
-| HTTP timeout max | ms | 30,000 | `cs-control` publish validation | `400 CS_VALIDATION_FAILED` |
-| Worker timeout | ms | 30,000 | `cs-invoker-pool` runtime | `CS_RUNTIME_TIMEOUT` |
-| Worker timeout max | ms | 900,000 | `cs-control` publish validation | `400 CS_VALIDATION_FAILED` |
-| Schedule interval min | seconds | 1 | `cs-control` schedule validation | `400 CS_VALIDATION_FAILED` |
-| Schedule interval max | seconds | 86,400 (24 h) | `cs-control` schedule validation | `400 CS_VALIDATION_FAILED` |
+| Published bundle | bytes | 16,777,216 (16 MiB) | control plane, `PUT .../draft` | `413 CS_BUNDLE_TOO_LARGE` |
+| Draft TTL | seconds | 86,400 (24 h) | control plane, draft write | draft becomes unresolvable; publish rejected |
+| Activation TTL | seconds | 604,800 (7 d) | invoker, activation write | read returns `410 CS_ACTIVATION_TTL_EXPIRED` for three more lifetimes, then not found |
+| HTTP request body | bytes | 6,291,456 (6 MiB) | gateway, invoke | `413 CS_BODY_TOO_LARGE` |
+| HTTP header bytes | bytes | 65,536 (64 KiB) | gateway, invoke | `400 CS_VALIDATION_FAILED` |
+| HTTP query bytes | bytes | 16,384 (16 KiB) | gateway, invoke | `400 CS_VALIDATION_FAILED` |
+| Function result | bytes | 262,144 (256 KiB) | invoker, runtime | truncated, `X-CS-Truncated: response` |
+| Function error | bytes | 65,536 (64 KiB) | invoker, runtime | truncated, `X-CS-Truncated: error` |
+| Activation logs | bytes | 1,048,576 (1 MiB) | invoker, runtime | truncated + sentinel `CS_LOG_LIMIT_EXCEEDED`, `X-CS-Truncated: logs` |
+| Function timeout | ms | the version's `timeout_ms` | invoker, runtime | the function is interrupted; the activation ends with status `timeout`, error type `Timeout`; the gateway answers `500 CS_RUNTIME_TIMEOUT` |
+| Function timeout max | ms | 900,000 | control plane, publish validation | `400 CS_VALIDATION_FAILED` |
+| Function memory | MB | the version's `memory_mb`, 16 to 4,096 | the function's process or its runtime; see [Limits of a running function](#limits-of-a-running-function) | the activation ends with status `error`, error type `MemoryLimitExceeded`; the gateway answers `500 CS_RUNTIME_MEMORY_LIMIT` |
+| Function processor time | seconds | derived from the timeout | operating system | the activation ends with status `error`, error type `CPULimitExceeded` |
+| Call depth of a cs-js function | nested calls | 10,000 | runtime | the activation ends with status `error`, error type `StackOverflow` |
+| Function concurrency | runs at once | the version's `max_concurrency`, 1 to 100 | invoker, per process | callers that wait stand in line until the deadline of their invocation, then `429 CS_CONCURRENCY_LIMIT`; queued work waits |
+| Schedule interval min | seconds | 1 | control plane, schedule validation | `400 CS_VALIDATION_FAILED` |
+| Schedule interval max | seconds | 86,400 (24 h) | control plane, schedule validation | `400 CS_VALIDATION_FAILED` |
 
-The bundle and timeout caps map to `cs_control.limits.max_bundle_bytes`, `cs_control.limits.draft_ttl_seconds`, and `cs_control.limits.activation_ttl_seconds` in `config.example.yaml`. The HTTP request caps map to `cs_http_gateway.limits.*`. The function-output caps map to `cs_invoker_pool.limits.*`. The platform reserves the right to lower the worker-timeout max in a future release; operators that depend on long-running activities migrate them to Cadence workflows.
+A version has one timeout. For a caller that waits, the gateway or the control plane sets the deadline of the invocation when it accepts the call, to now plus that timeout; the time a call stands in line for `max_concurrency` counts against it. Queued work gets its whole timeout from the moment it starts, however long it waited on the queue. There is no separate timeout for the wait itself and no `CS_CODEQ_CORRELATION_TIMEOUT` on the path of a call: nothing waits for a result on a queue.
+
+The bundle and timeout caps map to `cs_control.limits.max_bundle_bytes`, `cs_control.limits.draft_ttl_seconds`, and `cs_control.limits.activation_ttl_seconds` in `config.example.yaml`. The HTTP request caps map to `cs_http_gateway.limits.*`. The function-output caps map to `cs_invoker_pool.limits.*`. The storage limits two of them: the server does not start with `max_result_bytes` above 512 KiB or `max_log_bytes` above 3 MiB. A value that a function stores with `cs.kv` can have up to 3.5 MiB. The platform reserves the right to lower the function-timeout max in a future release; operators that depend on long-running activities migrate them to Cadence workflows.
+
+## Limits of a running function
+
+By default the invoker runs every function in a process of its own (`cs_invoker_pool.isolation.mode: process`; see [Configuration Reference](Operators-Configuration-Reference#cs_invoker_pool)). A function process runs one version of one function of one tenant, one invocation at a time. With `mode: none` functions run inside the invoker process. Process isolation needs a Unix system; on Windows the default is `none`. Which limits apply depends on the runtime and on the mode.
+
+**Memory.** The limit is the version's `memory_mb`, between 16 and 4,096. It is set when the version is published: `config.memory_mb` of the publish request, or the manifest's `limits.memoryMb` when the request leaves it out. `cs fn publish` always sends its `--memory-mb`, which is `64` unless given.
+
+| Runtime | `mode: process` | `mode: none` |
+|---|---|---|
+| cs-js | A guard in the function's process looks every 2 ms at the memory the process holds beyond what it held when the invocation began, the request included; in a process that ran the function before, what the earlier invocations left is collected first. Over the limit, it has the process collect its garbage and looks again; still over, it ends the process. Over twice the limit, it ends the process at once. | Not limited. |
+| cs-wasm | The module's linear memory cannot grow beyond the limit: `memory.grow` answers -1. The guard also holds the whole process to the limit plus 256 MB, which is for the runtime that compiles and runs the module. | The module's linear memory is limited in the same way. |
+| cs-python | On Linux, the interpreter limits the size of its own data (`RLIMIT_DATA`) to what it holds before the function's code runs plus the limit; an allocation beyond it fails, which Python raises as `MemoryError`. On other systems, such as macOS, not limited. | The same as with `mode: process`. |
+
+Garbage is not held against a cs-js function; memory it holds is. A spike shorter than the 2 ms between two looks of the guard can pass unnoticed. A cs-wasm module or a cs-python function that handles the refusal goes on and is not failed; one that fails after it fails with the memory error. A cs-wasm module that declares more initial memory than the limit fails the same way. The failure is an activation with status `error`, error type `MemoryLimitExceeded` and the message `the function used more memory than its limit of N MB`. The HTTP gateway answers it `500 CS_RUNTIME_MEMORY_LIMIT`.
+
+The limit is kept by the function's process and by the runtimes. Sous sets up no cgroup for a function.
+
+**Processor time.** The timeout ends a function in every ordinary case, and two limits of the operating system (`RLIMIT_CPU`) stand behind it. A function process may use, for each invocation, twice the time left until the deadline of the invocation, rounded up to whole seconds, plus 2 seconds, of processor time; at the limit it ends itself. The Python interpreter of a cs-python function may use the time left until the deadline, rounded up to whole seconds, plus 1 second, in both modes, on Linux and macOS; a function that keeps several threads busy reaches that before its timeout. The activation ends with status `error`, error type `CPULimitExceeded` and the message `the function used more than N seconds of processor time`. With `mode: none`, cs-js and cs-wasm functions have no limit of processor time besides the timeout.
+
+**Call depth.** A cs-js function may nest 10,000 calls, in both modes. Beyond that it fails with error type `StackOverflow` and the message `the function nested more than 10000 calls`; a `try`/`catch` in the function does not catch it. A function process whose stack fills up in another way also ends with `StackOverflow`, with the message `the function nested calls until the stack of its process was full`.
+
+**A process that ends.** When the process of a function ends without an answer, for a reason that is none of these limits, the activation ends with status `error` and error type `RuntimeCrashed`. Only that invocation fails; what the process printed goes to the invoker's log. The invoker also ends a process that has not answered 1 second after the deadline of its invocation (`Timeout`), or 500 ms after it was told that the caller went away (`Canceled`). Every invocation whose process ended without an answer is counted in `cs_invoker_functions_stopped_total{reason}`; see [Observability](Operators-Observability#invocations).
+
+## Sizing with a process per running function
+
+With `mode: process`, every invocation holds a process for as long as its function runs, so one invoker has at most `workers.max_inflight` function processes running. Two settings add processes that wait:
+
+- `isolation.spare` (default 4, at most 256): fresh processes kept ready. An invocation whose function has no kept process takes one, and the invoker starts another in its place. When none is ready, the invocation starts its own, which takes a few milliseconds more and is counted in `cs_invoker_function_processes_total{start="on_demand"}`.
+- `isolation.keep` (default 32, at most 4,096): processes that ran a function and answered, kept for the next invocation of the same version of that function. A process whose invocation timed out, was canceled or met a failure of the runtime itself (`RuntimePanic`) is ended instead. A kept process waits up to one minute and runs at most 1,000 invocations; when there are more than `keep`, the one that waited longest is ended. After one second without work a kept process gives the memory of its last invocation back to the system. With `keep: 0` every invocation runs in a process that nothing ran in before.
+
+A function process is the server's own program, started again by the invoker. It runs on at most two processors (`GOMAXPROCS=2`). Measured on Linux in the Compose stack, with the server image, the container of the server with 7 idle function processes (4 spare, 3 kept) used 69 MiB in all, about 6 MB for each idle function process. A process that runs a function adds what the function holds, up to the version's `memory_mb`; a cs-wasm function adds up to 256 MB more for its runtime, and a cs-python function adds its Python interpreter, which is a process of its own. cs-python functions run only on an invoker whose image has `python3` on its `PATH`; the shipped server image has none, so there they fail with error type `RuntimeUnavailable` and need no memory. The memory of one invoker is therefore bounded by
+
+```
+the invoker itself + cache.bytes_max
+  + (spare + keep) * idle_process
+  + sum over the running functions of (idle_process + memory_mb)
+```
+
+The last term is at most `max_inflight * (idle_process + largest memory_mb)`. Set `workers.max_inflight`, `spare` and `keep` so that the bound, or the part of it the workload reaches, fits the memory of the machine or the memory limit of the container. The function processes are children of the invoker and count against the same container. On Linux a function process sets its `oom_score_adj` to 500, so that a kernel that runs out of memory chooses it before the invoker. The kernel does not let a process without privileges lower that value below what was set for its container; where the invoker runs with a value above 500, the function processes keep the invoker's value, and the kernel chooses between them by their memory alone (see [Deployment: Kubernetes](Operators-Deployment-Kubernetes#cs-invoker-pool)).
+
+With `mode: none` there are no function processes, and `spare` and `keep` are not used.
 
 ## Hard limits per tenant
 
 | Surface | Limit | Default | Enforced at | On violation |
 |---|---:|---:|---|---|
-| Tenant RPS (gateway) | rps | 200 | `cs-http-gateway` token bucket | `429 CS_RATE_LIMITED` + `Retry-After` |
-| Function RPS (gateway) | rps | 20 | `cs-http-gateway` token bucket | `429 CS_RATE_LIMITED` + `Retry-After` |
-| Tenant inflight (invoker) | activations | 64 | `cs-invoker-pool` semaphore | sync: `429 CS_TENANT_INFLIGHT_LIMIT`; async: queued in codeQ |
-| Global inflight (invoker) | activations | 2,048 | `cs-invoker-pool` semaphore | sync: `429 CS_TENANT_INFLIGHT_LIMIT`; async: queued in codeQ |
-| Cadence binding inflight | tasks | 256 | `cs-cadence-poller` semaphore | binding stops polling until a slot frees |
-| Scheduler resolution | ms | 1,000 | `cs-scheduler` tick | — |
+| Tenant RPS (gateway) | rps | 200 | gateway token bucket | `429 CS_RATE_LIMITED` + `Retry-After` |
+| Function RPS (gateway) | rps | 20 | not enforced yet | — |
+| Tenant inflight (invoker) | activations | 64 per invoker process | invoker semaphore | a caller that waits: `429 CS_TENANT_INFLIGHT_LIMIT` + `Retry-After: 1`, at once; queued work: waits for a slot |
+| Global inflight (invoker) | activations | 2,048 per invoker process | invoker semaphore | a caller that waits: `429 CS_CONCURRENCY_LIMIT` + `Retry-After: 1`, at once; queued work: waits for a slot |
+| Cadence binding inflight | tasks | 256 | Cadence poller semaphore | binding stops polling until a slot frees |
 
-The gateway rate-limit knobs map to `cs_http_gateway.rate_limits.tenant_rps` and `cs_http_gateway.rate_limits.function_rps`. The invoker inflight caps map to `cs_invoker_pool.workers.max_inflight` (global) and `internal/limits.DefaultTenantMaxInflight` (per tenant; overridable through `CS_INVOKER_TENANT_INFLIGHT`). The Cadence inflight cap maps to `cs_cadence_poller.limits.max_inflight_tasks_default`.
+The gateway rate-limit knobs map to `cs_http_gateway.rate_limits.tenant_rps`; `function_rps` is parsed but not enforced yet. The invoker inflight caps map to `cs_invoker_pool.workers.max_inflight` (global) and `internal/limits.DefaultTenantMaxInflight` (per tenant; overridable through `CS_INVOKER_TENANT_INFLIGHT`). The Cadence inflight cap maps to `cs_cadence_poller.limits.max_inflight_tasks_default`.
 
-The per-tenant gateway limiter uses a token bucket with capacity `tenant_burst` (defaults to `tenant_rps`, giving a 1-second burst). Requests at or below the steady-state rate always pass; up to `tenant_burst` requests can arrive in the same instant and all pass; the next request is rejected with `429 CS_RATE_LIMITED` and a `Retry-After` header derived from the time until the next token. The map of buckets is keyed by tenant; entries idle for more than 10 minutes are opportunistically evicted on the next call to keep the map bounded. The scope is in-process per replica; cluster-wide rate limiting is tracked in the [Reference Roadmap](Reference-Roadmap).
+The per-tenant gateway limiter uses a token bucket whose capacity equals `tenant_rps`, giving a 1-second burst. Requests at or below the steady-state rate always pass; up to `tenant_rps` requests can arrive in the same instant and all pass; the next request is rejected with `429 CS_RATE_LIMITED` and a `Retry-After` header derived from the time until the next token. The map of buckets is keyed by tenant; entries idle for more than 10 minutes are opportunistically evicted on the next call to keep the map bounded. The scope is in-process per replica; cluster-wide rate limiting is tracked in the [Reference Roadmap](Reference-Roadmap).
 
-The per-tenant invoker semaphore separates synchronous from asynchronous behaviour:
+The invoker's semaphores separate the calls whose callers wait from the work nobody waits for:
 
-- Synchronous HTTP invocations at the cap fail fast with `429 CS_TENANT_INFLIGHT_LIMIT` so the caller can retry or shed load.
-- Async invocations (codeQ subscription, schedule, Cadence) wait inside the worker until a slot frees; no message is dropped and draining is FIFO.
+- A caller that waits — an HTTP request to the gateway, a synchronous `:invoke` call, a Cadence activity — is refused at once when the invoker or the tenant has no slot left: `429 CS_CONCURRENCY_LIMIT` for the invoker's own limit, `429 CS_TENANT_INFLIGHT_LIMIT` for the tenant's share. Both answers carry `Retry-After: 1`. Nothing ran, so the client may repeat the request. The invoker counts the refusals in `cs_invoker_refused_total{reason}` and logs the tenant of a refusal at the tenant's share. A Cadence activity that is refused is failed, and Cadence retries it by the activity's own policy.
+- Queued work (asynchronous API calls, ticks of schedules, messages of subscriptions) waits inside the consumer, which keeps the lease on the message, until a slot frees; no message is dropped.
+- The function's own `max_concurrency` does not refuse. Callers wait in line for the function until the deadline of their invocation; a caller whose deadline comes while it waits gets `429 CS_CONCURRENCY_LIMIT`, and the function did not run for it.
 
-A single tenant cannot exhaust the global pool for other tenants because the per-tenant cap is strictly smaller.
+When no invoker can be reached at all — the role runs in another process and that process is down — a caller that waits gets `503 CS_INVOKER_UNAVAILABLE` at once.
+
+All of these caps are per invoker process: each replica has its own `max_inflight`, its own share per tenant and its own line per function version. A single tenant cannot exhaust a process for other tenants as long as the per-tenant cap is smaller than `max_inflight`.
 
 ## Throughput model
 
-The throughput a single invoker pool replica delivers follows from three inputs:
+The throughput of one invoker process follows from how many invocations it runs at once and how long each takes. The two kinds of work are bounded differently.
 
-- `T` — `cs_invoker_pool.workers.threads`.
-- `C` — average concurrent activations per thread (typically 1 for CPU-bound workloads, higher for I/O-bound code that yields to the runtime).
-- `D_seconds` — average activation duration in seconds.
-
-The per-replica steady-state RPS is:
+**Calls whose callers wait** do not pass through a queue or a worker pool. The number that run at once in one process is bounded by `workers.max_inflight`, for one tenant by the tenant's share, and for one function version by its `max_concurrency`; below those bounds it is whatever the CPUs of the machine sustain; with `mode: process`, each running function is a process that uses up to two of them. With `N` invocations running at once and an average duration of `D_seconds`:
 
 ```
-max_rps_per_replica = T * C / D_seconds
+max_rps_per_process = N / D_seconds
 ```
 
-Across `R` replicas:
+A call above the bounds is not queued. It is refused with `429`, or, for `max_concurrency`, it waits in line until its deadline.
+
+**Queued work** runs as fast as its consumers take it. One process has `T` consumers of `cs.invoke` (`cs_invoker_pool.workers.threads`), each handling one message at a time, up to four consumers of `cs.schedule`, and for each subscription one consumer (`ordered`) or as many as its `max_concurrency` (`unordered`). For the asynchronous API calls on `cs.invoke`, across `R` invoker replicas:
 
 ```
-max_rps = R * T * C / D_seconds
+max_async_rps = R * T / D_seconds
 ```
 
-The per-replica result is capped by `workers.max_inflight`. If `T * C > max_inflight`, the smaller value wins.
+Queued work also needs a slot under `max_inflight` and the tenant's share, and waits for one.
 
-**Worked example.** A deployment runs 5 replicas (`R = 5`), each with the default `threads: 32` (`T = 32`). Activations are CPU-bound and run sequentially per thread (`C = 1`). Average duration is 250 ms (`D_seconds = 0.25`):
+**Worked example.** A deployment runs 5 invoker replicas (`R = 5`), each with `threads: 32` (`T = 32`). Average duration is 250 ms (`D_seconds = 0.25`):
 
 ```
-max_rps = 5 * 32 * 1 / 0.25 = 640 rps
+max_async_rps = 5 * 32 / 0.25 = 640 per second
 ```
 
-The deployment sustains 640 requests per second at steady state. A burst that exceeds 640 rps queues in codeQ for async triggers; synchronous triggers above the tenant or global inflight cap fail fast.
+The deployment takes 640 asynchronous invocations per second off `cs.invoke` at steady state. A burst above that waits on codeQ. Synchronous calls above the tenant's or the invoker's inflight cap are refused at once.
 
-The model excludes downstream limits. KVRocks write capacity, codeQ broker throughput, and the upstream rate limits at the gateway can each pull the effective ceiling below `max_rps`. Operators sizing a deployment confirm the model against the dashboards under load.
+The model excludes downstream limits. The write capacity of CefasDB (an invocation whose caller waits makes one write that waits for its disk, a queued one three), codeQ throughput, and the upstream rate limits at the gateway can each pull the effective ceiling below these figures. Operators sizing a deployment confirm the model against the dashboards under load.
+
+## Latency of a synchronous call
+
+A synchronous call goes from the gateway straight to an invoker and is answered after the activation was written, in one durable write. With `mode: process` the invoker hands the invocation to the function's process over a pipe and reads the outcome back. Measured on one development machine (Apple M1 Max, macOS, CefasDB with `-fsync`) with `make bench-sync`, as 400 web calls through the gateway to a small function:
+
+| Layout | 1 caller, p50 | 1 caller, p95 | 8 callers, p50 | 8 callers, p95 |
+|---|---:|---:|---:|---:|
+| Function in a process (`mode: process`, the default) | 7.2 ms | 8.7 ms | 9.4 ms | 19.0 ms |
+| Function inside the invoker (`mode: none`) | 7.5 ms | 9.3 ms | 10.6 ms | 26.4 ms |
+
+One durable write took 7.2 ms at the median and 10.7 ms at the 95th percentile in the same run, so most of a call is that write. From one run to the next the figures moved by more than the difference between the two layouts: with a process kept for the function, the hand-over to it costs less than the variation of the write. With `keep: 0`, which starts a process for every invocation, an earlier run measured 8.8 ms at the median and 19.5 ms at the 95th percentile with one caller, and 25.8 ms at the median with eight. Before invocations were direct, the same call went through the queue and took 62 ms at the median and 160 to 210 ms at the 95th percentile.
+
+These are measurements of one machine, not guarantees. `make bench-sync` repeats them against a running local stack (`make stack-up`): with functions in processes of their own, with functions inside the invoker, and with the invoker in a process apart from the gateway. It prints p50, p95 and p99; the variable `SOUS_BENCH_MAX_P95_MS` makes it fail when the p95 of one caller at a time, in the first of these layouts, is above a limit.
 
 ## Queueing model
 
@@ -88,60 +146,63 @@ The relationship between arrival rate `lambda`, service rate `mu` from the throu
 queue_depth = throughput * queue_time
 ```
 
-The platform exposes queue depth indirectly through `cs_invoker_queue_lag_ms{topic="cs.invoke"}`, which measures the age of the oldest in-flight envelope on the invoke topic. As `lambda` approaches `mu`, the queue depth grows; once `lambda >= mu`, `cs_invoker_queue_lag_ms` grows without bound and the system is shedding load.
+Only the work nobody waits for queues. The platform exposes its queue time through `cs_invoker_queue_lag_ms{topic="cs.invoke"}`, which reports how long the message last taken from the invoke topic had waited there. As `lambda` approaches `mu`, the queue depth grows; once `lambda >= mu`, `cs_invoker_queue_lag_ms` grows without bound and the queued work falls behind.
 
-Two backpressure mechanisms surface this state to clients:
+The two kinds of work surface saturation differently:
 
-- **HTTP synchronous traffic**: when the per-tenant inflight semaphore is saturated, the invoker returns `429 CS_TENANT_INFLIGHT_LIMIT`. When the gateway's per-tenant rate limit is exceeded, the gateway returns `429 CS_RATE_LIMITED`. The two errors are distinct so operators can identify which limit fired.
-- **Async traffic**: envelopes queue in codeQ. The scheduler skips a tick (with a logged `cs_scheduler_publish_errors_total` increment) when codeQ cannot accept the publish. Retries follow the configured retry policy; envelopes that exhaust their retry budget land in the DLQ (`cs.dlq.invoke` by default).
+- **Calls whose callers wait**: there is no queue to grow. When the invoker or the tenant has no slot left, the caller gets `429` with `Retry-After: 1` at once. When the gateway's per-tenant rate limit is exceeded, the gateway returns `429 CS_RATE_LIMITED`.
+- **Queued work**: messages wait on codeQ. A failed attempt that the retry policy repeats goes back to the queue for the wait the policy sets; work that fails for good is answered as failed and leaves a dead-letter envelope on `cs.dlq.invoke` (see [Retries and dead letters](Managing-Functions-Retries)). A message whose handling fails for a reason that is not the function's, such as storage that does not answer, goes back to the queue with a pause that grows (1 s, 4 s, 16 s, up to 5 minutes), and codeQ dead-letters it after 20 deliveries.
 
 Operators decide whether to scale out or shed load by reading the dashboards:
 
-- `cs_invoker_queue_lag_ms` rising with stable `cs_invocations_total` → scale `cs-invoker-pool`.
+- `cs_invoker_refused_total{reason="invoker"}` rising → the invoker processes are full; add invoker replicas, or raise `workers.max_inflight` if they have CPU and memory to spare. With `mode: process`, every place in use is a function process.
+- `cs_invoker_refused_total{reason="tenant"}` rising → a tenant is at its share and the per-tenant semaphore is doing its job; the invoker's log names the tenant. Tighten that tenant's gateway rate limit, or raise the share.
+- `cs_invoker_refused_total{reason="function"}` rising → callers gave up waiting for a function's `max_concurrency`; raise it in the next version, or make the function faster.
+- `cs_invoker_queue_lag_ms` rising with stable `cs_invocations_total` → the queued work is behind; add invoker replicas or raise `workers.threads`.
+- `cs_invoker_function_processes_total{start="on_demand"}` rising → invocations wait for a process to start because no spare one is ready; raise `isolation.spare`.
+- `cs_invoker_functions_stopped_total{reason}` rising → function processes end without an answer; see [Runbooks](Operators-Runbooks).
 - `cs_invocations_total{status="error"}` rising → investigate a tenant regression rather than scale.
-- `cs_invoker_inflight_rejected_total` rising for a single tenant → tighten that tenant's gateway rate limit; the per-tenant semaphore is doing its job.
 
 ## Sizing recommendations
 
-The defaults in `config.example.yaml` size a development cluster — single replica per service, modest concurrency. Production deployments scale linearly along the dimensions below.
+The defaults in `config.example.yaml` size a development installation — one process with every role, modest concurrency. The recommendations below are for installations that run the roles in separate processes, as the Helm chart does with one Deployment per role (`cs-control`, `cs-http-gateway`, `cs-invoker-pool`, `cs-cadence-poller`). Schedules need no process of their own. Production deployments scale linearly along the dimensions below.
+
+The `workers.max_inflight` values below are numbers of places, not amounts of memory. With `mode: process` a place in use is a function process, so check each value against [Sizing with a process per running function](#sizing-with-a-process-per-running-function) and the memory of the replica, and lower it where the bound does not fit.
 
 **Small deployment** — a few tenants, predictable workload, <100 rps aggregate.
 
-- `cs-control`: 2 replicas (leader for some control-plane primitives; pair for redundancy).
+- `cs-control`: 2 replicas (a pair for redundancy).
 - `cs-http-gateway`: 2 replicas behind a Service.
 - `cs-invoker-pool`: 2 replicas, `workers.threads = 32`, `workers.max_inflight = 2048`, `cache.bytes_max = 536870912` (512 MiB).
-- `cs-scheduler`: 2 replicas (one active leader, one standby).
 - `cs-cadence-poller`: 2 replicas, `limits.max_inflight_tasks_default = 256`.
-- KVRocks: 1 primary, 1 read replica.
-- codeQ: 3-broker minimum for quorum.
+- CefasDB: one node with a persistent volume. A single node is the only supported topology, in every size.
+- codeQ: one instance with a persistent volume, or a replicated group of three where an outage of one node must not stop invocations.
 
 **Medium deployment** — tens of tenants, 100–1,000 rps aggregate.
 
 - `cs-control`: 3 replicas.
 - `cs-http-gateway`: 4 replicas; consider raising `rate_limits.tenant_rps` per tenant on a case-by-case basis.
 - `cs-invoker-pool`: 6 replicas, `workers.threads = 64`, `workers.max_inflight = 4096`, `cache.bytes_max = 1073741824` (1 GiB).
-- `cs-scheduler`: 2 replicas.
 - `cs-cadence-poller`: 4 replicas.
-- KVRocks: 1 primary, 2 read replicas; provision dedicated NVMe.
-- codeQ: 5-broker cluster.
+- CefasDB: one node with a dedicated NVMe disk.
+- codeQ: a replicated group of three; size the volume for 24 hours of finished tasks.
 
 **Large deployment** — hundreds of tenants, >1,000 rps aggregate.
 
 - `cs-control`: 5 replicas behind a horizontal autoscaler keyed off API request latency.
 - `cs-http-gateway`: 10+ replicas; enable cluster-wide rate limiting once the [Reference Roadmap](Reference-Roadmap) item lands.
-- `cs-invoker-pool`: 20+ replicas with horizontal autoscaling keyed off `cs_invoker_queue_lag_ms`. Raise `workers.max_inflight` per replica to 8192; raise `cache.bytes_max` to 2 GiB on nodes with sufficient memory.
-- `cs-scheduler`: 2 replicas; the scheduler is leader-elected and does not scale horizontally beyond standby.
-- `cs-cadence-poller`: 8+ replicas; pin `limits.max_inflight_tasks_default` per binding through the control plane rather than the YAML.
-- KVRocks: primary + multiple replicas; consider sharding by tenant once a single primary cannot absorb the write rate.
-- codeQ: dedicated cluster sized per `deploy/sous-deploy-template/`.
+- `cs-invoker-pool`: 20+ replicas with horizontal autoscaling keyed off CPU, `cs_invoker_refused_total` and `cs_invoker_queue_lag_ms`. Raise `workers.max_inflight` per replica to 8192; raise `cache.bytes_max` to 2 GiB on nodes with sufficient memory.
+- `cs-cadence-poller`: 8+ replicas; set `limits.max_inflight_tasks` per binding through the control plane rather than relying on the YAML default `limits.max_inflight_tasks_default`.
+- CefasDB: one node with a dedicated disk with fast syncs. It cannot be spread over several nodes, so measure the write rate the disk sustains before committing to this size. Where one node is not enough, run separate Sous installations.
+- codeQ: dedicated nodes with fast disks; size the volume from the measured task rate and payload size; finished tasks stay for 24 hours.
 
-Every recommendation above is a starting point. The dashboards in `deploy/observability/` show whether a deployment is under-provisioned (`cs_invoker_queue_lag_ms` climbing, `cs_invoker_inflight_rejected_total` rising) or over-provisioned (low `cs_invoker_cache_bytes`, idle replicas). Operators iterate against the dashboards rather than against the recommendations.
+Every recommendation above is a starting point. The dashboards in `deploy/observability/` show whether a deployment is under-provisioned (`cs_invoker_refused_total` rising, `cs_invoker_queue_lag_ms` climbing) or over-provisioned (low `cs_invoker_inflight`, idle replicas). Operators iterate against the dashboards rather than against the recommendations.
 
 ## Cross-references
 
 - [Operators Configuration Reference](Operators-Configuration-Reference) — the YAML knobs that drive every limit on this page.
 - [Operators Observability](Operators-Observability) — the metrics that surface saturation.
 - [Operators Runbooks](Operators-Runbooks) — how to respond when a limit fires.
-- [Deployment Kubernetes](Deployment-Kubernetes) — Helm values that compose into the recommendations above.
+- [Deployment Kubernetes](Operators-Deployment-Kubernetes) — Helm values that compose into the recommendations above.
 - `internal/limits/` — the centralised limit constants.
 - `config.example.yaml` — the default values quoted in the tables above.

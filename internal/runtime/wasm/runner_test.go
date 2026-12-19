@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -269,12 +270,17 @@ func TestRunnerKVRoundTrip(t *testing.T) {
 	if out.Status != "success" {
 		t.Fatalf("status = %s err=%+v", out.Status, out.Error)
 	}
-	got, err := kv.Get(context.Background(), "ctr:hit")
+	// The value lives in the invoking tenant's key space...
+	got, err := rt.ScopeKV(kv, "t_abc123").Get(context.Background(), "ctr:hit")
 	if err != nil {
 		t.Fatalf("kv.Get: %v", err)
 	}
 	if got != "1" {
 		t.Fatalf("kv value = %q, want %q", got, "1")
+	}
+	// ...and not in another tenant's.
+	if other, _ := rt.ScopeKV(kv, "t_other1").Get(context.Background(), "ctr:hit"); other != "" {
+		t.Fatalf("another tenant must not see the value, got %q", other)
 	}
 }
 
@@ -294,7 +300,7 @@ func TestRunnerKVCapabilityDenied(t *testing.T) {
 		t.Fatalf("status = %s err=%+v", out.Status, out.Error)
 	}
 	// The set call was denied so the kv store must be empty.
-	got, err := kv.Get(context.Background(), "ctr:hit")
+	got, err := rt.ScopeKV(kv, "t_abc123").Get(context.Background(), "ctr:hit")
 	if err != nil {
 		t.Fatalf("kv.Get: %v", err)
 	}
@@ -452,3 +458,20 @@ func TestRunnerRegistersWithDefaultRegistry(t *testing.T) {
 
 // ensure debug helpers compile even when no test exercises them
 var _ = fmt.Sprintf
+
+// failingKV is a storage that cannot be reached for reads.
+type failingKV struct{ *rt.MemoryKV }
+
+func (failingKV) Get(context.Context, string, string) (string, error) {
+	return "", errors.New("storage down")
+}
+
+// A guest takes 0 for a missing key and may write what it thinks is the first
+// value. A read that failed therefore ends the invocation.
+func TestRunnerKVReadFailureEndsTheInvocation(t *testing.T) {
+	r := NewRunner(failingKV{rt.NewMemoryKV()}, nil, 0, 0, 0)
+	out := r.Execute(context.Background(), buildWasmBundle(t, buildKVModule(t), defaultManifest()), invocation(2*time.Second))
+	if out.Status != "error" || out.Error == nil || !strings.Contains(out.Error.Message, "storage down") {
+		t.Fatalf("status = %s, error = %+v", out.Status, out.Error)
+	}
+}

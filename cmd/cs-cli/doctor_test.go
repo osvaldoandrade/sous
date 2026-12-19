@@ -79,8 +79,8 @@ func TestProbeControlPlaneUnreachable(t *testing.T) {
 	if check.Status != statusFail {
 		t.Fatalf("status = %v, want fail", check.Status)
 	}
-	if !strings.Contains(check.Hint, "cs-control") {
-		t.Fatalf("hint should reference cs-control, got %q", check.Hint)
+	if !strings.Contains(check.Hint, "cs-server") {
+		t.Fatalf("hint should reference cs-server, got %q", check.Hint)
 	}
 }
 
@@ -111,15 +111,44 @@ func TestProbeRuntime(t *testing.T) {
 }
 
 func TestProbeConfigDirWritable(t *testing.T) {
+	// authPath() resolves the config root with os.UserConfigDir(), whose
+	// layout depends on the OS: $XDG_CONFIG_HOME (or $HOME/.config) on
+	// Linux, $HOME/Library/Application Support on macOS, %AppData% on
+	// Windows. Point every variable it may consult at a temp dir, then
+	// derive the expected location from the same helper instead of
+	// assuming the XDG layout.
 	root := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", root)
 	t.Setenv("HOME", root)
+	t.Setenv("AppData", root)
+
+	base, err := os.UserConfigDir()
+	if err != nil {
+		t.Fatalf("os.UserConfigDir: %v", err)
+	}
+	// Refuse to run the probe against anything outside the sandbox: it
+	// creates a directory and writes a file under the config root.
+	if rel, err := filepath.Rel(root, base); err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		t.Fatalf("config root %q is outside the test sandbox %q", base, root)
+	}
+	want := filepath.Join(base, "code-sous")
+	if _, err := os.Stat(want); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("config dir %q should not exist before the probe (stat err = %v)", want, err)
+	}
+
 	check := probeConfigDir()
 	if check.Status != statusPass {
 		t.Fatalf("status = %v, want pass; detail=%s", check.Status, check.Detail)
 	}
-	if _, err := os.Stat(filepath.Join(root, "code-sous")); err != nil {
+	if check.Detail != want {
+		t.Fatalf("detail = %q, want %q", check.Detail, want)
+	}
+	info, err := os.Stat(want)
+	if err != nil {
 		t.Fatalf("config dir should exist after probe: %v", err)
+	}
+	if !info.IsDir() {
+		t.Fatalf("config path %q should be a directory", want)
 	}
 }
 
@@ -170,8 +199,8 @@ func TestRunDoctorUnreachableControlPlaneFails(t *testing.T) {
 	if cli.ExitCode() != 2 {
 		t.Fatalf("expected server-error exit code (2), got %d", cli.ExitCode())
 	}
-	if !strings.Contains(err.Error(), "cs-control") {
-		t.Fatalf("error should mention cs-control hint, got:\n%s", err.Error())
+	if !strings.Contains(err.Error(), "cs-server") {
+		t.Fatalf("error should mention the cs-server hint, got:\n%s", err.Error())
 	}
 }
 

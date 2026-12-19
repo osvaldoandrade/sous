@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"flag"
 	"fmt"
 	"io"
 	"net/http"
@@ -58,19 +57,22 @@ type doctorReport struct {
 // handleDoctor is the dispatcher entry point. It parses flags then runs the
 // probes against the resolved options.
 func handleDoctor(args []string) error {
-	fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
+	fs := newFlags("doctor")
 	var apiURL string
 	var jsonOut bool
 	var timeoutMS int
 	fs.StringVar(&apiURL, "api-url", "", "Override the control-plane URL (defaults to auth config)")
-	fs.BoolVar(&jsonOut, "json", false, "Emit results as JSON")
+	fs.BoolVar(&jsonOut, "json", false, "Emit results as JSON (the same as -o json)")
 	fs.IntVar(&timeoutMS, "timeout-ms", 2000, "HTTP probe timeout in milliseconds")
-	if err := fs.Parse(args); err != nil {
+	if err := fs.parse(args); err != nil {
 		return err
+	}
+	if fs.NArg() > 0 {
+		return usageError("usage: cs doctor [--api-url <url>] [-o json]")
 	}
 	opts := doctorOptions{
 		APIURL:  apiURL,
-		JSON:    jsonOut,
+		JSON:    jsonOut || fs.json(),
 		Timeout: time.Duration(timeoutMS) * time.Millisecond,
 	}
 	return runDoctor(opts, os.Stdout)
@@ -178,7 +180,7 @@ func probeAuth(loader func() (authConfig, error)) (doctorCheck, authConfig) {
 			Name:   "auth",
 			Status: statusFail,
 			Detail: err.Error(),
-			Hint:   "run `cs auth login --tenant <tenant_id> --token <token>` to create the auth config",
+			Hint:   "run `cs auth login` to create the session",
 		}, cfg
 	}
 	if cfg.Tenant == "" {
@@ -186,7 +188,7 @@ func probeAuth(loader func() (authConfig, error)) (doctorCheck, authConfig) {
 			Name:   "auth",
 			Status: statusFail,
 			Detail: "missing tenant in auth config",
-			Hint:   "run `cs auth login --tenant <tenant_id> --token <token>`",
+			Hint:   "run `cs auth login`",
 		}, cfg
 	}
 	if cfg.Token == "" {
@@ -194,7 +196,7 @@ func probeAuth(loader func() (authConfig, error)) (doctorCheck, authConfig) {
 			Name:   "auth",
 			Status: statusFail,
 			Detail: "missing bearer token in auth config",
-			Hint:   "set CS_TOKEN or pass --token to `cs auth login`",
+			Hint:   "run `cs auth login`",
 		}, cfg
 	}
 	return doctorCheck{
@@ -222,7 +224,7 @@ func probeControlPlane(client *http.Client, apiURL string) doctorCheck {
 			Name:   "control-plane",
 			Status: statusFail,
 			Detail: err.Error(),
-			Hint:   fmt.Sprintf("control plane unreachable at %s — start `./bin/cs-control` or pass `--api-url`", apiURL),
+			Hint:   fmt.Sprintf("control plane unreachable at %s — start `./bin/cs-server` or pass `--api-url`", apiURL),
 		}
 	}
 	defer resp.Body.Close()
@@ -232,7 +234,7 @@ func probeControlPlane(client *http.Client, apiURL string) doctorCheck {
 			Name:   "control-plane",
 			Status: statusFail,
 			Detail: fmt.Sprintf("GET %s returned %d", healthURL, resp.StatusCode),
-			Hint:   "check `cs-control` logs; the service is up but rejecting healthz",
+			Hint:   "check the logs of `cs-server`; the service is up but rejecting healthz",
 		}
 	}
 	return doctorCheck{

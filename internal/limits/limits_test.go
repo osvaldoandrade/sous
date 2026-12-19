@@ -8,7 +8,7 @@ import (
 
 func TestDefaultsMatchSpec(t *testing.T) {
 	d := Defaults()
-	// Cross-check against docs/26-capacity-and-limits.md.
+	// Cross-check against wiki/Operators-Capacity-and-Limits.md.
 	cases := map[string]struct {
 		got, want int
 	}{

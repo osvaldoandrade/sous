@@ -1,6 +1,12 @@
-// Cadence activity handler. The poller (cs-cadence-poller) delivers the
+// @ts-check
+/// <reference path="./cs.d.ts" />
+// Cadence activity handler. The Cadence poller delivers the
 // activity payload as `event` and sets ctx.trigger.type === "cadence".
-// See docs/12-cadence-integration.md for the WorkerBinding contract.
+// See https://github.com/osvaldoandrade/sous/wiki/Event-Sources-Cadence-Activities for the WorkerBinding contract.
+/**
+ * @param {any} event
+ * @param {CsContext} ctx
+ */
 export default async function handle(event, ctx) {
   cs.log.info({ template: "cadence-activity", name: "{{.Name}}", activity: event && event.activityType, activation_id: ctx.activation_id })
 

@@ -11,18 +11,22 @@ import (
 type Code string
 
 const (
-	CSAuthnMissingToken  Code = "CS_AUTHN_MISSING_TOKEN"
-	CSAuthnInvalidToken  Code = "CS_AUTHN_INVALID_TOKEN"
-	CSAuthnExpiredToken  Code = "CS_AUTHN_EXPIRED_TOKEN"
-	CSAuthzDenied        Code = "CS_AUTHZ_DENIED"
-	CSAuthzRoleMissing   Code = "CS_AUTHZ_ROLE_MISSING"
-	CSAuthzResourceMis   Code = "CS_AUTHZ_RESOURCE_MISMATCH"
-	CSValidationFailed   Code = "CS_VALIDATION_FAILED"
-	CSValidationManifest Code = "CS_VALIDATION_MANIFEST_INVALID"
-	CSValidationBundle   Code = "CS_VALIDATION_BUNDLE_TOO_LARGE"
-	CSValidationName     Code = "CS_VALIDATION_NAME_INVALID"
-	// Size-limit errors carry HTTP 413 semantics. See docs/21-errors.md and
-	// docs/26-capacity-and-limits.md.
+	CSAuthnMissingToken Code = "CS_AUTHN_MISSING_TOKEN"
+	CSAuthnInvalidToken Code = "CS_AUTHN_INVALID_TOKEN"
+	CSAuthnExpiredToken Code = "CS_AUTHN_EXPIRED_TOKEN"
+	// CSIdentityUnavailable means the identity provider's signing keys
+	// could not be obtained, so a token could be neither accepted nor
+	// rejected. It maps to 503, not 401: the caller's token may be valid.
+	CSIdentityUnavailable Code = "CS_IDENTITY_UNAVAILABLE"
+	CSAuthzDenied         Code = "CS_AUTHZ_DENIED"
+	CSAuthzRoleMissing    Code = "CS_AUTHZ_ROLE_MISSING"
+	CSAuthzResourceMis    Code = "CS_AUTHZ_RESOURCE_MISMATCH"
+	CSValidationFailed    Code = "CS_VALIDATION_FAILED"
+	CSValidationManifest  Code = "CS_VALIDATION_MANIFEST_INVALID"
+	CSValidationBundle    Code = "CS_VALIDATION_BUNDLE_TOO_LARGE"
+	CSValidationName      Code = "CS_VALIDATION_NAME_INVALID"
+	// Size-limit errors carry HTTP 413 semantics. See wiki/Reference-Error-Codes.md and
+	// wiki/Operators-Capacity-and-Limits.md.
 	CSBundleTooLarge   Code = "CS_BUNDLE_TOO_LARGE"
 	CSBodyTooLarge     Code = "CS_BODY_TOO_LARGE"
 	CSResultTooLarge   Code = "CS_RESULT_TOO_LARGE"
@@ -30,28 +34,40 @@ const (
 	// Quota errors carry HTTP 429 semantics.
 	CSRateLimited       Code = "CS_RATE_LIMITED"
 	CSTenantInflightLim Code = "CS_TENANT_INFLIGHT_LIMIT"
+	// CSConcurrencyLimit refuses an invocation whose caller waits because
+	// the function already runs max_concurrency times, or the invoker is at
+	// its own limit. Nothing was run; the caller may repeat the request.
+	CSConcurrencyLimit Code = "CS_CONCURRENCY_LIMIT"
+	// CSInvokerUnavailable means no invoker could be reached to run a
+	// function for a caller that waits.
+	CSInvokerUnavailable Code = "CS_INVOKER_UNAVAILABLE"
 	// Idempotency conflict carries HTTP 409 semantics.
 	CSIdempotencyConflict Code = "CS_IDEMPOTENCY_CONFLICT"
 	// Activation TTL expiry carries HTTP 410 semantics.
 	CSActivationTTLExpired Code = "CS_ACTIVATION_TTL_EXPIRED"
-	CSKVUnavailable        Code = "CS_KVROCKS_UNAVAILABLE"
-	CSKVWriteFailed        Code = "CS_KVROCKS_WRITE_FAILED"
-	CSKVReadFailed         Code = "CS_KVROCKS_READ_FAILED"
-	CSKVCASFailed          Code = "CS_KVROCKS_CAS_FAILED"
+	CSStorageUnavailable   Code = "CS_STORAGE_UNAVAILABLE"
+	CSStorageWriteFailed   Code = "CS_STORAGE_WRITE_FAILED"
+	CSStorageReadFailed    Code = "CS_STORAGE_READ_FAILED"
+	CSStorageCASFailed     Code = "CS_STORAGE_CAS_FAILED"
 	CSCodeQPublishFailed   Code = "CS_CODEQ_PUBLISH_FAILED"
 	CSCodeQSubFailed       Code = "CS_CODEQ_SUBSCRIBE_FAILED"
 	CSCodeQTimeout         Code = "CS_CODEQ_CORRELATION_TIMEOUT"
-	CSRuntimeTimeout       Code = "CS_RUNTIME_TIMEOUT"
-	CSRuntimeMemory        Code = "CS_RUNTIME_MEMORY_LIMIT"
-	CSRuntimeException     Code = "CS_RUNTIME_EXCEPTION"
-	CSRuntimeCapDenied     Code = "CS_RUNTIME_CAPABILITY_DENIED"
-	CSCadencePollFailed    Code = "CS_CADENCE_POLL_FAILED"
-	CSCadenceRespFailed    Code = "CS_CADENCE_RESPOND_FAILED"
-	CSCadenceHBFailed      Code = "CS_CADENCE_HEARTBEAT_FAILED"
-	CSSchedulerStateWrite  Code = "CS_SCHEDULER_STATE_WRITE_FAILED"
+	// CSCodeQNotConnected means a tenant's codeQ credential is missing or
+	// was refused, so its queues cannot be used.
+	CSCodeQNotConnected Code = "CS_CODEQ_NOT_CONNECTED"
+	// CSCodeQUnavailable means codeQ could not be reached or is not ready.
+	CSCodeQUnavailable    Code = "CS_CODEQ_UNAVAILABLE"
+	CSRuntimeTimeout      Code = "CS_RUNTIME_TIMEOUT"
+	CSRuntimeMemory       Code = "CS_RUNTIME_MEMORY_LIMIT"
+	CSRuntimeException    Code = "CS_RUNTIME_EXCEPTION"
+	CSRuntimeCapDenied    Code = "CS_RUNTIME_CAPABILITY_DENIED"
+	CSCadencePollFailed   Code = "CS_CADENCE_POLL_FAILED"
+	CSCadenceRespFailed   Code = "CS_CADENCE_RESPOND_FAILED"
+	CSCadenceHBFailed     Code = "CS_CADENCE_HEARTBEAT_FAILED"
+	CSSchedulerStateWrite Code = "CS_SCHEDULER_STATE_WRITE_FAILED"
 	// CSRuntimeUnsupported is returned when a manifest declares a runtime
 	// that has no registered handler in the control plane. Carries HTTP 400
-	// semantics. See docs/04-api-rest.md and docs/08-runtime-cs-js.md.
+	// semantics. See wiki/Developers-REST-API.md and wiki/Creating-Functions-JavaScript.md.
 	CSRuntimeUnsupported Code = "CS_RUNTIME_UNSUPPORTED"
 	// CSValidationUnsupportedCodec is returned when a WorkerBinding
 	// references a codec name not registered with internal/cadence. It
@@ -60,15 +76,15 @@ const (
 	// CSRetryExhausted is surfaced when a trigger-level RetryPolicy has
 	// consumed all attempts for an async invocation and the last result
 	// still carries a retryable error. The original payload is then
-	// forwarded to the DLQ topic and the metric cs_invoke_dlq_total{trigger}
+	// forwarded to the DLQ topic and the metric cs_invoke_dlq_total
 	// is incremented. Carries HTTP 502 semantics: the platform exhausted
 	// its retry budget against an unreachable downstream. See
-	// docs/02-requirements.md "Retry & DLQ" and docs/07-codeq-protocol.md.
+	// wiki/Managing-Functions-Retries.md "Retry & DLQ" and wiki/Event-Sources-codeQ-Topics.md.
 	CSRetryExhausted Code = "CS_RETRY_EXHAUSTED"
 	// CSImportNotFound is returned when cs-js function code attempts to
 	// resolve a bare specifier that is not present in the frozen import
 	// map of the bundle. The control plane freezes the import map at
-	// publish time (see docs/08-runtime-cs-js.md and roadmap task E5.01);
+	// publish time (see wiki/Creating-Functions-JavaScript.md and roadmap task E5.01);
 	// the runtime refuses any specifier the publisher did not declare.
 	// Carries HTTP 422 (Unprocessable Entity) semantics.
 	CSImportNotFound Code = "CS_IMPORT_NOT_FOUND"
@@ -78,7 +94,7 @@ const (
 	// setTimeout, etc.). The error body carries a structured
 	// violations[] list so the publishing agent can fix each call site.
 	// Carries HTTP 422 (Unprocessable Entity) semantics. See
-	// internal/cadence/determinism and docs/12-cadence-integration.md
+	// internal/cadence/determinism and wiki/Development-Tools-Determinism-Linter.md
 	// "Determinism rules" (roadmap task E8.03).
 	CSWorkflowNonDeterministic Code = "CS_WORKFLOW_NON_DETERMINISTIC"
 	// CSSecretNotFound is surfaced by the cs-invoker-pool secret
@@ -87,7 +103,7 @@ const (
 	// The activation fails before user code runs so the function never
 	// observes a half-injected env. Carries HTTP 404 semantics: the
 	// reference is well-formed but the backing material is missing.
-	// See internal/plugins/secrets and docs/15-security.md "Secrets".
+	// See internal/plugins/secrets and wiki/Operators-Security.md "Secrets".
 	CSSecretNotFound Code = "CS_SECRET_NOT_FOUND"
 	// CSSecretUnavailable indicates the secret provider could not be
 	// reached or rejected the request (transport error, auth failure,
@@ -100,12 +116,12 @@ const (
 	// user code is rejected by the per-tenant egress allowlist
 	// (roadmap E6.02). The runtime layers this check on top of the
 	// existing manifest http.allowHosts list and the non-negotiable
-	// private-IP block from docs/02-requirements.md. The error
+	// private-IP block from wiki/Operators-Security.md. The error
 	// message names the policy hit so operators can audit denials
 	// from the activation log. Carries HTTP 403 (Forbidden)
-	// semantics. See docs/15-security.md "Network egress".
+	// semantics. See wiki/Operators-Security.md "Network egress".
 	CSEgressDenied Code = "CS_EGRESS_DENIED"
-	// E5.02 signed-bundle errors. See docs/15-security.md "Signing".
+	// E5.02 signed-bundle errors. See wiki/Operators-Security.md "Signing".
 	CSSignatureMissing     Code = "CS_SIGNATURE_MISSING"
 	CSSignatureInvalid     Code = "CS_SIGNATURE_INVALID"
 	CSSignatureKeyNotFound Code = "CS_SIGNATURE_KEY_NOT_FOUND"
@@ -157,9 +173,9 @@ func StatusCode(code Code) int {
 	switch code {
 	case CSBundleTooLarge, CSBodyTooLarge, CSResultTooLarge, CSLogLimitExceeded:
 		return http.StatusRequestEntityTooLarge // 413
-	case CSRateLimited, CSTenantInflightLim:
+	case CSRateLimited, CSTenantInflightLim, CSConcurrencyLimit:
 		return http.StatusTooManyRequests // 429
-	case CSIdempotencyConflict:
+	case CSIdempotencyConflict, CSCodeQNotConnected:
 		return http.StatusConflict // 409
 	case CSActivationTTLExpired:
 		return http.StatusGone // 410

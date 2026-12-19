@@ -4,11 +4,11 @@
 # Operators load it (or the rendered alert rules) into Prometheus to drive
 # burn-rate alerting and error-budget dashboards.
 #
-# Targets are pinned in docs/02-requirements.md ("Availability targets").
-# Default HTTP invoke timeout is 3000 ms (docs/02-requirements.md, "Timeouts"),
+# Targets are pinned in wiki/Operators-Observability.md ("Availability targets").
+# Default HTTP invoke timeout is 3000 ms (wiki/Operators-Observability.md, "Timeouts"),
 # which determines the data-plane latency SLO threshold below.
 #
-# Metric names match docs/14-observability.md and are emitted by the services
+# Metric names match wiki/Operators-Observability.md and are emitted by the services
 # listed in `owner_service`. SLO rules MUST NOT invent metric names; if a
 # referenced metric does not yet exist as an exported Prometheus series,
 # treat that gap as a follow-up and disable the dependent rule until the
@@ -20,7 +20,7 @@ metadata:
   name: code-sous-platform
   description: Platform-level SLOs for the code-sous control and data planes.
   owner: platform-sre
-  source_of_truth: docs/02-requirements.md
+  source_of_truth: wiki/Operators-Observability.md
 spec:
   # Default reporting / error-budget window for every SLO below.
   default_window: 30d
@@ -37,7 +37,7 @@ spec:
       description: >-
         Fraction of control-plane API requests that do NOT return a 5xx
         response. Driven by the 99.9% monthly availability target for the
-        control plane in docs/02-requirements.md.
+        control plane in wiki/Operators-Observability.md.
       sli:
         type: ratio
         # Successful requests = anything that is NOT a 5xx (4xx is a client
@@ -64,7 +64,7 @@ spec:
         Fraction of data-plane invocations that complete with status="success".
         Covers HTTP, codeQ, schedule, and Cadence triggers uniformly because
         all triggers share the cs-invoker-pool execution engine
-        (docs/02-requirements.md, "Uniform execution fabric").
+        (wiki/Operators-Observability.md, "Uniform execution fabric").
       sli:
         type: ratio
         good: 'sum(rate(cs_invocations_total{status="success"}[5m]))'
@@ -85,7 +85,7 @@ spec:
       owner_service: cs-http-gateway
       description: >-
         99% of synchronous HTTP invocations complete below the default invoke
-        timeout (3000 ms) reported in docs/02-requirements.md. Latency burn
+        timeout (3000 ms) reported in wiki/Operators-Observability.md. Latency burn
         is measured against the histogram bucket boundary at 3000 ms.
       sli:
         type: latency

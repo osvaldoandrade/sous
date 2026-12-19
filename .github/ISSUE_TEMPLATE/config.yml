@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a vulnerability
+    url: https://github.com/osvaldoandrade/sous/security/advisories/new
+    about: Privately, never in a public issue.
+  - name: Ask a question
+    url: https://github.com/osvaldoandrade/sous/discussions
+    about: Questions and ideas that are not yet a bug or a feature request.
+  - name: Read the documentation
+    url: https://github.com/osvaldoandrade/sous/wiki
+    about: How to write, publish and run functions, and how to operate Sous.
