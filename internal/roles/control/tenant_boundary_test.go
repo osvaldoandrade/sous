@@ -30,7 +30,7 @@ func TestAuthorizeRejectsPrincipalWithoutTenant(t *testing.T) {
 
 	w = httptest.NewRecorder()
 	req = controlRequest(http.MethodGet, "/x", "", params, principalWith("", "role:admin"))
-	if _, _, ok := s.authorizeTenantOnly(w, req, "cs:tenant:signing-keys:read"); ok {
+	if _, ok := s.authorizeTenantOnly(w, req, "cs:tenant:signing-keys:read"); ok {
 		t.Fatal("authorizeTenantOnly accepted a principal without a tenant")
 	}
 	if w.Code != http.StatusForbidden {

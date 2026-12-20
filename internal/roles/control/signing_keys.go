@@ -19,6 +19,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
+	appsigning "github.com/osvaldoandrade/sous/internal/app/signing"
 	"github.com/osvaldoandrade/sous/internal/authz"
 	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
@@ -45,41 +46,31 @@ type rotateSigningKeyResponse struct {
 	CreatedAtMS int64  `json:"created_at_ms"`
 }
 
+// signingKeys is the use case of signing keys, over the storage of the
+// server.
+func (s *server) signingKeys() *appsigning.Service {
+	return appsigning.New(s.store, s.trail(), appsigning.Options{NewKID: shortKID, Now: time.Now})
+}
+
 // rotateSigningKey generates a fresh Ed25519 key pair, persists the
 // public half (and metadata), and returns the private half to the caller
 // once.
 func (s *server) rotateSigningKey(w http.ResponseWriter, r *http.Request) {
-	principal, tenant, ok := s.authorizeTenantOnly(w, r, "cs:tenant:signing-key:rotate")
+	tenant, ok := s.authorizeTenantOnly(w, r, "cs:tenant:signing-key:rotate")
 	if !ok {
 		return
 	}
-	if err := domain.ValidateTenant(tenant); err != nil {
-		httpx.WriteHTTP(w, cserrors.New(cserrors.CSValidationName, err.Error()), requestID(r))
-		return
-	}
-
-	pair := signing.Generate()
-	rec := domain.SigningKey{
-		KID:         shortKID(),
-		Algorithm:   signing.Algorithm,
-		PublicKey:   pair.Public,
-		CreatedAtMS: time.Now().UnixMilli(),
-	}
-	// Rotation replaces the active key; the store keeps the one it replaces.
-	if err := s.store.PutSigningKey(r.Context(), tenant, rec); err != nil {
+	rotated, err := s.signingKeys().Rotate(r.Context(), tenant)
+	if err != nil {
 		httpx.WriteHTTP(w, err, requestID(r))
 		return
 	}
-	s.auditAfterCommit(r, principal, "tenant.signing_key.rotate",
-		fmt.Sprintf("tenant://%s/signing-keys/%s", tenant, rec.KID),
-		map[string]any{"kid": rec.KID, "algorithm": rec.Algorithm})
-
 	httpx.WriteJSON(w, http.StatusOK, rotateSigningKeyResponse{
-		KID:         rec.KID,
-		Algorithm:   rec.Algorithm,
-		PublicKey:   rec.PublicKey,
-		PrivateKey:  pair.Private,
-		CreatedAtMS: rec.CreatedAtMS,
+		KID:         rotated.Key.KID,
+		Algorithm:   rotated.Key.Algorithm,
+		PublicKey:   rotated.Key.PublicKey,
+		PrivateKey:  rotated.PrivateKey,
+		CreatedAtMS: rotated.Key.CreatedAtMS,
 	})
 }
 
@@ -87,42 +78,39 @@ func (s *server) rotateSigningKey(w http.ResponseWriter, r *http.Request) {
 // tenant. The private half is never returned — the caller had its one
 // shot at rotate time.
 func (s *server) getActiveSigningKey(w http.ResponseWriter, r *http.Request) {
-	_, tenant, ok := s.authorizeTenantOnly(w, r, "cs:tenant:signing-key:read")
+	tenant, ok := s.authorizeTenantOnly(w, r, "cs:tenant:signing-key:read")
 	if !ok {
 		return
 	}
-	if err := domain.ValidateTenant(tenant); err != nil {
-		httpx.WriteHTTP(w, cserrors.New(cserrors.CSValidationName, err.Error()), requestID(r))
-		return
-	}
-	rec, err := signing.LoadActiveTenantKey(r.Context(), s.store, tenant, cserrors.CSSignatureKeyNotFound)
+	key, err := s.signingKeys().Active(r.Context(), tenant)
 	if err != nil {
 		httpx.WriteHTTP(w, err, requestID(r))
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, rec)
+	httpx.WriteJSON(w, http.StatusOK, key)
 }
 
 // authorizeTenantOnly is the signing-keys variant of authorize(). The
 // existing authorize() reads {namespace} and {name} URL params which
 // the signing endpoints do not carry — we extract only the tenant and
-// run the same principal/role checks.
-func (s *server) authorizeTenantOnly(w http.ResponseWriter, r *http.Request, action string) (authz.Principal, string, bool) {
+// run the same principal/role checks. The use cases read the principal
+// from the context of the request.
+func (s *server) authorizeTenantOnly(w http.ResponseWriter, r *http.Request, action string) (string, bool) {
 	principal, ok := authz.PrincipalFromContext(r.Context())
 	if !ok {
 		httpx.WriteHTTP(w, cserrors.New(cserrors.CSAuthnInvalidToken, "principal missing"), requestID(r))
-		return authz.Principal{}, "", false
+		return "", false
 	}
 	tenant := chi.URLParam(r, "tenant")
 	if !authz.TenantMatches(principal, tenant) {
 		httpx.WriteHTTP(w, cserrors.New(cserrors.CSAuthzResourceMis, "tenant mismatch"), requestID(r))
-		return authz.Principal{}, "", false
+		return "", false
 	}
 	if !authz.CheckAction(principal, action) {
 		httpx.WriteHTTP(w, cserrors.New(cserrors.CSAuthzDenied, "action denied"), requestID(r))
-		return authz.Principal{}, "", false
+		return "", false
 	}
-	return principal, tenant, true
+	return tenant, true
 }
 
 // shortKID returns the opaque key identifier the rotate endpoint stamps
