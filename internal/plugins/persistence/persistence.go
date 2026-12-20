@@ -5,32 +5,25 @@ package persistence
 
 import (
 	"context"
-	"errors"
 	"time"
 
 	"github.com/osvaldoandrade/sous/internal/domain"
-	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/idempotency"
 )
 
-// ErrNotFound and ErrExists are the causes of the errors that say a record is
-// missing or already there. Code tests for them with errors.Is.
+// ErrNotFound and ErrExists are domain.ErrNotFound and domain.ErrExists: a
+// store reports a missing or taken record with them, and the use cases test
+// for them without depending on this package.
 var (
-	ErrNotFound = errors.New("no such record")
-	ErrExists   = errors.New("the record exists")
+	ErrNotFound = domain.ErrNotFound
+	ErrExists   = domain.ErrExists
 )
 
-// NotFound is the error for a record that does not exist or has expired. A
-// client receives it as 404 CS_NOT_FOUND.
-func NotFound(what string) error {
-	return cserrors.Wrap(cserrors.CSNotFound, what+" not found", ErrNotFound)
-}
+// NotFound is domain.NotFound.
+func NotFound(what string) error { return domain.NotFound(what) }
 
-// Exists is the error for a record that cannot be created because another one
-// holds its place. A client receives it as 409 CS_IDEMPOTENCY_CONFLICT.
-func Exists(what string) error {
-	return cserrors.Wrap(cserrors.CSIdempotencyConflict, what, ErrExists)
-}
+// Exists is domain.Exists.
+func Exists(what string) error { return domain.Exists(what) }
 
 // FunctionReader reads function records. It is the part of Provider that
 // RequireLiveFunction needs.
