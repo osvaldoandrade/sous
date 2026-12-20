@@ -2,19 +2,64 @@
 
 package worker
 
-import "github.com/osvaldoandrade/sous/internal/runtime"
+import (
+	"github.com/osvaldoandrade/sous/internal/runtime"
+	"github.com/osvaldoandrade/sous/internal/runtime/egress"
+)
 
-// runner returns the cs-js runner of an invocation, wired with the registry
-// of the process's other runtimes: what functions keep and publish goes to
-// the invoker.
+// runtimeSettings are what the runtimes of a process are built for. A Pool
+// sends them with every invocation, and the same ones to every process.
+type runtimeSettings struct {
+	maxResultBytes    int
+	maxErrorBytes     int
+	maxLogBytes       int
+	allowPrivateHosts bool
+}
+
+func settingsOf(run runMessage) runtimeSettings {
+	return runtimeSettings{
+		maxResultBytes:    run.MaxResultBytes,
+		maxErrorBytes:     run.MaxErrorBytes,
+		maxLogBytes:       run.MaxLogBytes,
+		allowPrivateHosts: run.AllowPrivateHosts,
+	}
+}
+
+// builtRuntimes are the runtimes of a process and the settings they were
+// built for.
+type builtRuntimes struct {
+	settings runtimeSettings
+	// runner runs cs-js, and hands a function of another runtime to the
+	// registry the process assembled.
+	runner *runtime.Runner
+}
+
+// runner returns the cs-js runner of the process, wired with the registry of
+// its other runtimes. The first invocation builds them, over one HTTP
+// transport through which all of them send the requests of functions; every
+// later invocation runs on what it built, since a Pool sends the same
+// settings each time. Settings that differ, which no Pool sends, would build
+// them anew. Invocations come one at a time, so nothing else touches them.
 func (c *child) runner(run runMessage) *runtime.Runner {
+	settings := settingsOf(run)
+	if c.runtimes == nil || c.runtimes.settings != settings {
+		c.runtimes = &builtRuntimes{settings: settings, runner: c.buildRuntimes(settings)}
+	}
+	return c.runtimes.runner
+}
+
+// buildRuntimes wires the runtimes of the process: what functions keep and
+// publish goes to the invoker, and their requests leave through one client.
+func (c *child) buildRuntimes(settings runtimeSettings) *runtime.Runner {
+	guard := !settings.allowPrivateHosts
 	wiring := runtime.Wiring{
 		KV:                remoteKV{c},
 		CodeQ:             remoteCodeQ{c},
-		MaxResultBytes:    run.MaxResultBytes,
-		MaxErrorBytes:     run.MaxErrorBytes,
-		MaxLogBytes:       run.MaxLogBytes,
-		AllowPrivateHosts: run.AllowPrivateHosts,
+		MaxResultBytes:    settings.maxResultBytes,
+		MaxErrorBytes:     settings.maxErrorBytes,
+		MaxLogBytes:       settings.maxLogBytes,
+		HTTPClient:        egress.NewHTTPClient(func() bool { return guard }),
+		AllowPrivateHosts: settings.allowPrivateHosts,
 	}
 	return runtime.New(wiring, c.assemble.Build(wiring))
 }

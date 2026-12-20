@@ -25,7 +25,8 @@ import (
 // RunIfChild makes the calling process run one function, when it was started
 // to do that, and then ends it. In any other process it returns at once. A
 // program whose executable a Pool starts calls it first thing in main, with
-// the Assembler of the runtimes it has besides cs-js.
+// the Assembler of the runtimes it has besides cs-js: the process builds
+// them once, for its first invocation, and runs every later one on them.
 func RunIfChild(runtimes runtime.Assembler) {
 	if os.Getenv(EnvMarker) != "1" {
 		return
@@ -63,8 +64,10 @@ type child struct {
 	// sent, which its outcome then need not repeat.
 	streamed atomic.Int64
 
-	// assemble builds the runtimes of the process besides cs-js.
+	// assemble builds the runtimes of the process besides cs-js, and
+	// runtimes are what it built (see runner).
 	assemble runtime.Assembler
+	runtimes *builtRuntimes
 }
 
 type job struct {
