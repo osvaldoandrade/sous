@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	goruntime "runtime"
@@ -182,8 +183,14 @@ type Config struct {
 		// URL is where the processes without the invoker role reach the
 		// ones that have it: http://host:port of their http.addr, or of what
 		// balances several of them.
-		URL     string `yaml:"url"`
-		Workers struct {
+		URL string `yaml:"url"`
+		// ParentActivationHosts are the host names under which functions reach
+		// this installation's HTTP gateway. A cs.http.fetch to one of them
+		// carries X-CS-Parent-Activation, which links the activation it starts
+		// to the calling one; a fetch to any other host never does. Empty, the
+		// default, sends the header nowhere.
+		ParentActivationHosts []string `yaml:"parent_activation_hosts"`
+		Workers               struct {
 			Threads     int `yaml:"threads"`
 			MaxInflight int `yaml:"max_inflight"`
 		} `yaml:"workers"`
@@ -537,7 +544,24 @@ func (c Config) Validate() error {
 			return fmt.Errorf("cs_invoker_pool.url must be an http or https URL (got %q)", raw)
 		}
 	}
+	for _, host := range c.CSInvokerPool.ParentActivationHosts {
+		if !isHostName(host) {
+			return fmt.Errorf("cs_invoker_pool.parent_activation_hosts must hold host names, without scheme, port or path (got %q)", host)
+		}
+	}
 	return nil
+}
+
+// isHostName reports whether s is a bare host name or IP address: what a URL
+// has between its scheme and its port.
+func isHostName(s string) bool {
+	if s == "" || strings.ContainsAny(s, "/?#@ \t\n") {
+		return false
+	}
+	if _, _, err := net.SplitHostPort(s); err == nil {
+		return false // it has a port
+	}
+	return true
 }
 
 // MaxRetryAttempts is how often, at most, work that nobody waits for runs.

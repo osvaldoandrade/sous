@@ -1354,7 +1354,7 @@ Request headers honored by the gateway:
 | `Authorization`           | Bearer token; required.                                             |
 | `Idempotency-Key`         | `[A-Za-z0-9_-]{8,128}`; opts the request into dedup (see 2.2).       |
 | `traceparent`             | Reaches the function in `event.headers` and as `ctx.trigger.source.traceparent`. |
-| `X-CS-Parent-Activation`  | Set by the runtime egress shim on internal function-to-function calls; recorded as `trigger.source.parent_activation_id` so the activation tree wire correctly. |
+| `X-CS-Parent-Activation`  | Set by the runtime egress shim on function-to-function calls to the hosts named in `cs_invoker_pool.parent_activation_hosts`; recorded as `trigger.source.parent_activation_id` so the activation tree wire correctly. |
 
 Limit checks (defaults from `internal/limits`):
 

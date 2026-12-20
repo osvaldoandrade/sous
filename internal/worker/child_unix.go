@@ -149,6 +149,7 @@ func (c *child) execute(ctx context.Context, run runMessage, bundle []byte) (out
 	runtime.DefaultRegistry.Register(python.NewRunner(kv, codeq, run.MaxResultBytes, run.MaxErrorBytes, run.MaxLogBytes))
 
 	ctx = observability.WithParent(ctx, run.Request.ActivationID)
+	ctx = observability.WithParentHosts(ctx, run.ParentHosts)
 	ctx = runtime.WithEnv(ctx, run.Env)
 	if run.Egress != nil {
 		matcher, err := egress.Compile(*run.Egress)

@@ -406,8 +406,10 @@ func (b *hostBridge) httpFetch(ctx context.Context, mod api.Module, stack []uint
 	for k, v := range req.Headers {
 		httpReq.Header.Set(k, v)
 	}
+	// The parent activation goes to the installation's gateway only, as
+	// from cs-js: see rt.FetchClient.
 	observability.InjectParentHeader(httpReq, callCtx)
-	resp, err := egress.WithRedirectCheck(b.http, checkHost).Do(httpReq)
+	resp, err := rt.FetchClient(b.http, checkHost).Do(httpReq)
 	if err != nil {
 		return
 	}

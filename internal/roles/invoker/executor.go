@@ -124,7 +124,7 @@ func New(deps roles.Deps) (*Executor, error) {
 		e.workers, err = worker.New(worker.Config{
 			Spare: spare, Keep: keep, KV: functionKV, CodeQ: functionPublisher,
 			MaxResultBytes: caps.MaxResultBytes, MaxErrorBytes: caps.MaxErrorBytes, MaxLogBytes: caps.MaxLogBytes,
-			Logger:  e.logger,
+			ParentActivationHosts: cfg.CSInvokerPool.ParentActivationHosts, Logger: e.logger,
 			Started: e.metrics.FunctionProcess,
 			Stopped: e.metrics.FunctionStopped,
 		})
@@ -319,8 +319,8 @@ func (e *Executor) executeAlone(ctx context.Context, req api.InvocationRequest) 
 
 	// Tag the runtime context with the current activation ID so the cs-js
 	// egress shim (cs.http.fetch) can inject X-CS-Parent-Activation on
-	// outbound HTTP calls without each handler threading the value through.
-	execCtx := observability.WithParent(ctx, activation.ActivationID)
+	// outbound HTTP calls to the gateway's hosts, and to no other host.
+	execCtx := observability.WithParentHosts(observability.WithParent(ctx, activation.ActivationID), e.cfg.CSInvokerPool.ParentActivationHosts)
 	// E6.01: resolve secret material after the bundle was verified, so a
 	// tampered bundle never triggers a vault fetch, and before user code
 	// runs, so a missing secret fails the activation with

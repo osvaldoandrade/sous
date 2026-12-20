@@ -88,6 +88,9 @@ type runMessage struct {
 	// AllowPrivateHosts lets the function reach private addresses. Tests
 	// that serve on loopback set it.
 	AllowPrivateHosts bool `json:"allow_private_hosts,omitempty"`
+	// ParentHosts are the hosts that the function's requests may carry
+	// X-CS-Parent-Activation to.
+	ParentHosts []string `json:"parent_hosts,omitempty"`
 	// BundleFollows says the bundle comes in the next frame. A process that
 	// ran the function before has it already.
 	BundleFollows bool `json:"bundle_follows,omitempty"`

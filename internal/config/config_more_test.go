@@ -184,6 +184,9 @@ func TestInvokerSettingsAreChecked(t *testing.T) {
 		"more spare processes than is sane":     {func(c *Config) { c.CSInvokerPool.Isolation.Spare = MaxIsolationSpare + 1 }, "cs_invoker_pool.isolation.spare"},
 		"more kept processes than is sane":      {func(c *Config) { n := MaxIsolationKeep + 1; c.CSInvokerPool.Isolation.Keep = &n }, "cs_invoker_pool.isolation.keep"},
 		"a negative number of kept processes":   {func(c *Config) { n := -1; c.CSInvokerPool.Isolation.Keep = &n }, "cs_invoker_pool.isolation.keep"},
+		"a gateway host given as a URL":         {func(c *Config) { c.CSInvokerPool.ParentActivationHosts = []string{"https://gw.example.com"} }, "cs_invoker_pool.parent_activation_hosts"},
+		"a gateway host with a port":            {func(c *Config) { c.CSInvokerPool.ParentActivationHosts = []string{"gw.example.com:443"} }, "cs_invoker_pool.parent_activation_hosts"},
+		"an empty gateway host":                 {func(c *Config) { c.CSInvokerPool.ParentActivationHosts = []string{""} }, "cs_invoker_pool.parent_activation_hosts"},
 	} {
 		cfg := validConfigForTests()
 		tc.change(&cfg)
@@ -197,6 +200,7 @@ func TestInvokerSettingsAreChecked(t *testing.T) {
 	cfg.CSInvokerPool.Isolation.Spare = MaxIsolationSpare
 	none := 0
 	cfg.CSInvokerPool.Isolation.Keep = &none
+	cfg.CSInvokerPool.ParentActivationHosts = []string{"gw.example.com", "203.0.113.7", "::1"}
 	for _, mode := range []string{"", IsolationProcess, IsolationNone} {
 		cfg.CSInvokerPool.Isolation.Mode = mode
 		if err := cfg.Validate(); err != nil {

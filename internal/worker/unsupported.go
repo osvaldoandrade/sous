@@ -30,20 +30,21 @@ func IsChild() bool { return false }
 
 // Config is what a Pool needs.
 type Config struct {
-	Command           []string
-	Spare             int
-	Keep              int
-	KeptIdle          time.Duration
-	MaxUses           int
-	KV                runtime.KVProvider
-	CodeQ             runtime.CodeQProvider
-	MaxResultBytes    int
-	MaxErrorBytes     int
-	MaxLogBytes       int
-	AllowPrivateHosts bool
-	Logger            *observability.Logger
-	Started           func(how string)
-	Stopped           func(reason string)
+	Command               []string
+	Spare                 int
+	Keep                  int
+	KeptIdle              time.Duration
+	MaxUses               int
+	KV                    runtime.KVProvider
+	CodeQ                 runtime.CodeQProvider
+	MaxResultBytes        int
+	MaxErrorBytes         int
+	MaxLogBytes           int
+	AllowPrivateHosts     bool
+	ParentActivationHosts []string
+	Logger                *observability.Logger
+	Started               func(how string)
+	Stopped               func(reason string)
 }
 
 // Job is one invocation.

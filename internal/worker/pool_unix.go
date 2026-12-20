@@ -96,6 +96,10 @@ type Config struct {
 	MaxLogBytes    int
 	// AllowPrivateHosts lets functions reach private addresses. For tests.
 	AllowPrivateHosts bool
+	// ParentActivationHosts are the hosts that the requests of functions
+	// may carry X-CS-Parent-Activation to: those of the installation's
+	// gateway (see observability.WithParentHosts).
+	ParentActivationHosts []string
 
 	Logger *observability.Logger
 	// Started is told how every invocation came by its process: StartKept,
@@ -578,6 +582,7 @@ func (p *Pool) Execute(ctx context.Context, job Job) (runtime.ExecutionOutput, e
 		MaxErrorBytes:     p.cfg.MaxErrorBytes,
 		MaxLogBytes:       p.cfg.MaxLogBytes,
 		AllowPrivateHosts: p.cfg.AllowPrivateHosts,
+		ParentHosts:       p.cfg.ParentActivationHosts,
 	}
 	// A process that waited may have died since. One that does not take
 	// the invocation ran nothing, so another gets it.

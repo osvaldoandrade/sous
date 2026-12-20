@@ -712,13 +712,14 @@ func (r *Runner) bindHTTP(ctx context.Context, rt *goja.Runtime, csObj *goja.Obj
 		for k, v := range opts.headers {
 			req.Header.Set(k, v)
 		}
-		// Inject X-CS-Parent-Activation so a downstream cs-http-gateway can
-		// link the child activation back to this one. The invoker stamps
-		// the current activation ID onto ctx via observability.WithParent
-		// before running user code; if it's missing this is a no-op. See
+		// X-CS-Parent-Activation lets the installation's gateway link the
+		// activation a call starts to this one. It goes to the gateway's
+		// hosts only (cs_invoker_pool.parent_activation_hosts, stamped on
+		// ctx with the activation by the invoker), redirects included, and
+		// never to another host, whoever set it. See
 		// wiki/Operators-Observability.md.
 		observability.InjectParentHeader(req, ctx)
-		resp, err := egress.WithRedirectCheck(r.httpClient, checkHost).Do(req)
+		resp, err := FetchClient(r.httpClient, checkHost).Do(req)
 		if err != nil {
 			panic(rt.NewGoError(err))
 		}

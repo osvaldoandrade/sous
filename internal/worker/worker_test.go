@@ -11,6 +11,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	goruntime "runtime"
@@ -22,6 +24,7 @@ import (
 	"github.com/osvaldoandrade/sous/internal/api"
 	"github.com/osvaldoandrade/sous/internal/bundle"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
+	"github.com/osvaldoandrade/sous/internal/observability"
 	"github.com/osvaldoandrade/sous/internal/runtime"
 	"github.com/osvaldoandrade/sous/internal/runtime/egress"
 	"github.com/osvaldoandrade/sous/internal/testutil/wasmmod"
@@ -797,6 +800,40 @@ func TestTheEgressPolicyCrossesTheProcess(t *testing.T) {
 	out := h.run(t, t.Context(), job)
 	if out.Status != "success" || !strings.Contains(out.Result.Body, string(cserrors.CSEgressDenied)) {
 		t.Fatalf("with a policy that denies everything = %s %+v %+v", out.Status, out.Error, out.Result)
+	}
+}
+
+// The hosts of the gateway go with the invocation: the function's requests
+// carry its activation to them, and to no other host.
+func TestTheGatewayHostsCrossTheProcess(t *testing.T) {
+	seen := make(chan string, 1)
+	gateway := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		seen <- r.Header.Get(observability.ParentActivationHeader)
+	}))
+	defer gateway.Close()
+	source := `export default function(event) { cs.http.fetch(event.url); return { statusCode: 200 } }`
+	manifest := manifestFor(api.RuntimeCSJS, 64)
+	manifest.Capabilities.HTTP.AllowHosts = []string{"127.0.0.1"}
+	manifestRaw, _ := json.Marshal(manifest)
+	raw, _, _, err := bundle.BuildCanonical(map[string][]byte{"function.js": []byte(source), "manifest.json": manifestRaw})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for hosts, want := range map[string]string{"127.0.0.1": "act-acme", "": ""} {
+		h := newHarness(t, func(c *Config) {
+			c.AllowPrivateHosts = true // the test server listens on loopback
+			if hosts != "" {
+				c.ParentActivationHosts = []string{hosts}
+			}
+		})
+		job := jobFor("acme", raw, 64, 10*time.Second)
+		job.Request.Event = map[string]any{"url": gateway.URL}
+		if out := h.run(t, t.Context(), job); out.Status != "success" {
+			t.Fatalf("outcome = %s %+v", out.Status, out.Error)
+		}
+		if got := <-seen; got != want {
+			t.Fatalf("with gateway hosts %q the request carried %q, want %q", hosts, got, want)
+		}
 	}
 }
 

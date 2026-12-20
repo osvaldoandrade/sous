@@ -143,6 +143,12 @@ cs_invoker_pool:
   # for example http://cs-invoker-pool:8082. Not needed when every role runs
   # in one process, which is the default of cs-server.
   # url: ""
+  # The host names under which functions reach this installation's HTTP
+  # gateway, for example sous.example.com. A cs.http.fetch to one of them
+  # carries X-CS-Parent-Activation, which links the activation it starts to
+  # the calling one; a fetch to any other host never does. Empty sends the
+  # header nowhere.
+  parent_activation_hosts: []
   workers:
     # E1.04: max_inflight is the global concurrency cap inside one replica.
     # The per-tenant cap is fixed at internal/limits.DefaultTenantMaxInflight
