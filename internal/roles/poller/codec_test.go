@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"net/http"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -134,7 +135,7 @@ func TestCadencePollerJSONCodec(t *testing.T) {
 	if err := json.Unmarshal(raw, &out); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
-	if out.Body != "ok-json" || out.StatusCode != 200 {
+	if out.Body != "ok-json" || out.StatusCode != http.StatusOK {
 		t.Fatalf("round-trip mismatch: %+v", out)
 	}
 }
@@ -156,7 +157,7 @@ func TestCadencePollerMsgpackCodec(t *testing.T) {
 	if err := msgpack.Unmarshal(raw, &out); err != nil {
 		t.Fatalf("msgpack decode: %v", err)
 	}
-	if out.Body != "ok-msgpack" || out.StatusCode != 201 {
+	if out.Body != "ok-msgpack" || out.StatusCode != http.StatusCreated {
 		t.Fatalf("round-trip mismatch: %+v", out)
 	}
 

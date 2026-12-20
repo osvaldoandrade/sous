@@ -9,7 +9,6 @@ import (
 	"net"
 	"net/http"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -18,16 +17,14 @@ import (
 	"github.com/osvaldoandrade/sous/internal/config"
 	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
-	"github.com/osvaldoandrade/sous/internal/idempotency"
 	"github.com/osvaldoandrade/sous/internal/invoke"
 	"github.com/osvaldoandrade/sous/internal/observability"
 	"github.com/osvaldoandrade/sous/internal/plugins/messaging"
+	"github.com/osvaldoandrade/sous/internal/roles"
 	"github.com/osvaldoandrade/sous/internal/testutil"
 )
 
 type fakeCadenceClient struct {
-	mu sync.Mutex
-
 	pollFn      func(context.Context, string, string, string) (*cadence.ActivityTask, error)
 	completedFn func(context.Context, string, []byte) error
 	failedFn    func(context.Context, string, string, []byte) error
@@ -90,18 +87,7 @@ func newTestPoller(store *testutil.FakePersistence, broker *testutil.FakeMessagi
 	cfg.CSCadencePoller.RefreshSeconds = 1
 	cfg.CSCadencePoller.Heartbeat.MaxPerSecond = 2
 	cfg.CSCadencePoller.Limits.MaxInflightTasksDefault = 4
-	return &poller{
-		cfg:           cfg,
-		store:         store,
-		broker:        broker,
-		client:        client,
-		logger:        observability.NewLoggerWithWriter("test", io.Discard),
-		running:       make(map[string]context.CancelFunc),
-		bindingSems:   make(map[string]chan struct{}),
-		activation:    make(map[string]taskInfo),
-		heartbeatLast: make(map[string]time.Time),
-		idemStore:     idempotency.NewMemoryStore(nil),
-	}
+	return newPoller(roles.Deps{Config: cfg, Store: store, Broker: broker}, client, observability.NewLoggerWithWriter("test", io.Discard))
 }
 
 // receive returns the next value of ch, or fails the test when none comes.
@@ -141,17 +127,6 @@ func TestHelpers(t *testing.T) {
 	}
 	if max(5, 2) != 5 || max(1, 9) != 9 {
 		t.Fatalf("max helper failed")
-	}
-	if min(3, 4) != 3 || min(9, 4) != 4 {
-		t.Fatalf("min helper failed")
-	}
-
-	var a atomicInt64
-	if got := a.Add(3); got != 3 {
-		t.Fatalf("atomic add=%d", got)
-	}
-	if got := a.Load(); got != 3 {
-		t.Fatalf("atomic load=%d", got)
 	}
 }
 
@@ -291,9 +266,7 @@ func TestPollLoopMappingNotFoundAndSuccess(t *testing.T) {
 		if req.Ref.Version != 5 {
 			t.Fatalf("expected resolved version 5, got %+v", req.Ref)
 		}
-		p.mu.Lock()
-		remembered := len(p.activation)
-		p.mu.Unlock()
+		remembered := p.activities.count()
 		if remembered != 1 || len(sem) != 1 {
 			t.Fatalf("while the function runs: %d activation map entries, %d slots held, want 1 and 1", remembered, len(sem))
 		}
@@ -329,8 +302,8 @@ func TestCompleteActivitiesAndHeartbeats(t *testing.T) {
 		sem := make(chan struct{}, 2)
 		sem <- struct{}{}
 		sem <- struct{}{}
-		p.activation["act-success"] = taskInfo{Tenant: "t1", Namespace: "n1", TaskToken: "tok_success", TaskHash: "h1", Semaphore: sem}
-		p.activation["act-failed"] = taskInfo{Tenant: "t1", Namespace: "n1", TaskToken: "tok_failed", TaskHash: "h2", Semaphore: sem}
+		p.activities.add("act-success", taskInfo{Tenant: "t1", Namespace: "n1", TaskToken: "tok_success", TaskHash: "h1", Semaphore: sem})
+		p.activities.add("act-failed", taskInfo{Tenant: "t1", Namespace: "n1", TaskToken: "tok_failed", TaskHash: "h2", Semaphore: sem})
 
 		for _, res := range []domain.InvocationResult{
 			{ActivationID: "act-success", Status: "success", Result: &domain.FunctionResponse{StatusCode: 200, Body: "ok"}},
@@ -341,8 +314,8 @@ func TestCompleteActivitiesAndHeartbeats(t *testing.T) {
 				t.Fatalf("completeActivity(%s): %v", res.ActivationID, err)
 			}
 		}
-		if len(sem) != 0 || len(p.activation) != 0 {
-			t.Fatalf("slots held = %d, activities remembered = %d, want none", len(sem), len(p.activation))
+		if len(sem) != 0 || p.activities.count() != 0 {
+			t.Fatalf("slots held = %d, activities remembered = %d, want none", len(sem), p.activities.count())
 		}
 		if completedToken != "tok_success" {
 			t.Fatalf("expected completed token tok_success, got %q", completedToken)
@@ -385,7 +358,7 @@ func TestCompleteActivitiesAndHeartbeats(t *testing.T) {
 		}
 		p := newTestPoller(&testutil.FakePersistence{}, broker, client)
 		p.cfg.CSCadencePoller.Heartbeat.MaxPerSecond = 1
-		p.activation["act-hb"] = taskInfo{TaskToken: "token-hb"}
+		p.activities.add("act-hb", taskInfo{TaskToken: "token-hb"})
 
 		p.consumeHeartbeats(context.Background())
 		if hbCalls != 1 {
@@ -747,7 +720,7 @@ func TestConsumeHandlersWrapCadenceErrors(t *testing.T) {
 		p := newTestPoller(&testutil.FakePersistence{}, &testutil.FakeMessaging{}, client)
 		sem := make(chan struct{}, 1)
 		sem <- struct{}{}
-		p.activation["act1"] = taskInfo{TaskToken: "token1", Semaphore: sem}
+		p.activities.add("act1", taskInfo{TaskToken: "token1", Semaphore: sem})
 
 		handlerErr := p.completeActivity(context.Background(), domain.InvocationResult{
 			ActivationID: "act1",
@@ -782,7 +755,7 @@ func TestConsumeHandlersWrapCadenceErrors(t *testing.T) {
 			},
 		}
 		p := newTestPoller(&testutil.FakePersistence{}, broker, client)
-		p.activation["act-hb"] = taskInfo{TaskToken: "tok-hb"}
+		p.activities.add("act-hb", taskInfo{TaskToken: "tok-hb"})
 		p.cfg.CSCadencePoller.Heartbeat.MaxPerSecond = 1000
 
 		p.consumeHeartbeats(context.Background())
@@ -989,7 +962,7 @@ func TestCadenceWorkerPollAndReturnFlow(t *testing.T) {
 		t.Fatalf("completed payload should be base64: %v", err)
 	}
 	var response domain.FunctionResponse
-	if err := json.Unmarshal(raw, &response); err != nil || response.StatusCode != 200 || response.Body != "ok" {
+	if err := json.Unmarshal(raw, &response); err != nil || response.StatusCode != http.StatusOK || response.Body != "ok" {
 		t.Fatalf("cadence got the result %s (%v), want the function's response", raw, err)
 	}
 	if req.Tenant != "t1" || req.Namespace != "n1" || req.Ref.Function != "fn1" || req.Ref.Alias != "prod" || req.Ref.Version != 3 {
@@ -1146,7 +1119,7 @@ func TestAwaitResultFailsAnActivityThatCouldNotRun(t *testing.T) {
 	})
 	sem := make(chan struct{}, 1)
 	sem <- struct{}{}
-	p.activation["act1"] = taskInfo{TaskToken: "token1", TaskHash: "h1", Semaphore: sem}
+	p.activities.add("act1", taskInfo{TaskToken: "token1", TaskHash: "h1", Semaphore: sem})
 	if _, err := p.idemStore.Reserve(context.Background(), "h1", "act1", "h1", time.Hour); err != nil {
 		t.Fatalf("reserve: %v", err)
 	}
@@ -1158,8 +1131,8 @@ func TestAwaitResultFailsAnActivityThatCouldNotRun(t *testing.T) {
 	if len(asked) != 1 || asked[0].ActivationID != "act1" || asked[0].RequestID != "req1" || !asked[0].CallerWaits() {
 		t.Fatalf("the invoker was asked for %+v, want the invocation once", asked)
 	}
-	if token != "token1" || reason != "error" || len(sem) != 0 || len(p.activation) != 0 {
-		t.Fatalf("token = %q, reason = %q, slots held = %d, activities remembered = %d", token, reason, len(sem), len(p.activation))
+	if token != "token1" || reason != "error" || len(sem) != 0 || p.activities.count() != 0 {
+		t.Fatalf("token = %q, reason = %q, slots held = %d, activities remembered = %d", token, reason, len(sem), p.activities.count())
 	}
 	if got := failureDetails(t, details); got.Type != "InvokeFailed" || !strings.Contains(got.Message, "the invoker is at its limit") {
 		t.Fatalf("failure details = %+v", got)
@@ -1208,16 +1181,16 @@ func TestAwaitResultReportsTheInvokersResult(t *testing.T) {
 			})
 			sem := make(chan struct{}, 1)
 			sem <- struct{}{}
-			p.activation["act1"] = taskInfo{TaskToken: "token1", TaskHash: "h1", Semaphore: sem}
+			p.activities.add("act1", taskInfo{TaskToken: "token1", TaskHash: "h1", Semaphore: sem})
 			p.awaitResult(context.Background(), domain.InvocationRequest{ActivationID: "act1", RequestID: "req1"})
 
-			if len(sem) != 0 || len(p.activation) != 0 {
-				t.Fatalf("slots held = %d, activities remembered = %d, want none", len(sem), len(p.activation))
+			if len(sem) != 0 || p.activities.count() != 0 {
+				t.Fatalf("slots held = %d, activities remembered = %d, want none", len(sem), p.activities.count())
 			}
 			if tc.wantReason == "" {
 				raw, err := base64.StdEncoding.DecodeString(string(completed))
 				var response domain.FunctionResponse
-				if err != nil || json.Unmarshal(raw, &response) != nil || response.StatusCode != 201 || response.Body != "done" || failed != nil {
+				if err != nil || json.Unmarshal(raw, &response) != nil || response.StatusCode != http.StatusCreated || response.Body != "done" || failed != nil {
 					t.Fatalf("completed with %q (%v), failed with %q", completed, err, failed)
 				}
 				return

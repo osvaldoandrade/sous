@@ -3,6 +3,7 @@ package poller
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -191,13 +192,13 @@ func TestCompleteActivityPersistsTerminalDedupRecord(t *testing.T) {
 	}
 	sem := make(chan struct{}, 1)
 	sem <- struct{}{}
-	p.activation["act-success"] = taskInfo{
+	p.activities.add("act-success", taskInfo{
 		Tenant:    "t1",
 		Namespace: "n1",
 		TaskToken: "token-success",
 		TaskHash:  tokenHash,
 		Semaphore: sem,
-	}
+	})
 	if err := p.completeActivity(context.Background(), domain.InvocationResult{
 		ActivationID: "act-success",
 		Status:       "success",
@@ -213,7 +214,7 @@ func TestCompleteActivityPersistsTerminalDedupRecord(t *testing.T) {
 	if err := json.Unmarshal(rec.Result, &cached); err != nil {
 		t.Fatalf("decode cached result: %v", err)
 	}
-	if cached.Status != "success" || cached.Result == nil || cached.Result.StatusCode != 200 {
+	if cached.Status != "success" || cached.Result == nil || cached.Result.StatusCode != http.StatusOK {
 		t.Fatalf("unexpected cached result: %+v", cached)
 	}
 }

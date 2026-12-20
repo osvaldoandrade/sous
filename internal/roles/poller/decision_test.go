@@ -50,7 +50,7 @@ func buildWorkflowBundle(t *testing.T, source string) []byte {
 		"function.js":   []byte(source),
 	}
 	for name, data := range files {
-		hdr := &tar.Header{Name: name, Mode: 0644, Size: int64(len(data))}
+		hdr := &tar.Header{Name: name, Mode: 0o644, Size: int64(len(data))}
 		if err := w.WriteHeader(hdr); err != nil {
 			t.Fatalf("tar header %s: %v", name, err)
 		}
