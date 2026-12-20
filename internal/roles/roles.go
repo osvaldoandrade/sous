@@ -17,6 +17,7 @@ import (
 	"github.com/osvaldoandrade/sous/internal/plugins/messaging"
 	"github.com/osvaldoandrade/sous/internal/plugins/persistence"
 	"github.com/osvaldoandrade/sous/internal/plugins/secrets"
+	"github.com/osvaldoandrade/sous/internal/runtime"
 )
 
 // The names of the roles, as the --roles flag takes them.
@@ -42,6 +43,9 @@ type Deps struct {
 	// Installation is the identity the processes of this installation show
 	// and recognize each other by. The invoker role needs it.
 	Installation *invoke.Installation
+	// Runtimes builds the runtimes the invoker role runs functions on in its
+	// own process, with what it gives every function. Nil runs cs-js alone.
+	Runtimes runtime.Assembler
 }
 
 // Serve runs an HTTP server until ctx ends, then lets requests in flight

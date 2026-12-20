@@ -22,11 +22,10 @@ func fixturesDir(t *testing.T) string {
 }
 
 // TestSuiteMatrix is the production entry point: every fixture under
-// test/parity/fixtures is loaded and dispatched against every runtime
-// registered with runtime.DefaultRegistry. Today that's just cs-js; new
-// runtimes auto-join by calling runtime.DefaultRegistry.Register in
-// their init(). Failures produce one t.Errorf per drift so a CI run
-// reports the full picture instead of one-shotting on the first miss.
+// test/parity/fixtures is loaded and dispatched against every runtime the
+// manifest accepts. Today only cs-js has fixture code; the other cells are
+// skipped. Failures produce one t.Errorf per drift so a CI run reports the
+// full picture instead of one-shotting on the first miss.
 func TestSuiteMatrix(t *testing.T) {
 	fxs, err := LoadFixtures(fixturesDir(t))
 	if err != nil {
@@ -41,7 +40,7 @@ func TestSuiteMatrix(t *testing.T) {
 }
 
 // TestSuiteSkipsRuntimesWithoutFiles asserts the auto-join contract:
-// adding a new runtime to DefaultRegistry should produce skips, not
+// adding a new runtime to the matrix should produce skips, not
 // failures, for fixtures that haven't been ported yet. This is the
 // guard that lets cs-python / cs-wasm land later without retrofitting
 // the entire corpus.

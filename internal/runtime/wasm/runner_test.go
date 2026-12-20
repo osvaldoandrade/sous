@@ -450,9 +450,21 @@ func TestRunnerName(t *testing.T) {
 	}
 }
 
-func TestRunnerRegistersWithDefaultRegistry(t *testing.T) {
-	if !rt.DefaultRegistry.Has(domain.RuntimeCSWASM) {
-		t.Fatal("DefaultRegistry must contain cs-wasm after wasm package init")
+// A registry the program builds holds the runner for cs-wasm in place of its
+// placeholder, and a cs-js runner wired with that registry hands it the
+// functions of cs-wasm.
+func TestRunnerRegistersWithARegistry(t *testing.T) {
+	w := rt.Wiring{}
+	runtimes := rt.NewRegistry(append(rt.Placeholders(), New(w))...)
+	if !runtimes.Has(domain.RuntimeCSWASM) {
+		t.Fatal("the registry must contain cs-wasm once the program registers the runner")
+	}
+	if _, ok := runtimes.Executor(domain.RuntimeCSWASM); !ok {
+		t.Fatal("the runner of cs-wasm does not take the place of its placeholder")
+	}
+	out := rt.New(w, runtimes).Execute(context.Background(), buildWasmBundle(t, buildEchoModule(t), defaultManifest()), invocation(2*time.Second))
+	if out.Status != "success" || out.Runtime != domain.RuntimeCSWASM {
+		t.Fatalf("through the cs-js runner: status = %s, runtime = %q, error = %+v", out.Status, out.Runtime, out.Error)
 	}
 }
 

@@ -25,37 +25,38 @@ type Runner struct {
 	maxErrorBytes       int
 	maxLogBytes         int
 	allowPrivateIPCheck bool
+	// runtimes holds the Executors of the other runtimes. Nil holds none.
+	runtimes *Registry
 }
 
 // NewRunner returns a cs-js runtime that serves cs.kv from kv and cs.codeq
 // from codeq, and cuts results, errors and logs to the given sizes. A nil
 // provider is replaced by one in memory, or one that drops what it is given;
-// a size of zero or less by its default.
+// a size of zero or less by its default. It runs cs-js functions alone: one
+// of another runtime fails with CS_RUNTIME_UNSUPPORTED (see New).
 func NewRunner(kv KVProvider, codeq CodeQProvider, maxResultBytes, maxErrorBytes, maxLogBytes int) *Runner {
-	if kv == nil {
-		kv = NewMemoryKV()
-	}
-	if codeq == nil {
-		codeq = NopCodeQ{}
-	}
-	if maxResultBytes <= 0 {
-		maxResultBytes = 256 * 1024
-	}
-	if maxErrorBytes <= 0 {
-		maxErrorBytes = 64 * 1024
-	}
-	if maxLogBytes <= 0 {
-		maxLogBytes = 1 * 1024 * 1024
-	}
+	return New(Wiring{KV: kv, CodeQ: codeq, MaxResultBytes: maxResultBytes, MaxErrorBytes: maxErrorBytes, MaxLogBytes: maxLogBytes}, nil)
+}
+
+// New returns the cs-js runtime wired as w says. A function whose manifest
+// names another runtime goes to the Executor that runtimes holds for it; a
+// nil registry, or a slot without an Executor, fails such a function with
+// CS_RUNTIME_UNSUPPORTED.
+func New(w Wiring, runtimes *Registry) *Runner {
+	w = w.WithDefaults()
 	r := &Runner{
-		kv:                  kv,
-		codeq:               codeq,
-		maxResultBytes:      maxResultBytes,
-		maxErrorBytes:       maxErrorBytes,
-		maxLogBytes:         maxLogBytes,
-		allowPrivateIPCheck: true,
+		kv:                  w.KV,
+		codeq:               w.CodeQ,
+		httpClient:          w.HTTPClient,
+		maxResultBytes:      w.MaxResultBytes,
+		maxErrorBytes:       w.MaxErrorBytes,
+		maxLogBytes:         w.MaxLogBytes,
+		allowPrivateIPCheck: !w.AllowPrivateHosts,
+		runtimes:            runtimes,
 	}
-	r.httpClient = egress.NewHTTPClient(func() bool { return r.allowPrivateIPCheck })
+	if r.httpClient == nil {
+		r.httpClient = egress.NewHTTPClient(func() bool { return r.allowPrivateIPCheck })
+	}
 	return r
 }
 
@@ -97,12 +98,11 @@ type jsCall struct {
 // outcome. The outcome names the runtime that ran it.
 //
 // Dispatch is on manifest.runtime. cs-js, also the implicit default of an
-// empty runtime field, runs here. Any other runtime resolves to an Executor
-// registered in DefaultRegistry: wasm and python install themselves via
-// init() functions, so importing those packages is enough to wire them in.
-// When the adapter is not installed (typical of unit-test binaries that only
-// exercise the JS path), the outcome is an explicit CS_RUNTIME_UNSUPPORTED,
-// so that the wrong runtime never runs the function silently.
+// empty runtime field, runs here. Any other runtime goes to the Executor the
+// runner's registry holds for it, which the composition root of the program
+// wired (see New). When the registry holds none, as for a runner of
+// NewRunner, the outcome is an explicit CS_RUNTIME_UNSUPPORTED, so that the
+// wrong runtime never runs the function silently.
 func (r *Runner) Execute(ctx context.Context, bundleBytes []byte, request domain.InvocationRequest) (out ExecutionOutput) {
 	start := time.Now()
 	files, err := bundle.ExtractTar(bundleBytes)
@@ -115,7 +115,7 @@ func (r *Runner) Execute(ctx context.Context, bundleBytes []byte, request domain
 	}
 	// Whichever runtime runs the function, the outcome says which it was.
 	defer func() { out.Runtime = domain.NormalizeRuntime(manifest.Runtime) }()
-	if adapter := selectRunner(manifest.Runtime); adapter != nil {
+	if adapter := r.selectRunner(manifest.Runtime); adapter != nil {
 		return adapter.Execute(ctx, bundleBytes, request)
 	}
 	if !isCSJS(manifest.Runtime) {
@@ -260,30 +260,18 @@ func (r *Runner) bindSurface(ctx context.Context, rt *goja.Runtime, call *jsCall
 	return nil
 }
 
-// selectRunner returns the registered Executor for a non-cs-js
-// runtime, or nil to indicate the caller should use the cs-js fast
-// path. The cs-js runtime is the implicit default and lives on
-// *Runner itself, so we deliberately skip the registry lookup for
-// it — there is no SimpleHandler-to-Executor coercion to do, and
-// returning *Runner here would cause an infinite recursion on
-// Execute. Adapter packages (internal/runtime/wasm, internal/runtime/
-// python) register their Executor with DefaultRegistry via init()
-// functions, so a blank import of the package is enough to wire in
-// the runtime.
-func selectRunner(runtime string) Executor {
+// selectRunner returns the Executor of the runner's registry for a non-cs-js
+// runtime, or nil to indicate the caller should use the cs-js fast path. The
+// cs-js runtime is the implicit default and lives on *Runner itself, so the
+// registry is not asked for it: its entry is a slot, and returning *Runner
+// here would recurse into Execute. A runtime whose entry is a slot, or that
+// has none, also returns nil; the caller answers CS_RUNTIME_UNSUPPORTED.
+func (r *Runner) selectRunner(runtime string) Executor {
 	if isCSJS(runtime) {
 		return nil
 	}
-	handler, ok := DefaultRegistry.Lookup(runtime)
-	if !ok || handler == nil {
-		return nil
-	}
-	exec, ok := handler.(Executor)
+	exec, ok := r.runtimes.Executor(runtime)
 	if !ok {
-		// A SimpleHandler is registered for the runtime name (so the
-		// control plane accepts publishes) but no concrete Executor
-		// is installed in this binary. Caller surfaces this as
-		// CS_RUNTIME_UNSUPPORTED.
 		return nil
 	}
 	return exec

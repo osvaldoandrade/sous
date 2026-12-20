@@ -44,30 +44,25 @@ type Runner struct {
 // defaults so cs-wasm and cs-js produce identical truncation
 // behaviour for parity fixtures.
 func NewRunner(kv rt.KVProvider, codeq rt.CodeQProvider, maxResultBytes, maxErrorBytes, maxLogBytes int) *Runner {
-	if kv == nil {
-		kv = rt.NewMemoryKV()
-	}
-	if codeq == nil {
-		codeq = rt.NopCodeQ{}
-	}
-	if maxResultBytes <= 0 {
-		maxResultBytes = 256 * 1024
-	}
-	if maxErrorBytes <= 0 {
-		maxErrorBytes = 64 * 1024
-	}
-	if maxLogBytes <= 0 {
-		maxLogBytes = 1 << 20
-	}
+	return New(rt.Wiring{KV: kv, CodeQ: codeq, MaxResultBytes: maxResultBytes, MaxErrorBytes: maxErrorBytes, MaxLogBytes: maxLogBytes})
+}
+
+// New returns the cs-wasm runtime wired as w says, as the cs-js runtime of
+// the same Wiring is (runtime.New).
+func New(w rt.Wiring) *Runner {
+	w = w.WithDefaults()
 	r := &Runner{
-		kv:                  kv,
-		codeq:               codeq,
-		maxResultBytes:      maxResultBytes,
-		maxErrorBytes:       maxErrorBytes,
-		maxLogBytes:         maxLogBytes,
-		allowPrivateIPCheck: true,
+		kv:                  w.KV,
+		codeq:               w.CodeQ,
+		httpClient:          w.HTTPClient,
+		maxResultBytes:      w.MaxResultBytes,
+		maxErrorBytes:       w.MaxErrorBytes,
+		maxLogBytes:         w.MaxLogBytes,
+		allowPrivateIPCheck: !w.AllowPrivateHosts,
 	}
-	r.httpClient = egress.NewHTTPClient(func() bool { return r.allowPrivateIPCheck })
+	if r.httpClient == nil {
+		r.httpClient = egress.NewHTTPClient(func() bool { return r.allowPrivateIPCheck })
+	}
 	return r
 }
 
@@ -160,21 +155,12 @@ func classify(ctx, runCtx context.Context, err error, memory *memoryLimiter, mem
 	return failure
 }
 
-// Name implements the runtime.Handler interface so the package can
-// register a stable runtime identifier with runtime.DefaultRegistry.
+// Name implements the runtime.Handler interface: the Runner is the
+// Executor a runtime.Registry holds for cs-wasm.
 func (r *Runner) Name() string { return domain.RuntimeCSWASM }
 
-// init registers a singleton Runner with the process-wide registry so
-// the control plane recognises the cs-wasm runtime at publish time.
-// The default instance uses in-memory providers; cs-invoker-pool
-// replaces it on boot with the wired-up kv/codeq pair via Register().
-func init() {
-	rt.DefaultRegistry.Register(NewRunner(nil, nil, 0, 0, 0))
-}
-
-// Compile-time sanity check: Runner must satisfy runtime.Handler so
-// it can register with the DefaultRegistry.
-var _ rt.Handler = (*Runner)(nil)
+// The Runner is what a runtime.Registry holds for cs-wasm.
+var _ rt.Executor = (*Runner)(nil)
 
 // SetAllowPrivateIPCheck turns the check against private addresses on or
 // off, as the cs-js runner's method of the same name does. Tests that serve

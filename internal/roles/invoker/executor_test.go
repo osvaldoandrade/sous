@@ -123,7 +123,8 @@ func newBench(t *testing.T, change func(*config.Config)) *bench {
 		defaultRetryPolicy: defaultRetryPolicyFromConfig(cfg),
 	}
 	b.shareTenants(4)
-	b.exec.runner = runtime.NewRunner(runtimeKV{store: b.store}, runtimePublisher{broker: b.broker}, 256*1024, 64*1024, 1024*1024)
+	wiring := runtime.Wiring{KV: runtimeKV{store: b.store}, CodeQ: runtimePublisher{broker: b.broker}, MaxResultBytes: 256 * 1024, MaxErrorBytes: 64 * 1024, MaxLogBytes: 1024 * 1024}
+	b.exec.runner = runtime.New(wiring, testRuntimes(wiring))
 	return b
 }
 

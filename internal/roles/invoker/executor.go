@@ -95,8 +95,11 @@ func New(deps roles.Deps) (*Executor, error) {
 	functionKV := runtimeKV{store: deps.Store}
 	functionPublisher := newRuntimePublisher(deps.Broker, cfg)
 	caps := cfg.CSInvokerPool.Limits
-	e.runner = runtime.NewRunner(functionKV, functionPublisher, caps.MaxResultBytes, caps.MaxErrorBytes, caps.MaxLogBytes)
-	registerRuntimeAdapters(functionKV, functionPublisher, caps.MaxResultBytes, caps.MaxErrorBytes, caps.MaxLogBytes)
+	wiring := runtime.Wiring{
+		KV: functionKV, CodeQ: functionPublisher,
+		MaxResultBytes: caps.MaxResultBytes, MaxErrorBytes: caps.MaxErrorBytes, MaxLogBytes: caps.MaxLogBytes,
+	}
+	e.runner = runtime.New(wiring, deps.Runtimes.Build(wiring))
 	if cfg.CSInvokerPool.Isolation.Mode == config.IsolationProcess {
 		workers, err := e.newWorkers(functionKV, functionPublisher)
 		if err != nil {

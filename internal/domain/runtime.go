@@ -1,9 +1,8 @@
 package domain
 
 // Canonical runtime identifiers accepted by the manifest schema. The
-// concrete adapters live in internal/runtime; the control plane consults
-// runtime.DefaultRegistry at publish time to verify that an adapter is
-// actually installed (and rejects with CS_RUNTIME_UNSUPPORTED otherwise).
+// concrete adapters live in internal/runtime; a function of a runtime whose
+// adapter a program does not wire fails with CS_RUNTIME_UNSUPPORTED.
 const (
 	RuntimeCSJS     = "cs-js"
 	RuntimeCSPython = "cs-python"

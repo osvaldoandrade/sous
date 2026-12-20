@@ -96,7 +96,7 @@ func TestMain(m *testing.M) {
 		}
 		select {}
 	}
-	RunIfChild()
+	RunIfChild(testRuntimes)
 	// As cs-server does, and as the tests of what a function can reach
 	// through /proc need.
 	Protect()

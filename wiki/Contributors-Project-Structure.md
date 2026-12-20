@@ -79,9 +79,9 @@ Tests live next to the package they test — for example, `internal/roles/contro
 ### Runtime layer
 
 - **`internal/runtime`** is the runtime execution layer.
-  `runtime/registry.go` declares the `Handler` and `Executor` interfaces and the process-wide `DefaultRegistry`.
-  Adapters register themselves through `init()`, so a blank import is enough to advertise a runtime.
-  The cs-js path is implemented directly on `*Runner` in `runtime/runner.go` and uses Goja for in-process JS evaluation.
+  `runtime/registry.go` declares the `Handler` and `Executor` interfaces and the `Registry` that holds the runtimes of a program by name, with `Placeholders` for a slot of every runtime the manifest accepts.
+  No runtime registers itself: `runtime/wiring.go` declares the `Wiring` every runtime is built from and the `Assembler` that builds a registry from one, and the composition root of each program provides the Assembler (`cmd/cs-server/runtimes.go`) or builds the registry (`cs fn test` in `cmd/cs-cli`).
+  The cs-js path is implemented directly on `*Runner` in `runtime/runner.go` and uses Goja for in-process JS evaluation; `runtime.New` wires it with the registry it hands the functions of other runtimes to.
   Egress policy, environment binding, and the import-map enforcement helpers all live here.
   `runtime/limits.go` holds the error types of the limits (`MemoryLimitExceeded`, `CPULimitExceeded`, `StackOverflow`, `RuntimeCrashed`), the call depth of cs-js, and the hooks through which a runtime learns its memory limit, arms the memory guard of its process and streams its log lines.
 
@@ -95,11 +95,11 @@ Tests live next to the package they test — for example, `internal/roles/contro
 
 - **`internal/worker`** runs functions in processes of their own.
   The invoker's `Executor` uses its `Pool` when `cs_invoker_pool.isolation.mode` is `process`: it keeps spare processes ready, keeps processes that ran a function for the next invocation of the same version, and serves the `cs.kv` and `cs.codeq` calls of the function as the tenant of the invocation.
-  `child_unix.go` is the side that runs in the function process, `guard_unix.go` its memory guard, and `limits_unix.go` its limit of processor time; the two sides talk in frames over two pipes (`protocol.go`).
+  `child_unix.go` is the side that runs in the function process, `runtimes_unix.go` the runtimes it builds once, for its first invocation, with the Assembler the program passed to `RunIfChild`, `guard_unix.go` its memory guard, and `limits_unix.go` its limit of processor time; the two sides talk in frames over two pipes (`protocol.go`).
   On systems other than Unix the package reports that it is not supported.
 
 - **`internal/runtime/parity`** is the cross-runtime parity harness.
-  It loads JSON fixtures from `test/parity/fixtures/`, dispatches each fixture against every adapter registered with `runtime.DefaultRegistry` for which the fixture carries code, and fails the build if a runtime drifts from the expected result. The fixtures carry code for cs-js only today.
+  It loads JSON fixtures from `test/parity/fixtures/`, dispatches each fixture against every runtime the manifest accepts for which the fixture carries code, and fails the build if a runtime drifts from the expected result. The fixtures carry code for cs-js only today.
   See [Parity Harness](Development-Tools-Parity-Harness) for the fixture format.
 
 ### Cadence layer
@@ -132,6 +132,7 @@ Tests live next to the package they test — for example, `internal/roles/contro
   The secrets resolver is invoked from the invoker before the runtime starts.
 
 - **`cmd/cs-server/plugins.go`** builds the adapter that each `plugins.*.driver` setting names; no package registers itself, and `internal/archtest` holds every import of a concrete adapter to the commands.
+  **`cmd/cs-server/runtimes.go`** does the same for the runtimes: it wires the cs-wasm and cs-python adapters for the invoker role and for the function processes.
 
 ### Cross-cutting concerns
 
@@ -211,7 +212,7 @@ The suite runs only under `-tags=integration`, so the default `go test ./...` st
 
 `test/parity/fixtures` carries the JSON fixtures consumed by the runtime parity harness.
 The current corpus is `simple-echo.json`, `kv-roundtrip.json`, `log-emission.json`, `capability-denied.json`, and `timeout.json`.
-`make test-parity` exercises every registered runtime against every fixture that carries code for it; today that is cs-js alone.
+`make test-parity` exercises every runtime against every fixture that carries code for it; today that is cs-js alone.
 See [Parity Harness](Development-Tools-Parity-Harness) for the fixture format.
 
 `test/stack` holds the tests that need the real Tikti, CefasDB and codeQ.

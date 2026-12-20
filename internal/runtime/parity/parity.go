@@ -19,8 +19,8 @@ import (
 // matrix verbatim and for new fixtures / new runtimes to plug in with a
 // single-line edit.
 //
-// Runtimes defaults to runtime.DefaultRegistry.Names() at Run time when
-// nil. Fixtures must be loaded explicitly via LoadFixtures — the suite
+// Runtimes defaults to every runtime the manifest accepts (the names of
+// runtime.Placeholders) at Run time when nil. Fixtures must be loaded explicitly via LoadFixtures — the suite
 // does not own a default fixtures path so unit tests and the CLI can
 // reuse the same type without a hidden global.
 //
@@ -29,9 +29,8 @@ import (
 // registered runtime or the build fails.
 type Suite struct {
 	// Runtimes is the set of runtime slugs to dispatch fixtures
-	// against. When empty, the suite reads
-	// runtime.DefaultRegistry.Names() at Run time so adapters
-	// registered via init() auto-join the matrix.
+	// against. When empty, the suite takes every runtime the manifest
+	// accepts, so a runtime joins the matrix as soon as its name does.
 	Runtimes []string
 
 	// Fixtures is the corpus to execute. Order is preserved so
@@ -158,7 +157,7 @@ func (s *Suite) runtimes() []string {
 		sort.Strings(out)
 		return out
 	}
-	return runtime.DefaultRegistry.Names()
+	return runtime.NewRegistry(runtime.Placeholders()...).Names()
 }
 
 func (s *Suite) executor(rt string) Executor {

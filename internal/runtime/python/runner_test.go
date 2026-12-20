@@ -241,9 +241,9 @@ func TestRunnerBundleMissingFunctionPy(t *testing.T) {
 	}
 }
 
-// TestRunnerName and TestRunnerRegisteredInDefaultRegistry pin the
+// TestRunnerName and TestRunnerRegisteredInARegistry pin the
 // adapter into the registry contract so a future refactor cannot
-// silently drop the cs-python runtime from publish-time validation.
+// silently drop the cs-python runtime from the registry a program wires.
 func TestRunnerName(t *testing.T) {
 	r := NewRunner(nil, nil, 0, 0, 0)
 	if r.Name() != domain.RuntimeCSPython {
@@ -251,9 +251,13 @@ func TestRunnerName(t *testing.T) {
 	}
 }
 
-func TestRunnerRegisteredInDefaultRegistry(t *testing.T) {
-	if !rt.DefaultRegistry.Has(domain.RuntimeCSPython) {
-		t.Fatal("DefaultRegistry must contain cs-python after python package init")
+func TestRunnerRegisteredInARegistry(t *testing.T) {
+	runtimes := rt.NewRegistry(append(rt.Placeholders(), New(rt.Wiring{}))...)
+	if !runtimes.Has(domain.RuntimeCSPython) {
+		t.Fatal("the registry must contain cs-python once the program registers the runner")
+	}
+	if _, ok := runtimes.Executor(domain.RuntimeCSPython); !ok {
+		t.Fatal("the runner of cs-python does not take the place of its placeholder")
 	}
 }
 

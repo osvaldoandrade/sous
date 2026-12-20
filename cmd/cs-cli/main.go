@@ -213,20 +213,12 @@ func readBundleDir(dir string) (map[string][]byte, domain.Manifest, error) {
 	return map[string][]byte{"manifest.json": raw, entry: code}, manifest, nil
 }
 
-// localRunner runs a function on this machine for `cs fn test`. Its cs.kv
-// lives only as long as the command, and cs.codeq.publish sends nothing.
-func localRunner(runtimeName string) interface {
-	Execute(context.Context, []byte, domain.InvocationRequest) runtime.ExecutionOutput
-} {
-	const maxResult, maxError, maxLog = 256 * 1024, 64 * 1024, 1024 * 1024
-	switch domain.NormalizeRuntime(runtimeName) {
-	case domain.RuntimeCSPython:
-		return python.NewRunner(runtime.NewMemoryKV(), runtime.NopCodeQ{}, maxResult, maxError, maxLog)
-	case domain.RuntimeCSWASM:
-		return wasm.NewRunner(runtime.NewMemoryKV(), runtime.NopCodeQ{}, maxResult, maxError, maxLog)
-	default:
-		return runtime.NewRunner(runtime.NewMemoryKV(), runtime.NopCodeQ{}, maxResult, maxError, maxLog)
-	}
+// localRunner runs a function on this machine for `cs fn test`, on the
+// runtime its manifest names. Its cs.kv lives only as long as the command,
+// and cs.codeq.publish sends nothing.
+func localRunner() *runtime.Runner {
+	w := runtime.Wiring{KV: runtime.NewMemoryKV(), CodeQ: runtime.NopCodeQ{}}
+	return runtime.New(w, runtime.NewRegistry(append(runtime.Placeholders(), python.New(w), wasm.New(w))...))
 }
 
 func fnTest(args []string) error {
@@ -262,7 +254,7 @@ func fnTest(args []string) error {
 	if manifest.Limits.TimeoutMS > 0 {
 		timeout = time.Duration(manifest.Limits.TimeoutMS) * time.Millisecond
 	}
-	out := localRunner(manifest.Runtime).Execute(context.Background(), bundleBytes, domain.InvocationRequest{
+	out := localRunner().Execute(context.Background(), bundleBytes, domain.InvocationRequest{
 		ActivationID: uuid.NewString(),
 		RequestID:    "req_" + uuid.NewString(),
 		Tenant:       "local",

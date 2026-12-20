@@ -97,32 +97,25 @@ type Runner struct {
 // three adapters produce identical truncation behaviour for parity
 // fixtures.
 func NewRunner(kv rt.KVProvider, codeq rt.CodeQProvider, maxResultBytes, maxErrorBytes, maxLogBytes int) *Runner {
-	if kv == nil {
-		kv = rt.NewMemoryKV()
-	}
-	if codeq == nil {
-		codeq = rt.NopCodeQ{}
-	}
-	if maxResultBytes <= 0 {
-		maxResultBytes = 256 * 1024
-	}
-	if maxErrorBytes <= 0 {
-		maxErrorBytes = 64 * 1024
-	}
-	if maxLogBytes <= 0 {
-		maxLogBytes = 1 << 20
-	}
+	return New(rt.Wiring{KV: kv, CodeQ: codeq, MaxResultBytes: maxResultBytes, MaxErrorBytes: maxErrorBytes, MaxLogBytes: maxLogBytes})
+}
+
+// New returns the cs-python runtime wired as w says. The interpreter makes
+// no requests through the platform, so w.HTTPClient and
+// w.AllowPrivateHosts do not apply to it.
+func New(w rt.Wiring) *Runner {
+	w = w.WithDefaults()
 	return &Runner{
-		kv:             kv,
-		codeq:          codeq,
-		maxResultBytes: maxResultBytes,
-		maxErrorBytes:  maxErrorBytes,
-		maxLogBytes:    maxLogBytes,
+		kv:             w.KV,
+		codeq:          w.CodeQ,
+		maxResultBytes: w.MaxResultBytes,
+		maxErrorBytes:  w.MaxErrorBytes,
+		maxLogBytes:    w.MaxLogBytes,
 	}
 }
 
-// Name implements the runtime.Handler interface so the package can
-// register a stable runtime identifier with runtime.DefaultRegistry.
+// Name implements the runtime.Handler interface: the Runner is the
+// Executor a runtime.Registry holds for cs-python.
 func (r *Runner) Name() string { return domain.RuntimeCSPython }
 
 // Execute runs the function.py shipped in bundleBytes. The signature
@@ -211,6 +204,5 @@ func invocationTimeout(request domain.InvocationRequest, manifest domain.Manifes
 	return timeout
 }
 
-// Compile-time sanity check: Runner must satisfy runtime.Handler so
-// it can register with the DefaultRegistry.
-var _ rt.Handler = (*Runner)(nil)
+// The Runner is what a runtime.Registry holds for cs-python.
+var _ rt.Executor = (*Runner)(nil)

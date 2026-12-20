@@ -147,7 +147,7 @@ The `ctx["deadline_ms"]` field is a Unix-millis absolute timestamp set before th
 
 ## Manifest extensions
 
-The Python runtime is selected by the `runtime` field in `manifest.json`. The shared manifest schema is described in `spec/cs.function.script.v1.json`, and the control plane checks a manifest with `Manifest.Validate` in `internal/domain/manifest.go`; the `runtime` field must name a known runtime, and the invoker's registry recognises `cs-python` because `internal/runtime/python/register.go` calls `rt.DefaultRegistry.Register(NewRunner(...))` from a package `init()`. A minimal cs-python manifest looks like this:
+The Python runtime is selected by the `runtime` field in `manifest.json`. The shared manifest schema is described in `spec/cs.function.script.v1.json`, and the control plane checks a manifest with `Manifest.Validate` in `internal/domain/manifest.go`; the `runtime` field must name a known runtime, and the server runs `cs-python` functions because `cmd/cs-server/runtimes.go` wires the adapter (`python.New`) into the registry of runtimes that the invoker and the function processes build. A minimal cs-python manifest looks like this:
 
 ```json
 {
@@ -497,7 +497,7 @@ The cs-python adapter is covered by a Go test suite in `internal/runtime/python/
 - `TestRunnerStderrCapturedAsLogs` — two `cs_log` calls surface as two entries on `ExecutionOutput.Logs`.
 - `TestRunnerBundleMissingFunctionPy` — a hand-rolled tar without `function.py` produces `BundleError`.
 - `TestRunnerName` — adapter advertises `cs-python` as its `Name()`.
-- `TestRunnerRegisteredInDefaultRegistry` — the `init()` in `register.go` wires the adapter into `rt.DefaultRegistry`.
+- `TestRunnerRegisteredInARegistry` — the runner takes the place of the cs-python slot in a registry built on `rt.Placeholders()`.
 - `TestRunnerLooksUpPython3FromPath` — pointing `python3Path` at a non-existent binary produces `RuntimeUnavailable` without panicking.
 - `TestParseResponseAcceptsBareValue` — a handler that prints a raw JSON object (no `statusCode`) is wrapped as a 200.
 

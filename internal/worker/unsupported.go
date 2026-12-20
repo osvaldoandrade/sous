@@ -23,7 +23,7 @@ var errUnsupported = errors.New("worker: this system cannot run functions in pro
 func Protect() {}
 
 // RunIfChild does nothing on this system.
-func RunIfChild() {}
+func RunIfChild(runtime.Assembler) {}
 
 // IsChild reports false on this system.
 func IsChild() bool { return false }

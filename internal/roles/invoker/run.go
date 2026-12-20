@@ -15,12 +15,6 @@ import (
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/runtime"
 	"github.com/osvaldoandrade/sous/internal/runtime/egress"
-
-	// The cs-python and cs-wasm adapter packages register placeholder
-	// runners at init() so the runtime names are known. New replaces both
-	// with runners wired to the real store, publisher and configured limits.
-	"github.com/osvaldoandrade/sous/internal/runtime/python"
-	"github.com/osvaldoandrade/sous/internal/runtime/wasm"
 	"github.com/osvaldoandrade/sous/internal/worker"
 )
 
@@ -120,11 +114,4 @@ func redactSecrets(out *runtime.ExecutionOutput, secrets map[string]string) {
 		redacted.Stack = runtime.Redact(redacted.Stack, secrets)
 		out.Error = &redacted
 	}
-}
-
-// registerRuntimeAdapters replaces the placeholder cs-wasm and cs-python
-// runners with ones wired to the invoker's providers and limits.
-func registerRuntimeAdapters(kv runtime.KVProvider, codeq runtime.CodeQProvider, maxResultBytes, maxErrorBytes, maxLogBytes int) {
-	runtime.DefaultRegistry.Register(wasm.NewRunner(kv, codeq, maxResultBytes, maxErrorBytes, maxLogBytes))
-	runtime.DefaultRegistry.Register(python.NewRunner(kv, codeq, maxResultBytes, maxErrorBytes, maxLogBytes))
 }

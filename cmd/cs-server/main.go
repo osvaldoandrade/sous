@@ -42,8 +42,9 @@ const defaultRoles = roles.Control + "," + roles.Gateway + "," + roles.Invoker
 
 func main() {
 	// An invoker starts this program again for each function it runs. Such
-	// a process runs its one function and ends here.
-	worker.RunIfChild()
+	// a process runs its one function, on the runtimes of this program, and
+	// ends here.
+	worker.RunIfChild(newRuntimes)
 	// The code of functions runs as the same user as this process, and must
 	// not read its credentials or its pipes through /proc.
 	worker.Protect()
@@ -82,7 +83,7 @@ func run(configPath, rolesFlag string) error {
 		stop()
 	}()
 
-	deps := roles.Deps{Config: cfg, Metrics: observability.NewMetrics()}
+	deps := roles.Deps{Config: cfg, Metrics: observability.NewMetrics(), Runtimes: newRuntimes}
 	if deps.Store, err = newPersistence(cfg); err != nil {
 		return err
 	}

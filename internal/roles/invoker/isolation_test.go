@@ -170,36 +170,6 @@ func TestRuntimePublisherUsesInvokingTenant(t *testing.T) {
 	}
 }
 
-// The adapter packages register runners with an in-memory KV shared by every
-// tenant and default limits. The invoker must replace them at startup.
-func TestRegisterRuntimeAdaptersReplacesInitDefaults(t *testing.T) {
-	names := []string{domain.RuntimeCSWASM, domain.RuntimeCSPython}
-	before := map[string]runtime.Handler{}
-	for _, name := range names {
-		h, ok := runtime.DefaultRegistry.Lookup(name)
-		if !ok {
-			t.Fatalf("runtime %s is not registered", name)
-		}
-		before[name] = h
-	}
-	t.Cleanup(func() {
-		for _, h := range before {
-			runtime.DefaultRegistry.Register(h)
-		}
-	})
-
-	registerRuntimeAdapters(runtime.NewMemoryKV(), runtime.NopCodeQ{}, 1024, 1024, 1024)
-	for _, name := range names {
-		after, ok := runtime.DefaultRegistry.Lookup(name)
-		if !ok || after == before[name] {
-			t.Fatalf("runtime %s still uses the runner registered at init()", name)
-		}
-		if _, isExecutor := after.(runtime.Executor); !isExecutor {
-			t.Fatalf("runtime %s is not executable after registration", name)
-		}
-	}
-}
-
 type panickingKV struct{}
 
 func (panickingKV) Get(context.Context, string, string) (string, error) { panic("store driver bug") }

@@ -20,18 +20,17 @@ import (
 	"github.com/osvaldoandrade/sous/internal/observability"
 	"github.com/osvaldoandrade/sous/internal/runtime"
 	"github.com/osvaldoandrade/sous/internal/runtime/egress"
-	"github.com/osvaldoandrade/sous/internal/runtime/python"
-	"github.com/osvaldoandrade/sous/internal/runtime/wasm"
 )
 
 // RunIfChild makes the calling process run one function, when it was started
 // to do that, and then ends it. In any other process it returns at once. A
-// program whose executable a Pool starts calls it first thing in main.
-func RunIfChild() {
+// program whose executable a Pool starts calls it first thing in main, with
+// the Assembler of the runtimes it has besides cs-js.
+func RunIfChild(runtimes runtime.Assembler) {
 	if os.Getenv(EnvMarker) != "1" {
 		return
 	}
-	os.Exit(runChild())
+	os.Exit(runChild(runtimes))
 }
 
 // IsChild reports whether this process was started to run a function.
@@ -63,6 +62,9 @@ type child struct {
 	// streamed counts the log lines of the running invocation already
 	// sent, which its outcome then need not repeat.
 	streamed atomic.Int64
+
+	// assemble builds the runtimes of the process besides cs-js.
+	assemble runtime.Assembler
 }
 
 type job struct {
@@ -70,7 +72,7 @@ type job struct {
 	bundle []byte
 }
 
-func runChild() int {
+func runChild(runtimes runtime.Assembler) int {
 	in := os.NewFile(childReadFD, "invoker-to-function")
 	out := os.NewFile(childWriteFD, "function-to-invoker")
 	if in == nil || out == nil {
@@ -86,7 +88,7 @@ func runChild() int {
 	preferAsVictim()
 	Protect()
 
-	c := &child{r: bufio.NewReaderSize(in, 64<<10), w: out, pending: map[uint64]chan replyMessage{}, jobs: make(chan job)}
+	c := &child{r: bufio.NewReaderSize(in, 64<<10), w: out, pending: map[uint64]chan replyMessage{}, jobs: make(chan job), assemble: runtimes}
 	if err := c.send(frameReady, nil); err != nil {
 		// Whoever set the marker in the environment of an ordinary start of
 		// this program finds out here why it does nothing.
@@ -137,16 +139,7 @@ func (c *child) execute(ctx context.Context, run runMessage, bundle []byte) (out
 		}
 	}()
 	setCPULimit(run.CPUSeconds)
-
-	kv, codeq := remoteKV{c}, remoteCodeQ{c}
-	runner := runtime.NewRunner(kv, codeq, run.MaxResultBytes, run.MaxErrorBytes, run.MaxLogBytes)
-	wasmRunner := wasm.NewRunner(kv, codeq, run.MaxResultBytes, run.MaxErrorBytes, run.MaxLogBytes)
-	if run.AllowPrivateHosts {
-		runner.SetAllowPrivateIPCheck(false)
-		wasmRunner.SetAllowPrivateIPCheck(false)
-	}
-	runtime.DefaultRegistry.Register(wasmRunner)
-	runtime.DefaultRegistry.Register(python.NewRunner(kv, codeq, run.MaxResultBytes, run.MaxErrorBytes, run.MaxLogBytes))
+	runner := c.runner(run)
 
 	ctx = observability.WithParent(ctx, run.Request.ActivationID)
 	ctx = observability.WithParentHosts(ctx, run.ParentHosts)

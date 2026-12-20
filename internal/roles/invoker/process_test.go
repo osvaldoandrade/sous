@@ -34,7 +34,7 @@ import (
 // The test binary is also the program an invoker starts for each function,
 // when a test runs functions in processes of their own.
 func TestMain(m *testing.M) {
-	worker.RunIfChild()
+	worker.RunIfChild(testRuntimes)
 	os.Exit(m.Run())
 }
 

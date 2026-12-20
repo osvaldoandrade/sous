@@ -11,9 +11,9 @@
 // runtime-specific noise (timing, header casing, log slice headers) before
 // asserting the recorded golden shape.
 //
-// New runtimes opt into the matrix by registering a Handler with
-// runtime.DefaultRegistry and supplying a per-runtime files map under the
-// fixture's Files entry. A fixture without a files entry for a given
+// Every runtime the manifest accepts is in the matrix; a runtime is
+// exercised by supplying a per-runtime files map under the fixture's Files
+// entry. A fixture without a files entry for a given
 // runtime is skipped for that runtime, which lets cs-js fixtures land
 // today without blocking on the cs-python / cs-wasm adapters.
 package parity
