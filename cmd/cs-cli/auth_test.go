@@ -143,8 +143,10 @@ func TestLoginWithAnAPIKeyStoresAVerifiedSession(t *testing.T) {
 		t.Fatalf("login: %v", err)
 	}
 	cfg := s.stored()
-	want := authConfig{APIURL: f.URL, Tenant: "acme-dev", Token: "token-1", TokenExpiresAt: s.now.Unix() + 600,
-		TokenURL: f.URL + "/v1/oauth2/token", Credential: testAPIKey}
+	want := authConfig{
+		APIURL: f.URL, Tenant: "acme-dev", Token: "token-1", TokenExpiresAt: s.now.Unix() + 600,
+		TokenURL: f.URL + "/v1/oauth2/token", Credential: testAPIKey,
+	}
 	if cfg != want {
 		t.Fatalf("stored session = %+v, want %+v", cfg, want)
 	}

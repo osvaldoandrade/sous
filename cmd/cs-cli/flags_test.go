@@ -46,38 +46,62 @@ func TestFlagsAfterTheNameTakeEffect(t *testing.T) {
 		bodyHolds []string
 		name      string
 	}{
-		{func() error {
-			return handleFunction([]string{"create", "reconcile", "--namespace", "payments", "--runtime", "cs-wasm"})
+		{
+			func() error {
+				return handleFunction([]string{"create", "reconcile", "--namespace", "payments", "--runtime", "cs-wasm"})
+			},
+			http.MethodPost, base + "/functions",
+			[]string{`"runtime":"cs-wasm"`},
+			"fn create",
 		},
-			http.MethodPost, base + "/functions", []string{`"runtime":"cs-wasm"`}, "fn create"},
-		{func() error {
-			return handleFunction([]string{"draft", "upload", "reconcile", "--path", dir, "--namespace", "payments"})
+		{
+			func() error {
+				return handleFunction([]string{"draft", "upload", "reconcile", "--path", dir, "--namespace", "payments"})
+			},
+			http.MethodPut, base + "/functions/reconcile/draft",
+			[]string{`"function.js"`},
+			"fn draft upload",
 		},
-			http.MethodPut, base + "/functions/reconcile/draft", []string{`"function.js"`}, "fn draft upload"},
 		{func() error {
 			return handleFunction([]string{"publish", "reconcile", "--draft", "drf_1", "--alias", "prod", "--namespace=payments", "--timeout-ms", "900"})
 		}, http.MethodPost, base + "/functions/reconcile/versions", []string{`"draft_id":"drf_1"`, `"alias":"prod"`, `"timeout_ms":900`}, "fn publish"},
-		{func() error {
-			return handleFunction([]string{"alias", "set", "reconcile", "prod", "--version", "3", "--namespace", "payments"})
+		{
+			func() error {
+				return handleFunction([]string{"alias", "set", "reconcile", "prod", "--version", "3", "--namespace", "payments"})
+			},
+			http.MethodPut, base + "/functions/reconcile/aliases/prod",
+			[]string{`"version":3`},
+			"fn alias set",
 		},
-			http.MethodPut, base + "/functions/reconcile/aliases/prod", []string{`"version":3`}, "fn alias set"},
-		{func() error {
-			return handleFunction([]string{"invoke", "reconcile@prod", "--mode", "async", "--namespace", "payments"})
+		{
+			func() error {
+				return handleFunction([]string{"invoke", "reconcile@prod", "--mode", "async", "--namespace", "payments"})
+			},
+			http.MethodPost, base + "/functions/reconcile:invoke",
+			[]string{`"mode":"async"`, `"alias":"prod"`},
+			"fn invoke",
 		},
-			http.MethodPost, base + "/functions/reconcile:invoke", []string{`"mode":"async"`, `"alias":"prod"`}, "fn invoke"},
 		{func() error {
 			return handleSchedule([]string{"create", "nightly", "--every", "60", "--fn", "reconcile@prod", "--namespace", "payments"})
 		}, http.MethodPost, base + "/schedules", []string{`"every_seconds":60`, `"name":"nightly"`}, "schedule create"},
-		{func() error { return handleSchedule([]string{"delete", "nightly", "--namespace", "payments"}) },
-			http.MethodDelete, base + "/schedules/nightly", nil, "schedule delete"},
+		{
+			func() error { return handleSchedule([]string{"delete", "nightly", "--namespace", "payments"}) },
+			http.MethodDelete, base + "/schedules/nightly", nil, "schedule delete",
+		},
 		{func() error {
 			return handleCadence([]string{"worker", "create", "w1", "--domain", "d", "--tasklist", "t", "--worker-id", "w", "--activity", "Pay=reconcile@prod", "--namespace", "payments"})
 		}, http.MethodPost, base + "/cadence/workers", []string{`"domain":"d"`, `"tasklist":"t"`}, "cadence worker create"},
-		{func() error { return handleHTTP([]string{"invoke", "/v1/web/x", "-X", "PATCH", "-d", `{"a":1}`}) },
-			http.MethodPatch, "/v1/web/x", []string{`{"a":1}`}, "http invoke"},
+		{
+			func() error { return handleHTTP([]string{"invoke", "/v1/web/x", "-X", "PATCH", "-d", `{"a":1}`}) },
+			http.MethodPatch, "/v1/web/x",
+			[]string{`{"a":1}`},
+			"http invoke",
+		},
 		// What follows "--" is not a flag, even if it looks like one.
-		{func() error { return handleHTTP([]string{"invoke", "-X", "PUT", "--", "/-d"}) },
-			http.MethodPut, "/-d", nil, "http invoke after --"},
+		{
+			func() error { return handleHTTP([]string{"invoke", "-X", "PUT", "--", "/-d"}) },
+			http.MethodPut, "/-d", nil, "http invoke after --",
+		},
 	}
 	for _, tc := range cases {
 		method, path, body = "", "", ""

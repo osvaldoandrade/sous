@@ -471,16 +471,16 @@ func TestParseLogLine(t *testing.T) {
 }
 
 func TestNextBackoff(t *testing.T) {
-	const cap = 2 * time.Second
+	const ceiling = 2 * time.Second
 	cur := 250 * time.Millisecond
 	for i := 0; i < 5; i++ {
-		next := nextBackoff(cur, cap)
-		if next < cur || next > cap {
+		next := nextBackoff(cur, ceiling)
+		if next < cur || next > ceiling {
 			t.Fatalf("nextBackoff broke monotonicity at step %d: cur=%s next=%s", i, cur, next)
 		}
 		cur = next
 	}
-	if cur != cap {
+	if cur != ceiling {
 		t.Fatalf("backoff did not reach cap; final=%s", cur)
 	}
 }

@@ -124,7 +124,7 @@ func runDoctor(opts doctorOptions, w io.Writer) error {
 		if err != nil {
 			return newClientError("failed to render doctor report", "rerun without --json", err)
 		}
-		fmt.Fprintln(w, string(raw))
+		_, _ = fmt.Fprintln(w, string(raw))
 	} else {
 		writeDoctorTable(w, report.Checks)
 	}
@@ -156,7 +156,7 @@ func writeDoctorTable(w io.Writer, checks []doctorCheck) {
 			nameW = len(c.Name)
 		}
 	}
-	fmt.Fprintf(w, "%-*s  %-6s  %s\n", nameW, "check", "status", "detail")
+	_, _ = fmt.Fprintf(w, "%-*s  %-6s  %s\n", nameW, "check", "status", "detail")
 	for _, c := range checks {
 		detail := c.Detail
 		if c.Status != statusPass && c.Hint != "" {
@@ -166,7 +166,7 @@ func writeDoctorTable(w io.Writer, checks []doctorCheck) {
 				detail = c.Hint
 			}
 		}
-		fmt.Fprintf(w, "%-*s  %-6s  %s\n", nameW, c.Name, string(c.Status), detail)
+		_, _ = fmt.Fprintf(w, "%-*s  %-6s  %s\n", nameW, c.Name, string(c.Status), detail)
 	}
 }
 
@@ -209,7 +209,7 @@ func probeAuth(loader func() (authConfig, error)) (doctorCheck, authConfig) {
 // probeControlPlane issues GET /healthz against the resolved API URL.
 func probeControlPlane(client *http.Client, apiURL string) doctorCheck {
 	healthURL := strings.TrimRight(apiURL, "/") + "/healthz"
-	req, err := http.NewRequest(http.MethodGet, healthURL, nil)
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, healthURL, nil)
 	if err != nil {
 		return doctorCheck{
 			Name:   "control-plane",
@@ -227,7 +227,7 @@ func probeControlPlane(client *http.Client, apiURL string) doctorCheck {
 			Hint:   fmt.Sprintf("control plane unreachable at %s — start `./bin/cs-server` or pass `--api-url`", apiURL),
 		}
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	_, _ = io.Copy(io.Discard, resp.Body)
 	if resp.StatusCode >= 400 {
 		return doctorCheck{

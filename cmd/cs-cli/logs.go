@@ -205,12 +205,12 @@ func streamLogs(ctx context.Context, cfg authConfig, opts logsOptions, out io.Wr
 	backoff := opts.pollInterval
 
 	for {
-		if ctx.Err() != nil {
+		if stopped(ctx) {
 			return nil
 		}
 		chunks, next, err := fetchLogChunks(ctx, cfg, opts.activation, cursor, opts.limit)
 		if err != nil {
-			if ctx.Err() != nil {
+			if stopped(ctx) {
 				return nil
 			}
 			return err
@@ -239,9 +239,13 @@ func streamLogs(ctx context.Context, cfg authConfig, opts logsOptions, out io.Wr
 	}
 }
 
-func nextBackoff(current, max time.Duration) time.Duration {
-	if current*2 > max {
-		return max
+// stopped reports whether ctx ended, as Ctrl-C ends it. The user stopping
+// the stream is a clean exit, so a request it cut short is no error.
+func stopped(ctx context.Context) bool { return ctx.Err() != nil }
+
+func nextBackoff(current, ceiling time.Duration) time.Duration {
+	if current*2 > ceiling {
+		return ceiling
 	}
 	return current * 2
 }
@@ -266,7 +270,7 @@ func getAuthed(ctx context.Context, cfg authConfig, endpoint string, v any) erro
 		}
 		return unreachable(req, err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	body, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode >= 400 {
 		return fmt.Errorf("server error (%d): %s", resp.StatusCode, string(body))

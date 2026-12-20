@@ -47,7 +47,7 @@ func resolveAPIPath(apiURL, path string) (*url.URL, error) {
 		// JoinPath keeps a path relative when the base has none.
 		base.Path, base.RawPath = "/", ""
 	}
-	u := base.JoinPath(ref.EscapedPath())
+	u := base.JoinPath(ref.EscapedPath()) //nolint:gosec // G125: the user names the path to request of their own API; the host stays that of apiURL
 	u.RawQuery, u.Fragment, u.RawFragment = ref.RawQuery, "", ""
 	// JoinPath keeps the scheme, the host and the user information of base;
 	// FuzzResolveAPIPathStaysOnTheAPIHost holds it to that.

@@ -255,7 +255,7 @@ func usageLine(c command) string {
 }
 
 func printCommandHelp(w io.Writer, c command, f *flags) {
-	fmt.Fprintf(w, "Usage: %s\n\n%s\n\nFlags:\n", usageLine(c), c.summary)
+	_, _ = fmt.Fprintf(w, "Usage: %s\n\n%s\n\nFlags:\n", usageLine(c), c.summary)
 	tw := tabwriter.NewWriter(w, 0, 4, 3, ' ', 0)
 	for _, fl := range flagInfos(f) {
 		name := "    --" + fl.Name
@@ -273,28 +273,28 @@ func printCommandHelp(w io.Writer, c command, f *flags) {
 		default:
 			usage += " (default " + fl.Default + ")"
 		}
-		fmt.Fprintf(tw, "  %s\t%s\n", name, usage)
+		_, _ = fmt.Fprintf(tw, "  %s\t%s\n", name, usage)
 	}
 	_ = tw.Flush()
 }
 
 func printOverview(w io.Writer) {
-	fmt.Fprintln(w, "cs is the command line of Sous: it publishes functions and invokes them.")
-	fmt.Fprintln(w, "\nUsage: cs <command> [arguments] [flags]\n\nCommands:")
+	_, _ = fmt.Fprintln(w, "cs is the command line of Sous: it publishes functions and invokes them.")
+	_, _ = fmt.Fprintln(w, "\nUsage: cs <command> [arguments] [flags]\n\nCommands:")
 	tw := tabwriter.NewWriter(w, 0, 4, 3, ' ', 0)
 	for _, c := range allCommands() {
-		fmt.Fprintf(tw, "  %s\t%s\n", c.path, c.summary)
+		_, _ = fmt.Fprintf(tw, "  %s\t%s\n", c.path, c.summary)
 	}
 	_ = tw.Flush()
-	fmt.Fprintln(w, "\nStart with: cs auth login\nRun cs <command> --help for its usage and flags. Every command takes -o json.")
+	_, _ = fmt.Fprintln(w, "\nStart with: cs auth login\nRun cs <command> --help for its usage and flags. Every command takes -o json.")
 }
 
 func printGroup(w io.Writer, group string) {
-	fmt.Fprintf(w, "Usage: cs %s <command> [arguments] [flags]\n\nCommands:\n", group)
+	_, _ = fmt.Fprintf(w, "Usage: cs %s <command> [arguments] [flags]\n\nCommands:\n", group)
 	tw := tabwriter.NewWriter(w, 0, 4, 3, ' ', 0)
 	for _, c := range allCommands() {
 		if strings.HasPrefix(c.path, group+" ") {
-			fmt.Fprintf(tw, "  %s\t%s\n", c.path, c.summary)
+			_, _ = fmt.Fprintf(tw, "  %s\t%s\n", c.path, c.summary)
 		}
 	}
 	_ = tw.Flush()

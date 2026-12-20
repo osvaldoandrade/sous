@@ -122,7 +122,9 @@ func fnInit(args []string) error {
 		return fmt.Errorf("unknown template %q (available: %s)", templateName, strings.Join(templates.Names(), ", "))
 	}
 	dir := fs.Arg(0)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	// The new function is source code the user shares and commits, so it gets
+	// the modes of any checkout: 0755 for directories and 0644 for files.
+	if err := os.MkdirAll(dir, 0o755); err != nil { //nolint:gosec // G301: source code, readable by everyone as in a checkout
 		return err
 	}
 	files, err := templates.Render(templateName, templates.Variables{Name: filepath.Base(dir)})
@@ -132,10 +134,10 @@ func fnInit(args []string) error {
 	names := make([]string, 0, len(files))
 	for name, data := range files {
 		dest := filepath.Join(dir, name)
-		if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+		if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil { //nolint:gosec // G301: source code, readable by everyone as in a checkout
 			return err
 		}
-		if err := os.WriteFile(dest, data, 0o644); err != nil {
+		if err := os.WriteFile(dest, data, 0o644); err != nil { //nolint:gosec // G306: source code, readable by everyone as in a checkout
 			return err
 		}
 		names = append(names, name)
@@ -184,7 +186,7 @@ func fnCreate(args []string) error {
 // the entry file of its runtime (function.js, function.py or module.wasm).
 func readBundleDir(dir string) (map[string][]byte, domain.Manifest, error) {
 	var manifest domain.Manifest
-	raw, err := os.ReadFile(filepath.Join(dir, "manifest.json"))
+	raw, err := readLocalFile(filepath.Join(dir, "manifest.json"))
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, manifest, newClientError(fmt.Sprintf("no manifest.json in %s", dir),
@@ -200,7 +202,7 @@ func readBundleDir(dir string) (map[string][]byte, domain.Manifest, error) {
 			"use one of "+strings.Join(domain.SupportedManifestRuntimes, ", "), nil)
 	}
 	entry := bundle.EntryFile(manifest.Runtime)
-	code, err := os.ReadFile(filepath.Join(dir, entry))
+	code, err := readLocalFile(filepath.Join(dir, entry))
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, manifest, newClientError(fmt.Sprintf("no %s in %s", entry, dir),
@@ -248,7 +250,7 @@ func fnTest(args []string) error {
 	}
 	event := map[string]any{}
 	if eventPath != "" {
-		eventRaw, err := os.ReadFile(eventPath)
+		eventRaw, err := readLocalFile(eventPath)
 		if err != nil {
 			return err
 		}
@@ -424,7 +426,7 @@ func fnInvoke(args []string) error {
 	}
 	event := map[string]any{}
 	if eventPath != "" {
-		raw, err := os.ReadFile(eventPath)
+		raw, err := readLocalFile(eventPath)
 		if err != nil {
 			return err
 		}
@@ -460,7 +462,7 @@ func activationFailure(answer []byte) error {
 		Error        *domain.InvocationError `json:"error"`
 	}
 	if json.Unmarshal(answer, &activation) != nil {
-		return nil
+		return nil //nolint:nilerr // an answer that is not an activation tells of no failed function
 	}
 	switch activation.Status {
 	case "error", "timeout":
@@ -495,7 +497,7 @@ func httpInvoke(args []string) error {
 	body := []byte{}
 	if data != "" {
 		if strings.HasPrefix(data, "@") {
-			body, err = os.ReadFile(strings.TrimPrefix(data, "@"))
+			body, err = readLocalFile(strings.TrimPrefix(data, "@"))
 			if err != nil {
 				return err
 			}
@@ -507,7 +509,7 @@ func httpInvoke(args []string) error {
 	if err != nil {
 		return err
 	}
-	req, err := http.NewRequest(method, target.String(), bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(context.Background(), method, target.String(), bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
@@ -517,7 +519,7 @@ func httpInvoke(args []string) error {
 	if err != nil {
 		return unreachable(req, err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	respBody, _ := io.ReadAll(resp.Body)
 	if fs.json() {
 		answer := map[string]any{"status": resp.StatusCode}
@@ -568,7 +570,7 @@ func scheduleCreate(args []string) error {
 		body.Ref.Alias = refParts[1]
 	}
 	if payloadPath != "" {
-		raw, err := os.ReadFile(payloadPath)
+		raw, err := readLocalFile(payloadPath)
 		if err != nil {
 			return err
 		}
@@ -678,7 +680,7 @@ func doJSON(token, method, url string, body any) ([]byte, error) {
 		raw, _ := json.Marshal(body)
 		payload = bytes.NewReader(raw)
 	}
-	req, err := http.NewRequest(method, url, payload)
+	req, err := http.NewRequestWithContext(context.Background(), method, url, payload)
 	if err != nil {
 		return nil, err
 	}
@@ -688,7 +690,7 @@ func doJSON(token, method, url string, body any) ([]byte, error) {
 	if err != nil {
 		return nil, unreachable(req, err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	raw, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode >= 400 {
 		return nil, fmt.Errorf("server error (%d): %s", resp.StatusCode, string(raw))
@@ -730,4 +732,11 @@ func splitCSV(raw string) []string {
 		out = append(out, value)
 	}
 	return out
+}
+
+// readLocalFile reads a file of the user's machine: one the user names, such
+// as --event, or the session in the user's configuration directory. cs runs
+// with the user's own permissions, so it may read whatever the user names.
+func readLocalFile(path string) ([]byte, error) {
+	return os.ReadFile(path) //nolint:gosec // G304: the user names the file, and cs reads it with the user's own permissions
 }

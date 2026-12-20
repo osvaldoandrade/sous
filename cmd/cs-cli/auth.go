@@ -133,11 +133,11 @@ func authLogin(args []string) error {
 			"renews": cfg.Credential != "", "token_expires_at": cfg.TokenExpiresAt, "session_file": path,
 		})
 	}
-	fmt.Fprintf(authStdout, "logged in to %s as %s (tenant %s)\n", cfg.APIURL, who.Sub, who.Tenant)
+	_, _ = fmt.Fprintf(authStdout, "logged in to %s as %s (tenant %s)\n", cfg.APIURL, who.Sub, who.Tenant)
 	if cfg.Credential == "" && cfg.TokenExpiresAt > 0 {
-		fmt.Fprintf(authStdout, "the token expires at %s; log in again after that\n", time.Unix(cfg.TokenExpiresAt, 0).UTC().Format(time.RFC3339))
+		_, _ = fmt.Fprintf(authStdout, "the token expires at %s; log in again after that\n", time.Unix(cfg.TokenExpiresAt, 0).UTC().Format(time.RFC3339))
 	}
-	fmt.Fprintln(authStdout, "saved the session to", path)
+	_, _ = fmt.Fprintln(authStdout, "saved the session to", path)
 	return nil
 }
 
@@ -170,7 +170,7 @@ func authWhoami(args []string) error {
 			"subject": who.Sub, "tenant": who.Tenant, "api_url": cfg.APIURL, "login": login, "roles": who.Roles,
 		})
 	}
-	fmt.Fprintf(authStdout, "subject: %s\ntenant:  %s\napi_url: %s\nlogin:   %s\nroles:   %s\n",
+	_, _ = fmt.Fprintf(authStdout, "subject: %s\ntenant:  %s\napi_url: %s\nlogin:   %s\nroles:   %s\n",
 		who.Sub, who.Tenant, cfg.APIURL, login, strings.Join(who.Roles, " "))
 	return nil
 }
@@ -191,7 +191,7 @@ func authToken(args []string) error {
 	if fs.json() {
 		return printJSON(authStdout, map[string]any{"token": cfg.Token, "expires_at": cfg.TokenExpiresAt})
 	}
-	fmt.Fprintln(authStdout, cfg.Token)
+	_, _ = fmt.Fprintln(authStdout, cfg.Token)
 	return nil
 }
 
@@ -213,7 +213,7 @@ func authLogout(args []string) error {
 	if fs.json() {
 		return printJSON(authStdout, map[string]any{"removed": path})
 	}
-	fmt.Fprintln(authStdout, "logged out: removed", path)
+	_, _ = fmt.Fprintln(authStdout, "logged out: removed", path)
 	return nil
 }
 
@@ -243,7 +243,7 @@ func tokenEndpoint(ctx context.Context, apiURL, tiktiURL string) (string, error)
 	}
 	// Whoever can alter that answer chooses where the key is sent.
 	if host, plain := withoutTLS(apiURL); plain {
-		fmt.Fprintf(authStderr, "warning: %s named the Tikti to log in to without TLS; --tikti-url names it yourself\n", host)
+		_, _ = fmt.Fprintf(authStderr, "warning: %s named the Tikti to log in to without TLS; --tikti-url names it yourself\n", host)
 	}
 	return info.TokenURL, nil
 }
@@ -269,7 +269,7 @@ func readCredential(file, tokenURL string) (string, error) {
 	switch {
 	case file != "":
 		var err error
-		if raw, err = os.ReadFile(file); err != nil {
+		if raw, err = readLocalFile(file); err != nil {
 			return "", newClientError("could not read the API key", "check --credential-file", err)
 		}
 	case os.Getenv("CS_CREDENTIAL") != "":
@@ -311,7 +311,7 @@ func promptForSecret(prompt string) ([]byte, bool, error) {
 // renew exchanges the API key for a new access token.
 func (c *authConfig) renew(ctx context.Context) error {
 	if host, plain := withoutTLS(c.TokenURL); plain {
-		fmt.Fprintf(authStderr, "warning: the API key goes to %s without TLS\n", host)
+		_, _ = fmt.Fprintf(authStderr, "warning: the API key goes to %s without TLS\n", host)
 	}
 	token, lifetime, err := tikti.Exchange(ctx, authClient, c.TokenURL, c.Credential)
 	var refused *tikti.RefusedError
@@ -391,7 +391,7 @@ func authGet(ctx context.Context, apiURL, path, token string, out any) error {
 	if err != nil {
 		return newServerError("could not reach the control plane at "+apiURL, unreachable, err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, maxAuthAnswerBytes))
 	switch {
 	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
@@ -439,7 +439,9 @@ func saveAuthConfig(cfg authConfig) error {
 	if err != nil {
 		return err
 	}
-	defer os.Remove(tmp.Name())
+	// Once renamed, the temporary file is gone and the removal fails: there is
+	// nothing to report either way.
+	defer func() { _ = os.Remove(tmp.Name()) }()
 	_, err = tmp.Write(raw)
 	if closeErr := tmp.Close(); err == nil {
 		err = closeErr
@@ -457,7 +459,7 @@ func readAuthConfig() (authConfig, error) {
 	if err != nil {
 		return cfg, err
 	}
-	raw, err := os.ReadFile(path)
+	raw, err := readLocalFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return cfg, newClientError("not logged in", "run `cs auth login`", err)
 	}
@@ -504,7 +506,7 @@ func loadAuthConfigContext(ctx context.Context) (authConfig, error) {
 	}
 	if err := saveAuthConfig(cfg); err != nil {
 		// The token works for this command; the next one asks for another.
-		fmt.Fprintln(authStderr, "warning: could not store the renewed token:", err)
+		_, _ = fmt.Fprintln(authStderr, "warning: could not store the renewed token:", err)
 	}
 	return cfg, nil
 }
