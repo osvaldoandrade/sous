@@ -1,17 +1,14 @@
 package control
 
 import (
-	"errors"
-	"fmt"
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/osvaldoandrade/sous/internal/app/egress"
 	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/httpx"
-	"github.com/osvaldoandrade/sous/internal/plugins/persistence"
-	"github.com/osvaldoandrade/sous/internal/runtime/egress"
 )
 
 // egressRoutes wires the per-tenant egress allowlist CRUD surface
@@ -25,14 +22,17 @@ func (s *server) egressRoutes(pr chi.Router) {
 
 // appliedEgressPolicy is what the egress routes answer: the policy that
 // applies to the functions of the tenant, and whether the tenant configured
-// it.
+// it (egress.Applied).
 type appliedEgressPolicy struct {
 	domain.EgressPolicy
-	// Configured is false for a tenant without a policy of its own. Nothing
-	// then limits its functions beyond their manifests' http.allowHosts and
-	// the block of private addresses, which is what the policy of the
-	// answer, default_deny false with no lists, does too.
+	// Configured is false for a tenant without a policy of its own.
 	Configured bool `json:"configured"`
+}
+
+// egressService is the use case of egress policies, over the storage of the
+// server.
+func (s *server) egressService() *egress.Service {
+	return egress.New(s.store, s.trail())
 }
 
 func (s *server) getEgressPolicy(w http.ResponseWriter, r *http.Request) {
@@ -40,31 +40,22 @@ func (s *server) getEgressPolicy(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if err := domain.ValidateTenant(tenant); err != nil {
-		httpx.WriteHTTP(w, cserrors.New(cserrors.CSValidationName, err.Error()), requestID(r))
+	applied, err := s.egressService().Get(r.Context(), tenant)
+	if err != nil {
+		httpx.WriteHTTP(w, err, requestID(r))
 		return
 	}
-	policy, err := s.store.GetEgressPolicy(r.Context(), tenant)
-	switch {
-	case errors.Is(err, persistence.ErrNotFound):
-		// The invoker runs the functions of a tenant without a policy with
-		// no tenant matcher at all (loadEgressPolicy), and so says the
-		// answer.
-		httpx.WriteJSON(w, http.StatusOK, appliedEgressPolicy{})
-	case err != nil:
-		httpx.WriteHTTP(w, err, requestID(r))
-	default:
-		httpx.WriteJSON(w, http.StatusOK, appliedEgressPolicy{EgressPolicy: policy, Configured: true})
-	}
+	httpx.WriteJSON(w, http.StatusOK, appliedEgressPolicy{EgressPolicy: applied.Policy, Configured: applied.Configured})
 }
 
 func (s *server) putEgressPolicy(w http.ResponseWriter, r *http.Request) {
-	principal, tenant, _, _, ok := s.authorize(w, r, "cs:egress:policy:write")
+	_, tenant, _, _, ok := s.authorize(w, r, "cs:egress:policy:write")
 	if !ok {
 		return
 	}
-	if err := domain.ValidateTenant(tenant); err != nil {
-		httpx.WriteHTTP(w, cserrors.New(cserrors.CSValidationName, err.Error()), requestID(r))
+	// A tenant that is not one is refused before its body is read.
+	if err := egress.ValidateTenant(tenant); err != nil {
+		httpx.WriteHTTP(w, err, requestID(r))
 		return
 	}
 	// The body may be what the GET answered, configured included, which
@@ -74,36 +65,10 @@ func (s *server) putEgressPolicy(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteHTTP(w, cserrors.Wrap(cserrors.CSValidationFailed, "invalid request body", err), requestID(r))
 		return
 	}
-	policy := body.EgressPolicy
-	policy.UpdatedAtMS = 0
-	if err := egress.Validate(egress.Policy{
-		AllowedHosts: policy.AllowedHosts,
-		AllowedCIDRs: policy.AllowedCIDRs,
-		DeniedHosts:  policy.DeniedHosts,
-		DefaultDeny:  policy.DefaultDeny,
-	}); err != nil {
-		httpx.WriteHTTP(w, cserrors.New(cserrors.CSValidationFailed, "invalid egress policy: "+err.Error()), requestID(r))
-		return
-	}
-	if err := s.store.PutEgressPolicy(r.Context(), tenant, policy); err != nil {
+	applied, err := s.egressService().Put(r.Context(), tenant, body.EgressPolicy)
+	if err != nil {
 		httpx.WriteHTTP(w, err, requestID(r))
 		return
 	}
-	// Re-read so the response carries the server-stamped UpdatedAtMS.
-	stored, err := s.store.GetEgressPolicy(r.Context(), tenant)
-	if err != nil {
-		// Treat read-after-write failure as a soft error: the write
-		// landed, but we couldn't echo the timestamp. Return the
-		// caller's payload as best-effort.
-		stored = policy
-	}
-	s.auditAfterCommit(r, principal, "egress.policy.write",
-		fmt.Sprintf("egress://%s", tenant),
-		map[string]any{
-			"allowed_hosts": len(stored.AllowedHosts),
-			"allowed_cidrs": len(stored.AllowedCIDRs),
-			"denied_hosts":  len(stored.DeniedHosts),
-			"default_deny":  stored.DefaultDeny,
-		})
-	httpx.WriteJSON(w, http.StatusOK, appliedEgressPolicy{EgressPolicy: stored, Configured: true})
+	httpx.WriteJSON(w, http.StatusOK, appliedEgressPolicy{EgressPolicy: applied.Policy, Configured: applied.Configured})
 }
