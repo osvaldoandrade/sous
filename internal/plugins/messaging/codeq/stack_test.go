@@ -230,7 +230,7 @@ func TestStackAnswerIsKeptByCodeQ(t *testing.T) {
 			if string(d.Body) == `"silent"` {
 				return messaging.Outcome{}, nil
 			}
-			return messaging.Outcome{Result: map[string]any{"echo": json.RawMessage(d.Body), "delivery": d.Number}}, nil
+			return messaging.Outcome{Result: map[string]any{"echo": d.Body, "delivery": d.Number}}, nil
 		})
 	})
 	ctx := context.Background()

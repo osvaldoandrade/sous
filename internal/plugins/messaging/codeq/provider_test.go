@@ -653,22 +653,26 @@ func TestOutcomeDecidesWhatBecomesOfTheTask(t *testing.T) {
 		body    string
 	}{
 		"an answer": {
-			messaging.Outcome{Result: map[string]any{"activation_id": "act_1"}}, "result",
+			messaging.Outcome{Result: map[string]any{"activation_id": "act_1"}},
+			"result",
 			`{"status":"COMPLETED","result":{"activation_id":"act_1"}}`,
 		},
 		"nothing to say": {messaging.Outcome{}, "result", `{"status":"COMPLETED","result":{"ok":true}}`},
 		"a failure for good": {
-			messaging.Outcome{Failed: true, Result: result, Reason: "it broke"}, "result",
+			messaging.Outcome{Failed: true, Result: result, Reason: "it broke"},
+			"result",
 			`{"status":"FAILED","error":"it broke","result":` + string(resultJSON) + `}`,
 		},
 		"a failure with nothing to show": {
-			messaging.Outcome{Failed: true, Reason: "the tick names no schedule"}, "result",
+			messaging.Outcome{Failed: true, Reason: "the tick names no schedule"},
+			"result",
 			`{"status":"FAILED","error":"the tick names no schedule","result":{"ok":false}}`,
 		},
 		// codeQ takes a failure only with its reason, and an answer only as
 		// an object.
 		"a failure without a reason": {
-			messaging.Outcome{Failed: true, Result: result, Reason: "  "}, "result",
+			messaging.Outcome{Failed: true, Result: result, Reason: "  "},
+			"result",
 			`{"status":"FAILED","error":"failed","result":` + string(resultJSON) + `}`,
 		},
 		"an answer that is a list": {
@@ -678,7 +682,8 @@ func TestOutcomeDecidesWhatBecomesOfTheTask(t *testing.T) {
 			messaging.Outcome{Result: "done"}, "result", `{"status":"COMPLETED","result":{"value":"done"}}`,
 		},
 		"an answer that cannot be encoded": {
-			messaging.Outcome{Result: func() {}}, "result",
+			messaging.Outcome{Result: func() {}},
+			"result",
 			`{"status":"COMPLETED","result":{"ok":true,"unencodable":"json: unsupported type: func()"}}`,
 		},
 		"another delivery later": {messaging.Outcome{RetryAfter: 90 * time.Second}, "nack", `{"delaySeconds":90,"reason":"retry"}`},
@@ -687,7 +692,8 @@ func TestOutcomeDecidesWhatBecomesOfTheTask(t *testing.T) {
 		// Asking for another delivery leaves the task without an answer,
 		// whatever else the outcome says.
 		"another delivery of a failure": {
-			messaging.Outcome{RetryAfter: 2 * time.Second, Failed: true, Result: result, Reason: "it broke"}, "nack",
+			messaging.Outcome{RetryAfter: 2 * time.Second, Failed: true, Result: result, Reason: "it broke"},
+			"nack",
 			`{"delaySeconds":2,"reason":"retry"}`,
 		},
 	} {
