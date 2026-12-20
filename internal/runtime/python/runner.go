@@ -213,7 +213,7 @@ func (r *Runner) Execute(ctx context.Context, bundleBytes []byte, request domain
 		return out
 	}
 
-	reqJSON, err := marshalRequest(request)
+	reqJSON, err := rt.EncodeRequest(request)
 	if err != nil {
 		out.Error = &domain.InvocationError{Type: "MarshalError", Message: err.Error()}
 		out.ResolvedCode = cserrors.CSRuntimeException
@@ -411,33 +411,6 @@ func writeBundleFiles(dir string, files map[string][]byte) error {
 		}
 	}
 	return nil
-}
-
-// marshalRequest produces the JSON document handed to the Python child
-// on stdin. The shape mirrors the cs-wasm wire format: a top-level
-// {"event": ..., "ctx": {...}} so user code can write
-// `import json,sys; req = json.load(sys.stdin); event = req["event"]`.
-func marshalRequest(request domain.InvocationRequest) ([]byte, error) {
-	doc := map[string]any{
-		"event": request.Event,
-		"ctx": map[string]any{
-			"activation_id": request.ActivationID,
-			"deadline_ms":   request.DeadlineMS,
-			"tenant":        request.Tenant,
-			"namespace":     request.Namespace,
-			"function":      request.Ref.Function,
-			"ref": map[string]any{
-				"alias":   request.Ref.Alias,
-				"version": request.Ref.Version,
-			},
-			"trigger": map[string]any{"type": request.Trigger.Type, "source": rt.TriggerSource(request.Trigger)},
-			"principal": map[string]any{
-				"sub":   request.Principal.Sub,
-				"roles": request.Principal.Roles,
-			},
-		},
-	}
-	return json.Marshal(doc)
 }
 
 // parseResponse decodes the stdout payload into a FunctionResponse.

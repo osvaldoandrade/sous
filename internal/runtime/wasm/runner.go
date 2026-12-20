@@ -288,25 +288,7 @@ func (r *Runner) runWasm(
 		return nil, fmt.Errorf("guest does not export memory")
 	}
 
-	reqDoc, err := json.Marshal(map[string]any{
-		"event": request.Event,
-		"ctx": map[string]any{
-			"activation_id": request.ActivationID,
-			"deadline_ms":   request.DeadlineMS,
-			"tenant":        request.Tenant,
-			"namespace":     request.Namespace,
-			"function":      request.Ref.Function,
-			"ref": map[string]any{
-				"alias":   request.Ref.Alias,
-				"version": request.Ref.Version,
-			},
-			"trigger": map[string]any{"type": request.Trigger.Type, "source": rt.TriggerSource(request.Trigger)},
-			"principal": map[string]any{
-				"sub":   request.Principal.Sub,
-				"roles": request.Principal.Roles,
-			},
-		},
-	})
+	reqDoc, err := rt.EncodeRequest(request)
 	if err != nil {
 		return nil, fmt.Errorf("marshal request: %w", err)
 	}

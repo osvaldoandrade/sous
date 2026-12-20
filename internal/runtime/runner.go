@@ -240,19 +240,6 @@ func (r *Runner) Execute(ctx context.Context, bundleBytes []byte, request domain
 	return out
 }
 
-// TriggerSource is what a function sees, as ctx.trigger.source, of where its
-// invocation came from. Every runtime passes it.
-func TriggerSource(trigger domain.Trigger) map[string]any {
-	source := make(map[string]any, len(trigger.Source))
-	for k, v := range trigger.Source {
-		// The retry policy is the platform's business.
-		if k != "retry_policy" {
-			source[k] = v
-		}
-	}
-	return source
-}
-
 // runJS executes the publisher's function.js in a fresh goja isolate,
 // interrupted at the deadline or when the caller goes away.
 //
@@ -359,26 +346,7 @@ func (r *Runner) callHandler(ctx context.Context, rt *goja.Runtime, manifest dom
 		return nil, fmt.Errorf("default handler not found")
 	}
 
-	ctxObj := map[string]any{
-		"activation_id": request.ActivationID,
-		"deadline_ms":   request.DeadlineMS,
-		"tenant":        request.Tenant,
-		"namespace":     request.Namespace,
-		"function":      request.Ref.Function,
-		"ref": map[string]any{
-			"alias":   request.Ref.Alias,
-			"version": request.Ref.Version,
-		},
-		// What started the invocation: for example the schedule and tick, the
-		// topic of a subscription, and "attempt" for work that is retried.
-		"trigger": map[string]any{"type": request.Trigger.Type, "source": TriggerSource(request.Trigger)},
-		"principal": map[string]any{
-			"sub":   request.Principal.Sub,
-			"roles": request.Principal.Roles,
-		},
-	}
-
-	val, err := handler(goja.Undefined(), rt.ToValue(request.Event), rt.ToValue(ctxObj))
+	val, err := handler(goja.Undefined(), rt.ToValue(request.Event), rt.ToValue(ContextDoc(request)))
 	if err != nil {
 		return nil, err
 	}
