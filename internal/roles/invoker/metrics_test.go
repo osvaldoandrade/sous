@@ -48,7 +48,7 @@ func TestTheInvokerMeasuresWhatItDoes(t *testing.T) {
 	for n := 1; n <= 3; n++ {
 		b.deliver(req, n)
 	}
-	b.exec.tenantInflight = newTenantInflight(1)
+	b.shareTenants(1)
 	b.publish("slow", busy(200), 4, 2000)
 	refusedWhileBusy(t, b, "slow", "CS_TENANT_INFLIGHT_LIMIT")
 

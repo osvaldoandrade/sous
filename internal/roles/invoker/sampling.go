@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/osvaldoandrade/sous/internal/app/invocation"
 	"github.com/osvaldoandrade/sous/internal/domain"
 	"github.com/osvaldoandrade/sous/internal/observability"
 )
@@ -69,4 +70,38 @@ func samplingMetaFromRequest(req domain.InvocationRequest) observability.Samplin
 		Version:      req.Ref.Version,
 		ActivationID: req.ActivationID,
 	}
+}
+
+// sampler returns the Decider for the supplied trigger. It lazily
+// constructs samplers per normalized policy so stateful samplers (head)
+// keep their per-minute counters across invocations.
+func (e *Executor) sampler(trigger domain.Trigger) observability.Decider {
+	if e.samplers == nil {
+		e.samplers = newSamplerCache()
+	}
+	return e.samplers.deciderFor(trigger, e.clock)
+}
+
+// sampling is the sampling of one activation: the decider of its trigger's
+// policy and what the decider said when the activation started. Head
+// samplers decide then whether to record the activation at all; tail
+// samplers may promote a skeleton to a full record once the outcome is
+// known. See wiki/Operators-Observability.md.
+type sampling struct {
+	decider observability.Decider
+	meta    observability.SamplingMeta
+	initial observability.SamplingDecision
+}
+
+func (e *Executor) startSampling(req domain.InvocationRequest) sampling {
+	decider := e.sampler(req.Trigger)
+	meta := samplingMetaFromRequest(req)
+	return sampling{decider: decider, meta: meta, initial: decider.OnStart(meta)}
+}
+
+// keep asks the decider, now that the outcome is known, what to keep of the
+// activation.
+func (s sampling) keep(out invocation.Output) invocation.Keep {
+	final := s.decider.OnComplete(s.meta, observability.SamplingOutcome{Status: out.Status, DurationMS: out.DurationMS}, s.initial)
+	return invocation.Keep{Full: final.PersistFull, Logs: final.PersistLogs, Reason: final.Reason}
 }

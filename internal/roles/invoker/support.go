@@ -6,8 +6,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/osvaldoandrade/sous/internal/app/invocation"
 	"github.com/osvaldoandrade/sous/internal/config"
-	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/plugins/messaging"
 	"github.com/osvaldoandrade/sous/internal/plugins/persistence"
@@ -27,11 +27,14 @@ type bundleCache struct {
 	order   []string // least recently used first
 }
 
+var _ invocation.BundleCache = (*bundleCache)(nil)
+
 func newBundleCache(maxEntries, maxBytes int) *bundleCache {
 	return &bundleCache{maxEntries: maxEntries, maxBytes: maxBytes, entries: map[string][]byte{}}
 }
 
-func (c *bundleCache) get(sha string) ([]byte, bool) {
+// Get returns the bundle with the digest sha, if the cache holds it.
+func (c *bundleCache) Get(sha string) ([]byte, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	raw, ok := c.entries[sha]
@@ -41,7 +44,9 @@ func (c *bundleCache) get(sha string) ([]byte, bool) {
 	return raw, ok
 }
 
-func (c *bundleCache) put(sha string, raw []byte) {
+// Put keeps a bundle, and lets go of the least recently used ones that no
+// longer fit.
+func (c *bundleCache) Put(sha string, raw []byte) {
 	if c.maxEntries <= 0 || c.maxBytes <= 0 || len(raw) > c.maxBytes {
 		return
 	}
@@ -77,28 +82,6 @@ func (c *bundleCache) touch(sha string) {
 			return
 		}
 	}
-}
-
-// annotateTruncatedResult returns a copy of the function response with the
-// documented X-CS-Truncated sentinel header set so synchronous HTTP callers
-// can detect that the runtime capped the payload at the configured limits.
-// When result is nil the function is a no-op.
-func annotateTruncatedResult(result *domain.FunctionResponse) *domain.FunctionResponse {
-	if result == nil {
-		return nil
-	}
-	out := *result
-	if out.Headers == nil {
-		out.Headers = make(map[string]string, 1)
-	} else {
-		copyHeaders := make(map[string]string, len(out.Headers)+1)
-		for k, v := range out.Headers {
-			copyHeaders[k] = v
-		}
-		out.Headers = copyHeaders
-	}
-	out.Headers["X-CS-Truncated"] = "response"
-	return &out
 }
 
 type runtimeKV struct {
@@ -145,48 +128,4 @@ func (p runtimePublisher) Publish(ctx context.Context, tenant, topic string, pay
 		return cserrors.New(cserrors.CSRuntimeCapDenied, "codeq topic is reserved for the platform")
 	}
 	return p.broker.Publish(ctx, topic, tenant, "RuntimePublish", payload)
-}
-
-// resolveTraceParent stamps ParentActivationID / RootActivationID on the
-// activation record using the trigger's parent_activation_id hint (set by
-// the gateway after reading X-CS-Parent-Activation). When no parent is set
-// the activation is the root of its decision tree and inherits its own ID
-// as RootActivationID. When the parent activation has already terminated we
-// reuse its RootActivationID so siblings share a stable root pointer.
-// Lookup failures are non-fatal: tracing is best-effort and must never
-// block the invocation hot path.
-func resolveTraceParent(ctx context.Context, store persistence.Provider, rec *domain.Activation) {
-	if rec == nil {
-		return
-	}
-	parent := triggerParentActivationID(rec.Trigger)
-	if parent == "" {
-		// Root activation: every node in the call tree references this ID.
-		rec.RootActivationID = rec.ActivationID
-		return
-	}
-	rec.ParentActivationID = parent
-	// Best-effort: ignore lookup errors. We default to "parent is its own
-	// root" so the child still has a defined RootActivationID even if the
-	// parent record has already expired.
-	if parentRec, err := store.GetActivation(ctx, rec.Tenant, parent); err == nil {
-		if parentRec.RootActivationID != "" {
-			rec.RootActivationID = parentRec.RootActivationID
-			return
-		}
-		rec.RootActivationID = parentRec.ActivationID
-		return
-	}
-	rec.RootActivationID = parent
-}
-
-// triggerParentActivationID extracts the parent_activation_id hint that the
-// gateway places in Trigger.Source when an inbound HTTP carries the
-// X-CS-Parent-Activation header. Returns "" when no parent was advertised.
-func triggerParentActivationID(t domain.Trigger) string {
-	if t.Source == nil {
-		return ""
-	}
-	v, _ := t.Source["parent_activation_id"].(string)
-	return strings.TrimSpace(v)
 }

@@ -203,6 +203,7 @@ func TestRegisterRuntimeAdaptersReplacesInitDefaults(t *testing.T) {
 type panickingKV struct{}
 
 func (panickingKV) Get(context.Context, string, string) (string, error) { panic("store driver bug") }
+
 func (panickingKV) Set(context.Context, string, string, string, int) error {
 	panic("store driver bug")
 }

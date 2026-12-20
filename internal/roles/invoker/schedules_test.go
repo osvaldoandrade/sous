@@ -167,7 +167,7 @@ func TestATickIsSkippedWhileThePreviousOneRuns(t *testing.T) {
 		first <- b.tick(tick("t1", 1))
 	}()
 	deadline := time.Now().Add(2 * time.Second)
-	for len(b.exec.inflight) == 0 && time.Now().Before(deadline) {
+	for b.exec.gate.Running() == 0 && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)
 	}
 	if outcome := b.tick(tick("t2", 1)); outcome.Failed || skippedBecause(outcome) == "" {

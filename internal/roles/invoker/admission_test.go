@@ -18,22 +18,20 @@ import (
 // back. The bench gives each tenant one place.
 var noRoom = map[string]func(b *bench) (free func()){
 	"the tenant runs its share": func(b *bench) func() {
-		release, err := b.exec.tenantInflight.acquireSync(testTenant)
+		release, err := b.shares.Acquire(testTenant)
 		if err != nil {
 			b.t.Fatal(err)
 		}
 		return sync.OnceFunc(release)
 	},
 	"the function runs max_concurrency times": func(b *bench) func() {
-		place := b.exec.versionSemaphore(domain.InvocationRequest{Tenant: testTenant, Namespace: "default", Ref: domain.Ref{Function: "job", Version: 1}}, 1)
-		place <- struct{}{}
-		return sync.OnceFunc(func() { <-place })
+		return b.holdVersion("job", 1)
 	},
 }
 
 func newAdmissionBench(t *testing.T) *bench {
 	b := newBench(t, func(cfg *config.Config) { cfg.CSInvokerPool.Retry.MaxAttempts = 3 })
-	b.exec.tenantInflight = newTenantInflight(1)
+	b.shareTenants(1)
 	b.publish("job", counting("ctr:job", 0), 1, 1000)
 	return b
 }
@@ -85,7 +83,7 @@ func TestQueuedWorkWithoutRoomGoesBackToTheQueue(t *testing.T) {
 			if _, err := b.store.GetActivation(t.Context(), testTenant, req.ActivationID); !errors.Is(err, persistence.ErrNotFound) {
 				t.Fatalf("work that did not run left a record: %v", err)
 			}
-			if n, held, stats := b.runs("ctr:job"), len(b.exec.inflight), b.exec.retryMetrics.snapshot(); n != 0 || held != 0 || stats != (RetryStats{}) {
+			if n, held, stats := b.runs("ctr:job"), b.exec.gate.Running(), b.exec.retryMetrics.snapshot(); n != 0 || held != 0 || stats != (RetryStats{}) {
 				t.Fatalf("after going back: %d runs, %d places held, counters %+v", n, held, stats)
 			}
 
@@ -142,8 +140,10 @@ func TestSubscriptionWorkWaitsForRoomHoldingNothing(t *testing.T) {
 			b := newAdmissionBench(t)
 			free := take(b)
 			defer free()
-			handle := b.exec.subscriptionHandler(domain.Subscription{Tenant: testTenant, Namespace: "default", Name: "jobs", Topic: "jobs",
-				Ref: domain.Ref{Function: "job", Alias: "prod"}})
+			handle := b.exec.subscriptionHandler(domain.Subscription{
+				Tenant: testTenant, Namespace: "default", Name: "jobs", Topic: "jobs",
+				Ref: domain.Ref{Function: "job", Alias: "prod"},
+			})
 			done := make(chan handled, 1)
 			go func() {
 				outcome, err := handle(context.Background(), message("m1", `{}`, 1))
@@ -155,7 +155,7 @@ func TestSubscriptionWorkWaitsForRoomHoldingNothing(t *testing.T) {
 				t.Fatalf("work of a subscription returned without room: %+v, %v", got.outcome, got.err)
 			default:
 			}
-			if held := len(b.exec.inflight); held != 0 {
+			if held := b.exec.gate.Running(); held != 0 {
 				t.Fatalf("work of a subscription waiting for room holds %d places of the invoker", held)
 			}
 			free()

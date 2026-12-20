@@ -48,8 +48,10 @@ func TestADeletedFunctionRunsNowhere(t *testing.T) {
 			return b.exec.handleScheduleTick(ctx, tick("tick-1", 1))
 		},
 		"a subscription": func() (messaging.Outcome, error) {
-			binding := domain.Subscription{Tenant: testTenant, Namespace: "default", Name: "orders", Topic: "orders",
-				Ref: domain.Ref{Function: "gone", Alias: "prod"}}
+			binding := domain.Subscription{
+				Tenant: testTenant, Namespace: "default", Name: "orders", Topic: "orders",
+				Ref: domain.Ref{Function: "gone", Alias: "prod"},
+			}
 			return b.exec.subscriptionHandler(binding)(ctx, message("task-1", `{}`, 1))
 		},
 	} {

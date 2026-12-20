@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/osvaldoandrade/sous/internal/app/invocation"
 	"github.com/osvaldoandrade/sous/internal/config"
 	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
@@ -35,7 +36,7 @@ func TestWhatUserCodeDoesIsAnOutcome(t *testing.T) {
 	if res := run("sum", `export default function(event) {
   const sum = Number(event.a || 0) + Number(event.b || 0)
   return { statusCode: 201, headers: {"content-type":"application/json"}, body: JSON.stringify({sum}) }
-}`, 1000, map[string]any{"a": 2, "b": 5}); res.Status != "success" || res.Result == nil || res.Result.StatusCode != 201 || !strings.Contains(res.Result.Body, `"sum":7`) {
+}`, 1000, map[string]any{"a": 2, "b": 5}); res.Status != "success" || res.Result == nil || res.Result.StatusCode != http.StatusCreated || !strings.Contains(res.Result.Body, `"sum":7`) {
 		t.Fatalf("a function that adds = %+v", res)
 	}
 	// A key outside the prefixes of the manifest.
@@ -137,7 +138,7 @@ func TestFailuresOfStorageAreErrorsNotOutcomes(t *testing.T) {
 			if codeOf(err) != tc.want || result.Status != "" {
 				t.Fatalf("Invoke = %+v, %v; want the error %s and no outcome", result, err, tc.want)
 			}
-			if len(e.inflight) != 0 {
+			if e.gate.Running() != 0 {
 				t.Fatal("the failed invocation kept its place")
 			}
 		})
@@ -147,8 +148,10 @@ func TestFailuresOfStorageAreErrorsNotOutcomes(t *testing.T) {
 // Queued work that waits for a place gives up when its consumer is stopped.
 func TestQueuedWorkWaitingForAPlaceCanBeStopped(t *testing.T) {
 	e := newTestInvoker(&testutil.FakePersistence{}, &testutil.FakeMessaging{})
-	e.inflight = make(chan struct{}, 1)
-	e.inflight <- struct{}{}
+	e.gate = invocation.NewGate(1, nil)
+	if _, err := e.gate.AdmitCaller("another"); err != nil {
+		t.Fatal(err)
+	}
 	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
 	defer cancel()
 	if _, err := e.Invoke(ctx, queued("fn")); !errors.Is(err, context.DeadlineExceeded) {
@@ -199,17 +202,6 @@ func TestRuntimeAdaptersKeepTheTenant(t *testing.T) {
 	}
 	if err := pub.Publish(t.Context(), "", "jobs", map[string]any{}); err == nil {
 		t.Fatal("a message without a tenant was published")
-	}
-
-	e := &Executor{versionSems: map[string]chan struct{}{}}
-	req := domain.InvocationRequest{Tenant: "t", Namespace: "n", Ref: domain.Ref{Function: "f", Version: 1}}
-	if e.versionSemaphore(req, 2) != e.versionSemaphore(req, 5) {
-		t.Fatal("one version got two lines")
-	}
-	other := req
-	other.Ref.Version = 2
-	if e.versionSemaphore(req, 2) == e.versionSemaphore(other, 2) {
-		t.Fatal("two versions share a line")
 	}
 }
 

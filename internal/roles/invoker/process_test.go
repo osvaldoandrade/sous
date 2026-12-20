@@ -171,7 +171,7 @@ func TestAFunctionOverItsMemoryLimitDoesNotDisturbAnotherTenant(t *testing.T) {
 		t.Fatalf("cs_invocations_total of the ended function, by runtime = %v", got)
 	}
 	// The place it held is free again, and the invoker serves on.
-	if len(b.exec.inflight) != 0 {
+	if b.exec.gate.Running() != 0 {
 		t.Fatal("the ended invocation kept its place")
 	}
 	if again, err := b.exec.Invoke(t.Context(), waitingFor("tenant-b", "steady", 20*time.Second)); err != nil || again.Status != "success" {

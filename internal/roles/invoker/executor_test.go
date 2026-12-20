@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/osvaldoandrade/sous/internal/app/invocation"
 	"github.com/osvaldoandrade/sous/internal/config"
 	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
@@ -82,6 +83,8 @@ type bench struct {
 	store  *countingStore
 	broker *testutil.FakeMessaging
 	exec   *Executor
+	// shares are the places of each tenant in the executor.
+	shares *invocation.TenantShares
 	// dead holds the dead letters the executor published, by message ID.
 	mu   sync.Mutex
 	dead map[string]domain.DLQEnvelope
@@ -113,15 +116,13 @@ func newBench(t *testing.T, change func(*config.Config)) *bench {
 		broker:             b.broker,
 		secretsProvider:    secretsmemory.New(nil),
 		logger:             observability.NewLoggerWithWriter("test", io.Discard),
-		inflight:           make(chan struct{}, cfg.CSInvokerPool.Workers.MaxInflight),
-		tenantInflight:     newTenantInflight(4),
 		samplers:           newSamplerCache(),
 		clock:              time.Now,
 		bundles:            newBundleCache(cfg.CSInvokerPool.Cache.BundlesMax, cfg.CSInvokerPool.Cache.BytesMax),
-		versionSems:        map[string]chan struct{}{},
 		retryMetrics:       &retryMetrics{},
 		defaultRetryPolicy: defaultRetryPolicyFromConfig(cfg),
 	}
+	b.shareTenants(4)
 	b.exec.runner = runtime.NewRunner(runtimeKV{store: b.store}, runtimePublisher{broker: b.broker}, 256*1024, 64*1024, 1024*1024)
 	return b
 }
@@ -288,7 +289,7 @@ func TestAFinishedActivationIsAnsweredFromItsRecord(t *testing.T) {
 func TestAnInvokerAtALimitRefusesCallersThatWait(t *testing.T) {
 	t.Run("the tenant's share", func(t *testing.T) {
 		b := newBench(t, nil)
-		b.exec.tenantInflight = newTenantInflight(1)
+		b.shareTenants(1)
 		b.publish("slow", busy(300), 4, 2000)
 		refusedWhileBusy(t, b, "slow", cserrors.CSTenantInflightLim)
 	})
@@ -308,7 +309,7 @@ func refusedWhileBusy(t *testing.T, b *bench, function string, want cserrors.Cod
 	}()
 	// The first invocation holds its place while the function runs.
 	deadline := time.Now().Add(2 * time.Second)
-	for len(b.exec.inflight) == 0 && time.Now().Before(deadline) {
+	for b.exec.gate.Running() == 0 && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)
 	}
 	started := time.Now()
@@ -324,7 +325,7 @@ func refusedWhileBusy(t *testing.T, b *bench, function string, want cserrors.Cod
 	}
 	// The refused invocation holds nothing: not in the invoker, not in the
 	// tenant's share.
-	if held := len(b.exec.inflight); held != 0 {
+	if held := b.exec.gate.Running(); held != 0 {
 		t.Fatalf("%d places are held after every invocation ended", held)
 	}
 	if _, err := b.exec.Invoke(t.Context(), waiting(function, 2*time.Second)); err != nil {
@@ -362,8 +363,7 @@ func TestCallersWaitInLineForAFunctionAtMaxConcurrency(t *testing.T) {
 	// A caller whose deadline comes while it stands in line is refused, and
 	// the function does not run for it.
 	b.publish("line", counting("ctr:line", 0), 1, 2000)
-	hold := b.exec.versionSemaphore(domain.InvocationRequest{Tenant: testTenant, Namespace: "default", Ref: domain.Ref{Function: "line", Version: 1}}, 1)
-	hold <- struct{}{}
+	b.holdVersion("line", 1)
 	started := time.Now()
 	_, err := b.exec.Invoke(t.Context(), waiting("line", 80*time.Millisecond))
 	if codeOf(err) != cserrors.CSConcurrencyLimit {
@@ -442,30 +442,30 @@ func TestABundleIsReadOnceAndMustMatchItsDigest(t *testing.T) {
 
 func TestBundleCacheKeepsWithinItsBounds(t *testing.T) {
 	cache := newBundleCache(2, 10)
-	cache.put("a", []byte("aaaa"))
-	cache.put("b", []byte("bbbb"))
-	if _, ok := cache.get("a"); !ok {
+	cache.Put("a", []byte("aaaa"))
+	cache.Put("b", []byte("bbbb"))
+	if _, ok := cache.Get("a"); !ok {
 		t.Fatal("a is gone")
 	}
 	// The third does not fit the count: b, the least recently used, goes.
-	cache.put("c", []byte("cc"))
-	if _, ok := cache.get("b"); ok {
+	cache.Put("c", []byte("cc"))
+	if _, ok := cache.Get("b"); ok {
 		t.Fatal("b stayed although a was used after it")
 	}
 	// Six more bytes do not fit the size next to a (4) and c (2): a goes.
-	cache.put("d", []byte("dddddd"))
-	if _, okA := cache.get("a"); okA || cache.bytes > 10 || len(cache.entries) > 2 {
+	cache.Put("d", []byte("dddddd"))
+	if _, okA := cache.Get("a"); okA || cache.bytes > 10 || len(cache.entries) > 2 {
 		t.Fatalf("the cache holds %d bytes in %d entries, a present: %v", cache.bytes, len(cache.entries), okA)
 	}
 	// One larger than the whole cache is not kept, and neither is anything
 	// when the cache is switched off.
-	cache.put("big", make([]byte, 11))
-	if _, ok := cache.get("big"); ok {
+	cache.Put("big", make([]byte, 11))
+	if _, ok := cache.Get("big"); ok {
 		t.Fatal("a bundle larger than the cache was kept")
 	}
 	off := newBundleCache(0, 0)
-	off.put("a", []byte("a"))
-	if _, ok := off.get("a"); ok {
+	off.Put("a", []byte("a"))
+	if _, ok := off.Get("a"); ok {
 		t.Fatal("a cache of size zero kept a bundle")
 	}
 }
@@ -485,7 +485,7 @@ func TestInvocationsMissingWhatNamesThemAreRefused(t *testing.T) {
 			t.Errorf("without %s: %v", name, err)
 		}
 	}
-	if len(b.exec.inflight) != 0 {
+	if b.exec.gate.Running() != 0 {
 		t.Fatal("a refused invocation kept its place")
 	}
 }
@@ -520,12 +520,12 @@ func TestTheSameInvocationTwiceAtOnceRunsOnce(t *testing.T) {
 	if n, records := b.runs("ctr:slow"), b.store.records.Load(); n != 1 || records != 1 {
 		t.Fatalf("the function ran %d times and left %d records for one invocation", n, records)
 	}
-	if len(b.exec.flights) != 0 {
+	if b.exec.flights.Running() != 0 {
 		t.Fatal("a finished invocation is still listed as running")
 	}
 	// A refusal is shared the same way, and does not linger either.
 	other := waiting("missing", time.Second)
-	if _, err := b.exec.Invoke(t.Context(), other); err == nil || len(b.exec.flights) != 0 {
+	if _, err := b.exec.Invoke(t.Context(), other); err == nil || b.exec.flights.Running() != 0 {
 		t.Fatalf("an invocation of a function that does not exist: %v", err)
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/osvaldoandrade/sous/internal/app/invocation"
 	"github.com/osvaldoandrade/sous/internal/bundle"
 	"github.com/osvaldoandrade/sous/internal/config"
 	"github.com/osvaldoandrade/sous/internal/domain"
@@ -66,8 +67,7 @@ func newTestInvoker(store *testutil.FakePersistence, broker *testutil.FakeMessag
 		store:           store,
 		broker:          broker,
 		secretsProvider: secretsmemory.New(nil),
-		inflight:        make(chan struct{}, 8),
-		versionSems:     map[string]chan struct{}{},
+		gate:            invocation.NewGate(8, nil),
 		clock:           time.Now,
 		bundles:         newBundleCache(0, 0),
 		retryMetrics:    &retryMetrics{},

@@ -11,13 +11,13 @@ import (
 func TestTenantInflightSyncAllowsThenRejects(t *testing.T) {
 	ti := newTenantInflight(1)
 
-	release1, err := ti.acquireSync("t1")
+	release1, err := ti.Acquire("t1")
 	if err != nil {
 		t.Fatalf("first acquire failed: %v", err)
 	}
 
 	// Second sync acquire while the first holds the slot must reject.
-	_, err = ti.acquireSync("t1")
+	_, err = ti.Acquire("t1")
 	if err == nil {
 		t.Fatal("expected second sync acquire to be rejected")
 	}
@@ -25,12 +25,12 @@ func TestTenantInflightSyncAllowsThenRejects(t *testing.T) {
 	if !errors.As(err, &csErr) || csErr.Code != cserrors.CSTenantInflightLim {
 		t.Fatalf("expected CS_TENANT_INFLIGHT_LIMIT, got %v", err)
 	}
-	if got := ti.rejectCount(); got != 1 {
+	if got := ti.Rejected(); got != 1 {
 		t.Fatalf("rejectCount=%d want=1", got)
 	}
 
 	// A different tenant has its own bucket.
-	release2, err := ti.acquireSync("t2")
+	release2, err := ti.Acquire("t2")
 	if err != nil {
 		t.Fatalf("second tenant acquire failed: %v", err)
 	}
@@ -38,7 +38,7 @@ func TestTenantInflightSyncAllowsThenRejects(t *testing.T) {
 
 	// Releasing the first should re-open the slot.
 	release1()
-	release3, err := ti.acquireSync("t1")
+	release3, err := ti.Acquire("t1")
 	if err != nil {
 		t.Fatalf("acquire after release failed: %v", err)
 	}
@@ -49,32 +49,32 @@ func TestTenantInflightSyncAllowsThenRejects(t *testing.T) {
 // refusal of a caller.
 func TestTenantInflightTryAcquireDoesNotWait(t *testing.T) {
 	ti := newTenantInflight(1)
-	release, ok := ti.tryAcquire("t1")
+	release, ok := ti.TryAcquire("t1")
 	if !ok {
 		t.Fatal("the first try found no slot")
 	}
-	if _, ok := ti.tryAcquire("t1"); ok {
+	if _, ok := ti.TryAcquire("t1"); ok {
 		t.Fatal("a second try took a slot of a full tenant")
 	}
-	other, ok := ti.tryAcquire("t2")
+	other, ok := ti.TryAcquire("t2")
 	if !ok {
 		t.Fatal("another tenant found no slot")
 	}
 	other()
 	release()
-	again, ok := ti.tryAcquire("t1")
+	again, ok := ti.TryAcquire("t1")
 	if !ok {
 		t.Fatal("no slot after the release")
 	}
 	again()
-	if got := ti.rejectCount(); got != 0 {
+	if got := ti.Rejected(); got != 0 {
 		t.Fatalf("rejectCount=%d, want 0: queued work is not refused", got)
 	}
 }
 
 func TestTenantInflightDefaultCapacity(t *testing.T) {
 	ti := newTenantInflight(0)
-	if ti.capacity != limits.DefaultTenantMaxInflight {
-		t.Fatalf("capacity=%d want default %d", ti.capacity, limits.DefaultTenantMaxInflight)
+	if ti.Capacity() != limits.DefaultTenantMaxInflight {
+		t.Fatalf("capacity=%d want default %d", ti.Capacity(), limits.DefaultTenantMaxInflight)
 	}
 }

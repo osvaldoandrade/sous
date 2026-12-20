@@ -7,31 +7,10 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/osvaldoandrade/sous/internal/app/invocation"
 	"github.com/osvaldoandrade/sous/internal/domain"
 	"github.com/osvaldoandrade/sous/internal/plugins/messaging"
-	"github.com/osvaldoandrade/sous/internal/plugins/persistence"
 )
-
-// Work from the installation's queues that finds no room goes back to its
-// queue: for a second at first, twice as long with every delivery of the
-// message, up to maxRoomWaitMS, give or take roomWaitJitterPct percent, so
-// that work that went back together does not come back together. codeQ
-// counts every return as a delivery of the message; the waits grow so that a
-// message waiting for room does not use up the deliveries it is allowed.
-const (
-	roomWaitBaseMS    = 1000
-	maxRoomWaitMS     = 300_000
-	roomWaitJitterPct = 20
-)
-
-// Work from a subscription waits for room in its consumer, and looks again
-// after these waits.
-const (
-	minRoomPoll = 50 * time.Millisecond
-	maxRoomPoll = time.Second
-)
-
-func itoa(n int) string { return strconv.Itoa(n) }
 
 // handleQueued runs an invocation that came from the queue: one that nobody
 // waits for.
@@ -55,11 +34,10 @@ func (e *Executor) handleQueued(ctx context.Context, d messaging.Delivery, req d
 // counts only the attempts that did.
 func (e *Executor) runOrRequeue(ctx context.Context, delivery int, req domain.InvocationRequest) (messaging.Outcome, error) {
 	outcome, err := e.runWithRetries(ctx, req)
-	if !errors.Is(err, errNoRoom) {
+	if !errors.Is(err, invocation.ErrNoRoom) {
 		return outcome, err
 	}
-	wait := computeBackoff(domain.RetryPolicy{BaseMs: roomWaitBaseMS, MaxMs: maxRoomWaitMS, JitterPct: roomWaitJitterPct}, delivery, defaultRand{})
-	return messaging.Outcome{RetryAfter: wait}, nil
+	return messaging.Outcome{RetryAfter: invocation.RoomWait(delivery, defaultRand{})}, nil
 }
 
 // runWhenRoom is runWithRetries for work whose consumer serves it alone, as
@@ -68,10 +46,10 @@ func (e *Executor) runOrRequeue(ctx context.Context, delivery int, req domain.In
 // is room. Going back to the queue instead would use up the deliveries codeQ
 // allows a message on the tenant's queue.
 func (e *Executor) runWhenRoom(ctx context.Context, req domain.InvocationRequest) (messaging.Outcome, error) {
-	wait := minRoomPoll
+	wait := invocation.RoomPollMin
 	for {
 		outcome, err := e.runWithRetries(ctx, req)
-		if !errors.Is(err, errNoRoom) {
+		if !errors.Is(err, invocation.ErrNoRoom) {
 			return outcome, err
 		}
 		timer := time.NewTimer(wait)
@@ -81,7 +59,7 @@ func (e *Executor) runWhenRoom(ctx context.Context, req domain.InvocationRequest
 			return messaging.Outcome{}, ctx.Err()
 		case <-timer.C:
 		}
-		wait = min(2*wait, maxRoomPoll)
+		wait = min(2*wait, invocation.RoomPollMax)
 	}
 }
 
@@ -95,22 +73,22 @@ func (e *Executor) runWhenRoom(ctx context.Context, req domain.InvocationRequest
 // process that held it died, continues where the attempts stopped. An attempt
 // that fails and may be repeated returns the message to the queue for the
 // wait the policy sets; the queue, not this process, holds it meanwhile. An
-// attempt that finds no room does not run, and fails with errNoRoom: the
-// caller decides how the work waits for room.
+// attempt that finds no room does not run, and fails with
+// invocation.ErrNoRoom: the caller decides how the work waits for room.
 //
 // The last failure is the answer of the message, and a copy goes to the
 // dead-letter topic.
 func (e *Executor) runWithRetries(ctx context.Context, req domain.InvocationRequest) (messaging.Outcome, error) {
-	policy := triggerRetryPolicy(req, e.defaultRetryPolicy)
+	policy := e.retryRules().PolicyOf(req)
 	if policy.MaxAttempts > 1 {
 		// The attempts are counted by their records, so each one is kept.
 		req.Trigger.Sampling = nil
 	}
 	var history []domain.DLQAttemptRecord
 	for attempt := 1; ; attempt++ {
-		current := attemptOf(req, attempt)
+		current := invocation.Attempt(req, attempt, namedID)
 		result, ran, err := e.execute(ctx, current)
-		if errors.Is(err, persistence.ErrNotFound) {
+		if errors.Is(err, domain.ErrNotFound) {
 			// The function, its alias or its version is gone, for this
 			// delivery and every later one.
 			return messaging.Outcome{Failed: true, Reason: err.Error()}, nil
@@ -121,54 +99,37 @@ func (e *Executor) runWithRetries(ctx context.Context, req domain.InvocationRequ
 		if ran && attempt > 1 {
 			e.linkAttempt(ctx, req, current)
 		}
-		if isSuccessResult(result) {
+		if invocation.Succeeded(result) {
 			if ran && attempt > 1 && e.retryMetrics != nil {
 				e.retryMetrics.incRetrySuccess()
 			}
 			return messaging.Outcome{Result: result}, nil
 		}
-		code, message := extractTerminalError(result)
+		code, message := invocation.Failure(result)
 		history = append(history, domain.DLQAttemptRecord{Attempt: attempt, ActivationID: current.ActivationID, DurationMS: result.DurationMS, ErrorCode: code, ErrorMessage: message})
-		if !repeats(policy, current.Trigger.Type, result, attempt) {
+		if !invocation.Repeats(policy, current.Trigger.Type, result, attempt) {
 			e.deadLetter(ctx, req, policy, history)
 			return messaging.Outcome{Failed: true, Reason: cmp.Or(message, code, "the function failed"), Result: result}, nil
 		}
 		if ran {
-			if e.retryMetrics != nil {
-				e.retryMetrics.incRetry()
-			}
-			if e.logger != nil {
-				e.logger.Warn(ctx, "retry scheduled tenant="+req.Tenant+
-					" activation_id="+current.ActivationID+
-					" attempt="+itoa(attempt)+"/"+itoa(policy.MaxAttempts)+
-					" code="+code)
-			}
-			return messaging.Outcome{RetryAfter: computeBackoff(policy, attempt, defaultRand{})}, nil
+			e.retryLater(ctx, req, current, policy, attempt, code)
+			return messaging.Outcome{RetryAfter: invocation.Backoff(policy, attempt, defaultRand{})}, nil
 		}
 		// The attempt belongs to an earlier delivery. The next one is due.
 	}
 }
 
-// repeats reports whether the policy runs the work again after this failure.
-// A policy may name the failure by the error type the runtime reported, such
-// as "Exception", or by the code of its status, such as CS_RUNTIME_TIMEOUT.
-func repeats(policy domain.RetryPolicy, trigger string, result domain.InvocationResult, attempt int) bool {
-	names := []string{}
-	if result.Error != nil && result.Error.Type != "" {
-		names = append(names, result.Error.Type)
+// retryLater counts and logs an attempt that failed and will be repeated.
+func (e *Executor) retryLater(ctx context.Context, req, current domain.InvocationRequest, policy domain.RetryPolicy, attempt int, code string) {
+	if e.retryMetrics != nil {
+		e.retryMetrics.incRetry()
 	}
-	switch result.Status {
-	case "timeout":
-		names = append(names, "CS_RUNTIME_TIMEOUT")
-	case "error":
-		names = append(names, "CS_RUNTIME_EXCEPTION")
+	if e.logger != nil {
+		e.logger.Warn(ctx, "retry scheduled tenant="+req.Tenant+
+			" activation_id="+current.ActivationID+
+			" attempt="+strconv.Itoa(attempt)+"/"+strconv.Itoa(policy.MaxAttempts)+
+			" code="+code)
 	}
-	for _, name := range names {
-		if policy.ShouldRetry(trigger, name, attempt) {
-			return true
-		}
-	}
-	return false
 }
 
 // linkAttempt lists a later attempt under the first one, where
@@ -206,4 +167,13 @@ func (e *Executor) deadLetter(ctx context.Context, req domain.InvocationRequest,
 	if err := e.broker.PublishDLQInvoke(ctx, req.Tenant, policy.DLQTopic, "dlq_"+req.RequestID, envelope); err != nil && e.logger != nil {
 		e.logger.Error(ctx, "dead-letter publish failed tenant="+req.Tenant+" err="+err.Error())
 	}
+}
+
+// startedAt reads, from the record of an activation, when its run began.
+func (e *Executor) startedAt(ctx context.Context, tenant, activationID string) int64 {
+	rec, err := e.store.GetActivation(ctx, tenant, activationID)
+	if err != nil {
+		return 0
+	}
+	return rec.StartMS
 }

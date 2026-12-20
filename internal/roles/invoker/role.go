@@ -17,7 +17,7 @@ func (e *Executor) Run(ctx context.Context) error {
 	defer e.Close()
 	mux := http.NewServeMux()
 	mux.Handle("/metrics", e.metrics.Handler())
-	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte("ok")) })
+	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok")) })
 	mux.HandleFunc("/readyz", func(w http.ResponseWriter, r *http.Request) {
 		err := e.store.Ping(r.Context())
 		if err == nil {

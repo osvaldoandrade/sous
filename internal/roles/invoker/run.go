@@ -1,0 +1,130 @@
+package invoker
+
+import (
+	"archive/tar"
+	"bytes"
+	"cmp"
+	"context"
+	"fmt"
+	"io"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/osvaldoandrade/sous/internal/domain"
+	cserrors "github.com/osvaldoandrade/sous/internal/errors"
+	"github.com/osvaldoandrade/sous/internal/runtime"
+	"github.com/osvaldoandrade/sous/internal/runtime/egress"
+
+	// The cs-python and cs-wasm adapter packages register placeholder
+	// runners at init() so the runtime names are known. New replaces both
+	// with runners wired to the real store, publisher and configured limits.
+	"github.com/osvaldoandrade/sous/internal/runtime/python"
+	"github.com/osvaldoandrade/sous/internal/runtime/wasm"
+	"github.com/osvaldoandrade/sous/internal/worker"
+)
+
+// maxTimeoutMS is the longest a function may run. A version always has a
+// timeout of its own; this is the deadline of an invocation whose version
+// has none on record.
+const maxTimeoutMS = 900_000
+
+// run executes the function: in a process of its own, or inside the invoker
+// when the installation is set up so. An error means the function did not
+// run.
+func (e *Executor) run(ctx context.Context, bundleBytes []byte, req domain.InvocationRequest, meta domain.Version, env map[string]string, policy *egress.Policy) (runtime.ExecutionOutput, error) {
+	version := meta.Config
+	if e.workers != nil {
+		deadline := time.UnixMilli(req.DeadlineMS)
+		if req.DeadlineMS <= 0 {
+			deadline = e.clock().Add(time.Duration(cmp.Or(version.TimeoutMS, maxTimeoutMS)) * time.Millisecond)
+		}
+		out, err := e.workers.Execute(ctx, worker.Job{
+			// A process runs one version of one function of one tenant,
+			// and nothing else as long as it lives.
+			Function: strings.Join([]string{req.Tenant, req.Namespace, req.Ref.Function, strconv.FormatInt(req.Ref.Version, 10), meta.SHA256}, "\x00"),
+			Bundle:   bundleBytes, Request: req, Env: env, Egress: policy,
+			MemoryMB: version.MemoryMB, Deadline: deadline,
+		})
+		if err != nil {
+			return out, cserrors.Wrap(cserrors.CSInvokerUnavailable, "the invoker could not give the invocation to a process", err)
+		}
+		return out, nil
+	}
+	ctx = runtime.WithEnv(ctx, env)
+	ctx = runtime.WithEgressMatcher(ctx, compileEgress(policy))
+	ctx = runtime.WithLimits(ctx, runtime.Limits{MemoryMB: version.MemoryMB})
+	return e.safeExecute(ctx, bundleBytes, req), nil
+}
+
+// safeExecute runs the function and turns a panic of the runtime into a
+// failed invocation: one function must not take down the invoker and every
+// tenant's work with it.
+func (e *Executor) safeExecute(ctx context.Context, bundleBytes []byte, req domain.InvocationRequest) (out runtime.ExecutionOutput) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			if e.logger != nil {
+				e.logger.Warn(ctx, fmt.Sprintf("runtime panic activation=%s tenant=%s: %v", req.ActivationID, req.Tenant, rec))
+			}
+			out = runtime.ExecutionOutput{
+				Status:       "error",
+				Error:        &domain.InvocationError{Type: "RuntimePanic", Message: "the runtime failed while executing the function"},
+				ResolvedCode: cserrors.CSRuntimeException,
+			}
+		}
+	}()
+	return e.runner.Execute(ctx, bundleBytes, req)
+}
+
+// runtimeOfBundle reads the runtime a bundle is for from its manifest, and
+// answers "unknown" for a bundle without one that can be read.
+func runtimeOfBundle(raw []byte) string {
+	reader := tar.NewReader(bytes.NewReader(raw))
+	for {
+		header, err := reader.Next()
+		if err != nil {
+			return "unknown"
+		}
+		if header.Name != "manifest.json" {
+			continue
+		}
+		content, err := io.ReadAll(io.LimitReader(reader, 1<<20))
+		if err != nil {
+			return "unknown"
+		}
+		manifest, err := domain.ParseManifest(content)
+		if err != nil {
+			return "unknown"
+		}
+		return domain.NormalizeRuntime(manifest.Runtime)
+	}
+}
+
+// redactSecrets removes the values of the function's secrets from its log
+// and from its error. A function sees its secrets in the clear and may print
+// them, by mistake or in a stack trace; whoever may read the activation is
+// not for that reason entitled to them. The result of the function is its
+// answer to its caller and is left alone. The runtime that knows the
+// secrets has taken them out already, before it cut anything to its limits;
+// this is the same again on the outcome as the invoker received it.
+func redactSecrets(out *runtime.ExecutionOutput, secrets map[string]string) {
+	if len(secrets) == 0 {
+		return
+	}
+	for i, line := range out.Logs {
+		out.Logs[i] = runtime.Redact(line, secrets)
+	}
+	if out.Error != nil {
+		redacted := *out.Error
+		redacted.Message = runtime.Redact(redacted.Message, secrets)
+		redacted.Stack = runtime.Redact(redacted.Stack, secrets)
+		out.Error = &redacted
+	}
+}
+
+// registerRuntimeAdapters replaces the placeholder cs-wasm and cs-python
+// runners with ones wired to the invoker's providers and limits.
+func registerRuntimeAdapters(kv runtime.KVProvider, codeq runtime.CodeQProvider, maxResultBytes, maxErrorBytes, maxLogBytes int) {
+	runtime.DefaultRegistry.Register(wasm.NewRunner(kv, codeq, maxResultBytes, maxErrorBytes, maxLogBytes))
+	runtime.DefaultRegistry.Register(python.NewRunner(kv, codeq, maxResultBytes, maxErrorBytes, maxLogBytes))
+}
