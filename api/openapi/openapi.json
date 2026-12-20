@@ -1987,15 +1987,23 @@
           "Cadence"
         ],
         "summary": "List the Cadence worker bindings of a namespace",
-        "description": "Requires the action cs:cadence:worker:read. The bindings come by name.",
+        "description": "Requires the action cs:cadence:worker:read. The bindings come by name, a page at a time; next_cursor names the next page and is empty after the last.",
         "security": [
           {
             "bearerAuth": []
           }
         ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Limit"
+          },
+          {
+            "$ref": "#/components/parameters/Cursor"
+          }
+        ],
         "responses": {
           "200": {
-            "description": "The bindings, possibly none.",
+            "description": "A page of the bindings, possibly empty.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2003,6 +2011,9 @@
                 }
               }
             }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -3975,6 +3986,7 @@
           "CS_CADENCE_POLL_FAILED",
           "CS_CADENCE_RESPOND_FAILED",
           "CS_CADENCE_HEARTBEAT_FAILED",
+          "CS_CADENCE_CANCELED",
           "CS_SCHEDULER_STATE_WRITE_FAILED",
           "CS_RUNTIME_UNSUPPORTED",
           "CS_VALIDATION_UNSUPPORTED_CODEC",
@@ -5486,15 +5498,21 @@
       },
       "WorkerBindingList": {
         "type": "object",
+        "description": "A page of worker bindings. api.List[api.WorkerBinding].",
         "required": [
-          "workers"
+          "items",
+          "next_cursor"
         ],
         "properties": {
-          "workers": {
+          "items": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/WorkerBinding"
             }
+          },
+          "next_cursor": {
+            "type": "string",
+            "description": "The cursor of the next page; empty after the last."
           }
         }
       },

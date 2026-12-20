@@ -147,7 +147,8 @@ The runtimes report further types for failures of their own, such as `Validation
 |------|------|-------------|----------|
 | `CS_CADENCE_POLL_FAILED` | 500 | Defined, but nothing returns it. A failed long-poll is logged (`cadence poll failed`) and repeated after 200 ms. | Inspect the Cadence address and the poller's log. |
 | `CS_CADENCE_RESPOND_FAILED` | 500 | Responding the task back to Cadence failed. The poller logs it and does not repeat the call. | Cadence times the activity out and retries it by its own policy; persistent failures indicate Cadence-side trouble. |
-| `CS_CADENCE_HEARTBEAT_FAILED` | 500 | Cadence refused a heartbeat the poller relayed. No runtime publishes heartbeats today (see [Cadence activities](Event-Sources-Cadence-Activities#heartbeats)), so it does not occur. | None. |
+| `CS_CADENCE_HEARTBEAT_FAILED` | 500 | `cs.cadence.heartbeat` could not record the heartbeat: Cadence refused it or could not be reached, the invoker has no Cadence frontend (`cs_cadence_poller.cadence.addr`), or the invocation is not a Cadence activity with a task token. The function sees it as a thrown error. | Check the Cadence address of the invoker processes; a function may catch the error and go on. |
+| `CS_CADENCE_CANCELED` | 500 | A heartbeat found that the workflow requested the cancellation of the activity (error type `ActivityCanceled`). A function that does not catch it ends, and the poller answers the activity as canceled. | Catch it to clean up before the function ends. |
 | `CS_RETRY_EXHAUSTED` | 502 | Defined, but nothing returns it. Work that used up its attempts is answered on codeQ as failed, with the result of its last attempt, and a copy goes to the dead-letter topic; the envelope there carries the error of the last attempt in `last_error_code`. | See [Retries and dead letters](Managing-Functions-Retries). |
 
 ## Internal (HTTP 5xx / 413)

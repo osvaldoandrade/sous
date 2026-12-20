@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/osvaldoandrade/sous/internal/app/audit"
+	"github.com/osvaldoandrade/sous/internal/app/paging"
 	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 )
@@ -168,11 +169,22 @@ func TestGetAndListWorkers(t *testing.T) {
 	if _, err := svc.GetWorker(t.Context(), "acme", "default", "Bad Name"); !errors.As(err, &csErr) || csErr.Code != cserrors.CSValidationName {
 		t.Fatalf("a name no binding can have = %v", err)
 	}
-	list, err := svc.ListWorkers(t.Context(), "acme", "default")
-	if err != nil || len(list) != 2 || list[0].Name != "a-one" || list[1].Name != "b-two" {
-		t.Fatalf("ListWorkers = %+v, %v", list, err)
+	all, _ := paging.Parse("", "")
+	list, next, err := svc.ListWorkers(t.Context(), "acme", "default", all)
+	if err != nil || len(list) != 2 || list[0].Name != "a-one" || list[1].Name != "b-two" || next != "" {
+		t.Fatalf("ListWorkers = %+v, %q, %v", list, next, err)
 	}
-	empty, err := New(&store{bindings: map[string]domain.WorkerBinding{}}, nil, Options{}).ListWorkers(t.Context(), "acme", "default")
+	one, _ := paging.Parse("1", "")
+	first, next, err := svc.ListWorkers(t.Context(), "acme", "default", one)
+	if err != nil || len(first) != 1 || first[0].Name != "a-one" || next == "" {
+		t.Fatalf("the first page of one = %+v, %q, %v", first, next, err)
+	}
+	after, _ := paging.Parse("1", next)
+	second, next, err := svc.ListWorkers(t.Context(), "acme", "default", after)
+	if err != nil || len(second) != 1 || second[0].Name != "b-two" || next != "" {
+		t.Fatalf("the second page of one = %+v, %q, %v", second, next, err)
+	}
+	empty, _, err := New(&store{bindings: map[string]domain.WorkerBinding{}}, nil, Options{}).ListWorkers(t.Context(), "acme", "default", all)
 	if err != nil || empty == nil || len(empty) != 0 {
 		t.Fatalf("no bindings = %#v, %v; want an empty list", empty, err)
 	}

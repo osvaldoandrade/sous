@@ -112,12 +112,22 @@ func TestTheWorkerBindingRoutes(t *testing.T) {
 	api.want(http.StatusCreated, http.MethodPost, "", `{"name":"acts","domain":"payments","tasklist":"acts","worker_id":"w1","activity_map":{"Charge":{"function":"charge"}}}`, nil)
 
 	var list struct {
-		Workers []domain.WorkerBinding `json:"workers"`
+		Items      []domain.WorkerBinding `json:"items"`
+		NextCursor string                 `json:"next_cursor"`
 	}
 	api.want(http.StatusOK, http.MethodGet, "", "", &list)
-	if len(list.Workers) != 2 || list.Workers[0].Name != "acts" || list.Workers[0].Kind != "activity" || list.Workers[1].Name != "flows" {
-		t.Fatalf("listed %+v", list.Workers)
+	if len(list.Items) != 2 || list.Items[0].Name != "acts" || list.Items[0].Kind != "activity" || list.Items[1].Name != "flows" || list.NextCursor != "" {
+		t.Fatalf("listed %+v", list)
 	}
+	api.want(http.StatusOK, http.MethodGet, "?limit=1", "", &list)
+	if len(list.Items) != 1 || list.Items[0].Name != "acts" || list.NextCursor == "" {
+		t.Fatalf("the first page of one = %+v", list)
+	}
+	api.want(http.StatusOK, http.MethodGet, "?limit=1&cursor="+list.NextCursor, "", &list)
+	if len(list.Items) != 1 || list.Items[0].Name != "flows" || list.NextCursor != "" {
+		t.Fatalf("the second page of one = %+v", list)
+	}
+	api.want(http.StatusBadRequest, http.MethodGet, "?limit=0", "", nil)
 
 	var read domain.WorkerBinding
 	api.want(http.StatusOK, http.MethodGet, "/flows", "", &read)

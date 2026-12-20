@@ -7,6 +7,7 @@ import (
 
 	"github.com/osvaldoandrade/sous/api"
 	"github.com/osvaldoandrade/sous/internal/app/cadence"
+	"github.com/osvaldoandrade/sous/internal/app/paging"
 	cadencewire "github.com/osvaldoandrade/sous/internal/cadence"
 	"github.com/osvaldoandrade/sous/internal/httpx"
 )
@@ -73,12 +74,18 @@ func (s *server) listWorkerBindings(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	out, err := s.workerService().ListWorkers(r.Context(), tenant, namespace)
+	query := r.URL.Query()
+	page, err := paging.Parse(query.Get("limit"), query.Get("cursor"))
 	if err != nil {
 		httpx.WriteHTTP(w, err, requestID(r))
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, api.WorkerBindingList{Workers: mapSlice(out, workerBindingOf)})
+	out, next, err := s.workerService().ListWorkers(r.Context(), tenant, namespace, page)
+	if err != nil {
+		httpx.WriteHTTP(w, err, requestID(r))
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, api.List[api.WorkerBinding]{Items: mapSlice(out, workerBindingOf), NextCursor: next})
 }
 
 func (s *server) deleteWorkerBinding(w http.ResponseWriter, r *http.Request) {

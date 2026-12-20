@@ -106,7 +106,7 @@ var operations = map[string]operation{
 	"getSchedule":         {answers: answer[api.Schedule]("200"), errors: readErrors},
 	"deleteSchedule":      {answers: noContent(), errors: readErrors},
 	"createWorkerBinding": {request: typeOf[api.CreateWorkerBindingRequest](), answers: answer[api.WorkerBinding]("201"), errors: createErrors},
-	"listWorkerBindings":  {answers: answer[api.WorkerBindingList]("200"), errors: []int{401, 403, 500, 503}},
+	"listWorkerBindings":  {answers: answer[api.List[api.WorkerBinding]]("200"), errors: writeErrors},
 	"getWorkerBinding":    {answers: answer[api.WorkerBinding]("200"), errors: readErrors},
 	"updateWorkerBinding": {request: typeOf[api.CreateWorkerBindingRequest](), answers: answer[api.WorkerBinding]("200"), errors: readErrors},
 	"deleteWorkerBinding": {answers: answer[api.Status]("200"), errors: readErrors},

@@ -6,9 +6,11 @@ package cadence
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/osvaldoandrade/sous/internal/app/audit"
+	"github.com/osvaldoandrade/sous/internal/app/paging"
 	"github.com/osvaldoandrade/sous/internal/domain"
 )
 
@@ -75,16 +77,20 @@ func (s *Service) GetWorker(ctx context.Context, tenant, namespace, name string)
 	return s.store.GetWorkerBinding(ctx, tenant, namespace, name)
 }
 
-// ListWorkers lists the worker bindings of a namespace, by name.
-func (s *Service) ListWorkers(ctx context.Context, tenant, namespace string) ([]domain.WorkerBinding, error) {
+// ListWorkers returns the page of the worker bindings of a namespace that
+// page asks for, by name, and the cursor of the next page ("" after the
+// last).
+func (s *Service) ListWorkers(ctx context.Context, tenant, namespace string, page paging.Request) ([]domain.WorkerBinding, string, error) {
 	bindings, err := s.store.ListWorkerBindings(ctx, tenant, namespace)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	if bindings == nil {
-		bindings = []domain.WorkerBinding{}
+	slices.SortFunc(bindings, func(a, b domain.WorkerBinding) int { return strings.Compare(a.Name, b.Name) })
+	items, next := paging.Slice(bindings, func(b domain.WorkerBinding) string { return b.Name }, page)
+	if items == nil {
+		items = []domain.WorkerBinding{}
 	}
-	return bindings, nil
+	return items, next, nil
 }
 
 // DeleteWorker deletes the worker binding.

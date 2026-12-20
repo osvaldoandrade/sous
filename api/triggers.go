@@ -63,7 +63,8 @@ type CreateWorkerBindingRequest struct {
 
 // WorkerBinding ties a Cadence domain and task list to functions. It is the
 // answer of POST .../cadence/workers and of GET and PUT
-// .../cadence/workers/{name}.
+// .../cadence/workers/{name}; GET .../cadence/workers answers a
+// List[WorkerBinding].
 type WorkerBinding struct {
 	Tenant      string                 `json:"tenant"`
 	Namespace   string                 `json:"namespace"`
@@ -80,12 +81,6 @@ type WorkerBinding struct {
 	OutputCodec string `json:"output_codec,omitempty"`
 	// Kind is activity or workflow; activity when empty.
 	Kind string `json:"kind,omitempty"`
-}
-
-// WorkerBindingList is the answer of GET .../cadence/workers: the bindings of
-// a namespace, by name.
-type WorkerBindingList struct {
-	Workers []WorkerBinding `json:"workers"`
 }
 
 // WorkerPollers are the pollers of a worker binding.

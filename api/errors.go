@@ -98,6 +98,9 @@ const (
 	CodeCadenceRespondFailed ErrorCode = "CS_CADENCE_RESPOND_FAILED"
 	// CodeCadenceHeartbeatFailed: a heartbeat to Cadence failed. 500.
 	CodeCadenceHeartbeatFailed ErrorCode = "CS_CADENCE_HEARTBEAT_FAILED"
+	// CodeCadenceCanceled: a heartbeat of an activity found that the
+	// workflow asked to cancel it. 500.
+	CodeCadenceCanceled ErrorCode = "CS_CADENCE_CANCELED"
 	// CodeSchedulerStateWriteFailed: the state of a schedule could not be
 	// written. 500.
 	CodeSchedulerStateWriteFailed ErrorCode = "CS_SCHEDULER_STATE_WRITE_FAILED"

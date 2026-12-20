@@ -1276,8 +1276,13 @@ GET /v1/tenants/{tenant}/namespaces/{namespace}/cadence/workers
 
 Required action: `cs:cadence:worker:read`.
 
-Response `200`: `{"workers": [WorkerBinding, ...]}`, by name; an empty list
-when the namespace has none.
+Query parameters: `limit` (1 to 500, 100 by default) and `cursor` (the
+`next_cursor` of the page before). Any other limit, or a cursor the list did
+not give, returns `400 CS_VALIDATION_FAILED`.
+
+Response `200`: `{"items": [WorkerBinding, ...], "next_cursor": "..."}`, by
+name; `next_cursor` is empty after the last page, and `items` is empty when
+the namespace has no binding.
 
 #### 1.10.3 Read worker binding
 
