@@ -827,7 +827,7 @@ Cron form:
 }
 ```
 
-Validation (enforced by `validateScheduleRequest`):
+Validation (enforced by `schedules.Validate`):
 
 - `name` follows the rule of function names, `[a-z][a-z0-9_-]{2,63}`
   (spaces around it are dropped); any other name returns

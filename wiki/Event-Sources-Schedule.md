@@ -2,7 +2,7 @@
 
 A schedule turns wall-clock time into invocations. It is one of the four first-class event sources of Sous, alongside HTTP, Cadence, and codeQ subscriptions. Sous has no scheduler process of its own: the ticks of a schedule are produced by codeQ's cron, and the invoker (the `invoker` role of `cs-server`) takes each tick from the queue and runs the function for it. The control plane (the `control` role) stores the schedule and keeps the rule on codeQ in line with the record.
 
-A schedule is either an interval ("every 30 seconds") or a cron expression with a timezone. Intervals match the reconciliation loops of agent automation: reconcilers, drift detectors, and steady-state probes want "every 30 seconds, forever" and do not want timezone-aware skips, DST shifts, or month-boundary surprises. Cron schedules, added in epic E4.01, cover the cases that need calendar alignment, such as nightly reports. The validator that gates the two kinds is `validateScheduleRequest` in `internal/roles/control/main.go`.
+A schedule is either an interval ("every 30 seconds") or a cron expression with a timezone. Intervals match the reconciliation loops of agent automation: reconcilers, drift detectors, and steady-state probes want "every 30 seconds, forever" and do not want timezone-aware skips, DST shifts, or month-boundary surprises. Cron schedules, added in epic E4.01, cover the cases that need calendar alignment, such as nightly reports. The validator that gates the two kinds is `Validate` in `internal/app/schedules`.
 
 Because codeQ produces the ticks, they do not depend on Sous being up. Ticks produced while no invoker runs wait on the queue and run when one is back. Delivery of a tick is at least once, and the activation ID of a tick follows from the tick, so a tick that codeQ delivers a second time continues its own invocation instead of starting another.
 
@@ -59,7 +59,7 @@ The `payload` is static. There is no template interpolation, no `{{now}}` substi
 
 ### Validation rules
 
-The control plane rejects malformed create requests with `CS_VALIDATION_FAILED` (HTTP 400). The validator is `validateScheduleRequest` in `internal/roles/control/main.go`. The rules in summary:
+The control plane rejects malformed create requests with `CS_VALIDATION_FAILED` (HTTP 400). The validator is `Validate` in `internal/app/schedules`. The rules in summary:
 
 - `name` length is `[3, 64]` after trimming surrounding whitespace.
 - `kind` is `"interval"`, `"cron"`, or empty. Empty defaults to `cron` if `cron` is set, otherwise `interval`.
