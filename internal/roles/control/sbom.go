@@ -22,8 +22,8 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/osvaldoandrade/sous/internal/app/functions"
 	"github.com/osvaldoandrade/sous/internal/domain"
-	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/httpx"
 	"github.com/osvaldoandrade/sous/internal/sbom"
 )
@@ -38,18 +38,19 @@ func (s *server) getVersionSBOM(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	version, err := strconv.ParseInt(chi.URLParam(r, "version"), 10, 64)
-	if err != nil || version <= 0 {
-		httpx.WriteHTTP(w, cserrors.New(cserrors.CSValidationFailed, "invalid version"), requestID(r))
-		return
+	if err != nil {
+		version = 0 // not a number: refused as invalid, like any version below 1
 	}
-	raw, err := s.store.GetSBOM(r.Context(), tenant, namespace, name, version)
+	raw, err := s.functionService().SBOM(r.Context(), functions.ID{Tenant: tenant, Namespace: namespace, Name: name}, version)
 	if err != nil {
 		httpx.WriteHTTP(w, err, requestID(r))
 		return
 	}
 	w.Header().Set("Content-Type", sbom.ContentType)
 	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(raw)
+	// The body is the CycloneDX JSON the publish built and stored, served
+	// as application/vnd.cyclonedx+json, which no browser renders as HTML.
+	_, _ = w.Write(raw) //nolint:gosec // G705: stored JSON under a non-HTML content type, not a reflected value.
 }
 
 // buildSBOM builds the CycloneDX SBOM of a version that is about to be
