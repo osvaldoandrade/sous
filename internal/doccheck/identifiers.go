@@ -33,22 +33,13 @@ func sourceFile(rel string) bool {
 // family and needs one member. Names in the files of allowed may be gone:
 // those files describe what earlier releases had.
 func UnknownIdentifiers(root string, docs []Doc, allowed map[string]bool) ([]string, error) {
+	repo := os.DirFS(root)
 	known := map[string]bool{}
-	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if d.IsDir() {
-			if path != root && skipDir(d.Name()) {
-				return filepath.SkipDir
-			}
+	err := walkFiles(repo, func(path string) error {
+		if !sourceFile(path) {
 			return nil
 		}
-		rel, _ := filepath.Rel(root, path)
-		if !sourceFile(filepath.ToSlash(rel)) {
-			return nil
-		}
-		raw, err := os.ReadFile(path)
+		raw, err := fs.ReadFile(repo, path)
 		if err != nil {
 			return err
 		}

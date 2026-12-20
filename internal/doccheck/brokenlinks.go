@@ -34,7 +34,7 @@ func BrokenLinks(root string, docs []Doc) []string {
 		}
 		d, ok := byPath[p]
 		if !ok {
-			raw, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(p)))
+			raw, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(p))) //nolint:gosec // G304: resolve keeps p inside the repository
 			if err != nil {
 				return nil, false
 			}
@@ -57,7 +57,7 @@ func BrokenLinks(root string, docs []Doc) []string {
 				report(d, l, why)
 				continue
 			}
-			if file == "" || fragment == "" || !(strings.HasSuffix(file, ".md") || strings.HasSuffix(file, ".html")) {
+			if file == "" || fragment == "" || !hasAnchors(file) {
 				continue
 			}
 			a, ok := anchorsOf(file)
@@ -67,6 +67,12 @@ func BrokenLinks(root string, docs []Doc) []string {
 		}
 	}
 	return problems
+}
+
+// hasAnchors reports whether a file of the repository is a document whose
+// headings and ids a fragment can name.
+func hasAnchors(file string) bool {
+	return strings.HasSuffix(file, ".md") || strings.HasSuffix(file, ".html")
 }
 
 // resolve finds the file of the repository a link leads to. It returns no
@@ -81,12 +87,8 @@ func resolve(root string, d Doc, target string) (file, fragment, why string) {
 			return "", "", ""
 		}
 	}
-	if i := strings.Index(target, "#"); i >= 0 {
-		target, fragment = target[:i], target[i+1:]
-	}
-	if i := strings.Index(target, "?"); i >= 0 {
-		target = target[:i]
-	}
+	target, fragment, _ = strings.Cut(target, "#")
+	target, _, _ = strings.Cut(target, "?")
 	if unescaped, err := urlUnescape(target); err == nil {
 		target = unescaped
 	}
@@ -148,11 +150,12 @@ func urlUnescape(s string) (string, error) {
 	var b strings.Builder
 	for i := 0; i < len(s); i++ {
 		if s[i] == '%' && i+2 < len(s) {
-			hi, lo := unhex(s[i+1]), unhex(s[i+2])
-			if hi < 0 || lo < 0 {
+			hi, hiOK := unhex(s[i+1])
+			lo, loOK := unhex(s[i+2])
+			if !hiOK || !loOK {
 				return "", errors.New("bad escape")
 			}
-			b.WriteByte(byte(hi<<4 | lo))
+			b.WriteByte(hi<<4 | lo)
 			i += 2
 			continue
 		}
@@ -161,14 +164,16 @@ func urlUnescape(s string) (string, error) {
 	return b.String(), nil
 }
 
-func unhex(c byte) int {
+// unhex returns the value of a hexadecimal digit, and false for any other
+// byte.
+func unhex(c byte) (byte, bool) {
 	switch {
 	case '0' <= c && c <= '9':
-		return int(c - '0')
+		return c - '0', true
 	case 'a' <= c && c <= 'f':
-		return int(c-'a') + 10
+		return c - 'a' + 10, true
 	case 'A' <= c && c <= 'F':
-		return int(c-'A') + 10
+		return c - 'A' + 10, true
 	}
-	return -1
+	return 0, false
 }

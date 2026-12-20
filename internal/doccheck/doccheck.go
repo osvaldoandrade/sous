@@ -49,30 +49,38 @@ func skipDir(name string) bool {
 // Documents returns every Markdown file of the repository and the site's
 // index.html.
 func Documents(root string) ([]Doc, error) {
+	repo := os.DirFS(root)
 	var docs []Doc
-	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+	err := walkFiles(repo, func(path string) error {
+		if !strings.HasSuffix(path, ".md") && path != "index.html" {
+			return nil
+		}
+		raw, err := fs.ReadFile(repo, path)
+		if err != nil {
+			return err
+		}
+		docs = append(docs, Doc{Path: path, Text: string(raw)})
+		return nil
+	})
+	return docs, err
+}
+
+// walkFiles calls visit with the path of every file of repo, outside the
+// directories that skipDir leaves out. The path is relative to the root of
+// repo, with forward slashes.
+func walkFiles(repo fs.FS, visit func(path string) error) error {
+	return fs.WalkDir(repo, ".", func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
 		if d.IsDir() {
-			if path != root && skipDir(d.Name()) {
-				return filepath.SkipDir
+			if path != "." && skipDir(d.Name()) {
+				return fs.SkipDir
 			}
 			return nil
 		}
-		rel, _ := filepath.Rel(root, path)
-		rel = filepath.ToSlash(rel)
-		if !strings.HasSuffix(rel, ".md") && rel != "index.html" {
-			return nil
-		}
-		raw, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		docs = append(docs, Doc{Path: rel, Text: string(raw)})
-		return nil
+		return visit(path)
 	})
-	return docs, err
 }
 
 // IsHTML reports whether the document is a page rather than Markdown.
