@@ -87,15 +87,15 @@ func run(configPath, rolesFlag string) error {
 	if deps.Store, err = newPersistence(cfg); err != nil {
 		return err
 	}
-	defer deps.Store.Close()
+	defer closeOnExit("the storage", deps.Store)
 	if deps.Secrets, err = newSecrets(cfg); err != nil {
 		return err
 	}
-	defer deps.Secrets.Close()
+	defer closeOnExit("the secrets provider", deps.Secrets)
 	if deps.Broker, err = newMessaging(cfg, deps.Secrets); err != nil {
 		return err
 	}
-	defer deps.Broker.Close()
+	defer closeOnExit("the queue", deps.Broker)
 	if deps.AuthN, err = newAuthN(cfg); err != nil {
 		return err
 	}
@@ -150,6 +150,14 @@ func run(configPath, rolesFlag string) error {
 	}
 	running.Wait()
 	return failed
+}
+
+// closeOnExit closes a service the process opened, as the process ends. A
+// close that fails is reported, and the process ends all the same.
+func closeOnExit(what string, service interface{ Close() error }) {
+	if err := service.Close(); err != nil {
+		fmt.Fprintf(os.Stderr, "cs-server: closing %s: %v\n", what, err)
+	}
 }
 
 // parseRoles reads the --roles flag.

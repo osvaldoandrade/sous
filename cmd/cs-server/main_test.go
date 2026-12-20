@@ -10,17 +10,22 @@ import (
 )
 
 func TestParseRoles(t *testing.T) {
-	for flag, want := range map[string][]string{
-		defaultRoles:               {"control", "gateway", "invoker"},
-		"invoker":                  {"invoker"},
-		" Gateway , control ,":     {"gateway", "control"},
-		"control,control,gateway":  {"control", "gateway"},
-		"control,gateway,cadence":  {"control", "gateway", "cadence"},
-		"invoker,cadence,gateway,": {"invoker", "cadence", "gateway"},
+	// A slice, not a map: the spaces and capitals of a flag are what is
+	// tested.
+	for _, tc := range []struct {
+		flag string
+		want []string
+	}{
+		{defaultRoles, []string{"control", "gateway", "invoker"}},
+		{"invoker", []string{"invoker"}},
+		{" Gateway , control ,", []string{"gateway", "control"}},
+		{"control,control,gateway", []string{"control", "gateway"}},
+		{"control,gateway,cadence", []string{"control", "gateway", "cadence"}},
+		{"invoker,cadence,gateway,", []string{"invoker", "cadence", "gateway"}},
 	} {
-		got, err := parseRoles(flag)
-		if err != nil || !slices.Equal(got, want) {
-			t.Errorf("parseRoles(%q) = %v, %v; want %v", flag, got, err, want)
+		got, err := parseRoles(tc.flag)
+		if err != nil || !slices.Equal(got, tc.want) {
+			t.Errorf("parseRoles(%q) = %v, %v; want %v", tc.flag, got, err, tc.want)
 		}
 	}
 	for _, flag := range []string{"", " , ", "scheduler", "control,all", "cs-control"} {
