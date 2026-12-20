@@ -60,7 +60,7 @@ When to switch: production cutover, sink-provider change (new ledgerDB endpoint,
 5. Resume control-plane mutations. Verify the new sink is receiving events: for codeq, confirm that the consumer of `cs.audit.{tenant}` receives them; for webhook, check the receiver's logs.
 6. Fill gaps from the audit history. `GET /v1/tenants/{tenant}/audit?since=<ms>&limit=500` returns a tenant's latest events since then, at most 500 in one answer. Export the missing events and post them to the new sink out-of-band.
 
-The history looks back over a tenant's latest `plugins.audit.history_limit` events (default 1000), which are kept for `cs_control.limits.activation_ttl_seconds`.
+The history pages back, newest first, over every event of the tenant, each kept for `cs_control.limits.activation_ttl_seconds`; follow `next_cursor` until it is empty. A page looks at no more than `plugins.audit.history_limit` stored events (default 1000).
 
 ## Alias snapshots
 

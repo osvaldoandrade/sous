@@ -13,8 +13,8 @@ import (
 // mirrors maps each schema of the document to the type of package api that
 // it describes. A schema has the name of its type, but for the variants of
 // one type that validate their input apart (FunctionRef, ScheduleRef and
-// WorkerBindingRef) and the answers that only differ in the value of a
-// Status.
+// WorkerBindingRef), the answers that only differ in the value of a Status,
+// and the pages of a list: <X>List is api.List[api.X].
 var mirrors = map[string]reflect.Type{
 	"ErrorEnvelope":                 reflect.TypeFor[api.ErrorEnvelope](),
 	"ErrorBody":                     reflect.TypeFor[api.ErrorBody](),
@@ -66,7 +66,7 @@ var mirrors = map[string]reflect.Type{
 	"EgressPolicy":                  reflect.TypeFor[api.EgressPolicy](),
 	"AppliedEgressPolicy":           reflect.TypeFor[api.AppliedEgressPolicy](),
 	"AuditEvent":                    reflect.TypeFor[api.AuditEvent](),
-	"AuditHistory":                  reflect.TypeFor[api.AuditHistory](),
+	"AuditEventList":                reflect.TypeFor[api.List[api.AuditEvent]](),
 	"SigningKey":                    reflect.TypeFor[api.SigningKey](),
 	"RotatedSigningKey":             reflect.TypeFor[api.RotatedSigningKey](),
 }
@@ -89,18 +89,21 @@ func TestEverySchemaHasItsGoType(t *testing.T) {
 		}
 	}
 	for name, typ := range mirrors {
-		if typ.Name() != name && !isPageOf(name, typ) && !slices.Contains([]string{"ScheduleRef", "WorkerBindingRef", "HealthStatus", "ReadyStatus", "DeletedStatus"}, name) {
+		if typeName(typ) != name && !slices.Contains([]string{"ScheduleRef", "WorkerBindingRef", "HealthStatus", "ReadyStatus", "DeletedStatus"}, name) {
 			t.Errorf("the schema %s describes api.%s: a schema has the name of its type", name, typ.Name())
 		}
 	}
 }
 
-// isPageOf reports whether the schema name, <X>List, describes typ as a page
-// of a listing, api.List[api.X]: the one name a generic type cannot give.
-func isPageOf(name string, typ reflect.Type) bool {
-	item, ok := strings.CutSuffix(name, "List")
-	pkg := reflect.TypeFor[api.Status]().PkgPath()
-	return ok && typ.PkgPath() == pkg && typ.Name() == "List["+pkg+"."+item+"]"
+// typeName is the name of the schema of typ: its name, or <X>List for
+// api.List[api.X], whatever X is.
+func typeName(typ reflect.Type) string {
+	elem, ok := strings.CutPrefix(typ.Name(), "List[")
+	if !ok || typ.PkgPath() != reflect.TypeFor[api.Status]().PkgPath() {
+		return typ.Name()
+	}
+	elem = strings.TrimSuffix(elem, "]")
+	return elem[strings.LastIndex(elem, ".")+1:] + "List"
 }
 
 func sortedKeys[V any](m map[string]V) []string {

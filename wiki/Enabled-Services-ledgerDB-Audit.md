@@ -264,7 +264,7 @@ The replay endpoint covers a recent window even when the sink is down: the recor
 
 ## Retention
 
-Sous itself does not retain audit events beyond the sink's responsibility. The history in CefasDB keeps each event for the activation TTL (`cs_control.limits.activation_ttl_seconds`, 7 days by default), and the replay endpoint looks only at a tenant's latest `plugins.audit.history_limit` events (default 1000). It is meant for incident triage, not compliance retention. Operators configure long-term retention at the sink:
+Sous itself does not retain audit events beyond the sink's responsibility. The history in CefasDB keeps each event for the activation TTL (`cs_control.limits.activation_ttl_seconds`, 7 days by default), and the replay endpoint pages over them with a cursor, looking at no more than `plugins.audit.history_limit` stored events (default 1000) for each page. It is meant for incident triage, not compliance retention. Operators configure long-term retention at the sink:
 
 - For the `stdout` sink, the log-shipper pipeline's storage policy (Elasticsearch ILM, Loki retention, S3 lifecycle).
 - For the `codeq` sink, the store the ingestor writes to. codeQ is a queue, not an archive: it keeps an event until it is consumed and drops it 24 hours after that. Without a consumer the topic only grows.

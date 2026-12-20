@@ -96,7 +96,7 @@ func TestStackExpiredRowsAreRemoved(t *testing.T) {
 	check(t, s.KVSet(ctx, tenant, "renewed", "v", time.Second))
 	check(t, s.KVSet(ctx, tenant, "renewed", "v", time.Hour))
 	check(t, s.KVSet(ctx, tenant, "forever", "v", 0))
-	check(t, s.SaveActivationLogs(ctx, tenant, "a1", []string{"line"}, time.Second))
+	check(t, s.SaveActivationLogs(ctx, finished(tenant, "a1"), []string{"line"}, time.Second))
 	check(t, s.RecordActivation(ctx, finished(tenant, "a2"), []string{"line"}, time.Second))
 	expiring := []rowKey{
 		kvKey(tenant, "short"), activationPartition(tenant, "a1").row(logRow),
@@ -350,7 +350,7 @@ func TestStackWriteLatency(t *testing.T) {
 		"read a version": func(int) error { _, err := s.GetVersion(ctx, tenant, "default", "pay", 1); return ignoreMissing(err) },
 		"start":          func(i int) error { return wantTrue(s.StartActivation(ctx, running(tenant, fmt.Sprint(i)), time.Hour)) },
 		"log of 100 lines": func(i int) error {
-			return s.SaveActivationLogs(ctx, tenant, fmt.Sprint(i), make([]string, 100), time.Hour)
+			return s.SaveActivationLogs(ctx, finished(tenant, fmt.Sprint(i)), make([]string, 100), time.Hour)
 		},
 		"record with 100 lines": func(i int) error {
 			return s.RecordActivation(ctx, finished(tenant, fmt.Sprint("waited-", i)), make([]string, 100), time.Hour)

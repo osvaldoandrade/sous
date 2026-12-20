@@ -123,7 +123,7 @@ func TestFailuresOfStorageAreErrorsNotOutcomes(t *testing.T) {
 			s.CompleteActivationFn = func(context.Context, domain.Activation, time.Duration) (bool, error) { return false, nil }
 		}, true, cserrors.CSStorageCASFailed},
 		"the log of queued work cannot be written": {func(s *testutil.FakePersistence) {
-			s.SaveActivationLogsFn = func(context.Context, string, string, []string, time.Duration) error { return down }
+			s.SaveActivationLogsFn = func(context.Context, domain.Activation, []string, time.Duration) error { return down }
 		}, true, cserrors.CSStorageUnavailable},
 	} {
 		t.Run(name, func(t *testing.T) {

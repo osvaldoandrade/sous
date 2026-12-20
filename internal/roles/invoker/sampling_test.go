@@ -62,7 +62,7 @@ func buildSamplingInvoker(t *testing.T, policy *domain.SamplingPolicy, clock fun
 			}
 			return true, nil
 		},
-		SaveActivationLogsFn: func(_ context.Context, _, _ string, logs []string, _ time.Duration) error {
+		SaveActivationLogsFn: func(_ context.Context, _ domain.Activation, logs []string, _ time.Duration) error {
 			counters.logs.Add(int32(len(logs)))
 			return nil
 		},

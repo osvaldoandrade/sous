@@ -2,13 +2,20 @@ package audit
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
 
 	appaudit "github.com/osvaldoandrade/sous/internal/app/audit"
+	"github.com/osvaldoandrade/sous/internal/app/paging"
+	"github.com/osvaldoandrade/sous/internal/domain"
 )
+
+// page asks for up to limit events, from the first.
+func page(limit int) paging.Request { return paging.Request{Limit: limit} }
 
 // fakeIndex implements HistoryStore in memory.
 type fakeIndex struct {
@@ -28,10 +35,33 @@ func (f *fakeIndex) AppendAuditEvent(_ context.Context, tenant, eventID string, 
 	return nil
 }
 
-func (f *fakeIndex) ListAuditEvents(_ context.Context, tenant string, limit int) ([][]byte, error) {
+// ListAuditEvents pages the events of a tenant, newest first, as the storage
+// does: a position is the index of the event a page starts at, and a page
+// looks at no more than filter.Scan events, or limit+1.
+func (f *fakeIndex) ListAuditEvents(_ context.Context, tenant string, filter domain.AuditFilter, after string, limit int) ([]domain.AuditEvent, string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.events[tenant][:min(limit, len(f.events[tenant]))], nil
+	events := f.events[tenant]
+	start, _ := strconv.Atoi(after)
+	end := min(len(events), start+max(filter.Scan, limit+1))
+	var out []domain.AuditEvent
+	for i := start; i < end; i++ {
+		var e domain.AuditEvent
+		if err := json.Unmarshal(events[i], &e); err != nil {
+			return nil, "", err
+		}
+		if !filter.Selects(e) {
+			continue
+		}
+		if len(out) == limit {
+			return out, strconv.Itoa(i), nil
+		}
+		out = append(out, e)
+	}
+	if end < len(events) {
+		return out, strconv.Itoa(end), nil
+	}
+	return out, "", nil
 }
 
 type fakeLogger struct {
@@ -82,10 +112,11 @@ func TestRecorderAfterCommitFills(t *testing.T) {
 		t.Fatalf("outcome=%q", got.Outcome)
 	}
 
-	history, err := rec.ReadHistory(context.Background(), "t1", appaudit.Query{Limit: 100})
+	read, err := rec.ReadHistory(context.Background(), "t1", appaudit.Query{Page: page(100)})
 	if err != nil {
 		t.Fatalf("ReadHistory: %v", err)
 	}
+	history := read.Events
 	if len(history) != 1 {
 		t.Fatalf("history length=%d", len(history))
 	}
@@ -119,15 +150,21 @@ func TestRecorderHistoryFiltering(t *testing.T) {
 	mustEmit("u1", "function.delete", 2000)
 	mustEmit("u2", "function.publish", 3000)
 
-	all, err := rec.ReadHistory(ctx, "t1", appaudit.Query{Limit: 100})
+	read := func(q appaudit.Query) ([]Event, error) {
+		p, err := rec.ReadHistory(ctx, "t1", q)
+		return p.Events, err
+	}
+	all, err := read(appaudit.Query{Page: page(100)})
 	if err != nil {
 		t.Fatalf("ReadHistory: %v", err)
 	}
-	if len(all) != 3 || all[0].Timestamp.UnixMilli() != 1000 || all[1].Timestamp.UnixMilli() != 2000 || all[2].Timestamp.UnixMilli() != 3000 {
-		t.Fatalf("all = %+v, want three events, oldest first", all)
+	// The history is read newest first, so that its cursor walks back in
+	// time.
+	if len(all) != 3 || all[0].Timestamp.UnixMilli() != 3000 || all[1].Timestamp.UnixMilli() != 2000 || all[2].Timestamp.UnixMilli() != 1000 {
+		t.Fatalf("all = %+v, want three events, newest first", all)
 	}
 
-	since, err := rec.ReadHistory(ctx, "t1", appaudit.Query{SinceMS: 1500, Limit: 100})
+	since, err := read(appaudit.Query{SinceMS: 1500, Page: page(100)})
 	if err != nil {
 		t.Fatalf("since: %v", err)
 	}
@@ -135,7 +172,7 @@ func TestRecorderHistoryFiltering(t *testing.T) {
 		t.Fatalf("since len=%d", len(since))
 	}
 
-	byActor, err := rec.ReadHistory(ctx, "t1", appaudit.Query{Actor: "u2", Limit: 100})
+	byActor, err := read(appaudit.Query{Actor: "u2", Page: page(100)})
 	if err != nil {
 		t.Fatalf("byActor: %v", err)
 	}
@@ -143,7 +180,7 @@ func TestRecorderHistoryFiltering(t *testing.T) {
 		t.Fatalf("byActor: %+v", byActor)
 	}
 
-	byAction, err := rec.ReadHistory(ctx, "t1", appaudit.Query{Action: "function.publish", Limit: 100})
+	byAction, err := read(appaudit.Query{Action: "function.publish", Page: page(100)})
 	if err != nil {
 		t.Fatalf("byAction: %v", err)
 	}
@@ -151,7 +188,7 @@ func TestRecorderHistoryFiltering(t *testing.T) {
 		t.Fatalf("byAction len=%d", len(byAction))
 	}
 
-	capped, err := rec.ReadHistory(ctx, "t1", appaudit.Query{Limit: 1})
+	capped, err := read(appaudit.Query{Page: page(1)})
 	if err != nil {
 		t.Fatalf("capped: %v", err)
 	}
@@ -177,12 +214,13 @@ func TestRecorderHistoryTenantScoping(t *testing.T) {
 	emit("a")
 	emit("b")
 
-	a, _ := rec.ReadHistory(ctx, "a", appaudit.Query{Limit: 100})
+	pageA, _ := rec.ReadHistory(ctx, "a", appaudit.Query{Page: page(100)})
+	a := pageA.Events
 	if len(a) != 2 {
 		t.Fatalf("tenant a expected 2, got %d", len(a))
 	}
-	b, _ := rec.ReadHistory(ctx, "b", appaudit.Query{Limit: 100})
-	if len(b) != 1 {
+	pageB, _ := rec.ReadHistory(ctx, "b", appaudit.Query{Page: page(100)})
+	if b := pageB.Events; len(b) != 1 {
 		t.Fatalf("tenant b expected 1, got %d", len(b))
 	}
 	for _, ev := range a {
@@ -192,21 +230,32 @@ func TestRecorderHistoryTenantScoping(t *testing.T) {
 	}
 }
 
-func TestRecorderRingBufferEviction(t *testing.T) {
+// The history limit bounds how many stored events a page looks at: a page
+// that reaches it stops short, and its cursor leads on to the older events,
+// which stay readable.
+func TestRecorderHistoryLimitBoundsAPage(t *testing.T) {
 	rec := NewRecorder(nil, newFakeIndex(), nil, time.Minute, 3)
 	ctx := context.Background()
 	for i := 0; i < 5; i++ {
-		ev := Event{Tenant: "t1", Actor: "u", Action: "function.publish", Resource: "fn://t1/ns/f"}
+		ev := Event{Tenant: "t1", Actor: "u", Action: "function.publish", Resource: "fn://t1/ns/f", Timestamp: time.UnixMilli(int64(i + 1))}
+		if i == 0 {
+			ev.Action = "function.create"
+		}
 		if err := rec.AfterCommit(ctx, ev); err != nil {
 			t.Fatalf("AfterCommit %d: %v", i, err)
 		}
 	}
-	history, err := rec.ReadHistory(ctx, "t1", appaudit.Query{Limit: 100})
-	if err != nil {
-		t.Fatalf("ReadHistory: %v", err)
+	q := appaudit.Query{Action: "function.create", Page: page(1)}
+	first, err := rec.ReadHistory(ctx, "t1", q)
+	if err != nil || len(first.Events) != 0 || first.Next == "" {
+		t.Fatalf("the first page = %+v, %v; want no event and a cursor, after 3 events", first, err)
 	}
-	if len(history) != 3 {
-		t.Fatalf("ring buffer expected 3, got %d", len(history))
+	if q.Page, err = paging.Parse("1", first.Next); err != nil {
+		t.Fatal(err)
+	}
+	second, err := rec.ReadHistory(ctx, "t1", q)
+	if err != nil || len(second.Events) != 1 || second.Events[0].Action != "function.create" || second.Next != "" {
+		t.Fatalf("the second page = %+v, %v; want the oldest event and no cursor", second, err)
 	}
 }
 
@@ -230,11 +279,11 @@ func TestRecorderHandlesNilDependencies(t *testing.T) {
 	if err := rec.AfterCommit(context.Background(), Event{Tenant: "t1", Action: "x"}); err != nil {
 		t.Fatalf("AfterCommit with nil sink/index: %v", err)
 	}
-	out, err := rec.ReadHistory(context.Background(), "t1", appaudit.Query{Limit: 100})
+	out, err := rec.ReadHistory(context.Background(), "t1", appaudit.Query{Page: page(100)})
 	if err != nil {
 		t.Fatalf("ReadHistory nil index: %v", err)
 	}
-	if out != nil {
+	if out.Events != nil || out.Next != "" {
 		t.Fatalf("expected nil history without index, got %+v", out)
 	}
 }

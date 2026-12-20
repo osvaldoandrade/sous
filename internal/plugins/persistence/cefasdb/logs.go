@@ -7,6 +7,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/plugins/persistence"
 )
@@ -28,14 +29,19 @@ type logSummary struct {
 	Truncated bool  `json:"truncated"`
 }
 
-// SaveActivationLogs stores the log of an activation whose state StartActivation
-// and CompleteActivation recorded.
-func (s *Store) SaveActivationLogs(ctx context.Context, tenant, activationID string, logs []string, ttl time.Duration) error {
-	rows, err := s.logOf(activationPartition(tenant, activationID), logs, ttl)
+// SaveActivationLogs stores, in one write, the log of the activation rec,
+// whose state StartActivation and CompleteActivation recorded, and the rows
+// that list it.
+func (s *Store) SaveActivationLogs(ctx context.Context, rec domain.Activation, logs []string, ttl time.Duration) error {
+	listed, err := s.listedActivation(rec, ttl)
 	if err != nil {
 		return err
 	}
-	return writeFailure("activation log", s.db.putAll(ctx, rows))
+	rows, err := s.logOf(activationPartition(rec.Tenant, rec.ActivationID), logs, ttl)
+	if err != nil {
+		return err
+	}
+	return writeFailure("activation log", s.db.putAll(ctx, append(listed, rows...)))
 }
 
 // logOf returns the rows of a log and the tombstone of its activation.

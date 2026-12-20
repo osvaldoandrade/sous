@@ -124,7 +124,7 @@ func (w *writes) RecordActivation(context.Context, domain.Activation, []string, 
 	return nil
 }
 
-func (w *writes) SaveActivationLogs(context.Context, string, string, []string, time.Duration) error {
+func (w *writes) SaveActivationLogs(context.Context, domain.Activation, []string, time.Duration) error {
 	w.calls = append(w.calls, "logs")
 	return nil
 }

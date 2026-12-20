@@ -107,7 +107,8 @@ alone: a type for the body of every request and every answer, `api.ErrorCode`
 with the codes of [Error Codes](Reference-Error-Codes), the error envelope,
 and `api.List`, the envelope of a page of a listing. The SDKs and the CLI are
 built on it. Each schema of the document is the type of the package with its
-name, but for a few variants of one type, and the handlers answer with those
+name, but for a few variants of one type and the pages of the lists, whose
+schema `<X>List` is `api.List[api.X]`, and the handlers answer with those
 types; tests fail when the
 document and the types, the routers, the statuses the handlers answer or the
 query parameters they read disagree. The package and the document are
@@ -1315,29 +1316,37 @@ rotated.
 GET /v1/tenants/{tenant}/audit
 ```
 
-Returns a tenant's recent audit events, which `internal/audit.Recorder` keeps
-in CefasDB. Required action: `cs:audit:read`.
+Returns a tenant's audit events, which `internal/audit.Recorder` keeps in
+CefasDB, newest first, a page at a time as section 3.2 describes. Required
+action: `cs:audit:read`.
 
-The endpoint looks at the latest `plugins.audit.history_limit` events (default
-1000) that have not expired (`cs_control.limits.activation_ttl_seconds`). It
-returns the latest `limit` of those that match the filters, oldest first.
+Following `next_cursor` reaches every event the history keeps, which is
+each one for `cs_control.limits.activation_ttl_seconds`: no event between
+`since` and now is left out. A page looks at no more than
+`plugins.audit.history_limit` stored events (default 1000) to find the ones
+the filters select, so it can hold fewer than `limit` and still have a
+`next_cursor`. A stored event that cannot be decoded is left out, and the
+server logs it.
 
 Query parameters:
 
 | Param    | Type    | Default | Notes                                                |
 |----------|---------|---------|------------------------------------------------------|
-| `since`  | int64   | 0       | UNIX millis; events before it are skipped.                        |
+| `since`  | int64   | 0       | UNIX millis; events before it are not read. Anything but a number from 0 on is `400 CS_VALIDATION_FAILED`. |
 | `actor`  | string  | (any)   | Filter by principal `sub`.                           |
 | `action` | string  | (any)   | Filter by event `action` (e.g. `function.publish`).  |
-| `limit`  | int     | 100     | Max 500.                                             |
+| `limit`  | int     | 100     | 1 to 500, section 3.2.                               |
+| `cursor` | string  | (none)  | The `next_cursor` of the page before, section 3.2.   |
 
-Response `200`:
+Response `200` (`api.List[api.AuditEvent]`):
 
 ```json
 {
-  "events": [
+  "items": [
     {
-      "ts_ms":      1731600000000,
+      "schema_version": "1",
+      "event_id":   "evt_6f0c...",
+      "ts":         "2024-11-14T16:00:00Z",
       "tenant":     "t_abc123",
       "actor":      "u_alice",
       "action":     "function.publish",
@@ -1346,9 +1355,14 @@ Response `200`:
       "request_id": "req_01h7c...",
       "detail":     { "sha256": "...", "alias": "prod" }
     }
-  ]
+  ],
+  "next_cursor": "djE6MDkyMjMzNzA..."
 }
 ```
+
+This answer used to be `{"events": [...]}`: the latest `limit` matches,
+oldest first, with the events between `since` and them left out, and an
+invalid `since` or `limit` was ignored.
 
 See [ledgerDB Audit](Enabled-Services-ledgerDB-Audit) for the persistence backend and
 durability story.
@@ -1657,14 +1671,23 @@ The canonical mapping from `CS_*` code to HTTP status lives in
 
 ### 3.2 Pagination model
 
-Only the activation-logs endpoint currently paginates, with `cursor` /
-`next_cursor` strings and a `limit` query parameter (default 100, ceiling
-500).
+The audit history of section 1.14 pages in the way every list of the
+control plane is to page:
 
-The audit history takes `since` (UNIX millis), `actor`, `action`, and `limit`
-(default 100, ceiling 500) and returns the latest matching events. When more
-than `limit` match, the older ones are left out and there is no cursor to reach
-them; narrow the request with `actor` and `action`.
+- `limit` is the most items a page holds, 1 to 500, and 100 when it is
+  absent. Any other value is `400 CS_VALIDATION_FAILED`.
+- `cursor` is absent for the first page, and the `next_cursor` of the page
+  before for the next ones. It is opaque: a client sends it back as it came.
+  One that the list did not give is `400 CS_VALIDATION_FAILED`.
+- The answer is `api.List[T]`, `{"items": [...], "next_cursor": "..."}`.
+  `items` is never `null`. `next_cursor` is empty after the last page.
+
+Following the cursors walks every item once, in the order of the list. A
+list that filters looks at a bounded number of stored records for each
+page, so a page can hold fewer items than `limit`, or none, and still have a
+`next_cursor`: a client follows the cursors until one is empty.
+
+The activation log (section 1.8.2) keeps its own `cursor`, a line offset.
 
 The list of subscriptions follows the convention of API v1 for lists: `limit`
 (1 to 500, 100 by default) and an opaque `cursor`, and an answer

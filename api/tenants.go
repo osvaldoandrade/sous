@@ -28,7 +28,8 @@ type AppliedEgressPolicy struct {
 	Configured bool `json:"configured"`
 }
 
-// AuditEvent is a change made through the control plane.
+// AuditEvent is a change made through the control plane, an item of the
+// answer of GET /v1/tenants/{tenant}/audit.
 type AuditEvent struct {
 	SchemaVersion string    `json:"schema_version"`
 	EventID       string    `json:"event_id,omitempty"`
@@ -45,11 +46,6 @@ type AuditEvent struct {
 	RequestID string `json:"request_id,omitempty"`
 	// Detail says more about the change. It holds no secrets.
 	Detail map[string]any `json:"detail,omitempty"`
-}
-
-// AuditHistory is the answer of GET /v1/tenants/{tenant}/audit.
-type AuditHistory struct {
-	Events []AuditEvent `json:"events"`
 }
 
 // SigningKey is the public half of the Ed25519 key a tenant signs its

@@ -51,6 +51,12 @@ func runSuite(t *testing.T, open func(t *testing.T) *Store) {
 		"colliding partition keys do not mix tenants": testPartitionCollision,
 		"leases":                          testLeases,
 		"audit history":                   testAudit,
+		"functions are listed":            testListFunctions,
+		"namespaces are listed":           testListNamespaces,
+		"versions are listed":             testListVersions,
+		"an alias is deleted":             testDeleteAlias,
+		"schedules are listed":            testListSchedules,
+		"activations are listed":          testListActivations,
 		"idempotency":                     testIdempotency,
 		"an idempotent request runs once": testIdempotentRuns,
 		"tenant records":                  testTenantRecords,
@@ -426,7 +432,7 @@ func testActivations(t *testing.T, a, b *Store) {
 	}
 
 	// The log, here an empty one, brings the tombstone.
-	check(t, a.SaveActivationLogs(ctx, tenant, "a1", nil, time.Hour))
+	check(t, a.SaveActivationLogs(ctx, finished(tenant, "a1"), nil, time.Hour))
 	_, err = later(b, 2*time.Hour).GetActivation(ctx, tenant, "a1")
 	if codeOf(err) != cserrors.CSActivationTTLExpired {
 		t.Fatalf("expired activation: err = %v", err)
@@ -451,7 +457,7 @@ func testLogs(t *testing.T, a, b *Store) {
 		t.Helper()
 		check(t, wantTrue(a.StartActivation(ctx, running(tenant, id), time.Hour)))
 		check(t, wantTrue(a.CompleteActivation(ctx, finished(tenant, id), time.Hour)))
-		check(t, a.SaveActivationLogs(ctx, tenant, id, lines, time.Hour))
+		check(t, a.SaveActivationLogs(ctx, finished(tenant, id), lines, time.Hour))
 	}
 	var lines []string
 	for i := 0; i < 1000; i++ {
@@ -974,30 +980,6 @@ func testLeases(t *testing.T, a, b *Store) {
 	}
 }
 
-func testAudit(t *testing.T, a, b *Store) {
-	ctx, tenant, now := context.Background(), newTenant(), time.Now()
-	// The newest three expire first, and must not use up the limit.
-	for i := 0; i < 10; i++ {
-		ttl := time.Hour
-		if i >= 7 {
-			ttl = time.Minute
-		}
-		check(t, a.AppendAuditEvent(ctx, tenant, fmt.Sprint("e", i), now.Add(time.Duration(i)*time.Second), []byte(fmt.Sprint(i)), ttl))
-	}
-	list := func(s *Store, limit int) string {
-		return string(bytes.Join(must(s.ListAuditEvents(ctx, tenant, limit)), nil))
-	}
-	if got := list(b, 4); got != "9876" {
-		t.Fatalf("the newest events are %q", got)
-	}
-	if got := list(later(b, 2*time.Minute), 4); got != "6543" {
-		t.Fatalf("the newest events after some expired are %q", got)
-	}
-	if got := list(later(b, 2*time.Minute), 100); got != "6543210" {
-		t.Fatalf("all events = %q", got)
-	}
-}
-
 func testIdempotency(t *testing.T, a, b *Store) {
 	ctx, key := context.Background(), newTenant()
 	created := race(t, 12, a, b, func(s *Store, i int) (bool, error) {
@@ -1159,7 +1141,7 @@ func testLargestOutput(t *testing.T, cfg config.Config) {
 	rec := running(tenant, "a1")
 	rec.Status, rec.Result = "success", result
 	check(t, wantTrue(s.CompleteActivation(ctx, rec, time.Hour)))
-	check(t, s.SaveActivationLogs(ctx, tenant, "a1", lines, time.Hour))
+	check(t, s.SaveActivationLogs(ctx, rec, lines, time.Hour))
 	// Recorded in one call when it was over, as work whose caller waits is.
 	rec.ActivationID = "a2"
 	check(t, s.RecordActivation(ctx, rec, lines, time.Hour))

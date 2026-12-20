@@ -96,6 +96,17 @@ type Provider interface {
 	// is not marked, and succeeds when there is nothing left to remove.
 	PurgeFunction(ctx context.Context, tenant, namespace, function string) error
 
+	// The List methods read a page of records, at most limit of them, in a
+	// fixed order. after is empty for the first page, and otherwise the
+	// next of the page before; a value no List method returned fails with
+	// CS_VALIDATION_FAILED. next is empty after the last page.
+	//
+	// ListFunctions lists the functions of a namespace that are not
+	// deleted, by name. ListNamespaces lists, by name, the namespaces of a
+	// tenant that hold such a function.
+	ListFunctions(ctx context.Context, tenant, namespace, after string, limit int) (functions []domain.Function, next string, err error)
+	ListNamespaces(ctx context.Context, tenant, after string, limit int) (namespaces []string, next string, err error)
+
 	PutDraft(ctx context.Context, tenant, namespace, function string, draft domain.Draft, ttl time.Duration) error
 	GetDraft(ctx context.Context, tenant, namespace, function, draftID string) (domain.Draft, error)
 	MarkDraftConsumed(ctx context.Context, tenant, namespace, function, draftID string, ttl time.Duration) error
@@ -109,6 +120,9 @@ type Provider interface {
 	// never changes. Repeating the same publication succeeds.
 	PublishVersion(ctx context.Context, p Publication) error
 	GetVersion(ctx context.Context, tenant, namespace, function string, version int64) (domain.Version, error)
+	// ListVersions lists the versions of a function by number, as the List
+	// methods above.
+	ListVersions(ctx context.Context, tenant, namespace, function, after string, limit int) (versions []domain.Version, next string, err error)
 	// GetBundle returns the bundle with this SHA-256, as recorded in the
 	// version.
 	GetBundle(ctx context.Context, tenant, namespace, function, sha256 string) ([]byte, error)
@@ -117,6 +131,8 @@ type Provider interface {
 	SetAlias(ctx context.Context, tenant, namespace, function, alias string, version int64) error
 	GetAlias(ctx context.Context, tenant, namespace, function, alias string) (domain.Alias, error)
 	ListAliases(ctx context.Context, tenant, namespace, function string) ([]domain.Alias, error)
+	// DeleteAlias fails with ErrNotFound when there is no such alias.
+	DeleteAlias(ctx context.Context, tenant, namespace, function, alias string) error
 	ResolveVersion(ctx context.Context, tenant, namespace, function, alias string, version int64) (int64, error)
 
 	// StartActivation records that an activation runs. It returns false when
@@ -131,12 +147,19 @@ type Provider interface {
 	GetActivation(ctx context.Context, tenant, activationID string) (domain.Activation, error)
 	IsActivationTerminal(ctx context.Context, tenant, activationID string) (bool, domain.Activation, error)
 	// RecordActivation stores, in one write, an activation that was not
-	// recorded when it started: its final state and its log. It is for
-	// invocations whose caller waits, which nothing delivers a second time.
+	// recorded when it started: its final state, its log and its entries in
+	// the lists of activations. It is for invocations whose caller waits,
+	// which nothing delivers a second time.
 	RecordActivation(ctx context.Context, rec domain.Activation, logs []string, ttl time.Duration) error
-	// SaveActivationLogs stores the log of an activation that
-	// StartActivation and CompleteActivation recorded.
-	SaveActivationLogs(ctx context.Context, tenant, activationID string, logs []string, ttl time.Duration) error
+	// SaveActivationLogs stores, in one write, the log of the activation
+	// rec that StartActivation and CompleteActivation recorded, and its
+	// entries in the lists of activations.
+	SaveActivationLogs(ctx context.Context, rec domain.Activation, logs []string, ttl time.Duration) error
+	// ListActivations lists the finished activations of a tenant that
+	// filter selects, newest first, as the List methods above. It looks at
+	// no more than filter.Scan of them, or limit+1 when that is more, so a
+	// page may hold fewer than limit and still have a next.
+	ListActivations(ctx context.Context, tenant string, filter domain.ActivationFilter, after string, limit int) (activations []domain.Activation, next string, err error)
 	ListLogs(ctx context.Context, tenant, activationID string, offset, limit int64) (LogPage, error)
 	// AppendActivationChild links an activation to the one that triggered
 	// it. GetActivationChildren lists the children, oldest first.
@@ -147,6 +170,9 @@ type Provider interface {
 	// when there is no such record.
 	PutSchedule(ctx context.Context, rec domain.Schedule) error
 	GetSchedule(ctx context.Context, tenant, namespace, name string) (domain.Schedule, error)
+	// ListSchedules lists the schedules of a namespace by name, as the List
+	// methods above.
+	ListSchedules(ctx context.Context, tenant, namespace, after string, limit int) (schedules []domain.Schedule, next string, err error)
 	ListAllSchedules(ctx context.Context) ([]domain.Schedule, error)
 	DeleteSchedule(ctx context.Context, tenant, namespace, name string) error
 	// BeginScheduleRun marks a schedule as running for holder, for at most
@@ -186,9 +212,10 @@ type Provider interface {
 	PutSigningKey(ctx context.Context, tenant string, key domain.SigningKey) error
 
 	// AppendAuditEvent adds an event to a tenant's audit history.
-	// ListAuditEvents returns the newest ones, newest first.
+	// ListAuditEvents lists the events that filter selects, newest first,
+	// as ListActivations does.
 	AppendAuditEvent(ctx context.Context, tenant, eventID string, at time.Time, event []byte, ttl time.Duration) error
-	ListAuditEvents(ctx context.Context, tenant string, limit int) ([][]byte, error)
+	ListAuditEvents(ctx context.Context, tenant string, filter domain.AuditFilter, after string, limit int) (events []domain.AuditEvent, next string, err error)
 
 	// AcquireLease takes the named lease for holder, or renews it if holder
 	// has it. It returns false while somebody else holds it.

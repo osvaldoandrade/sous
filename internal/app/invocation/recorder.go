@@ -41,7 +41,7 @@ type ActivationWriter interface {
 	StartActivation(ctx context.Context, rec domain.Activation, ttl time.Duration) (bool, error)
 	CompleteActivation(ctx context.Context, rec domain.Activation, ttl time.Duration) (bool, error)
 	RecordActivation(ctx context.Context, rec domain.Activation, logs []string, ttl time.Duration) error
-	SaveActivationLogs(ctx context.Context, tenant, activationID string, logs []string, ttl time.Duration) error
+	SaveActivationLogs(ctx context.Context, rec domain.Activation, logs []string, ttl time.Duration) error
 }
 
 // finishTimeout bounds the writes of Finish. They run whether or not the
@@ -82,5 +82,5 @@ func (r DurableRecorder) Finish(ctx context.Context, rec Record) error {
 	if !updated {
 		return cserrors.New(cserrors.CSStorageCASFailed, "activation state changed concurrently")
 	}
-	return r.store.SaveActivationLogs(ctx, final.Tenant, final.ActivationID, rec.Logs, rec.TTL)
+	return r.store.SaveActivationLogs(ctx, final, rec.Logs, rec.TTL)
 }

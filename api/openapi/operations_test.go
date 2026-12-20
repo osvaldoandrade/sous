@@ -47,7 +47,8 @@ var (
 	// The errors of a route behind the token that reads or deletes a
 	// record a path names.
 	readErrors = []int{400, 401, 403, 404, 500, 503}
-	// The errors of a route behind the token that lists or creates.
+	// The errors of a route behind the token that lists or creates. A list
+	// refuses a bad limit or cursor with 400.
 	writeErrors = []int{400, 401, 403, 500, 503}
 	// The errors of running a function through the gateway.
 	webErrors = []int{400, 401, 403, 404, 409, 413, 429, 500, 503}
@@ -97,7 +98,7 @@ var operations = map[string]operation{
 
 	"getEgressPolicy":     {answers: answer[api.AppliedEgressPolicy]("200"), errors: writeErrors},
 	"putEgressPolicy":     {request: typeOf[api.AppliedEgressPolicy](), answers: answer[api.AppliedEgressPolicy]("200"), errors: writeErrors},
-	"getAuditHistory":     {answers: answer[api.AuditHistory]("200"), errors: writeErrors},
+	"getAuditHistory":     {answers: answer[api.List[api.AuditEvent]]("200"), errors: writeErrors},
 	"rotateSigningKey":    {answers: answer[api.RotatedSigningKey]("200"), errors: writeErrors},
 	"getActiveSigningKey": {answers: answer[api.SigningKey]("200"), errors: readErrors},
 

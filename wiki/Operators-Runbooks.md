@@ -116,9 +116,9 @@ This applies only to a workflow binding that exists in storage: the API cannot c
 - **HMAC secret out of sync.** The receiver rotated its key but the operator did not update `plugins.audit.hmac_secret`. Remediation: align the keys and restart `cs-control`.
 - **codeQ offline.** See runbook 8.
 
-**Remediation.** The mutations themselves were not affected, and their events are in the history. After restoring the sink, tenants who need to backfill read them with `GET /v1/tenants/{tenant}/audit?since=<incident_start_ms>&limit=500`. One answer holds the latest 500 matching events; the filters `actor` and `action` narrow them down.
+**Remediation.** The mutations themselves were not affected, and their events are in the history. After restoring the sink, tenants who need to backfill read them with `GET /v1/tenants/{tenant}/audit?since=<incident_start_ms>&limit=500`, newest first, and follow `next_cursor` until it is empty to reach every event since the start of the incident; the filters `actor` and `action` narrow them down.
 
-**Escalation.** The endpoint looks at a tenant's latest `plugins.audit.history_limit` events. If the outage produced more, raise the setting and restart `cs-control`: older events stay stored until they expire after `cs_control.limits.activation_ttl_seconds`. Engage the platform owner to assess the compliance impact of events that have expired.
+**Escalation.** The endpoint pages over every event the history keeps: follow `next_cursor` until it is empty, which walks back to the events of the outage. They stay stored until they expire after `cs_control.limits.activation_ttl_seconds`. Engage the platform owner to assess the compliance impact of events that have expired.
 
 ## 6. Signing-key compromise: emergency rotation
 

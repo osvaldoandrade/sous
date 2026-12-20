@@ -196,9 +196,9 @@ func (c *CountingPersistence) RecordActivation(ctx context.Context, rec domain.A
 }
 
 // SaveActivationLogs counts the call and passes it on.
-func (c *CountingPersistence) SaveActivationLogs(ctx context.Context, tenant, activationID string, logs []string, ttl time.Duration) error {
+func (c *CountingPersistence) SaveActivationLogs(ctx context.Context, rec domain.Activation, logs []string, ttl time.Duration) error {
 	c.count("SaveActivationLogs")
-	return c.Provider.SaveActivationLogs(ctx, tenant, activationID, logs, ttl)
+	return c.Provider.SaveActivationLogs(ctx, rec, logs, ttl)
 }
 
 // ListLogs counts the call and passes it on.
@@ -358,9 +358,9 @@ func (c *CountingPersistence) AppendAuditEvent(ctx context.Context, tenant, even
 }
 
 // ListAuditEvents counts the call and passes it on.
-func (c *CountingPersistence) ListAuditEvents(ctx context.Context, tenant string, limit int) ([][]byte, error) {
+func (c *CountingPersistence) ListAuditEvents(ctx context.Context, tenant string, filter domain.AuditFilter, after string, limit int) ([]domain.AuditEvent, string, error) {
 	c.count("ListAuditEvents")
-	return c.Provider.ListAuditEvents(ctx, tenant, limit)
+	return c.Provider.ListAuditEvents(ctx, tenant, filter, after, limit)
 }
 
 // AcquireLease counts the call and passes it on.

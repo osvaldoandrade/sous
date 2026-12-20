@@ -17,6 +17,12 @@ func (s *Store) ListAllSchedules(ctx context.Context) ([]domain.Schedule, error)
 	return listJSON[domain.Schedule](ctx, s, "schedules", schedules)
 }
 
+// ListSchedules reads a page of the schedules of a namespace, in the order of
+// their names.
+func (s *Store) ListSchedules(ctx context.Context, tenant, namespace, after string, limit int) ([]domain.Schedule, string, error) {
+	return scanJSON[domain.Schedule](ctx, s, "schedules", span(schedules, tenant, namespace), after, limit, 0, nil)
+}
+
 // DeleteSchedule also forgets where the schedule stood, so one created again
 // under the same name starts over.
 func (s *Store) DeleteSchedule(ctx context.Context, tenant, namespace, name string) error {

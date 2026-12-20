@@ -179,7 +179,7 @@ The control plane emits a structured audit event for every successful control-pl
 
 The audit stream is configured through `plugins.audit`. Three sinks ship in tree: `stdout`, `codeq`, and HMAC-signed `webhook`. Sink failures do not roll back the mutation; the recorder logs a warning through the structured logger.
 
-CefasDB also keeps each tenant's events for `cs_control.limits.activation_ttl_seconds`. The replay endpoint `GET /v1/tenants/{tenant}/audit?since=&actor=&action=&limit=` reads the latest `plugins.audit.history_limit` of them. The endpoint enforces `cs:audit:read` and rejects cross-tenant requests at the authorize() layer. For long-term retention, operators consume the configured codeq topic or forward the webhook to their SIEM. The event schema and the long-retention plan live in [ledgerDB Audit](Enabled-Services-ledgerDB-Audit).
+CefasDB also keeps each tenant's events for `cs_control.limits.activation_ttl_seconds`. The replay endpoint `GET /v1/tenants/{tenant}/audit?since=&actor=&action=&limit=&cursor=` pages over them, newest first. The endpoint enforces `cs:audit:read` and rejects cross-tenant requests at the authorize() layer. For long-term retention, operators consume the configured codeq topic or forward the webhook to their SIEM. The event schema and the long-retention plan live in [ledgerDB Audit](Enabled-Services-ledgerDB-Audit).
 
 ## Pre-deploy security checklist
 

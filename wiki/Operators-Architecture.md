@@ -402,7 +402,7 @@ The audit recorder also adds the event to the tenant's history in CefasDB, which
 
 Three sink drivers exist out of the box (`internal/audit/sink.go`): stdout (one JSON line per event), codeq (publish to `cs.audit.{tenant}`), and webhook (POST to a configured URL with optional HMAC signing). Operators choose the sink via `plugins.audit.sink` in the config. The stdout sink is the dev default because it requires no external dependency; production deployments typically use webhook (pointing at a ledgerDB ingestor) or codeq (with a separate ingestor that consumes the audit topic with the installation's credential). Switching sinks safely is documented in [Operators: Administrative Operations](Operators-Administrative-Operations).
 
-The audit endpoint looks at a tenant's latest `plugins.audit.history_limit` events (default 1000), and events expire with `cs_control.limits.activation_ttl_seconds`. Older events are reachable only through the external sink. This is by design: the history is for near-line replay during operator debugging; the durable record lives in the configured sink.
+The audit endpoint pages over a tenant's events, newest first, looking at no more than `plugins.audit.history_limit` stored events (default 1000) for each page, and events expire with `cs_control.limits.activation_ttl_seconds`. Expired events are reachable only through the external sink. This is by design: the history is for near-line replay during operator debugging; the durable record lives in the configured sink.
 
 ## Multi-tenant isolation
 

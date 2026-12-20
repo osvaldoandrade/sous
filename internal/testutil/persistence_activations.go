@@ -54,9 +54,9 @@ func (f *FakePersistence) RecordActivation(ctx context.Context, rec domain.Activ
 }
 
 // SaveActivationLogs calls SaveActivationLogsFn; without it, it succeeds.
-func (f *FakePersistence) SaveActivationLogs(ctx context.Context, tenant string, activationID string, logs []string, ttl time.Duration) error {
+func (f *FakePersistence) SaveActivationLogs(ctx context.Context, rec domain.Activation, logs []string, ttl time.Duration) error {
 	if f.SaveActivationLogsFn != nil {
-		return f.SaveActivationLogsFn(ctx, tenant, activationID, logs, ttl)
+		return f.SaveActivationLogsFn(ctx, rec, logs, ttl)
 	}
 	return nil
 }

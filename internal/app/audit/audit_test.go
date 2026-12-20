@@ -5,18 +5,21 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 
+	"github.com/osvaldoandrade/sous/internal/app/paging"
 	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 )
 
-// history keeps the appended events of one tenant, newest first.
+// history keeps the appended events of one tenant, newest first. A position
+// in it is the index of the event a page starts at.
 type history struct {
 	events [][]byte
 	ttls   []time.Duration
-	listed []int
+	asked  []domain.AuditFilter
 	err    error
 }
 
@@ -29,9 +32,24 @@ func (h *history) AppendAuditEvent(_ context.Context, _, _ string, _ time.Time, 
 	return nil
 }
 
-func (h *history) ListAuditEvents(_ context.Context, _ string, limit int) ([][]byte, error) {
-	h.listed = append(h.listed, limit)
-	return h.events[:min(limit, len(h.events))], h.err
+func (h *history) ListAuditEvents(_ context.Context, _ string, filter domain.AuditFilter, after string, limit int) ([]domain.AuditEvent, string, error) {
+	h.asked = append(h.asked, filter)
+	start, _ := strconv.Atoi(after)
+	var out []domain.AuditEvent
+	for i := start; i < len(h.events); i++ {
+		var e domain.AuditEvent
+		if err := json.Unmarshal(h.events[i], &e); err != nil {
+			return nil, "", err
+		}
+		if !filter.Selects(e) {
+			continue
+		}
+		if len(out) == limit {
+			return out, strconv.Itoa(i), h.err
+		}
+		out = append(out, e)
+	}
+	return out, "", h.err
 }
 
 type sink struct {
@@ -103,68 +121,86 @@ func TestFailuresAfterTheCommitAreLogged(t *testing.T) {
 	}
 }
 
-func TestReadHistorySelectsAndCaps(t *testing.T) {
+// A page holds the events the query selects, newest first, and its cursor
+// leads to the rest: no event is skipped.
+func TestReadHistoryWalksTheSelectedEventsNewestFirst(t *testing.T) {
 	h := &history{}
 	r := newRecorder(nil, h, nil, 3)
-	for i, actor := range []string{"ana", "bia", "ana", "bia"} {
+	for i, actor := range []string{"ana", "bia", "ana", "bia", "bia"} {
 		e := domain.AuditEvent{Tenant: "acme", Actor: actor, Action: "a", Timestamp: time.UnixMilli(int64(1000 * (i + 1)))}
 		if err := r.AfterCommit(t.Context(), e); err != nil {
 			t.Fatal(err)
 		}
 	}
-	got, err := r.ReadHistory(t.Context(), "acme", Query{Actor: "bia", Limit: 100})
-	if err != nil {
-		t.Fatal(err)
+	var seen []int64
+	q := Query{Actor: "bia", Page: paging.Request{Limit: 2}}
+	for pages := 0; ; pages++ {
+		page, err := r.ReadHistory(t.Context(), "acme", q)
+		if err != nil || pages > 3 {
+			t.Fatalf("page %d: %+v, %v", pages, page, err)
+		}
+		for _, e := range page.Events {
+			seen = append(seen, e.Timestamp.UnixMilli())
+		}
+		if page.Next == "" {
+			break
+		}
+		if q.Page, err = paging.Parse("2", page.Next); err != nil {
+			t.Fatal(err)
+		}
 	}
-	// Only the latest three are looked at, and they come oldest first.
-	if len(got) != 2 || got[0].Timestamp.UnixMilli() != 2000 || got[1].Timestamp.UnixMilli() != 4000 {
-		t.Fatalf("events of bia = %+v", got)
+	if !slices.Equal(seen, []int64{5000, 4000, 2000}) {
+		t.Fatalf("events of bia = %v, want 5000, 4000, 2000", seen)
 	}
-	if h.listed[0] != 3 {
-		t.Fatalf("listed %d events, want the history limit", h.listed[0])
+	if h.asked[0].Actor != "bia" || h.asked[0].Scan != 3 {
+		t.Fatalf("asked the store for %+v, want the actor and the history limit", h.asked[0])
 	}
-	got, _ = r.ReadHistory(t.Context(), "acme", Query{SinceMS: 3000, Limit: 1})
-	if len(got) != 1 || got[0].Timestamp.UnixMilli() != 4000 {
-		t.Fatalf("latest since 3000 = %+v", got)
+	page, err := r.ReadHistory(t.Context(), "acme", Query{SinceMS: 3000, Page: paging.Request{Limit: 1}})
+	if err != nil || len(page.Events) != 1 || page.Events[0].Timestamp.UnixMilli() != 5000 || page.Next == "" {
+		t.Fatalf("the newest since 3000 = %+v, %v", page, err)
 	}
 	h.events = append([][]byte{[]byte("{")}, h.events...)
 	if _, err := r.ReadHistory(t.Context(), "acme", Query{}); err == nil {
-		t.Fatal("an event that does not decode is no error")
+		t.Fatal("a history that fails to read is no error")
 	}
 }
 
 type reader struct{ asked []Query }
 
-func (r *reader) ReadHistory(_ context.Context, _ string, q Query) ([]domain.AuditEvent, error) {
+func (r *reader) ReadHistory(_ context.Context, _ string, q Query) (HistoryPage, error) {
 	r.asked = append(r.asked, q)
-	return nil, nil
+	return HistoryPage{Next: "next"}, nil
 }
 
-func TestAPageHasALimit(t *testing.T) {
+func TestAPageNeedsATenantAndATimeFrom1970(t *testing.T) {
 	rd := &reader{}
 	h := NewHistory(rd)
-	for _, limit := range []int{0, -1, MaxPage + 1, MaxPage, 7} {
-		if _, err := h.Page(t.Context(), "acme", Query{Limit: limit}); err != nil {
-			t.Fatal(err)
+	page, err := h.Page(t.Context(), "acme", Query{Actor: "ana", Page: paging.Request{Limit: 7}})
+	if err != nil || page.Next != "next" || page.Events == nil || len(rd.asked) != 1 || rd.asked[0].Page.Limit != 7 {
+		t.Fatalf("page = %+v, %v; asked %+v", page, err, rd.asked)
+	}
+	for _, q := range []Query{{SinceMS: -1}} {
+		if _, err := h.Page(t.Context(), "acme", q); codeOf(err) != cserrors.CSValidationFailed {
+			t.Fatalf("a page of %+v = %v", q, err)
 		}
 	}
-	var limits []int
-	for _, q := range rd.asked {
-		limits = append(limits, q.Limit)
-	}
-	if !slices.Equal(limits, []int{DefaultPage, DefaultPage, DefaultPage, MaxPage, 7}) {
-		t.Fatalf("limits asked = %v", limits)
-	}
-	var csErr *cserrors.CSError
-	if _, err := h.Page(t.Context(), "", Query{}); !errors.As(err, &csErr) || csErr.Code != cserrors.CSValidationFailed {
+	if _, err := h.Page(t.Context(), "", Query{}); codeOf(err) != cserrors.CSValidationFailed {
 		t.Fatalf("a page without a tenant = %v", err)
 	}
 }
 
+func codeOf(err error) cserrors.Code {
+	var csErr *cserrors.CSError
+	if errors.As(err, &csErr) {
+		return csErr.Code
+	}
+	return ""
+}
+
 func TestWithoutAHistoryAPageIsEmpty(t *testing.T) {
-	events, err := NewHistory(nil).Page(t.Context(), "acme", Query{})
-	raw, _ := json.Marshal(events)
-	if err != nil || string(raw) != "[]" {
-		t.Fatalf("page = %s, %v; want an empty list", raw, err)
+	page, err := NewHistory(nil).Page(t.Context(), "acme", Query{})
+	raw, _ := json.Marshal(page.Events)
+	if err != nil || string(raw) != "[]" || page.Next != "" {
+		t.Fatalf("page = %s %q, %v; want an empty list", raw, page.Next, err)
 	}
 }

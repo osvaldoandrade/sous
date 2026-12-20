@@ -62,9 +62,9 @@ func (s *countingStore) RecordActivation(ctx context.Context, rec domain.Activat
 	return s.Provider.RecordActivation(ctx, rec, logs, ttl)
 }
 
-func (s *countingStore) SaveActivationLogs(ctx context.Context, tenant, activationID string, logs []string, ttl time.Duration) error {
+func (s *countingStore) SaveActivationLogs(ctx context.Context, rec domain.Activation, logs []string, ttl time.Duration) error {
 	s.logWrites.Add(1)
-	return s.Provider.SaveActivationLogs(ctx, tenant, activationID, logs, ttl)
+	return s.Provider.SaveActivationLogs(ctx, rec, logs, ttl)
 }
 
 func (s *countingStore) GetBundle(ctx context.Context, tenant, namespace, function, sha256 string) ([]byte, error) {

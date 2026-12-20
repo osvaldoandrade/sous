@@ -119,7 +119,7 @@ func TestLostAnswersAreResolved(t *testing.T) {
 			return err
 		},
 		"save the log of an activation": func(s *Store, tenant string) error {
-			if err := s.SaveActivationLogs(ctx, tenant, "existing", []string{"x"}, time.Hour); err != nil {
+			if err := s.SaveActivationLogs(ctx, finished(tenant, "existing"), []string{"x"}, time.Hour); err != nil {
 				return err
 			}
 			page, err := s.ListLogs(ctx, tenant, "existing", 0, 10)
@@ -227,7 +227,7 @@ func TestActivationOutputIsOneWrite(t *testing.T) {
 		t.Fatalf("recording an activation took %d batches and %d single writes, want one batch", b-batches, p-puts)
 	}
 	batches, puts = writes()
-	check(t, s.SaveActivationLogs(ctx, "acme", "a2", lines, time.Hour))
+	check(t, s.SaveActivationLogs(ctx, finished("acme", "a2"), lines, time.Hour))
 	if b, p := writes(); b-batches != 1 || p != puts {
 		t.Fatalf("saving a log took %d batches and %d single writes, want one batch", b-batches, p-puts)
 	}

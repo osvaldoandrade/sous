@@ -17,7 +17,11 @@ const (
 )
 
 // List is the envelope of a page of a listing: its items, and the cursor
-// that asks for the page after it.
+// that asks for the page after it. Every list of the API takes the query
+// parameters limit, from 1 to 500 and 100 when absent, and cursor, the
+// NextCursor of the page before, and answers a List. A page may hold fewer
+// items than the limit and still have a NextCursor: a client follows the
+// cursors until one is empty.
 type List[T any] struct {
 	Items []T `json:"items"`
 	// NextCursor is the cursor of the next page, or empty after the last.

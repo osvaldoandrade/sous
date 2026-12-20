@@ -271,16 +271,23 @@ func goldenAudit(t *testing.T) *testutil.FakePersistence {
 			Resource: "fn://t_abc123/ns1/fn1", Outcome: domain.AuditSuccess,
 		},
 	}
-	var stored [][]byte
+	// The events as the storage returns them, through their stored JSON.
+	var stored []domain.AuditEvent
 	for _, e := range events {
 		raw, err := json.Marshal(e)
 		if err != nil {
 			t.Fatal(err)
 		}
-		stored = append(stored, raw)
+		var back domain.AuditEvent
+		if err := json.Unmarshal(raw, &back); err != nil {
+			t.Fatal(err)
+		}
+		stored = append(stored, back)
 	}
 	return &testutil.FakePersistence{
-		ListAuditEventsFn: func(context.Context, string, int) ([][]byte, error) { return stored, nil },
+		ListAuditEventsFn: func(context.Context, string, domain.AuditFilter, string, int) ([]domain.AuditEvent, string, error) {
+			return stored, "older", nil
+		},
 	}
 }
 

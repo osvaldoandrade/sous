@@ -237,9 +237,9 @@ func TestGetAuditHistoryTenantScoping(t *testing.T) {
 		t.Fatalf("audit status=%d body=%s", w.Code, w.Body.String())
 	}
 	body := parseJSONBody(t, w.Body.Bytes())
-	evs, ok := body["events"].([]any)
+	evs, ok := body["items"].([]any)
 	if !ok {
-		t.Fatalf("events not an array: %+v", body)
+		t.Fatalf("items not an array: %+v", body)
 	}
 	if len(evs) != 2 {
 		t.Fatalf("tenant t_a expected 2 events, got %d", len(evs))
@@ -300,7 +300,7 @@ func TestGetAuditHistoryFilters(t *testing.T) {
 		t.Fatalf("filter status=%d body=%s", w.Code, w.Body.String())
 	}
 	body := parseJSONBody(t, w.Body.Bytes())
-	evs, _ := body["events"].([]any)
+	evs, _ := body["items"].([]any)
 	if len(evs) != 1 || evs[0].(map[string]any)["actor"] != "u2" {
 		t.Fatalf("actor filter result: %+v", evs)
 	}
@@ -312,7 +312,7 @@ func TestGetAuditHistoryFilters(t *testing.T) {
 	}, principalWith("t1", "cs:audit:read"))
 	s.getAuditHistory(w, req)
 	body = parseJSONBody(t, w.Body.Bytes())
-	evs, _ = body["events"].([]any)
+	evs, _ = body["items"].([]any)
 	if len(evs) != 1 {
 		t.Fatalf("since filter expected 1 event, got %d", len(evs))
 	}
@@ -323,7 +323,7 @@ func TestGetAuditHistoryFilters(t *testing.T) {
 	}, principalWith("t1", "cs:audit:read"))
 	s.getAuditHistory(w, req)
 	body = parseJSONBody(t, w.Body.Bytes())
-	evs, _ = body["events"].([]any)
+	evs, _ = body["items"].([]any)
 	if len(evs) != 1 || evs[0].(map[string]any)["action"] != "function.delete" {
 		t.Fatalf("action filter result: %+v", evs)
 	}

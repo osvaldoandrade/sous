@@ -40,7 +40,7 @@ type FakePersistence struct {
 	GetScheduleFn                 func(context.Context, string, string, string) (domain.Schedule, error)
 	BeginScheduleRunFn            func(context.Context, string, string, string, string, time.Duration) (bool, error)
 	EndScheduleRunFn              func(context.Context, string, string, string, string) error
-	SaveActivationLogsFn          func(context.Context, string, string, []string, time.Duration) error
+	SaveActivationLogsFn          func(context.Context, domain.Activation, []string, time.Duration) error
 	ListLogsFn                    func(context.Context, string, string, int64, int64) (persistence.LogPage, error)
 	AppendActivationChildFn       func(context.Context, string, string, string, time.Duration) error
 	GetActivationChildrenFn       func(context.Context, string, string) ([]string, error)
@@ -64,9 +64,15 @@ type FakePersistence struct {
 	GetSigningKeyByKIDFn          func(context.Context, string, string) (domain.SigningKey, error)
 	PutSigningKeyFn               func(context.Context, string, domain.SigningKey) error
 	AppendAuditEventFn            func(context.Context, string, string, time.Time, []byte, time.Duration) error
-	ListAuditEventsFn             func(context.Context, string, int) ([][]byte, error)
+	ListAuditEventsFn             func(context.Context, string, domain.AuditFilter, string, int) ([]domain.AuditEvent, string, error)
 	AcquireLeaseFn                func(context.Context, string, string, time.Duration) (bool, error)
 	IdempotencyFn                 func() idempotency.Store
+	ListFunctionsFn               func(context.Context, string, string, string, int) ([]domain.Function, string, error)
+	ListNamespacesFn              func(context.Context, string, string, int) ([]string, string, error)
+	ListVersionsFn                func(context.Context, string, string, string, string, int) ([]domain.Version, string, error)
+	DeleteAliasFn                 func(context.Context, string, string, string, string) error
+	ListActivationsFn             func(context.Context, string, domain.ActivationFilter, string, int) ([]domain.Activation, string, error)
+	ListSchedulesFn               func(context.Context, string, string, string, int) ([]domain.Schedule, string, error)
 }
 
 var _ persistence.Provider = (*FakePersistence)(nil)

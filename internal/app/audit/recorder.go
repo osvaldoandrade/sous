@@ -26,8 +26,12 @@ type Sink interface {
 // reads. persistence.Provider satisfies it.
 type HistoryStore interface {
 	AppendAuditEvent(ctx context.Context, tenant, eventID string, at time.Time, event []byte, ttl time.Duration) error
-	// ListAuditEvents returns the newest events of the tenant, newest first.
-	ListAuditEvents(ctx context.Context, tenant string, limit int) ([][]byte, error)
+	// ListAuditEvents returns a page of the events of the tenant that
+	// filter selects, newest first: at most limit of them, from the
+	// position after on (the newest when empty), and the position of the
+	// page after them, empty after the last. It looks at no more than
+	// filter.Scan stored events.
+	ListAuditEvents(ctx context.Context, tenant string, filter domain.AuditFilter, after string, limit int) (events []domain.AuditEvent, next string, err error)
 }
 
 // Logger is where the Recorder warns that an event did not reach the sink
@@ -39,8 +43,8 @@ type Logger interface {
 // Defaults of Options.
 const (
 	defaultHistoryTTL = 7 * 24 * time.Hour
-	// defaultHistoryLimit is how many of a tenant's latest events the
-	// history endpoint looks at. The codeQ topic or the webhook is the
+	// defaultHistoryLimit is how many stored events a page of the history
+	// endpoint looks at, at most. The codeQ topic or the webhook is the
 	// long-term record.
 	defaultHistoryLimit = 1000
 )
@@ -50,8 +54,8 @@ const (
 type Options struct {
 	// HistoryTTL is how long an event stays in the history: 7 days.
 	HistoryTTL time.Duration
-	// HistoryLimit is how many of a tenant's latest events a read looks
-	// at: 1000.
+	// HistoryLimit is how many stored events a page of the history looks
+	// at, at most, to find the ones its query selects: 1000.
 	HistoryLimit int
 	// Now is the clock that stamps events without a time: time.Now.
 	Now func() time.Time

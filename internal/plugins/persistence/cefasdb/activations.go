@@ -88,7 +88,7 @@ func (s *Store) IsActivationTerminal(ctx context.Context, tenant, activationID s
 }
 
 // RecordActivation stores, in one write, an activation that was not recorded
-// when it started: its final state and its log.
+// when it started: its final state, the rows that list it and its log.
 func (s *Store) RecordActivation(ctx context.Context, rec domain.Activation, logs []string, ttl time.Duration) error {
 	s.capResult(&rec)
 	doc, err := json.Marshal(rec)
@@ -96,15 +96,19 @@ func (s *Store) RecordActivation(ctx context.Context, rec domain.Activation, log
 		return err
 	}
 	p := activationPartition(rec.Tenant, rec.ActivationID)
+	listed, err := s.listedActivation(rec, ttl)
+	if err != nil {
+		return err
+	}
 	logRows, err := s.logOf(p, logs, ttl)
 	if err != nil {
 		return err
 	}
 	// The record leads. Should the rows need more than one write and a later
-	// one fail, what is left is an activation with part of its log, not a log
-	// or a tombstone of an activation that is not there.
-	rows := append([]row{{key: p.row(recordRow), doc: doc, attrs: map[string]string{attrStatus: rec.Status}, expires: s.db.expiry(ttl)}}, logRows...)
-	return writeFailure("activation", s.db.putAll(ctx, rows))
+	// one fail, what is left is an activation with part of its log, not a log,
+	// a tombstone or an entry of a list of an activation that is not there.
+	rows := append([]row{{key: p.row(recordRow), doc: doc, attrs: map[string]string{attrStatus: rec.Status}, expires: s.db.expiry(ttl)}}, listed...)
+	return writeFailure("activation", s.db.putAll(ctx, append(rows, logRows...)))
 }
 
 // AppendActivationChild links a child activation to its parent. Empty ids

@@ -25,6 +25,12 @@ func (s *Store) ListAliases(ctx context.Context, tenant, namespace, function str
 	return listJSON[domain.Alias](ctx, s, "aliases", functionPartition(tenant, namespace, function), aliasRow)
 }
 
+// DeleteAlias removes an alias of a function. One that is not there is
+// persistence.NotFound("alias").
+func (s *Store) DeleteAlias(ctx context.Context, tenant, namespace, function, alias string) error {
+	return s.removeRecord(ctx, "alias", functionPartition(tenant, namespace, function).row(aliasRow, alias))
+}
+
 // ResolveVersion returns version when it is set, and otherwise the version
 // alias points at.
 func (s *Store) ResolveVersion(ctx context.Context, tenant, namespace, function, alias string, version int64) (int64, error) {

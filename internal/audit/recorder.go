@@ -23,7 +23,8 @@ type Recorder = appaudit.Recorder
 // NewRecorder wires a Recorder that names its events evt_<uuid> and stamps
 // them with the wall clock. A nil sink or history disables that part.
 // historyTTL is how long an event stays in the history (7 days when 0), and
-// historyLimit how many of the latest ones are read (1000 when 0).
+// historyLimit how many stored events a page of the history looks at, at
+// most (1000 when 0).
 func NewRecorder(sink Sink, history HistoryStore, logger Logger, historyTTL time.Duration, historyLimit int) *Recorder {
 	return appaudit.NewRecorder(sink, history, logger, appaudit.Options{
 		HistoryTTL:   historyTTL,

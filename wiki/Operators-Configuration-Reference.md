@@ -164,7 +164,7 @@ plugins:
 - `topic_prefix` — codeQ topic prefix when `sink == codeq`. The effective topic per event is `<topic_prefix>.<tenant>`. Default `cs.audit`.
 - `webhook_url` — POST target when `sink == webhook`. The request body is the canonical event JSON.
 - `hmac_secret` — symmetric key used to sign webhook payloads. The signature is `hex(hmac_sha256(secret, body))`.
-- `history_limit` — number of events retained in the per-tenant ring buffer that backs `GET /v1/tenants/{tenant}/audit`. Default `1000`.
+- `history_limit` — how many stored events a page of `GET /v1/tenants/{tenant}/audit` looks at, at most, to find the ones its filters select. Default `1000`. It bounds the work of one request; the cursor of the page reaches the older events, which stay until `cs_control.limits.activation_ttl_seconds`.
 
 The full event schema and the replay endpoint are documented in [ledgerDB Audit](Enabled-Services-ledgerDB-Audit).
 

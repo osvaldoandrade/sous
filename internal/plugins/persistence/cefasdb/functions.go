@@ -34,8 +34,9 @@ const (
 	attrChunks  = "chunks"
 )
 
-// CreateFunction stores the record of a new function. One that exists is
-// persistence.ErrExists.
+// CreateFunction stores the record of a new function, then lists it in the
+// index of its tenant. One that exists is persistence.ErrExists, and is
+// listed if a create that stopped in between left it out.
 func (s *Store) CreateFunction(ctx context.Context, rec domain.Function) error {
 	doc, err := json.Marshal(rec)
 	if err != nil {
@@ -47,9 +48,12 @@ func (s *Store) CreateFunction(ctx context.Context, rec domain.Function) error {
 		return writeFailure("function record", err)
 	}
 	if !created {
+		if err := s.relistFunction(ctx, rec.Tenant, rec.Namespace, rec.Name); err != nil {
+			return err
+		}
 		return persistence.Exists("function already exists")
 	}
-	return nil
+	return s.listFunction(ctx, rec)
 }
 
 // GetFunction reads the record of a function.
@@ -59,15 +63,15 @@ func (s *Store) GetFunction(ctx context.Context, tenant, namespace, function str
 	return rec, err
 }
 
-// SoftDeleteFunction marks a function deleted at deletedAtMS. One already
-// marked keeps its first mark.
+// SoftDeleteFunction marks a function deleted at deletedAtMS, in its record
+// and in the index. One already marked keeps its first mark.
 func (s *Store) SoftDeleteFunction(ctx context.Context, tenant, namespace, function string, deletedAtMS int64) error {
 	rec, err := s.GetFunction(ctx, tenant, namespace, function)
 	if err != nil || rec.DeletedAtMS != nil {
 		return err
 	}
 	rec.DeletedAtMS = &deletedAtMS
-	return s.putJSON(ctx, "function record", functionPartition(tenant, namespace, function).row(functionRow), rec, 0)
+	return s.putFunction(ctx, rec)
 }
 
 // purgedRows are the rows of a function that PurgeFunction removes, besides
@@ -99,7 +103,7 @@ func (s *Store) PurgeFunction(ctx context.Context, tenant, namespace, function s
 	if err := s.db.removeAll(ctx, keys); err != nil {
 		return writeFailure("rows of a deleted function", err)
 	}
-	return writeFailure("function record", s.db.remove(ctx, p.row(functionRow)))
+	return writeFailure("function record", s.db.remove(ctx, p.row(functionRow), functionIndex(tenant).row(namespace, function)))
 }
 
 // purgedKeys lists the keys of the rows of a function that PurgeFunction

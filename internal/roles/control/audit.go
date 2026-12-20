@@ -9,13 +9,10 @@ package control
 // tenant. The history itself is kept by the Recorder of internal/app/audit.
 
 import (
+	"cmp"
 	"context"
 	"net/http"
-	"strconv"
 
-	"github.com/go-chi/chi/v5"
-
-	"github.com/osvaldoandrade/sous/api"
 	appaudit "github.com/osvaldoandrade/sous/internal/app/audit"
 	"github.com/osvaldoandrade/sous/internal/audit"
 	"github.com/osvaldoandrade/sous/internal/authz"
@@ -24,22 +21,21 @@ import (
 )
 
 func (s *server) getAuditHistory(w http.ResponseWriter, r *http.Request) {
-	_, _, _, _, ok := s.authorize(w, r, "cs:audit:read")
+	_, tenant, _, _, ok := s.authorize(w, r, "cs:audit:read")
 	if !ok {
 		return
 	}
 	q := r.URL.Query()
-	events, err := s.auditHistory().Page(r.Context(), chi.URLParam(r, "tenant"), appaudit.Query{
-		SinceMS: parseInt64Query(q.Get("since"), 0),
-		Actor:   q.Get("actor"),
-		Action:  q.Get("action"),
-		Limit:   parseIntQuery(q.Get("limit")),
-	})
-	if err != nil {
+	page, pageErr := pageOf(r)
+	since, sinceErr := millisOf("since", q.Get("since"))
+	if err := cmp.Or(pageErr, sinceErr); err != nil {
 		httpx.WriteHTTP(w, err, requestID(r))
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, api.AuditHistory{Events: mapSlice(events, auditEventOf)})
+	history, err := s.auditHistory().Page(r.Context(), tenant, appaudit.Query{
+		SinceMS: since, Actor: q.Get("actor"), Action: q.Get("action"), Page: page,
+	})
+	writeList(w, r, listOf(history.Events, auditEventOf, history.Next), err)
 }
 
 // auditHistory is the use case of the audit history endpoint, over the
@@ -49,29 +45,6 @@ func (s *server) auditHistory() *appaudit.History {
 		return appaudit.NewHistory(nil)
 	}
 	return appaudit.NewHistory(s.recorder)
-}
-
-// parseInt64Query parses a query-string int64, returning fallback for
-// empty or invalid input.
-func parseInt64Query(v string, fallback int64) int64 {
-	if v == "" {
-		return fallback
-	}
-	parsed, err := strconv.ParseInt(v, 10, 64)
-	if err != nil {
-		return fallback
-	}
-	return parsed
-}
-
-// parseIntQuery parses a query-string int, returning 0, which the use case
-// reads as "the default", when v is empty or not a number.
-func parseIntQuery(v string) int {
-	parsed, err := strconv.Atoi(v)
-	if err != nil {
-		return 0
-	}
-	return parsed
 }
 
 // auditTrail is the audit log of the use cases. It records a change as made

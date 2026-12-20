@@ -88,9 +88,9 @@ func (f *FakePersistence) AppendAuditEvent(ctx context.Context, tenant string, e
 }
 
 // ListAuditEvents calls ListAuditEventsFn; without it, there are none.
-func (f *FakePersistence) ListAuditEvents(ctx context.Context, tenant string, limit int) ([][]byte, error) {
+func (f *FakePersistence) ListAuditEvents(ctx context.Context, tenant string, filter domain.AuditFilter, after string, limit int) ([]domain.AuditEvent, string, error) {
 	if f.ListAuditEventsFn != nil {
-		return f.ListAuditEventsFn(ctx, tenant, limit)
+		return f.ListAuditEventsFn(ctx, tenant, filter, after, limit)
 	}
-	return nil, nil
+	return nil, "", nil
 }

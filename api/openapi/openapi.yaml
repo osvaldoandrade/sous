@@ -1204,17 +1204,24 @@ paths:
       tags: [Audit]
       summary: Read the audit history of a tenant
       description: >-
-        Requires the action cs:audit:read. The newest events first, filtered by
-        the query. A stored event that cannot be decoded fails the request with
-        400 CS_VALIDATION_FAILED.
+        Requires the action cs:audit:read. The events of the tenant that the
+        query selects, newest first, a page at a time; following next_cursor
+        reaches every event the history keeps, which is each one for
+        cs_control.limits.activation_ttl_seconds. A page looks at no more
+        than plugins.audit.history_limit stored events to find the ones the
+        query selects, so it can hold fewer than limit and still have a
+        next_cursor. A stored event that cannot be decoded is left out, and
+        the server logs it.
       security:
         - bearerAuth: []
       parameters:
         - name: since
           in: query
           required: false
-          description: Only events at or after this time, in Unix milliseconds. Invalid values are ignored.
-          schema: {type: integer, format: int64}
+          description: >-
+            Only events at or after this time, in Unix milliseconds. Anything
+            but a number from 0 on is 400 CS_VALIDATION_FAILED.
+          schema: {type: integer, format: int64, minimum: 0}
         - name: actor
           in: query
           required: false
@@ -1225,19 +1232,14 @@ paths:
           required: false
           description: Only events of this action, such as function.publish.
           schema: {type: string}
-        - name: limit
-          in: query
-          required: false
-          description: >-
-            The number of events, 1 to 500. Any other value is ignored and 100
-            is used. The history kept (plugins.audit.history_limit) caps it too.
-          schema: {type: integer, minimum: 1, maximum: 500, default: 100}
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
       responses:
         '200':
-          description: The events.
+          description: A page of the events, possibly empty.
           content:
             application/json:
-              schema: {$ref: '#/components/schemas/AuditHistory'}
+              schema: {$ref: '#/components/schemas/AuditEventList'}
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -1750,6 +1752,23 @@ components:
         The rest of the path, passed to the function in rawPath. The gateway
         takes everything after {ref}/, slashes included, although OpenAPI path
         parameters cannot express that.
+      schema: {type: string}
+    Limit:
+      name: limit
+      in: query
+      required: false
+      description: >-
+        The most items the page holds, 1 to 500. Any other value is 400
+        CS_VALIDATION_FAILED.
+      schema: {type: integer, minimum: 1, maximum: 500, default: 100}
+    Cursor:
+      name: cursor
+      in: query
+      required: false
+      description: >-
+        Where the page starts: the next_cursor of the page before, or nothing
+        for the first page. The value is opaque. One that this list did not
+        give is 400 CS_VALIDATION_FAILED.
       schema: {type: string}
     IdempotencyKey:
       name: Idempotency-Key
@@ -2769,13 +2788,17 @@ components:
         detail:
           type: object
           description: More about the change. It holds no secrets.
-    AuditHistory:
+    AuditEventList:
       type: object
-      required: [events]
+      description: A page of audit events, newest first. api.List[api.AuditEvent].
+      required: [items, next_cursor]
       properties:
-        events:
+        items:
           type: array
           items: {$ref: '#/components/schemas/AuditEvent'}
+        next_cursor:
+          type: string
+          description: The cursor of the next page, or empty after the last.
 
     SigningKey:
       type: object

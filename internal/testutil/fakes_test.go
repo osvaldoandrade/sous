@@ -57,7 +57,7 @@ func TestFakePersistence_DefaultBehavior(t *testing.T) {
 	if err := f.RecordActivation(ctx, domain.Activation{ActivationID: "act"}, []string{"line"}, time.Hour); err != nil {
 		t.Fatalf("RecordActivation default returned error: %v", err)
 	}
-	if err := f.SaveActivationLogs(ctx, "t", "act", []string{"line"}, time.Hour); err != nil {
+	if err := f.SaveActivationLogs(ctx, domain.Activation{Tenant: "t", ActivationID: "act"}, []string{"line"}, time.Hour); err != nil {
 		t.Fatalf("SaveActivationLogs default returned error: %v", err)
 	}
 	v, err := f.ResolveVersion(ctx, "t", "n", "fn", "", 9)
@@ -98,8 +98,8 @@ func TestFakePersistence_ActivationAndScheduleRunDelegation(t *testing.T) {
 			recorded = strings.Join([]string{rec.Tenant, rec.ActivationID, strings.Join(logs, "+"), ttl.String()}, " ")
 			return want
 		},
-		SaveActivationLogsFn: func(_ context.Context, tenant, activationID string, logs []string, ttl time.Duration) error {
-			saved = strings.Join([]string{tenant, activationID, strings.Join(logs, "+"), ttl.String()}, " ")
+		SaveActivationLogsFn: func(_ context.Context, rec domain.Activation, logs []string, ttl time.Duration) error {
+			saved = strings.Join([]string{rec.Tenant, rec.ActivationID, strings.Join(logs, "+"), ttl.String()}, " ")
 			return want
 		},
 		GetScheduleFn: func(_ context.Context, tenant, namespace, name string) (domain.Schedule, error) {
@@ -118,7 +118,7 @@ func TestFakePersistence_ActivationAndScheduleRunDelegation(t *testing.T) {
 	if err := f.RecordActivation(ctx, domain.Activation{Tenant: "t", ActivationID: "act"}, []string{"a", "b"}, time.Hour); !errors.Is(err, want) || recorded != "t act a+b 1h0m0s" {
 		t.Fatalf("RecordActivation got %v with %q", err, recorded)
 	}
-	if err := f.SaveActivationLogs(ctx, "t", "act", []string{"a", "b"}, time.Hour); !errors.Is(err, want) || saved != "t act a+b 1h0m0s" {
+	if err := f.SaveActivationLogs(ctx, domain.Activation{Tenant: "t", ActivationID: "act"}, []string{"a", "b"}, time.Hour); !errors.Is(err, want) || saved != "t act a+b 1h0m0s" {
 		t.Fatalf("SaveActivationLogs got %v with %q", err, saved)
 	}
 	if rec, err := f.GetSchedule(ctx, "t", "n", "s"); err != nil || rec.Name != "s" || rec.EverySeconds != 60 || read != "t n s" {

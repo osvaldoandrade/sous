@@ -2,23 +2,15 @@ package audit
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"slices"
 
+	"github.com/osvaldoandrade/sous/internal/app/paging"
 	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 )
 
-// Page sizes of the history endpoint. A query without a limit, or with one
-// outside (0, MaxPage], gets DefaultPage events at most; clients wanting
-// more page with Query.SinceMS.
-const (
-	DefaultPage = 100
-	MaxPage     = 500
-)
-
-// Query selects the events of a tenant's history that a read returns.
+// Query selects the events of a tenant's history that a read returns, and
+// the page of them.
 type Query struct {
 	// SinceMS keeps the events at or after this Unix time in
 	// milliseconds; 0 keeps them all.
@@ -27,66 +19,45 @@ type Query struct {
 	Actor string
 	// Action keeps the events of that action; empty keeps them all.
 	Action string
-	// Limit is how many events a read returns at most: the latest ones.
-	Limit int
+	// Page is how many events a read returns at most, and where it starts.
+	Page paging.Request
 }
 
-// ReadHistory returns a tenant's latest events that q selects, in the order
-// they happened. It looks at the latest HistoryLimit events of the tenant,
-// and returns at most q.Limit of them, or HistoryLimit when q.Limit is not
-// in (0, HistoryLimit]. Callers are expected to enforce tenant scoping
-// before. Without a history it returns nil.
-func (r *Recorder) ReadHistory(ctx context.Context, tenant string, q Query) ([]domain.AuditEvent, error) {
+// HistoryPage is a page of a tenant's history, newest first.
+type HistoryPage struct {
+	Events []domain.AuditEvent
+	// Next is the cursor of the page after it, or empty after the last.
+	Next string
+}
+
+// ReadHistory returns the page of a tenant's history that q asks for: the
+// events q selects, newest first. Following Next walks every event the
+// history keeps once. A page looks at no more than HistoryLimit stored
+// events, so it can hold fewer than its limit and still have a Next.
+// Callers are expected to enforce tenant scoping before. Without a history
+// it returns no events.
+func (r *Recorder) ReadHistory(ctx context.Context, tenant string, q Query) (HistoryPage, error) {
 	if r.history == nil {
-		return nil, nil
+		return HistoryPage{}, nil
 	}
-	limit := q.Limit
-	if limit <= 0 || limit > r.historyLimit {
-		limit = r.historyLimit
+	if q.Page.Limit <= 0 {
+		q.Page.Limit = paging.DefaultLimit
 	}
-	newestFirst, err := r.history.ListAuditEvents(ctx, tenant, r.historyLimit)
+	filter := domain.AuditFilter{SinceMS: q.SinceMS, Actor: q.Actor, Action: q.Action, Scan: r.historyLimit}
+	events, next, err := r.history.ListAuditEvents(ctx, tenant, filter, q.Page.After, q.Page.Limit)
 	if err != nil {
-		return nil, err
+		return HistoryPage{}, fmt.Errorf("read the audit history: %w", err)
 	}
-	out := []domain.AuditEvent{}
-	for _, raw := range newestFirst {
-		var e domain.AuditEvent
-		if err := json.Unmarshal(raw, &e); err != nil {
-			return nil, fmt.Errorf("decode an audit event: %w", err)
-		}
-		if !q.selects(e) {
-			continue
-		}
-		out = append(out, e)
-		if len(out) == limit {
-			break
-		}
-	}
-	slices.Reverse(out)
-	return out, nil
-}
-
-// selects reports whether the query keeps the event, its limit aside.
-func (q Query) selects(e domain.AuditEvent) bool {
-	switch {
-	case q.SinceMS > 0 && e.Timestamp.UnixMilli() < q.SinceMS:
-		return false
-	case q.Actor != "" && e.Actor != q.Actor:
-		return false
-	case q.Action != "" && e.Action != q.Action:
-		return false
-	default:
-		return true
-	}
+	return HistoryPage{Events: events, Next: paging.NextCursor(next, next != "")}, nil
 }
 
 // HistoryReader reads a tenant's audit history. *Recorder satisfies it.
 type HistoryReader interface {
-	ReadHistory(ctx context.Context, tenant string, q Query) ([]domain.AuditEvent, error)
+	ReadHistory(ctx context.Context, tenant string, q Query) (HistoryPage, error)
 }
 
-// History answers the audit history endpoint: a page of a tenant's latest
-// events.
+// History answers the audit history endpoint: a page of a tenant's events,
+// newest first.
 type History struct {
 	reader HistoryReader
 }
@@ -97,17 +68,24 @@ func NewHistory(reader HistoryReader) *History {
 	return &History{reader: reader}
 }
 
-// Page returns the tenant's latest events that q selects, at most a page of
-// them: q.Limit when it is in (0, MaxPage], DefaultPage otherwise.
-func (h *History) Page(ctx context.Context, tenant string, q Query) ([]domain.AuditEvent, error) {
+// Page returns the page of the tenant's history that q asks for. A since
+// before 1970 is CS_VALIDATION_FAILED. The events are never nil.
+func (h *History) Page(ctx context.Context, tenant string, q Query) (HistoryPage, error) {
 	if tenant == "" {
-		return nil, cserrors.New(cserrors.CSValidationFailed, "tenant required")
+		return HistoryPage{}, cserrors.New(cserrors.CSValidationFailed, "tenant required")
 	}
-	if h.reader == nil {
-		return []domain.AuditEvent{}, nil
+	if q.SinceMS < 0 {
+		return HistoryPage{}, cserrors.New(cserrors.CSValidationFailed, "since: must not be negative")
 	}
-	if q.Limit <= 0 || q.Limit > MaxPage {
-		q.Limit = DefaultPage
+	page := HistoryPage{}
+	if h.reader != nil {
+		var err error
+		if page, err = h.reader.ReadHistory(ctx, tenant, q); err != nil {
+			return HistoryPage{}, err
+		}
 	}
-	return h.reader.ReadHistory(ctx, tenant, q)
+	if page.Events == nil {
+		page.Events = []domain.AuditEvent{}
+	}
+	return page, nil
 }
