@@ -184,7 +184,12 @@ type Provider interface {
 
 	GetEgressPolicy(ctx context.Context, tenant string) (api.EgressPolicy, error)
 	PutEgressPolicy(ctx context.Context, tenant string, policy api.EgressPolicy) error
+	// GetSigningKey returns the active signing key of a tenant.
+	// GetSigningKeyByKID returns the key with that id, active or replaced:
+	// PutSigningKey makes a key the active one and keeps every key the
+	// tenant had, so that the versions they signed still verify.
 	GetSigningKey(ctx context.Context, tenant string) (api.TenantSigningKey, error)
+	GetSigningKeyByKID(ctx context.Context, tenant, kid string) (api.TenantSigningKey, error)
 	PutSigningKey(ctx context.Context, tenant string, key api.TenantSigningKey) error
 
 	// AppendAuditEvent adds an event to a tenant's audit history.

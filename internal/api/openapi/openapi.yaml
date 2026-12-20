@@ -365,7 +365,10 @@ paths:
         so repeating an interrupted publish completes it; publishing it again
         with other code or configuration is 409 CS_IDEMPOTENCY_CONFLICT. When
         plugins.signing.required is true, X-CS-Signature is required (400
-        CS_SIGNATURE_MISSING); a signature that does not verify is 400
+        CS_SIGNATURE_MISSING). The signature covers the bundle, the function
+        and the configuration the version is stored with, the manifest's
+        limits and capabilities filled in; a signature that does not verify,
+        or that names a key other than the tenant's active one, is 400
         CS_SIGNATURE_INVALID, and a tenant without a signing key 404
         CS_SIGNATURE_KEY_NOT_FOUND.
       security:
@@ -1121,9 +1124,10 @@ paths:
       summary: Make a new signing key for a tenant
       description: >-
         Requires the action cs:tenant:signing-key:rotate. A new Ed25519 key
-        pair replaces the active key. The private key is in this answer only:
-        the control plane keeps the public key. An invalid tenant name is 400
-        CS_VALIDATION_NAME_INVALID.
+        pair replaces the active key, which signs new versions from then on.
+        The replaced key is kept and still verifies the versions it signed.
+        The private key is in this answer only: the control plane keeps the
+        public key. An invalid tenant name is 400 CS_VALIDATION_NAME_INVALID.
       security:
         - bearerAuth: []
       responses:
@@ -1614,9 +1618,16 @@ components:
       in: header
       required: false
       description: >-
-        The Ed25519 signature of the bundle, in standard or URL-safe base64,
-        with or without padding. Required when plugins.signing.required is true.
-      schema: {type: string}
+        `<kid>:<signature>`, the id of the tenant's active signing key, a
+        colon, and the Ed25519 signature in standard or URL-safe base64, with
+        or without padding. The signed bytes are the payload
+        "cs.bundle.signature.v2\0" followed by the key id, the raw bundle
+        sha256, the tenant, the namespace, the function and the SHA-256 of the
+        configuration in its canonical form (RFC 8785), each preceded by its
+        length as a big-endian uint32; see
+        wiki/Managing-Functions-Signing-and-SBOM.md. Required when
+        plugins.signing.required is true.
+      schema: {type: string, pattern: '^[A-Za-z0-9_-]{1,64}:[A-Za-z0-9+/_=-]+$'}
 
   headers:
     RetryAfter:

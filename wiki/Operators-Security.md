@@ -165,7 +165,7 @@ A missing secret fails the activation with `CS_SECRET_NOT_FOUND` (HTTP 404) befo
 
 ## Signing and SBOM
 
-Every publish carries an Ed25519 signature over a canonical payload that binds the bundle digest to the (tenant, namespace, function) tuple. The publish handler verifies the signature against the tenant's active public key and persists the signature on the `VersionRecord`. The invoker re-verifies before every invocation. A tampered bundle, a rotated key, or a missing key all refuse to execute.
+Every publish carries an Ed25519 signature over a canonical payload that binds the bundle digest and the configuration of the version to the (tenant, namespace, function) tuple and the id of the key. The publish handler verifies the signature against the tenant's active public key and persists the signature on the `VersionRecord`. The invoker re-verifies before every invocation, with the key that signed the version. A tampered bundle, a changed configuration, or an unknown key all refuse to execute; a key rotation does not stop the versions signed before it.
 
 `plugins.signing.required` controls publish-time enforcement. The default is `false`, which records signatures when supplied but accepts unsigned publishes for backward compatibility. Operators flip the knob to `true` once every active tenant has rotated a signing key, after which unsigned publishes fail with `CS_SIGNATURE_MISSING`.
 

@@ -1,0 +1,156 @@
+package control
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/osvaldoandrade/sous/internal/api"
+	cserrors "github.com/osvaldoandrade/sous/internal/errors"
+	"github.com/osvaldoandrade/sous/internal/plugins/persistence"
+	"github.com/osvaldoandrade/sous/internal/signing"
+	"github.com/osvaldoandrade/sous/internal/testutil"
+)
+
+// signedConfig is a complete configuration: the control plane stores it as
+// it is sent, without taking anything from the manifest.
+func signedConfig() api.VersionConfig {
+	return api.VersionConfig{
+		TimeoutMS:      1000,
+		MemoryMB:       64,
+		MaxConcurrency: 2,
+		Env:            map[string]string{"MODE": "prod"},
+		Capabilities: map[string]any{
+			"kv":   map[string]any{"prefixes": []any{"ctr:"}, "ops": []any{"get"}},
+			"http": map[string]any{"allow_hosts": []any{"example.com"}, "timeout_ms": 1000},
+		},
+		Authz:   api.VersionAuthz{InvokeHTTPRoles: []string{"role:app"}},
+		Secrets: []string{"DB_URL"},
+	}
+}
+
+// signPublish returns the X-CS-Signature header of a publish of the fixture's
+// bundle with cfg, made with the fixture's key.
+func signPublish(t *testing.T, fx signatureFixture, tenant, namespace, function string, cfg api.VersionConfig) string {
+	t.Helper()
+	payload := signedPayload(t, fx.keyRec.KID, fx.bundleSHA, tenant, namespace, function, cfg)
+	return signing.Header(fx.keyRec.KID, signing.Sign(payload, fx.keyPair.Private))
+}
+
+func publishWith(t *testing.T, s *server, tenant, namespace, function, header string, cfg api.VersionConfig) *httptest.ResponseRecorder {
+	t.Helper()
+	body, err := json.Marshal(api.PublishVersionRequest{DraftID: "drf_1", Config: cfg})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	req := controlRequest(http.MethodPost, "/publish", string(body), map[string]string{
+		"tenant": tenant, "namespace": namespace, "name": function,
+	}, principalWith(tenant, "cs:function:publish"))
+	req.Header.Set(SignatureHeader, header)
+	s.publishVersion(w, req)
+	return w
+}
+
+// The signature of a publish covers the configuration of the version: the
+// header of one publish does not publish the same bundle with another
+// configuration.
+func TestPublishSignatureCoversTheConfiguration(t *testing.T) {
+	tenant, namespace, function := "t_abc123", "ns1", "fn1"
+	fx := newSignatureFixture(t, tenant, namespace, function)
+	header := signPublish(t, fx, tenant, namespace, function, signedConfig())
+
+	tests := []struct {
+		name   string
+		change func(*api.VersionConfig)
+	}{
+		{"timeout", func(c *api.VersionConfig) { c.TimeoutMS = 60000 }},
+		{"memory", func(c *api.VersionConfig) { c.MemoryMB = 4096 }},
+		{"max concurrency", func(c *api.VersionConfig) { c.MaxConcurrency = 100 }},
+		{"env", func(c *api.VersionConfig) { c.Env = map[string]string{"MODE": "debug"} }},
+		{"http roles", func(c *api.VersionConfig) { c.Authz.InvokeHTTPRoles = append(c.Authz.InvokeHTTPRoles, "role:anyone") }},
+		{"schedule roles", func(c *api.VersionConfig) { c.Authz.InvokeScheduleRoles = []string{"role:worker"} }},
+		{"cadence roles", func(c *api.VersionConfig) { c.Authz.InvokeCadenceRoles = []string{"role:cadence"} }},
+		{"capabilities", func(c *api.VersionConfig) {
+			c.Capabilities["http"] = map[string]any{"allow_hosts": []any{"example.com", "other.example"}, "timeout_ms": 1000}
+		}},
+		{"capabilities from the manifest", func(c *api.VersionConfig) { c.Capabilities = nil }},
+		{"secrets", func(c *api.VersionConfig) { c.Secrets = append(c.Secrets, "API_KEY") }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			store := fx.newStore(fx.draft)
+			published := false
+			store.PublishVersionFn = func(context.Context, persistence.Publication) error {
+				published = true
+				return nil
+			}
+			s := newControlServer(store, &testutil.FakeMessaging{})
+			cfg := signedConfig()
+			tt.change(&cfg)
+			w := publishWith(t, s, tenant, namespace, function, header, cfg)
+			if w.Code != http.StatusBadRequest || published {
+				t.Fatalf("a publish with another %s and the signature of the first answered %d (published=%v): %s", tt.name, w.Code, published, w.Body.String())
+			}
+			if code := parseErrorCode(t, w.Body.Bytes()); code != cserrors.CSSignatureInvalid {
+				t.Fatalf("code %s, want %s", code, cserrors.CSSignatureInvalid)
+			}
+		})
+	}
+
+	t.Run("the signed configuration", func(t *testing.T) {
+		store := fx.newStore(fx.draft)
+		var stored api.VersionRecord
+		store.PublishVersionFn = func(_ context.Context, pub persistence.Publication) error {
+			stored = pub.Version
+			return nil
+		}
+		s := newControlServer(store, &testutil.FakeMessaging{})
+		if w := publishWith(t, s, tenant, namespace, function, header, signedConfig()); w.Code != http.StatusCreated {
+			t.Fatalf("the signed publish answered %d: %s", w.Code, w.Body.String())
+		}
+		if stored.Signature == nil || stored.Signature.KID != fx.keyRec.KID {
+			t.Fatalf("stored signature %+v", stored.Signature)
+		}
+	})
+}
+
+// A publish is signed with the active key of the tenant, and the header names
+// it. A key that a rotation replaced keeps verifying the versions it signed,
+// but signs no new ones.
+func TestPublishSignatureNamesTheActiveKey(t *testing.T) {
+	tenant, namespace, function := "t_abc123", "ns1", "fn1"
+	fx := newSignatureFixture(t, tenant, namespace, function)
+	retired := signing.Generate()
+	retiredSig := signing.Sign(signedPayload(t, "kid_retired1", fx.bundleSHA, tenant, namespace, function, manifestConfig()), retired.Private)
+	tests := []struct {
+		name   string
+		header string
+	}{
+		{"a key a rotation replaced", signing.Header("kid_retired1", retiredSig)},
+		{"the signature of the active key under another id", signing.Header("kid_retired1", fx.signature)},
+		{"no key id", fx.signatureB[len(fx.keyRec.KID)+1:]},
+		{"an empty key id", ":" + fx.signatureB[len(fx.keyRec.KID)+1:]},
+		{"a key id that cannot be one", "kid/../x:" + fx.signatureB[len(fx.keyRec.KID)+1:]},
+		{"a signature that is not base64", fx.keyRec.KID + ":not!base64@@"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newControlServer(fx.newStore(fx.draft), &testutil.FakeMessaging{})
+			w := httptest.NewRecorder()
+			req := controlRequest(http.MethodPost, "/publish", `{"draft_id":"drf_1"}`, map[string]string{
+				"tenant": tenant, "namespace": namespace, "name": function,
+			}, principalWith(tenant, "cs:function:publish"))
+			req.Header.Set(SignatureHeader, tt.header)
+			s.publishVersion(w, req)
+			if w.Code != http.StatusBadRequest {
+				t.Fatalf("X-CS-Signature %q answered %d: %s", tt.header, w.Code, w.Body.String())
+			}
+			if code := parseErrorCode(t, w.Body.Bytes()); code != cserrors.CSSignatureInvalid {
+				t.Fatalf("code %s, want %s", code, cserrors.CSSignatureInvalid)
+			}
+		})
+	}
+}

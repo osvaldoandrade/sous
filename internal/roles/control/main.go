@@ -455,13 +455,6 @@ func (s *server) publishVersion(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// E5.02: publish-time signature gate. See wiki/Operators-Security.md.
-	sig, sigErr := verifyPublishSignature(r, s.store, s.cfg.Plugins.Signing.Required, sha, tenant, namespace, name)
-	if sigErr != nil {
-		cserrors.WriteHTTP(w, sigErr, requestID(r))
-		return
-	}
-
 	if req.Config.TimeoutMS == 0 {
 		req.Config.TimeoutMS = manifest.Limits.TimeoutMS
 	}
@@ -477,6 +470,15 @@ func (s *server) publishVersion(w http.ResponseWriter, r *http.Request) {
 			"codeq": map[string]any{"publish_topics": manifest.Capabilities.CodeQ.PublishTopics},
 			"http":  map[string]any{"allow_hosts": manifest.Capabilities.HTTP.AllowHosts, "timeout_ms": manifest.Capabilities.HTTP.TimeoutMS},
 		}
+	}
+
+	// E5.02: publish-time signature gate. The signature covers the
+	// configuration the version is stored with, so it is checked once the
+	// manifest's defaults are in. See wiki/Managing-Functions-Signing-and-SBOM.md.
+	sig, sigErr := verifyPublishSignature(r, s.store, s.cfg.Plugins.Signing.Required, sha, tenant, namespace, name, req.Config)
+	if sigErr != nil {
+		cserrors.WriteHTTP(w, sigErr, requestID(r))
+		return
 	}
 
 	// The draft keeps its version number, so a publish that fails from here on

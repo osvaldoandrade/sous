@@ -18,7 +18,9 @@ import (
 const (
 	egressPolicyRow = "egress-policy"
 	signingKeyRow   = "signing-key"
-	attrHolder      = "holder"
+	// signingKeysRow names the rows of a tenant's key history, one per id.
+	signingKeysRow = "signing-keys"
+	attrHolder     = "holder"
 	// attrBinding names the subscription that claimed a topic, and
 	// attrSince when it did.
 	attrBinding = "binding"
@@ -234,8 +236,49 @@ func (s *Store) GetSigningKey(ctx context.Context, tenant string) (api.TenantSig
 	return key, err
 }
 
+// GetSigningKeyByKID reads the key from the history, or from the active slot
+// for a key stored there before the history was kept.
+func (s *Store) GetSigningKeyByKID(ctx context.Context, tenant, kid string) (api.TenantSigningKey, error) {
+	var key api.TenantSigningKey
+	_, err := s.getJSON(ctx, "signing key", tenantPartition(tenant).row(signingKeysRow, kid), &key)
+	if !errors.Is(err, persistence.ErrNotFound) {
+		return key, err
+	}
+	active, activeErr := s.GetSigningKey(ctx, tenant)
+	switch {
+	case activeErr == nil && active.KID == kid:
+		return active, nil
+	case activeErr != nil && !errors.Is(activeErr, persistence.ErrNotFound):
+		return api.TenantSigningKey{}, activeErr
+	}
+	return api.TenantSigningKey{}, err
+}
+
+// PutSigningKey makes key the active one and adds it to the history, in one
+// batch. The key it replaces is written to the history too, in case it was
+// stored before the history was kept.
 func (s *Store) PutSigningKey(ctx context.Context, tenant string, key api.TenantSigningKey) error {
-	return s.putJSON(ctx, "signing key", tenantPartition(tenant).row(signingKeyRow), key, 0)
+	keys := []api.TenantSigningKey{key}
+	previous, err := s.GetSigningKey(ctx, tenant)
+	switch {
+	case err == nil && previous.KID != key.KID:
+		keys = append(keys, previous)
+	case err != nil && !errors.Is(err, persistence.ErrNotFound):
+		return err
+	}
+	p := tenantPartition(tenant)
+	rows := make([]row, 0, len(keys)+1)
+	for i, k := range keys {
+		doc, err := json.Marshal(k)
+		if err != nil {
+			return cserrors.Wrap(cserrors.CSValidationFailed, "failed to encode signing key", err)
+		}
+		if i == 0 {
+			rows = append(rows, row{key: p.row(signingKeyRow), doc: doc})
+		}
+		rows = append(rows, row{key: p.row(signingKeysRow, k.KID), doc: doc})
+	}
+	return writeFailure("signing key", s.db.putAll(ctx, rows))
 }
 
 // AppendAuditEvent names the row by the time left until a distant date, because

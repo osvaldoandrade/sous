@@ -63,6 +63,7 @@ type FakePersistence struct {
 	GetEgressPolicyFn             func(context.Context, string) (api.EgressPolicy, error)
 	PutEgressPolicyFn             func(context.Context, string, api.EgressPolicy) error
 	GetSigningKeyFn               func(context.Context, string) (api.TenantSigningKey, error)
+	GetSigningKeyByKIDFn          func(context.Context, string, string) (api.TenantSigningKey, error)
 	PutSigningKeyFn               func(context.Context, string, api.TenantSigningKey) error
 	AppendAuditEventFn            func(context.Context, string, string, time.Time, []byte, time.Duration) error
 	ListAuditEventsFn             func(context.Context, string, int) ([][]byte, error)
@@ -411,6 +412,19 @@ func (f *FakePersistence) GetSigningKey(ctx context.Context, tenant string) (api
 		return f.GetSigningKeyFn(ctx, tenant)
 	}
 	return api.TenantSigningKey{}, persistence.NotFound("signing key")
+}
+
+// GetSigningKeyByKID finds, without GetSigningKeyByKIDFn, the active key when
+// it has the id.
+func (f *FakePersistence) GetSigningKeyByKID(ctx context.Context, tenant, kid string) (api.TenantSigningKey, error) {
+	if f.GetSigningKeyByKIDFn != nil {
+		return f.GetSigningKeyByKIDFn(ctx, tenant, kid)
+	}
+	key, err := f.GetSigningKey(ctx, tenant)
+	if err != nil || key.KID != kid {
+		return api.TenantSigningKey{}, persistence.NotFound("signing key")
+	}
+	return key, nil
 }
 
 func (f *FakePersistence) PutSigningKey(ctx context.Context, tenant string, key api.TenantSigningKey) error {

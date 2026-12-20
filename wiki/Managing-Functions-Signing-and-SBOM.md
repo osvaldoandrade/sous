@@ -2,27 +2,30 @@
 
 This document defines the supply-chain story for published function
 versions. The platform ships two complementary primitives: an Ed25519
-publish-time signature that binds the canonical bundle hash to the
-tenant that produced it (E5.02), and a CycloneDX 1.5 Software Bill of
-Materials emitted next to every published version (E5.03). Together
-they answer two regulator-friendly questions: "did the right party
-produce these bytes?" and "what is inside them?".
+publish-time signature that binds the canonical bundle hash and the
+configuration of the version to the tenant that produced them (E5.02),
+and a CycloneDX 1.5 Software Bill of Materials emitted next to every
+published version (E5.03). Together they answer two regulator-friendly
+questions: "did the right party produce these bytes, to run this
+way?" and "what is inside them?".
 
 ## Supply-chain story in two acts
 
 At publish time, a tenant agent (a CI runner or another client of the
 REST API; the `cs` CLI does not sign) computes the canonical bundle's
 sha256 — see
-[Managing Functions: Packages](Managing-Functions-Packages) — and
-signs that sha (plus the tenant/namespace/function tuple) with the
-tenant's Ed25519 private key. The sha is that of the bundle the
-version will hold: when the manifest declares `imports`, the bundle
-after they were frozen into it, otherwise the draft's own sha. The
-signature travels in the
-`X-CS-Signature` HTTP header on the publish request. The control plane
-loads the tenant's active public key, verifies the signature, and
-persists the result as part of the immutable `VersionRecord`. See
-`internal/roles/control/signing_keys.go` and `internal/signing/ed25519.go`.
+[Managing Functions: Packages](Managing-Functions-Packages) — and the
+digest of the configuration the version will run with, and signs both,
+together with the tenant/namespace/function tuple and the id of the
+key, with the tenant's active Ed25519 private key. The sha is that of
+the bundle the version will hold: when the manifest declares `imports`,
+the bundle after they were frozen into it, otherwise the draft's own
+sha. The signature travels in the `X-CS-Signature` HTTP header on the
+publish request, as `<kid>:<base64 signature>`. The control plane
+checks that the header names the tenant's active key, verifies the
+signature, and persists the result as part of the immutable
+`VersionRecord`. See `internal/roles/control/signing_keys.go` and
+`internal/signing/payload.go`.
 
 Signing is optional unless the operator requires it: with
 `plugins.signing.required: false`, the default in
@@ -30,10 +33,12 @@ Signing is optional unless the operator requires it: with
 version has no signature. See [Configuration](#configuration).
 
 Before every invocation, the invoker re-verifies the persisted
-signature against the tenant's current active public key. A signature that no longer verifies (because the
-key rotated, the record was tampered with, or the bytes were swapped
-out) fails the invocation with `CS_SIGNATURE_INVALID`. See
-`internal/roles/invoker/signature.go`.
+signature with the tenant's key that the signature names: the active
+one, or one that a rotation replaced. A signature that no longer
+verifies (because the record or its configuration was tampered with,
+or the bytes were swapped out) fails the invocation with
+`CS_SIGNATURE_INVALID`. A rotation does not: versions signed with an
+earlier key keep running. See `internal/roles/invoker/signature.go`.
 
 The publish also calls `buildSBOM` in `internal/roles/control/sbom.go`, which
 builds a CycloneDX 1.5 document inventorying the bundle's runtime and
@@ -69,43 +74,33 @@ lost private key.
 The persisted `TenantSigningKey` record (see `internal/api/signing.go`)
 captures `KID`, `Algorithm` (always `ed25519` in v0.1), `PublicKey`,
 and `CreatedAtMS`. The `KID` is a short opaque identifier
-(`kid_<12 hex chars>`) used by signature records to point back at the
-key that produced them.
+(`kid_<12 hex chars>`) that the signer puts in `X-CS-Signature` and
+that signature records keep, to point back at the key that produced
+them.
 
 ### Rotation
 
-A second `rotate` call overwrites the active slot. There is one active
-key per tenant at any moment; the control plane keeps no historical
-key archive. The signature records on previously-published versions
-still carry the old `KID`, but verification uses the current active
-key — so a rotation effectively invalidates every version published
-under the previous key.
-
-This is a hard trade. The simpler model — single active key, no
-archive — keeps the verification path tight: the invoker fetches one
-key per tenant and re-verifies every invocation against it. The cost
-is that a rotation is an opt-in re-publish event for every version a
-tenant wants to keep verifiable. Operators who need long-lived
-historical verification should keep rotations rare and announce them
-ahead of time.
-
-A future revision may introduce a small ring buffer of recently
-retired public keys so that invocations right after a rotation
-have a grace window. The current code path returns
-`CS_SIGNATURE_INVALID` for any signature that does not verify against
-the single active key.
+A second `rotate` call replaces the active key. There is one active
+key per tenant at any moment, and only the active key signs new
+versions: a publish whose header names another key fails with
+`CS_SIGNATURE_INVALID`. The key that was replaced is not dropped. The
+store keeps every public key the tenant had, by its `KID`
+(`GetSigningKeyByKID`; in CefasDB a `signing-keys/<kid>` row next to
+the active `signing-key` row in the tenant's partition, written in the
+same batch). A version records the `KID` of the key that signed it,
+and the invoker verifies it with that key, so a rotation leaves every
+published version running.
 
 ### Revocation
 
-There is no separate revoke endpoint in v0.1. A revoke is implemented
-as a rotate: the operator generates a fresh keypair, persists the new
-public key, and the platform refuses to verify any signature produced
-under the old private key. The immediate side effect is that every
-previously-signed version stops booting at the invoker until it is
-re-published under the new key.
+There is no separate revoke endpoint in v0.1, and a rotation is not
+one: after it, the previous private key can no longer publish, but the
+versions it signed keep verifying. To take such a version out of
+service, publish its function again with the new key and move its
+aliases to the new version.
 
-Tenants that need a softer revoke (e.g. revoke a CI signer but keep
-production traffic running) should provision separate tenants for CI
+Tenants that need a harder revoke (e.g. retire a CI signer and
+everything it published) should provision separate tenants for CI
 identities, so the signing-key axis aligns with the trust axis. The
 platform's tenancy model is the only revocation boundary v0.1
 supports.
@@ -118,61 +113,136 @@ metadata (no private material). The handler (`getActiveSigningKey` in
 `cs:tenant:signing-key:read` action. External verification tools that
 want to validate a Sous-produced signature offline pull the public key
 from this endpoint and then run the same `signing.Verify` routine
-locally.
+locally. The endpoint returns the active key only; the earlier keys
+are read by the invoker, not through the API.
 
-## The signed-manifest envelope
+## The signed payload
 
-The signature does not cover the manifest JSON literally. It covers a
-canonical byte payload derived from the bundle hash plus the (tenant,
-namespace, function) tuple. The exact layout lives in
-`internal/signing/payload.go`:
+The signature covers a byte payload derived from the id of the key,
+the bundle hash, the (tenant, namespace, function) tuple and the
+digest of the version's configuration. The exact layout lives in
+`internal/signing/payload.go` (`signing.Payload`): a concatenation,
+without separators, of
 
 ```
-+-------------------------------------------------------------+
-| "cs.bundle.signature.v1\x00"           (23 bytes, magic)    |
-| uint32_be(len(bundleSHA)) | bundleSHA  (sha256 raw bytes)   |
-| uint32_be(len(tenant))    | tenant     (utf-8)              |
-| uint32_be(len(namespace)) | namespace  (utf-8)              |
-| uint32_be(len(function))  | function   (utf-8)              |
-| int64_be(version)                                           |
-+-------------------------------------------------------------+
+"cs.bundle.signature.v2\x00"                       (23 bytes, magic)
+uint32_be(len(kid))          | kid                  (utf-8)
+uint32_be(len(bundleSHA))    | bundleSHA            (sha256, 32 raw bytes)
+uint32_be(len(tenant))       | tenant               (utf-8)
+uint32_be(len(namespace))    | namespace            (utf-8)
+uint32_be(len(function))     | function             (utf-8)
+uint32_be(len(configDigest)) | configDigest         (sha256, 32 raw bytes)
 ```
 
-The `version` field is the constant `0` at publish time: the
-publisher cannot know its monotonic version number in advance because
-that is server-allocated, and the persisted `(sha256, tenant,
-namespace, function)` tuple is itself unique once stored. The invoker
-re-verifies against the same constant, so signatures round-trip
-cleanly. See `publishSignedVersion` in
-`internal/roles/control/signing_keys.go` and `invokeSignedVersion` in
-`internal/roles/invoker/signature.go`.
+`X-CS-Signature` carries `<kid>:<signature>`: the `kid` of the
+tenant's active key, a colon, and the 64-byte Ed25519 signature of the
+payload in standard or URL-safe base64, with or without padding
+(`signing.Header`, `signing.ParseHeader`).
+
+### The configuration digest
+
+`configDigest` is the SHA-256 of the canonical form of the
+configuration the version is stored with (`signing.ConfigDigest`).
+That is the `config` of the publish request with the manifest's
+defaults filled in: a `timeout_ms`, `memory_mb` or `max_concurrency`
+left at `0` takes `limits.timeoutMs`, `limits.memoryMb` or
+`limits.maxConcurrency` of the manifest, and `capabilities` left out
+takes the manifest's capabilities as the object
+`{"kv": {"prefixes": [...], "ops": [...]}, "codeq": {"publish_topics": [...]}, "http": {"allow_hosts": [...], "timeout_ms": n}}`.
+It is the `config` that reading the version returns afterwards. The
+simplest way to sign is to send every field: the version is then
+stored with the configuration as sent.
+
+The canonical form is this JSON object, with every member present:
+
+```
+{"authz": {"invoke_cadence_roles": [...], "invoke_http_roles": [...],
+           "invoke_schedule_roles": [...]},
+ "capabilities": {...}, "env": {...}, "max_concurrency": n,
+ "memory_mb": n, "secrets": [...], "timeout_ms": n}
+```
+
+A list or an object the configuration leaves out, or sets to `null`,
+is empty (`[]` or `{}`). The capabilities are taken as they are,
+`null` values inside them included. The object is serialized with the
+JSON Canonicalization Scheme of [RFC 8785](https://www.rfc-editor.org/rfc/rfc8785):
+no whitespace; the members of every object sorted by their names in
+UTF-16 code units; strings escaped as ECMAScript's `JSON.stringify`
+escapes them; numbers written as ECMAScript writes a double. Libraries
+that implement RFC 8785 exist for most languages; in JavaScript,
+sorting the keys of every object and calling `JSON.stringify` gives the
+same bytes when no key is a decimal integer. A field added to the
+configuration in a later release is added to the canonical form, which
+changes the magic of the payload.
+
+An example, which `internal/signing` tests pin. The configuration
+
+```json
+{"timeout_ms": 5000, "memory_mb": 128, "max_concurrency": 4,
+ "env": {"MODE": "prod", "GREETING": "olá <world>"},
+ "capabilities": {"kv": {"prefixes": ["ctr:"], "ops": ["get", "set"]},
+                  "codeq": {"publish_topics": ["jobs.*"]},
+                  "http": {"allow_hosts": ["api.example.com"], "timeout_ms": 2500}},
+ "authz": {"invoke_http_roles": ["cs:function:invoke:http"]},
+ "secrets": ["DB_URL=vault/payments#url"]}
+```
+
+has the canonical form
+
+```
+{"authz":{"invoke_cadence_roles":[],"invoke_http_roles":["cs:function:invoke:http"],"invoke_schedule_roles":[]},"capabilities":{"codeq":{"publish_topics":["jobs.*"]},"http":{"allow_hosts":["api.example.com"],"timeout_ms":2500},"kv":{"ops":["get","set"],"prefixes":["ctr:"]}},"env":{"GREETING":"olá <world>","MODE":"prod"},"max_concurrency":4,"memory_mb":128,"secrets":["DB_URL=vault/payments#url"],"timeout_ms":5000}
+```
+
+and the digest `acc0fc6d9ecef5dd35e87077da1185a0d4cff66cd895150431c922c96fdb8177`.
+With the key `kid_0123456789ab` whose Ed25519 seed is 32 bytes of
+`0x01`, the bundle sha256
+`b5790eaab58e675da4a3732b7a53afea7b61c87bc3810b06772c64fae9f986ec`, the
+tenant `acme-dev`, the namespace `payments` and the function
+`reconcile`, the payload has the sha256
+`2a6f7b9fdd68d36b5f5d4c4b8430022197b16d77c5880be17266cce55f603d16` and
+the header is
+
+```
+X-CS-Signature: kid_0123456789ab:yB/TQJhpAsAK2HAHKKHuqJ+2Sxs/ZO/bYhNiewlMj1x9p8Sp7d2lPMyWglr+6soi5m+A4740m8xlnfxZTZsfAg==
+```
 
 ### What is signed
 
-- The 23-byte magic prefix anchors the canonical layout. A future
-  version of the format will use a new magic prefix; cross-version
-  forgery is structurally impossible.
+- The 23-byte magic prefix anchors the layout. A new layout gets a
+  new magic prefix, so a signature made for one layout never verifies
+  under another. Signatures of the earlier layout,
+  `cs.bundle.signature.v1`, which covered no configuration and no key
+  id, no longer verify: a version published with one fails with
+  `CS_SIGNATURE_INVALID` until it is published again.
+- The `kid` binds the signature to the key that made it, which is the
+  key the invoker verifies it with.
 - The canonical bundle sha256 binds the signature to exactly the
   bytes that produced the hash. A tampered bundle produces a
-  different hash and therefore a different canonical payload, which
-  fails verification.
+  different hash and therefore a different payload, which fails
+  verification.
 - The tenant, namespace, and function strings prevent
   cross-resource replay. A signature stamped for
   `t_acme/payments/reconcile` cannot be replayed against
   `t_acme/payments/refund` — the payload differs, so the signature
   does not verify.
+- The configuration digest binds the signature to how the version
+  runs: its limits, the roles that may invoke it, its environment,
+  capabilities and secret references. A captured `X-CS-Signature`
+  cannot publish the same bundle with another configuration, and a
+  configuration changed in storage no longer verifies.
 
 ### What is not signed
 
 - The agent's wall-clock `SignedAt`. The `BundleSignature` record
-  carries `signed_at_ms` for informational use, but the canonical
-  payload omits it. Clock skew between a developer's laptop, a CI
-  runner, and the control plane therefore never invalidates a
-  signature.
-- The monotonic `version` integer. As above, this is allocated
-  server-side and signed as the constant `0`.
-- The manifest JSON. The signature covers the canonical bundle's
-  sha256, which already covers every byte of every file in the
+  carries `signed_at_ms` for informational use, but the payload omits
+  it. Clock skew between a developer's laptop, a CI runner, and the
+  control plane therefore never invalidates a signature.
+- The monotonic `version` integer. It is allocated server-side when
+  the publish runs, so the signer cannot know it.
+- The alias of the publish request. Moving an alias is not signed,
+  with `alias` on the publish or with `PUT .../aliases/{alias}`.
+- The manifest JSON on its own. The signature covers the canonical
+  bundle's sha256, which already covers every byte of every file in the
   bundle — including `manifest.json`. Signing the manifest
   separately would either be redundant or would create a second
   attack surface (a signed manifest that disagreed with the signed
@@ -208,19 +278,20 @@ The invoker re-verifies a signed version before every invocation:
 3. Otherwise the helper asserts that `meta.Signature.Algorithm`
    equals `signing.Algorithm` (`ed25519`). An unknown algorithm
    fails the invocation with `CS_SIGNATURE_INVALID`.
-4. The helper loads the tenant's active public key via
-   `signing.LoadActiveTenantKey`. A missing key fails with
+4. The helper loads the tenant's key with the signature's `KID` via
+   `signing.LoadTenantKey`: the active key or one a rotation
+   replaced. A key the tenant never had fails with
    `CS_SIGNATURE_INVALID` ("this signed bundle cannot be trusted
    right now").
-5. The canonical payload is recomputed from the persisted sha256 and
-   the request tuple.
+5. The payload is recomputed from the `KID`, the persisted sha256, the
+   request tuple and the digest of the persisted configuration.
 6. `signing.Verify` runs the Ed25519 verification. A `false`
    return fails the invocation with `CS_SIGNATURE_INVALID`.
 
 The invoker caches the bytes of a bundle by their sha256, so a bundle
 it has already read and checked is not read again. The version record
-and the tenant's active key are not cached: both are read from CefasDB
-for every invocation, so a key rotation takes effect immediately.
+and the tenant's key are not cached: both are read from CefasDB
+for every invocation.
 
 ## SBOM format
 
@@ -302,7 +373,7 @@ from "this version does not exist" (the caller has the wrong ref).
 
 ## Threat model
 
-The signing and SBOM machinery defends against four specific failure
+The signing and SBOM machinery defends against five specific failure
 modes.
 
 ### Forged manifests
@@ -321,21 +392,32 @@ The gate is only closed with `plugins.signing.required: true`. With
 the default, `false`, the attacker publishes the forged bundle without
 a signature, and the version runs.
 
+### Replayed signatures
+
+A signature that one publish carried does not publish anything else.
+The payload names the bundle, the function and the configuration, so
+the same header on a publish of the same bundle with wider roles,
+another environment, other capabilities or other limits fails with
+`CS_SIGNATURE_INVALID`. It can publish the same bundle with the same
+configuration again, as a new version, which changes nothing that
+runs; the audit ledger records both publishes.
+
 ### Key compromise
 
-If a tenant's private key leaks, the attacker can sign arbitrary
-bundles against the tenant's namespace. The defensive move is a
+If a tenant's private key leaks, the holder can sign arbitrary
+bundles against the tenant's namespaces. The defensive move is a
 key rotation: a fresh `rotate` call replaces the active public key,
-the leaked private key stops producing verifiable signatures, and
-every version published under the compromised key stops booting at
-the invoker. The trade is that legitimately-published versions also
-stop verifying — re-publish is the cost of revocation.
+and the leaked private key can no longer publish, because a publish
+must be signed with the active key.
 
-This is a load-bearing tradeoff. The defender wants two things — fast
-recovery and continuity — and v0.1 trades continuity for fast
-recovery. The future ring-buffer of retired keys mentioned in the
-rotation section walks that back, at the cost of the verifier needing
-to consult multiple keys per invocation.
+The versions that were published under the compromised key keep
+running: the invoker verifies each one with the key that signed it.
+That is the trade v0.1 makes for continuity — a rotation is routine
+and costs no re-publish — and it means a rotation does not undo what
+the leaked key published. Review the versions published since the
+leak (the audit ledger lists every `function.publish`), publish the
+legitimate functions again with the new key and move their aliases;
+see [Revocation](#revocation).
 
 ### Rollback attacks
 
@@ -347,15 +429,12 @@ content-address (sha256) of the deployed version is on every
 activation log, so a forensic comparison against the supposed-current
 version is a single grep.
 
-The platform does not currently include the version number in the
-canonical signing payload (it signs `version=0`), which means a
-signature is technically replayable across versions of the same
-function — the same tenant could re-use a signature it produced
-yesterday to publish the same bytes today and the platform would
-accept it. The cost of this is small because the bytes are unchanged
-and the bundle hash is unchanged; the audit ledger still records two
-distinct publish events. A future revision that signs the real
-version number would close this completely.
+The payload does not include the version number, which the signer
+cannot know, so a signature is replayable across versions of the same
+function — a signature produced yesterday publishes the same bytes
+with the same configuration today. The cost of this is small because
+the bytes and the configuration are unchanged; the audit ledger still
+records two distinct publish events.
 
 ### Tampered storage
 
@@ -364,13 +443,13 @@ on the `VersionRecord` would give it away: the invoker recomputes the
 sha256 of every bundle it reads from storage and rejects a mismatch
 ("bundle sha mismatch"). A bundle that is already in the invoker's
 cache was checked when it was read, and is found there by the sha256
-on the record, so swapped bytes in storage never reach it. If the sha256 on the record was changed as well, the
-signature of a signed version no longer verifies
-(`CS_SIGNATURE_INVALID`).
+on the record, so swapped bytes in storage never reach it. If the sha256 on the record was changed as well, or
+the configuration of the version, the signature of a signed version no
+longer verifies (`CS_SIGNATURE_INVALID`).
 
 These checks do not protect against an attacker who can write to every
-record, because the tenant's public key is stored in the same database
-and can be replaced too. Access to CefasDB has to be restricted to the
+record, because the tenant's public keys are stored in the same
+database and can be replaced too. Access to CefasDB has to be restricted to the
 Sous services; see [Operators: Security](Operators-Security).
 
 ## Configuration
@@ -385,7 +464,10 @@ Two settings govern the signing posture:
   `internal/roles/control/signing_keys.go`.
 - A signed publish needs a tenant key: the tenant must call `rotate`
   at least once before it. A signature sent before then fails with
-  `CS_SIGNATURE_KEY_NOT_FOUND`, whatever `required` says.
+  `CS_SIGNATURE_KEY_NOT_FOUND`, whatever `required` says. After that,
+  a signed publish names the active key; a header without a key id,
+  or with the id of a key that a rotation replaced, fails with
+  `CS_SIGNATURE_INVALID`.
 
 Operators rolling out signing for the first time should set
 `required=false`, encourage tenants to rotate keys and start signing,

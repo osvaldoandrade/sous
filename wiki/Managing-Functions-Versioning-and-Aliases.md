@@ -285,9 +285,8 @@ a naming convention; nothing else changes.
 
 Rollback is "point the alias back". The control plane records every
 version's metadata indefinitely, so a rollback target older than the
-current pointer is always available. A signed version also needs the
-tenant's signing key to be the one it was signed with; a key rotation
-stops it until it is published again.
+current pointer is always available. A signed version keeps verifying
+after a key rotation, with the key it was signed with.
 
 The flow:
 

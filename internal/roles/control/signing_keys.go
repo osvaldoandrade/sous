@@ -3,13 +3,14 @@ package control
 // Signing-key management surface for E5.02. Tenants rotate an Ed25519
 // public key that the publish handler verifies signatures against. The
 // private half is returned exactly once on rotate; the control plane
-// keeps only the public material.
+// keeps only the public material, of the active key and of every key a
+// rotation replaced, which still verifies the versions it signed.
 //
 // See wiki/Operators-Security.md ("Signing") and wiki/Developers-REST-API.md
 // ("Signing keys").
 
 import (
-	"encoding/base64"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -25,17 +26,10 @@ import (
 	"github.com/osvaldoandrade/sous/internal/signing"
 )
 
-// SignatureHeader is the canonical HTTP header the publishing agent
-// stamps with the base64-encoded detached signature. Documented in
-// wiki/Developers-REST-API.md "Publish".
+// SignatureHeader is the HTTP header the publishing agent stamps with
+// <kid>:<base64 detached signature> (signing.Header). Documented in
+// wiki/Managing-Functions-Signing-and-SBOM.md.
 const SignatureHeader = "X-CS-Signature"
-
-// publishSignedVersion is the contract-bearing version stamped into
-// CanonicalPayload at publish time. The publisher cannot know the
-// monotonically-allocated version yet, so we sign with the sentinel
-// value 0; the persisted (sha256, tenant, namespace, function) tuple
-// is itself unique once stored. Documented in wiki/Operators-Security.md.
-const publishSignedVersion = int64(0)
 
 // rotateSigningKeyResponse is the rotate-endpoint return shape. The
 // PrivateKey field is the *only* place the private bytes are ever
@@ -70,7 +64,7 @@ func (s *server) rotateSigningKey(w http.ResponseWriter, r *http.Request) {
 		PublicKey:   pair.Public,
 		CreatedAtMS: time.Now().UnixMilli(),
 	}
-	// Rotation overwrites the active slot.
+	// Rotation replaces the active key; the store keeps the one it replaces.
 	if err := s.store.PutSigningKey(r.Context(), tenant, rec); err != nil {
 		cserrors.WriteHTTP(w, err, requestID(r))
 		return
@@ -138,15 +132,18 @@ func shortKID() string {
 }
 
 // verifyPublishSignature centralises the publish-time signature check.
+// cfg is the configuration the version is stored with, the manifest's
+// defaults filled in; the signature covers it (signing.VersionPayload).
 // Returns the BundleSignature record to persist (nil when the caller
 // did not supply one and required=false), or a typed CSError.
 //
 //   - Missing header + required=true  -> CS_SIGNATURE_MISSING (400)
 //   - Missing header + required=false -> (nil, nil) — backwards compat
-//   - Malformed base64 / wrong length -> CS_SIGNATURE_INVALID (400)
+//   - Not <kid>:<base64 signature>    -> CS_SIGNATURE_INVALID (400)
 //   - No tenant key registered        -> CS_SIGNATURE_KEY_NOT_FOUND (404)
+//   - kid is not the active key       -> CS_SIGNATURE_INVALID (400)
 //   - Signature does not verify       -> CS_SIGNATURE_INVALID (400)
-func verifyPublishSignature(r *http.Request, store persistence.Provider, required bool, shaHex, tenant, namespace, function string) (*api.BundleSignature, error) {
+func verifyPublishSignature(r *http.Request, store persistence.Provider, required bool, shaHex, tenant, namespace, function string, cfg api.VersionConfig) (*api.BundleSignature, error) {
 	hdr := strings.TrimSpace(r.Header.Get(SignatureHeader))
 	if hdr == "" {
 		if required {
@@ -155,27 +152,35 @@ func verifyPublishSignature(r *http.Request, store persistence.Provider, require
 		}
 		return nil, nil
 	}
-	sig, err := decodeBase64Signature(hdr)
+	kid, sig, err := signing.ParseHeader(hdr)
 	if err != nil {
 		return nil, cserrors.Wrap(cserrors.CSSignatureInvalid,
-			"X-CS-Signature is not valid base64", err)
+			"X-CS-Signature must be <kid>:<base64 signature>", err)
 	}
 	key, err := signing.LoadActiveTenantKey(r.Context(), store, tenant, cserrors.CSSignatureKeyNotFound)
 	if err != nil {
 		return nil, err
 	}
+	// A key that a rotation replaced verifies the versions it signed, but
+	// signs no new ones.
+	if kid != key.KID {
+		return nil, cserrors.New(cserrors.CSSignatureInvalid,
+			fmt.Sprintf("the signature names the key %s; the active key of the tenant is %s", kid, key.KID))
+	}
 	if key.Algorithm != signing.Algorithm {
 		return nil, cserrors.New(cserrors.CSSignatureInvalid,
 			fmt.Sprintf("tenant key uses unsupported algorithm %q", key.Algorithm))
 	}
-	payload, err := signing.CanonicalPayloadFromHexSHA(shaHex, tenant, namespace, function, publishSignedVersion)
-	if err != nil {
-		return nil, cserrors.Wrap(cserrors.CSValidationFailed,
-			"cannot decode bundle sha256", err)
+	payload, err := signing.VersionPayload(kid, shaHex, tenant, namespace, function, cfg)
+	switch {
+	case errors.Is(err, signing.ErrNotCanonicalizable):
+		return nil, cserrors.Wrap(cserrors.CSValidationFailed, "the configuration cannot be signed", err)
+	case err != nil:
+		return nil, cserrors.Wrap(cserrors.CSInternal, "cannot build the signed payload", err)
 	}
 	if !signing.Verify(payload, sig, key.PublicKey) {
 		return nil, cserrors.New(cserrors.CSSignatureInvalid,
-			"signature did not verify against tenant active key")
+			"the signature does not verify for this bundle and configuration with the active key of the tenant")
 	}
 	return &api.BundleSignature{
 		KID:       key.KID,
@@ -183,22 +188,4 @@ func verifyPublishSignature(r *http.Request, store persistence.Provider, require
 		Sig:       sig,
 		SignedAt:  time.Now().UnixMilli(),
 	}, nil
-}
-
-// decodeBase64Signature accepts both standard and URL-safe base64 with
-// or without padding so an agent stamped from any of the common JS/Go
-// helpers round-trips. Returns the raw bytes on success.
-func decodeBase64Signature(s string) ([]byte, error) {
-	s = strings.TrimSpace(s)
-	for _, dec := range []func(string) ([]byte, error){
-		base64.StdEncoding.DecodeString,
-		base64.RawStdEncoding.DecodeString,
-		base64.URLEncoding.DecodeString,
-		base64.RawURLEncoding.DecodeString,
-	} {
-		if b, err := dec(s); err == nil {
-			return b, nil
-		}
-	}
-	return nil, fmt.Errorf("invalid base64 signature")
 }

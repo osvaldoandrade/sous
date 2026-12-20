@@ -1,7 +1,10 @@
 // Package signing implements the publish-time bundle signature primitives
 // used by E5.02. The control plane records tenant Ed25519 public keys,
 // publish verifies the agent's signature against the active key, and the
-// invoker re-verifies on bundle load (see wiki/Operators-Security.md).
+// invoker re-verifies before every invocation with the key the signature
+// names, which may be one a rotation replaced. The signature covers the
+// bundle, the function and the configuration of the version (Payload,
+// ConfigDigest). See wiki/Managing-Functions-Signing-and-SBOM.md.
 //
 // Only stdlib crypto is used. Ed25519 is fixed because (a) signature
 // verification is a few microseconds — cheap enough to do on every cold

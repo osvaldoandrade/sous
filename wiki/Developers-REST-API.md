@@ -390,15 +390,20 @@ from the manifest `capabilities` block. The legal ranges enforced by
 
 Out-of-range values return `400 CS_VALIDATION_FAILED`.
 
-Optional request header `X-CS-Signature`: a base64-encoded Ed25519
-signature over the canonical payload
-`signing.CanonicalPayloadFromHexSHA(sha, tenant, namespace, function, 0)`.
-When `plugins.signing.required` is `true`, the header is mandatory; when
-it is `false` (the default in `config.example.yaml`), the header is
-optional but, if supplied, must verify. The signed sha is the one the
-response returns: that of the bundle after the declared imports were
-frozen into it, which is the draft's sha when the manifest declares no
-imports. See [Security](Operators-Security) for the trust model and
+Optional request header `X-CS-Signature`: `<kid>:<signature>`, the id
+of the tenant's active signing key and the base64-encoded Ed25519
+signature of the payload
+`signing.VersionPayload(kid, sha, tenant, namespace, function, config)`,
+which covers the bundle and the configuration the version is stored with (the `config` of the request,
+with the manifest's limits and capabilities for the fields it leaves
+out). When `plugins.signing.required` is `true`, the header is
+mandatory; when it is `false` (the default in `config.example.yaml`),
+the header is optional but, if supplied, must verify. The signed sha is
+the one the response returns: that of the bundle after the declared
+imports were frozen into it, which is the draft's sha when the manifest
+declares no imports. [Signing and SBOM](Managing-Functions-Signing-and-SBOM)
+gives the layout of the payload, the canonical form of the
+configuration and a worked example. See [Security](Operators-Security) for the trust model and
 section 1.13 below for the key-management endpoints.
 
 Signature outcomes:
@@ -406,7 +411,7 @@ Signature outcomes:
 | Condition                                            | Status | Code                          |
 |------------------------------------------------------|--------|-------------------------------|
 | `required=true`, header absent                       | 400    | `CS_SIGNATURE_MISSING`        |
-| Malformed base64 / wrong length                      | 400    | `CS_SIGNATURE_INVALID`        |
+| Not `<kid>:<base64>`, or `kid` not the active key    | 400    | `CS_SIGNATURE_INVALID`        |
 | Tenant has not rotated yet                           | 404    | `CS_SIGNATURE_KEY_NOT_FOUND`  |
 | Signature does not verify                            | 400    | `CS_SIGNATURE_INVALID`        |
 
@@ -1146,9 +1151,9 @@ POST /v1/tenants/{tenant}/signing-keys/rotate
 Required action: `cs:tenant:signing-key:rotate`.
 
 The handler generates a fresh Ed25519 keypair, stores the public half as the
-tenant's active key, and returns the private half once. The previous key is
-overwritten, and versions signed with it stop running until they are published
-again.
+tenant's active key, and returns the private half once. From then on only the
+new key signs publishes. The previous public key is kept, and the versions it
+signed keep running.
 
 Response `200`:
 

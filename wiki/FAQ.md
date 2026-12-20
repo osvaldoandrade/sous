@@ -155,14 +155,15 @@ verify against the tenant's active key is refused with
 
 At invocation time, the invoker checks the bytes it loads against the
 version's SHA-256, and re-verifies the signature of a signed version
-against the tenant's active key when it loads the bundle. This catches
+with the tenant's key that signed it when it loads the bundle. This catches
 storage corruption and tampering between publish and execute. The
 capability model layers on top: even if a signed bundle is loaded, the
 runtime refuses to execute any capability the manifest did not declare.
 
 The implementation lives under E5 (Packaging, dependencies and supply
 chain) on the roadmap. The signing keys of E5.02 are kept per tenant,
-one active key at a time; the SBOM of E5.03 is generated at publish and
+one active key at a time, with the earlier ones kept to verify the
+versions they signed; the SBOM of E5.03 is generated at publish and
 read back with `GET .../versions/{version}/sbom`. Operators who need a deeper walkthrough
 of the threat model and the verification path should read
 [Operators: Security](Operators-Security) and

@@ -26,24 +26,31 @@ type signedVersionFixture struct {
 	keyPair   signing.KeyPair
 	keyRec    api.TenantSigningKey
 	signature *api.BundleSignature
+	// config is the configuration the version was signed with, and the one
+	// the store returns for it.
+	config api.VersionConfig
+	// history holds the earlier keys of the tenant, which a rotation
+	// replaced.
+	history []api.TenantSigningKey
 }
 
 func newSignedVersionFixture(t *testing.T) signedVersionFixture {
 	t.Helper()
 	tenant, namespace, function := "t_abc123", "ns1", "fn1"
 	b, sha := buildInvokerBundle(t)
+	cfg := api.VersionConfig{TimeoutMS: 300, MaxConcurrency: 1}
 	pair := signing.Generate()
-	payload, err := signing.CanonicalPayloadFromHexSHA(sha, tenant, namespace, function, 0)
-	if err != nil {
-		t.Fatalf("payload: %v", err)
-	}
-	sig := signing.Sign(payload, pair.Private)
 	keyRec := api.TenantSigningKey{
 		KID:         "kid_inv0001",
 		Algorithm:   signing.Algorithm,
 		PublicKey:   pair.Public,
 		CreatedAtMS: time.Now().UnixMilli(),
 	}
+	payload, err := signing.VersionPayload(keyRec.KID, sha, tenant, namespace, function, cfg)
+	if err != nil {
+		t.Fatalf("payload: %v", err)
+	}
+	sig := signing.Sign(payload, pair.Private)
 	return signedVersionFixture{
 		tenant:    tenant,
 		namespace: namespace,
@@ -52,6 +59,7 @@ func newSignedVersionFixture(t *testing.T) signedVersionFixture {
 		sha:       sha,
 		keyPair:   pair,
 		keyRec:    keyRec,
+		config:    cfg,
 		signature: &api.BundleSignature{
 			KID:       keyRec.KID,
 			Algorithm: signing.Algorithm,
@@ -70,6 +78,14 @@ func (f signedVersionFixture) newStore(t *testing.T, persistedBundle []byte) *te
 			}
 			return api.TenantSigningKey{}, persistence.NotFound("signing key")
 		},
+		GetSigningKeyByKIDFn: func(_ context.Context, tenant, kid string) (api.TenantSigningKey, error) {
+			for _, key := range append([]api.TenantSigningKey{f.keyRec}, f.history...) {
+				if tenant == f.tenant && key.KID == kid {
+					return key, nil
+				}
+			}
+			return api.TenantSigningKey{}, persistence.NotFound("signing key")
+		},
 		IsActivationTerminalFn: func(context.Context, string, string) (bool, api.ActivationRecord, error) {
 			return false, api.ActivationRecord{}, nil
 		},
@@ -79,7 +95,7 @@ func (f signedVersionFixture) newStore(t *testing.T, persistedBundle []byte) *te
 		GetVersionFn: func(context.Context, string, string, string, int64) (api.VersionRecord, error) {
 			return api.VersionRecord{
 				SHA256:    f.sha,
-				Config:    api.VersionConfig{TimeoutMS: 300, MaxConcurrency: 1},
+				Config:    f.config,
 				Signature: f.signature,
 			}, nil
 		},
@@ -133,7 +149,9 @@ func TestInvokerTamperedBundleIsRejected(t *testing.T) {
 	}
 }
 
-func TestInvokerSignatureMismatchAfterKeyRotation(t *testing.T) {
+// A signature whose key the tenant does not have, the active one or one a
+// rotation replaced, does not verify.
+func TestInvokerRejectsASignatureOfAnUnknownKey(t *testing.T) {
 	fx := newSignedVersionFixture(t)
 	rotated := signing.Generate()
 	fx.keyRec = api.TenantSigningKey{
@@ -155,7 +173,7 @@ func TestInvokerSignatureMismatchAfterKeyRotation(t *testing.T) {
 		DeadlineMS:   time.Now().Add(time.Second).UnixMilli(),
 	})
 	if err == nil {
-		t.Fatal("rotated key should have invalidated the signature")
+		t.Fatal("a signature of an unknown key was accepted")
 	}
 	if !isSignatureErr(err) {
 		t.Fatalf("expected CSSignatureInvalid, got %v", err)
@@ -192,4 +210,55 @@ func isSignatureErr(err error) bool {
 		return cs.Code == cserrors.CSSignatureInvalid
 	}
 	return false
+}
+
+func invokeSigned(t *testing.T, fx signedVersionFixture) error {
+	t.Helper()
+	i := newTestInvoker(fx.newStore(t, fx.bundle), &testutil.FakeMessaging{})
+	return i.handleInvocation(context.Background(), messaging.Envelope{}, api.InvocationRequest{
+		ActivationID: "act_" + t.Name(),
+		RequestID:    "req_" + t.Name(),
+		Tenant:       fx.tenant,
+		Namespace:    fx.namespace,
+		Ref:          api.FunctionRef{Function: fx.function, Alias: "prod"},
+		DeadlineMS:   time.Now().Add(time.Second).UnixMilli(),
+	})
+}
+
+// A rotation replaces the active key of the tenant; the versions signed with
+// the key it replaced keep running.
+func TestInvokerVerifiesVersionsSignedWithARotatedKey(t *testing.T) {
+	fx := newSignedVersionFixture(t)
+	fx.history = []api.TenantSigningKey{fx.keyRec}
+	fx.keyRec = api.TenantSigningKey{
+		KID:         "kid_rotated_2",
+		Algorithm:   signing.Algorithm,
+		PublicKey:   signing.Generate().Public,
+		CreatedAtMS: time.Now().UnixMilli(),
+	}
+	if err := invokeSigned(t, fx); err != nil {
+		t.Fatalf("a version signed with the key before the rotation did not run: %v", err)
+	}
+}
+
+// The signature covers the configuration of the version: a stored
+// configuration other than the signed one does not run.
+func TestInvokerRejectsAConfigurationThatWasNotSigned(t *testing.T) {
+	tests := []struct {
+		name   string
+		change func(*api.VersionConfig)
+	}{
+		{"max concurrency", func(c *api.VersionConfig) { c.MaxConcurrency = 5 }},
+		{"http roles", func(c *api.VersionConfig) { c.Authz.InvokeHTTPRoles = []string{"role:anyone"} }},
+		{"env", func(c *api.VersionConfig) { c.Env = map[string]string{"MODE": "debug"} }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fx := newSignedVersionFixture(t)
+			tt.change(&fx.config)
+			if err := invokeSigned(t, fx); !isSignatureErr(err) {
+				t.Fatalf("a version stored with another %s than it was signed with: %v, want %s", tt.name, err, cserrors.CSSignatureInvalid)
+			}
+		})
+	}
 }

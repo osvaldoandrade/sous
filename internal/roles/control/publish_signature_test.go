@@ -6,10 +6,13 @@ package control
 //   - missing header + required=true  -> CS_SIGNATURE_MISSING (400)
 //   - bad signature                   -> CS_SIGNATURE_INVALID (400)
 //   - valid signature                 -> 200 + Signature persisted
+//
+// The publishes send no configuration, so the version takes the manifest's
+// limits and capabilities, and the fixture signs that configuration
+// (manifestConfig).
 
 import (
 	"context"
-	"encoding/base64"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -31,6 +34,33 @@ type signatureFixture struct {
 	signatureB string
 }
 
+// manifestConfig is the configuration of a version published from the
+// manifest of manifestWithImports without a configuration in the request:
+// the control plane takes the manifest's limits and capabilities.
+func manifestConfig() api.VersionConfig {
+	return api.VersionConfig{
+		TimeoutMS:      1000,
+		MemoryMB:       64,
+		MaxConcurrency: 1,
+		Capabilities: map[string]any{
+			"kv":    map[string]any{"prefixes": []string{"ctr:"}, "ops": []string{"get", "set", "del"}},
+			"codeq": map[string]any{"publish_topics": []string{"jobs.*"}},
+			"http":  map[string]any{"allow_hosts": []string{"example.com"}, "timeout_ms": 1000},
+		},
+	}
+}
+
+// signedPayload returns the payload a publish with the configuration cfg
+// signs with the key kid.
+func signedPayload(t *testing.T, kid, sha, tenant, namespace, function string, cfg api.VersionConfig) []byte {
+	t.Helper()
+	payload, err := signing.VersionPayload(kid, sha, tenant, namespace, function, cfg)
+	if err != nil {
+		t.Fatalf("payload: %v", err)
+	}
+	return payload
+}
+
 func newSignatureFixture(t *testing.T, tenant, namespace, function string) signatureFixture {
 	t.Helper()
 	files := map[string][]byte{
@@ -45,18 +75,14 @@ func newSignatureFixture(t *testing.T, tenant, namespace, function string) signa
 		PublicKey:   pair.Public,
 		CreatedAtMS: time.Now().UnixMilli(),
 	}
-	payload, err := signing.CanonicalPayloadFromHexSHA(sha, tenant, namespace, function, 0)
-	if err != nil {
-		t.Fatalf("canonical payload: %v", err)
-	}
-	sig := signing.Sign(payload, pair.Private)
+	sig := signing.Sign(signedPayload(t, rec.KID, sha, tenant, namespace, function, manifestConfig()), pair.Private)
 	return signatureFixture{
 		draft:      draft,
 		bundleSHA:  sha,
 		keyPair:    pair,
 		keyRec:     rec,
 		signature:  sig,
-		signatureB: base64.StdEncoding.EncodeToString(sig),
+		signatureB: signing.Header(rec.KID, sig),
 	}
 }
 
@@ -126,17 +152,13 @@ func TestPublishVersionSignatureInvalid(t *testing.T) {
 	s.cfg.Plugins.Signing.Required = true
 
 	other := signing.Generate()
-	payload, err := signing.CanonicalPayloadFromHexSHA(fx.bundleSHA, tenant, namespace, function, 0)
-	if err != nil {
-		t.Fatalf("payload: %v", err)
-	}
-	badSig := signing.Sign(payload, other.Private)
+	badSig := signing.Sign(signedPayload(t, fx.keyRec.KID, fx.bundleSHA, tenant, namespace, function, manifestConfig()), other.Private)
 
 	w := httptest.NewRecorder()
 	req := controlRequest(http.MethodPost, "/publish", `{"draft_id":"drf_1"}`, map[string]string{
 		"tenant": tenant, "namespace": namespace, "name": function,
 	}, principalWith(tenant, "cs:function:publish"))
-	req.Header.Set(SignatureHeader, base64.StdEncoding.EncodeToString(badSig))
+	req.Header.Set(SignatureHeader, signing.Header(fx.keyRec.KID, badSig))
 	s.publishVersion(w, req)
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400, got %d body=%s", w.Code, w.Body.String())
@@ -174,11 +196,7 @@ func TestPublishVersionSignatureKeyNotFound(t *testing.T) {
 	}
 	draft, sha := freezeDraftBundle(t, files)
 	pair := signing.Generate()
-	payload, err := signing.CanonicalPayloadFromHexSHA(sha, tenant, namespace, function, 0)
-	if err != nil {
-		t.Fatalf("payload: %v", err)
-	}
-	sig := signing.Sign(payload, pair.Private)
+	sig := signing.Sign(signedPayload(t, "kid_none", sha, tenant, namespace, function, manifestConfig()), pair.Private)
 	store := &testutil.FakePersistence{
 		GetDraftFn: func(context.Context, string, string, string, string) (api.DraftRecord, error) {
 			return draft, nil
@@ -190,7 +208,7 @@ func TestPublishVersionSignatureKeyNotFound(t *testing.T) {
 	req := controlRequest(http.MethodPost, "/publish", `{"draft_id":"drf_1"}`, map[string]string{
 		"tenant": tenant, "namespace": namespace, "name": function,
 	}, principalWith(tenant, "cs:function:publish"))
-	req.Header.Set(SignatureHeader, base64.StdEncoding.EncodeToString(sig))
+	req.Header.Set(SignatureHeader, signing.Header("kid_none", sig))
 	s.publishVersion(w, req)
 	if w.Code != http.StatusNotFound {
 		t.Fatalf("expected 404, got %d body=%s", w.Code, w.Body.String())
@@ -233,10 +251,7 @@ func TestPublishVersionValidSignaturePersisted(t *testing.T) {
 	if string(captured.Sig) != string(fx.signature) {
 		t.Fatal("persisted signature bytes drift from input")
 	}
-	payload, err := signing.CanonicalPayloadFromHexSHA(fx.bundleSHA, tenant, namespace, function, 0)
-	if err != nil {
-		t.Fatalf("payload: %v", err)
-	}
+	payload := signedPayload(t, fx.keyRec.KID, fx.bundleSHA, tenant, namespace, function, manifestConfig())
 	if !signing.Verify(payload, captured.Sig, fx.keyPair.Public) {
 		t.Fatal("persisted signature no longer verifies")
 	}

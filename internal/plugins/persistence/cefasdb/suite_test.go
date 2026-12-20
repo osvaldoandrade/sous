@@ -52,6 +52,7 @@ func runSuite(t *testing.T, open func(t *testing.T) *Store) {
 		"idempotency":                     testIdempotency,
 		"an idempotent request runs once": testIdempotentRuns,
 		"tenant records":                  testTenantRecords,
+		"key history":                     testSigningKeyHistory,
 	} {
 		t.Run(name, func(t *testing.T) {
 			a, b := open(t), open(t)
@@ -1109,6 +1110,33 @@ func testTenantRecords(t *testing.T, a, b *Store) {
 	if got := must(b.GetSigningKey(ctx, tenant)); got.KID != "k1" || !bytes.Equal(got.PublicKey, []byte{1, 2}) {
 		t.Fatalf("key = %+v", got)
 	}
+}
+
+// A rotation makes a new key active, and every key the tenant had stays
+// readable by its id, for the versions it signed.
+func testSigningKeyHistory(t *testing.T, a, b *Store) {
+	ctx, tenant := context.Background(), newTenant()
+	_, err := a.GetSigningKeyByKID(ctx, tenant, "k0")
+	wantNotFound(t, err)
+	// A key stored before the history was kept is only in the active slot.
+	check(t, a.putJSON(ctx, "signing key", tenantPartition(tenant).row(signingKeyRow), api.TenantSigningKey{KID: "k0", PublicKey: []byte{0}}, 0))
+	if got := must(b.GetSigningKeyByKID(ctx, tenant, "k0")); got.KID != "k0" {
+		t.Fatalf("key k0 = %+v", got)
+	}
+	check(t, a.PutSigningKey(ctx, tenant, api.TenantSigningKey{KID: "k1", PublicKey: []byte{1}}))
+	check(t, a.PutSigningKey(ctx, tenant, api.TenantSigningKey{KID: "k2", PublicKey: []byte{2}}))
+	if got := must(b.GetSigningKey(ctx, tenant)); got.KID != "k2" {
+		t.Fatalf("active key = %+v, want k2", got)
+	}
+	for kid, public := range map[string]byte{"k0": 0, "k1": 1, "k2": 2} {
+		if got := must(b.GetSigningKeyByKID(ctx, tenant, kid)); got.KID != kid || !bytes.Equal(got.PublicKey, []byte{public}) {
+			t.Fatalf("key %s = %+v", kid, got)
+		}
+	}
+	_, err = b.GetSigningKeyByKID(ctx, tenant, "k3")
+	wantNotFound(t, err)
+	_, err = b.GetSigningKeyByKID(ctx, newTenant(), "k1")
+	wantNotFound(t, err)
 }
 
 // testLargestOutput stores what an invocation may leave behind at most: with
