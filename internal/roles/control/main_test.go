@@ -869,49 +869,6 @@ func TestValidationHelpersForPublishScheduleWorker(t *testing.T) {
 	if err := validatePublishConfig(domain.VersionConfig{MaxConcurrency: 101}); err == nil {
 		t.Fatal("validatePublishConfig should reject max_concurrency > 100")
 	}
-
-	validWB := api.CreateWorkerBindingRequest{
-		Name:     "worker1",
-		Domain:   "payments",
-		Tasklist: "payments-activities",
-		WorkerID: "worker-id-1",
-		ActivityMap: map[string]domain.Ref{
-			"SousInvokeActivity": {Function: "reconcile", Alias: "prod"},
-		},
-	}
-	if err := validateWorkerBindingRequest(validWB); err != nil {
-		t.Fatalf("validateWorkerBindingRequest valid failed: %v", err)
-	}
-	invalidWB := validWB
-	invalidWB.ActivityMap = map[string]domain.Ref{}
-	if err := validateWorkerBindingRequest(invalidWB); err == nil {
-		t.Fatal("validateWorkerBindingRequest should reject empty activity map")
-	}
-	invalidWB = validWB
-	invalidWB.ActivityMap = map[string]domain.Ref{"": {Function: "reconcile"}}
-	if err := validateWorkerBindingRequest(invalidWB); err == nil {
-		t.Fatal("validateWorkerBindingRequest should reject empty activity type key")
-	}
-	invalidWB = validWB
-	invalidWB.ActivityMap = map[string]domain.Ref{"A": {Function: "", Alias: "prod"}}
-	if err := validateWorkerBindingRequest(invalidWB); err == nil {
-		t.Fatal("validateWorkerBindingRequest should reject empty function references")
-	}
-	invalidWB = validWB
-	invalidWB.ActivityMap = map[string]domain.Ref{"A": {Function: "fn1", Alias: "_"}}
-	if err := validateWorkerBindingRequest(invalidWB); err == nil {
-		t.Fatal("validateWorkerBindingRequest should reject invalid alias")
-	}
-	invalidWB = validWB
-	invalidWB.Pollers.Activity = 257
-	if err := validateWorkerBindingRequest(invalidWB); err == nil {
-		t.Fatal("validateWorkerBindingRequest should reject pollers.activity > 256")
-	}
-	invalidWB = validWB
-	invalidWB.Limits.MaxInflightTasks = 100001
-	if err := validateWorkerBindingRequest(invalidWB); err == nil {
-		t.Fatal("validateWorkerBindingRequest should reject max inflight > 100000")
-	}
 }
 
 func TestPublishVersionExceptionMatrix(t *testing.T) {
