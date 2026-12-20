@@ -77,14 +77,26 @@ test-parity:
 	$(GO) test ./internal/runtime/parity/...
 
 # proto regenerates the CefasDB client from the part of its gRPC API that Sous
-# uses. It needs protoc; the Go plugins are the versions pinned here.
+# uses, and the Cadence API (uber.cadence.api.v1) from the IDL vendored in
+# internal/cadence/apiv1/idl. It needs protoc; the Go plugins are the versions
+# pinned here.
 .PHONY: proto
 PROTO_DIR := internal/plugins/persistence/cefasdb/cefaspb
+CADENCE_PROTO_DIR := internal/cadence/apiv1/idl
+CADENCE_PROTO_FILES := $(sort $(notdir $(wildcard $(CADENCE_PROTO_DIR)/uber/cadence/api/v1/*.proto)))
+# The vendored files name the Go package of the IDL repository; these options
+# put the generated code in internal/cadence/apiv1 instead, leaving the files
+# as they came.
+CADENCE_GO_PACKAGE := $(foreach f,$(CADENCE_PROTO_FILES),Muber/cadence/api/v1/$(f)=github.com/osvaldoandrade/sous/internal/cadence/apiv1)
 proto:
 	GOBIN=$(CURDIR)/$(BIN_DIR)/proto $(GO) install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.12
 	GOBIN=$(CURDIR)/$(BIN_DIR)/proto $(GO) install google.golang.org/grpc/cmd/protoc-gen-go-grpc@v1.6.2
 	PATH="$(CURDIR)/$(BIN_DIR)/proto:$$PATH" protoc -I $(PROTO_DIR) --go_out=$(PROTO_DIR) --go_opt=paths=source_relative \
 		--go-grpc_out=$(PROTO_DIR) --go-grpc_opt=paths=source_relative cefas.proto
+	PATH="$(CURDIR)/$(BIN_DIR)/proto:$$PATH" protoc -I $(CADENCE_PROTO_DIR) \
+		--go_out=. --go_opt=module=github.com/osvaldoandrade/sous $(addprefix --go_opt=,$(CADENCE_GO_PACKAGE)) \
+		--go-grpc_out=. --go-grpc_opt=module=github.com/osvaldoandrade/sous $(addprefix --go-grpc_opt=,$(CADENCE_GO_PACKAGE)) \
+		$(addprefix uber/cadence/api/v1/,$(CADENCE_PROTO_FILES))
 
 # The real services Sous runs with (Tikti, CefasDB and codeQ), built from the
 # releases pinned in hack/stack/versions.env and run as local processes. See
