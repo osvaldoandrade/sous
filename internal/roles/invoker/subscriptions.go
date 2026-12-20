@@ -23,10 +23,11 @@ const subscriptionRefreshDefault = 10 * time.Second
 
 // runSubscriptions runs one consumer per enabled subscription. It reconciles
 // the consumers with the stored subscriptions at once and then on every
-// refresh tick: a new subscription gets a consumer, and one that is deleted
-// or disabled has its consumer stopped. When ctx ends it stops the consumers
-// and waits for them to return, which they do once the message in hand is
-// answered, for up to the shutdown grace.
+// refresh tick: a new subscription gets a consumer, one whose settings
+// changed has its consumer restarted with the new ones, and one that is
+// deleted or disabled has its consumer stopped. When ctx ends it stops the
+// consumers and waits for them to return, which they do once the message in
+// hand is answered, for up to the shutdown grace.
 func (e *Executor) runSubscriptions(ctx context.Context) {
 	consumers := newSubscriptionConsumers(e.runOneSubscription, e.logger)
 	reconcile := func() {
@@ -63,14 +64,51 @@ func (e *Executor) subscriptionRefresh() time.Duration {
 	return subscriptionRefreshDefault
 }
 
-// subscriptionConsumers are the running consumers of the subscriptions, by
-// subscriptionKey. It is safe for concurrent use.
+// subscriptionSettings are what the consumer of a subscription runs with:
+// the topic it takes, how, which messages, and the function it runs for
+// them.
+type subscriptionSettings struct {
+	Topic          string
+	Mode           string
+	Filter         string
+	MaxConcurrency int
+	Ref            domain.Ref
+}
+
+func settingsOf(b domain.Subscription) subscriptionSettings {
+	return subscriptionSettings{Topic: b.Topic, Mode: b.Mode, Filter: b.Filter, MaxConcurrency: b.MaxConcurrency, Ref: b.Ref}
+}
+
+// subscriptionID identifies a subscription among those of every tenant.
+func subscriptionID(b domain.Subscription) string {
+	return b.Tenant + "/" + b.Namespace + "/" + b.Name
+}
+
+// subscriptionConsumer is the consumer of one subscription.
+type subscriptionConsumer struct {
+	settings subscriptionSettings
+	cancel   context.CancelFunc
+	// stopping is set once the consumer was told to stop.
+	stopping bool
+	// done is closed when the consumer returned.
+	done chan struct{}
+}
+
+// stop tells the consumer to stop. It returns once the message in hand, if
+// any, is answered.
+func (cur *subscriptionConsumer) stop() {
+	cur.cancel()
+	cur.stopping = true
+}
+
+// subscriptionConsumers are the consumers of the subscriptions, by
+// subscriptionID. It is safe for concurrent use.
 type subscriptionConsumers struct {
 	run    func(context.Context, domain.Subscription) error
 	logger *observability.Logger
 
 	mu      sync.Mutex
-	running map[string]context.CancelFunc
+	running map[string]*subscriptionConsumer
 	// wg counts the consumer goroutines, so that stop can wait for them.
 	wg sync.WaitGroup
 }
@@ -78,56 +116,73 @@ type subscriptionConsumers struct {
 // newSubscriptionConsumers returns an empty set of consumers that run
 // subscriptions with run.
 func newSubscriptionConsumers(run func(context.Context, domain.Subscription) error, logger *observability.Logger) *subscriptionConsumers {
-	return &subscriptionConsumers{run: run, logger: logger, running: make(map[string]context.CancelFunc)}
+	return &subscriptionConsumers{run: run, logger: logger, running: make(map[string]*subscriptionConsumer)}
 }
 
-// reconcile starts a consumer for each enabled subscription that has none,
-// under ctx, and stops the consumers of the others.
+// reconcile makes the consumers match the enabled subscriptions: it stops
+// the consumers of the others and of those whose settings changed, and
+// starts one under ctx for each enabled subscription that has none running.
 func (c *subscriptionConsumers) reconcile(ctx context.Context, bindings []domain.Subscription) {
 	want := map[string]domain.Subscription{}
 	for _, b := range bindings {
 		if b.Enabled {
-			want[subscriptionKey(b)] = b
+			want[subscriptionID(b)] = b
 		}
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	for key, cancel := range c.running {
-		if _, ok := want[key]; !ok {
-			cancel()
+	for id, cur := range c.running {
+		if b, ok := want[id]; !ok || settingsOf(b) != cur.settings {
+			cur.stop()
 		}
 	}
-	for key, b := range want {
-		if _, ok := c.running[key]; !ok {
-			c.start(ctx, key, b)
+	for id, b := range want {
+		if cur := c.running[id]; cur == nil || cur.stopping {
+			c.start(ctx, id, b, cur)
 		}
 	}
 }
 
-// start runs the consumer of a subscription in a goroutine of its own,
-// which forgets the consumer when it returns, so that the next reconcile
-// starts it again if the subscription is still wanted. c.mu must be held.
-func (c *subscriptionConsumers) start(ctx context.Context, key string, b domain.Subscription) {
+// start runs the consumer of a subscription in a goroutine of its own. The
+// consumer it replaces, previous, answers the message in hand first, so the
+// two never take the topic's messages at once. A consumer forgets itself
+// when it returns, so that the next reconcile starts it again if the
+// subscription is still wanted. c.mu must be held.
+func (c *subscriptionConsumers) start(ctx context.Context, id string, b domain.Subscription, previous *subscriptionConsumer) {
 	ctx, cancel := context.WithCancel(ctx)
-	c.running[key] = cancel
+	cur := &subscriptionConsumer{settings: settingsOf(b), cancel: cancel, done: make(chan struct{})}
+	c.running[id] = cur
 	c.wg.Go(func() {
-		defer func() {
-			c.mu.Lock()
-			delete(c.running, key)
-			c.mu.Unlock()
-		}()
+		defer c.exited(id, cur)
+		if previous != nil {
+			<-previous.done
+		}
+		if ctx.Err() != nil {
+			return
+		}
 		if err := c.run(ctx, b); err != nil && ctx.Err() == nil {
 			c.logger.Error(ctx, "subscription consumer exited: "+err.Error())
 		}
 	})
 }
 
+// exited records that a consumer returned, and forgets it unless another
+// consumer of its subscription has taken its place.
+func (c *subscriptionConsumers) exited(id string, cur *subscriptionConsumer) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	close(cur.done)
+	if c.running[id] == cur {
+		delete(c.running, id)
+	}
+}
+
 // stop stops every consumer and waits for them to return, for up to grace.
 // It reports whether they all did.
 func (c *subscriptionConsumers) stop(grace time.Duration) bool {
 	c.mu.Lock()
-	for _, cancel := range c.running {
-		cancel()
+	for _, cur := range c.running {
+		cur.stop()
 	}
 	c.mu.Unlock()
 	done := make(chan struct{})
@@ -204,12 +259,4 @@ func (e *Executor) subscriptionHandler(b domain.Subscription) codeq.Subscription
 			Event:     event,
 		})
 	}
-}
-
-// subscriptionKey is the in-memory identity used to decide whether a running
-// goroutine still satisfies a binding after reconcile. Changing the topic,
-// mode, filter, or function ref produces a new key so the consumer is
-// restarted with the fresh config.
-func subscriptionKey(b domain.Subscription) string {
-	return b.Tenant + "/" + b.Namespace + "/" + b.Name + "@" + b.Topic + "|" + b.Mode + "|" + b.Filter
 }

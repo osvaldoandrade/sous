@@ -3,7 +3,10 @@ package invoker
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
+	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -12,11 +15,31 @@ import (
 	"github.com/osvaldoandrade/sous/internal/domain"
 	"github.com/osvaldoandrade/sous/internal/observability"
 	"github.com/osvaldoandrade/sous/internal/plugins/messaging"
+	"github.com/osvaldoandrade/sous/internal/plugins/persistence"
 	"github.com/osvaldoandrade/sous/internal/testutil"
 )
 
 func message(id, body string, delivery int) messaging.Delivery {
 	return messaging.Delivery{Envelope: messaging.Envelope{ID: id, Tenant: testTenant, Type: "codeq.task", Body: json.RawMessage(body)}, Number: delivery}
+}
+
+// subscriptionsStore is a storage whose stored subscriptions a test sets.
+type subscriptionsStore struct {
+	persistence.Provider
+	mu   sync.Mutex
+	subs []domain.Subscription
+}
+
+func (s *subscriptionsStore) set(subs ...domain.Subscription) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.subs = subs
+}
+
+func (s *subscriptionsStore) ListAllSubscriptionBindings(context.Context) ([]domain.Subscription, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.subs), nil
 }
 
 // awaitValue returns the next value of ch, or fails the test when none comes in
@@ -158,4 +181,117 @@ func TestSubscriptionConsumersAreAwaitedOnShutdown(t *testing.T) {
 		stop()
 		awaitValue(t, returned, 3*time.Second, "the runner to return after the grace")
 	})
+}
+
+// A subscription pointed at another function, or given another concurrency,
+// has its consumer restarted with the new settings: the messages that come
+// after the change reach the new function, through as many consumers as the
+// new concurrency says.
+func TestAChangedSubscriptionRestartsItsConsumer(t *testing.T) {
+	b := newBench(t, func(cfg *config.Config) { cfg.CSControl.Subscriptions.RefreshSeconds = 1 })
+	b.publish("before", `export default async function(){ return { statusCode: 200, body: "before" }; }`, 1, 1000)
+	b.publish("after", `export default async function(){ return { statusCode: 200, body: "after" }; }`, 1, 1000)
+	store := &subscriptionsStore{Provider: b.store}
+	b.exec.store = store
+	sub := domain.Subscription{
+		Tenant: testTenant, Namespace: "default", Name: "orders", Topic: "orders.created",
+		Mode: domain.SubscriptionModeUnordered, MaxConcurrency: 1, Enabled: true,
+		Ref: domain.Ref{Function: "before", Alias: "prod"},
+	}
+	store.set(sub)
+
+	answers := make(chan string, 8)
+	var consumers, messages atomic.Int32
+	b.broker.ConsumeTopicFn = func(ctx context.Context, _, _ string, handle messaging.Handler) error {
+		consumers.Add(1)
+		defer consumers.Add(-1)
+		// Each consumer takes one message, then waits for the next that
+		// never comes.
+		outcome, err := handle(ctx, message(fmt.Sprintf("m%d", messages.Add(1)), `{}`, 1))
+		result, ok := outcome.Result.(domain.InvocationResult)
+		switch {
+		case err != nil:
+			answers <- "error: " + err.Error()
+		case !ok || result.Result == nil:
+			answers <- fmt.Sprintf("no answer: %+v", outcome)
+		default:
+			answers <- result.Result.Body
+		}
+		<-ctx.Done()
+		return nil
+	}
+	ctx, stop := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		b.exec.runSubscriptions(ctx)
+	}()
+	defer func() {
+		stop()
+		<-done
+	}()
+
+	if got := awaitValue(t, answers, 5*time.Second, "the first message"); got != "before" {
+		t.Fatalf("the first message was answered %q, want before", got)
+	}
+	changed := sub
+	changed.Ref.Function, changed.MaxConcurrency = "after", 2
+	store.set(changed)
+	for i := range 2 {
+		if got := awaitValue(t, answers, 5*time.Second, "a message after the change"); got != "after" {
+			t.Fatalf("message %d after the change was answered %q, want after", i+1, got)
+		}
+	}
+	for deadline := time.Now().Add(2 * time.Second); consumers.Load() != 2; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("%d consumers run after the change, want the 2 of the new concurrency", consumers.Load())
+		}
+	}
+}
+
+// The consumer of a subscription's new settings starts only once the
+// consumer of the old ones answered the message in hand, so that the two
+// never take the topic's messages at once; a subscription whose settings did
+// not change keeps its consumer.
+func TestARestartedSubscriptionConsumerWaitsForTheOldOne(t *testing.T) {
+	var active, most atomic.Int32
+	started := make(chan string, 4)
+	consumers := newSubscriptionConsumers(func(ctx context.Context, b domain.Subscription) error {
+		if n := active.Add(1); n > most.Load() {
+			// The consumers start one after the other: most has one writer.
+			most.Store(n)
+		}
+		started <- b.Ref.Function
+		<-ctx.Done()
+		// The message in hand takes a moment to be answered.
+		time.Sleep(100 * time.Millisecond)
+		active.Add(-1)
+		return nil
+	}, observability.NewLoggerWithWriter("test", io.Discard))
+	sub := domain.Subscription{
+		Tenant: testTenant, Namespace: "default", Name: "orders", Topic: "orders.created", Enabled: true,
+		Ref: domain.Ref{Function: "before", Alias: "prod"},
+	}
+	consumers.reconcile(context.Background(), []domain.Subscription{sub})
+	if got := awaitValue(t, started, 2*time.Second, "the first consumer"); got != "before" {
+		t.Fatalf("the first consumer runs %q, want before", got)
+	}
+	changed := sub
+	changed.Ref.Function = "after"
+	consumers.reconcile(context.Background(), []domain.Subscription{changed})
+	if got := awaitValue(t, started, 2*time.Second, "the consumer of the new settings"); got != "after" {
+		t.Fatalf("the restarted consumer runs %q, want after", got)
+	}
+	if n := most.Load(); n != 1 {
+		t.Fatalf("%d consumers of the subscription ran at once, want 1", n)
+	}
+	consumers.reconcile(context.Background(), []domain.Subscription{changed})
+	select {
+	case got := <-started:
+		t.Fatalf("an unchanged subscription had its consumer started again, running %q", got)
+	case <-time.After(150 * time.Millisecond):
+	}
+	if !consumers.stop(2 * time.Second) {
+		t.Fatal("the consumers did not return when stopped")
+	}
 }
