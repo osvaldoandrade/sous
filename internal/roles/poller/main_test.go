@@ -2,7 +2,6 @@ package poller
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -19,56 +18,67 @@ import (
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/invoke"
 	"github.com/osvaldoandrade/sous/internal/observability"
-	"github.com/osvaldoandrade/sous/internal/plugins/messaging"
 	"github.com/osvaldoandrade/sous/internal/roles"
 	"github.com/osvaldoandrade/sous/internal/testutil"
 )
 
+// fakeCadenceClient is the Cadence frontend of the poller's tests: each
+// method calls the function a test set for it, with the task token as a
+// string, and does nothing without one.
 type fakeCadenceClient struct {
 	pollFn      func(context.Context, string, string, string) (*cadence.ActivityTask, error)
 	completedFn func(context.Context, string, []byte) error
 	failedFn    func(context.Context, string, string, []byte) error
-	heartbeatFn func(context.Context, string, []byte) error
-	// pollDecisionFn / respondDecisionFn extend the fake for the
-	// E8.01 DecisionTask path. Tests that don't exercise workflow
-	// bindings leave them nil; the methods then return a benign
-	// zero (PollDecisionTask returns ctx.Err so the caller's
-	// retry/backoff doesn't busy-loop in a parked test).
+	canceledFn  func(context.Context, string, []byte) error
+	// pollDecisionFn / respondDecisionFn / failDecisionFn extend the fake
+	// for the DecisionTask path. Tests that don't exercise workflow
+	// bindings leave them nil; the methods then return a benign zero
+	// (PollDecisionTask returns ctx.Err so the caller's retry/backoff
+	// doesn't busy-loop in a parked test).
 	pollDecisionFn    func(context.Context, string, string, string) (*cadence.DecisionTask, error)
 	respondDecisionFn func(context.Context, []byte, []cadence.Decision) error
+	failDecisionFn    func(context.Context, []byte, []byte) error
 }
 
-func (f *fakeCadenceClient) PollActivityTask(ctx context.Context, domain, tasklist, workerID string) (*cadence.ActivityTask, error) {
+var _ cadence.Frontend = (*fakeCadenceClient)(nil)
+
+func (f *fakeCadenceClient) PollActivityTask(ctx context.Context, req cadence.PollRequest) (*cadence.ActivityTask, error) {
 	if f.pollFn != nil {
-		return f.pollFn(ctx, domain, tasklist, workerID)
+		return f.pollFn(ctx, req.Domain, req.Tasklist, req.Identity)
 	}
 	return nil, ctx.Err()
 }
 
-func (f *fakeCadenceClient) RespondActivityCompleted(ctx context.Context, taskToken string, payload []byte) error {
+func (f *fakeCadenceClient) RespondActivityCompleted(ctx context.Context, taskToken, payload []byte) error {
 	if f.completedFn != nil {
-		return f.completedFn(ctx, taskToken, payload)
+		return f.completedFn(ctx, string(taskToken), payload)
 	}
 	return nil
 }
 
-func (f *fakeCadenceClient) RespondActivityFailed(ctx context.Context, taskToken, reason string, details []byte) error {
+func (f *fakeCadenceClient) RespondActivityFailed(ctx context.Context, taskToken []byte, reason string, details []byte) error {
 	if f.failedFn != nil {
-		return f.failedFn(ctx, taskToken, reason, details)
+		return f.failedFn(ctx, string(taskToken), reason, details)
 	}
 	return nil
 }
 
-func (f *fakeCadenceClient) RecordActivityHeartbeat(ctx context.Context, taskToken string, details []byte) error {
-	if f.heartbeatFn != nil {
-		return f.heartbeatFn(ctx, taskToken, details)
+func (f *fakeCadenceClient) RespondActivityCanceled(ctx context.Context, taskToken, details []byte) error {
+	if f.canceledFn != nil {
+		return f.canceledFn(ctx, string(taskToken), details)
 	}
 	return nil
 }
 
-func (f *fakeCadenceClient) PollDecisionTask(ctx context.Context, domain, tasklist, workerID string) (*cadence.DecisionTask, error) {
+// RecordActivityTaskHeartbeat is not the poller's: functions record their
+// heartbeats through the invoker.
+func (f *fakeCadenceClient) RecordActivityTaskHeartbeat(context.Context, []byte, []byte) (bool, error) {
+	return false, errors.New("the poller records no heartbeat")
+}
+
+func (f *fakeCadenceClient) PollDecisionTask(ctx context.Context, req cadence.PollRequest) (*cadence.DecisionTask, error) {
 	if f.pollDecisionFn != nil {
-		return f.pollDecisionFn(ctx, domain, tasklist, workerID)
+		return f.pollDecisionFn(ctx, req.Domain, req.Tasklist, req.Identity)
 	}
 	return nil, ctx.Err()
 }
@@ -80,14 +90,21 @@ func (f *fakeCadenceClient) RespondDecisionTaskCompleted(ctx context.Context, ta
 	return nil
 }
 
+func (f *fakeCadenceClient) RespondDecisionTaskFailed(ctx context.Context, taskToken, details []byte) error {
+	if f.failDecisionFn != nil {
+		return f.failDecisionFn(ctx, taskToken, details)
+	}
+	return nil
+}
+
 // newTestPoller builds a poller without an invoker. A test whose activity
 // reaches a function sets p.invoker to an invoke.Func of its own.
-func newTestPoller(store *testutil.FakePersistence, broker *testutil.FakeMessaging, client cadence.Client) *poller {
+func newTestPoller(store *testutil.FakePersistence, broker *testutil.FakeMessaging, client cadence.Frontend) *poller {
 	cfg := config.Config{}
 	cfg.CSCadencePoller.RefreshSeconds = 1
 	cfg.CSCadencePoller.Heartbeat.MaxPerSecond = 2
 	cfg.CSCadencePoller.Limits.MaxInflightTasksDefault = 4
-	return newPoller(roles.Deps{Config: cfg, Store: store, Broker: broker}, client, observability.NewLoggerWithWriter("test", io.Discard))
+	return newPoller(roles.Deps{Config: cfg, Store: store, Broker: broker, Cadence: client}, observability.NewLoggerWithWriter("test", io.Discard))
 }
 
 // receive returns the next value of ch, or fails the test when none comes.
@@ -103,16 +120,12 @@ func receive[T any](t *testing.T, ch <-chan T, what string) T {
 }
 
 // failureDetails decodes what RespondActivityFailed got as the details of a
-// failed function: the invocation's error as JSON, in base64.
+// failed function: the invocation's error as JSON.
 func failureDetails(t *testing.T, details []byte) domain.InvocationError {
 	t.Helper()
-	raw, err := base64.StdEncoding.DecodeString(string(details))
-	if err != nil {
-		t.Fatalf("failure details %q are not base64: %v", details, err)
-	}
 	var out domain.InvocationError
-	if err := json.Unmarshal(raw, &out); err != nil {
-		t.Fatalf("failure details %q are not an invocation error: %v", raw, err)
+	if err := json.Unmarshal(details, &out); err != nil {
+		t.Fatalf("failure details %q are not an invocation error: %v", details, err)
 	}
 	return out
 }
@@ -122,7 +135,7 @@ func TestHelpers(t *testing.T) {
 	if got := bindingKey(b); got != "t1:n1:w1" {
 		t.Fatalf("bindingKey=%q", got)
 	}
-	if hashToken("abc") == hashToken("abd") {
+	if hashToken([]byte("abc")) == hashToken([]byte("abd")) {
 		t.Fatal("hashToken should differ for different tokens")
 	}
 	if max(5, 2) != 5 || max(1, 9) != 9 {
@@ -178,7 +191,7 @@ func TestPollLoopMappingNotFoundAndSuccess(t *testing.T) {
 		client := &fakeCadenceClient{
 			pollFn: func(ctx context.Context, domain, tasklist, workerID string) (*cadence.ActivityTask, error) {
 				cancel()
-				return &cadence.ActivityTask{TaskToken: "tok1", ActivityType: "A"}, nil
+				return &cadence.ActivityTask{TaskToken: []byte("tok1"), ActivityType: "A"}, nil
 			},
 			failedFn: func(ctx context.Context, taskToken, reason string, details []byte) error {
 				_ = ctx
@@ -225,7 +238,7 @@ func TestPollLoopMappingNotFoundAndSuccess(t *testing.T) {
 		client := &fakeCadenceClient{
 			pollFn: func(ctx context.Context, domain, tasklist, workerID string) (*cadence.ActivityTask, error) {
 				return &cadence.ActivityTask{
-					TaskToken:    "tok2",
+					TaskToken:    []byte("tok2"),
 					Domain:       "d",
 					Tasklist:     "tl",
 					WorkflowID:   "wf",
@@ -284,8 +297,8 @@ func TestCompleteActivitiesAndHeartbeats(t *testing.T) {
 			completedFn: func(ctx context.Context, taskToken string, payload []byte) error {
 				_ = ctx
 				completedToken = taskToken
-				if _, err := base64.StdEncoding.DecodeString(string(payload)); err != nil {
-					t.Fatalf("completed payload should be base64: %v", err)
+				if !json.Valid(payload) {
+					t.Fatalf("completed payload should be the response in JSON, got %q", payload)
 				}
 				return nil
 			},
@@ -301,8 +314,8 @@ func TestCompleteActivitiesAndHeartbeats(t *testing.T) {
 		sem := make(chan struct{}, 2)
 		sem <- struct{}{}
 		sem <- struct{}{}
-		p.activities.add("act-success", taskInfo{TaskToken: "tok_success", Semaphore: sem})
-		p.activities.add("act-failed", taskInfo{TaskToken: "tok_failed", Semaphore: sem})
+		p.activities.add("act-success", taskInfo{TaskToken: []byte("tok_success"), Semaphore: sem})
+		p.activities.add("act-failed", taskInfo{TaskToken: []byte("tok_failed"), Semaphore: sem})
 
 		for _, res := range []domain.InvocationResult{
 			{ActivationID: "act-success", Status: "success", Result: &domain.FunctionResponse{StatusCode: 200, Body: "ok"}},
@@ -321,63 +334,6 @@ func TestCompleteActivitiesAndHeartbeats(t *testing.T) {
 		}
 		if failedReason != "timeout" {
 			t.Fatalf("expected timeout reason, got %q", failedReason)
-		}
-	})
-
-	t.Run("consume-heartbeats", func(t *testing.T) {
-		var hbCalls int
-		var hbToken, hbDetails, consumedTopic string
-		var outcomes []messaging.Outcome
-		client := &fakeCadenceClient{
-			heartbeatFn: func(ctx context.Context, taskToken string, details []byte) error {
-				_ = ctx
-				hbToken, hbDetails = taskToken, string(details)
-				hbCalls++
-				return nil
-			},
-		}
-		payload, _ := json.Marshal(map[string]string{
-			"activation_id":  "act-hb",
-			"details_base64": base64.StdEncoding.EncodeToString([]byte(`{"ok":true}`)),
-		})
-		broker := &testutil.FakeMessaging{
-			ConsumePlatformFn: func(ctx context.Context, topic string, handler messaging.Handler) error {
-				consumedTopic = topic
-				unknown, _ := json.Marshal(map[string]string{"activation_id": "act-gone"})
-				// Second heartbeat immediately after the first one should be rate-limited.
-				for _, body := range [][]byte{[]byte(`not-json`), unknown, payload, payload} {
-					outcome, err := handler(ctx, messaging.Delivery{Envelope: messaging.Envelope{Body: body}, Number: 1})
-					if err != nil {
-						return err
-					}
-					outcomes = append(outcomes, outcome)
-				}
-				return nil
-			},
-		}
-		p := newTestPoller(&testutil.FakePersistence{}, broker, client)
-		p.cfg.CSCadencePoller.Heartbeat.MaxPerSecond = 1
-		p.activities.add("act-hb", taskInfo{TaskToken: "token-hb"})
-
-		p.consumeHeartbeats(context.Background())
-		if hbCalls != 1 {
-			t.Fatalf("expected exactly one heartbeat call due rate limiting, got %d", hbCalls)
-		}
-		if hbToken != "token-hb" || hbDetails != `{"ok":true}` {
-			t.Fatalf("cadence got the heartbeat of %q with %q", hbToken, hbDetails)
-		}
-		if consumedTopic != "cs.cadence.heartbeat" {
-			t.Fatalf("heartbeats were consumed from %q", consumedTopic)
-		}
-		// A heartbeat that is of no use is answered all the same: retrying it
-		// would not make it useful.
-		if len(outcomes) != 4 {
-			t.Fatalf("%d heartbeats were answered, want 4", len(outcomes))
-		}
-		for i, outcome := range outcomes {
-			if outcome.Failed || outcome.RetryAfter != 0 {
-				t.Fatalf("heartbeat %d was answered with %+v, want it completed", i, outcome)
-			}
 		}
 	})
 }
@@ -504,7 +460,7 @@ func TestPollLoopErrorBranches(t *testing.T) {
 				_ = domain
 				_ = tasklist
 				_ = workerID
-				return &cadence.ActivityTask{TaskToken: "tok1", ActivityType: "TypeA"}, nil
+				return &cadence.ActivityTask{TaskToken: []byte("tok1"), ActivityType: "TypeA"}, nil
 			},
 			failedFn: func(ctx context.Context, taskToken, gotReason string, details []byte) error {
 				_ = ctx
@@ -548,7 +504,7 @@ func TestPollLoopErrorBranches(t *testing.T) {
 				_ = domain
 				_ = tasklist
 				_ = workerID
-				return &cadence.ActivityTask{TaskToken: "tok1", ActivityType: "TypeA"}, nil
+				return &cadence.ActivityTask{TaskToken: []byte("tok1"), ActivityType: "TypeA"}, nil
 			},
 			failedFn: func(ctx context.Context, taskToken, gotReason string, details []byte) error {
 				_ = ctx
@@ -595,7 +551,7 @@ func TestPollLoopErrorBranches(t *testing.T) {
 				_ = domain
 				_ = tasklist
 				_ = workerID
-				return &cadence.ActivityTask{TaskToken: "tok1", ActivityType: "TypeA"}, nil
+				return &cadence.ActivityTask{TaskToken: []byte("tok1"), ActivityType: "TypeA"}, nil
 			},
 			failedFn: func(ctx context.Context, taskToken, gotReason string, details []byte) error {
 				_ = ctx
@@ -656,7 +612,7 @@ func TestPollLoopErrorBranches(t *testing.T) {
 					<-ctx.Done()
 					return nil, ctx.Err()
 				}
-				return &cadence.ActivityTask{TaskToken: "tok1", ActivityType: "TypeA"}, nil
+				return &cadence.ActivityTask{TaskToken: []byte("tok1"), ActivityType: "TypeA"}, nil
 			},
 			failedFn: func(ctx context.Context, taskToken, gotReason string, details []byte) error {
 				_ = ctx
@@ -719,7 +675,7 @@ func TestConsumeHandlersWrapCadenceErrors(t *testing.T) {
 		p := newTestPoller(&testutil.FakePersistence{}, &testutil.FakeMessaging{}, client)
 		sem := make(chan struct{}, 1)
 		sem <- struct{}{}
-		p.activities.add("act1", taskInfo{TaskToken: "token1", Semaphore: sem})
+		p.activities.add("act1", taskInfo{TaskToken: []byte("token1"), Semaphore: sem})
 
 		handlerErr := p.completeActivity(context.Background(), domain.InvocationResult{
 			ActivationID: "act1",
@@ -732,38 +688,6 @@ func TestConsumeHandlersWrapCadenceErrors(t *testing.T) {
 		var csErr *cserrors.CSError
 		if !errors.As(handlerErr, &csErr) || csErr.Code != cserrors.CSCadenceRespFailed {
 			t.Fatalf("expected CSCadenceRespFailed, got %v", handlerErr)
-		}
-	})
-
-	t.Run("consumeHeartbeats wraps cadence heartbeat errors", func(t *testing.T) {
-		var handlerErr error
-		payload, _ := json.Marshal(map[string]string{
-			"activation_id":  "act-hb",
-			"details_base64": base64.StdEncoding.EncodeToString([]byte(`{"step":"x"}`)),
-		})
-		client := &fakeCadenceClient{
-			heartbeatFn: func(context.Context, string, []byte) error {
-				return errors.New("cadence hb failed")
-			},
-		}
-		broker := &testutil.FakeMessaging{
-			ConsumePlatformFn: func(ctx context.Context, topic string, handler messaging.Handler) error {
-				_ = topic
-				_, handlerErr = handler(ctx, messaging.Delivery{Envelope: messaging.Envelope{Body: payload}, Number: 1})
-				return nil
-			},
-		}
-		p := newTestPoller(&testutil.FakePersistence{}, broker, client)
-		p.activities.add("act-hb", taskInfo{TaskToken: "tok-hb"})
-		p.cfg.CSCadencePoller.Heartbeat.MaxPerSecond = 1000
-
-		p.consumeHeartbeats(context.Background())
-		if handlerErr == nil {
-			t.Fatal("expected wrapped heartbeat error")
-		}
-		var csErr *cserrors.CSError
-		if !errors.As(handlerErr, &csErr) || csErr.Code != cserrors.CSCadenceHBFailed {
-			t.Fatalf("expected CSCadenceHBFailed, got %v", handlerErr)
 		}
 	})
 }
@@ -902,7 +826,7 @@ func TestCadenceWorkerPollAndReturnFlow(t *testing.T) {
 			}
 			taskReturned.Store(true)
 			return &cadence.ActivityTask{
-				TaskToken:    "token-flow",
+				TaskToken:    []byte("token-flow"),
 				Domain:       "payments",
 				Tasklist:     "tl1",
 				WorkflowID:   "wf1",
@@ -956,10 +880,8 @@ func TestCadenceWorkerPollAndReturnFlow(t *testing.T) {
 	if completedToken != "token-flow" {
 		t.Fatalf("expected completion token token-flow, got %q", completedToken)
 	}
-	raw, err := base64.StdEncoding.DecodeString(string(completedPayload))
-	if err != nil {
-		t.Fatalf("completed payload should be base64: %v", err)
-	}
+	// The response goes to Cadence as JSON bytes: gRPC carries bytes.
+	raw := completedPayload
 	var response domain.FunctionResponse
 	if err := json.Unmarshal(raw, &response); err != nil || response.StatusCode != http.StatusOK || response.Body != "ok" {
 		t.Fatalf("cadence got the result %s (%v), want the function's response", raw, err)
@@ -997,7 +919,7 @@ func TestPollLoopBuildsAnInvocationWhoseCallerWaits(t *testing.T) {
 				return nil, ctx.Err()
 			}
 			return &cadence.ActivityTask{
-				TaskToken:    "token-waits",
+				TaskToken:    []byte("token-waits"),
 				Domain:       "payments",
 				Tasklist:     "tl1",
 				WorkflowID:   "wf1",
@@ -1005,7 +927,7 @@ func TestPollLoopBuildsAnInvocationWhoseCallerWaits(t *testing.T) {
 				ActivityID:   "activity1",
 				ActivityType: "Charge",
 				Attempt:      2,
-				InputBase64:  "aA==",
+				Input:        []byte("h"),
 			}, nil
 		},
 	}
@@ -1118,7 +1040,7 @@ func TestAwaitResultFailsAnActivityThatCouldNotRun(t *testing.T) {
 	})
 	sem := make(chan struct{}, 1)
 	sem <- struct{}{}
-	p.activities.add("act1", taskInfo{TaskToken: "token1", Semaphore: sem})
+	p.activities.add("act1", taskInfo{TaskToken: []byte("token1"), Semaphore: sem})
 	bindingCtx, remove := context.WithCancel(context.Background())
 	remove()
 	inv := domain.InvocationRequest{ActivationID: "act1", RequestID: "req1", Trigger: domain.Trigger{Type: "cadence"}, DeadlineMS: time.Now().UnixMilli()}
@@ -1171,16 +1093,16 @@ func TestAwaitResultReportsTheInvokersResult(t *testing.T) {
 			})
 			sem := make(chan struct{}, 1)
 			sem <- struct{}{}
-			p.activities.add("act1", taskInfo{TaskToken: "token1", Semaphore: sem})
+			p.activities.add("act1", taskInfo{TaskToken: []byte("token1"), Semaphore: sem})
 			p.awaitResult(context.Background(), domain.InvocationRequest{ActivationID: "act1", RequestID: "req1"})
 
 			if len(sem) != 0 || p.activities.count() != 0 {
 				t.Fatalf("slots held = %d, activities remembered = %d, want none", len(sem), p.activities.count())
 			}
 			if tc.wantReason == "" {
-				raw, err := base64.StdEncoding.DecodeString(string(completed))
 				var response domain.FunctionResponse
-				if err != nil || json.Unmarshal(raw, &response) != nil || response.StatusCode != http.StatusCreated || response.Body != "done" || failed != nil {
+				err := json.Unmarshal(completed, &response)
+				if err != nil || response.StatusCode != http.StatusCreated || response.Body != "done" || failed != nil {
 					t.Fatalf("completed with %q (%v), failed with %q", completed, err, failed)
 				}
 				return

@@ -105,7 +105,7 @@ func TestTheResolvedVersionGoesWithTheActivity(t *testing.T) {
 	binding := domain.WorkerBinding{Tenant: "t1", Namespace: "default", ActivityMap: map[string]domain.Ref{"A": {Function: "fn", Alias: "prod"}}}
 	sem := make(chan struct{}, 1)
 	sem <- struct{}{}
-	p.startActivity(t.Context(), binding, sem, &cadence.ActivityTask{TaskToken: "token", ActivityType: "A"})
+	p.startActivity(t.Context(), binding, sem, &cadence.ActivityTask{TaskToken: []byte("token"), ActivityType: "A"})
 	target := receive(t, resolved, "the invocation of the activity")
 	p.work.Wait()
 	if target.Ref() != (domain.Ref{Function: "fn", Alias: "prod", Version: 3}) {

@@ -6,6 +6,7 @@ package poller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"sync"
@@ -27,9 +28,11 @@ type poller struct {
 	// invoker runs the function of an activity while Cadence waits for it.
 	invoker invoke.Invoker
 	metrics *observability.Metrics
-	client  cadence.Client
-	logger  *observability.Logger
-	now     func() time.Time
+	// client is the Cadence frontend the poller takes tasks from and
+	// answers them to.
+	client cadence.Frontend
+	logger *observability.Logger
+	now    func() time.Time
 
 	// mu guards running, the bindings whose poll loops run, by bindingKey.
 	mu      sync.Mutex
@@ -37,17 +40,21 @@ type poller struct {
 
 	// activities are the activities accepted and not yet answered.
 	activities *inflight
-	// work counts the goroutines of the role: the refresh loop, the
-	// heartbeat consumer, the poll loops and the activities in flight.
+	// work counts the goroutines of the role: the refresh loop, the poll
+	// loops and the activities in flight.
 	work sync.WaitGroup
 }
 
 // Run serves the Cadence poller role until ctx ends. It then gives the
 // activities in flight up to the shutdown grace (server.shutdown_grace_ms)
-// to be answered to Cadence before it returns.
+// to be answered to Cadence before it returns. It reaches Cadence through
+// deps.Cadence, which the composition root builds from
+// cs_cadence_poller.cadence.
 func Run(ctx context.Context, deps roles.Deps) error {
-	p := newPoller(deps, cadence.NewHTTPClient(deps.Config.CSCadencePoller.Cadence.Addr), observability.NewLogger("cs-cadence-poller"))
-	return p.run(ctx)
+	if deps.Cadence == nil {
+		return errors.New("the cadence role needs the Cadence frontend: set cs_cadence_poller.cadence.addr")
+	}
+	return newPoller(deps, observability.NewLogger("cs-cadence-poller")).run(ctx)
 }
 
 // run serves the role until ctx ends or its HTTP server fails, then waits
@@ -56,7 +63,6 @@ func (p *poller) run(ctx context.Context) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	p.work.Go(func() { p.refreshLoop(ctx) })
-	p.work.Go(func() { p.consumeHeartbeats(ctx) })
 	served := make(chan error, 1)
 	go func() {
 		// A server that cannot serve stops the role.
@@ -89,15 +95,15 @@ func (p *poller) drain(grace time.Duration) bool {
 }
 
 // newPoller builds the poller of the bindings in deps.Store, which talks to
-// Cadence through client.
-func newPoller(deps roles.Deps, client cadence.Client, logger *observability.Logger) *poller {
+// Cadence through deps.Cadence.
+func newPoller(deps roles.Deps, logger *observability.Logger) *poller {
 	return &poller{
 		cfg:        deps.Config,
 		store:      deps.Store,
 		broker:     deps.Broker,
 		invoker:    deps.Invoker,
 		metrics:    deps.Metrics,
-		client:     client,
+		client:     deps.Cadence,
 		logger:     logger,
 		now:        time.Now,
 		running:    make(map[string]*runningBinding),

@@ -2,7 +2,6 @@ package workflow
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -177,10 +176,8 @@ func (a *activation) complete(val goja.Value) (Result, error) {
 		return a.logsOnly(), fmt.Errorf("workflow: result encode failed: %w", err)
 	}
 	a.decisions = append(a.decisions, cadence.Decision{
-		Type: cadence.DecisionCompleteWorkflowExecution,
-		CompleteWorkflowExecution: &cadence.CompleteWorkflowDecision{
-			ResultBase64: base64.StdEncoding.EncodeToString(encoded),
-		},
+		Type:                      cadence.DecisionCompleteWorkflowExecution,
+		CompleteWorkflowExecution: &cadence.CompleteWorkflowDecision{Result: encoded},
 	})
 	return a.result(), nil
 }

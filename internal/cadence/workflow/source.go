@@ -1,7 +1,6 @@
 package workflow
 
 import (
-	"encoding/base64"
 	"encoding/json"
 	"strings"
 
@@ -64,7 +63,7 @@ func isIdentByte(b byte) bool {
 // one, as an object, and an empty object when none does.
 func workflowInput(task *cadence.DecisionTask) map[string]any {
 	for _, ev := range task.History {
-		if ev.Type != "WorkflowExecutionStarted" {
+		if ev.Type != cadence.EventWorkflowExecutionStarted {
 			continue
 		}
 		if input, ok := startedInput(ev); ok {
@@ -77,16 +76,11 @@ func workflowInput(task *cadence.DecisionTask) map[string]any {
 // startedInput decodes the input of a WorkflowExecutionStarted event. A value
 // that is not an object is put under "value".
 func startedInput(ev cadence.HistoryEvent) (map[string]any, bool) {
-	b64, _ := ev.Attributes["input_base64"].(string)
-	if b64 == "" {
-		return nil, false
-	}
-	raw := decodeBase64Tolerant(b64)
-	if raw == nil {
+	if len(ev.Payload) == 0 {
 		return nil, false
 	}
 	var v any
-	if err := json.Unmarshal(raw, &v); err != nil {
+	if err := json.Unmarshal(ev.Payload, &v); err != nil {
 		return nil, false
 	}
 	if m, ok := v.(map[string]any); ok {
@@ -105,21 +99,4 @@ func isPendingException(err error) bool {
 		return false
 	}
 	return strings.Contains(err.Error(), pendingMarker)
-}
-
-// decodeBase64Tolerant accepts std and url-safe alphabets and silently
-// drops a decode failure by returning nil. The caller treats nil as
-// "no payload" — workflow authors that need the byte-exact value
-// should not encode it as base64 in the first place.
-func decodeBase64Tolerant(s string) []byte {
-	if b, err := base64.StdEncoding.DecodeString(s); err == nil {
-		return b
-	}
-	if b, err := base64.URLEncoding.DecodeString(s); err == nil {
-		return b
-	}
-	if b, err := base64.RawStdEncoding.DecodeString(s); err == nil {
-		return b
-	}
-	return nil
 }

@@ -2,7 +2,6 @@ package poller
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 
 	"github.com/osvaldoandrade/sous/internal/domain"
@@ -52,8 +51,7 @@ func (p *poller) respondCompleted(ctx context.Context, info taskInfo, response *
 		}
 		return nil
 	}
-	encoded := []byte(base64.StdEncoding.EncodeToString(payload))
-	if err := p.client.RespondActivityCompleted(ctx, info.TaskToken, encoded); err != nil {
+	if err := p.client.RespondActivityCompleted(ctx, info.TaskToken, payload); err != nil {
 		return cserrors.Wrap(cserrors.CSCadenceRespFailed, "failed to respond completed", err)
 	}
 	return nil
@@ -63,7 +61,7 @@ func (p *poller) respondCompleted(ctx context.Context, info taskInfo, response *
 // details stay JSON regardless of the binding's output codec: workflow
 // consumers expect a stable structured error envelope, not a binary payload
 // they may not be able to parse.
-func (p *poller) respondFailed(ctx context.Context, taskToken, status string, failure *domain.InvocationError) error {
+func (p *poller) respondFailed(ctx context.Context, taskToken []byte, status string, failure *domain.InvocationError) error {
 	if err := p.client.RespondActivityFailed(ctx, taskToken, failureReason(status), encodeFailure(failure)); err != nil {
 		return cserrors.Wrap(cserrors.CSCadenceRespFailed, "failed to respond failed", err)
 	}
@@ -80,8 +78,8 @@ func failureReason(status string) string {
 }
 
 // encodeFailure returns the details of a failed activity: the invocation's
-// error as JSON, in base64.
+// error as JSON.
 func encodeFailure(failure *domain.InvocationError) []byte {
 	details, _ := json.Marshal(failure)
-	return []byte(base64.StdEncoding.EncodeToString(details))
+	return details
 }

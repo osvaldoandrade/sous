@@ -50,7 +50,7 @@ Sous integrates with Cadence through the Cadence poller, the `cadence` role of `
 
 A developer who is only exploring HTTP and schedule triggers can skip Cadence entirely; the rest of the stack runs cleanly without Cadence on the network.
 
-The poller does not use a Cadence client library. It speaks JSON over HTTP to the address in `cs_cadence_poller.cadence.addr` (`localhost:7933` by default): `POST /v1/poll-activity-task`, `/v1/respond-activity-completed`, `/v1/respond-activity-failed` and `/v1/record-activity-heartbeat`, as `internal/cadence/client.go` defines them. A stock Cadence frontend does not serve these paths, and the repository ships no service that does, so exercising the Cadence path needs a bridge in front of Cadence that answers them. The settings of the poller itself live under `cs_cadence_poller` in `config.example.yaml`; domain, tasklist, worker identity and poller counts are part of each worker binding.
+The poller speaks the gRPC API of the Cadence frontend (`uber.cadence.api.v1`, port 7833) at the address in `cs_cadence_poller.cadence.addr`, with the Go code that `make proto` generates from the official IDL. For development, `make cadence-up` starts a Cadence server with Postgres in Docker Compose and registers the domain `sous-test`; `make cadence-down` stops it. The settings of the poller itself live under `cs_cadence_poller` in `config.example.yaml`; domain, tasklist, worker identity and poller counts are part of each worker binding.
 
 The integration story, including how Activity Type maps to a Sous function ref, is described end-to-end in [Cadence Integration](Event-Sources-Cadence-Activities).
 

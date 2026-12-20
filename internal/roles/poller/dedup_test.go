@@ -2,7 +2,6 @@ package poller
 
 import (
 	"context"
-	"encoding/base64"
 	"net/http"
 	"sync/atomic"
 	"testing"
@@ -44,7 +43,7 @@ func TestPollLoopReusesActivationIDForSameTaskToken(t *testing.T) {
 				return nil, ctx.Err()
 			}
 			return &cadence.ActivityTask{
-				TaskToken:    "token-X",
+				TaskToken:    []byte("token-X"),
 				Domain:       "d",
 				Tasklist:     "tl",
 				ActivityType: "A",
@@ -117,7 +116,7 @@ func TestARedeliveredTaskIsAnsweredThroughItsActivation(t *testing.T) {
 				<-ctx.Done()
 				return nil, ctx.Err()
 			}
-			return &cadence.ActivityTask{TaskToken: "token-again", ActivityType: "A"}, nil
+			return &cadence.ActivityTask{TaskToken: []byte("token-again"), ActivityType: "A"}, nil
 		},
 		completedFn: func(_ context.Context, _ string, payload []byte) error {
 			completed <- payload
@@ -148,9 +147,10 @@ func TestARedeliveredTaskIsAnsweredThroughItsActivation(t *testing.T) {
 		t.Fatalf("the deliveries reached the invoker as activations %q and %q, want one", first, second)
 	}
 	for i := range 2 {
-		raw, err := base64.StdEncoding.DecodeString(string(receive(t, completed, "an answer to Cadence")))
+		raw := receive(t, completed, "an answer to Cadence")
 		var response domain.FunctionResponse
-		if err != nil || msgpack.Unmarshal(raw, &response) != nil || response.Body != "stored" {
+		err := msgpack.Unmarshal(raw, &response)
+		if err != nil || response.Body != "stored" {
 			t.Fatalf("answer %d to Cadence = %q (%v), want the invoker's outcome in msgpack", i+1, raw, err)
 		}
 	}

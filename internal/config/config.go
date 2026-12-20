@@ -68,6 +68,7 @@ func (c Config) Validate() error {
 		c.validateListeners,
 		c.CSControl.validateLimits,
 		c.CSInvokerPool.validate,
+		c.CSCadencePoller.validate,
 	} {
 		if err := check(); err != nil {
 			return err

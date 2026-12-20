@@ -26,13 +26,11 @@ import (
 	"github.com/osvaldoandrade/sous/internal/cadence"
 )
 
-// Event types relevant to the MVP's history walker. Names match the
-// Cadence wire types so a fake-server fixture file is portable
-// between cs and a stand-in workflow service.
+// Event types relevant to the MVP's history walker.
 const (
-	EventActivityTaskScheduled = "ActivityTaskScheduled"
-	EventActivityTaskCompleted = "ActivityTaskCompleted"
-	EventActivityTaskFailed    = "ActivityTaskFailed"
+	EventActivityTaskScheduled = cadence.EventActivityTaskScheduled
+	EventActivityTaskCompleted = cadence.EventActivityTaskCompleted
+	EventActivityTaskFailed    = cadence.EventActivityTaskFailed
 )
 
 // ActivityOutcome captures the state of one activity slot derived
@@ -109,56 +107,42 @@ func WalkActivityOutcomes(history []cadence.HistoryEvent) []ActivityOutcome {
 	// us the slot key (activity_id) and the ScheduledEventID we'll
 	// use to correlate completion/failure events.
 	for _, ev := range history {
-		if ev.Type != EventActivityTaskScheduled {
+		if ev.Type != EventActivityTaskScheduled || ev.ActivityID == "" {
 			continue
 		}
-		id, _ := ev.Attributes["activity_id"].(string)
-		if id == "" {
-			continue
-		}
-		if _, ok := bySlot[id]; ok {
+		if _, ok := bySlot[ev.ActivityID]; ok {
 			// Duplicate schedule for the same activity_id is a
 			// nondeterminism bug in the workflow author's code,
 			// but history is authoritative — keep the first.
 			continue
 		}
-		actType, _ := ev.Attributes["activity_type"].(string)
 		slot := &ActivityOutcome{
-			ActivityID:       id,
-			ActivityType:     actType,
+			ActivityID:       ev.ActivityID,
+			ActivityType:     ev.ActivityType,
 			ScheduledEventID: ev.ID,
 			Scheduled:        true,
 		}
-		bySlot[id] = slot
+		bySlot[ev.ActivityID] = slot
 		bySchedID[ev.ID] = slot
-		order = append(order, id)
+		order = append(order, ev.ActivityID)
 	}
 	// Second pass: match completions and failures by
 	// scheduled_event_id via the O(1) index built above.
 	for _, ev := range history {
+		slot := bySchedID[ev.ScheduledEventID]
+		if slot == nil {
+			continue
+		}
 		switch ev.Type {
 		case EventActivityTaskCompleted:
-			slot := bySchedID[readInt64(ev.Attributes, "scheduled_event_id")]
-			if slot == nil {
-				continue
-			}
 			slot.Resolved = true
-			if b64, ok := ev.Attributes["result_base64"].(string); ok && b64 != "" {
-				slot.ResultBytes = decodeBase64Tolerant(b64)
-			}
+			slot.ResultBytes = ev.Payload
 		case EventActivityTaskFailed:
-			slot := bySchedID[readInt64(ev.Attributes, "scheduled_event_id")]
-			if slot == nil {
-				continue
-			}
 			slot.Resolved = true
 			slot.Failed = true
-			if reason, ok := ev.Attributes["reason"].(string); ok {
-				slot.FailureReason = reason
-			}
-			if b64, ok := ev.Attributes["details_base64"].(string); ok && b64 != "" {
-				slot.FailureDetails = decodeBase64Tolerant(b64)
-			}
+			slot.FailureReason = ev.Reason
+			slot.FailureDetails = ev.Payload
+		default:
 		}
 	}
 	out := make([]ActivityOutcome, 0, len(order))
@@ -166,25 +150,4 @@ func WalkActivityOutcomes(history []cadence.HistoryEvent) []ActivityOutcome {
 		out = append(out, *bySlot[id])
 	}
 	return out
-}
-
-// readInt64 pulls an int64 out of a Cadence event attribute map. JSON
-// decoding lands numeric values as float64, so we accept both for
-// resilience against fake servers and msgpack-derived test fixtures.
-func readInt64(attrs map[string]any, key string) int64 {
-	v, ok := attrs[key]
-	if !ok {
-		return 0
-	}
-	switch t := v.(type) {
-	case int64:
-		return t
-	case int:
-		return int64(t)
-	case float64:
-		return int64(t)
-	case float32:
-		return int64(t)
-	}
-	return 0
 }

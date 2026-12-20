@@ -35,13 +35,13 @@ func encodeActivityPayload(codecName string, res *domain.FunctionResponse) ([]by
 // `codec` hint is attached so the runtime can route the decoder
 // correctly. Unknown codec names defensively fall back to "json" so a
 // binding that slipped past validation still produces a parseable event.
-func buildEventInput(inputBase64, codecName string) map[string]any {
+func buildEventInput(input []byte, codecName string) map[string]any {
 	resolved := codecName
 	if resolved == "" || !cadence.IsCodecRegistered(resolved) {
 		resolved = "json"
 	}
 	return map[string]any{
-		"raw_base64":   inputBase64,
+		"raw_base64":   base64.StdEncoding.EncodeToString(input),
 		"codec":        resolved,
 		"content_type": cadence.LookupCodec(resolved).ContentType(),
 	}

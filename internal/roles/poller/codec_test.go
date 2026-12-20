@@ -19,11 +19,11 @@ import (
 
 // runActivityWithCodec drives a single Cadence activity end-to-end through
 // the poller's pollLoop and awaitResult using the supplied binding (which
-// pins the input/output codec). It returns the base64-encoded payload the
-// fake cadence client received on RespondActivityTaskCompleted along with
+// pins the input/output codec). It returns the payload the fake cadence
+// client received on RespondActivityTaskCompleted along with
 // the InvocationRequest handed to the invoker — both are what every codec
 // assertion in this file actually checks.
-func runActivityWithCodec(t *testing.T, binding domain.WorkerBinding, fnResp *domain.FunctionResponse, inputBase64 string) (completedPayload []byte, invoked domain.InvocationRequest) {
+func runActivityWithCodec(t *testing.T, binding domain.WorkerBinding, fnResp *domain.FunctionResponse, input []byte) (completedPayload []byte, invoked domain.InvocationRequest) {
 	t.Helper()
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -54,11 +54,11 @@ func runActivityWithCodec(t *testing.T, binding domain.WorkerBinding, fnResp *do
 			}
 			taskReturned.Store(true)
 			return &cadence.ActivityTask{
-				TaskToken:    "tok-codec",
+				TaskToken:    []byte("tok-codec"),
 				Domain:       binding.Domain,
 				Tasklist:     binding.Tasklist,
 				ActivityType: "ActivityA",
-				InputBase64:  inputBase64,
+				Input:        input,
 			}, nil
 		},
 		completedFn: func(_ context.Context, _ string, payload []byte) error {
@@ -122,12 +122,10 @@ func bindingForCodec(name, inputCodec, outputCodec string) domain.WorkerBinding 
 
 func TestCadencePollerJSONCodec(t *testing.T) {
 	resp := &domain.FunctionResponse{StatusCode: 200, Body: "ok-json"}
-	payload, _ := runActivityWithCodec(t, bindingForCodec("w-json", "", ""), resp, "aA==")
+	payload, _ := runActivityWithCodec(t, bindingForCodec("w-json", "", ""), resp, []byte("h"))
 
-	raw, err := base64.StdEncoding.DecodeString(string(payload))
-	if err != nil {
-		t.Fatalf("expected base64 payload, got %q: %v", payload, err)
-	}
+	// The payload goes to Cadence as the codec made it: gRPC carries bytes.
+	raw := payload
 	if !json.Valid(raw) {
 		t.Fatalf("expected JSON payload, got %q", raw)
 	}
@@ -142,12 +140,10 @@ func TestCadencePollerJSONCodec(t *testing.T) {
 
 func TestCadencePollerMsgpackCodec(t *testing.T) {
 	resp := &domain.FunctionResponse{StatusCode: 201, Body: "ok-msgpack"}
-	payload, invoked := runActivityWithCodec(t, bindingForCodec("w-msgpack", "msgpack", "msgpack"), resp, "aA==")
+	payload, invoked := runActivityWithCodec(t, bindingForCodec("w-msgpack", "msgpack", "msgpack"), resp, []byte("h"))
 
-	raw, err := base64.StdEncoding.DecodeString(string(payload))
-	if err != nil {
-		t.Fatalf("expected base64 payload, got %q: %v", payload, err)
-	}
+	// The payload goes to Cadence as the codec made it: gRPC carries bytes.
+	raw := payload
 	// Msgpack payloads must not be valid JSON for this shape — guards the
 	// regression where the poller silently falls back to JSON.
 	if json.Valid(raw) {
@@ -183,15 +179,10 @@ func TestCadencePollerRawCodec(t *testing.T) {
 		Body:            base64.StdEncoding.EncodeToString(rawBytes),
 		IsBase64Encoded: true,
 	}
-	payload, _ := runActivityWithCodec(t, bindingForCodec("w-raw", "raw", "raw"), resp, "")
+	payload, _ := runActivityWithCodec(t, bindingForCodec("w-raw", "raw", "raw"), resp, nil)
 
-	// The poller wraps the codec output in another base64 to fit the
-	// existing Cadence RespondActivityTaskCompleted contract.
-	got, err := base64.StdEncoding.DecodeString(string(payload))
-	if err != nil {
-		t.Fatalf("expected base64 payload, got %q: %v", payload, err)
-	}
-	if string(got) != string(rawBytes) {
+	// The codec's bytes go to Cadence as they are: gRPC carries bytes.
+	if got := payload; string(got) != string(rawBytes) {
 		t.Fatalf("raw round-trip mismatch: got %v want %v", got, rawBytes)
 	}
 }
@@ -215,18 +206,18 @@ func TestEncodeActivityPayloadFallbackOnUnknownCodec(t *testing.T) {
 
 func TestBuildEventInputAnnotation(t *testing.T) {
 	// Empty codec name resolves to "json" with the JSON content type.
-	got := buildEventInput("ZA==", "")
+	got := buildEventInput([]byte("d"), "")
 	if got["codec"] != "json" || got["content_type"] != "application/json" || got["raw_base64"] != "ZA==" {
 		t.Fatalf("default codec envelope wrong: %v", got)
 	}
 	// Unknown codec names downshift to json so the runtime is never
 	// asked to decode an unknown wire format.
-	got = buildEventInput("ZA==", "bogus")
+	got = buildEventInput([]byte("d"), "bogus")
 	if got["codec"] != "json" {
 		t.Fatalf("expected json fallback for unknown codec, got %v", got)
 	}
 	// Known binary codec keeps its name and content type.
-	got = buildEventInput("ZA==", "msgpack")
+	got = buildEventInput([]byte("d"), "msgpack")
 	if got["codec"] != "msgpack" || got["content_type"] != "application/msgpack" {
 		t.Fatalf("msgpack envelope wrong: %v", got)
 	}

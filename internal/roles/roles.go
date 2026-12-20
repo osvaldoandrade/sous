@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/osvaldoandrade/sous/internal/authz"
+	"github.com/osvaldoandrade/sous/internal/cadence"
 	"github.com/osvaldoandrade/sous/internal/config"
 	"github.com/osvaldoandrade/sous/internal/invoke"
 	"github.com/osvaldoandrade/sous/internal/observability"
@@ -46,6 +47,9 @@ type Deps struct {
 	// Runtimes builds the runtimes the invoker role runs functions on in its
 	// own process, with what it gives every function. Nil runs cs-js alone.
 	Runtimes runtime.Assembler
+	// Cadence is the Cadence frontend, built from cs_cadence_poller.cadence;
+	// nil when the configuration names none. The cadence role needs it.
+	Cadence cadence.Frontend
 }
 
 // Serve runs an HTTP server until ctx ends, then lets requests in flight

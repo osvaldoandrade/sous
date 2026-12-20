@@ -2,7 +2,6 @@ package workflow
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"reflect"
 	"testing"
@@ -47,10 +46,7 @@ func TestExecutorFirstDecisionSchedulesActivity(t *testing.T) {
 		t.Fatalf("activity_id = %q, want act-0", d.ScheduleActivityTask.ActivityID)
 	}
 	// Input round-trips through base64+JSON.
-	raw, decErr := base64.StdEncoding.DecodeString(d.ScheduleActivityTask.InputBase64)
-	if decErr != nil {
-		t.Fatalf("decode input_base64: %v", decErr)
-	}
+	raw := d.ScheduleActivityTask.Input
 	var in map[string]any
 	if err := json.Unmarshal(raw, &in); err != nil {
 		t.Fatalf("input not JSON: %v", err)
@@ -75,22 +71,8 @@ func TestExecutorReplayWithCompletionReturnsResult(t *testing.T) {
 	task := &cadence.DecisionTask{
 		WorkflowType: "EchoWorkflow",
 		History: []cadence.HistoryEvent{
-			{
-				ID:   5,
-				Type: EventActivityTaskScheduled,
-				Attributes: map[string]any{
-					"activity_id":   "act-0",
-					"activity_type": "EchoActivity",
-				},
-			},
-			{
-				ID:   7,
-				Type: EventActivityTaskCompleted,
-				Attributes: map[string]any{
-					"scheduled_event_id": float64(5),
-					"result_base64":      base64.StdEncoding.EncodeToString(resultPayload),
-				},
-			},
+			{ID: 5, Type: EventActivityTaskScheduled, ActivityID: "act-0", ActivityType: "EchoActivity"},
+			{ID: 7, Type: EventActivityTaskCompleted, ScheduledEventID: 5, Payload: resultPayload},
 		},
 	}
 	got, err := (&Executor{}).Execute(context.Background(), src, task)
@@ -107,7 +89,7 @@ func TestExecutorReplayWithCompletionReturnsResult(t *testing.T) {
 	if d.CompleteWorkflowExecution == nil {
 		t.Fatal("complete attributes nil")
 	}
-	raw, _ := base64.StdEncoding.DecodeString(d.CompleteWorkflowExecution.ResultBase64)
+	raw := d.CompleteWorkflowExecution.Result
 	var resp map[string]any
 	if err := json.Unmarshal(raw, &resp); err != nil {
 		t.Fatalf("result_base64 not JSON: %v", err)
@@ -131,22 +113,8 @@ func TestExecutorReplayWithFailurePropagates(t *testing.T) {
 	task := &cadence.DecisionTask{
 		WorkflowType: "EchoWorkflow",
 		History: []cadence.HistoryEvent{
-			{
-				ID:   3,
-				Type: EventActivityTaskScheduled,
-				Attributes: map[string]any{
-					"activity_id":   "act-0",
-					"activity_type": "BadActivity",
-				},
-			},
-			{
-				ID:   5,
-				Type: EventActivityTaskFailed,
-				Attributes: map[string]any{
-					"scheduled_event_id": float64(3),
-					"reason":             "timeout",
-				},
-			},
+			{ID: 3, Type: EventActivityTaskScheduled, ActivityID: "act-0", ActivityType: "BadActivity"},
+			{ID: 5, Type: EventActivityTaskFailed, ScheduledEventID: 3, Reason: "timeout"},
 		},
 	}
 	_, err := (&Executor{}).Execute(context.Background(), src, task)
@@ -218,9 +186,9 @@ func TestExecutorNilTask(t *testing.T) {
 // the slot table and replay returns the wrong value.
 func TestWalkActivityOutcomesMatchesByScheduledEventID(t *testing.T) {
 	hist := []cadence.HistoryEvent{
-		{ID: 10, Type: EventActivityTaskScheduled, Attributes: map[string]any{"activity_id": "act-0", "activity_type": "A"}},
-		{ID: 11, Type: EventActivityTaskScheduled, Attributes: map[string]any{"activity_id": "act-1", "activity_type": "A"}},
-		{ID: 12, Type: EventActivityTaskCompleted, Attributes: map[string]any{"scheduled_event_id": float64(11), "result_base64": base64.StdEncoding.EncodeToString([]byte(`"second"`))}},
+		{ID: 10, Type: EventActivityTaskScheduled, ActivityID: "act-0", ActivityType: "A"},
+		{ID: 11, Type: EventActivityTaskScheduled, ActivityID: "act-1", ActivityType: "A"},
+		{ID: 12, Type: EventActivityTaskCompleted, ScheduledEventID: 11, Payload: []byte(`"second"`)},
 	}
 	outs := WalkActivityOutcomes(hist)
 	if len(outs) != 2 {

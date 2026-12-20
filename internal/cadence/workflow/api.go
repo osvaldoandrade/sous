@@ -1,7 +1,6 @@
 package workflow
 
 import (
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -180,7 +179,7 @@ func (a *activation) schedule(activityType string, input []byte) {
 		ScheduleActivityTask: &cadence.ScheduleActivityTaskDecision{
 			ActivityID:   actID,
 			ActivityType: activityType,
-			InputBase64:  base64.StdEncoding.EncodeToString(input),
+			Input:        input,
 		},
 	})
 }

@@ -4,7 +4,7 @@
 //	control   the control plane API (functions, versions, schedules, ...)
 //	gateway   the HTTP gateway that invokes functions for web callers
 //	invoker   runs the functions
-//	cadence   polls Cadence for the activities bound to functions
+//	cadence   polls Cadence for the activities and workflows bound to functions
 //
 // The default, control,gateway,invoker, is a whole installation in one
 // process. An installation that runs functions apart from its APIs starts
@@ -101,6 +101,14 @@ func run(configPath, rolesFlag string) error {
 	}
 	if deps.Installation, err = invoke.NewInstallation(cfg, newAuthN); err != nil {
 		return err
+	}
+	cadenceFrontend, err := newCadence(cfg)
+	if err != nil {
+		return err
+	}
+	if cadenceFrontend != nil {
+		defer closeOnExit("the cadence frontend", cadenceFrontend)
+		deps.Cadence = cadenceFrontend
 	}
 
 	// The roles that have a caller waiting run functions on the invoker of

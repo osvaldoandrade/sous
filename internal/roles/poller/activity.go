@@ -17,14 +17,14 @@ import (
 // the binding's semaphore is free, and starts each activity it is handed.
 func (p *poller) pollLoop(ctx context.Context, binding domain.WorkerBinding, sem chan struct{}) {
 	for takeSlot(ctx, sem) {
-		task, err := p.client.PollActivityTask(ctx, binding.Domain, binding.Tasklist, binding.WorkerID)
+		task, err := p.client.PollActivityTask(ctx, pollRequest(binding))
 		if err != nil {
 			releaseSlot(sem)
 			p.logger.Warn(ctx, "cadence poll failed: "+err.Error())
 			time.Sleep(pollRetryWait)
 			continue
 		}
-		if task == nil || task.TaskToken == "" {
+		if task == nil || len(task.TaskToken) == 0 {
 			releaseSlot(sem)
 			continue
 		}
@@ -72,7 +72,7 @@ func (p *poller) activityInvocation(binding domain.WorkerBinding, task *cadence.
 		Event: map[string]any{
 			"type":    "cadence.activity",
 			"cadence": activitySource(task),
-			"input":   buildEventInput(task.InputBase64, binding.InputCodec),
+			"input":   buildEventInput(task.Input, binding.InputCodec),
 		},
 	}
 }
@@ -87,6 +87,7 @@ func activitySource(task *cadence.ActivityTask) map[string]any {
 		"runId":        task.RunID,
 		"activityId":   task.ActivityID,
 		"activityType": task.ActivityType,
+		"workflowType": task.WorkflowType,
 		"attempt":      task.Attempt,
 	}
 }
@@ -99,9 +100,15 @@ func activationIDOf(tenant, taskHash string) string {
 	return uuid.NewSHA1(uuid.NameSpaceOID, []byte("cadence:"+tenant+":"+taskHash)).String()
 }
 
-func hashToken(token string) string {
-	s := sha256.Sum256([]byte(token))
+func hashToken(token []byte) string {
+	s := sha256.Sum256(token)
 	return hex.EncodeToString(s[:])
+}
+
+// pollRequest is the long poll of a binding's task list. The poller names
+// itself by the binding's worker ID.
+func pollRequest(binding domain.WorkerBinding) cadence.PollRequest {
+	return cadence.PollRequest{Domain: binding.Domain, Tasklist: binding.Tasklist, Identity: binding.WorkerID}
 }
 
 // pollerPrincipal is who the poller runs functions as. A version allows it

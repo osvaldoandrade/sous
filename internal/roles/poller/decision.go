@@ -28,7 +28,7 @@ import (
 func (p *poller) pollDecisionLoop(ctx context.Context, binding domain.WorkerBinding, sem chan struct{}) {
 	exec := &workflow.Executor{}
 	for takeSlot(ctx, sem) {
-		task, err := p.client.PollDecisionTask(ctx, binding.Domain, binding.Tasklist, binding.WorkerID)
+		task, err := p.client.PollDecisionTask(ctx, pollRequest(binding))
 		if err != nil {
 			releaseSlot(sem)
 			p.logger.Warn(ctx, "cadence decision poll failed: "+err.Error())

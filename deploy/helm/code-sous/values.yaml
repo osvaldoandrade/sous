@@ -118,9 +118,20 @@ config: |
       max_result_bytes: 262144
       max_error_bytes: 65536
       max_log_bytes: 1048576
+  # The gRPC API of the Cadence frontend (uber.cadence.api.v1, port 7833).
+  # cs-cadence-poller takes the tasks of the worker bindings from it, and
+  # cs-invoker-pool records there the heartbeats of the activities it runs, so
+  # both need to reach it. Leave addr empty without Cadence.
   cs_cadence_poller:
     cadence:
-      addr: code-flow:7933
+      addr: cadence-frontend:7833
+      # identity: ""      # how the pods name themselves to Cadence; default sous@<pod name>
+      tls:
+        enabled: false
+        # ca_file: /etc/cadence/ca.pem
+        # cert_file: /etc/cadence/client.pem
+        # key_file: /etc/cadence/client.key
+        # server_name: cadence-frontend
     refresh_seconds: 10
     heartbeat:
       max_per_second: 2

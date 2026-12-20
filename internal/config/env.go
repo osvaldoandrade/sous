@@ -26,6 +26,9 @@ func overrideEnv(cfg *Config) {
 	if v := os.Getenv("CS_CODEQ_CREDENTIAL"); v != "" {
 		cfg.Plugins.Messaging.CodeQ.Credential = v
 	}
+	if v := os.Getenv("CS_CADENCE_ADDR"); v != "" {
+		cfg.CSCadencePoller.Cadence.Addr = v
+	}
 	if v := os.Getenv("CS_TIKTI_INTROSPECTION_URL"); v != "" {
 		cfg.Tikti.IntrospectionURL = v
 		cfg.Plugins.AuthN.Tikti.IntrospectionURL = v

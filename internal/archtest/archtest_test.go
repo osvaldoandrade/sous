@@ -80,7 +80,7 @@ var pure = []string{
 // them together.
 var concrete = []string{
 	"internal/plugins/persistence/cefasdb", "internal/plugins/messaging/codeq", "internal/plugins/authn/tikti",
-	"internal/plugins/secrets/vault", "internal/plugins/secrets/memory",
+	"internal/plugins/secrets/vault", "internal/plugins/secrets/memory", "internal/cadence/frontend",
 }
 
 // runtimeAdapters are the runtimes besides cs-js. Only a command wires them
