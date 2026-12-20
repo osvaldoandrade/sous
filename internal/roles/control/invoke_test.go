@@ -92,8 +92,10 @@ func (a *invokeAPI) call(body map[string]any) (int, http.Header, map[string]any)
 func TestASynchronousCallRunsWithoutTheQueue(t *testing.T) {
 	a := newInvokeAPI(t)
 	a.answer = func(req domain.InvocationRequest) (domain.InvocationResult, error) {
-		return domain.InvocationResult{ActivationID: req.ActivationID, RequestID: req.RequestID, Status: "success", DurationMS: 3,
-			Result: &domain.FunctionResponse{StatusCode: 200, Body: "paid"}}, nil
+		return domain.InvocationResult{
+			ActivationID: req.ActivationID, RequestID: req.RequestID, Status: "success", DurationMS: 3,
+			Result: &domain.FunctionResponse{StatusCode: 200, Body: "paid"},
+		}, nil
 	}
 	for _, mode := range []any{nil, "sync", "SYNC"} {
 		a.invoked, a.published = nil, nil
@@ -162,8 +164,10 @@ func TestASlowSynchronousCallIsAnsweredPastTheWriteTimeout(t *testing.T) {
 	a := newInvokeAPI(t, func(s *http.Server) { s.WriteTimeout = 200 * time.Millisecond }) // the function's timeout is 2 s
 	a.answer = func(req domain.InvocationRequest) (domain.InvocationResult, error) {
 		time.Sleep(600 * time.Millisecond)
-		return domain.InvocationResult{ActivationID: req.ActivationID, RequestID: req.RequestID, Status: "success",
-			Result: &domain.FunctionResponse{StatusCode: 200, Body: "paid"}}, nil
+		return domain.InvocationResult{
+			ActivationID: req.ActivationID, RequestID: req.RequestID, Status: "success",
+			Result: &domain.FunctionResponse{StatusCode: 200, Body: "paid"},
+		}, nil
 	}
 	raw, _ := json.Marshal(map[string]any{"ref": map[string]any{"alias": "prod"}})
 	resp, err := a.http.Client().Post(a.http.URL+"/v1/tenants/acme-dev/namespaces/default/functions/pay:invoke", "application/json", bytes.NewReader(raw))
