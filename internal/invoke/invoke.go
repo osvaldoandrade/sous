@@ -8,10 +8,13 @@ package invoke
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"time"
 
 	"github.com/osvaldoandrade/sous/internal/domain"
+	cserrors "github.com/osvaldoandrade/sous/internal/errors"
+	"github.com/osvaldoandrade/sous/internal/httpx"
 )
 
 // Invoker runs one invocation to its outcome.
@@ -27,8 +30,20 @@ type Invoker interface {
 // Func adapts a function to Invoker.
 type Func func(ctx context.Context, req domain.InvocationRequest) (domain.InvocationResult, error)
 
+// Invoke calls f.
 func (f Func) Invoke(ctx context.Context, req domain.InvocationRequest) (domain.InvocationResult, error) {
 	return f(ctx, req)
+}
+
+// WriteError answers a request whose invocation did not run. A refusal for
+// lack of room, which the client sees as 429, tells the client to come back
+// in a second.
+func WriteError(w http.ResponseWriter, err error, requestID string) {
+	var csErr *cserrors.CSError
+	if errors.As(err, &csErr) && (csErr.Code == cserrors.CSConcurrencyLimit || csErr.Code == cserrors.CSTenantInflightLim) {
+		w.Header().Set("Retry-After", "1")
+	}
+	httpx.WriteHTTP(w, err, requestID)
 }
 
 // ExtendWriteDeadline lets a server answer a request that waits for a

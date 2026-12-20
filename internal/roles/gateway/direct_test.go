@@ -78,11 +78,13 @@ func TestAWebCallRunsWithoutTheQueue(t *testing.T) {
 	var got domain.InvocationRequest
 	server, published := directGateway(t, invoke.Func(func(_ context.Context, req domain.InvocationRequest) (domain.InvocationResult, error) {
 		got = req
-		return domain.InvocationResult{ActivationID: req.ActivationID, RequestID: req.RequestID, Status: "success",
-			Result: &domain.FunctionResponse{StatusCode: 201, Headers: map[string]string{"x-shop": "open"}, Body: "paid"}}, nil
+		return domain.InvocationResult{
+			ActivationID: req.ActivationID, RequestID: req.RequestID, Status: "success",
+			Result: &domain.FunctionResponse{StatusCode: 201, Headers: map[string]string{"x-shop": "open"}, Body: "paid"},
+		}, nil
 	}))
 	resp, body, err := webCall(t.Context(), server, `{"amount":7}`)
-	if err != nil || resp.StatusCode != 201 || body != "paid" || resp.Header.Get("x-shop") != "open" {
+	if err != nil || resp.StatusCode != http.StatusCreated || body != "paid" || resp.Header.Get("x-shop") != "open" {
 		t.Fatalf("answer: %v %q, %v", resp, body, err)
 	}
 	if *published != 0 {
@@ -169,8 +171,10 @@ func TestARefusalIsNotStoredUnderTheIdempotencyKey(t *testing.T) {
 			return domain.InvocationResult{}, cserrors.New(cserrors.CSConcurrencyLimit, "no room")
 		}
 		// The function may answer 429 itself. That is its answer.
-		return domain.InvocationResult{ActivationID: req.ActivationID, RequestID: req.RequestID, Status: "success",
-			Result: &domain.FunctionResponse{StatusCode: 429, Body: "the shop is full"}}, nil
+		return domain.InvocationResult{
+			ActivationID: req.ActivationID, RequestID: req.RequestID, Status: "success",
+			Result: &domain.FunctionResponse{StatusCode: 429, Body: "the shop is full"},
+		}, nil
 	}))
 	call := func() (*http.Response, string) {
 		t.Helper()
@@ -185,11 +189,11 @@ func TestARefusalIsNotStoredUnderTheIdempotencyKey(t *testing.T) {
 		raw, _ := io.ReadAll(resp.Body)
 		return resp, string(raw)
 	}
-	if resp, body := call(); resp.StatusCode != 429 || !strings.Contains(body, "CS_CONCURRENCY_LIMIT") || resp.Header.Get(idempotencyReplayHeader) != "" {
+	if resp, body := call(); resp.StatusCode != http.StatusTooManyRequests || !strings.Contains(body, "CS_CONCURRENCY_LIMIT") || resp.Header.Get(idempotencyReplayHeader) != "" {
 		t.Fatalf("the refused request: %d %s", resp.StatusCode, body)
 	}
 	// The same request again runs the function.
-	if resp, body := call(); resp.StatusCode != 429 || body != "the shop is full" || resp.Header.Get(idempotencyReplayHeader) != "" || calls != 2 {
+	if resp, body := call(); resp.StatusCode != http.StatusTooManyRequests || body != "the shop is full" || resp.Header.Get(idempotencyReplayHeader) != "" || calls != 2 {
 		t.Fatalf("the repeated request: %d %q after %d calls, replay %q", resp.StatusCode, body, calls, resp.Header.Get(idempotencyReplayHeader))
 	}
 	// Now the key stands for the function's answer, whatever its status.
@@ -213,8 +217,10 @@ func TestAKeyedRequestOutlivesItsClient(t *testing.T) {
 		case <-ctx.Done():
 			return domain.InvocationResult{}, ctx.Err()
 		}
-		return domain.InvocationResult{ActivationID: req.ActivationID, RequestID: req.RequestID, Status: "success",
-			Result: &domain.FunctionResponse{StatusCode: 200, Body: "paid once"}}, nil
+		return domain.InvocationResult{
+			ActivationID: req.ActivationID, RequestID: req.RequestID, Status: "success",
+			Result: &domain.FunctionResponse{StatusCode: 200, Body: "paid once"},
+		}, nil
 	}))
 	call := func(ctx context.Context) (*http.Response, string, error) {
 		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, server.URL+"/v1/web/acme/shop/pay/prod", strings.NewReader(`{"amount":7}`))
@@ -245,7 +251,7 @@ func TestAKeyedRequestOutlivesItsClient(t *testing.T) {
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		resp, body, err := call(t.Context())
-		if err == nil && resp.StatusCode == 200 && body == "paid once" && resp.Header.Get(idempotencyReplayHeader) == "1" {
+		if err == nil && resp.StatusCode == http.StatusOK && body == "paid once" && resp.Header.Get(idempotencyReplayHeader) == "1" {
 			break
 		}
 		if time.Now().After(deadline) {

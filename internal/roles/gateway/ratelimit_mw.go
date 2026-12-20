@@ -79,7 +79,7 @@ func (b *tokenBucket) allow(now time.Time) (bool, time.Duration) {
 	}
 	b.lastRefill = now
 	if b.tokens >= 1 {
-		b.tokens -= 1
+		b.tokens--
 		return true, 0
 	}
 	// Tokens missing: 1 - tokens, at rate b.rps tokens/sec.

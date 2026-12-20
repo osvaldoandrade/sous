@@ -58,17 +58,17 @@ func (r *Remote) Invoke(ctx context.Context, req domain.InvocationRequest) (doma
 		ctx, cancel = context.WithDeadline(ctx, time.UnixMilli(req.DeadlineMS).Add(deadlineGrace))
 		defer cancel()
 	}
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(r.URL, "/")+Path, bytes.NewReader(body))
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(r.URL, "/")+Path, bytes.NewReader(body)) //nolint:gosec // G704: the address comes from the operator's configuration, not from a request
 	if err != nil {
 		return result, cserrors.Wrap(cserrors.CSInvokerUnavailable, "the address of the invoker is not valid", err)
 	}
 	httpReq.Header.Set("Authorization", "Bearer "+token)
 	httpReq.Header.Set("Content-Type", "application/json")
-	resp, err := r.Client.Do(httpReq)
+	resp, err := r.Client.Do(httpReq) //nolint:gosec // G704: the address comes from the operator's configuration, not from a request
 	if err != nil {
 		return result, cserrors.Wrap(cserrors.CSInvokerUnavailable, "the invoker did not answer", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxAnswerBytes))
 	if err != nil {
 		return result, cserrors.Wrap(cserrors.CSInvokerUnavailable, "the answer of the invoker was cut short", err)

@@ -1,4 +1,6 @@
-// Idempotency middleware for cs-http-gateway.
+package gateway
+
+// The idempotency middleware of the gateway.
 //
 // This middleware enforces the contract described in wiki/Event-Sources-HTTP.md:
 //
@@ -21,7 +23,6 @@
 //
 // The gateway keeps the records in the database, so a retry that reaches
 // another replica, or the same one after a restart, is replayed as well.
-package gateway
 
 import (
 	"bytes"
@@ -236,13 +237,11 @@ func (k keyedRun) settle(ctx context.Context, cw *capturingWriter, notRun bool) 
 
 type activationIDKey struct{}
 
-// activationIDFrom returns the activation ID of the request: the one its
-// Idempotency-Key determines, or a new one.
-func activationIDFrom(ctx context.Context) string {
-	if id, ok := ctx.Value(activationIDKey{}).(string); ok {
-		return id
-	}
-	return uuid.NewString()
+// keyedActivation returns the activation ID that the Idempotency-Key of the
+// request determines, or "" for a request without one.
+func keyedActivation(ctx context.Context) string {
+	id, _ := ctx.Value(activationIDKey{}).(string)
+	return id
 }
 
 // buildStoreKey names the record of a key. Callers choose their keys

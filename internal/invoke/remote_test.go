@@ -58,15 +58,17 @@ func code(err error) cserrors.Code {
 // the same error comes out.
 func TestARemoteInvokerAnswersLikeALocalOne(t *testing.T) {
 	var got domain.InvocationRequest
-	want := domain.InvocationResult{ActivationID: "act-1", RequestID: "req-1", Status: "success", DurationMS: 7,
-		Result: &domain.FunctionResponse{StatusCode: 201, Headers: map[string]string{"x-a": "b"}, Body: "paid"}}
+	want := domain.InvocationResult{
+		ActivationID: "act-1", RequestID: "req-1", Status: "success", DurationMS: 7,
+		Result: &domain.FunctionResponse{StatusCode: 201, Headers: map[string]string{"x-a": "b"}, Body: "paid"},
+	}
 	remote := link(t, Func(func(_ context.Context, req domain.InvocationRequest) (domain.InvocationResult, error) {
 		got = req
 		return want, nil
 	}))
 	sent := request()
 	result, err := remote.Invoke(t.Context(), sent)
-	if err != nil || result.Status != want.Status || result.DurationMS != 7 || result.Result.StatusCode != 201 || result.Result.Body != "paid" || result.Result.Headers["x-a"] != "b" {
+	if err != nil || result.Status != want.Status || result.DurationMS != 7 || result.Result.StatusCode != http.StatusCreated || result.Result.Body != "paid" || result.Result.Headers["x-a"] != "b" {
 		t.Fatalf("Invoke = %+v, %v", result, err)
 	}
 	if got.ActivationID != sent.ActivationID || got.Tenant != sent.Tenant || got.Ref != sent.Ref || got.Trigger.Type != "http" ||
