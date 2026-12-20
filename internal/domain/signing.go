@@ -24,9 +24,15 @@ type BundleSignature struct {
 // SigningKey is the record of a tenant's signing key.
 // Only the public key bytes and metadata live in the control plane —
 // the private half is returned to the rotating caller once and dropped.
+// RevokedAtMS, when set, is when the tenant revoked the key: it signs and
+// verifies nothing from then on.
 type SigningKey struct {
 	KID         string `json:"kid"`
 	Algorithm   string `json:"algorithm"`
 	PublicKey   []byte `json:"public_key"`
 	CreatedAtMS int64  `json:"created_at_ms"`
+	RevokedAtMS int64  `json:"revoked_at_ms,omitempty"`
 }
+
+// Revoked reports whether the tenant revoked the key.
+func (k SigningKey) Revoked() bool { return k.RevokedAtMS != 0 }

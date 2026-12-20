@@ -498,8 +498,9 @@ paths:
         CS_SIGNATURE_MISSING). The signature covers the bundle, the function
         and the configuration the version is stored with, the manifest's
         limits and capabilities filled in; a signature that does not verify,
-        or that names a key other than the tenant's active one, is 400
-        CS_SIGNATURE_INVALID, and a tenant without a signing key 404
+        that names a key other than the tenant's active one, or whose key the
+        tenant revoked, is 400 CS_SIGNATURE_INVALID, and a tenant without a
+        signing key 404
         CS_SIGNATURE_KEY_NOT_FOUND.
       security:
         - bearerAuth: []
@@ -1727,7 +1728,8 @@ paths:
       description: >-
         Requires the action cs:tenant:signing-key:rotate. A new Ed25519 key
         pair replaces the active key, which signs new versions from then on.
-        The replaced key is kept and still verifies the versions it signed.
+        The replaced key is kept and still verifies the versions it signed,
+        until the tenant revokes it.
         The private key is in this answer only: the control plane keeps the
         public key. An invalid tenant name is 400 CS_VALIDATION_NAME_INVALID.
         The rotation ignores an Idempotency-Key: its answer, which holds the
@@ -1762,8 +1764,9 @@ paths:
       tags: [Signing keys]
       summary: Read the active signing key of a tenant
       description: >-
-        Requires the action cs:tenant:signing-key:read. The public key only. A
-        tenant without a key is 404 CS_SIGNATURE_KEY_NOT_FOUND.
+        Requires the action cs:tenant:signing-key:read. The public key only,
+        with revoked_at_ms when the tenant revoked it. A tenant without a key
+        is 404 CS_SIGNATURE_KEY_NOT_FOUND.
       security:
         - bearerAuth: []
       responses:
@@ -1780,6 +1783,52 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /v1/tenants/{tenant}/signing-keys/{kid}:revoke:
+    servers:
+      - url: http://localhost:8080
+        description: Control plane
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/KID'
+    post:
+      operationId: revokeSigningKey
+      tags: [Signing keys]
+      summary: Revoke a signing key of a tenant
+      description: >-
+        Requires the action cs:tenant:signing-key:revoke. Revokes the key, the
+        active one or one a rotation replaced, for good: every version it
+        signed fails its verification when it is invoked, with 400
+        CS_SIGNATURE_INVALID, and a publish signed with it is refused the same
+        way. A revoked active key stays active, revoked, until the tenant
+        rotates. Revoking a revoked key keeps the time of its first
+        revocation. The first revocation is audited (tenant.signing_key.revoke).
+        A key the tenant never had is 404 CS_NOT_FOUND; an invalid tenant name
+        is 400 CS_VALIDATION_NAME_INVALID.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200':
+          description: The public half of the key, with the time of its revocation.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SigningKey'}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
         '500':
           $ref: '#/components/responses/InternalError'
         '503':
@@ -2218,6 +2267,12 @@ components:
         Empty or not given, the first page. A cursor the list did not give is
         400 CS_VALIDATION_FAILED naming cursor.
       schema: {type: string}
+    KID:
+      name: kid
+      in: path
+      required: true
+      description: The id of a signing key of the tenant. One that does not match the pattern is 400 CS_VALIDATION_FAILED.
+      schema: {type: string, pattern: '^[A-Za-z0-9_-]{1,64}$'}
     WebFunction:
       name: function
       in: path
@@ -3471,6 +3526,10 @@ components:
         algorithm: {type: string, examples: [ed25519]}
         public_key: {type: string, contentEncoding: base64}
         created_at_ms: {type: integer, format: int64}
+        revoked_at_ms:
+          type: integer
+          format: int64
+          description: When the tenant revoked the key, which signs and verifies nothing from then on. Absent for a key in use.
     RotatedSigningKey:
       type: object
       description: A new signing key, with the private half that is returned once.

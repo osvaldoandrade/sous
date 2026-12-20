@@ -4,7 +4,8 @@ package control
 // public key that the publish handler verifies signatures against. The
 // private half is returned exactly once on rotate; the control plane
 // keeps only the public material, of the active key and of every key a
-// rotation replaced, which still verifies the versions it signed.
+// rotation replaced, which still verifies the versions it signed until
+// the tenant revokes it.
 //
 // See wiki/Operators-Security.md ("Signing") and wiki/Developers-REST-API.md
 // ("Signing keys").
@@ -34,9 +35,10 @@ import (
 const SignatureHeader = "X-CS-Signature"
 
 // signingKeys is the use case of signing keys, over the storage of the
-// server.
+// server. The storage revokes keys when it can: the CefasDB store does.
 func (s *server) signingKeys() *appsigning.Service {
-	return appsigning.New(s.store, s.trail(), appsigning.Options{NewKID: shortKID, Now: time.Now})
+	revoker, _ := s.store.(appsigning.KeyRevoker)
+	return appsigning.New(s.store, s.trail(), appsigning.Options{NewKID: shortKID, Now: time.Now, Revoker: revoker})
 }
 
 // rotateSigningKey generates a fresh Ed25519 key pair, persists the
@@ -66,6 +68,22 @@ func (s *server) getActiveSigningKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key, err := s.signingKeys().Active(r.Context(), tenant)
+	if err != nil {
+		httpx.WriteHTTP(w, err, requestID(r))
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, signingKeyOf(key))
+}
+
+// revokeSigningKey revokes a key of the tenant, active or replaced: the
+// versions it signed stop running and a publish signed with it is refused.
+// It answers the public half of the key, with the time of its revocation.
+func (s *server) revokeSigningKey(w http.ResponseWriter, r *http.Request) {
+	tenant, ok := s.authorizeTenantOnly(w, r, "cs:tenant:signing-key:revoke")
+	if !ok {
+		return
+	}
+	key, err := s.signingKeys().Revoke(r.Context(), tenant, chi.URLParam(r, "kid"))
 	if err != nil {
 		httpx.WriteHTTP(w, err, requestID(r))
 		return
@@ -114,6 +132,7 @@ func shortKID() string {
 //   - Not <kid>:<base64 signature>    -> CS_SIGNATURE_INVALID (400)
 //   - No tenant key registered        -> CS_SIGNATURE_KEY_NOT_FOUND (404)
 //   - kid is not the active key       -> CS_SIGNATURE_INVALID (400)
+//   - the active key is revoked       -> CS_SIGNATURE_INVALID (400)
 //   - Signature does not verify       -> CS_SIGNATURE_INVALID (400)
 func verifyPublishSignature(r *http.Request, store persistence.Provider, required bool, shaHex, tenant, namespace, function string, cfg domain.VersionConfig) (*domain.BundleSignature, error) {
 	hdr := strings.TrimSpace(r.Header.Get(SignatureHeader))
@@ -138,6 +157,10 @@ func verifyPublishSignature(r *http.Request, store persistence.Provider, require
 	if kid != key.KID {
 		return nil, cserrors.New(cserrors.CSSignatureInvalid,
 			fmt.Sprintf("the signature names the key %s; the active key of the tenant is %s", kid, key.KID))
+	}
+	if key.Revoked() {
+		return nil, cserrors.New(cserrors.CSSignatureInvalid,
+			fmt.Sprintf("the signing key %s was revoked; rotate to a new key and sign with it", kid))
 	}
 	if key.Algorithm != signing.Algorithm {
 		return nil, cserrors.New(cserrors.CSSignatureInvalid,

@@ -16,6 +16,9 @@ const (
 	signingKeyRow   = "signing-key"
 	// signingKeysRow names the rows of a tenant's key history, one per id.
 	signingKeysRow = "signing-keys"
+	// attrKept marks an active key whose row of the history was written with
+	// it, so that a rotation need not write that row again.
+	attrKept = "kept"
 )
 
 // GetEgressPolicy reads the egress policy of a tenant.
@@ -58,13 +61,15 @@ func (s *Store) GetSigningKeyByKID(ctx context.Context, tenant, kid string) (dom
 }
 
 // PutSigningKey makes key the active one and adds it to the history, in one
-// batch. The key it replaces is written to the history too, in case it was
-// stored before the history was kept.
+// batch. The key it replaces is written to the history too when it was stored
+// before the history was kept; otherwise its row of the history, which a
+// revocation may have changed since, is left as it is.
 func (s *Store) PutSigningKey(ctx context.Context, tenant string, key domain.SigningKey) error {
 	keys := []domain.SigningKey{key}
-	previous, err := s.GetSigningKey(ctx, tenant)
+	var previous domain.SigningKey
+	stored, err := s.getJSON(ctx, "signing key", tenantPartition(tenant).row(signingKeyRow), &previous)
 	switch {
-	case err == nil && previous.KID != key.KID:
+	case err == nil && previous.KID != key.KID && stored.attrs[attrKept] == "":
 		keys = append(keys, previous)
 	case err != nil && !errors.Is(err, persistence.ErrNotFound):
 		return err
@@ -77,7 +82,7 @@ func (s *Store) PutSigningKey(ctx context.Context, tenant string, key domain.Sig
 			return cserrors.Wrap(cserrors.CSValidationFailed, "failed to encode signing key", err)
 		}
 		if i == 0 {
-			rows = append(rows, row{key: p.row(signingKeyRow), doc: doc})
+			rows = append(rows, row{key: p.row(signingKeyRow), doc: doc, attrs: map[string]string{attrKept: "1"}})
 		}
 		rows = append(rows, row{key: p.row(signingKeysRow, k.KID), doc: doc})
 	}

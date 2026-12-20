@@ -41,14 +41,20 @@ type KeyHistoryReader interface {
 	GetSigningKeyByKID(ctx context.Context, tenant, kid string) (domain.SigningKey, error)
 }
 
-// LoadTenantKey reads the key kid of a tenant, whether it is still active or a
-// rotation replaced it. A key the tenant never had is reported with
-// notFoundCode; storage failures keep their own code.
+// LoadTenantKey reads the key kid of a tenant to verify a signature with,
+// whether it is still active or a rotation replaced it. A key the tenant
+// never had is reported with notFoundCode, and one the tenant revoked with
+// CS_SIGNATURE_INVALID: what it signed is not to be trusted any more.
+// Storage failures keep their own code.
 func LoadTenantKey(ctx context.Context, store KeyHistoryReader, tenant, kid string, notFoundCode cserrors.Code) (domain.SigningKey, error) {
 	key, err := store.GetSigningKeyByKID(ctx, tenant, kid)
-	if stderrors.Is(err, domain.ErrNotFound) {
+	switch {
+	case stderrors.Is(err, domain.ErrNotFound):
 		return domain.SigningKey{}, cserrors.New(notFoundCode,
 			fmt.Sprintf("tenant %s has no signing key %s", tenant, kid))
+	case err == nil && key.Revoked():
+		return domain.SigningKey{}, cserrors.New(cserrors.CSSignatureInvalid,
+			fmt.Sprintf("the signing key %s of tenant %s was revoked", kid, tenant))
 	}
 	return key, err
 }

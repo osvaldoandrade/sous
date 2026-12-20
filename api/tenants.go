@@ -49,12 +49,16 @@ type AuditEvent struct {
 }
 
 // SigningKey is the public half of the Ed25519 key a tenant signs its
-// bundles with, the answer of GET /v1/tenants/{tenant}/signing-keys/active.
+// bundles with, the answer of GET /v1/tenants/{tenant}/signing-keys/active
+// and of POST /v1/tenants/{tenant}/signing-keys/{kid}:revoke.
 type SigningKey struct {
 	KID         string `json:"kid"`
 	Algorithm   string `json:"algorithm"`
 	PublicKey   []byte `json:"public_key"`
 	CreatedAtMS int64  `json:"created_at_ms"`
+	// RevokedAtMS is when the tenant revoked the key, which signs and
+	// verifies nothing from then on. It is left out for a key in use.
+	RevokedAtMS int64 `json:"revoked_at_ms,omitempty"`
 }
 
 // RotatedSigningKey is the answer of POST

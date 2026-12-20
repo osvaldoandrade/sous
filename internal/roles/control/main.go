@@ -126,6 +126,7 @@ func (s *server) router(authnProvider authz.Provider) http.Handler {
 		// only the public half. See wiki/Operators-Security.md.
 		pr.Post("/v1/tenants/{tenant}/signing-keys/rotate", s.rotateSigningKey)
 		pr.Get("/v1/tenants/{tenant}/signing-keys/active", s.getActiveSigningKey)
+		pr.Post("/v1/tenants/{tenant}/signing-keys/{kid}:revoke", s.revokeSigningKey)
 	})
 	return r
 }

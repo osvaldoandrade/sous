@@ -3,6 +3,7 @@ package signing
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/osvaldoandrade/sous/internal/domain"
@@ -74,5 +75,16 @@ func TestLoadTenantKey(t *testing.T) {
 		case tt.wantCode != "" && (!errors.As(err, &cserr) || cserr.Code != tt.wantCode):
 			t.Errorf("%s: err %v, want %s", tt.kid, err, tt.wantCode)
 		}
+	}
+}
+
+// A revoked key verifies nothing: it is refused as an invalid signature,
+// whatever code the caller picks for a key that is not found.
+func TestLoadTenantKeyRefusesARevokedKey(t *testing.T) {
+	history := keyHistory{"k1": {KID: "k1", RevokedAtMS: 1_700_000_000_000}}
+	_, err := LoadTenantKey(context.Background(), history, "acme", "k1", cserrors.CSSignatureKeyNotFound)
+	var cserr *cserrors.CSError
+	if !errors.As(err, &cserr) || cserr.Code != cserrors.CSSignatureInvalid || !strings.Contains(cserr.Message, "revoked") {
+		t.Fatalf("a revoked key: %v, want CS_SIGNATURE_INVALID", err)
 	}
 }

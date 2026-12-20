@@ -63,6 +63,7 @@ func runSuite(t *testing.T, open func(t *testing.T) *Store) {
 		"an idempotent request runs once": testIdempotentRuns,
 		"tenant records":                  testTenantRecords,
 		"key history":                     testSigningKeyHistory,
+		"key revocation":                  testSigningKeyRevocation,
 	} {
 		t.Run(name, func(t *testing.T) {
 			a, b := open(t), open(t)

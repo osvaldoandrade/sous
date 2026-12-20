@@ -141,7 +141,7 @@ func auditEventOf(e domain.AuditEvent) api.AuditEvent {
 
 // signingKeyOf is the wire form of the public half of a signing key.
 func signingKeyOf(k domain.SigningKey) api.SigningKey {
-	return api.SigningKey{KID: k.KID, Algorithm: k.Algorithm, PublicKey: k.PublicKey, CreatedAtMS: k.CreatedAtMS}
+	return api.SigningKey{KID: k.KID, Algorithm: k.Algorithm, PublicKey: k.PublicKey, CreatedAtMS: k.CreatedAtMS, RevokedAtMS: k.RevokedAtMS}
 }
 
 // rotatedSigningKeyOf is the answer of a rotation: the only place the

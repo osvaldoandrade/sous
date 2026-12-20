@@ -120,6 +120,7 @@ var operations = map[string]operation{
 	"getAuditHistory":     {answers: answer[api.List[api.AuditEvent]]("200"), errors: writeErrors},
 	"rotateSigningKey":    {answers: answer[api.RotatedSigningKey]("200"), errors: writeErrors},
 	"getActiveSigningKey": {answers: answer[api.SigningKey]("200"), errors: readErrors},
+	"revokeSigningKey":    {answers: answer[api.SigningKey]("200"), errors: []int{400, 401, 403, 404, 409, 500, 503}},
 
 	"invokeWebGet":        {answers: notAPI("default"), errors: webErrors},
 	"invokeWebPost":       {answers: notAPI("default"), errors: webErrors},
