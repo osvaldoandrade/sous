@@ -135,3 +135,20 @@ func TestWaitOfReadsDurationsAndSeconds(t *testing.T) {
 		}
 	}
 }
+
+// A client that goes away while it waits is not answered, and its going is
+// not a failure of the server.
+func TestAReaderThatGoesAwayIsNotAnswered(t *testing.T) {
+	store := &testutil.FakePersistence{GetActivationFn: func(context.Context, string, string) (domain.Activation, error) {
+		return domain.Activation{ActivationID: "q1", Status: domain.ActivationRunning}, nil
+	}}
+	s := newControlServer(store, &testutil.FakeMessaging{})
+	req := controlRequest(http.MethodGet, "/activation?wait=30s", "", map[string]string{"tenant": "t_abc123", "activation_id": "q1"}, principalWith("t_abc123", "cs:activation:read"))
+	ctx, cancel := context.WithTimeout(req.Context(), 50*time.Millisecond)
+	defer cancel()
+	w := httptest.NewRecorder()
+	s.getActivation(w, req.WithContext(ctx))
+	if w.Body.Len() != 0 {
+		t.Fatalf("answered %d %s", w.Code, w.Body)
+	}
+}

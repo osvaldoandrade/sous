@@ -43,6 +43,9 @@ func (s *server) getActivation(w http.ResponseWriter, r *http.Request) {
 	}
 	s.allowWait(w, r, wait)
 	rec, err := s.activationReads().Await(r.Context(), tenant, chi.URLParam(r, "activation_id"), wait)
+	if err != nil && r.Context().Err() != nil {
+		return // the client went away while it waited: nobody to answer
+	}
 	if err != nil {
 		httpx.WriteHTTP(w, err, requestID(r))
 		return

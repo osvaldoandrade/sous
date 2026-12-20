@@ -820,7 +820,10 @@ not on record, or that expired, is answered at once, as without `wait`. A
 client that waits longer asks again. When the invoker that runs the activation
 is in the same process as the control plane, the answer leaves as soon as the
 outcome is on record; otherwise the control plane reads the record again,
-after 100 ms at first and then twice as long each time, up to every 2 s.
+after 100 ms at first and then twice as long each time, up to every 2 s. A
+client that goes away while it waits is not answered. Work that the retry
+policy repeats ends its first activation with the first attempt: the later
+attempts are activations of their own, listed under it (section 1.8.3).
 
 ```
 GET /v1/tenants/{tenant}/activations/{activation_id}?wait=30s
