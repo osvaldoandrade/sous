@@ -70,6 +70,45 @@ func (s *Store) SoftDeleteFunction(ctx context.Context, tenant, namespace, funct
 	return s.putJSON(ctx, "function record", functionPartition(tenant, namespace, function).row(functionRow), rec, 0)
 }
 
+// purgedRows are the rows of a function that PurgeFunction removes, besides
+// the record and the pointer to the latest version. The sequence stays, so
+// version numbers are never given out twice. Bundles and SBOMs stay too:
+// nothing refers to them once the versions are gone, they are stored under
+// their digests, so publishing the same code again writes the same rows, and
+// listing them would read them whole. Draft files expire with their drafts.
+var purgedRows = []string{aliasRow, versionRow, publicationRow, draftRow}
+
+// PurgeFunction removes a function marked deleted. Its record goes last:
+// while it is there, deleting again finishes an interrupted purge.
+func (s *Store) PurgeFunction(ctx context.Context, tenant, namespace, function string) error {
+	rec, err := s.GetFunction(ctx, tenant, namespace, function)
+	if errors.Is(err, persistence.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if rec.DeletedAtMS == nil {
+		return fmt.Errorf("purge the function %s/%s/%s: it is not marked deleted", tenant, namespace, function)
+	}
+	p := functionPartition(tenant, namespace, function)
+	keys := []rowKey{p.row(latestRow)}
+	for _, kind := range purgedRows {
+		low, high := p.under(kind)
+		rows, err := s.db.list(ctx, p, low, high, 0)
+		if err != nil {
+			return readFailure(kind+" rows of a deleted function", err)
+		}
+		for _, r := range rows {
+			keys = append(keys, r.key)
+		}
+	}
+	if err := s.db.removeAll(ctx, keys); err != nil {
+		return writeFailure("rows of a deleted function", err)
+	}
+	return writeFailure("function record", s.db.remove(ctx, p.row(functionRow)))
+}
+
 // PutDraft stores the files before the draft that refers to them.
 func (s *Store) PutDraft(ctx context.Context, tenant, namespace, function string, draft api.DraftRecord, ttl time.Duration) error {
 	p := functionPartition(tenant, namespace, function)

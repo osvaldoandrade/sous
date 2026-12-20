@@ -231,6 +231,9 @@ func (e *Executor) executeAlone(ctx context.Context, req api.InvocationRequest) 
 		return storedResult(req, existing), false, nil
 	}
 
+	if err := persistence.RequireLiveFunction(ctx, e.store, req.Tenant, req.Namespace, req.Ref.Function); err != nil {
+		return api.InvocationResult{}, false, err
+	}
 	version, err := e.store.ResolveVersion(ctx, req.Tenant, req.Namespace, req.Ref.Function, req.Ref.Alias, req.Ref.Version)
 	if err != nil {
 		return api.InvocationResult{}, false, err

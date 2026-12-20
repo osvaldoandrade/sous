@@ -190,8 +190,9 @@ paths:
         ^(?:[a-z][a-z0-9-]{1,62}|t_[a-z0-9]{6,32})$ and the namespace
         ^[a-z][a-z0-9_-]{2,63}$, or the answer is 400 CS_VALIDATION_NAME_INVALID.
         Creating a function that exists with the same runtime, entry and handler
-        answers 200 with the existing record; with others, or when the function
-        was deleted, 409 CS_IDEMPOTENCY_CONFLICT.
+        answers 200 with the existing record; with others, or while a delete of
+        the function has not finished, 409 CS_IDEMPOTENCY_CONFLICT. A deleted
+        function can be created again; it starts without aliases or versions.
       security:
         - bearerAuth: []
       requestBody:
@@ -236,15 +237,16 @@ paths:
       tags: [Functions]
       summary: Read a function, its aliases and its latest version
       description: >-
-        Requires the action cs:function:read. A deleted function is reported as
-        not found unless include_deleted is true.
+        Requires the action cs:function:read. A function that does not exist is
+        404 CS_NOT_FOUND, and so is one whose delete has not finished unless
+        include_deleted is true.
       security:
         - bearerAuth: []
       parameters:
         - name: include_deleted
           in: query
           required: false
-          description: The value true also returns a deleted function.
+          description: The value true also returns a function whose delete has not finished.
           schema: {type: string, enum: ['true']}
       responses:
         '200':
@@ -269,8 +271,14 @@ paths:
       tags: [Functions]
       summary: Delete a function
       description: >-
-        Requires the action cs:function:delete. The function is marked deleted
-        (deleted_at_ms) and its versions stay. Deleting it again succeeds.
+        Requires the action cs:function:delete. Stops the function on every
+        path and frees its name: the function is marked deleted, so that
+        nothing runs it; its schedules (with their rules on codeQ), its
+        subscriptions and its activities in worker bindings are removed; then
+        its aliases, versions, drafts and record. Version numbers are never
+        reused: a function created again under the name goes on from the last
+        number. A function that does not exist, or whose delete finished, is
+        404 CS_NOT_FOUND; deleting again finishes a delete that stopped midway.
       security:
         - bearerAuth: []
       responses:
@@ -282,6 +290,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
         '500':
           $ref: '#/components/responses/InternalError'
         '503':
@@ -300,7 +310,8 @@ paths:
       tags: [Functions]
       summary: Upload the files of a new draft
       description: >-
-        Requires the action cs:function:draft:upload. Each upload makes a new
+        Requires the action cs:function:draft:upload. The function must exist
+        and not be deleted (404 CS_NOT_FOUND). Each upload makes a new
         draft with its own ID, which expires after cs_control.limits.draft_ttl_seconds.
         A bundle larger than cs_control.limits.max_bundle_bytes is refused with
         413 CS_BUNDLE_TOO_LARGE.
@@ -323,6 +334,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
         '500':
@@ -343,8 +356,9 @@ paths:
       tags: [Functions]
       summary: Publish a draft as a new version
       description: >-
-        Requires the action cs:function:publish. The draft's manifest.json is
-        validated (400 CS_VALIDATION_MANIFEST_INVALID), a workflow function is
+        Requires the action cs:function:publish. The function must exist and
+        not be deleted, and the draft must exist (404 CS_NOT_FOUND). The draft's
+        manifest.json is validated (400 CS_VALIDATION_MANIFEST_INVALID), a workflow function is
         checked for nondeterministic calls (422 CS_WORKFLOW_NON_DETERMINISTIC),
         declared imports are frozen into the bundle, and an SBOM is built. Config
         limits left at 0 take the manifest's. A draft keeps its version number,
@@ -520,7 +534,9 @@ paths:
         sync mode the function runs now and the answer is its outcome, also when
         the function failed. In async mode the invocation is queued on codeQ and
         the answer is 202 at once. A function or invoker at its concurrency
-        limit is 429 with Retry-After.
+        limit is 429 with Retry-After. A function that is deleted, or whose
+        alias or version does not exist, is 404 CS_NOT_FOUND, and nothing runs
+        or is queued.
       security:
         - bearerAuth: []
       requestBody:

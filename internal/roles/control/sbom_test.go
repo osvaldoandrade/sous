@@ -131,7 +131,10 @@ func TestSBOMEmittedOnPublishE2E(t *testing.T) {
 		t.Fatalf("BuildCanonical: %v", err)
 	}
 
-	// Seed a draft for publish to consume.
+	// Seed the function and a draft for publish to consume.
+	if err := store.CreateFunction(context.Background(), api.FunctionRecord{Tenant: "t_abc123", Namespace: "ns1", Name: "fn1"}); err != nil {
+		t.Fatalf("CreateFunction: %v", err)
+	}
 	encoded := map[string]string{}
 	for n, b := range files {
 		encoded[n] = base64.StdEncoding.EncodeToString(b)

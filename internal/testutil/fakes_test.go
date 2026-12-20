@@ -26,8 +26,8 @@ func TestFakePersistence_DefaultBehavior(t *testing.T) {
 		t.Fatalf("Ping default returned error: %v", err)
 	}
 
-	if _, err := f.GetFunction(ctx, "t", "n", "fn"); err == nil {
-		t.Fatal("GetFunction should return not implemented by default")
+	if rec, err := f.GetFunction(ctx, "t", "n", "fn"); err != nil || rec.Name != "fn" || rec.DeletedAtMS != nil {
+		t.Fatalf("GetFunction should answer a live function by default, got %+v, %v", rec, err)
 	}
 	if _, err := f.GetDraft(ctx, "t", "n", "fn", "drf"); err == nil {
 		t.Fatal("GetDraft should return not implemented by default")

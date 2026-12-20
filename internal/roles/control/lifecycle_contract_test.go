@@ -241,8 +241,7 @@ func TestLifecycleCreateReadDelete(t *testing.T) {
 		t.Fatalf("read returned unexpected function: %+v", fn)
 	}
 
-	// Delete is a soft-delete; the next read without include_deleted
-	// returns 404 CS_NOT_FOUND.
+	// Delete removes the function; the next read is 404 CS_NOT_FOUND.
 	status, body = h.do(http.MethodDelete, h.fnPath("reconcile"), nil)
 	if status != http.StatusOK {
 		t.Fatalf("delete status=%d body=%s", status, string(body))
@@ -252,15 +251,11 @@ func TestLifecycleCreateReadDelete(t *testing.T) {
 		t.Fatalf("read after delete should be 404 CS_NOT_FOUND, got %d body=%s", status, string(body))
 	}
 
-	// include_deleted=true exposes the soft-deleted record.
+	// include_deleted=true shows a function whose delete did not finish;
+	// this one finished, and nothing of it is left.
 	status, body = h.do(http.MethodGet, h.fnPath("reconcile")+"?include_deleted=true", nil)
-	if status != http.StatusOK {
-		t.Fatalf("read include_deleted status=%d body=%s", status, string(body))
-	}
-	includeResp := parseJSONBody(t, body)
-	deletedFn := includeResp["function"].(map[string]any)
-	if deletedFn["deleted_at_ms"] == nil {
-		t.Fatalf("expected deleted_at_ms after delete: %+v", deletedFn)
+	if status != http.StatusNotFound {
+		t.Fatalf("read include_deleted after the delete status=%d body=%s", status, string(body))
 	}
 }
 

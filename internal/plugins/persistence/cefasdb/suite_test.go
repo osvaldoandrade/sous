@@ -32,6 +32,7 @@ func runSuite(t *testing.T, open func(t *testing.T) *Store) {
 	ctx := context.Background()
 	for name, test := range map[string]func(*testing.T, *Store, *Store){
 		"functions are created once":                  testFunctions,
+		"a deleted function is purged":                testPurge,
 		"drafts of any size":                          testDrafts,
 		"a draft keeps its version number":            testReserveVersion,
 		"publishing":                                  testPublish,
@@ -156,12 +157,60 @@ func testFunctions(t *testing.T, a, b *Store) {
 	if created != 1 {
 		t.Fatalf("%d of 16 concurrent creates succeeded, want 1", created)
 	}
+	if err := a.PurgeFunction(ctx, tenant, "default", "pay"); err == nil {
+		t.Fatal("a function that is not marked deleted was purged")
+	}
 	check(t, a.SoftDeleteFunction(ctx, tenant, "default", "pay", 42))
 	got := must(b.GetFunction(ctx, tenant, "default", "pay"))
 	if got.DeletedAtMS == nil || *got.DeletedAtMS != 42 || got.Runtime != "cs-js" {
 		t.Fatalf("function after delete = %+v", got)
 	}
+	// Marking it again succeeds, so that an interrupted delete can be
+	// repeated. Until it is purged, the name stays taken.
+	check(t, b.SoftDeleteFunction(ctx, tenant, "default", "pay", 43))
+	if err := b.CreateFunction(ctx, rec); !errors.Is(err, persistence.ErrExists) {
+		t.Fatalf("creating a function marked deleted: err = %v", err)
+	}
 	wantNotFound(t, a.SoftDeleteFunction(ctx, tenant, "default", "other", 42))
+}
+
+// Purging a deleted function removes its aliases, versions and drafts and
+// frees its name. A function created again under the name starts without
+// them, and its version numbers go on from the old ones.
+func testPurge(t *testing.T, a, b *Store) {
+	ctx, tenant := context.Background(), newTenant()
+	rec := api.FunctionRecord{Tenant: tenant, Namespace: "default", Name: "pay"}
+	check(t, a.CreateFunction(ctx, rec))
+	for _, draft := range []string{"d1", "d2"} {
+		n := must(a.ReserveVersion(ctx, tenant, "default", "pay", draft))
+		check(t, a.PublishVersion(ctx, publication(tenant, draft, n, []byte(draft), "prod")))
+	}
+	check(t, a.PutDraft(ctx, tenant, "default", "pay", api.DraftRecord{DraftID: "d3", Files: map[string]string{"f": "x"}}, time.Hour))
+	check(t, a.SoftDeleteFunction(ctx, tenant, "default", "pay", 1))
+	check(t, b.PurgeFunction(ctx, tenant, "default", "pay"))
+	// Purging again, as a repeated delete does, finds nothing to do.
+	check(t, a.PurgeFunction(ctx, tenant, "default", "pay"))
+
+	_, err := a.GetFunction(ctx, tenant, "default", "pay")
+	wantNotFound(t, err)
+	for _, v := range []int64{1, 2} {
+		_, err := b.GetVersion(ctx, tenant, "default", "pay", v)
+		wantNotFound(t, err)
+	}
+	_, err = b.GetLatestVersion(ctx, tenant, "default", "pay")
+	wantNotFound(t, err)
+	_, err = b.GetDraft(ctx, tenant, "default", "pay", "d3")
+	wantNotFound(t, err)
+
+	check(t, b.CreateFunction(ctx, rec))
+	if aliases := must(a.ListAliases(ctx, tenant, "default", "pay")); len(aliases) != 0 {
+		t.Fatalf("the function created again has the aliases %+v", aliases)
+	}
+	// The draft of the old function published once more does not come back
+	// under its old number.
+	if n := must(a.ReserveVersion(ctx, tenant, "default", "pay", "d1")); n != 3 {
+		t.Fatalf("the first version of the function created again is %d, want 3", n)
+	}
 }
 
 func testDrafts(t *testing.T, a, b *Store) {

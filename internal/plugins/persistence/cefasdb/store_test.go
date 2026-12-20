@@ -70,6 +70,15 @@ func TestLostAnswersAreResolved(t *testing.T) {
 		"delete a function": func(s *Store, tenant string) error {
 			return s.SoftDeleteFunction(ctx, tenant, "default", "existing", 1)
 		},
+		"purge a function": func(s *Store, tenant string) error {
+			if err := s.SoftDeleteFunction(ctx, tenant, "default", "existing", 1); err != nil {
+				return err
+			}
+			if err := s.PurgeFunction(ctx, tenant, "default", "existing"); err != nil {
+				return err
+			}
+			return s.CreateFunction(ctx, api.FunctionRecord{Tenant: tenant, Namespace: "default", Name: "existing"})
+		},
 		"reserve a version": func(s *Store, tenant string) error {
 			n, err := s.ReserveVersion(ctx, tenant, "default", "pay", "d1")
 			if err == nil && n != 1 {

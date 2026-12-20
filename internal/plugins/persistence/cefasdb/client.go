@@ -239,6 +239,19 @@ func (c *client) remove(ctx context.Context, keys ...rowKey) error {
 	return c.batch(ctx, keys[0].table, ops)
 }
 
+// removeAll deletes rows of one table, as many in each batch as CefasDB
+// takes. The batches are not one step.
+func (c *client) removeAll(ctx context.Context, keys []rowKey) error {
+	for len(keys) > 0 {
+		n := min(len(keys), maxBatchOps)
+		if err := c.remove(ctx, keys[:n]...); err != nil {
+			return err
+		}
+		keys = keys[n:]
+	}
+	return nil
+}
+
 // putAll stores rows of one table without conditions, in order. Rows that fit
 // one batch appear together.
 func (c *client) putAll(ctx context.Context, rows []row) error {

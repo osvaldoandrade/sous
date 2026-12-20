@@ -76,7 +76,7 @@ There is no tick loop in Sous. codeQ's own cron produces the ticks of schedules,
 
 The control plane is the only role that mutates state on the lifecycle side of the platform. Cited at internal/roles/control/main.go, it exposes a REST API rooted at `/v1/tenants/{tenant}/...` and serves the following surfaces:
 
-- **Functions**: create, read, soft-delete (internal/roles/control/main.go: `createFunction`, `readFunction`, `deleteFunction`).
+- **Functions**: create, read, delete (internal/roles/control/main.go: `createFunction`, `readFunction`, `deleteFunction`; the delete's steps are in internal/roles/control/delete_function.go).
 - **Drafts and versions**: upload a draft bundle, publish it to an immutable version. Publishing is the act that allocates a monotonic version number and stamps the canonical sha256. The publish handler optionally verifies an Ed25519 detached signature against the tenant's active signing key. See internal/roles/control/lifecycle.go and internal/roles/control/signing_keys.go.
 - **Aliases**: bind a human-readable alias (`prod`, `staging`) to a version. An alias update is a single write; of two concurrent ones the last wins.
 - **SBOMs**: cited at internal/roles/control/sbom.go, the SBOM endpoint exposes the bundle's software bill of materials computed at publish time.
@@ -497,7 +497,7 @@ The three surfaces compose. A misbehaving tenant first hits the rate limit (pree
 
 Sous functions are versioned by a per-function counter. Every publish takes the next number for its draft and produces an immutable version in CefasDB (configuration, bundle and SBOM). Numbers only grow, and an abandoned publish leaves a gap. Aliases map human-readable names (`prod`, `staging`, `canary`) to specific version numbers. Aliases are the rollout mechanism: an operator promotes a new version by pointing the `prod` alias at it, and rolls back by repointing the alias at the previous version.
 
-This versioning scheme has two important properties. First, no version is ever overwritten — a published version is a content-addressable artifact that cannot change. Second, no version is ever deleted in the live path; the soft-delete on the function record (`deleteFunction`) marks the function as deleted but its versions and bundles stay in CefasDB. This guarantees that an in-flight invocation against version N never sees a missing bundle, even if the function is being soft-deleted concurrently.
+This versioning scheme has two important properties. First, no version is ever overwritten — a published version is a content-addressable artifact that cannot change. Second, a version number is never reused. Deleting the function (`deleteFunction`) marks it deleted, so that nothing runs it any more, then removes its triggers, aliases and versions, but keeps the counter, so a function created again under the name goes on from the last number. Bundles stay in CefasDB under their digests, so an invocation in flight that already resolved version N still finds its bundle.
 
 Alias rollouts are atomic single-writes (`PUT /v1/tenants/{tenant}/namespaces/{namespace}/functions/{name}/aliases/{alias}`). The role that accepts an invocation reads the alias then (for schedules and subscriptions, the invoker does when it takes the message), and the resolved version is stamped into the activation record, so an alias change mid-traffic produces a clean cutover: requests in flight at the moment of cutover land on whichever version they read; subsequent requests land on the new version. There is no version-pinning window.
 

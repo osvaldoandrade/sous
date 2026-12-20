@@ -347,6 +347,10 @@ func (p *poller) runWorkflowDecision(
 		p.logger.Warn(ctx, "workflow_type not mapped: "+task.WorkflowType)
 		return nil
 	}
+	if err := persistence.RequireLiveFunction(ctx, p.store, binding.Tenant, binding.Namespace, ref.Function); err != nil {
+		p.logger.Warn(ctx, "workflow function not runnable: "+err.Error())
+		return nil
+	}
 	version, err := p.store.ResolveVersion(ctx, binding.Tenant, binding.Namespace, ref.Function, ref.Alias, ref.Version)
 	if err != nil {
 		p.logger.Warn(ctx, "workflow resolve_version_failed: "+err.Error())

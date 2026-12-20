@@ -32,6 +32,28 @@ func Exists(what string) error {
 	return cserrors.Wrap(cserrors.CSIdempotencyConflict, what, ErrExists)
 }
 
+// FunctionReader reads function records. It is the part of Provider that
+// RequireLiveFunction needs.
+type FunctionReader interface {
+	GetFunction(ctx context.Context, tenant, namespace, function string) (api.FunctionRecord, error)
+}
+
+// RequireLiveFunction fails with NotFound("function") unless the function
+// exists and is not deleted. Every path that runs a function calls it before
+// it resolves the version, so that a deleted function runs nowhere, whatever
+// of its aliases and versions a delete has not removed yet. It reads one
+// record.
+func RequireLiveFunction(ctx context.Context, store FunctionReader, tenant, namespace, function string) error {
+	rec, err := store.GetFunction(ctx, tenant, namespace, function)
+	if err != nil {
+		return err
+	}
+	if rec.DeletedAtMS != nil {
+		return NotFound("function")
+	}
+	return nil
+}
+
 // Publication is everything a publish makes durable.
 type Publication struct {
 	Tenant    string
@@ -63,9 +85,23 @@ type Provider interface {
 	// Ping reports whether the storage can serve this installation now.
 	Ping(ctx context.Context) error
 
+	// CreateFunction fails with ErrExists while a record of the function is
+	// there, deleted or not.
 	CreateFunction(ctx context.Context, rec api.FunctionRecord) error
+	// GetFunction also returns a function that is marked deleted and not
+	// yet purged; see RequireLiveFunction.
 	GetFunction(ctx context.Context, tenant, namespace, function string) (api.FunctionRecord, error)
+	// SoftDeleteFunction marks a function deleted, the first step of a
+	// delete. It fails with ErrNotFound when there is no record of the
+	// function, and succeeds again on a marked one, so that an interrupted
+	// delete can be repeated.
 	SoftDeleteFunction(ctx context.Context, tenant, namespace, function string, deletedAtMS int64) error
+	// PurgeFunction is the last step of a delete: it removes a function
+	// marked deleted, with its aliases, versions and drafts, and frees the
+	// name. The sequence of version numbers stays, so a function created
+	// again under the name never reuses a number. It refuses a function that
+	// is not marked, and succeeds when there is nothing left to remove.
+	PurgeFunction(ctx context.Context, tenant, namespace, function string) error
 
 	PutDraft(ctx context.Context, tenant, namespace, function string, draft api.DraftRecord, ttl time.Duration) error
 	GetDraft(ctx context.Context, tenant, namespace, function, draftID string) (api.DraftRecord, error)

@@ -20,6 +20,7 @@ type FakePersistence struct {
 	CreateFunctionFn              func(context.Context, api.FunctionRecord) error
 	GetFunctionFn                 func(context.Context, string, string, string) (api.FunctionRecord, error)
 	SoftDeleteFunctionFn          func(context.Context, string, string, string, int64) error
+	PurgeFunctionFn               func(context.Context, string, string, string) error
 	PutDraftFn                    func(context.Context, string, string, string, api.DraftRecord, time.Duration) error
 	GetDraftFn                    func(context.Context, string, string, string, string) (api.DraftRecord, error)
 	MarkDraftConsumedFn           func(context.Context, string, string, string, string, time.Duration) error
@@ -92,16 +93,25 @@ func (f *FakePersistence) CreateFunction(ctx context.Context, rec api.FunctionRe
 	return nil
 }
 
+// GetFunction answers, by default, that the function exists and is not
+// deleted, so that the paths that run functions can run them.
 func (f *FakePersistence) GetFunction(ctx context.Context, tenant string, namespace string, function string) (api.FunctionRecord, error) {
 	if f.GetFunctionFn != nil {
 		return f.GetFunctionFn(ctx, tenant, namespace, function)
 	}
-	return api.FunctionRecord{}, errors.New("not implemented")
+	return api.FunctionRecord{Tenant: tenant, Namespace: namespace, Name: function}, nil
 }
 
 func (f *FakePersistence) SoftDeleteFunction(ctx context.Context, tenant string, namespace string, function string, deletedAtMS int64) error {
 	if f.SoftDeleteFunctionFn != nil {
 		return f.SoftDeleteFunctionFn(ctx, tenant, namespace, function, deletedAtMS)
+	}
+	return nil
+}
+
+func (f *FakePersistence) PurgeFunction(ctx context.Context, tenant string, namespace string, function string) error {
+	if f.PurgeFunctionFn != nil {
+		return f.PurgeFunctionFn(ctx, tenant, namespace, function)
 	}
 	return nil
 }

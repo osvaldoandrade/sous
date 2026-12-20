@@ -276,17 +276,22 @@ func (s *server) deleteFunction(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if err := s.store.SoftDeleteFunction(r.Context(), tenant, namespace, name, time.Now().UnixMilli()); err != nil {
+	removed, err := s.removeFunction(r.Context(), tenant, namespace, name)
+	if err != nil {
 		cserrors.WriteHTTP(w, err, requestID(r))
 		return
 	}
-	s.auditAfterCommit(r, principal, "function.delete", fmt.Sprintf("fn://%s/%s/%s", tenant, namespace, name), nil)
+	s.auditAfterCommit(r, principal, "function.delete", fmt.Sprintf("fn://%s/%s/%s", tenant, namespace, name), removed.detail())
 	api.WriteJSON(w, http.StatusOK, map[string]any{"status": "deleted"})
 }
 
 func (s *server) uploadDraft(w http.ResponseWriter, r *http.Request) {
 	principal, tenant, namespace, name, ok := s.authorize(w, r, "cs:function:draft:upload")
 	if !ok {
+		return
+	}
+	if err := persistence.RequireLiveFunction(r.Context(), s.store, tenant, namespace, name); err != nil {
+		cserrors.WriteHTTP(w, err, requestID(r))
 		return
 	}
 	var req api.UploadDraftRequest
@@ -345,6 +350,10 @@ func (s *server) uploadDraft(w http.ResponseWriter, r *http.Request) {
 func (s *server) publishVersion(w http.ResponseWriter, r *http.Request) {
 	principal, tenant, namespace, name, ok := s.authorize(w, r, "cs:function:publish")
 	if !ok {
+		return
+	}
+	if err := persistence.RequireLiveFunction(r.Context(), s.store, tenant, namespace, name); err != nil {
+		cserrors.WriteHTTP(w, err, requestID(r))
 		return
 	}
 	var req api.PublishVersionRequest
@@ -517,6 +526,10 @@ func (s *server) setAlias(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if err := persistence.RequireLiveFunction(r.Context(), s.store, tenant, namespace, name); err != nil {
+		cserrors.WriteHTTP(w, err, requestID(r))
+		return
+	}
 	alias := chi.URLParam(r, "alias")
 	if err := api.ValidateAlias(alias); err != nil {
 		cserrors.WriteHTTP(w, cserrors.New(cserrors.CSValidationName, err.Error()), requestID(r))
@@ -600,7 +613,13 @@ func (s *server) invokeAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	if mode == api.InvokeModeAsync {
 		// Nobody waits: the invocation goes to the queue, and an invoker
-		// takes it from there.
+		// takes it from there. A deleted function is refused here, where
+		// the caller still hears of it; the invoker's refusal would reach
+		// nobody. A call that waits hears the invoker's.
+		if err := persistence.RequireLiveFunction(r.Context(), s.store, tenant, namespace, name); err != nil {
+			cserrors.WriteHTTP(w, err, requestID(r))
+			return
+		}
 		if err := s.broker.PublishInvocation(r.Context(), inv); err != nil {
 			cserrors.WriteHTTP(w, err, requestID(r))
 			return
@@ -854,11 +873,7 @@ func (s *server) deleteSchedule(w http.ResponseWriter, r *http.Request) {
 		cserrors.WriteHTTP(w, err, requestID(r))
 		return
 	}
-	// The schedule is gone. If the queue cannot be told now, the next tick
-	// finds no record and removes the rule, and so does the reconciliation.
-	if err := s.broker.DeleteSchedule(r.Context(), cronpkg.QueueName(tenant, namespace, name)); err != nil {
-		s.logger.Warn(r.Context(), "the queue still produces the ticks of a deleted schedule: "+err.Error())
-	}
+	s.unschedule(r.Context(), tenant, namespace, name)
 	s.auditAfterCommit(r, principal, "schedule.delete", fmt.Sprintf("schedule://%s/%s/%s", tenant, namespace, name), nil)
 	api.WriteJSON(w, http.StatusOK, map[string]any{"status": "deleted"})
 }

@@ -184,8 +184,9 @@ manifest's `runtime` is checked at publish (see
 Idempotency: when a function with the same `(tenant, namespace, name,
 runtime, entry, handler)` already exists, the response is `200 OK` with the
 existing record; when the existing record's runtime, entry, or handler
-differ, the response is `409 CS_IDEMPOTENCY_CONFLICT`. Re-creating a
-soft-deleted function is rejected with `409 CS_IDEMPOTENCY_CONFLICT`. The
+differ, the response is `409 CS_IDEMPOTENCY_CONFLICT`. A deleted function
+can be created again (section 1.2.3); while its delete has not finished, the
+response is `409 CS_IDEMPOTENCY_CONFLICT`. The
 contract is enforced in `createFunctionIdempotent` in
 `internal/roles/control/lifecycle.go`.
 
@@ -219,7 +220,7 @@ Query parameters:
 
 | Param              | Type    | Default | Effect                                  |
 |--------------------|---------|---------|-----------------------------------------|
-| `include_deleted`  | boolean | `false` | When `true`, returns the record even if soft-deleted; otherwise responds `400 CS_VALIDATION_FAILED` for soft-deleted functions. |
+| `include_deleted`  | boolean | `false` | When `true`, also returns a function whose delete has not finished, with `deleted_at_ms` set. Otherwise such a function is `404 CS_NOT_FOUND`, like one that does not exist. |
 
 Response `200`:
 
@@ -244,16 +245,38 @@ read by its name.
 DELETE /v1/tenants/{tenant}/namespaces/{namespace}/functions/{name}
 ```
 
-Soft-deletes the function record: `deleted_at_ms` is stamped, and versions
-and aliases are retained. The record stays, so the function name cannot be
-created again (see Create idempotency rules above). Required action:
-`cs:function:delete`.
+Stops the function on every path and frees its name. Required action:
+`cs:function:delete`. The delete goes in three steps:
+
+1. The function is marked deleted (`deleted_at_ms`). From then on nothing
+   runs it: the invoker, which runs the functions of every trigger (the
+   gateway, `:invoke`, schedules, subscriptions, Cadence activities), and the
+   Cadence poller, which runs workflows, check that the function exists and
+   is not deleted before they resolve its version. A caller that waits gets
+   `404 CS_NOT_FOUND`; queued work for it fails for good instead of returning
+   to the queue.
+2. What triggers it is removed: its schedules, with their rules on codeQ, its
+   subscriptions, and its activities in worker bindings. A worker binding left
+   without activities is deleted; one that maps other activities keeps them.
+3. Its aliases, versions and drafts are removed, and the record last.
+
+A function created again under the name starts without aliases or versions.
+Its version numbers go on from the last number the deleted function gave out
+and are never reused: the counter survives the delete, so a version number
+always names the same code. Bundles and SBOMs are stored under their digests
+and are not removed.
 
 Response `200`:
 
 ```json
 { "status": "deleted" }
 ```
+
+A function that does not exist, or whose delete finished, is
+`404 CS_NOT_FOUND`. A delete that stopped midway (an error, a crash) leaves
+the function marked, and running the delete again finishes it. The audit
+event `function.delete` lists, in its `detail`, the schedules and
+subscriptions removed and the worker bindings changed.
 
 ### 1.3 Draft upload
 
@@ -267,6 +290,8 @@ base64-encoded bytes. The control plane decodes, builds the canonical bundle
 (sorted entries, tar layout), and computes the SHA-256 digest. The bundle
 must include `manifest.json` (parsed at publish time, not here) and the
 runtime-specific entry file. Required action: `cs:function:draft:upload`.
+The function must exist and not be deleted, or the answer is
+`404 CS_NOT_FOUND`.
 
 Request body:
 
@@ -322,7 +347,9 @@ exists with other code or configuration, the answer is
 `409 CS_IDEMPOTENCY_CONFLICT`. The number of an abandoned publish is never used,
 so versions can have gaps.
 
-Required action: `cs:function:publish`.
+Required action: `cs:function:publish`. The function must exist and not be
+deleted, or the answer is `404 CS_NOT_FOUND`; so does a `draft_id` that does
+not exist or whose record expired.
 
 Request body (`PublishVersionRequest`):
 
@@ -469,7 +496,7 @@ PUT /v1/tenants/{tenant}/namespaces/{namespace}/functions/{name}/aliases/{alias}
 ```
 
 Points `{alias}` at a published version. The control plane verifies that
-the target version exists; missing versions return `404
+the function exists and the target version too; a missing one returns `404
 CS_NOT_FOUND`. Required action: `cs:function:alias:set`.
 
 Request body:
@@ -579,7 +606,8 @@ waits, the function is interrupted and the activation is recorded with the
 status `error`; the cs-js runtime records the error type `Canceled`.
 
 In `async` mode the control plane puts the invocation on the codeQ topic
-`cs.invoke` and answers `202`. An invoker takes it from the queue; the outcome
+`cs.invoke` and answers `202`; a function that is deleted, or whose alias or
+version does not exist, is `404 CS_NOT_FOUND` instead, and nothing is queued. An invoker takes it from the queue; the outcome
 is read from the activation (section 1.8.1). Queued work is not refused for
 lack of room: it waits for a place. A failed attempt is repeated when the
 installation's retry policy allows it, each attempt as an activation of its

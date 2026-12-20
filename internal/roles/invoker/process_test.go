@@ -63,6 +63,7 @@ func (b *bench) publishFor(tenant, name, script string, cfg api.VersionConfig) {
 	manifest.Limits.TimeoutMS = cfg.TimeoutMS
 	raw, sha := buildInvokerBundleWithManifest(b.t, manifest, script)
 	cfg.MaxConcurrency = max(1, cfg.MaxConcurrency)
+	b.createFunction(tenant, name)
 	err := b.store.PublishVersion(context.Background(), persistence.Publication{
 		Tenant: tenant, Namespace: "default", Function: name, DraftID: "d-" + name, Alias: "prod", Bundle: raw,
 		Version: api.VersionRecord{Version: 1, SHA256: sha, Config: cfg},
@@ -303,6 +304,7 @@ func TestTheVersionsMemoryLimitHoldsInsideTheInvoker(t *testing.T) {
 	_ = tw.Close()
 	digest := sha256.Sum256(buf.Bytes())
 	for name, memoryMB := range map[string]int{"roomy": 64, "tight": 16} {
+		b.createFunction(testTenant, name)
 		err := b.store.PublishVersion(t.Context(), persistence.Publication{
 			Tenant: testTenant, Namespace: "default", Function: name, DraftID: "d-" + name, Alias: "prod", Bundle: buf.Bytes(),
 			Version: api.VersionRecord{Version: 1, SHA256: hex.EncodeToString(digest[:]), Config: api.VersionConfig{TimeoutMS: 5000, MemoryMB: memoryMB, MaxConcurrency: 1}},

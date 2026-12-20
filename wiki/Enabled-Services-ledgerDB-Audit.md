@@ -55,9 +55,9 @@ Action: `function.delete`.
 
 Resource: `fn://{tenant}/{namespace}/{name}`.
 
-Detail: empty.
+Detail: what the delete removed with the function, when it removed anything: `schedules` and `subscriptions`, the names of those that ran it, and `worker_bindings`, the names of the bindings that lost activities or were deleted.
 
-A soft delete marks `deleted_at_ms` on the function record; readers that pass `?include_deleted=true` can still observe the tombstone. The audit line is the only place where the delete is reliably visible to compliance pipelines.
+The delete removes the function record, its aliases and its versions, and frees the name. The audit line is the only place where the delete stays visible to compliance pipelines.
 
 ### DraftUploaded
 

@@ -4,16 +4,17 @@ This page is the canonical FSM reference for the entities Sous persists. The tra
 
 ## 1. Function
 
-A function exists in one of two states. The interesting invariant is that delete is one-way — a soft-deleted function cannot be revived through `POST .../functions`. The record stays for audit (`?include_deleted=true` reads it) and its versions and aliases remain on disk so historical traffic can still be reasoned about.
+A function exists, is being deleted, or is gone. A delete first marks the function (`deleted_at_ms`), and from then on no path runs it; then it removes the schedules, subscriptions and worker-binding activities that trigger it, and last the function's aliases, versions, drafts and record. Once it is gone the name is free: `POST .../functions` creates a new function, without aliases or versions, whose version numbers go on from the old ones. A delete that stopped midway leaves the function marked; deleting again finishes it.
 
 ```mermaid
 stateDiagram-v2
     [*] --> exists: POST /functions
-    exists --> deleted: DELETE /functions/{name}
-    deleted --> [*]
+    exists --> deleting: DELETE /functions/{name}
+    deleting --> [*]: the delete finishes
+    deleting --> deleting: DELETE again after an interruption
 ```
 
-Contract invariants for Function: a repeated `POST .../functions` with the same `(name, runtime, entry, handler)` returns the same record (idempotent create, 201 then 200); a `POST` that changes `runtime`, `entry`, or `handler` returns `409 CS_IDEMPOTENCY_CONFLICT`; a `POST` against a soft-deleted record also returns `409 CS_IDEMPOTENCY_CONFLICT`. Reads without `include_deleted=true` return `400 CS_VALIDATION_FAILED` after delete; with `include_deleted=true` they return the tombstoned record with a non-nil `deleted_at_ms`. See `TestLifecycleCreateReadDelete` and `TestLifecycleCreateIsIdempotent`.
+Contract invariants for Function: a repeated `POST .../functions` with the same `(name, runtime, entry, handler)` returns the same record (idempotent create, 201 then 200); a `POST` that changes `runtime`, `entry`, or `handler` returns `409 CS_IDEMPOTENCY_CONFLICT`; a `POST` while a delete has not finished also returns `409 CS_IDEMPOTENCY_CONFLICT`. Reads of a function that is gone, or being deleted, return `404 CS_NOT_FOUND`; with `include_deleted=true` a function being deleted is returned with a non-nil `deleted_at_ms`. A `DELETE` of a function that is gone returns `404 CS_NOT_FOUND`. Drafts, publishes and aliases need a function that exists and is not deleted. See `TestLifecycleCreateReadDelete`, `TestLifecycleCreateIsIdempotent`, `TestADeletedFunctionCanBeCreatedAgainFresh` and `TestDeletingAFunctionRemovesWhatTriggersIt`.
 
 ## 2. Draft
 

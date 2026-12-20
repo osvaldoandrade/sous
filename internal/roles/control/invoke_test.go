@@ -32,6 +32,9 @@ func newInvokeAPI(t *testing.T) *invokeAPI {
 	t.Helper()
 	a := &invokeAPI{t: t}
 	store := newStorage(t)
+	if err := store.CreateFunction(t.Context(), api.FunctionRecord{Tenant: "acme-dev", Namespace: "default", Name: "pay"}); err != nil {
+		t.Fatal(err)
+	}
 	if err := store.PublishVersion(t.Context(), persistence.Publication{
 		Tenant: "acme-dev", Namespace: "default", Function: "pay", DraftID: "d", Alias: "prod", Bundle: []byte("code"),
 		Version: api.VersionRecord{Version: 1, SHA256: "5694d08a2e53ffcae0c3103e5ad6f6076abd960eb1f8a56577040bc1028f702b", Config: api.VersionConfig{TimeoutMS: 2000, Authz: api.VersionAuthz{InvokeHTTPRoles: []string{"payer"}}}},

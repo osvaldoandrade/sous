@@ -40,7 +40,7 @@ The function entity is not the running artifact.
 
 It is the long-lived envelope that owns a sequence of versions and a set of aliases.
 
-Deleting a function is a soft-delete on this record; the underlying immutable versions remain reachable for audit replay.
+Deleting a function stops it on every path and removes it, with its versions, its aliases and the schedules, subscriptions and worker-binding activities that trigger it. The name is then free; a function created again under it starts without versions, and its version numbers go on from the old ones, so a number never names other code.
 
 ## The bundle: source plus manifest
 
@@ -124,7 +124,7 @@ stateDiagram-v2
     Version --> Version: publish another\n(monotonic +1)
     Version --> Alias: alias create or update
     Alias --> Alias: alias retarget\n(safe rollback)
-    Version --> [*]: function soft-delete
+    Version --> [*]: function delete
 ```
 
 A **draft** is a transient upload.
@@ -519,9 +519,7 @@ Immutability lets history stay reliable while production moves forward.
 
 The rule extends to deletion.
 
-A soft-deleted function keeps its versions and bundles, because audit records reference versions by number and downstream replay must still find the bytes.
-
-There is no hard deletion; no API path erases a version.
+No API path changes or erases a single version. Deleting the function removes all of its versions at once, and the numbers they had are never given out again, so a version number in an audit record names one piece of code for good. Bundles are stored under their digests and are not removed with the versions.
 
 ## The local development cycle
 

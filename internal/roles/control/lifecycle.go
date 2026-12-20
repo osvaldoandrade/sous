@@ -21,6 +21,9 @@ package control
 //     persistence.Provider).
 //   - Alias mutations target a single key; readers observe either the
 //     pre or post version, never a torn state.
+//   - Delete stops the function on every path and frees its name (see
+//     removeFunction). Drafts, publishes and aliases need a function that
+//     exists and is not deleted.
 //
 // Errors raised by this file always use the typed CS_* codes from
 // internal/errors so that HTTP status mapping is uniform.
@@ -55,7 +58,9 @@ func functionIdentityMatches(a, b api.FunctionRecord) bool {
 //   - rec already exists with identical identity: (existing, false, nil).
 //   - rec already exists with conflicting identity: returns
 //     CS_IDEMPOTENCY_CONFLICT.
-//   - rec exists but is soft-deleted: returns CS_IDEMPOTENCY_CONFLICT.
+//   - rec exists but its delete has not finished: returns
+//     CS_IDEMPOTENCY_CONFLICT. Deleting it again finishes the delete, and
+//     frees the name.
 func createFunctionIdempotent(ctx context.Context, store persistence.Provider, rec api.FunctionRecord) (api.FunctionRecord, bool, error) {
 	if err := store.CreateFunction(ctx, rec); err == nil {
 		return rec, true, nil
@@ -70,7 +75,7 @@ func createFunctionIdempotent(ctx context.Context, store persistence.Provider, r
 	if existing.DeletedAtMS != nil {
 		return api.FunctionRecord{}, false, cserrors.New(
 			cserrors.CSIdempotencyConflict,
-			"function exists in deleted state; soft-deleted functions cannot be re-created",
+			"the function is being deleted; delete it again to finish, then create it",
 		)
 	}
 	if !functionIdentityMatches(existing, rec) {

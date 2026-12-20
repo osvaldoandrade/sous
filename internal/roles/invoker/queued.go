@@ -3,11 +3,13 @@ package invoker
 import (
 	"cmp"
 	"context"
+	"errors"
 	"strconv"
 	"time"
 
 	"github.com/osvaldoandrade/sous/internal/api"
 	"github.com/osvaldoandrade/sous/internal/plugins/messaging"
+	"github.com/osvaldoandrade/sous/internal/plugins/persistence"
 )
 
 func itoa(n int) string { return strconv.Itoa(n) }
@@ -49,6 +51,11 @@ func (e *Executor) runWithRetries(ctx context.Context, req api.InvocationRequest
 	for attempt := 1; ; attempt++ {
 		current := attemptOf(req, attempt)
 		result, ran, err := e.execute(ctx, current)
+		if errors.Is(err, persistence.ErrNotFound) {
+			// The function, its alias or its version is gone, for this
+			// delivery and every later one.
+			return messaging.Outcome{Failed: true, Reason: err.Error()}, nil
+		}
 		if err != nil {
 			return messaging.Outcome{}, err
 		}

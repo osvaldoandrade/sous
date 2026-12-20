@@ -131,6 +131,7 @@ func (b *bench) publish(name, script string, maxConcurrency, timeoutMS int) {
 	manifest := defaultInvokerManifest()
 	manifest.Limits.TimeoutMS = timeoutMS
 	raw, sha := buildInvokerBundleWithManifest(b.t, manifest, script)
+	b.createFunction(testTenant, name)
 	err := b.store.PublishVersion(context.Background(), persistence.Publication{
 		Tenant: testTenant, Namespace: "default", Function: name, DraftID: "d-" + name, Alias: "prod", Bundle: raw,
 		Version: api.VersionRecord{Version: 1, SHA256: sha, Config: api.VersionConfig{
