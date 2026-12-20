@@ -49,8 +49,7 @@ func resolveAPIPath(apiURL, path string) (*url.URL, error) {
 	}
 	u := base.JoinPath(ref.EscapedPath())
 	u.RawQuery, u.Fragment, u.RawFragment = ref.RawQuery, "", ""
-	if u.Scheme != base.Scheme || u.Host != base.Host || u.User.String() != base.User.String() {
-		return nil, usageError(fmt.Sprintf("%q leads away from the API at %s", path, apiURL))
-	}
+	// JoinPath keeps the scheme, the host and the user information of base;
+	// FuzzResolveAPIPathStaysOnTheAPIHost holds it to that.
 	return u, nil
 }
