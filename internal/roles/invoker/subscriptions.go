@@ -3,6 +3,7 @@ package invoker
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"sync"
 	"time"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/osvaldoandrade/sous/internal/codeq"
 	"github.com/osvaldoandrade/sous/internal/domain"
+	"github.com/osvaldoandrade/sous/internal/observability"
 	"github.com/osvaldoandrade/sous/internal/plugins/messaging"
 )
 
@@ -19,85 +21,127 @@ import (
 // cs_control.subscriptions.refresh_seconds.
 const subscriptionRefreshDefault = 10 * time.Second
 
-// runSubscriptions reconciles the set of enabled SubscriptionBindings against
-// running consumer goroutines on a refresh tick. New bindings spawn a
-// goroutine; bindings that disappear from persistence (delete / disable) have
-// their consumer context cancelled. The loop exits when ctx is cancelled.
+// runSubscriptions runs one consumer per enabled subscription. It reconciles
+// the consumers with the stored subscriptions at once and then on every
+// refresh tick: a new subscription gets a consumer, and one that is deleted
+// or disabled has its consumer stopped. When ctx ends it stops the consumers
+// and waits for them to return, which they do once the message in hand is
+// answered, for up to the shutdown grace.
 func (e *Executor) runSubscriptions(ctx context.Context) {
-	interval := subscriptionRefreshDefault
-	if v := e.cfg.CSControl.Subscriptions.RefreshSeconds; v > 0 {
-		interval = time.Duration(v) * time.Second
-	}
-	mu := &sync.Mutex{}
-	active := map[string]context.CancelFunc{}
-
-	startBinding := func(b domain.Subscription) {
-		bindCtx, cancel := context.WithCancel(ctx)
-		key := subscriptionKey(b)
-		mu.Lock()
-		active[key] = cancel
-		mu.Unlock()
-		go func() {
-			defer func() {
-				mu.Lock()
-				delete(active, key)
-				mu.Unlock()
-			}()
-			if err := e.runOneSubscription(bindCtx, b); err != nil && bindCtx.Err() == nil {
-				e.logger.Error(bindCtx, "subscription consumer exited: "+err.Error())
-			}
-		}()
-	}
-
+	consumers := newSubscriptionConsumers(e.runOneSubscription, e.logger)
 	reconcile := func() {
 		bindings, err := e.store.ListAllSubscriptionBindings(ctx)
 		if err != nil {
 			e.logger.Error(ctx, "failed to list subscriptions: "+err.Error())
 			return
 		}
-		want := map[string]domain.Subscription{}
-		for _, b := range bindings {
-			if !b.Enabled {
-				continue
-			}
-			want[subscriptionKey(b)] = b
-		}
-		mu.Lock()
-		for k, cancel := range active {
-			if _, ok := want[k]; !ok {
-				cancel()
-			}
-		}
-		// Capture the set of currently-running keys before unlocking so we
-		// can start new goroutines outside the lock.
-		runningKeys := make(map[string]struct{}, len(active))
-		for k := range active {
-			runningKeys[k] = struct{}{}
-		}
-		mu.Unlock()
-		for k, b := range want {
-			if _, ok := runningKeys[k]; ok {
-				continue
-			}
-			startBinding(b)
-		}
+		consumers.reconcile(ctx, bindings)
 	}
 
 	reconcile()
-	ticker := time.NewTicker(interval)
+	ticker := time.NewTicker(e.subscriptionRefresh())
 	defer ticker.Stop()
 	for {
 		select {
 		case <-ctx.Done():
-			mu.Lock()
-			for _, cancel := range active {
-				cancel()
+			if !consumers.stop(e.cfg.ShutdownGrace()) {
+				e.logger.Warn(ctx, "the shutdown grace ended before every subscription consumer returned")
 			}
-			mu.Unlock()
 			return
 		case <-ticker.C:
 			reconcile()
 		}
+	}
+}
+
+// subscriptionRefresh is how often the consumers are reconciled with the
+// stored subscriptions.
+func (e *Executor) subscriptionRefresh() time.Duration {
+	if v := e.cfg.CSControl.Subscriptions.RefreshSeconds; v > 0 {
+		return time.Duration(v) * time.Second
+	}
+	return subscriptionRefreshDefault
+}
+
+// subscriptionConsumers are the running consumers of the subscriptions, by
+// subscriptionKey. It is safe for concurrent use.
+type subscriptionConsumers struct {
+	run    func(context.Context, domain.Subscription) error
+	logger *observability.Logger
+
+	mu      sync.Mutex
+	running map[string]context.CancelFunc
+	// wg counts the consumer goroutines, so that stop can wait for them.
+	wg sync.WaitGroup
+}
+
+// newSubscriptionConsumers returns an empty set of consumers that run
+// subscriptions with run.
+func newSubscriptionConsumers(run func(context.Context, domain.Subscription) error, logger *observability.Logger) *subscriptionConsumers {
+	return &subscriptionConsumers{run: run, logger: logger, running: make(map[string]context.CancelFunc)}
+}
+
+// reconcile starts a consumer for each enabled subscription that has none,
+// under ctx, and stops the consumers of the others.
+func (c *subscriptionConsumers) reconcile(ctx context.Context, bindings []domain.Subscription) {
+	want := map[string]domain.Subscription{}
+	for _, b := range bindings {
+		if b.Enabled {
+			want[subscriptionKey(b)] = b
+		}
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for key, cancel := range c.running {
+		if _, ok := want[key]; !ok {
+			cancel()
+		}
+	}
+	for key, b := range want {
+		if _, ok := c.running[key]; !ok {
+			c.start(ctx, key, b)
+		}
+	}
+}
+
+// start runs the consumer of a subscription in a goroutine of its own,
+// which forgets the consumer when it returns, so that the next reconcile
+// starts it again if the subscription is still wanted. c.mu must be held.
+func (c *subscriptionConsumers) start(ctx context.Context, key string, b domain.Subscription) {
+	ctx, cancel := context.WithCancel(ctx)
+	c.running[key] = cancel
+	c.wg.Go(func() {
+		defer func() {
+			c.mu.Lock()
+			delete(c.running, key)
+			c.mu.Unlock()
+		}()
+		if err := c.run(ctx, b); err != nil && ctx.Err() == nil {
+			c.logger.Error(ctx, "subscription consumer exited: "+err.Error())
+		}
+	})
+}
+
+// stop stops every consumer and waits for them to return, for up to grace.
+// It reports whether they all did.
+func (c *subscriptionConsumers) stop(grace time.Duration) bool {
+	c.mu.Lock()
+	for _, cancel := range c.running {
+		cancel()
+	}
+	c.mu.Unlock()
+	done := make(chan struct{})
+	go func() {
+		c.wg.Wait()
+		close(done)
+	}()
+	timer := time.NewTimer(grace)
+	defer timer.Stop()
+	select {
+	case <-done:
+		return true
+	case <-timer.C:
+		return false
 	}
 }
 
@@ -106,10 +150,10 @@ func (e *Executor) runSubscriptions(ctx context.Context) {
 func (e *Executor) runOneSubscription(ctx context.Context, b domain.Subscription) error {
 	filter, err := codeq.ParseFilter(b.Filter)
 	if err != nil {
-		// We already rejected invalid filters at create time, but a stale
-		// binding (e.g. left over from an older schema) is still possible.
-		e.logger.Error(ctx, "skipping subscription with invalid filter: "+err.Error())
-		return nil
+		// Invalid filters are rejected at create time, but a stale binding
+		// (e.g. left over from an older schema) is still possible. It
+		// consumes nothing.
+		return fmt.Errorf("skipping subscription with invalid filter: %w", err)
 	}
 	concurrency := 1
 	if b.Mode == domain.SubscriptionModeUnordered {
