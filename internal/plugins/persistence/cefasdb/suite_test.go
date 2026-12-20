@@ -42,6 +42,7 @@ func runSuite(t *testing.T, open func(t *testing.T) *Store) {
 		"logs":                                        testLogs,
 		"children of an activation":                   testChildren,
 		"bindings are listed by exact namespace":      testBindings,
+		"a topic has one subscription":                testTopicClaims,
 		"schedules":                                   testSchedules,
 		"a schedule runs for one holder at a time":    testScheduleRuns,
 		"function data is separate per tenant":        testKV,
@@ -643,6 +644,53 @@ func testBindings(t *testing.T, a, b *Store) {
 		t.Fatal("a deleted worker binding is still listed")
 	}
 	wantNotFound(t, a.DeleteWorkerBinding(ctx, tenant, "pay", "w"))
+}
+
+// codeQ gives each message of a topic to one consumer, so a tenant's topic has
+// one subscription at most, also when several are created at once. A topic is
+// free again once its subscription is deleted or moves to another topic.
+func testTopicClaims(t *testing.T, a, b *Store) {
+	ctx, tenant := context.Background(), newTenant()
+	binding := func(name, topic string) api.SubscriptionBinding {
+		return api.SubscriptionBinding{Tenant: tenant, Namespace: "default", Name: name, Topic: topic, Enabled: true}
+	}
+	created := race(t, 16, a, b, func(s *Store, i int) (bool, error) {
+		err := s.PutSubscriptionBinding(ctx, binding(fmt.Sprint("sub", i), "orders"))
+		if errors.Is(err, persistence.ErrExists) && codeOf(err) == cserrors.CSIdempotencyConflict {
+			return false, nil
+		}
+		return err == nil, err
+	})
+	if created != 1 {
+		t.Fatalf("%d of 16 subscriptions to one topic were created, want 1", created)
+	}
+	var owner string
+	for _, rec := range must(a.ListSubscriptionBindings(ctx, tenant, "default")) {
+		owner = rec.Name
+	}
+	// Its own subscription may be put again; another tenant has topics of
+	// its own.
+	check(t, b.PutSubscriptionBinding(ctx, binding(owner, "orders")))
+	check(t, a.PutSubscriptionBinding(ctx, api.SubscriptionBinding{Tenant: newTenant(), Namespace: "default", Name: "sub", Topic: "orders", Enabled: true}))
+	// Moving the subscription frees its old topic.
+	check(t, a.PutSubscriptionBinding(ctx, binding(owner, "invoices")))
+	check(t, b.PutSubscriptionBinding(ctx, binding("next", "orders")))
+	if err := a.PutSubscriptionBinding(ctx, binding("late", "invoices")); !errors.Is(err, persistence.ErrExists) {
+		t.Fatalf("a second subscription to the moved topic: err = %v", err)
+	}
+	// Deleting it frees the topic.
+	check(t, b.DeleteSubscriptionBinding(ctx, tenant, "default", owner))
+	check(t, a.PutSubscriptionBinding(ctx, binding("late", "invoices")))
+
+	// A delete that stopped before it freed the topic leaves a claim without
+	// its subscription. It holds for a while, the time a create takes, and
+	// then no longer.
+	check(t, a.PutSubscriptionBinding(ctx, binding("crashed", "refunds")))
+	check(t, a.db.remove(ctx, subscriptions.row(tenant, "default", "crashed")))
+	if err := b.PutSubscriptionBinding(ctx, binding("heir", "refunds")); !errors.Is(err, persistence.ErrExists) {
+		t.Fatalf("a recent claim without its subscription: err = %v, want it to hold", err)
+	}
+	check(t, later(b, 2*topicClaimGrace).PutSubscriptionBinding(ctx, binding("heir", "refunds")))
 }
 
 func testSchedules(t *testing.T, a, b *Store) {

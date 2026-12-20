@@ -112,5 +112,8 @@ var (
 	scheduleInflight = newPartition(registryTable, "schedule-inflight")
 	workerBindings   = newPartition(registryTable, "worker-bindings")
 	subscriptions    = newPartition(registryTable, "subscriptions")
-	leases           = newPartition(registryTable, "leases")
+	// subscriptionTopics holds, for a topic of a tenant, the subscription
+	// that consumes it.
+	subscriptionTopics = newPartition(registryTable, "subscription-topics")
+	leases             = newPartition(registryTable, "leases")
 )

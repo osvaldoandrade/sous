@@ -128,6 +128,20 @@ Detail on create:
 
 See [Cadence activities](Event-Sources-Cadence-Activities) for the surrounding lifecycle.
 
+### SubscriptionCreated / SubscriptionDeleted
+
+Actions: `subscription.create`, `subscription.delete`.
+
+Resource: `subscription://{tenant}/{namespace}/{name}`.
+
+Detail on create:
+
+- `topic` — the codeQ topic of the tenant that the subscription consumes
+- `function` — the function it runs for each message
+- `mode` — `ordered` or `unordered`
+
+A create that replaces a subscription of the same name is also `subscription.create`. A subscription removed by the delete of its function is listed in the `function.delete` event instead.
+
 ### SigningKeyRotated
 
 Action: `tenant.signing_key.rotate`.

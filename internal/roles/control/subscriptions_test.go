@@ -361,10 +361,10 @@ func TestCreateSubscriptionInvalidJSON(t *testing.T) {
 }
 
 // A tenant must not read the installation's queues, and two subscriptions on
-// one topic would split its messages between them.
+// one topic would split its messages between them. The storage keeps the
+// second one out, so this runs on the real one.
 func TestCreateSubscriptionGuardsTopics(t *testing.T) {
-	store := newSubStore()
-	s := subServer(store)
+	s := &server{store: newStorage(t), broker: &testutil.FakeMessaging{}, logger: observability.NewLoggerWithWriter("test", io.Discard)}
 	create := func(tenant, name, topic string) (int, string) {
 		w := httptest.NewRecorder()
 		body := `{"name":"` + name + `","topic":"` + topic + `","function_ref":{"function":"fn1","alias":"prod"}}`
@@ -384,7 +384,7 @@ func TestCreateSubscriptionGuardsTopics(t *testing.T) {
 	}{
 		{"t_abc123", "first", http.StatusCreated},
 		{"t_abc123", "first", http.StatusCreated},
-		{"t_abc123", "second", http.StatusBadRequest},
+		{"t_abc123", "second", http.StatusConflict},
 		{"t_other1", "second", http.StatusCreated},
 	} {
 		if code, body := create(step.tenant, step.name, "orders"); code != step.want {

@@ -1000,7 +1000,10 @@ Validation:
   reserved for the platform and return `400 CS_VALIDATION_FAILED`.
 - A topic has at most one enabled subscription per tenant, because codeQ
   gives each message to one consumer. A second one returns
-  `400 CS_VALIDATION_FAILED`.
+  `409 CS_IDEMPOTENCY_CONFLICT`. The storage claims the topic for the
+  subscription in one conditional write, so of two subscriptions to one topic
+  created at the same time, one is stored. Creating a subscription again under
+  its name with another topic frees the old topic; deleting it frees its topic.
 - `function_ref.function` is non-empty.
 - `mode` is one of `ordered` (one message at a time in each invoker
   process) or `unordered` (up to `max_concurrency` messages at a time).

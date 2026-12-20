@@ -167,6 +167,9 @@ type Provider interface {
 	ListAllWorkerBindings(ctx context.Context) ([]api.WorkerBinding, error)
 	DeleteWorkerBinding(ctx context.Context, tenant, namespace, name string) error
 
+	// PutSubscriptionBinding fails with ErrExists while another
+	// subscription of the tenant consumes the topic: codeQ would split the
+	// messages between them. Of subscriptions put at once, one gets it.
 	PutSubscriptionBinding(ctx context.Context, rec api.SubscriptionBinding) error
 	GetSubscriptionBinding(ctx context.Context, tenant, namespace, name string) (api.SubscriptionBinding, error)
 	ListSubscriptionBindings(ctx context.Context, tenant, namespace string) ([]api.SubscriptionBinding, error)

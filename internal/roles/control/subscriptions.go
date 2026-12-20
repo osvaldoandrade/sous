@@ -1,7 +1,6 @@
 package control
 
 import (
-	"context"
 	"fmt"
 	"net/http"
 	"strings"
@@ -33,7 +32,7 @@ func (s *server) subscriptionRoutes(pr chi.Router) {
 }
 
 func (s *server) createSubscription(w http.ResponseWriter, r *http.Request) {
-	_, tenant, namespace, _, ok := s.authorize(w, r, "cs:subscription:create")
+	principal, tenant, namespace, _, ok := s.authorize(w, r, "cs:subscription:create")
 	if !ok {
 		return
 	}
@@ -47,14 +46,15 @@ func (s *server) createSubscription(w http.ResponseWriter, r *http.Request) {
 		cserrors.WriteHTTP(w, refusal(err), requestID(r))
 		return
 	}
-	if err := s.requireFreeTopic(r.Context(), rec); err != nil {
-		cserrors.WriteHTTP(w, err, requestID(r))
-		return
-	}
+	// The storage refuses a second subscription to a topic (409): codeQ
+	// gives each message to one consumer, so two subscriptions would split
+	// the messages and each would miss the other's share.
 	if err := s.store.PutSubscriptionBinding(r.Context(), rec); err != nil {
 		cserrors.WriteHTTP(w, err, requestID(r))
 		return
 	}
+	s.auditAfterCommit(r, principal, "subscription.create", subscriptionResource(tenant, namespace, rec.Name),
+		map[string]any{"topic": rec.Topic, "function": rec.FunctionRef.Function, "mode": rec.Mode})
 	api.WriteJSON(w, http.StatusCreated, rec)
 }
 
@@ -92,7 +92,7 @@ func (s *server) listSubscriptions(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) deleteSubscription(w http.ResponseWriter, r *http.Request) {
-	_, tenant, namespace, name, ok := s.authorize(w, r, "cs:subscription:delete")
+	principal, tenant, namespace, name, ok := s.authorize(w, r, "cs:subscription:delete")
 	if !ok {
 		return
 	}
@@ -104,25 +104,12 @@ func (s *server) deleteSubscription(w http.ResponseWriter, r *http.Request) {
 		cserrors.WriteHTTP(w, err, requestID(r))
 		return
 	}
+	s.auditAfterCommit(r, principal, "subscription.delete", subscriptionResource(tenant, namespace, name), nil)
 	api.WriteJSON(w, http.StatusOK, map[string]any{"status": "deleted"})
 }
 
-// requireFreeTopic refuses a second subscription to a topic. codeQ gives each
-// message to one consumer, so two subscriptions would split the messages
-// between them and each would silently miss the other's share.
-func (s *server) requireFreeTopic(ctx context.Context, rec api.SubscriptionBinding) error {
-	existing, err := s.store.ListAllSubscriptionBindings(ctx)
-	if err != nil {
-		return err
-	}
-	for _, other := range existing {
-		if other.Enabled && other.Tenant == rec.Tenant && other.Topic == rec.Topic &&
-			(other.Namespace != rec.Namespace || other.Name != rec.Name) {
-			return cserrors.New(cserrors.CSValidationFailed,
-				fmt.Sprintf("topic %s is already consumed by subscription %s/%s", rec.Topic, other.Namespace, other.Name))
-		}
-	}
-	return nil
+func subscriptionResource(tenant, namespace, name string) string {
+	return fmt.Sprintf("subscription://%s/%s/%s", tenant, namespace, name)
 }
 
 // buildSubscription validates the request and produces the persisted record.

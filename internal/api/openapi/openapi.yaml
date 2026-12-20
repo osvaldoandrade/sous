@@ -875,8 +875,9 @@ paths:
       description: >-
         Requires the action cs:subscription:create. codeQ gives each message to
         one consumer, so a topic of the tenant that another enabled subscription
-        consumes is refused with 400 CS_VALIDATION_FAILED. A subscription with
-        the same name is replaced.
+        consumes is refused with 409 CS_IDEMPOTENCY_CONFLICT; of subscriptions
+        to one topic created at once, one is stored. A subscription with the
+        same name is replaced, and the topic it consumed before is freed.
       security:
         - bearerAuth: []
       requestBody:
@@ -896,6 +897,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
         '500':
           $ref: '#/components/responses/InternalError'
         '503':
@@ -1677,7 +1680,10 @@ components:
         application/json:
           schema: {$ref: '#/components/schemas/ErrorEnvelope'}
     Conflict:
-      description: CS_IDEMPOTENCY_CONFLICT.
+      description: >-
+        CS_IDEMPOTENCY_CONFLICT: the request conflicts with a record that
+        exists, such as a function of another runtime, a function whose delete
+        has not finished, or a topic that another subscription consumes.
       content:
         application/json:
           schema: {$ref: '#/components/schemas/ErrorEnvelope'}

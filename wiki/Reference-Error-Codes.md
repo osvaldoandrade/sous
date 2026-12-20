@@ -56,7 +56,7 @@ These codes mean the path or reference is well-formed but the backing record is 
 
 | Code | HTTP | Description | Recovery |
 |------|------|-------------|----------|
-| `CS_IDEMPOTENCY_CONFLICT` | 409 | A retried mutation found a record with a different identity (for example, a re-create with a different runtime). | Send the original payload or pick a new resource name. |
+| `CS_IDEMPOTENCY_CONFLICT` | 409 | The request conflicts with a record that exists: a retried mutation found a record with a different identity (for example, a re-create with a different runtime), a function's delete has not finished, or another subscription consumes the topic. | Send the original payload, pick a new resource name, finish the delete by deleting again, or delete the other subscription. |
 
 ## Rate and Concurrency Limits (HTTP 429)
 
