@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math/bits"
 	"math/rand/v2"
+	"net/http"
 	"reflect"
 	"strings"
 	"sync"
@@ -508,12 +509,12 @@ func testRecordActivation(t *testing.T, a, b *Store) {
 	// Control characters take six bytes each in JSON: the worst case for a
 	// result next to a full log.
 	rec := finished(tenant, "a1")
-	rec.Result = &domain.FunctionResponse{StatusCode: 201, Body: strings.Repeat("\x01", a.limits.MaxResultBytes)}
+	rec.Result = &domain.FunctionResponse{StatusCode: http.StatusCreated, Body: strings.Repeat("\x01", a.limits.MaxResultBytes)}
 	lines := []string{"first", "", "\x00\xff not text é", strings.Repeat("x", a.limits.MaxLogBytes-32)}
 	check(t, a.RecordActivation(ctx, rec, lines, time.Hour))
 
 	got := must(b.GetActivation(ctx, tenant, "a1"))
-	if got.Status != "success" || got.DurationMS != 7 || got.Function != "pay" || got.ResultTruncated || got.Result == nil || got.Result.StatusCode != 201 || got.Result.Body != rec.Result.Body {
+	if got.Status != "success" || got.DurationMS != 7 || got.Function != "pay" || got.ResultTruncated || got.Result == nil || got.Result.StatusCode != http.StatusCreated || got.Result.Body != rec.Result.Body {
 		t.Fatalf("record = %s of %s after %d ms, truncated = %v", got.Status, got.Function, got.DurationMS, got.ResultTruncated)
 	}
 	if terminal, seen, err := b.IsActivationTerminal(ctx, tenant, "a1"); err != nil || !terminal || seen.Status != "success" {
