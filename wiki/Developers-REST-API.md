@@ -17,7 +17,7 @@ Every URL is versioned at `/v1` and namespaced by tenant. The path layout is
 the same on both surfaces: `/v1/tenants/{tenant}/...` for control-plane
 resources and `/v1/web/{tenant}/{namespace}/{function}/{ref}` for synchronous
 invokes. Resource names follow the regular expressions documented in
-[Architecture](Operators-Architecture) and validated by `internal/api`:
+[Architecture](Operators-Architecture) and validated by `internal/domain`:
 
 | Token            | Pattern                                |
 |------------------|----------------------------------------|
@@ -99,7 +99,20 @@ canonical JSON-Schema definitions.
 The control plane and the gateway also serve the OpenAPI document of this
 API, at `GET /v1/openapi.json` and, in YAML, at `GET /v1/openapi.yaml`.
 Neither needs a token. The document's source is
-`internal/api/openapi/openapi.yaml`.
+`api/openapi/openapi.yaml`.
+
+The same contract is written in Go in package `api`
+(`github.com/osvaldoandrade/sous/api`), which depends on the standard library
+alone: a type for the body of every request and every answer, `api.ErrorCode`
+with the codes of [Error Codes](Reference-Error-Codes), the error envelope,
+and `api.List`, the envelope of a page of a listing. The SDKs and the CLI are
+built on it. Each schema of the document is the type of the package with its
+name, but for a few variants of one type, and the handlers answer with those
+types; tests fail when the
+document and the types, the routers, the statuses the handlers answer or the
+query parameters they read disagree. The package and the document are
+version v1: within it they change additively only, so a client built on v1
+keeps working.
 
 ---
 
@@ -1241,8 +1254,8 @@ durability story.
 Two endpoints serve a client that logs in, such as `cs auth login` (see
 [CLI](Developers-CLI)): the first says where to get a token, the second
 says how the installation reads one. Neither is scoped to a tenant. The
-handlers live in `internal/roles/control/auth.go`; the wire types are defined in
-`internal/api/auth.go`.
+handlers live in `internal/roles/control/auth.go`; the wire types are
+`api.LoginInfo` and `api.Whoami`, in `api/auth.go`.
 
 #### 1.15.1 Identity provider
 

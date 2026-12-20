@@ -17,7 +17,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/osvaldoandrade/sous/internal/api"
+	"github.com/osvaldoandrade/sous/api"
 )
 
 const testAPIKey = "tk_live_key"

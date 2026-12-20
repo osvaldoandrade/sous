@@ -4,15 +4,13 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"reflect"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
 	"gopkg.in/yaml.v3"
 
-	"github.com/osvaldoandrade/sous/api"
-	"github.com/osvaldoandrade/sous/internal/api/openapi/openapitest"
 	"github.com/osvaldoandrade/sous/internal/authz"
+	"github.com/osvaldoandrade/sous/internal/openapitest"
 	"github.com/osvaldoandrade/sous/internal/testutil"
 )
 
@@ -30,13 +28,6 @@ func openAPIRouter(t *testing.T) chi.Router {
 
 func TestTheOpenAPIDocumentDescribesEveryControlRoute(t *testing.T) {
 	openapitest.CheckRoutes(t, openAPIRouter(t), openapitest.ControlServer)
-}
-
-// The types the control plane kept to itself are now types of package api.
-func TestTheOpenAPISchemasMirrorTheControlTypes(t *testing.T) {
-	openapitest.CheckSchema(t, "RotatedSigningKey", reflect.TypeFor[api.RotatedSigningKey]())
-	openapitest.CheckSchema(t, "ActivationTreeNode", reflect.TypeFor[api.ActivationTreeNode]())
-	openapitest.CheckSchema(t, "AppliedEgressPolicy", reflect.TypeFor[api.AppliedEgressPolicy]())
 }
 
 func TestTheControlPlaneServesTheOpenAPIDocumentWithoutAToken(t *testing.T) {

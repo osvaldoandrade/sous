@@ -149,7 +149,6 @@ Tests live next to the package they test — for example, `internal/roles/contro
 
 Other packages under `internal/` follow the same one-concern rule.
 `internal/domain` holds the records of the domain (functions, versions, aliases, activations, schedules, bindings), the manifest and its validation, with no dependency outside the standard library and `internal/errors`.
-`internal/api` holds the bodies of the API requests.
 `internal/httpx` holds the error envelope, the HTTP status of each error code and the JSON helpers of the handlers.
 `internal/bundle` handles tar extraction and the frozen import map.
 `internal/idempotency` carries the dedup machinery.
@@ -162,6 +161,17 @@ Other packages under `internal/` follow the same one-concern rule.
 `internal/scheduler` carries the cron parser that validates schedule expressions, and `queue.go`, which turns a schedule record into the rule by which codeQ produces its ticks; it depends on the domain alone, and the control plane turns the rule into a schedule of the broker. There is no scheduler loop in Sous.
 `internal/tikti` gets the access tokens with which Sous calls CefasDB and codeQ.
 `internal/testutil` collects shared test helpers.
+
+## `api/` — the public wire contract
+
+`api/` is the v1 contract of the HTTP API, a public package that the SDKs and the CLI import.
+It depends on the standard library alone, which `internal/archtest` enforces.
+It holds a type for the body of every request and answer of the control plane and the gateway, `api.ErrorCode` with the error codes, the error envelope and `api.List`.
+The records of the domain stay internal: the handlers map them to these types in the `wire*.go` files of `internal/roles/control`.
+Within v1 the package changes additively only.
+
+`api/openapi` holds `openapi.yaml`, the OpenAPI document of the same contract, its JSON form, and the handler that serves both.
+Its tests, with `internal/openapitest`, check every schema against its Go type, every answer of every operation against the type and the statuses its handler answers, every `operationId`, and, in the roles, the routes and the query parameters the handlers read.
 
 ## `spec/` — wire-format JSON Schemas
 

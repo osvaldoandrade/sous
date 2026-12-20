@@ -86,9 +86,13 @@ both ways.
   request. `wiki/` is the source of the
   [GitHub wiki](https://github.com/osvaldoandrade/sous/wiki), which
   maintainers publish with `wiki/publish.sh`.
-- **The HTTP API** is described in `internal/api/openapi/openapi.yaml`. A
-  route added to the control plane or the gateway needs its operation
-  there, or a test fails.
+- **The HTTP API** is described in `api/openapi/openapi.yaml`, and its
+  bodies are the types of package `api`, the v1 contract, which changes
+  additively only. A route added to the control plane or the gateway needs
+  its operation there, with its statuses and query parameters, and its
+  answers need their types in `api`, or a test fails. After a change to the
+  YAML, write its JSON form with
+  `go test ./api/openapi -run TestTheJSONIsTheYAML -update`.
 
 ## 4. Open the pull request
 

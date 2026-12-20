@@ -17,7 +17,7 @@ import (
 
 	"golang.org/x/term"
 
-	"github.com/osvaldoandrade/sous/internal/api"
+	"github.com/osvaldoandrade/sous/api"
 	"github.com/osvaldoandrade/sous/internal/tikti"
 )
 

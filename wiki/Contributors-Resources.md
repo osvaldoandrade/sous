@@ -34,7 +34,7 @@ Each step exists to keep the review surface small and the history bisectable.
 
 ### 1. Open an issue first
 
-Any change that touches the public CLI, the JSON Schemas under `spec/`, the manifest contract, the runtime registry, the audit event shape, or the wire types under `internal/api` should start with a written-down problem statement.
+Any change that touches the public CLI, the JSON Schema of the manifest under `spec/`, the manifest contract, the runtime registry, the audit event shape, or the wire types of package `api` and the OpenAPI document should start with a written-down problem statement.
 
 Drive-by typo fixes and docs corrections do not need an issue.
 If you are unsure, file one.

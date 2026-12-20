@@ -9,8 +9,8 @@ import (
 	"github.com/go-chi/chi/v5"
 	"gopkg.in/yaml.v3"
 
-	"github.com/osvaldoandrade/sous/internal/api/openapi/openapitest"
 	"github.com/osvaldoandrade/sous/internal/config"
+	"github.com/osvaldoandrade/sous/internal/openapitest"
 	"github.com/osvaldoandrade/sous/internal/testutil"
 )
 

@@ -10,10 +10,13 @@ info:
     activations and the audit history. The HTTP gateway runs functions for web
     clients.
 
-    This file documents the API. Its source is internal/api/openapi/openapi.yaml.
-    Tests in internal/api/openapi and in the control and gateway roles fail when
-    the document and the routers, or the document and the Go types, disagree.
-    Both roles serve it at GET /v1/openapi.json and GET /v1/openapi.yaml.
+    This file documents the API, version v1. Its source is
+    api/openapi/openapi.yaml, and package api holds the same contract in Go:
+    each schema here is a type there. Tests in api/openapi and in the control
+    and gateway roles fail when the document disagrees with the routers, with
+    the statuses and query parameters of the handlers, or with the Go types.
+    Within v1 the API changes additively only. Both roles serve the document
+    at GET /v1/openapi.json and GET /v1/openapi.yaml.
 
     Every error has the body ErrorEnvelope, and its HTTP status follows from
     its code (see ErrorCode). A record that does not exist is reported as 404
@@ -127,7 +130,7 @@ paths:
       summary: Get this document as YAML
       responses:
         '200':
-          description: The document, as written in internal/api/openapi/openapi.yaml.
+          description: The document, as written in api/openapi/openapi.yaml.
           content:
             application/yaml:
               schema: {type: string}
@@ -205,12 +208,12 @@ paths:
           description: The function already existed as asked.
           content:
             application/json:
-              schema: {$ref: '#/components/schemas/FunctionRecord'}
+              schema: {$ref: '#/components/schemas/Function'}
         '201':
           description: The function was created.
           content:
             application/json:
-              schema: {$ref: '#/components/schemas/FunctionRecord'}
+              schema: {$ref: '#/components/schemas/Function'}
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -475,7 +478,7 @@ paths:
             answer, which can differ slightly from the time stored.
           content:
             application/json:
-              schema: {$ref: '#/components/schemas/AliasRecord'}
+              schema: {$ref: '#/components/schemas/Alias'}
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -600,7 +603,7 @@ paths:
               schema: {type: string, const: result}
           content:
             application/json:
-              schema: {$ref: '#/components/schemas/ActivationRecord'}
+              schema: {$ref: '#/components/schemas/Activation'}
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -666,14 +669,14 @@ paths:
               schema:
                 type: string
                 description: >-
-                  Each log line on a line of its own, then the trailer
-                  {"next_cursor": "<offset>", "truncated": <bool>, "eof": true}.
+                  Each log line on a line of its own, then a LogTrailer
+                  {"eof": true, "next_cursor": "<offset>", "truncated": <bool>}.
             text/event-stream:
               schema:
                 type: string
                 description: >-
                   An event "log" for each line, then an event "eof" whose data
-                  is {"next_cursor": "<offset>", "truncated": <bool>}.
+                  is a LogTrailer {"next_cursor": "<offset>", "truncated": <bool>}.
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -748,7 +751,7 @@ paths:
           description: The schedule.
           content:
             application/json:
-              schema: {$ref: '#/components/schemas/ScheduleRecord'}
+              schema: {$ref: '#/components/schemas/Schedule'}
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -893,7 +896,7 @@ paths:
           description: The subscription.
           content:
             application/json:
-              schema: {$ref: '#/components/schemas/SubscriptionBinding'}
+              schema: {$ref: '#/components/schemas/Subscription'}
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -948,7 +951,7 @@ paths:
           description: The subscription.
           content:
             application/json:
-              schema: {$ref: '#/components/schemas/SubscriptionBinding'}
+              schema: {$ref: '#/components/schemas/Subscription'}
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -1167,7 +1170,7 @@ paths:
           description: The active key.
           content:
             application/json:
-              schema: {$ref: '#/components/schemas/TenantSigningKey'}
+              schema: {$ref: '#/components/schemas/SigningKey'}
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -1753,7 +1756,7 @@ components:
   schemas:
     ErrorEnvelope:
       type: object
-      description: The body of every error. internal/errors.HTTPErrorEnvelope.
+      description: The body of every error. api.ErrorEnvelope.
       required: [error]
       properties:
         error: {$ref: '#/components/schemas/ErrorBody'}
@@ -1853,7 +1856,7 @@ components:
                   items: {$ref: '#/components/schemas/DeterminismViolation'}
     DeterminismViolation:
       type: object
-      description: A call site that breaks the replay of a workflow. internal/cadence/determinism.Violation.
+      description: A call site that breaks the replay of a workflow. api.DeterminismViolation.
       required: [file, line, column, pattern, message]
       properties:
         file: {type: string}
@@ -1882,7 +1885,7 @@ components:
 
     LoginInfo:
       type: object
-      description: Where a client gets a token that the installation accepts. internal/api.LoginInfo.
+      description: Where a client gets a token that the installation accepts. api.LoginInfo.
       required: [provider, issuer, token_url, audience]
       properties:
         provider:
@@ -1899,7 +1902,7 @@ components:
           description: The client in the provider that the tokens must be for.
     Whoami:
       type: object
-      description: How the installation reads the caller's token. internal/api.Whoami.
+      description: How the installation reads the caller's token. api.Whoami.
       required: [sub, tenant, roles, expires_at]
       properties:
         sub: {type: string}
@@ -1930,9 +1933,9 @@ components:
         handler:
           type: string
           description: The handler, default when empty.
-    FunctionRecord:
+    Function:
       type: object
-      description: internal/api.FunctionRecord.
+      description: api.Function.
       required: [tenant, namespace, name, runtime, entry, handler, created_at_ms, deleted_at_ms]
       properties:
         tenant: {type: string}
@@ -1950,14 +1953,14 @@ components:
       type: object
       required: [function, aliases, latest_version]
       properties:
-        function: {$ref: '#/components/schemas/FunctionRecord'}
+        function: {$ref: '#/components/schemas/Function'}
         aliases:
           type: array
-          items: {$ref: '#/components/schemas/AliasRecord'}
+          items: {$ref: '#/components/schemas/Alias'}
         latest_version:
           description: The newest version, or null when none was published.
           oneOf:
-            - $ref: '#/components/schemas/VersionRecord'
+            - $ref: '#/components/schemas/Version'
             - type: 'null'
 
     UploadDraftRequest:
@@ -2044,9 +2047,9 @@ components:
         invoke_cadence_roles:
           type: [array, 'null']
           items: {type: string}
-    VersionRecord:
+    Version:
       type: object
-      description: internal/api.VersionRecord.
+      description: api.Version.
       required: [version, sha256, config, published_at_ms]
       properties:
         version: {type: integer, format: int64}
@@ -2056,7 +2059,7 @@ components:
         signature: {$ref: '#/components/schemas/BundleSignature'}
     BundleSignature:
       type: object
-      description: The signature a version was published with. internal/api.BundleSignature.
+      description: The signature a version was published with. api.BundleSignature.
       required: [kid, algorithm, sig]
       properties:
         kid: {type: string}
@@ -2079,9 +2082,9 @@ components:
       required: [version]
       properties:
         version: {type: integer, format: int64, minimum: 1}
-    AliasRecord:
+    Alias:
       type: object
-      description: internal/api.AliasRecord.
+      description: api.Alias.
       required: [alias, version, updated_at_ms]
       properties:
         alias: {type: string}
@@ -2093,7 +2096,7 @@ components:
       properties:
         aliases:
           type: array
-          items: {$ref: '#/components/schemas/AliasRecord'}
+          items: {$ref: '#/components/schemas/Alias'}
 
     InvokeAPIRequest:
       type: object
@@ -2140,7 +2143,7 @@ components:
         status: {type: string, const: queued}
     FunctionResponse:
       type: object
-      description: The response a function returns. internal/api.FunctionResponse.
+      description: The response a function returns. api.FunctionResponse.
       required: [statusCode]
       properties:
         statusCode: {type: integer}
@@ -2153,15 +2156,15 @@ components:
           description: True when body is base64.
     InvocationError:
       type: object
-      description: Why a function failed. internal/api.InvocationError.
+      description: Why a function failed. api.InvocationError.
       properties:
         type: {type: string}
         message: {type: string}
         stack: {type: string}
 
-    ActivationRecord:
+    Activation:
       type: object
-      description: A function run. internal/api.ActivationRecord.
+      description: A function run. api.Activation.
       required: [activation_id, tenant, namespace, function, ref, trigger, status, start_ms, result_truncated]
       properties:
         activation_id: {type: string}
@@ -2192,7 +2195,7 @@ components:
           description: Why the activation was kept or reduced, when a sampling policy applied.
     FunctionRef:
       type: object
-      description: internal/api.FunctionRef.
+      description: api.FunctionRef.
       required: [function]
       properties:
         function: {type: string}
@@ -2200,7 +2203,7 @@ components:
         version: {type: integer, format: int64}
     Trigger:
       type: object
-      description: What started an activation. internal/api.Trigger.
+      description: What started an activation. api.Trigger.
       required: [type, source]
       properties:
         type:
@@ -2212,7 +2215,7 @@ components:
         sampling: {$ref: '#/components/schemas/SamplingPolicy'}
     SamplingPolicy:
       type: object
-      description: internal/api.SamplingPolicy.
+      description: api.SamplingPolicy.
       properties:
         mode:
           type: string
@@ -2235,6 +2238,22 @@ components:
         next_cursor:
           type: string
           description: The offset after the page, or empty when the page holds fewer lines than limit.
+        truncated:
+          type: boolean
+          description: The log reached its size limit and was cut.
+    LogTrailer:
+      type: object
+      description: >-
+        The end of a page of the log streamed as NDJSON, as its last line, or
+        as Server-Sent Events, as the data of the event eof. api.LogTrailer.
+      required: [next_cursor, truncated]
+      properties:
+        eof:
+          type: boolean
+          description: true at the end of an NDJSON stream. Absent from the eof event of Server-Sent Events.
+        next_cursor:
+          type: string
+          description: The offset after the page.
         truncated:
           type: boolean
           description: The log reached its size limit and was cut.
@@ -2273,7 +2292,7 @@ components:
 
     ScheduleRef:
       type: object
-      description: The function a trigger runs. internal/api.ScheduleRef.
+      description: The function a trigger runs. api.FunctionRef.
       additionalProperties: false
       required: [function]
       properties:
@@ -2321,9 +2340,9 @@ components:
           format: int64
           minimum: 0
           maximum: 3600000
-    ScheduleRecord:
+    Schedule:
       type: object
-      description: internal/api.ScheduleRecord.
+      description: api.Schedule.
       required: [tenant, namespace, name, every_seconds, overlap_policy, ref, enabled, created_at_ms]
       properties:
         tenant: {type: string}
@@ -2343,7 +2362,7 @@ components:
 
     WorkerBindingRef:
       type: object
-      description: The function a Cadence activity type runs. internal/api.WorkerBindingRef.
+      description: The function a Cadence activity type runs. api.FunctionRef.
       additionalProperties: false
       required: [function]
       properties:
@@ -2400,7 +2419,7 @@ components:
           description: Accepted, but not stored in the binding.
     WorkerBinding:
       type: object
-      description: internal/api.WorkerBinding.
+      description: api.WorkerBinding.
       required: [tenant, namespace, name, domain, tasklist, worker_id, activity_map, pollers, limits, enabled]
       properties:
         tenant: {type: string}
@@ -2460,9 +2479,9 @@ components:
         max_concurrency:
           type: integer
           description: For unordered mode. 0 takes the configured default; more than 64 is cut to 64.
-    SubscriptionBinding:
+    Subscription:
       type: object
-      description: internal/api.SubscriptionBinding.
+      description: api.Subscription.
       required: [tenant, namespace, name, topic, function_ref, mode, created_at_ms, enabled]
       properties:
         tenant: {type: string}
@@ -2482,13 +2501,13 @@ components:
       properties:
         subscriptions:
           type: array
-          items: {$ref: '#/components/schemas/SubscriptionBinding'}
+          items: {$ref: '#/components/schemas/Subscription'}
 
     EgressPolicy:
       type: object
       description: >-
         The outbound network policy of a tenant. The block of private addresses
-        applies whatever it says. internal/api.EgressPolicy.
+        applies whatever it says. api.EgressPolicy.
       additionalProperties: false
       properties:
         allowed_hosts:
@@ -2517,7 +2536,7 @@ components:
         The egress policy that applies to the functions of a tenant: the
         tenant's own, or, when it has none, the empty policy with default_deny
         false, which limits nothing beyond the functions' manifests and the
-        block of private addresses. internal/roles/control.appliedEgressPolicy.
+        block of private addresses. api.AppliedEgressPolicy.
       additionalProperties: false
       required: [default_deny]
       properties:
@@ -2548,7 +2567,7 @@ components:
 
     AuditEvent:
       type: object
-      description: A change made through the control plane. internal/audit.Event.
+      description: A change made through the control plane. api.AuditEvent.
       required: [schema_version, ts, tenant, action, resource, outcome]
       properties:
         schema_version: {type: string, examples: ['1']}
@@ -2577,9 +2596,9 @@ components:
           type: array
           items: {$ref: '#/components/schemas/AuditEvent'}
 
-    TenantSigningKey:
+    SigningKey:
       type: object
-      description: The public half of a tenant's signing key. internal/api.TenantSigningKey.
+      description: The public half of a tenant's signing key. api.SigningKey.
       required: [kid, algorithm, public_key, created_at_ms]
       properties:
         kid: {type: string}

@@ -230,7 +230,7 @@ Exit codes: `0` on success, also when there was no session; `1` when the file ca
 
 ## cs fn
 
-The `fn` group is the function lifecycle workhorse. It scaffolds new functions, runs them offline, uploads drafts, publishes immutable versions, pins aliases, invokes against the control plane, and tails activation logs. The wire format for every remote subcommand matches the request shapes defined in [`internal/api/requests.go`](https://github.com/osvaldoandrade/sous/blob/main/internal/api/requests.go).
+The `fn` group is the function lifecycle workhorse. It scaffolds new functions, runs them offline, uploads drafts, publishes immutable versions, pins aliases, invokes against the control plane, and tails activation logs. The wire format for every remote subcommand matches the request types of package [`api`](https://github.com/osvaldoandrade/sous/blob/main/api/doc.go), the v1 contract of the HTTP API.
 
 ### cs fn init
 

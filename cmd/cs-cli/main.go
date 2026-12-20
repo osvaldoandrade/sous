@@ -21,7 +21,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/osvaldoandrade/sous/internal/api"
+	"github.com/osvaldoandrade/sous/api"
 	"github.com/osvaldoandrade/sous/internal/bundle"
 	"github.com/osvaldoandrade/sous/internal/cli/templates"
 	"github.com/osvaldoandrade/sous/internal/domain"
@@ -337,8 +337,8 @@ func fnPublish(args []string) error {
 	body := api.PublishVersionRequest{
 		DraftID: draftID,
 		Alias:   alias,
-		Config: domain.VersionConfig{
-			Authz: domain.VersionAuthz{
+		Config: api.VersionConfig{
+			Authz: api.VersionAuthz{
 				InvokeHTTPRoles:     splitCSV(invokeHTTPRoles),
 				InvokeScheduleRoles: splitCSV(invokeScheduleRoles),
 				InvokeCadenceRoles:  splitCSV(invokeCadenceRoles),
@@ -555,7 +555,7 @@ func scheduleCreate(args []string) error {
 	if err != nil {
 		return err
 	}
-	body := api.CreateScheduleRequest{Name: name, EverySeconds: every, OverlapPolicy: "skip", Ref: domain.Ref{Function: refParts[0]}}
+	body := api.CreateScheduleRequest{Name: name, EverySeconds: every, OverlapPolicy: "skip", Ref: api.FunctionRef{Function: refParts[0]}}
 	if v, err := strconv.ParseInt(refParts[1], 10, 64); err == nil {
 		body.Ref.Version = v
 	} else {
@@ -634,7 +634,7 @@ func cadenceWorkerCreate(args []string) error {
 	if len(refParts) != 2 {
 		return usageError("activity ref must be function@alias|version")
 	}
-	ref := domain.Ref{Function: refParts[0]}
+	ref := api.FunctionRef{Function: refParts[0]}
 	if v, err := strconv.ParseInt(refParts[1], 10, 64); err == nil {
 		ref.Version = v
 	} else {
@@ -645,7 +645,7 @@ func cadenceWorkerCreate(args []string) error {
 		Domain:      cadenceDomain,
 		Tasklist:    tasklist,
 		WorkerID:    workerID,
-		ActivityMap: map[string]domain.Ref{activityParts[0]: ref},
+		ActivityMap: map[string]api.FunctionRef{activityParts[0]: ref},
 	}
 	body.Pollers.Activity = 8
 	body.Limits.MaxInflightTasks = 256

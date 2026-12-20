@@ -17,14 +17,21 @@ import (
 // into the nested types.
 func CheckSchema(t testing.TB, name string, typ reflect.Type) {
 	t.Helper()
-	doc := Load(t)
 	ref := "#/components/schemas/" + name
-	if _, ok := doc.Resolve(ref); !ok {
+	if _, ok := Load(t).Resolve(ref); !ok {
 		t.Errorf("%s does not exist", ref)
 		return
 	}
-	c := &schemaChecker{doc: doc, seen: map[string]bool{}}
-	c.check("", map[string]any{"$ref": ref}, typ)
+	CheckNode(t, "", map[string]any{"$ref": ref}, typ)
+}
+
+// CheckNode is CheckSchema for a schema of the document that may not be a
+// component, such as the schema of a response; where names it in the
+// reports.
+func CheckNode(t testing.TB, where string, schema any, typ reflect.Type) {
+	t.Helper()
+	c := &schemaChecker{doc: Load(t), seen: map[string]bool{}}
+	c.check(where, schema, typ)
 	for _, p := range c.problems {
 		t.Error(p)
 	}
@@ -63,6 +70,10 @@ func (c *schemaChecker) check(where string, raw any, typ reflect.Type) {
 		c.check(ref, target, typ)
 		return
 	}
+	if parts, ok := schema["allOf"].([]any); ok {
+		c.check(where, c.merge(where, parts), typ)
+		return
+	}
 	// A value that may be null is written as oneOf a schema and null.
 	for _, keyword := range []string{"oneOf", "anyOf"} {
 		if branches, ok := schema[keyword].([]any); ok {
@@ -98,6 +109,34 @@ func (c *schemaChecker) check(where string, raw any, typ reflect.Type) {
 	default:
 		// A scalar has no parts to check.
 	}
+}
+
+// merge returns the schema that allOf parts describe together: the union
+// of their properties and of their required lists. A property two parts
+// describe keeps the description of the first that gives it a type.
+func (c *schemaChecker) merge(where string, parts []any) map[string]any {
+	properties := map[string]any{}
+	var required []any
+	for _, raw := range parts {
+		part, _ := raw.(map[string]any)
+		if ref, ok := part["$ref"].(string); ok {
+			target, ok := c.doc.Resolve(ref)
+			if !ok {
+				c.problemf("%s: %s does not resolve", where, ref)
+				continue
+			}
+			part, _ = target.(map[string]any)
+		}
+		props, _ := part["properties"].(map[string]any)
+		for name, p := range props {
+			if previous, ok := properties[name].(map[string]any); !ok || previous["type"] == nil && previous["$ref"] == nil {
+				properties[name] = p
+			}
+		}
+		req, _ := part["required"].([]any)
+		required = append(required, req...)
+	}
+	return map[string]any{"type": "object", "properties": properties, "required": required}
 }
 
 func (c *schemaChecker) checkStruct(where string, schema map[string]any, typ reflect.Type) {

@@ -1,13 +1,12 @@
 package openapi_test
 
 import (
+	"bytes"
 	"encoding/json"
-	"go/ast"
-	"go/parser"
-	"go/token"
+	"flag"
 	"net/http"
 	"net/http/httptest"
-	"reflect"
+	"os"
 	"regexp"
 	"slices"
 	"sort"
@@ -17,58 +16,27 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/osvaldoandrade/sous/internal/api"
-	"github.com/osvaldoandrade/sous/internal/api/openapi"
-	"github.com/osvaldoandrade/sous/internal/api/openapi/openapitest"
-	"github.com/osvaldoandrade/sous/internal/audit"
-	"github.com/osvaldoandrade/sous/internal/cadence/determinism"
-	"github.com/osvaldoandrade/sous/internal/domain"
-	"github.com/osvaldoandrade/sous/internal/httpx"
+	"github.com/osvaldoandrade/sous/api/openapi"
+	"github.com/osvaldoandrade/sous/internal/openapitest"
 )
 
-// mirrors maps each schema that describes a Go type to that type. Schemas
-// built from the keys of a map[string]any in a handler are not listed; the
-// types the roles keep to themselves are checked in their own tests.
-var mirrors = map[string]reflect.Type{
-	"ErrorEnvelope":              reflect.TypeFor[httpx.ErrorEnvelope](),
-	"DeterminismViolation":       reflect.TypeFor[determinism.Violation](),
-	"LoginInfo":                  reflect.TypeFor[api.LoginInfo](),
-	"Whoami":                     reflect.TypeFor[api.Whoami](),
-	"CreateFunctionRequest":      reflect.TypeFor[api.CreateFunctionRequest](),
-	"FunctionRecord":             reflect.TypeFor[domain.Function](),
-	"UploadDraftRequest":         reflect.TypeFor[api.UploadDraftRequest](),
-	"PublishVersionRequest":      reflect.TypeFor[api.PublishVersionRequest](),
-	"VersionConfig":              reflect.TypeFor[domain.VersionConfig](),
-	"VersionAuthz":               reflect.TypeFor[domain.VersionAuthz](),
-	"VersionRecord":              reflect.TypeFor[domain.Version](),
-	"BundleSignature":            reflect.TypeFor[domain.BundleSignature](),
-	"SetAliasRequest":            reflect.TypeFor[api.SetAliasRequest](),
-	"AliasRecord":                reflect.TypeFor[domain.Alias](),
-	"InvokeAPIRequest":           reflect.TypeFor[api.InvokeAPIRequest](),
-	"FunctionResponse":           reflect.TypeFor[domain.FunctionResponse](),
-	"InvocationError":            reflect.TypeFor[domain.InvocationError](),
-	"ActivationRecord":           reflect.TypeFor[domain.Activation](),
-	"FunctionRef":                reflect.TypeFor[domain.Ref](),
-	"Trigger":                    reflect.TypeFor[domain.Trigger](),
-	"SamplingPolicy":             reflect.TypeFor[domain.SamplingPolicy](),
-	"ScheduleRef":                reflect.TypeFor[domain.Ref](),
-	"CreateScheduleRequest":      reflect.TypeFor[api.CreateScheduleRequest](),
-	"ScheduleRecord":             reflect.TypeFor[domain.Schedule](),
-	"WorkerBindingRef":           reflect.TypeFor[domain.Ref](),
-	"CreateWorkerBindingRequest": reflect.TypeFor[api.CreateWorkerBindingRequest](),
-	"WorkerBinding":              reflect.TypeFor[domain.WorkerBinding](),
-	"CreateSubscriptionRequest":  reflect.TypeFor[api.CreateSubscriptionRequest](),
-	"SubscriptionBinding":        reflect.TypeFor[domain.Subscription](),
-	"EgressPolicy":               reflect.TypeFor[domain.EgressPolicy](),
-	"TenantSigningKey":           reflect.TypeFor[domain.SigningKey](),
-	"AuditEvent":                 reflect.TypeFor[audit.Event](),
-}
+var update = flag.Bool("update", false, "write openapi.json from openapi.yaml")
 
-func TestSchemasMirrorTheGoTypes(t *testing.T) {
-	for _, name := range sortedNames(mirrors) {
-		t.Run(name, func(t *testing.T) {
-			openapitest.CheckSchema(t, name, mirrors[name])
-		})
+// openapi.json is openapi.yaml in JSON, which the handler serves without
+// a YAML parser of its own.
+func TestTheJSONIsTheYAML(t *testing.T) {
+	want, err := openapitest.YAMLToJSON(openapi.YAML())
+	if err != nil {
+		t.Fatalf("the YAML does not convert to JSON: %v", err)
+	}
+	if *update {
+		if err := os.WriteFile("openapi.json", want, 0o644); err != nil { //nolint:gosec // G306: a file of the repository, read by everyone
+			t.Fatal(err)
+		}
+		return
+	}
+	if !bytes.Equal(openapi.JSON(), want) {
+		t.Fatal("openapi.json is not openapi.yaml in JSON: run go test ./api/openapi -run TestTheJSONIsTheYAML -update")
 	}
 }
 
@@ -90,7 +58,7 @@ func TestTheDocumentIsOpenAPI31ForV1(t *testing.T) {
 	if info["version"] != "v1" {
 		t.Errorf("info.version is %v, want v1", info["version"])
 	}
-	if description, _ := info["description"].(string); !strings.Contains(description, "internal/api/openapi/openapi.yaml") {
+	if description, _ := info["description"].(string); !strings.Contains(description, "api/openapi/openapi.yaml") {
 		t.Error("info.description does not name the source of the document")
 	}
 	var urls []string
@@ -190,7 +158,7 @@ func checkErrorResponses(t *testing.T, doc openapitest.Document, o openapitest.O
 		if code == "default" || code < "400" {
 			continue
 		}
-		response := resolve(doc, raw)
+		response := doc.Object(raw)
 		content, _ := response["content"].(map[string]any)
 		media, _ := content["application/json"].(map[string]any)
 		schema, _ := media["schema"].(map[string]any)
@@ -214,7 +182,7 @@ func checkPathParameters(t *testing.T, doc openapitest.Document, o openapitest.O
 	for _, holder := range []map[string]any{o.Item, o.Op} {
 		params, _ := holder["parameters"].([]any)
 		for _, raw := range params {
-			p := resolve(doc, raw)
+			p := doc.Object(raw)
 			if p["in"] != "path" {
 				continue
 			}
@@ -236,42 +204,10 @@ func checkPathParameters(t *testing.T, doc openapitest.Document, o openapitest.O
 	}
 }
 
-func resolve(doc openapitest.Document, raw any) map[string]any {
-	node, _ := raw.(map[string]any)
-	if ref, ok := node["$ref"].(string); ok {
-		target, _ := doc.Resolve(ref)
-		node, _ = target.(map[string]any)
-	}
-	return node
-}
-
-// The codes of the document are the codes of internal/errors, which a test
-// can only read from the source.
+// The codes of the document are the codes of package api, which are the
+// codes of internal/errors (see api/errors_test.go).
 func TestErrorCodesAreTheCodesOfTheCode(t *testing.T) {
-	file, err := parser.ParseFile(token.NewFileSet(), "../../errors/errors.go", nil, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var inCode []string
-	for _, decl := range file.Decls {
-		gen, ok := decl.(*ast.GenDecl)
-		if !ok || gen.Tok != token.CONST {
-			continue
-		}
-		for _, spec := range gen.Specs {
-			value := spec.(*ast.ValueSpec)
-			if ident, ok := value.Type.(*ast.Ident); !ok || ident.Name != "Code" {
-				continue
-			}
-			for _, v := range value.Values {
-				code, err := strconv.Unquote(v.(*ast.BasicLit).Value)
-				if err != nil {
-					t.Fatal(err)
-				}
-				inCode = append(inCode, code)
-			}
-		}
-	}
+	inCode := openapitest.ConstStrings(t, "../errors.go", "ErrorCode")
 	doc := openapitest.Load(t)
 	schema, _ := doc.Resolve("#/components/schemas/ErrorCode")
 	var inDocument []string
@@ -279,13 +215,13 @@ func TestErrorCodesAreTheCodesOfTheCode(t *testing.T) {
 		inDocument = append(inDocument, v.(string))
 	}
 	if len(inCode) == 0 {
-		t.Fatal("found no codes in internal/errors/errors.go")
+		t.Fatal("found no codes in api/errors.go")
 	}
 	if missing := minus(inCode, inDocument); len(missing) > 0 {
-		t.Errorf("ErrorCode does not list %v, which internal/errors defines", missing)
+		t.Errorf("ErrorCode does not list %v, which package api defines", missing)
 	}
 	if extra := minus(inDocument, inCode); len(extra) > 0 {
-		t.Errorf("ErrorCode lists %v, which internal/errors does not define", extra)
+		t.Errorf("ErrorCode lists %v, which package api does not define", extra)
 	}
 }
 
@@ -321,9 +257,8 @@ func TestTheHandlerServesTheDocument(t *testing.T) {
 		}
 	}
 	// The JSON keeps the order of the YAML, so it reads the same.
-	body, err := openapi.JSON()
-	if err != nil || !strings.HasPrefix(string(body), "{\n  \"openapi\": \"3.1.0\",\n  \"info\"") {
-		t.Errorf("the JSON does not start as the YAML does: %v %.40q", err, body)
+	if body := openapi.JSON(); !strings.HasPrefix(string(body), "{\n  \"openapi\": \"3.1.0\",\n  \"info\"") {
+		t.Errorf("the JSON does not start as the YAML does: %.40q", body)
 	}
 
 	rec := httptest.NewRecorder()
@@ -336,13 +271,4 @@ func TestTheHandlerServesTheDocument(t *testing.T) {
 	if rec.Code != http.StatusNotFound {
 		t.Errorf("GET /v1/openapi.xml: %d", rec.Code)
 	}
-}
-
-func sortedNames(m map[string]reflect.Type) []string {
-	names := make([]string, 0, len(m))
-	for name := range m {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	return names
 }

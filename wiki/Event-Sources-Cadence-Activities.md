@@ -15,7 +15,7 @@ POST   /v1/tenants/{tenant}/namespaces/{namespace}/cadence/workers
 DELETE /v1/tenants/{tenant}/namespaces/{namespace}/cadence/workers/{name}
 ```
 
-The request body (`api.CreateWorkerBindingRequest` in `internal/api/requests.go`) carries the following fields:
+The request body (`api.CreateWorkerBindingRequest` in `api/triggers.go`) carries the following fields:
 
 | Field | Required | Description |
 |-------|----------|-------------|

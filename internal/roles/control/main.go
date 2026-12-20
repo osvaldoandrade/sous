@@ -14,7 +14,7 @@ import (
 	"github.com/go-chi/chi/v5/middleware"
 
 	"github.com/osvaldoandrade/sous/api"
-	"github.com/osvaldoandrade/sous/internal/api/openapi"
+	"github.com/osvaldoandrade/sous/api/openapi"
 	"github.com/osvaldoandrade/sous/internal/audit"
 	"github.com/osvaldoandrade/sous/internal/authz"
 	"github.com/osvaldoandrade/sous/internal/config"

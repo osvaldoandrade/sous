@@ -13,7 +13,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/osvaldoandrade/sous/internal/api"
+	"github.com/osvaldoandrade/sous/api"
 )
 
 func setupConfigHome(t *testing.T) {

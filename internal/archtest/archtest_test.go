@@ -207,6 +207,8 @@ func TestTheRulesRefuseWhatTheySay(t *testing.T) {
 		{"internal/roles/control", module + "internal/plugins/persistence/cefasdb"},
 		{"internal/roles/control", module + "cmd/cs-server"},
 		{"client", module + "internal/domain"},
+		{"api", module + "internal/domain"},
+		{"api/openapi", "gopkg.in/yaml.v3"},
 		{"internal/roles/invoker", module + "internal/testutil"},
 		{"internal/roles/invoker", module + "internal/runtime/wasm"},
 		{"internal/worker", module + "internal/runtime/python"},

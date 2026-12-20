@@ -98,7 +98,7 @@ func expectedOperations(registered map[string]map[string]bool) (map[string]bool,
 		}
 		switch {
 		case every && !isListed:
-			problems = append(problems, fmt.Sprintf("%s answers every method: list it in anyMethod (internal/api/openapi/openapitest) with the methods to document", path))
+			problems = append(problems, fmt.Sprintf("%s answers every method: list it in anyMethod (internal/openapitest) with the methods to document", path))
 		case every:
 			for _, m := range toDocument {
 				expected[m+" "+path] = true

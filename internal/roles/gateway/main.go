@@ -14,7 +14,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/osvaldoandrade/sous/api"
-	"github.com/osvaldoandrade/sous/internal/api/openapi"
+	"github.com/osvaldoandrade/sous/api/openapi"
 	"github.com/osvaldoandrade/sous/internal/app/invocation"
 	"github.com/osvaldoandrade/sous/internal/authz"
 	"github.com/osvaldoandrade/sous/internal/config"
