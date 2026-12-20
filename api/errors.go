@@ -51,9 +51,17 @@ const (
 	CodeConcurrencyLimit ErrorCode = "CS_CONCURRENCY_LIMIT"
 	// CodeInvokerUnavailable: no invoker could be reached. 503.
 	CodeInvokerUnavailable ErrorCode = "CS_INVOKER_UNAVAILABLE"
-	// CodeIdempotencyConflict: the request conflicts with a record that
-	// exists, or reuses an idempotency key. 409.
+	// CodeIdempotencyConflict: the Idempotency-Key was used with another
+	// request, or the first request with it is still in progress, or a
+	// draft was published before with other code or configuration. 409.
 	CodeIdempotencyConflict ErrorCode = "CS_IDEMPOTENCY_CONFLICT"
+	// CodeAlreadyExists: another record holds the place of the one to
+	// create, such as a function of the same name with another runtime, or
+	// a topic that another subscription consumes. 409.
+	CodeAlreadyExists ErrorCode = "CS_ALREADY_EXISTS"
+	// CodeMethodNotAllowed: the route does not serve the method; Allow
+	// lists the ones it serves. 405.
+	CodeMethodNotAllowed ErrorCode = "CS_METHOD_NOT_ALLOWED"
 	// CodeActivationTTLExpired: the activation ended and its record expired. 410.
 	CodeActivationTTLExpired ErrorCode = "CS_ACTIVATION_TTL_EXPIRED"
 	// CodeStorageUnavailable: the storage cannot be reached. 503.
@@ -75,7 +83,7 @@ const (
 	CodeCodeQNotConnected ErrorCode = "CS_CODEQ_NOT_CONNECTED"
 	// CodeCodeQUnavailable: codeQ cannot be reached or is not ready. 503.
 	CodeCodeQUnavailable ErrorCode = "CS_CODEQ_UNAVAILABLE"
-	// CodeRuntimeTimeout: the function did not end by its deadline. 500.
+	// CodeRuntimeTimeout: the function did not end by its deadline. 504.
 	CodeRuntimeTimeout ErrorCode = "CS_RUNTIME_TIMEOUT"
 	// CodeRuntimeMemoryLimit: the function went over its memory. 500.
 	CodeRuntimeMemoryLimit ErrorCode = "CS_RUNTIME_MEMORY_LIMIT"
@@ -119,7 +127,8 @@ const (
 	CodeSignatureInvalid ErrorCode = "CS_SIGNATURE_INVALID"
 	// CodeSignatureKeyNotFound: the tenant has no signing key. 404.
 	CodeSignatureKeyNotFound ErrorCode = "CS_SIGNATURE_KEY_NOT_FOUND"
-	// CodeNotFound: a record the request names does not exist. 404.
+	// CodeNotFound: a record the request names does not exist, or no route
+	// has the path of the request. 404.
 	CodeNotFound ErrorCode = "CS_NOT_FOUND"
 	// CodeInternal: the server failed; the message does not carry the
 	// cause, which the log of the server keeps under the request ID. 500.
@@ -131,13 +140,24 @@ type ErrorEnvelope struct {
 	Error ErrorBody `json:"error"`
 }
 
-// ErrorBody is what an error answer says: its code, a message for people and
-// the request it answers.
+// ErrorBody is what an error answer says: its code, a message for people,
+// the request it answers and, for an invalid request, the fields at fault.
 type ErrorBody struct {
 	Code    ErrorCode `json:"code"`
 	Message string    `json:"message"`
 	// RequestID is the request's X-Request-Id. It is left out when unknown.
 	RequestID string `json:"request_id,omitempty"`
+	// Details name the fields of the request that are at fault, when the
+	// error is about some. It is left out otherwise.
+	Details []ErrorDetail `json:"details,omitempty"`
+}
+
+// ErrorDetail is what is wrong with one field of a request.
+type ErrorDetail struct {
+	// Field is the path of the field in the request, such as name or
+	// config.timeout_ms.
+	Field   string `json:"field"`
+	Message string `json:"message"`
 }
 
 // WorkflowNonDeterministicError is the error answer of a publish refused with
@@ -153,6 +173,7 @@ type WorkflowNonDeterministicBody struct {
 	Code       ErrorCode              `json:"code"`
 	Message    string                 `json:"message"`
 	RequestID  string                 `json:"request_id"`
+	Details    []ErrorDetail          `json:"details,omitempty"`
 	Violations []DeterminismViolation `json:"violations"`
 }
 

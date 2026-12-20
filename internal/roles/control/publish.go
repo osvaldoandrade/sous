@@ -55,7 +55,7 @@ func (s *server) publishVersion(w http.ResponseWriter, r *http.Request) {
 	}
 	var req api.PublishVersionRequest
 	if err := httpx.ReadJSON(r, &req); err != nil {
-		httpx.WriteHTTP(w, cserrors.Wrap(cserrors.CSValidationFailed, "invalid request body", err), requestID(r))
+		httpx.WriteHTTP(w, err, requestID(r))
 		return
 	}
 	res, err := s.publishService(r).Publish(r.Context(), fn, publish.Request{DraftID: req.DraftID, Config: versionConfigToDomain(req.Config), Alias: req.Alias})

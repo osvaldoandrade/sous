@@ -11,7 +11,6 @@ import (
 	"github.com/osvaldoandrade/sous/internal/app/invocation"
 	"github.com/osvaldoandrade/sous/internal/authz"
 	"github.com/osvaldoandrade/sous/internal/domain"
-	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/httpx"
 	"github.com/osvaldoandrade/sous/internal/invoke"
 )
@@ -32,7 +31,7 @@ func (s *server) invokeAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	var body api.InvokeAPIRequest
 	if err := httpx.ReadJSON(r, &body); err != nil {
-		httpx.WriteHTTP(w, cserrors.Wrap(cserrors.CSValidationFailed, "invalid request body", err), requestID(r))
+		httpx.WriteHTTP(w, err, requestID(r))
 		return
 	}
 	mode, err := invocation.ParseMode(body.Mode)
@@ -92,5 +91,5 @@ func (s *server) runInvocation(w http.ResponseWriter, r *http.Request, calls *in
 		invoke.WriteError(w, err, requestID(r))
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, invokeResultOf(res))
+	writeInvokeResult(w, r, res)
 }

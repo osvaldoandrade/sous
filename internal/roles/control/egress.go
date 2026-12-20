@@ -7,7 +7,6 @@ import (
 
 	"github.com/osvaldoandrade/sous/api"
 	"github.com/osvaldoandrade/sous/internal/app/egress"
-	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/httpx"
 )
 
@@ -53,7 +52,7 @@ func (s *server) putEgressPolicy(w http.ResponseWriter, r *http.Request) {
 	// the server decides, as it does updated_at_ms.
 	var body api.AppliedEgressPolicy
 	if err := httpx.ReadJSON(r, &body); err != nil {
-		httpx.WriteHTTP(w, cserrors.Wrap(cserrors.CSValidationFailed, "invalid request body", err), requestID(r))
+		httpx.WriteHTTP(w, err, requestID(r))
 		return
 	}
 	applied, err := s.egressService().Put(r.Context(), tenant, egressPolicyToDomain(body.EgressPolicy))

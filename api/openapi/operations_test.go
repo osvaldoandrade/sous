@@ -50,8 +50,13 @@ var (
 	// The errors of a route behind the token that lists or creates. A list
 	// refuses a bad limit or cursor with 400.
 	writeErrors = []int{400, 401, 403, 500, 503}
+	// The errors of a route behind the token that reads or deletes a
+	// record whose names it does not check.
+	lookupErrors = []int{401, 403, 404, 500, 503}
+	// The errors of a route behind the token that creates from a JSON body.
+	createErrors = []int{400, 401, 403, 413, 500, 503}
 	// The errors of running a function through the gateway.
-	webErrors = []int{400, 401, 403, 404, 409, 413, 429, 500, 503}
+	webErrors = []int{400, 401, 403, 404, 409, 413, 429, 500, 503, 504}
 )
 
 // operations are the operations of the API by operationId. The SDKs name
@@ -67,23 +72,23 @@ var operations = map[string]operation{
 	"getWhoami":      {answers: answer[api.Whoami]("200"), errors: []int{401, 503}},
 
 	"listNamespaces": {answers: answer[api.List[api.Namespace]]("200"), errors: writeErrors},
-	"createFunction": {request: typeOf[api.CreateFunctionRequest](), answers: answer[api.Function]("200", "201"), errors: []int{400, 401, 403, 409, 500, 503}},
+	"createFunction": {request: typeOf[api.CreateFunctionRequest](), answers: answer[api.Function]("200", "201"), errors: []int{400, 401, 403, 409, 413, 500, 503}},
 	"listFunctions":  {answers: answer[api.List[api.Function]]("200"), errors: writeErrors},
-	"getFunction":    {answers: answer[api.FunctionDetail]("200"), errors: readErrors},
-	"deleteFunction": {answers: answer[api.Status]("200"), errors: readErrors},
+	"getFunction":    {answers: answer[api.FunctionDetail]("200"), errors: lookupErrors},
+	"deleteFunction": {answers: answer[api.Status]("200"), errors: lookupErrors},
 	"uploadDraft":    {request: typeOf[api.UploadDraftRequest](), answers: answer[api.DraftUploaded]("200"), errors: []int{400, 401, 403, 404, 413, 500, 503}},
 	"publishVersion": {request: typeOf[api.PublishVersionRequest](), answers: answer[api.VersionPublished]("201"), errors: []int{400, 401, 403, 404, 409, 413, 422, 500, 503}},
 	"listVersions":   {answers: answer[api.List[api.Version]]("200"), errors: readErrors},
 	"getVersion":     {answers: answer[api.Version]("200"), errors: readErrors},
 	"getVersionSBOM": {answers: notAPI("200"), errors: readErrors},
-	"setAlias":       {request: typeOf[api.SetAliasRequest](), answers: answer[api.Alias]("200"), errors: readErrors},
+	"setAlias":       {request: typeOf[api.SetAliasRequest](), answers: answer[api.Alias]("200"), errors: []int{400, 401, 403, 404, 413, 500, 503}},
 	"getAlias":       {answers: answer[api.Alias]("200"), errors: readErrors},
 	"deleteAlias":    {answers: notAPI("204"), errors: readErrors},
 	"listAliases":    {answers: answer[api.List[api.Alias]]("200"), errors: readErrors},
 	"invokeFunction": {
 		request: typeOf[api.InvokeAPIRequest](),
 		answers: map[string]reflect.Type{"200": typeOf[api.InvokeResult](), "202": typeOf[api.InvokeQueued]()},
-		errors:  []int{400, 401, 403, 404, 413, 429, 500, 503},
+		errors:  []int{400, 401, 403, 404, 413, 429, 500, 503, 504},
 	},
 
 	"listActivations":   {answers: answer[api.List[api.Activation]]("200"), errors: writeErrors},
@@ -91,13 +96,13 @@ var operations = map[string]operation{
 	"getActivationLogs": {answers: answer[api.ActivationLogs]("200"), errors: []int{401, 403, 500, 503}},
 	"getActivationTree": {answers: answer[api.ActivationTree]("200"), errors: []int{400, 401, 403, 404, 410, 500, 503}},
 
-	"createSchedule":      {request: typeOf[api.CreateScheduleRequest](), answers: answer[api.Schedule]("201"), errors: writeErrors},
+	"createSchedule":      {request: typeOf[api.CreateScheduleRequest](), answers: answer[api.Schedule]("201"), errors: createErrors},
 	"listSchedules":       {answers: answer[api.List[api.Schedule]]("200"), errors: writeErrors},
 	"getSchedule":         {answers: answer[api.Schedule]("200"), errors: readErrors},
 	"deleteSchedule":      {answers: answer[api.Status]("200"), errors: readErrors},
-	"createWorkerBinding": {request: typeOf[api.CreateWorkerBindingRequest](), answers: answer[api.WorkerBinding]("201"), errors: writeErrors},
+	"createWorkerBinding": {request: typeOf[api.CreateWorkerBindingRequest](), answers: answer[api.WorkerBinding]("201"), errors: createErrors},
 	"deleteWorkerBinding": {answers: answer[api.Status]("200"), errors: readErrors},
-	"createSubscription":  {request: typeOf[api.CreateSubscriptionRequest](), answers: answer[api.Subscription]("201"), errors: []int{400, 401, 403, 409, 500, 503}},
+	"createSubscription":  {request: typeOf[api.CreateSubscriptionRequest](), answers: answer[api.Subscription]("201"), errors: []int{400, 401, 403, 409, 413, 500, 503}},
 	"listSubscriptions":   {answers: answer[api.List[api.Subscription]]("200"), errors: writeErrors},
 	"getSubscription":     {answers: answer[api.Subscription]("200"), errors: readErrors},
 	"updateSubscription":  {request: typeOf[api.UpdateSubscriptionRequest](), answers: answer[api.Subscription]("200"), errors: []int{400, 401, 403, 404, 409, 500, 503}},
@@ -106,7 +111,7 @@ var operations = map[string]operation{
 	"deleteSubscription":  {answers: noBody("204"), errors: readErrors},
 
 	"getEgressPolicy":     {answers: answer[api.AppliedEgressPolicy]("200"), errors: writeErrors},
-	"putEgressPolicy":     {request: typeOf[api.AppliedEgressPolicy](), answers: answer[api.AppliedEgressPolicy]("200"), errors: writeErrors},
+	"putEgressPolicy":     {request: typeOf[api.AppliedEgressPolicy](), answers: answer[api.AppliedEgressPolicy]("200"), errors: createErrors},
 	"getAuditHistory":     {answers: answer[api.List[api.AuditEvent]]("200"), errors: writeErrors},
 	"rotateSigningKey":    {answers: answer[api.RotatedSigningKey]("200"), errors: writeErrors},
 	"getActiveSigningKey": {answers: answer[api.SigningKey]("200"), errors: readErrors},

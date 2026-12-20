@@ -18,6 +18,7 @@ import (
 var mirrors = map[string]reflect.Type{
 	"ErrorEnvelope":                 reflect.TypeFor[api.ErrorEnvelope](),
 	"ErrorBody":                     reflect.TypeFor[api.ErrorBody](),
+	"ErrorDetail":                   reflect.TypeFor[api.ErrorDetail](),
 	"ErrorCode":                     reflect.TypeFor[api.ErrorCode](),
 	"WorkflowNonDeterministicError": reflect.TypeFor[api.WorkflowNonDeterministicError](),
 	"DeterminismViolation":          reflect.TypeFor[api.DeterminismViolation](),

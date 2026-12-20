@@ -269,8 +269,13 @@ func TestInvokeHTTPSuccessAndErrorPaths(t *testing.T) {
 		s.invokeHTTP(w, gatewayRequest(http.MethodPost, "/v1/web/t1/n1/f1/prod", `{}`, map[string]string{
 			"tenant": "t1", "namespace": "n1", "function": "f1", "ref": "prod",
 		}, principal))
-		if env := decodeError(t, w.Body.Bytes()); w.Code != http.StatusInternalServerError || env.Error.Code != want || env.Error.Message != failure.Error.Message {
-			t.Fatalf("a function that failed with %s: %d %+v, want the code %s", failure.Error.Type, w.Code, env, want)
+		// A function stopped at its deadline is a timeout of the gateway.
+		wantStatus := http.StatusInternalServerError
+		if want == cserrors.CSRuntimeTimeout {
+			wantStatus = http.StatusGatewayTimeout
+		}
+		if env := decodeError(t, w.Body.Bytes()); w.Code != wantStatus || env.Error.Code != want || env.Error.Message != failure.Error.Message {
+			t.Fatalf("a function that failed with %s: %d %+v, want %d and the code %s", failure.Error.Type, w.Code, env, wantStatus, want)
 		}
 	}
 }

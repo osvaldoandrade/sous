@@ -58,7 +58,7 @@ func (s *Service) latestVersion(ctx context.Context, id ID) (*domain.Version, er
 // found.
 func (s *Service) SBOM(ctx context.Context, id ID, version int64) ([]byte, error) {
 	if version <= 0 {
-		return nil, cserrors.New(cserrors.CSValidationFailed, "invalid version")
+		return nil, cserrors.Invalid("version", "must be a positive integer")
 	}
 	raw, err := s.store.GetSBOM(ctx, id.Tenant, id.Namespace, id.Name, version)
 	if err != nil {

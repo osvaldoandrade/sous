@@ -10,7 +10,6 @@ import (
 
 	"github.com/osvaldoandrade/sous/api"
 	"github.com/osvaldoandrade/sous/internal/app/functions"
-	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/httpx"
 )
 
@@ -37,7 +36,7 @@ func (s *server) createFunction(w http.ResponseWriter, r *http.Request) {
 	}
 	var req api.CreateFunctionRequest
 	if err := httpx.ReadJSON(r, &req); err != nil {
-		httpx.WriteHTTP(w, cserrors.Wrap(cserrors.CSValidationFailed, "invalid request body", err), requestID(r))
+		httpx.WriteHTTP(w, err, requestID(r))
 		return
 	}
 	stored, created, err := s.functionService().Create(r.Context(), functions.Spec{

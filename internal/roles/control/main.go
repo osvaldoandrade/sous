@@ -76,6 +76,7 @@ func (s *server) router(authnProvider authz.Provider) http.Handler {
 	r.Use(middleware.Recoverer)
 	r.Use(observability.RequestIDMiddleware)
 	r.Use(s.metrics.Middleware("control"))
+	httpx.AnswerUnrouted(r, requestID)
 
 	r.Get("/healthz", s.healthz)
 	r.Get("/readyz", s.readyz)

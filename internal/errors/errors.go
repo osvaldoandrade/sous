@@ -48,9 +48,18 @@ const (
 	// CSInvokerUnavailable means no invoker could be reached to run a
 	// function for a caller that waits.
 	CSInvokerUnavailable Code = "CS_INVOKER_UNAVAILABLE"
-	// Idempotency conflict carries HTTP 409 semantics.
-
+	// CSIdempotencyConflict refuses a request whose Idempotency-Key was
+	// used with another request, or whose first request with the same key
+	// is still in progress. HTTP 409.
 	CSIdempotencyConflict Code = "CS_IDEMPOTENCY_CONFLICT"
+	// CSAlreadyExists refuses to create a record whose place another one
+	// holds: a function of the same name with another runtime, or whose
+	// delete has not finished, or a topic another subscription consumes.
+	// HTTP 409.
+	CSAlreadyExists Code = "CS_ALREADY_EXISTS"
+	// CSMethodNotAllowed answers a route that exists with a method it does
+	// not serve. The answer lists the methods it serves in Allow. HTTP 405.
+	CSMethodNotAllowed Code = "CS_METHOD_NOT_ALLOWED"
 	// Activation TTL expiry carries HTTP 410 semantics.
 
 	CSActivationTTLExpired Code = "CS_ACTIVATION_TTL_EXPIRED"
@@ -144,12 +153,21 @@ const (
 )
 
 // CSError is an error with a code. Message is what a client may read;
-// Cause, when set, stays on the server.
+// Cause, when set, stays on the server. Details, when set, name the fields of
+// the request that are at fault.
 type CSError struct {
 	Code      Code
 	Message   string
 	RequestID string
 	Cause     error
+	Details   []FieldError
+}
+
+// FieldError is what is wrong with one field of a request. Field is its
+// path in the request, such as name or config.timeout_ms.
+type FieldError struct {
+	Field   string
+	Message string
 }
 
 // Error returns the code, the message and the cause.
@@ -179,6 +197,20 @@ func New(code Code, message string) *CSError {
 // Wrap returns an error with code and message, caused by err.
 func Wrap(code Code, message string, err error) *CSError {
 	return &CSError{Code: code, Message: message, Cause: err}
+}
+
+// Invalid returns the CS_VALIDATION_FAILED error of a request whose field is
+// at fault: its message is the field and what is wrong with it, and its
+// details name them.
+func Invalid(field, message string) *CSError {
+	return &CSError{Code: CSValidationFailed, Message: field + ": " + message, Details: []FieldError{{Field: field, Message: message}}}
+}
+
+// WithDetails returns a copy of e that names the fields at fault.
+func (e *CSError) WithDetails(details ...FieldError) *CSError {
+	clone := *e
+	clone.Details = append(append([]FieldError(nil), e.Details...), details...)
+	return &clone
 }
 
 // WithRequestID returns a copy of the CSError in err's chain that carries

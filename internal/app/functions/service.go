@@ -4,8 +4,8 @@
 // wiki/Reference-Entity-State-Machines.md ("Lifecycle invariants"):
 //
 //   - Create is idempotent on identical (runtime, entry, handler). A
-//     re-create with conflicting attributes returns
-//     CS_IDEMPOTENCY_CONFLICT (HTTP 409).
+//     re-create with conflicting attributes returns CS_ALREADY_EXISTS
+//     (HTTP 409).
 //   - Draft uploads are independent. Concurrent uploads for the same
 //     function return distinct draft IDs and each carries its own TTL
 //     window (defaulting to limits.DefaultDraftTTLSeconds).

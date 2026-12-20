@@ -38,6 +38,12 @@ func TestStatusCodeMappings(t *testing.T) {
 		{cserrors.CSImportNotFound, 422},
 		{cserrors.CSWorkflowNonDeterministic, 422},
 		{cserrors.CSEgressDenied, 403},
+		{cserrors.CSAlreadyExists, 409},
+		{cserrors.CSMethodNotAllowed, 405},
+		{cserrors.CSRuntimeTimeout, 504},
+		{cserrors.CSNotFound, 404},
+		{cserrors.CSInternal, 500},
+		{cserrors.CSCodeQUnavailable, 503},
 	}
 	for _, tc := range tests {
 		if got := StatusCode(tc.code); got != tc.want {

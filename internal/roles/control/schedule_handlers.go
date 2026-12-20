@@ -5,7 +5,6 @@ import (
 
 	"github.com/osvaldoandrade/sous/api"
 	"github.com/osvaldoandrade/sous/internal/app/schedules"
-	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/httpx"
 )
 
@@ -16,7 +15,7 @@ func (s *server) createSchedule(w http.ResponseWriter, r *http.Request) {
 	}
 	var req api.CreateScheduleRequest
 	if err := httpx.ReadJSON(r, &req); err != nil {
-		httpx.WriteHTTP(w, cserrors.Wrap(cserrors.CSValidationFailed, "invalid request body", err), requestID(r))
+		httpx.WriteHTTP(w, err, requestID(r))
 		return
 	}
 	rec, err := s.scheduleService().Create(r.Context(), tenant, namespace, scheduleRequest(req))

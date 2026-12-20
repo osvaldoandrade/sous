@@ -30,9 +30,9 @@ type Spec struct {
 // Create creates the function spec describes and reports whether it did.
 // Creating a function that exists with the same runtime, entry and handler
 // returns the stored record and false. One that exists with others, or whose
-// delete has not finished, is CS_IDEMPOTENCY_CONFLICT.
+// delete has not finished, is CS_ALREADY_EXISTS.
 func (s *Service) Create(ctx context.Context, spec Spec) (domain.Function, bool, error) {
-	if err := validateNames(spec); err != nil {
+	if err := (ID{Tenant: spec.Tenant, Namespace: spec.Namespace, Name: spec.Name}).validate(); err != nil {
 		return domain.Function{}, false, err
 	}
 	rec := domain.Function{
@@ -47,18 +47,21 @@ func (s *Service) Create(ctx context.Context, spec Spec) (domain.Function, bool,
 	return s.createIdempotent(ctx, rec)
 }
 
-// validateNames checks the tenant, the namespace and the name of a function
-// to be created.
-func validateNames(spec Spec) error {
-	err := domain.ValidateTenant(spec.Tenant)
-	if err == nil {
-		err = domain.ValidateNamespace(spec.Namespace)
-	}
-	if err == nil {
-		err = domain.ValidateFunction(spec.Name)
-	}
-	if err != nil {
-		return cserrors.Wrap(cserrors.CSValidationName, err.Error(), err)
+// validate refuses a tenant, a namespace or a name that breaks the rule of
+// names with CS_VALIDATION_NAME_INVALID, which names the field at fault.
+func (id ID) validate() error {
+	for _, check := range []struct {
+		field string
+		err   error
+	}{
+		{"tenant", domain.ValidateTenant(id.Tenant)},
+		{"namespace", domain.ValidateNamespace(id.Namespace)},
+		{"name", domain.ValidateFunction(id.Name)},
+	} {
+		if check.err != nil {
+			return cserrors.Wrap(cserrors.CSValidationName, check.err.Error(), check.err).
+				WithDetails(cserrors.FieldError{Field: check.field, Message: check.err.Error()})
+		}
 	}
 	return nil
 }
@@ -76,8 +79,8 @@ func orDefault(v, fallback string) string {
 // Outcomes:
 //   - rec did not exist: created and (rec, true, nil) is returned.
 //   - rec already exists with identical identity: (existing, false, nil).
-//   - rec already exists with conflicting identity: CS_IDEMPOTENCY_CONFLICT.
-//   - rec exists but its delete has not finished: CS_IDEMPOTENCY_CONFLICT.
+//   - rec already exists with conflicting identity: CS_ALREADY_EXISTS.
+//   - rec exists but its delete has not finished: CS_ALREADY_EXISTS.
 //     Deleting it again finishes the delete, and frees the name.
 func (s *Service) createIdempotent(ctx context.Context, rec domain.Function) (domain.Function, bool, error) {
 	err := s.store.CreateFunction(ctx, rec)
@@ -92,15 +95,17 @@ func (s *Service) createIdempotent(ctx context.Context, rec domain.Function) (do
 		return domain.Function{}, false, fmt.Errorf("read the existing function: %w", err)
 	}
 	if existing.DeletedAtMS != nil {
-		return domain.Function{}, false, cserrors.New(
-			cserrors.CSIdempotencyConflict,
+		return domain.Function{}, false, cserrors.Wrap(
+			cserrors.CSAlreadyExists,
 			"the function is being deleted; delete it again to finish, then create it",
+			domain.ErrExists,
 		)
 	}
 	if !identityMatches(existing, rec) {
-		return domain.Function{}, false, cserrors.New(
-			cserrors.CSIdempotencyConflict,
+		return domain.Function{}, false, cserrors.Wrap(
+			cserrors.CSAlreadyExists,
 			"function already exists with a different runtime, entry, or handler",
+			domain.ErrExists,
 		)
 	}
 	return existing, false, nil

@@ -10,7 +10,6 @@ import (
 	"github.com/osvaldoandrade/sous/internal/app/paging"
 	"github.com/osvaldoandrade/sous/internal/app/subscriptions"
 	"github.com/osvaldoandrade/sous/internal/codeq"
-	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/httpx"
 )
 
@@ -54,7 +53,7 @@ func (s *server) createSubscription(w http.ResponseWriter, r *http.Request) {
 	}
 	var req api.CreateSubscriptionRequest
 	if err := httpx.ReadJSON(r, &req); err != nil {
-		httpx.WriteHTTP(w, cserrors.Wrap(cserrors.CSValidationFailed, "invalid request body", err), requestID(r))
+		httpx.WriteHTTP(w, err, requestID(r))
 		return
 	}
 	rec, err := s.subscriptionService().Create(r.Context(), tenant, namespace, subscriptions.Request{
@@ -115,7 +114,7 @@ func (s *server) updateSubscription(w http.ResponseWriter, r *http.Request) {
 	}
 	var req api.UpdateSubscriptionRequest
 	if err := httpx.ReadJSON(r, &req); err != nil {
-		httpx.WriteHTTP(w, cserrors.Wrap(cserrors.CSValidationFailed, "invalid request body", err), requestID(r))
+		httpx.WriteHTTP(w, err, requestID(r))
 		return
 	}
 	rec, err := s.subscriptionService().Update(r.Context(), tenant, namespace, name, subscriptions.Request{

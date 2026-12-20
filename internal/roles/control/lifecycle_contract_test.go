@@ -288,7 +288,7 @@ func TestLifecycleCreateConflictOnDifferentIdentity(t *testing.T) {
 		t.Fatalf("seed create status=%d body=%s", status, string(raw))
 	}
 
-	// Re-create with a different runtime must return CS_IDEMPOTENCY_CONFLICT.
+	// Re-create with a different runtime must return CS_ALREADY_EXISTS.
 	status, raw := h.do(http.MethodPost, h.fnRootPath(), map[string]any{
 		"name":    "fixed_runtime",
 		"runtime": "cs-py", // different runtime
@@ -296,8 +296,8 @@ func TestLifecycleCreateConflictOnDifferentIdentity(t *testing.T) {
 	if status != http.StatusConflict {
 		t.Fatalf("expected 409, got %d body=%s", status, string(raw))
 	}
-	if code := parseErrorCode(t, raw); code != cserrors.CSIdempotencyConflict {
-		t.Fatalf("expected CS_IDEMPOTENCY_CONFLICT, got %s body=%s", code, string(raw))
+	if code := parseErrorCode(t, raw); code != cserrors.CSAlreadyExists {
+		t.Fatalf("expected CS_ALREADY_EXISTS, got %s body=%s", code, string(raw))
 	}
 }
 

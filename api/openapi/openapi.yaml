@@ -19,14 +19,21 @@ info:
     at GET /v1/openapi.json and GET /v1/openapi.yaml.
 
     Every error has the body ErrorEnvelope, and its HTTP status follows from
-    its code (see ErrorCode). A record that does not exist is reported as 404
-    CS_NOT_FOUND. A failure of the server itself is 500 CS_INTERNAL, whose
-    message does not carry the cause: the log of the server has it under the
-    request_id. Every response carries X-Request-Id: the value of the
+    its code (see ErrorCode). An invalid request is 400, and its details name
+    the fields at fault when there are some. A record that does not exist is
+    reported as 404 CS_NOT_FOUND, and so is a path that no route has; a method
+    that the routes of a path do not serve is 405 CS_METHOD_NOT_ALLOWED, with
+    Allow. A record that cannot be created because another holds its place is
+    409 CS_ALREADY_EXISTS. A failure of the server itself is 500 CS_INTERNAL,
+    whose message does not carry the cause: the log of the server has it under
+    the request_id. CefasDB or codeQ out of reach is 503, and a function that
+    does not end by its deadline, for a caller that waits, is 504
+    CS_RUNTIME_TIMEOUT. Every response carries X-Request-Id: the value of the
     request's X-Request-Id header, or a new one.
 
     Request bodies are JSON, and the control plane refuses a body with a field
-    it does not know (400 CS_VALIDATION_FAILED).
+    it does not know (400 CS_VALIDATION_FAILED) and a body larger than 32 MiB
+    (413 CS_BODY_TOO_LARGE).
   license:
     name: MIT
     identifier: MIT
@@ -230,8 +237,9 @@ paths:
         ^[a-z][a-z0-9_-]{2,63}$, or the answer is 400 CS_VALIDATION_NAME_INVALID.
         Creating a function that exists with the same runtime, entry and handler
         answers 200 with the existing record; with others, or while a delete of
-        the function has not finished, 409 CS_IDEMPOTENCY_CONFLICT. A deleted
+        the function has not finished, 409 CS_ALREADY_EXISTS. A deleted
         function can be created again; it starts without aliases or versions.
+        A field at fault is named in the details of the error.
       security:
         - bearerAuth: []
       requestBody:
@@ -258,6 +266,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '409':
           $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
         '500':
           $ref: '#/components/responses/InternalError'
         '503':
@@ -322,8 +332,6 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/FunctionDetail'}
-        '400':
-          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -352,8 +360,6 @@ paths:
       responses:
         '200':
           $ref: '#/components/responses/Deleted'
-        '400':
-          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -644,6 +650,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
         '500':
           $ref: '#/components/responses/InternalError'
         '503':
@@ -761,16 +769,17 @@ paths:
         Requires the action cs:function:invoke:api, and a role that the
         version's authz.invoke_http_roles lists (403 CS_AUTHZ_ROLE_MISSING). In
         sync mode the function runs now and the answer is its outcome, also when
-        the function failed. In async mode the activation is recorded as queued,
-        the invocation is queued on codeQ, and the answer is 202 at once, with
-        the activation at Location: GET it, with ?wait= to hold until it
-        finished. A mode other than sync or async is 400 CS_VALIDATION_FAILED.
-        A tenant over its request rate (the per-tenant token bucket of the
-        gateway, of cs_http_gateway.rate_limits.tenant_rps, 429
-        CS_RATE_LIMITED), or a function or invoker at its concurrency limit,
-        is 429 with Retry-After. A function that is deleted, or whose alias or
-        version does not exist, is 404 CS_NOT_FOUND, and nothing runs or is
-        queued.
+        the function failed, but a function that does not end by its deadline
+        is 504 CS_RUNTIME_TIMEOUT, whose message names the activation. In
+        async mode the activation is recorded as queued, the invocation is
+        queued on codeQ, and the answer is 202 at once, with the activation at
+        Location: GET it, with ?wait= to hold until it finished. A mode other
+        than sync or async is 400 CS_VALIDATION_FAILED. A tenant over its
+        request rate (the per-tenant token bucket of the gateway, of
+        cs_http_gateway.rate_limits.tenant_rps, 429 CS_RATE_LIMITED), or a
+        function or invoker at its concurrency limit, is 429 with Retry-After.
+        A function that is deleted, or whose alias or version does not exist,
+        is 404 CS_NOT_FOUND, and nothing runs or is queued.
       security:
         - bearerAuth: []
       requestBody:
@@ -809,6 +818,8 @@ paths:
           $ref: '#/components/responses/InternalError'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
 
   /v1/tenants/{tenant}/activations:
     servers:
@@ -1085,6 +1096,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
         '500':
           $ref: '#/components/responses/InternalError'
         '503':
@@ -1211,6 +1224,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
         '500':
           $ref: '#/components/responses/InternalError'
         '503':
@@ -1263,7 +1278,7 @@ paths:
       description: >-
         Requires the action cs:subscription:create. codeQ gives each message to
         one consumer, so a topic of the tenant that another enabled subscription
-        consumes is refused with 409 CS_IDEMPOTENCY_CONFLICT; of subscriptions
+        consumes is refused with 409 CS_ALREADY_EXISTS; of subscriptions
         to one topic created at once, one is stored. A subscription with the
         same name is replaced, enabled, and the topic it consumed before is
         freed. To change a subscription and keep its state, use PUT.
@@ -1288,6 +1303,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '409':
           $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
         '500':
           $ref: '#/components/responses/InternalError'
         '503':
@@ -1570,6 +1587,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
         '500':
           $ref: '#/components/responses/InternalError'
         '503':
@@ -1721,7 +1740,8 @@ paths:
       once: the same request again gets the stored answer, marked with
       X-CS-Idempotency-Replay, and another request with the same key is 409
       CS_IDEMPOTENCY_CONFLICT. A function that fails without a response is 500
-      CS_RUNTIME_EXCEPTION, CS_RUNTIME_TIMEOUT or CS_RUNTIME_MEMORY_LIMIT.
+      CS_RUNTIME_EXCEPTION or CS_RUNTIME_MEMORY_LIMIT, and one that does not
+      end by its deadline is 504 CS_RUNTIME_TIMEOUT.
     parameters:
       - $ref: '#/components/parameters/Tenant'
       - $ref: '#/components/parameters/Namespace'
@@ -1756,6 +1776,8 @@ paths:
           $ref: '#/components/responses/InternalError'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
     post:
       operationId: invokeWebPost
       tags: [Web]
@@ -1785,6 +1807,8 @@ paths:
           $ref: '#/components/responses/InternalError'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
     put:
       operationId: invokeWebPut
       tags: [Web]
@@ -1814,6 +1838,8 @@ paths:
           $ref: '#/components/responses/InternalError'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
     patch:
       operationId: invokeWebPatch
       tags: [Web]
@@ -1843,6 +1869,8 @@ paths:
           $ref: '#/components/responses/InternalError'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
     delete:
       operationId: invokeWebDelete
       tags: [Web]
@@ -1870,6 +1898,8 @@ paths:
           $ref: '#/components/responses/InternalError'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
 
   /v1/web/{tenant}/{namespace}/{function}/{ref}/{path}:
     servers:
@@ -1914,6 +1944,8 @@ paths:
           $ref: '#/components/responses/InternalError'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
     post:
       operationId: invokeWebPathPost
       tags: [Web]
@@ -1943,6 +1975,8 @@ paths:
           $ref: '#/components/responses/InternalError'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
     put:
       operationId: invokeWebPathPut
       tags: [Web]
@@ -1972,6 +2006,8 @@ paths:
           $ref: '#/components/responses/InternalError'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
     patch:
       operationId: invokeWebPathPatch
       tags: [Web]
@@ -2001,6 +2037,8 @@ paths:
           $ref: '#/components/responses/InternalError'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
     delete:
       operationId: invokeWebPathDelete
       tags: [Web]
@@ -2028,6 +2066,8 @@ paths:
           $ref: '#/components/responses/InternalError'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
 
 components:
   securitySchemes:
@@ -2234,9 +2274,16 @@ components:
           schema: {$ref: '#/components/schemas/ErrorEnvelope'}
     Conflict:
       description: >-
-        CS_IDEMPOTENCY_CONFLICT: the request conflicts with a record that
-        exists, such as a function of another runtime, a function whose delete
-        has not finished, or a topic that another subscription consumes.
+        CS_ALREADY_EXISTS: another record holds the place of the one to create,
+        such as a function of another runtime, a function whose delete has not
+        finished, or a topic that another subscription consumes.
+        CS_IDEMPOTENCY_CONFLICT: the Idempotency-Key was used with another
+        request, or the first request with it is still in progress, in which
+        case the answer carries Retry-After; for a publish, also a draft
+        published before with other code or configuration.
+      headers:
+        Retry-After:
+          $ref: '#/components/headers/RetryAfter'
       content:
         application/json:
           schema: {$ref: '#/components/schemas/ErrorEnvelope'}
@@ -2246,7 +2293,10 @@ components:
         application/json:
           schema: {$ref: '#/components/schemas/ErrorEnvelope'}
     PayloadTooLarge:
-      description: CS_BUNDLE_TOO_LARGE or CS_BODY_TOO_LARGE.
+      description: >-
+        CS_BODY_TOO_LARGE (a JSON body larger than 32 MiB, or a gateway body
+        larger than cs_http_gateway.limits.max_body_bytes) or
+        CS_BUNDLE_TOO_LARGE.
       content:
         application/json:
           schema: {$ref: '#/components/schemas/ErrorEnvelope'}
@@ -2276,7 +2326,15 @@ components:
         The message of CS_INTERNAL does not carry the cause; the log of the
         server has it under the request_id.
         On the gateway, also a function that failed without a response:
-        CS_RUNTIME_EXCEPTION, CS_RUNTIME_TIMEOUT or CS_RUNTIME_MEMORY_LIMIT.
+        CS_RUNTIME_EXCEPTION or CS_RUNTIME_MEMORY_LIMIT.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+    GatewayTimeout:
+      description: >-
+        CS_RUNTIME_TIMEOUT. The function did not end by its deadline, and the
+        caller waited for it. The message names the activation, whose record
+        and log tell more.
       content:
         application/json:
           schema: {$ref: '#/components/schemas/ErrorEnvelope'}
@@ -2307,15 +2365,32 @@ components:
         request_id:
           type: string
           description: The request's X-Request-Id. Absent when unknown.
+        details:
+          type: array
+          description: >-
+            The fields of the request at fault, for an invalid request. Absent
+            otherwise.
+          items: {$ref: '#/components/schemas/ErrorDetail'}
+    ErrorDetail:
+      type: object
+      description: What is wrong with one field of a request. api.ErrorDetail.
+      required: [field, message]
+      properties:
+        field:
+          type: string
+          description: The path of the field in the request, such as name or config.timeout_ms.
+        message: {type: string}
     ErrorCode:
       type: string
       description: >-
         The code of an error, which sets the HTTP status: 413 for
         CS_BUNDLE_TOO_LARGE, CS_BODY_TOO_LARGE, CS_RESULT_TOO_LARGE and
         CS_LOG_LIMIT_EXCEEDED; 429 for CS_RATE_LIMITED, CS_TENANT_INFLIGHT_LIMIT
-        and CS_CONCURRENCY_LIMIT; 409 for CS_IDEMPOTENCY_CONFLICT and
-        CS_CODEQ_NOT_CONNECTED; 410 for CS_ACTIVATION_TTL_EXPIRED; 504 for
-        CS_CODEQ_CORRELATION_TIMEOUT; 400 for CS_RUNTIME_UNSUPPORTED,
+        and CS_CONCURRENCY_LIMIT; 409 for CS_IDEMPOTENCY_CONFLICT,
+        CS_ALREADY_EXISTS and CS_CODEQ_NOT_CONNECTED; 410 for
+        CS_ACTIVATION_TTL_EXPIRED; 504 for CS_CODEQ_CORRELATION_TIMEOUT and
+        CS_RUNTIME_TIMEOUT; 405 for CS_METHOD_NOT_ALLOWED; 400 for
+        CS_RUNTIME_UNSUPPORTED,
         CS_SIGNATURE_MISSING and CS_SIGNATURE_INVALID; 502 for
         CS_RETRY_EXHAUSTED; 422 for CS_IMPORT_NOT_FOUND and
         CS_WORKFLOW_NON_DETERMINISTIC; 404 for CS_SECRET_NOT_FOUND,
@@ -2344,6 +2419,8 @@ components:
         - CS_CONCURRENCY_LIMIT
         - CS_INVOKER_UNAVAILABLE
         - CS_IDEMPOTENCY_CONFLICT
+        - CS_ALREADY_EXISTS
+        - CS_METHOD_NOT_ALLOWED
         - CS_ACTIVATION_TTL_EXPIRED
         - CS_STORAGE_UNAVAILABLE
         - CS_STORAGE_WRITE_FAILED

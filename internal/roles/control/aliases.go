@@ -10,7 +10,6 @@ import (
 	"github.com/osvaldoandrade/sous/api"
 	"github.com/osvaldoandrade/sous/internal/app/aliases"
 	"github.com/osvaldoandrade/sous/internal/app/functions"
-	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/httpx"
 )
 
@@ -39,7 +38,7 @@ func (s *server) setAlias(w http.ResponseWriter, r *http.Request) {
 	}
 	var req api.SetAliasRequest
 	if err := httpx.ReadJSON(r, &req); err != nil {
-		httpx.WriteHTTP(w, cserrors.Wrap(cserrors.CSValidationFailed, "invalid request body", err), requestID(r))
+		httpx.WriteHTTP(w, err, requestID(r))
 		return
 	}
 	alias, err := s.aliasService().Set(r.Context(), target, req.Version)

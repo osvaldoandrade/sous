@@ -5,7 +5,6 @@ import (
 
 	"github.com/osvaldoandrade/sous/api"
 	"github.com/osvaldoandrade/sous/internal/app/cadence"
-	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/httpx"
 )
 
@@ -16,7 +15,7 @@ func (s *server) createWorkerBinding(w http.ResponseWriter, r *http.Request) {
 	}
 	var req api.CreateWorkerBindingRequest
 	if err := httpx.ReadJSON(r, &req); err != nil {
-		httpx.WriteHTTP(w, cserrors.Wrap(cserrors.CSValidationFailed, "invalid request body", err), requestID(r))
+		httpx.WriteHTTP(w, err, requestID(r))
 		return
 	}
 	rec, err := s.workerService().CreateWorker(r.Context(), tenant, namespace, workerRequest(req))

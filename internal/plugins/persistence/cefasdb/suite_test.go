@@ -162,7 +162,7 @@ func testFunctions(t *testing.T, a, b *Store) {
 	wantNotFound(t, err)
 	created := race(t, 16, a, b, func(s *Store, _ int) (bool, error) {
 		err := s.CreateFunction(ctx, rec)
-		if errors.Is(err, persistence.ErrExists) && codeOf(err) == cserrors.CSIdempotencyConflict {
+		if errors.Is(err, persistence.ErrExists) && codeOf(err) == cserrors.CSAlreadyExists {
 			return false, nil
 		}
 		return err == nil, err
@@ -668,7 +668,7 @@ func testTopicClaims(t *testing.T, a, b *Store) {
 	}
 	created := race(t, 16, a, b, func(s *Store, i int) (bool, error) {
 		err := s.PutSubscriptionBinding(ctx, binding(fmt.Sprint("sub", i), "orders"))
-		if errors.Is(err, persistence.ErrExists) && codeOf(err) == cserrors.CSIdempotencyConflict {
+		if errors.Is(err, persistence.ErrExists) && codeOf(err) == cserrors.CSAlreadyExists {
 			return false, nil
 		}
 		return err == nil, err

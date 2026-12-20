@@ -21,7 +21,7 @@ func NotFound(what string) error {
 }
 
 // Exists is the error for a record that cannot be created because another one
-// holds its place. A client receives it as 409 CS_IDEMPOTENCY_CONFLICT.
+// holds its place. A client receives it as 409 CS_ALREADY_EXISTS.
 func Exists(what string) error {
-	return cserrors.Wrap(cserrors.CSIdempotencyConflict, what, ErrExists)
+	return cserrors.Wrap(cserrors.CSAlreadyExists, what, ErrExists)
 }

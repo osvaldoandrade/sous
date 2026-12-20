@@ -131,11 +131,11 @@ func writeAnswer(w http.ResponseWriter, r *http.Request, result domain.Invocatio
 }
 
 // failureCode names the failure of a function for an HTTP client: a function
-// stopped at its deadline or at its memory limit is told apart from one that
-// threw.
+// stopped at its deadline (504) or at its memory limit is told apart from one
+// that threw.
 func failureCode(result domain.InvocationResult) cserrors.Code {
 	switch {
-	case result.Status == "timeout":
+	case result.TimedOut():
 		return cserrors.CSRuntimeTimeout
 	case result.Error != nil && result.Error.Type == runtime.ErrorTypeMemoryLimit:
 		return cserrors.CSRuntimeMemory

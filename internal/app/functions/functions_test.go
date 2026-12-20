@@ -85,8 +85,8 @@ func TestCreateConflicts(t *testing.T) {
 			store := newFakeStore()
 			store.functions["fn1"] = existing
 			svc, _ := newService(store)
-			if _, _, err := svc.Create(context.Background(), spec("fn1")); codeOf(err) != cserrors.CSIdempotencyConflict {
-				t.Fatalf("Create = %v, want CS_IDEMPOTENCY_CONFLICT", err)
+			if _, _, err := svc.Create(context.Background(), spec("fn1")); codeOf(err) != cserrors.CSAlreadyExists || !errors.Is(err, domain.ErrExists) {
+				t.Fatalf("Create = %v, want CS_ALREADY_EXISTS", err)
 			}
 		})
 	}
