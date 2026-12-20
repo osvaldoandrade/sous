@@ -77,7 +77,7 @@ func NewRunner(kv KVProvider, codeq CodeQProvider, maxResultBytes, maxErrorBytes
 		maxLogBytes:         maxLogBytes,
 		allowPrivateIPCheck: true,
 	}
-	r.httpClient = egress.NewHTTPClient(5*time.Second, func() bool { return r.allowPrivateIPCheck })
+	r.httpClient = egress.NewHTTPClient(func() bool { return r.allowPrivateIPCheck })
 	return r
 }
 
@@ -703,12 +703,7 @@ func (r *Runner) bindHTTP(ctx context.Context, rt *goja.Runtime, csObj *goja.Obj
 		}
 
 		opts := readFetchOptions(rt, call.Argument(1))
-		timeoutMS := caps.TimeoutMS
-		if opts.timeoutMS > 0 && opts.timeoutMS < timeoutMS {
-			timeoutMS = opts.timeoutMS
-		}
-
-		reqCtx, cancel := context.WithTimeout(ctx, time.Duration(timeoutMS)*time.Millisecond)
+		reqCtx, cancel := context.WithTimeout(ctx, FetchTimeout(caps.TimeoutMS, opts.timeoutMS))
 		defer cancel()
 		req, err := http.NewRequestWithContext(reqCtx, opts.method, rawURL, strings.NewReader(opts.body))
 		if err != nil {

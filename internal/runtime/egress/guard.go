@@ -107,9 +107,13 @@ func DialControl(_ string, address string, _ syscall.RawConn) error {
 // environment proxies are ignored because a proxy would hide the real
 // destination from the check.
 //
+// The client has no timeout of its own: each request carries its deadline
+// in its context, from the function's http.timeoutMs and its own deadline
+// (see runtime.FetchTimeout).
+//
 // guardEnabled is consulted on each connection; nil means always enabled.
 // Tests that target a loopback server return false from it.
-func NewHTTPClient(timeout time.Duration, guardEnabled func() bool) *http.Client {
+func NewHTTPClient(guardEnabled func() bool) *http.Client {
 	dialer := &net.Dialer{
 		Timeout:   10 * time.Second,
 		KeepAlive: 30 * time.Second,
@@ -121,7 +125,6 @@ func NewHTTPClient(timeout time.Duration, guardEnabled func() bool) *http.Client
 		},
 	}
 	return &http.Client{
-		Timeout: timeout,
 		Transport: &http.Transport{
 			DialContext:           dialer.DialContext,
 			ForceAttemptHTTP2:     true,

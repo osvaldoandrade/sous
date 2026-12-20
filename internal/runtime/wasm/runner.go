@@ -76,7 +76,7 @@ func NewRunner(kv rt.KVProvider, codeq rt.CodeQProvider, maxResultBytes, maxErro
 		maxLogBytes:         maxLogBytes,
 		allowPrivateIPCheck: true,
 	}
-	r.httpClient = egress.NewHTTPClient(5*time.Second, func() bool { return r.allowPrivateIPCheck })
+	r.httpClient = egress.NewHTTPClient(func() bool { return r.allowPrivateIPCheck })
 	return r
 }
 

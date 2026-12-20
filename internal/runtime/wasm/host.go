@@ -12,7 +12,6 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/tetratelabs/wazero"
 	"github.com/tetratelabs/wazero/api"
@@ -388,13 +387,8 @@ func (b *hostBridge) httpFetch(ctx context.Context, mod api.Module, stack []uint
 	if method == "" {
 		method = http.MethodGet
 	}
-	timeoutMS := b.caps.HTTP.TimeoutMS
-	if req.TimeoutMS > 0 && req.TimeoutMS < timeoutMS {
-		timeoutMS = req.TimeoutMS
-	}
-
 	callCtx := b.withCallContext(ctx)
-	reqCtx, cancel := context.WithTimeout(callCtx, time.Duration(timeoutMS)*time.Millisecond)
+	reqCtx, cancel := context.WithTimeout(callCtx, rt.FetchTimeout(b.caps.HTTP.TimeoutMS, req.TimeoutMS))
 	defer cancel()
 
 	body := req.Body

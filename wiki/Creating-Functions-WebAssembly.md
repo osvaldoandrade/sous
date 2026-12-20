@@ -137,7 +137,7 @@ The TTL is in seconds, not milliseconds, to match the cs-js `ttlSeconds` field. 
 }
 ```
 
-The host parses the URL, checks the hostname against `manifest.capabilities.http.allowHosts`, and refuses RFC1918 / loopback addresses unless the runner's `allowPrivateIPCheck` is turned off, which only Go code that builds a runner (tests) can do. The effective timeout is `min(req.timeoutMs, manifest.capabilities.http.timeoutMs)`. The response envelope follows the cs-js shape verbatim:
+The host parses the URL, checks the hostname against `manifest.capabilities.http.allowHosts`, and refuses RFC1918 / loopback addresses unless the runner's `allowPrivateIPCheck` is turned off, which only Go code that builds a runner (tests) can do. The effective timeout is `min(req.timeoutMs, manifest.capabilities.http.timeoutMs)`, and the request ends at the function's deadline in any case; the HTTP client has no timeout of its own. The response envelope follows the cs-js shape verbatim:
 
 ```json
 {
