@@ -279,7 +279,7 @@ delivers the message again. If the work could not be carried out because
 storage or codeQ did not answer, the message goes back to the queue with
 a growing pause (1 s, 4 s, 16 s and so on, up to five minutes); this
 does not count as an attempt of the retry policy. codeQ dead-letters a
-message of the installation's own topics after twenty deliveries; a
+message of the installation's own topics after fifty deliveries; a
 message on a tenant's topic follows the limit codeQ itself is configured
 with. A message that is delivered again
 after its work finished is answered with the stored outcome, without

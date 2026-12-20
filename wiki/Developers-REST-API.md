@@ -609,7 +609,10 @@ In `async` mode the control plane puts the invocation on the codeQ topic
 `cs.invoke` and answers `202`; a function that is deleted, or whose alias or
 version does not exist, is `404 CS_NOT_FOUND` instead, and nothing is queued. An invoker takes it from the queue; the outcome
 is read from the activation (section 1.8.1). Queued work is not refused for
-lack of room: it waits for a place. A failed attempt is repeated when the
+lack of room: when its tenant runs its share of the invoker, or the function
+runs `max_concurrency` times, it goes back to the queue for a while, without
+using an attempt of the retry policy, and the invoker takes other work
+meanwhile. A failed attempt is repeated when the
 installation's retry policy allows it, each attempt as an activation of its
 own, listed as a child of the first (section 1.8.3). Sous never retries a sync
 call. See [Retries and dead letters](Managing-Functions-Retries).

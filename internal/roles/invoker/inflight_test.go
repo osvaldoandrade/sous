@@ -1,11 +1,8 @@
 package invoker
 
 import (
-	"context"
 	"errors"
-	"sync"
 	"testing"
-	"time"
 
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/limits"
@@ -48,60 +45,30 @@ func TestTenantInflightSyncAllowsThenRejects(t *testing.T) {
 	release3()
 }
 
-func TestTenantInflightAsyncWaitsForSlot(t *testing.T) {
+// Queued work tries for a slot and does not wait for one. Its failure is no
+// refusal of a caller.
+func TestTenantInflightTryAcquireDoesNotWait(t *testing.T) {
 	ti := newTenantInflight(1)
-
-	release1, err := ti.acquireSync("t1")
-	if err != nil {
-		t.Fatalf("seed acquire failed: %v", err)
+	release, ok := ti.tryAcquire("t1")
+	if !ok {
+		t.Fatal("the first try found no slot")
 	}
-
-	var (
-		wg       sync.WaitGroup
-		acquired = make(chan struct{})
-	)
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		r, err := ti.acquireAsync(context.Background(), "t1")
-		if err != nil {
-			t.Errorf("async acquire returned error: %v", err)
-			return
-		}
-		close(acquired)
-		r()
-	}()
-
-	// The async goroutine must NOT have acquired yet.
-	select {
-	case <-acquired:
-		t.Fatal("async acquire returned before slot was released")
-	case <-time.After(25 * time.Millisecond):
+	if _, ok := ti.tryAcquire("t1"); ok {
+		t.Fatal("a second try took a slot of a full tenant")
 	}
-
-	// Release the first slot; the async waiter should proceed.
-	release1()
-	select {
-	case <-acquired:
-	case <-time.After(time.Second):
-		t.Fatal("async acquire did not unblock after release")
+	other, ok := ti.tryAcquire("t2")
+	if !ok {
+		t.Fatal("another tenant found no slot")
 	}
-	wg.Wait()
-}
-
-func TestTenantInflightAsyncRespectsContext(t *testing.T) {
-	ti := newTenantInflight(1)
-	release, err := ti.acquireSync("t1")
-	if err != nil {
-		t.Fatalf("seed acquire failed: %v", err)
+	other()
+	release()
+	again, ok := ti.tryAcquire("t1")
+	if !ok {
+		t.Fatal("no slot after the release")
 	}
-	defer release()
-
-	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Millisecond)
-	defer cancel()
-	_, err = ti.acquireAsync(ctx, "t1")
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("expected DeadlineExceeded, got %v", err)
+	again()
+	if got := ti.rejectCount(); got != 0 {
+		t.Fatalf("rejectCount=%d, want 0: queued work is not refused", got)
 	}
 }
 

@@ -113,7 +113,7 @@ func (e *Executor) runScheduleTick(ctx context.Context, d messaging.Delivery) (m
 			}
 		}()
 	}
-	return e.runWithRetries(ctx, api.InvocationRequest{
+	return e.runOrRequeue(ctx, d.Number, api.InvocationRequest{
 		ActivationID: activationID,
 		RequestID:    "req_" + uuid.NewSHA1(uuid.NameSpaceOID, []byte(activationID)).String(),
 		Tenant:       sch.Tenant,

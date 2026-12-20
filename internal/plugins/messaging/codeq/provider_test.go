@@ -412,6 +412,10 @@ func TestFailedInvocationsOutliveAShortOutage(t *testing.T) {
 	if nackDelay(0) != time.Second || nackDelay(1) != time.Second || nackDelay(3) != 16*time.Second || nackDelay(1000) != maxNackDelay || afterPolicy < 30*time.Minute {
 		t.Fatalf("delays %s %s %s %s, total %s, after a retry policy %s", nackDelay(0), nackDelay(1), nackDelay(3), nackDelay(1000), total, afterPolicy)
 	}
+	// codeQ refuses a schedule whose tasks may be attempted more often.
+	if platformDeliveries*attemptsPerDelivery > 100 {
+		t.Fatalf("%d attempts per task, more than the 100 codeQ allows a schedule", platformDeliveries*attemptsPerDelivery)
+	}
 	last := platformDeliveries*attemptsPerDelivery - 1
 	if deliveryNumber(1) != 1 || deliveryNumber(3) != 2 || deliveryNumber(last) != platformDeliveries {
 		t.Fatalf("deliveries %d %d %d", deliveryNumber(1), deliveryNumber(3), deliveryNumber(last))
@@ -425,7 +429,7 @@ func TestFailedInvocationsOutliveAShortOutage(t *testing.T) {
 		t.Fatal(err)
 	}
 	calls := peer.seen(createRoute)
-	if !strings.Contains(calls[0].body, `"maxAttempts":40`) || strings.Contains(calls[1].body, "maxAttempts") {
+	if !strings.Contains(calls[0].body, `"maxAttempts":100`) || strings.Contains(calls[1].body, "maxAttempts") {
 		t.Fatalf("bodies: %s %s", calls[0].body, calls[1].body)
 	}
 }
@@ -876,7 +880,7 @@ func TestPutScheduleSendsTheEnvelopeOfItsTicks(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantJSON(t, "the spec of a plain schedule", peer.seen(route)[2].body,
-		`{"cron":"@every 30s","command":"cs.schedule","maxAttempts":40,"payload":{"schema":"cs.envelope.v1","id":"","ts_ms":0,"tenant":"acme","type":"ScheduleTick","body":null}}`)
+		`{"cron":"@every 30s","command":"cs.schedule","maxAttempts":100,"payload":{"schema":"cs.envelope.v1","id":"","ts_ms":0,"tenant":"acme","type":"ScheduleTick","body":null}}`)
 }
 
 func TestPutScheduleExplainsRefusals(t *testing.T) {

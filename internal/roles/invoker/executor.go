@@ -148,9 +148,11 @@ func (e *Executor) Close() {
 // With a caller waiting (req.CallerWaits) nothing is queued: an invoker at
 // one of its limits refuses with an error that the caller sees as 429, the
 // function is interrupted when ctx ends, and the activation is recorded in
-// one write after the function returned. Work that nobody waits for takes a
-// place when there is one, and its activation is recorded when it starts,
-// so that a second delivery of the same work finds it.
+// one write after the function returned. Work that nobody waits for runs
+// when there is room for it, and fails with errNoRoom at once when its
+// tenant or its function has none, for its consumer to offer it again
+// later. Its activation is recorded when it starts, so that a second
+// delivery of the same work finds it.
 //
 // An invocation whose activation already finished is answered with the
 // stored outcome instead of another run.
@@ -438,53 +440,82 @@ func storedResult(req api.InvocationRequest, existing api.ActivationRecord) api.
 	}
 }
 
-// admit takes a place in the invoker and in the tenant's share of it. A
-// caller that waits is refused when there is none; other work waits for one.
+// errNoRoom says that queued work found no room for now: its tenant runs its
+// share of the invoker, or its function runs max_concurrency times. Nothing
+// ran, and nothing was recorded.
+var errNoRoom = stderrors.New("no room in the invoker for the work now")
+
+// admit takes a place in the invoker and in the tenant's share of it.
 func (e *Executor) admit(ctx context.Context, req api.InvocationRequest, waits bool) (release func(), err error) {
 	if waits {
-		select {
-		case e.inflight <- struct{}{}:
-		default:
-			e.metrics.Refused("invoker")
-			return nil, cserrors.New(cserrors.CSConcurrencyLimit, "the invoker runs as many functions as it is allowed to")
-		}
-	} else {
-		select {
-		case e.inflight <- struct{}{}:
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
+		return e.admitCaller(ctx, req)
+	}
+	return e.admitQueued(ctx, req)
+}
+
+// admitCaller admits an invocation whose caller waits, or refuses it at once
+// when the invoker or the tenant's share of it is full.
+func (e *Executor) admitCaller(ctx context.Context, req api.InvocationRequest) (release func(), err error) {
+	select {
+	case e.inflight <- struct{}{}:
+	default:
+		e.metrics.Refused("invoker")
+		return nil, cserrors.New(cserrors.CSConcurrencyLimit, "the invoker runs as many functions as it is allowed to")
 	}
 	leave := func() { <-e.inflight }
 	if e.tenantInflight == nil {
 		return leave, nil
 	}
-	var leaveTenant func()
-	if waits {
-		leaveTenant, err = e.tenantInflight.acquireSync(req.Tenant)
-		if err != nil {
-			e.metrics.Refused("tenant")
-			if e.logger != nil {
-				e.logger.Warn(ctx, "tenant inflight rejection tenant="+req.Tenant+" trigger="+req.Trigger.Type)
-			}
-		}
-	} else {
-		leaveTenant, err = e.tenantInflight.acquireAsync(ctx, req.Tenant)
-	}
+	leaveTenant, err := e.tenantInflight.acquireSync(req.Tenant)
 	if err != nil {
 		leave()
+		e.metrics.Refused("tenant")
+		if e.logger != nil {
+			e.logger.Warn(ctx, "tenant inflight rejection tenant="+req.Tenant+" trigger="+req.Trigger.Type)
+		}
 		return nil, err
 	}
 	return func() { leaveTenant(); leave() }, nil
 }
 
+// admitQueued admits work that nobody waits for. It takes the tenant's place
+// first and does not wait for one: without it the work fails with errNoRoom
+// at once, holding nothing, so that its consumer does not keep the work of
+// other tenants waiting. It then waits for a place in the invoker, as all
+// work does alike.
+func (e *Executor) admitQueued(ctx context.Context, req api.InvocationRequest) (release func(), err error) {
+	leaveTenant := func() {}
+	if e.tenantInflight != nil {
+		var ok bool
+		if leaveTenant, ok = e.tenantInflight.tryAcquire(req.Tenant); !ok {
+			return nil, fmt.Errorf("tenant %s runs its share of the invoker: %w", req.Tenant, errNoRoom)
+		}
+	}
+	select {
+	case e.inflight <- struct{}{}:
+		return func() { <-e.inflight; leaveTenant() }, nil
+	case <-ctx.Done():
+		leaveTenant()
+		return nil, ctx.Err()
+	}
+}
+
 // enterVersion takes one of the max_concurrency places of a function
-// version, waiting in line until ctx ends or, for a caller that waits, until
-// the deadline of its invocation. The returned function may be called more
+// version. A caller that waits stands in line until the deadline of its
+// invocation or until ctx ends. Other work does not wait: without a place it
+// fails with errNoRoom at once. The returned function may be called more
 // than once.
 func (e *Executor) enterVersion(ctx context.Context, req api.InvocationRequest, maxConcurrency int) (leave func(), err error) {
 	sem := e.versionSemaphore(req, max(1, maxConcurrency))
-	if req.CallerWaits() && req.DeadlineMS > 0 {
+	if !req.CallerWaits() {
+		select {
+		case sem <- struct{}{}:
+			return sync.OnceFunc(func() { <-sem }), nil
+		default:
+			return nil, fmt.Errorf("function %s runs max_concurrency times: %w", req.Ref.Function, errNoRoom)
+		}
+	}
+	if req.DeadlineMS > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithDeadline(ctx, time.UnixMilli(req.DeadlineMS))
 		defer cancel()
@@ -493,11 +524,8 @@ func (e *Executor) enterVersion(ctx context.Context, req api.InvocationRequest, 
 	case sem <- struct{}{}:
 		return sync.OnceFunc(func() { <-sem }), nil
 	case <-ctx.Done():
-		if req.CallerWaits() {
-			e.metrics.Refused("function")
-			return nil, cserrors.New(cserrors.CSConcurrencyLimit, "the function ran max_concurrency times until this invocation gave up waiting")
-		}
-		return nil, ctx.Err()
+		e.metrics.Refused("function")
+		return nil, cserrors.New(cserrors.CSConcurrencyLimit, "the function ran max_concurrency times until this invocation gave up waiting")
 	}
 }
 

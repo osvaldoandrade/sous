@@ -97,7 +97,7 @@ The invoker treats this envelope as the ground truth for the invocation.
 
 It does not consult the trigger that produced the envelope.
 
-It runs the function the same way for every family. What differs is admission: an invocation whose caller waits (`http`, `cadence`, synchronous `api`) is refused at once when the invoker has no room, while work from a queue waits for a place and, when it fails, is repeated if the installation's retry policy says so.
+It runs the function the same way for every family. What differs is admission: an invocation whose caller waits (`http`, `cadence`, synchronous `api`) is refused at once when the invoker has no room, while work from a queue waits for room, in the queue or in a subscription's own consumer, and, when it fails, is repeated if the installation's retry policy says so.
 
 This is what enables triggers to evolve independently: as long as the envelope is well-formed and the principal is honest, the invoker does not care which boundary produced it.
 

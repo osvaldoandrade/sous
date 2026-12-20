@@ -113,7 +113,7 @@ A call above the bounds is not queued. It is refused with `429`, or, for `max_co
 max_async_rps = R * T / D_seconds
 ```
 
-Queued work also needs a slot under `max_inflight` and the tenant's share, and waits for one.
+Queued work also needs a slot under `max_inflight`, and waits for one. It does not wait for the tenant's share or for a place under `max_concurrency`: without one, work from `cs.invoke` and `cs.schedule` goes back to the queue for a wait that doubles from about a second up to five minutes, without using an attempt of its retry policy, and a subscription's message waits in the subscription's own consumer. A tenant at its share, or a backlog on a function with `max_concurrency: 1`, therefore does not hold up the queued work of other tenants.
 
 **Worked example.** A deployment runs 5 invoker replicas (`R = 5`), each with `threads: 32` (`T = 32`). Average duration is 250 ms (`D_seconds = 0.25`):
 
@@ -151,7 +151,7 @@ Only the work nobody waits for queues. The platform exposes its queue time throu
 The two kinds of work surface saturation differently:
 
 - **Calls whose callers wait**: there is no queue to grow. When the invoker or the tenant has no slot left, the caller gets `429` with `Retry-After: 1` at once. When the gateway's per-tenant rate limit is exceeded, the gateway returns `429 CS_RATE_LIMITED`.
-- **Queued work**: messages wait on codeQ. A failed attempt that the retry policy repeats goes back to the queue for the wait the policy sets; work that fails for good is answered as failed and leaves a dead-letter envelope on `cs.dlq.invoke` (see [Retries and dead letters](Managing-Functions-Retries)). A message whose handling fails for a reason that is not the function's, such as storage that does not answer, goes back to the queue with a pause that grows (1 s, 4 s, 16 s, up to 5 minutes), and codeQ dead-letters it after 20 deliveries.
+- **Queued work**: messages wait on codeQ. A failed attempt that the retry policy repeats goes back to the queue for the wait the policy sets; work that fails for good is answered as failed and leaves a dead-letter envelope on `cs.dlq.invoke` (see [Retries and dead letters](Managing-Functions-Retries)). A message whose handling fails for a reason that is not the function's, such as storage that does not answer, goes back to the queue with a pause that grows (1 s, 4 s, 16 s, up to 5 minutes), and codeQ dead-letters it after 50 deliveries. Work whose tenant runs its share, or whose function runs `max_concurrency` times, goes back to the queue the same way, without using an attempt, so that the consumers keep serving the other tenants.
 
 Operators decide whether to scale out or shed load by reading the dashboards:
 

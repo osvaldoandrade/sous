@@ -124,7 +124,7 @@ A schedule's `overlap_policy` controls what happens when a tick arrives while a 
 
 ### queue and parallel
 
-For `queue` and `parallel` the invoker runs every tick and makes no overlap check of its own. How many ticks of the schedule run at once is then bounded by the `max_concurrency` of the function's version: an invocation that finds all places taken waits in line for one. With `max_concurrency: 1` the ticks run one after the other. codeQ does not guarantee that waiting ticks run in the order of their slots; `trigger.source.tick_id` tells them apart.
+For `queue` and `parallel` the invoker runs every tick and makes no overlap check of its own. How many ticks of the schedule run at once is then bounded by the `max_concurrency` of the function's version: a tick that finds all places taken goes back to the queue and comes again after a pause that doubles from about a second up to five minutes. With `max_concurrency: 1` the ticks run one after the other. codeQ does not guarantee that waiting ticks run in the order of their slots; `trigger.source.tick_id` tells them apart.
 
 Use these policies when every tick must run eventually and dropping one is not acceptable. If the function is permanently slower than the tick rate, ticks pile up on the queue.
 

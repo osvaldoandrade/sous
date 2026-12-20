@@ -1,7 +1,6 @@
 package invoker
 
 import (
-	"context"
 	"sync"
 
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
@@ -13,16 +12,14 @@ import (
 // total worker concurrency for the whole pool) and prevents a single tenant
 // from exhausting the worker fleet.
 //
-// Capacity is taken from internal/limits.TenantMaxInflight (default 64). The
-// limiter offers two acquire modes:
+// Capacity is taken from internal/limits.TenantMaxInflight (default 64).
+// Neither way to take a slot waits for one:
 //
-//   - acquireSync: returns CS_TENANT_INFLIGHT_LIMIT immediately when the
-//     semaphore is full. This is the mode used for synchronous HTTP-style
-//     invocations where the caller is waiting on a response.
-//   - acquireAsync: blocks until a slot is available or the context is
-//     cancelled. This is the mode used for queued (codeQ-delivered) invokes
-//     where the producer has already enqueued the work and we expect the
-//     consumer to drain in FIFO order.
+//   - acquireSync returns CS_TENANT_INFLIGHT_LIMIT when the semaphore is
+//     full, for invocations whose caller waits and sees a 429.
+//   - tryAcquire reports that there is no slot, for queued work, which goes
+//     back to its queue or waits outside the invoker. Work of one tenant
+//     waiting for a slot must not keep the work of other tenants waiting.
 type tenantInflight struct {
 	capacity int
 
@@ -59,29 +56,23 @@ func (t *tenantInflight) semaphoreFor(tenant string) chan struct{} {
 // full it returns a CS_TENANT_INFLIGHT_LIMIT error so the caller can map it
 // to HTTP 429.
 func (t *tenantInflight) acquireSync(tenant string) (release func(), err error) {
-	sem := t.semaphoreFor(tenant)
-	select {
-	case sem <- struct{}{}:
-		return func() { <-sem }, nil
-	default:
-		t.mu.Lock()
-		t.rejects++
-		t.mu.Unlock()
-		return nil, cserrors.New(cserrors.CSTenantInflightLim,
-			"tenant inflight activation limit exceeded")
+	if release, ok := t.tryAcquire(tenant); ok {
+		return release, nil
 	}
+	t.mu.Lock()
+	t.rejects++
+	t.mu.Unlock()
+	return nil, cserrors.New(cserrors.CSTenantInflightLim, "tenant inflight activation limit exceeded")
 }
 
-// acquireAsync blocks until a slot is available or the context is cancelled.
-// Async invokes are expected to be queued upstream (codeQ), so the natural
-// behaviour on saturation is to wait rather than return an error.
-func (t *tenantInflight) acquireAsync(ctx context.Context, tenant string) (release func(), err error) {
+// tryAcquire takes a slot of the tenant if one is free.
+func (t *tenantInflight) tryAcquire(tenant string) (release func(), ok bool) {
 	sem := t.semaphoreFor(tenant)
 	select {
 	case sem <- struct{}{}:
-		return func() { <-sem }, nil
-	case <-ctx.Done():
-		return nil, ctx.Err()
+		return func() { <-sem }, true
+	default:
+		return nil, false
 	}
 }
 

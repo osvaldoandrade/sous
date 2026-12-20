@@ -12,6 +12,25 @@ import (
 	"github.com/osvaldoandrade/sous/internal/plugins/persistence"
 )
 
+// Work from the installation's queues that finds no room goes back to its
+// queue: for a second at first, twice as long with every delivery of the
+// message, up to maxRoomWaitMS, give or take roomWaitJitterPct percent, so
+// that work that went back together does not come back together. codeQ
+// counts every return as a delivery of the message; the waits grow so that a
+// message waiting for room does not use up the deliveries it is allowed.
+const (
+	roomWaitBaseMS    = 1000
+	maxRoomWaitMS     = 300_000
+	roomWaitJitterPct = 20
+)
+
+// Work from a subscription waits for room in its consumer, and looks again
+// after these waits.
+const (
+	minRoomPoll = 50 * time.Millisecond
+	maxRoomPoll = time.Second
+)
+
 func itoa(n int) string { return strconv.Itoa(n) }
 
 // handleQueued runs an invocation that came from the queue: one that nobody
@@ -25,7 +44,45 @@ func (e *Executor) handleQueued(ctx context.Context, d messaging.Delivery, req a
 		// queued by an earlier version, and its caller gave up long ago.
 		return messaging.Outcome{Failed: true, Reason: "queued for a caller that waited; such invocations are no longer queued"}, nil
 	}
-	return e.runWithRetries(ctx, req)
+	return e.runOrRequeue(ctx, d.Number, req)
+}
+
+// runOrRequeue is runWithRetries for work from the installation's queues,
+// whose consumers serve every tenant: one that waited for room would keep
+// the work of the others waiting. Work that finds no room goes back to its
+// queue instead, for a wait that grows with the number of its delivery.
+// Going back is not a failed attempt: nothing ran, and the retry policy
+// counts only the attempts that did.
+func (e *Executor) runOrRequeue(ctx context.Context, delivery int, req api.InvocationRequest) (messaging.Outcome, error) {
+	outcome, err := e.runWithRetries(ctx, req)
+	if !errors.Is(err, errNoRoom) {
+		return outcome, err
+	}
+	wait := computeBackoff(api.RetryPolicy{BaseMs: roomWaitBaseMS, MaxMs: maxRoomWaitMS, JitterPct: roomWaitJitterPct}, delivery, defaultRand{})
+	return messaging.Outcome{RetryAfter: wait}, nil
+}
+
+// runWhenRoom is runWithRetries for work whose consumer serves it alone, as
+// the consumers of a subscription do: work that finds no room waits for it in
+// its consumer, holding nothing that other work needs, and runs once there
+// is room. Going back to the queue instead would use up the deliveries codeQ
+// allows a message on the tenant's queue.
+func (e *Executor) runWhenRoom(ctx context.Context, req api.InvocationRequest) (messaging.Outcome, error) {
+	wait := minRoomPoll
+	for {
+		outcome, err := e.runWithRetries(ctx, req)
+		if !errors.Is(err, errNoRoom) {
+			return outcome, err
+		}
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return messaging.Outcome{}, ctx.Err()
+		case <-timer.C:
+		}
+		wait = min(2*wait, maxRoomPoll)
+	}
 }
 
 // runWithRetries runs work from a queue as often as its retry policy allows,
@@ -37,7 +94,9 @@ func (e *Executor) handleQueued(ctx context.Context, d messaging.Delivery, req a
 // delivered again, because the wait before a retry is over or because the
 // process that held it died, continues where the attempts stopped. An attempt
 // that fails and may be repeated returns the message to the queue for the
-// wait the policy sets; the queue, not this process, holds it meanwhile.
+// wait the policy sets; the queue, not this process, holds it meanwhile. An
+// attempt that finds no room does not run, and fails with errNoRoom: the
+// caller decides how the work waits for room.
 //
 // The last failure is the answer of the message, and a copy goes to the
 // dead-letter topic.

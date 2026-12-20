@@ -21,7 +21,7 @@ cefasdb -data /var/lib/cefasdb -fsync \
 - **`-identity-jwks-url`** turns authentication on. Without it, CefasDB accepts every caller, and whoever reaches the port can read and change the functions of all tenants.
 - **`-storage-ttl-reaper-enabled`** lets CefasDB delete expired rows. Sous never shows an expired row, but without the reaper they stay on disk. One sweep deletes at most the batch size per table, so interval and batch size have to keep up with the rows that expire: about four for every activation.
 
-Sous keeps working when the node restarts. While it is down, calls fail with `503 CS_STORAGE_UNAVAILABLE`, queued work goes back to codeQ and is delivered again after waits that grow up to five minutes, for up to twenty deliveries, which covers an outage of half an hour or more, and everything resumes without restarting Sous. A single node is also a single point of failure: CefasDB v0.9.4 in its multi-node modes does not give the guarantees Sous relies on, so plan for its restart time and back up its data directory.
+Sous keeps working when the node restarts. While it is down, calls fail with `503 CS_STORAGE_UNAVAILABLE`, queued work goes back to codeQ and is delivered again after waits that grow up to five minutes, for up to fifty deliveries, which covers an outage of several hours, and everything resumes without restarting Sous. A single node is also a single point of failure: CefasDB v0.9.4 in its multi-node modes does not give the guarantees Sous relies on, so plan for its restart time and back up its data directory.
 
 Sous is tested with the CefasDB release pinned in `hack/stack/versions.env`.
 

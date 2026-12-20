@@ -33,11 +33,14 @@ const (
 
 	defaultLease = 60 * time.Second
 	// A task whose handling failed waits 1 s, 4 s, 16 s and so on, up to
-	// five minutes. Twenty deliveries leave room for the attempts of a retry
-	// policy, at most ten, and for an outage of Sous's storage of half an
-	// hour or more, before codeQ dead-letters the task.
+	// five minutes. codeQ counts every return of a task as a delivery, also
+	// one that waits for room in the invoker. Fifty deliveries, the most a
+	// codeQ schedule allows, leave room for the attempts of a retry policy,
+	// at most ten, for an outage of Sous's storage of half an hour or more,
+	// and for an hour or more of waiting for room, before codeQ dead-letters
+	// the task.
 	maxNackDelay       = 5 * time.Minute
-	platformDeliveries = 20
+	platformDeliveries = 50
 	// codeQ counts an attempt when it hands a task out and another when the
 	// task comes back, by nack or by an expired lease.
 	attemptsPerDelivery = 2

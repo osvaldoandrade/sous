@@ -214,8 +214,10 @@ goes back to the queue with the driver's own delay, which grows from
 5 minutes, and is delivered again.
 
 A message on the installation's topics (`cs.invoke`, `cs.schedule`) is
-allowed 20 deliveries, which leaves room for the ten attempts a policy
-may ask for and for a long outage. After the last one codeQ moves the
+allowed 50 deliveries, which leaves room for the ten attempts a policy
+may ask for, for a long outage, and for waiting for room in the invoker:
+work that finds its tenant at its share or its function at
+`max_concurrency` goes back to the queue without using an attempt. After the last one codeQ moves the
 task to its own dead-letter queue. That is a different place from the
 dead-letter topic above, and no dead-letter envelope is written for
 it.
