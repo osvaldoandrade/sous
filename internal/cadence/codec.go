@@ -30,18 +30,28 @@ type Codec interface {
 // default and the fallback used when a binding does not declare a codec.
 type JSONCodec struct{}
 
-func (JSONCodec) Encode(v any) ([]byte, error)    { return json.Marshal(v) }
+// Encode returns v as JSON.
+func (JSONCodec) Encode(v any) ([]byte, error) { return json.Marshal(v) }
+
+// Decode reads JSON data into v.
 func (JSONCodec) Decode(data []byte, v any) error { return json.Unmarshal(data, v) }
-func (JSONCodec) ContentType() string             { return "application/json" }
+
+// ContentType is the MIME type of JSON.
+func (JSONCodec) ContentType() string { return "application/json" }
 
 // MsgpackCodec serializes payloads with github.com/vmihailenco/msgpack/v5.
 // It interoperates with Java / Go workflow workers that already speak
 // msgpack on a given tasklist (see issue #28).
 type MsgpackCodec struct{}
 
-func (MsgpackCodec) Encode(v any) ([]byte, error)    { return msgpack.Marshal(v) }
+// Encode returns v as msgpack.
+func (MsgpackCodec) Encode(v any) ([]byte, error) { return msgpack.Marshal(v) }
+
+// Decode reads msgpack data into v.
 func (MsgpackCodec) Decode(data []byte, v any) error { return msgpack.Unmarshal(data, v) }
-func (MsgpackCodec) ContentType() string             { return "application/msgpack" }
+
+// ContentType is the MIME type of msgpack.
+func (MsgpackCodec) ContentType() string { return "application/msgpack" }
 
 // RawBytesCodec is a passthrough codec: encode accepts a []byte (or
 // *[]byte / string) and emits it verbatim; decode requires a *[]byte and
@@ -50,6 +60,7 @@ func (MsgpackCodec) ContentType() string             { return "application/msgpa
 // payloads) whose schema the poller never has to understand.
 type RawBytesCodec struct{}
 
+// Encode returns a copy of the bytes of v, a []byte, a *[]byte or a string.
 func (RawBytesCodec) Encode(v any) ([]byte, error) {
 	switch t := v.(type) {
 	case nil:
@@ -72,6 +83,7 @@ func (RawBytesCodec) Encode(v any) ([]byte, error) {
 	}
 }
 
+// Decode copies data into v, a *[]byte or a *any.
 func (RawBytesCodec) Decode(data []byte, v any) error {
 	switch t := v.(type) {
 	case *[]byte:
@@ -95,6 +107,7 @@ func (RawBytesCodec) Decode(data []byte, v any) error {
 	}
 }
 
+// ContentType is the MIME type of opaque bytes.
 func (RawBytesCodec) ContentType() string { return "application/octet-stream" }
 
 var (
