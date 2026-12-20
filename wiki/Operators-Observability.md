@@ -143,7 +143,7 @@ Every trigger type (HTTP, codeQ, schedule, Cadence) shares the same series becau
 
 ### data_plane_latency_http
 
-Tier `data-plane`, objective `99.0%`, window `30d`, owner `cs-http-gateway` (the gateway). The SLI is the fraction of HTTP invocations whose function ran in less than 3000 ms, the default timeout that `cs fn publish` gives a version:
+Tier `data-plane`, objective `99.0%`, window `30d`, owner `cs-http-gateway` (the gateway). The SLI is the fraction of HTTP invocations whose function ran in less than 3000 ms, the timeout in the manifest of the `http-handler` template:
 
 ```
 sum(rate(cs_invocation_duration_ms_bucket{trigger="http",le="3000"}[5m]))

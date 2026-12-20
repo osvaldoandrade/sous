@@ -141,10 +141,9 @@ invocations. Cadence itself owns the durable state.
 The limit that applies is the version's `max_concurrency`: how many
 executions of the version one invoker process runs at a time. The
 manifest's `maxConcurrency: 4` becomes that value only when the publish
-request leaves `max_concurrency` out, as a direct `POST .../versions` may;
-`cs fn publish` always sends `1`, and likewise sends its own
-`--timeout-ms` (default 3000) and `--memory-mb` (default 64) rather than
-the manifest's limits, which is why the publish below passes both. Polling
+request leaves `max_concurrency` out, as `cs fn publish` does; its
+`--timeout-ms` and `--memory-mb` likewise replace the manifest's limits
+only when they are given, as in the publish below. Polling
 is set apart from that, by the WorkerBinding: `pollers.activity` is how
 many long-poll loops the poller runs for the binding, and
 `limits.max_inflight_tasks` how many of its tasks may run at once. An

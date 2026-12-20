@@ -54,7 +54,7 @@ Without any arguments `cs` prints the overview, then `error: a command is requir
 
 Every command takes `-o json`, or `--output json`; the default is `-o text`. Commands that answer with an object of the control plane (`fn create`, `fn draft upload`, `fn publish`, `fn alias set`, `fn invoke`, `schedule create`, `schedule delete`, `cadence worker create`) print that JSON as the control plane sent it, in both modes. `cs fn test` prints the outcome of the run as JSON in both modes. The other commands print text by default and an object with the same facts under `-o json`; each section below names its fields.
 
-Errors go to standard error, never to standard output, so `-o json` output can be piped to `jq` as it is. The first line starts with `error:`, and further lines give the `cause:` and the `next step:` (see [Exit codes](#exit-codes)). The exit code says what kind of failure it was: `1` for usage or configuration, `2` for the server, `3` for a local runtime failure.
+Errors go to standard error, never to standard output, so `-o json` output can be piped to `jq` as it is. The first line starts with `error:`, and further lines give the `cause:` and the `next step:` (see [Exit codes](#exit-codes)). The exit code says what kind of failure it was: `1` for usage or configuration, `2` for the server, `3` for a function that ran and failed.
 
 ### Names in request paths
 
@@ -368,15 +368,17 @@ Exit codes: `0` on success; `1` on usage errors or when the directory has no `ma
 cs fn publish <name> --draft <id> [flags]
 ```
 
-`cs fn publish` turns a draft into an immutable, numbered version and optionally pins an alias to that version atomically. The body matches `PublishVersionRequest` and carries the draft id, a `VersionConfig` (timeout, memory, max concurrency), and a `VersionAuthz` block listing the role names allowed to invoke the function via each trigger surface. Role lists are passed as comma-separated strings on the command line and deduplicated server-side. The response includes the assigned `version` number.
+`cs fn publish` turns a draft into an immutable, numbered version and optionally pins an alias to that version atomically. The body matches `PublishVersionRequest` and carries the draft id, a `VersionConfig` (timeout and memory, when their flags are given), and a `VersionAuthz` block listing the role names allowed to invoke the function via each trigger surface. Role lists are passed as comma-separated strings on the command line and deduplicated server-side. The response includes the assigned `version` number.
+
+The limits of the version come from the manifest unless a flag overrides them: the CLI sends `timeout_ms` and `memory_mb` only when `--timeout-ms` or `--memory-mb` is given, and never sends `max_concurrency`, and the control plane takes `limits.timeoutMs`, `limits.memoryMb` and `limits.maxConcurrency` of the manifest for each one left at `0`. A function that passes `cs fn test` with the manifest's timeout therefore gets the same timeout once published.
 
 | Flag | Default | Description |
 | --- | --- | --- |
 | `--namespace <ns>` | `default` | Target namespace. |
 | `--draft <id>` | (required) | Draft id returned by `cs fn draft upload`. |
 | `--alias <name>` | (none) | Optional alias to set to the newly published version. Pass empty to publish without aliasing. |
-| `--timeout-ms <int>` | `3000` | Per-invocation timeout in milliseconds. |
-| `--memory-mb <int>` | `64` | Per-invocation memory ceiling in MiB. |
+| `--timeout-ms <int>` | (manifest) | Per-invocation timeout in milliseconds. Without the flag, the version takes `limits.timeoutMs` of the manifest. |
+| `--memory-mb <int>` | (manifest) | Per-invocation memory ceiling in MiB. Without the flag, the version takes `limits.memoryMb` of the manifest. |
 | `--invoke-http-roles <csv>` | (empty) | Roles allowed to invoke through the API (`cs fn invoke`) and the HTTP gateway: the scopes and Tikti roles of the caller's token, such as `cs:function:invoke:http`. Without any, nobody can invoke the version that way. |
 | `--invoke-schedule-roles <csv>` | (empty) | Roles allowed to invoke via a schedule. A schedule invokes as `sp:cs-scheduler`, which has the roles `role:worker` and `sp:cs-scheduler`. |
 | `--invoke-cadence-roles <csv>` | (empty) | Roles allowed to invoke via the Cadence poller, which invokes as `sp:cs-cadence-poller` with the roles `role:cadence` and `sp:cs-cadence-poller`. |
@@ -400,7 +402,7 @@ The CLI sends no signature. An installation with `plugins.signing.required: true
 
 Exit codes: `0` on success; `1` for usage errors (no name, no `--draft`); `2` for server errors, including `CS_VALIDATION_FAILED` for a draft that has expired or was already published.
 
-The two-step pattern (upload draft, then publish) is intentional: it allows the operator to inspect the bundle digest, scan the draft for secrets, and route the version through review gates before the version becomes immutable and aliasable. For tight feedback loops the same operator may run `cs fn draft upload` followed immediately by `cs fn publish --alias prod`, which composes into a single atomic-from-the-traffic's-perspective promotion: the new version is created and the alias swap happens in one control-plane request, so concurrent invokers observe either the old version (if they resolved the alias before publish) or the new one (if they resolved after) — never an intermediate state. The maximum concurrency value (`MaxConcurrency`) is currently hard-coded to `1` by the CLI; widening it requires a direct `PublishVersionRequest` against the REST endpoint. See [Functions: draft, version, alias](Programming-Model-Functions#lifecycle-draft-version-alias) for the draft / version / alias state machine and the invariants `cs fn publish` upholds.
+The two-step pattern (upload draft, then publish) is intentional: it allows the operator to inspect the bundle digest, scan the draft for secrets, and route the version through review gates before the version becomes immutable and aliasable. For tight feedback loops the same operator may run `cs fn draft upload` followed immediately by `cs fn publish --alias prod`, which composes into a single atomic-from-the-traffic's-perspective promotion: the new version is created and the alias swap happens in one control-plane request, so concurrent invokers observe either the old version (if they resolved the alias before publish) or the new one (if they resolved after) — never an intermediate state. The maximum concurrency of the version is `limits.maxConcurrency` of the manifest; a different value requires a direct `PublishVersionRequest` against the REST endpoint. See [Functions: draft, version, alias](Programming-Model-Functions#lifecycle-draft-version-alias) for the draft / version / alias state machine and the invariants `cs fn publish` upholds.
 
 ### cs fn alias set
 
@@ -458,7 +460,9 @@ $ cs fn invoke reconcile@17 --namespace payments --mode async
 
 A synchronous invocation that finds the invoker at a limit is refused with `429 CS_TENANT_INFLIGHT_LIMIT` or `429 CS_CONCURRENCY_LIMIT`: the function did not run and the command may be repeated. An asynchronous invocation is never refused for lack of room; it waits on the queue, and a failed attempt is repeated when the retry policy of the installation allows it (see [Retries and dead letters](Managing-Functions-Retries)).
 
-Exit codes: `0` on success; `1` on usage errors (malformed ref, missing event file); `2` on server errors.
+The control plane answers a synchronous invocation whose function ran with `200`, whatever the outcome, and the `status` of the activation tells it: `success`, `error` or `timeout`. The command prints that answer either way; when the status is `error` or `timeout`, it then reports `error: the function failed: activation <id> ended with status <status>` on standard error, with the function's error as the `cause:`, and exits `3`. An asynchronous invocation answers `queued` and exits `0`; its outcome is read from the activation later.
+
+Exit codes: `0` when the function succeeded, or was queued with `--mode async`; `1` on usage errors (malformed ref, missing event file); `2` on server errors; `3` when the function ran and ended with status `error` or `timeout`.
 
 ### cs fn logs
 
@@ -868,7 +872,7 @@ The CLI uses a small, stable exit-code vocabulary defined in [`cmd/cs-cli/errors
 | `0` | Success. |
 | `1` | Usage or configuration error: missing/invalid flags, an unknown command, no session or a malformed one, a function directory that cannot be read, an API key that Tikti refuses, or a token that Sous refuses at login. |
 | `2` | Server error: the control plane answered 4xx/5xx, or the control plane or Tikti cannot be reached (`could not reach the control plane at <url>`). |
-| `3` | Runtime error: the local runtime of `cs fn test` (or the `cs-js` probe of `cs doctor`) reported a non-success status (timeout, capability violation, uncaught error in user code). |
+| `3` | Runtime error: the function ran and failed. The local runtime of `cs fn test` (or the `cs-js` probe of `cs doctor`) reported a non-success status (timeout, capability violation, uncaught error in user code), or the activation of `cs fn invoke` ended with status `error` or `timeout`. |
 
 Errors are rendered in a three-line shape so users and agents can extract the actionable hint without parsing free-form prose:
 
@@ -900,7 +904,7 @@ Older notes and planning documents name some commands that the CLI does not have
 - Use `-o json` rather than parsing text: every command takes it, and `cs help -o json` describes every command and flag.
 - Use the JSON output of `cs doctor --json` to gate CI jobs on local environment health rather than parsing the table format.
 - Pipe `cs fn logs --format json` through `jq` to extract specific levels (`jq 'select(.level=="error")'`) or to enrich downstream observability tooling.
-- The exit-code vocabulary is intentionally narrow so shell scripts can distinguish a server failure (`2`) from a local fault (`1` or `3`) and retry only the former. A control plane that cannot be reached exits `1` from most commands today (see [Exit codes](#exit-codes)).
+- The exit-code vocabulary is intentionally narrow so shell scripts can distinguish a server failure (`2`, which includes a control plane that cannot be reached) from a usage fault (`1`) and a function that failed (`3`), and retry only the former (see [Exit codes](#exit-codes)).
 - The session is stored per user, not per shell. Treat `cs auth login` as a one-time setup per environment: a session created with an API key renews its own tokens, so log in again only when the key is replaced or revoked.
 - For ephemeral or build-bot environments, give each job its own session: set `XDG_CONFIG_HOME` to a per-job directory and run `cs auth login --api-url <url>` with the API key in `CS_CREDENTIAL`. The key then never appears in argv, and the session file, which holds the key, goes away with the job's directory. `XDG_CONFIG_HOME` applies on Linux; on macOS the directory follows `HOME`.
 - To call the REST API from a script, take the token from the session: `curl -H "Authorization: Bearer $(cs auth token)" ...`.

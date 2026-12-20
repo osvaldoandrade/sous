@@ -322,8 +322,8 @@ func fnPublish(args []string) error {
 	fs.StringVar(&namespace, "namespace", "default", "Namespace")
 	fs.StringVar(&draftID, "draft", "", "Draft ID, from cs fn draft upload")
 	fs.StringVar(&alias, "alias", "", "Alias to point at the new version")
-	fs.IntVar(&timeoutMS, "timeout-ms", 3000, "Timeout ms")
-	fs.IntVar(&memoryMB, "memory-mb", 64, "Memory MB")
+	fs.IntVar(&timeoutMS, "timeout-ms", 0, "Timeout in milliseconds; without it, limits.timeoutMs of the manifest")
+	fs.IntVar(&memoryMB, "memory-mb", 0, "Memory in MiB; without it, limits.memoryMb of the manifest")
 	fs.StringVar(&invokeHTTPRoles, "invoke-http-roles", "", "Comma-separated roles allowed to invoke through the API and the gateway; without any, nobody can")
 	fs.StringVar(&invokeScheduleRoles, "invoke-schedule-roles", "", "Comma-separated roles allowed for schedule invoke")
 	fs.StringVar(&invokeCadenceRoles, "invoke-cadence-roles", "", "Comma-separated roles allowed for cadence invoke")
@@ -338,19 +338,23 @@ func fnPublish(args []string) error {
 	if err != nil {
 		return err
 	}
+	// A limit left at 0 is taken from the manifest by the control plane.
 	body := api.PublishVersionRequest{
 		DraftID: draftID,
 		Alias:   alias,
 		Config: api.VersionConfig{
-			TimeoutMS:      timeoutMS,
-			MemoryMB:       memoryMB,
-			MaxConcurrency: 1,
 			Authz: api.VersionAuthz{
 				InvokeHTTPRoles:     splitCSV(invokeHTTPRoles),
 				InvokeScheduleRoles: splitCSV(invokeScheduleRoles),
 				InvokeCadenceRoles:  splitCSV(invokeCadenceRoles),
 			},
 		},
+	}
+	if fs.isSet("timeout-ms") {
+		body.Config.TimeoutMS = timeoutMS
+	}
+	if fs.isSet("memory-mb") {
+		body.Config.MemoryMB = memoryMB
 	}
 	url, err := endpoint(cfg.APIURL, "/v1/tenants/%s/namespaces/%s/functions/%s/versions", cfg.Tenant, namespace, name)
 	if err != nil {
@@ -442,7 +446,33 @@ func fnInvoke(args []string) error {
 		return err
 	}
 	printAnswer(respBody)
-	return nil
+	return activationFailure(respBody)
+}
+
+// activationFailure returns the error of an invocation whose function ran
+// and failed, or nil. The control plane answers such an invocation with 200
+// and the status of the activation, so the HTTP status does not tell.
+func activationFailure(answer []byte) error {
+	var activation struct {
+		ActivationID string               `json:"activation_id"`
+		Status       string               `json:"status"`
+		Error        *api.InvocationError `json:"error"`
+	}
+	if json.Unmarshal(answer, &activation) != nil {
+		return nil
+	}
+	switch activation.Status {
+	case "error", "timeout":
+	default:
+		return nil
+	}
+	var cause error
+	if e := activation.Error; e != nil && e.Message != "" {
+		cause = errors.New(strings.TrimPrefix(e.Type+": "+e.Message, ": "))
+	}
+	return newRuntimeError(
+		fmt.Sprintf("the function failed: activation %s ended with status %s", activation.ActivationID, activation.Status),
+		"read the logs of the activation with cs fn logs --activation "+activation.ActivationID, cause)
 }
 
 func httpInvoke(args []string) error {

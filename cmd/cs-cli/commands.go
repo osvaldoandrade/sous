@@ -200,6 +200,14 @@ func (f *flags) parse(args []string) error {
 
 func (f *flags) json() bool { return f.output == "json" }
 
+// isSet reports whether the arguments gave the flag name, even with its
+// default value.
+func (f *flags) isSet(name string) bool {
+	set := false
+	f.Visit(func(fl *flag.Flag) { set = set || fl.Name == name })
+	return set
+}
+
 // describe returns the flags of a command without running it.
 func describe(c command) *flags {
 	var got *flags

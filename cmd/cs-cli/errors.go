@@ -18,7 +18,8 @@ const (
 	// kindServer indicates a remote control-plane failure (5xx, network
 	// unreachable, transport error). Exits with 2.
 	kindServer
-	// kindRuntime indicates a local `cs-js` runtime failure. Exits with 3.
+	// kindRuntime indicates a function that ran and failed: locally in
+	// `cs fn test`, or on the platform in `cs fn invoke`. Exits with 3.
 	kindRuntime
 )
 

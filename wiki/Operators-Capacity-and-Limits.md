@@ -34,7 +34,7 @@ The bundle and timeout caps map to `cs_control.limits.max_bundle_bytes`, `cs_con
 
 By default the invoker runs every function in a process of its own (`cs_invoker_pool.isolation.mode: process`; see [Configuration Reference](Operators-Configuration-Reference#cs_invoker_pool)). A function process runs one version of one function of one tenant, one invocation at a time. With `mode: none` functions run inside the invoker process. Process isolation needs a Unix system; on Windows the default is `none`. Which limits apply depends on the runtime and on the mode.
 
-**Memory.** The limit is the version's `memory_mb`, between 16 and 4,096. It is set when the version is published: `config.memory_mb` of the publish request, or the manifest's `limits.memoryMb` when the request leaves it out. `cs fn publish` always sends its `--memory-mb`, which is `64` unless given.
+**Memory.** The limit is the version's `memory_mb`, between 16 and 4,096. It is set when the version is published: `config.memory_mb` of the publish request, or the manifest's `limits.memoryMb` when the request leaves it out. `cs fn publish` sends it only when `--memory-mb` is given.
 
 | Runtime | `mode: process` | `mode: none` |
 |---|---|---|
