@@ -32,6 +32,15 @@ environment: prod
 
 `cluster_name` and `environment` are free-form strings stamped onto outbound audit events and structured log records. They do not feed any routing decision but make multi-cluster log aggregation trivial. Operators set `cluster_name` to a stable identifier that survives blue/green swaps and `environment` to one of the deployment tiers in use (`dev`, `staging`, `prod`).
 
+## server
+
+```yaml
+server:
+  shutdown_grace_ms: 10000
+```
+
+- `shutdown_grace_ms` — how long the requests in flight get to finish when the process is told to stop, for every role of the process; the server takes no new requests meanwhile and closes those still open when it runs out. A synchronous invocation may run for its version's whole `timeout_ms` (up to 15 minutes), so an installation that serves long synchronous functions sets this to the longest of them, and keeps Kubernetes' `terminationGracePeriodSeconds` above it (the Helm chart sets 30000 and 40). Default `10000`. A negative value fails the load of the file.
+
 ## plugins.authn
 
 ```yaml

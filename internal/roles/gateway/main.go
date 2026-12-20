@@ -46,7 +46,7 @@ func Run(ctx context.Context, deps roles.Deps) error {
 		cfg: deps.Config, store: deps.Store, broker: deps.Broker, invoker: deps.Invoker, idemStore: deps.Store.Idempotency(),
 		metrics: deps.Metrics, logger: observability.NewLogger("cs-http-gateway"),
 	}
-	return roles.Serve(ctx, s.httpServer(s.router(deps.AuthN)))
+	return roles.Serve(ctx, s.httpServer(s.router(deps.AuthN)), s.cfg.ShutdownGrace())
 }
 
 // httpServer is the gateway's listener, with the configured timeouts.

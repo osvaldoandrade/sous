@@ -41,12 +41,10 @@ type Deps struct {
 	Metrics *observability.Metrics
 }
 
-// shutdownGrace is how long requests in flight get to finish when a role stops.
-const shutdownGrace = 10 * time.Second
-
 // Serve runs an HTTP server until ctx ends, then lets requests in flight
-// finish. It returns nil when it stopped because ctx ended.
-func Serve(ctx context.Context, server *http.Server) error {
+// finish for up to grace (server.shutdown_grace_ms) before it closes them. It
+// returns nil when it stopped because ctx ended.
+func Serve(ctx context.Context, server *http.Server, grace time.Duration) error {
 	failed := make(chan error, 1)
 	go func() { failed <- server.ListenAndServe() }()
 	select {
@@ -54,7 +52,7 @@ func Serve(ctx context.Context, server *http.Server) error {
 		return err
 	case <-ctx.Done():
 	}
-	stop, cancel := context.WithTimeout(context.WithoutCancel(ctx), shutdownGrace)
+	stop, cancel := context.WithTimeout(context.WithoutCancel(ctx), grace)
 	defer cancel()
 	if err := server.Shutdown(stop); err != nil {
 		_ = server.Close()

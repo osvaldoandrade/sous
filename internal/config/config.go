@@ -20,6 +20,13 @@ type Config struct {
 	ClusterName string `yaml:"cluster_name"`
 	Environment string `yaml:"environment"`
 
+	// Server holds what every role of the process shares.
+	Server struct {
+		// ShutdownGraceMS is how long requests in flight get to finish when
+		// the process is told to stop. Zero, or left out, is 10 s.
+		ShutdownGraceMS int `yaml:"shutdown_grace_ms"`
+	} `yaml:"server"`
+
 	// Legacy fields kept for backward compatibility.
 	Tikti struct {
 		IntrospectionURL string `yaml:"introspection_url"`
@@ -286,6 +293,16 @@ func (c Config) ControlTimeouts() ServerTimeouts {
 // write its answer and 60 s for an idle connection.
 func (c Config) GatewayTimeouts() ServerTimeouts {
 	return c.CSHTTPGateway.HTTP.timeouts(ServerTimeouts{Read: 15 * time.Second, Write: 60 * time.Second, Idle: 60 * time.Second})
+}
+
+// DefaultShutdownGrace is how long requests in flight get to finish when the
+// process stops and server.shutdown_grace_ms is not set.
+const DefaultShutdownGrace = 10 * time.Second
+
+// ShutdownGrace returns how long requests in flight get to finish when the
+// process is told to stop (server.shutdown_grace_ms).
+func (c Config) ShutdownGrace() time.Duration {
+	return millisOr(c.Server.ShutdownGraceMS, DefaultShutdownGrace)
 }
 
 func (h HTTPServer) timeouts(defaults ServerTimeouts) ServerTimeouts {
@@ -568,6 +585,9 @@ func (c Config) Validate() error {
 		return fmt.Errorf("unsupported secrets plugin driver: %s", c.Plugins.Secrets.Driver)
 	}
 
+	if c.Server.ShutdownGraceMS < 0 {
+		return fmt.Errorf("server.shutdown_grace_ms must not be negative (got %d)", c.Server.ShutdownGraceMS)
+	}
 	if err := c.CSControl.HTTP.validate("cs_control.http"); err != nil {
 		return err
 	}

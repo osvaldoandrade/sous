@@ -107,7 +107,7 @@ func (p *poller) serveHTTP(ctx context.Context) error {
 		}
 		_, _ = w.Write([]byte("ready"))
 	})
-	return roles.Serve(ctx, &http.Server{Addr: ":8084", Handler: mux, ReadHeaderTimeout: 10 * time.Second})
+	return roles.Serve(ctx, &http.Server{Addr: ":8084", Handler: mux, ReadHeaderTimeout: 10 * time.Second}, p.cfg.ShutdownGrace())
 }
 
 func (p *poller) refreshLoop(ctx context.Context) {

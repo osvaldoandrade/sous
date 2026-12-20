@@ -97,9 +97,19 @@ plugins:
     # with CS_SIGNATURE_MISSING. See wiki/Operators-Security.md.
     required: false
 
+server:
+  # How long requests in flight get to finish when the process is told to
+  # stop. A synchronous invocation may run for its version's whole timeout_ms
+  # (up to 15 minutes): set this to the longest one served here, and keep the
+  # pod's terminationGracePeriodSeconds above it in Kubernetes.
+  shutdown_grace_ms: 10000
+
 cs_control:
   http:
     addr: :8080
+    # read_timeout_ms: 10000
+    # write_timeout_ms: 30000
+    # idle_timeout_ms: 60000
   limits:
     max_bundle_bytes: 16777216
     draft_ttl_seconds: 86400
@@ -125,6 +135,9 @@ cs_control:
 cs_http_gateway:
   http:
     addr: :8081
+    # read_timeout_ms: 15000
+    # write_timeout_ms: 60000
+    # idle_timeout_ms: 60000
   limits:
     max_body_bytes: 6291456
     max_header_bytes: 65536

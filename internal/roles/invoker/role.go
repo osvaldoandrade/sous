@@ -69,7 +69,7 @@ func (e *Executor) Run(ctx context.Context) error {
 		defer consumers.Done()
 		e.runSubscriptions(ctx)
 	}()
-	err := roles.Serve(ctx, server)
+	err := roles.Serve(ctx, server, e.cfg.ShutdownGrace())
 	consumers.Wait()
 	return err
 }

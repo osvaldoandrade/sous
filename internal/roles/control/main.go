@@ -74,7 +74,7 @@ func Run(ctx context.Context, deps roles.Deps) error {
 		ReadTimeout:  timeouts.Read,
 		WriteTimeout: timeouts.Write,
 		IdleTimeout:  timeouts.Idle,
-	})
+	}, cfg.ShutdownGrace())
 }
 
 func (s *server) router(authnProvider authz.Provider) http.Handler {

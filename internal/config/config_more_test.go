@@ -268,3 +268,45 @@ func TestServerTimeouts(t *testing.T) {
 		})
 	}
 }
+
+// server.shutdown_grace_ms sets how long requests in flight get when the
+// process stops; left out it is 10 s, and a negative value is refused.
+func TestShutdownGrace(t *testing.T) {
+	example, err := os.ReadFile(filepath.Join("..", "..", "config.example.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const line = "\n  shutdown_grace_ms: 10000\n"
+	if !strings.Contains(string(example), line) {
+		t.Fatal("config.example.yaml no longer has the server.shutdown_grace_ms line this test edits")
+	}
+	for name, tc := range map[string]struct {
+		line    string
+		want    time.Duration
+		invalid bool
+	}{
+		"left out": {line: "\n", want: DefaultShutdownGrace},
+		"set":      {line: "\n  shutdown_grace_ms: 45000\n", want: 45 * time.Second},
+		"negative": {line: "\n  shutdown_grace_ms: -1\n", invalid: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			if err := os.WriteFile(path, []byte(strings.Replace(string(example), line, tc.line, 1)), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := Load(path)
+			if tc.invalid {
+				if err == nil {
+					t.Fatal("a negative grace was accepted")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := cfg.ShutdownGrace(); got != tc.want {
+				t.Errorf("ShutdownGrace() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
