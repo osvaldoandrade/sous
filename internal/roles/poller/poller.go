@@ -30,11 +30,9 @@ type poller struct {
 	logger  *observability.Logger
 	now     func() time.Time
 
-	// mu guards running and bindingSems, the poll loops of each binding and
-	// the semaphore that bounds its activities in flight.
-	mu          sync.Mutex
-	running     map[string]context.CancelFunc
-	bindingSems map[string]chan struct{}
+	// mu guards running, the bindings whose poll loops run, by bindingKey.
+	mu      sync.Mutex
+	running map[string]*runningBinding
 
 	// activities are the activities accepted and not yet answered.
 	activities *inflight
@@ -52,17 +50,16 @@ func Run(ctx context.Context, deps roles.Deps) error {
 // Cadence through client.
 func newPoller(deps roles.Deps, client cadence.Client, logger *observability.Logger) *poller {
 	return &poller{
-		cfg:         deps.Config,
-		store:       deps.Store,
-		broker:      deps.Broker,
-		invoker:     deps.Invoker,
-		metrics:     deps.Metrics,
-		client:      client,
-		logger:      logger,
-		now:         time.Now,
-		running:     make(map[string]context.CancelFunc),
-		bindingSems: make(map[string]chan struct{}),
-		activities:  newInflight(),
+		cfg:        deps.Config,
+		store:      deps.Store,
+		broker:     deps.Broker,
+		invoker:    deps.Invoker,
+		metrics:    deps.Metrics,
+		client:     client,
+		logger:     logger,
+		now:        time.Now,
+		running:    make(map[string]*runningBinding),
+		activities: newInflight(),
 	}
 }
 

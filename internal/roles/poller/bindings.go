@@ -2,6 +2,7 @@ package poller
 
 import (
 	"context"
+	"reflect"
 	"time"
 
 	"github.com/osvaldoandrade/sous/internal/domain"
@@ -25,8 +26,20 @@ func (p *poller) refreshLoop(ctx context.Context) {
 	}
 }
 
-// refreshBindings starts the poll loops of the enabled bindings that have
-// none and stops those of the bindings that are gone or disabled.
+// runningBinding is a binding whose poll loops run: the settings they run
+// with, how to stop them, and the semaphore that bounds the binding's
+// activities in flight.
+type runningBinding struct {
+	binding domain.WorkerBinding
+	cancel  context.CancelFunc
+	sem     chan struct{}
+}
+
+// refreshBindings reconciles the poll loops with the stored bindings: it
+// starts those of the enabled bindings that have none, restarts with their
+// new settings those of the bindings that changed, and stops those of the
+// bindings that are gone or disabled. Activities already accepted are not
+// affected; they answer Cadence on their own.
 func (p *poller) refreshBindings(ctx context.Context) error {
 	bindings, err := p.store.ListAllWorkerBindings(ctx)
 	if err != nil {
@@ -41,24 +54,36 @@ func (p *poller) refreshBindings(ctx context.Context) error {
 
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	for key, cancel := range p.running {
-		if _, ok := desired[key]; !ok {
-			cancel()
+	for key, run := range p.running {
+		binding, ok := desired[key]
+		switch {
+		case !ok:
+			run.cancel()
 			delete(p.running, key)
-			delete(p.bindingSems, key)
+		case !reflect.DeepEqual(binding, run.binding):
+			run.cancel()
+			p.running[key] = p.startBinding(ctx, binding, run.sem)
 		}
 	}
 	for key, binding := range desired {
-		if _, ok := p.running[key]; ok {
-			continue
+		if _, ok := p.running[key]; !ok {
+			p.running[key] = p.startBinding(ctx, binding, nil)
 		}
-		pollCtx, cancel := context.WithCancel(ctx)
-		p.running[key] = cancel
-		sem := make(chan struct{}, max(1, binding.Limits.MaxInflightTasks))
-		p.bindingSems[key] = sem
-		p.startPollLoops(pollCtx, binding, sem)
 	}
 	return nil
+}
+
+// startBinding starts the poll loops of a binding. A binding restarted with
+// the same limit of activities in flight keeps its semaphore, previous, so
+// that the activities it accepted before still count against the limit.
+func (p *poller) startBinding(ctx context.Context, binding domain.WorkerBinding, previous chan struct{}) *runningBinding {
+	sem := previous
+	if size := max(1, binding.Limits.MaxInflightTasks); sem == nil || cap(sem) != size {
+		sem = make(chan struct{}, size)
+	}
+	pollCtx, cancel := context.WithCancel(ctx)
+	p.startPollLoops(pollCtx, binding, sem)
+	return &runningBinding{binding: binding, cancel: cancel, sem: sem}
 }
 
 // startPollLoops starts the pollers.activity poll loops of a binding. A

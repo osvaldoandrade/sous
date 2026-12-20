@@ -154,8 +154,7 @@ func TestRefreshBindingsStartsAndStopsWorkers(t *testing.T) {
 		},
 	}
 	p := newTestPoller(store, &testutil.FakeMessaging{}, client)
-	p.running["t1:n1:w-old"] = func() { stopped = true }
-	p.bindingSems["t1:n1:w-old"] = make(chan struct{}, 1)
+	p.running["t1:n1:w-old"] = &runningBinding{cancel: func() { stopped = true }, sem: make(chan struct{}, 1)}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
