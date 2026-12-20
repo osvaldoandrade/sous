@@ -5,6 +5,7 @@ package cefasdb
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -22,6 +23,7 @@ import (
 
 	"github.com/osvaldoandrade/sous/internal/config"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
+	"github.com/osvaldoandrade/sous/internal/plugins/persistence"
 	"github.com/osvaldoandrade/sous/internal/plugins/persistence/cefasdb/cefaspb"
 )
 
@@ -372,7 +374,7 @@ func TestStackWriteLatency(t *testing.T) {
 }
 
 func ignoreMissing(err error) error {
-	if codeOf(err) == cserrors.CSValidationFailed {
+	if errors.Is(err, persistence.ErrNotFound) {
 		return nil
 	}
 	return err
