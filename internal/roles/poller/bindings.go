@@ -96,7 +96,7 @@ func (p *poller) startPollLoops(ctx context.Context, binding domain.WorkerBindin
 		loop = p.pollDecisionLoop
 	}
 	for range max(1, binding.Pollers.Activity) {
-		go loop(ctx, binding, sem)
+		p.work.Go(func() { loop(ctx, binding, sem) })
 	}
 }
 

@@ -52,7 +52,8 @@ func (p *poller) startActivity(ctx context.Context, binding domain.WorkerBinding
 		Semaphore:   sem,
 		OutputCodec: binding.OutputCodec,
 	})
-	go p.awaitResult(ctx, p.activityInvocation(binding, task, resolved, activationID))
+	inv := p.activityInvocation(binding, task, resolved, activationID)
+	p.work.Go(func() { p.awaitResult(ctx, inv) })
 }
 
 // activityInvocation is the invocation that runs the function of an

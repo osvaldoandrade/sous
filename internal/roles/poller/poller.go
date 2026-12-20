@@ -6,6 +6,7 @@ package poller
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"sync"
 	"time"
@@ -36,14 +37,55 @@ type poller struct {
 
 	// activities are the activities accepted and not yet answered.
 	activities *inflight
+	// work counts the goroutines of the role: the refresh loop, the
+	// heartbeat consumer, the poll loops and the activities in flight.
+	work sync.WaitGroup
 }
 
-// Run serves the Cadence poller role until ctx ends.
+// Run serves the Cadence poller role until ctx ends. It then gives the
+// activities in flight up to the shutdown grace (server.shutdown_grace_ms)
+// to be answered to Cadence before it returns.
 func Run(ctx context.Context, deps roles.Deps) error {
 	p := newPoller(deps, cadence.NewHTTPClient(deps.Config.CSCadencePoller.Cadence.Addr), observability.NewLogger("cs-cadence-poller"))
-	go p.refreshLoop(ctx)
-	go p.consumeHeartbeats(ctx)
-	return p.serveHTTP(ctx)
+	return p.run(ctx)
+}
+
+// run serves the role until ctx ends or its HTTP server fails, then waits
+// for the goroutines it started, for up to the shutdown grace.
+func (p *poller) run(ctx context.Context) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	p.work.Go(func() { p.refreshLoop(ctx) })
+	p.work.Go(func() { p.consumeHeartbeats(ctx) })
+	served := make(chan error, 1)
+	go func() {
+		// A server that cannot serve stops the role.
+		served <- p.serveHTTP(ctx)
+		cancel()
+	}()
+	<-ctx.Done()
+	if !p.drain(p.cfg.ShutdownGrace()) {
+		p.logger.Warn(ctx, fmt.Sprintf("the shutdown grace ended with %d activities in flight", p.activities.count()))
+	}
+	return <-served
+}
+
+// drain waits for the goroutines of the role to return, for up to grace. It
+// reports whether they did.
+func (p *poller) drain(grace time.Duration) bool {
+	done := make(chan struct{})
+	go func() {
+		p.work.Wait()
+		close(done)
+	}()
+	timer := time.NewTimer(grace)
+	defer timer.Stop()
+	select {
+	case <-done:
+		return true
+	case <-timer.C:
+		return false
+	}
 }
 
 // newPoller builds the poller of the bindings in deps.Store, which talks to
