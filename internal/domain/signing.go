@@ -1,7 +1,7 @@
 package domain
 
 // BundleSignature is the detached signature record persisted on every
-// signed VersionRecord. The shape is stable across releases — adding a
+// signed Version. The shape is stable across releases — adding a
 // new algorithm means a new Algorithm value, not a new struct.
 //
 //   - KID: short opaque identifier the control plane assigned to the
@@ -21,7 +21,7 @@ type BundleSignature struct {
 	SignedAt  int64  `json:"signed_at_ms,omitempty"`
 }
 
-// TenantSigningKey is the record persisted under TenantSigningKeysKey.
+// SigningKey is the record of a tenant's signing key.
 // Only the public key bytes and metadata live in the control plane —
 // the private half is returned to the rotating caller once and dropped.
 type SigningKey struct {

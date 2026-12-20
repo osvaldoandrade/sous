@@ -73,28 +73,37 @@ func IsValidRuntimeVersion(v string) bool {
 	return runtimeVersionPattern.MatchString(v)
 }
 
+// Ref names what an invocation runs: a function and either an alias or a
+// version number. An empty alias and a zero version mean the latest version.
 type Ref struct {
 	Function string `json:"function"`
 	Alias    string `json:"alias,omitempty"`
 	Version  int64  `json:"version,omitempty"`
 }
 
+// Principal is who asks for an invocation: the subject of their token and
+// the roles it carries.
 type Principal struct {
 	Sub   string   `json:"sub"`
 	Roles []string `json:"roles"`
 }
 
+// Trigger says what started an invocation (http, api, schedule, cadence,
+// subscription...) and carries what the source knows about it.
 type Trigger struct {
 	Type   string         `json:"type"`
 	Source map[string]any `json:"source"`
 	// Sampling is the optional per-trigger sampling policy introduced by
 	// E7.02. nil (or zero-value) preserves the pre-E7.02 behaviour of
-	// recording every activation; see internal/api/sampling.go for the
+	// recording every activation; see sampling.go for the
 	// policy shape and internal/observability for the Decider contract
 	// that consumes it.
 	Sampling *SamplingPolicy `json:"sampling,omitempty"`
 }
 
+// InvocationRequest is one invocation of a function, as the roles hand it to
+// the invoker: which activation it is, who asked, what runs and with what
+// event, and by when it must end.
 type InvocationRequest struct {
 	ActivationID string    `json:"activation_id"`
 	RequestID    string    `json:"request_id"`
@@ -127,12 +136,16 @@ func (r InvocationRequest) CallerWaits() bool {
 	return false
 }
 
+// InvocationError is how a failed activation failed: the type of the failure
+// (Exception, Timeout, MemoryLimitExceeded...) and what the function said.
 type InvocationError struct {
 	Type    string `json:"type,omitempty"`
 	Message string `json:"message,omitempty"`
 	Stack   string `json:"stack,omitempty"`
 }
 
+// FunctionResponse is what a function answered: an HTTP status, headers and
+// a body, base64 when IsBase64Encoded.
 type FunctionResponse struct {
 	StatusCode      int               `json:"statusCode"`
 	Headers         map[string]string `json:"headers,omitempty"`
@@ -140,6 +153,8 @@ type FunctionResponse struct {
 	IsBase64Encoded bool              `json:"isBase64Encoded,omitempty"`
 }
 
+// InvocationResult is the outcome of an invocation, given to a caller that
+// waits for it.
 type InvocationResult struct {
 	ActivationID string            `json:"activation_id"`
 	RequestID    string            `json:"request_id"`
@@ -149,26 +164,34 @@ type InvocationResult struct {
 	Error        *InvocationError  `json:"error,omitempty"`
 }
 
+// ManifestLimits are the limits a function declares in its manifest.
 type ManifestLimits struct {
 	TimeoutMS      int `json:"timeoutMs"`
 	MemoryMB       int `json:"memoryMb"`
 	MaxConcurrency int `json:"maxConcurrency"`
 }
 
+// ManifestKVCaps are the keys of cs.kv a function may use, by prefix, and the
+// operations it may do on them.
 type ManifestKVCaps struct {
 	Prefixes []string `json:"prefixes"`
 	Ops      []string `json:"ops"`
 }
 
+// ManifestCodeQCaps are the codeQ topics a function may publish to.
 type ManifestCodeQCaps struct {
 	PublishTopics []string `json:"publishTopics"`
 }
 
+// ManifestHTTPCaps are the hosts cs.http.fetch may reach and how long a
+// request may take.
 type ManifestHTTPCaps struct {
 	AllowHosts []string `json:"allowHosts"`
 	TimeoutMS  int      `json:"timeoutMs"`
 }
 
+// ManifestCapabilities are the side effects a function declares; any other
+// is refused while it runs.
 type ManifestCapabilities struct {
 	KV    ManifestKVCaps    `json:"kv"`
 	CodeQ ManifestCodeQCaps `json:"codeq"`
@@ -197,6 +220,8 @@ type ManifestImport struct {
 	Integrity string `json:"integrity,omitempty"`
 }
 
+// Manifest is manifest.json, the description a function's bundle carries:
+// its runtime, entry and handler, limits, capabilities and imports.
 type Manifest struct {
 	Schema       string               `json:"schema"`
 	Runtime      string               `json:"runtime"`
@@ -228,12 +253,16 @@ type Manifest struct {
 	Cadence *CadenceConfig `json:"cadence,omitempty"`
 }
 
+// VersionAuthz are the roles a caller needs to invoke a version, per way of
+// invoking it.
 type VersionAuthz struct {
 	InvokeHTTPRoles     []string `json:"invoke_http_roles"`
 	InvokeScheduleRoles []string `json:"invoke_schedule_roles"`
 	InvokeCadenceRoles  []string `json:"invoke_cadence_roles"`
 }
 
+// VersionConfig is the configuration a version is published with. It never
+// changes once the version exists.
 type VersionConfig struct {
 	TimeoutMS      int               `json:"timeout_ms"`
 	MemoryMB       int               `json:"memory_mb"`
@@ -258,6 +287,8 @@ type VersionConfig struct {
 	Secrets []string `json:"secrets,omitempty"`
 }
 
+// Function is a function of a namespace: its name, runtime, entry and
+// handler. DeletedAtMS marks a function whose delete has started.
 type Function struct {
 	Tenant      string `json:"tenant"`
 	Namespace   string `json:"namespace"`
@@ -269,6 +300,8 @@ type Function struct {
 	DeletedAtMS *int64 `json:"deleted_at_ms"`
 }
 
+// Draft is code uploaded for a function and not yet published. Publishing
+// consumes it.
 type Draft struct {
 	DraftID     string            `json:"draft_id"`
 	SHA256      string            `json:"sha256"`
@@ -278,6 +311,8 @@ type Draft struct {
 	Consumed    bool              `json:"consumed,omitempty"`
 }
 
+// Version is an immutable, numbered publication of a function: the SHA-256
+// of its bundle, its configuration and, when signed, its signature.
 type Version struct {
 	Version       int64         `json:"version"`
 	SHA256        string        `json:"sha256"`
@@ -293,12 +328,14 @@ type Version struct {
 	Signature *BundleSignature `json:"signature,omitempty"`
 }
 
+// Alias is a name of a function that points at one of its versions.
 type Alias struct {
 	Alias       string `json:"alias"`
 	Version     int64  `json:"version"`
 	UpdatedAtMS int64  `json:"updated_at_ms"`
 }
 
+// Schedule makes a function run at an interval or on a cron expression.
 type Schedule struct {
 	Tenant        string `json:"tenant"`
 	Namespace     string `json:"namespace"`
@@ -326,6 +363,8 @@ type Schedule struct {
 	JitterMs int64 `json:"jitter_ms,omitempty"`
 }
 
+// WorkerBinding ties a Cadence domain and task list to functions: which
+// function runs each activity type the task list carries.
 type WorkerBinding struct {
 	Tenant      string         `json:"tenant"`
 	Namespace   string         `json:"namespace"`
@@ -368,6 +407,8 @@ type WorkerBinding struct {
 	Kind string `json:"kind,omitempty"`
 }
 
+// Activation is the record of one invocation: what ran, why, how it ended,
+// and where it sits in the tree of invocations that functions started.
 type Activation struct {
 	ActivationID    string            `json:"activation_id"`
 	Tenant          string            `json:"tenant"`
@@ -401,6 +442,8 @@ type Activation struct {
 	SamplingDecision string `json:"sampling_decision,omitempty"`
 }
 
+// ValidateTenant reports whether v is a tenant id: a lowercase name such as
+// acme-dev, or t_ followed by lowercase letters and digits.
 func ValidateTenant(v string) error {
 	if !tenantPattern.MatchString(v) {
 		return fmt.Errorf("invalid tenant")
@@ -408,6 +451,8 @@ func ValidateTenant(v string) error {
 	return nil
 }
 
+// ValidateNamespace reports whether v is a namespace name: a lowercase letter
+// followed by 2 to 63 lowercase letters, digits, '_' or '-'.
 func ValidateNamespace(v string) error {
 	if !namespacePattern.MatchString(v) {
 		return fmt.Errorf("invalid namespace")
@@ -415,6 +460,8 @@ func ValidateNamespace(v string) error {
 	return nil
 }
 
+// ValidateFunction reports whether v is a function name, with the same rule
+// as namespaces. Schedules, bindings and subscriptions use it too.
 func ValidateFunction(v string) error {
 	if !functionPattern.MatchString(v) {
 		return fmt.Errorf("invalid function")
@@ -422,6 +469,9 @@ func ValidateFunction(v string) error {
 	return nil
 }
 
+// ValidateAlias reports whether v is an alias: a lowercase letter followed by
+// 1 to 31 lowercase letters, digits, '_' or '-'. A number is never an alias,
+// since a reference of digits names a version.
 func ValidateAlias(v string) error {
 	if v == "" {
 		return nil
@@ -432,6 +482,7 @@ func ValidateAlias(v string) error {
 	return nil
 }
 
+// Validate reports the first rule of the manifest schema that m breaks.
 func (m Manifest) Validate() error {
 	if m.Schema != "cs.function.script.v1" {
 		return fmt.Errorf("unsupported schema")
@@ -536,6 +587,7 @@ func (m Manifest) Validate() error {
 	return nil
 }
 
+// ParseManifest decodes manifest.json and validates it.
 func ParseManifest(raw []byte) (Manifest, error) {
 	var m Manifest
 	if err := json.Unmarshal(raw, &m); err != nil {
@@ -544,6 +596,8 @@ func ParseManifest(raw []byte) (Manifest, error) {
 	return m, m.Validate()
 }
 
+// ValidateResultShape reports whether a function's answer can be sent as an
+// HTTP response: a status from 100 to 599 and no empty header name.
 func ValidateResultShape(res *FunctionResponse) error {
 	if res == nil {
 		return nil
@@ -559,6 +613,8 @@ func ValidateResultShape(res *FunctionResponse) error {
 	return nil
 }
 
+// IntersectsRoles reports whether principal holds one of the required roles.
+// No required role means nobody qualifies.
 func IntersectsRoles(required []string, principal Principal) bool {
 	if len(required) == 0 {
 		return false

@@ -43,7 +43,7 @@ CI runs the same tests with the race detector, on Linux and on macOS:
 
 ```bash
 go test -race ./...
-go vet ./...
+make lint   # go vet and golangci-lint, as .golangci.yml configures it
 ```
 
 ## 2. Run the platform
@@ -77,7 +77,10 @@ both ways.
 - **Add a test that fails without your change.** Code that needs the
   services gets a test under `test/stack` (build tag `stack`). Everything
   else gets a unit test next to the code.
-- **Run `gofmt` and `go vet`.** Comments explain why the code is the way it
+- **Run `make fmt` and `make lint`.** Every exported name has a comment that
+  says what it is. `internal/archtest` keeps the dependencies pointing
+  inwards: the domain depends on nothing of Sous, the use cases on the
+  domain, and only a command puts concrete adapters together. Comments explain why the code is the way it
   is, in plain sentences.
 - **Update the wiki page that describes what you changed,** in the same pull
   request. `wiki/` is the source of the

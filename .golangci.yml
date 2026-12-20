@@ -1,0 +1,68 @@
+# Lint configuration: make lint runs it, and CI runs make lint.
+version: "2"
+
+run:
+  build-tags: [stack, integration]
+
+linters:
+  default: standard # errcheck, govet, ineffassign, staticcheck, unused
+  enable:
+    - bodyclose
+    - contextcheck
+    - errorlint
+    - exhaustive
+    - gocritic
+    - gosec
+    - misspell
+    - nilerr
+    - noctx
+    - revive
+    - unconvert
+    - unparam
+    - usestdlibvars
+    - whitespace
+  settings:
+    exhaustive:
+      # A switch with a default case handles every value.
+      default-signifies-exhaustive: true
+    revive:
+      rules:
+        - name: exported
+        - name: package-comments
+        - name: unused-parameter
+        - name: redefines-builtin-id
+        - name: context-as-argument
+        - name: empty-block
+        - name: blank-imports
+        - name: increment-decrement
+        - name: error-return
+        - name: error-strings
+        - name: errorf
+        - name: indent-error-flow
+        - name: var-naming
+        - name: receiver-naming
+        - name: unreachable-code
+  exclusions:
+    generated: lax
+    rules:
+      # Tests may read fixtures by computed paths, call servers without a
+      # context, ignore the errors of cleanup and take helpers' parameters
+      # they do not use.
+      - path: _test\.go
+        linters: [gosec, noctx, errcheck, unparam, bodyclose]
+      - path: _test\.go
+        linters: [revive]
+        text: unused-parameter
+      # The names of error codes such as CS_AUTHN_INVALID_TOKEN are not
+      # credentials.
+      - path: internal/errors/errors\.go
+        linters: [gosec]
+        text: G101
+
+formatters:
+  enable:
+    - gofumpt
+    - goimports
+  settings:
+    goimports:
+      local-prefixes: [github.com/osvaldoandrade/sous]

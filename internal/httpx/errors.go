@@ -13,6 +13,10 @@ import (
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 )
 
+// StatusCode returns the HTTP status that answers an error with code: the
+// status listed for the code, or else the one its family carries (401 for
+// CS_AUTHN_*, 403 for CS_AUTHZ_*, 400 for CS_VALIDATION_*, 503 for codes
+// ending in _UNAVAILABLE), and 500 for any other.
 func StatusCode(code cserrors.Code) int {
 	switch code {
 	case cserrors.CSBundleTooLarge, cserrors.CSBodyTooLarge, cserrors.CSResultTooLarge, cserrors.CSLogLimitExceeded:
@@ -43,7 +47,13 @@ func StatusCode(code cserrors.Code) int {
 		return http.StatusNotFound // 404
 	case cserrors.CSInternal:
 		return http.StatusInternalServerError // 500
+	default:
+		return familyStatus(code)
 	}
+}
+
+// familyStatus is the status of a code that StatusCode does not list.
+func familyStatus(code cserrors.Code) int {
 	switch {
 	case strings.HasPrefix(string(code), "CS_AUTHN_"):
 		return http.StatusUnauthorized
@@ -58,6 +68,8 @@ func StatusCode(code cserrors.Code) int {
 	}
 }
 
+// ErrorEnvelope is the body of every error answer: {"error": {code,
+// message, request_id}}.
 type ErrorEnvelope struct {
 	Error struct {
 		Code      cserrors.Code `json:"code"`
@@ -96,6 +108,8 @@ func Encode(err error, requestID string) (int, []byte) {
 	return StatusCode(env.Error.Code), b
 }
 
+// WriteHTTP answers a request with the status and the envelope of err (see
+// Encode).
 func WriteHTTP(w http.ResponseWriter, err error, requestID string) {
 	status, body := Encode(err, requestID)
 	w.Header().Set("Content-Type", "application/json")

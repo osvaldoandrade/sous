@@ -5,13 +5,19 @@ BIN_DIR := bin
 
 CMDS := cs-server cs-cli
 
-.PHONY: test lint build clean integration test-contract slo-validate dashboards-validate test-parity
+.PHONY: test lint fmt build clean integration test-contract slo-validate dashboards-validate test-parity
 
 test:
 	$(GO) test ./...
 
+GOLANGCI_LINT ?= $(GO) run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0
+
 lint:
 	$(GO) vet ./...
+	$(GOLANGCI_LINT) run ./...
+
+fmt:
+	$(GOLANGCI_LINT) fmt ./...
 
 build:
 	mkdir -p $(BIN_DIR)

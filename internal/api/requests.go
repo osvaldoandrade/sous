@@ -4,6 +4,7 @@ package api
 
 import "github.com/osvaldoandrade/sous/internal/domain"
 
+// CreateFunctionRequest is the body of POST .../functions.
 type CreateFunctionRequest struct {
 	Name    string `json:"name"`
 	Runtime string `json:"runtime"`
@@ -11,20 +12,25 @@ type CreateFunctionRequest struct {
 	Handler string `json:"handler"`
 }
 
+// UploadDraftRequest is the body of PUT .../functions/{name}/draft: the files
+// of the bundle by path, each base64.
 type UploadDraftRequest struct {
 	Files map[string]string `json:"files"`
 }
 
+// PublishVersionRequest is the body of POST .../functions/{name}/versions.
 type PublishVersionRequest struct {
 	DraftID string               `json:"draft_id"`
 	Config  domain.VersionConfig `json:"config"`
 	Alias   string               `json:"alias,omitempty"`
 }
 
+// SetAliasRequest is the body of PUT .../functions/{name}/aliases/{alias}.
 type SetAliasRequest struct {
 	Version int64 `json:"version"`
 }
 
+// InvokeAPIRequest is the body of POST .../functions/{name}:invoke.
 type InvokeAPIRequest struct {
 	Ref struct {
 		Alias   string `json:"alias,omitempty"`
@@ -34,6 +40,7 @@ type InvokeAPIRequest struct {
 	Event any    `json:"event"`
 }
 
+// CreateScheduleRequest is the body of POST .../schedules.
 type CreateScheduleRequest struct {
 	Name          string     `json:"name"`
 	EverySeconds  int        `json:"every_seconds"`
@@ -49,6 +56,7 @@ type CreateScheduleRequest struct {
 	JitterMs int64  `json:"jitter_ms,omitempty"`
 }
 
+// CreateWorkerBindingRequest is the body of POST .../cadence/workers.
 type CreateWorkerBindingRequest struct {
 	Name        string                `json:"name"`
 	Domain      string                `json:"domain"`

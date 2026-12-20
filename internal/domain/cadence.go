@@ -1,6 +1,6 @@
 package domain
 
-// CadenceConfig is the optional Cadence-aware section of a FunctionManifest.
+// CadenceConfig is the optional Cadence-aware section of a Manifest.
 // It identifies functions that need different treatment at publish time
 // because they execute under Cadence's deterministic replay model.
 //

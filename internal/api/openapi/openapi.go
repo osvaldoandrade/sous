@@ -42,7 +42,7 @@ func JSON() ([]byte, error) {
 // routes do not already tell any caller.
 func Handler() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET "+JSONPath, func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET "+JSONPath, func(w http.ResponseWriter, _ *http.Request) {
 		body, err := converted()
 		if err != nil {
 			// The tests convert the same embedded bytes, so this means a
@@ -52,7 +52,7 @@ func Handler() http.Handler {
 		}
 		write(w, "application/json", body)
 	})
-	mux.HandleFunc("GET "+YAMLPath, func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET "+YAMLPath, func(w http.ResponseWriter, _ *http.Request) {
 		write(w, "application/yaml", document)
 	})
 	return mux

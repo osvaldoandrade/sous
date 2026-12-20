@@ -34,8 +34,8 @@ func TestWithRequestID(t *testing.T) {
 	base := Wrap(CSRuntimeException, "boom", stdErrors.New("x"))
 	withID := WithRequestID(base, "req_123")
 
-	csErr, ok := withID.(*CSError)
-	if !ok {
+	var csErr *CSError
+	if !stdErrors.As(withID, &csErr) {
 		t.Fatalf("WithRequestID returned %T, want *CSError", withID)
 	}
 	if csErr.RequestID != "req_123" {
@@ -46,7 +46,7 @@ func TestWithRequestID(t *testing.T) {
 	}
 
 	plain := stdErrors.New("plain")
-	if got := WithRequestID(plain, "req"); got != plain {
+	if got := WithRequestID(plain, "req"); !stdErrors.Is(got, plain) || got.Error() != plain.Error() {
 		t.Fatal("non-CSError must be returned unchanged")
 	}
 }

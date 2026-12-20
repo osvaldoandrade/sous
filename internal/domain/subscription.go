@@ -1,6 +1,6 @@
 package domain
 
-// SubscriptionBinding describes a codeQ subscription that triggers a function
+// Subscription describes a codeQ subscription that triggers a function
 // once per matching envelope on a topic. Bindings are owned by cs-control and
 // consumed by an in-process subscription worker. The wire shape is documented
 // in wiki/Event-Sources-codeQ-Topics.md ("Subscription triggers").

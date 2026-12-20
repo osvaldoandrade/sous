@@ -1,3 +1,7 @@
+// Package errors is the error vocabulary of Sous: the codes clients see,
+// such as CS_NOT_FOUND or CS_RUNTIME_TIMEOUT, and the error type that carries
+// one. It depends on the standard library alone; internal/httpx gives each
+// code its HTTP status.
 package errors
 
 import (
@@ -5,8 +9,12 @@ import (
 	"fmt"
 )
 
+// Code identifies an error for clients. Its values never change meaning:
+// clients branch on them.
 type Code string
 
+// The codes of Sous. wiki/Reference-Error-Codes.md says what each means and
+// what a client does about it.
 const (
 	CSAuthnMissingToken Code = "CS_AUTHN_MISSING_TOKEN"
 	CSAuthnInvalidToken Code = "CS_AUTHN_INVALID_TOKEN"
@@ -24,11 +32,13 @@ const (
 	CSValidationName      Code = "CS_VALIDATION_NAME_INVALID"
 	// Size-limit errors carry HTTP 413 semantics. See wiki/Reference-Error-Codes.md and
 	// wiki/Operators-Capacity-and-Limits.md.
+
 	CSBundleTooLarge   Code = "CS_BUNDLE_TOO_LARGE"
 	CSBodyTooLarge     Code = "CS_BODY_TOO_LARGE"
 	CSResultTooLarge   Code = "CS_RESULT_TOO_LARGE"
 	CSLogLimitExceeded Code = "CS_LOG_LIMIT_EXCEEDED"
 	// Quota errors carry HTTP 429 semantics.
+
 	CSRateLimited       Code = "CS_RATE_LIMITED"
 	CSTenantInflightLim Code = "CS_TENANT_INFLIGHT_LIMIT"
 	// CSConcurrencyLimit refuses an invocation whose caller waits because
@@ -39,8 +49,10 @@ const (
 	// function for a caller that waits.
 	CSInvokerUnavailable Code = "CS_INVOKER_UNAVAILABLE"
 	// Idempotency conflict carries HTTP 409 semantics.
+
 	CSIdempotencyConflict Code = "CS_IDEMPOTENCY_CONFLICT"
 	// Activation TTL expiry carries HTTP 410 semantics.
+
 	CSActivationTTLExpired Code = "CS_ACTIVATION_TTL_EXPIRED"
 	CSStorageUnavailable   Code = "CS_STORAGE_UNAVAILABLE"
 	CSStorageWriteFailed   Code = "CS_STORAGE_WRITE_FAILED"
@@ -119,6 +131,7 @@ const (
 	// semantics. See wiki/Operators-Security.md "Network egress".
 	CSEgressDenied Code = "CS_EGRESS_DENIED"
 	// E5.02 signed-bundle errors. See wiki/Operators-Security.md "Signing".
+
 	CSSignatureMissing     Code = "CS_SIGNATURE_MISSING"
 	CSSignatureInvalid     Code = "CS_SIGNATURE_INVALID"
 	CSSignatureKeyNotFound Code = "CS_SIGNATURE_KEY_NOT_FOUND"
@@ -130,6 +143,8 @@ const (
 	CSInternal Code = "CS_INTERNAL"
 )
 
+// CSError is an error with a code. Message is what a client may read;
+// Cause, when set, stays on the server.
 type CSError struct {
 	Code      Code
 	Message   string
@@ -137,6 +152,7 @@ type CSError struct {
 	Cause     error
 }
 
+// Error returns the code, the message and the cause.
 func (e *CSError) Error() string {
 	if e == nil {
 		return ""
@@ -147,6 +163,7 @@ func (e *CSError) Error() string {
 	return fmt.Sprintf("%s: %s", e.Code, e.Message)
 }
 
+// Unwrap returns the cause.
 func (e *CSError) Unwrap() error {
 	if e == nil {
 		return nil
@@ -154,14 +171,18 @@ func (e *CSError) Unwrap() error {
 	return e.Cause
 }
 
+// New returns an error with code and message.
 func New(code Code, message string) *CSError {
 	return &CSError{Code: code, Message: message}
 }
 
+// Wrap returns an error with code and message, caused by err.
 func Wrap(code Code, message string, err error) *CSError {
 	return &CSError{Code: code, Message: message, Cause: err}
 }
 
+// WithRequestID returns a copy of the CSError in err's chain that carries
+// requestID, or err itself when it has none. err is not changed.
 func WithRequestID(err error, requestID string) error {
 	var csErr *CSError
 	if errors.As(err, &csErr) {

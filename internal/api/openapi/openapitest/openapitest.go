@@ -4,6 +4,7 @@
 package openapitest
 
 import (
+	"context"
 	"encoding"
 	"encoding/json"
 	"fmt"
@@ -277,7 +278,7 @@ var templateParam = regexp.MustCompile(`\{[^{}]+\}`)
 // every parameter set to "x", and tells whether the router refused it for the
 // missing token.
 func requiresToken(router http.Handler, method, path string) bool {
-	req := httptest.NewRequest(method, templateParam.ReplaceAllString(path, "x"), nil)
+	req := httptest.NewRequestWithContext(context.Background(), method, templateParam.ReplaceAllString(path, "x"), nil)
 	rec := httptest.NewRecorder()
 	router.ServeHTTP(rec, req)
 	if rec.Code != http.StatusUnauthorized {
@@ -377,6 +378,8 @@ func (c *schemaChecker) check(where string, raw any, typ reflect.Type) {
 		if extra, ok := schema["additionalProperties"].(map[string]any); ok {
 			c.check(where+"/additionalProperties", extra, typ.Elem())
 		}
+	default:
+		// A scalar has no parts to check.
 	}
 }
 
@@ -519,8 +522,10 @@ func jsonType(typ reflect.Type) string {
 			return "string"
 		}
 		return "array"
+	default:
+		// An interface or a pointer is checked as what it holds.
+		return ""
 	}
-	return ""
 }
 
 // schemaAllows reports whether the schema's type admits want. A schema without

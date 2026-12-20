@@ -1,0 +1,201 @@
+// Package archtest holds the test that keeps the dependencies of the server
+// pointing inwards: the domain depends on nothing of Sous but its error
+// vocabulary, the use cases on the domain, the adapters on the use cases,
+// and only the commands put concrete adapters together.
+package archtest
+
+import (
+	"encoding/json"
+	"errors"
+	"io"
+	"os/exec"
+	"slices"
+	"strings"
+	"testing"
+)
+
+const module = "github.com/osvaldoandrade/sous/"
+
+type pkg struct {
+	ImportPath string
+	Imports    []string
+}
+
+// packages lists every package of the module with the packages its
+// non-test files import.
+func packages(t *testing.T) []pkg {
+	t.Helper()
+	cmd := exec.Command("go", "list", "-json=ImportPath,Imports", "github.com/osvaldoandrade/sous/...")
+	out, err := cmd.Output()
+	if err != nil {
+		var exit *exec.ExitError
+		if errors.As(err, &exit) {
+			t.Fatalf("go list: %v\n%s", err, exit.Stderr)
+		}
+		t.Fatalf("go list: %v", err)
+	}
+	var all []pkg
+	dec := json.NewDecoder(strings.NewReader(string(out)))
+	for {
+		var p pkg
+		if err := dec.Decode(&p); errors.Is(err, io.EOF) {
+			break
+		} else if err != nil {
+			t.Fatal(err)
+		}
+		all = append(all, p)
+	}
+	return all
+}
+
+func local(path string) (string, bool) {
+	return strings.CutPrefix(path, module)
+}
+
+func isStdlib(path string) bool {
+	first, _, _ := strings.Cut(path, "/")
+	return !strings.Contains(first, ".")
+}
+
+func under(path string, roots ...string) bool {
+	for _, root := range roots {
+		if path == root || strings.HasPrefix(path, root+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+// pure are the packages of the module that hold rules and computations with
+// no I/O of their own, which the use cases may build on.
+var pure = []string{
+	"internal/domain", "internal/errors", "internal/bundle", "internal/signing", "internal/sbom",
+	"internal/scheduler", "internal/cadence/determinism", "internal/runtime/egress", "internal/idempotency",
+}
+
+// concrete are the adapters that reach a real service. Only a command puts
+// them together.
+var concrete = []string{
+	"internal/plugins/persistence/cefasdb", "internal/plugins/messaging/codeq", "internal/plugins/authn/tikti",
+	"internal/plugins/secrets/vault", "internal/plugins/secrets/memory",
+}
+
+// assemblers may import concrete adapters besides the commands. The phase
+// that makes cmd/cs-server the only place that assembles the server empties
+// this list.
+var assemblers = []string{"internal/plugins/drivers"}
+
+// testSupport are the packages that only tests import. Their doubles speak
+// the protocols of the real services, so they may import those adapters.
+var testSupport = []string{"internal/testutil"}
+
+func TestDependenciesPointInwards(t *testing.T) {
+	for _, p := range packages(t) {
+		from, ok := local(p.ImportPath)
+		if !ok {
+			continue
+		}
+		for _, imp := range p.Imports {
+			to, mine := local(imp)
+			if err := allowed(from, imp, to, mine); err != "" {
+				t.Errorf("%s imports %s: %s", from, imp, err)
+			}
+		}
+	}
+}
+
+// allowed returns why from may not import imp, or "" when it may. to is imp
+// without the module path when mine.
+func allowed(from, imp, to string, mine bool) string {
+	switch {
+	case under(from, "internal/errors"):
+		if !isStdlib(imp) || imp == "net/http" {
+			return "the error vocabulary depends on the standard library alone, and not on HTTP"
+		}
+	case under(from, "internal/domain"):
+		if !isStdlib(imp) && (!mine || !under(to, "internal/errors")) {
+			return "the domain depends on the standard library and internal/errors alone"
+		}
+		if imp == "net/http" {
+			return "the domain knows nothing of HTTP"
+		}
+	case under(from, "internal/app"):
+		if imp == "net/http" {
+			return "a use case knows nothing of HTTP"
+		}
+		if !isStdlib(imp) && (!mine || !under(to, "internal/app") && !under(to, pure...)) {
+			return "a use case depends on the domain, other use cases and the pure packages alone"
+		}
+	case under(from, "api", "client"):
+		if !isStdlib(imp) && (!mine || !under(to, "api")) {
+			return "the public API and its client depend on the standard library and api alone"
+		}
+	}
+	if !mine {
+		return ""
+	}
+	if under(to, "cmd") {
+		return "nothing imports a command"
+	}
+	if under(to, testSupport...) && !under(from, testSupport...) {
+		return "only tests import the test support"
+	}
+	if under(to, concrete...) && !under(from, "cmd") && !under(from, assemblers...) && !under(from, concrete...) && !under(from, testSupport...) {
+		return "only a command puts concrete adapters together"
+	}
+	if r, ok := role(from); ok {
+		if other, ok := role(to); ok && other != r {
+			return "a role does not import another role"
+		}
+	}
+	return ""
+}
+
+// role returns the role a package belongs to, for packages under
+// internal/roles/<role>.
+func role(path string) (string, bool) {
+	rest, ok := strings.CutPrefix(path, "internal/roles/")
+	if !ok {
+		return "", false
+	}
+	name, _, _ := strings.Cut(rest, "/")
+	return name, true
+}
+
+// The rules hold for imports they should refuse.
+func TestTheRulesRefuseWhatTheySay(t *testing.T) {
+	for _, tc := range []struct{ from, imp string }{
+		{"internal/domain", "net/http"},
+		{"internal/domain", module + "internal/plugins/persistence"},
+		{"internal/errors", "net/http"},
+		{"internal/app/functions", "net/http"},
+		{"internal/app/functions", module + "internal/roles/control"},
+		{"internal/app/functions", module + "internal/config"},
+		{"internal/roles/gateway", module + "internal/roles/control"},
+		{"internal/roles/control", module + "internal/plugins/persistence/cefasdb"},
+		{"internal/roles/control", module + "cmd/cs-server"},
+		{"client", module + "internal/domain"},
+		{"internal/roles/invoker", module + "internal/testutil"},
+	} {
+		to, mine := local(tc.imp)
+		if allowed(tc.from, tc.imp, to, mine) == "" {
+			t.Errorf("%s may import %s, which the rules forbid", tc.from, tc.imp)
+		}
+	}
+	for _, tc := range []struct{ from, imp string }{
+		{"internal/domain", "regexp"},
+		{"internal/domain", module + "internal/errors"},
+		{"internal/app/functions", module + "internal/domain"},
+		{"internal/app/publish", module + "internal/app/functions"},
+		{"internal/roles/control", module + "internal/app/functions"},
+		{"cmd/cs-server", module + "internal/plugins/persistence/cefasdb"},
+	} {
+		to, mine := local(tc.imp)
+		if why := allowed(tc.from, tc.imp, to, mine); why != "" {
+			t.Errorf("%s may not import %s (%s), which the rules allow", tc.from, tc.imp, why)
+		}
+	}
+	if !slices.Contains(pure, "internal/domain") {
+		t.Error("the domain is not among the pure packages")
+	}
+}
