@@ -6,7 +6,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"github.com/osvaldoandrade/sous/internal/api"
+	"github.com/osvaldoandrade/sous/api"
 	"github.com/osvaldoandrade/sous/internal/app/subscriptions"
 	"github.com/osvaldoandrade/sous/internal/codeq"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
@@ -54,7 +54,7 @@ func (s *server) createSubscription(w http.ResponseWriter, r *http.Request) {
 		Name:           req.Name,
 		Topic:          req.Topic,
 		Filter:         req.Filter,
-		FunctionRef:    req.FunctionRef,
+		FunctionRef:    refToDomain(req.FunctionRef),
 		Mode:           req.Mode,
 		MaxConcurrency: req.MaxConcurrency,
 	})
@@ -62,7 +62,7 @@ func (s *server) createSubscription(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteHTTP(w, err, requestID(r))
 		return
 	}
-	httpx.WriteJSON(w, http.StatusCreated, rec)
+	httpx.WriteJSON(w, http.StatusCreated, subscriptionOf(rec))
 }
 
 func (s *server) readSubscription(w http.ResponseWriter, r *http.Request) {
@@ -75,7 +75,7 @@ func (s *server) readSubscription(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteHTTP(w, err, requestID(r))
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, rec)
+	httpx.WriteJSON(w, http.StatusOK, subscriptionOf(rec))
 }
 
 func (s *server) listSubscriptions(w http.ResponseWriter, r *http.Request) {
@@ -88,7 +88,7 @@ func (s *server) listSubscriptions(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteHTTP(w, err, requestID(r))
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"subscriptions": out})
+	httpx.WriteJSON(w, http.StatusOK, api.SubscriptionList{Subscriptions: mapSlice(out, subscriptionOf)})
 }
 
 func (s *server) deleteSubscription(w http.ResponseWriter, r *http.Request) {
@@ -100,5 +100,5 @@ func (s *server) deleteSubscription(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteHTTP(w, err, requestID(r))
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"status": "deleted"})
+	httpx.WriteJSON(w, http.StatusOK, api.Status{Status: api.StatusDeleted})
 }

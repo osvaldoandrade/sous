@@ -8,7 +8,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/osvaldoandrade/sous/internal/api"
+	"github.com/osvaldoandrade/sous/api"
 	"github.com/osvaldoandrade/sous/internal/app/functions"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/httpx"
@@ -54,7 +54,7 @@ func (s *server) createFunction(w http.ResponseWriter, r *http.Request) {
 		id := functions.ID{Tenant: tenant, Namespace: namespace, Name: stored.Name}
 		s.auditAfterCommit(r, principal, "function.create", functionURN(id), map[string]any{"runtime": stored.Runtime})
 	}
-	httpx.WriteJSON(w, status, stored)
+	httpx.WriteJSON(w, status, functionOf(stored))
 }
 
 func (s *server) readFunction(w http.ResponseWriter, r *http.Request) {
@@ -68,7 +68,7 @@ func (s *server) readFunction(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteHTTP(w, err, requestID(r))
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"function": view.Function, "aliases": view.Aliases, "latest_version": view.LatestVersion})
+	httpx.WriteJSON(w, http.StatusOK, functionDetailOf(view))
 }
 
 // uploadDraft checks that the function is live before it reads the body, so
@@ -98,10 +98,5 @@ func (s *server) uploadDraft(w http.ResponseWriter, r *http.Request) {
 	}
 	s.auditAfterCommit(r, principal, "function.draft.upload", functionURN(id)+"/draft/"+receipt.DraftID,
 		map[string]any{"sha256": receipt.SHA256, "size_bytes": receipt.SizeBytes})
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{
-		"draft_id":      receipt.DraftID,
-		"sha256":        receipt.SHA256,
-		"size_bytes":    receipt.SizeBytes,
-		"expires_at_ms": receipt.ExpiresAtMS,
-	})
+	httpx.WriteJSON(w, http.StatusOK, draftUploadedOf(receipt))
 }

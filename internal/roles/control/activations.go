@@ -9,6 +9,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/osvaldoandrade/sous/api"
 	"github.com/osvaldoandrade/sous/internal/app/activations"
 	"github.com/osvaldoandrade/sous/internal/httpx"
 	"github.com/osvaldoandrade/sous/internal/plugins/persistence"
@@ -47,7 +48,7 @@ func (s *server) getActivation(w http.ResponseWriter, r *http.Request) {
 		// wiki/Operators-Capacity-and-Limits.md.
 		w.Header().Set("X-CS-Truncated", "result")
 	}
-	httpx.WriteJSON(w, http.StatusOK, rec)
+	httpx.WriteJSON(w, http.StatusOK, activationOf(rec))
 }
 
 func (s *server) getActivationLogs(w http.ResponseWriter, r *http.Request) {
@@ -74,19 +75,7 @@ func (s *server) getActivationLogs(w http.ResponseWriter, r *http.Request) {
 	case "sse":
 		writeLogsSSE(w, page.Lines, page.Next, page.Truncated)
 	default:
-		// "cursor" is the legacy name of the next cursor, which existing
-		// CLIs read; "next_cursor", the documented one, is empty after the
-		// last page.
-		nextCursor := ""
-		if page.More {
-			nextCursor = encodeCursor(page.Next)
-		}
-		httpx.WriteJSON(w, http.StatusOK, map[string]any{
-			"chunks":      page.Lines,
-			"cursor":      encodeCursor(page.Next),
-			"next_cursor": nextCursor,
-			"truncated":   page.Truncated,
-		})
+		httpx.WriteJSON(w, http.StatusOK, activationLogsOf(page))
 	}
 }
 
@@ -138,11 +127,7 @@ func writeLogsNDJSON(w http.ResponseWriter, chunks []string, next int64, truncat
 			flusher.Flush()
 		}
 	}
-	trailer, _ := json.Marshal(map[string]any{
-		"next_cursor": encodeCursor(next),
-		"truncated":   truncated,
-		"eof":         true,
-	})
+	trailer, _ := json.Marshal(api.LogTrailer{EOF: true, NextCursor: encodeCursor(next), Truncated: truncated})
 	_, _ = w.Write(trailer)
 	_, _ = w.Write([]byte("\n"))
 	if flusher != nil {
@@ -165,10 +150,7 @@ func writeLogsSSE(w http.ResponseWriter, chunks []string, next int64, truncated 
 			flusher.Flush()
 		}
 	}
-	trailer, _ := json.Marshal(map[string]any{
-		"next_cursor": encodeCursor(next),
-		"truncated":   truncated,
-	})
+	trailer, _ := json.Marshal(api.LogTrailer{NextCursor: encodeCursor(next), Truncated: truncated})
 	_, _ = w.Write([]byte("event: eof\ndata: "))
 	_, _ = w.Write(trailer)
 	_, _ = w.Write([]byte("\n\n"))

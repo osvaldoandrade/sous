@@ -3,7 +3,7 @@ package control
 import (
 	"net/http"
 
-	"github.com/osvaldoandrade/sous/internal/api"
+	"github.com/osvaldoandrade/sous/api"
 	"github.com/osvaldoandrade/sous/internal/app/cadence"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/httpx"
@@ -24,7 +24,7 @@ func (s *server) createWorkerBinding(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteHTTP(w, err, requestID(r))
 		return
 	}
-	httpx.WriteJSON(w, http.StatusCreated, rec)
+	httpx.WriteJSON(w, http.StatusCreated, workerBindingOf(rec))
 }
 
 func (s *server) deleteWorkerBinding(w http.ResponseWriter, r *http.Request) {
@@ -36,7 +36,7 @@ func (s *server) deleteWorkerBinding(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteHTTP(w, err, requestID(r))
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"status": "deleted"})
+	httpx.WriteJSON(w, http.StatusOK, api.Status{Status: api.StatusDeleted})
 }
 
 // workerService is the use case of worker bindings, over the storage of the
@@ -56,7 +56,7 @@ func workerRequest(req api.CreateWorkerBindingRequest) cadence.WorkerRequest {
 		Domain:           req.Domain,
 		Tasklist:         req.Tasklist,
 		WorkerID:         req.WorkerID,
-		ActivityMap:      req.ActivityMap,
+		ActivityMap:      refsToDomain(req.ActivityMap),
 		ActivityPollers:  req.Pollers.Activity,
 		MaxInflightTasks: req.Limits.MaxInflightTasks,
 	}

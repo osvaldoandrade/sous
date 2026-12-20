@@ -13,6 +13,7 @@ import (
 	"github.com/go-chi/chi/v5/middleware"
 	"github.com/google/uuid"
 
+	"github.com/osvaldoandrade/sous/api"
 	"github.com/osvaldoandrade/sous/internal/api/openapi"
 	"github.com/osvaldoandrade/sous/internal/app/invocation"
 	"github.com/osvaldoandrade/sous/internal/authz"
@@ -70,9 +71,7 @@ func (s *server) router(authnProvider authz.Provider) http.Handler {
 	r.Use(observability.RequestIDMiddleware)
 	r.Use(s.metrics.Middleware("gateway"))
 
-	r.Get("/healthz", func(w http.ResponseWriter, _ *http.Request) {
-		httpx.WriteJSON(w, http.StatusOK, map[string]any{"status": "ok"})
-	})
+	r.Get("/healthz", s.healthz)
 	r.Get("/readyz", s.readyz)
 	r.Method(http.MethodGet, openapi.JSONPath, openapi.Handler())
 	r.Method(http.MethodGet, openapi.YAMLPath, openapi.Handler())
@@ -102,6 +101,10 @@ func ownTenantMiddleware(next http.Handler) http.Handler {
 	})
 }
 
+func (s *server) healthz(w http.ResponseWriter, _ *http.Request) {
+	httpx.WriteJSON(w, http.StatusOK, api.Status{Status: api.StatusOK})
+}
+
 func (s *server) readyz(w http.ResponseWriter, r *http.Request) {
 	err := s.store.Ping(r.Context())
 	if err == nil {
@@ -111,7 +114,7 @@ func (s *server) readyz(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteHTTP(w, err, requestID(r))
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"status": "ready"})
+	httpx.WriteJSON(w, http.StatusOK, api.Status{Status: api.StatusReady})
 }
 
 func requestID(r *http.Request) string {

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/osvaldoandrade/sous/api"
 	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/plugins/persistence/cefasdb"
@@ -35,7 +36,7 @@ func TestRotateSigningKeyReturnsPrivateKeyOnce(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
 	}
-	var resp rotateSigningKeyResponse
+	var resp api.RotatedSigningKey
 	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("decode: %v body=%s", err, w.Body.String())
 	}
@@ -69,7 +70,7 @@ func TestGetActiveSigningKeyReturnsPublicAfterRotate(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("rotate failed: %s", w.Body.String())
 	}
-	var rotated rotateSigningKeyResponse
+	var rotated api.RotatedSigningKey
 	if err := json.Unmarshal(w.Body.Bytes(), &rotated); err != nil {
 		t.Fatalf("decode rotate: %v", err)
 	}

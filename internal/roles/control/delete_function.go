@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 
+	"github.com/osvaldoandrade/sous/api"
 	"github.com/osvaldoandrade/sous/internal/app/functions"
 	"github.com/osvaldoandrade/sous/internal/httpx"
 	cronpkg "github.com/osvaldoandrade/sous/internal/scheduler"
@@ -23,7 +24,7 @@ func (s *server) deleteFunction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.auditAfterCommit(r, principal, "function.delete", functionURN(id), deleteDetail(removed))
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"status": "deleted"})
+	httpx.WriteJSON(w, http.StatusOK, api.Status{Status: api.StatusDeleted})
 }
 
 // deleteDetail is the audit detail of a delete: what it removed besides the

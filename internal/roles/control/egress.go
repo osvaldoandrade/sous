@@ -5,8 +5,8 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/osvaldoandrade/sous/api"
 	"github.com/osvaldoandrade/sous/internal/app/egress"
-	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/httpx"
 )
@@ -18,15 +18,6 @@ import (
 func (s *server) egressRoutes(pr chi.Router) {
 	pr.Get("/v1/tenants/{tenant}/egress-policy", s.getEgressPolicy)
 	pr.Put("/v1/tenants/{tenant}/egress-policy", s.putEgressPolicy)
-}
-
-// appliedEgressPolicy is what the egress routes answer: the policy that
-// applies to the functions of the tenant, and whether the tenant configured
-// it (egress.Applied).
-type appliedEgressPolicy struct {
-	domain.EgressPolicy
-	// Configured is false for a tenant without a policy of its own.
-	Configured bool `json:"configured"`
 }
 
 // egressService is the use case of egress policies, over the storage of the
@@ -45,7 +36,7 @@ func (s *server) getEgressPolicy(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteHTTP(w, err, requestID(r))
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, appliedEgressPolicy{EgressPolicy: applied.Policy, Configured: applied.Configured})
+	httpx.WriteJSON(w, http.StatusOK, appliedEgressOf(applied))
 }
 
 func (s *server) putEgressPolicy(w http.ResponseWriter, r *http.Request) {
@@ -60,15 +51,15 @@ func (s *server) putEgressPolicy(w http.ResponseWriter, r *http.Request) {
 	}
 	// The body may be what the GET answered, configured included, which
 	// the server decides, as it does updated_at_ms.
-	var body appliedEgressPolicy
+	var body api.AppliedEgressPolicy
 	if err := httpx.ReadJSON(r, &body); err != nil {
 		httpx.WriteHTTP(w, cserrors.Wrap(cserrors.CSValidationFailed, "invalid request body", err), requestID(r))
 		return
 	}
-	applied, err := s.egressService().Put(r.Context(), tenant, body.EgressPolicy)
+	applied, err := s.egressService().Put(r.Context(), tenant, egressPolicyToDomain(body.EgressPolicy))
 	if err != nil {
 		httpx.WriteHTTP(w, err, requestID(r))
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, appliedEgressPolicy{EgressPolicy: applied.Policy, Configured: applied.Configured})
+	httpx.WriteJSON(w, http.StatusOK, appliedEgressOf(applied))
 }

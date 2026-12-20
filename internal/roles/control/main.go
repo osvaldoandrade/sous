@@ -13,6 +13,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
 
+	"github.com/osvaldoandrade/sous/api"
 	"github.com/osvaldoandrade/sous/internal/api/openapi"
 	"github.com/osvaldoandrade/sous/internal/audit"
 	"github.com/osvaldoandrade/sous/internal/authz"
@@ -116,7 +117,7 @@ func (s *server) router(authnProvider authz.Provider) http.Handler {
 }
 
 func (s *server) healthz(w http.ResponseWriter, _ *http.Request) {
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"status": "ok"})
+	httpx.WriteJSON(w, http.StatusOK, api.Status{Status: api.StatusOK})
 }
 
 func (s *server) readyz(w http.ResponseWriter, r *http.Request) {
@@ -128,7 +129,7 @@ func (s *server) readyz(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteHTTP(w, err, observability.RequestIDFromContext(r.Context()))
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"status": "ready"})
+	httpx.WriteJSON(w, http.StatusOK, api.Status{Status: api.StatusReady})
 }
 
 func (s *server) authorize(w http.ResponseWriter, r *http.Request, action string) (authz.Principal, string, string, string, bool) {

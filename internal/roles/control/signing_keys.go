@@ -33,19 +33,6 @@ import (
 // wiki/Managing-Functions-Signing-and-SBOM.md.
 const SignatureHeader = "X-CS-Signature"
 
-// rotateSigningKeyResponse is the rotate-endpoint return shape. The
-// PrivateKey field is the *only* place the private bytes are ever
-// returned by the control plane; subsequent GETs return the public
-// half only. Callers must persist PrivateKey before discarding the
-// response. See wiki/Operators-Security.md "Key lifecycle".
-type rotateSigningKeyResponse struct {
-	KID         string `json:"kid"`
-	Algorithm   string `json:"algorithm"`
-	PublicKey   []byte `json:"public_key"`
-	PrivateKey  []byte `json:"private_key"`
-	CreatedAtMS int64  `json:"created_at_ms"`
-}
-
 // signingKeys is the use case of signing keys, over the storage of the
 // server.
 func (s *server) signingKeys() *appsigning.Service {
@@ -65,13 +52,9 @@ func (s *server) rotateSigningKey(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteHTTP(w, err, requestID(r))
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, rotateSigningKeyResponse{
-		KID:         rotated.Key.KID,
-		Algorithm:   rotated.Key.Algorithm,
-		PublicKey:   rotated.Key.PublicKey,
-		PrivateKey:  rotated.PrivateKey,
-		CreatedAtMS: rotated.Key.CreatedAtMS,
-	})
+	// The private half is returned here and nowhere else; callers must
+	// keep it. See wiki/Operators-Security.md "Key lifecycle".
+	httpx.WriteJSON(w, http.StatusOK, rotatedSigningKeyOf(rotated))
 }
 
 // getActiveSigningKey returns the active public-key metadata for the
@@ -87,7 +70,7 @@ func (s *server) getActiveSigningKey(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteHTTP(w, err, requestID(r))
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, key)
+	httpx.WriteJSON(w, http.StatusOK, signingKeyOf(key))
 }
 
 // authorizeTenantOnly is the signing-keys variant of authorize(). The

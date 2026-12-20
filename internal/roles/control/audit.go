@@ -15,6 +15,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/osvaldoandrade/sous/api"
 	appaudit "github.com/osvaldoandrade/sous/internal/app/audit"
 	"github.com/osvaldoandrade/sous/internal/audit"
 	"github.com/osvaldoandrade/sous/internal/authz"
@@ -38,7 +39,7 @@ func (s *server) getAuditHistory(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteHTTP(w, err, requestID(r))
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"events": events})
+	httpx.WriteJSON(w, http.StatusOK, api.AuditHistory{Events: mapSlice(events, auditEventOf)})
 }
 
 // auditHistory is the use case of the audit history endpoint, over the

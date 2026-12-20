@@ -7,7 +7,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"github.com/osvaldoandrade/sous/internal/api"
+	"github.com/osvaldoandrade/sous/api"
 	"github.com/osvaldoandrade/sous/internal/app/aliases"
 	"github.com/osvaldoandrade/sous/internal/app/functions"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
@@ -48,7 +48,7 @@ func (s *server) setAlias(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.auditAfterCommit(r, principal, "function.alias.set", fmt.Sprintf("%s/alias/%s", functionURN(id), alias.Alias), map[string]any{"version": alias.Version})
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"alias": alias.Alias, "version": alias.Version, "updated_at_ms": alias.UpdatedAtMS})
+	httpx.WriteJSON(w, http.StatusOK, aliasOf(alias))
 }
 
 func (s *server) listAliases(w http.ResponseWriter, r *http.Request) {
@@ -61,5 +61,5 @@ func (s *server) listAliases(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteHTTP(w, err, requestID(r))
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"aliases": list})
+	httpx.WriteJSON(w, http.StatusOK, api.AliasList{Aliases: aliasesOf(list)})
 }

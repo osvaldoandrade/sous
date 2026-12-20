@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/osvaldoandrade/sous/internal/api"
+	"github.com/osvaldoandrade/sous/api"
 	"github.com/osvaldoandrade/sous/internal/app/functions"
 	"github.com/osvaldoandrade/sous/internal/app/publish"
 	"github.com/osvaldoandrade/sous/internal/bundle"
@@ -58,14 +58,14 @@ func (s *server) publishVersion(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteHTTP(w, cserrors.Wrap(cserrors.CSValidationFailed, "invalid request body", err), requestID(r))
 		return
 	}
-	res, err := s.publishService(r).Publish(r.Context(), fn, publish.Request{DraftID: req.DraftID, Config: req.Config, Alias: req.Alias})
+	res, err := s.publishService(r).Publish(r.Context(), fn, publish.Request{DraftID: req.DraftID, Config: versionConfigToDomain(req.Config), Alias: req.Alias})
 	if err != nil {
 		writePublishError(w, err, requestID(r))
 		return
 	}
 	s.auditAfterCommit(r, principal, "function.publish", fmt.Sprintf("%s@v%d", functionURN(id), res.Version),
 		map[string]any{"sha256": res.SHA256, "alias": req.Alias, "draft_id": res.DraftID})
-	httpx.WriteJSON(w, http.StatusCreated, map[string]any{"version": res.Version, "sha256": res.SHA256, "published_at_ms": res.PublishedAtMS})
+	httpx.WriteJSON(w, http.StatusCreated, versionPublishedOf(res))
 }
 
 // writePublishError answers a refused publish: a workflow that breaks
@@ -87,14 +87,8 @@ func writePublishError(w http.ResponseWriter, err error, reqID string) {
 // re-parsing the message string. See wiki/Event-Sources-Cadence-Activities.md
 // "Determinism rules" and roadmap task E8.03.
 func writeDeterminismViolations(w http.ResponseWriter, err *publish.NonDeterministicError, reqID string) {
-	httpx.WriteJSON(w, httpx.StatusCode(cserrors.CSWorkflowNonDeterministic), map[string]any{
-		"error": map[string]any{
-			"code":       cserrors.CSWorkflowNonDeterministic,
-			"message":    err.Error(),
-			"request_id": reqID,
-			"violations": err.Violations,
-		},
-	})
+	code := cserrors.CSWorkflowNonDeterministic
+	httpx.WriteJSON(w, httpx.StatusCode(code), nonDeterministicOf(err, api.ErrorCode(code), reqID))
 }
 
 // publishStore is the persistence provider as the storage of a publish,

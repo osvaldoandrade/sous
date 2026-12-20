@@ -6,7 +6,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/osvaldoandrade/sous/internal/api"
+	"github.com/osvaldoandrade/sous/api"
 	"github.com/osvaldoandrade/sous/internal/app/invocation"
 	"github.com/osvaldoandrade/sous/internal/authz"
 	"github.com/osvaldoandrade/sous/internal/domain"
@@ -65,7 +65,7 @@ func (s *server) enqueueInvocation(w http.ResponseWriter, r *http.Request, calls
 		httpx.WriteHTTP(w, err, requestID(r))
 		return
 	}
-	httpx.WriteJSON(w, http.StatusAccepted, map[string]any{"activation_id": req.ActivationID, "status": "queued"})
+	httpx.WriteJSON(w, http.StatusAccepted, api.InvokeQueued{ActivationID: req.ActivationID, Status: api.InvokeStatusQueued})
 }
 
 // runInvocation runs an invocation whose caller waits, which may run for
@@ -80,11 +80,5 @@ func (s *server) runInvocation(w http.ResponseWriter, r *http.Request, calls *in
 		invoke.WriteError(w, err, requestID(r))
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{
-		"activation_id": res.ActivationID,
-		"status":        res.Status,
-		"result":        res.Result,
-		"duration_ms":   res.DurationMS,
-		"error":         res.Error,
-	})
+	httpx.WriteJSON(w, http.StatusOK, invokeResultOf(res))
 }

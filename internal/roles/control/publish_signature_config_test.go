@@ -7,7 +7,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/osvaldoandrade/sous/internal/api"
+	"github.com/osvaldoandrade/sous/api"
 	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/plugins/persistence"
@@ -42,7 +42,7 @@ func signPublish(t *testing.T, fx signatureFixture, tenant, namespace, function 
 
 func publishWith(t *testing.T, s *server, tenant, namespace, function, header string, cfg domain.VersionConfig) *httptest.ResponseRecorder {
 	t.Helper()
-	body, err := json.Marshal(api.PublishVersionRequest{DraftID: "drf_1", Config: cfg})
+	body, err := json.Marshal(api.PublishVersionRequest{DraftID: "drf_1", Config: versionConfigOf(cfg)})
 	if err != nil {
 		t.Fatal(err)
 	}
