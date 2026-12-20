@@ -40,7 +40,7 @@ or the bytes were swapped out) fails the invocation with
 `CS_SIGNATURE_INVALID`. A rotation does not: versions signed with an
 earlier key keep running. See `internal/roles/invoker/signature.go`.
 
-The publish also calls `buildSBOM` in `internal/roles/control/sbom.go`, which
+The publish also calls `buildSBOM` in `internal/app/publish/sbom.go`, which
 builds a CycloneDX 1.5 document inventorying the bundle's runtime and
 the files of the draft. The document is stored in CefasDB before the
 version appears. Callers retrieve it later through
@@ -326,7 +326,7 @@ optional slots: an `Imports` slice that becomes one CycloneDX
 `library` per import-map entry (E5.01), and a `SigningIdentity`
 record — KID, algorithm, and a fingerprint of the active public
 key — that downstream tooling can render. The current publish path
-(`buildSBOM` in `internal/roles/control/sbom.go`) populates the
+(`buildSBOM` in `internal/app/publish/sbom.go`) populates the
 file and runtime components from the bundle and leaves both
 optional slots empty in v0.1; a future revision will weave the
 import-map entries and the BundleSignature record into the same
@@ -340,7 +340,7 @@ scanners can stream the body straight into a CycloneDX parser.
 
 ### Where it is attached
 
-`buildSBOM` in `internal/roles/control/sbom.go` runs before the version is
+`buildSBOM` in `internal/app/publish/sbom.go` runs before the version is
 written: if the SBOM cannot be built or stored, the publish fails and no
 version appears. The platform refuses to silently store an un-SBOMed
 version, because regulated tenants would rather see a publish fail than

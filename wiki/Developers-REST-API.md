@@ -187,8 +187,8 @@ existing record; when the existing record's runtime, entry, or handler
 differ, the response is `409 CS_IDEMPOTENCY_CONFLICT`. A deleted function
 can be created again (section 1.2.3); while its delete has not finished, the
 response is `409 CS_IDEMPOTENCY_CONFLICT`. The
-contract is enforced in `createFunctionIdempotent` in
-`internal/roles/control/lifecycle.go`.
+contract is enforced in `Service.Create` in
+`internal/app/functions/create.go`.
 
 Response `201 Created` (new) or `200 OK` (idempotent hit):
 
@@ -380,7 +380,7 @@ Request body (`PublishVersionRequest`):
 Omitted `config.timeout_ms`, `memory_mb`, and `max_concurrency` inherit
 from the manifest `limits` block. Omitted `config.capabilities` inherits
 from the manifest `capabilities` block. The legal ranges enforced by
-`validatePublishConfig`:
+`publish.ValidateConfig` (`internal/app/publish/config.go`):
 
 | Field             | Min | Max     |
 |-------------------|-----|---------|

@@ -16,7 +16,7 @@ canonical sha256 of the bundle is fixed; the manifest is fixed; the
 signing record (if any) is fixed. Publishing the same bytes from a new
 draft allocates a new version number, not an in-place update. See
 `internal/domain/function.go` for the `Version` shape and
-`publishVersion` in `internal/roles/control/main.go` for the publish path.
+`Service.Publish` in `internal/app/publish` for the publish path.
 
 An alias is a mutable named pointer at a version. The alias name is a
 short, lowercase token (regex `^[a-z][a-z0-9_-]{1,31}$`,
@@ -74,8 +74,8 @@ sha at publish time and rejects any mismatch.
 
 `cs_control.limits.draft_ttl_seconds` in `config.example.yaml` sets
 the lifetime. The default is 86 400 seconds (24 hours). A draft whose
-`ExpiresAtMS` has passed cannot be published; the `draftExpired`
-helper in `internal/roles/control/lifecycle.go` rejects the publish with
+`ExpiresAtMS` has passed cannot be published; the `DraftExpired`
+helper in `internal/app/functions/drafts.go` rejects the publish with
 `CS_VALIDATION_FAILED` ("draft expired"). The stored record expires at
 the same time, after which the answer is `404 CS_NOT_FOUND` ("draft not
 found or expired").
@@ -314,7 +314,7 @@ A rollback must target an already-published version. This avoids the
 
 Three of the lifecycle handlers carry explicit idempotency guarantees.
 
-`createFunctionIdempotent` in `internal/roles/control/lifecycle.go` makes
+`Service.Create` in `internal/app/functions/create.go` makes
 `POST /functions` safe to retry: a second create of the same logical
 function (same tenant, namespace, name, runtime, entry, handler) is a
 no-op that returns the existing record. A second create with

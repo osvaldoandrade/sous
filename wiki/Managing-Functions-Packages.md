@@ -222,8 +222,8 @@ tenant-controlled.
 
 ## Publish-time hash
 
-When a publish call reaches the control plane, the `publishVersion`
-handler in `internal/roles/control/main.go` rebuilds the canonical bundle from the draft files,
+When a publish call reaches the control plane, the publish use case
+(`internal/app/publish/draft.go`) rebuilds the canonical bundle from the draft files,
 computes its sha256, and compares the result against the sha256 the
 control plane computed when the draft was uploaded. A mismatch fails
 the publish with `CS_VALIDATION_FAILED` ("sha256 mismatch with draft").
@@ -331,7 +331,7 @@ summary for the package context:
 The draft upload reads only the manifest's `runtime`, to know which
 entry file the bundle must have; a manifest that is not valid JSON is
 not refused there. The manifest is parsed and validated at publish
-(`api.ParseManifest` in `publishVersion`): an invalid one fails the
+(`domain.ParseManifest` in `internal/app/publish`): an invalid one fails the
 publish with `CS_VALIDATION_MANIFEST_INVALID`. The publish then runs
 the determinism linter (for Cadence workflows; see
 [Cadence Integration](Event-Sources-Cadence-Workflows)), the import
@@ -349,8 +349,8 @@ Concurrent uploads against the same `(tenant, namespace, function)`
 each receive a distinct `draft_id`. There is no "one draft per
 function" rule, because the platform does not promise that drafts are
 exclusive. The publisher chooses which `draft_id` to publish; the
-others expire on their TTL. See `internal/roles/control/lifecycle.go` for the
-`createFunctionIdempotent` and `draftExpired` helpers.
+others expire on their TTL. See `internal/app/functions` for the
+idempotent create and the `DraftExpired` helper.
 
 The draft → version transition is irreversible. Once a draft is
 published, `MarkDraftConsumed` sets `Consumed=true` on the record, and
