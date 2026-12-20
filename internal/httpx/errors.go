@@ -8,67 +8,9 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
-	"strings"
 
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 )
-
-// StatusCode returns the HTTP status that answers an error with code: the
-// status listed for the code, or else the one its family carries (401 for
-// CS_AUTHN_*, 403 for CS_AUTHZ_*, 400 for CS_VALIDATION_*, 503 for codes
-// ending in _UNAVAILABLE), and 500 for any other.
-func StatusCode(code cserrors.Code) int {
-	switch code {
-	case cserrors.CSBundleTooLarge, cserrors.CSBodyTooLarge, cserrors.CSResultTooLarge, cserrors.CSLogLimitExceeded:
-		return http.StatusRequestEntityTooLarge // 413
-	case cserrors.CSRateLimited, cserrors.CSTenantInflightLim, cserrors.CSConcurrencyLimit:
-		return http.StatusTooManyRequests // 429
-	case cserrors.CSIdempotencyConflict, cserrors.CSAlreadyExists, cserrors.CSCodeQNotConnected:
-		return http.StatusConflict // 409
-	case cserrors.CSActivationTTLExpired:
-		return http.StatusGone // 410
-	case cserrors.CSCodeQTimeout, cserrors.CSRuntimeTimeout:
-		return http.StatusGatewayTimeout // 504
-	case cserrors.CSMethodNotAllowed:
-		return http.StatusMethodNotAllowed // 405
-	case cserrors.CSRuntimeUnsupported:
-		return http.StatusBadRequest // 400
-	case cserrors.CSRetryExhausted:
-		return http.StatusBadGateway // 502
-	case cserrors.CSImportNotFound:
-		return http.StatusUnprocessableEntity // 422
-	case cserrors.CSWorkflowNonDeterministic:
-		return http.StatusUnprocessableEntity // 422
-	case cserrors.CSSecretNotFound:
-		return http.StatusNotFound // 404
-	case cserrors.CSEgressDenied:
-		return http.StatusForbidden // 403
-	case cserrors.CSSignatureMissing, cserrors.CSSignatureInvalid:
-		return http.StatusBadRequest // 400
-	case cserrors.CSSignatureKeyNotFound, cserrors.CSNotFound:
-		return http.StatusNotFound // 404
-	case cserrors.CSInternal:
-		return http.StatusInternalServerError // 500
-	default:
-		return familyStatus(code)
-	}
-}
-
-// familyStatus is the status of a code that StatusCode does not list.
-func familyStatus(code cserrors.Code) int {
-	switch {
-	case strings.HasPrefix(string(code), "CS_AUTHN_"):
-		return http.StatusUnauthorized
-	case strings.HasPrefix(string(code), "CS_AUTHZ_"):
-		return http.StatusForbidden
-	case strings.HasPrefix(string(code), "CS_VALIDATION_"):
-		return http.StatusBadRequest
-	case strings.HasSuffix(string(code), "_UNAVAILABLE"):
-		return http.StatusServiceUnavailable
-	default:
-		return http.StatusInternalServerError
-	}
-}
 
 // ErrorEnvelope is the body of every error answer: {"error": {code,
 // message, request_id, details}}. It is api.ErrorEnvelope with the codes of
