@@ -181,3 +181,15 @@ func TestGetAndDelete(t *testing.T) {
 		t.Fatalf("Delete(canary) = %v, want not found", err)
 	}
 }
+
+// A refused alias names the field at fault.
+func TestARefusedAliasNamesItsField(t *testing.T) {
+	_, nameErr := NewTarget(functions.Live{}, "Prod")
+	_, versionErr := New(&fakeStore{}, nil).Set(context.Background(), target(t, "prod"), -1)
+	for field, err := range map[string]error{"alias": nameErr, "version": versionErr} {
+		var cs *cserrors.CSError
+		if !errors.As(err, &cs) || len(cs.Details) != 1 || cs.Details[0].Field != field {
+			t.Errorf("%s: %#v, want the field named", field, err)
+		}
+	}
+}

@@ -55,7 +55,8 @@ type Target struct {
 // name is not a valid alias.
 func NewTarget(fn functions.Live, name string) (Target, error) {
 	if err := domain.ValidateAlias(name); err != nil {
-		return Target{}, cserrors.Wrap(cserrors.CSValidationName, err.Error(), err)
+		return Target{}, cserrors.Wrap(cserrors.CSValidationName, err.Error(), err).
+			WithDetails(cserrors.FieldError{Field: "alias", Message: err.Error()})
 	}
 	return Target{fn: fn, name: name}, nil
 }
@@ -64,7 +65,8 @@ func NewTarget(fn functions.Live, name string) (Target, error) {
 // the alias as it now is.
 func (s *Service) Set(ctx context.Context, t Target, version int64) (domain.Alias, error) {
 	if version <= 0 {
-		return domain.Alias{}, cserrors.New(cserrors.CSValidationFailed, "version must be positive")
+		return domain.Alias{}, cserrors.New(cserrors.CSValidationFailed, "version must be positive").
+			WithDetails(cserrors.FieldError{Field: "version", Message: "must be positive"})
 	}
 	id := t.fn.ID()
 	if _, err := s.store.GetVersion(ctx, id.Tenant, id.Namespace, id.Name, version); err != nil {
