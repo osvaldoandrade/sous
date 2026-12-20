@@ -266,7 +266,7 @@ func (p *Provider) fetchKeys(ctx context.Context) (map[string]*rsa.PublicKey, er
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("jwks endpoint answered %d", resp.StatusCode)
 	}

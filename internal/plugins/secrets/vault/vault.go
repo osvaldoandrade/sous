@@ -147,7 +147,7 @@ func (p *Provider) Get(ctx context.Context, tenant string, ref secrets.SecretRef
 	if err != nil {
 		return "", cserrors.Wrap(cserrors.CSSecretUnavailable, "vault request failed", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
 		return "", cserrors.Wrap(cserrors.CSSecretUnavailable, "read vault response", err)
