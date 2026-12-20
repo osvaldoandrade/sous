@@ -2260,8 +2260,9 @@ components:
     TooManyRequests:
       description: >-
         Nothing ran; the request may be repeated: CS_RATE_LIMITED (the tenant's
-        request rate, on the gateway and the invoke API), CS_CONCURRENCY_LIMIT (the function runs
-        max_concurrency times, or the invoker is full) or CS_TENANT_INFLIGHT_LIMIT.
+        request rate, on the gateway and the invoke API), CS_CONCURRENCY_LIMIT
+        (the function runs max_concurrency times, or the invoker is full) or
+        CS_TENANT_INFLIGHT_LIMIT.
       headers:
         Retry-After:
           $ref: '#/components/headers/RetryAfter'
