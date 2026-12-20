@@ -30,6 +30,11 @@ func TestTheOpenAPIDocumentDescribesEveryGatewayRoute(t *testing.T) {
 	openapitest.CheckRoutes(t, openAPIRouter(t), openapitest.GatewayServer)
 }
 
+// The gateway reads no query parameter: the query goes to the function.
+func TestTheOpenAPIDocumentDeclaresTheQueryParametersOfTheGatewayHandlers(t *testing.T) {
+	openapitest.CheckQueryParameters(t, openAPIRouter(t), openapitest.GatewayServer, ".")
+}
+
 func TestTheGatewayServesTheOpenAPIDocumentWithoutAToken(t *testing.T) {
 	router := openAPIRouter(t)
 	for _, c := range []struct {

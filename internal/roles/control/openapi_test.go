@@ -30,6 +30,13 @@ func TestTheOpenAPIDocumentDescribesEveryControlRoute(t *testing.T) {
 	openapitest.CheckRoutes(t, openAPIRouter(t), openapitest.ControlServer)
 }
 
+// The query parameters the handlers read are the ones the document declares.
+// The schemas of the answers are checked against the types of package api in
+// api/openapi, and the handlers write those types (see wire.go).
+func TestTheOpenAPIDocumentDeclaresTheQueryParametersOfTheControlHandlers(t *testing.T) {
+	openapitest.CheckQueryParameters(t, openAPIRouter(t), openapitest.ControlServer, ".")
+}
+
 func TestTheControlPlaneServesTheOpenAPIDocumentWithoutAToken(t *testing.T) {
 	router := openAPIRouter(t)
 	for _, c := range []struct {
