@@ -1,6 +1,6 @@
 # Operators: Configuration Reference
 
-Sous is one server binary, `cs-server`, that reads exactly one YAML file at start-up. The path is supplied with the `--config` flag (default `config.yaml`) and the file is parsed into the struct defined in `internal/config/config.go`. The YAML is the source of truth, apart from the few variables listed under [Environment variable overrides](#environment-variable-overrides), and operators distribute it through ConfigMaps, sealed secrets, or whatever pipeline they already use for declarative configuration.
+Sous is one server binary, `cs-server`, that reads exactly one YAML file at start-up. The path is supplied with the `--config` flag (default `config.yaml`) and the file is parsed into `config.Config`, defined in `internal/config/config.go` with a type and a file for each section next to it. The YAML is the source of truth, apart from the few variables listed under [Environment variable overrides](#environment-variable-overrides), and operators distribute it through ConfigMaps, sealed secrets, or whatever pipeline they already use for declarative configuration.
 
 The schema is split into two halves. The `plugins.*` section selects the drivers that every role shares — authentication, persistence, messaging, secrets, audit, signing — and the per-role sections (`cs_control`, `cs_http_gateway`, `cs_invoker_pool`, `cs_cadence_poller`) tune the behaviour of one role of the server. The file is validated as a whole whatever roles a process has, so `cs_control.http.addr`, `cs_http_gateway.http.addr` and `cs_invoker_pool.http.addr` are required in every file, and the same YAML file is deployed to every process without per-pod templating. The legacy top-level `tikti:` block and the `cs_scheduler` section are still parsed so older files load, but nothing uses them.
 
@@ -386,5 +386,5 @@ No other field documented above accepts an environment-variable override; operat
 - [Operators Security](Operators-Security) — the threat model the defaults enforce.
 - [Operators Runbooks](Operators-Runbooks) — incident playbooks keyed off configuration thresholds.
 - [Deployment Kubernetes](Operators-Deployment-Kubernetes) — Helm values that compose into the YAML file.
-- `internal/config/config.go` — the canonical Go struct backing every field above.
+- `internal/config` — the Go types backing every field above: `Config` in `config.go`, and a file for each section (`server.go`, `plugins.go`, `control.go`, `gateway.go`, `invoker.go`, `cadence.go`) with its defaults and its checks.
 - `config.example.yaml` — the example file rendered at the repository root.

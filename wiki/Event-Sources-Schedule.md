@@ -153,7 +153,7 @@ When codeQ cannot be brought in line, the control plane logs one warning (`canno
 
 ### Configuration
 
-Three parts of the configuration concern schedules (`internal/config/config.go`):
+Three parts of the configuration concern schedules (`internal/config`):
 
 ```yaml
 plugins:
