@@ -137,6 +137,7 @@ func TestLostAnswersAreResolved(t *testing.T) {
 			s, tenant := openStore(t, server.Config()), newTenant()
 			check(t, s.CreateFunction(ctx, api.FunctionRecord{Tenant: tenant, Namespace: "default", Name: "existing"}))
 			check(t, wantTrue(s.StartActivation(ctx, running(tenant, "existing"), time.Hour)))
+			check(t, s.PutSchedule(ctx, api.ScheduleRecord{Tenant: tenant, Namespace: "default", Name: "running"}))
 			check(t, wantTrue(s.BeginScheduleRun(ctx, tenant, "default", "running", "other", time.Minute)))
 			// Every other write loses its answer.
 			var writes atomic.Int64

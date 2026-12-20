@@ -114,6 +114,8 @@ type Provider interface {
 	AppendActivationChild(ctx context.Context, tenant, parentID, childID string, ttl time.Duration) error
 	GetActivationChildren(ctx context.Context, tenant, parentID string) ([]string, error)
 
+	// The Delete methods of schedules and bindings fail with ErrNotFound
+	// when there is no such record.
 	PutSchedule(ctx context.Context, rec api.ScheduleRecord) error
 	GetSchedule(ctx context.Context, tenant, namespace, name string) (api.ScheduleRecord, error)
 	ListAllSchedules(ctx context.Context) ([]api.ScheduleRecord, error)

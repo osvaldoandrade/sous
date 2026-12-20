@@ -793,7 +793,10 @@ Cron form:
 
 Validation (enforced by `validateScheduleRequest`):
 
-- `name` length is 3..64.
+- `name` follows the rule of function names, `[a-z][a-z0-9_-]{2,63}`
+  (spaces around it are dropped); any other name returns
+  `400 CS_VALIDATION_NAME_INVALID`. A name is one segment of the path that
+  deletes the resource, so a name with `/` or `%` is refused.
 - `kind` is one of `interval` (default when `every_seconds` is set),
   `cron` (default when `cron` is set). `kind` and `cron`/`every_seconds`
   must agree; mixing `cron` with `every_seconds` returns
@@ -833,7 +836,8 @@ Response `200`:
 { "status": "deleted" }
 ```
 
-The record is removed first and the rule on codeQ after it. If codeQ cannot
+A schedule that does not exist returns `404 CS_NOT_FOUND`, and so does a
+second delete of the same schedule. The record is removed first and the rule on codeQ after it. If codeQ cannot
 be told at that moment, the call still succeeds: the next tick finds no record
 and removes the rule, and so does the reconciliation that the control plane
 runs once a minute.
@@ -879,7 +883,10 @@ Request body (`CreateWorkerBindingRequest`):
 
 Validation (enforced by `validateWorkerBindingRequest`):
 
-- `name` length is 3..64.
+- `name` follows the rule of function names, `[a-z][a-z0-9_-]{2,63}`
+  (spaces around it are dropped); any other name returns
+  `400 CS_VALIDATION_NAME_INVALID`. A name is one segment of the path that
+  deletes the resource, so a name with `/` or `%` is refused.
 - `domain` is non-empty and `<= 128` chars.
 - `tasklist` is non-empty and `<= 128` chars.
 - `worker_id` is non-empty and `<= 128` chars.
@@ -907,6 +914,8 @@ Response `200`:
 ```json
 { "status": "deleted" }
 ```
+
+A binding that does not exist returns `404 CS_NOT_FOUND`.
 
 There is no GET on worker bindings at the HTTP layer. The audit history
 (section 1.14) with `action=cadence.worker.create` shows which ones were
@@ -955,7 +964,10 @@ Request body (`CreateSubscriptionRequest`):
 
 Validation:
 
-- `name` length is 3..64.
+- `name` follows the rule of function names, `[a-z][a-z0-9_-]{2,63}`
+  (spaces around it are dropped); any other name returns
+  `400 CS_VALIDATION_NAME_INVALID`. A name is one segment of the path that
+  deletes the resource, so a name with `/` or `%` is refused.
 - `topic` is non-empty and `<= 256` chars. Topics starting with `cs.` are
   reserved for the platform and return `400 CS_VALIDATION_FAILED`.
 - A topic has at most one enabled subscription per tenant, because codeQ
@@ -1012,6 +1024,8 @@ Response `200`:
 ```json
 { "status": "deleted" }
 ```
+
+A subscription that does not exist returns `404 CS_NOT_FOUND`.
 
 ### 1.12 Egress policy
 

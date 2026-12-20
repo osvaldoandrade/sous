@@ -19,7 +19,7 @@ The request body (`api.CreateWorkerBindingRequest` in `internal/api/types.go`) c
 
 | Field | Required | Description |
 |-------|----------|-------------|
-| `name` | yes | Tenant-unique binding name (3–64 chars). Together with tenant and namespace it forms the binding key `tenant:namespace:name`. |
+| `name` | yes | Tenant-unique binding name, following the rule of function names, `[a-z][a-z0-9_-]{2,63}` (otherwise `400 CS_VALIDATION_NAME_INVALID`). Together with tenant and namespace it forms the binding key `tenant:namespace:name`. |
 | `domain` | yes | Cadence domain. The poller passes it verbatim to `PollForActivityTask`. Length-bounded at 128 chars by `validateWorkerBindingRequest`. |
 | `tasklist` | yes | Cadence tasklist. One binding addresses one tasklist; a tenant that operates several tasklists creates several bindings. |
 | `worker_id` | yes | Stable identity the poller reports to Cadence. Used by Cadence for sticky scheduling and operator dashboards. |
@@ -33,7 +33,7 @@ The control-plane handler `createWorkerBinding` (at `internal/roles/control/main
 
 The `validateWorkerBindingRequest` function (at `internal/roles/control/main.go`) is the single point of binding-shape enforcement. It rejects:
 
-- Names outside `[3, 64]` characters with `invalid worker binding name`.
+- Names that break the rule of function names, `[a-z][a-z0-9_-]{2,63}`, with `400 CS_VALIDATION_NAME_INVALID`.
 - Empty or oversize `domain`, `tasklist`, `worker_id` (> 128 chars).
 - Empty `activity_map` with `activity_map is required`.
 - Activity-map entries whose key is blank, whose `function` is blank or over 64 chars, whose alias fails `api.ValidateAlias`, or whose `version` is negative.

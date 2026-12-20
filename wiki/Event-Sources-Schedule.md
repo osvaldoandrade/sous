@@ -13,7 +13,7 @@ A schedule is a tenant-scoped record of shape `(tenant, namespace, name, every_s
 Field by field:
 
 - `tenant` and `namespace` partition the schedule. Names are unique inside a `(tenant, namespace)` pair. Tenants cannot create schedules in other tenants; the control plane derives the tenant from the bearer principal, not from the request body.
-- `name` is the operator-chosen handle. It must be 3 to 64 characters.
+- `name` is the operator-chosen handle. It follows the rule of function names, `[a-z][a-z0-9_-]{2,63}`; any other name is refused with `400 CS_VALIDATION_NAME_INVALID`. Deleting a schedule that does not exist returns `404 CS_NOT_FOUND`.
 - `every_seconds` is the tick interval for interval schedules. The validator constrains it to `[1, 86400]`.
 - `overlap_policy` is one of `skip`, `queue`, or `parallel`. Defaults to `skip` when omitted. See "Overlap policies" below for the semantics.
 - `ref` is a `ScheduleRef` of shape `(function, alias?, version?)`. The reference resolves to a concrete numeric version when a tick is handled, not at schedule-create time, so a promotion of an alias takes effect on the next tick without rewriting the schedule.

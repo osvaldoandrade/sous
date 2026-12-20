@@ -44,7 +44,7 @@ func (s *server) createSubscription(w http.ResponseWriter, r *http.Request) {
 	}
 	rec, err := s.buildSubscription(tenant, namespace, req)
 	if err != nil {
-		cserrors.WriteHTTP(w, cserrors.New(cserrors.CSValidationFailed, err.Error()), requestID(r))
+		cserrors.WriteHTTP(w, refusal(err), requestID(r))
 		return
 	}
 	if err := s.requireFreeTopic(r.Context(), rec); err != nil {
@@ -61,6 +61,10 @@ func (s *server) createSubscription(w http.ResponseWriter, r *http.Request) {
 func (s *server) readSubscription(w http.ResponseWriter, r *http.Request) {
 	_, tenant, namespace, name, ok := s.authorize(w, r, "cs:subscription:read")
 	if !ok {
+		return
+	}
+	if err := validateName("subscription", name); err != nil {
+		cserrors.WriteHTTP(w, err, requestID(r))
 		return
 	}
 	rec, err := s.store.GetSubscriptionBinding(r.Context(), tenant, namespace, name)
@@ -88,13 +92,12 @@ func (s *server) listSubscriptions(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) deleteSubscription(w http.ResponseWriter, r *http.Request) {
-	_, tenant, namespace, _, ok := s.authorize(w, r, "cs:subscription:delete")
+	_, tenant, namespace, name, ok := s.authorize(w, r, "cs:subscription:delete")
 	if !ok {
 		return
 	}
-	name := chi.URLParam(r, "name")
-	if name == "" {
-		cserrors.WriteHTTP(w, cserrors.New(cserrors.CSValidationFailed, "name required"), requestID(r))
+	if err := validateName("subscription", name); err != nil {
+		cserrors.WriteHTTP(w, err, requestID(r))
 		return
 	}
 	if err := s.store.DeleteSubscriptionBinding(r.Context(), tenant, namespace, name); err != nil {
@@ -128,8 +131,8 @@ func (s *server) requireFreeTopic(ctx context.Context, rec api.SubscriptionBindi
 // issue #7.
 func (s *server) buildSubscription(tenant, namespace string, req api.CreateSubscriptionRequest) (api.SubscriptionBinding, error) {
 	name := strings.TrimSpace(req.Name)
-	if len(name) < 3 || len(name) > 64 {
-		return api.SubscriptionBinding{}, fmt.Errorf("invalid subscription name")
+	if err := validateName("subscription", name); err != nil {
+		return api.SubscriptionBinding{}, err
 	}
 	topic := strings.TrimSpace(req.Topic)
 	if topic == "" || len(topic) > 256 {

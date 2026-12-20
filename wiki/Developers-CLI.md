@@ -569,7 +569,7 @@ Exit codes: `0` on success; `1` on usage errors and payload-read failures; `2` o
 cs schedule delete <name> [flags]
 ```
 
-`cs schedule delete` removes the named schedule from the namespace. It is idempotent at the call site (a `DELETE` on a missing schedule still surfaces the server's 4xx; that is intentional so scripts get visibility into accidental double-deletes).
+`cs schedule delete` removes the named schedule from the namespace. A schedule that does not exist, including one deleted before, is the server's `404 CS_NOT_FOUND`, which the command reports as an error, so scripts see accidental double-deletes.
 
 | Flag | Default | Description |
 | --- | --- | --- |

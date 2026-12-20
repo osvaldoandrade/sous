@@ -630,7 +630,7 @@ func TestScheduleAndWorkerBindingHandlers(t *testing.T) {
 	// deleteWorkerBinding success
 	w = httptest.NewRecorder()
 	req = controlRequest(http.MethodDelete, "/worker", "", map[string]string{
-		"tenant": "t_abc123", "namespace": "ns1", "name": "w1",
+		"tenant": "t_abc123", "namespace": "ns1", "name": "worker1",
 	}, principalWith("t_abc123", "cs:cadence:worker:delete"))
 	s.deleteWorkerBinding(w, req)
 	if w.Code != http.StatusOK {
@@ -792,7 +792,7 @@ func TestAdditionalHandlerErrorBranches(t *testing.T) {
 
 	// createSchedule invalid config.
 	w = httptest.NewRecorder()
-	req = controlRequest(http.MethodPost, "/schedule", `{"name":"","every_seconds":0}`, map[string]string{
+	req = controlRequest(http.MethodPost, "/schedule", `{"name":"nightly","every_seconds":0}`, map[string]string{
 		"tenant": "t_abc123", "namespace": "ns1",
 	}, principalWith("t_abc123", "cs:schedule:create"))
 	s.createSchedule(w, req)

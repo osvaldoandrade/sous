@@ -230,6 +230,20 @@ func (s *Store) getJSON(ctx context.Context, what string, key rowKey, value any)
 	return r, nil
 }
 
+// removeRecord deletes the record at key and the rows of extra, which belong to
+// it. A record that is not there is persistence.NotFound(what). Two deletes of
+// one record at the same time may both succeed.
+func (s *Store) removeRecord(ctx context.Context, what string, key rowKey, extra ...rowKey) error {
+	_, found, err := s.db.get(ctx, key)
+	if err != nil {
+		return readFailure(what, err)
+	}
+	if !found {
+		return persistence.NotFound(what)
+	}
+	return writeFailure(what, s.db.remove(ctx, append([]rowKey{key}, extra...)...))
+}
+
 // listJSON reads the records whose names start with parts. One that cannot be
 // decoded is reported and left out, so that it does not take the others down.
 func listJSON[T any](ctx context.Context, s *Store, what string, p partition, parts ...string) ([]T, error) {

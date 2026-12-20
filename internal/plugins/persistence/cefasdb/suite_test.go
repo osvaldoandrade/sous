@@ -572,6 +572,7 @@ func testBindings(t *testing.T, a, b *Store) {
 	check(t, b.DeleteSubscriptionBinding(ctx, tenant, "pay", "one"))
 	_, err := a.GetSubscriptionBinding(ctx, tenant, "pay", "one")
 	wantNotFound(t, err)
+	wantNotFound(t, a.DeleteSubscriptionBinding(ctx, tenant, "pay", "one"))
 	if got := must(a.GetSubscriptionBinding(ctx, tenant, "pay", "two")); got.Topic != "pay/two" {
 		t.Fatalf("binding = %+v", got)
 	}
@@ -592,6 +593,7 @@ func testBindings(t *testing.T, a, b *Store) {
 	if found() != 0 {
 		t.Fatal("a deleted worker binding is still listed")
 	}
+	wantNotFound(t, a.DeleteWorkerBinding(ctx, tenant, "pay", "w"))
 }
 
 func testSchedules(t *testing.T, a, b *Store) {
@@ -632,8 +634,8 @@ func testSchedules(t *testing.T, a, b *Store) {
 	if _, err := a.GetSchedule(ctx, tenant, "default", "s"); listed() != 0 || !errors.Is(err, persistence.ErrNotFound) {
 		t.Fatalf("after the delete: %d listed, err = %v", listed(), err)
 	}
-	// Deleting what is not there is no error.
-	check(t, a.DeleteSchedule(ctx, tenant, "default", "s"))
+	// Deleting what is not there says so.
+	wantNotFound(t, a.DeleteSchedule(ctx, tenant, "default", "s"))
 }
 
 // A tick marks its schedule as running, so that the next tick can tell that

@@ -31,9 +31,7 @@ func (s *Store) ListAllSchedules(ctx context.Context) ([]api.ScheduleRecord, err
 // DeleteSchedule also forgets where the schedule stood, so one created again
 // under the same name starts over.
 func (s *Store) DeleteSchedule(ctx context.Context, tenant, namespace, name string) error {
-	return writeFailure("schedule", s.db.remove(ctx,
-		schedules.row(tenant, namespace, name),
-		scheduleInflight.row(tenant, namespace, name)))
+	return s.removeRecord(ctx, "schedule", schedules.row(tenant, namespace, name), scheduleInflight.row(tenant, namespace, name))
 }
 
 func (s *Store) GetSchedule(ctx context.Context, tenant, namespace, name string) (api.ScheduleRecord, error) {
@@ -70,7 +68,7 @@ func (s *Store) ListAllWorkerBindings(ctx context.Context) ([]api.WorkerBinding,
 }
 
 func (s *Store) DeleteWorkerBinding(ctx context.Context, tenant, namespace, name string) error {
-	return writeFailure("worker binding", s.db.remove(ctx, workerBindings.row(tenant, namespace, name)))
+	return s.removeRecord(ctx, "worker binding", workerBindings.row(tenant, namespace, name))
 }
 
 func (s *Store) PutSubscriptionBinding(ctx context.Context, rec api.SubscriptionBinding) error {
@@ -92,7 +90,7 @@ func (s *Store) ListAllSubscriptionBindings(ctx context.Context) ([]api.Subscrip
 }
 
 func (s *Store) DeleteSubscriptionBinding(ctx context.Context, tenant, namespace, name string) error {
-	return writeFailure("subscription binding", s.db.remove(ctx, subscriptions.row(tenant, namespace, name)))
+	return s.removeRecord(ctx, "subscription binding", subscriptions.row(tenant, namespace, name))
 }
 
 func (s *Store) KVGet(ctx context.Context, tenant, key string) (string, error) {

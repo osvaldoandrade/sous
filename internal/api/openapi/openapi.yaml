@@ -754,8 +754,8 @@ paths:
       tags: [Schedules]
       summary: Delete a schedule
       description: >-
-        Requires the action cs:schedule:delete. Deleting a schedule that does
-        not exist succeeds as well.
+        Requires the action cs:schedule:delete. Removes the schedule and its
+        rule on codeQ. A schedule that does not exist is 404 CS_NOT_FOUND.
       security:
         - bearerAuth: []
       responses:
@@ -767,6 +767,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
         '500':
           $ref: '#/components/responses/InternalError'
         '503':
@@ -823,8 +825,8 @@ paths:
       tags: [Cadence]
       summary: Delete a Cadence worker binding
       description: >-
-        Requires the action cs:cadence:worker:delete. Deleting a binding that
-        does not exist succeeds as well.
+        Requires the action cs:cadence:worker:delete. A binding that does not
+        exist is 404 CS_NOT_FOUND.
       security:
         - bearerAuth: []
       responses:
@@ -836,6 +838,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
         '500':
           $ref: '#/components/responses/InternalError'
         '503':
@@ -940,8 +944,8 @@ paths:
       tags: [Subscriptions]
       summary: Delete a subscription
       description: >-
-        Requires the action cs:subscription:delete. Deleting a subscription that
-        does not exist succeeds as well.
+        Requires the action cs:subscription:delete. A subscription that does
+        not exist is 404 CS_NOT_FOUND.
       security:
         - bearerAuth: []
       responses:
@@ -953,6 +957,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
         '500':
           $ref: '#/components/responses/InternalError'
         '503':
@@ -1529,20 +1535,20 @@ components:
       name: name
       in: path
       required: true
-      description: The name of the schedule.
-      schema: {type: string}
+      description: The name of the schedule. A name that breaks the rule of names is 400 CS_VALIDATION_NAME_INVALID.
+      schema: {type: string, pattern: '^[a-z][a-z0-9_-]{2,63}$'}
     WorkerBindingName:
       name: name
       in: path
       required: true
-      description: The name of the worker binding.
-      schema: {type: string}
+      description: The name of the worker binding. A name that breaks the rule of names is 400 CS_VALIDATION_NAME_INVALID.
+      schema: {type: string, pattern: '^[a-z][a-z0-9_-]{2,63}$'}
     SubscriptionName:
       name: name
       in: path
       required: true
-      description: The name of the subscription.
-      schema: {type: string}
+      description: The name of the subscription. A name that breaks the rule of names is 400 CS_VALIDATION_NAME_INVALID.
+      schema: {type: string, pattern: '^[a-z][a-z0-9_-]{2,63}$'}
     WebFunction:
       name: function
       in: path
@@ -2248,7 +2254,11 @@ components:
       properties:
         name:
           type: string
-          description: 3 to 64 characters, after trimming spaces.
+          description: >-
+            A lowercase letter followed by 2 to 63 lowercase letters, digits,
+            '_' or '-', as a function name; spaces around it are dropped. Any
+            other name is 400 CS_VALIDATION_NAME_INVALID.
+          pattern: '^[a-z][a-z0-9_-]{2,63}$'
         every_seconds:
           type: integer
           description: For an interval schedule, 1 to 86400. It cannot be set with cron.
@@ -2314,7 +2324,11 @@ components:
       properties:
         name:
           type: string
-          description: 3 to 64 characters, after trimming spaces.
+          description: >-
+            A lowercase letter followed by 2 to 63 lowercase letters, digits,
+            '_' or '-', as a function name; spaces around it are dropped. Any
+            other name is 400 CS_VALIDATION_NAME_INVALID.
+          pattern: '^[a-z][a-z0-9_-]{2,63}$'
         domain: {type: string, maxLength: 128}
         tasklist: {type: string, maxLength: 128}
         worker_id: {type: string, maxLength: 128}
@@ -2389,7 +2403,11 @@ components:
       properties:
         name:
           type: string
-          description: 3 to 64 characters, after trimming spaces.
+          description: >-
+            A lowercase letter followed by 2 to 63 lowercase letters, digits,
+            '_' or '-', as a function name; spaces around it are dropped. Any
+            other name is 400 CS_VALIDATION_NAME_INVALID.
+          pattern: '^[a-z][a-z0-9_-]{2,63}$'
         topic:
           type: string
           description: A topic of the tenant's own codeQ queues, up to 256 characters. Topics that start with "cs." are the platform's.

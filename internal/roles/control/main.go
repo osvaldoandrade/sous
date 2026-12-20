@@ -808,7 +808,7 @@ func (s *server) createSchedule(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := validateScheduleRequest(&req); err != nil {
-		cserrors.WriteHTTP(w, cserrors.New(cserrors.CSValidationFailed, err.Error()), requestID(r))
+		cserrors.WriteHTTP(w, refusal(err), requestID(r))
 		return
 	}
 	rec := api.ScheduleRecord{
@@ -842,13 +842,12 @@ func (s *server) createSchedule(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) deleteSchedule(w http.ResponseWriter, r *http.Request) {
-	principal, tenant, namespace, _, ok := s.authorize(w, r, "cs:schedule:delete")
+	principal, tenant, namespace, name, ok := s.authorize(w, r, "cs:schedule:delete")
 	if !ok {
 		return
 	}
-	name := chi.URLParam(r, "name")
-	if name == "" {
-		cserrors.WriteHTTP(w, cserrors.New(cserrors.CSValidationFailed, "name required"), requestID(r))
+	if err := validateName("schedule", name); err != nil {
+		cserrors.WriteHTTP(w, err, requestID(r))
 		return
 	}
 	if err := s.store.DeleteSchedule(r.Context(), tenant, namespace, name); err != nil {
@@ -874,8 +873,9 @@ func (s *server) createWorkerBinding(w http.ResponseWriter, r *http.Request) {
 		cserrors.WriteHTTP(w, cserrors.Wrap(cserrors.CSValidationFailed, "invalid request body", err), requestID(r))
 		return
 	}
+	req.Name = strings.TrimSpace(req.Name)
 	if err := validateWorkerBindingRequest(req); err != nil {
-		cserrors.WriteHTTP(w, cserrors.New(cserrors.CSValidationFailed, err.Error()), requestID(r))
+		cserrors.WriteHTTP(w, refusal(err), requestID(r))
 		return
 	}
 	rec := api.WorkerBinding{
@@ -905,13 +905,12 @@ func (s *server) createWorkerBinding(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) deleteWorkerBinding(w http.ResponseWriter, r *http.Request) {
-	principal, tenant, namespace, _, ok := s.authorize(w, r, "cs:cadence:worker:delete")
+	principal, tenant, namespace, name, ok := s.authorize(w, r, "cs:cadence:worker:delete")
 	if !ok {
 		return
 	}
-	name := chi.URLParam(r, "name")
-	if name == "" {
-		cserrors.WriteHTTP(w, cserrors.New(cserrors.CSValidationFailed, "name required"), requestID(r))
+	if err := validateName("worker binding", name); err != nil {
+		cserrors.WriteHTTP(w, err, requestID(r))
 		return
 	}
 	if err := s.store.DeleteWorkerBinding(r.Context(), tenant, namespace, name); err != nil {
@@ -949,8 +948,8 @@ func validatePublishConfig(cfg api.VersionConfig) error {
 
 func validateScheduleRequest(req *api.CreateScheduleRequest) error {
 	req.Name = strings.TrimSpace(req.Name)
-	if len(req.Name) < 3 || len(req.Name) > 64 {
-		return fmt.Errorf("invalid schedule name")
+	if err := validateName("schedule", req.Name); err != nil {
+		return err
 	}
 	// E4.01: schedules are either interval (every_seconds) or cron, never
 	// both. Default Kind from whichever field the caller supplied so the
@@ -1014,9 +1013,8 @@ func validateScheduleRequest(req *api.CreateScheduleRequest) error {
 }
 
 func validateWorkerBindingRequest(req api.CreateWorkerBindingRequest) error {
-	name := strings.TrimSpace(req.Name)
-	if len(name) < 3 || len(name) > 64 {
-		return fmt.Errorf("invalid worker binding name")
+	if err := validateName("worker binding", req.Name); err != nil {
+		return err
 	}
 	domain := strings.TrimSpace(req.Domain)
 	if domain == "" || len(domain) > 128 {
