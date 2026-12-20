@@ -109,6 +109,7 @@ func TestAVersionAtMaxConcurrency(t *testing.T) {
 	}
 	leave()
 	leave()
+	caller.DeadlineMS = time.Now().Add(time.Second).UnixMilli()
 	if _, err := g.EnterVersion(context.Background(), caller, 1); err != nil {
 		t.Fatalf("a caller once the place is free: %v", err)
 	}
