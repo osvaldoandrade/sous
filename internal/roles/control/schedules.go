@@ -35,7 +35,7 @@ type scheduleQueue struct {
 
 // PutRule creates or changes the schedule of the broker for rec.
 func (q scheduleQueue) PutRule(ctx context.Context, rec domain.Schedule) error {
-	return q.broker.PutSchedule(ctx, cronpkg.ForQueue(rec))
+	return q.broker.PutSchedule(ctx, brokerSchedule(rec))
 }
 
 // DeleteRule removes the schedule of the broker with the name.
@@ -51,7 +51,26 @@ func (q scheduleQueue) Rules(ctx context.Context) ([]cronpkg.Rule, error) {
 	}
 	rules := make([]cronpkg.Rule, 0, len(listed))
 	for _, s := range listed {
-		rules = append(rules, cronpkg.Listed(s))
+		rules = append(rules, listedRule(s))
 	}
 	return rules, nil
+}
+
+// brokerSchedule returns the schedule of the broker that produces the ticks
+// of rec: its rule (cronpkg.RuleOf), whose messages are its cronpkg.Tick.
+func brokerSchedule(rec domain.Schedule) messaging.Schedule {
+	r := cronpkg.RuleOf(rec)
+	return messaging.Schedule{
+		Name:     r.Name,
+		Rule:     r.Rule,
+		Timezone: r.Timezone,
+		Paused:   r.Paused,
+		Tenant:   rec.Tenant,
+		Body:     cronpkg.Tick{Tenant: rec.Tenant, Namespace: rec.Namespace, Name: rec.Name},
+	}
+}
+
+// listedRule returns the rule of a schedule the broker lists.
+func listedRule(s messaging.Schedule) cronpkg.Rule {
+	return cronpkg.Rule{Name: s.Name, Rule: s.Rule, Timezone: s.Timezone, Paused: s.Paused}
 }

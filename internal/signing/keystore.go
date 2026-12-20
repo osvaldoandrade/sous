@@ -1,10 +1,10 @@
 package signing
 
-// The persistence-aware loaders of a tenant's Ed25519 public keys: the active
+// The loaders of a tenant's Ed25519 public keys from a store: the active
 // one, which signs new versions, and any one by its id, which verifies the
-// versions it signed. They live here (rather than in cs-control's main
-// package) so internal/roles/control and internal/roles/invoker can both call
-// them without cross-importing each other's main package.
+// versions it signed. A store reports a key it does not have with
+// domain.ErrNotFound; the loaders turn that into the code the caller picks.
+// They depend on the store through the small interfaces below alone.
 
 import (
 	"context"
@@ -13,10 +13,9 @@ import (
 
 	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
-	"github.com/osvaldoandrade/sous/internal/plugins/persistence"
 )
 
-// KeyReader is the part of persistence.Provider this loader needs.
+// KeyReader reads the active signing key of a tenant.
 type KeyReader interface {
 	GetSigningKey(ctx context.Context, tenant string) (domain.SigningKey, error)
 }
@@ -29,15 +28,15 @@ type KeyReader interface {
 // code as a bad signature). Storage failures keep their own code.
 func LoadActiveTenantKey(ctx context.Context, store KeyReader, tenant string, notFoundCode cserrors.Code) (domain.SigningKey, error) {
 	key, err := store.GetSigningKey(ctx, tenant)
-	if stderrors.Is(err, persistence.ErrNotFound) {
+	if stderrors.Is(err, domain.ErrNotFound) {
 		return domain.SigningKey{}, cserrors.New(notFoundCode,
 			fmt.Sprintf("tenant %s has no active signing key", tenant))
 	}
 	return key, err
 }
 
-// KeyHistoryReader is the part of persistence.Provider that reads a key of a
-// tenant by its id, the active one or one a rotation replaced.
+// KeyHistoryReader reads a key of a tenant by its id, the active one or one a
+// rotation replaced.
 type KeyHistoryReader interface {
 	GetSigningKeyByKID(ctx context.Context, tenant, kid string) (domain.SigningKey, error)
 }
@@ -47,7 +46,7 @@ type KeyHistoryReader interface {
 // notFoundCode; storage failures keep their own code.
 func LoadTenantKey(ctx context.Context, store KeyHistoryReader, tenant, kid string, notFoundCode cserrors.Code) (domain.SigningKey, error) {
 	key, err := store.GetSigningKeyByKID(ctx, tenant, kid)
-	if stderrors.Is(err, persistence.ErrNotFound) {
+	if stderrors.Is(err, domain.ErrNotFound) {
 		return domain.SigningKey{}, cserrors.New(notFoundCode,
 			fmt.Sprintf("tenant %s has no signing key %s", tenant, kid))
 	}

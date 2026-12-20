@@ -19,13 +19,16 @@ const module = "github.com/osvaldoandrade/sous/"
 type pkg struct {
 	ImportPath string
 	Imports    []string
+	// Deps are every package the non-test files reach through their
+	// imports, the imports of those, and so on.
+	Deps []string
 }
 
 // packages lists every package of the module with the packages its
-// non-test files import.
+// non-test files import, directly and through other packages.
 func packages(t *testing.T) []pkg {
 	t.Helper()
-	cmd := exec.Command("go", "list", "-json=ImportPath,Imports", "github.com/osvaldoandrade/sous/...")
+	cmd := exec.Command("go", "list", "-json=ImportPath,Imports,Deps", "github.com/osvaldoandrade/sous/...")
 	out, err := cmd.Output()
 	if err != nil {
 		var exit *exec.ExitError
@@ -96,7 +99,33 @@ func TestDependenciesPointInwards(t *testing.T) {
 				t.Errorf("%s imports %s: %s", from, imp, err)
 			}
 		}
+		// A pure package that imported an adapter would carry it into
+		// the use cases and the domain unseen: what they reach through
+		// their imports keeps to the rules of what they import.
+		for _, dep := range p.Deps {
+			if to, mine := local(dep); mine {
+				if err := reachable(from, to); err != "" {
+					t.Errorf("%s reaches %s through its imports: %s", from, dep, err)
+				}
+			}
+		}
 	}
+}
+
+// reachable returns why from may not reach the package to of the module
+// through its imports, directly or not, or "" when it may.
+func reachable(from, to string) string {
+	switch {
+	case under(from, "internal/domain"):
+		if !under(to, "internal/domain", "internal/errors") {
+			return "the domain reaches nothing of Sous but its error vocabulary"
+		}
+	case under(from, "internal/app"):
+		if !under(to, "internal/app") && !under(to, pure...) {
+			return "a use case reaches the domain, other use cases and the pure packages alone, and no plugin or role"
+		}
+	}
+	return ""
 }
 
 // allowed returns why from may not import imp, or "" when it may. to is imp
@@ -192,5 +221,27 @@ func TestTheRulesRefuseWhatTheySay(t *testing.T) {
 	}
 	if !slices.Contains(pure, "internal/domain") {
 		t.Error("the domain is not among the pure packages")
+	}
+	for _, tc := range []struct{ from, to string }{
+		{"internal/app/signing", "internal/plugins/persistence"},
+		{"internal/app/schedules", "internal/plugins/messaging"},
+		{"internal/app/invocation", "internal/roles/invoker"},
+		{"internal/app/functions", "internal/config"},
+		{"internal/domain", "internal/bundle"},
+	} {
+		if reachable(tc.from, tc.to) == "" {
+			t.Errorf("%s may reach %s, which the rules forbid", tc.from, tc.to)
+		}
+	}
+	for _, tc := range []struct{ from, to string }{
+		{"internal/app/publish", "internal/signing"},
+		{"internal/app/publish", "internal/app/functions"},
+		{"internal/app/schedules", "internal/domain"},
+		{"internal/domain", "internal/errors"},
+		{"internal/roles/control", "internal/plugins/messaging"},
+	} {
+		if why := reachable(tc.from, tc.to); why != "" {
+			t.Errorf("%s may not reach %s (%s), which the rules allow", tc.from, tc.to, why)
+		}
 	}
 }

@@ -74,7 +74,7 @@ A request that passes these checks is then put to codeQ, which is the judge of t
 
 ## Tick generation
 
-Creating a schedule registers a rule with codeQ's cron (`PUT /v1/codeq/admin/schedules/{name}`) on the installation's own tenant. At every slot of the rule codeQ puts one message, a tick, on the installation's schedule topic (`plugins.messaging.codeq.topics.schedule`, default `cs.schedule`). The translation of a record into a rule is `ForQueue` in `internal/scheduler/queue.go`:
+Creating a schedule registers a rule with codeQ's cron (`PUT /v1/codeq/admin/schedules/{name}`) on the installation's own tenant. At every slot of the rule codeQ puts one message, a tick, on the installation's schedule topic (`plugins.messaging.codeq.topics.schedule`, default `cs.schedule`). The translation of a record into a rule is `RuleOf` in `internal/scheduler/queue.go`, which the control plane puts on codeQ with the schedule's tick as the message (`brokerSchedule` in `internal/roles/control/schedules.go`):
 
 - An interval schedule becomes the rule `@every <n>s`.
 - A cron schedule passes its expression and its timezone through unchanged.

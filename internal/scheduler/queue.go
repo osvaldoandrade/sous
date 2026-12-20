@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/osvaldoandrade/sous/internal/domain"
-	"github.com/osvaldoandrade/sous/internal/plugins/messaging"
 )
 
 // queueNamePrefix marks the schedules of the queue that belong to Sous
@@ -60,24 +59,6 @@ func RuleOf(rec domain.Schedule) Rule {
 		r.Rule = fmt.Sprintf("@every %ds", rec.EverySeconds)
 	}
 	return r
-}
-
-// Listed returns the rule of a schedule of the queue.
-func Listed(s messaging.Schedule) Rule {
-	return Rule{Name: s.Name, Rule: s.Rule, Timezone: s.Timezone, Paused: s.Paused}
-}
-
-// ForQueue returns the schedule of the queue that produces the ticks of rec.
-func ForQueue(rec domain.Schedule) messaging.Schedule {
-	r := RuleOf(rec)
-	return messaging.Schedule{
-		Name:     r.Name,
-		Rule:     r.Rule,
-		Timezone: r.Timezone,
-		Paused:   r.Paused,
-		Tenant:   rec.Tenant,
-		Body:     Tick{Tenant: rec.Tenant, Namespace: rec.Namespace, Name: rec.Name},
-	}
 }
 
 // SameRule reports whether the queue already produces ticks as wanted. The

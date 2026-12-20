@@ -7,7 +7,6 @@ import (
 
 	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
-	"github.com/osvaldoandrade/sous/internal/plugins/persistence"
 )
 
 type keyReader func() (domain.SigningKey, error)
@@ -31,7 +30,7 @@ func TestLoadActiveTenantKey(t *testing.T) {
 	if key, code := load(domain.SigningKey{KID: "k1"}, nil); key.KID != "k1" || code != "" {
 		t.Errorf("key = %+v, code = %s", key, code)
 	}
-	if _, code := load(domain.SigningKey{}, persistence.NotFound("signing key")); code != cserrors.CSSignatureKeyNotFound {
+	if _, code := load(domain.SigningKey{}, domain.NotFound("signing key")); code != cserrors.CSSignatureKeyNotFound {
 		t.Errorf("missing key: %s", code)
 	}
 	if _, code := load(domain.SigningKey{}, cserrors.New(cserrors.CSStorageUnavailable, "down")); code != cserrors.CSStorageUnavailable {
@@ -47,7 +46,7 @@ func (h keyHistory) GetSigningKeyByKID(_ context.Context, _, kid string) (domain
 	}
 	key, ok := h[kid]
 	if !ok {
-		return domain.SigningKey{}, persistence.NotFound("signing key")
+		return domain.SigningKey{}, domain.NotFound("signing key")
 	}
 	return key, nil
 }

@@ -159,7 +159,7 @@ Other packages under `internal/` follow the same one-concern rule.
 `internal/cli` hosts CLI shared types.
 `internal/config` parses the YAML configuration.
 `internal/errors` defines the typed `CSError` and the canonical code table.
-`internal/scheduler` carries the cron parser that validates schedule expressions, and `queue.go`, which turns a schedule record into the rule by which codeQ produces its ticks; there is no scheduler loop in Sous.
+`internal/scheduler` carries the cron parser that validates schedule expressions, and `queue.go`, which turns a schedule record into the rule by which codeQ produces its ticks; it depends on the domain alone, and the control plane turns the rule into a schedule of the broker. There is no scheduler loop in Sous.
 `internal/tikti` gets the access tokens with which Sous calls CefasDB and codeQ.
 `internal/testutil` collects shared test helpers.
 
