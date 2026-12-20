@@ -237,7 +237,7 @@ func (r *Resolver) fetchOne(ctx context.Context, spec string, imp domain.Manifes
 	if err != nil {
 		return nil, fmt.Errorf("imports[%q]: fetch %s: %w", spec, imp.URL, err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("imports[%q]: mirror returned status %d", spec, resp.StatusCode)
 	}

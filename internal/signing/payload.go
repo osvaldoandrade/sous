@@ -62,9 +62,13 @@ func VersionPayload(kid, bundleSHAHex, tenant, namespace, function string, cfg d
 	return Payload(kid, sha, tenant, namespace, function, digest[:]), nil
 }
 
+// appendLenPrefixed appends src to dst after its length as 4 big-endian
+// bytes.
 func appendLenPrefixed(dst, src []byte) []byte {
 	var hdr [4]byte
-	binary.BigEndian.PutUint32(hdr[:], uint32(len(src)))
+	// Each field is a key id, a name or a digest, a few hundred bytes at
+	// most, so its length fits 32 bits.
+	binary.BigEndian.PutUint32(hdr[:], uint32(len(src))) //nolint:gosec // G115: the fields are names and digests, far below 4 GiB.
 	dst = append(dst, hdr[:]...)
 	return append(dst, src...)
 }
@@ -101,9 +105,15 @@ func validKID(kid string) bool {
 		return false
 	}
 	for _, c := range kid {
-		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '-') {
+		if !kidRune(c) {
 			return false
 		}
 	}
 	return true
+}
+
+// kidRune reports whether c may appear in a key id: an ASCII letter or digit,
+// '_' or '-'.
+func kidRune(c rune) bool {
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '-'
 }

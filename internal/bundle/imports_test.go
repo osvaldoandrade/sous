@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -484,7 +483,7 @@ func TestResolveDepsPathCollision(t *testing.T) {
 // bundle that ParseManifest can read is what we ship.
 func TestResolveBundleParsesBack(t *testing.T) {
 	depBytes := []byte("export const ok = true;")
-	manifestJSON := fmt.Sprintf(`{
+	manifestJSON := `{
 		"schema":"cs.function.script.v1",
 		"runtime":"cs-js",
 		"entry":"function.js",
@@ -492,7 +491,7 @@ func TestResolveBundleParsesBack(t *testing.T) {
 		"limits":{"timeoutMs":1000,"memoryMb":64,"maxConcurrency":1},
 		"capabilities":{"kv":{"prefixes":["ctr:"],"ops":["get"]},"codeq":{"publishTopics":[]},"http":{"allowHosts":[],"timeoutMs":1000}},
 		"imports":{"ok":{"path":"ok.js"}}
-	}`)
+	}`
 	files := map[string][]byte{
 		"function.js":   []byte("export default function(){}"),
 		"manifest.json": []byte(manifestJSON),
