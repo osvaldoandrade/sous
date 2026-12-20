@@ -89,10 +89,12 @@ func check(t *testing.T, err error) {
 	}
 }
 
+// wantNotFound requires the error of a missing record: one that code tests
+// for with errors.Is and that a client receives as 404.
 func wantNotFound(t *testing.T, err error) {
 	t.Helper()
-	if !errors.Is(err, persistence.ErrNotFound) {
-		t.Fatalf("err = %v, want not found", err)
+	if !errors.Is(err, persistence.ErrNotFound) || codeOf(err) != cserrors.CSNotFound {
+		t.Fatalf("err = %v, want %s", err, cserrors.CSNotFound)
 	}
 }
 
@@ -146,7 +148,7 @@ func testFunctions(t *testing.T, a, b *Store) {
 	wantNotFound(t, err)
 	created := race(t, 16, a, b, func(s *Store, _ int) (bool, error) {
 		err := s.CreateFunction(ctx, rec)
-		if errors.Is(err, persistence.ErrExists) {
+		if errors.Is(err, persistence.ErrExists) && codeOf(err) == cserrors.CSIdempotencyConflict {
 			return false, nil
 		}
 		return err == nil, err
@@ -928,9 +930,7 @@ func testIdempotency(t *testing.T, a, b *Store) {
 func testTenantRecords(t *testing.T, a, b *Store) {
 	ctx, tenant := context.Background(), newTenant()
 	_, err := a.GetEgressPolicy(ctx, tenant)
-	if codeOf(err) != cserrors.CSValidationFailed {
-		t.Fatalf("no policy: err = %v", err)
-	}
+	wantNotFound(t, err)
 	check(t, a.PutEgressPolicy(ctx, tenant, api.EgressPolicy{AllowedHosts: []string{"example.com"}, DefaultDeny: true}))
 	if got := must(b.GetEgressPolicy(ctx, tenant)); !got.DefaultDeny || len(got.AllowedHosts) != 1 || got.UpdatedAtMS == 0 {
 		t.Fatalf("policy = %+v", got)

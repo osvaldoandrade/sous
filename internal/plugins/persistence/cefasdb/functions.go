@@ -50,7 +50,7 @@ func (s *Store) CreateFunction(ctx context.Context, rec api.FunctionRecord) erro
 		return writeFailure("function record", err)
 	}
 	if !created {
-		return cserrors.Wrap(cserrors.CSValidationFailed, "function already exists", persistence.ErrExists)
+		return persistence.Exists("function already exists")
 	}
 	return nil
 }
@@ -95,7 +95,7 @@ func (s *Store) GetDraft(ctx context.Context, tenant, namespace, function, draft
 	var draft api.DraftRecord
 	if _, err := s.getJSON(ctx, "draft", p.row(draftRow, draftID), &draft); err != nil {
 		if errors.Is(err, persistence.ErrNotFound) {
-			return api.DraftRecord{}, cserrors.Wrap(cserrors.CSValidationFailed, "draft not found or expired", persistence.ErrNotFound)
+			return api.DraftRecord{}, errDraftNotFound
 		}
 		return api.DraftRecord{}, err
 	}
@@ -108,13 +108,16 @@ func (s *Store) GetDraft(ctx context.Context, tenant, namespace, function, draft
 		return api.DraftRecord{}, readFailure("draft files", err)
 	}
 	if !found {
-		return api.DraftRecord{}, cserrors.Wrap(cserrors.CSValidationFailed, "draft not found or expired", persistence.ErrNotFound)
+		return api.DraftRecord{}, errDraftNotFound
 	}
 	if err := json.Unmarshal(files, &draft.Files); err != nil {
 		return api.DraftRecord{}, cserrors.Wrap(cserrors.CSStorageReadFailed, "failed to decode draft files", err)
 	}
 	return draft, nil
 }
+
+// errDraftNotFound is the answer for a draft that never existed or expired.
+var errDraftNotFound = cserrors.Wrap(cserrors.CSNotFound, "draft not found or expired", persistence.ErrNotFound)
 
 // MarkDraftConsumed keeps the draft for ttl more, marked, so that publishing
 // it again is told apart from a draft that never existed.

@@ -613,8 +613,7 @@ func (e *Executor) loadEgressPolicy(ctx context.Context, tenant string) *egress.
 	}
 	apiPolicy, err := e.store.GetEgressPolicy(ctx, tenant)
 	if err != nil {
-		var csErr *cserrors.CSError
-		if stderrors.As(err, &csErr) && csErr.Code == cserrors.CSValidationFailed {
+		if stderrors.Is(err, persistence.ErrNotFound) {
 			return nil
 		}
 		if e.logger != nil {

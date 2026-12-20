@@ -242,14 +242,14 @@ func TestLifecycleCreateReadDelete(t *testing.T) {
 	}
 
 	// Delete is a soft-delete; the next read without include_deleted
-	// returns 400 with CSValidationFailed per the locked contract.
+	// returns 404 CS_NOT_FOUND.
 	status, body = h.do(http.MethodDelete, h.fnPath("reconcile"), nil)
 	if status != http.StatusOK {
 		t.Fatalf("delete status=%d body=%s", status, string(body))
 	}
 	status, body = h.do(http.MethodGet, h.fnPath("reconcile"), nil)
-	if status != http.StatusBadRequest {
-		t.Fatalf("read after delete should 400, got %d body=%s", status, string(body))
+	if status != http.StatusNotFound || parseErrorCode(t, body) != cserrors.CSNotFound {
+		t.Fatalf("read after delete should be 404 CS_NOT_FOUND, got %d body=%s", status, string(body))
 	}
 
 	// include_deleted=true exposes the soft-deleted record.
@@ -706,17 +706,17 @@ func TestLifecycleAliasSwapIsAtomic(t *testing.T) {
 func TestLifecycleAliasRejectsUnknownVersion(t *testing.T) {
 	// wiki/Reference-Entity-State-Machines.md: an alias must point at an
 	// existing version. PUT alias for an unpublished version returns
-	// CS_VALIDATION_FAILED (400) so callers can't pin a phantom.
+	// 404 CS_NOT_FOUND so callers can't pin a phantom.
 	h := newLifecycleHarness(t)
 	if status, raw := h.do(http.MethodPost, h.fnRootPath(), map[string]any{"name": "noversion"}); status != http.StatusCreated {
 		t.Fatalf("seed create status=%d body=%s", status, string(raw))
 	}
 	status, body := h.do(http.MethodPut, h.fnPath("noversion")+"/aliases/prod", map[string]any{"version": 99})
-	if status != http.StatusBadRequest {
-		t.Fatalf("expected 400 for unknown version, got %d body=%s", status, string(body))
+	if status != http.StatusNotFound {
+		t.Fatalf("expected 404 for unknown version, got %d body=%s", status, string(body))
 	}
-	if code := parseErrorCode(t, body); code != cserrors.CSValidationFailed {
-		t.Fatalf("expected CSValidationFailed, got %s body=%s", code, string(body))
+	if code := parseErrorCode(t, body); code != cserrors.CSNotFound {
+		t.Fatalf("expected CS_NOT_FOUND, got %s body=%s", code, string(body))
 	}
 }
 

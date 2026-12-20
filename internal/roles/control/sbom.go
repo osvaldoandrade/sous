@@ -12,10 +12,11 @@ package control
 //
 // Authorization reuses the existing cs:function:read role check so the
 // same callers that can introspect a version metadata record can also
-// fetch its SBOM. Versions that do not exist return CS_VALIDATION_FAILED
+// fetch its SBOM. Versions that do not exist return 404 CS_NOT_FOUND
 // rather than a synthesized empty body.
 
 import (
+	"fmt"
 	"net/http"
 	"strconv"
 
@@ -71,7 +72,8 @@ func buildSBOM(tenant, namespace, function string, version int64, manifest api.F
 		Files:          files,
 	})
 	if err != nil {
-		return nil, cserrors.Wrap(cserrors.CSValidationFailed, "failed to build sbom", err)
+		// Nothing the publisher sent makes the document fail: the server does.
+		return nil, fmt.Errorf("build the sbom: %w", err)
 	}
 	return doc, nil
 }

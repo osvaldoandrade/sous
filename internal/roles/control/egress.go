@@ -9,6 +9,7 @@ import (
 
 	"github.com/osvaldoandrade/sous/internal/api"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
+	"github.com/osvaldoandrade/sous/internal/plugins/persistence"
 	"github.com/osvaldoandrade/sous/internal/runtime/egress"
 )
 
@@ -35,8 +36,7 @@ func (s *server) getEgressPolicy(w http.ResponseWriter, r *http.Request) {
 		// Missing policy is steady-state for new tenants. Return the
 		// implicit default-deny stub so CLI callers can render
 		// "no policy installed" without a dedicated 404 path.
-		var csErr *cserrors.CSError
-		if errors.As(err, &csErr) && csErr.Code == cserrors.CSValidationFailed {
+		if errors.Is(err, persistence.ErrNotFound) {
 			api.WriteJSON(w, http.StatusOK, api.EgressPolicy{DefaultDeny: true})
 			return
 		}

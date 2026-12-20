@@ -49,7 +49,7 @@ These codes mean the path or reference is well-formed but the backing record is 
 |------|------|-------------|----------|
 | `CS_SECRET_NOT_FOUND` | 404 | The secret reference does not resolve in the configured vault. | Create the secret or fix the path in `VersionConfig.Secrets`. |
 | `CS_SIGNATURE_KEY_NOT_FOUND` | 404 | The tenant has no signing key: a signed publish, or a read of the active key, before the tenant's first rotation. | Create the key with `POST /v1/tenants/{tenant}/signing-keys/rotate`. |
-| `CS_NOT_FOUND` | 404 | The resource named in the path (a function, alias, schedule, binding or subscription) does not exist. | Check the name and the namespace; list what exists. |
+| `CS_NOT_FOUND` | 404 | A record the request names does not exist: the function, schedule, worker binding or subscription of the path, a deleted function, or the draft, version, alias or activation the request refers to. | Check the name and the namespace; list what exists. |
 | `CS_ACTIVATION_TTL_EXPIRED` | 410 | The requested activation record has aged past its retention window. | Refer to fresh activations; lengthen retention if needed. |
 
 ## Conflict (HTTP 409)
@@ -78,7 +78,7 @@ The two concurrency codes are answered to a caller that waits (HTTP, a synchrono
 
 | Code | HTTP | Description | Recovery |
 |------|------|-------------|----------|
-| `CS_INTERNAL` | 500 | The server failed for a reason that is not the request's. The message does not carry the cause; the server's log has it, under the same `request_id`. | Repeat the request; if it keeps failing, report the `request_id` to the operator. |
+| `CS_INTERNAL` | 500 | The server failed for a reason that is not the request's. Every error that carries no code of its own is answered this way. The message does not carry the cause; the server's log has it, under the same `request_id`. | Repeat the request; if it keeps failing, report the `request_id` to the operator. |
 
 ## Storage (HTTP 5xx)
 

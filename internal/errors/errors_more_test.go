@@ -67,17 +67,6 @@ func TestEncodeAndWriteHTTP(t *testing.T) {
 		t.Fatalf("unexpected envelope: %+v", env)
 	}
 
-	status, body = Encode(stdErrors.New("plain failure"), "req_2")
-	if status != http.StatusBadRequest {
-		t.Fatalf("status = %d, want 400 for wrapped plain error", status)
-	}
-	if err := json.Unmarshal(body, &env); err != nil {
-		t.Fatalf("failed to decode envelope: %v", err)
-	}
-	if env.Error.Code != CSValidationFailed || env.Error.Message != "plain failure" || env.Error.RequestID != "req_2" {
-		t.Fatalf("unexpected wrapped envelope: %+v", env)
-	}
-
 	w := httptest.NewRecorder()
 	WriteHTTP(w, New(CSCodeQTimeout, "timed out"), "req_3")
 	if w.Code != http.StatusGatewayTimeout {

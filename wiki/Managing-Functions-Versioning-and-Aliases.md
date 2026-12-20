@@ -77,7 +77,8 @@ the lifetime. The default is 86 400 seconds (24 hours). A draft whose
 `ExpiresAtMS` has passed cannot be published; the `draftExpired`
 helper in `internal/roles/control/lifecycle.go` rejects the publish with
 `CS_VALIDATION_FAILED` ("draft expired"). The stored record expires at
-the same time, after which the answer is "draft not found or expired".
+the same time, after which the answer is `404 CS_NOT_FOUND` ("draft not
+found or expired").
 
 The TTL exists because drafts are unsigned, unhashed-against-history
 upload buffers. Letting them live forever would amplify the attack

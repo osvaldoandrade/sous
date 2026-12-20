@@ -223,7 +223,7 @@ func TestFunctionLifecycleHandlers(t *testing.T) {
 		t.Fatalf("missing default runtime fields: %+v", created)
 	}
 
-	// readFunction soft deleted without include_deleted should return validation error.
+	// readFunction soft deleted without include_deleted should answer not found.
 	deletedAt := time.Now().UnixMilli()
 	store.GetFunctionFn = func(context.Context, string, string, string) (api.FunctionRecord, error) {
 		return api.FunctionRecord{
@@ -247,10 +247,10 @@ func TestFunctionLifecycleHandlers(t *testing.T) {
 		"tenant": "t_abc123", "namespace": "ns1", "name": "fn1",
 	}, principalWith("t_abc123", "cs:function:read"))
 	s.readFunction(w, req)
-	if w.Code != http.StatusBadRequest {
+	if w.Code != http.StatusNotFound {
 		t.Fatalf("read deleted status=%d body=%s", w.Code, w.Body.String())
 	}
-	if code := parseErrorCode(t, w.Body.Bytes()); code != cserrors.CSValidationFailed {
+	if code := parseErrorCode(t, w.Body.Bytes()); code != cserrors.CSNotFound {
 		t.Fatalf("read deleted code=%s", code)
 	}
 
@@ -1248,7 +1248,7 @@ func TestHandlerErrorMatrixFromSpec(t *testing.T) {
 				return []api.AliasRecord{{Alias: "prod", Version: 1}}, nil
 			},
 			GetLatestVersionFn: func(context.Context, string, string, string) (api.VersionRecord, error) {
-				return api.VersionRecord{}, cserrors.New(cserrors.CSValidationFailed, "version not found")
+				return api.VersionRecord{}, persistence.NotFound("version")
 			},
 		}
 		s := newControlServer(store, &testutil.FakeMessaging{})

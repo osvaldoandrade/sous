@@ -208,7 +208,7 @@ func writeFailure(what string, err error) error {
 func (s *Store) putJSON(ctx context.Context, what string, key rowKey, value any, ttl time.Duration) error {
 	doc, err := json.Marshal(value)
 	if err != nil {
-		return cserrors.Wrap(cserrors.CSValidationFailed, "failed to encode "+what, err)
+		return cserrors.Wrap(cserrors.CSInternal, "failed to encode "+what, err)
 	}
 	_, err = s.db.put(ctx, row{key: key, doc: doc, expires: s.db.expiry(ttl)}, condition{})
 	return writeFailure(what, err)

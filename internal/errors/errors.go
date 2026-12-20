@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 )
@@ -228,24 +229,34 @@ type HTTPErrorEnvelope struct {
 	} `json:"error"`
 }
 
+// internalMessage is all a client learns of a failure of the server.
+const internalMessage = "the server failed to handle the request"
+
+// Encode returns the HTTP status and the error envelope that answer err. A
+// *CSError anywhere in err's chain gives the code and the message. Any other
+// error is a failure of the server: it is answered 500 CS_INTERNAL with a
+// generic message. The text of a failure of the server, which may name hosts,
+// files or queries, is never sent: it goes to the log, under the request ID.
+// The request ID that err carries wins over requestID. Encode does not change
+// err, which may be shared.
 func Encode(err error, requestID string) (int, []byte) {
-	var csErr *CSError
-	if !errors.As(err, &csErr) {
-		csErr = Wrap(CSValidationFailed, err.Error(), err)
-	}
-	if csErr.RequestID == "" {
-		csErr.RequestID = requestID
-	}
 	env := HTTPErrorEnvelope{}
-	env.Error.Code = csErr.Code
-	env.Error.Message = csErr.Message
-	env.Error.RequestID = csErr.RequestID
+	env.Error.Code, env.Error.Message, env.Error.RequestID = CSInternal, internalMessage, requestID
+	var csErr *CSError
+	if errors.As(err, &csErr) {
+		env.Error.Code, env.Error.Message = csErr.Code, csErr.Message
+		if csErr.RequestID != "" {
+			env.Error.RequestID = csErr.RequestID
+		}
+	}
+	if env.Error.Code == CSInternal {
+		slog.Error("a request failed in the server", "request_id", env.Error.RequestID, "error", err)
+	}
 	b, marshalErr := json.Marshal(env)
 	if marshalErr != nil {
-		fallback := []byte(`{"error":{"code":"CS_VALIDATION_FAILED","message":"failed to encode error"}}`)
-		return http.StatusInternalServerError, fallback
+		return http.StatusInternalServerError, []byte(`{"error":{"code":"CS_INTERNAL","message":"failed to encode the error"}}`)
 	}
-	return StatusCode(csErr.Code), b
+	return StatusCode(env.Error.Code), b
 }
 
 func WriteHTTP(w http.ResponseWriter, err error, requestID string) {

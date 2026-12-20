@@ -11,6 +11,7 @@ import (
 	"github.com/osvaldoandrade/sous/internal/api"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/plugins/messaging"
+	"github.com/osvaldoandrade/sous/internal/plugins/persistence"
 	"github.com/osvaldoandrade/sous/internal/testutil"
 )
 
@@ -236,7 +237,7 @@ func TestLoadEgressMatcherStoreErrorDeniesAll(t *testing.T) {
 func TestLoadEgressMatcherNoPolicyReturnsNil(t *testing.T) {
 	store := &testutil.FakePersistence{
 		GetEgressPolicyFn: func(context.Context, string) (api.EgressPolicy, error) {
-			return api.EgressPolicy{}, cserrors.New(cserrors.CSValidationFailed, "egress policy not found")
+			return api.EgressPolicy{}, persistence.NotFound("egress policy")
 		},
 	}
 	i := newTestInvoker(store, &testutil.FakeMessaging{})

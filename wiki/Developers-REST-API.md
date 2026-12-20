@@ -60,7 +60,11 @@ Errors share a single envelope across both surfaces. Every non-2xx response
 carries a JSON body of the form `{"error": {"code": "CS_*", "message": "...",
 "request_id": "req_..."}}`. The `request_id` is the value of the
 `X-Request-Id` header that the observability middleware stamps on every
-incoming request; clients should echo it back when reporting incidents. The
+incoming request; clients should echo it back when reporting incidents. A
+record that the request names and that does not exist is
+`404 CS_NOT_FOUND`. A failure of the server itself is `500 CS_INTERNAL`: its
+message does not say what failed, and the server's log has the cause under
+the same `request_id`. The
 mapping from `CS_*` code to HTTP status, and the full catalogue of codes,
 are in [Reference: Error Codes](Reference-Error-Codes).
 
@@ -444,8 +448,8 @@ Errors:
 | Status | Code                     | When                                              |
 |--------|--------------------------|---------------------------------------------------|
 | 400    | `CS_VALIDATION_FAILED`   | `version` is non-numeric or `<= 0`                |
-| 400    | `CS_VALIDATION_FAILED`   | No such version, or no SBOM stored for it (`sbom not found`) |
 | 403    | `CS_AUTHZ_DENIED`        | Principal lacks `cs:function:read`                |
+| 404    | `CS_NOT_FOUND`           | No such version, or no SBOM stored for it (`sbom not found`) |
 
 Versions published before SBOM persistence shipped must be re-published to
 backfill their SBOM. See [Security](Operators-Security) for the supply-chain trust
@@ -465,8 +469,8 @@ PUT /v1/tenants/{tenant}/namespaces/{namespace}/functions/{name}/aliases/{alias}
 ```
 
 Points `{alias}` at a published version. The control plane verifies that
-the target version exists; missing versions return `400
-CS_VALIDATION_FAILED`. Required action: `cs:function:alias:set`.
+the target version exists; missing versions return `404
+CS_NOT_FOUND`. Required action: `cs:function:alias:set`.
 
 Request body:
 
@@ -648,7 +652,7 @@ result`. When the activation record has aged past
 `cs_control.limits.activation_ttl_seconds` (default 7 days), the response
 is `410 CS_ACTIVATION_TTL_EXPIRED` for three more lifetimes (21 days with the
 default). After that, and for an ID that never existed, it is
-`400 CS_VALIDATION_FAILED` ("activation not found").
+`404 CS_NOT_FOUND` ("activation not found").
 
 #### 1.8.2 Activation logs
 
@@ -993,7 +997,7 @@ GET /v1/tenants/{tenant}/namespaces/{namespace}/subscriptions/{name}
 ```
 
 Required action: `cs:subscription:read`. Returns the persisted
-`SubscriptionBinding`. Missing bindings return `400 CS_VALIDATION_FAILED`.
+`SubscriptionBinding`. Missing bindings return `404 CS_NOT_FOUND`.
 
 #### 1.11.4 Delete subscription
 
@@ -1351,13 +1355,14 @@ Error responses surface as the `CS_*` envelope at the gateway boundary:
 
 | Status | Code                           | When                                                        |
 |--------|--------------------------------|-------------------------------------------------------------|
-| 400    | `CS_VALIDATION_FAILED`         | Query/header oversize, bad `ref`.                           |
+| 400    | `CS_VALIDATION_FAILED`         | Query/header oversize.                                      |
 | 401    | `CS_AUTHN_MISSING_TOKEN`       | No bearer token.                                            |
 | 401    | `CS_AUTHN_INVALID_TOKEN`       | The token is not valid for this installation.               |
 | 401    | `CS_AUTHN_EXPIRED_TOKEN`       | The token has expired.                                      |
 | 403    | `CS_AUTHZ_DENIED`              | Missing `cs:function:invoke:http`.                          |
 | 403    | `CS_AUTHZ_ROLE_MISSING`        | The caller holds none of the version's `invoke_http_roles`. |
 | 403    | `CS_AUTHZ_RESOURCE_MISMATCH`   | Principal tenant != URL tenant.                             |
+| 404    | `CS_NOT_FOUND`                 | The function, the alias or the version of `ref` does not exist. |
 | 409    | `CS_IDEMPOTENCY_CONFLICT`      | Key reused with a different body fingerprint.               |
 | 413    | `CS_BODY_TOO_LARGE`            | Body exceeds `max_body_bytes`.                              |
 | 429    | `CS_RATE_LIMITED`              | Tenant token bucket empty; carries `Retry-After`.           |

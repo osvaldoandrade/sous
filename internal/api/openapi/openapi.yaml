@@ -16,10 +16,11 @@ info:
     Both roles serve it at GET /v1/openapi.json and GET /v1/openapi.yaml.
 
     Every error has the body ErrorEnvelope, and its HTTP status follows from
-    its code (see ErrorCode). A record that does not exist is reported as 400
-    CS_VALIDATION_FAILED with a message that ends in "not found", except where
-    an operation says otherwise. Every response carries X-Request-Id: the value
-    of the request's X-Request-Id header, or a new one.
+    its code (see ErrorCode). A record that does not exist is reported as 404
+    CS_NOT_FOUND. A failure of the server itself is 500 CS_INTERNAL, whose
+    message does not carry the cause: the log of the server has it under the
+    request_id. Every response carries X-Request-Id: the value of the
+    request's X-Request-Id header, or a new one.
 
     Request bodies are JSON, and the control plane refuses a body with a field
     it does not know (400 CS_VALIDATION_FAILED).
@@ -257,6 +258,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
         '500':
           $ref: '#/components/responses/InternalError'
         '503':
@@ -418,6 +421,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
         '500':
           $ref: '#/components/responses/InternalError'
         '503':
@@ -460,6 +465,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
         '500':
           $ref: '#/components/responses/InternalError'
         '503':
@@ -581,6 +588,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
         '410':
           $ref: '#/components/responses/Gone'
         '500':
@@ -684,6 +693,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
         '410':
           $ref: '#/components/responses/Gone'
         '500':
@@ -918,6 +929,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
         '500':
           $ref: '#/components/responses/InternalError'
         '503':
@@ -1611,8 +1624,7 @@ components:
       description: >-
         The request was refused: CS_VALIDATION_FAILED, CS_VALIDATION_NAME_INVALID,
         CS_VALIDATION_MANIFEST_INVALID, CS_SIGNATURE_MISSING, CS_SIGNATURE_INVALID
-        or CS_RUNTIME_UNSUPPORTED. A record that does not exist is reported
-        here as CS_VALIDATION_FAILED.
+        or CS_RUNTIME_UNSUPPORTED.
       content:
         application/json:
           schema: {$ref: '#/components/schemas/ErrorEnvelope'}
@@ -1634,8 +1646,11 @@ components:
           schema: {$ref: '#/components/schemas/ErrorEnvelope'}
     NotFound:
       description: >-
-        CS_SIGNATURE_KEY_NOT_FOUND (the tenant has no signing key) or, for
-        invocations, CS_SECRET_NOT_FOUND (a secret of the version is missing).
+        CS_NOT_FOUND (a record the request names does not exist: a function, a
+        draft, a version, an alias, an activation, a schedule, a worker binding
+        or a subscription), CS_SIGNATURE_KEY_NOT_FOUND (the tenant has no
+        signing key) or, for invocations, CS_SECRET_NOT_FOUND (a secret of the
+        version is missing).
       content:
         application/json:
           schema: {$ref: '#/components/schemas/ErrorEnvelope'}
@@ -1674,8 +1689,10 @@ components:
           schema: {$ref: '#/components/schemas/ErrorEnvelope'}
     InternalError:
       description: >-
-        A failure in Sous or behind it, such as CS_STORAGE_READ_FAILED,
+        A failure in Sous or behind it, such as CS_INTERNAL, CS_STORAGE_READ_FAILED,
         CS_STORAGE_WRITE_FAILED, CS_STORAGE_CAS_FAILED or CS_CODEQ_PUBLISH_FAILED.
+        The message of CS_INTERNAL does not carry the cause; the log of the
+        server has it under the request_id.
         On the gateway, also a function that failed without a response:
         CS_RUNTIME_EXCEPTION, CS_RUNTIME_TIMEOUT or CS_RUNTIME_MEMORY_LIMIT.
       content:

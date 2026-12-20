@@ -223,15 +223,15 @@ func TestSBOMEmittedOnPublishE2E(t *testing.T) {
 		t.Fatalf("SBOM missing runtime component; components=%v", components)
 	}
 
-	// Unknown version returns 404 via 400 (CS_VALIDATION_FAILED). Same
-	// shape as the rest of the lifecycle endpoints.
+	// An unknown version is 404 CS_NOT_FOUND, as in the rest of the
+	// lifecycle endpoints.
 	missing := ts.URL + "/v1/tenants/t_abc123/namespaces/ns1/functions/fn1/versions/9999/sbom"
 	resp2, err := http.Get(missing)
 	if err != nil {
 		t.Fatalf("GET missing sbom: %v", err)
 	}
 	defer resp2.Body.Close()
-	if resp2.StatusCode != http.StatusBadRequest {
+	if resp2.StatusCode != http.StatusNotFound {
 		t.Fatalf("missing sbom status=%d", resp2.StatusCode)
 	}
 	// And the wire body is the typed cserrors envelope.

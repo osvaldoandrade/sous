@@ -294,7 +294,7 @@ JSON document with the IANA content type, so a downstream tool such as
 Grype, Trivy, or a custom regulator script can curl the URL and pipe
 the bytes straight into its parser.
 
-A missing version returns `400 CS_VALIDATION_FAILED` ("sbom not
+A missing version returns `404 CS_NOT_FOUND` ("sbom not
 found") rather than a synthesised empty body. A version that exists
 but has no SBOM stored gets the same answer, so the endpoint does not
 tell "this version predates SBOM emission" (re-publish to backfill)

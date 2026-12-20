@@ -250,7 +250,7 @@ func (s *server) readFunction(w http.ResponseWriter, r *http.Request) {
 	}
 	if rec.DeletedAtMS != nil {
 		if r.URL.Query().Get("include_deleted") != "true" {
-			cserrors.WriteHTTP(w, cserrors.New(cserrors.CSValidationFailed, "function not found"), requestID(r))
+			cserrors.WriteHTTP(w, persistence.NotFound("function"), requestID(r))
 			return
 		}
 	}
@@ -261,14 +261,12 @@ func (s *server) readFunction(w http.ResponseWriter, r *http.Request) {
 	}
 	var latestVersion *api.VersionRecord
 	latest, err := s.store.GetLatestVersion(r.Context(), tenant, namespace, name)
-	if err != nil {
-		var csErr *cserrors.CSError
-		if !errors.As(err, &csErr) || csErr.Code != cserrors.CSValidationFailed {
-			cserrors.WriteHTTP(w, err, requestID(r))
-			return
-		}
-	} else {
+	switch {
+	case err == nil:
 		latestVersion = &latest
+	case !errors.Is(err, persistence.ErrNotFound):
+		cserrors.WriteHTTP(w, err, requestID(r))
+		return
 	}
 	api.WriteJSON(w, http.StatusOK, map[string]any{"function": rec, "aliases": aliases, "latest_version": latestVersion})
 }
