@@ -71,6 +71,7 @@ CEFASDB_AUDIENCE="cefasdb"
 SCOPES="cs:function:create,cs:function:read,cs:function:delete,cs:function:draft:upload,cs:function:publish,cs:function:alias:set"
 SCOPES="$SCOPES,cs:function:invoke:api,cs:function:invoke:http,cs:activation:read,cs:audit:read,cs:egress:policy:read,cs:egress:policy:write"
 SCOPES="$SCOPES,cs:schedule:create,cs:schedule:delete,cs:subscription:create,cs:subscription:read,cs:subscription:delete"
+SCOPES="$SCOPES,cs:subscription:update"
 SCOPES="$SCOPES,cs:cadence:worker:create,cs:cadence:worker:delete,cs:tenant:signing-key:read"
 # The "sous" client serves the two ways to a token: the dev user exchanges a
 # sign-in for one, and `cs auth login` exchanges an API key for one.

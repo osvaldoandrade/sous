@@ -44,6 +44,7 @@ func runSuite(t *testing.T, open func(t *testing.T) *Store) {
 		"children of an activation":                   testChildren,
 		"bindings are listed by exact namespace":      testBindings,
 		"a topic has one subscription":                testTopicClaims,
+		"a disabled subscription lets its topic go":   testDisabledSubscriptionTopics,
 		"schedules":                                   testSchedules,
 		"a schedule runs for one holder at a time":    testScheduleRuns,
 		"function data is separate per tenant":        testKV,
