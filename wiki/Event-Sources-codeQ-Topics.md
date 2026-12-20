@@ -26,7 +26,7 @@ Topics starting with `cs.` belong to the platform and are refused.
 curl -X POST "$API/v1/tenants/acme/namespaces/default/subscriptions" \
   -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
   -d '{"name":"ship-orders","topic":"orders.created","filter":"body.priority == \"high\"",
-       "function_ref":{"function":"ship","alias":"prod"},"mode":"ordered"}'
+       "ref":{"function":"ship","alias":"prod"},"mode":"ordered"}'
 ```
 
 The control plane stores the subscription. The invoker (the `invoker` role of `cs-server`) reads the enabled subscriptions when it starts and then every `cs_control.subscriptions.refresh_seconds` (10 seconds by default), and consumes the topic of each one from its tenant's queue. The function bound to a topic is the worker of that topic: the invoker runs it once for each matching message, and what the function returns answers the codeQ task of the message.
@@ -40,6 +40,32 @@ The function receives the message as its event: the decoded JSON of the message 
 - **Delivery.** Delivery is at least once. The activation ID follows from the subscription and the ID of the task, so a message that is delivered again, for example because the invoker died before codeQ learned the answer, continues the same invocation: if it had finished, the stored outcome answers the task and the function does not run a second time. The lease of the message is renewed while the function runs, so a function that runs longer than the lease (60 seconds) still runs once.
 - **Failures.** A function that fails is run again only if the installation's retry policy says so. See "Retries and dead letters" below.
 - **Identity.** The function runs as the principal `subscription:<name>` with the role `role:subscription`.
+
+### Changing, disabling and deleting a subscription
+
+A subscription is changed in place, so that it keeps its name, its time of creation and its state:
+
+```bash
+# Point the subscription at another function, or another topic, filter or mode.
+curl -X PUT "$API/v1/tenants/acme/namespaces/default/subscriptions/ship-orders" \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"topic":"orders.created","ref":{"function":"ship-v2","alias":"prod"},"mode":"ordered"}'
+
+# Stop and start it without losing it.
+curl -X POST "$API/v1/tenants/acme/namespaces/default/subscriptions/ship-orders:disable" -H "Authorization: Bearer $TOKEN"
+curl -X POST "$API/v1/tenants/acme/namespaces/default/subscriptions/ship-orders:enable" -H "Authorization: Bearer $TOKEN"
+
+# Remove it: 204, no body.
+curl -X DELETE "$API/v1/tenants/acme/namespaces/default/subscriptions/ship-orders" -H "Authorization: Bearer $TOKEN"
+```
+
+- **Update.** `PUT` replaces `topic`, `filter`, `mode`, `ref` and `max_concurrency`, checked as on create; a field left out takes its default (no filter, `ordered`). A new topic is claimed like a new subscription's: one that another subscription consumes is `409 CS_IDEMPOTENCY_CONFLICT`, and the topic the subscription leaves is free for others at once.
+- **Disable and enable.** `:disable` stops the subscription without deleting it, and `:enable` starts it again. The messages that arrive meanwhile wait on the topic, and the consumer takes them when it is back. A disabled subscription keeps its settings but not its topic: a minute after it was disabled, another subscription may take the topic, and `:enable` is then `409` and leaves the subscription disabled. Asking for the state a subscription is already in changes nothing.
+- **When it takes effect.** The invoker picks up every change at its next refresh (`cs_control.subscriptions.refresh_seconds`). A consumer that stops or restarts first answers the message in hand, so a message sent just before a change may still reach the old function; the ones after the refresh reach the new one.
+- **Permissions and audit.** `PUT`, `:enable` and `:disable` take the action `cs:subscription:update`, which installations grant like the other actions (see [Tikti IAM](Enabled-Services-Tikti-IAM)). Every change is in the audit log: `subscription.create`, `subscription.update`, `subscription.enable`, `subscription.disable` and `subscription.delete`.
+- **Listing.** `GET .../subscriptions` answers `{"items": [...], "next_cursor": "..."}`, by name, a page at a time: pass `next_cursor` as `?cursor=` for the next page, with `?limit=` from 1 to 500 (100 by default).
+
+The [REST API](Developers-REST-API#111-codeq-subscription-bindings) lists the routes, bodies and answers.
 
 ## Platform topics
 

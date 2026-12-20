@@ -128,17 +128,20 @@ Detail on create:
 
 See [Cadence activities](Event-Sources-Cadence-Activities) for the surrounding lifecycle.
 
-### SubscriptionCreated / SubscriptionDeleted
+### SubscriptionCreated / SubscriptionUpdated / SubscriptionEnabled / SubscriptionDisabled / SubscriptionDeleted
 
-Actions: `subscription.create`, `subscription.delete`.
+Actions: `subscription.create`, `subscription.update`, `subscription.enable`, `subscription.disable`, `subscription.delete`.
 
 Resource: `subscription://{tenant}/{namespace}/{name}`.
 
-Detail on create:
+Detail on create and update:
 
 - `topic` — the codeQ topic of the tenant that the subscription consumes
 - `function` — the function it runs for each message
 - `mode` — `ordered` or `unordered`
+- `previous_topic` — on an update that moved the subscription, the topic it left
+
+Detail on enable and disable: `topic`. An `:enable` or `:disable` of a subscription that is already in that state changes nothing and is not audited.
 
 A create that replaces a subscription of the same name is also `subscription.create`. A subscription removed by the delete of its function is listed in the `function.delete` event instead.
 

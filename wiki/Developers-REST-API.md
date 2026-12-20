@@ -990,6 +990,43 @@ repeated when the retry policy allows it; see
 [Retries and dead letters](Managing-Functions-Retries) and
 [codeQ Topics](Event-Sources-codeQ-Topics).
 
+| Operation | Method and path | Action | Success |
+| --- | --- | --- | --- |
+| Create | `POST .../subscriptions` | `cs:subscription:create` | `201` subscription |
+| List | `GET .../subscriptions?limit=&cursor=` | `cs:subscription:read` | `200` page |
+| Read | `GET .../subscriptions/{name}` | `cs:subscription:read` | `200` subscription |
+| Update | `PUT .../subscriptions/{name}` | `cs:subscription:update` | `200` subscription |
+| Enable | `POST .../subscriptions/{name}:enable` | `cs:subscription:update` | `200` subscription |
+| Disable | `POST .../subscriptions/{name}:disable` | `cs:subscription:update` | `200` subscription |
+| Delete | `DELETE .../subscriptions/{name}` | `cs:subscription:delete` | `204`, no body |
+
+The paths start with `/v1/tenants/{tenant}/namespaces/{namespace}`. Every
+change is audited, as `subscription.create`, `subscription.update`,
+`subscription.enable`, `subscription.disable` or `subscription.delete`, with
+the resource `subscription://{tenant}/{namespace}/{name}`.
+
+The answer of every route but the list and the delete is the subscription
+(`Subscription`):
+
+```json
+{
+  "tenant":          "acme",
+  "namespace":       "default",
+  "name":            "order-placed-fanout",
+  "topic":           "orders.placed",
+  "filter":          "body.kind != \"ignored\"",
+  "ref":             { "function": "fanout", "alias": "prod" },
+  "mode":            "unordered",
+  "max_concurrency": 8,
+  "created_at_ms":   1730000000000,
+  "enabled":         true
+}
+```
+
+`ref` names the function the subscription runs, as in schedules. Before API
+v1 was complete the field was called `function_ref`; a body that still uses
+that name is refused with `400 CS_VALIDATION_FAILED`.
+
 #### 1.11.1 Create subscription
 
 ```
@@ -1005,7 +1042,7 @@ Request body (`CreateSubscriptionRequest`):
   "name":            "order-placed-fanout",
   "topic":           "orders.placed",
   "filter":          "body.kind != \"ignored\"",
-  "function_ref":    { "function": "fanout", "alias": "prod" },
+  "ref":             { "function": "fanout", "alias": "prod" },
   "mode":            "unordered",
   "max_concurrency": 8
 }
@@ -1023,9 +1060,10 @@ Validation:
   gives each message to one consumer. A second one returns
   `409 CS_IDEMPOTENCY_CONFLICT`. The storage claims the topic for the
   subscription in one conditional write, so of two subscriptions to one topic
-  created at the same time, one is stored. Creating a subscription again under
-  its name with another topic frees the old topic; deleting it frees its topic.
-- `function_ref.function` is non-empty.
+  created at the same time, one is stored. Deleting a subscription, or moving
+  it to another topic, frees its topic.
+- `ref.function` is non-empty; `ref.alias`, when given, is a valid alias,
+  and `ref.version` is not negative.
 - `mode` is one of `ordered` (one message at a time in each invoker
   process) or `unordered` (up to `max_concurrency` messages at a time).
   Defaults to `ordered`. Neither mode guarantees a global order.
@@ -1033,26 +1071,38 @@ Validation:
   an invalid filter returns `400 CS_VALIDATION_FAILED`.
 - `max_concurrency` is bounded by the per-binding cap
   (`subscriptionMaxConcurrencyCap = 64`). Defaults to
-  `cs_control.subscriptions.worker_pool_default` (4 when unset).
+  `cs_control.subscriptions.worker_pool_default` (4 when unset). An ordered
+  subscription always has 1.
 - Unknown fields are rejected with `400 CS_VALIDATION_FAILED`.
 
-Response `201`: the persisted `SubscriptionBinding`.
+Creating a subscription under a name that exists replaces it: the new one
+is enabled and stamped now. To change a subscription and keep its state and
+time of creation, use the update.
+
+Response `201`: the subscription.
 
 #### 1.11.2 List subscriptions
 
 ```
-GET /v1/tenants/{tenant}/namespaces/{namespace}/subscriptions
+GET /v1/tenants/{tenant}/namespaces/{namespace}/subscriptions?limit=100&cursor=
 ```
 
 Required action: `cs:subscription:read`.
 
-Response `200`:
+The subscriptions come in the order of their names, a page at a time.
+`limit` is the most a page holds, from 1 to 500 (100 when not given).
+`cursor` is the `next_cursor` of the page before, an opaque string; without
+it the list starts at the first page. A `limit` or `cursor` that the list
+cannot read returns `400 CS_VALIDATION_FAILED` naming the parameter.
+
+Response `200` (`SubscriptionList`, which is `api.List[api.Subscription]`):
 
 ```json
-{ "subscriptions": [ /* SubscriptionBinding[] */ ] }
+{ "items": [ /* Subscription[] */ ], "next_cursor": "djE6b3JkZXJz" }
 ```
 
-The array is empty when the namespace has no bindings.
+`next_cursor` is empty after the last page, and `items` is empty when the
+namespace has no subscriptions.
 
 #### 1.11.3 Read subscription
 
@@ -1060,10 +1110,68 @@ The array is empty when the namespace has no bindings.
 GET /v1/tenants/{tenant}/namespaces/{namespace}/subscriptions/{name}
 ```
 
-Required action: `cs:subscription:read`. Returns the persisted
-`SubscriptionBinding`. Missing bindings return `404 CS_NOT_FOUND`.
+Required action: `cs:subscription:read`. Returns the subscription. A
+subscription that does not exist returns `404 CS_NOT_FOUND`.
 
-#### 1.11.4 Delete subscription
+#### 1.11.4 Update subscription
+
+```
+PUT /v1/tenants/{tenant}/namespaces/{namespace}/subscriptions/{name}
+```
+
+Required action: `cs:subscription:update`.
+
+Request body (`UpdateSubscriptionRequest`):
+
+```json
+{
+  "topic":           "orders.placed",
+  "filter":          "",
+  "ref":             { "function": "fanout-v2", "alias": "prod" },
+  "mode":            "unordered",
+  "max_concurrency": 4
+}
+```
+
+The body replaces the topic, filter, mode, function and concurrency of the
+subscription, validated as on create; a field left out takes its default
+(no filter, `ordered`). The name, `created_at_ms` and `enabled` stay. A
+subscription that does not exist returns `404 CS_NOT_FOUND`. A new topic is
+claimed as on create: one that another enabled subscription consumes returns
+`409 CS_IDEMPOTENCY_CONFLICT` and changes nothing, and the topic the
+subscription leaves is free for others at once.
+
+The invoker restarts the consumer with the new settings at its next
+refresh. The consumer that stops answers the message in hand first, so a
+message sent just before the update may still reach the old function.
+
+Response `200`: the subscription as it is now.
+
+#### 1.11.5 Enable and disable subscription
+
+```
+POST /v1/tenants/{tenant}/namespaces/{namespace}/subscriptions/{name}:disable
+POST /v1/tenants/{tenant}/namespaces/{namespace}/subscriptions/{name}:enable
+```
+
+Required action: `cs:subscription:update`. Neither takes a body.
+
+`:disable` sets `enabled` to false. The invoker stops the consumer at its
+next refresh, after the message in hand is answered, and from then on the
+function runs for no message; the messages wait on the topic. `:enable` sets
+`enabled` to true, and the consumer starts at the next refresh and takes the
+messages that waited.
+
+A disabled subscription keeps its settings but not its topic: a minute after
+it was disabled, another subscription may take the topic. `:enable` claims
+the topic again, and returns `409 CS_IDEMPOTENCY_CONFLICT` and leaves the
+subscription disabled when another one holds it. A subscription that is
+already in the state asked for is answered as it is, with nothing written or
+audited. A subscription that does not exist returns `404 CS_NOT_FOUND`.
+
+Response `200`: the subscription as it is now.
+
+#### 1.11.6 Delete subscription
 
 ```
 DELETE /v1/tenants/{tenant}/namespaces/{namespace}/subscriptions/{name}
@@ -1071,13 +1179,9 @@ DELETE /v1/tenants/{tenant}/namespaces/{namespace}/subscriptions/{name}
 
 Required action: `cs:subscription:delete`.
 
-Response `200`:
-
-```json
-{ "status": "deleted" }
-```
-
-A subscription that does not exist returns `404 CS_NOT_FOUND`.
+Response `204`, with no body. The topic is freed, and the invoker stops the
+consumer at its next refresh. A subscription that does not exist returns
+`404 CS_NOT_FOUND`.
 
 ### 1.12 Egress policy
 
@@ -1562,9 +1666,12 @@ The audit history takes `since` (UNIX millis), `actor`, `action`, and `limit`
 than `limit` match, the older ones are left out and there is no cursor to reach
 them; narrow the request with `actor` and `action`.
 
-There is no global cursor convention for list endpoints — schedules,
-worker bindings, and subscription bindings either return the full set
-(subscriptions) or are not listed via HTTP (schedules, worker bindings).
+The list of subscriptions follows the convention of API v1 for lists: `limit`
+(1 to 500, 100 by default) and an opaque `cursor`, and an answer
+`{"items": [...], "next_cursor": "..."}` whose `next_cursor`, empty after the
+last page, asks for the next one. A `limit` or `cursor` the list cannot read
+is `400 CS_VALIDATION_FAILED` naming the parameter. Schedules and worker
+bindings are not listed via HTTP.
 
 ### 3.3 Idempotency headers
 
