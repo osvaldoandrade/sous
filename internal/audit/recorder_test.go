@@ -6,6 +6,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	appaudit "github.com/osvaldoandrade/sous/internal/app/audit"
 )
 
 // fakeIndex implements HistoryStore in memory.
@@ -80,7 +82,7 @@ func TestRecorderAfterCommitFills(t *testing.T) {
 		t.Fatalf("outcome=%q", got.Outcome)
 	}
 
-	history, err := rec.ReadHistory(context.Background(), "t1", 0, "", "", 100)
+	history, err := rec.ReadHistory(context.Background(), "t1", appaudit.Query{Limit: 100})
 	if err != nil {
 		t.Fatalf("ReadHistory: %v", err)
 	}
@@ -117,7 +119,7 @@ func TestRecorderHistoryFiltering(t *testing.T) {
 	mustEmit("u1", "function.delete", 2000)
 	mustEmit("u2", "function.publish", 3000)
 
-	all, err := rec.ReadHistory(ctx, "t1", 0, "", "", 100)
+	all, err := rec.ReadHistory(ctx, "t1", appaudit.Query{Limit: 100})
 	if err != nil {
 		t.Fatalf("ReadHistory: %v", err)
 	}
@@ -125,7 +127,7 @@ func TestRecorderHistoryFiltering(t *testing.T) {
 		t.Fatalf("all = %+v, want three events, oldest first", all)
 	}
 
-	since, err := rec.ReadHistory(ctx, "t1", 1500, "", "", 100)
+	since, err := rec.ReadHistory(ctx, "t1", appaudit.Query{SinceMS: 1500, Limit: 100})
 	if err != nil {
 		t.Fatalf("since: %v", err)
 	}
@@ -133,7 +135,7 @@ func TestRecorderHistoryFiltering(t *testing.T) {
 		t.Fatalf("since len=%d", len(since))
 	}
 
-	byActor, err := rec.ReadHistory(ctx, "t1", 0, "u2", "", 100)
+	byActor, err := rec.ReadHistory(ctx, "t1", appaudit.Query{Actor: "u2", Limit: 100})
 	if err != nil {
 		t.Fatalf("byActor: %v", err)
 	}
@@ -141,7 +143,7 @@ func TestRecorderHistoryFiltering(t *testing.T) {
 		t.Fatalf("byActor: %+v", byActor)
 	}
 
-	byAction, err := rec.ReadHistory(ctx, "t1", 0, "", "function.publish", 100)
+	byAction, err := rec.ReadHistory(ctx, "t1", appaudit.Query{Action: "function.publish", Limit: 100})
 	if err != nil {
 		t.Fatalf("byAction: %v", err)
 	}
@@ -149,7 +151,7 @@ func TestRecorderHistoryFiltering(t *testing.T) {
 		t.Fatalf("byAction len=%d", len(byAction))
 	}
 
-	capped, err := rec.ReadHistory(ctx, "t1", 0, "", "", 1)
+	capped, err := rec.ReadHistory(ctx, "t1", appaudit.Query{Limit: 1})
 	if err != nil {
 		t.Fatalf("capped: %v", err)
 	}
@@ -175,11 +177,11 @@ func TestRecorderHistoryTenantScoping(t *testing.T) {
 	emit("a")
 	emit("b")
 
-	a, _ := rec.ReadHistory(ctx, "a", 0, "", "", 100)
+	a, _ := rec.ReadHistory(ctx, "a", appaudit.Query{Limit: 100})
 	if len(a) != 2 {
 		t.Fatalf("tenant a expected 2, got %d", len(a))
 	}
-	b, _ := rec.ReadHistory(ctx, "b", 0, "", "", 100)
+	b, _ := rec.ReadHistory(ctx, "b", appaudit.Query{Limit: 100})
 	if len(b) != 1 {
 		t.Fatalf("tenant b expected 1, got %d", len(b))
 	}
@@ -199,7 +201,7 @@ func TestRecorderRingBufferEviction(t *testing.T) {
 			t.Fatalf("AfterCommit %d: %v", i, err)
 		}
 	}
-	history, err := rec.ReadHistory(ctx, "t1", 0, "", "", 100)
+	history, err := rec.ReadHistory(ctx, "t1", appaudit.Query{Limit: 100})
 	if err != nil {
 		t.Fatalf("ReadHistory: %v", err)
 	}
@@ -228,7 +230,7 @@ func TestRecorderHandlesNilDependencies(t *testing.T) {
 	if err := rec.AfterCommit(context.Background(), Event{Tenant: "t1", Action: "x"}); err != nil {
 		t.Fatalf("AfterCommit with nil sink/index: %v", err)
 	}
-	out, err := rec.ReadHistory(context.Background(), "t1", 0, "", "", 100)
+	out, err := rec.ReadHistory(context.Background(), "t1", appaudit.Query{Limit: 100})
 	if err != nil {
 		t.Fatalf("ReadHistory nil index: %v", err)
 	}
