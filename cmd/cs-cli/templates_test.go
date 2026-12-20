@@ -11,9 +11,9 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/osvaldoandrade/sous/internal/api"
 	"github.com/osvaldoandrade/sous/internal/bundle"
 	"github.com/osvaldoandrade/sous/internal/cli/templates"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	"github.com/osvaldoandrade/sous/internal/runtime"
 )
 
@@ -125,7 +125,7 @@ func TestEveryTemplateBundleAndRun(t *testing.T) {
 			}
 
 			// Snapshot manifest shape.
-			manifest, err := api.ParseManifest(files["manifest.json"])
+			manifest, err := domain.ParseManifest(files["manifest.json"])
 			if err != nil {
 				t.Fatalf("ParseManifest: %v", err)
 			}
@@ -149,14 +149,14 @@ func TestEveryTemplateBundleAndRun(t *testing.T) {
 
 			r := runtime.NewRunner(runtime.NewMemoryKV(), runtime.NopCodeQ{}, 256*1024, 64*1024, 1024*1024)
 			event := sampleEventForTemplate(name)
-			out := r.Execute(context.Background(), bundleBytes, api.InvocationRequest{
+			out := r.Execute(context.Background(), bundleBytes, domain.InvocationRequest{
 				ActivationID: uuid.NewString(),
 				RequestID:    "req_" + uuid.NewString(),
 				Tenant:       "t_local",
 				Namespace:    "local",
-				Ref:          api.FunctionRef{Function: name, Version: 1},
-				Trigger:      api.Trigger{Type: "api", Source: map[string]any{}},
-				Principal:    api.Principal{Sub: "cli", Roles: []string{"role:app"}},
+				Ref:          domain.Ref{Function: name, Version: 1},
+				Trigger:      domain.Trigger{Type: "api", Source: map[string]any{}},
+				Principal:    domain.Principal{Sub: "cli", Roles: []string{"role:app"}},
 				DeadlineMS:   time.Now().Add(5 * time.Second).UnixMilli(),
 				Event:        event,
 			})

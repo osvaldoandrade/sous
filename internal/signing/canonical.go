@@ -13,7 +13,7 @@ import (
 	"unicode/utf16"
 	"unicode/utf8"
 
-	"github.com/osvaldoandrade/sous/internal/api"
+	"github.com/osvaldoandrade/sous/internal/domain"
 )
 
 // ErrNotCanonicalizable is the cause of the error of a configuration that has
@@ -54,7 +54,7 @@ type canonicalAuthz struct {
 // strings escaped as ECMAScript's JSON.stringify does and numbers written as
 // ECMAScript writes a double. Capabilities are taken as they are, nulls
 // inside them included.
-func ConfigDigest(cfg api.VersionConfig) ([32]byte, error) {
+func ConfigDigest(cfg domain.VersionConfig) ([32]byte, error) {
 	canonical, err := CanonicalConfigJSON(cfg)
 	if err != nil {
 		return [32]byte{}, err
@@ -64,7 +64,7 @@ func ConfigDigest(cfg api.VersionConfig) ([32]byte, error) {
 
 // CanonicalConfigJSON returns the canonical form of cfg that ConfigDigest
 // hashes.
-func CanonicalConfigJSON(cfg api.VersionConfig) ([]byte, error) {
+func CanonicalConfigJSON(cfg domain.VersionConfig) ([]byte, error) {
 	normalized := canonicalConfig{
 		Authz: canonicalAuthz{
 			InvokeCadenceRoles:  nonNil(cfg.Authz.InvokeCadenceRoles),

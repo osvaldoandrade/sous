@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/osvaldoandrade/sous/internal/api"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/httpx"
 	"github.com/osvaldoandrade/sous/internal/invoke"
@@ -27,19 +27,19 @@ func TestTheGatewayAnswersNotFoundForADeletedFunction(t *testing.T) {
 	cfg := cefastest.Start(t).Config()
 	store := openStorage(t, cfg)
 	code := []byte("code")
-	if err := store.CreateFunction(ctx, api.FunctionRecord{Tenant: "acme", Namespace: "shop", Name: "pay"}); err != nil {
+	if err := store.CreateFunction(ctx, domain.Function{Tenant: "acme", Namespace: "shop", Name: "pay"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.PublishVersion(ctx, persistence.Publication{
 		Tenant: "acme", Namespace: "shop", Function: "pay", DraftID: "d", Alias: "prod", Bundle: code,
-		Version: api.VersionRecord{Version: 1, SHA256: sha(code), Config: api.VersionConfig{TimeoutMS: 2000, Authz: api.VersionAuthz{InvokeHTTPRoles: []string{"payer"}}}},
+		Version: domain.Version{Version: 1, SHA256: sha(code), Config: domain.VersionConfig{TimeoutMS: 2000, Authz: domain.VersionAuthz{InvokeHTTPRoles: []string{"payer"}}}},
 	}); err != nil {
 		t.Fatal(err)
 	}
 	invoked := 0
-	inv := invoke.Func(func(ctx context.Context, req api.InvocationRequest) (api.InvocationResult, error) {
+	inv := invoke.Func(func(ctx context.Context, req domain.InvocationRequest) (domain.InvocationResult, error) {
 		invoked++
-		return api.InvocationResult{}, persistence.RequireLiveFunction(ctx, store, req.Tenant, req.Namespace, req.Ref.Function)
+		return domain.InvocationResult{}, persistence.RequireLiveFunction(ctx, store, req.Tenant, req.Namespace, req.Ref.Function)
 	})
 	s := &server{cfg: cfg, store: store, broker: &testutil.FakeMessaging{}, invoker: inv, idemStore: store.Idempotency()}
 	router := s.router(caller{})

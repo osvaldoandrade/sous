@@ -15,8 +15,8 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/osvaldoandrade/sous/internal/api"
 	"github.com/osvaldoandrade/sous/internal/config"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/observability"
 	"github.com/osvaldoandrade/sous/internal/plugins/messaging"
@@ -141,7 +141,7 @@ func (p *Provider) Ping(ctx context.Context) error {
 }
 
 func (p *Provider) Publish(ctx context.Context, topic, tenant, typ string, body any) error {
-	if api.IsReservedTopic(topic) {
+	if domain.IsReservedTopic(topic) {
 		return cserrors.New(cserrors.CSCodeQPublishFailed, "topic "+topic+" is reserved for the platform")
 	}
 	return p.publish(ctx, tenantOwner(tenant), topic, "msg_"+uuid.NewString(), tenant, typ, body)
@@ -151,7 +151,7 @@ func (p *Provider) PublishPlatform(ctx context.Context, topic, tenant, typ strin
 	return p.publish(ctx, platform, topic, "msg_"+uuid.NewString(), tenant, typ, body)
 }
 
-func (p *Provider) PublishInvocation(ctx context.Context, req api.InvocationRequest) error {
+func (p *Provider) PublishInvocation(ctx context.Context, req domain.InvocationRequest) error {
 	if req.RequestID == "" {
 		return cserrors.New(cserrors.CSCodeQPublishFailed, "an invocation needs a request ID")
 	}
@@ -194,7 +194,7 @@ func (p *Provider) publish(ctx context.Context, o owner, topic, id, tenant, typ 
 }
 
 func (p *Provider) ConsumeTopic(ctx context.Context, tenant, topic string, handler messaging.Handler) error {
-	if api.IsReservedTopic(topic) {
+	if domain.IsReservedTopic(topic) {
 		return cserrors.New(cserrors.CSCodeQSubFailed, "topic "+topic+" is reserved for the platform")
 	}
 	if strings.TrimSpace(tenant) == "" {
@@ -221,7 +221,7 @@ func (p *Provider) ConsumeInvocations(ctx context.Context, handler messaging.Inv
 		if err != nil {
 			return messaging.Outcome{}, err
 		}
-		var req api.InvocationRequest
+		var req domain.InvocationRequest
 		if err := json.Unmarshal(env.Body, &req); err != nil {
 			return messaging.Outcome{}, fmt.Errorf("decode the invocation in task %s: %w", t.ID, err)
 		}

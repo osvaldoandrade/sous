@@ -9,8 +9,8 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/osvaldoandrade/sous/internal/api"
 	"github.com/osvaldoandrade/sous/internal/codeq"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	"github.com/osvaldoandrade/sous/internal/plugins/messaging"
 )
 
@@ -31,7 +31,7 @@ func (e *Executor) runSubscriptions(ctx context.Context) {
 	mu := &sync.Mutex{}
 	active := map[string]context.CancelFunc{}
 
-	startBinding := func(b api.SubscriptionBinding) {
+	startBinding := func(b domain.Subscription) {
 		bindCtx, cancel := context.WithCancel(ctx)
 		key := subscriptionKey(b)
 		mu.Lock()
@@ -55,7 +55,7 @@ func (e *Executor) runSubscriptions(ctx context.Context) {
 			e.logger.Error(ctx, "failed to list subscriptions: "+err.Error())
 			return
 		}
-		want := map[string]api.SubscriptionBinding{}
+		want := map[string]domain.Subscription{}
 		for _, b := range bindings {
 			if !b.Enabled {
 				continue
@@ -103,7 +103,7 @@ func (e *Executor) runSubscriptions(ctx context.Context) {
 
 // runOneSubscription consumes one binding's topic from its tenant's queues
 // until ctx ends.
-func (e *Executor) runOneSubscription(ctx context.Context, b api.SubscriptionBinding) error {
+func (e *Executor) runOneSubscription(ctx context.Context, b domain.Subscription) error {
 	filter, err := codeq.ParseFilter(b.Filter)
 	if err != nil {
 		// We already rejected invalid filters at create time, but a stale
@@ -112,7 +112,7 @@ func (e *Executor) runOneSubscription(ctx context.Context, b api.SubscriptionBin
 		return nil
 	}
 	concurrency := 1
-	if b.Mode == api.SubscriptionModeUnordered {
+	if b.Mode == domain.SubscriptionModeUnordered {
 		concurrency = b.MaxConcurrency
 	}
 	return codeq.RunSubscription(ctx, e.broker, b.Tenant, b.Topic, concurrency, filter, e.subscriptionHandler(b))
@@ -128,7 +128,7 @@ func (e *Executor) runOneSubscription(ctx context.Context, b api.SubscriptionBin
 // The activation and request IDs derive from the binding and the message, so
 // a message delivered again continues the same invocation instead of
 // starting a second one.
-func (e *Executor) subscriptionHandler(b api.SubscriptionBinding) codeq.SubscriptionHandler {
+func (e *Executor) subscriptionHandler(b domain.Subscription) codeq.SubscriptionHandler {
 	return func(ctx context.Context, d messaging.Delivery) (messaging.Outcome, error) {
 		id := uuid.NewSHA1(uuid.NameSpaceOID, []byte("subscription:"+b.Tenant+":"+b.Namespace+":"+b.Name+":"+d.ID)).String()
 		// The function gets the message as a value, as it would after a trip
@@ -137,17 +137,17 @@ func (e *Executor) subscriptionHandler(b api.SubscriptionBinding) codeq.Subscrip
 		if err := json.Unmarshal(d.Body, &event); err != nil {
 			event = string(d.Body)
 		}
-		return e.runWhenRoom(ctx, api.InvocationRequest{
+		return e.runWhenRoom(ctx, domain.InvocationRequest{
 			ActivationID: id,
 			RequestID:    "req_" + strings.ReplaceAll(id, "-", ""),
 			Tenant:       b.Tenant,
 			Namespace:    b.Namespace,
-			Ref: api.FunctionRef{
-				Function: b.FunctionRef.Function,
-				Alias:    b.FunctionRef.Alias,
-				Version:  b.FunctionRef.Version,
+			Ref: domain.Ref{
+				Function: b.Ref.Function,
+				Alias:    b.Ref.Alias,
+				Version:  b.Ref.Version,
 			},
-			Trigger: api.Trigger{
+			Trigger: domain.Trigger{
 				Type: "subscription",
 				Source: map[string]any{
 					"binding":     b.Name,
@@ -156,7 +156,7 @@ func (e *Executor) subscriptionHandler(b api.SubscriptionBinding) codeq.Subscrip
 					"delivery":    d.Number,
 				},
 			},
-			Principal: api.Principal{Sub: "subscription:" + b.Name, Roles: []string{"role:subscription"}},
+			Principal: domain.Principal{Sub: "subscription:" + b.Name, Roles: []string{"role:subscription"}},
 			Event:     event,
 		})
 	}
@@ -166,6 +166,6 @@ func (e *Executor) subscriptionHandler(b api.SubscriptionBinding) codeq.Subscrip
 // goroutine still satisfies a binding after reconcile. Changing the topic,
 // mode, filter, or function ref produces a new key so the consumer is
 // restarted with the fresh config.
-func subscriptionKey(b api.SubscriptionBinding) string {
+func subscriptionKey(b domain.Subscription) string {
 	return b.Tenant + "/" + b.Namespace + "/" + b.Name + "@" + b.Topic + "|" + b.Mode + "|" + b.Filter
 }

@@ -26,7 +26,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/osvaldoandrade/sous/internal/api"
+	"github.com/osvaldoandrade/sous/internal/domain"
 )
 
 // Fixture is the on-disk form of a parity scenario.
@@ -64,7 +64,7 @@ type Fixture struct {
 	// Manifest is the FunctionManifest the fixture is published under.
 	// The Runtime field is overwritten by the harness for each matrix
 	// cell so a single fixture can be run against every adapter.
-	Manifest api.FunctionManifest `json:"manifest"`
+	Manifest domain.Manifest `json:"manifest"`
 
 	// Files is the per-runtime guest code. The key is the runtime slug
 	// (matching api.RuntimeCSJS et al.); the value is a path → content
@@ -77,7 +77,7 @@ type Fixture struct {
 	// Trigger seeds api.InvocationRequest.Trigger. Most fixtures use
 	// the default {Type: "api"} but timing/HTTP scenarios may need a
 	// specific trigger source.
-	Trigger api.Trigger `json:"trigger"`
+	Trigger domain.Trigger `json:"trigger"`
 
 	// Event is the JSON-decoded event handed to the function. May be a
 	// scalar, map, list, or null.

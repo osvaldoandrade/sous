@@ -8,7 +8,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/osvaldoandrade/sous/internal/api"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	"github.com/osvaldoandrade/sous/internal/plugins/messaging"
 	"github.com/osvaldoandrade/sous/internal/plugins/persistence"
 	"github.com/osvaldoandrade/sous/internal/scheduler"
@@ -19,7 +19,7 @@ import (
 const overlapGrace = 5 * time.Second
 
 // schedulerPrincipal is who a schedule runs a function as.
-var schedulerPrincipal = api.Principal{Sub: "sp:cs-scheduler", Roles: []string{"role:worker", "sp:cs-scheduler"}}
+var schedulerPrincipal = domain.Principal{Sub: "sp:cs-scheduler", Roles: []string{"role:worker", "sp:cs-scheduler"}}
 
 // handleScheduleTick runs the function of a schedule for one tick. codeQ
 // produces the ticks, one per slot of the schedule's rule; this is the
@@ -88,7 +88,7 @@ func (e *Executor) runScheduleTick(ctx context.Context, d messaging.Delivery) (m
 	if err != nil {
 		return messaging.Outcome{}, err
 	}
-	if !api.IntersectsRoles(meta.Config.Authz.InvokeScheduleRoles, schedulerPrincipal) {
+	if !domain.IntersectsRoles(meta.Config.Authz.InvokeScheduleRoles, schedulerPrincipal) {
 		return skipped("the version does not let schedules invoke it"), nil
 	}
 
@@ -113,13 +113,13 @@ func (e *Executor) runScheduleTick(ctx context.Context, d messaging.Delivery) (m
 			}
 		}()
 	}
-	return e.runOrRequeue(ctx, d.Number, api.InvocationRequest{
+	return e.runOrRequeue(ctx, d.Number, domain.InvocationRequest{
 		ActivationID: activationID,
 		RequestID:    "req_" + uuid.NewSHA1(uuid.NameSpaceOID, []byte(activationID)).String(),
 		Tenant:       sch.Tenant,
 		Namespace:    sch.Namespace,
-		Ref:          api.FunctionRef{Function: sch.Ref.Function, Alias: sch.Ref.Alias, Version: version},
-		Trigger: api.Trigger{Type: "schedule", Source: map[string]any{
+		Ref:          domain.Ref{Function: sch.Ref.Function, Alias: sch.Ref.Alias, Version: version},
+		Trigger: domain.Trigger{Type: "schedule", Source: map[string]any{
 			"schedule_name": sch.Name,
 			"tick_id":       d.ID,
 		}},

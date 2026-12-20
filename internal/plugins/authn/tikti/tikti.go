@@ -30,9 +30,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/osvaldoandrade/sous/internal/api"
 	"github.com/osvaldoandrade/sous/internal/authz"
 	"github.com/osvaldoandrade/sous/internal/config"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/plugins/registry"
 )
@@ -174,7 +174,7 @@ func (p *Provider) Introspect(ctx context.Context, token string) (authz.Principa
 		return authz.Principal{}, invalid("token was not issued for this audience")
 	}
 	// A token without a tenant cannot act on any tenant.
-	if err := api.ValidateTenant(claims.Tenant); err != nil {
+	if err := domain.ValidateTenant(claims.Tenant); err != nil {
 		return authz.Principal{}, invalid("token has no valid tenant")
 	}
 

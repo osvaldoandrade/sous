@@ -23,6 +23,7 @@ import (
 	"github.com/osvaldoandrade/sous/internal/bundle"
 	"github.com/osvaldoandrade/sous/internal/cadence/determinism"
 	"github.com/osvaldoandrade/sous/internal/config"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/httpx"
 	"github.com/osvaldoandrade/sous/internal/invoke"
@@ -195,19 +196,19 @@ func (s *server) createFunction(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteHTTP(w, cserrors.Wrap(cserrors.CSValidationFailed, "invalid request body", err), requestID(r))
 		return
 	}
-	if err := api.ValidateTenant(tenant); err != nil {
+	if err := domain.ValidateTenant(tenant); err != nil {
 		httpx.WriteHTTP(w, cserrors.New(cserrors.CSValidationName, err.Error()), requestID(r))
 		return
 	}
-	if err := api.ValidateNamespace(namespace); err != nil {
+	if err := domain.ValidateNamespace(namespace); err != nil {
 		httpx.WriteHTTP(w, cserrors.New(cserrors.CSValidationName, err.Error()), requestID(r))
 		return
 	}
-	if err := api.ValidateFunction(req.Name); err != nil {
+	if err := domain.ValidateFunction(req.Name); err != nil {
 		httpx.WriteHTTP(w, cserrors.New(cserrors.CSValidationName, err.Error()), requestID(r))
 		return
 	}
-	rec := api.FunctionRecord{
+	rec := domain.Function{
 		Tenant:      tenant,
 		Namespace:   namespace,
 		Name:        req.Name,
@@ -261,7 +262,7 @@ func (s *server) readFunction(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteHTTP(w, err, requestID(r))
 		return
 	}
-	var latestVersion *api.VersionRecord
+	var latestVersion *domain.Version
 	latest, err := s.store.GetLatestVersion(r.Context(), tenant, namespace, name)
 	switch {
 	case err == nil:
@@ -328,7 +329,7 @@ func (s *server) uploadDraft(w http.ResponseWriter, r *http.Request) {
 	now := time.Now().UnixMilli()
 	expires := time.Now().Add(time.Duration(s.cfg.CSControl.Limits.DraftTTLSeconds) * time.Second).UnixMilli()
 
-	rec := api.DraftRecord{
+	rec := domain.Draft{
 		DraftID:     draftID,
 		SHA256:      sha,
 		Files:       req.Files,
@@ -406,7 +407,7 @@ func (s *server) publishVersion(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteHTTP(w, cserrors.New(cserrors.CSValidationFailed, "sha256 mismatch with draft"), requestID(r))
 		return
 	}
-	manifest, err := api.ParseManifest(decoded["manifest.json"])
+	manifest, err := domain.ParseManifest(decoded["manifest.json"])
 	if err != nil {
 		httpx.WriteHTTP(w, cserrors.New(cserrors.CSValidationManifest, err.Error()), requestID(r))
 		return
@@ -423,7 +424,7 @@ func (s *server) publishVersion(w http.ResponseWriter, r *http.Request) {
 	// production. Activity-kind functions (the default) skip this hook
 	// because they only run forward and may freely call nondeterministic
 	// APIs. See wiki/Development-Tools-Determinism-Linter.md "Determinism rules".
-	if manifest.Cadence != nil && manifest.Cadence.Kind == api.CadenceKindWorkflow {
+	if manifest.Cadence != nil && manifest.Cadence.Kind == domain.CadenceKindWorkflow {
 		if violations := determinism.ScanWorkflow(decoded); len(violations) > 0 {
 			writeDeterminismViolations(w, violations, requestID(r))
 			return
@@ -503,7 +504,7 @@ func (s *server) publishVersion(w http.ResponseWriter, r *http.Request) {
 		Namespace: namespace,
 		Function:  name,
 		DraftID:   draft.DraftID,
-		Version: api.VersionRecord{
+		Version: domain.Version{
 			Version:       version,
 			SHA256:        sha,
 			Config:        req.Config,
@@ -535,7 +536,7 @@ func (s *server) setAlias(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	alias := chi.URLParam(r, "alias")
-	if err := api.ValidateAlias(alias); err != nil {
+	if err := domain.ValidateAlias(alias); err != nil {
 		httpx.WriteHTTP(w, cserrors.New(cserrors.CSValidationName, err.Error()), requestID(r))
 		return
 	}
@@ -597,25 +598,25 @@ func (s *server) invokeAPI(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteHTTP(w, err, requestID(r))
 		return
 	}
-	mode := api.InvokeModeSync
-	if strings.EqualFold(req.Mode, api.InvokeModeAsync) {
-		mode = api.InvokeModeAsync
+	mode := domain.InvokeModeSync
+	if strings.EqualFold(req.Mode, domain.InvokeModeAsync) {
+		mode = domain.InvokeModeAsync
 	}
 	activationID := uuid.NewString()
 	reqID := "req_" + strings.ReplaceAll(uuid.NewString(), "-", "")
 	deadline := time.Now().Add(time.Duration(meta.Config.TimeoutMS) * time.Millisecond).UnixMilli()
-	inv := api.InvocationRequest{
+	inv := domain.InvocationRequest{
 		ActivationID: activationID,
 		RequestID:    reqID,
 		Tenant:       tenant,
 		Namespace:    namespace,
-		Ref:          api.FunctionRef{Function: name, Alias: req.Ref.Alias, Version: version},
-		Trigger:      api.Trigger{Type: "api", Source: map[string]any{"path": r.URL.Path, "mode": mode}},
-		Principal:    api.Principal{Sub: principal.Sub, Roles: principal.Roles},
+		Ref:          domain.Ref{Function: name, Alias: req.Ref.Alias, Version: version},
+		Trigger:      domain.Trigger{Type: "api", Source: map[string]any{"path": r.URL.Path, "mode": mode}},
+		Principal:    domain.Principal{Sub: principal.Sub, Roles: principal.Roles},
 		DeadlineMS:   deadline,
 		Event:        req.Event,
 	}
-	if mode == api.InvokeModeAsync {
+	if mode == domain.InvokeModeAsync {
 		// Nobody waits: the invocation goes to the queue, and an invoker
 		// takes it from there. A deleted function is refused here, where
 		// the caller still hears of it; the invoker's refusal would reach
@@ -838,7 +839,7 @@ func (s *server) createSchedule(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteHTTP(w, refusal(err), requestID(r))
 		return
 	}
-	rec := api.ScheduleRecord{
+	rec := domain.Schedule{
 		Tenant:        tenant,
 		Namespace:     namespace,
 		Name:          req.Name,
@@ -901,7 +902,7 @@ func (s *server) createWorkerBinding(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteHTTP(w, refusal(err), requestID(r))
 		return
 	}
-	rec := api.WorkerBinding{
+	rec := domain.WorkerBinding{
 		Tenant:      tenant,
 		Namespace:   namespace,
 		Name:        req.Name,
@@ -944,7 +945,7 @@ func (s *server) deleteWorkerBinding(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"status": "deleted"})
 }
 
-func validatePublishConfig(cfg api.VersionConfig) error {
+func validatePublishConfig(cfg domain.VersionConfig) error {
 	if cfg.TimeoutMS != 0 && (cfg.TimeoutMS < 1 || cfg.TimeoutMS > 900000) {
 		return fmt.Errorf("timeout_ms out of range")
 	}
@@ -1026,7 +1027,7 @@ func validateScheduleRequest(req *api.CreateScheduleRequest) error {
 	if req.Ref.Function == "" || len(req.Ref.Function) > 64 {
 		return fmt.Errorf("invalid schedule function reference")
 	}
-	if err := api.ValidateAlias(req.Ref.Alias); err != nil {
+	if err := domain.ValidateAlias(req.Ref.Alias); err != nil {
 		return err
 	}
 	if req.Ref.Version < 0 {
@@ -1039,8 +1040,8 @@ func validateWorkerBindingRequest(req api.CreateWorkerBindingRequest) error {
 	if err := validateName("worker binding", req.Name); err != nil {
 		return err
 	}
-	domain := strings.TrimSpace(req.Domain)
-	if domain == "" || len(domain) > 128 {
+	cadenceDomain := strings.TrimSpace(req.Domain)
+	if cadenceDomain == "" || len(cadenceDomain) > 128 {
 		return fmt.Errorf("invalid cadence domain")
 	}
 	tasklist := strings.TrimSpace(req.Tasklist)
@@ -1061,7 +1062,7 @@ func validateWorkerBindingRequest(req api.CreateWorkerBindingRequest) error {
 		if strings.TrimSpace(ref.Function) == "" || len(ref.Function) > 64 {
 			return fmt.Errorf("invalid function reference in activity_map")
 		}
-		if err := api.ValidateAlias(ref.Alias); err != nil {
+		if err := domain.ValidateAlias(ref.Alias); err != nil {
 			return err
 		}
 		if ref.Version < 0 {

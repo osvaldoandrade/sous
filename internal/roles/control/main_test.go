@@ -18,6 +18,7 @@ import (
 	"github.com/osvaldoandrade/sous/internal/authz"
 	"github.com/osvaldoandrade/sous/internal/bundle"
 	"github.com/osvaldoandrade/sous/internal/config"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/httpx"
 	"github.com/osvaldoandrade/sous/internal/invoke"
@@ -201,7 +202,7 @@ func TestFunctionLifecycleHandlers(t *testing.T) {
 	}
 
 	// createFunction success with defaults.
-	store.CreateFunctionFn = func(ctx context.Context, rec api.FunctionRecord) error {
+	store.CreateFunctionFn = func(ctx context.Context, rec domain.Function) error {
 		_ = ctx
 		if rec.Runtime != "cs-js" || rec.Entry != "function.js" || rec.Handler != "default" {
 			t.Fatalf("expected default runtime/entry/handler, got %+v", rec)
@@ -226,8 +227,8 @@ func TestFunctionLifecycleHandlers(t *testing.T) {
 
 	// readFunction soft deleted without include_deleted should answer not found.
 	deletedAt := time.Now().UnixMilli()
-	store.GetFunctionFn = func(context.Context, string, string, string) (api.FunctionRecord, error) {
-		return api.FunctionRecord{
+	store.GetFunctionFn = func(context.Context, string, string, string) (domain.Function, error) {
+		return domain.Function{
 			Tenant:      "t_abc123",
 			Namespace:   "ns1",
 			Name:        "fn1",
@@ -237,11 +238,11 @@ func TestFunctionLifecycleHandlers(t *testing.T) {
 			DeletedAtMS: &deletedAt,
 		}, nil
 	}
-	store.ListAliasesFn = func(context.Context, string, string, string) ([]api.AliasRecord, error) {
-		return []api.AliasRecord{{Alias: "prod", Version: 1}}, nil
+	store.ListAliasesFn = func(context.Context, string, string, string) ([]domain.Alias, error) {
+		return []domain.Alias{{Alias: "prod", Version: 1}}, nil
 	}
-	store.GetLatestVersionFn = func(context.Context, string, string, string) (api.VersionRecord, error) {
-		return api.VersionRecord{Version: 4, SHA256: strings.Repeat("a", 64), PublishedAtMS: 1700000000000}, nil
+	store.GetLatestVersionFn = func(context.Context, string, string, string) (domain.Version, error) {
+		return domain.Version{Version: 4, SHA256: strings.Repeat("a", 64), PublishedAtMS: 1700000000000}, nil
 	}
 	w = httptest.NewRecorder()
 	req = controlRequest(http.MethodGet, "/read", "", map[string]string{
@@ -283,7 +284,7 @@ func TestFunctionLifecycleHandlers(t *testing.T) {
 	}
 
 	// readFunction should propagate alias listing failure.
-	store.ListAliasesFn = func(context.Context, string, string, string) ([]api.AliasRecord, error) {
+	store.ListAliasesFn = func(context.Context, string, string, string) ([]domain.Alias, error) {
 		return nil, cserrors.New(cserrors.CSStorageReadFailed, "alias listing failed")
 	}
 	w = httptest.NewRecorder()
@@ -335,7 +336,7 @@ func TestDraftAndPublishHandlers(t *testing.T) {
 		"function.js":   base64.StdEncoding.EncodeToString([]byte(`export default function(){ return {statusCode:200, body:"ok"} }`)),
 		"manifest.json": base64.StdEncoding.EncodeToString([]byte(`{"schema":"cs.function.script.v1","runtime":"cs-js","entry":"function.js","handler":"default","limits":{"timeoutMs":1000,"memoryMb":64,"maxConcurrency":1},"capabilities":{"kv":{"prefixes":["ctr:"],"ops":["get","set","del"]},"codeq":{"publishTopics":["jobs.*"]},"http":{"allowHosts":["example.com"],"timeoutMs":1000}}}`)),
 	}
-	store.PutDraftFn = func(context.Context, string, string, string, api.DraftRecord, time.Duration) error { return nil }
+	store.PutDraftFn = func(context.Context, string, string, string, domain.Draft, time.Duration) error { return nil }
 	w = httptest.NewRecorder()
 	body, _ := json.Marshal(api.UploadDraftRequest{Files: files})
 	req = controlRequest(http.MethodPut, "/draft", string(body), map[string]string{
@@ -357,7 +358,7 @@ func TestDraftAndPublishHandlers(t *testing.T) {
 	}
 
 	// publishVersion success.
-	draft := api.DraftRecord{
+	draft := domain.Draft{
 		DraftID:     "drf_1",
 		SHA256:      "will-be-replaced",
 		Files:       files,
@@ -372,7 +373,7 @@ func TestDraftAndPublishHandlers(t *testing.T) {
 	_, sha, _, _ := bundle.BuildCanonical(decoded)
 	draft.SHA256 = sha
 
-	store.GetDraftFn = func(context.Context, string, string, string, string) (api.DraftRecord, error) {
+	store.GetDraftFn = func(context.Context, string, string, string, string) (domain.Draft, error) {
 		return draft, nil
 	}
 	store.PublishVersionFn = func(_ context.Context, _ persistence.Publication) error {
@@ -400,44 +401,44 @@ func TestDraftAndPublishHandlers(t *testing.T) {
 
 func TestAliasInvokeAndActivationHandlers(t *testing.T) {
 	store := &testutil.FakePersistence{
-		GetVersionFn: func(context.Context, string, string, string, int64) (api.VersionRecord, error) {
-			return api.VersionRecord{
-				Config: api.VersionConfig{
+		GetVersionFn: func(context.Context, string, string, string, int64) (domain.Version, error) {
+			return domain.Version{
+				Config: domain.VersionConfig{
 					TimeoutMS: 100,
-					Authz: api.VersionAuthz{
+					Authz: domain.VersionAuthz{
 						InvokeHTTPRoles: []string{"role:invoke"},
 					},
 				},
 			}, nil
 		},
 		SetAliasFn: func(context.Context, string, string, string, string, int64) error { return nil },
-		ListAliasesFn: func(context.Context, string, string, string) ([]api.AliasRecord, error) {
-			return []api.AliasRecord{{Alias: "prod", Version: 3}}, nil
+		ListAliasesFn: func(context.Context, string, string, string) ([]domain.Alias, error) {
+			return []domain.Alias{{Alias: "prod", Version: 3}}, nil
 		},
 		ResolveVersionFn: func(context.Context, string, string, string, string, int64) (int64, error) { return 3, nil },
-		GetActivationFn: func(context.Context, string, string) (api.ActivationRecord, error) {
-			return api.ActivationRecord{ActivationID: "act_1", Status: "success"}, nil
+		GetActivationFn: func(context.Context, string, string) (domain.Activation, error) {
+			return domain.Activation{ActivationID: "act_1", Status: "success"}, nil
 		},
 		ListLogsFn: func(context.Context, string, string, int64, int64) (persistence.LogPage, error) {
 			return persistence.LogPage{Lines: []string{"l1", "l2"}, Next: 2}, nil
 		},
 	}
 	// An async call goes to the queue, and a sync call to the invoker.
-	var published, invoked []api.InvocationRequest
+	var published, invoked []domain.InvocationRequest
 	broker := &testutil.FakeMessaging{
-		PublishInvocationFn: func(_ context.Context, req api.InvocationRequest) error {
+		PublishInvocationFn: func(_ context.Context, req domain.InvocationRequest) error {
 			published = append(published, req)
 			return nil
 		},
 	}
 	s := newControlServer(store, broker)
-	s.invoker = invoke.Func(func(_ context.Context, req api.InvocationRequest) (api.InvocationResult, error) {
+	s.invoker = invoke.Func(func(_ context.Context, req domain.InvocationRequest) (domain.InvocationResult, error) {
 		invoked = append(invoked, req)
-		return api.InvocationResult{
+		return domain.InvocationResult{
 			ActivationID: "act_sync",
 			RequestID:    req.RequestID,
 			Status:       "success",
-			Result:       &api.FunctionResponse{StatusCode: 200, Body: "ok"},
+			Result:       &domain.FunctionResponse{StatusCode: 200, Body: "ok"},
 		}, nil
 	})
 
@@ -508,7 +509,7 @@ func TestAliasInvokeAndActivationHandlers(t *testing.T) {
 		t.Fatalf("the caller of a sync call waits: %+v", invoked[0].Trigger)
 	}
 	if inv := invoked[0]; inv.ActivationID == "" || inv.RequestID == "" || inv.Tenant != "t_abc123" || inv.Namespace != "ns1" ||
-		inv.Ref != (api.FunctionRef{Function: "fn1", Alias: "prod", Version: 3}) || inv.Trigger.Type != "api" ||
+		inv.Ref != (domain.Ref{Function: "fn1", Alias: "prod", Version: 3}) || inv.Trigger.Type != "api" ||
 		inv.Principal.Sub != "u1" || inv.DeadlineMS == 0 || inv.Event == nil {
 		t.Fatalf("invocation = %+v", inv)
 	}
@@ -554,9 +555,9 @@ func TestAliasInvokeAndActivationHandlers(t *testing.T) {
 
 func TestScheduleAndWorkerBindingHandlers(t *testing.T) {
 	store := &testutil.FakePersistence{
-		PutScheduleFn:         func(context.Context, api.ScheduleRecord) error { return nil },
+		PutScheduleFn:         func(context.Context, domain.Schedule) error { return nil },
 		DeleteScheduleFn:      func(context.Context, string, string, string) error { return nil },
-		PutWorkerBindingFn:    func(context.Context, api.WorkerBinding) error { return nil },
+		PutWorkerBindingFn:    func(context.Context, domain.WorkerBinding) error { return nil },
 		DeleteWorkerBindingFn: func(context.Context, string, string, string) error { return nil },
 	}
 	s := newControlServer(store, &testutil.FakeMessaging{})
@@ -717,8 +718,8 @@ func TestAdditionalHandlerErrorBranches(t *testing.T) {
 	}
 
 	// publishVersion consumed draft.
-	store.GetDraftFn = func(context.Context, string, string, string, string) (api.DraftRecord, error) {
-		return api.DraftRecord{
+	store.GetDraftFn = func(context.Context, string, string, string, string) (domain.Draft, error) {
+		return domain.Draft{
 			DraftID:     "drf1",
 			SHA256:      "x",
 			Files:       map[string]string{"function.js": "eA==", "manifest.json": "e30="},
@@ -752,7 +753,7 @@ func TestAdditionalHandlerErrorBranches(t *testing.T) {
 	}
 
 	// listAliases store error.
-	store.ListAliasesFn = func(context.Context, string, string, string) ([]api.AliasRecord, error) {
+	store.ListAliasesFn = func(context.Context, string, string, string) ([]domain.Alias, error) {
 		return nil, cserrors.New(cserrors.CSStorageReadFailed, "read failed")
 	}
 	w = httptest.NewRecorder()
@@ -769,11 +770,11 @@ func TestAdditionalHandlerErrorBranches(t *testing.T) {
 
 	// invokeAPI role missing.
 	store.ResolveVersionFn = func(context.Context, string, string, string, string, int64) (int64, error) { return 2, nil }
-	store.GetVersionFn = func(context.Context, string, string, string, int64) (api.VersionRecord, error) {
-		return api.VersionRecord{
-			Config: api.VersionConfig{
+	store.GetVersionFn = func(context.Context, string, string, string, int64) (domain.Version, error) {
+		return domain.Version{
+			Config: domain.VersionConfig{
 				TimeoutMS: 100,
-				Authz: api.VersionAuthz{
+				Authz: domain.VersionAuthz{
 					InvokeHTTPRoles: []string{"role:required"},
 				},
 			},
@@ -839,8 +840,8 @@ func TestRunReturnsListenError(t *testing.T) {
 		Store:  &testutil.FakePersistence{},
 		Broker: &testutil.FakeMessaging{},
 		AuthN:  oneToken{},
-		Invoker: invoke.Func(func(context.Context, api.InvocationRequest) (api.InvocationResult, error) {
-			return api.InvocationResult{}, nil
+		Invoker: invoke.Func(func(context.Context, domain.InvocationRequest) (domain.InvocationResult, error) {
+			return domain.InvocationResult{}, nil
 		}),
 	}
 	// Run leaves a goroutine behind that ends with the context.
@@ -853,26 +854,26 @@ func TestRunReturnsListenError(t *testing.T) {
 }
 
 func TestValidationHelpersForPublishScheduleWorker(t *testing.T) {
-	if err := validatePublishConfig(api.VersionConfig{TimeoutMS: 1000, MemoryMB: 64, MaxConcurrency: 1}); err != nil {
+	if err := validatePublishConfig(domain.VersionConfig{TimeoutMS: 1000, MemoryMB: 64, MaxConcurrency: 1}); err != nil {
 		t.Fatalf("validatePublishConfig valid failed: %v", err)
 	}
-	if err := validatePublishConfig(api.VersionConfig{TimeoutMS: 900001}); err == nil {
+	if err := validatePublishConfig(domain.VersionConfig{TimeoutMS: 900001}); err == nil {
 		t.Fatal("validatePublishConfig should reject timeout_ms > 900000")
 	}
-	if err := validatePublishConfig(api.VersionConfig{MemoryMB: 8}); err == nil {
+	if err := validatePublishConfig(domain.VersionConfig{MemoryMB: 8}); err == nil {
 		t.Fatal("validatePublishConfig should reject memory_mb < 16")
 	}
-	if err := validatePublishConfig(api.VersionConfig{MaxConcurrency: 0}); err != nil {
+	if err := validatePublishConfig(domain.VersionConfig{MaxConcurrency: 0}); err != nil {
 		t.Fatalf("validatePublishConfig should allow zero (defer to manifest defaults): %v", err)
 	}
-	if err := validatePublishConfig(api.VersionConfig{MaxConcurrency: 101}); err == nil {
+	if err := validatePublishConfig(domain.VersionConfig{MaxConcurrency: 101}); err == nil {
 		t.Fatal("validatePublishConfig should reject max_concurrency > 100")
 	}
 
 	req := api.CreateScheduleRequest{
 		Name:         " schedule_ok ",
 		EverySeconds: 30,
-		Ref:          api.ScheduleRef{Function: "fn1", Alias: "prod"},
+		Ref:          domain.Ref{Function: "fn1", Alias: "prod"},
 	}
 	if err := validateScheduleRequest(&req); err != nil {
 		t.Fatalf("validateScheduleRequest valid failed: %v", err)
@@ -883,27 +884,27 @@ func TestValidationHelpersForPublishScheduleWorker(t *testing.T) {
 	if req.Name != "schedule_ok" {
 		t.Fatalf("validateScheduleRequest should trim name, got %q", req.Name)
 	}
-	badReq := api.CreateScheduleRequest{Name: "ab", EverySeconds: 1, Ref: api.ScheduleRef{Function: "fn1"}}
+	badReq := api.CreateScheduleRequest{Name: "ab", EverySeconds: 1, Ref: domain.Ref{Function: "fn1"}}
 	if err := validateScheduleRequest(&badReq); err == nil {
 		t.Fatal("validateScheduleRequest should reject short names")
 	}
-	badReq = api.CreateScheduleRequest{Name: "sched", EverySeconds: 86401, Ref: api.ScheduleRef{Function: "fn1"}}
+	badReq = api.CreateScheduleRequest{Name: "sched", EverySeconds: 86401, Ref: domain.Ref{Function: "fn1"}}
 	if err := validateScheduleRequest(&badReq); err == nil {
 		t.Fatal("validateScheduleRequest should reject every_seconds > 86400")
 	}
-	badReq = api.CreateScheduleRequest{Name: "sched", EverySeconds: 1, OverlapPolicy: "bad", Ref: api.ScheduleRef{Function: "fn1"}}
+	badReq = api.CreateScheduleRequest{Name: "sched", EverySeconds: 1, OverlapPolicy: "bad", Ref: domain.Ref{Function: "fn1"}}
 	if err := validateScheduleRequest(&badReq); err == nil {
 		t.Fatal("validateScheduleRequest should reject invalid overlap policy")
 	}
-	badReq = api.CreateScheduleRequest{Name: "sched", EverySeconds: 1, Ref: api.ScheduleRef{Function: "", Alias: "prod"}}
+	badReq = api.CreateScheduleRequest{Name: "sched", EverySeconds: 1, Ref: domain.Ref{Function: "", Alias: "prod"}}
 	if err := validateScheduleRequest(&badReq); err == nil {
 		t.Fatal("validateScheduleRequest should reject missing function")
 	}
-	badReq = api.CreateScheduleRequest{Name: "sched", EverySeconds: 1, Ref: api.ScheduleRef{Function: "fn1", Alias: "_"}}
+	badReq = api.CreateScheduleRequest{Name: "sched", EverySeconds: 1, Ref: domain.Ref{Function: "fn1", Alias: "_"}}
 	if err := validateScheduleRequest(&badReq); err == nil {
 		t.Fatal("validateScheduleRequest should reject invalid alias")
 	}
-	badReq = api.CreateScheduleRequest{Name: "sched", EverySeconds: 1, Ref: api.ScheduleRef{Function: "fn1", Version: -1}}
+	badReq = api.CreateScheduleRequest{Name: "sched", EverySeconds: 1, Ref: domain.Ref{Function: "fn1", Version: -1}}
 	if err := validateScheduleRequest(&badReq); err == nil {
 		t.Fatal("validateScheduleRequest should reject negative version")
 	}
@@ -916,7 +917,7 @@ func TestValidationHelpersForPublishScheduleWorker(t *testing.T) {
 		Kind: "cron",
 		Cron: "*/15 * * * *",
 		TZ:   "America/Sao_Paulo",
-		Ref:  api.ScheduleRef{Function: "fn1", Alias: "prod"},
+		Ref:  domain.Ref{Function: "fn1", Alias: "prod"},
 	}
 	if err := validateScheduleRequest(&cronReq); err != nil {
 		t.Fatalf("validateScheduleRequest cron valid failed: %v", err)
@@ -925,7 +926,7 @@ func TestValidationHelpersForPublishScheduleWorker(t *testing.T) {
 		Name:         "mixed",
 		Cron:         "*/15 * * * *",
 		EverySeconds: 30,
-		Ref:          api.ScheduleRef{Function: "fn1"},
+		Ref:          domain.Ref{Function: "fn1"},
 	}
 	if err := validateScheduleRequest(&mixed); err == nil {
 		t.Fatal("validateScheduleRequest should reject cron + every_seconds")
@@ -934,7 +935,7 @@ func TestValidationHelpersForPublishScheduleWorker(t *testing.T) {
 		Name: "badcron",
 		Kind: "cron",
 		Cron: "not a cron",
-		Ref:  api.ScheduleRef{Function: "fn1"},
+		Ref:  domain.Ref{Function: "fn1"},
 	}
 	if err := validateScheduleRequest(&badCron); err == nil {
 		t.Fatal("validateScheduleRequest should reject malformed cron")
@@ -944,7 +945,7 @@ func TestValidationHelpersForPublishScheduleWorker(t *testing.T) {
 		Kind: "cron",
 		Cron: "*/15 * * * *",
 		TZ:   "Mars/Olympus_Mons",
-		Ref:  api.ScheduleRef{Function: "fn1"},
+		Ref:  domain.Ref{Function: "fn1"},
 	}
 	if err := validateScheduleRequest(&badTZ); err == nil {
 		t.Fatal("validateScheduleRequest should reject unknown timezone")
@@ -953,7 +954,7 @@ func TestValidationHelpersForPublishScheduleWorker(t *testing.T) {
 		Name: "badkind",
 		Kind: "wat",
 		Cron: "*/15 * * * *",
-		Ref:  api.ScheduleRef{Function: "fn1"},
+		Ref:  domain.Ref{Function: "fn1"},
 	}
 	if err := validateScheduleRequest(&badKind); err == nil {
 		t.Fatal("validateScheduleRequest should reject unknown kind")
@@ -963,7 +964,7 @@ func TestValidationHelpersForPublishScheduleWorker(t *testing.T) {
 		Kind:     "cron",
 		Cron:     "*/15 * * * *",
 		JitterMs: 4_000_000,
-		Ref:      api.ScheduleRef{Function: "fn1"},
+		Ref:      domain.Ref{Function: "fn1"},
 	}
 	if err := validateScheduleRequest(&badJitter); err == nil {
 		t.Fatal("validateScheduleRequest should reject excessive jitter_ms")
@@ -974,7 +975,7 @@ func TestValidationHelpersForPublishScheduleWorker(t *testing.T) {
 		Domain:   "payments",
 		Tasklist: "payments-activities",
 		WorkerID: "worker-id-1",
-		ActivityMap: map[string]api.WorkerBindingRef{
+		ActivityMap: map[string]domain.Ref{
 			"SousInvokeActivity": {Function: "reconcile", Alias: "prod"},
 		},
 	}
@@ -982,22 +983,22 @@ func TestValidationHelpersForPublishScheduleWorker(t *testing.T) {
 		t.Fatalf("validateWorkerBindingRequest valid failed: %v", err)
 	}
 	invalidWB := validWB
-	invalidWB.ActivityMap = map[string]api.WorkerBindingRef{}
+	invalidWB.ActivityMap = map[string]domain.Ref{}
 	if err := validateWorkerBindingRequest(invalidWB); err == nil {
 		t.Fatal("validateWorkerBindingRequest should reject empty activity map")
 	}
 	invalidWB = validWB
-	invalidWB.ActivityMap = map[string]api.WorkerBindingRef{"": {Function: "reconcile"}}
+	invalidWB.ActivityMap = map[string]domain.Ref{"": {Function: "reconcile"}}
 	if err := validateWorkerBindingRequest(invalidWB); err == nil {
 		t.Fatal("validateWorkerBindingRequest should reject empty activity type key")
 	}
 	invalidWB = validWB
-	invalidWB.ActivityMap = map[string]api.WorkerBindingRef{"A": {Function: "", Alias: "prod"}}
+	invalidWB.ActivityMap = map[string]domain.Ref{"A": {Function: "", Alias: "prod"}}
 	if err := validateWorkerBindingRequest(invalidWB); err == nil {
 		t.Fatal("validateWorkerBindingRequest should reject empty function references")
 	}
 	invalidWB = validWB
-	invalidWB.ActivityMap = map[string]api.WorkerBindingRef{"A": {Function: "fn1", Alias: "_"}}
+	invalidWB.ActivityMap = map[string]domain.Ref{"A": {Function: "fn1", Alias: "_"}}
 	if err := validateWorkerBindingRequest(invalidWB); err == nil {
 		t.Fatal("validateWorkerBindingRequest should reject invalid alias")
 	}
@@ -1031,8 +1032,8 @@ func TestPublishVersionExceptionMatrix(t *testing.T) {
 	}
 	_, goodSHA, _, _ := bundle.BuildCanonical(decoded)
 
-	makeDraft := func() api.DraftRecord {
-		return api.DraftRecord{
+	makeDraft := func() domain.Draft {
+		return domain.Draft{
 			DraftID:     "drf_1",
 			SHA256:      goodSHA,
 			Files:       copyFiles(files),
@@ -1048,7 +1049,7 @@ func TestPublishVersionExceptionMatrix(t *testing.T) {
 
 	t.Run("draft expired", func(t *testing.T) {
 		store := &testutil.FakePersistence{
-			GetDraftFn: func(context.Context, string, string, string, string) (api.DraftRecord, error) {
+			GetDraftFn: func(context.Context, string, string, string, string) (domain.Draft, error) {
 				d := makeDraft()
 				d.ExpiresAtMS = time.Now().Add(-time.Second).UnixMilli()
 				return d, nil
@@ -1067,7 +1068,7 @@ func TestPublishVersionExceptionMatrix(t *testing.T) {
 
 	t.Run("invalid draft file encoding", func(t *testing.T) {
 		store := &testutil.FakePersistence{
-			GetDraftFn: func(context.Context, string, string, string, string) (api.DraftRecord, error) {
+			GetDraftFn: func(context.Context, string, string, string, string) (domain.Draft, error) {
 				d := makeDraft()
 				d.Files["function.js"] = "%%%not-base64%%%"
 				return d, nil
@@ -1086,7 +1087,7 @@ func TestPublishVersionExceptionMatrix(t *testing.T) {
 
 	t.Run("sha mismatch", func(t *testing.T) {
 		store := &testutil.FakePersistence{
-			GetDraftFn: func(context.Context, string, string, string, string) (api.DraftRecord, error) {
+			GetDraftFn: func(context.Context, string, string, string, string) (domain.Draft, error) {
 				d := makeDraft()
 				d.SHA256 = strings.Repeat("b", 64)
 				return d, nil
@@ -1114,8 +1115,8 @@ func TestPublishVersionExceptionMatrix(t *testing.T) {
 		}
 		_, invalidSHA, _, _ := bundle.BuildCanonical(invalidDecoded)
 		store := &testutil.FakePersistence{
-			GetDraftFn: func(context.Context, string, string, string, string) (api.DraftRecord, error) {
-				return api.DraftRecord{
+			GetDraftFn: func(context.Context, string, string, string, string) (domain.Draft, error) {
+				return domain.Draft{
 					DraftID:     "drf_1",
 					SHA256:      invalidSHA,
 					Files:       invalidManifestFiles,
@@ -1137,7 +1138,7 @@ func TestPublishVersionExceptionMatrix(t *testing.T) {
 
 	t.Run("publish store error", func(t *testing.T) {
 		store := &testutil.FakePersistence{
-			GetDraftFn: func(context.Context, string, string, string, string) (api.DraftRecord, error) {
+			GetDraftFn: func(context.Context, string, string, string, string) (domain.Draft, error) {
 				return makeDraft(), nil
 			},
 			PublishVersionFn: func(_ context.Context, _ persistence.Publication) error {
@@ -1157,7 +1158,7 @@ func TestPublishVersionExceptionMatrix(t *testing.T) {
 
 	t.Run("mark consumed error", func(t *testing.T) {
 		store := &testutil.FakePersistence{
-			GetDraftFn: func(context.Context, string, string, string, string) (api.DraftRecord, error) {
+			GetDraftFn: func(context.Context, string, string, string, string) (domain.Draft, error) {
 				return makeDraft(), nil
 			},
 			PublishVersionFn: func(_ context.Context, _ persistence.Publication) error {
@@ -1183,8 +1184,8 @@ func TestPublishVersionExceptionMatrix(t *testing.T) {
 func TestReadFunctionLatestVersionErrorBranch(t *testing.T) {
 	deletedAt := time.Now().UnixMilli()
 	store := &testutil.FakePersistence{
-		GetFunctionFn: func(context.Context, string, string, string) (api.FunctionRecord, error) {
-			return api.FunctionRecord{
+		GetFunctionFn: func(context.Context, string, string, string) (domain.Function, error) {
+			return domain.Function{
 				Tenant:      "t_abc123",
 				Namespace:   "ns1",
 				Name:        "fn1",
@@ -1194,11 +1195,11 @@ func TestReadFunctionLatestVersionErrorBranch(t *testing.T) {
 				DeletedAtMS: &deletedAt,
 			}, nil
 		},
-		ListAliasesFn: func(context.Context, string, string, string) ([]api.AliasRecord, error) {
-			return []api.AliasRecord{{Alias: "prod", Version: 1}}, nil
+		ListAliasesFn: func(context.Context, string, string, string) ([]domain.Alias, error) {
+			return []domain.Alias{{Alias: "prod", Version: 1}}, nil
 		},
-		GetLatestVersionFn: func(context.Context, string, string, string) (api.VersionRecord, error) {
-			return api.VersionRecord{}, cserrors.New(cserrors.CSStorageReadFailed, "latest version read failed")
+		GetLatestVersionFn: func(context.Context, string, string, string) (domain.Version, error) {
+			return domain.Version{}, cserrors.New(cserrors.CSStorageReadFailed, "latest version read failed")
 		},
 	}
 	s := newControlServer(store, &testutil.FakeMessaging{})
@@ -1235,8 +1236,8 @@ func TestHandlerErrorMatrixFromSpec(t *testing.T) {
 
 	t.Run("read function tolerates missing latest version", func(t *testing.T) {
 		store := &testutil.FakePersistence{
-			GetFunctionFn: func(context.Context, string, string, string) (api.FunctionRecord, error) {
-				return api.FunctionRecord{
+			GetFunctionFn: func(context.Context, string, string, string) (domain.Function, error) {
+				return domain.Function{
 					Tenant:    "t_abc123",
 					Namespace: "ns1",
 					Name:      "fn1",
@@ -1245,11 +1246,11 @@ func TestHandlerErrorMatrixFromSpec(t *testing.T) {
 					Handler:   "default",
 				}, nil
 			},
-			ListAliasesFn: func(context.Context, string, string, string) ([]api.AliasRecord, error) {
-				return []api.AliasRecord{{Alias: "prod", Version: 1}}, nil
+			ListAliasesFn: func(context.Context, string, string, string) ([]domain.Alias, error) {
+				return []domain.Alias{{Alias: "prod", Version: 1}}, nil
 			},
-			GetLatestVersionFn: func(context.Context, string, string, string) (api.VersionRecord, error) {
-				return api.VersionRecord{}, persistence.NotFound("version")
+			GetLatestVersionFn: func(context.Context, string, string, string) (domain.Version, error) {
+				return domain.Version{}, persistence.NotFound("version")
 			},
 		}
 		s := newControlServer(store, &testutil.FakeMessaging{})
@@ -1289,8 +1290,8 @@ func TestHandlerErrorMatrixFromSpec(t *testing.T) {
 		}
 
 		store := &testutil.FakePersistence{
-			GetVersionFn: func(context.Context, string, string, string, int64) (api.VersionRecord, error) {
-				return api.VersionRecord{}, cserrors.New(cserrors.CSValidationFailed, "version missing")
+			GetVersionFn: func(context.Context, string, string, string, int64) (domain.Version, error) {
+				return domain.Version{}, cserrors.New(cserrors.CSValidationFailed, "version missing")
 			},
 		}
 		s = newControlServer(store, &testutil.FakeMessaging{})
@@ -1304,8 +1305,8 @@ func TestHandlerErrorMatrixFromSpec(t *testing.T) {
 		}
 
 		store = &testutil.FakePersistence{
-			GetVersionFn: func(context.Context, string, string, string, int64) (api.VersionRecord, error) {
-				return api.VersionRecord{}, nil
+			GetVersionFn: func(context.Context, string, string, string, int64) (domain.Version, error) {
+				return domain.Version{}, nil
 			},
 			SetAliasFn: func(context.Context, string, string, string, string, int64) error {
 				return cserrors.New(cserrors.CSStorageWriteFailed, "set alias failed")
@@ -1351,8 +1352,8 @@ func TestHandlerErrorMatrixFromSpec(t *testing.T) {
 		store.ResolveVersionFn = func(context.Context, string, string, string, string, int64) (int64, error) {
 			return 3, nil
 		}
-		store.GetVersionFn = func(context.Context, string, string, string, int64) (api.VersionRecord, error) {
-			return api.VersionRecord{}, cserrors.New(cserrors.CSStorageReadFailed, "version missing")
+		store.GetVersionFn = func(context.Context, string, string, string, int64) (domain.Version, error) {
+			return domain.Version{}, cserrors.New(cserrors.CSStorageReadFailed, "version missing")
 		}
 		w = httptest.NewRecorder()
 		req = controlRequest(http.MethodPost, "/invoke", `{"mode":"sync","ref":{"alias":"prod"}}`, map[string]string{
@@ -1363,11 +1364,11 @@ func TestHandlerErrorMatrixFromSpec(t *testing.T) {
 			t.Fatalf("invoke get version failure mismatch status=%d body=%s", w.Code, w.Body.String())
 		}
 
-		store.GetVersionFn = func(context.Context, string, string, string, int64) (api.VersionRecord, error) {
-			return api.VersionRecord{
-				Config: api.VersionConfig{
+		store.GetVersionFn = func(context.Context, string, string, string, int64) (domain.Version, error) {
+			return domain.Version{
+				Config: domain.VersionConfig{
 					TimeoutMS: 100,
-					Authz: api.VersionAuthz{
+					Authz: domain.VersionAuthz{
 						InvokeHTTPRoles: []string{"role:invoke"},
 					},
 				},
@@ -1376,12 +1377,12 @@ func TestHandlerErrorMatrixFromSpec(t *testing.T) {
 		// Only an async call is queued, so only it can fail to be.
 		invoked := 0
 		invokeErr := cserrors.New(cserrors.CSInvokerUnavailable, "no invoker answers")
-		s.invoker = invoke.Func(func(context.Context, api.InvocationRequest) (api.InvocationResult, error) {
+		s.invoker = invoke.Func(func(context.Context, domain.InvocationRequest) (domain.InvocationResult, error) {
 			invoked++
-			return api.InvocationResult{}, invokeErr
+			return domain.InvocationResult{}, invokeErr
 		})
 		published := 0
-		broker.PublishInvocationFn = func(context.Context, api.InvocationRequest) error {
+		broker.PublishInvocationFn = func(context.Context, domain.InvocationRequest) error {
 			published++
 			return cserrors.New(cserrors.CSCodeQPublishFailed, "publish failed")
 		}
@@ -1431,8 +1432,8 @@ func TestHandlerErrorMatrixFromSpec(t *testing.T) {
 	t.Run("activation handlers propagate storage failures and limit fallback", func(t *testing.T) {
 		var gotLimit int64
 		store := &testutil.FakePersistence{
-			GetActivationFn: func(context.Context, string, string) (api.ActivationRecord, error) {
-				return api.ActivationRecord{}, cserrors.New(cserrors.CSStorageReadFailed, "activation missing")
+			GetActivationFn: func(context.Context, string, string) (domain.Activation, error) {
+				return domain.Activation{}, cserrors.New(cserrors.CSStorageReadFailed, "activation missing")
 			},
 			ListLogsFn: func(_ context.Context, _, _ string, _, limit int64) (persistence.LogPage, error) {
 				gotLimit = limit
@@ -1465,13 +1466,13 @@ func TestHandlerErrorMatrixFromSpec(t *testing.T) {
 
 	t.Run("schedule and worker handlers propagate invalid json and storage errors", func(t *testing.T) {
 		store := &testutil.FakePersistence{
-			PutScheduleFn: func(context.Context, api.ScheduleRecord) error {
+			PutScheduleFn: func(context.Context, domain.Schedule) error {
 				return cserrors.New(cserrors.CSStorageWriteFailed, "put schedule failed")
 			},
 			DeleteScheduleFn: func(context.Context, string, string, string) error {
 				return cserrors.New(cserrors.CSStorageWriteFailed, "delete schedule failed")
 			},
-			PutWorkerBindingFn: func(context.Context, api.WorkerBinding) error {
+			PutWorkerBindingFn: func(context.Context, domain.WorkerBinding) error {
 				return cserrors.New(cserrors.CSStorageWriteFailed, "put worker failed")
 			},
 			DeleteWorkerBindingFn: func(context.Context, string, string, string) error {

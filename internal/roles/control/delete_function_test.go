@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/osvaldoandrade/sous/internal/api"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/plugins/persistence"
 	cronpkg "github.com/osvaldoandrade/sous/internal/scheduler"
@@ -112,7 +112,7 @@ func TestDeletingAFunctionRemovesWhatTriggersIt(t *testing.T) {
 	if _, err := a.store.GetSubscriptionBinding(ctx, "t_abc123", "ns1", "hourly"); err != nil {
 		t.Errorf("the subscription of another function is gone: %v", err)
 	}
-	workers := map[string]api.WorkerBinding{}
+	workers := map[string]domain.WorkerBinding{}
 	all, err := a.store.ListAllWorkerBindings(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -137,7 +137,7 @@ func TestDraftsAndPublishesNeedALiveFunction(t *testing.T) {
 		t.Fatalf("a draft of a function that was never created: %d %s, want 404", rec.Code, rec.Body)
 	}
 	// A draft stored before the function went away does not publish.
-	draft := api.DraftRecord{DraftID: "drf_ghost", SHA256: "x", Files: makeBundleFiles(), ExpiresAtMS: time.Now().Add(time.Hour).UnixMilli()}
+	draft := domain.Draft{DraftID: "drf_ghost", SHA256: "x", Files: makeBundleFiles(), ExpiresAtMS: time.Now().Add(time.Hour).UnixMilli()}
 	if err := a.store.PutDraft(context.Background(), "t_abc123", "ns1", "ghost", draft, time.Hour); err != nil {
 		t.Fatal(err)
 	}
@@ -174,7 +174,7 @@ func TestAnInterruptedDeleteIsFinishedByDeletingAgain(t *testing.T) {
 func TestQueuingADeletedFunctionIsNotFound(t *testing.T) {
 	a := newAdminRouter(t)
 	queued := 0
-	a.broker.PublishInvocationFn = func(context.Context, api.InvocationRequest) error {
+	a.broker.PublishInvocationFn = func(context.Context, domain.InvocationRequest) error {
 		queued++
 		return nil
 	}

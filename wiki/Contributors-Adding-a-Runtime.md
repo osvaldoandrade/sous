@@ -63,7 +63,7 @@ It cannot execute anything, however.
 ```go
 type Executor interface {
     Handler
-    Execute(ctx context.Context, bundleBytes []byte, request api.InvocationRequest) ExecutionOutput
+    Execute(ctx context.Context, bundleBytes []byte, request domain.InvocationRequest) ExecutionOutput
 }
 ```
 

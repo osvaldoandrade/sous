@@ -17,8 +17,8 @@ import (
 	"github.com/cespare/xxhash/v2"
 	"github.com/google/uuid"
 
-	"github.com/osvaldoandrade/sous/internal/api"
 	"github.com/osvaldoandrade/sous/internal/config"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/idempotency"
 	"github.com/osvaldoandrade/sous/internal/plugins/persistence"
@@ -147,7 +147,7 @@ func race(t *testing.T, n int, a, b *Store, fn func(s *Store, i int) (bool, erro
 
 func testFunctions(t *testing.T, a, b *Store) {
 	ctx, tenant := context.Background(), newTenant()
-	rec := api.FunctionRecord{Tenant: tenant, Namespace: "default", Name: "pay", Runtime: "cs-js", CreatedAtMS: 1}
+	rec := domain.Function{Tenant: tenant, Namespace: "default", Name: "pay", Runtime: "cs-js", CreatedAtMS: 1}
 	_, err := a.GetFunction(ctx, tenant, "default", "pay")
 	wantNotFound(t, err)
 	created := race(t, 16, a, b, func(s *Store, _ int) (bool, error) {
@@ -182,13 +182,13 @@ func testFunctions(t *testing.T, a, b *Store) {
 // them, and its version numbers go on from the old ones.
 func testPurge(t *testing.T, a, b *Store) {
 	ctx, tenant := context.Background(), newTenant()
-	rec := api.FunctionRecord{Tenant: tenant, Namespace: "default", Name: "pay"}
+	rec := domain.Function{Tenant: tenant, Namespace: "default", Name: "pay"}
 	check(t, a.CreateFunction(ctx, rec))
 	for _, draft := range []string{"d1", "d2"} {
 		n := must(a.ReserveVersion(ctx, tenant, "default", "pay", draft))
 		check(t, a.PublishVersion(ctx, publication(tenant, draft, n, []byte(draft), "prod")))
 	}
-	check(t, a.PutDraft(ctx, tenant, "default", "pay", api.DraftRecord{DraftID: "d3", Files: map[string]string{"f": "x"}}, time.Hour))
+	check(t, a.PutDraft(ctx, tenant, "default", "pay", domain.Draft{DraftID: "d3", Files: map[string]string{"f": "x"}}, time.Hour))
 	check(t, a.SoftDeleteFunction(ctx, tenant, "default", "pay", 1))
 	check(t, b.PurgeFunction(ctx, tenant, "default", "pay"))
 	// Purging again, as a repeated delete does, finds nothing to do.
@@ -221,7 +221,7 @@ func testDrafts(t *testing.T, a, b *Store) {
 	// Two files whose JSON spans several rows.
 	big := strings.Repeat("0123456789abcdef", 5<<20/16)
 	for _, files := range []map[string]string{{}, {"function.js": "YQ=="}, {"a.js": big, "b.js": big}} {
-		draft := api.DraftRecord{DraftID: uuid.NewString(), SHA256: "x", Files: files, ExpiresAtMS: 7}
+		draft := domain.Draft{DraftID: uuid.NewString(), SHA256: "x", Files: files, ExpiresAtMS: 7}
 		check(t, a.PutDraft(ctx, tenant, "default", "pay", draft, time.Hour))
 		got := must(b.GetDraft(ctx, tenant, "default", "pay", draft.DraftID))
 		if len(got.Files) != len(files) || got.SHA256 != "x" || got.Consumed || got.ExpiresAtMS != 7 {
@@ -282,7 +282,7 @@ func testReserveVersion(t *testing.T, a, b *Store) {
 func publication(tenant, draft string, version int64, bundle []byte, alias string) persistence.Publication {
 	return persistence.Publication{
 		Tenant: tenant, Namespace: "default", Function: "pay", DraftID: draft, Alias: alias, Bundle: bundle, SBOM: []byte(`{"v":` + fmt.Sprint(version) + `}`),
-		Version: api.VersionRecord{Version: version, SHA256: digest(bundle), Config: api.VersionConfig{TimeoutMS: 1000}, PublishedAtMS: time.Now().UnixMilli()},
+		Version: domain.Version{Version: version, SHA256: digest(bundle), Config: domain.VersionConfig{TimeoutMS: 1000}, PublishedAtMS: time.Now().UnixMilli()},
 	}
 }
 
@@ -375,12 +375,12 @@ func testPublishTwice(t *testing.T, a, b *Store) {
 	}
 }
 
-func running(tenant, id string) api.ActivationRecord {
-	return api.ActivationRecord{ActivationID: id, Tenant: tenant, Namespace: "default", Function: "pay", Status: "running", StartMS: 1}
+func running(tenant, id string) domain.Activation {
+	return domain.Activation{ActivationID: id, Tenant: tenant, Namespace: "default", Function: "pay", Status: "running", StartMS: 1}
 }
 
 // finished is the final state of an activation.
-func finished(tenant, id string) api.ActivationRecord {
+func finished(tenant, id string) domain.Activation {
 	rec := running(tenant, id)
 	rec.Status, rec.DurationMS = "success", 7
 	return rec
@@ -405,7 +405,7 @@ func testActivations(t *testing.T, a, b *Store) {
 	completed := race(t, 12, a, b, func(s *Store, i int) (bool, error) {
 		rec := running(tenant, "a1")
 		rec.Status, rec.DurationMS = "success", int64(i)
-		rec.Result = &api.FunctionResponse{StatusCode: 200, Body: strings.Repeat("é", s.limits.MaxResultBytes)}
+		rec.Result = &domain.FunctionResponse{StatusCode: 200, Body: strings.Repeat("é", s.limits.MaxResultBytes)}
 		return s.CompleteActivation(ctx, rec, time.Hour)
 	})
 	if completed != 1 {
@@ -508,7 +508,7 @@ func testRecordActivation(t *testing.T, a, b *Store) {
 	// Control characters take six bytes each in JSON: the worst case for a
 	// result next to a full log.
 	rec := finished(tenant, "a1")
-	rec.Result = &api.FunctionResponse{StatusCode: 201, Body: strings.Repeat("\x01", a.limits.MaxResultBytes)}
+	rec.Result = &domain.FunctionResponse{StatusCode: 201, Body: strings.Repeat("\x01", a.limits.MaxResultBytes)}
 	lines := []string{"first", "", "\x00\xff not text é", strings.Repeat("x", a.limits.MaxLogBytes-32)}
 	check(t, a.RecordActivation(ctx, rec, lines, time.Hour))
 
@@ -544,7 +544,7 @@ func testRecordActivation(t *testing.T, a, b *Store) {
 
 	// The limits on the result and on the log hold here as well.
 	capped := finished(tenant, "capped")
-	capped.Result = &api.FunctionResponse{StatusCode: 200, Body: strings.Repeat("é", a.limits.MaxResultBytes)}
+	capped.Result = &domain.FunctionResponse{StatusCode: 200, Body: strings.Repeat("é", a.limits.MaxResultBytes)}
 	check(t, a.RecordActivation(ctx, capped, []string{strings.Repeat("a", a.limits.MaxLogBytes), "never"}, time.Hour))
 	got = must(b.GetActivation(ctx, tenant, "capped"))
 	if n := len(got.Result.Body); !got.ResultTruncated || n > a.limits.MaxResultBytes || n < a.limits.MaxResultBytes-1 || strings.Trim(got.Result.Body, "é") != "" {
@@ -604,9 +604,9 @@ func testBindings(t *testing.T, a, b *Store) {
 	ctx, tenant := context.Background(), newTenant()
 	for _, name := range []string{"pay/one", "pay/two", "payments/one", "pa/one"} {
 		ns, n, _ := strings.Cut(name, "/")
-		check(t, a.PutSubscriptionBinding(ctx, api.SubscriptionBinding{Tenant: tenant, Namespace: ns, Name: n, Topic: name}))
+		check(t, a.PutSubscriptionBinding(ctx, domain.Subscription{Tenant: tenant, Namespace: ns, Name: n, Topic: name}))
 	}
-	names := func(list []api.SubscriptionBinding) string {
+	names := func(list []domain.Subscription) string {
 		var out []string
 		for _, rec := range list {
 			if rec.Tenant == tenant {
@@ -629,7 +629,7 @@ func testBindings(t *testing.T, a, b *Store) {
 		t.Fatalf("binding = %+v", got)
 	}
 
-	check(t, a.PutWorkerBinding(ctx, api.WorkerBinding{Tenant: tenant, Namespace: "pay", Name: "w", Domain: "d"}))
+	check(t, a.PutWorkerBinding(ctx, domain.WorkerBinding{Tenant: tenant, Namespace: "pay", Name: "w", Domain: "d"}))
 	found := func() (n int) {
 		for _, rec := range must(b.ListAllWorkerBindings(ctx)) {
 			if rec.Tenant == tenant && rec.Domain == "d" {
@@ -653,8 +653,8 @@ func testBindings(t *testing.T, a, b *Store) {
 // free again once its subscription is deleted or moves to another topic.
 func testTopicClaims(t *testing.T, a, b *Store) {
 	ctx, tenant := context.Background(), newTenant()
-	binding := func(name, topic string) api.SubscriptionBinding {
-		return api.SubscriptionBinding{Tenant: tenant, Namespace: "default", Name: name, Topic: topic, Enabled: true}
+	binding := func(name, topic string) domain.Subscription {
+		return domain.Subscription{Tenant: tenant, Namespace: "default", Name: name, Topic: topic, Enabled: true}
 	}
 	created := race(t, 16, a, b, func(s *Store, i int) (bool, error) {
 		err := s.PutSubscriptionBinding(ctx, binding(fmt.Sprint("sub", i), "orders"))
@@ -673,7 +673,7 @@ func testTopicClaims(t *testing.T, a, b *Store) {
 	// Its own subscription may be put again; another tenant has topics of
 	// its own.
 	check(t, b.PutSubscriptionBinding(ctx, binding(owner, "orders")))
-	check(t, a.PutSubscriptionBinding(ctx, api.SubscriptionBinding{Tenant: newTenant(), Namespace: "default", Name: "sub", Topic: "orders", Enabled: true}))
+	check(t, a.PutSubscriptionBinding(ctx, domain.Subscription{Tenant: newTenant(), Namespace: "default", Name: "sub", Topic: "orders", Enabled: true}))
 	// Moving the subscription frees its old topic.
 	check(t, a.PutSubscriptionBinding(ctx, binding(owner, "invoices")))
 	check(t, b.PutSubscriptionBinding(ctx, binding("next", "orders")))
@@ -699,9 +699,9 @@ func testSchedules(t *testing.T, a, b *Store) {
 	ctx, tenant := context.Background(), newTenant()
 	_, err := a.GetSchedule(ctx, tenant, "default", "s")
 	wantNotFound(t, err)
-	rec := api.ScheduleRecord{
+	rec := domain.Schedule{
 		Tenant: tenant, Namespace: "default", Name: "s", Kind: "cron", Cron: "*/5 * * * *", TZ: "America/Sao_Paulo", Enabled: true,
-		OverlapPolicy: "skip", Ref: api.ScheduleRef{Function: "pay", Alias: "prod"}, CreatedAtMS: 5,
+		OverlapPolicy: "skip", Ref: domain.Ref{Function: "pay", Alias: "prod"}, CreatedAtMS: 5,
 	}
 	check(t, a.PutSchedule(ctx, rec))
 	if got := must(b.GetSchedule(ctx, tenant, "default", "s")); !reflect.DeepEqual(got, rec) {
@@ -794,7 +794,7 @@ func testScheduleRuns(t *testing.T, a, b *Store) {
 	}
 
 	// A schedule deleted while it runs and created again starts unmarked.
-	check(t, a.PutSchedule(ctx, api.ScheduleRecord{Tenant: tenant, Namespace: "default", Name: "s", EverySeconds: 60, Enabled: true}))
+	check(t, a.PutSchedule(ctx, domain.Schedule{Tenant: tenant, Namespace: "default", Name: "s", EverySeconds: 60, Enabled: true}))
 	if begin(a, "s", "tick-4") {
 		t.Fatal("two ticks run the schedule")
 	}
@@ -940,7 +940,7 @@ func forge(victim [3]string, tenant string) ([3]string, bool) {
 		}
 	}
 	parts := strings.Split(string(forged), "/")
-	return [3]string{parts[1], parts[2], parts[3]}, len(parts) == 4 && api.ValidateNamespace(parts[2]) == nil && api.ValidateFunction(parts[3]) == nil
+	return [3]string{parts[1], parts[2], parts[3]}, len(parts) == 4 && domain.ValidateNamespace(parts[2]) == nil && domain.ValidateFunction(parts[3]) == nil
 }
 
 func testLeases(t *testing.T, a, b *Store) {
@@ -1100,13 +1100,13 @@ func testTenantRecords(t *testing.T, a, b *Store) {
 	ctx, tenant := context.Background(), newTenant()
 	_, err := a.GetEgressPolicy(ctx, tenant)
 	wantNotFound(t, err)
-	check(t, a.PutEgressPolicy(ctx, tenant, api.EgressPolicy{AllowedHosts: []string{"example.com"}, DefaultDeny: true}))
+	check(t, a.PutEgressPolicy(ctx, tenant, domain.EgressPolicy{AllowedHosts: []string{"example.com"}, DefaultDeny: true}))
 	if got := must(b.GetEgressPolicy(ctx, tenant)); !got.DefaultDeny || len(got.AllowedHosts) != 1 || got.UpdatedAtMS == 0 {
 		t.Fatalf("policy = %+v", got)
 	}
 	_, err = a.GetSigningKey(ctx, tenant)
 	wantNotFound(t, err)
-	check(t, a.PutSigningKey(ctx, tenant, api.TenantSigningKey{KID: "k1", PublicKey: []byte{1, 2}}))
+	check(t, a.PutSigningKey(ctx, tenant, domain.SigningKey{KID: "k1", PublicKey: []byte{1, 2}}))
 	if got := must(b.GetSigningKey(ctx, tenant)); got.KID != "k1" || !bytes.Equal(got.PublicKey, []byte{1, 2}) {
 		t.Fatalf("key = %+v", got)
 	}
@@ -1119,12 +1119,12 @@ func testSigningKeyHistory(t *testing.T, a, b *Store) {
 	_, err := a.GetSigningKeyByKID(ctx, tenant, "k0")
 	wantNotFound(t, err)
 	// A key stored before the history was kept is only in the active slot.
-	check(t, a.putJSON(ctx, "signing key", tenantPartition(tenant).row(signingKeyRow), api.TenantSigningKey{KID: "k0", PublicKey: []byte{0}}, 0))
+	check(t, a.putJSON(ctx, "signing key", tenantPartition(tenant).row(signingKeyRow), domain.SigningKey{KID: "k0", PublicKey: []byte{0}}, 0))
 	if got := must(b.GetSigningKeyByKID(ctx, tenant, "k0")); got.KID != "k0" {
 		t.Fatalf("key k0 = %+v", got)
 	}
-	check(t, a.PutSigningKey(ctx, tenant, api.TenantSigningKey{KID: "k1", PublicKey: []byte{1}}))
-	check(t, a.PutSigningKey(ctx, tenant, api.TenantSigningKey{KID: "k2", PublicKey: []byte{2}}))
+	check(t, a.PutSigningKey(ctx, tenant, domain.SigningKey{KID: "k1", PublicKey: []byte{1}}))
+	check(t, a.PutSigningKey(ctx, tenant, domain.SigningKey{KID: "k2", PublicKey: []byte{2}}))
 	if got := must(b.GetSigningKey(ctx, tenant)); got.KID != "k2" {
 		t.Fatalf("active key = %+v, want k2", got)
 	}
@@ -1147,7 +1147,7 @@ func testLargestOutput(t *testing.T, cfg config.Config) {
 	cfg.CSInvokerPool.Limits.MaxLogBytes = maxLogLimit
 	cfg.CSInvokerPool.Limits.MaxResultBytes = maxResultLimit
 	s := openStore(t, cfg)
-	result := &api.FunctionResponse{StatusCode: 200, Body: strings.Repeat("\x01", maxResultLimit)}
+	result := &domain.FunctionResponse{StatusCode: 200, Body: strings.Repeat("\x01", maxResultLimit)}
 	lines := make([]string, 3000)
 	for i := range lines {
 		lines[i] = strings.Repeat("\x02", maxLogLimit/len(lines))

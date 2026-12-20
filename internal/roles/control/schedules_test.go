@@ -16,8 +16,8 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"github.com/osvaldoandrade/sous/internal/api"
 	"github.com/osvaldoandrade/sous/internal/authz"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/observability"
 	"github.com/osvaldoandrade/sous/internal/plugins/messaging"
@@ -123,7 +123,7 @@ func (a *scheduleAPI) do(method, path string, body any) (int, string) {
 	return resp.StatusCode, string(answer)
 }
 
-func (a *scheduleAPI) stored(name string) (api.ScheduleRecord, bool) {
+func (a *scheduleAPI) stored(name string) (domain.Schedule, bool) {
 	a.t.Helper()
 	rec, err := a.store.GetSchedule(context.Background(), "acme-dev", "default", name)
 	if errors.Is(err, persistence.ErrNotFound) {
@@ -225,17 +225,17 @@ func TestDeletingDoesNotWaitForTheQueue(t *testing.T) {
 func TestReconciliationBringsTheQueueInLineWithTheRecords(t *testing.T) {
 	a := newScheduleAPI(t)
 	ctx := t.Context()
-	put := func(rec api.ScheduleRecord) string {
+	put := func(rec domain.Schedule) string {
 		rec.Tenant, rec.Namespace = "acme-dev", "default"
 		if err := a.store.PutSchedule(ctx, rec); err != nil {
 			t.Fatal(err)
 		}
 		return cronpkg.QueueName(rec.Tenant, rec.Namespace, rec.Name)
 	}
-	missing := put(api.ScheduleRecord{Name: "missing", EverySeconds: 60, Enabled: true})
-	changed := put(api.ScheduleRecord{Name: "changed", EverySeconds: 120, Enabled: true})
-	inLine := put(api.ScheduleRecord{Name: "in-line", Kind: "cron", Cron: "0 * * * *", TZ: "UTC", Enabled: true})
-	disabled := put(api.ScheduleRecord{Name: "disabled", EverySeconds: 60})
+	missing := put(domain.Schedule{Name: "missing", EverySeconds: 60, Enabled: true})
+	changed := put(domain.Schedule{Name: "changed", EverySeconds: 120, Enabled: true})
+	inLine := put(domain.Schedule{Name: "in-line", Kind: "cron", Cron: "0 * * * *", TZ: "UTC", Enabled: true})
+	disabled := put(domain.Schedule{Name: "disabled", EverySeconds: 60})
 	orphan := cronpkg.QueueName("acme-dev", "default", "deleted-long-ago")
 	a.queue.schedules = map[string]messaging.Schedule{
 		changed:           {Name: changed, Rule: "@every 60s"},
@@ -272,7 +272,7 @@ func TestReconciliationBringsTheQueueInLineWithTheRecords(t *testing.T) {
 	// The queue lists its schedules but takes no change: that is reported
 	// too, so that the next round tries again.
 	a.queue.refuse = nil
-	put(api.ScheduleRecord{Name: "one-more", EverySeconds: 60, Enabled: true})
+	put(domain.Schedule{Name: "one-more", EverySeconds: 60, Enabled: true})
 	a.s.broker.(*testutil.FakeMessaging).PutScheduleFn = func(context.Context, messaging.Schedule) error {
 		return cserrors.New(cserrors.CSCodeQPublishFailed, "no")
 	}

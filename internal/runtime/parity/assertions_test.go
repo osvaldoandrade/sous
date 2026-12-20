@@ -3,7 +3,7 @@ package parity
 import (
 	"testing"
 
-	"github.com/osvaldoandrade/sous/internal/api"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	"github.com/osvaldoandrade/sous/internal/runtime"
 )
 
@@ -21,7 +21,7 @@ func TestCompareMatchesShape(t *testing.T) {
 	}
 	out := runtime.ExecutionOutput{
 		Status: "success",
-		Result: &api.FunctionResponse{
+		Result: &domain.FunctionResponse{
 			StatusCode: 200,
 			Headers:    map[string]string{"x-cs": "1"},
 			Body:       "hello",
@@ -47,12 +47,12 @@ func TestCompareFlagsDrift(t *testing.T) {
 	}
 	out := runtime.ExecutionOutput{
 		Status: "error",
-		Result: &api.FunctionResponse{
+		Result: &domain.FunctionResponse{
 			StatusCode: 500,
 			Headers:    map[string]string{},
 			Body:       "boom",
 		},
-		Error: &api.InvocationError{Message: "other thing happened"},
+		Error: &domain.InvocationError{Message: "other thing happened"},
 	}
 	miss := Compare(exp, out)
 	if len(miss) < 4 {
@@ -66,7 +66,7 @@ func TestCompareLogSubstrings(t *testing.T) {
 	exp := Expected{LogSubstrings: []string{"started", "done"}}
 	out := runtime.ExecutionOutput{
 		Status: "success",
-		Result: &api.FunctionResponse{StatusCode: 200},
+		Result: &domain.FunctionResponse{StatusCode: 200},
 		Logs:   []string{"info: started", "info: did some work", "info: done"},
 	}
 	if miss := Compare(exp, out); len(miss) != 0 {

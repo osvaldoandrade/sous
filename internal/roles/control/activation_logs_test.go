@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/osvaldoandrade/sous/internal/api"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/plugins/persistence"
 	"github.com/osvaldoandrade/sous/internal/testutil"
@@ -140,13 +140,13 @@ func TestActivationLogsPaginationAndStreaming(t *testing.T) {
 // persisted record was clipped to MaxResultBytes on the write path.
 func TestActivationGetSurfacesResultTruncationHeader(t *testing.T) {
 	store := &testutil.FakePersistence{
-		GetActivationFn: func(context.Context, string, string) (api.ActivationRecord, error) {
-			return api.ActivationRecord{
+		GetActivationFn: func(context.Context, string, string) (domain.Activation, error) {
+			return domain.Activation{
 				ActivationID:    "act-trunc",
 				Tenant:          "t_abc123",
 				Status:          "success",
 				ResultTruncated: true,
-				Result:          &api.FunctionResponse{StatusCode: 200, Body: "clipped"},
+				Result:          &domain.FunctionResponse{StatusCode: 200, Body: "clipped"},
 			}, nil
 		},
 	}
@@ -169,8 +169,8 @@ func TestActivationGetSurfacesResultTruncationHeader(t *testing.T) {
 // layer's CS_ACTIVATION_TTL_EXPIRED as HTTP 410.
 func TestActivationGetMapsExpiryTo410(t *testing.T) {
 	store := &testutil.FakePersistence{
-		GetActivationFn: func(context.Context, string, string) (api.ActivationRecord, error) {
-			return api.ActivationRecord{}, cserrors.New(cserrors.CSActivationTTLExpired, "activation expired")
+		GetActivationFn: func(context.Context, string, string) (domain.Activation, error) {
+			return domain.Activation{}, cserrors.New(cserrors.CSActivationTTLExpired, "activation expired")
 		},
 	}
 	s := newControlServer(store, &testutil.FakeMessaging{})

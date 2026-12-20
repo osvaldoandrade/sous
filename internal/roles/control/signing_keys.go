@@ -19,8 +19,8 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
-	"github.com/osvaldoandrade/sous/internal/api"
 	"github.com/osvaldoandrade/sous/internal/authz"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/httpx"
 	"github.com/osvaldoandrade/sous/internal/plugins/persistence"
@@ -53,13 +53,13 @@ func (s *server) rotateSigningKey(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if err := api.ValidateTenant(tenant); err != nil {
+	if err := domain.ValidateTenant(tenant); err != nil {
 		httpx.WriteHTTP(w, cserrors.New(cserrors.CSValidationName, err.Error()), requestID(r))
 		return
 	}
 
 	pair := signing.Generate()
-	rec := api.TenantSigningKey{
+	rec := domain.SigningKey{
 		KID:         shortKID(),
 		Algorithm:   signing.Algorithm,
 		PublicKey:   pair.Public,
@@ -91,7 +91,7 @@ func (s *server) getActiveSigningKey(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if err := api.ValidateTenant(tenant); err != nil {
+	if err := domain.ValidateTenant(tenant); err != nil {
 		httpx.WriteHTTP(w, cserrors.New(cserrors.CSValidationName, err.Error()), requestID(r))
 		return
 	}
@@ -144,7 +144,7 @@ func shortKID() string {
 //   - No tenant key registered        -> CS_SIGNATURE_KEY_NOT_FOUND (404)
 //   - kid is not the active key       -> CS_SIGNATURE_INVALID (400)
 //   - Signature does not verify       -> CS_SIGNATURE_INVALID (400)
-func verifyPublishSignature(r *http.Request, store persistence.Provider, required bool, shaHex, tenant, namespace, function string, cfg api.VersionConfig) (*api.BundleSignature, error) {
+func verifyPublishSignature(r *http.Request, store persistence.Provider, required bool, shaHex, tenant, namespace, function string, cfg domain.VersionConfig) (*domain.BundleSignature, error) {
 	hdr := strings.TrimSpace(r.Header.Get(SignatureHeader))
 	if hdr == "" {
 		if required {
@@ -183,7 +183,7 @@ func verifyPublishSignature(r *http.Request, store persistence.Provider, require
 		return nil, cserrors.New(cserrors.CSSignatureInvalid,
 			"the signature does not verify for this bundle and configuration with the active key of the tenant")
 	}
-	return &api.BundleSignature{
+	return &domain.BundleSignature{
 		KID:       key.KID,
 		Algorithm: signing.Algorithm,
 		Sig:       sig,

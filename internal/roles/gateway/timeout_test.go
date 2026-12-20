@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/osvaldoandrade/sous/internal/api"
 	"github.com/osvaldoandrade/sous/internal/config"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	"github.com/osvaldoandrade/sous/internal/observability"
 )
 
@@ -18,7 +18,7 @@ import (
 // count against the write timeout, with or without an Idempotency-Key.
 func TestASlowFunctionIsAnsweredPastTheWriteTimeout(t *testing.T) {
 	g := startGateways(t, nil) // the functions have a timeout of 2 s
-	g.running = func(api.InvocationRequest) { time.Sleep(600 * time.Millisecond) }
+	g.running = func(domain.InvocationRequest) { time.Sleep(600 * time.Millisecond) }
 	s := g.servers[0]
 	// The measurements wrap the response writer, as in production.
 	s.metrics = observability.NewMetrics()

@@ -12,8 +12,8 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"github.com/osvaldoandrade/sous/internal/api"
 	"github.com/osvaldoandrade/sous/internal/authz"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/invoke"
 	"github.com/osvaldoandrade/sous/internal/observability"
@@ -24,9 +24,9 @@ import (
 type invokeAPI struct {
 	t         *testing.T
 	http      *httptest.Server
-	invoked   []api.InvocationRequest
-	published []api.InvocationRequest
-	answer    func(api.InvocationRequest) (api.InvocationResult, error)
+	invoked   []domain.InvocationRequest
+	published []domain.InvocationRequest
+	answer    func(domain.InvocationRequest) (domain.InvocationResult, error)
 }
 
 // newInvokeAPI serves the :invoke route; configure changes the server
@@ -35,23 +35,23 @@ func newInvokeAPI(t *testing.T, configure ...func(*http.Server)) *invokeAPI {
 	t.Helper()
 	a := &invokeAPI{t: t}
 	store := newStorage(t)
-	if err := store.CreateFunction(t.Context(), api.FunctionRecord{Tenant: "acme-dev", Namespace: "default", Name: "pay"}); err != nil {
+	if err := store.CreateFunction(t.Context(), domain.Function{Tenant: "acme-dev", Namespace: "default", Name: "pay"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.PublishVersion(t.Context(), persistence.Publication{
 		Tenant: "acme-dev", Namespace: "default", Function: "pay", DraftID: "d", Alias: "prod", Bundle: []byte("code"),
-		Version: api.VersionRecord{Version: 1, SHA256: "5694d08a2e53ffcae0c3103e5ad6f6076abd960eb1f8a56577040bc1028f702b", Config: api.VersionConfig{TimeoutMS: 2000, Authz: api.VersionAuthz{InvokeHTTPRoles: []string{"payer"}}}},
+		Version: domain.Version{Version: 1, SHA256: "5694d08a2e53ffcae0c3103e5ad6f6076abd960eb1f8a56577040bc1028f702b", Config: domain.VersionConfig{TimeoutMS: 2000, Authz: domain.VersionAuthz{InvokeHTTPRoles: []string{"payer"}}}},
 	}); err != nil {
 		t.Fatal(err)
 	}
 	s := &server{
 		store:  store,
 		logger: observability.NewLoggerWithWriter("test", io.Discard),
-		broker: &testutil.FakeMessaging{PublishInvocationFn: func(_ context.Context, req api.InvocationRequest) error {
+		broker: &testutil.FakeMessaging{PublishInvocationFn: func(_ context.Context, req domain.InvocationRequest) error {
 			a.published = append(a.published, req)
 			return nil
 		}},
-		invoker: invoke.Func(func(_ context.Context, req api.InvocationRequest) (api.InvocationResult, error) {
+		invoker: invoke.Func(func(_ context.Context, req domain.InvocationRequest) (domain.InvocationResult, error) {
 			a.invoked = append(a.invoked, req)
 			return a.answer(req)
 		}),
@@ -91,9 +91,9 @@ func (a *invokeAPI) call(body map[string]any) (int, http.Header, map[string]any)
 // A call that waits runs the function now and puts nothing on the queue.
 func TestASynchronousCallRunsWithoutTheQueue(t *testing.T) {
 	a := newInvokeAPI(t)
-	a.answer = func(req api.InvocationRequest) (api.InvocationResult, error) {
-		return api.InvocationResult{ActivationID: req.ActivationID, RequestID: req.RequestID, Status: "success", DurationMS: 3,
-			Result: &api.FunctionResponse{StatusCode: 200, Body: "paid"}}, nil
+	a.answer = func(req domain.InvocationRequest) (domain.InvocationResult, error) {
+		return domain.InvocationResult{ActivationID: req.ActivationID, RequestID: req.RequestID, Status: "success", DurationMS: 3,
+			Result: &domain.FunctionResponse{StatusCode: 200, Body: "paid"}}, nil
 	}
 	for _, mode := range []any{nil, "sync", "SYNC"} {
 		a.invoked, a.published = nil, nil
@@ -109,7 +109,7 @@ func TestASynchronousCallRunsWithoutTheQueue(t *testing.T) {
 			t.Fatalf("mode %v: %d invocations, %d messages on the queue", mode, len(a.invoked), len(a.published))
 		}
 		req := a.invoked[0]
-		if !req.CallerWaits() || req.Tenant != "acme-dev" || req.Namespace != "default" || req.Ref != (api.FunctionRef{Function: "pay", Alias: "prod", Version: 1}) ||
+		if !req.CallerWaits() || req.Tenant != "acme-dev" || req.Namespace != "default" || req.Ref != (domain.Ref{Function: "pay", Alias: "prod", Version: 1}) ||
 			req.Principal.Sub != "ana" || req.ActivationID != answer["activation_id"] || req.Event.(map[string]any)["amount"] != float64(7) || req.DeadlineMS == 0 {
 			t.Fatalf("mode %v: the invocation = %+v", mode, req)
 		}
@@ -144,8 +144,8 @@ func TestARefusedSynchronousCallSaysWhy(t *testing.T) {
 		cserrors.CSInvokerUnavailable: {http.StatusServiceUnavailable, ""},
 		cserrors.CSStorageUnavailable: {http.StatusServiceUnavailable, ""},
 	} {
-		a.answer = func(api.InvocationRequest) (api.InvocationResult, error) {
-			return api.InvocationResult{}, cserrors.New(refusal, "no")
+		a.answer = func(domain.InvocationRequest) (domain.InvocationResult, error) {
+			return domain.InvocationResult{}, cserrors.New(refusal, "no")
 		}
 		status, header, answer := a.call(map[string]any{"ref": map[string]any{"alias": "prod"}})
 		code, _ := answer["error"].(map[string]any)["code"].(string)
@@ -160,10 +160,10 @@ func TestARefusedSynchronousCallSaysWhy(t *testing.T) {
 // count against the write timeout.
 func TestASlowSynchronousCallIsAnsweredPastTheWriteTimeout(t *testing.T) {
 	a := newInvokeAPI(t, func(s *http.Server) { s.WriteTimeout = 200 * time.Millisecond }) // the function's timeout is 2 s
-	a.answer = func(req api.InvocationRequest) (api.InvocationResult, error) {
+	a.answer = func(req domain.InvocationRequest) (domain.InvocationResult, error) {
 		time.Sleep(600 * time.Millisecond)
-		return api.InvocationResult{ActivationID: req.ActivationID, RequestID: req.RequestID, Status: "success",
-			Result: &api.FunctionResponse{StatusCode: 200, Body: "paid"}}, nil
+		return domain.InvocationResult{ActivationID: req.ActivationID, RequestID: req.RequestID, Status: "success",
+			Result: &domain.FunctionResponse{StatusCode: 200, Body: "paid"}}, nil
 	}
 	raw, _ := json.Marshal(map[string]any{"ref": map[string]any{"alias": "prod"}})
 	resp, err := a.http.Client().Post(a.http.URL+"/v1/tenants/acme-dev/namespaces/default/functions/pay:invoke", "application/json", bytes.NewReader(raw))

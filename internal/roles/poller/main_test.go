@@ -14,9 +14,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/osvaldoandrade/sous/internal/api"
 	"github.com/osvaldoandrade/sous/internal/cadence"
 	"github.com/osvaldoandrade/sous/internal/config"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/idempotency"
 	"github.com/osvaldoandrade/sous/internal/invoke"
@@ -118,13 +118,13 @@ func receive[T any](t *testing.T, ch <-chan T, what string) T {
 
 // failureDetails decodes what RespondActivityFailed got as the details of a
 // failed function: the invocation's error as JSON, in base64.
-func failureDetails(t *testing.T, details []byte) api.InvocationError {
+func failureDetails(t *testing.T, details []byte) domain.InvocationError {
 	t.Helper()
 	raw, err := base64.StdEncoding.DecodeString(string(details))
 	if err != nil {
 		t.Fatalf("failure details %q are not base64: %v", details, err)
 	}
-	var out api.InvocationError
+	var out domain.InvocationError
 	if err := json.Unmarshal(raw, &out); err != nil {
 		t.Fatalf("failure details %q are not an invocation error: %v", raw, err)
 	}
@@ -132,7 +132,7 @@ func failureDetails(t *testing.T, details []byte) api.InvocationError {
 }
 
 func TestHelpers(t *testing.T) {
-	b := api.WorkerBinding{Tenant: "t1", Namespace: "n1", Name: "w1"}
+	b := domain.WorkerBinding{Tenant: "t1", Namespace: "n1", Name: "w1"}
 	if got := bindingKey(b); got != "t1:n1:w1" {
 		t.Fatalf("bindingKey=%q", got)
 	}
@@ -158,8 +158,8 @@ func TestHelpers(t *testing.T) {
 func TestRefreshBindingsStartsAndStopsWorkers(t *testing.T) {
 	var stopped bool
 	store := &testutil.FakePersistence{
-		ListAllWorkerBindingsFn: func(context.Context) ([]api.WorkerBinding, error) {
-			binding := api.WorkerBinding{
+		ListAllWorkerBindingsFn: func(context.Context) ([]domain.WorkerBinding, error) {
+			binding := domain.WorkerBinding{
 				Tenant:    "t1",
 				Namespace: "n1",
 				Name:      "w-new",
@@ -167,7 +167,7 @@ func TestRefreshBindingsStartsAndStopsWorkers(t *testing.T) {
 			}
 			binding.Pollers.Activity = 1
 			binding.Limits.MaxInflightTasks = 1
-			return []api.WorkerBinding{
+			return []domain.WorkerBinding{
 				binding,
 			}, nil
 		},
@@ -215,11 +215,11 @@ func TestPollLoopMappingNotFoundAndSuccess(t *testing.T) {
 			},
 		}
 		p := newTestPoller(&testutil.FakePersistence{}, &testutil.FakeMessaging{}, client)
-		b := api.WorkerBinding{
+		b := domain.WorkerBinding{
 			Tenant:      "t1",
 			Namespace:   "n1",
 			Name:        "w1",
-			ActivityMap: map[string]api.WorkerBindingRef{},
+			ActivityMap: map[string]domain.Ref{},
 		}
 		sem := make(chan struct{}, 1)
 		p.pollLoop(ctx, b, sem)
@@ -236,11 +236,11 @@ func TestPollLoopMappingNotFoundAndSuccess(t *testing.T) {
 			ResolveVersionFn: func(context.Context, string, string, string, string, int64) (int64, error) {
 				return 5, nil
 			},
-			GetVersionFn: func(context.Context, string, string, string, int64) (api.VersionRecord, error) {
-				return api.VersionRecord{
-					Config: api.VersionConfig{
+			GetVersionFn: func(context.Context, string, string, string, int64) (domain.Version, error) {
+				return domain.Version{
+					Config: domain.VersionConfig{
 						TimeoutMS: 200,
-						Authz: api.VersionAuthz{
+						Authz: domain.VersionAuthz{
 							InvokeCadenceRoles: []string{"role:cadence"},
 						},
 					},
@@ -268,19 +268,19 @@ func TestPollLoopMappingNotFoundAndSuccess(t *testing.T) {
 		}
 		p := newTestPoller(store, &testutil.FakeMessaging{}, client)
 		// The function runs until the test has looked at the poller.
-		invoked := make(chan api.InvocationRequest, 1)
+		invoked := make(chan domain.InvocationRequest, 1)
 		release := make(chan struct{})
-		p.invoker = invoke.Func(func(_ context.Context, req api.InvocationRequest) (api.InvocationResult, error) {
+		p.invoker = invoke.Func(func(_ context.Context, req domain.InvocationRequest) (domain.InvocationResult, error) {
 			invoked <- req
 			cancel()
 			<-release
-			return api.InvocationResult{Status: "success", Result: &api.FunctionResponse{StatusCode: 200}}, nil
+			return domain.InvocationResult{Status: "success", Result: &domain.FunctionResponse{StatusCode: 200}}, nil
 		})
-		b := api.WorkerBinding{
+		b := domain.WorkerBinding{
 			Tenant:    "t1",
 			Namespace: "n1",
 			Name:      "w1",
-			ActivityMap: map[string]api.WorkerBindingRef{
+			ActivityMap: map[string]domain.Ref{
 				"TypeA": {Function: "fn1", Alias: "prod"},
 			},
 		}
@@ -332,9 +332,9 @@ func TestCompleteActivitiesAndHeartbeats(t *testing.T) {
 		p.activation["act-success"] = taskInfo{Tenant: "t1", Namespace: "n1", TaskToken: "tok_success", TaskHash: "h1", Semaphore: sem}
 		p.activation["act-failed"] = taskInfo{Tenant: "t1", Namespace: "n1", TaskToken: "tok_failed", TaskHash: "h2", Semaphore: sem}
 
-		for _, res := range []api.InvocationResult{
-			{ActivationID: "act-success", Status: "success", Result: &api.FunctionResponse{StatusCode: 200, Body: "ok"}},
-			{ActivationID: "act-failed", Status: "timeout", Error: &api.InvocationError{Message: "timed out"}},
+		for _, res := range []domain.InvocationResult{
+			{ActivationID: "act-success", Status: "success", Result: &domain.FunctionResponse{StatusCode: 200, Body: "ok"}},
+			{ActivationID: "act-failed", Status: "timeout", Error: &domain.InvocationError{Message: "timed out"}},
 			{ActivationID: "act-unknown", Status: "success"},
 		} {
 			if err := p.completeActivity(context.Background(), res); err != nil {
@@ -412,7 +412,7 @@ func TestCompleteActivitiesAndHeartbeats(t *testing.T) {
 
 func TestRefreshBindingsError(t *testing.T) {
 	p := newTestPoller(&testutil.FakePersistence{
-		ListAllWorkerBindingsFn: func(context.Context) ([]api.WorkerBinding, error) {
+		ListAllWorkerBindingsFn: func(context.Context) ([]domain.WorkerBinding, error) {
 			return nil, errors.New("store down")
 		},
 	}, &testutil.FakeMessaging{}, &fakeCadenceClient{})
@@ -440,7 +440,7 @@ func TestServeHTTPReturnsWhenPortInUse(t *testing.T) {
 func TestRefreshLoopStopsOnContextDone(t *testing.T) {
 	var calls int
 	p := newTestPoller(&testutil.FakePersistence{
-		ListAllWorkerBindingsFn: func(context.Context) ([]api.WorkerBinding, error) {
+		ListAllWorkerBindingsFn: func(context.Context) ([]domain.WorkerBinding, error) {
 			calls++
 			return nil, errors.New("boom")
 		},
@@ -471,14 +471,14 @@ func TestPollLoopErrorBranches(t *testing.T) {
 			},
 		}
 		p := newTestPoller(&testutil.FakePersistence{}, &testutil.FakeMessaging{}, client)
-		b := api.WorkerBinding{
+		b := domain.WorkerBinding{
 			Tenant:      "t1",
 			Namespace:   "n1",
 			Name:        "w1",
 			Domain:      "d1",
 			Tasklist:    "tl1",
 			WorkerID:    "wid1",
-			ActivityMap: map[string]api.WorkerBindingRef{"TypeA": {Function: "fn1", Alias: "prod"}},
+			ActivityMap: map[string]domain.Ref{"TypeA": {Function: "fn1", Alias: "prod"}},
 		}
 		sem := make(chan struct{}, 1)
 		p.pollLoop(ctx, b, sem)
@@ -505,14 +505,14 @@ func TestPollLoopErrorBranches(t *testing.T) {
 			},
 		}
 		p := newTestPoller(&testutil.FakePersistence{}, &testutil.FakeMessaging{}, client)
-		b := api.WorkerBinding{
+		b := domain.WorkerBinding{
 			Tenant:      "t1",
 			Namespace:   "n1",
 			Name:        "w1",
 			Domain:      "d1",
 			Tasklist:    "tl1",
 			WorkerID:    "wid1",
-			ActivityMap: map[string]api.WorkerBindingRef{"TypeA": {Function: "fn1", Alias: "prod"}},
+			ActivityMap: map[string]domain.Ref{"TypeA": {Function: "fn1", Alias: "prod"}},
 		}
 		sem := make(chan struct{}, 1)
 		p.pollLoop(ctx, b, sem)
@@ -549,14 +549,14 @@ func TestPollLoopErrorBranches(t *testing.T) {
 			},
 		}
 		p := newTestPoller(store, &testutil.FakeMessaging{}, client)
-		b := api.WorkerBinding{
+		b := domain.WorkerBinding{
 			Tenant:      "t1",
 			Namespace:   "n1",
 			Name:        "w1",
 			Domain:      "d1",
 			Tasklist:    "tl1",
 			WorkerID:    "wid1",
-			ActivityMap: map[string]api.WorkerBindingRef{"TypeA": {Function: "fn1", Alias: "prod"}},
+			ActivityMap: map[string]domain.Ref{"TypeA": {Function: "fn1", Alias: "prod"}},
 		}
 		sem := make(chan struct{}, 1)
 		p.pollLoop(ctx, b, sem)
@@ -591,19 +591,19 @@ func TestPollLoopErrorBranches(t *testing.T) {
 			ResolveVersionFn: func(context.Context, string, string, string, string, int64) (int64, error) {
 				return 7, nil
 			},
-			GetVersionFn: func(context.Context, string, string, string, int64) (api.VersionRecord, error) {
-				return api.VersionRecord{}, errors.New("version missing")
+			GetVersionFn: func(context.Context, string, string, string, int64) (domain.Version, error) {
+				return domain.Version{}, errors.New("version missing")
 			},
 		}
 		p := newTestPoller(store, &testutil.FakeMessaging{}, client)
-		b := api.WorkerBinding{
+		b := domain.WorkerBinding{
 			Tenant:      "t1",
 			Namespace:   "n1",
 			Name:        "w1",
 			Domain:      "d1",
 			Tasklist:    "tl1",
 			WorkerID:    "wid1",
-			ActivityMap: map[string]api.WorkerBindingRef{"TypeA": {Function: "fn1", Alias: "prod"}},
+			ActivityMap: map[string]domain.Ref{"TypeA": {Function: "fn1", Alias: "prod"}},
 		}
 		sem := make(chan struct{}, 1)
 		p.pollLoop(ctx, b, sem)
@@ -638,10 +638,10 @@ func TestPollLoopErrorBranches(t *testing.T) {
 			ResolveVersionFn: func(context.Context, string, string, string, string, int64) (int64, error) {
 				return 7, nil
 			},
-			GetVersionFn: func(context.Context, string, string, string, int64) (api.VersionRecord, error) {
-				return api.VersionRecord{
-					Config: api.VersionConfig{
-						Authz: api.VersionAuthz{
+			GetVersionFn: func(context.Context, string, string, string, int64) (domain.Version, error) {
+				return domain.Version{
+					Config: domain.VersionConfig{
+						Authz: domain.VersionAuthz{
 							InvokeCadenceRoles: []string{"role:not-cadence"},
 						},
 					},
@@ -649,14 +649,14 @@ func TestPollLoopErrorBranches(t *testing.T) {
 			},
 		}
 		p := newTestPoller(store, &testutil.FakeMessaging{}, client)
-		b := api.WorkerBinding{
+		b := domain.WorkerBinding{
 			Tenant:      "t1",
 			Namespace:   "n1",
 			Name:        "w1",
 			Domain:      "d1",
 			Tasklist:    "tl1",
 			WorkerID:    "wid1",
-			ActivityMap: map[string]api.WorkerBindingRef{"TypeA": {Function: "fn1", Alias: "prod"}},
+			ActivityMap: map[string]domain.Ref{"TypeA": {Function: "fn1", Alias: "prod"}},
 		}
 		sem := make(chan struct{}, 1)
 		p.pollLoop(ctx, b, sem)
@@ -701,11 +701,11 @@ func TestPollLoopErrorBranches(t *testing.T) {
 			ResolveVersionFn: func(context.Context, string, string, string, string, int64) (int64, error) {
 				return 9, nil
 			},
-			GetVersionFn: func(context.Context, string, string, string, int64) (api.VersionRecord, error) {
-				return api.VersionRecord{
-					Config: api.VersionConfig{
+			GetVersionFn: func(context.Context, string, string, string, int64) (domain.Version, error) {
+				return domain.Version{
+					Config: domain.VersionConfig{
 						TimeoutMS: 200,
-						Authz: api.VersionAuthz{
+						Authz: domain.VersionAuthz{
 							InvokeCadenceRoles: []string{"role:cadence"},
 						},
 					},
@@ -713,17 +713,17 @@ func TestPollLoopErrorBranches(t *testing.T) {
 			},
 		}
 		p := newTestPoller(store, &testutil.FakeMessaging{}, client)
-		p.invoker = invoke.Func(func(context.Context, api.InvocationRequest) (api.InvocationResult, error) {
-			return api.InvocationResult{}, cserrors.New(cserrors.CSInvokerUnavailable, "no invoker answers")
+		p.invoker = invoke.Func(func(context.Context, domain.InvocationRequest) (domain.InvocationResult, error) {
+			return domain.InvocationResult{}, cserrors.New(cserrors.CSInvokerUnavailable, "no invoker answers")
 		})
-		b := api.WorkerBinding{
+		b := domain.WorkerBinding{
 			Tenant:      "t1",
 			Namespace:   "n1",
 			Name:        "w1",
 			Domain:      "d1",
 			Tasklist:    "tl1",
 			WorkerID:    "wid1",
-			ActivityMap: map[string]api.WorkerBindingRef{"TypeA": {Function: "fn1", Alias: "prod"}},
+			ActivityMap: map[string]domain.Ref{"TypeA": {Function: "fn1", Alias: "prod"}},
 		}
 		sem := make(chan struct{}, 1)
 		p.pollLoop(ctx, b, sem)
@@ -749,10 +749,10 @@ func TestConsumeHandlersWrapCadenceErrors(t *testing.T) {
 		sem <- struct{}{}
 		p.activation["act1"] = taskInfo{TaskToken: "token1", Semaphore: sem}
 
-		handlerErr := p.completeActivity(context.Background(), api.InvocationResult{
+		handlerErr := p.completeActivity(context.Background(), domain.InvocationResult{
 			ActivationID: "act1",
 			Status:       "success",
-			Result:       &api.FunctionResponse{StatusCode: 200, Body: "ok"},
+			Result:       &domain.FunctionResponse{StatusCode: 200, Body: "ok"},
 		})
 		if handlerErr == nil {
 			t.Fatal("expected wrapped completion error")
@@ -893,18 +893,18 @@ func TestCadenceWorkerPollAndReturnFlow(t *testing.T) {
 
 	var completedToken string
 	var completedPayload []byte
-	invoked := make(chan api.InvocationRequest, 1)
+	invoked := make(chan domain.InvocationRequest, 1)
 	var taskReturned atomic.Bool
 
 	store := &testutil.FakePersistence{
 		ResolveVersionFn: func(context.Context, string, string, string, string, int64) (int64, error) {
 			return 3, nil
 		},
-		GetVersionFn: func(context.Context, string, string, string, int64) (api.VersionRecord, error) {
-			return api.VersionRecord{
-				Config: api.VersionConfig{
+		GetVersionFn: func(context.Context, string, string, string, int64) (domain.Version, error) {
+			return domain.Version{
+				Config: domain.VersionConfig{
 					TimeoutMS: 200,
-					Authz: api.VersionAuthz{
+					Authz: domain.VersionAuthz{
 						InvokeCadenceRoles: []string{"role:cadence"},
 					},
 				},
@@ -914,7 +914,7 @@ func TestCadenceWorkerPollAndReturnFlow(t *testing.T) {
 	// Nothing goes through the queue: the poller hands the invocation to the
 	// invoker and reports what comes back.
 	broker := &testutil.FakeMessaging{
-		PublishInvocationFn: func(_ context.Context, req api.InvocationRequest) error {
+		PublishInvocationFn: func(_ context.Context, req domain.InvocationRequest) error {
 			t.Errorf("invocation %s of an activity was queued", req.RequestID)
 			return nil
 		},
@@ -949,24 +949,24 @@ func TestCadenceWorkerPollAndReturnFlow(t *testing.T) {
 	}
 
 	p := newTestPoller(store, broker, client)
-	p.invoker = invoke.Func(func(_ context.Context, req api.InvocationRequest) (api.InvocationResult, error) {
+	p.invoker = invoke.Func(func(_ context.Context, req domain.InvocationRequest) (domain.InvocationResult, error) {
 		invoked <- req
 		// The poller reports the result under the activation it asked for,
 		// whatever the invoker calls it.
-		return api.InvocationResult{
+		return domain.InvocationResult{
 			RequestID: req.RequestID,
 			Status:    "success",
-			Result:    &api.FunctionResponse{StatusCode: 200, Body: "ok"},
+			Result:    &domain.FunctionResponse{StatusCode: 200, Body: "ok"},
 		}, nil
 	})
-	binding := api.WorkerBinding{
+	binding := domain.WorkerBinding{
 		Tenant:    "t1",
 		Namespace: "n1",
 		Name:      "worker1",
 		Domain:    "payments",
 		Tasklist:  "tl1",
 		WorkerID:  "wid1",
-		ActivityMap: map[string]api.WorkerBindingRef{
+		ActivityMap: map[string]domain.Ref{
 			"SousInvokeActivity": {Function: "fn1", Alias: "prod"},
 		},
 	}
@@ -988,7 +988,7 @@ func TestCadenceWorkerPollAndReturnFlow(t *testing.T) {
 	if err != nil {
 		t.Fatalf("completed payload should be base64: %v", err)
 	}
-	var response api.FunctionResponse
+	var response domain.FunctionResponse
 	if err := json.Unmarshal(raw, &response); err != nil || response.StatusCode != 200 || response.Body != "ok" {
 		t.Fatalf("cadence got the result %s (%v), want the function's response", raw, err)
 	}
@@ -1008,11 +1008,11 @@ func TestPollLoopBuildsAnInvocationWhoseCallerWaits(t *testing.T) {
 		ResolveVersionFn: func(context.Context, string, string, string, string, int64) (int64, error) {
 			return 4, nil
 		},
-		GetVersionFn: func(context.Context, string, string, string, int64) (api.VersionRecord, error) {
-			return api.VersionRecord{
-				Config: api.VersionConfig{
+		GetVersionFn: func(context.Context, string, string, string, int64) (domain.Version, error) {
+			return domain.Version{
+				Config: domain.VersionConfig{
 					TimeoutMS: 30_000,
-					Authz:     api.VersionAuthz{InvokeCadenceRoles: []string{"role:cadence"}},
+					Authz:     domain.VersionAuthz{InvokeCadenceRoles: []string{"role:cadence"}},
 				},
 			}, nil
 		},
@@ -1038,17 +1038,17 @@ func TestPollLoopBuildsAnInvocationWhoseCallerWaits(t *testing.T) {
 		},
 	}
 	p := newTestPoller(store, &testutil.FakeMessaging{}, client)
-	invoked := make(chan api.InvocationRequest, 1)
-	p.invoker = invoke.Func(func(_ context.Context, req api.InvocationRequest) (api.InvocationResult, error) {
+	invoked := make(chan domain.InvocationRequest, 1)
+	p.invoker = invoke.Func(func(_ context.Context, req domain.InvocationRequest) (domain.InvocationResult, error) {
 		invoked <- req
 		cancel()
-		return api.InvocationResult{Status: "success"}, nil
+		return domain.InvocationResult{Status: "success"}, nil
 	})
-	binding := api.WorkerBinding{
+	binding := domain.WorkerBinding{
 		Tenant:      "t1",
 		Namespace:   "n1",
 		Name:        "worker1",
-		ActivityMap: map[string]api.WorkerBindingRef{"Charge": {Function: "fn1", Alias: "prod"}},
+		ActivityMap: map[string]domain.Ref{"Charge": {Function: "fn1", Alias: "prod"}},
 	}
 	before := time.Now()
 	p.pollLoop(ctx, binding, make(chan struct{}, 1))
@@ -1068,10 +1068,10 @@ func TestPollLoopBuildsAnInvocationWhoseCallerWaits(t *testing.T) {
 	if req.ActivationID == "" || req.RequestID == "" || req.Tenant != "t1" || req.Namespace != "n1" {
 		t.Fatalf("invocation = %+v", req)
 	}
-	if req.Ref != (api.FunctionRef{Function: "fn1", Alias: "prod", Version: 4}) {
+	if req.Ref != (domain.Ref{Function: "fn1", Alias: "prod", Version: 4}) {
 		t.Fatalf("ref = %+v", req.Ref)
 	}
-	if !api.IntersectsRoles([]string{"role:cadence"}, req.Principal) {
+	if !domain.IntersectsRoles([]string{"role:cadence"}, req.Principal) {
 		t.Fatalf("principal = %+v, want one with the cadence role", req.Principal)
 	}
 	// The function's own timeout bounds the wait.
@@ -1096,14 +1096,14 @@ func TestPollLoopRetriesAfterPollErrorWithBackoff(t *testing.T) {
 		},
 	}
 	p := newTestPoller(&testutil.FakePersistence{}, &testutil.FakeMessaging{}, client)
-	binding := api.WorkerBinding{
+	binding := domain.WorkerBinding{
 		Tenant:      "t1",
 		Namespace:   "n1",
 		Name:        "worker1",
 		Domain:      "d1",
 		Tasklist:    "tl1",
 		WorkerID:    "wid1",
-		ActivityMap: map[string]api.WorkerBindingRef{"A": {Function: "fn1", Alias: "prod"}},
+		ActivityMap: map[string]domain.Ref{"A": {Function: "fn1", Alias: "prod"}},
 	}
 	sem := make(chan struct{}, 1)
 
@@ -1136,13 +1136,13 @@ func TestAwaitResultFailsAnActivityThatCouldNotRun(t *testing.T) {
 		},
 	}
 	p := newTestPoller(&testutil.FakePersistence{}, &testutil.FakeMessaging{}, client)
-	var asked []api.InvocationRequest
-	p.invoker = invoke.Func(func(ctx context.Context, req api.InvocationRequest) (api.InvocationResult, error) {
+	var asked []domain.InvocationRequest
+	p.invoker = invoke.Func(func(ctx context.Context, req domain.InvocationRequest) (domain.InvocationResult, error) {
 		if err := ctx.Err(); err != nil {
 			t.Errorf("the invocation was cancelled with the binding: %v", err)
 		}
 		asked = append(asked, req)
-		return api.InvocationResult{}, cserrors.New(cserrors.CSConcurrencyLimit, "the invoker is at its limit")
+		return domain.InvocationResult{}, cserrors.New(cserrors.CSConcurrencyLimit, "the invoker is at its limit")
 	})
 	sem := make(chan struct{}, 1)
 	sem <- struct{}{}
@@ -1152,7 +1152,7 @@ func TestAwaitResultFailsAnActivityThatCouldNotRun(t *testing.T) {
 	}
 	bindingCtx, remove := context.WithCancel(context.Background())
 	remove()
-	inv := api.InvocationRequest{ActivationID: "act1", RequestID: "req1", Trigger: api.Trigger{Type: "cadence"}, DeadlineMS: time.Now().UnixMilli()}
+	inv := domain.InvocationRequest{ActivationID: "act1", RequestID: "req1", Trigger: domain.Trigger{Type: "cadence"}, DeadlineMS: time.Now().UnixMilli()}
 	p.awaitResult(bindingCtx, inv)
 
 	if len(asked) != 1 || asked[0].ActivationID != "act1" || asked[0].RequestID != "req1" || !asked[0].CallerWaits() {
@@ -1176,12 +1176,12 @@ func TestAwaitResultFailsAnActivityThatCouldNotRun(t *testing.T) {
 // did: a success completes the activity, any other status fails it.
 func TestAwaitResultReportsTheInvokersResult(t *testing.T) {
 	for name, tc := range map[string]struct {
-		result     api.InvocationResult
+		result     domain.InvocationResult
 		wantReason string // "" for a completed activity
 	}{
-		"success": {api.InvocationResult{Status: "success", Result: &api.FunctionResponse{StatusCode: 201, Body: "done"}}, ""},
-		"error":   {api.InvocationResult{Status: "error", Error: &api.InvocationError{Type: "TypeError", Message: "x is not a function"}}, "error"},
-		"timeout": {api.InvocationResult{Status: "timeout", Error: &api.InvocationError{Type: "Timeout", Message: "too slow"}}, "timeout"},
+		"success": {domain.InvocationResult{Status: "success", Result: &domain.FunctionResponse{StatusCode: 201, Body: "done"}}, ""},
+		"error":   {domain.InvocationResult{Status: "error", Error: &domain.InvocationError{Type: "TypeError", Message: "x is not a function"}}, "error"},
+		"timeout": {domain.InvocationResult{Status: "timeout", Error: &domain.InvocationError{Type: "Timeout", Message: "too slow"}}, "timeout"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var completed, failed []byte
@@ -1203,20 +1203,20 @@ func TestAwaitResultReportsTheInvokersResult(t *testing.T) {
 				},
 			}
 			p := newTestPoller(&testutil.FakePersistence{}, &testutil.FakeMessaging{}, client)
-			p.invoker = invoke.Func(func(context.Context, api.InvocationRequest) (api.InvocationResult, error) {
+			p.invoker = invoke.Func(func(context.Context, domain.InvocationRequest) (domain.InvocationResult, error) {
 				return tc.result, nil
 			})
 			sem := make(chan struct{}, 1)
 			sem <- struct{}{}
 			p.activation["act1"] = taskInfo{TaskToken: "token1", TaskHash: "h1", Semaphore: sem}
-			p.awaitResult(context.Background(), api.InvocationRequest{ActivationID: "act1", RequestID: "req1"})
+			p.awaitResult(context.Background(), domain.InvocationRequest{ActivationID: "act1", RequestID: "req1"})
 
 			if len(sem) != 0 || len(p.activation) != 0 {
 				t.Fatalf("slots held = %d, activities remembered = %d, want none", len(sem), len(p.activation))
 			}
 			if tc.wantReason == "" {
 				raw, err := base64.StdEncoding.DecodeString(string(completed))
-				var response api.FunctionResponse
+				var response domain.FunctionResponse
 				if err != nil || json.Unmarshal(raw, &response) != nil || response.StatusCode != 201 || response.Body != "done" || failed != nil {
 					t.Fatalf("completed with %q (%v), failed with %q", completed, err, failed)
 				}

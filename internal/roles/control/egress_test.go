@@ -11,8 +11,8 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"github.com/osvaldoandrade/sous/internal/api"
 	"github.com/osvaldoandrade/sous/internal/authz"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/httpx"
 	"github.com/osvaldoandrade/sous/internal/observability"
@@ -96,7 +96,7 @@ func TestTheEgressPolicyOfATenantWithoutOneSaysWhatApplies(t *testing.T) {
 		t.Fatalf("expected 200, got %d body=%s", status, body)
 	}
 	var got struct {
-		api.EgressPolicy
+		domain.EgressPolicy
 		Configured *bool `json:"configured"`
 	}
 	if err := json.Unmarshal(body, &got); err != nil {
@@ -117,7 +117,7 @@ func TestTheEgressPolicyOfATenantWithoutOneSaysWhatApplies(t *testing.T) {
 func TestEgressPolicyPutThenGetRoundTrips(t *testing.T) {
 	ts, _ := egressTestServer(t)
 
-	policy := api.EgressPolicy{
+	policy := domain.EgressPolicy{
 		AllowedHosts: []string{"*.example.com", "api.partner.net"},
 		AllowedCIDRs: []string{"203.0.113.0/24"},
 		DeniedHosts:  []string{"abuse.example.com"},
@@ -127,7 +127,7 @@ func TestEgressPolicyPutThenGetRoundTrips(t *testing.T) {
 	if status != http.StatusOK {
 		t.Fatalf("PUT status=%d body=%s", status, body)
 	}
-	var stored api.EgressPolicy
+	var stored domain.EgressPolicy
 	if err := json.Unmarshal(body, &stored); err != nil {
 		t.Fatalf("decode put: %v body=%s", err, body)
 	}
@@ -142,7 +142,7 @@ func TestEgressPolicyPutThenGetRoundTrips(t *testing.T) {
 	if status != http.StatusOK {
 		t.Fatalf("GET status=%d body=%s", status, body)
 	}
-	var got api.EgressPolicy
+	var got domain.EgressPolicy
 	if err := json.Unmarshal(body, &got); err != nil {
 		t.Fatalf("decode get: %v body=%s", err, body)
 	}
@@ -159,12 +159,12 @@ func TestEgressPolicyPutRejectsInvalidPolicy(t *testing.T) {
 
 	cases := []struct {
 		name   string
-		policy api.EgressPolicy
+		policy domain.EgressPolicy
 	}{
-		{"bad CIDR", api.EgressPolicy{AllowedCIDRs: []string{"not-a-cidr"}}},
-		{"empty host", api.EgressPolicy{AllowedHosts: []string{""}}},
-		{"overlap", api.EgressPolicy{AllowedHosts: []string{"x.test"}, DeniedHosts: []string{"x.test"}}},
-		{"wildcard mid-label", api.EgressPolicy{AllowedHosts: []string{"foo.*.test"}}},
+		{"bad CIDR", domain.EgressPolicy{AllowedCIDRs: []string{"not-a-cidr"}}},
+		{"empty host", domain.EgressPolicy{AllowedHosts: []string{""}}},
+		{"overlap", domain.EgressPolicy{AllowedHosts: []string{"x.test"}, DeniedHosts: []string{"x.test"}}},
+		{"wildcard mid-label", domain.EgressPolicy{AllowedHosts: []string{"foo.*.test"}}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -217,7 +217,7 @@ func TestEgressPolicyPutClearsClientUpdatedAt(t *testing.T) {
 	ts, _ := egressTestServer(t)
 
 	// Caller tries to lie about UpdatedAtMS; server must overwrite.
-	policy := api.EgressPolicy{
+	policy := domain.EgressPolicy{
 		AllowedHosts: []string{"good.example.com"},
 		DefaultDeny:  true,
 		UpdatedAtMS:  1,
@@ -226,7 +226,7 @@ func TestEgressPolicyPutClearsClientUpdatedAt(t *testing.T) {
 	if status != http.StatusOK {
 		t.Fatalf("PUT status=%d body=%s", status, body)
 	}
-	var got api.EgressPolicy
+	var got domain.EgressPolicy
 	if err := json.Unmarshal(body, &got); err != nil {
 		t.Fatalf("decode: %v", err)
 	}

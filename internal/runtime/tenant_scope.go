@@ -3,7 +3,7 @@ package runtime
 import (
 	"context"
 
-	"github.com/osvaldoandrade/sous/internal/api"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 )
 
@@ -48,5 +48,5 @@ func (k TenantKV) Del(ctx context.Context, key string) error {
 // It is checked at publish time, before the manifest's topic list, so a
 // wildcard such as "*" can never open the namespace.
 func IsReservedTopic(topic string) bool {
-	return api.IsReservedTopic(topic)
+	return domain.IsReservedTopic(topic)
 }

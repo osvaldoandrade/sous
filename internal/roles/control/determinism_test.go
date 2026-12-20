@@ -27,7 +27,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/osvaldoandrade/sous/internal/api"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/plugins/persistence"
 	"github.com/osvaldoandrade/sous/internal/testutil"
@@ -38,24 +38,24 @@ import (
 // publish_imports_test.go so we don't need a separate validate path.
 func cadenceManifest(t *testing.T, kind string) []byte {
 	t.Helper()
-	m := api.FunctionManifest{
+	m := domain.Manifest{
 		Schema:  "cs.function.script.v1",
 		Runtime: "cs-js",
 		Entry:   "function.js",
 		Handler: "default",
-		Limits: api.ManifestLimits{
+		Limits: domain.ManifestLimits{
 			TimeoutMS:      1000,
 			MemoryMB:       64,
 			MaxConcurrency: 1,
 		},
-		Capabilities: api.ManifestCapabilities{
-			KV:    api.ManifestKVCaps{Prefixes: []string{"ctr:"}, Ops: []string{"get", "set", "del"}},
-			CodeQ: api.ManifestCodeQCaps{PublishTopics: []string{"jobs.*"}},
-			HTTP:  api.ManifestHTTPCaps{AllowHosts: []string{"example.com"}, TimeoutMS: 1000},
+		Capabilities: domain.ManifestCapabilities{
+			KV:    domain.ManifestKVCaps{Prefixes: []string{"ctr:"}, Ops: []string{"get", "set", "del"}},
+			CodeQ: domain.ManifestCodeQCaps{PublishTopics: []string{"jobs.*"}},
+			HTTP:  domain.ManifestHTTPCaps{AllowHosts: []string{"example.com"}, TimeoutMS: 1000},
 		},
 	}
 	if kind != "" {
-		m.Cadence = &api.CadenceConfig{Kind: kind}
+		m.Cadence = &domain.CadenceConfig{Kind: kind}
 	}
 	raw, err := json.Marshal(m)
 	if err != nil {
@@ -73,11 +73,11 @@ func cadenceManifest(t *testing.T, kind string) []byte {
 func TestPublishWorkflowRejectsBannedAPI(t *testing.T) {
 	files := map[string][]byte{
 		"function.js":   []byte(`export default async () => ({ statusCode: 200, body: String(Date.now()) });`),
-		"manifest.json": cadenceManifest(t, api.CadenceKindWorkflow),
+		"manifest.json": cadenceManifest(t, domain.CadenceKindWorkflow),
 	}
 	draft, _ := freezeDraftBundle(t, files)
 	store := &testutil.FakePersistence{
-		GetDraftFn: func(context.Context, string, string, string, string) (api.DraftRecord, error) {
+		GetDraftFn: func(context.Context, string, string, string, string) (domain.Draft, error) {
 			return draft, nil
 		},
 		// PublishVersion must NEVER be called when the linter trips; if it
@@ -138,12 +138,12 @@ func TestPublishWorkflowRejectsBannedAPI(t *testing.T) {
 func TestPublishWorkflowAcceptsCleanCode(t *testing.T) {
 	files := map[string][]byte{
 		"function.js":   []byte(`export default async (ctx) => ({ statusCode: 200, body: ctx.requestID });`),
-		"manifest.json": cadenceManifest(t, api.CadenceKindWorkflow),
+		"manifest.json": cadenceManifest(t, domain.CadenceKindWorkflow),
 	}
 	draft, _ := freezeDraftBundle(t, files)
 	publishCalled := false
 	store := &testutil.FakePersistence{
-		GetDraftFn: func(context.Context, string, string, string, string) (api.DraftRecord, error) {
+		GetDraftFn: func(context.Context, string, string, string, string) (domain.Draft, error) {
 			return draft, nil
 		},
 		PublishVersionFn: func(_ context.Context, _ persistence.Publication) error {
@@ -176,12 +176,12 @@ func TestPublishActivityAllowsBannedAPI(t *testing.T) {
 		// Same Date.now call site that trips the workflow test above —
 		// only the manifest.cadence.kind value differs.
 		"function.js":   []byte(`export default async () => ({ statusCode: 200, body: String(Date.now()) });`),
-		"manifest.json": cadenceManifest(t, api.CadenceKindActivity),
+		"manifest.json": cadenceManifest(t, domain.CadenceKindActivity),
 	}
 	draft, _ := freezeDraftBundle(t, files)
 	publishCalled := false
 	store := &testutil.FakePersistence{
-		GetDraftFn: func(context.Context, string, string, string, string) (api.DraftRecord, error) {
+		GetDraftFn: func(context.Context, string, string, string, string) (domain.Draft, error) {
 			return draft, nil
 		},
 		PublishVersionFn: func(_ context.Context, _ persistence.Publication) error {
@@ -215,7 +215,7 @@ func TestPublishWorkflowDefaultsToActivity(t *testing.T) {
 	}
 	draft, _ := freezeDraftBundle(t, files)
 	store := &testutil.FakePersistence{
-		GetDraftFn: func(context.Context, string, string, string, string) (api.DraftRecord, error) {
+		GetDraftFn: func(context.Context, string, string, string, string) (domain.Draft, error) {
 			return draft, nil
 		},
 		PublishVersionFn: func(_ context.Context, _ persistence.Publication) error {

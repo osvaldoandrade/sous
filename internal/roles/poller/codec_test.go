@@ -10,8 +10,8 @@ import (
 
 	"github.com/vmihailenco/msgpack/v5"
 
-	"github.com/osvaldoandrade/sous/internal/api"
 	"github.com/osvaldoandrade/sous/internal/cadence"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	"github.com/osvaldoandrade/sous/internal/invoke"
 	"github.com/osvaldoandrade/sous/internal/testutil"
 )
@@ -22,13 +22,13 @@ import (
 // fake cadence client received on RespondActivityTaskCompleted along with
 // the InvocationRequest handed to the invoker — both are what every codec
 // assertion in this file actually checks.
-func runActivityWithCodec(t *testing.T, binding api.WorkerBinding, fnResp *api.FunctionResponse, inputBase64 string) (completedPayload []byte, invoked api.InvocationRequest) {
+func runActivityWithCodec(t *testing.T, binding domain.WorkerBinding, fnResp *domain.FunctionResponse, inputBase64 string) (completedPayload []byte, invoked domain.InvocationRequest) {
 	t.Helper()
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	invokedCh := make(chan api.InvocationRequest, 1)
+	invokedCh := make(chan domain.InvocationRequest, 1)
 	completedCh := make(chan []byte, 1)
 	var taskReturned atomic.Bool
 
@@ -36,11 +36,11 @@ func runActivityWithCodec(t *testing.T, binding api.WorkerBinding, fnResp *api.F
 		ResolveVersionFn: func(context.Context, string, string, string, string, int64) (int64, error) {
 			return 1, nil
 		},
-		GetVersionFn: func(context.Context, string, string, string, int64) (api.VersionRecord, error) {
-			return api.VersionRecord{
-				Config: api.VersionConfig{
+		GetVersionFn: func(context.Context, string, string, string, int64) (domain.Version, error) {
+			return domain.Version{
+				Config: domain.VersionConfig{
 					TimeoutMS: 500,
-					Authz:     api.VersionAuthz{InvokeCadenceRoles: []string{"role:cadence"}},
+					Authz:     domain.VersionAuthz{InvokeCadenceRoles: []string{"role:cadence"}},
 				},
 			}, nil
 		},
@@ -68,12 +68,12 @@ func runActivityWithCodec(t *testing.T, binding api.WorkerBinding, fnResp *api.F
 	}
 
 	p := newTestPoller(store, &testutil.FakeMessaging{}, client)
-	p.invoker = invoke.Func(func(_ context.Context, req api.InvocationRequest) (api.InvocationResult, error) {
+	p.invoker = invoke.Func(func(_ context.Context, req domain.InvocationRequest) (domain.InvocationResult, error) {
 		select {
 		case invokedCh <- req:
 		default:
 		}
-		return api.InvocationResult{
+		return domain.InvocationResult{
 			ActivationID: req.ActivationID,
 			RequestID:    req.RequestID,
 			Status:       "success",
@@ -103,15 +103,15 @@ func runActivityWithCodec(t *testing.T, binding api.WorkerBinding, fnResp *api.F
 	return completedPayload, invoked
 }
 
-func bindingForCodec(name, inputCodec, outputCodec string) api.WorkerBinding {
-	return api.WorkerBinding{
+func bindingForCodec(name, inputCodec, outputCodec string) domain.WorkerBinding {
+	return domain.WorkerBinding{
 		Tenant:    "t1",
 		Namespace: "n1",
 		Name:      name,
 		Domain:    "d-codec",
 		Tasklist:  "tl-codec",
 		WorkerID:  "w-codec",
-		ActivityMap: map[string]api.WorkerBindingRef{
+		ActivityMap: map[string]domain.Ref{
 			"ActivityA": {Function: "fn1", Alias: "prod"},
 		},
 		InputCodec:  inputCodec,
@@ -120,7 +120,7 @@ func bindingForCodec(name, inputCodec, outputCodec string) api.WorkerBinding {
 }
 
 func TestCadencePollerJSONCodec(t *testing.T) {
-	resp := &api.FunctionResponse{StatusCode: 200, Body: "ok-json"}
+	resp := &domain.FunctionResponse{StatusCode: 200, Body: "ok-json"}
 	payload, _ := runActivityWithCodec(t, bindingForCodec("w-json", "", ""), resp, "aA==")
 
 	raw, err := base64.StdEncoding.DecodeString(string(payload))
@@ -130,7 +130,7 @@ func TestCadencePollerJSONCodec(t *testing.T) {
 	if !json.Valid(raw) {
 		t.Fatalf("expected JSON payload, got %q", raw)
 	}
-	var out api.FunctionResponse
+	var out domain.FunctionResponse
 	if err := json.Unmarshal(raw, &out); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
@@ -140,7 +140,7 @@ func TestCadencePollerJSONCodec(t *testing.T) {
 }
 
 func TestCadencePollerMsgpackCodec(t *testing.T) {
-	resp := &api.FunctionResponse{StatusCode: 201, Body: "ok-msgpack"}
+	resp := &domain.FunctionResponse{StatusCode: 201, Body: "ok-msgpack"}
 	payload, invoked := runActivityWithCodec(t, bindingForCodec("w-msgpack", "msgpack", "msgpack"), resp, "aA==")
 
 	raw, err := base64.StdEncoding.DecodeString(string(payload))
@@ -152,7 +152,7 @@ func TestCadencePollerMsgpackCodec(t *testing.T) {
 	if json.Valid(raw) {
 		t.Fatalf("expected msgpack payload, got valid JSON: %q", raw)
 	}
-	var out api.FunctionResponse
+	var out domain.FunctionResponse
 	if err := msgpack.Unmarshal(raw, &out); err != nil {
 		t.Fatalf("msgpack decode: %v", err)
 	}
@@ -177,7 +177,7 @@ func TestCadencePollerRawCodec(t *testing.T) {
 	// it survives transit through FunctionResponse (a UTF-8 string field)
 	// even when the underlying payload is opaque binary.
 	rawBytes := []byte{0x00, 0x01, 0xfe, 0xff, 'h', 'i'}
-	resp := &api.FunctionResponse{
+	resp := &domain.FunctionResponse{
 		StatusCode:      200,
 		Body:            base64.StdEncoding.EncodeToString(rawBytes),
 		IsBase64Encoded: true,
@@ -198,12 +198,12 @@ func TestCadencePollerRawCodec(t *testing.T) {
 func TestEncodeActivityPayloadFallbackOnUnknownCodec(t *testing.T) {
 	// Unknown codec names must fall back to JSON rather than panicking
 	// or returning an error — this is the safety net behind LookupCodec.
-	resp := &api.FunctionResponse{StatusCode: 200, Body: "fallback"}
+	resp := &domain.FunctionResponse{StatusCode: 200, Body: "fallback"}
 	payload, err := encodeActivityPayload("not-a-codec", resp)
 	if err != nil {
 		t.Fatalf("encode: %v", err)
 	}
-	var out api.FunctionResponse
+	var out domain.FunctionResponse
 	if err := json.Unmarshal(payload, &out); err != nil {
 		t.Fatalf("expected JSON fallback, got %q: %v", payload, err)
 	}

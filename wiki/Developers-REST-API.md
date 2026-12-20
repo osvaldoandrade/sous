@@ -148,7 +148,7 @@ them to the cluster network. See cited source `internal/roles/control/main.go`.
 A `FunctionRecord` is the durable identity of a function (tenant, namespace,
 name, runtime, entry, handler, creation/deletion timestamps). The handler
 helpers live in `internal/roles/control/lifecycle.go`; the wire types are defined in
-`internal/api/types.go`.
+`internal/domain/types.go`.
 
 #### 1.2.1 Create function
 
@@ -1070,7 +1070,7 @@ A subscription that does not exist returns `404 CS_NOT_FOUND`.
 
 The per-tenant egress allowlist constrains runtime HTTP fetches. The shape
 mirrors `internal/runtime/egress.Policy`; the wire definition lives in
-`internal/api/egress.go`. See [Security](Operators-Security) for semantics.
+`internal/domain/egress.go`. See [Security](Operators-Security) for semantics.
 
 #### 1.12.1 Get egress policy
 

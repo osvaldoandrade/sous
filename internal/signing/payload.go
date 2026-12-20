@@ -9,7 +9,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/osvaldoandrade/sous/internal/api"
+	"github.com/osvaldoandrade/sous/internal/domain"
 )
 
 // payloadMagic opens every signed payload. A new layout gets a new magic, so
@@ -50,7 +50,7 @@ func Payload(kid string, bundleSHA []byte, tenant, namespace, function string, c
 // VersionPayload returns the Payload of a version of tenant/namespace/function
 // whose bundle has the hex sha256 bundleSHAHex and whose configuration is cfg,
 // signed with the key kid.
-func VersionPayload(kid, bundleSHAHex, tenant, namespace, function string, cfg api.VersionConfig) ([]byte, error) {
+func VersionPayload(kid, bundleSHAHex, tenant, namespace, function string, cfg domain.VersionConfig) ([]byte, error) {
 	sha, err := hex.DecodeString(bundleSHAHex)
 	if err != nil || len(sha) != sha256.Size {
 		return nil, fmt.Errorf("%w: %q", ErrInvalidBundleSHA, bundleSHAHex)

@@ -24,6 +24,7 @@ import (
 	"github.com/osvaldoandrade/sous/internal/api"
 	"github.com/osvaldoandrade/sous/internal/bundle"
 	"github.com/osvaldoandrade/sous/internal/cli/templates"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	"github.com/osvaldoandrade/sous/internal/runtime"
 	"github.com/osvaldoandrade/sous/internal/runtime/python"
 	"github.com/osvaldoandrade/sous/internal/runtime/wasm"
@@ -151,15 +152,15 @@ func fnCreate(args []string) error {
 	fs := newFlags("fn create")
 	var namespace, runtimeName string
 	fs.StringVar(&namespace, "namespace", "default", "Namespace")
-	fs.StringVar(&runtimeName, "runtime", api.RuntimeCSJS, "Runtime: "+strings.Join(api.SupportedManifestRuntimes, ", "))
+	fs.StringVar(&runtimeName, "runtime", domain.RuntimeCSJS, "Runtime: "+strings.Join(domain.SupportedManifestRuntimes, ", "))
 	if err := fs.parse(args); err != nil {
 		return err
 	}
 	if fs.NArg() < 1 {
 		return usageError("usage: cs fn create <name> [--namespace <ns>] [--runtime <runtime>]")
 	}
-	if runtimeName == "" || !api.IsKnownRuntime(runtimeName) {
-		return usageError(fmt.Sprintf("unknown runtime %q: use one of %s", runtimeName, strings.Join(api.SupportedManifestRuntimes, ", ")))
+	if runtimeName == "" || !domain.IsKnownRuntime(runtimeName) {
+		return usageError(fmt.Sprintf("unknown runtime %q: use one of %s", runtimeName, strings.Join(domain.SupportedManifestRuntimes, ", ")))
 	}
 	name := fs.Arg(0)
 	cfg, err := loadAuthConfig()
@@ -181,8 +182,8 @@ func fnCreate(args []string) error {
 
 // readBundleDir reads the files of the function in dir: manifest.json and
 // the entry file of its runtime (function.js, function.py or module.wasm).
-func readBundleDir(dir string) (map[string][]byte, api.FunctionManifest, error) {
-	var manifest api.FunctionManifest
+func readBundleDir(dir string) (map[string][]byte, domain.Manifest, error) {
+	var manifest domain.Manifest
 	raw, err := os.ReadFile(filepath.Join(dir, "manifest.json"))
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -194,16 +195,16 @@ func readBundleDir(dir string) (map[string][]byte, api.FunctionManifest, error) 
 	if err := json.Unmarshal(raw, &manifest); err != nil {
 		return nil, manifest, newClientError(fmt.Sprintf("%s is not valid JSON", filepath.Join(dir, "manifest.json")), "fix the manifest", err)
 	}
-	if !api.IsKnownRuntime(manifest.Runtime) {
+	if !domain.IsKnownRuntime(manifest.Runtime) {
 		return nil, manifest, newClientError(fmt.Sprintf("the manifest names an unknown runtime %q", manifest.Runtime),
-			"use one of "+strings.Join(api.SupportedManifestRuntimes, ", "), nil)
+			"use one of "+strings.Join(domain.SupportedManifestRuntimes, ", "), nil)
 	}
 	entry := bundle.EntryFile(manifest.Runtime)
 	code, err := os.ReadFile(filepath.Join(dir, entry))
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, manifest, newClientError(fmt.Sprintf("no %s in %s", entry, dir),
-				fmt.Sprintf("a %s function keeps its code in %s", api.NormalizeRuntime(manifest.Runtime), entry), nil)
+				fmt.Sprintf("a %s function keeps its code in %s", domain.NormalizeRuntime(manifest.Runtime), entry), nil)
 		}
 		return nil, manifest, err
 	}
@@ -213,13 +214,13 @@ func readBundleDir(dir string) (map[string][]byte, api.FunctionManifest, error) 
 // localRunner runs a function on this machine for `cs fn test`. Its cs.kv
 // lives only as long as the command, and cs.codeq.publish sends nothing.
 func localRunner(runtimeName string) interface {
-	Execute(context.Context, []byte, api.InvocationRequest) runtime.ExecutionOutput
+	Execute(context.Context, []byte, domain.InvocationRequest) runtime.ExecutionOutput
 } {
 	const maxResult, maxError, maxLog = 256 * 1024, 64 * 1024, 1024 * 1024
-	switch api.NormalizeRuntime(runtimeName) {
-	case api.RuntimeCSPython:
+	switch domain.NormalizeRuntime(runtimeName) {
+	case domain.RuntimeCSPython:
 		return python.NewRunner(runtime.NewMemoryKV(), runtime.NopCodeQ{}, maxResult, maxError, maxLog)
-	case api.RuntimeCSWASM:
+	case domain.RuntimeCSWASM:
 		return wasm.NewRunner(runtime.NewMemoryKV(), runtime.NopCodeQ{}, maxResult, maxError, maxLog)
 	default:
 		return runtime.NewRunner(runtime.NewMemoryKV(), runtime.NopCodeQ{}, maxResult, maxError, maxLog)
@@ -259,14 +260,14 @@ func fnTest(args []string) error {
 	if manifest.Limits.TimeoutMS > 0 {
 		timeout = time.Duration(manifest.Limits.TimeoutMS) * time.Millisecond
 	}
-	out := localRunner(manifest.Runtime).Execute(context.Background(), bundleBytes, api.InvocationRequest{
+	out := localRunner(manifest.Runtime).Execute(context.Background(), bundleBytes, domain.InvocationRequest{
 		ActivationID: uuid.NewString(),
 		RequestID:    "req_" + uuid.NewString(),
 		Tenant:       "local",
 		Namespace:    "local",
-		Ref:          api.FunctionRef{Function: "local", Version: 1},
-		Trigger:      api.Trigger{Type: "api", Source: map[string]any{}},
-		Principal:    api.Principal{Sub: "cli", Roles: []string{"role:app"}},
+		Ref:          domain.Ref{Function: "local", Version: 1},
+		Trigger:      domain.Trigger{Type: "api", Source: map[string]any{}},
+		Principal:    domain.Principal{Sub: "cli", Roles: []string{"role:app"}},
 		DeadlineMS:   time.Now().Add(timeout).UnixMilli(),
 		Event:        event,
 	})
@@ -342,8 +343,8 @@ func fnPublish(args []string) error {
 	body := api.PublishVersionRequest{
 		DraftID: draftID,
 		Alias:   alias,
-		Config: api.VersionConfig{
-			Authz: api.VersionAuthz{
+		Config: domain.VersionConfig{
+			Authz: domain.VersionAuthz{
 				InvokeHTTPRoles:     splitCSV(invokeHTTPRoles),
 				InvokeScheduleRoles: splitCSV(invokeScheduleRoles),
 				InvokeCadenceRoles:  splitCSV(invokeCadenceRoles),
@@ -454,9 +455,9 @@ func fnInvoke(args []string) error {
 // and the status of the activation, so the HTTP status does not tell.
 func activationFailure(answer []byte) error {
 	var activation struct {
-		ActivationID string               `json:"activation_id"`
-		Status       string               `json:"status"`
-		Error        *api.InvocationError `json:"error"`
+		ActivationID string                  `json:"activation_id"`
+		Status       string                  `json:"status"`
+		Error        *domain.InvocationError `json:"error"`
 	}
 	if json.Unmarshal(answer, &activation) != nil {
 		return nil
@@ -560,7 +561,7 @@ func scheduleCreate(args []string) error {
 	if err != nil {
 		return err
 	}
-	body := api.CreateScheduleRequest{Name: name, EverySeconds: every, OverlapPolicy: "skip", Ref: api.ScheduleRef{Function: refParts[0]}}
+	body := api.CreateScheduleRequest{Name: name, EverySeconds: every, OverlapPolicy: "skip", Ref: domain.Ref{Function: refParts[0]}}
 	if v, err := strconv.ParseInt(refParts[1], 10, 64); err == nil {
 		body.Ref.Version = v
 	} else {
@@ -618,16 +619,16 @@ func scheduleDelete(args []string) error {
 
 func cadenceWorkerCreate(args []string) error {
 	fs := newFlags("cadence worker create")
-	var namespace, domain, tasklist, workerID, activity string
+	var namespace, cadenceDomain, tasklist, workerID, activity string
 	fs.StringVar(&namespace, "namespace", "default", "Namespace")
-	fs.StringVar(&domain, "domain", "", "Cadence domain")
+	fs.StringVar(&cadenceDomain, "domain", "", "Cadence domain")
 	fs.StringVar(&tasklist, "tasklist", "", "Cadence tasklist")
 	fs.StringVar(&workerID, "worker-id", "", "Worker ID")
 	fs.StringVar(&activity, "activity", "", "ActivityType=function@alias")
 	if err := fs.parse(args); err != nil {
 		return err
 	}
-	if fs.NArg() < 1 || domain == "" || tasklist == "" || workerID == "" || activity == "" {
+	if fs.NArg() < 1 || cadenceDomain == "" || tasklist == "" || workerID == "" || activity == "" {
 		return usageError("usage: cs cadence worker create <name> --domain d --tasklist t --worker-id w --activity Type=function@prod")
 	}
 	name := fs.Arg(0)
@@ -639,7 +640,7 @@ func cadenceWorkerCreate(args []string) error {
 	if len(refParts) != 2 {
 		return usageError("activity ref must be function@alias|version")
 	}
-	ref := api.WorkerBindingRef{Function: refParts[0]}
+	ref := domain.Ref{Function: refParts[0]}
 	if v, err := strconv.ParseInt(refParts[1], 10, 64); err == nil {
 		ref.Version = v
 	} else {
@@ -647,10 +648,10 @@ func cadenceWorkerCreate(args []string) error {
 	}
 	body := api.CreateWorkerBindingRequest{
 		Name:        name,
-		Domain:      domain,
+		Domain:      cadenceDomain,
 		Tasklist:    tasklist,
 		WorkerID:    workerID,
-		ActivityMap: map[string]api.WorkerBindingRef{activityParts[0]: ref},
+		ActivityMap: map[string]domain.Ref{activityParts[0]: ref},
 	}
 	body.Pollers.Activity = 8
 	body.Limits.MaxInflightTasks = 256

@@ -28,7 +28,7 @@ import (
 	"fmt"
 	"sort"
 
-	"github.com/osvaldoandrade/sous/internal/api"
+	"github.com/osvaldoandrade/sous/internal/domain"
 )
 
 // SpecVersion is the CycloneDX specification version emitted by Build.
@@ -129,7 +129,7 @@ func Build(in Input) ([]byte, error) {
 // RuntimeFromManifest is a small helper that pulls the runtime and
 // declared limits off of a parsed manifest so callers don't have to
 // reach into FunctionManifest themselves.
-func RuntimeFromManifest(m api.FunctionManifest) (runtime, version string) {
+func RuntimeFromManifest(m domain.Manifest) (runtime, version string) {
 	// The manifest schema does not yet carry a runtime version string;
 	// we report the manifest schema as the version so the SBOM still
 	// pins a concrete identifier. When E3.x exposes a runtime version

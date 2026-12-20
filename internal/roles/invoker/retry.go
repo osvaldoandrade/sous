@@ -8,8 +8,8 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/osvaldoandrade/sous/internal/api"
 	"github.com/osvaldoandrade/sous/internal/config"
+	"github.com/osvaldoandrade/sous/internal/domain"
 )
 
 // maxRetryAttempts bounds how often work from a queue runs. Every run but
@@ -52,12 +52,12 @@ func (m *retryMetrics) snapshot() RetryStats {
 // triggerRetryPolicy returns the retry policy of an invocation: the one its
 // trigger carries under trigger.source["retry_policy"], or fallback. A policy
 // that cannot be read or is out of range counts as missing.
-func triggerRetryPolicy(req api.InvocationRequest, fallback api.RetryPolicy) api.RetryPolicy {
+func triggerRetryPolicy(req domain.InvocationRequest, fallback domain.RetryPolicy) domain.RetryPolicy {
 	policy := fallback
 	if raw, ok := req.Trigger.Source["retry_policy"]; ok && raw != nil {
 		// The value is a RetryPolicy or, after a trip through the queue, the
 		// map it decoded to.
-		var carried api.RetryPolicy
+		var carried domain.RetryPolicy
 		if buf, err := json.Marshal(raw); err == nil && json.Unmarshal(buf, &carried) == nil && carried.Validate() == nil {
 			policy = carried
 		}
@@ -69,9 +69,9 @@ func triggerRetryPolicy(req api.InvocationRequest, fallback api.RetryPolicy) api
 
 // defaultRetryPolicyFromConfig reads cs_invoker_pool.retry. Missing fields
 // take the platform default.
-func defaultRetryPolicyFromConfig(cfg config.Config) api.RetryPolicy {
+func defaultRetryPolicyFromConfig(cfg config.Config) domain.RetryPolicy {
 	r := cfg.CSInvokerPool.Retry
-	return api.RetryPolicy{
+	return domain.RetryPolicy{
 		MaxAttempts:     r.MaxAttempts,
 		BaseMs:          r.BaseMs,
 		MaxMs:           r.MaxMs,
@@ -84,7 +84,7 @@ func defaultRetryPolicyFromConfig(cfg config.Config) api.RetryPolicy {
 // computeBackoff returns how long to wait after the failed attempt:
 // base_ms doubled per attempt, capped at max_ms, moved by up to jitter_pct
 // percent either way.
-func computeBackoff(p api.RetryPolicy, attempt int, r retryRand) time.Duration {
+func computeBackoff(p domain.RetryPolicy, attempt int, r retryRand) time.Duration {
 	pp := p.Resolved()
 	shift := min(max(attempt, 1)-1, 30)
 	delay := pp.BaseMs * (int64(1) << uint(shift))
@@ -102,7 +102,7 @@ func computeBackoff(p api.RetryPolicy, attempt int, r retryRand) time.Duration {
 // attempt is the invocation itself; each later one has an activation of its
 // own, whose ID follows from the first and the number, so that a message
 // delivered again finds the attempts that already ran.
-func attemptOf(req api.InvocationRequest, n int) api.InvocationRequest {
+func attemptOf(req domain.InvocationRequest, n int) domain.InvocationRequest {
 	source := make(map[string]any, len(req.Trigger.Source)+2)
 	for k, v := range req.Trigger.Source {
 		source[k] = v
@@ -116,13 +116,13 @@ func attemptOf(req api.InvocationRequest, n int) api.InvocationRequest {
 	return req
 }
 
-func isSuccessResult(r api.InvocationResult) bool {
+func isSuccessResult(r domain.InvocationResult) bool {
 	return r.Status == "success" && (r.Error == nil || r.Error.Type == "")
 }
 
 // extractTerminalError names the failure of a result the way a retry policy
 // lists it: the error type the runtime reported, or a code for the status.
-func extractTerminalError(r api.InvocationResult) (string, string) {
+func extractTerminalError(r domain.InvocationResult) (string, string) {
 	if r.Error != nil && r.Error.Type != "" {
 		return r.Error.Type, r.Error.Message
 	}

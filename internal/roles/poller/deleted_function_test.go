@@ -5,9 +5,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/osvaldoandrade/sous/internal/api"
 	"github.com/osvaldoandrade/sous/internal/cadence"
 	"github.com/osvaldoandrade/sous/internal/cadence/workflow"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	"github.com/osvaldoandrade/sous/internal/testutil"
 )
 
@@ -20,11 +20,11 @@ func TestTheWorkflowOfADeletedFunctionDoesNotRun(t *testing.T) {
 		return { statusCode: 200, body: cs.cadence.scheduleActivity("EchoActivity", {}) };
 	}`)
 	store := &testutil.FakePersistence{
-		GetFunctionFn: func(_ context.Context, tenant, namespace, name string) (api.FunctionRecord, error) {
-			return api.FunctionRecord{Tenant: tenant, Namespace: namespace, Name: name, DeletedAtMS: &deletedAt}, nil
+		GetFunctionFn: func(_ context.Context, tenant, namespace, name string) (domain.Function, error) {
+			return domain.Function{Tenant: tenant, Namespace: namespace, Name: name, DeletedAtMS: &deletedAt}, nil
 		},
-		GetVersionFn: func(context.Context, string, string, string, int64) (api.VersionRecord, error) {
-			return api.VersionRecord{Config: api.VersionConfig{Authz: api.VersionAuthz{InvokeCadenceRoles: []string{"role:cadence"}}}}, nil
+		GetVersionFn: func(context.Context, string, string, string, int64) (domain.Version, error) {
+			return domain.Version{Config: domain.VersionConfig{Authz: domain.VersionAuthz{InvokeCadenceRoles: []string{"role:cadence"}}}}, nil
 		},
 		GetBundleFn: func(context.Context, string, string, string, string) ([]byte, error) {
 			bundleReads++
@@ -32,9 +32,9 @@ func TestTheWorkflowOfADeletedFunctionDoesNotRun(t *testing.T) {
 		},
 	}
 	p := newTestPoller(store, &testutil.FakeMessaging{}, &fakeCadenceClient{})
-	binding := api.WorkerBinding{Tenant: "t1", Namespace: "n1", Name: "wf", Kind: api.CadenceBindingKindWorkflow,
-		ActivityMap: map[string]api.WorkerBindingRef{"EchoWorkflow": {Function: "echo-wf", Alias: "prod"}}}
-	principal := api.Principal{Sub: "sp:cs-cadence-poller", Roles: []string{"role:cadence"}}
+	binding := domain.WorkerBinding{Tenant: "t1", Namespace: "n1", Name: "wf", Kind: domain.CadenceBindingKindWorkflow,
+		ActivityMap: map[string]domain.Ref{"EchoWorkflow": {Function: "echo-wf", Alias: "prod"}}}
+	principal := domain.Principal{Sub: "sp:cs-cadence-poller", Roles: []string{"role:cadence"}}
 	decisions := p.runWorkflowDecision(context.Background(), binding, principal, &workflow.Executor{},
 		&cadence.DecisionTask{TaskToken: []byte("t"), WorkflowType: "EchoWorkflow"})
 	if len(decisions) != 0 || bundleReads != 0 {

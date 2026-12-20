@@ -10,7 +10,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/osvaldoandrade/sous/internal/api"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/plugins/persistence"
 )
@@ -43,17 +43,17 @@ type logSummary struct {
 	Truncated bool  `json:"truncated"`
 }
 
-func (s *Store) StartActivation(ctx context.Context, rec api.ActivationRecord, ttl time.Duration) (bool, error) {
+func (s *Store) StartActivation(ctx context.Context, rec domain.Activation, ttl time.Duration) (bool, error) {
 	// A row that says running belongs to an earlier delivery that never
 	// finished, or that lost its lease. This execution replaces it.
 	return s.putActivation(ctx, rec, ttl, s.db.absentOr("status = :running", map[string]string{"running": statusActive}))
 }
 
-func (s *Store) CompleteActivation(ctx context.Context, rec api.ActivationRecord, ttl time.Duration) (bool, error) {
+func (s *Store) CompleteActivation(ctx context.Context, rec domain.Activation, ttl time.Duration) (bool, error) {
 	return s.putActivation(ctx, rec, ttl, condition{expression: "status = :running", values: map[string]string{"running": statusActive}})
 }
 
-func (s *Store) putActivation(ctx context.Context, rec api.ActivationRecord, ttl time.Duration, cond condition) (bool, error) {
+func (s *Store) putActivation(ctx context.Context, rec domain.Activation, ttl time.Duration, cond condition) (bool, error) {
 	s.capResult(&rec)
 	doc, err := json.Marshal(rec)
 	if err != nil {
@@ -64,9 +64,9 @@ func (s *Store) putActivation(ctx context.Context, rec api.ActivationRecord, ttl
 	return done, writeFailure("activation", err)
 }
 
-func (s *Store) GetActivation(ctx context.Context, tenant, activationID string) (api.ActivationRecord, error) {
+func (s *Store) GetActivation(ctx context.Context, tenant, activationID string) (domain.Activation, error) {
 	p := activationPartition(tenant, activationID)
-	var rec api.ActivationRecord
+	var rec domain.Activation
 	_, err := s.getJSON(ctx, "activation", p.row(recordRow), &rec)
 	if !errors.Is(err, persistence.ErrNotFound) {
 		return rec, err
@@ -77,23 +77,23 @@ func (s *Store) GetActivation(ctx context.Context, tenant, activationID string) 
 	return rec, err
 }
 
-func (s *Store) IsActivationTerminal(ctx context.Context, tenant, activationID string) (bool, api.ActivationRecord, error) {
+func (s *Store) IsActivationTerminal(ctx context.Context, tenant, activationID string) (bool, domain.Activation, error) {
 	// An expired activation is forgotten, not finished. A request that repeats
 	// its Idempotency-Key after that runs again.
-	var rec api.ActivationRecord
+	var rec domain.Activation
 	_, err := s.getJSON(ctx, "activation", activationPartition(tenant, activationID).row(recordRow), &rec)
 	if errors.Is(err, persistence.ErrNotFound) {
-		return false, api.ActivationRecord{}, nil
+		return false, domain.Activation{}, nil
 	}
 	if err != nil {
-		return false, api.ActivationRecord{}, err
+		return false, domain.Activation{}, err
 	}
 	return rec.Status != statusActive, rec, nil
 }
 
 // RecordActivation stores, in one write, an activation that was not recorded
 // when it started: its final state and its log.
-func (s *Store) RecordActivation(ctx context.Context, rec api.ActivationRecord, logs []string, ttl time.Duration) error {
+func (s *Store) RecordActivation(ctx context.Context, rec domain.Activation, logs []string, ttl time.Duration) error {
 	s.capResult(&rec)
 	doc, err := json.Marshal(rec)
 	if err != nil {
@@ -265,7 +265,7 @@ func (s *Store) GetActivationChildren(ctx context.Context, tenant, parentID stri
 
 // capResult cuts the body of a result at the configured limit and marks the
 // record, so that readers can tell.
-func (s *Store) capResult(rec *api.ActivationRecord) {
+func (s *Store) capResult(rec *domain.Activation) {
 	if rec.Result == nil || len(rec.Result.Body) <= s.limits.MaxResultBytes {
 		return
 	}

@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/osvaldoandrade/sous/internal/api"
 	"github.com/osvaldoandrade/sous/internal/config"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/testutil/cefastest"
 )
@@ -65,7 +65,7 @@ func TestLostAnswersAreResolved(t *testing.T) {
 	ctx := context.Background()
 	for name, step := range map[string]func(s *Store, tenant string) error{
 		"create a function": func(s *Store, tenant string) error {
-			return s.CreateFunction(ctx, api.FunctionRecord{Tenant: tenant, Namespace: "default", Name: "pay"})
+			return s.CreateFunction(ctx, domain.Function{Tenant: tenant, Namespace: "default", Name: "pay"})
 		},
 		"delete a function": func(s *Store, tenant string) error {
 			return s.SoftDeleteFunction(ctx, tenant, "default", "existing", 1)
@@ -77,7 +77,7 @@ func TestLostAnswersAreResolved(t *testing.T) {
 			if err := s.PurgeFunction(ctx, tenant, "default", "existing"); err != nil {
 				return err
 			}
-			return s.CreateFunction(ctx, api.FunctionRecord{Tenant: tenant, Namespace: "default", Name: "existing"})
+			return s.CreateFunction(ctx, domain.Function{Tenant: tenant, Namespace: "default", Name: "existing"})
 		},
 		"reserve a version": func(s *Store, tenant string) error {
 			n, err := s.ReserveVersion(ctx, tenant, "default", "pay", "d1")
@@ -148,9 +148,9 @@ func TestLostAnswersAreResolved(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			server := cefastest.Start(t)
 			s, tenant := openStore(t, server.Config()), newTenant()
-			check(t, s.CreateFunction(ctx, api.FunctionRecord{Tenant: tenant, Namespace: "default", Name: "existing"}))
+			check(t, s.CreateFunction(ctx, domain.Function{Tenant: tenant, Namespace: "default", Name: "existing"}))
 			check(t, wantTrue(s.StartActivation(ctx, running(tenant, "existing"), time.Hour)))
-			check(t, s.PutSchedule(ctx, api.ScheduleRecord{Tenant: tenant, Namespace: "default", Name: "running"}))
+			check(t, s.PutSchedule(ctx, domain.Schedule{Tenant: tenant, Namespace: "default", Name: "running"}))
 			check(t, wantTrue(s.BeginScheduleRun(ctx, tenant, "default", "running", "other", time.Minute)))
 			// Every other write loses its answer.
 			var writes atomic.Int64
@@ -219,7 +219,7 @@ func TestActivationOutputIsOneWrite(t *testing.T) {
 	writes := func() (batches, puts int) { return server.Calls("BatchWriteItem"), server.Calls("PutItem") }
 	lines := []string{strings.Repeat("x", s.limits.MaxLogBytes/2), strings.Repeat("y", s.limits.MaxLogBytes/2)}
 	rec := finished("acme", "a1")
-	rec.Result = &api.FunctionResponse{StatusCode: 200, Body: strings.Repeat("\x01", s.limits.MaxResultBytes)}
+	rec.Result = &domain.FunctionResponse{StatusCode: 200, Body: strings.Repeat("\x01", s.limits.MaxResultBytes)}
 
 	batches, puts := writes()
 	check(t, s.RecordActivation(ctx, rec, lines, time.Hour))
@@ -384,7 +384,7 @@ func TestRefusedCredential(t *testing.T) {
 func TestUnreadableRecordIsSkippedInLists(t *testing.T) {
 	ctx := context.Background()
 	s := openStore(t, cefastest.Start(t).Config())
-	check(t, s.PutSchedule(ctx, api.ScheduleRecord{Tenant: "acme", Namespace: "default", Name: "good"}))
+	check(t, s.PutSchedule(ctx, domain.Schedule{Tenant: "acme", Namespace: "default", Name: "good"}))
 	must(s.db.put(ctx, row{key: schedules.row("acme", "default", "bad"), doc: []byte("{")}, condition{}))
 	if got := must(s.ListAllSchedules(ctx)); len(got) != 1 || got[0].Name != "good" {
 		t.Fatalf("schedules = %+v", got)

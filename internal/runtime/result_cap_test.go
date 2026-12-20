@@ -8,7 +8,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/osvaldoandrade/sous/internal/api"
+	"github.com/osvaldoandrade/sous/internal/domain"
 )
 
 // A result larger than the cap is cut to it, as it is stored: encoded as
@@ -91,21 +91,21 @@ func TestCapResult(t *testing.T) {
 	empty := len(`{"statusCode":200,"body":""}`)
 	cases := []struct {
 		name     string
-		res      *api.FunctionResponse
+		res      *domain.FunctionResponse
 		max      int
 		wantCut  bool
 		wantBody string
 		wantHdrs bool
 	}{
 		{name: "nil", res: nil, max: 10},
-		{name: "fits", res: &api.FunctionResponse{StatusCode: 200, Body: "ok"}, max: 100, wantBody: "ok"},
-		{name: "no cap", res: &api.FunctionResponse{StatusCode: 200, Body: big}, max: 0, wantBody: big},
-		{name: "exactly at the cap", res: &api.FunctionResponse{StatusCode: 200, Body: big}, max: empty + 10, wantCut: true, wantBody: strings.Repeat("x", 10)},
-		{name: "an escaped character is not split", res: &api.FunctionResponse{StatusCode: 200, Body: `"""`}, max: empty + 3, wantCut: true, wantBody: `"`},
-		{name: "invalid UTF-8", res: &api.FunctionResponse{StatusCode: 200, Body: "\xff\xff\xff\xff"}, max: empty + 12, wantCut: true, wantBody: "\xff\xff"},
-		{name: "base64 keeps groups of four", res: &api.FunctionResponse{StatusCode: 200, Body: "QUJDREVG", IsBase64Encoded: true}, max: len(`{"statusCode":200,"body":"","isBase64Encoded":true}`) + 6, wantCut: true, wantBody: "QUJD"},
-		{name: "headers alone too large", res: &api.FunctionResponse{StatusCode: 200, Headers: map[string]string{"x": big}, Body: "ok"}, max: 100, wantCut: true},
-		{name: "headers kept", res: &api.FunctionResponse{StatusCode: 200, Headers: map[string]string{"x": "y"}, Body: big}, max: 100, wantCut: true, wantHdrs: true},
+		{name: "fits", res: &domain.FunctionResponse{StatusCode: 200, Body: "ok"}, max: 100, wantBody: "ok"},
+		{name: "no cap", res: &domain.FunctionResponse{StatusCode: 200, Body: big}, max: 0, wantBody: big},
+		{name: "exactly at the cap", res: &domain.FunctionResponse{StatusCode: 200, Body: big}, max: empty + 10, wantCut: true, wantBody: strings.Repeat("x", 10)},
+		{name: "an escaped character is not split", res: &domain.FunctionResponse{StatusCode: 200, Body: `"""`}, max: empty + 3, wantCut: true, wantBody: `"`},
+		{name: "invalid UTF-8", res: &domain.FunctionResponse{StatusCode: 200, Body: "\xff\xff\xff\xff"}, max: empty + 12, wantCut: true, wantBody: "\xff\xff"},
+		{name: "base64 keeps groups of four", res: &domain.FunctionResponse{StatusCode: 200, Body: "QUJDREVG", IsBase64Encoded: true}, max: len(`{"statusCode":200,"body":"","isBase64Encoded":true}`) + 6, wantCut: true, wantBody: "QUJD"},
+		{name: "headers alone too large", res: &domain.FunctionResponse{StatusCode: 200, Headers: map[string]string{"x": big}, Body: "ok"}, max: 100, wantCut: true},
+		{name: "headers kept", res: &domain.FunctionResponse{StatusCode: 200, Headers: map[string]string{"x": "y"}, Body: big}, max: 100, wantCut: true, wantHdrs: true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

@@ -24,7 +24,7 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/osvaldoandrade/sous/internal/api"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	"github.com/osvaldoandrade/sous/internal/runtime"
 	"github.com/osvaldoandrade/sous/internal/runtime/egress"
 )
@@ -72,7 +72,7 @@ const (
 
 // runMessage is an invocation as the process gets it.
 type runMessage struct {
-	Request api.InvocationRequest `json:"request"`
+	Request domain.InvocationRequest `json:"request"`
 	// Env holds the secrets of the version, by the name the function reads
 	// them under.
 	Env map[string]string `json:"env,omitempty"`

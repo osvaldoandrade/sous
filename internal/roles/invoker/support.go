@@ -6,8 +6,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/osvaldoandrade/sous/internal/api"
 	"github.com/osvaldoandrade/sous/internal/config"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/plugins/messaging"
 	"github.com/osvaldoandrade/sous/internal/plugins/persistence"
@@ -83,7 +83,7 @@ func (c *bundleCache) touch(sha string) {
 // documented X-CS-Truncated sentinel header set so synchronous HTTP callers
 // can detect that the runtime capped the payload at the configured limits.
 // When result is nil the function is a no-op.
-func annotateTruncatedResult(result *api.FunctionResponse) *api.FunctionResponse {
+func annotateTruncatedResult(result *domain.FunctionResponse) *domain.FunctionResponse {
 	if result == nil {
 		return nil
 	}
@@ -155,7 +155,7 @@ func (p runtimePublisher) Publish(ctx context.Context, tenant, topic string, pay
 // reuse its RootActivationID so siblings share a stable root pointer.
 // Lookup failures are non-fatal: tracing is best-effort and must never
 // block the invocation hot path.
-func resolveTraceParent(ctx context.Context, store persistence.Provider, rec *api.ActivationRecord) {
+func resolveTraceParent(ctx context.Context, store persistence.Provider, rec *domain.Activation) {
 	if rec == nil {
 		return
 	}
@@ -183,7 +183,7 @@ func resolveTraceParent(ctx context.Context, store persistence.Provider, rec *ap
 // triggerParentActivationID extracts the parent_activation_id hint that the
 // gateway places in Trigger.Source when an inbound HTTP carries the
 // X-CS-Parent-Activation header. Returns "" when no parent was advertised.
-func triggerParentActivationID(t api.Trigger) string {
+func triggerParentActivationID(t domain.Trigger) string {
 	if t.Source == nil {
 		return ""
 	}

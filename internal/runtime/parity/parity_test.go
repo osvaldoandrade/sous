@@ -6,7 +6,7 @@ import (
 	"runtime"
 	"testing"
 
-	"github.com/osvaldoandrade/sous/internal/api"
+	"github.com/osvaldoandrade/sous/internal/domain"
 )
 
 // fixturesDir resolves the repo-relative test/parity/fixtures path from
@@ -48,19 +48,19 @@ func TestSuiteMatrix(t *testing.T) {
 func TestSuiteSkipsRuntimesWithoutFiles(t *testing.T) {
 	fx := &Fixture{
 		Name: "stub",
-		Manifest: api.FunctionManifest{
+		Manifest: domain.Manifest{
 			Schema:  "cs.function.script.v1",
 			Entry:   "function.js",
 			Handler: "default",
-			Limits: api.ManifestLimits{
+			Limits: domain.ManifestLimits{
 				TimeoutMS:      1000,
 				MemoryMB:       64,
 				MaxConcurrency: 1,
 			},
-			Capabilities: api.ManifestCapabilities{
-				KV:    api.ManifestKVCaps{Prefixes: []string{"ctr:"}, Ops: []string{"get"}},
-				CodeQ: api.ManifestCodeQCaps{PublishTopics: []string{"jobs.*"}},
-				HTTP:  api.ManifestHTTPCaps{AllowHosts: []string{"example.com"}, TimeoutMS: 1500},
+			Capabilities: domain.ManifestCapabilities{
+				KV:    domain.ManifestKVCaps{Prefixes: []string{"ctr:"}, Ops: []string{"get"}},
+				CodeQ: domain.ManifestCodeQCaps{PublishTopics: []string{"jobs.*"}},
+				HTTP:  domain.ManifestHTTPCaps{AllowHosts: []string{"example.com"}, TimeoutMS: 1500},
 			},
 		},
 		Files: map[string]map[string]string{
@@ -68,7 +68,7 @@ func TestSuiteSkipsRuntimesWithoutFiles(t *testing.T) {
 				"function.js": "export default async function handle() { return { statusCode: 200, body: \"ok\" } }",
 			},
 		},
-		Trigger: api.Trigger{Type: "api"},
+		Trigger: domain.Trigger{Type: "api"},
 		Event:   map[string]any{},
 		Expected: Expected{
 			Status: "success",

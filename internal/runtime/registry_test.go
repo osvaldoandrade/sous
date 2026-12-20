@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/osvaldoandrade/sous/internal/api"
 	"github.com/osvaldoandrade/sous/internal/bundle"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/httpx"
 )
@@ -101,7 +101,7 @@ func TestRegistryNilSafe(t *testing.T) {
 }
 
 func TestDefaultRegistryHasCSJS(t *testing.T) {
-	if !DefaultRegistry.Has(api.RuntimeCSJS) {
+	if !DefaultRegistry.Has(domain.RuntimeCSJS) {
 		t.Fatal("DefaultRegistry must include cs-js out of the box")
 	}
 }
@@ -116,8 +116,8 @@ func TestDefaultRegistryHasCSJS(t *testing.T) {
 // internal/runtime/wasm take over without cs-invoker-pool growing
 // dispatch logic.
 func TestRunnerDispatchesToRegisteredExecutor(t *testing.T) {
-	original, hadOriginal := DefaultRegistry.Lookup(api.RuntimeCSPython)
-	DefaultRegistry.Register(&fakeExecutor{name: api.RuntimeCSPython, body: "from-fake"})
+	original, hadOriginal := DefaultRegistry.Lookup(domain.RuntimeCSPython)
+	DefaultRegistry.Register(&fakeExecutor{name: domain.RuntimeCSPython, body: "from-fake"})
 	t.Cleanup(func() {
 		if hadOriginal && original != nil {
 			DefaultRegistry.Register(original)
@@ -126,20 +126,20 @@ func TestRunnerDispatchesToRegisteredExecutor(t *testing.T) {
 
 	r := NewRunner(nil, nil, 0, 0, 0)
 
-	manifest := api.FunctionManifest{
+	manifest := domain.Manifest{
 		Schema:  "cs.function.script.v1",
-		Runtime: api.RuntimeCSPython,
+		Runtime: domain.RuntimeCSPython,
 		Entry:   "function.py",
 		Handler: "default",
-		Limits: api.ManifestLimits{
+		Limits: domain.ManifestLimits{
 			TimeoutMS:      3000,
 			MemoryMB:       64,
 			MaxConcurrency: 1,
 		},
-		Capabilities: api.ManifestCapabilities{
-			KV:    api.ManifestKVCaps{Prefixes: []string{"ctr:"}, Ops: []string{"get"}},
-			CodeQ: api.ManifestCodeQCaps{PublishTopics: []string{"jobs.*"}},
-			HTTP:  api.ManifestHTTPCaps{AllowHosts: []string{"example.com"}, TimeoutMS: 1500},
+		Capabilities: domain.ManifestCapabilities{
+			KV:    domain.ManifestKVCaps{Prefixes: []string{"ctr:"}, Ops: []string{"get"}},
+			CodeQ: domain.ManifestCodeQCaps{PublishTopics: []string{"jobs.*"}},
+			HTTP:  domain.ManifestHTTPCaps{AllowHosts: []string{"example.com"}, TimeoutMS: 1500},
 		},
 	}
 	mraw, err := json.Marshal(manifest)
@@ -154,13 +154,13 @@ func TestRunnerDispatchesToRegisteredExecutor(t *testing.T) {
 		t.Fatalf("BuildCanonical: %v", err)
 	}
 
-	out := r.Execute(context.Background(), tarBytes, api.InvocationRequest{
+	out := r.Execute(context.Background(), tarBytes, domain.InvocationRequest{
 		ActivationID: "act-1",
 		Tenant:       "t_abc123",
 		Namespace:    "payments",
-		Ref:          api.FunctionRef{Function: "fn", Version: 1},
-		Trigger:      api.Trigger{Type: "api", Source: map[string]any{}},
-		Principal:    api.Principal{Sub: "user:1", Roles: []string{"role:app"}},
+		Ref:          domain.Ref{Function: "fn", Version: 1},
+		Trigger:      domain.Trigger{Type: "api", Source: map[string]any{}},
+		Principal:    domain.Principal{Sub: "user:1", Roles: []string{"role:app"}},
 		DeadlineMS:   time.Now().Add(2 * time.Second).UnixMilli(),
 		Event:        map[string]any{},
 	})
@@ -185,28 +185,28 @@ func TestRunnerRejectsUnregisteredExecutor(t *testing.T) {
 	// package is not imported by this test binary, DefaultRegistry
 	// already holds a SimpleHandler placeholder per init() in
 	// registry.go. We assert the placeholder behaviour is preserved.
-	original, hadOriginal := DefaultRegistry.Lookup(api.RuntimeCSWASM)
-	DefaultRegistry.Register(SimpleHandler{N: api.RuntimeCSWASM})
+	original, hadOriginal := DefaultRegistry.Lookup(domain.RuntimeCSWASM)
+	DefaultRegistry.Register(SimpleHandler{N: domain.RuntimeCSWASM})
 	t.Cleanup(func() {
 		if hadOriginal && original != nil {
 			DefaultRegistry.Register(original)
 		}
 	})
 
-	manifest := api.FunctionManifest{
+	manifest := domain.Manifest{
 		Schema:  "cs.function.script.v1",
-		Runtime: api.RuntimeCSWASM,
+		Runtime: domain.RuntimeCSWASM,
 		Entry:   "module.wasm",
 		Handler: "default",
-		Limits: api.ManifestLimits{
+		Limits: domain.ManifestLimits{
 			TimeoutMS:      3000,
 			MemoryMB:       64,
 			MaxConcurrency: 1,
 		},
-		Capabilities: api.ManifestCapabilities{
-			KV:    api.ManifestKVCaps{Prefixes: []string{"ctr:"}, Ops: []string{"get"}},
-			CodeQ: api.ManifestCodeQCaps{PublishTopics: []string{"jobs.*"}},
-			HTTP:  api.ManifestHTTPCaps{AllowHosts: []string{"example.com"}, TimeoutMS: 1500},
+		Capabilities: domain.ManifestCapabilities{
+			KV:    domain.ManifestKVCaps{Prefixes: []string{"ctr:"}, Ops: []string{"get"}},
+			CodeQ: domain.ManifestCodeQCaps{PublishTopics: []string{"jobs.*"}},
+			HTTP:  domain.ManifestHTTPCaps{AllowHosts: []string{"example.com"}, TimeoutMS: 1500},
 		},
 	}
 	mraw, _ := json.Marshal(manifest)
@@ -218,13 +218,13 @@ func TestRunnerRejectsUnregisteredExecutor(t *testing.T) {
 		t.Fatalf("BuildCanonical: %v", err)
 	}
 	r := NewRunner(nil, nil, 0, 0, 0)
-	out := r.Execute(context.Background(), tarBytes, api.InvocationRequest{
+	out := r.Execute(context.Background(), tarBytes, domain.InvocationRequest{
 		ActivationID: "act-1",
 		Tenant:       "t_abc123",
 		Namespace:    "payments",
-		Ref:          api.FunctionRef{Function: "fn", Version: 1},
-		Trigger:      api.Trigger{Type: "api", Source: map[string]any{}},
-		Principal:    api.Principal{Sub: "user:1", Roles: []string{"role:app"}},
+		Ref:          domain.Ref{Function: "fn", Version: 1},
+		Trigger:      domain.Trigger{Type: "api", Source: map[string]any{}},
+		Principal:    domain.Principal{Sub: "user:1", Roles: []string{"role:app"}},
 		DeadlineMS:   time.Now().Add(2 * time.Second).UnixMilli(),
 		Event:        map[string]any{},
 	})
@@ -247,14 +247,14 @@ type fakeExecutor struct {
 
 func (f *fakeExecutor) Name() string { return f.name }
 
-func (f *fakeExecutor) Execute(_ context.Context, _ []byte, _ api.InvocationRequest) ExecutionOutput {
+func (f *fakeExecutor) Execute(_ context.Context, _ []byte, _ domain.InvocationRequest) ExecutionOutput {
 	body := f.body
 	if body == "" {
 		body = "ok"
 	}
 	return ExecutionOutput{
 		Status: "success",
-		Result: &api.FunctionResponse{
+		Result: &domain.FunctionResponse{
 			StatusCode: 200,
 			Headers:    map[string]string{},
 			Body:       body,

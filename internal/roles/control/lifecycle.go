@@ -33,7 +33,7 @@ import (
 	"errors"
 	"time"
 
-	"github.com/osvaldoandrade/sous/internal/api"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/plugins/persistence"
 )
@@ -41,7 +41,7 @@ import (
 // functionIdentityMatches returns true when two function records describe
 // the same logical function. It is used to make create-function
 // idempotent.
-func functionIdentityMatches(a, b api.FunctionRecord) bool {
+func functionIdentityMatches(a, b domain.Function) bool {
 	return a.Tenant == b.Tenant &&
 		a.Namespace == b.Namespace &&
 		a.Name == b.Name &&
@@ -61,25 +61,25 @@ func functionIdentityMatches(a, b api.FunctionRecord) bool {
 //   - rec exists but its delete has not finished: returns
 //     CS_IDEMPOTENCY_CONFLICT. Deleting it again finishes the delete, and
 //     frees the name.
-func createFunctionIdempotent(ctx context.Context, store persistence.Provider, rec api.FunctionRecord) (api.FunctionRecord, bool, error) {
+func createFunctionIdempotent(ctx context.Context, store persistence.Provider, rec domain.Function) (domain.Function, bool, error) {
 	if err := store.CreateFunction(ctx, rec); err == nil {
 		return rec, true, nil
 	} else if !errors.Is(err, persistence.ErrExists) {
-		return api.FunctionRecord{}, false, err
+		return domain.Function{}, false, err
 	}
 
 	existing, err := store.GetFunction(ctx, rec.Tenant, rec.Namespace, rec.Name)
 	if err != nil {
-		return api.FunctionRecord{}, false, err
+		return domain.Function{}, false, err
 	}
 	if existing.DeletedAtMS != nil {
-		return api.FunctionRecord{}, false, cserrors.New(
+		return domain.Function{}, false, cserrors.New(
 			cserrors.CSIdempotencyConflict,
 			"the function is being deleted; delete it again to finish, then create it",
 		)
 	}
 	if !functionIdentityMatches(existing, rec) {
-		return api.FunctionRecord{}, false, cserrors.New(
+		return domain.Function{}, false, cserrors.New(
 			cserrors.CSIdempotencyConflict,
 			"function already exists with a different runtime, entry, or handler",
 		)
@@ -90,6 +90,6 @@ func createFunctionIdempotent(ctx context.Context, store persistence.Provider, r
 // draftExpired reports whether a draft has crossed its TTL boundary.
 // The 24-hour default lives in internal/limits.DefaultDraftTTLSeconds;
 // the value used at runtime is whatever cs-control was configured with.
-func draftExpired(d api.DraftRecord, now time.Time) bool {
+func draftExpired(d domain.Draft, now time.Time) bool {
 	return now.UnixMilli() > d.ExpiresAtMS
 }

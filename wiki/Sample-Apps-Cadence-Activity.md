@@ -20,7 +20,7 @@ these paths; one must sit in front of the Cadence cluster.
 The scaffold for this template lives under
 `internal/cli/templates/files/cadence-activity/`. The poller-side contract
 is described in [Event Sources: Cadence Activities](Event-Sources-Cadence-Activities)
-and the WorkerBinding shape is `WorkerBinding` in `internal/api/types.go`.
+and the WorkerBinding shape is `WorkerBinding` in `internal/domain/types.go`.
 
 ## Handler
 

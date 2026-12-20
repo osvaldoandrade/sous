@@ -19,8 +19,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/osvaldoandrade/sous/internal/api"
 	"github.com/osvaldoandrade/sous/internal/cadence"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	"github.com/osvaldoandrade/sous/internal/testutil"
 )
 
@@ -30,17 +30,17 @@ import (
 // file is self-contained and reviewable in isolation.
 func buildWorkflowBundle(t *testing.T, source string) []byte {
 	t.Helper()
-	manifest := api.FunctionManifest{
+	manifest := domain.Manifest{
 		Schema:  "cs.function.script.v1",
 		Runtime: "cs-js",
 		Entry:   "function.js",
 		Handler: "default",
-		Limits: api.ManifestLimits{
+		Limits: domain.ManifestLimits{
 			TimeoutMS:      1000,
 			MemoryMB:       64,
 			MaxConcurrency: 1,
 		},
-		Cadence: &api.CadenceConfig{Kind: api.CadenceKindWorkflow},
+		Cadence: &domain.CadenceConfig{Kind: domain.CadenceKindWorkflow},
 	}
 	manifestJSON, _ := json.Marshal(manifest)
 	var buf bytes.Buffer
@@ -85,11 +85,11 @@ func TestPollDecisionLoopSchedulesActivity(t *testing.T) {
 		ResolveVersionFn: func(context.Context, string, string, string, string, int64) (int64, error) {
 			return 1, nil
 		},
-		GetVersionFn: func(context.Context, string, string, string, int64) (api.VersionRecord, error) {
-			return api.VersionRecord{
-				Config: api.VersionConfig{
+		GetVersionFn: func(context.Context, string, string, string, int64) (domain.Version, error) {
+			return domain.Version{
+				Config: domain.VersionConfig{
 					TimeoutMS: 500,
-					Authz: api.VersionAuthz{
+					Authz: domain.VersionAuthz{
 						InvokeCadenceRoles: []string{"role:cadence"},
 					},
 				},
@@ -126,15 +126,15 @@ func TestPollDecisionLoopSchedulesActivity(t *testing.T) {
 	}
 
 	p := newTestPoller(store, &testutil.FakeMessaging{}, client)
-	binding := api.WorkerBinding{
+	binding := domain.WorkerBinding{
 		Tenant:    "t1",
 		Namespace: "n1",
 		Name:      "wf-binding",
 		Domain:    "payments",
 		Tasklist:  "tl1",
 		WorkerID:  "wid1",
-		Kind:      api.CadenceBindingKindWorkflow,
-		ActivityMap: map[string]api.WorkerBindingRef{
+		Kind:      domain.CadenceBindingKindWorkflow,
+		ActivityMap: map[string]domain.Ref{
 			"EchoWorkflow": {Function: "echo-wf", Alias: "prod"},
 		},
 	}
@@ -195,12 +195,12 @@ func TestPollDecisionLoopUnmappedWorkflowAcks(t *testing.T) {
 		},
 	}
 	p := newTestPoller(&testutil.FakePersistence{}, &testutil.FakeMessaging{}, client)
-	binding := api.WorkerBinding{
+	binding := domain.WorkerBinding{
 		Tenant:      "t1",
 		Namespace:   "n1",
 		Name:        "wf-binding",
-		Kind:        api.CadenceBindingKindWorkflow,
-		ActivityMap: map[string]api.WorkerBindingRef{},
+		Kind:        domain.CadenceBindingKindWorkflow,
+		ActivityMap: map[string]domain.Ref{},
 	}
 	sem := make(chan struct{}, 1)
 	go p.pollDecisionLoop(ctx, binding, sem)
@@ -239,17 +239,17 @@ func TestRefreshBindingsSpawnsWorkflowPoller(t *testing.T) {
 		},
 	}
 	store := &testutil.FakePersistence{
-		ListAllWorkerBindingsFn: func(context.Context) ([]api.WorkerBinding, error) {
-			b := api.WorkerBinding{
+		ListAllWorkerBindingsFn: func(context.Context) ([]domain.WorkerBinding, error) {
+			b := domain.WorkerBinding{
 				Tenant:    "t1",
 				Namespace: "n1",
 				Name:      "wf-only",
 				Enabled:   true,
-				Kind:      api.CadenceBindingKindWorkflow,
+				Kind:      domain.CadenceBindingKindWorkflow,
 			}
 			b.Pollers.Activity = 1
 			b.Limits.MaxInflightTasks = 1
-			return []api.WorkerBinding{b}, nil
+			return []domain.WorkerBinding{b}, nil
 		},
 	}
 	p := newTestPoller(store, &testutil.FakeMessaging{}, client)

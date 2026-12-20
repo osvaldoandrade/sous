@@ -147,7 +147,9 @@ Tests live next to the package they test — for example, `internal/roles/contro
 ### Smaller helpers
 
 Other packages under `internal/` follow the same one-concern rule.
-`internal/api` holds the wire types and manifest parser.
+`internal/domain` holds the records of the domain (functions, versions, aliases, activations, schedules, bindings), the manifest and its validation, with no dependency outside the standard library and `internal/errors`.
+`internal/api` holds the bodies of the API requests.
+`internal/httpx` holds the error envelope, the HTTP status of each error code and the JSON helpers of the handlers.
 `internal/bundle` handles tar extraction and the frozen import map.
 `internal/idempotency` carries the dedup machinery.
 `internal/limits` holds the per-tenant rate-limit and inflight-semaphore primitives.
@@ -240,7 +242,7 @@ The supply-chain story shows up as `internal/signing`, `internal/sbom`, and the 
 
 A contributor who needs to make a change does not usually need to touch more than one or two directories.
 The exception is a change that crosses the wire — adding a manifest field, changing an envelope schema, introducing a new error code.
-Those changes touch `internal/api`, `internal/errors`, the relevant role, the parity fixtures, and the corresponding wiki page.
+Those changes touch `internal/domain`, `internal/errors`, the relevant role, the parity fixtures, and the corresponding wiki page.
 The single-module layout makes that fan-out cheap.
 
 For the day-to-day flow — branches, tests, CI, releases — see [Contributors: Resources](Contributors-Resources).

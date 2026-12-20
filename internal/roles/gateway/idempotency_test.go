@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/osvaldoandrade/sous/internal/api"
 	"github.com/osvaldoandrade/sous/internal/authz"
 	"github.com/osvaldoandrade/sous/internal/config"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/idempotency"
 	"github.com/osvaldoandrade/sous/internal/invoke"
@@ -45,12 +45,12 @@ type gateways struct {
 	replicas [2]*httptest.Server
 
 	mu   sync.Mutex
-	runs []api.InvocationRequest
+	runs []domain.InvocationRequest
 	// refuse, when set, decides whether the invoker refuses an invocation,
 	// which then does not run.
-	refuse func(api.InvocationRequest) error
+	refuse func(domain.InvocationRequest) error
 	// running, when set, is called by every run before it answers.
-	running func(api.InvocationRequest)
+	running func(domain.InvocationRequest)
 }
 
 func startGateways(t *testing.T, change func(*config.Config)) *gateways {
@@ -67,12 +67,12 @@ func startGateways(t *testing.T, change func(*config.Config)) *gateways {
 		if first == nil {
 			first = store
 		}
-		invoker := invoke.Func(func(_ context.Context, req api.InvocationRequest) (api.InvocationResult, error) {
+		invoker := invoke.Func(func(_ context.Context, req domain.InvocationRequest) (domain.InvocationResult, error) {
 			g.mu.Lock()
 			if g.refuse != nil {
 				if err := g.refuse(req); err != nil {
 					g.mu.Unlock()
-					return api.InvocationResult{}, err
+					return domain.InvocationResult{}, err
 				}
 			}
 			g.runs = append(g.runs, req)
@@ -81,9 +81,9 @@ func startGateways(t *testing.T, change func(*config.Config)) *gateways {
 			if running != nil {
 				running(req)
 			}
-			return api.InvocationResult{
+			return domain.InvocationResult{
 				ActivationID: req.ActivationID, RequestID: req.RequestID, Status: "success",
-				Result: &api.FunctionResponse{StatusCode: 200, Body: fmt.Sprintf("run %d", n)},
+				Result: &domain.FunctionResponse{StatusCode: 200, Body: fmt.Sprintf("run %d", n)},
 			}, nil
 		})
 		g.servers[i] = &server{cfg: cfg, store: store, broker: &testutil.FakeMessaging{}, invoker: invoker, idemStore: store.Idempotency()}
@@ -95,7 +95,7 @@ func startGateways(t *testing.T, change func(*config.Config)) *gateways {
 			bundle := []byte(namespace + name)
 			if err := first.PublishVersion(context.Background(), persistence.Publication{
 				Tenant: "acme", Namespace: namespace, Function: name, DraftID: "d", Alias: "prod", Bundle: bundle,
-				Version: api.VersionRecord{Version: 1, SHA256: sha(bundle), Config: api.VersionConfig{TimeoutMS: 2000, Authz: api.VersionAuthz{InvokeHTTPRoles: []string{"payer"}}}},
+				Version: domain.Version{Version: 1, SHA256: sha(bundle), Config: domain.VersionConfig{TimeoutMS: 2000, Authz: domain.VersionAuthz{InvokeHTTPRoles: []string{"payer"}}}},
 			}); err != nil {
 				t.Fatal(err)
 			}
@@ -212,7 +212,7 @@ func TestRetryAfterALostAnswerKeepsTheActivation(t *testing.T) {
 func TestARequestInProgressRunsOnceAcrossReplicas(t *testing.T) {
 	g := startGateways(t, nil)
 	started, release := make(chan struct{}, 2), make(chan struct{})
-	g.running = func(api.InvocationRequest) {
+	g.running = func(domain.InvocationRequest) {
 		started <- struct{}{}
 		<-release
 	}
@@ -284,7 +284,7 @@ func TestWhatARunWithoutAnAnswerLeavesOfItsKey(t *testing.T) {
 			for _, s := range g.servers {
 				s.idemStore = keys
 			}
-			g.refuse = func(api.InvocationRequest) error { return cserrors.New(tc.refusal, "no") }
+			g.refuse = func(domain.InvocationRequest) error { return cserrors.New(tc.refusal, "no") }
 			w := g.send(call{key: "order-0001", body: "a"})
 			if w.Code != tc.status || w.Header().Get("Retry-After") != tc.retryAfter {
 				t.Fatalf("the first attempt = %d, Retry-After %q", w.Code, w.Header().Get("Retry-After"))

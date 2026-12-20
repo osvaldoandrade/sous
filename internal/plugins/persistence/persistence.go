@@ -8,7 +8,7 @@ import (
 	"errors"
 	"time"
 
-	"github.com/osvaldoandrade/sous/internal/api"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/idempotency"
 )
@@ -35,7 +35,7 @@ func Exists(what string) error {
 // FunctionReader reads function records. It is the part of Provider that
 // RequireLiveFunction needs.
 type FunctionReader interface {
-	GetFunction(ctx context.Context, tenant, namespace, function string) (api.FunctionRecord, error)
+	GetFunction(ctx context.Context, tenant, namespace, function string) (domain.Function, error)
 }
 
 // RequireLiveFunction fails with NotFound("function") unless the function
@@ -61,7 +61,7 @@ type Publication struct {
 	Function  string
 	DraftID   string
 	// Version carries the number that ReserveVersion gave the draft.
-	Version api.VersionRecord
+	Version domain.Version
 	Bundle  []byte
 	SBOM    []byte
 	// Alias, if set, points to the version once it is published.
@@ -87,10 +87,10 @@ type Provider interface {
 
 	// CreateFunction fails with ErrExists while a record of the function is
 	// there, deleted or not.
-	CreateFunction(ctx context.Context, rec api.FunctionRecord) error
+	CreateFunction(ctx context.Context, rec domain.Function) error
 	// GetFunction also returns a function that is marked deleted and not
 	// yet purged; see RequireLiveFunction.
-	GetFunction(ctx context.Context, tenant, namespace, function string) (api.FunctionRecord, error)
+	GetFunction(ctx context.Context, tenant, namespace, function string) (domain.Function, error)
 	// SoftDeleteFunction marks a function deleted, the first step of a
 	// delete. It fails with ErrNotFound when there is no record of the
 	// function, and succeeds again on a marked one, so that an interrupted
@@ -103,8 +103,8 @@ type Provider interface {
 	// is not marked, and succeeds when there is nothing left to remove.
 	PurgeFunction(ctx context.Context, tenant, namespace, function string) error
 
-	PutDraft(ctx context.Context, tenant, namespace, function string, draft api.DraftRecord, ttl time.Duration) error
-	GetDraft(ctx context.Context, tenant, namespace, function, draftID string) (api.DraftRecord, error)
+	PutDraft(ctx context.Context, tenant, namespace, function string, draft domain.Draft, ttl time.Duration) error
+	GetDraft(ctx context.Context, tenant, namespace, function, draftID string) (domain.Draft, error)
 	MarkDraftConsumed(ctx context.Context, tenant, namespace, function, draftID string, ttl time.Duration) error
 
 	// ReserveVersion gives a draft the version number it will be published
@@ -115,32 +115,32 @@ type Provider interface {
 	// version appears with its bundle and SBOM complete, or not at all, and
 	// never changes. Repeating the same publication succeeds.
 	PublishVersion(ctx context.Context, p Publication) error
-	GetVersion(ctx context.Context, tenant, namespace, function string, version int64) (api.VersionRecord, error)
+	GetVersion(ctx context.Context, tenant, namespace, function string, version int64) (domain.Version, error)
 	// GetBundle returns the bundle with this SHA-256, as recorded in the
 	// version.
 	GetBundle(ctx context.Context, tenant, namespace, function, sha256 string) ([]byte, error)
-	GetLatestVersion(ctx context.Context, tenant, namespace, function string) (api.VersionRecord, error)
+	GetLatestVersion(ctx context.Context, tenant, namespace, function string) (domain.Version, error)
 	GetSBOM(ctx context.Context, tenant, namespace, function string, version int64) ([]byte, error)
 	SetAlias(ctx context.Context, tenant, namespace, function, alias string, version int64) error
-	GetAlias(ctx context.Context, tenant, namespace, function, alias string) (api.AliasRecord, error)
-	ListAliases(ctx context.Context, tenant, namespace, function string) ([]api.AliasRecord, error)
+	GetAlias(ctx context.Context, tenant, namespace, function, alias string) (domain.Alias, error)
+	ListAliases(ctx context.Context, tenant, namespace, function string) ([]domain.Alias, error)
 	ResolveVersion(ctx context.Context, tenant, namespace, function, alias string, version int64) (int64, error)
 
 	// StartActivation records that an activation runs. It returns false when
 	// the activation already reached its final state, which happens when the
 	// queue delivers an invocation twice.
-	StartActivation(ctx context.Context, rec api.ActivationRecord, ttl time.Duration) (bool, error)
+	StartActivation(ctx context.Context, rec domain.Activation, ttl time.Duration) (bool, error)
 	// CompleteActivation records the final state. It returns false when the
 	// activation is not running, so only one execution can complete it.
-	CompleteActivation(ctx context.Context, rec api.ActivationRecord, ttl time.Duration) (bool, error)
+	CompleteActivation(ctx context.Context, rec domain.Activation, ttl time.Duration) (bool, error)
 	// GetActivation fails with CS_ACTIVATION_TTL_EXPIRED for a while after a
 	// finished activation expired, and as not found otherwise.
-	GetActivation(ctx context.Context, tenant, activationID string) (api.ActivationRecord, error)
-	IsActivationTerminal(ctx context.Context, tenant, activationID string) (bool, api.ActivationRecord, error)
+	GetActivation(ctx context.Context, tenant, activationID string) (domain.Activation, error)
+	IsActivationTerminal(ctx context.Context, tenant, activationID string) (bool, domain.Activation, error)
 	// RecordActivation stores, in one write, an activation that was not
 	// recorded when it started: its final state and its log. It is for
 	// invocations whose caller waits, which nothing delivers a second time.
-	RecordActivation(ctx context.Context, rec api.ActivationRecord, logs []string, ttl time.Duration) error
+	RecordActivation(ctx context.Context, rec domain.Activation, logs []string, ttl time.Duration) error
 	// SaveActivationLogs stores the log of an activation that
 	// StartActivation and CompleteActivation recorded.
 	SaveActivationLogs(ctx context.Context, tenant, activationID string, logs []string, ttl time.Duration) error
@@ -152,9 +152,9 @@ type Provider interface {
 
 	// The Delete methods of schedules and bindings fail with ErrNotFound
 	// when there is no such record.
-	PutSchedule(ctx context.Context, rec api.ScheduleRecord) error
-	GetSchedule(ctx context.Context, tenant, namespace, name string) (api.ScheduleRecord, error)
-	ListAllSchedules(ctx context.Context) ([]api.ScheduleRecord, error)
+	PutSchedule(ctx context.Context, rec domain.Schedule) error
+	GetSchedule(ctx context.Context, tenant, namespace, name string) (domain.Schedule, error)
+	ListAllSchedules(ctx context.Context) ([]domain.Schedule, error)
 	DeleteSchedule(ctx context.Context, tenant, namespace, name string) error
 	// BeginScheduleRun marks a schedule as running for holder, for at most
 	// ttl. It returns false while the mark of another holder is there, and
@@ -163,17 +163,17 @@ type Provider interface {
 	// EndScheduleRun removes holder's mark, and no other.
 	EndScheduleRun(ctx context.Context, tenant, namespace, name, holder string) error
 
-	PutWorkerBinding(ctx context.Context, rec api.WorkerBinding) error
-	ListAllWorkerBindings(ctx context.Context) ([]api.WorkerBinding, error)
+	PutWorkerBinding(ctx context.Context, rec domain.WorkerBinding) error
+	ListAllWorkerBindings(ctx context.Context) ([]domain.WorkerBinding, error)
 	DeleteWorkerBinding(ctx context.Context, tenant, namespace, name string) error
 
 	// PutSubscriptionBinding fails with ErrExists while another
 	// subscription of the tenant consumes the topic: codeQ would split the
 	// messages between them. Of subscriptions put at once, one gets it.
-	PutSubscriptionBinding(ctx context.Context, rec api.SubscriptionBinding) error
-	GetSubscriptionBinding(ctx context.Context, tenant, namespace, name string) (api.SubscriptionBinding, error)
-	ListSubscriptionBindings(ctx context.Context, tenant, namespace string) ([]api.SubscriptionBinding, error)
-	ListAllSubscriptionBindings(ctx context.Context) ([]api.SubscriptionBinding, error)
+	PutSubscriptionBinding(ctx context.Context, rec domain.Subscription) error
+	GetSubscriptionBinding(ctx context.Context, tenant, namespace, name string) (domain.Subscription, error)
+	ListSubscriptionBindings(ctx context.Context, tenant, namespace string) ([]domain.Subscription, error)
+	ListAllSubscriptionBindings(ctx context.Context) ([]domain.Subscription, error)
 	DeleteSubscriptionBinding(ctx context.Context, tenant, namespace, name string) error
 
 	// The data of functions (cs.kv). Each tenant has its own key space. A
@@ -182,15 +182,15 @@ type Provider interface {
 	KVSet(ctx context.Context, tenant, key, value string, ttl time.Duration) error
 	KVDel(ctx context.Context, tenant, key string) error
 
-	GetEgressPolicy(ctx context.Context, tenant string) (api.EgressPolicy, error)
-	PutEgressPolicy(ctx context.Context, tenant string, policy api.EgressPolicy) error
+	GetEgressPolicy(ctx context.Context, tenant string) (domain.EgressPolicy, error)
+	PutEgressPolicy(ctx context.Context, tenant string, policy domain.EgressPolicy) error
 	// GetSigningKey returns the active signing key of a tenant.
 	// GetSigningKeyByKID returns the key with that id, active or replaced:
 	// PutSigningKey makes a key the active one and keeps every key the
 	// tenant had, so that the versions they signed still verify.
-	GetSigningKey(ctx context.Context, tenant string) (api.TenantSigningKey, error)
-	GetSigningKeyByKID(ctx context.Context, tenant, kid string) (api.TenantSigningKey, error)
-	PutSigningKey(ctx context.Context, tenant string, key api.TenantSigningKey) error
+	GetSigningKey(ctx context.Context, tenant string) (domain.SigningKey, error)
+	GetSigningKeyByKID(ctx context.Context, tenant, kid string) (domain.SigningKey, error)
+	PutSigningKey(ctx context.Context, tenant string, key domain.SigningKey) error
 
 	// AppendAuditEvent adds an event to a tenant's audit history.
 	// ListAuditEvents returns the newest ones, newest first.

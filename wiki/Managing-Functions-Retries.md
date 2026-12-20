@@ -97,7 +97,7 @@ limits is in the default list. A few codes are never repeated,
 whatever the list says: `CS_VALIDATION_FAILED`, `CS_VALIDATION_MANIFEST_INVALID`,
 `CS_VALIDATION_BUNDLE_TOO_LARGE`, `CS_VALIDATION_NAME_INVALID`,
 `CS_NOT_FOUND` and `CS_IDEMPOTENCY_CONFLICT`
-(`internal/api/retry.go`).
+(`internal/domain/retry.go`).
 
 ## How an attempt is repeated
 

@@ -1,4 +1,4 @@
-package api
+package domain
 
 // CadenceConfig is the optional Cadence-aware section of a FunctionManifest.
 // It identifies functions that need different treatment at publish time

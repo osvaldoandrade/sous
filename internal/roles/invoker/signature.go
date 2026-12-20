@@ -12,7 +12,7 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/osvaldoandrade/sous/internal/api"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/plugins/persistence"
 	"github.com/osvaldoandrade/sous/internal/signing"
@@ -25,7 +25,7 @@ import (
 // dispatcher can reject the activation — even a "key not found" maps to
 // invalid here because the runtime view is "this signed bundle cannot be
 // trusted right now".
-func verifyInvokeSignature(ctx context.Context, store persistence.Provider, meta api.VersionRecord, req api.InvocationRequest) error {
+func verifyInvokeSignature(ctx context.Context, store persistence.Provider, meta domain.Version, req domain.InvocationRequest) error {
 	if meta.Signature == nil {
 		return nil
 	}

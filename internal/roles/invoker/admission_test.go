@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/osvaldoandrade/sous/internal/api"
 	"github.com/osvaldoandrade/sous/internal/config"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	"github.com/osvaldoandrade/sous/internal/plugins/messaging"
 	"github.com/osvaldoandrade/sous/internal/plugins/persistence"
 )
@@ -25,7 +25,7 @@ var noRoom = map[string]func(b *bench) (free func()){
 		return sync.OnceFunc(release)
 	},
 	"the function runs max_concurrency times": func(b *bench) func() {
-		place := b.exec.versionSemaphore(api.InvocationRequest{Tenant: testTenant, Namespace: "default", Ref: api.FunctionRef{Function: "job", Version: 1}}, 1)
+		place := b.exec.versionSemaphore(domain.InvocationRequest{Tenant: testTenant, Namespace: "default", Ref: domain.Ref{Function: "job", Version: 1}}, 1)
 		place <- struct{}{}
 		return sync.OnceFunc(func() { <-place })
 	},
@@ -68,7 +68,7 @@ func TestQueuedWorkWithoutRoomGoesBackToTheQueue(t *testing.T) {
 	for name, take := range noRoom {
 		t.Run(name, func(t *testing.T) {
 			b := newAdmissionBench(t)
-			b.publishFor("globex", "job", counting("ctr:job", 0), api.VersionConfig{TimeoutMS: 1000})
+			b.publishFor("globex", "job", counting("ctr:job", 0), domain.VersionConfig{TimeoutMS: 1000})
 			free := take(b)
 			defer free()
 
@@ -91,13 +91,13 @@ func TestQueuedWorkWithoutRoomGoesBackToTheQueue(t *testing.T) {
 
 			other := queued("job")
 			other.Tenant = "globex"
-			if outcome := b.deliver(other, 1); outcome.Failed || outcome.Result.(api.InvocationResult).Status != "success" {
+			if outcome := b.deliver(other, 1); outcome.Failed || outcome.Result.(domain.InvocationResult).Status != "success" {
 				t.Fatalf("the next message, of another tenant = %+v", outcome)
 			}
 
 			free()
 			outcome := b.deliver(req, 2)
-			result, ok := outcome.Result.(api.InvocationResult)
+			result, ok := outcome.Result.(domain.InvocationResult)
 			if !ok || outcome.Failed || result.Status != "success" || result.ActivationID != req.ActivationID || b.runs("ctr:job") != 1 {
 				t.Fatalf("the next delivery, with room = %+v; %d runs", outcome, b.runs("ctr:job"))
 			}
@@ -127,7 +127,7 @@ func TestATickWithoutRoomGoesBackToTheQueue(t *testing.T) {
 	}
 	free()
 	outcome := b.tick(tick("tick-1", 2))
-	if result, ok := outcome.Result.(api.InvocationResult); !ok || result.Status != "success" || b.runs("ctr:job") != 1 {
+	if result, ok := outcome.Result.(domain.InvocationResult); !ok || result.Status != "success" || b.runs("ctr:job") != 1 {
 		t.Fatalf("the tick delivered again = %+v", outcome)
 	}
 }
@@ -142,8 +142,8 @@ func TestSubscriptionWorkWaitsForRoomHoldingNothing(t *testing.T) {
 			b := newAdmissionBench(t)
 			free := take(b)
 			defer free()
-			handle := b.exec.subscriptionHandler(api.SubscriptionBinding{Tenant: testTenant, Namespace: "default", Name: "jobs", Topic: "jobs",
-				FunctionRef: api.ScheduleRef{Function: "job", Alias: "prod"}})
+			handle := b.exec.subscriptionHandler(domain.Subscription{Tenant: testTenant, Namespace: "default", Name: "jobs", Topic: "jobs",
+				Ref: domain.Ref{Function: "job", Alias: "prod"}})
 			done := make(chan handled, 1)
 			go func() {
 				outcome, err := handle(context.Background(), message("m1", `{}`, 1))
@@ -161,7 +161,7 @@ func TestSubscriptionWorkWaitsForRoomHoldingNothing(t *testing.T) {
 			free()
 			select {
 			case got := <-done:
-				if result, ok := got.outcome.Result.(api.InvocationResult); got.err != nil || !ok || result.Status != "success" || b.runs("ctr:job") != 1 {
+				if result, ok := got.outcome.Result.(domain.InvocationResult); got.err != nil || !ok || result.Status != "success" || b.runs("ctr:job") != 1 {
 					t.Fatalf("work of a subscription once there was room = %+v, %v", got.outcome, got.err)
 				}
 			case <-time.After(5 * time.Second):

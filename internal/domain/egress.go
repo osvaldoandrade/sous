@@ -1,4 +1,4 @@
-package api
+package domain
 
 // EgressPolicy is the stored per-tenant outbound network policy. The
 // control plane CRUD endpoints (GET/PUT /v1/tenants/{tenant}/egress-policy) marshal

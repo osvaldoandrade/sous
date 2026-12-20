@@ -13,9 +13,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/osvaldoandrade/sous/internal/api"
 	"github.com/osvaldoandrade/sous/internal/audit"
 	"github.com/osvaldoandrade/sous/internal/bundle"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/observability"
 	"github.com/osvaldoandrade/sous/internal/plugins/persistence"
@@ -76,14 +76,14 @@ func TestPublishVersionEmitsAuditOnSuccess(t *testing.T) {
 	}
 	_, sha, _, _ := bundle.BuildCanonical(decoded)
 
-	draft := api.DraftRecord{
+	draft := domain.Draft{
 		DraftID:     "drf_42",
 		SHA256:      sha,
 		Files:       files,
 		CreatedAtMS: time.Now().Add(-time.Minute).UnixMilli(),
 		ExpiresAtMS: time.Now().Add(time.Minute).UnixMilli(),
 	}
-	store.GetDraftFn = func(context.Context, string, string, string, string) (api.DraftRecord, error) {
+	store.GetDraftFn = func(context.Context, string, string, string, string) (domain.Draft, error) {
 		return draft, nil
 	}
 	store.PublishVersionFn = func(_ context.Context, _ persistence.Publication) error {
@@ -136,14 +136,14 @@ func TestPublishVersionNoAuditOnFailure(t *testing.T) {
 	}
 	_, sha, _, _ := bundle.BuildCanonical(decoded)
 
-	draft := api.DraftRecord{
+	draft := domain.Draft{
 		DraftID:     "drf_1",
 		SHA256:      sha,
 		Files:       files,
 		CreatedAtMS: time.Now().Add(-time.Minute).UnixMilli(),
 		ExpiresAtMS: time.Now().Add(time.Minute).UnixMilli(),
 	}
-	store.GetDraftFn = func(context.Context, string, string, string, string) (api.DraftRecord, error) {
+	store.GetDraftFn = func(context.Context, string, string, string, string) (domain.Draft, error) {
 		return draft, nil
 	}
 	store.PublishVersionFn = func(_ context.Context, _ persistence.Publication) error {
@@ -186,8 +186,8 @@ func TestDeleteFunctionEmitsAudit(t *testing.T) {
 
 func TestSetAliasEmitsAudit(t *testing.T) {
 	store := &testutil.FakePersistence{
-		GetVersionFn: func(context.Context, string, string, string, int64) (api.VersionRecord, error) {
-			return api.VersionRecord{}, nil
+		GetVersionFn: func(context.Context, string, string, string, int64) (domain.Version, error) {
+			return domain.Version{}, nil
 		},
 		SetAliasFn: func(context.Context, string, string, string, string, int64) error { return nil },
 	}

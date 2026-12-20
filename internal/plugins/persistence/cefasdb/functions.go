@@ -10,7 +10,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/osvaldoandrade/sous/internal/api"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/plugins/persistence"
 )
@@ -39,7 +39,7 @@ const (
 	attrChunks  = "chunks"
 )
 
-func (s *Store) CreateFunction(ctx context.Context, rec api.FunctionRecord) error {
+func (s *Store) CreateFunction(ctx context.Context, rec domain.Function) error {
 	doc, err := json.Marshal(rec)
 	if err != nil {
 		return err
@@ -55,8 +55,8 @@ func (s *Store) CreateFunction(ctx context.Context, rec api.FunctionRecord) erro
 	return nil
 }
 
-func (s *Store) GetFunction(ctx context.Context, tenant, namespace, function string) (api.FunctionRecord, error) {
-	var rec api.FunctionRecord
+func (s *Store) GetFunction(ctx context.Context, tenant, namespace, function string) (domain.Function, error) {
+	var rec domain.Function
 	_, err := s.getJSON(ctx, "function", functionPartition(tenant, namespace, function).row(functionRow), &rec)
 	return rec, err
 }
@@ -110,7 +110,7 @@ func (s *Store) PurgeFunction(ctx context.Context, tenant, namespace, function s
 }
 
 // PutDraft stores the files before the draft that refers to them.
-func (s *Store) PutDraft(ctx context.Context, tenant, namespace, function string, draft api.DraftRecord, ttl time.Duration) error {
+func (s *Store) PutDraft(ctx context.Context, tenant, namespace, function string, draft domain.Draft, ttl time.Duration) error {
 	p := functionPartition(tenant, namespace, function)
 	files, err := json.Marshal(draft.Files)
 	if err != nil {
@@ -129,14 +129,14 @@ func (s *Store) PutDraft(ctx context.Context, tenant, namespace, function string
 	return writeFailure("draft", err)
 }
 
-func (s *Store) GetDraft(ctx context.Context, tenant, namespace, function, draftID string) (api.DraftRecord, error) {
+func (s *Store) GetDraft(ctx context.Context, tenant, namespace, function, draftID string) (domain.Draft, error) {
 	p := functionPartition(tenant, namespace, function)
-	var draft api.DraftRecord
+	var draft domain.Draft
 	if _, err := s.getJSON(ctx, "draft", p.row(draftRow, draftID), &draft); err != nil {
 		if errors.Is(err, persistence.ErrNotFound) {
-			return api.DraftRecord{}, errDraftNotFound
+			return domain.Draft{}, errDraftNotFound
 		}
-		return api.DraftRecord{}, err
+		return domain.Draft{}, err
 	}
 	// The files are gone before the mark that the draft was published.
 	if draft.Consumed {
@@ -144,13 +144,13 @@ func (s *Store) GetDraft(ctx context.Context, tenant, namespace, function, draft
 	}
 	files, found, err := s.getContent(ctx, p, draftFilesRow, draftID)
 	if err != nil {
-		return api.DraftRecord{}, readFailure("draft files", err)
+		return domain.Draft{}, readFailure("draft files", err)
 	}
 	if !found {
-		return api.DraftRecord{}, errDraftNotFound
+		return domain.Draft{}, errDraftNotFound
 	}
 	if err := json.Unmarshal(files, &draft.Files); err != nil {
-		return api.DraftRecord{}, cserrors.Wrap(cserrors.CSStorageReadFailed, "failed to decode draft files", err)
+		return domain.Draft{}, cserrors.Wrap(cserrors.CSStorageReadFailed, "failed to decode draft files", err)
 	}
 	return draft, nil
 }
@@ -161,7 +161,7 @@ var errDraftNotFound = cserrors.Wrap(cserrors.CSNotFound, "draft not found or ex
 // MarkDraftConsumed keeps the draft for ttl more, marked, so that publishing
 // it again is told apart from a draft that never existed.
 func (s *Store) MarkDraftConsumed(ctx context.Context, tenant, namespace, function, draftID string, ttl time.Duration) error {
-	var draft api.DraftRecord
+	var draft domain.Draft
 	key := functionPartition(tenant, namespace, function).row(draftRow, draftID)
 	if _, err := s.getJSON(ctx, "draft", key, &draft); err != nil {
 		return err
@@ -275,7 +275,7 @@ func (s *Store) PublishVersion(ctx context.Context, pub persistence.Publication)
 // samePublication accepts a version that an earlier attempt of this publish
 // created. The attempt fixed code and configuration, so others are refused.
 func (s *Store) samePublication(ctx context.Context, key rowKey, pub persistence.Publication) error {
-	var existing api.VersionRecord
+	var existing domain.Version
 	stored, err := s.getJSON(ctx, "version", key, &existing)
 	if err != nil {
 		return err
@@ -291,8 +291,8 @@ func (s *Store) samePublication(ctx context.Context, key rowKey, pub persistence
 	return nil
 }
 
-func (s *Store) GetVersion(ctx context.Context, tenant, namespace, function string, version int64) (api.VersionRecord, error) {
-	var rec api.VersionRecord
+func (s *Store) GetVersion(ctx context.Context, tenant, namespace, function string, version int64) (domain.Version, error) {
+	var rec domain.Version
 	_, err := s.getJSON(ctx, "version", functionPartition(tenant, namespace, function).row(versionRow, number(version)), &rec)
 	return rec, err
 }
@@ -311,23 +311,23 @@ func (s *Store) GetBundle(ctx context.Context, tenant, namespace, function, sha 
 // GetLatestVersion starts at the pointer and looks past it. A newer version may
 // exist because its publish stopped before it moved the pointer, or because a
 // slower publish of an older one moved it last.
-func (s *Store) GetLatestVersion(ctx context.Context, tenant, namespace, function string) (api.VersionRecord, error) {
+func (s *Store) GetLatestVersion(ctx context.Context, tenant, namespace, function string) (domain.Version, error) {
 	p := functionPartition(tenant, namespace, function)
 	known, err := s.getNumber(ctx, p.row(latestRow))
 	if err != nil {
-		return api.VersionRecord{}, readFailure("latest version", err)
+		return domain.Version{}, readFailure("latest version", err)
 	}
 	_, high := p.under(versionRow)
 	rows, err := s.db.list(ctx, p, p.row(versionRow, number(known)).sort, high, 0)
 	if err != nil {
-		return api.VersionRecord{}, readFailure("latest version", err)
+		return domain.Version{}, readFailure("latest version", err)
 	}
 	if len(rows) == 0 {
-		return api.VersionRecord{}, persistence.NotFound("version")
+		return domain.Version{}, persistence.NotFound("version")
 	}
-	var rec api.VersionRecord
+	var rec domain.Version
 	if err := json.Unmarshal(rows[len(rows)-1].doc, &rec); err != nil {
-		return api.VersionRecord{}, cserrors.Wrap(cserrors.CSStorageReadFailed, "failed to decode version", err)
+		return domain.Version{}, cserrors.Wrap(cserrors.CSStorageReadFailed, "failed to decode version", err)
 	}
 	return rec, nil
 }
@@ -352,18 +352,18 @@ func (s *Store) GetSBOM(ctx context.Context, tenant, namespace, function string,
 }
 
 func (s *Store) SetAlias(ctx context.Context, tenant, namespace, function, alias string, version int64) error {
-	rec := api.AliasRecord{Alias: alias, Version: version, UpdatedAtMS: s.db.now().UnixMilli()}
+	rec := domain.Alias{Alias: alias, Version: version, UpdatedAtMS: s.db.now().UnixMilli()}
 	return s.putJSON(ctx, "alias", functionPartition(tenant, namespace, function).row(aliasRow, alias), rec, 0)
 }
 
-func (s *Store) GetAlias(ctx context.Context, tenant, namespace, function, alias string) (api.AliasRecord, error) {
-	var rec api.AliasRecord
+func (s *Store) GetAlias(ctx context.Context, tenant, namespace, function, alias string) (domain.Alias, error) {
+	var rec domain.Alias
 	_, err := s.getJSON(ctx, "alias", functionPartition(tenant, namespace, function).row(aliasRow, alias), &rec)
 	return rec, err
 }
 
-func (s *Store) ListAliases(ctx context.Context, tenant, namespace, function string) ([]api.AliasRecord, error) {
-	return listJSON[api.AliasRecord](ctx, s, "aliases", functionPartition(tenant, namespace, function), aliasRow)
+func (s *Store) ListAliases(ctx context.Context, tenant, namespace, function string) ([]domain.Alias, error) {
+	return listJSON[domain.Alias](ctx, s, "aliases", functionPartition(tenant, namespace, function), aliasRow)
 }
 
 func (s *Store) ResolveVersion(ctx context.Context, tenant, namespace, function, alias string, version int64) (int64, error) {

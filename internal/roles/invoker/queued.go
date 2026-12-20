@@ -7,7 +7,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/osvaldoandrade/sous/internal/api"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	"github.com/osvaldoandrade/sous/internal/plugins/messaging"
 	"github.com/osvaldoandrade/sous/internal/plugins/persistence"
 )
@@ -35,7 +35,7 @@ func itoa(n int) string { return strconv.Itoa(n) }
 
 // handleQueued runs an invocation that came from the queue: one that nobody
 // waits for.
-func (e *Executor) handleQueued(ctx context.Context, d messaging.Delivery, req api.InvocationRequest) (messaging.Outcome, error) {
+func (e *Executor) handleQueued(ctx context.Context, d messaging.Delivery, req domain.InvocationRequest) (messaging.Outcome, error) {
 	if d.Number == 1 && d.TSMS > 0 {
 		e.metrics.QueueLag(e.cfg.Plugins.Messaging.CodeQ.Topics.Invoke, e.clock().Sub(time.UnixMilli(d.TSMS)))
 	}
@@ -53,12 +53,12 @@ func (e *Executor) handleQueued(ctx context.Context, d messaging.Delivery, req a
 // queue instead, for a wait that grows with the number of its delivery.
 // Going back is not a failed attempt: nothing ran, and the retry policy
 // counts only the attempts that did.
-func (e *Executor) runOrRequeue(ctx context.Context, delivery int, req api.InvocationRequest) (messaging.Outcome, error) {
+func (e *Executor) runOrRequeue(ctx context.Context, delivery int, req domain.InvocationRequest) (messaging.Outcome, error) {
 	outcome, err := e.runWithRetries(ctx, req)
 	if !errors.Is(err, errNoRoom) {
 		return outcome, err
 	}
-	wait := computeBackoff(api.RetryPolicy{BaseMs: roomWaitBaseMS, MaxMs: maxRoomWaitMS, JitterPct: roomWaitJitterPct}, delivery, defaultRand{})
+	wait := computeBackoff(domain.RetryPolicy{BaseMs: roomWaitBaseMS, MaxMs: maxRoomWaitMS, JitterPct: roomWaitJitterPct}, delivery, defaultRand{})
 	return messaging.Outcome{RetryAfter: wait}, nil
 }
 
@@ -67,7 +67,7 @@ func (e *Executor) runOrRequeue(ctx context.Context, delivery int, req api.Invoc
 // its consumer, holding nothing that other work needs, and runs once there
 // is room. Going back to the queue instead would use up the deliveries codeQ
 // allows a message on the tenant's queue.
-func (e *Executor) runWhenRoom(ctx context.Context, req api.InvocationRequest) (messaging.Outcome, error) {
+func (e *Executor) runWhenRoom(ctx context.Context, req domain.InvocationRequest) (messaging.Outcome, error) {
 	wait := minRoomPoll
 	for {
 		outcome, err := e.runWithRetries(ctx, req)
@@ -100,13 +100,13 @@ func (e *Executor) runWhenRoom(ctx context.Context, req api.InvocationRequest) (
 //
 // The last failure is the answer of the message, and a copy goes to the
 // dead-letter topic.
-func (e *Executor) runWithRetries(ctx context.Context, req api.InvocationRequest) (messaging.Outcome, error) {
+func (e *Executor) runWithRetries(ctx context.Context, req domain.InvocationRequest) (messaging.Outcome, error) {
 	policy := triggerRetryPolicy(req, e.defaultRetryPolicy)
 	if policy.MaxAttempts > 1 {
 		// The attempts are counted by their records, so each one is kept.
 		req.Trigger.Sampling = nil
 	}
-	var history []api.DLQAttemptRecord
+	var history []domain.DLQAttemptRecord
 	for attempt := 1; ; attempt++ {
 		current := attemptOf(req, attempt)
 		result, ran, err := e.execute(ctx, current)
@@ -128,7 +128,7 @@ func (e *Executor) runWithRetries(ctx context.Context, req api.InvocationRequest
 			return messaging.Outcome{Result: result}, nil
 		}
 		code, message := extractTerminalError(result)
-		history = append(history, api.DLQAttemptRecord{Attempt: attempt, ActivationID: current.ActivationID, DurationMS: result.DurationMS, ErrorCode: code, ErrorMessage: message})
+		history = append(history, domain.DLQAttemptRecord{Attempt: attempt, ActivationID: current.ActivationID, DurationMS: result.DurationMS, ErrorCode: code, ErrorMessage: message})
 		if !repeats(policy, current.Trigger.Type, result, attempt) {
 			e.deadLetter(ctx, req, policy, history)
 			return messaging.Outcome{Failed: true, Reason: cmp.Or(message, code, "the function failed"), Result: result}, nil
@@ -152,7 +152,7 @@ func (e *Executor) runWithRetries(ctx context.Context, req api.InvocationRequest
 // repeats reports whether the policy runs the work again after this failure.
 // A policy may name the failure by the error type the runtime reported, such
 // as "Exception", or by the code of its status, such as CS_RUNTIME_TIMEOUT.
-func repeats(policy api.RetryPolicy, trigger string, result api.InvocationResult, attempt int) bool {
+func repeats(policy domain.RetryPolicy, trigger string, result domain.InvocationResult, attempt int) bool {
 	names := []string{}
 	if result.Error != nil && result.Error.Type != "" {
 		names = append(names, result.Error.Type)
@@ -173,7 +173,7 @@ func repeats(policy api.RetryPolicy, trigger string, result api.InvocationResult
 
 // linkAttempt lists a later attempt under the first one, where
 // GET /activations/{id}/tree shows it.
-func (e *Executor) linkAttempt(ctx context.Context, first, attempt api.InvocationRequest) {
+func (e *Executor) linkAttempt(ctx context.Context, first, attempt domain.InvocationRequest) {
 	ttl := e.activationTTL()
 	if err := e.store.AppendActivationChild(ctx, first.Tenant, first.ActivationID, attempt.ActivationID, ttl); err != nil && e.logger != nil {
 		e.logger.Warn(ctx, "failed to link a retry to its first attempt: "+err.Error())
@@ -183,7 +183,7 @@ func (e *Executor) linkAttempt(ctx context.Context, first, attempt api.Invocatio
 // deadLetter publishes what is known about work that failed for good. The
 // message is named after the request, so publishing it again, when the
 // failed message itself is delivered again, adds nothing.
-func (e *Executor) deadLetter(ctx context.Context, req api.InvocationRequest, policy api.RetryPolicy, history []api.DLQAttemptRecord) {
+func (e *Executor) deadLetter(ctx context.Context, req domain.InvocationRequest, policy domain.RetryPolicy, history []domain.DLQAttemptRecord) {
 	if e.retryMetrics != nil {
 		e.retryMetrics.incDLQ()
 	}
@@ -193,8 +193,8 @@ func (e *Executor) deadLetter(ctx context.Context, req api.InvocationRequest, po
 		history[i].StartedAtMS = e.startedAt(ctx, req.Tenant, history[i].ActivationID)
 	}
 	last := history[len(history)-1]
-	envelope := api.DLQEnvelope{
-		Schema:           api.DLQSchemaV1,
+	envelope := domain.DLQEnvelope{
+		Schema:           domain.DLQSchemaV1,
 		OriginalPayload:  req,
 		LastErrorCode:    last.ErrorCode,
 		LastErrorMessage: last.ErrorMessage,

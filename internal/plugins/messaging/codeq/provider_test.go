@@ -18,8 +18,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/osvaldoandrade/sous/internal/api"
 	"github.com/osvaldoandrade/sous/internal/config"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/observability"
 	"github.com/osvaldoandrade/sous/internal/plugins/messaging"
@@ -324,7 +324,7 @@ func TestRefusedTokenIsReplacedOnce(t *testing.T) {
 func TestPublishRepeatsOnlyWhatCanSucceed(t *testing.T) {
 	peer, p := newPeer(t)
 	peer.on(createRoute, answer{503, `{"error":"leader_unavailable"}`}, answer{429, ``}, answer{202, `{}`})
-	if err := p.PublishInvocation(context.Background(), api.InvocationRequest{RequestID: "req_1", Tenant: "acme"}); err != nil {
+	if err := p.PublishInvocation(context.Background(), domain.InvocationRequest{RequestID: "req_1", Tenant: "acme"}); err != nil {
 		t.Fatal(err)
 	}
 	for _, call := range peer.seen(createRoute) {
@@ -333,18 +333,18 @@ func TestPublishRepeatsOnlyWhatCanSucceed(t *testing.T) {
 		}
 	}
 	peer.on(createRoute, answer{503, ``})
-	wantErrorCode(t, p.PublishInvocation(context.Background(), api.InvocationRequest{RequestID: "req_2"}), cserrors.CSCodeQUnavailable)
+	wantErrorCode(t, p.PublishInvocation(context.Background(), domain.InvocationRequest{RequestID: "req_2"}), cserrors.CSCodeQUnavailable)
 	before := len(peer.seen(createRoute))
 	peer.on(createRoute, answer{400, `{"error":"invalid command"}`})
-	wantErrorCode(t, p.PublishInvocation(context.Background(), api.InvocationRequest{RequestID: "req_3"}), cserrors.CSCodeQPublishFailed)
+	wantErrorCode(t, p.PublishInvocation(context.Background(), domain.InvocationRequest{RequestID: "req_3"}), cserrors.CSCodeQPublishFailed)
 	if n := len(peer.seen(createRoute)) - before; n != 1 {
 		t.Fatalf("a refused publish was tried %d times", n)
 	}
-	wantErrorCode(t, p.PublishInvocation(context.Background(), api.InvocationRequest{}), cserrors.CSCodeQPublishFailed)
+	wantErrorCode(t, p.PublishInvocation(context.Background(), domain.InvocationRequest{}), cserrors.CSCodeQPublishFailed)
 	wantErrorCode(t, p.PublishPlatform(context.Background(), "cs.x", "acme", "T", func() {}), cserrors.CSCodeQPublishFailed)
 	p.dlqInvokeTopic = ""
 	before = len(peer.seen(createRoute))
-	if err := p.PublishDLQInvoke(context.Background(), "acme", "", "dlq_req_1", api.InvocationRequest{}); err != nil || len(peer.seen(createRoute)) != before {
+	if err := p.PublishDLQInvoke(context.Background(), "acme", "", "dlq_req_1", domain.InvocationRequest{}); err != nil || len(peer.seen(createRoute)) != before {
 		t.Fatalf("publishing to a disabled DLQ must do nothing: %v", err)
 	}
 }
@@ -422,7 +422,7 @@ func TestFailedInvocationsOutliveAShortOutage(t *testing.T) {
 	}
 	peer, p := newPeer(t)
 	peer.on(createRoute, answer{202, `{}`})
-	if err := p.PublishInvocation(context.Background(), api.InvocationRequest{RequestID: "req_1", Tenant: "acme"}); err != nil {
+	if err := p.PublishInvocation(context.Background(), domain.InvocationRequest{RequestID: "req_1", Tenant: "acme"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := p.Publish(context.Background(), "orders", "acme", "T", 1); err != nil {
@@ -480,12 +480,12 @@ func TestConsumeSettlesEveryTask(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	err := p.ConsumeInvocations(ctx, func(_ context.Context, _ messaging.Delivery, req api.InvocationRequest) (messaging.Outcome, error) {
+	err := p.ConsumeInvocations(ctx, func(_ context.Context, _ messaging.Delivery, req domain.InvocationRequest) (messaging.Outcome, error) {
 		switch req.RequestID {
 		case "fails":
 			return messaging.Outcome{}, errors.New("no")
 		case "answered":
-			return messaging.Outcome{Result: api.InvocationResult{RequestID: "answered", Status: "success"}}, nil
+			return messaging.Outcome{Result: domain.InvocationResult{RequestID: "answered", Status: "success"}}, nil
 		}
 		cancel() // the consumer is stopped while it handles "silent"
 		return messaging.Outcome{}, nil
@@ -583,7 +583,7 @@ func consumers(p *Provider) map[string]consumer {
 		"a platform topic": func(ctx context.Context, h messaging.Handler) error { return p.ConsumePlatform(ctx, "cs.x", h) },
 		"the schedules":    p.ConsumeSchedules,
 		"the invocations": func(ctx context.Context, h messaging.Handler) error {
-			return p.ConsumeInvocations(ctx, func(ctx context.Context, d messaging.Delivery, _ api.InvocationRequest) (messaging.Outcome, error) {
+			return p.ConsumeInvocations(ctx, func(ctx context.Context, d messaging.Delivery, _ domain.InvocationRequest) (messaging.Outcome, error) {
 				return h(ctx, d)
 			})
 		},
@@ -640,9 +640,9 @@ func TestStoppingAConsumerLetsTheTaskInHandFinish(t *testing.T) {
 
 // What the handler decides about a delivery is what the driver tells codeQ.
 func TestOutcomeDecidesWhatBecomesOfTheTask(t *testing.T) {
-	result := api.InvocationResult{
+	result := domain.InvocationResult{
 		ActivationID: "act_1", RequestID: "req_1", Status: "error", DurationMS: 7,
-		Error: &api.InvocationError{Type: "Boom", Message: "it broke"},
+		Error: &domain.InvocationError{Type: "Boom", Message: "it broke"},
 	}
 	resultJSON, _ := json.Marshal(result)
 	for name, tc := range map[string]struct {

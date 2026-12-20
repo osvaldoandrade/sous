@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/osvaldoandrade/sous/internal/api"
 	"github.com/osvaldoandrade/sous/internal/cadence"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	"github.com/osvaldoandrade/sous/internal/invoke"
 	"github.com/osvaldoandrade/sous/internal/testutil"
 )
@@ -17,17 +17,17 @@ import (
 // contract: two Cadence deliveries of the same task_token must resolve to
 // the same activation_id so heartbeats and respond callbacks line up.
 func TestPollLoopReusesActivationIDForSameTaskToken(t *testing.T) {
-	invocations := make(chan api.InvocationRequest, 2)
+	invocations := make(chan domain.InvocationRequest, 2)
 	// The first delivery is still running when the second one arrives: an
 	// activity that finished would be replayed from the dedup store instead.
 	release := make(chan struct{})
 	store := &testutil.FakePersistence{
 		ResolveVersionFn: func(context.Context, string, string, string, string, int64) (int64, error) { return 1, nil },
-		GetVersionFn: func(context.Context, string, string, string, int64) (api.VersionRecord, error) {
-			return api.VersionRecord{
-				Config: api.VersionConfig{
+		GetVersionFn: func(context.Context, string, string, string, int64) (domain.Version, error) {
+			return domain.Version{
+				Config: domain.VersionConfig{
 					TimeoutMS: 200,
-					Authz: api.VersionAuthz{
+					Authz: domain.VersionAuthz{
 						InvokeCadenceRoles: []string{"role:cadence"},
 					},
 				},
@@ -52,16 +52,16 @@ func TestPollLoopReusesActivationIDForSameTaskToken(t *testing.T) {
 		},
 	}
 	p := newTestPoller(store, &testutil.FakeMessaging{}, client)
-	p.invoker = invoke.Func(func(_ context.Context, req api.InvocationRequest) (api.InvocationResult, error) {
+	p.invoker = invoke.Func(func(_ context.Context, req domain.InvocationRequest) (domain.InvocationResult, error) {
 		invocations <- req
 		<-release
-		return api.InvocationResult{Status: "success"}, nil
+		return domain.InvocationResult{Status: "success"}, nil
 	})
-	binding := api.WorkerBinding{
+	binding := domain.WorkerBinding{
 		Tenant:      "t1",
 		Namespace:   "n1",
 		Name:        "w1",
-		ActivityMap: map[string]api.WorkerBindingRef{"A": {Function: "fn", Alias: "prod"}},
+		ActivityMap: map[string]domain.Ref{"A": {Function: "fn", Alias: "prod"}},
 	}
 	sem := make(chan struct{}, 2)
 	done := make(chan struct{})
@@ -90,11 +90,11 @@ func TestPollLoopReusesActivationIDForSameTaskToken(t *testing.T) {
 func TestPollLoopReplaysCachedCompletionForCompletedToken(t *testing.T) {
 	store := &testutil.FakePersistence{
 		ResolveVersionFn: func(context.Context, string, string, string, string, int64) (int64, error) { return 1, nil },
-		GetVersionFn: func(context.Context, string, string, string, int64) (api.VersionRecord, error) {
-			return api.VersionRecord{
-				Config: api.VersionConfig{
+		GetVersionFn: func(context.Context, string, string, string, int64) (domain.Version, error) {
+			return domain.Version{
+				Config: domain.VersionConfig{
 					TimeoutMS: 200,
-					Authz: api.VersionAuthz{
+					Authz: domain.VersionAuthz{
 						InvokeCadenceRoles: []string{"role:cadence"},
 					},
 				},
@@ -120,9 +120,9 @@ func TestPollLoopReplaysCachedCompletionForCompletedToken(t *testing.T) {
 		},
 	}
 	p := newTestPoller(store, &testutil.FakeMessaging{}, client)
-	p.invoker = invoke.Func(func(context.Context, api.InvocationRequest) (api.InvocationResult, error) {
+	p.invoker = invoke.Func(func(context.Context, domain.InvocationRequest) (domain.InvocationResult, error) {
 		atomic.AddInt32(&invocations, 1)
-		return api.InvocationResult{Status: "success"}, nil
+		return domain.InvocationResult{Status: "success"}, nil
 	})
 
 	// Pre-seed the dedup store with a terminal result keyed by the token
@@ -130,7 +130,7 @@ func TestPollLoopReplaysCachedCompletionForCompletedToken(t *testing.T) {
 	tokenHash := hashToken("token-replay")
 	cached, _ := json.Marshal(cadenceCachedResult{
 		Status: "success",
-		Result: &api.FunctionResponse{StatusCode: 201, Body: "cached"},
+		Result: &domain.FunctionResponse{StatusCode: 201, Body: "cached"},
 	})
 	if _, err := p.idemStore.Reserve(context.Background(), tokenHash, "act_cached", tokenHash, time.Hour); err != nil {
 		t.Fatalf("seed reserve: %v", err)
@@ -151,11 +151,11 @@ func TestPollLoopReplaysCachedCompletionForCompletedToken(t *testing.T) {
 		delivered = true
 		return &cadence.ActivityTask{TaskToken: "token-replay", ActivityType: "A"}, nil
 	}
-	binding := api.WorkerBinding{
+	binding := domain.WorkerBinding{
 		Tenant:      "t1",
 		Namespace:   "n1",
 		Name:        "w1",
-		ActivityMap: map[string]api.WorkerBindingRef{"A": {Function: "fn", Alias: "prod"}},
+		ActivityMap: map[string]domain.Ref{"A": {Function: "fn", Alias: "prod"}},
 	}
 	sem := make(chan struct{}, 1)
 	go func() {
@@ -198,10 +198,10 @@ func TestCompleteActivityPersistsTerminalDedupRecord(t *testing.T) {
 		TaskHash:  tokenHash,
 		Semaphore: sem,
 	}
-	if err := p.completeActivity(context.Background(), api.InvocationResult{
+	if err := p.completeActivity(context.Background(), domain.InvocationResult{
 		ActivationID: "act-success",
 		Status:       "success",
-		Result:       &api.FunctionResponse{StatusCode: 200, Body: "ok"},
+		Result:       &domain.FunctionResponse{StatusCode: 200, Body: "ok"},
 	}); err != nil {
 		t.Fatalf("completeActivity: %v", err)
 	}

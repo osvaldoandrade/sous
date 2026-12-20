@@ -13,11 +13,11 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/osvaldoandrade/sous/internal/api"
 	"github.com/osvaldoandrade/sous/internal/bundle"
 	"github.com/osvaldoandrade/sous/internal/cadence"
 	"github.com/osvaldoandrade/sous/internal/cadence/workflow"
 	"github.com/osvaldoandrade/sous/internal/config"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/idempotency"
 	"github.com/osvaldoandrade/sous/internal/invoke"
@@ -131,7 +131,7 @@ func (p *poller) refreshBindings(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	desired := make(map[string]api.WorkerBinding)
+	desired := make(map[string]domain.WorkerBinding)
 	for _, b := range bindings {
 		if !b.Enabled {
 			continue
@@ -161,7 +161,7 @@ func (p *poller) refreshBindings(ctx context.Context) error {
 		// bindings (the default, and any pre-E8.01 binding with an
 		// empty Kind) keep the original ActivityTask poll path so the
 		// dispatch is fully backwards compatible.
-		if binding.Kind == api.CadenceBindingKindWorkflow {
+		if binding.Kind == domain.CadenceBindingKindWorkflow {
 			for n := 0; n < max(1, binding.Pollers.Activity); n++ {
 				go p.pollDecisionLoop(pollCtx, binding, sem)
 			}
@@ -175,9 +175,9 @@ func (p *poller) refreshBindings(ctx context.Context) error {
 	return nil
 }
 
-func (p *poller) pollLoop(ctx context.Context, binding api.WorkerBinding, sem chan struct{}) {
+func (p *poller) pollLoop(ctx context.Context, binding domain.WorkerBinding, sem chan struct{}) {
 	key := bindingKey(binding)
-	principal := api.Principal{Sub: "sp:cs-cadence-poller", Roles: []string{"role:cadence", "sp:cs-cadence-poller"}}
+	principal := domain.Principal{Sub: "sp:cs-cadence-poller", Roles: []string{"role:cadence", "sp:cs-cadence-poller"}}
 	for {
 		select {
 		case <-ctx.Done():
@@ -217,7 +217,7 @@ func (p *poller) pollLoop(ctx context.Context, binding api.WorkerBinding, sem ch
 			<-sem
 			continue
 		}
-		if !api.IntersectsRoles(meta.Config.Authz.InvokeCadenceRoles, principal) {
+		if !domain.IntersectsRoles(meta.Config.Authz.InvokeCadenceRoles, principal) {
 			_ = p.client.RespondActivityFailed(ctx, task.TaskToken, "role_missing", []byte("invoke_cadence_roles missing"))
 			<-sem
 			continue
@@ -237,13 +237,13 @@ func (p *poller) pollLoop(ctx context.Context, binding api.WorkerBinding, sem ch
 			<-sem
 			continue
 		}
-		invocation := api.InvocationRequest{
+		invocation := domain.InvocationRequest{
 			ActivationID: activationID,
 			RequestID:    "req_" + uuid.NewString(),
 			Tenant:       binding.Tenant,
 			Namespace:    binding.Namespace,
-			Ref:          api.FunctionRef{Function: ref.Function, Alias: ref.Alias, Version: version},
-			Trigger: api.Trigger{Type: "cadence", Source: map[string]any{
+			Ref:          domain.Ref{Function: ref.Function, Alias: ref.Alias, Version: version},
+			Trigger: domain.Trigger{Type: "cadence", Source: map[string]any{
 				"domain":       task.Domain,
 				"tasklist":     task.Tasklist,
 				"workflowId":   task.WorkflowID,
@@ -295,8 +295,8 @@ func (p *poller) pollLoop(ctx context.Context, binding api.WorkerBinding, sem ch
 // itself (internal/cadence/workflow) is the seam where deferred
 // features (Timer, Signal, ContinueAsNew, ...) plug in later. See
 // wiki/Event-Sources-Cadence-Activities.md "Workflows (E8.01)".
-func (p *poller) pollDecisionLoop(ctx context.Context, binding api.WorkerBinding, sem chan struct{}) {
-	principal := api.Principal{Sub: "sp:cs-cadence-poller", Roles: []string{"role:cadence", "sp:cs-cadence-poller"}}
+func (p *poller) pollDecisionLoop(ctx context.Context, binding domain.WorkerBinding, sem chan struct{}) {
+	principal := domain.Principal{Sub: "sp:cs-cadence-poller", Roles: []string{"role:cadence", "sp:cs-cadence-poller"}}
 	exec := &workflow.Executor{}
 	for {
 		select {
@@ -337,8 +337,8 @@ func (p *poller) pollDecisionLoop(ctx context.Context, binding api.WorkerBinding
 // fail" vs "ack with complete" via RespondDecisionTaskFailed.
 func (p *poller) runWorkflowDecision(
 	ctx context.Context,
-	binding api.WorkerBinding,
-	principal api.Principal,
+	binding domain.WorkerBinding,
+	principal domain.Principal,
 	exec *workflow.Executor,
 	task *cadence.DecisionTask,
 ) []cadence.Decision {
@@ -361,7 +361,7 @@ func (p *poller) runWorkflowDecision(
 		p.logger.Warn(ctx, "workflow version_not_found: "+err.Error())
 		return nil
 	}
-	if !api.IntersectsRoles(meta.Config.Authz.InvokeCadenceRoles, principal) {
+	if !domain.IntersectsRoles(meta.Config.Authz.InvokeCadenceRoles, principal) {
 		p.logger.Warn(ctx, "workflow role_missing")
 		return nil
 	}
@@ -391,13 +391,13 @@ func (p *poller) runWorkflowDecision(
 // awaitResult runs the function of one activity and reports its outcome to
 // Cadence. It always releases the activity's slot: an invocation that could
 // not run is failed, which Cadence retries by its own policy.
-func (p *poller) awaitResult(ctx context.Context, inv api.InvocationRequest) {
+func (p *poller) awaitResult(ctx context.Context, inv domain.InvocationRequest) {
 	// The activity was accepted, so removing its binding does not abandon it.
 	ctx = context.WithoutCancel(ctx)
 	res, err := p.invoker.Invoke(ctx, inv)
 	if err != nil {
 		p.logger.Warn(ctx, "activation "+inv.ActivationID+" did not run: "+err.Error())
-		res = api.InvocationResult{Status: "error", Error: &api.InvocationError{Type: "InvokeFailed", Message: err.Error()}}
+		res = domain.InvocationResult{Status: "error", Error: &domain.InvocationError{Type: "InvokeFailed", Message: err.Error()}}
 	}
 	res.ActivationID = inv.ActivationID
 	if err := p.completeActivity(ctx, res); err != nil {
@@ -406,7 +406,7 @@ func (p *poller) awaitResult(ctx context.Context, inv api.InvocationRequest) {
 }
 
 // completeActivity reports a result to Cadence and forgets the activity.
-func (p *poller) completeActivity(ctx context.Context, res api.InvocationResult) error {
+func (p *poller) completeActivity(ctx context.Context, res domain.InvocationResult) error {
 	p.mu.Lock()
 	info, ok := p.activation[res.ActivationID]
 	if ok {
@@ -469,9 +469,9 @@ func (p *poller) completeActivity(ctx context.Context, res api.InvocationResult)
 // responds to Cadence with the prior result instead of re-running the
 // function — see pollLoop.
 type cadenceCachedResult struct {
-	Status string                `json:"status"`
-	Result *api.FunctionResponse `json:"result,omitempty"`
-	Err    *api.InvocationError  `json:"error,omitempty"`
+	Status string                   `json:"status"`
+	Result *domain.FunctionResponse `json:"result,omitempty"`
+	Err    *domain.InvocationError  `json:"error,omitempty"`
 }
 
 // encodeActivityPayload encodes a FunctionResponse using the codec named
@@ -480,7 +480,7 @@ type cadenceCachedResult struct {
 // raw the poller treats res.Body as the wire payload, base64-decoding it
 // if the function marked it as such. Empty codec names resolve to
 // JSONCodec via LookupCodec, preserving the pre-E8.02 behaviour.
-func encodeActivityPayload(codecName string, res *api.FunctionResponse) ([]byte, error) {
+func encodeActivityPayload(codecName string, res *domain.FunctionResponse) ([]byte, error) {
 	c := cadence.LookupCodec(codecName)
 	if _, isRaw := c.(cadence.RawBytesCodec); isRaw {
 		if res == nil {
@@ -575,7 +575,7 @@ func (p *poller) consumeHeartbeats(ctx context.Context) {
 	})
 }
 
-func bindingKey(b api.WorkerBinding) string {
+func bindingKey(b domain.WorkerBinding) string {
 	return b.Tenant + ":" + b.Namespace + ":" + b.Name
 }
 

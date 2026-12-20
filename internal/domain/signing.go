@@ -1,4 +1,4 @@
-package api
+package domain
 
 // BundleSignature is the detached signature record persisted on every
 // signed VersionRecord. The shape is stable across releases — adding a
@@ -24,7 +24,7 @@ type BundleSignature struct {
 // TenantSigningKey is the record persisted under TenantSigningKeysKey.
 // Only the public key bytes and metadata live in the control plane —
 // the private half is returned to the rotating caller once and dropped.
-type TenantSigningKey struct {
+type SigningKey struct {
 	KID         string `json:"kid"`
 	Algorithm   string `json:"algorithm"`
 	PublicKey   []byte `json:"public_key"`

@@ -1,4 +1,4 @@
-package api
+package domain
 
 import (
 	"encoding/json"
@@ -73,7 +73,7 @@ func IsValidRuntimeVersion(v string) bool {
 	return runtimeVersionPattern.MatchString(v)
 }
 
-type FunctionRef struct {
+type Ref struct {
 	Function string `json:"function"`
 	Alias    string `json:"alias,omitempty"`
 	Version  int64  `json:"version,omitempty"`
@@ -96,15 +96,15 @@ type Trigger struct {
 }
 
 type InvocationRequest struct {
-	ActivationID string      `json:"activation_id"`
-	RequestID    string      `json:"request_id"`
-	Tenant       string      `json:"tenant"`
-	Namespace    string      `json:"namespace"`
-	Ref          FunctionRef `json:"ref"`
-	Trigger      Trigger     `json:"trigger"`
-	Principal    Principal   `json:"principal"`
-	DeadlineMS   int64       `json:"deadline_ms"`
-	Event        any         `json:"event"`
+	ActivationID string    `json:"activation_id"`
+	RequestID    string    `json:"request_id"`
+	Tenant       string    `json:"tenant"`
+	Namespace    string    `json:"namespace"`
+	Ref          Ref       `json:"ref"`
+	Trigger      Trigger   `json:"trigger"`
+	Principal    Principal `json:"principal"`
+	DeadlineMS   int64     `json:"deadline_ms"`
+	Event        any       `json:"event"`
 }
 
 // The values of InvokeAPIRequest.Mode, also recorded in the trigger source.
@@ -197,7 +197,7 @@ type ManifestImport struct {
 	Integrity string `json:"integrity,omitempty"`
 }
 
-type FunctionManifest struct {
+type Manifest struct {
 	Schema       string               `json:"schema"`
 	Runtime      string               `json:"runtime"`
 	Entry        string               `json:"entry"`
@@ -258,7 +258,7 @@ type VersionConfig struct {
 	Secrets []string `json:"secrets,omitempty"`
 }
 
-type FunctionRecord struct {
+type Function struct {
 	Tenant      string `json:"tenant"`
 	Namespace   string `json:"namespace"`
 	Name        string `json:"name"`
@@ -269,7 +269,7 @@ type FunctionRecord struct {
 	DeletedAtMS *int64 `json:"deleted_at_ms"`
 }
 
-type DraftRecord struct {
+type Draft struct {
 	DraftID     string            `json:"draft_id"`
 	SHA256      string            `json:"sha256"`
 	Files       map[string]string `json:"files"`
@@ -278,7 +278,7 @@ type DraftRecord struct {
 	Consumed    bool              `json:"consumed,omitempty"`
 }
 
-type VersionRecord struct {
+type Version struct {
 	Version       int64         `json:"version"`
 	SHA256        string        `json:"sha256"`
 	Config        VersionConfig `json:"config"`
@@ -293,28 +293,22 @@ type VersionRecord struct {
 	Signature *BundleSignature `json:"signature,omitempty"`
 }
 
-type AliasRecord struct {
+type Alias struct {
 	Alias       string `json:"alias"`
 	Version     int64  `json:"version"`
 	UpdatedAtMS int64  `json:"updated_at_ms"`
 }
 
-type ScheduleRef struct {
-	Function string `json:"function"`
-	Alias    string `json:"alias,omitempty"`
-	Version  int64  `json:"version,omitempty"`
-}
-
-type ScheduleRecord struct {
-	Tenant        string      `json:"tenant"`
-	Namespace     string      `json:"namespace"`
-	Name          string      `json:"name"`
-	EverySeconds  int         `json:"every_seconds"`
-	OverlapPolicy string      `json:"overlap_policy"`
-	Ref           ScheduleRef `json:"ref"`
-	Payload       any         `json:"payload,omitempty"`
-	Enabled       bool        `json:"enabled"`
-	CreatedAtMS   int64       `json:"created_at_ms"`
+type Schedule struct {
+	Tenant        string `json:"tenant"`
+	Namespace     string `json:"namespace"`
+	Name          string `json:"name"`
+	EverySeconds  int    `json:"every_seconds"`
+	OverlapPolicy string `json:"overlap_policy"`
+	Ref           Ref    `json:"ref"`
+	Payload       any    `json:"payload,omitempty"`
+	Enabled       bool   `json:"enabled"`
+	CreatedAtMS   int64  `json:"created_at_ms"`
 	// E4.01: cron schedule trigger. New fields are append-at-bottom and
 	// optional so existing interval schedules round-trip unchanged.
 	// Kind is "interval" (default, backward-compatible) or "cron".
@@ -332,20 +326,14 @@ type ScheduleRecord struct {
 	JitterMs int64 `json:"jitter_ms,omitempty"`
 }
 
-type WorkerBindingRef struct {
-	Function string `json:"function"`
-	Alias    string `json:"alias,omitempty"`
-	Version  int64  `json:"version,omitempty"`
-}
-
 type WorkerBinding struct {
-	Tenant      string                      `json:"tenant"`
-	Namespace   string                      `json:"namespace"`
-	Name        string                      `json:"name"`
-	Domain      string                      `json:"domain"`
-	Tasklist    string                      `json:"tasklist"`
-	WorkerID    string                      `json:"worker_id"`
-	ActivityMap map[string]WorkerBindingRef `json:"activity_map"`
+	Tenant      string         `json:"tenant"`
+	Namespace   string         `json:"namespace"`
+	Name        string         `json:"name"`
+	Domain      string         `json:"domain"`
+	Tasklist    string         `json:"tasklist"`
+	WorkerID    string         `json:"worker_id"`
+	ActivityMap map[string]Ref `json:"activity_map"`
 	Pollers     struct {
 		Activity int `json:"activity"`
 	} `json:"pollers"`
@@ -380,12 +368,12 @@ type WorkerBinding struct {
 	Kind string `json:"kind,omitempty"`
 }
 
-type ActivationRecord struct {
+type Activation struct {
 	ActivationID    string            `json:"activation_id"`
 	Tenant          string            `json:"tenant"`
 	Namespace       string            `json:"namespace"`
 	Function        string            `json:"function"`
-	Ref             FunctionRef       `json:"ref"`
+	Ref             Ref               `json:"ref"`
 	Trigger         Trigger           `json:"trigger"`
 	Status          string            `json:"status"`
 	StartMS         int64             `json:"start_ms"`
@@ -411,71 +399,6 @@ type ActivationRecord struct {
 	// pre-E7.02 records and for triggers using the default always-on
 	// policy. Values are one of the SamplingDecision* constants.
 	SamplingDecision string `json:"sampling_decision,omitempty"`
-}
-
-type CreateFunctionRequest struct {
-	Name    string `json:"name"`
-	Runtime string `json:"runtime"`
-	Entry   string `json:"entry"`
-	Handler string `json:"handler"`
-}
-
-type UploadDraftRequest struct {
-	Files map[string]string `json:"files"`
-}
-
-type PublishVersionRequest struct {
-	DraftID string        `json:"draft_id"`
-	Config  VersionConfig `json:"config"`
-	Alias   string        `json:"alias,omitempty"`
-}
-
-type SetAliasRequest struct {
-	Version int64 `json:"version"`
-}
-
-type InvokeAPIRequest struct {
-	Ref struct {
-		Alias   string `json:"alias,omitempty"`
-		Version int64  `json:"version,omitempty"`
-	} `json:"ref"`
-	Mode  string `json:"mode"`
-	Event any    `json:"event"`
-}
-
-type CreateScheduleRequest struct {
-	Name          string      `json:"name"`
-	EverySeconds  int         `json:"every_seconds"`
-	OverlapPolicy string      `json:"overlap_policy"`
-	Ref           ScheduleRef `json:"ref"`
-	Payload       any         `json:"payload"`
-	// E4.01: optional cron trigger inputs. Mixing Cron with EverySeconds
-	// is rejected by validateScheduleRequest in cs-control. Kind defaults
-	// to "interval" when EverySeconds is set and "cron" when Cron is set.
-	Kind     string `json:"kind,omitempty"`
-	Cron     string `json:"cron,omitempty"`
-	TZ       string `json:"tz,omitempty"`
-	JitterMs int64  `json:"jitter_ms,omitempty"`
-}
-
-type CreateWorkerBindingRequest struct {
-	Name        string                      `json:"name"`
-	Domain      string                      `json:"domain"`
-	Tasklist    string                      `json:"tasklist"`
-	WorkerID    string                      `json:"worker_id"`
-	ActivityMap map[string]WorkerBindingRef `json:"activity_map"`
-	Pollers     struct {
-		Activity int `json:"activity"`
-	} `json:"pollers"`
-	Limits struct {
-		MaxInflightTasks int `json:"max_inflight_tasks"`
-	} `json:"limits"`
-	// InputCodec / OutputCodec mirror WorkerBinding fields and let a
-	// caller pin per-tasklist payload codecs at binding-create time.
-	// Validated against the codec registry — unknown values are rejected
-	// with CS_VALIDATION_UNSUPPORTED_CODEC.
-	InputCodec  string `json:"input_codec,omitempty"`
-	OutputCodec string `json:"output_codec,omitempty"`
 }
 
 func ValidateTenant(v string) error {
@@ -509,7 +432,7 @@ func ValidateAlias(v string) error {
 	return nil
 }
 
-func (m FunctionManifest) Validate() error {
+func (m Manifest) Validate() error {
 	if m.Schema != "cs.function.script.v1" {
 		return fmt.Errorf("unsupported schema")
 	}
@@ -613,8 +536,8 @@ func (m FunctionManifest) Validate() error {
 	return nil
 }
 
-func ParseManifest(raw []byte) (FunctionManifest, error) {
-	var m FunctionManifest
+func ParseManifest(raw []byte) (Manifest, error) {
+	var m Manifest
 	if err := json.Unmarshal(raw, &m); err != nil {
 		return m, err
 	}

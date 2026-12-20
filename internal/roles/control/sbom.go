@@ -22,7 +22,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"github.com/osvaldoandrade/sous/internal/api"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/httpx"
 	"github.com/osvaldoandrade/sous/internal/sbom"
@@ -59,7 +59,7 @@ func (s *server) getVersionSBOM(w http.ResponseWriter, r *http.Request) {
 // files is the canonical, already-decoded file map the publish handler
 // built from the draft; passing it directly avoids a redundant tar
 // extraction on the publish hot path.
-func buildSBOM(tenant, namespace, function string, version int64, manifest api.FunctionManifest, files map[string][]byte, bundleSize int, bundleSHA256 string) ([]byte, error) {
+func buildSBOM(tenant, namespace, function string, version int64, manifest domain.Manifest, files map[string][]byte, bundleSize int, bundleSHA256 string) ([]byte, error) {
 	runtime, runtimeVersion := sbom.RuntimeFromManifest(manifest)
 	doc, err := sbom.Build(sbom.Input{
 		Tenant:         tenant,

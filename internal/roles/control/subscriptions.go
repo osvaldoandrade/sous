@@ -10,6 +10,7 @@ import (
 
 	"github.com/osvaldoandrade/sous/internal/api"
 	"github.com/osvaldoandrade/sous/internal/codeq"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/httpx"
 )
@@ -55,7 +56,7 @@ func (s *server) createSubscription(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.auditAfterCommit(r, principal, "subscription.create", subscriptionResource(tenant, namespace, rec.Name),
-		map[string]any{"topic": rec.Topic, "function": rec.FunctionRef.Function, "mode": rec.Mode})
+		map[string]any{"topic": rec.Topic, "function": rec.Ref.Function, "mode": rec.Mode})
 	httpx.WriteJSON(w, http.StatusCreated, rec)
 }
 
@@ -87,7 +88,7 @@ func (s *server) listSubscriptions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if out == nil {
-		out = []api.SubscriptionBinding{}
+		out = []domain.Subscription{}
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"subscriptions": out})
 }
@@ -117,39 +118,39 @@ func subscriptionResource(tenant, namespace, name string) string {
 // Errors here surface as 400 CS_VALIDATION_FAILED so misconfigured filters or
 // bad refs are rejected at create time, matching the acceptance criteria in
 // issue #7.
-func (s *server) buildSubscription(tenant, namespace string, req api.CreateSubscriptionRequest) (api.SubscriptionBinding, error) {
+func (s *server) buildSubscription(tenant, namespace string, req api.CreateSubscriptionRequest) (domain.Subscription, error) {
 	name := strings.TrimSpace(req.Name)
 	if err := validateName("subscription", name); err != nil {
-		return api.SubscriptionBinding{}, err
+		return domain.Subscription{}, err
 	}
 	topic := strings.TrimSpace(req.Topic)
 	if topic == "" || len(topic) > 256 {
-		return api.SubscriptionBinding{}, fmt.Errorf("invalid topic")
+		return domain.Subscription{}, fmt.Errorf("invalid topic")
 	}
-	if api.IsReservedTopic(topic) {
-		return api.SubscriptionBinding{}, fmt.Errorf("topics starting with %q are reserved for the platform", api.ReservedTopicPrefix)
+	if domain.IsReservedTopic(topic) {
+		return domain.Subscription{}, fmt.Errorf("topics starting with %q are reserved for the platform", domain.ReservedTopicPrefix)
 	}
 	if strings.TrimSpace(req.FunctionRef.Function) == "" {
-		return api.SubscriptionBinding{}, fmt.Errorf("function_ref.function is required")
+		return domain.Subscription{}, fmt.Errorf("function_ref.function is required")
 	}
-	if err := api.ValidateAlias(req.FunctionRef.Alias); err != nil {
-		return api.SubscriptionBinding{}, err
+	if err := domain.ValidateAlias(req.FunctionRef.Alias); err != nil {
+		return domain.Subscription{}, err
 	}
 	if req.FunctionRef.Version < 0 {
-		return api.SubscriptionBinding{}, fmt.Errorf("invalid function_ref.version")
+		return domain.Subscription{}, fmt.Errorf("invalid function_ref.version")
 	}
 	mode := strings.TrimSpace(req.Mode)
 	if mode == "" {
-		mode = api.SubscriptionModeOrdered
+		mode = domain.SubscriptionModeOrdered
 	}
-	if mode != api.SubscriptionModeOrdered && mode != api.SubscriptionModeUnordered {
-		return api.SubscriptionBinding{}, fmt.Errorf("invalid mode (must be ordered or unordered)")
+	if mode != domain.SubscriptionModeOrdered && mode != domain.SubscriptionModeUnordered {
+		return domain.Subscription{}, fmt.Errorf("invalid mode (must be ordered or unordered)")
 	}
 	if _, err := codeq.ParseFilter(req.Filter); err != nil {
-		return api.SubscriptionBinding{}, err
+		return domain.Subscription{}, err
 	}
 	maxConcurrency := req.MaxConcurrency
-	if mode == api.SubscriptionModeUnordered {
+	if mode == domain.SubscriptionModeUnordered {
 		if maxConcurrency <= 0 {
 			maxConcurrency = s.subscriptionPoolDefault()
 		}
@@ -159,13 +160,13 @@ func (s *server) buildSubscription(tenant, namespace string, req api.CreateSubsc
 	} else {
 		maxConcurrency = 1
 	}
-	return api.SubscriptionBinding{
+	return domain.Subscription{
 		Tenant:         tenant,
 		Namespace:      namespace,
 		Name:           name,
 		Topic:          topic,
 		Filter:         strings.TrimSpace(req.Filter),
-		FunctionRef:    req.FunctionRef,
+		Ref:            req.FunctionRef,
 		Mode:           mode,
 		MaxConcurrency: maxConcurrency,
 		CreatedAtMS:    time.Now().UnixMilli(),

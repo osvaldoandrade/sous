@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/osvaldoandrade/sous/internal/api"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/plugins/persistence"
 	"github.com/osvaldoandrade/sous/internal/signing"
@@ -16,8 +17,8 @@ import (
 
 // signedConfig is a complete configuration: the control plane stores it as
 // it is sent, without taking anything from the manifest.
-func signedConfig() api.VersionConfig {
-	return api.VersionConfig{
+func signedConfig() domain.VersionConfig {
+	return domain.VersionConfig{
 		TimeoutMS:      1000,
 		MemoryMB:       64,
 		MaxConcurrency: 2,
@@ -26,20 +27,20 @@ func signedConfig() api.VersionConfig {
 			"kv":   map[string]any{"prefixes": []any{"ctr:"}, "ops": []any{"get"}},
 			"http": map[string]any{"allow_hosts": []any{"example.com"}, "timeout_ms": 1000},
 		},
-		Authz:   api.VersionAuthz{InvokeHTTPRoles: []string{"role:app"}},
+		Authz:   domain.VersionAuthz{InvokeHTTPRoles: []string{"role:app"}},
 		Secrets: []string{"DB_URL"},
 	}
 }
 
 // signPublish returns the X-CS-Signature header of a publish of the fixture's
 // bundle with cfg, made with the fixture's key.
-func signPublish(t *testing.T, fx signatureFixture, tenant, namespace, function string, cfg api.VersionConfig) string {
+func signPublish(t *testing.T, fx signatureFixture, tenant, namespace, function string, cfg domain.VersionConfig) string {
 	t.Helper()
 	payload := signedPayload(t, fx.keyRec.KID, fx.bundleSHA, tenant, namespace, function, cfg)
 	return signing.Header(fx.keyRec.KID, signing.Sign(payload, fx.keyPair.Private))
 }
 
-func publishWith(t *testing.T, s *server, tenant, namespace, function, header string, cfg api.VersionConfig) *httptest.ResponseRecorder {
+func publishWith(t *testing.T, s *server, tenant, namespace, function, header string, cfg domain.VersionConfig) *httptest.ResponseRecorder {
 	t.Helper()
 	body, err := json.Marshal(api.PublishVersionRequest{DraftID: "drf_1", Config: cfg})
 	if err != nil {
@@ -64,20 +65,22 @@ func TestPublishSignatureCoversTheConfiguration(t *testing.T) {
 
 	tests := []struct {
 		name   string
-		change func(*api.VersionConfig)
+		change func(*domain.VersionConfig)
 	}{
-		{"timeout", func(c *api.VersionConfig) { c.TimeoutMS = 60000 }},
-		{"memory", func(c *api.VersionConfig) { c.MemoryMB = 4096 }},
-		{"max concurrency", func(c *api.VersionConfig) { c.MaxConcurrency = 100 }},
-		{"env", func(c *api.VersionConfig) { c.Env = map[string]string{"MODE": "debug"} }},
-		{"http roles", func(c *api.VersionConfig) { c.Authz.InvokeHTTPRoles = append(c.Authz.InvokeHTTPRoles, "role:anyone") }},
-		{"schedule roles", func(c *api.VersionConfig) { c.Authz.InvokeScheduleRoles = []string{"role:worker"} }},
-		{"cadence roles", func(c *api.VersionConfig) { c.Authz.InvokeCadenceRoles = []string{"role:cadence"} }},
-		{"capabilities", func(c *api.VersionConfig) {
+		{"timeout", func(c *domain.VersionConfig) { c.TimeoutMS = 60000 }},
+		{"memory", func(c *domain.VersionConfig) { c.MemoryMB = 4096 }},
+		{"max concurrency", func(c *domain.VersionConfig) { c.MaxConcurrency = 100 }},
+		{"env", func(c *domain.VersionConfig) { c.Env = map[string]string{"MODE": "debug"} }},
+		{"http roles", func(c *domain.VersionConfig) {
+			c.Authz.InvokeHTTPRoles = append(c.Authz.InvokeHTTPRoles, "role:anyone")
+		}},
+		{"schedule roles", func(c *domain.VersionConfig) { c.Authz.InvokeScheduleRoles = []string{"role:worker"} }},
+		{"cadence roles", func(c *domain.VersionConfig) { c.Authz.InvokeCadenceRoles = []string{"role:cadence"} }},
+		{"capabilities", func(c *domain.VersionConfig) {
 			c.Capabilities["http"] = map[string]any{"allow_hosts": []any{"example.com", "other.example"}, "timeout_ms": 1000}
 		}},
-		{"capabilities from the manifest", func(c *api.VersionConfig) { c.Capabilities = nil }},
-		{"secrets", func(c *api.VersionConfig) { c.Secrets = append(c.Secrets, "API_KEY") }},
+		{"capabilities from the manifest", func(c *domain.VersionConfig) { c.Capabilities = nil }},
+		{"secrets", func(c *domain.VersionConfig) { c.Secrets = append(c.Secrets, "API_KEY") }},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -102,7 +105,7 @@ func TestPublishSignatureCoversTheConfiguration(t *testing.T) {
 
 	t.Run("the signed configuration", func(t *testing.T) {
 		store := fx.newStore(fx.draft)
-		var stored api.VersionRecord
+		var stored domain.Version
 		store.PublishVersionFn = func(_ context.Context, pub persistence.Publication) error {
 			stored = pub.Version
 			return nil

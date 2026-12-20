@@ -11,14 +11,14 @@ import (
 	stderrors "errors"
 	"fmt"
 
-	"github.com/osvaldoandrade/sous/internal/api"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/plugins/persistence"
 )
 
 // KeyReader is the part of persistence.Provider this loader needs.
 type KeyReader interface {
-	GetSigningKey(ctx context.Context, tenant string) (api.TenantSigningKey, error)
+	GetSigningKey(ctx context.Context, tenant string) (domain.SigningKey, error)
 }
 
 // LoadActiveTenantKey reads the active signing key of a tenant. The
@@ -27,10 +27,10 @@ type KeyReader interface {
 // CS_SIGNATURE_KEY_NOT_FOUND (404) at publish; the invoker uses
 // CS_SIGNATURE_INVALID (so a tampered/rotated key drops with the same
 // code as a bad signature). Storage failures keep their own code.
-func LoadActiveTenantKey(ctx context.Context, store KeyReader, tenant string, notFoundCode cserrors.Code) (api.TenantSigningKey, error) {
+func LoadActiveTenantKey(ctx context.Context, store KeyReader, tenant string, notFoundCode cserrors.Code) (domain.SigningKey, error) {
 	key, err := store.GetSigningKey(ctx, tenant)
 	if stderrors.Is(err, persistence.ErrNotFound) {
-		return api.TenantSigningKey{}, cserrors.New(notFoundCode,
+		return domain.SigningKey{}, cserrors.New(notFoundCode,
 			fmt.Sprintf("tenant %s has no active signing key", tenant))
 	}
 	return key, err
@@ -39,16 +39,16 @@ func LoadActiveTenantKey(ctx context.Context, store KeyReader, tenant string, no
 // KeyHistoryReader is the part of persistence.Provider that reads a key of a
 // tenant by its id, the active one or one a rotation replaced.
 type KeyHistoryReader interface {
-	GetSigningKeyByKID(ctx context.Context, tenant, kid string) (api.TenantSigningKey, error)
+	GetSigningKeyByKID(ctx context.Context, tenant, kid string) (domain.SigningKey, error)
 }
 
 // LoadTenantKey reads the key kid of a tenant, whether it is still active or a
 // rotation replaced it. A key the tenant never had is reported with
 // notFoundCode; storage failures keep their own code.
-func LoadTenantKey(ctx context.Context, store KeyHistoryReader, tenant, kid string, notFoundCode cserrors.Code) (api.TenantSigningKey, error) {
+func LoadTenantKey(ctx context.Context, store KeyHistoryReader, tenant, kid string, notFoundCode cserrors.Code) (domain.SigningKey, error) {
 	key, err := store.GetSigningKeyByKID(ctx, tenant, kid)
 	if stderrors.Is(err, persistence.ErrNotFound) {
-		return api.TenantSigningKey{}, cserrors.New(notFoundCode,
+		return domain.SigningKey{}, cserrors.New(notFoundCode,
 			fmt.Sprintf("tenant %s has no signing key %s", tenant, kid))
 	}
 	return key, err

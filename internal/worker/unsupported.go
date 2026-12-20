@@ -7,7 +7,7 @@ import (
 	"errors"
 	"time"
 
-	"github.com/osvaldoandrade/sous/internal/api"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	"github.com/osvaldoandrade/sous/internal/observability"
 	"github.com/osvaldoandrade/sous/internal/runtime"
 	"github.com/osvaldoandrade/sous/internal/runtime/egress"
@@ -51,7 +51,7 @@ type Config struct {
 type Job struct {
 	Function string
 	Bundle   []byte
-	Request  api.InvocationRequest
+	Request  domain.InvocationRequest
 	Env      map[string]string
 	Egress   *egress.Policy
 	MemoryMB int

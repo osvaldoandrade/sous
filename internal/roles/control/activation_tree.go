@@ -6,7 +6,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"github.com/osvaldoandrade/sous/internal/api"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/httpx"
 	"github.com/osvaldoandrade/sous/internal/plugins/persistence"
@@ -141,7 +141,7 @@ func buildActivationTree(ctx context.Context, store persistence.Provider, tenant
 // /tree response shape. Keeping the projection here (rather than in the
 // generic ActivationRecord type) lets the endpoint evolve its on-the-wire
 // shape without forcing every consumer of ActivationRecord to follow.
-func nodeFromRecord(rec api.ActivationRecord) *activationTreeNode {
+func nodeFromRecord(rec domain.Activation) *activationTreeNode {
 	return &activationTreeNode{
 		ActivationID:       rec.ActivationID,
 		ParentActivationID: rec.ParentActivationID,

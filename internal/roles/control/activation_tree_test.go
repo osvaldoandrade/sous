@@ -8,7 +8,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/osvaldoandrade/sous/internal/api"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	"github.com/osvaldoandrade/sous/internal/testutil"
 )
 
@@ -16,12 +16,12 @@ import (
 // FakePersistence so the /tree endpoint can be exercised end-to-end
 // without a database. Each method is intentionally tiny so the
 // test reads as a specification of the traversal contract.
-func newFakeTreeStore(records map[string]api.ActivationRecord, edges map[string][]string) *testutil.FakePersistence {
+func newFakeTreeStore(records map[string]domain.Activation, edges map[string][]string) *testutil.FakePersistence {
 	return &testutil.FakePersistence{
-		GetActivationFn: func(_ context.Context, _ string, id string) (api.ActivationRecord, error) {
+		GetActivationFn: func(_ context.Context, _ string, id string) (domain.Activation, error) {
 			rec, ok := records[id]
 			if !ok {
-				return api.ActivationRecord{}, errors.New("not found")
+				return domain.Activation{}, errors.New("not found")
 			}
 			return rec, nil
 		},
@@ -32,12 +32,12 @@ func newFakeTreeStore(records map[string]api.ActivationRecord, edges map[string]
 }
 
 func TestActivationTreeReturnsBoundedBFS(t *testing.T) {
-	records := map[string]api.ActivationRecord{
-		"root": {ActivationID: "root", Tenant: "t_abc123", Function: "fn_root", Status: "success", StartMS: 1, DurationMS: 5, Trigger: api.Trigger{Type: "http"}, RootActivationID: "root"},
-		"c1":   {ActivationID: "c1", Tenant: "t_abc123", Function: "fn_c1", Status: "success", StartMS: 2, DurationMS: 3, Trigger: api.Trigger{Type: "http"}, ParentActivationID: "root", RootActivationID: "root"},
-		"c2":   {ActivationID: "c2", Tenant: "t_abc123", Function: "fn_c2", Status: "success", StartMS: 3, DurationMS: 4, Trigger: api.Trigger{Type: "http"}, ParentActivationID: "root", RootActivationID: "root"},
-		"c1a":  {ActivationID: "c1a", Tenant: "t_abc123", Function: "fn_c1a", Status: "success", StartMS: 4, DurationMS: 1, Trigger: api.Trigger{Type: "http"}, ParentActivationID: "c1", RootActivationID: "root"},
-		"orph": {ActivationID: "orph", Tenant: "t_abc123", Function: "fn_orph", Status: "success", StartMS: 5, DurationMS: 1, Trigger: api.Trigger{Type: "http"}},
+	records := map[string]domain.Activation{
+		"root": {ActivationID: "root", Tenant: "t_abc123", Function: "fn_root", Status: "success", StartMS: 1, DurationMS: 5, Trigger: domain.Trigger{Type: "http"}, RootActivationID: "root"},
+		"c1":   {ActivationID: "c1", Tenant: "t_abc123", Function: "fn_c1", Status: "success", StartMS: 2, DurationMS: 3, Trigger: domain.Trigger{Type: "http"}, ParentActivationID: "root", RootActivationID: "root"},
+		"c2":   {ActivationID: "c2", Tenant: "t_abc123", Function: "fn_c2", Status: "success", StartMS: 3, DurationMS: 4, Trigger: domain.Trigger{Type: "http"}, ParentActivationID: "root", RootActivationID: "root"},
+		"c1a":  {ActivationID: "c1a", Tenant: "t_abc123", Function: "fn_c1a", Status: "success", StartMS: 4, DurationMS: 1, Trigger: domain.Trigger{Type: "http"}, ParentActivationID: "c1", RootActivationID: "root"},
+		"orph": {ActivationID: "orph", Tenant: "t_abc123", Function: "fn_orph", Status: "success", StartMS: 5, DurationMS: 1, Trigger: domain.Trigger{Type: "http"}},
 	}
 	edges := map[string][]string{
 		"root": {"c1", "c2"},
@@ -117,7 +117,7 @@ func TestActivationTreeReturnsBoundedBFS(t *testing.T) {
 }
 
 func TestActivationTreeCycleSafe(t *testing.T) {
-	records := map[string]api.ActivationRecord{
+	records := map[string]domain.Activation{
 		"a": {ActivationID: "a", Tenant: "t_abc123", Function: "fa", Status: "success"},
 		"b": {ActivationID: "b", Tenant: "t_abc123", Function: "fb", Status: "success"},
 	}

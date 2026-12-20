@@ -19,9 +19,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/osvaldoandrade/sous/internal/api"
 	"github.com/osvaldoandrade/sous/internal/bundle"
 	"github.com/osvaldoandrade/sous/internal/config"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/invoke"
 	"github.com/osvaldoandrade/sous/internal/limits"
@@ -32,6 +32,7 @@ import (
 	"github.com/osvaldoandrade/sous/internal/roles"
 	"github.com/osvaldoandrade/sous/internal/runtime"
 	"github.com/osvaldoandrade/sous/internal/runtime/egress"
+
 	// The cs-python and cs-wasm adapter packages register placeholder
 	// runners at init() so the runtime names are known. New replaces both
 	// with runners wired to the real store, publisher and configured limits.
@@ -76,7 +77,7 @@ type Executor struct {
 	metrics      *observability.Metrics
 	// defaultRetryPolicy applies to the invocations that nobody waits for.
 	// It comes from cs_invoker_pool.retry.
-	defaultRetryPolicy api.RetryPolicy
+	defaultRetryPolicy domain.RetryPolicy
 }
 
 var _ invoke.Invoker = (*Executor)(nil)
@@ -156,7 +157,7 @@ func (e *Executor) Close() {
 //
 // An invocation whose activation already finished is answered with the
 // stored outcome instead of another run.
-func (e *Executor) Invoke(ctx context.Context, req api.InvocationRequest) (api.InvocationResult, error) {
+func (e *Executor) Invoke(ctx context.Context, req domain.InvocationRequest) (domain.InvocationResult, error) {
 	result, _, err := e.execute(ctx, req)
 	return result, err
 }
@@ -164,7 +165,7 @@ func (e *Executor) Invoke(ctx context.Context, req api.InvocationRequest) (api.I
 // flight is an activation in progress and, once done is closed, its outcome.
 type flight struct {
 	done   chan struct{}
-	result api.InvocationResult
+	result domain.InvocationResult
 	err    error
 }
 
@@ -180,7 +181,7 @@ func (e *Executor) startedAt(ctx context.Context, tenant, activationID string) i
 // execute is Invoke, and also reports whether the function ran now: false
 // means that the outcome is the one another run produced, an earlier one
 // that stored it or one in progress in this process.
-func (e *Executor) execute(ctx context.Context, req api.InvocationRequest) (api.InvocationResult, bool, error) {
+func (e *Executor) execute(ctx context.Context, req domain.InvocationRequest) (domain.InvocationResult, bool, error) {
 	// The same invocation twice at once, as two requests with one
 	// Idempotency-Key are: the second waits for the first and shares its
 	// outcome. The record of a finished activation serves those that come
@@ -193,7 +194,7 @@ func (e *Executor) execute(ctx context.Context, req api.InvocationRequest) (api.
 		case <-running.done:
 			return running.result, false, running.err
 		case <-ctx.Done():
-			return api.InvocationResult{}, false, ctx.Err()
+			return domain.InvocationResult{}, false, ctx.Err()
 		}
 	}
 	own := &flight{done: make(chan struct{})}
@@ -213,53 +214,53 @@ func (e *Executor) execute(ctx context.Context, req api.InvocationRequest) (api.
 	return result, ran, err
 }
 
-func (e *Executor) executeAlone(ctx context.Context, req api.InvocationRequest) (api.InvocationResult, bool, error) {
+func (e *Executor) executeAlone(ctx context.Context, req domain.InvocationRequest) (domain.InvocationResult, bool, error) {
 	if req.ActivationID == "" || req.RequestID == "" || req.Tenant == "" || req.Namespace == "" || req.Ref.Function == "" {
-		return api.InvocationResult{}, false, cserrors.New(cserrors.CSValidationFailed, "an invocation needs an activation, a request, a tenant, a namespace and a function")
+		return domain.InvocationResult{}, false, cserrors.New(cserrors.CSValidationFailed, "an invocation needs an activation, a request, a tenant, a namespace and a function")
 	}
 	waits := req.CallerWaits()
 	release, err := e.admit(ctx, req, waits)
 	if err != nil {
-		return api.InvocationResult{}, false, err
+		return domain.InvocationResult{}, false, err
 	}
 	defer release()
 	defer e.metrics.Admitted(req.Tenant)()
 
 	finished, existing, err := e.store.IsActivationTerminal(ctx, req.Tenant, req.ActivationID)
 	if err != nil {
-		return api.InvocationResult{}, false, err
+		return domain.InvocationResult{}, false, err
 	}
 	if finished {
 		return storedResult(req, existing), false, nil
 	}
 
 	if err := persistence.RequireLiveFunction(ctx, e.store, req.Tenant, req.Namespace, req.Ref.Function); err != nil {
-		return api.InvocationResult{}, false, err
+		return domain.InvocationResult{}, false, err
 	}
 	version, err := e.store.ResolveVersion(ctx, req.Tenant, req.Namespace, req.Ref.Function, req.Ref.Alias, req.Ref.Version)
 	if err != nil {
-		return api.InvocationResult{}, false, err
+		return domain.InvocationResult{}, false, err
 	}
 	req.Ref.Version = version
 	versionMeta, err := e.store.GetVersion(ctx, req.Tenant, req.Namespace, req.Ref.Function, version)
 	if err != nil {
-		return api.InvocationResult{}, false, err
+		return domain.InvocationResult{}, false, err
 	}
 	bundleBytes, cold, err := e.bundle(ctx, req, versionMeta.SHA256)
 	if err != nil {
-		return api.InvocationResult{}, false, err
+		return domain.InvocationResult{}, false, err
 	}
 	// E5.02: re-verify the publish-time signature when one is persisted
 	// on the version record. Versions published before E5.02
 	// (Signature == nil) are accepted for backward compatibility.
 	if versionMeta.Signature != nil {
 		if err := verifyInvokeSignature(ctx, e.store, versionMeta, req); err != nil {
-			return api.InvocationResult{}, false, err
+			return domain.InvocationResult{}, false, err
 		}
 	}
 	leaveVersion, err := e.enterVersion(ctx, req, versionMeta.Config.MaxConcurrency)
 	if err != nil {
-		return api.InvocationResult{}, false, err
+		return domain.InvocationResult{}, false, err
 	}
 	defer leaveVersion()
 	if !waits {
@@ -268,7 +269,7 @@ func (e *Executor) executeAlone(ctx context.Context, req api.InvocationRequest) 
 		req.DeadlineMS = e.clock().Add(time.Duration(versionMeta.Config.TimeoutMS) * time.Millisecond).UnixMilli()
 	}
 
-	activation := api.ActivationRecord{
+	activation := domain.Activation{
 		ActivationID:    req.ActivationID,
 		Tenant:          req.Tenant,
 		Namespace:       req.Namespace,
@@ -300,13 +301,13 @@ func (e *Executor) executeAlone(ctx context.Context, req api.InvocationRequest) 
 	if recorded && !waits {
 		started, err := e.store.StartActivation(ctx, activation, actTTL)
 		if err != nil {
-			return api.InvocationResult{}, false, err
+			return domain.InvocationResult{}, false, err
 		}
 		if !started {
 			// Another delivery of this work finished it since the check above.
 			existing, err := e.store.GetActivation(ctx, req.Tenant, req.ActivationID)
 			if err != nil {
-				return api.InvocationResult{}, false, err
+				return domain.InvocationResult{}, false, err
 			}
 			return storedResult(req, existing), false, nil
 		}
@@ -329,13 +330,13 @@ func (e *Executor) executeAlone(ctx context.Context, req api.InvocationRequest) 
 	// CS_SECRET_NOT_FOUND. See wiki/Operators-Security.md "Secrets".
 	envVars, secretErr := e.resolveSecrets(execCtx, req, versionMeta.Config.Secrets)
 	if secretErr != nil {
-		return api.InvocationResult{}, false, secretErr
+		return domain.InvocationResult{}, false, secretErr
 	}
 	// E6.02: the tenant's egress allowlist. See wiki/Operators-Security.md
 	// "Network egress".
 	out, err := e.run(execCtx, bundleBytes, req, versionMeta, envVars, e.loadEgressPolicy(ctx, req.Tenant))
 	if err != nil {
-		return api.InvocationResult{}, false, err
+		return domain.InvocationResult{}, false, err
 	}
 	// What the function logged, or failed with, does not give its secrets
 	// away to whoever may read its activations.
@@ -391,10 +392,10 @@ func (e *Executor) executeAlone(ctx context.Context, req api.InvocationRequest) 
 	}
 	if recorded {
 		if err := e.record(ctx, terminal, logs, actTTL, waits); err != nil {
-			return api.InvocationResult{}, false, err
+			return domain.InvocationResult{}, false, err
 		}
 	}
-	return api.InvocationResult{
+	return domain.InvocationResult{
 		ActivationID: req.ActivationID,
 		RequestID:    req.RequestID,
 		Status:       out.Status,
@@ -406,7 +407,7 @@ func (e *Executor) executeAlone(ctx context.Context, req api.InvocationRequest) 
 
 // record makes the outcome of an activation durable. The caller of Invoke
 // gets its answer only after this, so what it was told can be read back.
-func (e *Executor) record(ctx context.Context, terminal api.ActivationRecord, logs []string, ttl time.Duration, waits bool) error {
+func (e *Executor) record(ctx context.Context, terminal domain.Activation, logs []string, ttl time.Duration, waits bool) error {
 	// The function ran. Its record does not depend on whether the caller is
 	// still there.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), recordTimeout)
@@ -429,8 +430,8 @@ func (e *Executor) activationTTL() time.Duration {
 }
 
 // storedResult is the outcome of an activation that already finished.
-func storedResult(req api.InvocationRequest, existing api.ActivationRecord) api.InvocationResult {
-	return api.InvocationResult{
+func storedResult(req domain.InvocationRequest, existing domain.Activation) domain.InvocationResult {
+	return domain.InvocationResult{
 		ActivationID: existing.ActivationID,
 		RequestID:    req.RequestID,
 		Status:       existing.Status,
@@ -446,7 +447,7 @@ func storedResult(req api.InvocationRequest, existing api.ActivationRecord) api.
 var errNoRoom = stderrors.New("no room in the invoker for the work now")
 
 // admit takes a place in the invoker and in the tenant's share of it.
-func (e *Executor) admit(ctx context.Context, req api.InvocationRequest, waits bool) (release func(), err error) {
+func (e *Executor) admit(ctx context.Context, req domain.InvocationRequest, waits bool) (release func(), err error) {
 	if waits {
 		return e.admitCaller(ctx, req)
 	}
@@ -455,7 +456,7 @@ func (e *Executor) admit(ctx context.Context, req api.InvocationRequest, waits b
 
 // admitCaller admits an invocation whose caller waits, or refuses it at once
 // when the invoker or the tenant's share of it is full.
-func (e *Executor) admitCaller(ctx context.Context, req api.InvocationRequest) (release func(), err error) {
+func (e *Executor) admitCaller(ctx context.Context, req domain.InvocationRequest) (release func(), err error) {
 	select {
 	case e.inflight <- struct{}{}:
 	default:
@@ -483,7 +484,7 @@ func (e *Executor) admitCaller(ctx context.Context, req api.InvocationRequest) (
 // at once, holding nothing, so that its consumer does not keep the work of
 // other tenants waiting. It then waits for a place in the invoker, as all
 // work does alike.
-func (e *Executor) admitQueued(ctx context.Context, req api.InvocationRequest) (release func(), err error) {
+func (e *Executor) admitQueued(ctx context.Context, req domain.InvocationRequest) (release func(), err error) {
 	leaveTenant := func() {}
 	if e.tenantInflight != nil {
 		var ok bool
@@ -505,7 +506,7 @@ func (e *Executor) admitQueued(ctx context.Context, req api.InvocationRequest) (
 // invocation or until ctx ends. Other work does not wait: without a place it
 // fails with errNoRoom at once. The returned function may be called more
 // than once.
-func (e *Executor) enterVersion(ctx context.Context, req api.InvocationRequest, maxConcurrency int) (leave func(), err error) {
+func (e *Executor) enterVersion(ctx context.Context, req domain.InvocationRequest, maxConcurrency int) (leave func(), err error) {
 	sem := e.versionSemaphore(req, max(1, maxConcurrency))
 	if !req.CallerWaits() {
 		select {
@@ -533,7 +534,7 @@ func (e *Executor) enterVersion(ctx context.Context, req api.InvocationRequest, 
 // one that was read and checked is kept for the next invocation.
 //
 // cold reports that the bundle had to be read.
-func (e *Executor) bundle(ctx context.Context, req api.InvocationRequest, sha256 string) (raw []byte, cold bool, err error) {
+func (e *Executor) bundle(ctx context.Context, req domain.InvocationRequest, sha256 string) (raw []byte, cold bool, err error) {
 	if cached, ok := e.bundles.get(sha256); ok {
 		return cached, false, nil
 	}
@@ -586,14 +587,14 @@ func tenantInflightCapacity() int {
 // sampler returns the Decider for the supplied trigger. It lazily
 // constructs samplers per normalized policy so stateful samplers (head)
 // keep their per-minute counters across invocations.
-func (e *Executor) sampler(trigger api.Trigger) observability.Decider {
+func (e *Executor) sampler(trigger domain.Trigger) observability.Decider {
 	if e.samplers == nil {
 		e.samplers = newSamplerCache()
 	}
 	return e.samplers.deciderFor(trigger, e.clock)
 }
 
-func (e *Executor) versionSemaphore(req api.InvocationRequest, maxConcurrency int) chan struct{} {
+func (e *Executor) versionSemaphore(req domain.InvocationRequest, maxConcurrency int) chan struct{} {
 	key := fmt.Sprintf("%s:%s:%s:%d", req.Tenant, req.Namespace, req.Ref.Function, req.Ref.Version)
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -606,7 +607,7 @@ func (e *Executor) versionSemaphore(req api.InvocationRequest, maxConcurrency in
 }
 
 // resolveSecrets fetches the values the version's configuration names.
-func (e *Executor) resolveSecrets(ctx context.Context, req api.InvocationRequest, refs []string) (map[string]string, error) {
+func (e *Executor) resolveSecrets(ctx context.Context, req domain.InvocationRequest, refs []string) (map[string]string, error) {
 	if len(refs) == 0 {
 		return nil, nil
 	}
@@ -683,7 +684,7 @@ func compileEgress(policy *egress.Policy) *egress.Matcher {
 // run executes the function: in a process of its own, or inside the invoker
 // when the installation is set up so. An error means the function did not
 // run.
-func (e *Executor) run(ctx context.Context, bundleBytes []byte, req api.InvocationRequest, meta api.VersionRecord, env map[string]string, policy *egress.Policy) (runtime.ExecutionOutput, error) {
+func (e *Executor) run(ctx context.Context, bundleBytes []byte, req domain.InvocationRequest, meta domain.Version, env map[string]string, policy *egress.Policy) (runtime.ExecutionOutput, error) {
 	version := meta.Config
 	if e.workers != nil {
 		deadline := time.UnixMilli(req.DeadlineMS)
@@ -724,11 +725,11 @@ func runtimeOfBundle(raw []byte) string {
 		if err != nil {
 			return "unknown"
 		}
-		manifest, err := api.ParseManifest(content)
+		manifest, err := domain.ParseManifest(content)
 		if err != nil {
 			return "unknown"
 		}
-		return api.NormalizeRuntime(manifest.Runtime)
+		return domain.NormalizeRuntime(manifest.Runtime)
 	}
 }
 
@@ -762,7 +763,7 @@ func redactSecrets(out *runtime.ExecutionOutput, secrets map[string]string) {
 // safeExecute runs the function and turns a panic of the runtime into a
 // failed invocation: one function must not take down the invoker and every
 // tenant's work with it.
-func (e *Executor) safeExecute(ctx context.Context, bundleBytes []byte, req api.InvocationRequest) (out runtime.ExecutionOutput) {
+func (e *Executor) safeExecute(ctx context.Context, bundleBytes []byte, req domain.InvocationRequest) (out runtime.ExecutionOutput) {
 	defer func() {
 		if rec := recover(); rec != nil {
 			if e.logger != nil {
@@ -770,7 +771,7 @@ func (e *Executor) safeExecute(ctx context.Context, bundleBytes []byte, req api.
 			}
 			out = runtime.ExecutionOutput{
 				Status:       "error",
-				Error:        &api.InvocationError{Type: "RuntimePanic", Message: "the runtime failed while executing the function"},
+				Error:        &domain.InvocationError{Type: "RuntimePanic", Message: "the runtime failed while executing the function"},
 				ResolvedCode: cserrors.CSRuntimeException,
 			}
 		}

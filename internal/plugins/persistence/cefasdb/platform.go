@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/osvaldoandrade/sous/internal/api"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/idempotency"
 	"github.com/osvaldoandrade/sous/internal/plugins/persistence"
@@ -33,12 +33,12 @@ const (
 // the topic.
 const topicClaimGrace = time.Minute
 
-func (s *Store) PutSchedule(ctx context.Context, rec api.ScheduleRecord) error {
+func (s *Store) PutSchedule(ctx context.Context, rec domain.Schedule) error {
 	return s.putJSON(ctx, "schedule", schedules.row(rec.Tenant, rec.Namespace, rec.Name), rec, 0)
 }
 
-func (s *Store) ListAllSchedules(ctx context.Context) ([]api.ScheduleRecord, error) {
-	return listJSON[api.ScheduleRecord](ctx, s, "schedules", schedules)
+func (s *Store) ListAllSchedules(ctx context.Context) ([]domain.Schedule, error) {
+	return listJSON[domain.Schedule](ctx, s, "schedules", schedules)
 }
 
 // DeleteSchedule also forgets where the schedule stood, so one created again
@@ -47,8 +47,8 @@ func (s *Store) DeleteSchedule(ctx context.Context, tenant, namespace, name stri
 	return s.removeRecord(ctx, "schedule", schedules.row(tenant, namespace, name), scheduleInflight.row(tenant, namespace, name))
 }
 
-func (s *Store) GetSchedule(ctx context.Context, tenant, namespace, name string) (api.ScheduleRecord, error) {
-	var rec api.ScheduleRecord
+func (s *Store) GetSchedule(ctx context.Context, tenant, namespace, name string) (domain.Schedule, error) {
+	var rec domain.Schedule
 	_, err := s.getJSON(ctx, "schedule", schedules.row(tenant, namespace, name), &rec)
 	return rec, err
 }
@@ -72,12 +72,12 @@ func (s *Store) EndScheduleRun(ctx context.Context, tenant, namespace, name, hol
 	return writeFailure("running tick", err)
 }
 
-func (s *Store) PutWorkerBinding(ctx context.Context, rec api.WorkerBinding) error {
+func (s *Store) PutWorkerBinding(ctx context.Context, rec domain.WorkerBinding) error {
 	return s.putJSON(ctx, "worker binding", workerBindings.row(rec.Tenant, rec.Namespace, rec.Name), rec, 0)
 }
 
-func (s *Store) ListAllWorkerBindings(ctx context.Context) ([]api.WorkerBinding, error) {
-	return listJSON[api.WorkerBinding](ctx, s, "worker bindings", workerBindings)
+func (s *Store) ListAllWorkerBindings(ctx context.Context) ([]domain.WorkerBinding, error) {
+	return listJSON[domain.WorkerBinding](ctx, s, "worker bindings", workerBindings)
 }
 
 func (s *Store) DeleteWorkerBinding(ctx context.Context, tenant, namespace, name string) error {
@@ -90,7 +90,7 @@ func (s *Store) DeleteWorkerBinding(ctx context.Context, tenant, namespace, name
 // has one subscription at most: while another holds the topic, the put fails
 // with persistence.ErrExists. The claim is one conditional write, so of
 // subscriptions created at once, one gets the topic.
-func (s *Store) PutSubscriptionBinding(ctx context.Context, rec api.SubscriptionBinding) error {
+func (s *Store) PutSubscriptionBinding(ctx context.Context, rec domain.Subscription) error {
 	previous, err := s.GetSubscriptionBinding(ctx, rec.Tenant, rec.Namespace, rec.Name)
 	if err != nil && !errors.Is(err, persistence.ErrNotFound) {
 		return err
@@ -109,11 +109,11 @@ func (s *Store) PutSubscriptionBinding(ctx context.Context, rec api.Subscription
 
 // topicHolder names a subscription in the claim of its topic. Names never
 // contain a slash.
-func topicHolder(rec api.SubscriptionBinding) string { return rec.Namespace + "/" + rec.Name }
+func topicHolder(rec domain.Subscription) string { return rec.Namespace + "/" + rec.Name }
 
 // claimTopic makes rec the holder of its topic. A claim of another
 // subscription that no longer holds is taken over.
-func (s *Store) claimTopic(ctx context.Context, rec api.SubscriptionBinding) error {
+func (s *Store) claimTopic(ctx context.Context, rec domain.Subscription) error {
 	key := subscriptionTopics.row(rec.Tenant, rec.Topic)
 	mine := map[string]string{attrBinding: topicHolder(rec)}
 	for {
@@ -168,18 +168,18 @@ func (s *Store) releaseTopic(ctx context.Context, tenant, topic, holder string) 
 	return writeFailure("subscription topic", err)
 }
 
-func (s *Store) GetSubscriptionBinding(ctx context.Context, tenant, namespace, name string) (api.SubscriptionBinding, error) {
-	var rec api.SubscriptionBinding
+func (s *Store) GetSubscriptionBinding(ctx context.Context, tenant, namespace, name string) (domain.Subscription, error) {
+	var rec domain.Subscription
 	_, err := s.getJSON(ctx, "subscription binding", subscriptions.row(tenant, namespace, name), &rec)
 	return rec, err
 }
 
-func (s *Store) ListSubscriptionBindings(ctx context.Context, tenant, namespace string) ([]api.SubscriptionBinding, error) {
-	return listJSON[api.SubscriptionBinding](ctx, s, "subscription bindings", subscriptions, tenant, namespace)
+func (s *Store) ListSubscriptionBindings(ctx context.Context, tenant, namespace string) ([]domain.Subscription, error) {
+	return listJSON[domain.Subscription](ctx, s, "subscription bindings", subscriptions, tenant, namespace)
 }
 
-func (s *Store) ListAllSubscriptionBindings(ctx context.Context) ([]api.SubscriptionBinding, error) {
-	return listJSON[api.SubscriptionBinding](ctx, s, "subscription bindings", subscriptions)
+func (s *Store) ListAllSubscriptionBindings(ctx context.Context) ([]domain.Subscription, error) {
+	return listJSON[domain.Subscription](ctx, s, "subscription bindings", subscriptions)
 }
 
 // DeleteSubscriptionBinding removes the binding, then frees its topic.
@@ -219,27 +219,27 @@ func (s *Store) KVDel(ctx context.Context, tenant, key string) error {
 
 var errNoTenant = cserrors.New(cserrors.CSValidationFailed, "a tenant is required to reach function data")
 
-func (s *Store) GetEgressPolicy(ctx context.Context, tenant string) (api.EgressPolicy, error) {
-	var policy api.EgressPolicy
+func (s *Store) GetEgressPolicy(ctx context.Context, tenant string) (domain.EgressPolicy, error) {
+	var policy domain.EgressPolicy
 	_, err := s.getJSON(ctx, "egress policy", tenantPartition(tenant).row(egressPolicyRow), &policy)
 	return policy, err
 }
 
-func (s *Store) PutEgressPolicy(ctx context.Context, tenant string, policy api.EgressPolicy) error {
+func (s *Store) PutEgressPolicy(ctx context.Context, tenant string, policy domain.EgressPolicy) error {
 	policy.UpdatedAtMS = s.db.now().UnixMilli()
 	return s.putJSON(ctx, "egress policy", tenantPartition(tenant).row(egressPolicyRow), policy, 0)
 }
 
-func (s *Store) GetSigningKey(ctx context.Context, tenant string) (api.TenantSigningKey, error) {
-	var key api.TenantSigningKey
+func (s *Store) GetSigningKey(ctx context.Context, tenant string) (domain.SigningKey, error) {
+	var key domain.SigningKey
 	_, err := s.getJSON(ctx, "signing key", tenantPartition(tenant).row(signingKeyRow), &key)
 	return key, err
 }
 
 // GetSigningKeyByKID reads the key from the history, or from the active slot
 // for a key stored there before the history was kept.
-func (s *Store) GetSigningKeyByKID(ctx context.Context, tenant, kid string) (api.TenantSigningKey, error) {
-	var key api.TenantSigningKey
+func (s *Store) GetSigningKeyByKID(ctx context.Context, tenant, kid string) (domain.SigningKey, error) {
+	var key domain.SigningKey
 	_, err := s.getJSON(ctx, "signing key", tenantPartition(tenant).row(signingKeysRow, kid), &key)
 	if !errors.Is(err, persistence.ErrNotFound) {
 		return key, err
@@ -249,16 +249,16 @@ func (s *Store) GetSigningKeyByKID(ctx context.Context, tenant, kid string) (api
 	case activeErr == nil && active.KID == kid:
 		return active, nil
 	case activeErr != nil && !errors.Is(activeErr, persistence.ErrNotFound):
-		return api.TenantSigningKey{}, activeErr
+		return domain.SigningKey{}, activeErr
 	}
-	return api.TenantSigningKey{}, err
+	return domain.SigningKey{}, err
 }
 
 // PutSigningKey makes key the active one and adds it to the history, in one
 // batch. The key it replaces is written to the history too, in case it was
 // stored before the history was kept.
-func (s *Store) PutSigningKey(ctx context.Context, tenant string, key api.TenantSigningKey) error {
-	keys := []api.TenantSigningKey{key}
+func (s *Store) PutSigningKey(ctx context.Context, tenant string, key domain.SigningKey) error {
+	keys := []domain.SigningKey{key}
 	previous, err := s.GetSigningKey(ctx, tenant)
 	switch {
 	case err == nil && previous.KID != key.KID:

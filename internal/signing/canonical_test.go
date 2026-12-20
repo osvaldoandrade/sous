@@ -11,12 +11,12 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/osvaldoandrade/sous/internal/api"
+	"github.com/osvaldoandrade/sous/internal/domain"
 )
 
 // goldenConfig is the example of wiki/Managing-Functions-Signing-and-SBOM.md.
-func goldenConfig() api.VersionConfig {
-	return api.VersionConfig{
+func goldenConfig() domain.VersionConfig {
+	return domain.VersionConfig{
 		TimeoutMS:      5000,
 		MemoryMB:       128,
 		MaxConcurrency: 4,
@@ -26,7 +26,7 @@ func goldenConfig() api.VersionConfig {
 			"codeq": map[string]any{"publish_topics": []any{"jobs.*"}},
 			"http":  map[string]any{"allow_hosts": []any{"api.example.com"}, "timeout_ms": 2500},
 		},
-		Authz:   api.VersionAuthz{InvokeHTTPRoles: []string{"cs:function:invoke:http"}},
+		Authz:   domain.VersionAuthz{InvokeHTTPRoles: []string{"cs:function:invoke:http"}},
 		Secrets: []string{"DB_URL=vault/payments#url"},
 	}
 }
@@ -57,12 +57,12 @@ func TestConfigDigestGolden(t *testing.T) {
 // A list or an object the configuration leaves out is empty in the canonical
 // form, so null and [] or {} have the same digest.
 func TestConfigDigestTreatsAbsentListsAsEmpty(t *testing.T) {
-	absent := api.VersionConfig{TimeoutMS: 1000}
-	empty := api.VersionConfig{
+	absent := domain.VersionConfig{TimeoutMS: 1000}
+	empty := domain.VersionConfig{
 		TimeoutMS:    1000,
 		Env:          map[string]string{},
 		Capabilities: map[string]any{},
-		Authz:        api.VersionAuthz{InvokeHTTPRoles: []string{}, InvokeScheduleRoles: []string{}, InvokeCadenceRoles: []string{}},
+		Authz:        domain.VersionAuthz{InvokeHTTPRoles: []string{}, InvokeScheduleRoles: []string{}, InvokeCadenceRoles: []string{}},
 		Secrets:      []string{},
 	}
 	if a, b := mustDigest(t, absent), mustDigest(t, empty); a != b {
@@ -88,7 +88,7 @@ func TestConfigDigestOfAStoredConfiguration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var stored api.VersionConfig
+	var stored domain.VersionConfig
 	if err := json.Unmarshal(raw, &stored); err != nil {
 		t.Fatal(err)
 	}
@@ -104,20 +104,20 @@ func TestConfigDigestChangesWithEveryField(t *testing.T) {
 	base := mustDigest(t, goldenConfig())
 	tests := []struct {
 		name   string
-		change func(*api.VersionConfig)
+		change func(*domain.VersionConfig)
 	}{
-		{"timeout", func(c *api.VersionConfig) { c.TimeoutMS++ }},
-		{"memory", func(c *api.VersionConfig) { c.MemoryMB++ }},
-		{"max concurrency", func(c *api.VersionConfig) { c.MaxConcurrency++ }},
-		{"env value", func(c *api.VersionConfig) { c.Env["MODE"] = "debug" }},
-		{"env name", func(c *api.VersionConfig) { c.Env["MODE2"] = "prod" }},
-		{"capability", func(c *api.VersionConfig) { c.Capabilities["http"].(map[string]any)["timeout_ms"] = 2501 }},
-		{"capability null", func(c *api.VersionConfig) { c.Capabilities["extra"] = nil }},
-		{"http roles", func(c *api.VersionConfig) { c.Authz.InvokeHTTPRoles = nil }},
-		{"schedule roles", func(c *api.VersionConfig) { c.Authz.InvokeScheduleRoles = []string{"role:worker"} }},
-		{"cadence roles", func(c *api.VersionConfig) { c.Authz.InvokeCadenceRoles = []string{"role:cadence"} }},
-		{"secrets", func(c *api.VersionConfig) { c.Secrets = nil }},
-		{"order of a list", func(c *api.VersionConfig) {
+		{"timeout", func(c *domain.VersionConfig) { c.TimeoutMS++ }},
+		{"memory", func(c *domain.VersionConfig) { c.MemoryMB++ }},
+		{"max concurrency", func(c *domain.VersionConfig) { c.MaxConcurrency++ }},
+		{"env value", func(c *domain.VersionConfig) { c.Env["MODE"] = "debug" }},
+		{"env name", func(c *domain.VersionConfig) { c.Env["MODE2"] = "prod" }},
+		{"capability", func(c *domain.VersionConfig) { c.Capabilities["http"].(map[string]any)["timeout_ms"] = 2501 }},
+		{"capability null", func(c *domain.VersionConfig) { c.Capabilities["extra"] = nil }},
+		{"http roles", func(c *domain.VersionConfig) { c.Authz.InvokeHTTPRoles = nil }},
+		{"schedule roles", func(c *domain.VersionConfig) { c.Authz.InvokeScheduleRoles = []string{"role:worker"} }},
+		{"cadence roles", func(c *domain.VersionConfig) { c.Authz.InvokeCadenceRoles = []string{"role:cadence"} }},
+		{"secrets", func(c *domain.VersionConfig) { c.Secrets = nil }},
+		{"order of a list", func(c *domain.VersionConfig) {
 			c.Capabilities["kv"].(map[string]any)["ops"] = []any{"set", "get"}
 		}},
 	}
@@ -144,22 +144,22 @@ func TestConfigDigestCoversEveryField(t *testing.T) {
 		slices.Sort(names)
 		return names
 	}
-	if got, want := jsonNames(reflect.TypeFor[canonicalConfig]()), jsonNames(reflect.TypeFor[api.VersionConfig]()); !slices.Equal(got, want) {
+	if got, want := jsonNames(reflect.TypeFor[canonicalConfig]()), jsonNames(reflect.TypeFor[domain.VersionConfig]()); !slices.Equal(got, want) {
 		t.Errorf("the canonical configuration has %v, api.VersionConfig has %v", got, want)
 	}
-	if got, want := jsonNames(reflect.TypeFor[canonicalAuthz]()), jsonNames(reflect.TypeFor[api.VersionAuthz]()); !slices.Equal(got, want) {
+	if got, want := jsonNames(reflect.TypeFor[canonicalAuthz]()), jsonNames(reflect.TypeFor[domain.VersionAuthz]()); !slices.Equal(got, want) {
 		t.Errorf("the canonical authz has %v, api.VersionAuthz has %v", got, want)
 	}
 }
 
 func TestConfigDigestRefusesNumbersADoubleCannotHold(t *testing.T) {
-	cfg := api.VersionConfig{Capabilities: map[string]any{"n": json.Number("1e400")}}
+	cfg := domain.VersionConfig{Capabilities: map[string]any{"n": json.Number("1e400")}}
 	if _, err := ConfigDigest(cfg); !errors.Is(err, ErrNotCanonicalizable) {
 		t.Fatalf("err = %v, want %v", err, ErrNotCanonicalizable)
 	}
 }
 
-func mustDigest(t *testing.T, cfg api.VersionConfig) [32]byte {
+func mustDigest(t *testing.T, cfg domain.VersionConfig) [32]byte {
 	t.Helper()
 	digest, err := ConfigDigest(cfg)
 	if err != nil {

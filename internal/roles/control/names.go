@@ -4,7 +4,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/osvaldoandrade/sous/internal/api"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 )
 
@@ -15,7 +15,7 @@ import (
 // reads the same however the path is encoded, so nothing is created that its
 // DELETE cannot reach.
 func validateName(kind, name string) error {
-	if err := api.ValidateFunction(name); err != nil {
+	if err := domain.ValidateFunction(name); err != nil {
 		return cserrors.New(cserrors.CSValidationName, fmt.Sprintf(
 			"invalid %s name %q: it must be a lowercase letter followed by 2 to 63 lowercase letters, digits, '_' or '-'", kind, name))
 	}

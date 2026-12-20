@@ -13,8 +13,8 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"github.com/osvaldoandrade/sous/internal/api"
 	"github.com/osvaldoandrade/sous/internal/authz"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/httpx"
 	"github.com/osvaldoandrade/sous/internal/observability"
@@ -27,32 +27,32 @@ type subStoreFake struct {
 	*testutil.FakePersistence
 
 	mu    sync.Mutex
-	items map[string]api.SubscriptionBinding
+	items map[string]domain.Subscription
 }
 
 func newSubStore() *subStoreFake {
 	s := &subStoreFake{
 		FakePersistence: &testutil.FakePersistence{},
-		items:           map[string]api.SubscriptionBinding{},
+		items:           map[string]domain.Subscription{},
 	}
-	s.PutSubscriptionBindingFn = func(_ context.Context, rec api.SubscriptionBinding) error {
+	s.PutSubscriptionBindingFn = func(_ context.Context, rec domain.Subscription) error {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		s.items[rec.Tenant+"/"+rec.Namespace+"/"+rec.Name] = rec
 		return nil
 	}
-	s.GetSubscriptionBindingFn = func(_ context.Context, tenant, namespace, name string) (api.SubscriptionBinding, error) {
+	s.GetSubscriptionBindingFn = func(_ context.Context, tenant, namespace, name string) (domain.Subscription, error) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		if v, ok := s.items[tenant+"/"+namespace+"/"+name]; ok {
 			return v, nil
 		}
-		return api.SubscriptionBinding{}, cserrors.New(cserrors.CSValidationFailed, "subscription binding not found")
+		return domain.Subscription{}, cserrors.New(cserrors.CSValidationFailed, "subscription binding not found")
 	}
-	s.ListSubscriptionBindingsFn = func(_ context.Context, tenant, namespace string) ([]api.SubscriptionBinding, error) {
+	s.ListSubscriptionBindingsFn = func(_ context.Context, tenant, namespace string) ([]domain.Subscription, error) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		var out []api.SubscriptionBinding
+		var out []domain.Subscription
 		prefix := tenant + "/" + namespace + "/"
 		for k, v := range s.items {
 			if strings.HasPrefix(k, prefix) {
@@ -61,10 +61,10 @@ func newSubStore() *subStoreFake {
 		}
 		return out, nil
 	}
-	s.ListAllSubscriptionBindingsFn = func(context.Context) ([]api.SubscriptionBinding, error) {
+	s.ListAllSubscriptionBindingsFn = func(context.Context) ([]domain.Subscription, error) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		var out []api.SubscriptionBinding
+		var out []domain.Subscription
 		for _, v := range s.items {
 			out = append(out, v)
 		}
@@ -105,9 +105,9 @@ func subPrincipal(tenant string, roles ...string) *authz.Principal {
 	return &authz.Principal{Sub: "u_sub", Tenant: tenant, Roles: roles}
 }
 
-func decodeBinding(t *testing.T, body []byte) api.SubscriptionBinding {
+func decodeBinding(t *testing.T, body []byte) domain.Subscription {
 	t.Helper()
-	var b api.SubscriptionBinding
+	var b domain.Subscription
 	if err := json.Unmarshal(body, &b); err != nil {
 		t.Fatalf("decode binding: %v body=%s", err, string(body))
 	}
@@ -286,7 +286,7 @@ func TestCreateReadListDeleteSubscription_EndToEnd(t *testing.T) {
 		t.Fatalf("list status=%d body=%s", resp.StatusCode, string(raw))
 	}
 	var listOut struct {
-		Subscriptions []api.SubscriptionBinding `json:"subscriptions"`
+		Subscriptions []domain.Subscription `json:"subscriptions"`
 	}
 	if err := json.Unmarshal(raw, &listOut); err != nil {
 		t.Fatalf("decode list: %v body=%s", err, string(raw))
@@ -331,7 +331,7 @@ func TestDeleteSubscriptionMissingNameReturns400(t *testing.T) {
 func TestCreateSubscriptionStoreError(t *testing.T) {
 	store := newSubStore()
 	wantErr := errors.New("disk full")
-	store.PutSubscriptionBindingFn = func(context.Context, api.SubscriptionBinding) error {
+	store.PutSubscriptionBindingFn = func(context.Context, domain.Subscription) error {
 		return cserrors.Wrap(cserrors.CSStorageWriteFailed, "put failed", wantErr)
 	}
 	s := subServer(store)

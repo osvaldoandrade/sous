@@ -147,7 +147,7 @@ The `ctx["deadline_ms"]` field is a Unix-millis absolute timestamp set before th
 
 ## Manifest extensions
 
-The Python runtime is selected by the `runtime` field in `manifest.json`. The shared manifest schema is described in `spec/cs.function.script.v1.json`, and the control plane checks a manifest with `FunctionManifest.Validate` in `internal/api/types.go`; the `runtime` field must name a known runtime, and the invoker's registry recognises `cs-python` because `internal/runtime/python/register.go` calls `rt.DefaultRegistry.Register(NewRunner(...))` from a package `init()`. A minimal cs-python manifest looks like this:
+The Python runtime is selected by the `runtime` field in `manifest.json`. The shared manifest schema is described in `spec/cs.function.script.v1.json`, and the control plane checks a manifest with `Manifest.Validate` in `internal/domain/types.go`; the `runtime` field must name a known runtime, and the invoker's registry recognises `cs-python` because `internal/runtime/python/register.go` calls `rt.DefaultRegistry.Register(NewRunner(...))` from a package `init()`. A minimal cs-python manifest looks like this:
 
 ```json
 {
@@ -310,7 +310,7 @@ The runtime sets the child's working directory to the scratch dir (`cmd.Dir = di
 
 ## Capability enforcement
 
-The capability model on the manifest is identical to cs-js: an allowlist of KV prefixes and operations, an allowlist of codeQ publish topics, an allowlist of HTTP egress hosts with a per-call timeout cap. The control plane validates this block at publish time (`FunctionManifest.Validate` in `internal/api/types.go`). The shape of the enforcement differs from cs-js, however, because v0.1 does not yet have a Python-side host bridge.
+The capability model on the manifest is identical to cs-js: an allowlist of KV prefixes and operations, an allowlist of codeQ publish topics, an allowlist of HTTP egress hosts with a per-call timeout cap. The control plane validates this block at publish time (`Manifest.Validate` in `internal/domain/types.go`). The shape of the enforcement differs from cs-js, however, because v0.1 does not yet have a Python-side host bridge.
 
 In v0.1 the cs-python adapter enforces a **best-effort denylist** through a `sys.addaudithook` installed by the bootstrap in `internal/runtime/python/host.go`. The hook fires for every audit event CPython emits and raises `cs.CapabilityDenied("CS_RUNTIME_CAPABILITY_DENIED: cs-python blocks event %r")`, a subclass of `PermissionError`, when the event name appears in a small frozenset of dangerous gadgets:
 

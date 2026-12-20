@@ -15,10 +15,10 @@ import (
 	"github.com/go-chi/chi/v5/middleware"
 	"github.com/google/uuid"
 
-	"github.com/osvaldoandrade/sous/internal/api"
 	"github.com/osvaldoandrade/sous/internal/api/openapi"
 	"github.com/osvaldoandrade/sous/internal/authz"
 	"github.com/osvaldoandrade/sous/internal/config"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/httpx"
 	"github.com/osvaldoandrade/sous/internal/idempotency"
@@ -90,7 +90,7 @@ func (s *server) router(authnProvider authz.Provider) http.Handler {
 // failureCode names the failure of a function for an HTTP client: a function
 // stopped at its deadline or at its memory limit is told apart from one that
 // threw.
-func failureCode(result api.InvocationResult) cserrors.Code {
+func failureCode(result domain.InvocationResult) cserrors.Code {
 	switch {
 	case result.Status == "timeout":
 		return cserrors.CSRuntimeTimeout
@@ -174,7 +174,7 @@ func (s *server) invokeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	r.Body = io.NopCloser(bytes.NewReader(body))
-	target := api.FunctionRef{Function: function, Alias: alias, Version: resolvedVersion}
+	target := domain.Ref{Function: function, Alias: alias, Version: resolvedVersion}
 	deadline := time.Now().Add(time.Duration(meta.Config.TimeoutMS) * time.Millisecond)
 	run := func(w http.ResponseWriter, r *http.Request) { s.runInvocation(w, r, principal, target, deadline, body) }
 	hold := time.Until(deadline) + idempotencyHoldGrace
@@ -183,7 +183,7 @@ func (s *server) invokeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // runInvocation runs the function, which must answer by deadline, and writes
 // its result.
-func (s *server) runInvocation(w http.ResponseWriter, r *http.Request, principal authz.Principal, ref api.FunctionRef, deadline time.Time, body []byte) {
+func (s *server) runInvocation(w http.ResponseWriter, r *http.Request, principal authz.Principal, ref domain.Ref, deadline time.Time, body []byte) {
 	tenant := chi.URLParam(r, "tenant")
 	activationID := activationIDFrom(r.Context())
 	reqID := "req_" + strings.ReplaceAll(uuid.NewString(), "-", "")
@@ -212,14 +212,14 @@ func (s *server) runInvocation(w http.ResponseWriter, r *http.Request, principal
 	if parent := strings.TrimSpace(r.Header.Get(observability.ParentActivationHeader)); parent != "" {
 		triggerSource["parent_activation_id"] = parent
 	}
-	invocation := api.InvocationRequest{
+	invocation := domain.InvocationRequest{
 		ActivationID: activationID,
 		RequestID:    reqID,
 		Tenant:       tenant,
 		Namespace:    chi.URLParam(r, "namespace"),
 		Ref:          ref,
-		Trigger:      api.Trigger{Type: "http", Source: triggerSource},
-		Principal:    api.Principal{Sub: principal.Sub, Roles: principal.Roles},
+		Trigger:      domain.Trigger{Type: "http", Source: triggerSource},
+		Principal:    domain.Principal{Sub: principal.Sub, Roles: principal.Roles},
 		DeadlineMS:   deadline.UnixMilli(),
 		Event:        event,
 	}

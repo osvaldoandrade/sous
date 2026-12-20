@@ -6,7 +6,7 @@ import (
 	"maps"
 	"time"
 
-	"github.com/osvaldoandrade/sous/internal/api"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	"github.com/osvaldoandrade/sous/internal/plugins/persistence"
 	cronpkg "github.com/osvaldoandrade/sous/internal/scheduler"
 )
@@ -88,7 +88,7 @@ func (s *server) removeSubscriptionsOf(ctx context.Context, tenant, namespace, f
 	}
 	var removed []string
 	for _, rec := range all {
-		if rec.FunctionRef.Function != function {
+		if rec.Ref.Function != function {
 			continue
 		}
 		if err := ignoreNotFound(s.store.DeleteSubscriptionBinding(ctx, tenant, namespace, rec.Name)); err != nil {
@@ -113,7 +113,7 @@ func (s *server) removeActivitiesOf(ctx context.Context, tenant, namespace, func
 			continue
 		}
 		kept := maps.Clone(rec.ActivityMap)
-		maps.DeleteFunc(kept, func(_ string, ref api.WorkerBindingRef) bool { return ref.Function == function })
+		maps.DeleteFunc(kept, func(_ string, ref domain.Ref) bool { return ref.Function == function })
 		switch {
 		case len(kept) == len(rec.ActivityMap):
 			continue

@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/osvaldoandrade/sous/internal/api"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	"github.com/osvaldoandrade/sous/internal/observability"
 	"github.com/osvaldoandrade/sous/internal/plugins/messaging"
 	"github.com/osvaldoandrade/sous/internal/testutil"
@@ -31,16 +31,16 @@ func TestTheInvokerSendsTheParentActivationToTheGatewayOnly(t *testing.T) {
   return { statusCode: 200 }
 }`)
 	store := &testutil.FakePersistence{
-		IsActivationTerminalFn: func(context.Context, string, string) (bool, api.ActivationRecord, error) {
-			return false, api.ActivationRecord{}, nil
+		IsActivationTerminalFn: func(context.Context, string, string) (bool, domain.Activation, error) {
+			return false, domain.Activation{}, nil
 		},
 		ResolveVersionFn: func(context.Context, string, string, string, string, int64) (int64, error) { return 1, nil },
-		GetVersionFn: func(context.Context, string, string, string, int64) (api.VersionRecord, error) {
-			return api.VersionRecord{SHA256: sha, Config: api.VersionConfig{TimeoutMS: 2000, MaxConcurrency: 1}}, nil
+		GetVersionFn: func(context.Context, string, string, string, int64) (domain.Version, error) {
+			return domain.Version{SHA256: sha, Config: domain.VersionConfig{TimeoutMS: 2000, MaxConcurrency: 1}}, nil
 		},
 		GetBundleFn:          func(context.Context, string, string, string, string) ([]byte, error) { return bundleBytes, nil },
-		StartActivationFn:    func(context.Context, api.ActivationRecord, time.Duration) (bool, error) { return true, nil },
-		CompleteActivationFn: func(context.Context, api.ActivationRecord, time.Duration) (bool, error) { return true, nil },
+		StartActivationFn:    func(context.Context, domain.Activation, time.Duration) (bool, error) { return true, nil },
+		CompleteActivationFn: func(context.Context, domain.Activation, time.Duration) (bool, error) { return true, nil },
 	}
 	for hosts, want := range map[string]string{"127.0.0.1": "act-parent", "": ""} {
 		i := newTestInvoker(store, &testutil.FakeMessaging{})
@@ -48,10 +48,10 @@ func TestTheInvokerSendsTheParentActivationToTheGatewayOnly(t *testing.T) {
 			i.cfg.CSInvokerPool.ParentActivationHosts = []string{hosts}
 		}
 		i.runner.SetAllowPrivateIPCheck(false) // the test server listens on loopback
-		result, err := i.executeOnce(context.Background(), messaging.Envelope{}, api.InvocationRequest{
+		result, err := i.executeOnce(context.Background(), messaging.Envelope{}, domain.InvocationRequest{
 			ActivationID: "act-parent", RequestID: "req-parent", Tenant: "t_abc123", Namespace: "ns",
-			Ref:        api.FunctionRef{Function: "fn", Version: 1},
-			Trigger:    api.Trigger{Type: "api", Source: map[string]any{}},
+			Ref:        domain.Ref{Function: "fn", Version: 1},
+			Trigger:    domain.Trigger{Type: "api", Source: map[string]any{}},
 			DeadlineMS: time.Now().Add(2 * time.Second).UnixMilli(),
 			Event:      map[string]any{"url": target.URL},
 		})

@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/osvaldoandrade/sous/internal/api"
 	"github.com/osvaldoandrade/sous/internal/audit"
 	"github.com/osvaldoandrade/sous/internal/authz"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	"github.com/osvaldoandrade/sous/internal/observability"
 	"github.com/osvaldoandrade/sous/internal/plugins/persistence/cefasdb"
 	"github.com/osvaldoandrade/sous/internal/testutil"
@@ -27,7 +27,7 @@ type meetingStore struct {
 	arrived sync.WaitGroup
 }
 
-func (s *meetingStore) PutSubscriptionBinding(ctx context.Context, rec api.SubscriptionBinding) error {
+func (s *meetingStore) PutSubscriptionBinding(ctx context.Context, rec domain.Subscription) error {
 	s.arrived.Done()
 	s.arrived.Wait()
 	return s.Store.PutSubscriptionBinding(ctx, rec)

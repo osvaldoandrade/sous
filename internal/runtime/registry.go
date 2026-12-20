@@ -5,7 +5,7 @@ import (
 	"sort"
 	"sync"
 
-	"github.com/osvaldoandrade/sous/internal/api"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 )
 
@@ -34,7 +34,7 @@ type Handler interface {
 // wasm / python packages keep working).
 type Executor interface {
 	Handler
-	Execute(ctx context.Context, bundleBytes []byte, request api.InvocationRequest) ExecutionOutput
+	Execute(ctx context.Context, bundleBytes []byte, request domain.InvocationRequest) ExecutionOutput
 }
 
 // Registry tracks the runtime adapters available to the control plane.
@@ -135,6 +135,6 @@ func init() {
 	// the wasm package is imported its init() overrides this slot
 	// with the real Runner (Register is last-write-wins). The
 	// cs-python adapter follows the same pattern when it lands.
-	DefaultRegistry.Register(SimpleHandler{N: api.RuntimeCSJS})
-	DefaultRegistry.Register(SimpleHandler{N: api.RuntimeCSWASM})
+	DefaultRegistry.Register(SimpleHandler{N: domain.RuntimeCSJS})
+	DefaultRegistry.Register(SimpleHandler{N: domain.RuntimeCSWASM})
 }

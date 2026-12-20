@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/osvaldoandrade/sous/internal/api"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	"github.com/osvaldoandrade/sous/internal/plugins/messaging"
 	"github.com/osvaldoandrade/sous/internal/testutil"
 )
@@ -23,35 +23,35 @@ type samplingCounters struct {
 	cas        atomic.Int32
 	logs       atomic.Int32
 	decisions  []string
-	terminalCh chan api.ActivationRecord
+	terminalCh chan domain.Activation
 }
 
-func buildSamplingInvoker(t *testing.T, policy *api.SamplingPolicy, clock func() time.Time) (*invoker, *samplingCounters) {
+func buildSamplingInvoker(t *testing.T, policy *domain.SamplingPolicy, clock func() time.Time) (*invoker, *samplingCounters) {
 	t.Helper()
 	bundleBytes, sha := buildInvokerBundle(t)
-	counters := &samplingCounters{terminalCh: make(chan api.ActivationRecord, 64)}
+	counters := &samplingCounters{terminalCh: make(chan domain.Activation, 64)}
 	store := &testutil.FakePersistence{
-		IsActivationTerminalFn: func(context.Context, string, string) (bool, api.ActivationRecord, error) {
-			return false, api.ActivationRecord{}, nil
+		IsActivationTerminalFn: func(context.Context, string, string) (bool, domain.Activation, error) {
+			return false, domain.Activation{}, nil
 		},
 		ResolveVersionFn: func(context.Context, string, string, string, string, int64) (int64, error) {
 			return 1, nil
 		},
-		GetVersionFn: func(context.Context, string, string, string, int64) (api.VersionRecord, error) {
-			return api.VersionRecord{
+		GetVersionFn: func(context.Context, string, string, string, int64) (domain.Version, error) {
+			return domain.Version{
 				SHA256: sha,
-				Config: api.VersionConfig{TimeoutMS: 300, MaxConcurrency: 1},
+				Config: domain.VersionConfig{TimeoutMS: 300, MaxConcurrency: 1},
 			}, nil
 		},
 		GetBundleFn: func(context.Context, string, string, string, string) ([]byte, error) { return bundleBytes, nil },
-		StartActivationFn: func(ctx context.Context, rec api.ActivationRecord, ttl time.Duration) (bool, error) {
+		StartActivationFn: func(ctx context.Context, rec domain.Activation, ttl time.Duration) (bool, error) {
 			_ = ctx
 			_ = ttl
 			counters.put.Add(1)
 			counters.decisions = append(counters.decisions, "start:"+rec.SamplingDecision)
 			return true, nil
 		},
-		CompleteActivationFn: func(ctx context.Context, rec api.ActivationRecord, ttl time.Duration) (bool, error) {
+		CompleteActivationFn: func(ctx context.Context, rec domain.Activation, ttl time.Duration) (bool, error) {
 			_ = ctx
 			_ = ttl
 			counters.cas.Add(1)
@@ -75,26 +75,26 @@ func buildSamplingInvoker(t *testing.T, policy *api.SamplingPolicy, clock func()
 	return i, counters
 }
 
-func runSamplingInvocation(t *testing.T, i *invoker, activationID string, trigger api.Trigger, script string) {
+func runSamplingInvocation(t *testing.T, i *invoker, activationID string, trigger domain.Trigger, script string) {
 	t.Helper()
 	bundleBytes, sha := buildInvokerBundleWithScript(t, script)
 	// Replace the GetVersion fake so the test-specific bundle wins. The
 	// other fakes from buildSamplingInvoker stay in place.
 	if fp, ok := i.store.(*testutil.FakePersistence); ok {
-		fp.GetVersionFn = func(context.Context, string, string, string, int64) (api.VersionRecord, error) {
-			return api.VersionRecord{
+		fp.GetVersionFn = func(context.Context, string, string, string, int64) (domain.Version, error) {
+			return domain.Version{
 				SHA256: sha,
-				Config: api.VersionConfig{TimeoutMS: 300, MaxConcurrency: 1},
+				Config: domain.VersionConfig{TimeoutMS: 300, MaxConcurrency: 1},
 			}, nil
 		}
 		fp.GetBundleFn = func(context.Context, string, string, string, string) ([]byte, error) { return bundleBytes, nil }
 	}
-	if err := i.handleInvocation(context.Background(), messaging.Envelope{}, api.InvocationRequest{
+	if err := i.handleInvocation(context.Background(), messaging.Envelope{}, domain.InvocationRequest{
 		ActivationID: activationID,
 		RequestID:    "req-" + activationID,
 		Tenant:       "t_alpha",
 		Namespace:    "ns",
-		Ref:          api.FunctionRef{Function: "fn", Version: 1},
+		Ref:          domain.Ref{Function: "fn", Version: 1},
 		Trigger:      trigger,
 	}); err != nil {
 		t.Fatalf("handleInvocation(%s) failed: %v", activationID, err)
@@ -103,7 +103,7 @@ func runSamplingInvocation(t *testing.T, i *invoker, activationID string, trigge
 
 func TestHandleInvocationAlwaysSampler(t *testing.T) {
 	i, c := buildSamplingInvoker(t, nil, time.Now)
-	trigger := api.Trigger{Type: "api"} // no policy => always
+	trigger := domain.Trigger{Type: "api"} // no policy => always
 	runSamplingInvocation(t, i, "act1", trigger, `export default function(){ cs.log.info("hi"); return { statusCode: 200, body: "ok" } }`)
 	if c.put.Load() != 1 || c.cas.Load() != 1 {
 		t.Fatalf("always sampler must write start and complete: put=%d cas=%d", c.put.Load(), c.cas.Load())
@@ -112,7 +112,7 @@ func TestHandleInvocationAlwaysSampler(t *testing.T) {
 		t.Fatalf("always sampler must persist logs: logs=%d", c.logs.Load())
 	}
 	rec := <-c.terminalCh
-	if rec.SamplingDecision != api.SamplingDecisionAlways {
+	if rec.SamplingDecision != domain.SamplingDecisionAlways {
 		t.Fatalf("expected always decision, got %q", rec.SamplingDecision)
 	}
 	if rec.Result == nil {
@@ -124,8 +124,8 @@ func TestHandleInvocationHeadSampler(t *testing.T) {
 	now := time.Date(2026, 5, 12, 12, 0, 0, 0, time.UTC)
 	clock := func() time.Time { return now }
 	i, c := buildSamplingInvoker(t, nil, clock)
-	policy := &api.SamplingPolicy{Mode: api.SamplingModeHead, HeadPerMinute: 2}
-	trigger := api.Trigger{Type: "api", Sampling: policy}
+	policy := &domain.SamplingPolicy{Mode: domain.SamplingModeHead, HeadPerMinute: 2}
+	trigger := domain.Trigger{Type: "api", Sampling: policy}
 	for n := 0; n < 5; n++ {
 		runSamplingInvocation(t, i, fmt.Sprintf("act%d", n), trigger,
 			`export default function(){ return { statusCode: 200, body: "ok" } }`)
@@ -137,8 +137,8 @@ func TestHandleInvocationHeadSampler(t *testing.T) {
 
 func TestHandleInvocationTailSamplerSuccessKeepsSkeleton(t *testing.T) {
 	i, c := buildSamplingInvoker(t, nil, time.Now)
-	policy := &api.SamplingPolicy{Mode: api.SamplingModeTail, TailOnError: true, TailOnSlowMs: 10_000}
-	trigger := api.Trigger{Type: "api", Sampling: policy}
+	policy := &domain.SamplingPolicy{Mode: domain.SamplingModeTail, TailOnError: true, TailOnSlowMs: 10_000}
+	trigger := domain.Trigger{Type: "api", Sampling: policy}
 	runSamplingInvocation(t, i, "act_ok", trigger,
 		`export default function(){ cs.log.info("ignored"); return { statusCode: 200, body: "ok" } }`)
 	if c.put.Load() != 1 || c.cas.Load() != 1 {
@@ -148,7 +148,7 @@ func TestHandleInvocationTailSamplerSuccessKeepsSkeleton(t *testing.T) {
 		t.Fatalf("tail success must skip logs: logs=%d", c.logs.Load())
 	}
 	rec := <-c.terminalCh
-	if rec.SamplingDecision != api.SamplingDecisionTail {
+	if rec.SamplingDecision != domain.SamplingDecisionTail {
 		t.Fatalf("tail decision = %q", rec.SamplingDecision)
 	}
 	if rec.Result != nil {
@@ -158,8 +158,8 @@ func TestHandleInvocationTailSamplerSuccessKeepsSkeleton(t *testing.T) {
 
 func TestHandleInvocationTailSamplerErrorPromotes(t *testing.T) {
 	i, c := buildSamplingInvoker(t, nil, time.Now)
-	policy := &api.SamplingPolicy{Mode: api.SamplingModeTail, TailOnError: true}
-	trigger := api.Trigger{Type: "api", Sampling: policy}
+	policy := &domain.SamplingPolicy{Mode: domain.SamplingModeTail, TailOnError: true}
+	trigger := domain.Trigger{Type: "api", Sampling: policy}
 	runSamplingInvocation(t, i, "act_err", trigger,
 		`export default function(){ throw new Error("boom") }`)
 	if c.put.Load() != 1 || c.cas.Load() != 1 {
@@ -176,8 +176,8 @@ func TestHandleInvocationTailSamplerErrorPromotes(t *testing.T) {
 
 func TestHandleInvocationProbabilisticDropSkipsWrites(t *testing.T) {
 	i, c := buildSamplingInvoker(t, nil, time.Now)
-	policy := &api.SamplingPolicy{Mode: api.SamplingModeProbabilistic, Probability: 0}
-	trigger := api.Trigger{Type: "api", Sampling: policy}
+	policy := &domain.SamplingPolicy{Mode: domain.SamplingModeProbabilistic, Probability: 0}
+	trigger := domain.Trigger{Type: "api", Sampling: policy}
 	runSamplingInvocation(t, i, "act_drop", trigger,
 		`export default function(){ return { statusCode: 200, body: "ok" } }`)
 	if c.put.Load() != 0 || c.cas.Load() != 0 {
@@ -190,8 +190,8 @@ func TestHandleInvocationProbabilisticDropSkipsWrites(t *testing.T) {
 
 func TestHandleInvocationProbabilisticKeepWritesEverything(t *testing.T) {
 	i, c := buildSamplingInvoker(t, nil, time.Now)
-	policy := &api.SamplingPolicy{Mode: api.SamplingModeProbabilistic, Probability: 1}
-	trigger := api.Trigger{Type: "api", Sampling: policy}
+	policy := &domain.SamplingPolicy{Mode: domain.SamplingModeProbabilistic, Probability: 1}
+	trigger := domain.Trigger{Type: "api", Sampling: policy}
 	runSamplingInvocation(t, i, "act_keep", trigger,
 		`export default function(){ cs.log.info("kept"); return { statusCode: 200, body: "ok" } }`)
 	if c.put.Load() != 1 || c.cas.Load() != 1 || c.logs.Load() != 1 {
@@ -201,13 +201,13 @@ func TestHandleInvocationProbabilisticKeepWritesEverything(t *testing.T) {
 
 func TestSamplerCacheReusesDeciderForSamePolicy(t *testing.T) {
 	c := newSamplerCache()
-	policy := &api.SamplingPolicy{Mode: api.SamplingModeHead, HeadPerMinute: 4}
-	first := c.deciderFor(api.Trigger{Sampling: policy}, time.Now)
-	second := c.deciderFor(api.Trigger{Sampling: &api.SamplingPolicy{Mode: api.SamplingModeHead, HeadPerMinute: 4}}, time.Now)
+	policy := &domain.SamplingPolicy{Mode: domain.SamplingModeHead, HeadPerMinute: 4}
+	first := c.deciderFor(domain.Trigger{Sampling: policy}, time.Now)
+	second := c.deciderFor(domain.Trigger{Sampling: &domain.SamplingPolicy{Mode: domain.SamplingModeHead, HeadPerMinute: 4}}, time.Now)
 	if first != second {
 		t.Fatalf("samplerCache must return the same Decider for equivalent policies")
 	}
-	other := c.deciderFor(api.Trigger{Sampling: &api.SamplingPolicy{Mode: api.SamplingModeHead, HeadPerMinute: 8}}, time.Now)
+	other := c.deciderFor(domain.Trigger{Sampling: &domain.SamplingPolicy{Mode: domain.SamplingModeHead, HeadPerMinute: 8}}, time.Now)
 	if first == other {
 		t.Fatalf("samplerCache must return distinct Deciders for different policies")
 	}
@@ -217,8 +217,8 @@ func TestSamplerInvalidPolicyFallsBackToAlways(t *testing.T) {
 	i, c := buildSamplingInvoker(t, nil, time.Now)
 	// Probability outside [0,1] is rejected by Normalize; the invoker
 	// must default to always-on rather than silently dropping traffic.
-	policy := &api.SamplingPolicy{Mode: api.SamplingModeProbabilistic, Probability: -1}
-	trigger := api.Trigger{Type: "api", Sampling: policy}
+	policy := &domain.SamplingPolicy{Mode: domain.SamplingModeProbabilistic, Probability: -1}
+	trigger := domain.Trigger{Type: "api", Sampling: policy}
 	runSamplingInvocation(t, i, "act_bad", trigger,
 		`export default function(){ return { statusCode: 200, body: "ok" } }`)
 	if c.put.Load() != 1 || c.cas.Load() != 1 {

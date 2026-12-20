@@ -163,7 +163,7 @@ The same order applies to the calls that do not use the queue. When the invoker 
 
 ## Manifest and trigger schemas
 
-Function manifests carry a `schema` string. The only one accepted is `cs.function.script.v1`; it is fixed in the code (`FunctionManifest.Validate` in `internal/api/types.go`), not listed in the configuration. A manifest with another schema is refused at publish time with `400 CS_VALIDATION_MANIFEST_INVALID`, and a stored bundle whose manifest is refused at invoke time fails its activation with error type `ManifestError` and the same code. A future schema needs a release whose code accepts it.
+Function manifests carry a `schema` string. The only one accepted is `cs.function.script.v1`; it is fixed in the code (`Manifest.Validate` in `internal/domain/types.go`), not listed in the configuration. A manifest with another schema is refused at publish time with `400 CS_VALIDATION_MANIFEST_INVALID`, and a stored bundle whose manifest is refused at invoke time fails its activation with error type `ManifestError` and the same code. A future schema needs a release whose code accepts it.
 
 The trigger of an invocation has no schema version of its own. The most recent additive change to it introduced the `sampling` block (E7.02). A trigger without `sampling` records every activation, as `mode: always`; one with a `sampling` block flows through the per-mode `Decider`.
 
@@ -200,7 +200,7 @@ Operators preparing a custom build run the three suites in CI before any cluster
 
 ```bash
 go test ./internal/runtime/parity/...
-go test ./internal/api/...
+go test ./internal/domain/... ./internal/api/...
 make stack-up && make test-stack
 ```
 

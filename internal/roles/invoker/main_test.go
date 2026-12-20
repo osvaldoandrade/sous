@@ -5,9 +5,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/osvaldoandrade/sous/internal/api"
 	"github.com/osvaldoandrade/sous/internal/bundle"
 	"github.com/osvaldoandrade/sous/internal/config"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	secretsmemory "github.com/osvaldoandrade/sous/internal/plugins/secrets/memory"
 	"github.com/osvaldoandrade/sous/internal/runtime"
 	"github.com/osvaldoandrade/sous/internal/testutil"
@@ -18,26 +18,26 @@ func buildInvokerBundle(t *testing.T) ([]byte, string) {
 	return buildInvokerBundleWithScript(t, `export default function(){ return { statusCode: 200, body: "ok" } }`)
 }
 
-func defaultInvokerManifest() api.FunctionManifest {
-	return api.FunctionManifest{
+func defaultInvokerManifest() domain.Manifest {
+	return domain.Manifest{
 		Schema:  "cs.function.script.v1",
 		Runtime: "cs-js",
 		Entry:   "function.js",
 		Handler: "default",
-		Limits: api.ManifestLimits{
+		Limits: domain.ManifestLimits{
 			TimeoutMS:      300,
 			MemoryMB:       64,
 			MaxConcurrency: 1,
 		},
-		Capabilities: api.ManifestCapabilities{
-			KV:    api.ManifestKVCaps{Prefixes: []string{"ctr:"}, Ops: []string{"get", "set", "del"}},
-			CodeQ: api.ManifestCodeQCaps{PublishTopics: []string{"jobs.*"}},
-			HTTP:  api.ManifestHTTPCaps{AllowHosts: []string{"example.com"}, TimeoutMS: 100},
+		Capabilities: domain.ManifestCapabilities{
+			KV:    domain.ManifestKVCaps{Prefixes: []string{"ctr:"}, Ops: []string{"get", "set", "del"}},
+			CodeQ: domain.ManifestCodeQCaps{PublishTopics: []string{"jobs.*"}},
+			HTTP:  domain.ManifestHTTPCaps{AllowHosts: []string{"example.com"}, TimeoutMS: 100},
 		},
 	}
 }
 
-func buildInvokerBundleWithManifest(t *testing.T, manifest api.FunctionManifest, script string) ([]byte, string) {
+func buildInvokerBundleWithManifest(t *testing.T, manifest domain.Manifest, script string) ([]byte, string) {
 	t.Helper()
 	rawManifest, err := json.Marshal(manifest)
 	if err != nil {

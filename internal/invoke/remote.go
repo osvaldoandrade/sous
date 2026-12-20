@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/osvaldoandrade/sous/internal/api"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/httpx"
 )
@@ -43,8 +43,8 @@ type Remote struct {
 
 // Invoke sends the invocation and returns the invoker's answer. When ctx
 // ends the request is abandoned, and the invoker interrupts the function.
-func (r *Remote) Invoke(ctx context.Context, req api.InvocationRequest) (api.InvocationResult, error) {
-	var result api.InvocationResult
+func (r *Remote) Invoke(ctx context.Context, req domain.InvocationRequest) (domain.InvocationResult, error) {
+	var result domain.InvocationResult
 	body, err := json.Marshal(req)
 	if err != nil {
 		return result, cserrors.Wrap(cserrors.CSValidationFailed, "encode the invocation", err)
@@ -116,7 +116,7 @@ func Handler(inv Invoker, verify func(ctx context.Context, bearer string) error)
 			httpx.WriteHTTP(w, err, "")
 			return
 		}
-		var req api.InvocationRequest
+		var req domain.InvocationRequest
 		body := http.MaxBytesReader(w, r.Body, maxRequestBytes)
 		if err := json.NewDecoder(body).Decode(&req); err != nil {
 			var tooLarge *http.MaxBytesError

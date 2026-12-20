@@ -5,20 +5,20 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/osvaldoandrade/sous/internal/api"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/plugins/persistence"
 )
 
-type keyReader func() (api.TenantSigningKey, error)
+type keyReader func() (domain.SigningKey, error)
 
-func (r keyReader) GetSigningKey(context.Context, string) (api.TenantSigningKey, error) { return r() }
+func (r keyReader) GetSigningKey(context.Context, string) (domain.SigningKey, error) { return r() }
 
 // "The tenant has no key" and "the key could not be read" need different
 // answers: the second one passes, and a publisher should retry.
 func TestLoadActiveTenantKey(t *testing.T) {
-	load := func(key api.TenantSigningKey, err error) (api.TenantSigningKey, cserrors.Code) {
-		got, err := LoadActiveTenantKey(context.Background(), keyReader(func() (api.TenantSigningKey, error) { return key, err }), "acme", cserrors.CSSignatureKeyNotFound)
+	load := func(key domain.SigningKey, err error) (domain.SigningKey, cserrors.Code) {
+		got, err := LoadActiveTenantKey(context.Background(), keyReader(func() (domain.SigningKey, error) { return key, err }), "acme", cserrors.CSSignatureKeyNotFound)
 		var cserr *cserrors.CSError
 		if err != nil && !errors.As(err, &cserr) {
 			t.Fatal(err)
@@ -28,26 +28,26 @@ func TestLoadActiveTenantKey(t *testing.T) {
 		}
 		return got, cserr.Code
 	}
-	if key, code := load(api.TenantSigningKey{KID: "k1"}, nil); key.KID != "k1" || code != "" {
+	if key, code := load(domain.SigningKey{KID: "k1"}, nil); key.KID != "k1" || code != "" {
 		t.Errorf("key = %+v, code = %s", key, code)
 	}
-	if _, code := load(api.TenantSigningKey{}, persistence.NotFound("signing key")); code != cserrors.CSSignatureKeyNotFound {
+	if _, code := load(domain.SigningKey{}, persistence.NotFound("signing key")); code != cserrors.CSSignatureKeyNotFound {
 		t.Errorf("missing key: %s", code)
 	}
-	if _, code := load(api.TenantSigningKey{}, cserrors.New(cserrors.CSStorageUnavailable, "down")); code != cserrors.CSStorageUnavailable {
+	if _, code := load(domain.SigningKey{}, cserrors.New(cserrors.CSStorageUnavailable, "down")); code != cserrors.CSStorageUnavailable {
 		t.Errorf("storage down: %s", code)
 	}
 }
 
-type keyHistory map[string]api.TenantSigningKey
+type keyHistory map[string]domain.SigningKey
 
-func (h keyHistory) GetSigningKeyByKID(_ context.Context, _, kid string) (api.TenantSigningKey, error) {
+func (h keyHistory) GetSigningKeyByKID(_ context.Context, _, kid string) (domain.SigningKey, error) {
 	if kid == "down" {
-		return api.TenantSigningKey{}, cserrors.New(cserrors.CSStorageUnavailable, "down")
+		return domain.SigningKey{}, cserrors.New(cserrors.CSStorageUnavailable, "down")
 	}
 	key, ok := h[kid]
 	if !ok {
-		return api.TenantSigningKey{}, persistence.NotFound("signing key")
+		return domain.SigningKey{}, persistence.NotFound("signing key")
 	}
 	return key, nil
 }

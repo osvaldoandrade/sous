@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/osvaldoandrade/sous/internal/api"
 	"github.com/osvaldoandrade/sous/internal/authz"
 	"github.com/osvaldoandrade/sous/internal/config"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/invoke"
 	"github.com/osvaldoandrade/sous/internal/plugins/persistence"
@@ -45,12 +45,12 @@ func directGateway(t *testing.T, inv invoke.Invoker, change ...func(*config.Conf
 	code := []byte("code")
 	if err := store.PublishVersion(t.Context(), persistence.Publication{
 		Tenant: "acme", Namespace: "shop", Function: "pay", DraftID: "d", Alias: "prod", Bundle: code,
-		Version: api.VersionRecord{Version: 1, SHA256: sha(code), Config: api.VersionConfig{TimeoutMS: 2000, Authz: api.VersionAuthz{InvokeHTTPRoles: []string{"payer"}}}},
+		Version: domain.Version{Version: 1, SHA256: sha(code), Config: domain.VersionConfig{TimeoutMS: 2000, Authz: domain.VersionAuthz{InvokeHTTPRoles: []string{"payer"}}}},
 	}); err != nil {
 		t.Fatal(err)
 	}
 	published := 0
-	broker := &testutil.FakeMessaging{PublishInvocationFn: func(context.Context, api.InvocationRequest) error {
+	broker := &testutil.FakeMessaging{PublishInvocationFn: func(context.Context, domain.InvocationRequest) error {
 		published++
 		return nil
 	}}
@@ -75,11 +75,11 @@ func webCall(ctx context.Context, server *httptest.Server, body string) (*http.R
 // A web call runs the function now, through the invoker, and puts nothing on
 // the queue.
 func TestAWebCallRunsWithoutTheQueue(t *testing.T) {
-	var got api.InvocationRequest
-	server, published := directGateway(t, invoke.Func(func(_ context.Context, req api.InvocationRequest) (api.InvocationResult, error) {
+	var got domain.InvocationRequest
+	server, published := directGateway(t, invoke.Func(func(_ context.Context, req domain.InvocationRequest) (domain.InvocationResult, error) {
 		got = req
-		return api.InvocationResult{ActivationID: req.ActivationID, RequestID: req.RequestID, Status: "success",
-			Result: &api.FunctionResponse{StatusCode: 201, Headers: map[string]string{"x-shop": "open"}, Body: "paid"}}, nil
+		return domain.InvocationResult{ActivationID: req.ActivationID, RequestID: req.RequestID, Status: "success",
+			Result: &domain.FunctionResponse{StatusCode: 201, Headers: map[string]string{"x-shop": "open"}, Body: "paid"}}, nil
 	}))
 	resp, body, err := webCall(t.Context(), server, `{"amount":7}`)
 	if err != nil || resp.StatusCode != 201 || body != "paid" || resp.Header.Get("x-shop") != "open" {
@@ -89,7 +89,7 @@ func TestAWebCallRunsWithoutTheQueue(t *testing.T) {
 		t.Fatalf("%d invocations went to the queue", *published)
 	}
 	if !got.CallerWaits() || got.Trigger.Type != "http" || got.Tenant != "acme" || got.Namespace != "shop" ||
-		got.Ref != (api.FunctionRef{Function: "pay", Alias: "prod", Version: 1}) || got.Principal.Sub != "ana" || got.ActivationID == "" || got.RequestID == "" {
+		got.Ref != (domain.Ref{Function: "pay", Alias: "prod", Version: 1}) || got.Principal.Sub != "ana" || got.ActivationID == "" || got.RequestID == "" {
 		t.Fatalf("the invocation = %+v", got)
 	}
 	if until := time.Until(time.UnixMilli(got.DeadlineMS)); until < time.Second || until > 2*time.Second {
@@ -116,8 +116,8 @@ func TestARefusedWebCallSaysWhy(t *testing.T) {
 		cserrors.CSInvokerUnavailable: {http.StatusServiceUnavailable, ""},
 		cserrors.CSStorageUnavailable: {http.StatusServiceUnavailable, ""},
 	} {
-		server, _ := directGateway(t, invoke.Func(func(context.Context, api.InvocationRequest) (api.InvocationResult, error) {
-			return api.InvocationResult{}, cserrors.New(refusal, "no")
+		server, _ := directGateway(t, invoke.Func(func(context.Context, domain.InvocationRequest) (domain.InvocationResult, error) {
+			return domain.InvocationResult{}, cserrors.New(refusal, "no")
 		}))
 		resp, body, err := webCall(t.Context(), server, `{}`)
 		if err != nil || resp.StatusCode != want.status || resp.Header.Get("Retry-After") != want.retryAfter || !strings.Contains(body, string(refusal)) {
@@ -130,7 +130,7 @@ func TestARefusedWebCallSaysWhy(t *testing.T) {
 // function.
 func TestAClientThatHangsUpCancelsTheInvocation(t *testing.T) {
 	started, ended := make(chan struct{}), make(chan error, 1)
-	server, _ := directGateway(t, invoke.Func(func(ctx context.Context, _ api.InvocationRequest) (api.InvocationResult, error) {
+	server, _ := directGateway(t, invoke.Func(func(ctx context.Context, _ domain.InvocationRequest) (domain.InvocationResult, error) {
 		close(started)
 		select {
 		case <-ctx.Done():
@@ -138,7 +138,7 @@ func TestAClientThatHangsUpCancelsTheInvocation(t *testing.T) {
 		case <-time.After(10 * time.Second):
 			ended <- nil
 		}
-		return api.InvocationResult{}, ctx.Err()
+		return domain.InvocationResult{}, ctx.Err()
 	}))
 	ctx, cancel := context.WithCancel(t.Context())
 	go func() {
@@ -163,14 +163,14 @@ func TestAClientThatHangsUpCancelsTheInvocation(t *testing.T) {
 // stands for.
 func TestARefusalIsNotStoredUnderTheIdempotencyKey(t *testing.T) {
 	calls := 0
-	server, _ := directGateway(t, invoke.Func(func(_ context.Context, req api.InvocationRequest) (api.InvocationResult, error) {
+	server, _ := directGateway(t, invoke.Func(func(_ context.Context, req domain.InvocationRequest) (domain.InvocationResult, error) {
 		calls++
 		if calls == 1 {
-			return api.InvocationResult{}, cserrors.New(cserrors.CSConcurrencyLimit, "no room")
+			return domain.InvocationResult{}, cserrors.New(cserrors.CSConcurrencyLimit, "no room")
 		}
 		// The function may answer 429 itself. That is its answer.
-		return api.InvocationResult{ActivationID: req.ActivationID, RequestID: req.RequestID, Status: "success",
-			Result: &api.FunctionResponse{StatusCode: 429, Body: "the shop is full"}}, nil
+		return domain.InvocationResult{ActivationID: req.ActivationID, RequestID: req.RequestID, Status: "success",
+			Result: &domain.FunctionResponse{StatusCode: 429, Body: "the shop is full"}}, nil
 	}))
 	call := func() (*http.Response, string) {
 		t.Helper()
@@ -204,17 +204,17 @@ func TestARefusalIsNotStoredUnderTheIdempotencyKey(t *testing.T) {
 func TestAKeyedRequestOutlivesItsClient(t *testing.T) {
 	started, release := make(chan struct{}), make(chan struct{})
 	var runs atomic.Int32
-	server, _ := directGateway(t, invoke.Func(func(ctx context.Context, req api.InvocationRequest) (api.InvocationResult, error) {
+	server, _ := directGateway(t, invoke.Func(func(ctx context.Context, req domain.InvocationRequest) (domain.InvocationResult, error) {
 		if runs.Add(1) == 1 {
 			close(started)
 		}
 		select {
 		case <-release:
 		case <-ctx.Done():
-			return api.InvocationResult{}, ctx.Err()
+			return domain.InvocationResult{}, ctx.Err()
 		}
-		return api.InvocationResult{ActivationID: req.ActivationID, RequestID: req.RequestID, Status: "success",
-			Result: &api.FunctionResponse{StatusCode: 200, Body: "paid once"}}, nil
+		return domain.InvocationResult{ActivationID: req.ActivationID, RequestID: req.RequestID, Status: "success",
+			Result: &domain.FunctionResponse{StatusCode: 200, Body: "paid once"}}, nil
 	}))
 	call := func(ctx context.Context) (*http.Response, string, error) {
 		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, server.URL+"/v1/web/acme/shop/pay/prod", strings.NewReader(`{"amount":7}`))
@@ -263,9 +263,9 @@ func TestAKeyedRequestOutlivesItsClient(t *testing.T) {
 // away before, and cannot use up a rate that is not theirs.
 func TestOnlyTheTenantItselfUsesItsRequestRate(t *testing.T) {
 	runs := 0
-	server, _ := directGateway(t, invoke.Func(func(context.Context, api.InvocationRequest) (api.InvocationResult, error) {
+	server, _ := directGateway(t, invoke.Func(func(context.Context, domain.InvocationRequest) (domain.InvocationResult, error) {
 		runs++
-		return api.InvocationResult{Status: "success", Result: &api.FunctionResponse{StatusCode: 200, Body: "ok"}}, nil
+		return domain.InvocationResult{Status: "success", Result: &domain.FunctionResponse{StatusCode: 200, Body: "ok"}}, nil
 	}), func(cfg *config.Config) { cfg.CSHTTPGateway.RateLimits.TenantRPS = 2 })
 
 	call := func(token string) int {

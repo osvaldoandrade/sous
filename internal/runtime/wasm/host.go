@@ -16,7 +16,7 @@ import (
 	"github.com/tetratelabs/wazero"
 	"github.com/tetratelabs/wazero/api"
 
-	apipkg "github.com/osvaldoandrade/sous/internal/api"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/observability"
 	rt "github.com/osvaldoandrade/sous/internal/runtime"
@@ -33,7 +33,7 @@ import (
 // strictly request-scoped and the bridge is discarded with the
 // wazero.Runtime when Execute returns.
 type hostBridge struct {
-	caps apipkg.ManifestCapabilities
+	caps domain.ManifestCapabilities
 	// tenant is the tenant of the running invocation. kv is already
 	// confined to it (rt.ScopeKV) and codeq publishes carry it.
 	tenant    string

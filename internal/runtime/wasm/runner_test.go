@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	apipkg "github.com/osvaldoandrade/sous/internal/api"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	rt "github.com/osvaldoandrade/sous/internal/runtime"
 )
@@ -23,7 +23,7 @@ import (
 // manifest.json). It bypasses bundle.BuildCanonical because that
 // helper rejects bundles that lack function.js — cs-wasm bundles
 // don't carry one.
-func buildWasmBundle(t *testing.T, moduleBytes []byte, manifest apipkg.FunctionManifest) []byte {
+func buildWasmBundle(t *testing.T, moduleBytes []byte, manifest domain.Manifest) []byte {
 	t.Helper()
 	manifestRaw, err := json.Marshal(manifest)
 	if err != nil {
@@ -55,34 +55,34 @@ func buildWasmBundle(t *testing.T, moduleBytes []byte, manifest apipkg.FunctionM
 // defaultManifest returns a manifest authorised to use every cs.*
 // surface so individual tests can opt-in to capability tests by
 // shrinking the allowlist locally.
-func defaultManifest() apipkg.FunctionManifest {
-	return apipkg.FunctionManifest{
+func defaultManifest() domain.Manifest {
+	return domain.Manifest{
 		Schema:  "cs.function.script.v1",
-		Runtime: apipkg.RuntimeCSWASM,
+		Runtime: domain.RuntimeCSWASM,
 		Entry:   entryFile,
 		Handler: "default",
-		Limits: apipkg.ManifestLimits{
+		Limits: domain.ManifestLimits{
 			TimeoutMS:      3000,
 			MemoryMB:       16,
 			MaxConcurrency: 1,
 		},
-		Capabilities: apipkg.ManifestCapabilities{
-			KV:    apipkg.ManifestKVCaps{Prefixes: []string{"ctr:"}, Ops: []string{"get", "set", "del"}},
-			CodeQ: apipkg.ManifestCodeQCaps{PublishTopics: []string{"jobs.*"}},
-			HTTP:  apipkg.ManifestHTTPCaps{AllowHosts: []string{"127.0.0.1"}, TimeoutMS: 1500},
+		Capabilities: domain.ManifestCapabilities{
+			KV:    domain.ManifestKVCaps{Prefixes: []string{"ctr:"}, Ops: []string{"get", "set", "del"}},
+			CodeQ: domain.ManifestCodeQCaps{PublishTopics: []string{"jobs.*"}},
+			HTTP:  domain.ManifestHTTPCaps{AllowHosts: []string{"127.0.0.1"}, TimeoutMS: 1500},
 		},
 	}
 }
 
-func invocation(deadline time.Duration) apipkg.InvocationRequest {
-	return apipkg.InvocationRequest{
+func invocation(deadline time.Duration) domain.InvocationRequest {
+	return domain.InvocationRequest{
 		ActivationID: "act-1",
 		RequestID:    "req-1",
 		Tenant:       "t_abc123",
 		Namespace:    "payments",
-		Ref:          apipkg.FunctionRef{Function: "fn", Version: 1},
-		Trigger:      apipkg.Trigger{Type: "api", Source: map[string]any{}},
-		Principal:    apipkg.Principal{Sub: "user:1", Roles: []string{"role:app"}},
+		Ref:          domain.Ref{Function: "fn", Version: 1},
+		Trigger:      domain.Trigger{Type: "api", Source: map[string]any{}},
+		Principal:    domain.Principal{Sub: "user:1", Roles: []string{"role:app"}},
 		DeadlineMS:   time.Now().Add(deadline).UnixMilli(),
 		Event:        map[string]any{"x": 1},
 	}
@@ -445,13 +445,13 @@ func TestRunnerHandlesBadBundle(t *testing.T) {
 
 func TestRunnerName(t *testing.T) {
 	r := NewRunner(nil, nil, 0, 0, 0)
-	if r.Name() != apipkg.RuntimeCSWASM {
-		t.Fatalf("Name() = %q, want %q", r.Name(), apipkg.RuntimeCSWASM)
+	if r.Name() != domain.RuntimeCSWASM {
+		t.Fatalf("Name() = %q, want %q", r.Name(), domain.RuntimeCSWASM)
 	}
 }
 
 func TestRunnerRegistersWithDefaultRegistry(t *testing.T) {
-	if !rt.DefaultRegistry.Has(apipkg.RuntimeCSWASM) {
+	if !rt.DefaultRegistry.Has(domain.RuntimeCSWASM) {
 		t.Fatal("DefaultRegistry must contain cs-wasm after wasm package init")
 	}
 }

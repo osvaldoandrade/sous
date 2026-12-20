@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/osvaldoandrade/sous/internal/api"
 	"github.com/osvaldoandrade/sous/internal/bundle"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	"github.com/osvaldoandrade/sous/internal/runtime"
 	"github.com/osvaldoandrade/sous/internal/runtime/python"
 	"github.com/osvaldoandrade/sous/internal/runtime/wasm"
@@ -23,7 +23,7 @@ func run(t *testing.T, dir string) runtime.ExecutionOutput {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var manifest api.FunctionManifest
+	var manifest domain.Manifest
 	if err := json.Unmarshal(raw, &manifest); err != nil {
 		t.Fatal(err)
 	}
@@ -45,23 +45,23 @@ func run(t *testing.T, dir string) runtime.ExecutionOutput {
 			t.Fatal(err)
 		}
 	}
-	req := api.InvocationRequest{
+	req := domain.InvocationRequest{
 		ActivationID: "act-example", RequestID: "req-example", Tenant: "acme", Namespace: "default",
-		Ref:        api.FunctionRef{Function: filepath.Base(dir), Alias: "prod"},
-		Trigger:    api.Trigger{Type: "api", Source: map[string]any{}},
-		Principal:  api.Principal{Sub: "user:example", Roles: []string{"role:app"}},
+		Ref:        domain.Ref{Function: filepath.Base(dir), Alias: "prod"},
+		Trigger:    domain.Trigger{Type: "api", Source: map[string]any{}},
+		Principal:  domain.Principal{Sub: "user:example", Roles: []string{"role:app"}},
 		DeadlineMS: time.Now().Add(time.Duration(manifest.Limits.TimeoutMS) * time.Millisecond).UnixMilli(),
 		Event:      event,
 	}
 	const maxResult, maxError, maxLog = 256 * 1024, 64 * 1024, 1024 * 1024
 	kv, codeq := runtime.NewMemoryKV(), runtime.NopCodeQ{}
 	switch manifest.Runtime {
-	case api.RuntimeCSPython:
+	case domain.RuntimeCSPython:
 		if _, err := exec.LookPath("python3"); err != nil {
 			t.Skip("python3 is not installed")
 		}
 		return python.NewRunner(kv, codeq, maxResult, maxError, maxLog).Execute(t.Context(), b, req)
-	case api.RuntimeCSWASM:
+	case domain.RuntimeCSWASM:
 		return wasm.NewRunner(kv, codeq, maxResult, maxError, maxLog).Execute(t.Context(), b, req)
 	default:
 		return runtime.NewRunner(kv, codeq, maxResult, maxError, maxLog).Execute(t.Context(), b, req)
@@ -76,7 +76,7 @@ func TestEveryExampleAnswersAsExpected(t *testing.T) {
 	for _, m := range dirs {
 		dir := filepath.Dir(m)
 		t.Run(dir, func(t *testing.T) {
-			var want api.FunctionResponse
+			var want domain.FunctionResponse
 			raw, err := os.ReadFile(filepath.Join(dir, "expected.json"))
 			if err != nil {
 				t.Fatal(err)

@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/osvaldoandrade/sous/internal/api"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	"github.com/osvaldoandrade/sous/internal/observability"
 )
 
@@ -26,10 +26,10 @@ func newSamplerCache() *samplerCache {
 // deciderFor returns the Decider for the supplied trigger. An unknown or
 // invalid policy falls back to the always-on decider so the invoker
 // never silently drops traffic when the operator's config is broken.
-func (c *samplerCache) deciderFor(trigger api.Trigger, clock func() time.Time) observability.Decider {
+func (c *samplerCache) deciderFor(trigger domain.Trigger, clock func() time.Time) observability.Decider {
 	policy, err := trigger.Sampling.Normalize()
 	if err != nil {
-		policy = api.DefaultSamplingPolicy()
+		policy = domain.DefaultSamplingPolicy()
 	}
 	key := samplerCacheKey(policy)
 	c.mu.Lock()
@@ -45,7 +45,7 @@ func (c *samplerCache) deciderFor(trigger api.Trigger, clock func() time.Time) o
 // samplerCacheKey renders a SamplingPolicy into a stable cache key.
 // Probability is bucketed to 6 decimal places so float jitter never
 // fragments stateful samplers.
-func samplerCacheKey(p api.SamplingPolicy) string {
+func samplerCacheKey(p domain.SamplingPolicy) string {
 	tail := "0"
 	if p.TailOnError {
 		tail = "1"
@@ -61,7 +61,7 @@ func samplerCacheKey(p api.SamplingPolicy) string {
 
 // samplingMetaFromRequest builds the observability.SamplingMeta the
 // Decider expects from the in-flight invocation request.
-func samplingMetaFromRequest(req api.InvocationRequest) observability.SamplingMeta {
+func samplingMetaFromRequest(req domain.InvocationRequest) observability.SamplingMeta {
 	return observability.SamplingMeta{
 		Tenant:       req.Tenant,
 		Namespace:    req.Namespace,

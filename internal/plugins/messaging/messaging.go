@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"time"
 
-	"github.com/osvaldoandrade/sous/internal/api"
+	"github.com/osvaldoandrade/sous/internal/domain"
 )
 
 // EnvelopeSchema identifies messages Sous itself put on a queue.
@@ -53,7 +53,7 @@ type Outcome struct {
 type Handler func(ctx context.Context, d Delivery) (Outcome, error)
 
 // InvocationHandler is the Handler of the invocations queue.
-type InvocationHandler func(ctx context.Context, d Delivery, req api.InvocationRequest) (Outcome, error)
+type InvocationHandler func(ctx context.Context, d Delivery, req domain.InvocationRequest) (Outcome, error)
 
 // Schedule is a rule by which the queue itself produces messages: one on the
 // installation's schedules topic at every slot of Rule.
@@ -102,7 +102,7 @@ type Provider interface {
 
 	// PublishInvocation queues an invocation that nobody waits for. Its
 	// request ID names it on the queue, so publishing it twice queues it once.
-	PublishInvocation(ctx context.Context, req api.InvocationRequest) error
+	PublishInvocation(ctx context.Context, req domain.InvocationRequest) error
 	ConsumeInvocations(ctx context.Context, handler InvocationHandler) error
 	// PublishDLQInvoke puts what is known about work that failed for good on
 	// a dead-letter topic of the installation: topic, or the configured one

@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/osvaldoandrade/sous/internal/api"
 	"github.com/osvaldoandrade/sous/internal/config"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/httpx"
 	"github.com/osvaldoandrade/sous/internal/observability"
@@ -37,7 +37,7 @@ type countingStore struct {
 
 var errStorageDown = cserrors.New(cserrors.CSStorageUnavailable, "the storage does not answer")
 
-func (s *countingStore) StartActivation(ctx context.Context, rec api.ActivationRecord, ttl time.Duration) (bool, error) {
+func (s *countingStore) StartActivation(ctx context.Context, rec domain.Activation, ttl time.Duration) (bool, error) {
 	s.starts.Add(1)
 	if s.failWrites.Load() {
 		return false, errStorageDown
@@ -45,7 +45,7 @@ func (s *countingStore) StartActivation(ctx context.Context, rec api.ActivationR
 	return s.Provider.StartActivation(ctx, rec, ttl)
 }
 
-func (s *countingStore) CompleteActivation(ctx context.Context, rec api.ActivationRecord, ttl time.Duration) (bool, error) {
+func (s *countingStore) CompleteActivation(ctx context.Context, rec domain.Activation, ttl time.Duration) (bool, error) {
 	s.completes.Add(1)
 	if s.failWrites.Load() {
 		return false, errStorageDown
@@ -53,7 +53,7 @@ func (s *countingStore) CompleteActivation(ctx context.Context, rec api.Activati
 	return s.Provider.CompleteActivation(ctx, rec, ttl)
 }
 
-func (s *countingStore) RecordActivation(ctx context.Context, rec api.ActivationRecord, logs []string, ttl time.Duration) error {
+func (s *countingStore) RecordActivation(ctx context.Context, rec domain.Activation, logs []string, ttl time.Duration) error {
 	s.records.Add(1)
 	if s.failWrites.Load() {
 		return errStorageDown
@@ -84,16 +84,16 @@ type bench struct {
 	exec   *Executor
 	// dead holds the dead letters the executor published, by message ID.
 	mu   sync.Mutex
-	dead map[string]api.DLQEnvelope
+	dead map[string]domain.DLQEnvelope
 }
 
 func newBench(t *testing.T, change func(*config.Config)) *bench {
 	t.Helper()
-	b := &bench{t: t, store: &countingStore{Provider: newStorage(t)}, dead: map[string]api.DLQEnvelope{}}
+	b := &bench{t: t, store: &countingStore{Provider: newStorage(t)}, dead: map[string]domain.DLQEnvelope{}}
 	b.broker = &testutil.FakeMessaging{PublishDLQInvokeFn: func(_ context.Context, _, _, id string, body any) error {
 		b.mu.Lock()
 		defer b.mu.Unlock()
-		b.dead[id] = body.(api.DLQEnvelope)
+		b.dead[id] = body.(domain.DLQEnvelope)
 		return nil
 	}}
 	cfg := config.Config{}
@@ -135,9 +135,9 @@ func (b *bench) publish(name, script string, maxConcurrency, timeoutMS int) {
 	b.createFunction(testTenant, name)
 	err := b.store.PublishVersion(context.Background(), persistence.Publication{
 		Tenant: testTenant, Namespace: "default", Function: name, DraftID: "d-" + name, Alias: "prod", Bundle: raw,
-		Version: api.VersionRecord{Version: 1, SHA256: sha, Config: api.VersionConfig{
+		Version: domain.Version{Version: 1, SHA256: sha, Config: domain.VersionConfig{
 			TimeoutMS: timeoutMS, MaxConcurrency: maxConcurrency,
-			Authz: api.VersionAuthz{InvokeScheduleRoles: []string{"role:worker"}},
+			Authz: domain.VersionAuthz{InvokeScheduleRoles: []string{"role:worker"}},
 		}},
 	})
 	if err != nil {
@@ -184,21 +184,21 @@ func (b *bench) runs(key string) int {
 var requestSeq atomic.Int64
 
 // waiting builds an invocation whose caller waits for it.
-func waiting(function string, timeout time.Duration) api.InvocationRequest {
+func waiting(function string, timeout time.Duration) domain.InvocationRequest {
 	n := requestSeq.Add(1)
-	return api.InvocationRequest{
+	return domain.InvocationRequest{
 		ActivationID: fmt.Sprintf("act-%d", n), RequestID: fmt.Sprintf("req-%d", n),
-		Tenant: testTenant, Namespace: "default", Ref: api.FunctionRef{Function: function, Alias: "prod"},
-		Trigger:    api.Trigger{Type: "http", Source: map[string]any{}},
-		Principal:  api.Principal{Sub: "ana", Roles: []string{"cs:function:invoke:http"}},
+		Tenant: testTenant, Namespace: "default", Ref: domain.Ref{Function: function, Alias: "prod"},
+		Trigger:    domain.Trigger{Type: "http", Source: map[string]any{}},
+		Principal:  domain.Principal{Sub: "ana", Roles: []string{"cs:function:invoke:http"}},
 		DeadlineMS: time.Now().Add(timeout).UnixMilli(),
 	}
 }
 
 // queued builds an invocation that nobody waits for.
-func queued(function string) api.InvocationRequest {
+func queued(function string) domain.InvocationRequest {
 	req := waiting(function, time.Second)
-	req.Trigger = api.Trigger{Type: "api", Source: map[string]any{"mode": api.InvokeModeAsync}}
+	req.Trigger = domain.Trigger{Type: "api", Source: map[string]any{"mode": domain.InvokeModeAsync}}
 	return req
 }
 
@@ -248,7 +248,7 @@ func TestQueuedWorkIsRecordedWhenItStarts(t *testing.T) {
 	if err != nil || outcome.Failed || outcome.RetryAfter != 0 {
 		t.Fatalf("outcome = %+v, %v", outcome, err)
 	}
-	if result := outcome.Result.(api.InvocationResult); result.Status != "success" || result.Result.Body != "run 1" || result.ActivationID != req.ActivationID {
+	if result := outcome.Result.(domain.InvocationResult); result.Status != "success" || result.Result.Body != "run 1" || result.ActivationID != req.ActivationID {
 		t.Fatalf("the answer of the message = %+v", result)
 	}
 	if b.store.starts.Load() != 1 || b.store.completes.Load() != 1 || b.store.logWrites.Load() != 1 || b.store.records.Load() != 0 {
@@ -260,9 +260,9 @@ func TestQueuedWorkIsRecordedWhenItStarts(t *testing.T) {
 // An invocation whose activation already finished is answered with what was
 // stored, whoever asks.
 func TestAFinishedActivationIsAnsweredFromItsRecord(t *testing.T) {
-	for name, build := range map[string]func(string, time.Duration) api.InvocationRequest{
+	for name, build := range map[string]func(string, time.Duration) domain.InvocationRequest{
 		"a caller that waits": waiting,
-		"queued work":         func(fn string, _ time.Duration) api.InvocationRequest { return queued(fn) },
+		"queued work":         func(fn string, _ time.Duration) domain.InvocationRequest { return queued(fn) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			b := newBench(t, nil)
@@ -362,7 +362,7 @@ func TestCallersWaitInLineForAFunctionAtMaxConcurrency(t *testing.T) {
 	// A caller whose deadline comes while it stands in line is refused, and
 	// the function does not run for it.
 	b.publish("line", counting("ctr:line", 0), 1, 2000)
-	hold := b.exec.versionSemaphore(api.InvocationRequest{Tenant: testTenant, Namespace: "default", Ref: api.FunctionRef{Function: "line", Version: 1}}, 1)
+	hold := b.exec.versionSemaphore(domain.InvocationRequest{Tenant: testTenant, Namespace: "default", Ref: domain.Ref{Function: "line", Version: 1}}, 1)
 	hold <- struct{}{}
 	started := time.Now()
 	_, err := b.exec.Invoke(t.Context(), waiting("line", 80*time.Millisecond))
@@ -472,12 +472,12 @@ func TestBundleCacheKeepsWithinItsBounds(t *testing.T) {
 
 func TestInvocationsMissingWhatNamesThemAreRefused(t *testing.T) {
 	b := newBench(t, nil)
-	for name, change := range map[string]func(*api.InvocationRequest){
-		"activation": func(r *api.InvocationRequest) { r.ActivationID = "" },
-		"request":    func(r *api.InvocationRequest) { r.RequestID = "" },
-		"tenant":     func(r *api.InvocationRequest) { r.Tenant = "" },
-		"namespace":  func(r *api.InvocationRequest) { r.Namespace = "" },
-		"function":   func(r *api.InvocationRequest) { r.Ref.Function = "" },
+	for name, change := range map[string]func(*domain.InvocationRequest){
+		"activation": func(r *domain.InvocationRequest) { r.ActivationID = "" },
+		"request":    func(r *domain.InvocationRequest) { r.RequestID = "" },
+		"tenant":     func(r *domain.InvocationRequest) { r.Tenant = "" },
+		"namespace":  func(r *domain.InvocationRequest) { r.Namespace = "" },
+		"function":   func(r *domain.InvocationRequest) { r.Ref.Function = "" },
 	} {
 		req := waiting("hello", time.Second)
 		change(&req)
@@ -500,7 +500,7 @@ func TestTheSameInvocationTwiceAtOnceRunsOnce(t *testing.T) {
   return { statusCode: 200, body: "done" };
 }`, 4, 2000)
 	req := waiting("slow", 2*time.Second)
-	results := make(chan api.InvocationResult, 3)
+	results := make(chan domain.InvocationResult, 3)
 	for range 3 {
 		go func() {
 			result, err := b.exec.Invoke(context.Background(), req)

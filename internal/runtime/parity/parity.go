@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/osvaldoandrade/sous/internal/api"
 	"github.com/osvaldoandrade/sous/internal/bundle"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	"github.com/osvaldoandrade/sous/internal/runtime"
 )
 
@@ -54,7 +54,7 @@ type Suite struct {
 // future adapters (cs-python over IPC, cs-wasm in-process) can supply
 // their own Executor without inheriting goja-specific concerns.
 type Executor interface {
-	Execute(ctx context.Context, bundleBytes []byte, request api.InvocationRequest) runtime.ExecutionOutput
+	Execute(ctx context.Context, bundleBytes []byte, request domain.InvocationRequest) runtime.ExecutionOutput
 }
 
 // CellResult is one (runtime, fixture) outcome. The Skipped flag lets
@@ -220,7 +220,7 @@ func buildFixtureBundle(fx *Fixture, rt string) ([]byte, error) {
 // fields are filled with deterministic test values so the matrix has no
 // hidden dependency on uuid/random sources. DeadlineOffsetMS controls
 // the timeout fixture; the default is "manifest TimeoutMS from now".
-func buildRequest(fx *Fixture) api.InvocationRequest {
+func buildRequest(fx *Fixture) domain.InvocationRequest {
 	offset := fx.DeadlineOffsetMS
 	if offset == 0 {
 		offset = int64(fx.Manifest.Limits.TimeoutMS)
@@ -229,14 +229,14 @@ func buildRequest(fx *Fixture) api.InvocationRequest {
 		}
 	}
 	deadline := time.Now().Add(time.Duration(offset) * time.Millisecond)
-	return api.InvocationRequest{
+	return domain.InvocationRequest{
 		ActivationID: "act-parity-" + fx.Name,
 		RequestID:    "req-parity-" + fx.Name,
 		Tenant:       "t_parity",
 		Namespace:    "parity",
-		Ref:          api.FunctionRef{Function: fx.Name, Version: 1},
+		Ref:          domain.Ref{Function: fx.Name, Version: 1},
 		Trigger:      fx.Trigger,
-		Principal:    api.Principal{Sub: "user:parity", Roles: []string{"role:app"}},
+		Principal:    domain.Principal{Sub: "user:parity", Roles: []string{"role:app"}},
 		DeadlineMS:   deadline.UnixMilli(),
 		Event:        fx.Event,
 	}

@@ -14,10 +14,10 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"github.com/osvaldoandrade/sous/internal/api"
 	"github.com/osvaldoandrade/sous/internal/authz"
 	"github.com/osvaldoandrade/sous/internal/bundle"
 	"github.com/osvaldoandrade/sous/internal/config"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/observability"
 	"github.com/osvaldoandrade/sous/internal/sbom"
@@ -132,14 +132,14 @@ func TestSBOMEmittedOnPublishE2E(t *testing.T) {
 	}
 
 	// Seed the function and a draft for publish to consume.
-	if err := store.CreateFunction(context.Background(), api.FunctionRecord{Tenant: "t_abc123", Namespace: "ns1", Name: "fn1"}); err != nil {
+	if err := store.CreateFunction(context.Background(), domain.Function{Tenant: "t_abc123", Namespace: "ns1", Name: "fn1"}); err != nil {
 		t.Fatalf("CreateFunction: %v", err)
 	}
 	encoded := map[string]string{}
 	for n, b := range files {
 		encoded[n] = base64.StdEncoding.EncodeToString(b)
 	}
-	draft := api.DraftRecord{
+	draft := domain.Draft{
 		DraftID:     "drf_e2e",
 		SHA256:      sha,
 		Files:       encoded,

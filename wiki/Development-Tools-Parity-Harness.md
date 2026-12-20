@@ -8,13 +8,13 @@ The harness is not a replacement for unit tests, integration tests, or the local
 
 ## The shared fixture format
 
-A parity fixture is a single JSON document. The schema is defined by the `Fixture` struct in `internal/runtime/parity/fixture.go`. It carries five fields the harness needs to construct an `api.InvocationRequest` and one field that captures the golden output.
+A parity fixture is a single JSON document. The schema is defined by the `Fixture` struct in `internal/runtime/parity/fixture.go`. It carries five fields the harness needs to construct a `domain.InvocationRequest` and one field that captures the golden output.
 
 The `name` field is the fixture identifier. The harness uses it as the Go subtest name (`go test -run TestSuiteMatrix/cs-js/simple-echo` filters to one cell) and as the sort key for deterministic iteration order. Names should be short, dash-separated, and unique across the corpus.
 
 The `description` field is a human-readable one-liner. It appears in failure messages and in the eventual per-runtime parity report.
 
-The `manifest` field is the publish-time `api.FunctionManifest`. The harness overwrites `manifest.runtime` with the matrix cell's runtime slug, so fixture authors leave it as `cs-js` (or omit it). Everything else — the entry, the handler, the limits, the capabilities — is preserved verbatim. A fixture that wants to test capability enforcement sets `capabilities.kv.prefixes` and `capabilities.kv.ops` to the minimal allowlist; a fixture that wants to test timeout enforcement sets `limits.timeoutMs` to a small number — the `timeout` fixture uses `timeoutMs: 100` with a `deadlineOffsetMs` of `100` — and a handler that runs longer.
+The `manifest` field is the publish-time `domain.Manifest`. The harness overwrites `manifest.runtime` with the matrix cell's runtime slug, so fixture authors leave it as `cs-js` (or omit it). Everything else — the entry, the handler, the limits, the capabilities — is preserved verbatim. A fixture that wants to test capability enforcement sets `capabilities.kv.prefixes` and `capabilities.kv.ops` to the minimal allowlist; a fixture that wants to test timeout enforcement sets `limits.timeoutMs` to a small number — the `timeout` fixture uses `timeoutMs: 100` with a `deadlineOffsetMs` of `100` — and a handler that runs longer.
 
 The `files` field is the per-runtime guest code. Its type is `map[runtime]map[path]content` — the outer key is a runtime slug (`cs-js`, `cs-python`, `cs-wasm`), the inner key is the bundle-relative path, and the value is the file content as a string. A fixture that supplies only a `cs-js` entry is skipped for `cs-python` and `cs-wasm` cells. This forward-compatibility is intentional: the `cs-js` corpus lands first, then each new adapter (`cs-python`, `cs-wasm`) is exercised by adding the equivalent guest code to existing fixtures rather than by rewriting the corpus.
 

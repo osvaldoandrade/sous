@@ -71,7 +71,7 @@ leave the control plane. Callers must persist the private bytes before
 discarding the response; the control plane has no recovery path for a
 lost private key.
 
-The persisted `TenantSigningKey` record (see `internal/api/signing.go`)
+The persisted `SigningKey` record (see `internal/domain/signing.go`)
 captures `KID`, `Algorithm` (always `ed25519` in v0.1), `PublicKey`,
 and `CreatedAtMS`. The `KID` is a short opaque identifier
 (`kid_<12 hex chars>`) that the signer puts in `X-CS-Signature` and
@@ -251,7 +251,7 @@ X-CS-Signature: kid_0123456789ab:yB/TQJhpAsAK2HAHKKHuqJ+2Sxs/ZO/bYhNiewlMj1x9p8S
 ### Why detached
 
 The signature is stored as a separate `BundleSignature` record
-(`internal/api/signing.go`) rather than embedded in the bundle bytes.
+(`internal/domain/signing.go`) rather than embedded in the bundle bytes.
 Two consequences flow from that choice.
 
 The canonical bundle hash is the publisher's responsibility, and the

@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/osvaldoandrade/sous/internal/api"
 	"github.com/osvaldoandrade/sous/internal/config"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/plugins/messaging"
 	"github.com/osvaldoandrade/sous/internal/scheduler"
@@ -16,11 +16,11 @@ import (
 
 // schedule stores a schedule for a function and returns the tick the queue
 // would produce for it.
-func (b *bench) schedule(name, function string, change func(*api.ScheduleRecord)) func(id string, delivery int) messaging.Delivery {
+func (b *bench) schedule(name, function string, change func(*domain.Schedule)) func(id string, delivery int) messaging.Delivery {
 	b.t.Helper()
-	rec := api.ScheduleRecord{
+	rec := domain.Schedule{
 		Tenant: testTenant, Namespace: "default", Name: name, EverySeconds: 60, OverlapPolicy: "skip",
-		Ref: api.ScheduleRef{Function: function, Alias: "prod"}, Payload: map[string]any{"from": name}, Enabled: true,
+		Ref: domain.Ref{Function: function, Alias: "prod"}, Payload: map[string]any{"from": name}, Enabled: true,
 	}
 	if change != nil {
 		change(&rec)
@@ -58,7 +58,7 @@ func TestATickRunsTheFunctionOfItsSchedule(t *testing.T) {
 }`, 1, 1000)
 	tick := b.schedule("nightly", "job", nil)
 	outcome := b.tick(tick("tick-1", 1))
-	result, ok := outcome.Result.(api.InvocationResult)
+	result, ok := outcome.Result.(domain.InvocationResult)
 	if !ok || outcome.Failed || result.Status != "success" || result.Result.Body != "ticked" {
 		t.Fatalf("the answer of the tick = %+v", outcome)
 	}
@@ -74,11 +74,11 @@ func TestATickRunsTheFunctionOfItsSchedule(t *testing.T) {
 	// The same tick delivered again is the same invocation; another tick is
 	// another one.
 	again := b.tick(tick("tick-1", 2))
-	if repeated := again.Result.(api.InvocationResult); repeated.ActivationID != result.ActivationID {
+	if repeated := again.Result.(domain.InvocationResult); repeated.ActivationID != result.ActivationID {
 		t.Fatalf("a second delivery of the tick ran as %s, not %s", repeated.ActivationID, result.ActivationID)
 	}
 	next := b.tick(tick("tick-2", 1))
-	if other := next.Result.(api.InvocationResult); other.ActivationID == result.ActivationID {
+	if other := next.Result.(domain.InvocationResult); other.ActivationID == result.ActivationID {
 		t.Fatal("two ticks share an activation")
 	}
 }
@@ -105,7 +105,7 @@ func TestTicksThatDoNotRun(t *testing.T) {
 		t.Fatalf("schedules removed from the queue: %v", removed)
 	}
 
-	disabled := b.schedule("off", "job", func(r *api.ScheduleRecord) { r.Enabled = false })
+	disabled := b.schedule("off", "job", func(r *domain.Schedule) { r.Enabled = false })
 	if outcome := b.tick(disabled("t1", 1)); outcome.Failed || skippedBecause(outcome) != "disabled" {
 		t.Fatalf("tick of a disabled schedule = %+v", outcome)
 	}
@@ -146,7 +146,7 @@ func TestTicksThatDoNotRun(t *testing.T) {
 // denySchedules serves versions that allow no schedule to invoke them.
 type denySchedules struct{ *countingStore }
 
-func (d denySchedules) GetVersion(ctx context.Context, tenant, namespace, function string, version int64) (api.VersionRecord, error) {
+func (d denySchedules) GetVersion(ctx context.Context, tenant, namespace, function string, version int64) (domain.Version, error) {
 	rec, err := d.countingStore.GetVersion(ctx, tenant, namespace, function, version)
 	rec.Config.Authz.InvokeScheduleRoles = []string{"somebody-else"}
 	return rec, err
@@ -174,21 +174,21 @@ func TestATickIsSkippedWhileThePreviousOneRuns(t *testing.T) {
 		t.Fatalf("a tick during the previous one = %+v", outcome)
 	}
 	wg.Wait()
-	if outcome := <-first; outcome.Failed || outcome.Result.(api.InvocationResult).Status != "success" {
+	if outcome := <-first; outcome.Failed || outcome.Result.(domain.InvocationResult).Status != "success" {
 		t.Fatalf("the first tick = %+v", outcome)
 	}
-	if outcome := b.tick(tick("t3", 1)); outcome.Failed || outcome.Result.(api.InvocationResult).Status != "success" {
+	if outcome := b.tick(tick("t3", 1)); outcome.Failed || outcome.Result.(domain.InvocationResult).Status != "success" {
 		t.Fatalf("a tick after the previous one finished = %+v", outcome)
 	}
 
 	// Other policies let ticks overlap.
-	parallel := b.schedule("parallel", "slow", func(r *api.ScheduleRecord) { r.OverlapPolicy = "parallel" })
+	parallel := b.schedule("parallel", "slow", func(r *domain.Schedule) { r.OverlapPolicy = "parallel" })
 	results := make(chan messaging.Outcome, 2)
 	for _, id := range []string{"p1", "p2"} {
 		go func() { results <- b.tick(parallel(id, 1)) }()
 	}
 	for range 2 {
-		if outcome := <-results; outcome.Failed || outcome.Result.(api.InvocationResult).Status != "success" {
+		if outcome := <-results; outcome.Failed || outcome.Result.(domain.InvocationResult).Status != "success" {
 			t.Fatalf("an overlapping tick under the policy parallel = %+v", outcome)
 		}
 	}
@@ -199,8 +199,8 @@ func TestATickIsSkippedWhileThePreviousOneRuns(t *testing.T) {
 func TestJitterDelaysATickOnTheQueue(t *testing.T) {
 	b := newBench(t, nil)
 	b.publish("job", counting("ctr:job", 0), 1, 1000)
-	var rec api.ScheduleRecord
-	tick := b.schedule("spread", "job", func(r *api.ScheduleRecord) { r.JitterMs = 3_600_000; rec = *r })
+	var rec domain.Schedule
+	tick := b.schedule("spread", "job", func(r *domain.Schedule) { r.JitterMs = 3_600_000; rec = *r })
 	wait := scheduler.Jitter(rec)
 	if wait < time.Second || wait >= time.Hour {
 		t.Fatalf("the jitter of the test schedule is %v", wait)
@@ -222,7 +222,7 @@ func TestAFailedTickIsRetried(t *testing.T) {
 	if outcome := b.tick(tick("t1", 1)); outcome.RetryAfter <= 0 {
 		t.Fatalf("a failed tick = %+v", outcome)
 	}
-	if outcome := b.tick(tick("t1", 2)); outcome.Failed || outcome.Result.(api.InvocationResult).Result.Body != "run 2" {
+	if outcome := b.tick(tick("t1", 2)); outcome.Failed || outcome.Result.(domain.InvocationResult).Result.Body != "run 2" {
 		t.Fatalf("the tick's second attempt = %+v", outcome)
 	}
 }

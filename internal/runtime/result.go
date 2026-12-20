@@ -6,7 +6,7 @@ import (
 	"sort"
 	"unicode/utf8"
 
-	"github.com/osvaldoandrade/sous/internal/api"
+	"github.com/osvaldoandrade/sous/internal/domain"
 )
 
 // CapResult cuts res so that it takes at most maxBytes encoded as JSON, the
@@ -18,7 +18,7 @@ import (
 // status and the headers are kept, unless they alone take more than
 // maxBytes; then only the status is. A result that fits, or a maxBytes of
 // zero or less, leaves res as it is.
-func CapResult(res *api.FunctionResponse, maxBytes int) (*api.FunctionResponse, bool) {
+func CapResult(res *domain.FunctionResponse, maxBytes int) (*domain.FunctionResponse, bool) {
 	if res == nil || maxBytes <= 0 || jsonSize(*res) <= maxBytes {
 		return res, false
 	}
@@ -35,7 +35,7 @@ func CapResult(res *api.FunctionResponse, maxBytes int) (*api.FunctionResponse, 
 // keptBodyBytes is how much of body a response like empty, which has no
 // body, keeps within maxBytes. Each byte of a body takes at least one byte
 // encoded, so no more than maxBytes of it are ever tried.
-func keptBodyBytes(empty api.FunctionResponse, body string, maxBytes int) int {
+func keptBodyBytes(empty domain.FunctionResponse, body string, maxBytes int) int {
 	room := maxBytes - jsonSize(empty) - bodyFieldSize(empty)
 	fits := func(n int) bool { return n == 0 || jsonSize(body[:n]) <= room }
 	cutAt := func(n int) int { return bodyCut(body, n, empty.IsBase64Encoded) }
@@ -53,7 +53,7 @@ func keptBodyBytes(empty api.FunctionResponse, body string, maxBytes int) int {
 
 // bodyFieldSize is what a body adds to the encoding of a response besides
 // the encoded body itself: its name and the separators.
-func bodyFieldSize(empty api.FunctionResponse) int {
+func bodyFieldSize(empty domain.FunctionResponse) int {
 	withBody := empty
 	withBody.Body = "a"
 	return jsonSize(withBody) - jsonSize(empty) - jsonSize(withBody.Body)

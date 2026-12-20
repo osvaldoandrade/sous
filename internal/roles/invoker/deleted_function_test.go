@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/osvaldoandrade/sous/internal/api"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/plugins/messaging"
 	"github.com/osvaldoandrade/sous/internal/plugins/persistence"
@@ -16,7 +16,7 @@ import (
 // versions to run.
 func (b *bench) createFunction(tenant, name string) {
 	b.t.Helper()
-	err := b.store.CreateFunction(context.Background(), api.FunctionRecord{Tenant: tenant, Namespace: "default", Name: name})
+	err := b.store.CreateFunction(context.Background(), domain.Function{Tenant: tenant, Namespace: "default", Name: name})
 	if err != nil && !errors.Is(err, persistence.ErrExists) {
 		b.t.Fatal(err)
 	}
@@ -30,7 +30,7 @@ func TestADeletedFunctionRunsNowhere(t *testing.T) {
 	ctx := context.Background()
 	b := newBench(t, nil)
 	b.publish("gone", counting("ctr:gone", 0), 1, 5000)
-	tick := b.schedule("nightly", "gone", func(rec *api.ScheduleRecord) { rec.OverlapPolicy = "parallel" })
+	tick := b.schedule("nightly", "gone", func(rec *domain.Schedule) { rec.OverlapPolicy = "parallel" })
 	if err := b.store.SoftDeleteFunction(ctx, testTenant, "default", "gone", time.Now().UnixMilli()); err != nil {
 		t.Fatal(err)
 	}
@@ -48,8 +48,8 @@ func TestADeletedFunctionRunsNowhere(t *testing.T) {
 			return b.exec.handleScheduleTick(ctx, tick("tick-1", 1))
 		},
 		"a subscription": func() (messaging.Outcome, error) {
-			binding := api.SubscriptionBinding{Tenant: testTenant, Namespace: "default", Name: "orders", Topic: "orders",
-				FunctionRef: api.ScheduleRef{Function: "gone", Alias: "prod"}}
+			binding := domain.Subscription{Tenant: testTenant, Namespace: "default", Name: "orders", Topic: "orders",
+				Ref: domain.Ref{Function: "gone", Alias: "prod"}}
 			return b.exec.subscriptionHandler(binding)(ctx, message("task-1", `{}`, 1))
 		},
 	} {

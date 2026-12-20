@@ -6,13 +6,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/osvaldoandrade/sous/internal/api"
+	"github.com/osvaldoandrade/sous/internal/domain"
 )
 
 func TestAlwaysSamplerKeepsEverything(t *testing.T) {
 	s := AlwaysSampler{}
 	dec := s.OnStart(SamplingMeta{ActivationID: "x"})
-	if !dec.PersistFull || !dec.PersistLogs || dec.Reason != api.SamplingDecisionAlways {
+	if !dec.PersistFull || !dec.PersistLogs || dec.Reason != domain.SamplingDecisionAlways {
 		t.Fatalf("unexpected decision: %+v", dec)
 	}
 	final := s.OnComplete(SamplingMeta{}, SamplingOutcome{Status: "error"}, dec)
@@ -24,7 +24,7 @@ func TestAlwaysSamplerKeepsEverything(t *testing.T) {
 func TestHeadSamplerKeepsFirstNPerMinute(t *testing.T) {
 	now := time.Date(2026, 5, 12, 10, 0, 0, 0, time.UTC)
 	clock := func() time.Time { return now }
-	policy := api.SamplingPolicy{Mode: api.SamplingModeHead, HeadPerMinute: 3}
+	policy := domain.SamplingPolicy{Mode: domain.SamplingModeHead, HeadPerMinute: 3}
 	s := NewDecider(policy, clock)
 
 	meta := SamplingMeta{Tenant: "t_alpha", Namespace: "ns", Function: "fn"}
@@ -61,7 +61,7 @@ func TestHeadSamplerKeepsFirstNPerMinute(t *testing.T) {
 
 func TestHeadSamplerSeparatesByFunctionRef(t *testing.T) {
 	now := time.Date(2026, 5, 12, 10, 0, 0, 0, time.UTC)
-	policy := api.SamplingPolicy{Mode: api.SamplingModeHead, HeadPerMinute: 2}
+	policy := domain.SamplingPolicy{Mode: domain.SamplingModeHead, HeadPerMinute: 2}
 	s := NewDecider(policy, func() time.Time { return now })
 
 	for i := 0; i < 5; i++ {
@@ -88,7 +88,7 @@ func TestHeadSamplerInvalidCapDropsAll(t *testing.T) {
 }
 
 func TestTailSamplerWritesSkeletonAndPromotesOnError(t *testing.T) {
-	s := NewDecider(api.SamplingPolicy{Mode: api.SamplingModeTail, TailOnError: true}, nil)
+	s := NewDecider(domain.SamplingPolicy{Mode: domain.SamplingModeTail, TailOnError: true}, nil)
 	init := s.OnStart(SamplingMeta{ActivationID: "x"})
 	if init.PersistFull || !init.Skeleton {
 		t.Fatalf("tail start must be skeleton-only: %+v", init)
@@ -104,7 +104,7 @@ func TestTailSamplerWritesSkeletonAndPromotesOnError(t *testing.T) {
 }
 
 func TestTailSamplerPromotesOnSlow(t *testing.T) {
-	s := NewDecider(api.SamplingPolicy{Mode: api.SamplingModeTail, TailOnSlowMs: 200}, nil)
+	s := NewDecider(domain.SamplingPolicy{Mode: domain.SamplingModeTail, TailOnSlowMs: 200}, nil)
 	init := s.OnStart(SamplingMeta{})
 
 	if got := s.OnComplete(SamplingMeta{}, SamplingOutcome{Status: "success", DurationMS: 199}, init); got.PersistFull {
@@ -116,14 +116,14 @@ func TestTailSamplerPromotesOnSlow(t *testing.T) {
 }
 
 func TestProbabilisticSamplerExtremes(t *testing.T) {
-	zero := NewDecider(api.SamplingPolicy{Mode: api.SamplingModeProbabilistic, Probability: 0}, nil)
+	zero := NewDecider(domain.SamplingPolicy{Mode: domain.SamplingModeProbabilistic, Probability: 0}, nil)
 	for i := 0; i < 10; i++ {
 		d := zero.OnStart(SamplingMeta{ActivationID: fmt.Sprintf("a%d", i)})
 		if d.PersistFull {
 			t.Fatalf("p=0 must drop everything; got %+v", d)
 		}
 	}
-	one := NewDecider(api.SamplingPolicy{Mode: api.SamplingModeProbabilistic, Probability: 1}, nil)
+	one := NewDecider(domain.SamplingPolicy{Mode: domain.SamplingModeProbabilistic, Probability: 1}, nil)
 	for i := 0; i < 10; i++ {
 		d := one.OnStart(SamplingMeta{ActivationID: fmt.Sprintf("a%d", i)})
 		if !d.PersistFull {
@@ -133,7 +133,7 @@ func TestProbabilisticSamplerExtremes(t *testing.T) {
 }
 
 func TestProbabilisticSamplerIsDeterministic(t *testing.T) {
-	s := NewDecider(api.SamplingPolicy{Mode: api.SamplingModeProbabilistic, Probability: 0.5}, nil)
+	s := NewDecider(domain.SamplingPolicy{Mode: domain.SamplingModeProbabilistic, Probability: 0.5}, nil)
 	first := s.OnStart(SamplingMeta{ActivationID: "stable-id"})
 	for i := 0; i < 5; i++ {
 		again := s.OnStart(SamplingMeta{ActivationID: "stable-id"})
@@ -147,7 +147,7 @@ func TestProbabilisticSamplerApproximateRate(t *testing.T) {
 	// Use a moderate sample size so the test runs fast; tolerance is wide
 	// enough to keep the assertion non-flaky.
 	const total = 4000
-	policy := api.SamplingPolicy{Mode: api.SamplingModeProbabilistic, Probability: 0.25}
+	policy := domain.SamplingPolicy{Mode: domain.SamplingModeProbabilistic, Probability: 0.25}
 	s := NewDecider(policy, nil)
 	var kept int
 	for i := 0; i < total; i++ {
@@ -165,7 +165,7 @@ func TestNewDeciderFallsBackToAlways(t *testing.T) {
 	// Empty mode + unknown mode both fall back to AlwaysSampler so that a
 	// misconfiguration never silently drops production traffic.
 	for _, mode := range []string{"", "ignored"} {
-		d := NewDecider(api.SamplingPolicy{Mode: mode}, nil)
+		d := NewDecider(domain.SamplingPolicy{Mode: mode}, nil)
 		out := d.OnStart(SamplingMeta{ActivationID: "x"})
 		if !out.PersistFull {
 			t.Fatalf("mode=%q should fall back to always; got %+v", mode, out)

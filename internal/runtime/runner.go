@@ -18,8 +18,8 @@ import (
 
 	"github.com/dop251/goja"
 
-	"github.com/osvaldoandrade/sous/internal/api"
 	"github.com/osvaldoandrade/sous/internal/bundle"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/observability"
 	"github.com/osvaldoandrade/sous/internal/runtime/egress"
@@ -42,8 +42,8 @@ type Runner struct {
 
 type ExecutionOutput struct {
 	Status       string
-	Result       *api.FunctionResponse
-	Error        *api.InvocationError
+	Result       *domain.FunctionResponse
+	Error        *domain.InvocationError
 	Logs         []string
 	Truncated    bool
 	DurationMS   int64
@@ -134,26 +134,26 @@ func jsFailure(err error) error {
 	return err
 }
 
-func (r *Runner) Execute(ctx context.Context, bundleBytes []byte, request api.InvocationRequest) (out ExecutionOutput) {
+func (r *Runner) Execute(ctx context.Context, bundleBytes []byte, request domain.InvocationRequest) (out ExecutionOutput) {
 	start := time.Now()
 	out = ExecutionOutput{Status: "error"}
 
 	files, err := bundle.ExtractTar(bundleBytes)
 	if err != nil {
-		out.Error = &api.InvocationError{Type: "BundleError", Message: err.Error()}
+		out.Error = &domain.InvocationError{Type: "BundleError", Message: err.Error()}
 		out.ResolvedCode = cserrors.CSValidationManifest
 		out.DurationMS = time.Since(start).Milliseconds()
 		return out
 	}
-	manifest, err := api.ParseManifest(files["manifest.json"])
+	manifest, err := domain.ParseManifest(files["manifest.json"])
 	if err != nil {
-		out.Error = &api.InvocationError{Type: "ManifestError", Message: err.Error()}
+		out.Error = &domain.InvocationError{Type: "ManifestError", Message: err.Error()}
 		out.ResolvedCode = cserrors.CSValidationManifest
 		out.DurationMS = time.Since(start).Milliseconds()
 		return out
 	}
 	// Whichever runtime runs the function, the outcome says which it was.
-	defer func() { out.Runtime = api.NormalizeRuntime(manifest.Runtime) }()
+	defer func() { out.Runtime = domain.NormalizeRuntime(manifest.Runtime) }()
 	// Dispatch on manifest.runtime. The cs-js fast path falls through
 	// unchanged: every byte that follows in this function is the v0.1
 	// behaviour, only reached when the manifest targets cs-js (the
@@ -169,7 +169,7 @@ func (r *Runner) Execute(ctx context.Context, bundleBytes []byte, request api.In
 		return adapter.Execute(ctx, bundleBytes, request)
 	}
 	if !isCSJS(manifest.Runtime) {
-		out.Error = &api.InvocationError{
+		out.Error = &domain.InvocationError{
 			Type:    "RuntimeUnsupported",
 			Message: "runtime not installed in this binary: " + manifest.Runtime,
 		}
@@ -182,7 +182,7 @@ func (r *Runner) Execute(ctx context.Context, bundleBytes []byte, request api.In
 	// map when import-map.json is absent — the v0.1 single-file path.
 	importMap, err := bundle.LoadImportMap(files)
 	if err != nil {
-		out.Error = &api.InvocationError{Type: "ImportMapError", Message: err.Error()}
+		out.Error = &domain.InvocationError{Type: "ImportMapError", Message: err.Error()}
 		out.ResolvedCode = cserrors.CSValidationManifest
 		out.DurationMS = time.Since(start).Milliseconds()
 		return out
@@ -218,15 +218,15 @@ func (r *Runner) Execute(ctx context.Context, bundleBytes []byte, request api.In
 			out.Truncated = true
 		}
 		out.Status = failure.Status()
-		out.Error = &api.InvocationError{Type: failure.Type, Message: msg}
+		out.Error = &domain.InvocationError{Type: failure.Type, Message: msg}
 		out.ResolvedCode = failure.Code
 		out.DurationMS = time.Since(start).Milliseconds()
 		return out
 	}
 
-	if err := api.ValidateResultShape(res); err != nil {
+	if err := domain.ValidateResultShape(res); err != nil {
 		out.Status = "error"
-		out.Error = &api.InvocationError{Type: "ValidationError", Message: err.Error()}
+		out.Error = &domain.InvocationError{Type: "ValidationError", Message: err.Error()}
 		out.ResolvedCode = cserrors.CSRuntimeException
 		out.DurationMS = time.Since(start).Milliseconds()
 		return out
@@ -242,7 +242,7 @@ func (r *Runner) Execute(ctx context.Context, bundleBytes []byte, request api.In
 
 // TriggerSource is what a function sees, as ctx.trigger.source, of where its
 // invocation came from. Every runtime passes it.
-func TriggerSource(trigger api.Trigger) map[string]any {
+func TriggerSource(trigger domain.Trigger) map[string]any {
 	source := make(map[string]any, len(trigger.Source))
 	for k, v := range trigger.Source {
 		// The retry policy is the platform's business.
@@ -262,7 +262,7 @@ func TriggerSource(trigger api.Trigger) map[string]any {
 // holds (see settle); a panic of a host function or of the engine fails the
 // invocation with ErrRuntimePanic; and an interrupt that reached Go code
 // unwrapped is returned as the error it is.
-func (r *Runner) runJS(ctx context.Context, code []byte, manifest api.FunctionManifest, request api.InvocationRequest, logs *logCollector, importMap bundle.FrozenImportMap, files map[string][]byte) (res *api.FunctionResponse, err error) {
+func (r *Runner) runJS(ctx context.Context, code []byte, manifest domain.Manifest, request domain.InvocationRequest, logs *logCollector, importMap bundle.FrozenImportMap, files map[string][]byte) (res *domain.FunctionResponse, err error) {
 	defer func() {
 		if rec := recover(); rec != nil {
 			if interrupted, ok := rec.(*goja.InterruptedError); ok {
@@ -308,7 +308,7 @@ func (r *Runner) runJS(ctx context.Context, code []byte, manifest api.FunctionMa
 // from the bundle and let bare-specifier imports resolve against the frozen
 // deps/ subtree; both are zero values for bundles without imports, in which
 // case the runtime behaves exactly like the v0.1 single-file path.
-func (r *Runner) callHandler(ctx context.Context, rt *goja.Runtime, manifest api.FunctionManifest, request api.InvocationRequest, logs *logCollector, code []byte, importMap bundle.FrozenImportMap, files map[string][]byte) (*api.FunctionResponse, error) {
+func (r *Runner) callHandler(ctx context.Context, rt *goja.Runtime, manifest domain.Manifest, request domain.InvocationRequest, logs *logCollector, code []byte, importMap bundle.FrozenImportMap, files map[string][]byte) (*domain.FunctionResponse, error) {
 	csObj := rt.NewObject()
 	if err := r.bindLog(rt, csObj, logs); err != nil {
 		return nil, err
@@ -389,7 +389,7 @@ func (r *Runner) callHandler(ctx context.Context, rt *goja.Runtime, manifest api
 	}
 
 	if goja.IsUndefined(resolved) || goja.IsNull(resolved) {
-		return &api.FunctionResponse{StatusCode: 200, Headers: map[string]string{}, Body: ""}, nil
+		return &domain.FunctionResponse{StatusCode: 200, Headers: map[string]string{}, Body: ""}, nil
 	}
 
 	if obj := resolved.ToObject(rt); obj != nil && obj.ClassName() == "Object" {
@@ -398,7 +398,7 @@ func (r *Runner) callHandler(ctx context.Context, rt *goja.Runtime, manifest api
 		if err != nil {
 			return nil, err
 		}
-		var res api.FunctionResponse
+		var res domain.FunctionResponse
 		if err := json.Unmarshal(raw, &res); err != nil {
 			return nil, err
 		}
@@ -412,7 +412,7 @@ func (r *Runner) callHandler(ctx context.Context, rt *goja.Runtime, manifest api
 	}
 
 	body := JSONString(resolved.Export())
-	return &api.FunctionResponse{StatusCode: 200, Headers: map[string]string{}, Body: body}, nil
+	return &domain.FunctionResponse{StatusCode: 200, Headers: map[string]string{}, Body: body}, nil
 }
 
 func (r *Runner) awaitValue(ctx context.Context, rt *goja.Runtime, val goja.Value) (goja.Value, error) {
@@ -557,7 +557,7 @@ func (r *Runner) bindLog(rt *goja.Runtime, csObj *goja.Object, logs *logCollecto
 
 // bindKV exposes cs.kv. kv is already confined to the invoking tenant (see
 // ScopeKV); the manifest prefixes only narrow access inside that tenant.
-func (r *Runner) bindKV(ctx context.Context, rt *goja.Runtime, csObj *goja.Object, caps api.ManifestKVCaps, kv TenantKV) error {
+func (r *Runner) bindKV(ctx context.Context, rt *goja.Runtime, csObj *goja.Object, caps domain.ManifestKVCaps, kv TenantKV) error {
 	ops := map[string]struct{}{}
 	for _, op := range caps.Ops {
 		ops[op] = struct{}{}
@@ -634,7 +634,7 @@ func (r *Runner) bindKV(ctx context.Context, rt *goja.Runtime, csObj *goja.Objec
 	return csObj.Set("kv", kvObj)
 }
 
-func (r *Runner) bindCodeQ(ctx context.Context, rt *goja.Runtime, csObj *goja.Object, caps api.ManifestCodeQCaps, tenant string) error {
+func (r *Runner) bindCodeQ(ctx context.Context, rt *goja.Runtime, csObj *goja.Object, caps domain.ManifestCodeQCaps, tenant string) error {
 	codeqObj := rt.NewObject()
 	allowed := append([]string(nil), caps.PublishTopics...)
 	sort.Strings(allowed)
@@ -678,7 +678,7 @@ func (r *Runner) bindCodeQ(ctx context.Context, rt *goja.Runtime, csObj *goja.Ob
 	return csObj.Set("codeq", codeqObj)
 }
 
-func (r *Runner) bindHTTP(ctx context.Context, rt *goja.Runtime, csObj *goja.Object, caps api.ManifestHTTPCaps) error {
+func (r *Runner) bindHTTP(ctx context.Context, rt *goja.Runtime, csObj *goja.Object, caps domain.ManifestHTTPCaps) error {
 	httpObj := rt.NewObject()
 	allow := append([]string(nil), caps.AllowHosts...)
 	sort.Strings(allow)
@@ -828,7 +828,7 @@ func present(v goja.Value) bool {
 	return v != nil && !goja.IsUndefined(v) && !goja.IsNull(v)
 }
 
-func (r *Runner) bindCadence(rt *goja.Runtime, csObj *goja.Object, req api.InvocationRequest) error {
+func (r *Runner) bindCadence(rt *goja.Runtime, csObj *goja.Object, req domain.InvocationRequest) error {
 	cad := rt.NewObject()
 	if err := cad.Set("heartbeat", func(call goja.FunctionCall) goja.Value {
 		if req.Trigger.Type != "cadence" {
@@ -998,7 +998,7 @@ func selectRunner(runtime string) Executor {
 // implicit default and resolves to cs-js (manifests pre-dating the
 // runtime discriminator round-trip unchanged).
 func isCSJS(runtime string) bool {
-	return runtime == "" || runtime == api.RuntimeCSJS
+	return runtime == "" || runtime == domain.RuntimeCSJS
 }
 
 func isPrivateIP(ip net.IP) bool {

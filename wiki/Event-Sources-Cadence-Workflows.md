@@ -62,7 +62,7 @@ returns a DecisionTask carrying a workflow id, a run id, and the full
 event history Cadence has recorded for the run so far.
 
 The stored WorkerBinding record says which surface it polls in its
-`kind` field (`api.WorkerBinding` in `internal/api/types.go`). A
+`kind` field (`domain.WorkerBinding` in `internal/domain/types.go`). A
 workflow binding would look like this:
 
 ```json

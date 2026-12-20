@@ -15,8 +15,8 @@ import (
 	"github.com/dop251/goja"
 	"github.com/google/uuid"
 
-	"github.com/osvaldoandrade/sous/internal/api"
 	"github.com/osvaldoandrade/sous/internal/bundle"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 )
 
@@ -71,26 +71,26 @@ func (c *recordingCodeQ) Publish(ctx context.Context, tenant, topic string, payl
 	return nil
 }
 
-func baseManifest() api.FunctionManifest {
-	return api.FunctionManifest{
+func baseManifest() domain.Manifest {
+	return domain.Manifest{
 		Schema:  "cs.function.script.v1",
 		Runtime: "cs-js",
 		Entry:   "function.js",
 		Handler: "default",
-		Limits: api.ManifestLimits{
+		Limits: domain.ManifestLimits{
 			TimeoutMS:      200,
 			MemoryMB:       64,
 			MaxConcurrency: 1,
 		},
-		Capabilities: api.ManifestCapabilities{
-			KV:    api.ManifestKVCaps{Prefixes: []string{"ctr:"}, Ops: []string{"get", "set", "del"}},
-			CodeQ: api.ManifestCodeQCaps{PublishTopics: []string{"jobs.*"}},
-			HTTP:  api.ManifestHTTPCaps{AllowHosts: []string{"example.com"}, TimeoutMS: 500},
+		Capabilities: domain.ManifestCapabilities{
+			KV:    domain.ManifestKVCaps{Prefixes: []string{"ctr:"}, Ops: []string{"get", "set", "del"}},
+			CodeQ: domain.ManifestCodeQCaps{PublishTopics: []string{"jobs.*"}},
+			HTTP:  domain.ManifestHTTPCaps{AllowHosts: []string{"example.com"}, TimeoutMS: 500},
 		},
 	}
 }
 
-func buildBundle(t *testing.T, manifest api.FunctionManifest, functionJS string) []byte {
+func buildBundle(t *testing.T, manifest domain.Manifest, functionJS string) []byte {
 	t.Helper()
 	manifestRaw, err := json.Marshal(manifest)
 	if err != nil {
@@ -106,15 +106,15 @@ func buildBundle(t *testing.T, manifest api.FunctionManifest, functionJS string)
 	return b
 }
 
-func invocationReq(trigger string, event map[string]any, deadline time.Time) api.InvocationRequest {
-	return api.InvocationRequest{
+func invocationReq(trigger string, event map[string]any, deadline time.Time) domain.InvocationRequest {
+	return domain.InvocationRequest{
 		ActivationID: uuid.NewString(),
 		RequestID:    "req_" + uuid.NewString(),
 		Tenant:       "t_abc123",
 		Namespace:    "ns1",
-		Ref:          api.FunctionRef{Function: "fn1", Version: 1},
-		Trigger:      api.Trigger{Type: trigger, Source: map[string]any{}},
-		Principal:    api.Principal{Sub: "u1", Roles: []string{"role:app", "role:worker"}},
+		Ref:          domain.Ref{Function: "fn1", Version: 1},
+		Trigger:      domain.Trigger{Type: trigger, Source: map[string]any{}},
+		Principal:    domain.Principal{Sub: "u1", Roles: []string{"role:app", "role:worker"}},
 		DeadlineMS:   deadline.UnixMilli(),
 		Event:        event,
 	}

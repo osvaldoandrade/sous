@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/osvaldoandrade/sous/internal/api"
 	"github.com/osvaldoandrade/sous/internal/bundle"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	rt "github.com/osvaldoandrade/sous/internal/runtime"
 )
@@ -25,34 +25,34 @@ func skipIfNoPython3(t *testing.T) {
 	}
 }
 
-func defaultManifest() api.FunctionManifest {
-	return api.FunctionManifest{
+func defaultManifest() domain.Manifest {
+	return domain.Manifest{
 		Schema:  "cs.function.script.v1",
-		Runtime: api.RuntimeCSPython,
+		Runtime: domain.RuntimeCSPython,
 		Entry:   entryFile,
 		Handler: "default",
-		Limits: api.ManifestLimits{
+		Limits: domain.ManifestLimits{
 			TimeoutMS:      3000,
 			MemoryMB:       64,
 			MaxConcurrency: 1,
 		},
-		Capabilities: api.ManifestCapabilities{
-			KV:    api.ManifestKVCaps{Prefixes: []string{"ctr:"}, Ops: []string{"get", "set", "del"}},
-			CodeQ: api.ManifestCodeQCaps{PublishTopics: []string{"jobs.*"}},
-			HTTP:  api.ManifestHTTPCaps{AllowHosts: []string{"127.0.0.1"}, TimeoutMS: 1500},
+		Capabilities: domain.ManifestCapabilities{
+			KV:    domain.ManifestKVCaps{Prefixes: []string{"ctr:"}, Ops: []string{"get", "set", "del"}},
+			CodeQ: domain.ManifestCodeQCaps{PublishTopics: []string{"jobs.*"}},
+			HTTP:  domain.ManifestHTTPCaps{AllowHosts: []string{"127.0.0.1"}, TimeoutMS: 1500},
 		},
 	}
 }
 
-func defaultInvocation(deadline time.Duration) api.InvocationRequest {
-	return api.InvocationRequest{
+func defaultInvocation(deadline time.Duration) domain.InvocationRequest {
+	return domain.InvocationRequest{
 		ActivationID: "act-1",
 		RequestID:    "req-1",
 		Tenant:       "t_abc123",
 		Namespace:    "payments",
-		Ref:          api.FunctionRef{Function: "fn", Version: 1},
-		Trigger:      api.Trigger{Type: "api", Source: map[string]any{}},
-		Principal:    api.Principal{Sub: "user:1", Roles: []string{"role:app"}},
+		Ref:          domain.Ref{Function: "fn", Version: 1},
+		Trigger:      domain.Trigger{Type: "api", Source: map[string]any{}},
+		Principal:    domain.Principal{Sub: "user:1", Roles: []string{"role:app"}},
 		DeadlineMS:   time.Now().Add(deadline).UnixMilli(),
 		Event:        map[string]any{"name": "world"},
 	}
@@ -62,7 +62,7 @@ func defaultInvocation(deadline time.Duration) api.InvocationRequest {
 // in a canonical bundle tar. We go through bundle.BuildCanonical so
 // the test exercises the generalised entry-file check rather than the
 // adapter's private extractor.
-func buildPyBundle(t *testing.T, manifest api.FunctionManifest, src string) []byte {
+func buildPyBundle(t *testing.T, manifest domain.Manifest, src string) []byte {
 	t.Helper()
 	mraw, err := json.Marshal(manifest)
 	if err != nil {
@@ -245,13 +245,13 @@ func TestRunnerBundleMissingFunctionPy(t *testing.T) {
 // silently drop the cs-python runtime from publish-time validation.
 func TestRunnerName(t *testing.T) {
 	r := NewRunner(nil, nil, 0, 0, 0)
-	if r.Name() != api.RuntimeCSPython {
-		t.Fatalf("Name() = %q, want %q", r.Name(), api.RuntimeCSPython)
+	if r.Name() != domain.RuntimeCSPython {
+		t.Fatalf("Name() = %q, want %q", r.Name(), domain.RuntimeCSPython)
 	}
 }
 
 func TestRunnerRegisteredInDefaultRegistry(t *testing.T) {
-	if !rt.DefaultRegistry.Has(api.RuntimeCSPython) {
+	if !rt.DefaultRegistry.Has(domain.RuntimeCSPython) {
 		t.Fatal("DefaultRegistry must contain cs-python after python package init")
 	}
 }

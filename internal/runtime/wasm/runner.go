@@ -17,7 +17,7 @@ import (
 	"github.com/tetratelabs/wazero/api"
 	"github.com/tetratelabs/wazero/experimental"
 
-	apipkg "github.com/osvaldoandrade/sous/internal/api"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	rt "github.com/osvaldoandrade/sous/internal/runtime"
 	"github.com/osvaldoandrade/sous/internal/runtime/egress"
@@ -85,27 +85,27 @@ func NewRunner(kv rt.KVProvider, codeq rt.CodeQProvider, maxResultBytes, maxErro
 // the local CLI can route between adapters without conditional code
 // in the call site. The output ExecutionOutput is the type defined
 // by the runtime package and shared across every adapter.
-func (r *Runner) Execute(ctx context.Context, bundleBytes []byte, request apipkg.InvocationRequest) rt.ExecutionOutput {
+func (r *Runner) Execute(ctx context.Context, bundleBytes []byte, request domain.InvocationRequest) rt.ExecutionOutput {
 	start := time.Now()
 	out := rt.ExecutionOutput{Status: "error"}
 
 	files, err := extractBundle(bundleBytes)
 	if err != nil {
-		out.Error = &apipkg.InvocationError{Type: "BundleError", Message: err.Error()}
+		out.Error = &domain.InvocationError{Type: "BundleError", Message: err.Error()}
 		out.ResolvedCode = cserrors.CSValidationManifest
 		out.DurationMS = time.Since(start).Milliseconds()
 		return out
 	}
-	manifest, err := apipkg.ParseManifest(files["manifest.json"])
+	manifest, err := domain.ParseManifest(files["manifest.json"])
 	if err != nil {
-		out.Error = &apipkg.InvocationError{Type: "ManifestError", Message: err.Error()}
+		out.Error = &domain.InvocationError{Type: "ManifestError", Message: err.Error()}
 		out.ResolvedCode = cserrors.CSValidationManifest
 		out.DurationMS = time.Since(start).Milliseconds()
 		return out
 	}
 	moduleBytes := files[entryFile]
 	if len(moduleBytes) == 0 {
-		out.Error = &apipkg.InvocationError{Type: "BundleError", Message: "bundle missing " + entryFile}
+		out.Error = &domain.InvocationError{Type: "BundleError", Message: "bundle missing " + entryFile}
 		out.ResolvedCode = cserrors.CSValidationManifest
 		out.DurationMS = time.Since(start).Milliseconds()
 		return out
@@ -166,15 +166,15 @@ func (r *Runner) Execute(ctx context.Context, bundleBytes []byte, request apipkg
 			out.Truncated = true
 		}
 		out.Status = failure.Status()
-		out.Error = &apipkg.InvocationError{Type: failure.Type, Message: msg}
+		out.Error = &domain.InvocationError{Type: failure.Type, Message: msg}
 		out.ResolvedCode = failure.Code
 		out.DurationMS = time.Since(start).Milliseconds()
 		return out
 	}
 
-	if err := apipkg.ValidateResultShape(res); err != nil {
+	if err := domain.ValidateResultShape(res); err != nil {
 		out.Status = "error"
-		out.Error = &apipkg.InvocationError{Type: "ValidationError", Message: err.Error()}
+		out.Error = &domain.InvocationError{Type: "ValidationError", Message: err.Error()}
 		out.ResolvedCode = cserrors.CSRuntimeException
 		out.DurationMS = time.Since(start).Milliseconds()
 		return out
@@ -203,11 +203,11 @@ var errForbiddenImport = &rt.Error{Code: cserrors.CSRuntimeCapDenied, Type: "For
 func (r *Runner) runWasm(
 	ctx context.Context,
 	moduleBytes []byte,
-	manifest apipkg.FunctionManifest,
-	request apipkg.InvocationRequest,
+	manifest domain.Manifest,
+	request domain.InvocationRequest,
 	bridge *hostBridge,
 	memory *memoryLimiter,
-) (res *apipkg.FunctionResponse, err error) {
+) (res *domain.FunctionResponse, err error) {
 	defer func() {
 		if rec := recover(); rec != nil {
 			res, err = nil, rt.RuntimePanic(ctx, rec)
@@ -277,7 +277,7 @@ func (r *Runner) runWasm(
 		// Guests that only implement _start are allowed: they're
 		// assumed to have already produced a response via host
 		// calls (e.g. cs_log_write) and we synthesise a 200.
-		return &apipkg.FunctionResponse{StatusCode: 200, Headers: map[string]string{}, Body: ""}, nil
+		return &domain.FunctionResponse{StatusCode: 200, Headers: map[string]string{}, Body: ""}, nil
 	}
 
 	// Stage the request payload inside the guest. The handler
@@ -324,7 +324,7 @@ func (r *Runner) runWasm(
 		return nil, err
 	}
 	if len(results) == 0 || results[0] == 0 {
-		return &apipkg.FunctionResponse{StatusCode: 200, Headers: map[string]string{}, Body: ""}, nil
+		return &domain.FunctionResponse{StatusCode: 200, Headers: map[string]string{}, Body: ""}, nil
 	}
 	respPtr, respLen := UnpackPtrLen(results[0])
 	respBytes, err := ReadMemory(mem, respPtr, respLen)
@@ -338,7 +338,7 @@ func (r *Runner) runWasm(
 	}
 
 	if len(respBytes) == 0 {
-		return &apipkg.FunctionResponse{StatusCode: 200, Headers: map[string]string{}, Body: ""}, nil
+		return &domain.FunctionResponse{StatusCode: 200, Headers: map[string]string{}, Body: ""}, nil
 	}
 	return decodeResponse(respBytes)
 }
@@ -363,8 +363,8 @@ func instantiate(ctx context.Context, runtime wazero.Runtime, compiled wazero.Co
 // matching api.FunctionResponse or a raw value; in the latter case
 // we wrap it as a 200 with the value JSON-encoded into body, just
 // like the cs-js runner.
-func decodeResponse(raw []byte) (*apipkg.FunctionResponse, error) {
-	var res apipkg.FunctionResponse
+func decodeResponse(raw []byte) (*domain.FunctionResponse, error) {
+	var res domain.FunctionResponse
 	if err := json.Unmarshal(raw, &res); err == nil && res.StatusCode != 0 {
 		if res.Headers == nil {
 			res.Headers = map[string]string{}
@@ -372,7 +372,7 @@ func decodeResponse(raw []byte) (*apipkg.FunctionResponse, error) {
 		return &res, nil
 	}
 	// Not a FunctionResponse-shaped object; treat as raw body.
-	return &apipkg.FunctionResponse{
+	return &domain.FunctionResponse{
 		StatusCode: 200,
 		Headers:    map[string]string{},
 		Body:       string(raw),
@@ -451,7 +451,7 @@ func extractBundle(data []byte) (map[string][]byte, error) {
 
 // Name implements the runtime.Handler interface so the package can
 // register a stable runtime identifier with runtime.DefaultRegistry.
-func (r *Runner) Name() string { return apipkg.RuntimeCSWASM }
+func (r *Runner) Name() string { return domain.RuntimeCSWASM }
 
 // init registers a singleton Runner with the process-wide registry so
 // the control plane recognises the cs-wasm runtime at publish time.

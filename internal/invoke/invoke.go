@@ -11,7 +11,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/osvaldoandrade/sous/internal/api"
+	"github.com/osvaldoandrade/sous/internal/domain"
 )
 
 // Invoker runs one invocation to its outcome.
@@ -21,13 +21,13 @@ import (
 // invoker is at a limit, which the caller sees as 429), or something the
 // invoker depends on failed.
 type Invoker interface {
-	Invoke(ctx context.Context, req api.InvocationRequest) (api.InvocationResult, error)
+	Invoke(ctx context.Context, req domain.InvocationRequest) (domain.InvocationResult, error)
 }
 
 // Func adapts a function to Invoker.
-type Func func(ctx context.Context, req api.InvocationRequest) (api.InvocationResult, error)
+type Func func(ctx context.Context, req domain.InvocationRequest) (domain.InvocationResult, error)
 
-func (f Func) Invoke(ctx context.Context, req api.InvocationRequest) (api.InvocationResult, error) {
+func (f Func) Invoke(ctx context.Context, req domain.InvocationRequest) (domain.InvocationResult, error) {
 	return f(ctx, req)
 }
 

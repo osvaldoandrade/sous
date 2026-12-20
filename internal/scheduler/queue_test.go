@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/osvaldoandrade/sous/internal/api"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	"github.com/osvaldoandrade/sous/internal/plugins/messaging"
 )
 
@@ -45,12 +45,12 @@ func TestQueueNamesFitTheQueueAndTellSchedulesApart(t *testing.T) {
 }
 
 func TestForQueue(t *testing.T) {
-	interval := ForQueue(api.ScheduleRecord{Tenant: "acme-dev", Namespace: "default", Name: "often", EverySeconds: 90, Enabled: true})
+	interval := ForQueue(domain.Schedule{Tenant: "acme-dev", Namespace: "default", Name: "often", EverySeconds: 90, Enabled: true})
 	if interval.Rule != "@every 90s" || interval.Timezone != "" || interval.Paused || interval.Tenant != "acme-dev" ||
 		interval.Name != QueueName("acme-dev", "default", "often") || interval.Body != (Tick{Tenant: "acme-dev", Namespace: "default", Name: "often"}) {
 		t.Fatalf("interval schedule on the queue = %+v", interval)
 	}
-	for name, rec := range map[string]api.ScheduleRecord{
+	for name, rec := range map[string]domain.Schedule{
 		"kind cron":           {Kind: "cron", Cron: "*/5 * * * *", TZ: "America/Sao_Paulo", Enabled: true},
 		"a rule without kind": {Cron: "*/5 * * * *", TZ: "America/Sao_Paulo", Enabled: true},
 	} {
@@ -58,7 +58,7 @@ func TestForQueue(t *testing.T) {
 			t.Errorf("%s on the queue = %+v", name, cron)
 		}
 	}
-	if disabled := ForQueue(api.ScheduleRecord{EverySeconds: 60}); !disabled.Paused {
+	if disabled := ForQueue(domain.Schedule{EverySeconds: 60}); !disabled.Paused {
 		t.Fatal("a disabled schedule is not paused on the queue")
 	}
 }
@@ -81,7 +81,7 @@ func TestSameRule(t *testing.T) {
 }
 
 func TestJitterIsAFixedPartOfItsBound(t *testing.T) {
-	rec := api.ScheduleRecord{Tenant: "acme-dev", Namespace: "default", Name: "nightly", JitterMs: 5000}
+	rec := domain.Schedule{Tenant: "acme-dev", Namespace: "default", Name: "nightly", JitterMs: 5000}
 	first := Jitter(rec)
 	if first < 0 || first >= 5*time.Second || first != Jitter(rec) {
 		t.Fatalf("jitter = %v, then %v", first, Jitter(rec))

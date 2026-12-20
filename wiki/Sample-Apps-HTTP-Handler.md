@@ -126,8 +126,8 @@ declares the runtime, the entry point, the limits, and the capability surface
 the function is allowed to touch at runtime. The capability fields are
 enforced by the runtime on every host call; the publish endpoint
 additionally validates the manifest (schema name, runtime, entry, handler,
-limits and capabilities, in `FunctionManifest.Validate` of
-`internal/api/types.go`; the JSON Schema in `spec/cs.function.script.v1.json`
+limits and capabilities, in `Manifest.Validate` of
+`internal/domain/types.go`; the JSON Schema in `spec/cs.function.script.v1.json`
 describes the same document) before the bundle is stored.
 
 ```json

@@ -7,7 +7,7 @@ import (
 	"hash/fnv"
 	"time"
 
-	"github.com/osvaldoandrade/sous/internal/api"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	"github.com/osvaldoandrade/sous/internal/plugins/messaging"
 )
 
@@ -39,7 +39,7 @@ func IsQueueName(name string) bool {
 }
 
 // ForQueue returns the schedule of the queue that produces the ticks of rec.
-func ForQueue(rec api.ScheduleRecord) messaging.Schedule {
+func ForQueue(rec domain.Schedule) messaging.Schedule {
 	s := messaging.Schedule{
 		Name:   QueueName(rec.Tenant, rec.Namespace, rec.Name),
 		Paused: !rec.Enabled,
@@ -62,7 +62,7 @@ func SameRule(have, want messaging.Schedule) bool {
 // Jitter is how long after its slot a tick of the schedule runs: a part of
 // jitter_ms that is always the same for one schedule, so that schedules with
 // the same rule do not all start at once.
-func Jitter(rec api.ScheduleRecord) time.Duration {
+func Jitter(rec domain.Schedule) time.Duration {
 	if rec.JitterMs <= 0 {
 		return 0
 	}

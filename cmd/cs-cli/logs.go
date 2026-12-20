@@ -15,7 +15,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/osvaldoandrade/sous/internal/api"
+	"github.com/osvaldoandrade/sous/internal/domain"
 )
 
 // Overridable hooks for tests. These default to the production wiring but
@@ -280,8 +280,8 @@ func getAuthed(ctx context.Context, cfg authConfig, endpoint string, v any) erro
 // fetchActivation reads the activation record so --since can be evaluated
 // against the server-side StartMS rather than the chunk index (which has no
 // timestamp).
-func fetchActivation(ctx context.Context, cfg authConfig, activationID string) (api.ActivationRecord, error) {
-	var rec api.ActivationRecord
+func fetchActivation(ctx context.Context, cfg authConfig, activationID string) (domain.Activation, error) {
+	var rec domain.Activation
 	endpoint := fmt.Sprintf("%s/v1/tenants/%s/activations/%s",
 		strings.TrimRight(cfg.APIURL, "/"),
 		url.PathEscape(cfg.Tenant),

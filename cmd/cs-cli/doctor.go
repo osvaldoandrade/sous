@@ -13,9 +13,9 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/osvaldoandrade/sous/internal/api"
 	"github.com/osvaldoandrade/sous/internal/bundle"
 	"github.com/osvaldoandrade/sous/internal/cli/templates"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	"github.com/osvaldoandrade/sous/internal/runtime"
 )
 
@@ -319,14 +319,14 @@ func runDoctorRuntimeProbe(ctx context.Context) error {
 		return fmt.Errorf("build canary bundle: %w", err)
 	}
 	r := runtime.NewRunner(runtime.NewMemoryKV(), runtime.NopCodeQ{}, 256*1024, 64*1024, 1024*1024)
-	out := r.Execute(ctx, bundleBytes, api.InvocationRequest{
+	out := r.Execute(ctx, bundleBytes, domain.InvocationRequest{
 		ActivationID: uuid.NewString(),
 		RequestID:    "req_doctor_" + uuid.NewString(),
 		Tenant:       "t_doctor",
 		Namespace:    "doctor",
-		Ref:          api.FunctionRef{Function: "doctor", Version: 1},
-		Trigger:      api.Trigger{Type: "api", Source: map[string]any{}},
-		Principal:    api.Principal{Sub: "doctor", Roles: []string{"role:app"}},
+		Ref:          domain.Ref{Function: "doctor", Version: 1},
+		Trigger:      domain.Trigger{Type: "api", Source: map[string]any{}},
+		Principal:    domain.Principal{Sub: "doctor", Roles: []string{"role:app"}},
 		DeadlineMS:   time.Now().Add(2 * time.Second).UnixMilli(),
 		Event:        map[string]any{"doctor": true},
 	})

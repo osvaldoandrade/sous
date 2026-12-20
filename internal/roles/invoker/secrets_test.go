@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/osvaldoandrade/sous/internal/api"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/plugins/messaging"
 	secretsmemory "github.com/osvaldoandrade/sous/internal/plugins/secrets/memory"
@@ -36,16 +36,16 @@ func TestActivationInjectsSecretsAsEnv(t *testing.T) {
 	bundleBytes, sha := buildSecretAwareBundle(t)
 
 	store := &testutil.FakePersistence{
-		IsActivationTerminalFn: func(context.Context, string, string) (bool, api.ActivationRecord, error) {
-			return false, api.ActivationRecord{}, nil
+		IsActivationTerminalFn: func(context.Context, string, string) (bool, domain.Activation, error) {
+			return false, domain.Activation{}, nil
 		},
 		ResolveVersionFn: func(context.Context, string, string, string, string, int64) (int64, error) {
 			return 1, nil
 		},
-		GetVersionFn: func(context.Context, string, string, string, int64) (api.VersionRecord, error) {
-			return api.VersionRecord{
+		GetVersionFn: func(context.Context, string, string, string, int64) (domain.Version, error) {
+			return domain.Version{
 				SHA256: sha,
-				Config: api.VersionConfig{
+				Config: domain.VersionConfig{
 					TimeoutMS:      300,
 					MaxConcurrency: 1,
 					Secrets:        []string{"STRIPE_KEY=payments/stripe"},
@@ -53,11 +53,11 @@ func TestActivationInjectsSecretsAsEnv(t *testing.T) {
 			}, nil
 		},
 		GetBundleFn:          func(context.Context, string, string, string, string) ([]byte, error) { return bundleBytes, nil },
-		StartActivationFn:    func(context.Context, api.ActivationRecord, time.Duration) (bool, error) { return true, nil },
-		CompleteActivationFn: func(context.Context, api.ActivationRecord, time.Duration) (bool, error) { return true, nil },
+		StartActivationFn:    func(context.Context, domain.Activation, time.Duration) (bool, error) { return true, nil },
+		CompleteActivationFn: func(context.Context, domain.Activation, time.Duration) (bool, error) { return true, nil },
 	}
 
-	var published api.InvocationResult
+	var published domain.InvocationResult
 	broker := &testutil.FakeMessaging{}
 	i := newTestInvoker(store, broker)
 	// Swap in a memory secrets provider seeded with the value the
@@ -69,13 +69,13 @@ func TestActivationInjectsSecretsAsEnv(t *testing.T) {
 	})
 	i.secretsProvider = mem
 
-	published, err := i.executeOnce(context.Background(), messaging.Envelope{}, api.InvocationRequest{
+	published, err := i.executeOnce(context.Background(), messaging.Envelope{}, domain.InvocationRequest{
 		ActivationID: "act-secret-1",
 		RequestID:    "req-secret-1",
 		Tenant:       "t_acme",
 		Namespace:    "payments",
-		Ref:          api.FunctionRef{Function: "checkout", Version: 1},
-		Trigger:      api.Trigger{Type: "api", Source: map[string]any{}},
+		Ref:          domain.Ref{Function: "checkout", Version: 1},
+		Trigger:      domain.Trigger{Type: "api", Source: map[string]any{}},
 		DeadlineMS:   time.Now().Add(time.Second).UnixMilli(),
 	})
 	if err != nil {
@@ -109,14 +109,14 @@ func TestActivationFailsWhenSecretMissing(t *testing.T) {
 	bundleBytes, sha := buildInvokerBundleWithManifest(t, manifest, script)
 
 	store := &testutil.FakePersistence{
-		IsActivationTerminalFn: func(context.Context, string, string) (bool, api.ActivationRecord, error) {
-			return false, api.ActivationRecord{}, nil
+		IsActivationTerminalFn: func(context.Context, string, string) (bool, domain.Activation, error) {
+			return false, domain.Activation{}, nil
 		},
 		ResolveVersionFn: func(context.Context, string, string, string, string, int64) (int64, error) { return 1, nil },
-		GetVersionFn: func(context.Context, string, string, string, int64) (api.VersionRecord, error) {
-			return api.VersionRecord{
+		GetVersionFn: func(context.Context, string, string, string, int64) (domain.Version, error) {
+			return domain.Version{
 				SHA256: sha,
-				Config: api.VersionConfig{
+				Config: domain.VersionConfig{
 					TimeoutMS:      300,
 					MaxConcurrency: 1,
 					Secrets:        []string{"X=missing/path"},
@@ -124,19 +124,19 @@ func TestActivationFailsWhenSecretMissing(t *testing.T) {
 			}, nil
 		},
 		GetBundleFn:          func(context.Context, string, string, string, string) ([]byte, error) { return bundleBytes, nil },
-		StartActivationFn:    func(context.Context, api.ActivationRecord, time.Duration) (bool, error) { return true, nil },
-		CompleteActivationFn: func(context.Context, api.ActivationRecord, time.Duration) (bool, error) { return true, nil },
+		StartActivationFn:    func(context.Context, domain.Activation, time.Duration) (bool, error) { return true, nil },
+		CompleteActivationFn: func(context.Context, domain.Activation, time.Duration) (bool, error) { return true, nil },
 	}
 	i := newTestInvoker(store, &testutil.FakeMessaging{})
 	i.secretsProvider = secretsmemory.New(nil)
 
-	_, err := i.executeOnce(context.Background(), messaging.Envelope{}, api.InvocationRequest{
+	_, err := i.executeOnce(context.Background(), messaging.Envelope{}, domain.InvocationRequest{
 		ActivationID: "act-secret-2",
 		RequestID:    "req-secret-2",
 		Tenant:       "t_acme",
 		Namespace:    "payments",
-		Ref:          api.FunctionRef{Function: "checkout", Version: 1},
-		Trigger:      api.Trigger{Type: "api", Source: map[string]any{}},
+		Ref:          domain.Ref{Function: "checkout", Version: 1},
+		Trigger:      domain.Trigger{Type: "api", Source: map[string]any{}},
 		DeadlineMS:   time.Now().Add(time.Second).UnixMilli(),
 	})
 	if err == nil {
@@ -154,33 +154,33 @@ func TestActivationFailsWhenSecretMissing(t *testing.T) {
 func TestActivationWithoutSecretsRunsCleanly(t *testing.T) {
 	bundleBytes, sha := buildInvokerBundle(t)
 	store := &testutil.FakePersistence{
-		IsActivationTerminalFn: func(context.Context, string, string) (bool, api.ActivationRecord, error) {
-			return false, api.ActivationRecord{}, nil
+		IsActivationTerminalFn: func(context.Context, string, string) (bool, domain.Activation, error) {
+			return false, domain.Activation{}, nil
 		},
 		ResolveVersionFn: func(context.Context, string, string, string, string, int64) (int64, error) { return 1, nil },
-		GetVersionFn: func(context.Context, string, string, string, int64) (api.VersionRecord, error) {
-			return api.VersionRecord{
+		GetVersionFn: func(context.Context, string, string, string, int64) (domain.Version, error) {
+			return domain.Version{
 				SHA256: sha,
-				Config: api.VersionConfig{TimeoutMS: 300, MaxConcurrency: 1},
+				Config: domain.VersionConfig{TimeoutMS: 300, MaxConcurrency: 1},
 			}, nil
 		},
 		GetBundleFn:          func(context.Context, string, string, string, string) ([]byte, error) { return bundleBytes, nil },
-		StartActivationFn:    func(context.Context, api.ActivationRecord, time.Duration) (bool, error) { return true, nil },
-		CompleteActivationFn: func(context.Context, api.ActivationRecord, time.Duration) (bool, error) { return true, nil },
+		StartActivationFn:    func(context.Context, domain.Activation, time.Duration) (bool, error) { return true, nil },
+		CompleteActivationFn: func(context.Context, domain.Activation, time.Duration) (bool, error) { return true, nil },
 	}
-	var published api.InvocationResult
+	var published domain.InvocationResult
 	broker := &testutil.FakeMessaging{}
 	i := newTestInvoker(store, broker)
 	// Even with a nil-seeded memory provider, an empty Secrets list
 	// should bypass resolution and not raise CS_SECRET_NOT_FOUND.
 	i.secretsProvider = secretsmemory.New(nil)
-	published, err := i.executeOnce(context.Background(), messaging.Envelope{}, api.InvocationRequest{
+	published, err := i.executeOnce(context.Background(), messaging.Envelope{}, domain.InvocationRequest{
 		ActivationID: "act-clean",
 		RequestID:    "req-clean",
 		Tenant:       "t_acme",
 		Namespace:    "payments",
-		Ref:          api.FunctionRef{Function: "checkout", Version: 1},
-		Trigger:      api.Trigger{Type: "api", Source: map[string]any{}},
+		Ref:          domain.Ref{Function: "checkout", Version: 1},
+		Trigger:      domain.Trigger{Type: "api", Source: map[string]any{}},
 		DeadlineMS:   time.Now().Add(time.Second).UnixMilli(),
 	})
 	if err != nil {

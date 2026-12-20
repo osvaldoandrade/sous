@@ -1,4 +1,4 @@
-package api
+package domain
 
 import (
 	"testing"
@@ -116,8 +116,8 @@ func TestSupportedManifestRuntimesShape(t *testing.T) {
 // newValidManifestWithRuntime returns a baseline-valid FunctionManifest
 // whose only unusual field is Runtime. Helpers in tests stamp the value
 // they want exercised on top of this prototype.
-func newValidManifestWithRuntime(runtime string) FunctionManifest {
-	return FunctionManifest{
+func newValidManifestWithRuntime(runtime string) Manifest {
+	return Manifest{
 		Schema:  "cs.function.script.v1",
 		Runtime: runtime,
 		Entry:   "function.js",

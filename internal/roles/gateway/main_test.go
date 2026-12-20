@@ -11,9 +11,9 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"github.com/osvaldoandrade/sous/internal/api"
 	"github.com/osvaldoandrade/sous/internal/authz"
 	"github.com/osvaldoandrade/sous/internal/config"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/httpx"
 	"github.com/osvaldoandrade/sous/internal/invoke"
@@ -122,7 +122,7 @@ func TestInvokeHTTPAuthzFailures(t *testing.T) {
 }
 
 func TestInvokeHTTPSuccessAndErrorPaths(t *testing.T) {
-	var capturedInvocation api.InvocationRequest
+	var capturedInvocation domain.InvocationRequest
 	persistence := &testutil.FakePersistence{
 		ResolveVersionFn: func(ctx context.Context, tenant, namespace, function, alias string, version int64) (int64, error) {
 			_ = ctx
@@ -131,16 +131,16 @@ func TestInvokeHTTPSuccessAndErrorPaths(t *testing.T) {
 			}
 			return 3, nil
 		},
-		GetVersionFn: func(ctx context.Context, tenant, namespace, function string, version int64) (api.VersionRecord, error) {
+		GetVersionFn: func(ctx context.Context, tenant, namespace, function string, version int64) (domain.Version, error) {
 			_ = ctx
 			_ = tenant
 			_ = namespace
 			_ = function
 			_ = version
-			return api.VersionRecord{
-				Config: api.VersionConfig{
+			return domain.Version{
+				Config: domain.VersionConfig{
 					TimeoutMS: 50,
-					Authz: api.VersionAuthz{
+					Authz: domain.VersionAuthz{
 						InvokeHTTPRoles: []string{"role:invoke"},
 					},
 				},
@@ -149,23 +149,23 @@ func TestInvokeHTTPSuccessAndErrorPaths(t *testing.T) {
 	}
 	// The function runs through the invoker, and nothing goes to the queue.
 	messaging := &testutil.FakeMessaging{
-		PublishInvocationFn: func(ctx context.Context, req api.InvocationRequest) error {
+		PublishInvocationFn: func(ctx context.Context, req domain.InvocationRequest) error {
 			_ = ctx
 			t.Errorf("the gateway queued the invocation: %+v", req)
 			return nil
 		},
 	}
-	invoker := invoke.Func(func(ctx context.Context, req api.InvocationRequest) (api.InvocationResult, error) {
+	invoker := invoke.Func(func(ctx context.Context, req domain.InvocationRequest) (domain.InvocationResult, error) {
 		_ = ctx
 		capturedInvocation = req
 		if req.Ref.Function != "f1" || req.Ref.Version != 3 {
 			t.Fatalf("unexpected invocation: %+v", req)
 		}
-		return api.InvocationResult{
+		return domain.InvocationResult{
 			ActivationID: "act_1",
 			RequestID:    req.RequestID,
 			Status:       "success",
-			Result: &api.FunctionResponse{
+			Result: &domain.FunctionResponse{
 				StatusCode:      201,
 				Headers:         map[string]string{"x-test": "ok"},
 				Body:            base64.StdEncoding.EncodeToString([]byte("hello")),
@@ -237,12 +237,12 @@ func TestInvokeHTTPSuccessAndErrorPaths(t *testing.T) {
 	}
 
 	// Invoker returns result without payload -> runtime exception.
-	s.invoker = invoke.Func(func(ctx context.Context, req api.InvocationRequest) (api.InvocationResult, error) {
+	s.invoker = invoke.Func(func(ctx context.Context, req domain.InvocationRequest) (domain.InvocationResult, error) {
 		_ = ctx
-		return api.InvocationResult{
+		return domain.InvocationResult{
 			RequestID: req.RequestID,
 			Status:    "error",
-			Error:     &api.InvocationError{Message: "boom"},
+			Error:     &domain.InvocationError{Message: "boom"},
 		}, nil
 	})
 	w = httptest.NewRecorder()
@@ -259,12 +259,12 @@ func TestInvokeHTTPSuccessAndErrorPaths(t *testing.T) {
 
 	// A function stopped at its deadline or at its memory limit is told
 	// apart from one that threw.
-	for want, failure := range map[cserrors.Code]api.InvocationResult{
-		cserrors.CSRuntimeTimeout:   {Status: "timeout", Error: &api.InvocationError{Type: "Timeout", Message: "runtime timeout"}},
-		cserrors.CSRuntimeMemory:    {Status: "error", Error: &api.InvocationError{Type: "MemoryLimitExceeded", Message: "over its limit"}},
-		cserrors.CSRuntimeException: {Status: "error", Error: &api.InvocationError{Type: "StackOverflow", Message: "too deep"}},
+	for want, failure := range map[cserrors.Code]domain.InvocationResult{
+		cserrors.CSRuntimeTimeout:   {Status: "timeout", Error: &domain.InvocationError{Type: "Timeout", Message: "runtime timeout"}},
+		cserrors.CSRuntimeMemory:    {Status: "error", Error: &domain.InvocationError{Type: "MemoryLimitExceeded", Message: "over its limit"}},
+		cserrors.CSRuntimeException: {Status: "error", Error: &domain.InvocationError{Type: "StackOverflow", Message: "too deep"}},
 	} {
-		s.invoker = invoke.Func(func(context.Context, api.InvocationRequest) (api.InvocationResult, error) { return failure, nil })
+		s.invoker = invoke.Func(func(context.Context, domain.InvocationRequest) (domain.InvocationResult, error) { return failure, nil })
 		w = httptest.NewRecorder()
 		s.invokeHTTP(w, gatewayRequest(http.MethodPost, "/v1/web/t1/n1/f1/prod", `{}`, map[string]string{
 			"tenant": "t1", "namespace": "n1", "function": "f1", "ref": "prod",
@@ -283,8 +283,8 @@ func TestRunReturnsListenError(t *testing.T) {
 		Store:  &testutil.FakePersistence{},
 		Broker: &testutil.FakeMessaging{},
 		AuthN:  bearer{},
-		Invoker: invoke.Func(func(context.Context, api.InvocationRequest) (api.InvocationResult, error) {
-			return api.InvocationResult{}, nil
+		Invoker: invoke.Func(func(context.Context, domain.InvocationRequest) (domain.InvocationResult, error) {
+			return domain.InvocationResult{}, nil
 		}),
 	}
 
@@ -302,12 +302,12 @@ func TestInvokeHTTPAdditionalBranches(t *testing.T) {
 			}
 			return 1, nil
 		},
-		GetVersionFn: func(ctx context.Context, tenant, namespace, function string, version int64) (api.VersionRecord, error) {
+		GetVersionFn: func(ctx context.Context, tenant, namespace, function string, version int64) (domain.Version, error) {
 			_ = ctx
-			return api.VersionRecord{
-				Config: api.VersionConfig{
+			return domain.Version{
+				Config: domain.VersionConfig{
 					TimeoutMS: 50,
-					Authz: api.VersionAuthz{
+					Authz: domain.VersionAuthz{
 						InvokeHTTPRoles: []string{"role:required"},
 					},
 				},
@@ -316,14 +316,14 @@ func TestInvokeHTTPAdditionalBranches(t *testing.T) {
 	}
 	// A request that is refused must not reach the invoker.
 	invoked := 0
-	invoker := invoke.Func(func(ctx context.Context, req api.InvocationRequest) (api.InvocationResult, error) {
+	invoker := invoke.Func(func(ctx context.Context, req domain.InvocationRequest) (domain.InvocationResult, error) {
 		_ = ctx
 		invoked++
-		return api.InvocationResult{
+		return domain.InvocationResult{
 			ActivationID: "a1",
 			RequestID:    req.RequestID,
 			Status:       "success",
-			Result: &api.FunctionResponse{
+			Result: &domain.FunctionResponse{
 				StatusCode:      200,
 				Body:            "%%%invalid-base64%%%",
 				IsBase64Encoded: true,
@@ -349,11 +349,11 @@ func TestInvokeHTTPAdditionalBranches(t *testing.T) {
 	}
 
 	// body too large branch
-	store.GetVersionFn = func(context.Context, string, string, string, int64) (api.VersionRecord, error) {
-		return api.VersionRecord{
-			Config: api.VersionConfig{
+	store.GetVersionFn = func(context.Context, string, string, string, int64) (domain.Version, error) {
+		return domain.Version{
+			Config: domain.VersionConfig{
 				TimeoutMS: 50,
-				Authz: api.VersionAuthz{
+				Authz: domain.VersionAuthz{
 					InvokeHTTPRoles: []string{"role:required"},
 				},
 			},
@@ -467,11 +467,11 @@ func TestInvokeHTTPErrorContracts(t *testing.T) {
 	t.Run("invoke error propagates its code", func(t *testing.T) {
 		store := &testutil.FakePersistence{
 			ResolveVersionFn: func(context.Context, string, string, string, string, int64) (int64, error) { return 1, nil },
-			GetVersionFn: func(context.Context, string, string, string, int64) (api.VersionRecord, error) {
-				return api.VersionRecord{
-					Config: api.VersionConfig{
+			GetVersionFn: func(context.Context, string, string, string, int64) (domain.Version, error) {
+				return domain.Version{
+					Config: domain.VersionConfig{
 						TimeoutMS: 50,
-						Authz: api.VersionAuthz{
+						Authz: domain.VersionAuthz{
 							InvokeHTTPRoles: []string{"role:invoke"},
 						},
 					},
@@ -487,10 +487,10 @@ func TestInvokeHTTPErrorContracts(t *testing.T) {
 			{cserrors.CSInvokerUnavailable, http.StatusServiceUnavailable, ""},
 			{cserrors.CSConcurrencyLimit, http.StatusTooManyRequests, "1"},
 		} {
-			invoker := invoke.Func(func(ctx context.Context, req api.InvocationRequest) (api.InvocationResult, error) {
+			invoker := invoke.Func(func(ctx context.Context, req domain.InvocationRequest) (domain.InvocationResult, error) {
 				_ = ctx
 				_ = req
-				return api.InvocationResult{}, cserrors.New(tc.code, "the function did not run")
+				return domain.InvocationResult{}, cserrors.New(tc.code, "the function did not run")
 			})
 			cfg := config.Config{}
 			cfg.CSHTTPGateway.Limits.MaxBodyBytes = 1024
@@ -520,20 +520,20 @@ func TestInvokeHTTPErrorContracts(t *testing.T) {
 	t.Run("missing function result envelope", func(t *testing.T) {
 		store := &testutil.FakePersistence{
 			ResolveVersionFn: func(context.Context, string, string, string, string, int64) (int64, error) { return 1, nil },
-			GetVersionFn: func(context.Context, string, string, string, int64) (api.VersionRecord, error) {
-				return api.VersionRecord{
-					Config: api.VersionConfig{
+			GetVersionFn: func(context.Context, string, string, string, int64) (domain.Version, error) {
+				return domain.Version{
+					Config: domain.VersionConfig{
 						TimeoutMS: 50,
-						Authz: api.VersionAuthz{
+						Authz: domain.VersionAuthz{
 							InvokeHTTPRoles: []string{"role:invoke"},
 						},
 					},
 				}, nil
 			},
 		}
-		invoker := invoke.Func(func(ctx context.Context, req api.InvocationRequest) (api.InvocationResult, error) {
+		invoker := invoke.Func(func(ctx context.Context, req domain.InvocationRequest) (domain.InvocationResult, error) {
 			_ = ctx
-			return api.InvocationResult{RequestID: req.RequestID, Status: "error"}, nil
+			return domain.InvocationResult{RequestID: req.RequestID, Status: "error"}, nil
 		})
 		cfg := config.Config{}
 		cfg.CSHTTPGateway.Limits.MaxBodyBytes = 1024

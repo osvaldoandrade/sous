@@ -5,7 +5,7 @@ import (
 	"errors"
 	"time"
 
-	"github.com/osvaldoandrade/sous/internal/api"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	"github.com/osvaldoandrade/sous/internal/idempotency"
 	"github.com/osvaldoandrade/sous/internal/plugins/messaging"
 	"github.com/osvaldoandrade/sous/internal/plugins/persistence"
@@ -17,54 +17,54 @@ import (
 type FakePersistence struct {
 	CloseFn                       func() error
 	PingFn                        func(context.Context) error
-	CreateFunctionFn              func(context.Context, api.FunctionRecord) error
-	GetFunctionFn                 func(context.Context, string, string, string) (api.FunctionRecord, error)
+	CreateFunctionFn              func(context.Context, domain.Function) error
+	GetFunctionFn                 func(context.Context, string, string, string) (domain.Function, error)
 	SoftDeleteFunctionFn          func(context.Context, string, string, string, int64) error
 	PurgeFunctionFn               func(context.Context, string, string, string) error
-	PutDraftFn                    func(context.Context, string, string, string, api.DraftRecord, time.Duration) error
-	GetDraftFn                    func(context.Context, string, string, string, string) (api.DraftRecord, error)
+	PutDraftFn                    func(context.Context, string, string, string, domain.Draft, time.Duration) error
+	GetDraftFn                    func(context.Context, string, string, string, string) (domain.Draft, error)
 	MarkDraftConsumedFn           func(context.Context, string, string, string, string, time.Duration) error
 	ReserveVersionFn              func(context.Context, string, string, string, string) (int64, error)
 	PublishVersionFn              func(context.Context, persistence.Publication) error
-	GetVersionFn                  func(context.Context, string, string, string, int64) (api.VersionRecord, error)
+	GetVersionFn                  func(context.Context, string, string, string, int64) (domain.Version, error)
 	GetBundleFn                   func(context.Context, string, string, string, string) ([]byte, error)
-	GetLatestVersionFn            func(context.Context, string, string, string) (api.VersionRecord, error)
+	GetLatestVersionFn            func(context.Context, string, string, string) (domain.Version, error)
 	GetSBOMFn                     func(context.Context, string, string, string, int64) ([]byte, error)
 	SetAliasFn                    func(context.Context, string, string, string, string, int64) error
-	GetAliasFn                    func(context.Context, string, string, string, string) (api.AliasRecord, error)
-	ListAliasesFn                 func(context.Context, string, string, string) ([]api.AliasRecord, error)
+	GetAliasFn                    func(context.Context, string, string, string, string) (domain.Alias, error)
+	ListAliasesFn                 func(context.Context, string, string, string) ([]domain.Alias, error)
 	ResolveVersionFn              func(context.Context, string, string, string, string, int64) (int64, error)
-	StartActivationFn             func(context.Context, api.ActivationRecord, time.Duration) (bool, error)
-	CompleteActivationFn          func(context.Context, api.ActivationRecord, time.Duration) (bool, error)
-	GetActivationFn               func(context.Context, string, string) (api.ActivationRecord, error)
-	IsActivationTerminalFn        func(context.Context, string, string) (bool, api.ActivationRecord, error)
-	RecordActivationFn            func(context.Context, api.ActivationRecord, []string, time.Duration) error
-	GetScheduleFn                 func(context.Context, string, string, string) (api.ScheduleRecord, error)
+	StartActivationFn             func(context.Context, domain.Activation, time.Duration) (bool, error)
+	CompleteActivationFn          func(context.Context, domain.Activation, time.Duration) (bool, error)
+	GetActivationFn               func(context.Context, string, string) (domain.Activation, error)
+	IsActivationTerminalFn        func(context.Context, string, string) (bool, domain.Activation, error)
+	RecordActivationFn            func(context.Context, domain.Activation, []string, time.Duration) error
+	GetScheduleFn                 func(context.Context, string, string, string) (domain.Schedule, error)
 	BeginScheduleRunFn            func(context.Context, string, string, string, string, time.Duration) (bool, error)
 	EndScheduleRunFn              func(context.Context, string, string, string, string) error
 	SaveActivationLogsFn          func(context.Context, string, string, []string, time.Duration) error
 	ListLogsFn                    func(context.Context, string, string, int64, int64) (persistence.LogPage, error)
 	AppendActivationChildFn       func(context.Context, string, string, string, time.Duration) error
 	GetActivationChildrenFn       func(context.Context, string, string) ([]string, error)
-	PutScheduleFn                 func(context.Context, api.ScheduleRecord) error
-	ListAllSchedulesFn            func(context.Context) ([]api.ScheduleRecord, error)
+	PutScheduleFn                 func(context.Context, domain.Schedule) error
+	ListAllSchedulesFn            func(context.Context) ([]domain.Schedule, error)
 	DeleteScheduleFn              func(context.Context, string, string, string) error
-	PutWorkerBindingFn            func(context.Context, api.WorkerBinding) error
-	ListAllWorkerBindingsFn       func(context.Context) ([]api.WorkerBinding, error)
+	PutWorkerBindingFn            func(context.Context, domain.WorkerBinding) error
+	ListAllWorkerBindingsFn       func(context.Context) ([]domain.WorkerBinding, error)
 	DeleteWorkerBindingFn         func(context.Context, string, string, string) error
-	PutSubscriptionBindingFn      func(context.Context, api.SubscriptionBinding) error
-	GetSubscriptionBindingFn      func(context.Context, string, string, string) (api.SubscriptionBinding, error)
-	ListSubscriptionBindingsFn    func(context.Context, string, string) ([]api.SubscriptionBinding, error)
-	ListAllSubscriptionBindingsFn func(context.Context) ([]api.SubscriptionBinding, error)
+	PutSubscriptionBindingFn      func(context.Context, domain.Subscription) error
+	GetSubscriptionBindingFn      func(context.Context, string, string, string) (domain.Subscription, error)
+	ListSubscriptionBindingsFn    func(context.Context, string, string) ([]domain.Subscription, error)
+	ListAllSubscriptionBindingsFn func(context.Context) ([]domain.Subscription, error)
 	DeleteSubscriptionBindingFn   func(context.Context, string, string, string) error
 	KVGetFn                       func(context.Context, string, string) (string, error)
 	KVSetFn                       func(context.Context, string, string, string, time.Duration) error
 	KVDelFn                       func(context.Context, string, string) error
-	GetEgressPolicyFn             func(context.Context, string) (api.EgressPolicy, error)
-	PutEgressPolicyFn             func(context.Context, string, api.EgressPolicy) error
-	GetSigningKeyFn               func(context.Context, string) (api.TenantSigningKey, error)
-	GetSigningKeyByKIDFn          func(context.Context, string, string) (api.TenantSigningKey, error)
-	PutSigningKeyFn               func(context.Context, string, api.TenantSigningKey) error
+	GetEgressPolicyFn             func(context.Context, string) (domain.EgressPolicy, error)
+	PutEgressPolicyFn             func(context.Context, string, domain.EgressPolicy) error
+	GetSigningKeyFn               func(context.Context, string) (domain.SigningKey, error)
+	GetSigningKeyByKIDFn          func(context.Context, string, string) (domain.SigningKey, error)
+	PutSigningKeyFn               func(context.Context, string, domain.SigningKey) error
 	AppendAuditEventFn            func(context.Context, string, string, time.Time, []byte, time.Duration) error
 	ListAuditEventsFn             func(context.Context, string, int) ([][]byte, error)
 	AcquireLeaseFn                func(context.Context, string, string, time.Duration) (bool, error)
@@ -87,7 +87,7 @@ func (f *FakePersistence) Ping(ctx context.Context) error {
 	return nil
 }
 
-func (f *FakePersistence) CreateFunction(ctx context.Context, rec api.FunctionRecord) error {
+func (f *FakePersistence) CreateFunction(ctx context.Context, rec domain.Function) error {
 	if f.CreateFunctionFn != nil {
 		return f.CreateFunctionFn(ctx, rec)
 	}
@@ -96,11 +96,11 @@ func (f *FakePersistence) CreateFunction(ctx context.Context, rec api.FunctionRe
 
 // GetFunction answers, by default, that the function exists and is not
 // deleted, so that the paths that run functions can run them.
-func (f *FakePersistence) GetFunction(ctx context.Context, tenant string, namespace string, function string) (api.FunctionRecord, error) {
+func (f *FakePersistence) GetFunction(ctx context.Context, tenant string, namespace string, function string) (domain.Function, error) {
 	if f.GetFunctionFn != nil {
 		return f.GetFunctionFn(ctx, tenant, namespace, function)
 	}
-	return api.FunctionRecord{Tenant: tenant, Namespace: namespace, Name: function}, nil
+	return domain.Function{Tenant: tenant, Namespace: namespace, Name: function}, nil
 }
 
 func (f *FakePersistence) SoftDeleteFunction(ctx context.Context, tenant string, namespace string, function string, deletedAtMS int64) error {
@@ -117,18 +117,18 @@ func (f *FakePersistence) PurgeFunction(ctx context.Context, tenant string, name
 	return nil
 }
 
-func (f *FakePersistence) PutDraft(ctx context.Context, tenant string, namespace string, function string, draft api.DraftRecord, ttl time.Duration) error {
+func (f *FakePersistence) PutDraft(ctx context.Context, tenant string, namespace string, function string, draft domain.Draft, ttl time.Duration) error {
 	if f.PutDraftFn != nil {
 		return f.PutDraftFn(ctx, tenant, namespace, function, draft, ttl)
 	}
 	return nil
 }
 
-func (f *FakePersistence) GetDraft(ctx context.Context, tenant string, namespace string, function string, draftID string) (api.DraftRecord, error) {
+func (f *FakePersistence) GetDraft(ctx context.Context, tenant string, namespace string, function string, draftID string) (domain.Draft, error) {
 	if f.GetDraftFn != nil {
 		return f.GetDraftFn(ctx, tenant, namespace, function, draftID)
 	}
-	return api.DraftRecord{}, errors.New("not implemented")
+	return domain.Draft{}, errors.New("not implemented")
 }
 
 func (f *FakePersistence) MarkDraftConsumed(ctx context.Context, tenant string, namespace string, function string, draftID string, ttl time.Duration) error {
@@ -152,11 +152,11 @@ func (f *FakePersistence) PublishVersion(ctx context.Context, p persistence.Publ
 	return nil
 }
 
-func (f *FakePersistence) GetVersion(ctx context.Context, tenant string, namespace string, function string, version int64) (api.VersionRecord, error) {
+func (f *FakePersistence) GetVersion(ctx context.Context, tenant string, namespace string, function string, version int64) (domain.Version, error) {
 	if f.GetVersionFn != nil {
 		return f.GetVersionFn(ctx, tenant, namespace, function, version)
 	}
-	return api.VersionRecord{}, errors.New("not implemented")
+	return domain.Version{}, errors.New("not implemented")
 }
 
 func (f *FakePersistence) GetBundle(ctx context.Context, tenant string, namespace string, function string, sha256 string) ([]byte, error) {
@@ -166,11 +166,11 @@ func (f *FakePersistence) GetBundle(ctx context.Context, tenant string, namespac
 	return nil, nil
 }
 
-func (f *FakePersistence) GetLatestVersion(ctx context.Context, tenant string, namespace string, function string) (api.VersionRecord, error) {
+func (f *FakePersistence) GetLatestVersion(ctx context.Context, tenant string, namespace string, function string) (domain.Version, error) {
 	if f.GetLatestVersionFn != nil {
 		return f.GetLatestVersionFn(ctx, tenant, namespace, function)
 	}
-	return api.VersionRecord{}, persistence.NotFound("version")
+	return domain.Version{}, persistence.NotFound("version")
 }
 
 func (f *FakePersistence) GetSBOM(ctx context.Context, tenant string, namespace string, function string, version int64) ([]byte, error) {
@@ -187,14 +187,14 @@ func (f *FakePersistence) SetAlias(ctx context.Context, tenant string, namespace
 	return nil
 }
 
-func (f *FakePersistence) GetAlias(ctx context.Context, tenant string, namespace string, function string, alias string) (api.AliasRecord, error) {
+func (f *FakePersistence) GetAlias(ctx context.Context, tenant string, namespace string, function string, alias string) (domain.Alias, error) {
 	if f.GetAliasFn != nil {
 		return f.GetAliasFn(ctx, tenant, namespace, function, alias)
 	}
-	return api.AliasRecord{}, errors.New("not implemented")
+	return domain.Alias{}, errors.New("not implemented")
 }
 
-func (f *FakePersistence) ListAliases(ctx context.Context, tenant string, namespace string, function string) ([]api.AliasRecord, error) {
+func (f *FakePersistence) ListAliases(ctx context.Context, tenant string, namespace string, function string) ([]domain.Alias, error) {
 	if f.ListAliasesFn != nil {
 		return f.ListAliasesFn(ctx, tenant, namespace, function)
 	}
@@ -211,35 +211,35 @@ func (f *FakePersistence) ResolveVersion(ctx context.Context, tenant string, nam
 	return 1, nil
 }
 
-func (f *FakePersistence) StartActivation(ctx context.Context, rec api.ActivationRecord, ttl time.Duration) (bool, error) {
+func (f *FakePersistence) StartActivation(ctx context.Context, rec domain.Activation, ttl time.Duration) (bool, error) {
 	if f.StartActivationFn != nil {
 		return f.StartActivationFn(ctx, rec, ttl)
 	}
 	return true, nil
 }
 
-func (f *FakePersistence) CompleteActivation(ctx context.Context, rec api.ActivationRecord, ttl time.Duration) (bool, error) {
+func (f *FakePersistence) CompleteActivation(ctx context.Context, rec domain.Activation, ttl time.Duration) (bool, error) {
 	if f.CompleteActivationFn != nil {
 		return f.CompleteActivationFn(ctx, rec, ttl)
 	}
 	return true, nil
 }
 
-func (f *FakePersistence) GetActivation(ctx context.Context, tenant string, activationID string) (api.ActivationRecord, error) {
+func (f *FakePersistence) GetActivation(ctx context.Context, tenant string, activationID string) (domain.Activation, error) {
 	if f.GetActivationFn != nil {
 		return f.GetActivationFn(ctx, tenant, activationID)
 	}
-	return api.ActivationRecord{}, errors.New("not implemented")
+	return domain.Activation{}, errors.New("not implemented")
 }
 
-func (f *FakePersistence) IsActivationTerminal(ctx context.Context, tenant string, activationID string) (bool, api.ActivationRecord, error) {
+func (f *FakePersistence) IsActivationTerminal(ctx context.Context, tenant string, activationID string) (bool, domain.Activation, error) {
 	if f.IsActivationTerminalFn != nil {
 		return f.IsActivationTerminalFn(ctx, tenant, activationID)
 	}
-	return false, api.ActivationRecord{}, nil
+	return false, domain.Activation{}, nil
 }
 
-func (f *FakePersistence) RecordActivation(ctx context.Context, rec api.ActivationRecord, logs []string, ttl time.Duration) error {
+func (f *FakePersistence) RecordActivation(ctx context.Context, rec domain.Activation, logs []string, ttl time.Duration) error {
 	if f.RecordActivationFn != nil {
 		return f.RecordActivationFn(ctx, rec, logs, ttl)
 	}
@@ -274,14 +274,14 @@ func (f *FakePersistence) GetActivationChildren(ctx context.Context, tenant stri
 	return nil, nil
 }
 
-func (f *FakePersistence) PutSchedule(ctx context.Context, rec api.ScheduleRecord) error {
+func (f *FakePersistence) PutSchedule(ctx context.Context, rec domain.Schedule) error {
 	if f.PutScheduleFn != nil {
 		return f.PutScheduleFn(ctx, rec)
 	}
 	return nil
 }
 
-func (f *FakePersistence) ListAllSchedules(ctx context.Context) ([]api.ScheduleRecord, error) {
+func (f *FakePersistence) ListAllSchedules(ctx context.Context) ([]domain.Schedule, error) {
 	if f.ListAllSchedulesFn != nil {
 		return f.ListAllSchedulesFn(ctx)
 	}
@@ -295,11 +295,11 @@ func (f *FakePersistence) DeleteSchedule(ctx context.Context, tenant string, nam
 	return nil
 }
 
-func (f *FakePersistence) GetSchedule(ctx context.Context, tenant string, namespace string, name string) (api.ScheduleRecord, error) {
+func (f *FakePersistence) GetSchedule(ctx context.Context, tenant string, namespace string, name string) (domain.Schedule, error) {
 	if f.GetScheduleFn != nil {
 		return f.GetScheduleFn(ctx, tenant, namespace, name)
 	}
-	return api.ScheduleRecord{}, persistence.ErrNotFound
+	return domain.Schedule{}, persistence.ErrNotFound
 }
 
 func (f *FakePersistence) BeginScheduleRun(ctx context.Context, tenant string, namespace string, name string, holder string, ttl time.Duration) (bool, error) {
@@ -316,14 +316,14 @@ func (f *FakePersistence) EndScheduleRun(ctx context.Context, tenant string, nam
 	return nil
 }
 
-func (f *FakePersistence) PutWorkerBinding(ctx context.Context, rec api.WorkerBinding) error {
+func (f *FakePersistence) PutWorkerBinding(ctx context.Context, rec domain.WorkerBinding) error {
 	if f.PutWorkerBindingFn != nil {
 		return f.PutWorkerBindingFn(ctx, rec)
 	}
 	return nil
 }
 
-func (f *FakePersistence) ListAllWorkerBindings(ctx context.Context) ([]api.WorkerBinding, error) {
+func (f *FakePersistence) ListAllWorkerBindings(ctx context.Context) ([]domain.WorkerBinding, error) {
 	if f.ListAllWorkerBindingsFn != nil {
 		return f.ListAllWorkerBindingsFn(ctx)
 	}
@@ -337,28 +337,28 @@ func (f *FakePersistence) DeleteWorkerBinding(ctx context.Context, tenant string
 	return nil
 }
 
-func (f *FakePersistence) PutSubscriptionBinding(ctx context.Context, rec api.SubscriptionBinding) error {
+func (f *FakePersistence) PutSubscriptionBinding(ctx context.Context, rec domain.Subscription) error {
 	if f.PutSubscriptionBindingFn != nil {
 		return f.PutSubscriptionBindingFn(ctx, rec)
 	}
 	return nil
 }
 
-func (f *FakePersistence) GetSubscriptionBinding(ctx context.Context, tenant string, namespace string, name string) (api.SubscriptionBinding, error) {
+func (f *FakePersistence) GetSubscriptionBinding(ctx context.Context, tenant string, namespace string, name string) (domain.Subscription, error) {
 	if f.GetSubscriptionBindingFn != nil {
 		return f.GetSubscriptionBindingFn(ctx, tenant, namespace, name)
 	}
-	return api.SubscriptionBinding{}, errors.New("not implemented")
+	return domain.Subscription{}, errors.New("not implemented")
 }
 
-func (f *FakePersistence) ListSubscriptionBindings(ctx context.Context, tenant string, namespace string) ([]api.SubscriptionBinding, error) {
+func (f *FakePersistence) ListSubscriptionBindings(ctx context.Context, tenant string, namespace string) ([]domain.Subscription, error) {
 	if f.ListSubscriptionBindingsFn != nil {
 		return f.ListSubscriptionBindingsFn(ctx, tenant, namespace)
 	}
 	return nil, nil
 }
 
-func (f *FakePersistence) ListAllSubscriptionBindings(ctx context.Context) ([]api.SubscriptionBinding, error) {
+func (f *FakePersistence) ListAllSubscriptionBindings(ctx context.Context) ([]domain.Subscription, error) {
 	if f.ListAllSubscriptionBindingsFn != nil {
 		return f.ListAllSubscriptionBindingsFn(ctx)
 	}
@@ -393,41 +393,41 @@ func (f *FakePersistence) KVDel(ctx context.Context, tenant string, key string) 
 	return nil
 }
 
-func (f *FakePersistence) GetEgressPolicy(ctx context.Context, tenant string) (api.EgressPolicy, error) {
+func (f *FakePersistence) GetEgressPolicy(ctx context.Context, tenant string) (domain.EgressPolicy, error) {
 	if f.GetEgressPolicyFn != nil {
 		return f.GetEgressPolicyFn(ctx, tenant)
 	}
-	return api.EgressPolicy{}, persistence.NotFound("egress policy")
+	return domain.EgressPolicy{}, persistence.NotFound("egress policy")
 }
 
-func (f *FakePersistence) PutEgressPolicy(ctx context.Context, tenant string, policy api.EgressPolicy) error {
+func (f *FakePersistence) PutEgressPolicy(ctx context.Context, tenant string, policy domain.EgressPolicy) error {
 	if f.PutEgressPolicyFn != nil {
 		return f.PutEgressPolicyFn(ctx, tenant, policy)
 	}
 	return nil
 }
 
-func (f *FakePersistence) GetSigningKey(ctx context.Context, tenant string) (api.TenantSigningKey, error) {
+func (f *FakePersistence) GetSigningKey(ctx context.Context, tenant string) (domain.SigningKey, error) {
 	if f.GetSigningKeyFn != nil {
 		return f.GetSigningKeyFn(ctx, tenant)
 	}
-	return api.TenantSigningKey{}, persistence.NotFound("signing key")
+	return domain.SigningKey{}, persistence.NotFound("signing key")
 }
 
 // GetSigningKeyByKID finds, without GetSigningKeyByKIDFn, the active key when
 // it has the id.
-func (f *FakePersistence) GetSigningKeyByKID(ctx context.Context, tenant, kid string) (api.TenantSigningKey, error) {
+func (f *FakePersistence) GetSigningKeyByKID(ctx context.Context, tenant, kid string) (domain.SigningKey, error) {
 	if f.GetSigningKeyByKIDFn != nil {
 		return f.GetSigningKeyByKIDFn(ctx, tenant, kid)
 	}
 	key, err := f.GetSigningKey(ctx, tenant)
 	if err != nil || key.KID != kid {
-		return api.TenantSigningKey{}, persistence.NotFound("signing key")
+		return domain.SigningKey{}, persistence.NotFound("signing key")
 	}
 	return key, nil
 }
 
-func (f *FakePersistence) PutSigningKey(ctx context.Context, tenant string, key api.TenantSigningKey) error {
+func (f *FakePersistence) PutSigningKey(ctx context.Context, tenant string, key domain.SigningKey) error {
 	if f.PutSigningKeyFn != nil {
 		return f.PutSigningKeyFn(ctx, tenant, key)
 	}
@@ -468,7 +468,7 @@ type FakeMessaging struct {
 	ConsumeTopicFn       func(context.Context, string, string, messaging.Handler) error
 	PublishPlatformFn    func(context.Context, string, string, string, any) error
 	ConsumePlatformFn    func(context.Context, string, messaging.Handler) error
-	PublishInvocationFn  func(context.Context, api.InvocationRequest) error
+	PublishInvocationFn  func(context.Context, domain.InvocationRequest) error
 	ConsumeInvocationsFn func(context.Context, messaging.InvocationHandler) error
 	PublishDLQInvokeFn   func(context.Context, string, string, string, any) error
 	PutScheduleFn        func(context.Context, messaging.Schedule) error
@@ -524,7 +524,7 @@ func (f *FakeMessaging) ConsumePlatform(ctx context.Context, topic string, handl
 	return nil
 }
 
-func (f *FakeMessaging) PublishInvocation(ctx context.Context, req api.InvocationRequest) error {
+func (f *FakeMessaging) PublishInvocation(ctx context.Context, req domain.InvocationRequest) error {
 	if f.PublishInvocationFn != nil {
 		return f.PublishInvocationFn(ctx, req)
 	}

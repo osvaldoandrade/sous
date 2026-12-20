@@ -7,7 +7,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"github.com/osvaldoandrade/sous/internal/api"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/httpx"
 	"github.com/osvaldoandrade/sous/internal/plugins/persistence"
@@ -27,7 +27,7 @@ func (s *server) egressRoutes(pr chi.Router) {
 // applies to the functions of the tenant, and whether the tenant configured
 // it.
 type appliedEgressPolicy struct {
-	api.EgressPolicy
+	domain.EgressPolicy
 	// Configured is false for a tenant without a policy of its own. Nothing
 	// then limits its functions beyond their manifests' http.allowHosts and
 	// the block of private addresses, which is what the policy of the
@@ -40,7 +40,7 @@ func (s *server) getEgressPolicy(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if err := api.ValidateTenant(tenant); err != nil {
+	if err := domain.ValidateTenant(tenant); err != nil {
 		httpx.WriteHTTP(w, cserrors.New(cserrors.CSValidationName, err.Error()), requestID(r))
 		return
 	}
@@ -63,7 +63,7 @@ func (s *server) putEgressPolicy(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if err := api.ValidateTenant(tenant); err != nil {
+	if err := domain.ValidateTenant(tenant); err != nil {
 		httpx.WriteHTTP(w, cserrors.New(cserrors.CSValidationName, err.Error()), requestID(r))
 		return
 	}

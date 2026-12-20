@@ -15,7 +15,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/osvaldoandrade/sous/internal/api"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/observability"
 	"github.com/osvaldoandrade/sous/internal/runtime"
@@ -131,7 +131,7 @@ func (c *child) execute(ctx context.Context, run runMessage, bundle []byte) (out
 			fmt.Fprintf(os.Stderr, "worker: the runtime panicked: %v\n", rec)
 			out = runtime.ExecutionOutput{
 				Status:       "error",
-				Error:        &api.InvocationError{Type: runtime.ErrorTypeRuntimePanic, Message: runtime.ErrRuntimePanic.Error()},
+				Error:        &domain.InvocationError{Type: runtime.ErrorTypeRuntimePanic, Message: runtime.ErrRuntimePanic.Error()},
 				ResolvedCode: cserrors.CSRuntimeException,
 			}
 		}

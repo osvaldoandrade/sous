@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/osvaldoandrade/sous/internal/api"
 	"github.com/osvaldoandrade/sous/internal/authz"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/plugins/persistence"
 	"github.com/osvaldoandrade/sous/internal/testutil"
@@ -54,24 +54,24 @@ func TestErrorsReachTheClientWithTheirMeaning(t *testing.T) {
 		},
 		{
 			name: "an alias for a version that does not exist",
-			store: &testutil.FakePersistence{GetVersionFn: func(context.Context, string, string, string, int64) (api.VersionRecord, error) {
-				return api.VersionRecord{}, persistence.NotFound("version")
+			store: &testutil.FakePersistence{GetVersionFn: func(context.Context, string, string, string, int64) (domain.Version, error) {
+				return domain.Version{}, persistence.NotFound("version")
 			}},
 			method: http.MethodPut, path: fn + "/aliases/prod", body: `{"version":9}`,
 			status: http.StatusNotFound, code: cserrors.CSNotFound,
 		},
 		{
 			name: "an activation that does not exist",
-			store: &testutil.FakePersistence{GetActivationFn: func(context.Context, string, string) (api.ActivationRecord, error) {
-				return api.ActivationRecord{}, persistence.NotFound("activation")
+			store: &testutil.FakePersistence{GetActivationFn: func(context.Context, string, string) (domain.Activation, error) {
+				return domain.Activation{}, persistence.NotFound("activation")
 			}},
 			method: http.MethodGet, path: "/v1/tenants/t_abc123/activations/a1",
 			status: http.StatusNotFound, code: cserrors.CSNotFound,
 		},
 		{
 			name: "a storage failure without a code",
-			store: &testutil.FakePersistence{GetActivationFn: func(context.Context, string, string) (api.ActivationRecord, error) {
-				return api.ActivationRecord{}, fault
+			store: &testutil.FakePersistence{GetActivationFn: func(context.Context, string, string) (domain.Activation, error) {
+				return domain.Activation{}, fault
 			}},
 			method: http.MethodGet, path: "/v1/tenants/t_abc123/activations/a1",
 			status: http.StatusInternalServerError, code: cserrors.CSInternal,

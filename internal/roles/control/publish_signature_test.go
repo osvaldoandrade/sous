@@ -18,7 +18,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/osvaldoandrade/sous/internal/api"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/plugins/persistence"
 	"github.com/osvaldoandrade/sous/internal/signing"
@@ -26,10 +26,10 @@ import (
 )
 
 type signatureFixture struct {
-	draft      api.DraftRecord
+	draft      domain.Draft
 	bundleSHA  string
 	keyPair    signing.KeyPair
-	keyRec     api.TenantSigningKey
+	keyRec     domain.SigningKey
 	signature  []byte
 	signatureB string
 }
@@ -37,8 +37,8 @@ type signatureFixture struct {
 // manifestConfig is the configuration of a version published from the
 // manifest of manifestWithImports without a configuration in the request:
 // the control plane takes the manifest's limits and capabilities.
-func manifestConfig() api.VersionConfig {
-	return api.VersionConfig{
+func manifestConfig() domain.VersionConfig {
+	return domain.VersionConfig{
 		TimeoutMS:      1000,
 		MemoryMB:       64,
 		MaxConcurrency: 1,
@@ -52,7 +52,7 @@ func manifestConfig() api.VersionConfig {
 
 // signedPayload returns the payload a publish with the configuration cfg
 // signs with the key kid.
-func signedPayload(t *testing.T, kid, sha, tenant, namespace, function string, cfg api.VersionConfig) []byte {
+func signedPayload(t *testing.T, kid, sha, tenant, namespace, function string, cfg domain.VersionConfig) []byte {
 	t.Helper()
 	payload, err := signing.VersionPayload(kid, sha, tenant, namespace, function, cfg)
 	if err != nil {
@@ -69,7 +69,7 @@ func newSignatureFixture(t *testing.T, tenant, namespace, function string) signa
 	}
 	draft, sha := freezeDraftBundle(t, files)
 	pair := signing.Generate()
-	rec := api.TenantSigningKey{
+	rec := domain.SigningKey{
 		KID:         "kid_test1234",
 		Algorithm:   signing.Algorithm,
 		PublicKey:   pair.Public,
@@ -86,10 +86,10 @@ func newSignatureFixture(t *testing.T, tenant, namespace, function string) signa
 	}
 }
 
-func (f signatureFixture) newStore(draft api.DraftRecord) *testutil.FakePersistence {
+func (f signatureFixture) newStore(draft domain.Draft) *testutil.FakePersistence {
 	return &testutil.FakePersistence{
-		GetSigningKeyFn: func(context.Context, string) (api.TenantSigningKey, error) { return f.keyRec, nil },
-		GetDraftFn: func(context.Context, string, string, string, string) (api.DraftRecord, error) {
+		GetSigningKeyFn: func(context.Context, string) (domain.SigningKey, error) { return f.keyRec, nil },
+		GetDraftFn: func(context.Context, string, string, string, string) (domain.Draft, error) {
 			return draft, nil
 		},
 		PublishVersionFn: func(_ context.Context, _ persistence.Publication) error {
@@ -123,7 +123,7 @@ func TestPublishVersionSignatureMissingToleratedWhenNotRequired(t *testing.T) {
 	tenant, namespace, function := "t_abc123", "ns1", "fn1"
 	fx := newSignatureFixture(t, tenant, namespace, function)
 	store := fx.newStore(fx.draft)
-	var captured *api.BundleSignature
+	var captured *domain.BundleSignature
 	store.PublishVersionFn = func(_ context.Context, pub persistence.Publication) error {
 		captured = pub.Version.Signature
 		return nil
@@ -198,7 +198,7 @@ func TestPublishVersionSignatureKeyNotFound(t *testing.T) {
 	pair := signing.Generate()
 	sig := signing.Sign(signedPayload(t, "kid_none", sha, tenant, namespace, function, manifestConfig()), pair.Private)
 	store := &testutil.FakePersistence{
-		GetDraftFn: func(context.Context, string, string, string, string) (api.DraftRecord, error) {
+		GetDraftFn: func(context.Context, string, string, string, string) (domain.Draft, error) {
 			return draft, nil
 		},
 	}
@@ -222,7 +222,7 @@ func TestPublishVersionValidSignaturePersisted(t *testing.T) {
 	tenant, namespace, function := "t_abc123", "ns1", "fn1"
 	fx := newSignatureFixture(t, tenant, namespace, function)
 	store := fx.newStore(fx.draft)
-	var captured *api.BundleSignature
+	var captured *domain.BundleSignature
 	store.PublishVersionFn = func(_ context.Context, pub persistence.Publication) error {
 		captured = pub.Version.Signature
 		return nil

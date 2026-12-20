@@ -57,8 +57,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/osvaldoandrade/sous/internal/api"
 	"github.com/osvaldoandrade/sous/internal/bundle"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	rt "github.com/osvaldoandrade/sous/internal/runtime"
 )
@@ -130,34 +130,34 @@ func NewRunner(kv rt.KVProvider, codeq rt.CodeQProvider, maxResultBytes, maxErro
 
 // Name implements the runtime.Handler interface so the package can
 // register a stable runtime identifier with runtime.DefaultRegistry.
-func (r *Runner) Name() string { return api.RuntimeCSPython }
+func (r *Runner) Name() string { return domain.RuntimeCSPython }
 
 // Execute runs the function.py shipped in bundleBytes. The signature
 // mirrors the cs-js Runner.Execute contract so cs-invoker-pool and the
 // local CLI can dispatch by manifest.runtime without conditional code
 // in the call site. ExecutionOutput is the shared shape defined by
 // internal/runtime.
-func (r *Runner) Execute(ctx context.Context, bundleBytes []byte, request api.InvocationRequest) rt.ExecutionOutput {
+func (r *Runner) Execute(ctx context.Context, bundleBytes []byte, request domain.InvocationRequest) rt.ExecutionOutput {
 	start := time.Now()
 	out := rt.ExecutionOutput{Status: "error"}
 
 	files, err := bundle.ExtractTar(bundleBytes)
 	if err != nil {
-		out.Error = &api.InvocationError{Type: "BundleError", Message: err.Error()}
+		out.Error = &domain.InvocationError{Type: "BundleError", Message: err.Error()}
 		out.ResolvedCode = cserrors.CSValidationManifest
 		out.DurationMS = time.Since(start).Milliseconds()
 		return out
 	}
-	manifest, err := api.ParseManifest(files["manifest.json"])
+	manifest, err := domain.ParseManifest(files["manifest.json"])
 	if err != nil {
-		out.Error = &api.InvocationError{Type: "ManifestError", Message: err.Error()}
+		out.Error = &domain.InvocationError{Type: "ManifestError", Message: err.Error()}
 		out.ResolvedCode = cserrors.CSValidationManifest
 		out.DurationMS = time.Since(start).Milliseconds()
 		return out
 	}
 	code := files[entryFile]
 	if len(code) == 0 {
-		out.Error = &api.InvocationError{Type: "BundleError", Message: "bundle missing " + entryFile}
+		out.Error = &domain.InvocationError{Type: "BundleError", Message: "bundle missing " + entryFile}
 		out.ResolvedCode = cserrors.CSValidationManifest
 		out.DurationMS = time.Since(start).Milliseconds()
 		return out
@@ -168,7 +168,7 @@ func (r *Runner) Execute(ctx context.Context, bundleBytes []byte, request api.In
 		python3 = "python3"
 	}
 	if _, err := exec.LookPath(python3); err != nil {
-		out.Error = &api.InvocationError{Type: "RuntimeUnavailable", Message: "python3 not on PATH: " + err.Error()}
+		out.Error = &domain.InvocationError{Type: "RuntimeUnavailable", Message: "python3 not on PATH: " + err.Error()}
 		out.ResolvedCode = cserrors.CSRuntimeException
 		out.DurationMS = time.Since(start).Milliseconds()
 		return out
@@ -193,7 +193,7 @@ func (r *Runner) Execute(ctx context.Context, bundleBytes []byte, request api.In
 	// returned a result by that point.
 	dir, err := os.MkdirTemp("", "cs-py-")
 	if err != nil {
-		out.Error = &api.InvocationError{Type: "TempDirError", Message: err.Error()}
+		out.Error = &domain.InvocationError{Type: "TempDirError", Message: err.Error()}
 		out.ResolvedCode = cserrors.CSRuntimeException
 		out.DurationMS = time.Since(start).Milliseconds()
 		return out
@@ -201,13 +201,13 @@ func (r *Runner) Execute(ctx context.Context, bundleBytes []byte, request api.In
 	defer os.RemoveAll(dir)
 
 	if err := writeBundleFiles(dir, files); err != nil {
-		out.Error = &api.InvocationError{Type: "TempDirError", Message: err.Error()}
+		out.Error = &domain.InvocationError{Type: "TempDirError", Message: err.Error()}
 		out.ResolvedCode = cserrors.CSRuntimeException
 		out.DurationMS = time.Since(start).Milliseconds()
 		return out
 	}
 	if err := os.WriteFile(filepath.Join(dir, auditFile), auditHookSource, 0o600); err != nil {
-		out.Error = &api.InvocationError{Type: "TempDirError", Message: err.Error()}
+		out.Error = &domain.InvocationError{Type: "TempDirError", Message: err.Error()}
 		out.ResolvedCode = cserrors.CSRuntimeException
 		out.DurationMS = time.Since(start).Milliseconds()
 		return out
@@ -215,7 +215,7 @@ func (r *Runner) Execute(ctx context.Context, bundleBytes []byte, request api.In
 
 	reqJSON, err := marshalRequest(request)
 	if err != nil {
-		out.Error = &api.InvocationError{Type: "MarshalError", Message: err.Error()}
+		out.Error = &domain.InvocationError{Type: "MarshalError", Message: err.Error()}
 		out.ResolvedCode = cserrors.CSRuntimeException
 		out.DurationMS = time.Since(start).Milliseconds()
 		return out
@@ -271,7 +271,7 @@ func (r *Runner) Execute(ctx context.Context, bundleBytes []byte, request api.In
 	// the context is done so we don't leak a Python interpreter.
 	if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
 		out.Status = "timeout"
-		out.Error = &api.InvocationError{Type: rt.ErrorTypeTimeout, Message: "python3 runtime timeout"}
+		out.Error = &domain.InvocationError{Type: rt.ErrorTypeTimeout, Message: "python3 runtime timeout"}
 		out.ResolvedCode = cserrors.CSRuntimeTimeout
 		return out
 	}
@@ -312,7 +312,7 @@ func (r *Runner) Execute(ctx context.Context, bundleBytes []byte, request api.In
 			tail = fmt.Sprintf("the function used more than %d seconds of processor time", cpuSeconds)
 		}
 		out.Status = "error"
-		out.Error = &api.InvocationError{Type: errType, Message: tail}
+		out.Error = &domain.InvocationError{Type: errType, Message: tail}
 		out.ResolvedCode = mapped
 		return out
 	}
@@ -320,13 +320,13 @@ func (r *Runner) Execute(ctx context.Context, bundleBytes []byte, request api.In
 	res, parseErr := parseResponse(stdout.Bytes())
 	if parseErr != nil {
 		out.Status = "error"
-		out.Error = &api.InvocationError{Type: "ResponseDecodeError", Message: parseErr.Error()}
+		out.Error = &domain.InvocationError{Type: "ResponseDecodeError", Message: parseErr.Error()}
 		out.ResolvedCode = cserrors.CSRuntimeException
 		return out
 	}
-	if err := api.ValidateResultShape(res); err != nil {
+	if err := domain.ValidateResultShape(res); err != nil {
 		out.Status = "error"
-		out.Error = &api.InvocationError{Type: "ValidationError", Message: err.Error()}
+		out.Error = &domain.InvocationError{Type: "ValidationError", Message: err.Error()}
 		out.ResolvedCode = cserrors.CSRuntimeException
 		return out
 	}
@@ -417,7 +417,7 @@ func writeBundleFiles(dir string, files map[string][]byte) error {
 // on stdin. The shape mirrors the cs-wasm wire format: a top-level
 // {"event": ..., "ctx": {...}} so user code can write
 // `import json,sys; req = json.load(sys.stdin); event = req["event"]`.
-func marshalRequest(request api.InvocationRequest) ([]byte, error) {
+func marshalRequest(request domain.InvocationRequest) ([]byte, error) {
 	doc := map[string]any{
 		"event": request.Event,
 		"ctx": map[string]any{
@@ -445,10 +445,10 @@ func marshalRequest(request api.InvocationRequest) ([]byte, error) {
 // the user returns undefined). A full envelope is preferred; if the
 // stdout is a bare scalar we wrap it as a 200 with the bytes JSON-
 // encoded into body.
-func parseResponse(raw []byte) (*api.FunctionResponse, error) {
+func parseResponse(raw []byte) (*domain.FunctionResponse, error) {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 {
-		return &api.FunctionResponse{StatusCode: 200, Headers: map[string]string{}, Body: ""}, nil
+		return &domain.FunctionResponse{StatusCode: 200, Headers: map[string]string{}, Body: ""}, nil
 	}
 	// Some agent-generated Python ends its handler with print(json.dumps(...)).
 	// Take only the LAST non-empty line so a function that does both a
@@ -456,7 +456,7 @@ func parseResponse(raw []byte) (*api.FunctionResponse, error) {
 	lines := splitNonEmptyLines(trimmed)
 	last := lines[len(lines)-1]
 
-	var res api.FunctionResponse
+	var res domain.FunctionResponse
 	if err := json.Unmarshal(last, &res); err == nil && res.StatusCode != 0 {
 		if res.Headers == nil {
 			res.Headers = map[string]string{}
@@ -469,7 +469,7 @@ func parseResponse(raw []byte) (*api.FunctionResponse, error) {
 	var anyVal any
 	if err := json.Unmarshal(last, &anyVal); err == nil {
 		body, _ := json.Marshal(anyVal)
-		return &api.FunctionResponse{
+		return &domain.FunctionResponse{
 			StatusCode: 200,
 			Headers:    map[string]string{},
 			Body:       string(body),

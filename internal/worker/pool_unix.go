@@ -17,7 +17,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/osvaldoandrade/sous/internal/api"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/observability"
 	"github.com/osvaldoandrade/sous/internal/runtime"
@@ -117,7 +117,7 @@ type Job struct {
 	// the same. Jobs that leave it empty never share a process.
 	Function string
 	Bundle   []byte
-	Request  api.InvocationRequest
+	Request  domain.InvocationRequest
 	// Env holds the secrets of the version.
 	Env map[string]string
 	// Egress is the tenant's policy for outbound requests; nil for none.
@@ -853,18 +853,18 @@ func stopped(reason string, job Job, cpuSeconds int) runtime.ExecutionOutput {
 	case StoppedTimeout:
 		out.Status = "timeout"
 		out.ResolvedCode = cserrors.CSRuntimeTimeout
-		out.Error = &api.InvocationError{Type: runtime.ErrorTypeTimeout, Message: "runtime timeout: the function did not answer by its deadline"}
+		out.Error = &domain.InvocationError{Type: runtime.ErrorTypeTimeout, Message: "runtime timeout: the function did not answer by its deadline"}
 	case StoppedCanceled:
-		out.Error = &api.InvocationError{Type: runtime.ErrorTypeCanceled, Message: runtime.ErrCanceled.Error()}
+		out.Error = &domain.InvocationError{Type: runtime.ErrorTypeCanceled, Message: runtime.ErrCanceled.Error()}
 	case StoppedMemory:
 		out.ResolvedCode = cserrors.CSRuntimeMemory
-		out.Error = &api.InvocationError{Type: runtime.ErrorTypeMemoryLimit, Message: runtime.MemoryLimitMessage(job.MemoryMB)}
+		out.Error = &domain.InvocationError{Type: runtime.ErrorTypeMemoryLimit, Message: runtime.MemoryLimitMessage(job.MemoryMB)}
 	case StoppedCPU:
-		out.Error = &api.InvocationError{Type: runtime.ErrorTypeCPULimit, Message: fmt.Sprintf("the function used more than %d seconds of processor time", cpuSeconds)}
+		out.Error = &domain.InvocationError{Type: runtime.ErrorTypeCPULimit, Message: fmt.Sprintf("the function used more than %d seconds of processor time", cpuSeconds)}
 	case StoppedStack:
-		out.Error = &api.InvocationError{Type: runtime.ErrorTypeStackOverflow, Message: "the function nested calls until the stack of its process was full"}
+		out.Error = &domain.InvocationError{Type: runtime.ErrorTypeStackOverflow, Message: "the function nested calls until the stack of its process was full"}
 	default:
-		out.Error = &api.InvocationError{Type: runtime.ErrorTypeCrashed, Message: "the process that ran the function ended unexpectedly"}
+		out.Error = &domain.InvocationError{Type: runtime.ErrorTypeCrashed, Message: "the process that ran the function ended unexpectedly"}
 	}
 	return out
 }

@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/osvaldoandrade/sous/internal/api"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/plugins/persistence/cefasdb"
 	"github.com/osvaldoandrade/sous/internal/signing"
@@ -83,7 +83,7 @@ func TestGetActiveSigningKeyReturnsPublicAfterRotate(t *testing.T) {
 	if w2.Code != http.StatusOK {
 		t.Fatalf("fetch status=%d body=%s", w2.Code, w2.Body.String())
 	}
-	var fetched api.TenantSigningKey
+	var fetched domain.SigningKey
 	if err := json.Unmarshal(w2.Body.Bytes(), &fetched); err != nil {
 		t.Fatalf("decode fetch: %v body=%s", err, w2.Body.String())
 	}

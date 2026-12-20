@@ -6,9 +6,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/osvaldoandrade/sous/internal/api"
 	"github.com/osvaldoandrade/sous/internal/bundle"
 	"github.com/osvaldoandrade/sous/internal/config"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/runtime"
 	"github.com/osvaldoandrade/sous/internal/testutil"
@@ -35,11 +35,11 @@ func isolationManifest(kvPrefixes, kvOps, topics string) string {
  "capabilities":{"kv":{"prefixes":[` + kvPrefixes + `],"ops":[` + kvOps + `]},"codeq":{"publishTopics":[` + topics + `]},"http":{"allowHosts":[],"timeoutMs":1000}}}`
 }
 
-func isolationRequest(tenant string) api.InvocationRequest {
-	return api.InvocationRequest{
+func isolationRequest(tenant string) domain.InvocationRequest {
+	return domain.InvocationRequest{
 		ActivationID: "act-isolation", RequestID: "req-isolation", Tenant: tenant, Namespace: "default",
-		Ref:        api.FunctionRef{Function: "attacker", Version: 1},
-		Trigger:    api.Trigger{Type: "api"},
+		Ref:        domain.Ref{Function: "attacker", Version: 1},
+		Trigger:    domain.Trigger{Type: "api"},
 		DeadlineMS: time.Now().Add(3 * time.Second).UnixMilli(),
 	}
 }
@@ -173,7 +173,7 @@ func TestRuntimePublisherUsesInvokingTenant(t *testing.T) {
 // The adapter packages register runners with an in-memory KV shared by every
 // tenant and default limits. The invoker must replace them at startup.
 func TestRegisterRuntimeAdaptersReplacesInitDefaults(t *testing.T) {
-	names := []string{api.RuntimeCSWASM, api.RuntimeCSPython}
+	names := []string{domain.RuntimeCSWASM, domain.RuntimeCSPython}
 	before := map[string]runtime.Handler{}
 	for _, name := range names {
 		h, ok := runtime.DefaultRegistry.Lookup(name)
@@ -222,13 +222,13 @@ func TestSafeExecuteTurnsRuntimePanicIntoFailedActivation(t *testing.T) {
 // The retry policy travels in the trigger; an out-of-range value must fall
 // back to the operator default instead of sizing buffers and loops.
 func TestTriggerRetryPolicyIgnoresOutOfRangeValues(t *testing.T) {
-	fallback := api.RetryPolicy{MaxAttempts: 2}
+	fallback := domain.RetryPolicy{MaxAttempts: 2}
 	for _, raw := range []any{
 		map[string]any{"max_attempts": 1e12},
 		map[string]any{"max_attempts": -5},
-		api.RetryPolicy{MaxAttempts: 1 << 40},
+		domain.RetryPolicy{MaxAttempts: 1 << 40},
 	} {
-		req := api.InvocationRequest{Trigger: api.Trigger{Type: "schedule", Source: map[string]any{"retry_policy": raw}}}
+		req := domain.InvocationRequest{Trigger: domain.Trigger{Type: "schedule", Source: map[string]any{"retry_policy": raw}}}
 		if got := triggerRetryPolicy(req, fallback); got.MaxAttempts != 2 {
 			t.Fatalf("retry_policy %v produced max_attempts=%d, want the operator default 2", raw, got.MaxAttempts)
 		}

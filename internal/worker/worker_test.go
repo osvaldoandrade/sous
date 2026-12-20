@@ -21,8 +21,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/osvaldoandrade/sous/internal/api"
 	"github.com/osvaldoandrade/sous/internal/bundle"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/observability"
 	"github.com/osvaldoandrade/sous/internal/runtime"
@@ -72,7 +72,7 @@ func TestMain(m *testing.M) {
 				_ = writeFrame(out, frameLog, bytes.Repeat([]byte("x"), 1000))
 			}
 		}
-		_ = writeJSON(out, frameDone, doneMessage{Output: runtime.ExecutionOutput{Status: "success", Result: &api.FunctionResponse{StatusCode: 200}}})
+		_ = writeJSON(out, frameDone, doneMessage{Output: runtime.ExecutionOutput{Status: "success", Result: &domain.FunctionResponse{StatusCode: 200}}})
 		time.Sleep(time.Minute)
 		os.Exit(0)
 	case "deaf":
@@ -214,22 +214,22 @@ func (h *harness) reasons() []string {
 	return append([]string(nil), h.stopped...)
 }
 
-func manifestFor(rt string, memoryMB int) api.FunctionManifest {
-	entry := map[string]string{api.RuntimeCSJS: "function.js", api.RuntimeCSWASM: "module.wasm", api.RuntimeCSPython: "function.py"}[rt]
-	return api.FunctionManifest{
+func manifestFor(rt string, memoryMB int) domain.Manifest {
+	entry := map[string]string{domain.RuntimeCSJS: "function.js", domain.RuntimeCSWASM: "module.wasm", domain.RuntimeCSPython: "function.py"}[rt]
+	return domain.Manifest{
 		Schema: "cs.function.script.v1", Runtime: rt, Entry: entry, Handler: "default",
-		Limits: api.ManifestLimits{TimeoutMS: 30000, MemoryMB: memoryMB, MaxConcurrency: 1},
-		Capabilities: api.ManifestCapabilities{
-			KV:    api.ManifestKVCaps{Prefixes: []string{"app:"}, Ops: []string{"get", "set", "del"}},
-			CodeQ: api.ManifestCodeQCaps{PublishTopics: []string{"jobs.*"}},
-			HTTP:  api.ManifestHTTPCaps{AllowHosts: []string{"example.com"}, TimeoutMS: 1000},
+		Limits: domain.ManifestLimits{TimeoutMS: 30000, MemoryMB: memoryMB, MaxConcurrency: 1},
+		Capabilities: domain.ManifestCapabilities{
+			KV:    domain.ManifestKVCaps{Prefixes: []string{"app:"}, Ops: []string{"get", "set", "del"}},
+			CodeQ: domain.ManifestCodeQCaps{PublishTopics: []string{"jobs.*"}},
+			HTTP:  domain.ManifestHTTPCaps{AllowHosts: []string{"example.com"}, TimeoutMS: 1000},
 		},
 	}
 }
 
 func jsBundle(t *testing.T, memoryMB int, source string) []byte {
 	t.Helper()
-	manifest, _ := json.Marshal(manifestFor(api.RuntimeCSJS, memoryMB))
+	manifest, _ := json.Marshal(manifestFor(domain.RuntimeCSJS, memoryMB))
 	raw, _, _, err := bundle.BuildCanonical(map[string][]byte{"function.js": []byte(source), "manifest.json": manifest})
 	if err != nil {
 		t.Fatal(err)
@@ -239,7 +239,7 @@ func jsBundle(t *testing.T, memoryMB int, source string) []byte {
 
 func pyBundle(t *testing.T, memoryMB int, source string) []byte {
 	t.Helper()
-	manifest, _ := json.Marshal(manifestFor(api.RuntimeCSPython, memoryMB))
+	manifest, _ := json.Marshal(manifestFor(domain.RuntimeCSPython, memoryMB))
 	raw, _, _, err := bundle.BuildCanonical(map[string][]byte{"function.py": []byte(source), "manifest.json": manifest})
 	if err != nil {
 		t.Fatal(err)
@@ -249,7 +249,7 @@ func pyBundle(t *testing.T, memoryMB int, source string) []byte {
 
 func wasmBundle(t *testing.T, memoryMB int, module []byte) []byte {
 	t.Helper()
-	manifest, _ := json.Marshal(manifestFor(api.RuntimeCSWASM, memoryMB))
+	manifest, _ := json.Marshal(manifestFor(domain.RuntimeCSWASM, memoryMB))
 	var buf bytes.Buffer
 	tw := tar.NewWriter(&buf)
 	for _, f := range []struct {
@@ -273,11 +273,11 @@ func jobFor(tenant string, raw []byte, memoryMB int, timeout time.Duration) Job 
 	deadline := time.Now().Add(timeout)
 	return Job{
 		Bundle: raw,
-		Request: api.InvocationRequest{
+		Request: domain.InvocationRequest{
 			ActivationID: "act-" + tenant, RequestID: "req-" + tenant, Tenant: tenant, Namespace: "default",
-			Ref:        api.FunctionRef{Function: "fn", Version: 1},
-			Trigger:    api.Trigger{Type: "http", Source: map[string]any{"path": "/x"}},
-			Principal:  api.Principal{Sub: "user:1", Roles: []string{"role:app"}},
+			Ref:        domain.Ref{Function: "fn", Version: 1},
+			Trigger:    domain.Trigger{Type: "http", Source: map[string]any{"path": "/x"}},
+			Principal:  domain.Principal{Sub: "user:1", Roles: []string{"role:app"}},
 			Event:      map[string]any{"n": 3},
 			DeadlineMS: deadline.UnixMilli(),
 		},
@@ -319,7 +319,7 @@ func TestAFunctionRunsInAProcessOfItsOwn(t *testing.T) {
 	if want := `{"count":"4","secret":"s3cr3t","activation":"act-acme","trigger":"http","path":"/x"}`; out.Result.Body != want {
 		t.Fatalf("body = %s", out.Result.Body)
 	}
-	if out.Runtime != api.RuntimeCSJS || len(out.Logs) != 2 || out.Logs[0] != `[info] "started"` || out.Logs[1] != `[warn] "done"` {
+	if out.Runtime != domain.RuntimeCSJS || len(out.Logs) != 2 || out.Logs[0] != `[info] "started"` || out.Logs[1] != `[warn] "done"` {
 		t.Fatalf("runtime %q, logs %q", out.Runtime, out.Logs)
 	}
 	// The platform served the function as the tenant of the invocation.
@@ -426,7 +426,7 @@ while True:
 			go func() {
 				out, err := h.pool.Execute(context.Background(), jobFor("neighbor", jsBundle(t, 64, steady), 64, 20*time.Second))
 				if err != nil {
-					out = runtime.ExecutionOutput{Status: "not run", Error: &api.InvocationError{Message: err.Error()}}
+					out = runtime.ExecutionOutput{Status: "not run", Error: &domain.InvocationError{Message: err.Error()}}
 				}
 				neighbor <- out
 			}()
@@ -812,7 +812,7 @@ func TestTheGatewayHostsCrossTheProcess(t *testing.T) {
 	}))
 	defer gateway.Close()
 	source := `export default function(event) { cs.http.fetch(event.url); return { statusCode: 200 } }`
-	manifest := manifestFor(api.RuntimeCSJS, 64)
+	manifest := manifestFor(domain.RuntimeCSJS, 64)
 	manifest.Capabilities.HTTP.AllowHosts = []string{"127.0.0.1"}
 	manifestRaw, _ := json.Marshal(manifest)
 	raw, _, _, err := bundle.BuildCanonical(map[string][]byte{"function.js": []byte(source), "manifest.json": manifestRaw})

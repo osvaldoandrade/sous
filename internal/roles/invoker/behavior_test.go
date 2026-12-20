@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/osvaldoandrade/sous/internal/api"
 	"github.com/osvaldoandrade/sous/internal/config"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/invoke"
 	"github.com/osvaldoandrade/sous/internal/observability"
@@ -21,7 +21,7 @@ import (
 // What the code of a user does is an outcome, never an error of the invoker.
 func TestWhatUserCodeDoesIsAnOutcome(t *testing.T) {
 	b := newBench(t, nil)
-	run := func(name, script string, timeoutMS int, event map[string]any) api.InvocationResult {
+	run := func(name, script string, timeoutMS int, event map[string]any) domain.InvocationResult {
 		t.Helper()
 		b.publish(name, script, 1, timeoutMS)
 		req := waiting(name, time.Duration(timeoutMS)*time.Millisecond)
@@ -82,12 +82,12 @@ func TestFailuresOfStorageAreErrorsNotOutcomes(t *testing.T) {
 	healthy := func() *testutil.FakePersistence {
 		return &testutil.FakePersistence{
 			ResolveVersionFn: func(context.Context, string, string, string, string, int64) (int64, error) { return 1, nil },
-			GetVersionFn: func(context.Context, string, string, string, int64) (api.VersionRecord, error) {
-				return api.VersionRecord{SHA256: sha, Config: api.VersionConfig{TimeoutMS: 300, MaxConcurrency: 1}}, nil
+			GetVersionFn: func(context.Context, string, string, string, int64) (domain.Version, error) {
+				return domain.Version{SHA256: sha, Config: domain.VersionConfig{TimeoutMS: 300, MaxConcurrency: 1}}, nil
 			},
 			GetBundleFn:          func(context.Context, string, string, string, string) ([]byte, error) { return raw, nil },
-			StartActivationFn:    func(context.Context, api.ActivationRecord, time.Duration) (bool, error) { return true, nil },
-			CompleteActivationFn: func(context.Context, api.ActivationRecord, time.Duration) (bool, error) { return true, nil },
+			StartActivationFn:    func(context.Context, domain.Activation, time.Duration) (bool, error) { return true, nil },
+			CompleteActivationFn: func(context.Context, domain.Activation, time.Duration) (bool, error) { return true, nil },
 		}
 	}
 	for name, tc := range map[string]struct {
@@ -96,30 +96,30 @@ func TestFailuresOfStorageAreErrorsNotOutcomes(t *testing.T) {
 		want    cserrors.Code
 	}{
 		"the record of the activation cannot be read": {func(s *testutil.FakePersistence) {
-			s.IsActivationTerminalFn = func(context.Context, string, string) (bool, api.ActivationRecord, error) {
-				return false, api.ActivationRecord{}, down
+			s.IsActivationTerminalFn = func(context.Context, string, string) (bool, domain.Activation, error) {
+				return false, domain.Activation{}, down
 			}
 		}, false, cserrors.CSStorageUnavailable},
 		"the alias cannot be read": {func(s *testutil.FakePersistence) {
 			s.ResolveVersionFn = func(context.Context, string, string, string, string, int64) (int64, error) { return 0, down }
 		}, false, cserrors.CSStorageUnavailable},
 		"the version cannot be read": {func(s *testutil.FakePersistence) {
-			s.GetVersionFn = func(context.Context, string, string, string, int64) (api.VersionRecord, error) {
-				return api.VersionRecord{}, down
+			s.GetVersionFn = func(context.Context, string, string, string, int64) (domain.Version, error) {
+				return domain.Version{}, down
 			}
 		}, false, cserrors.CSStorageUnavailable},
 		"the bundle cannot be read": {func(s *testutil.FakePersistence) {
 			s.GetBundleFn = func(context.Context, string, string, string, string) ([]byte, error) { return nil, down }
 		}, false, cserrors.CSStorageUnavailable},
 		"queued work cannot be recorded at its start": {func(s *testutil.FakePersistence) {
-			s.StartActivationFn = func(context.Context, api.ActivationRecord, time.Duration) (bool, error) { return false, down }
+			s.StartActivationFn = func(context.Context, domain.Activation, time.Duration) (bool, error) { return false, down }
 		}, true, cserrors.CSStorageUnavailable},
 		"the final state of queued work cannot be written": {func(s *testutil.FakePersistence) {
-			s.CompleteActivationFn = func(context.Context, api.ActivationRecord, time.Duration) (bool, error) { return false, down }
+			s.CompleteActivationFn = func(context.Context, domain.Activation, time.Duration) (bool, error) { return false, down }
 		}, true, cserrors.CSStorageUnavailable},
 		// Somebody else finished the same activation meanwhile.
 		"the final state of queued work was written by another": {func(s *testutil.FakePersistence) {
-			s.CompleteActivationFn = func(context.Context, api.ActivationRecord, time.Duration) (bool, error) { return false, nil }
+			s.CompleteActivationFn = func(context.Context, domain.Activation, time.Duration) (bool, error) { return false, nil }
 		}, true, cserrors.CSStorageCASFailed},
 		"the log of queued work cannot be written": {func(s *testutil.FakePersistence) {
 			s.SaveActivationLogsFn = func(context.Context, string, string, []string, time.Duration) error { return down }
@@ -202,7 +202,7 @@ func TestRuntimeAdaptersKeepTheTenant(t *testing.T) {
 	}
 
 	e := &Executor{versionSems: map[string]chan struct{}{}}
-	req := api.InvocationRequest{Tenant: "t", Namespace: "n", Ref: api.FunctionRef{Function: "f", Version: 1}}
+	req := domain.InvocationRequest{Tenant: "t", Namespace: "n", Ref: domain.Ref{Function: "f", Version: 1}}
 	if e.versionSemaphore(req, 2) != e.versionSemaphore(req, 5) {
 		t.Fatal("one version got two lines")
 	}

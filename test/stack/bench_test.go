@@ -16,8 +16,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/osvaldoandrade/sous/internal/api"
 	"github.com/osvaldoandrade/sous/internal/config"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	"github.com/osvaldoandrade/sous/internal/plugins/persistence/cefasdb"
 )
 
@@ -192,7 +192,7 @@ func TestBenchSyncInvocation(t *testing.T) {
 	defer store.Close()
 	var writes latencies
 	for i := range 230 {
-		rec := api.ActivationRecord{ActivationID: fmt.Sprintf("bench-%d-%d", time.Now().UnixNano(), i), Tenant: stackEnv(t, "SOUS_STACK_TENANT"), Status: "success"}
+		rec := domain.Activation{ActivationID: fmt.Sprintf("bench-%d-%d", time.Now().UnixNano(), i), Tenant: stackEnv(t, "SOUS_STACK_TENANT"), Status: "success"}
 		started := time.Now()
 		if err := store.RecordActivation(t.Context(), rec, []string{"a line"}, time.Minute); err != nil {
 			t.Fatal(err)
