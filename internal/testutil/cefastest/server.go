@@ -31,6 +31,7 @@ import (
 type Fault int
 
 const (
+	// None lets the call through.
 	None Fault = iota
 	// Refuse answers Unavailable without doing anything.
 	Refuse
@@ -66,9 +67,11 @@ type Server struct {
 const token = "token-of-the-installation"
 
 // Start runs the stand-in, and a token endpoint for it, until the test ends.
+//
+//nolint:contextcheck // the listener lives as long as the test, whatever context its caller has
 func Start(t testing.TB) *Server {
 	t.Helper()
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
@@ -166,12 +169,12 @@ func (s *Server) unary(ctx context.Context, req any, info *grpc.UnaryServerInfo,
 		return nil, errInjected
 	case Misroute:
 		return nil, status.Error(codes.FailedPrecondition, "cefas: not leader; retry at http://other")
-	}
-	resp, err := handler(ctx, req)
-	if fault == LoseAnswer {
+	case LoseAnswer:
+		_, _ = handler(ctx, req)
 		return nil, errInjected
+	default:
+		return handler(ctx, req)
 	}
-	return resp, err
 }
 
 func (s *Server) stream(srv any, stream grpc.ServerStream, info *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
@@ -185,6 +188,7 @@ func (s *Server) stream(srv any, stream grpc.ServerStream, info *grpc.StreamServ
 	return handler(srv, stream)
 }
 
+// CreateTable creates a table, which must not exist.
 func (s *Server) CreateTable(_ context.Context, req *cefaspb.CreateTableRequest) (*cefaspb.CreateTableResponse, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -196,6 +200,7 @@ func (s *Server) CreateTable(_ context.Context, req *cefaspb.CreateTableRequest)
 	return &cefaspb.CreateTableResponse{Descriptor_: req.GetDescriptor_()}, nil
 }
 
+// DescribeTable returns the descriptor of a table.
 func (s *Server) DescribeTable(_ context.Context, req *cefaspb.DescribeTableRequest) (*cefaspb.DescribeTableResponse, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -206,6 +211,7 @@ func (s *Server) DescribeTable(_ context.Context, req *cefaspb.DescribeTableRequ
 	return &cefaspb.DescribeTableResponse{Descriptor_: t.descriptor}, nil
 }
 
+// PutItem stores an item where its condition holds.
 func (s *Server) PutItem(_ context.Context, req *cefaspb.PutItemRequest) (*cefaspb.PutItemResponse, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -225,6 +231,7 @@ func (s *Server) PutItem(_ context.Context, req *cefaspb.PutItemRequest) (*cefas
 	return &cefaspb.PutItemResponse{}, nil
 }
 
+// GetItem reads an item, expired or not.
 func (s *Server) GetItem(_ context.Context, req *cefaspb.GetItemRequest) (*cefaspb.GetItemResponse, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -236,6 +243,7 @@ func (s *Server) GetItem(_ context.Context, req *cefaspb.GetItemRequest) (*cefas
 	return &cefaspb.GetItemResponse{Found: ok, Item: item}, nil
 }
 
+// BatchWriteItem applies puts and deletes without conditions.
 func (s *Server) BatchWriteItem(_ context.Context, req *cefaspb.BatchWriteItemRequest) (*cefaspb.BatchWriteItemResponse, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -256,6 +264,8 @@ func (s *Server) BatchWriteItem(_ context.Context, req *cefaspb.BatchWriteItemRe
 	return &cefaspb.BatchWriteItemResponse{}, nil
 }
 
+// Query streams the items of a partition within a range of sort keys, in
+// their order, up to the limit.
 func (s *Server) Query(req *cefaspb.QueryRequest, stream cefaspb.Cefas_QueryServer) error {
 	items, err := s.query(req)
 	if err != nil {
