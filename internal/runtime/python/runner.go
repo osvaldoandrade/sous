@@ -255,7 +255,7 @@ func (r *Runner) Execute(ctx context.Context, bundleBytes []byte, request api.In
 	// through process env would defeat the whole point of E6.01.
 	cmd.Env = childEnv(dir)
 
-	stdout := &boundedBuffer{max: r.maxResultBytes}
+	stdout := &boundedBuffer{max: stdoutLimit(r.maxResultBytes)}
 	stderr := &boundedBuffer{max: r.maxLogBytes}
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
@@ -333,24 +333,22 @@ func (r *Runner) Execute(ctx context.Context, bundleBytes []byte, request api.In
 		out.ResolvedCode = cserrors.CSRuntimeException
 		return out
 	}
-	// Apply the cs-js-equivalent post-truncation re-decode for
-	// FunctionResponse bodies that exceed maxResultBytes. The
-	// boundedBuffer already caps stdout but the size check is
-	// re-applied here so a single oversized field in the encoded JSON
-	// flips out.Truncated, matching cs-js semantics.
-	resultRaw, _ := json.Marshal(res)
-	if len(resultRaw) > r.maxResultBytes {
-		resultRaw = resultRaw[:r.maxResultBytes]
-		out.Truncated = true
-		var truncated api.FunctionResponse
-		if err := json.Unmarshal(resultRaw, &truncated); err == nil {
-			res = &truncated
-		}
-	}
+	// The response read from stdout is cut to the cap as every runtime's
+	// is: by its body, so that what is stored fits.
+	res, cut := rt.CapResult(res, r.maxResultBytes)
+	out.Truncated = out.Truncated || cut
 	out.Status = "success"
 	out.Result = res
 	out.ResolvedCode = ""
 	return out
+}
+
+// stdoutLimit is how much of what the interpreter writes on stdout is read:
+// four times the cap of the result, so that a response somewhat larger than
+// the cap can still be read and then cut to it, as in the other runtimes. A
+// response beyond it cannot be read whole and fails the invocation.
+func stdoutLimit(maxResultBytes int) int {
+	return 4 * maxResultBytes
 }
 
 // memoryLimited says whether the interpreter is held to the function's

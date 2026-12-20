@@ -183,15 +183,8 @@ func (r *Runner) Execute(ctx context.Context, bundleBytes []byte, request apipkg
 		out.DurationMS = time.Since(start).Milliseconds()
 		return out
 	}
-	resultRaw, _ := json.Marshal(res)
-	if len(resultRaw) > r.maxResultBytes {
-		resultRaw = resultRaw[:r.maxResultBytes]
-		out.Truncated = true
-		var truncatedRes apipkg.FunctionResponse
-		if err := json.Unmarshal(resultRaw, &truncatedRes); err == nil {
-			res = &truncatedRes
-		}
-	}
+	res, cut := rt.CapResult(res, r.maxResultBytes)
+	out.Truncated = out.Truncated || cut
 	out.Status = "success"
 	out.Result = res
 	out.ResolvedCode = ""

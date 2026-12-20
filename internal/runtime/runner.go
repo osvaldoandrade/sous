@@ -251,15 +251,8 @@ func (r *Runner) Execute(ctx context.Context, bundleBytes []byte, request api.In
 		out.DurationMS = time.Since(start).Milliseconds()
 		return out
 	}
-	resultRaw, _ := json.Marshal(res)
-	if len(resultRaw) > r.maxResultBytes {
-		resultRaw = resultRaw[:r.maxResultBytes]
-		out.Truncated = true
-		var truncated api.FunctionResponse
-		if err := json.Unmarshal(resultRaw, &truncated); err == nil {
-			res = &truncated
-		}
-	}
+	res, cut := CapResult(res, r.maxResultBytes)
+	out.Truncated = out.Truncated || cut
 	out.Status = "success"
 	out.Result = res
 	out.ResolvedCode = ""
