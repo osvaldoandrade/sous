@@ -254,7 +254,7 @@ func getAuthed(ctx context.Context, cfg authConfig, endpoint string, v any) erro
 	if err != nil {
 		return err
 	}
-	token, err := cfg.currentToken()
+	token, err := cfg.currentToken(ctx)
 	if err != nil {
 		return err
 	}

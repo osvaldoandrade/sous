@@ -334,11 +334,11 @@ func (c authConfig) expiring(now time.Time) bool {
 
 // currentToken returns the token for a request made some time after the
 // session was loaded, as in `cs fn logs --follow`.
-func (c authConfig) currentToken() (string, error) {
+func (c authConfig) currentToken(ctx context.Context) (string, error) {
 	if c.Credential == "" || !c.expiring(authNow()) {
 		return c.Token, nil
 	}
-	fresh, err := loadAuthConfig()
+	fresh, err := loadAuthConfigContext(ctx)
 	if err != nil {
 		return "", err
 	}
@@ -476,6 +476,12 @@ func readAuthConfig() (authConfig, error) {
 // loadAuthConfig returns the session with a token that is still valid. With an
 // API key, a token about to expire is replaced and the new one stored.
 func loadAuthConfig() (authConfig, error) {
+	return loadAuthConfigContext(context.Background())
+}
+
+// loadAuthConfigContext is loadAuthConfig for a command that already has a
+// context: a renewal of the token ends with ctx, or after authTimeout.
+func loadAuthConfigContext(ctx context.Context) (authConfig, error) {
 	cfg, err := readAuthConfig()
 	if err != nil {
 		return cfg, err
@@ -491,7 +497,7 @@ func loadAuthConfig() (authConfig, error) {
 		}
 		return cfg, nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), authTimeout)
+	ctx, cancel := context.WithTimeout(ctx, authTimeout)
 	defer cancel()
 	if err := cfg.renew(ctx); err != nil {
 		return cfg, err

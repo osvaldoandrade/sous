@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -365,7 +366,7 @@ func TestASessionWithAKeyRenewsItsToken(t *testing.T) {
 	// A command that keeps running takes the token of the moment.
 	old := load()
 	s.now = s.now.Add(time.Hour)
-	if token, err := old.currentToken(); err != nil || token != "token-3" {
+	if token, err := old.currentToken(context.Background()); err != nil || token != "token-3" {
 		t.Fatalf("token of a long command = %q, %v", token, err)
 	}
 }
