@@ -61,14 +61,14 @@ The stored `WorkerBinding` record has a `kind` field, and the poller runs a bind
 
 ### Authorization on the binding itself
 
-Creating a binding is authorised at the control plane via `cs:cadence:worker:create`. Polling the resulting tasklist is authorised separately at the invocation surface: the poller's own service principal (`sp:cs-cadence-poller`, with roles `role:cadence` and `sp:cs-cadence-poller`) must intersect with the target function version's `authz.invoke_cadence_roles`. The two checks compose so that a tenant who can register a binding cannot trivially route Cadence traffic into a function whose author did not opt in to Cadence triggers. The role check happens inline in `pollLoop` at `internal/roles/poller/main.go` via `api.IntersectsRoles`, before the function is invoked.
+Creating a binding is authorised at the control plane via `cs:cadence:worker:create`. Polling the resulting tasklist is authorised separately at the invocation surface: the poller's own service principal (`sp:cs-cadence-poller`, with roles `role:cadence` and `sp:cs-cadence-poller`) must intersect with the target function version's `authz.invoke_cadence_roles`. The two checks compose so that a tenant who can register a binding cannot trivially route Cadence traffic into a function whose author did not opt in to Cadence triggers. The role check happens in `resolveActivity` at `internal/roles/poller/resolve.go` via `domain.IntersectsRoles`, before the function is invoked.
 
 ## Lifecycle
 
 A binding moves through three operator-driven states: created, updated, deleted. The poller observes the persistence layer and reconciles its in-memory goroutine pool to match.
 
-1. **Register**. An operator `POST`s a binding to the control plane. The record is persisted with `enabled: true`. Within `refresh_seconds` (configured under `cs_cadence_poller.refresh_seconds` in `internal/config/config.go`; 10 in `config.example.yaml`) the poller's reconciler — `refreshLoop` at `internal/roles/poller/main.go` — notices the new key, opens a context, allocates a semaphore sized to `limits.max_inflight_tasks`, and spawns `pollers.activity` goroutines that begin long-polling Cadence. The reconciler holds the poller-wide mutex during the diff to keep the desired and actual sets consistent.
-2. **Update**. Edits to an existing binding (concurrency change, activity-map change) are durably persisted and picked up on the next refresh tick. The reconciler currently does not detect field-level diffs — a binding still in the desired set is left running, and an operator who needs to apply a change must either delete-and-recreate, or rely on the rolling restart implicit in scaling the poller deployment. Activities that are already in flight are unaffected because they are tracked by `activation_id`, not by the goroutine that polled them.
+1. **Register**. An operator `POST`s a binding to the control plane. The record is persisted with `enabled: true`. Within `refresh_seconds` (configured under `cs_cadence_poller.refresh_seconds` in `internal/config/config.go`; 10 in `config.example.yaml`) the poller's reconciler — `refreshLoop` in `internal/roles/poller/bindings.go` — notices the new key, opens a context, allocates a semaphore sized to `limits.max_inflight_tasks`, and spawns `pollers.activity` goroutines that begin long-polling Cadence. The reconciler holds the poller-wide mutex during the diff to keep the desired and actual sets consistent.
+2. **Update**. Edits to an existing binding (tasklist, activity map, codecs, kind, `pollers.activity`, `limits.max_inflight_tasks`) are durably persisted and picked up on the next refresh tick. The reconciler remembers the settings each binding runs with; a binding whose stored settings differ has its poll loops stopped and started again with the new ones. A binding restarted with the same `limits.max_inflight_tasks` keeps its semaphore, so the activities it accepted before the change still count against the limit. Activities that are already in flight are unaffected because they are tracked by `activation_id`, not by the goroutine that polled them.
 3. **Delete**. A `DELETE` against the binding removes the record. On the next refresh tick the reconciler sees the desired set no longer contains the key, calls the binding's cancel function, and stops the poll loops. Any activity the poller has already accepted runs to its outcome — the response path uses the stored `activation_id → taskToken` mapping and does not need the binding to still exist.
 
 Disabling a binding without deleting it (setting `enabled: false`) has the same effect on the poller as a delete: the reconciler's first pass filters disabled bindings out of the desired set, so the loops are torn down on the next refresh tick. Re-enabling the binding brings the loops back on the tick after.
@@ -83,13 +83,13 @@ The store interface (`internal/plugins/persistence/persistence.go`) requires `Li
 
 ## Long-poll mechanics
 
-Each binding owns one or more identical goroutines running `pollLoop` in `internal/roles/poller/main.go`. The loop calls `PollForActivityTask(domain, tasklist, worker_id)` over the HTTP client defined in `internal/cadence/client.go:190`. Cadence's contract for that endpoint is "block until either a task is available or the server-side long-poll deadline expires"; on expiry the response carries `{"task": null}` which the client decodes to a nil pointer, and the loop simply re-polls.
+Each binding owns one or more identical goroutines running `pollLoop` in `internal/roles/poller/activity.go`. The loop calls `PollForActivityTask(domain, tasklist, worker_id)` over the HTTP client defined in `internal/cadence/client.go`. Cadence's contract for that endpoint is "block until either a task is available or the server-side long-poll deadline expires"; on expiry the response carries `{"task": null}` which the client decodes to a nil pointer, and the loop simply re-polls.
 
-The HTTP client's per-call timeout is 20 seconds (see `NewHTTPClient` in `internal/cadence/client.go:182`). This is the per-RPC budget, not the long-poll budget — operators running against a Cadence cluster with longer poll windows can increase it by configuring the upstream client. The poll loop sleeps 200 ms after a failed poll (logged at `WARN`) and polls again at once when a long-poll ends without work; the pause is intentionally short so a degraded Cadence cluster recovers quickly once it returns.
+The HTTP client's per-call timeout is 20 seconds (see `NewHTTPClient` in `internal/cadence/client.go`). This is the per-RPC budget, not the long-poll budget — operators running against a Cadence cluster with longer poll windows can increase it by configuring the upstream client. The poll loop sleeps 200 ms after a failed poll (logged at `WARN`) and polls again at once when a long-poll ends without work; the pause is intentionally short so a degraded Cadence cluster recovers quickly once it returns.
 
 Concurrency is bounded by two mechanisms working together:
 
-1. **Per-binding semaphore.** A buffered channel (`bindingSems` in the poller struct) is sized to `limits.max_inflight_tasks` at goroutine-spawn time. Each poll-loop goroutine attempts to push a token into the channel before issuing a poll. A full channel blocks the loop on a non-blocking select with a 100 ms sleep fallback, throttling the poll rate without burning CPU. The goroutine that runs an activity's invocation pops the token when it has answered Cadence, freeing a slot for the next poll.
+1. **Per-binding semaphore.** A buffered channel (the `sem` of the binding's `runningBinding` in the poller) is sized to `limits.max_inflight_tasks` at goroutine-spawn time. Each poll-loop goroutine attempts to push a token into the channel before issuing a poll. A full channel blocks the loop on a non-blocking select with a 100 ms sleep fallback, throttling the poll rate without burning CPU. The goroutine that runs an activity's invocation pops the token when it has answered Cadence, freeing a slot for the next poll.
 2. **Cadence-side poll quota.** Cadence itself imposes a per-tasklist quota of in-flight polls. Setting `pollers.activity` to a value larger than the Cadence quota wastes goroutines without increasing throughput. The recommended starting point is one poller goroutine per expected concurrent activity, adjusted from there by how fast Cadence delivers tasks.
 
 The net effect is that the poller never has more than `max_inflight_tasks` activities pending acknowledgement to Cadence, regardless of how many poll-loop goroutines a binding owns.
@@ -105,25 +105,22 @@ The two knobs that matter for throughput are `pollers.activity` and `limits.max_
 
 A reasonable starting point for a tasklist whose activities average 200 ms is `pollers.activity = 4`, `limits.max_inflight_tasks = 64`. Functions in the 1–10 s range typically want `pollers.activity = 8`, `limits.max_inflight_tasks = 128`. Functions in the minute range are dominated by `StartToCloseTimeout`; they send no heartbeats (see [Heartbeats](#heartbeats)), so give them no `HeartbeatTimeout`.
 
-The poller is horizontally scalable: deploying N replicas multiplies the effective `pollers.activity` and `max_inflight_tasks` by N for every binding. The deduplication store is in memory and per replica, but the `activation_id` derives from the `task_token` hash. If the same task reaches a second replica, the invoker answers it with the stored result once the first run has finished.
+The poller is horizontally scalable: deploying N replicas multiplies the effective `pollers.activity` and `max_inflight_tasks` by N for every binding. The poller keeps no deduplication state of its own: the `activation_id` derives from the `task_token` hash, so if the same task reaches the same or a second replica, the invoker answers it with the stored result once the first run has finished.
 
 ### Dedup at the poll site
 
-Cadence may redeliver an `ActivityTask` whose `task_token` matches one the poller has already started — for example after a poll-acknowledge timeout, or when a Cadence node restarts before observing the worker's ack. The poller short-circuits the duplicate using the idempotency store at `internal/idempotency`:
+Cadence may redeliver an `ActivityTask` whose `task_token` matches one the poller has already started — for example after a poll-acknowledge timeout, or when a Cadence node restarts before observing the worker's ack. The poller derives the activation from the token:
 
 ```
 taskHash       = sha256(task.TaskToken)
 activationID   = uuidv5(NameSpaceOID, "cadence:"+tenant+":"+taskHash)
-reserved, err  = idemStore.Reserve(ctx, taskHash, activationID, taskHash, 24h)
 ```
 
-If `Reserve` returns `Created=false` and the existing record is `Terminal`, the poller calls `replayCadenceResult`, which decodes the cached `cadenceCachedResult` and ships the prior response back to Cadence verbatim. The function is not re-executed. If the record is not terminal (a prior delivery is still in flight) the poller skips the dedup branch and proceeds normally, accepting that two activations may race — Cadence's own retry policy will eventually settle on one.
-
-The dedup TTL is `cadenceIdemTTL = 24h` (declared at the top of `main.go`), which dominates Cadence's longest realistic activity heartbeat / start-to-close window.
+A redelivery is therefore handed to the invoker as the same activation. When the first delivery has finished, the invoker answers from the activation's stored record and the function is not re-executed; the poller sends that answer to Cadence through the binding's output codec, as it does any result. The record lives in CefasDB, so this holds across a restart of the poller and across replicas. If the first delivery is still running in the same process, the invoker makes the second wait for it and share its outcome; in another process the two may race, and Cadence's own retry policy settles on one. An invocation that could not run at all leaves no record, so its redelivery runs it.
 
 ## Task to InvocationRequest mapping
 
-When a poll returns a task, the loop performs four checks before it invokes the function:
+When a poll returns a task, the loop performs four checks before it invokes the function (`resolveActivity` in `internal/roles/poller/resolve.go`, which also resolves the function of a workflow task):
 
 1. **Activity-type resolution**. The `binding.ActivityMap[task.ActivityType]` lookup yields the target `FunctionRef`. A missing entry results in `RespondActivityTaskFailed(taskToken, reason="mapping_not_found", details=...)` and the loop moves on.
 2. **Version resolution**. `store.ResolveVersion` materialises the alias or pinned version into a concrete integer. A resolution failure yields `RespondActivityTaskFailed(..., reason="resolve_version_failed", ...)`.
@@ -152,7 +149,7 @@ Once the four checks pass, the poller constructs an `InvocationRequest`. The act
 }
 ```
 
-The `event.cadence.*` block is the correlation envelope: it gives the function `workflowId`, `runId`, and `activityId`, so that what the function logs can be tied to a single workflow step. The same identifiers appear in `trigger.source` on the `InvocationRequest`, so they are on the activation record without the function having to forward them explicitly, and the function also reads them as `ctx.trigger.source`. The construction code is `buildEventInput` in `internal/roles/poller/main.go`.
+The `event.cadence.*` block is the correlation envelope: it gives the function `workflowId`, `runId`, and `activityId`, so that what the function logs can be tied to a single workflow step. The same identifiers appear in `trigger.source` on the `InvocationRequest`, so they are on the activation record without the function having to forward them explicitly, and the function also reads them as `ctx.trigger.source`. The construction code is `activityInvocation` in `internal/roles/poller/activity.go`, with `buildEventInput` in `internal/roles/poller/codec.go`.
 
 The full `InvocationRequest` looks like this:
 
@@ -183,13 +180,13 @@ The full `InvocationRequest` looks like this:
 
 `deadline_ms` is set to `now + config.timeout_ms` so the invoker can enforce a Sous-side timeout independent of Cadence's `StartToCloseTimeout`. The two are intentionally separate — a tenant might prefer to time out faster than Cadence to free the invoker's places sooner, or the reverse.
 
-The poller derives the `activation_id` from a SHA-256 of the Cadence `task_token` via UUIDv5 (`NameSpaceOID`). Stickiness matters because Cadence may redeliver the same task after a poll-acknowledge timeout; reusing the same logical activation lets the dedup store at `idempotency.Store` short-circuit re-execution if a terminal result already exists, and lets observability queries collapse multiple deliveries of the same task into one activation row.
+The poller derives the `activation_id` from a SHA-256 of the Cadence `task_token` via UUIDv5 (`NameSpaceOID`). Stickiness matters because Cadence may redeliver the same task after a poll-acknowledge timeout; reusing the same logical activation lets the invoker answer from the stored record if a terminal result already exists, and lets observability queries collapse multiple deliveries of the same task into one activation row.
 
-Before it calls the invoker, the poller remembers the task in memory (`p.activation[activationID] = taskInfo{...}`). The entry carries the task token, task hash, binding key, semaphore handle, and the binding's output codec, so the result handler can encode and respond without re-reading the binding. The poller stores nothing in the database; if it restarts, Cadence delivers the activity again after its own timeout.
+Before it calls the invoker, the poller remembers the task in memory, in its in-flight activity tracker (`p.activities.add(activationID, taskInfo{...})`). The entry carries the task token, semaphore handle, and the binding's output codec, so the result handler can encode and respond without re-reading the binding. The poller stores nothing in the database; if it restarts, Cadence delivers the activity again after its own timeout.
 
 ## Response handling
 
-The poller starts one `awaitResult` goroutine per accepted activity. It calls `p.invoker.Invoke`, which runs the function on the invoker of the same process, or on an invoker in another process over `POST /internal/v1/invoke`, and returns the `InvocationResult` when the function has finished. The invocation is not tied to the binding's context, so removing a binding does not abandon an activity that was accepted. `completeActivity` then joins on `activation_id`, releases the semaphore slot, and dispatches on `res.Status`:
+The poller starts one `awaitResult` goroutine per accepted activity. It calls `p.invoker.Invoke`, which runs the function on the invoker of the same process, or on an invoker in another process over `POST /internal/v1/invoke`, and returns the `InvocationResult` when the function has finished. The invocation is not tied to the binding's context, so removing a binding does not abandon an activity that was accepted. When the process stops, the poller waits for the activities in flight to be answered for up to `server.shutdown_grace_ms` before it returns. `completeActivity` then joins on `activation_id`, releases the semaphore slot, and dispatches on `res.Status`:
 
 - **`success`**. The poller runs the binding's output codec over `res.Result` (the `api.FunctionResponse`) via `encodeActivityPayload`. The encoded bytes are base64-wrapped and sent to `RespondActivityTaskCompleted(taskToken, payload)`. The `raw` codec gets a small special case: instead of marshalling the response object it treats `response.body` as the wire payload, base64-decoding it first when `isBase64Encoded` is true.
 - **`error`**. The poller serialises the `api.InvocationError` to JSON, base64-wraps it, and calls `RespondActivityTaskFailed(taskToken, reason="error", details=...)`. The error envelope stays JSON regardless of `output_codec` — workflow consumers expect a stable structured error contract across codec choices.
@@ -199,16 +196,9 @@ An invocation that could not run at all is also reported as a failed activity, w
 
 The codec encode step can itself fail — for example when the binding selects `raw` but the function returned a structured object. `encodeActivityPayload` returns an error, the poller logs `codec encode failed`, ships `RespondActivityTaskFailed(taskToken, reason="codec_encode_failed", details=<message>)`, and continues. The semaphore slot is freed regardless of which branch fired.
 
-Before responding, the poller also writes a dedup record into its in-memory idempotency store:
+The poller keeps no record of its own of what it answered. The next time Cadence delivers the same `task_token` (because the original ack was lost in transit), the delivery reaches the invoker as the same `activation_id`, and the invoker answers with the stored result instead of running the function again (see [Dedup at the poll site](#dedup-at-the-poll-site)).
 
-```go
-cached, _ := json.Marshal(cadenceCachedResult{Status: res.Status, Result: res.Result, Err: res.Error})
-_ = p.idemStore.Commit(ctx, info.TaskHash, info.TaskHash, cached, errMsg)
-```
-
-The next time Cadence delivers the same `task_token` to the same process (because the original ack was lost in transit), the dedup short-circuit in `pollLoop` fires and `replayCadenceResult` ships the cached terminal state without invoking the function again.
-
-On poller crash before responding, Cadence's start-to-close timeout fires and the task is reassigned to another poller (or the same one after restart). The dedup store is in memory, so it does not survive the restart. The activation record in CefasDB does: a redelivery with the same task token maps to the same `activation_id`, and the invoker answers with the stored result instead of running the function again.
+On poller crash before responding, Cadence's start-to-close timeout fires and the task is reassigned to another poller (or the same one after restart). The activation record in CefasDB survives the crash: a redelivery with the same task token maps to the same `activation_id`, and the invoker answers with the stored result instead of running the function again.
 
 ### Result codec edge cases
 
@@ -223,14 +213,14 @@ The output codec only governs the success payload. Three behaviours are worth ca
 Cadence lets a long-running activity send heartbeats, so that the workflow service can detect a wedged worker before the activity's `StartToCloseTimeout`. No heartbeat of an activity that Sous runs reaches Cadence today:
 
 - cs-js has `cs.cadence.heartbeat()`. Under a Cadence trigger it returns `undefined` and sends nothing; under any other trigger it throws `CS_RUNTIME_CAPABILITY_DENIED` (`bindCadence` in `internal/runtime/runner.go`). cs-python and cs-wasm have no heartbeat call.
-- The poller consumes the platform topic `cs.cadence.heartbeat` on codeQ (`consumeHeartbeats` in `internal/roles/poller/main.go`) and forwards each message it can match to Cadence with `RecordActivityTaskHeartbeat(taskToken, details)`. Nothing in Sous publishes to that topic, and the poller sends no heartbeat on a function's behalf.
+- The poller consumes the platform topic `cs.cadence.heartbeat` on codeQ (`consumeHeartbeats` in `internal/roles/poller/heartbeat.go`) and forwards each message it can match to Cadence with `RecordActivityTaskHeartbeat(taskToken, details)`. Nothing in Sous publishes to that topic, and the poller sends no heartbeat on a function's behalf.
 
 So do not give activities that Sous runs a `HeartbeatTimeout` shorter than they can run: Cadence times out an activity whose heartbeat does not arrive in time. Bound them with `StartToCloseTimeout`.
 
 What the consumer does with a message, should one arrive:
 
 - **Message shape**. `{"activation_id": "...", "details_base64": "..."}`. The decoded details are passed to Cadence as they are.
-- **Per-activation rate limit**. The poller forwards at most `cs_cadence_poller.heartbeat.max_per_second` heartbeats per activation (default 2), tracked in memory in `heartbeatLast`; the rest are dropped without an error.
+- **Per-activation rate limit**. The poller forwards at most `cs_cadence_poller.heartbeat.max_per_second` heartbeats per activation (default 2), tracked in memory by the poller's in-flight activity tracker (`inflight` in `internal/roles/poller/inflight.go`); the rest are dropped without an error.
 - **Activation tracking**. A heartbeat for an `activation_id` this poller does not hold is dropped (the activity is already terminal, or another replica took it). Each message goes to one poller replica, so with more than one replica a heartbeat is lost whenever it reaches a replica that does not hold the activity.
 
 ## Codecs (E8.02)
@@ -275,10 +265,10 @@ The poller maps several canonical failure modes to Cadence-facing responses. The
 | Scenario | Detected at | Cadence response | Operator signal |
 |---|---|---|---|
 | Cadence unreachable | `pollLoop` poll call | (no ack; Cadence retries) | WARN logs `cadence poll failed`; no new activations with `trigger.type = "cadence"`. |
-| Activity-type not in `activity_map` | `pollLoop` mapping check | `RespondActivityTaskFailed(reason="mapping_not_found")` | The reason in the Cadence workflow history. |
-| Version alias does not resolve | `pollLoop` resolve check | `RespondActivityTaskFailed(reason="resolve_version_failed")` | The reason and the store error in the Cadence workflow history. |
-| Resolved version missing | `pollLoop` version-load check | `RespondActivityTaskFailed(reason="version_not_found")` | As above. |
-| Role allowlist mismatch | `pollLoop` role check | `RespondActivityTaskFailed(reason="role_missing")` | Reflects a misconfigured function — the function did not opt in to Cadence triggers. |
+| Activity-type not in `activity_map` | `resolveActivity` mapping check | `RespondActivityTaskFailed(reason="mapping_not_found")` | The reason in the Cadence workflow history. |
+| Version alias does not resolve | `resolveActivity` resolve check | `RespondActivityTaskFailed(reason="resolve_version_failed")` | The reason and the store error in the Cadence workflow history. |
+| Resolved version missing | `resolveActivity` version-load check | `RespondActivityTaskFailed(reason="version_not_found")` | As above. |
+| Role allowlist mismatch | `resolveActivity` role check | `RespondActivityTaskFailed(reason="role_missing")` | Reflects a misconfigured function — the function did not opt in to Cadence triggers. |
 | Invoker full or unreachable | `awaitResult` | `RespondActivityTaskFailed(reason="error")` with error type `InvokeFailed` | WARN log `activation <id> did not run` with the code; `cs_invoker_refused_total{reason}` for refusals. |
 | Function cannot decode its input | function | `RespondActivityTaskFailed(reason="error", details=<json error envelope>)` | `cs_invocations_total{trigger="cadence",status="error"}`; the activation record carries the error. |
 | Codec encode failure (output) | `completeActivity` encode step | `RespondActivityTaskFailed(reason="codec_encode_failed")` | WARN log `codec encode failed`; rare on the JSON path, more common with `raw`. |

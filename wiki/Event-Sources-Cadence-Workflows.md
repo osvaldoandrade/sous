@@ -167,7 +167,7 @@ export default function(input, ctx) {
 The handler receives the workflow input as its first argument: the
 executor reads the `input_base64` attribute of the
 `WorkflowExecutionStarted` event in history and JSON-decodes it
-(`workflowInput` in `internal/cadence/workflow/executor.go`). When the
+(`workflowInput` in `internal/cadence/workflow/source.go`). When the
 input was not a JSON object, the executor wraps it as `{ "value": ... }`
 so the handler always sees a stable shape. The `ctx` argument mirrors
 the activity surface and exposes a small set of well-known fields:
@@ -478,7 +478,7 @@ export default function(input, ctx) {
 When the handler does not catch the error, `Execute` returns it as an
 error. The poller logs `workflow executor error: ...` and answers the
 decision task with `RespondDecisionTaskCompleted` and no decisions
-(`runWorkflowDecision` in `internal/roles/poller/main.go`); it never
+(`runWorkflowDecision` in `internal/roles/poller/decision.go`); it never
 sends `RespondDecisionTaskFailed`. The run is therefore not failed: it
 stays open with nothing scheduled until Cadence's own timeout for the
 run closes it. The same happens when the poller cannot resolve the
@@ -499,8 +499,8 @@ does not fail the run, as described above.
 
 A note on idempotency: Cadence delivers DecisionTasks with
 at-least-once semantics, the same way it delivers ActivityTasks. The
-decision loop keeps no dedup record (`pollDecisionLoop` does not use
-the idempotency store that the activity loop uses); a redelivered
+decision loop keeps no dedup record (`pollDecisionLoop` runs no
+activation that the invoker could answer from its record); a redelivered
 DecisionTask simply runs the handler again against the same history.
 The determinism contract is what makes this safe: the second run
 produces an identical decision sequence.
