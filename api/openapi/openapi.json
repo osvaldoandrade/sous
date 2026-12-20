@@ -30,6 +30,10 @@
       "description": "This document. Both roles serve it."
     },
     {
+      "name": "Info",
+      "description": "What the server is and can do, for a client to negotiate with."
+    },
+    {
       "name": "Auth",
       "description": "The identity provider of the installation and the caller's identity."
     },
@@ -179,6 +183,34 @@
               "application/yaml": {
                 "schema": {
                   "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/info": {
+      "servers": [
+        {
+          "url": "http://localhost:8080",
+          "description": "Control plane"
+        }
+      ],
+      "get": {
+        "operationId": "getInfo",
+        "tags": [
+          "Info"
+        ],
+        "summary": "Tell what the server is and can do",
+        "description": "The release of the server, the version of the API it speaks, its limits and its features. It needs no token, so that a client can read it before anything else, to negotiate.",
+        "responses": {
+          "200": {
+            "description": "The server.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Info"
                 }
               }
             }
@@ -3845,6 +3877,102 @@
           "status": {
             "type": "string",
             "const": "deleted"
+          }
+        }
+      },
+      "Info": {
+        "type": "object",
+        "description": "What the server is and can do. api.Info.",
+        "required": [
+          "version",
+          "api_version",
+          "limits",
+          "features"
+        ],
+        "properties": {
+          "version": {
+            "type": "string",
+            "description": "The release of the server, such as v1.2.3, or devel for a build that is not a release."
+          },
+          "api_version": {
+            "type": "string",
+            "const": "v1",
+            "description": "The version of the API the server speaks."
+          },
+          "limits": {
+            "$ref": "#/components/schemas/InfoLimits"
+          },
+          "features": {
+            "$ref": "#/components/schemas/InfoFeatures"
+          }
+        }
+      },
+      "InfoLimits": {
+        "type": "object",
+        "description": "The limits of the installation. api.InfoLimits.",
+        "required": [
+          "max_bundle_bytes",
+          "max_request_body_bytes",
+          "max_web_body_bytes",
+          "max_timeout_ms",
+          "max_memory_mb",
+          "max_concurrency",
+          "draft_ttl_seconds"
+        ],
+        "properties": {
+          "max_bundle_bytes": {
+            "type": "integer",
+            "description": "The largest bundle a draft or a version may have (cs_control.limits.max_bundle_bytes)."
+          },
+          "max_request_body_bytes": {
+            "type": "integer",
+            "description": "The largest JSON body the control plane reads."
+          },
+          "max_web_body_bytes": {
+            "type": "integer",
+            "description": "The largest body the gateway passes to a function (cs_http_gateway.limits.max_body_bytes)."
+          },
+          "max_timeout_ms": {
+            "type": "integer",
+            "description": "The longest timeout a version may have."
+          },
+          "max_memory_mb": {
+            "type": "integer",
+            "description": "The most memory a version may have."
+          },
+          "max_concurrency": {
+            "type": "integer",
+            "description": "The most runs of a version at once."
+          },
+          "draft_ttl_seconds": {
+            "type": "integer",
+            "description": "How long a draft can be published after its upload (cs_control.limits.draft_ttl_seconds)."
+          }
+        }
+      },
+      "InfoFeatures": {
+        "type": "object",
+        "description": "What the installation can do. api.InfoFeatures.",
+        "required": [
+          "runtimes",
+          "cadence",
+          "signing_required"
+        ],
+        "properties": {
+          "runtimes": {
+            "type": "array",
+            "description": "The runtimes the installation runs functions on, such as cs-js.",
+            "items": {
+              "type": "string"
+            }
+          },
+          "cadence": {
+            "type": "boolean",
+            "description": "Whether the installation is connected to Cadence (cs_cadence_poller.cadence.addr), so that worker bindings run functions."
+          },
+          "signing_required": {
+            "type": "boolean",
+            "description": "Whether a publish must carry a signature (plugins.signing.required)."
           }
         }
       },

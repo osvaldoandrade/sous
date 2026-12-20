@@ -35,6 +35,8 @@ type server struct {
 	logger   *observability.Logger
 	recorder *audit.Recorder
 	metrics  *observability.Metrics
+	// runtimes are the runtimes the installation runs functions on.
+	runtimes []string
 }
 
 // Run serves the control plane role until ctx ends.
@@ -58,7 +60,7 @@ func Run(ctx context.Context, deps roles.Deps) error {
 		time.Duration(cfg.CSControl.Limits.ActTTLSeconds)*time.Second,
 		cfg.Plugins.Audit.HistoryLimit,
 	)
-	s := &server{cfg: cfg, store: deps.Store, broker: deps.Broker, invoker: deps.Invoker, logger: logger, recorder: recorder, metrics: deps.Metrics}
+	s := &server{cfg: cfg, store: deps.Store, broker: deps.Broker, invoker: deps.Invoker, logger: logger, recorder: recorder, metrics: deps.Metrics, runtimes: wiredRuntimes(deps.Runtimes)}
 	go s.reconcileSchedules(ctx, scheduleReconcileInterval)
 	logger.Info(ctx, "cs-control starting on "+cfg.CSControl.HTTP.Addr)
 	timeouts := cfg.ControlTimeouts()
@@ -83,6 +85,7 @@ func (s *server) router(authnProvider authz.Provider) http.Handler {
 
 	r.Handle("/metrics", s.metrics.Handler())
 	r.Get("/v1/auth/provider", s.loginInfo)
+	r.Get("/v1/info", s.info)
 	r.Method(http.MethodGet, openapi.JSONPath, openapi.Handler())
 	r.Method(http.MethodGet, openapi.YAMLPath, openapi.Handler())
 

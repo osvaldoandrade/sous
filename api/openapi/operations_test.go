@@ -72,6 +72,7 @@ var operations = map[string]operation{
 	"getMetrics":     {answers: notAPI("200")},
 	"getOpenAPIJSON": {answers: notAPI("200")},
 	"getOpenAPIYAML": {answers: notAPI("200")},
+	"getInfo":        {answers: answer[api.Info]("200")},
 	"getLoginInfo":   {answers: answer[api.LoginInfo]("200")},
 	"getWhoami":      {answers: answer[api.Whoami]("200"), errors: []int{401, 503}},
 
