@@ -56,7 +56,22 @@ func DocumentPath(route string) string {
 func CheckRoutes(t testing.TB, router chi.Router, server string) {
 	t.Helper()
 	doc := Load(t)
+	registered, err := registeredRoutes(router)
+	if err != nil {
+		t.Fatalf("walk the router: %v", err)
+	}
+	expected, problems := expectedOperations(registered)
+	documented := documentedOperations(doc, server)
+	problems = append(problems, unmatched(expected, documented)...)
+	problems = append(problems, section("security differs", wrongSecurity(doc, router, expected, documented))...)
+	if len(problems) > 0 {
+		t.Errorf("the OpenAPI document and the router of %s disagree:\n%s", server, strings.Join(problems, "\n"))
+	}
+}
 
+// registeredRoutes returns the methods router registers, by the path of the
+// document that each route is written as.
+func registeredRoutes(router chi.Router) (map[string]map[string]bool, error) {
 	registered := map[string]map[string]bool{}
 	err := chi.Walk(router, func(method, route string, _ http.Handler, _ ...func(http.Handler) http.Handler) error {
 		path := DocumentPath(route)
@@ -66,10 +81,13 @@ func CheckRoutes(t testing.TB, router chi.Router, server string) {
 		registered[path][method] = true
 		return nil
 	})
-	if err != nil {
-		t.Fatalf("walk the router: %v", err)
-	}
+	return registered, err
+}
 
+// expectedOperations returns the operations, as "METHOD path", that the
+// document must describe for the registered routes, and what anyMethod gets
+// wrong about the routes that answer every method.
+func expectedOperations(registered map[string]map[string]bool) (map[string]bool, []string) {
 	var problems []string
 	expected := map[string]bool{}
 	for path, methods := range registered {
@@ -94,14 +112,24 @@ func CheckRoutes(t testing.TB, router chi.Router, server string) {
 			}
 		}
 	}
+	return expected, problems
+}
 
+// documentedOperations returns the operations the document describes for
+// server, by "METHOD path".
+func documentedOperations(doc Document, server string) map[string]Operation {
 	documented := map[string]Operation{}
 	for _, o := range doc.Operations() {
 		if slices.Contains(doc.Servers(o), server) {
 			documented[o.String()] = o
 		}
 	}
+	return documented
+}
 
+// unmatched lists the expected operations that the document does not
+// describe, then the described ones that the router does not register.
+func unmatched(expected map[string]bool, documented map[string]Operation) []string {
 	var undocumented, unregistered []string
 	for key := range expected {
 		if _, ok := documented[key]; !ok {
@@ -113,26 +141,26 @@ func CheckRoutes(t testing.TB, router chi.Router, server string) {
 			unregistered = append(unregistered, key)
 		}
 	}
-	problems = append(problems, section("registered but not documented", undocumented)...)
-	problems = append(problems, section("documented but not registered", unregistered)...)
+	return append(section("registered but not documented", undocumented), section("documented but not registered", unregistered)...)
+}
 
-	var wrongSecurity []string
+// wrongSecurity lists the operations that both sides have and whose route
+// requires the token where the document does not, or the other way around.
+func wrongSecurity(doc Document, router http.Handler, expected map[string]bool, documented map[string]Operation) []string {
+	var wrong []string
 	for key, o := range documented {
 		if !expected[key] {
 			continue
 		}
 		requires := requiresToken(router, o.Method, o.Path)
 		if requires != doc.Secured(o) {
-			wrongSecurity = append(wrongSecurity, fmt.Sprintf("%s (the route requires a token: %t; the document: %t)", key, requires, doc.Secured(o)))
+			wrong = append(wrong, fmt.Sprintf("%s (the route requires a token: %t; the document: %t)", key, requires, doc.Secured(o)))
 		}
 	}
-	problems = append(problems, section("security differs", wrongSecurity)...)
-
-	if len(problems) > 0 {
-		t.Errorf("the OpenAPI document and the router of %s disagree:\n%s", server, strings.Join(problems, "\n"))
-	}
+	return wrong
 }
 
+// section writes items, sorted, under title, or nothing when there are none.
 func section(title string, items []string) []string {
 	if len(items) == 0 {
 		return nil
