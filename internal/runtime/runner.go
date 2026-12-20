@@ -258,7 +258,20 @@ func TriggerSource(trigger api.Trigger) map[string]any {
 // imports resolve against the frozen deps/ subtree; both are zero
 // values for bundles without imports, in which case the runtime
 // behaves exactly like the v0.1 single-file path.
-func (r *Runner) runJS(ctx context.Context, code []byte, manifest api.FunctionManifest, request api.InvocationRequest, logs *logCollector, importMap bundle.FrozenImportMap, files map[string][]byte) (*api.FunctionResponse, error) {
+//
+// A panic inside it, of a host function or of the engine, fails the
+// invocation with ErrRuntimePanic instead of ending the process; an
+// interrupt that reached Go code unwrapped is returned as the error it is.
+func (r *Runner) runJS(ctx context.Context, code []byte, manifest api.FunctionManifest, request api.InvocationRequest, logs *logCollector, importMap bundle.FrozenImportMap, files map[string][]byte) (res *api.FunctionResponse, err error) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			if interrupted, ok := rec.(*goja.InterruptedError); ok {
+				res, err = nil, interrupted
+				return
+			}
+			res, err = nil, RuntimePanic(ctx, rec)
+		}
+	}()
 	rt := goja.New()
 	// A function that recurses without end stops here, with an error of its
 	// own, instead of growing the stack of the process until it dies.
@@ -689,42 +702,19 @@ func (r *Runner) bindHTTP(ctx context.Context, rt *goja.Runtime, csObj *goja.Obj
 			panic(rt.NewGoError(cserrors.New(cserrors.CSRuntimeCapDenied, "http scheme not allowed")))
 		}
 
-		method := http.MethodGet
-		headers := map[string]string{}
-		body := ""
+		opts := readFetchOptions(rt, call.Argument(1))
 		timeoutMS := caps.TimeoutMS
-		if len(call.Arguments) > 1 {
-			opt := call.Argument(1).ToObject(rt)
-			if opt != nil {
-				if m := opt.Get("method"); !goja.IsUndefined(m) {
-					method = strings.ToUpper(m.String())
-				}
-				if b := opt.Get("body"); !goja.IsUndefined(b) && !goja.IsNull(b) {
-					body = b.String()
-				}
-				if h := opt.Get("headers"); !goja.IsUndefined(h) && !goja.IsNull(h) {
-					if exported, ok := h.Export().(map[string]any); ok {
-						for k, v := range exported {
-							headers[k] = fmt.Sprintf("%v", v)
-						}
-					}
-				}
-				if t := opt.Get("timeoutMs"); !goja.IsUndefined(t) && !goja.IsNull(t) {
-					value := int(t.ToInteger())
-					if value > 0 && value < timeoutMS {
-						timeoutMS = value
-					}
-				}
-			}
+		if opts.timeoutMS > 0 && opts.timeoutMS < timeoutMS {
+			timeoutMS = opts.timeoutMS
 		}
 
 		reqCtx, cancel := context.WithTimeout(ctx, time.Duration(timeoutMS)*time.Millisecond)
 		defer cancel()
-		req, err := http.NewRequestWithContext(reqCtx, method, rawURL, strings.NewReader(body))
+		req, err := http.NewRequestWithContext(reqCtx, opts.method, rawURL, strings.NewReader(opts.body))
 		if err != nil {
 			panic(rt.NewGoError(err))
 		}
-		for k, v := range headers {
+		for k, v := range opts.headers {
 			req.Header.Set(k, v)
 		}
 		// Inject X-CS-Parent-Activation so a downstream cs-http-gateway can
@@ -760,6 +750,49 @@ func (r *Runner) bindHTTP(ctx context.Context, rt *goja.Runtime, csObj *goja.Obj
 	}
 
 	return csObj.Set("http", httpObj)
+}
+
+// fetchOptions are the options of one cs.http.fetch call. A function may pass
+// any of them, or none.
+type fetchOptions struct {
+	method  string
+	headers map[string]string
+	body    string
+	// timeoutMS is what the call asked for; zero when it asked for nothing.
+	timeoutMS int
+}
+
+// readFetchOptions reads the options argument of cs.http.fetch. What is
+// missing, undefined or null keeps its default: GET, no headers, no body.
+func readFetchOptions(rt *goja.Runtime, arg goja.Value) fetchOptions {
+	opts := fetchOptions{method: http.MethodGet, headers: map[string]string{}}
+	if !present(arg) {
+		return opts
+	}
+	obj := arg.ToObject(rt)
+	if m := obj.Get("method"); present(m) {
+		opts.method = strings.ToUpper(m.String())
+	}
+	if b := obj.Get("body"); present(b) {
+		opts.body = b.String()
+	}
+	if h := obj.Get("headers"); present(h) {
+		if exported, ok := h.Export().(map[string]any); ok {
+			for k, v := range exported {
+				opts.headers[k] = fmt.Sprintf("%v", v)
+			}
+		}
+	}
+	if t := obj.Get("timeoutMs"); present(t) {
+		opts.timeoutMS = int(t.ToInteger())
+	}
+	return opts
+}
+
+// present reports whether v holds a value. goja gives nil for a property an
+// object does not have, which is neither undefined nor null.
+func present(v goja.Value) bool {
+	return v != nil && !goja.IsUndefined(v) && !goja.IsNull(v)
 }
 
 func (r *Runner) bindCadence(rt *goja.Runtime, csObj *goja.Object, req api.InvocationRequest) error {

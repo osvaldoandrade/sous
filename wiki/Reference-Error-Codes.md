@@ -128,7 +128,7 @@ The `error.type` of a failed activation says what happened. It is what the [retr
 | `CPULimitExceeded` | `error` | `500 CS_RUNTIME_EXCEPTION` | The function's process, or its Python interpreter, used up its processor time. Message: `the function used more than N seconds of processor time`. |
 | `StackOverflow` | `error` | `500 CS_RUNTIME_EXCEPTION` | A cs-js function nested more than 10,000 calls, or the stack of a function process was full. |
 | `RuntimeCrashed` | `error` | `500 CS_RUNTIME_EXCEPTION` | The function's process ended without an answer for another reason. Message: `the process that ran the function ended unexpectedly`. |
-| `RuntimePanic` | `error` | `500 CS_RUNTIME_EXCEPTION` | The runtime itself failed while it ran the function. |
+| `RuntimePanic` | `error` | `500 CS_RUNTIME_EXCEPTION` | The runtime itself failed while it ran the function, for example a host function such as `cs.http.fetch`. The message says only that; what failed goes to the log of the process (`the runtime of a function panicked`), which goes on serving, and `cs fn test` prints the outcome as for any other failure. |
 
 The runtimes report further types for failures of their own, such as `ValidationError` for an invalid result, `CapabilityDenied` for a cs-python audit-hook denial that ended the function, `EgressDenied` and `ImportError` for a cs-js function, and `ForbiddenImport` for a cs-wasm module; see the pages of [JavaScript](Creating-Functions-JavaScript), [Python](Creating-Functions-Python) and [WebAssembly](Creating-Functions-WebAssembly). Where each limit applies is in [Capacity and Limits](Operators-Capacity-and-Limits#limits-of-a-running-function).
 

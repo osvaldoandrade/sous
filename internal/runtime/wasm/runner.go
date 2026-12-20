@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	goruntime "runtime"
 	"strings"
 	"time"
 
@@ -143,6 +144,12 @@ func (r *Runner) Execute(ctx context.Context, bundleBytes []byte, request apipkg
 	out.Truncated = truncated
 
 	if execErr != nil {
+		// wazero recovers a host function that panicked into an error that
+		// carries the Go stack, which is not for the caller.
+		var goPanic goruntime.Error
+		if errors.As(execErr, &goPanic) {
+			execErr = rt.RuntimePanic(ctx, goPanic)
+		}
 		// wazero ends a module at the deadline with an exit error that is
 		// the context's: see Classify.
 		failure := rt.Classify(runCtx, execErr)
@@ -190,6 +197,9 @@ var errForbiddenImport = &rt.Error{Code: cserrors.CSRuntimeCapDenied, Type: "For
 
 // runWasm performs the heavy lifting: compile the module, validate
 // its imports against the allowlist, instantiate, and invoke handle.
+// wazero recovers what panics inside a call of the module; a panic of
+// the runner around it fails the invocation with rt.ErrRuntimePanic
+// instead of ending the process.
 func (r *Runner) runWasm(
 	ctx context.Context,
 	moduleBytes []byte,
@@ -197,7 +207,12 @@ func (r *Runner) runWasm(
 	request apipkg.InvocationRequest,
 	bridge *hostBridge,
 	memory *memoryLimiter,
-) (*apipkg.FunctionResponse, error) {
+) (res *apipkg.FunctionResponse, err error) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			res, err = nil, rt.RuntimePanic(ctx, rec)
+		}
+	}()
 
 	config := wazero.NewRuntimeConfig().WithCloseOnContextDone(true)
 	runtime := wazero.NewRuntimeWithConfig(ctx, config)

@@ -3,8 +3,11 @@ package runtime
 import (
 	"context"
 	"errors"
+	"fmt"
+	"log/slog"
 
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
+	"github.com/osvaldoandrade/sous/internal/observability"
 )
 
 // The error types of failures that a runtime detects as they happen, next to
@@ -26,6 +29,9 @@ const (
 	// ErrorTypeCapabilityDenied: the audit hook of cs-python refused what
 	// the function did, and the function ended with that refusal.
 	ErrorTypeCapabilityDenied = "CapabilityDenied"
+	// ErrorTypeRuntimePanic: the runtime itself failed while it ran the
+	// function.
+	ErrorTypeRuntimePanic = "RuntimePanic"
 )
 
 // Error is a failure of an invocation that the platform detected where it
@@ -59,7 +65,19 @@ var (
 	ErrDeadlineExceeded = &Error{Code: cserrors.CSRuntimeTimeout, Type: ErrorTypeTimeout, Err: errors.New("runtime timeout")}
 	// ErrCanceled is what stops a function whose caller went away.
 	ErrCanceled = &Error{Code: cserrors.CSRuntimeException, Type: ErrorTypeCanceled, Err: errors.New("the invocation was canceled: its caller stopped waiting")}
+	// ErrRuntimePanic is how an invocation fails when its runtime panicked.
+	// The caller is told only that it happened: see RuntimePanic.
+	ErrRuntimePanic = &Error{Code: cserrors.CSRuntimeException, Type: ErrorTypeRuntimePanic, Err: errors.New("the runtime failed while executing the function")}
 )
+
+// RuntimePanic logs what a runtime recovered from while it ran a function,
+// for the operator, and returns ErrRuntimePanic. What panicked may be a
+// host function or the engine: it ends the invocation, not the process that
+// runs it.
+func RuntimePanic(ctx context.Context, recovered any) error {
+	slog.ErrorContext(ctx, "the runtime of a function panicked", "activation_id", observability.ParentFrom(ctx), "panic", fmt.Sprint(recovered))
+	return ErrRuntimePanic
+}
 
 // Classify says how an invocation that failed with err is reported. runCtx is
 // the context the function ran under.

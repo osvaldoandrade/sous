@@ -695,7 +695,7 @@ func (p *Pool) Execute(ctx context.Context, job Job) (runtime.ExecutionOutput, e
 		// its deadline or by its caller does not: the runtime interrupted
 		// it wherever it was. The runtime set the type where it detected
 		// the condition, never from the text of an error.
-		if out.Status == "success" || (out.Error != nil && out.Error.Type != runtime.ErrorTypeTimeout && out.Error.Type != runtime.ErrorTypeCanceled && out.Error.Type != "RuntimePanic") {
+		if out.Status == "success" || (out.Error != nil && out.Error.Type != runtime.ErrorTypeTimeout && out.Error.Type != runtime.ErrorTypeCanceled && out.Error.Type != runtime.ErrorTypeRuntimePanic) {
 			answered = true
 			p.keep(job.Function, w)
 		}
