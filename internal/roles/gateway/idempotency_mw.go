@@ -321,6 +321,10 @@ func (c *capturingWriter) WriteHeader(status int) {
 	c.ResponseWriter.WriteHeader(status)
 }
 
+// Unwrap lets http.ResponseController reach the connection, to move the
+// write deadline of a long invocation.
+func (c *capturingWriter) Unwrap() http.ResponseWriter { return c.ResponseWriter }
+
 func (c *capturingWriter) Write(b []byte) (int, error) {
 	if !c.wroteHeader {
 		c.WriteHeader(http.StatusOK)

@@ -299,18 +299,18 @@ Because the queue is no longer on this path, a call costs little more than the f
 Two layers of timeout bound a call. The inner layer is the function's wall-time cap. Every version carries a `Config.TimeoutMS` value that the handler propagates into the InvocationRequest as `deadline_ms`:
 
 ```go
-deadline := time.Now().Add(time.Duration(meta.Config.TimeoutMS) * time.Millisecond).UnixMilli()
+deadline := time.Now().Add(time.Duration(meta.Config.TimeoutMS) * time.Millisecond)
 ```
 
 The invoker hands `deadline_ms` to the runtime, which stops the function when wall-clock time exceeds it. The activation is recorded with status `timeout` and error type `Timeout`. The gateway answers the client with HTTP 500 and `CS_RUNTIME_TIMEOUT`. The same deadline bounds the wait for a place under `max_concurrency`, so the time a call spends in line is taken from the time its function has left to run.
 
-There is no correlation timeout any more. `CS_CODEQ_CORRELATION_TIMEOUT` (HTTP 504) does not occur on this path, because the gateway no longer waits for a result to appear in the database. When the invoker is in another process, the gateway's request to it ends two seconds after the function's deadline at the latest, and an invoker that has not answered by then is reported as `503 CS_INVOKER_UNAVAILABLE`.
+There is no correlation timeout any more. `CS_CODEQ_CORRELATION_TIMEOUT` (HTTP 504) does not occur on this path, because the gateway no longer waits for a result to appear in the database. When the invoker is in another process, the gateway's request to it ends 15 seconds after the function's deadline at the latest: the invoker stops the function at its deadline and records the outcome before it answers. An invoker that has not answered by then is reported as `503 CS_INVOKER_UNAVAILABLE`.
 
-The outer layer sits on the HTTP server itself. `WriteTimeout: 60s` on the gateway's HTTP server is the absolute upper bound on how long a single HTTP exchange can hold a gateway connection open. Functions whose declared `TimeoutMS` exceeds the server write timeout will see the connection forcibly closed before the result arrives. The defaults are sized so this only bites on misconfigured deployments; the practical recommendation is to keep function timeouts well below the gateway's `WriteTimeout`.
+The outer layer sits on the HTTP server itself, with timeouts set under `cs_http_gateway.http` (see [Configuration Reference](Operators-Configuration-Reference)). The write timeout (`write_timeout_ms`, default 60 s) bounds how long the server takes from the end of a request's headers to the end of its answer. A request that runs a function counts it from the invocation's deadline instead: the handler moves the write deadline of its connection to that deadline plus the write timeout (`invoke.ExtendWriteDeadline`) before it calls the invoker. A function may therefore use its whole `TimeoutMS`, up to 15 minutes, and its answer is not cut. A proxy or load balancer in front of the gateway must allow requests that long.
 
-There is also a `ReadTimeout: 15s` on the HTTP server, which bounds how long the gateway is willing to wait for the request body to arrive after headers have been parsed. A client that opens a connection and dribbles bytes will hit `ReadTimeout` first; the connection is closed without any function execution. The 15-second value is large enough to accommodate large uploads on slow links but small enough to make slow-loris attacks expensive: an attacker holding 1000 connections at 14 seconds each does not exceed the file-descriptor budget of a normal gateway pod.
+The read timeout (`read_timeout_ms`, default 15 s) bounds how long the gateway waits for a request, its body included. A client that sends its body too slowly hits it first; the connection is closed without any function execution. The default is large enough for large uploads on slow links and small enough that slow connections do not pile up.
 
-The `IdleTimeout: 60s` controls how long the gateway keeps a keep-alive connection open between requests. The 60-second budget matches typical client libraries' connection pool defaults so clients on long-lived pools do not see frequent reconnect storms. Together with the two earlier timeouts, this forms the gateway's network safety envelope: no individual request lives longer than 60 seconds end-to-end, idle connections do not pile up indefinitely, and slow-body attacks die at the read boundary.
+The idle timeout (`idle_timeout_ms`, default 60 s) controls how long the gateway keeps a keep-alive connection open between requests. The 60-second budget matches typical client libraries' connection pool defaults so clients on long-lived pools do not see frequent reconnect storms.
 
 ## Errors
 

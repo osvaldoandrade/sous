@@ -9,6 +9,7 @@ import (
 	goruntime "runtime"
 	"strconv"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 
@@ -128,9 +129,7 @@ type Config struct {
 	} `yaml:"plugins"`
 
 	CSControl struct {
-		HTTP struct {
-			Addr string `yaml:"addr"`
-		} `yaml:"http"`
+		HTTP   HTTPServer `yaml:"http"`
 		Limits struct {
 			MaxBundleBytes  int `yaml:"max_bundle_bytes"`
 			DraftTTLSeconds int `yaml:"draft_ttl_seconds"`
@@ -162,9 +161,7 @@ type Config struct {
 	} `yaml:"cs_control"`
 
 	CSHTTPGateway struct {
-		HTTP struct {
-			Addr string `yaml:"addr"`
-		} `yaml:"http"`
+		HTTP   HTTPServer `yaml:"http"`
 		Limits struct {
 			MaxBodyBytes   int `yaml:"max_body_bytes"`
 			MaxHeaderBytes int `yaml:"max_header_bytes"`
@@ -254,6 +251,72 @@ type Config struct {
 			MaxInflightTasksDefault int `yaml:"max_inflight_tasks_default"`
 		} `yaml:"limits"`
 	} `yaml:"cs_cadence_poller"`
+}
+
+// HTTPServer is the HTTP listener of a role. A timeout left out, or zero,
+// takes the role's default.
+type HTTPServer struct {
+	Addr string `yaml:"addr"`
+	// ReadTimeoutMS bounds reading a request, its body included.
+	ReadTimeoutMS int `yaml:"read_timeout_ms"`
+	// WriteTimeoutMS bounds the time from the end of a request's headers to
+	// the end of its answer. A request that waits for a function counts it
+	// from the function's deadline instead, so that the function may use
+	// its whole timeout.
+	WriteTimeoutMS int `yaml:"write_timeout_ms"`
+	// IdleTimeoutMS bounds how long a kept-alive connection waits for its
+	// next request.
+	IdleTimeoutMS int `yaml:"idle_timeout_ms"`
+}
+
+// ServerTimeouts are the timeouts of an HTTP listener.
+type ServerTimeouts struct {
+	Read, Write, Idle time.Duration
+}
+
+// ControlTimeouts returns the timeouts of the control plane's listener
+// (cs_control.http). The defaults are 10 s to read a request, 30 s to write
+// its answer and 60 s for an idle connection.
+func (c Config) ControlTimeouts() ServerTimeouts {
+	return c.CSControl.HTTP.timeouts(ServerTimeouts{Read: 10 * time.Second, Write: 30 * time.Second, Idle: 60 * time.Second})
+}
+
+// GatewayTimeouts returns the timeouts of the HTTP gateway's listener
+// (cs_http_gateway.http). The defaults are 15 s to read a request, 60 s to
+// write its answer and 60 s for an idle connection.
+func (c Config) GatewayTimeouts() ServerTimeouts {
+	return c.CSHTTPGateway.HTTP.timeouts(ServerTimeouts{Read: 15 * time.Second, Write: 60 * time.Second, Idle: 60 * time.Second})
+}
+
+func (h HTTPServer) timeouts(defaults ServerTimeouts) ServerTimeouts {
+	return ServerTimeouts{
+		Read:  millisOr(h.ReadTimeoutMS, defaults.Read),
+		Write: millisOr(h.WriteTimeoutMS, defaults.Write),
+		Idle:  millisOr(h.IdleTimeoutMS, defaults.Idle),
+	}
+}
+
+// validate checks the listener's settings; name is where they are.
+func (h HTTPServer) validate(name string) error {
+	if h.Addr == "" {
+		return fmt.Errorf("%s.addr is required", name)
+	}
+	for _, timeout := range []struct {
+		field string
+		ms    int
+	}{{"read_timeout_ms", h.ReadTimeoutMS}, {"write_timeout_ms", h.WriteTimeoutMS}, {"idle_timeout_ms", h.IdleTimeoutMS}} {
+		if timeout.ms < 0 {
+			return fmt.Errorf("%s.%s must not be negative (got %d)", name, timeout.field, timeout.ms)
+		}
+	}
+	return nil
+}
+
+func millisOr(ms int, fallback time.Duration) time.Duration {
+	if ms <= 0 {
+		return fallback
+	}
+	return time.Duration(ms) * time.Millisecond
 }
 
 // Where the code of functions runs (cs_invoker_pool.isolation.mode).
@@ -505,11 +568,11 @@ func (c Config) Validate() error {
 		return fmt.Errorf("unsupported secrets plugin driver: %s", c.Plugins.Secrets.Driver)
 	}
 
-	if c.CSControl.HTTP.Addr == "" {
-		return errors.New("cs_control.http.addr is required")
+	if err := c.CSControl.HTTP.validate("cs_control.http"); err != nil {
+		return err
 	}
-	if c.CSHTTPGateway.HTTP.Addr == "" {
-		return errors.New("cs_http_gateway.http.addr is required")
+	if err := c.CSHTTPGateway.HTTP.validate("cs_http_gateway.http"); err != nil {
+		return err
 	}
 	if c.CSInvokerPool.HTTP.Addr == "" {
 		return errors.New("cs_invoker_pool.http.addr is required")

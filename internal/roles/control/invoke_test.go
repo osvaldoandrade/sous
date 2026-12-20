@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
@@ -28,7 +29,9 @@ type invokeAPI struct {
 	answer    func(api.InvocationRequest) (api.InvocationResult, error)
 }
 
-func newInvokeAPI(t *testing.T) *invokeAPI {
+// newInvokeAPI serves the :invoke route; configure changes the server
+// before it starts.
+func newInvokeAPI(t *testing.T, configure ...func(*http.Server)) *invokeAPI {
 	t.Helper()
 	a := &invokeAPI{t: t}
 	store := newStorage(t)
@@ -54,6 +57,8 @@ func newInvokeAPI(t *testing.T) *invokeAPI {
 		}),
 	}
 	r := chi.NewRouter()
+	// The measurements wrap the response writer, as in production.
+	r.Use(observability.NewMetrics().Middleware("control"))
 	r.Use(func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 			p := authz.Principal{Sub: "ana", Tenant: "acme-dev", Roles: []string{"cs:function:invoke:api", "payer"}}
@@ -61,7 +66,11 @@ func newInvokeAPI(t *testing.T) *invokeAPI {
 		})
 	})
 	r.Post("/v1/tenants/{tenant}/namespaces/{namespace}/functions/{name}:invoke", s.invokeAPI)
-	a.http = httptest.NewServer(r)
+	a.http = httptest.NewUnstartedServer(r)
+	for _, change := range configure {
+		change(a.http.Config)
+	}
+	a.http.Start()
 	t.Cleanup(a.http.Close)
 	return a
 }
@@ -143,5 +152,27 @@ func TestARefusedSynchronousCallSaysWhy(t *testing.T) {
 		if status != want.status || header.Get("Retry-After") != want.retryAfter || code != string(refusal) {
 			t.Errorf("%s: %d, Retry-After %q, code %s", refusal, status, header.Get("Retry-After"), code)
 		}
+	}
+}
+
+// A function may run for longer than the server's write timeout. Its answer
+// is not cut: the time the function may take, until its deadline, does not
+// count against the write timeout.
+func TestASlowSynchronousCallIsAnsweredPastTheWriteTimeout(t *testing.T) {
+	a := newInvokeAPI(t, func(s *http.Server) { s.WriteTimeout = 200 * time.Millisecond }) // the function's timeout is 2 s
+	a.answer = func(req api.InvocationRequest) (api.InvocationResult, error) {
+		time.Sleep(600 * time.Millisecond)
+		return api.InvocationResult{ActivationID: req.ActivationID, RequestID: req.RequestID, Status: "success",
+			Result: &api.FunctionResponse{StatusCode: 200, Body: "paid"}}, nil
+	}
+	raw, _ := json.Marshal(map[string]any{"ref": map[string]any{"alias": "prod"}})
+	resp, err := a.http.Client().Post(a.http.URL+"/v1/tenants/acme-dev/namespaces/default/functions/pay:invoke", "application/json", bytes.NewReader(raw))
+	if err != nil {
+		t.Fatalf("the answer of a 600 ms function behind a 200 ms write timeout was cut: %v", err)
+	}
+	defer resp.Body.Close()
+	var answer map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&answer); err != nil || resp.StatusCode != http.StatusOK || answer["status"] != "success" {
+		t.Fatalf("%d %v (%v)", resp.StatusCode, answer, err)
 	}
 }

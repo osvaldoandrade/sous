@@ -37,18 +37,28 @@ type server struct {
 	invoker   invoke.Invoker
 	idemStore idempotency.Store
 	metrics   *observability.Metrics
+	logger    *observability.Logger
 }
 
 // Run serves the HTTP gateway role until ctx ends.
 func Run(ctx context.Context, deps roles.Deps) error {
-	s := &server{cfg: deps.Config, store: deps.Store, broker: deps.Broker, invoker: deps.Invoker, idemStore: deps.Store.Idempotency(), metrics: deps.Metrics}
-	return roles.Serve(ctx, &http.Server{
+	s := &server{
+		cfg: deps.Config, store: deps.Store, broker: deps.Broker, invoker: deps.Invoker, idemStore: deps.Store.Idempotency(),
+		metrics: deps.Metrics, logger: observability.NewLogger("cs-http-gateway"),
+	}
+	return roles.Serve(ctx, s.httpServer(s.router(deps.AuthN)))
+}
+
+// httpServer is the gateway's listener, with the configured timeouts.
+func (s *server) httpServer(handler http.Handler) *http.Server {
+	timeouts := s.cfg.GatewayTimeouts()
+	return &http.Server{
 		Addr:         s.cfg.CSHTTPGateway.HTTP.Addr,
-		Handler:      s.router(deps.AuthN),
-		ReadTimeout:  15 * time.Second,
-		WriteTimeout: 60 * time.Second,
-		IdleTimeout:  60 * time.Second,
-	})
+		Handler:      handler,
+		ReadTimeout:  timeouts.Read,
+		WriteTimeout: timeouts.Write,
+		IdleTimeout:  timeouts.Idle,
+	}
 }
 
 func (s *server) router(authnProvider authz.Provider) http.Handler {
@@ -221,6 +231,11 @@ func (s *server) runInvocation(w http.ResponseWriter, r *http.Request, principal
 	ctx := r.Context()
 	if keyed(ctx) {
 		ctx = context.WithoutCancel(ctx)
+	}
+	// The function may run for longer than the server's write timeout
+	// allows for the whole request.
+	if err := invoke.ExtendWriteDeadline(w, deadline, s.cfg.GatewayTimeouts().Write); err != nil && s.logger != nil {
+		s.logger.Warn(ctx, "the answer of a long invocation may be cut at the write timeout: "+err.Error())
 	}
 	result, err := s.invoker.Invoke(ctx, invocation)
 	if err != nil {

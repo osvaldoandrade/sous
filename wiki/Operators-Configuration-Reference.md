@@ -183,6 +183,9 @@ The top-level `tikti:` block belonged to an earlier integration. It is parsed so
 cs_control:
   http:
     addr: :8080
+    read_timeout_ms: 10000
+    write_timeout_ms: 30000
+    idle_timeout_ms: 60000
   limits:
     max_bundle_bytes: 16777216
     draft_ttl_seconds: 86400
@@ -200,6 +203,9 @@ cs_control:
 `cs_control` tunes the `control` role, which exposes the REST API.
 
 - `http.addr` — listen address for the HTTP server. Required. The standard pattern is `:8080` so the role can be reached from any pod IP.
+- `http.read_timeout_ms` — how long the server takes to read a request, its body included. Default `10000`.
+- `http.write_timeout_ms` — how long the server takes from the end of a request's headers to the end of its answer. A synchronous `:invoke` counts it from the deadline of its invocation instead, which is the version's `timeout_ms` after the call, so a function may use its whole timeout (up to 15 minutes) and its answer still gets this long to be written. Default `30000`.
+- `http.idle_timeout_ms` — how long a kept-alive connection waits for its next request. Default `60000`.
 - `limits.max_bundle_bytes` — hard cap on the size of an uploaded function bundle, enforced by `PUT .../draft`. Bundles above this size fail with `413 CS_BUNDLE_TOO_LARGE`. Default `16777216` (16 MiB).
 - `limits.draft_ttl_seconds` — lifetime of an uploaded draft. Drafts that expire become unresolvable; the publish handler refuses to promote them. Default `86400` (24 hours).
 - `limits.activation_ttl_seconds` — lifetime of activation records and their logs. Reading a finished activation past this point returns `410 CS_ACTIVATION_TTL_EXPIRED` for three more lifetimes, and "not found" after that. Default `604800` (7 days).
@@ -215,6 +221,9 @@ cs_control:
 cs_http_gateway:
   http:
     addr: :8081
+    read_timeout_ms: 15000
+    write_timeout_ms: 60000
+    idle_timeout_ms: 60000
   limits:
     max_body_bytes: 6291456
     max_header_bytes: 65536
@@ -227,13 +236,16 @@ cs_http_gateway:
 `cs_http_gateway` tunes the `gateway` role, the HTTP-invoke ingress.
 
 - `http.addr` — listen address. Required. Standard pattern `:8081`.
+- `http.read_timeout_ms` — how long the server takes to read a request, its body included. Default `15000`.
+- `http.write_timeout_ms` — how long the server takes from the end of a request's headers to the end of its answer. An invocation on `/v1/web/...` counts it from its deadline instead, so a function may use its whole timeout (up to 15 minutes) and its answer still gets this long to be written. Default `60000`.
+- `http.idle_timeout_ms` — how long a kept-alive connection waits for its next request. Default `60000`.
 - `limits.max_body_bytes` — maximum request body size on `/v1/web/{tenant}/...`. Requests above the cap fail with `413 CS_BODY_TOO_LARGE`. Default `6291456` (6 MiB).
 - `limits.max_header_bytes` — total header bytes per request. Above the cap, `400 CS_VALIDATION_FAILED`. Default `65536` (64 KiB).
 - `limits.max_query_bytes` — combined query-string size per request. Above the cap, `400 CS_VALIDATION_FAILED`. Default `16384` (16 KiB).
 - `rate_limits.tenant_rps` — steady-state per-tenant token-bucket rate enforced in-process per replica. When the bucket empties the gateway returns `429 CS_RATE_LIMITED` with a `Retry-After` header. Default `200`.
 - `rate_limits.function_rps` — reserved. Nothing limits the rate of a single function yet.
 
-The burst of the bucket equals `tenant_rps`; there is no separate setting for it. The gateway has no timeout setting of its own for the invocation: a call waits for the invoker until the deadline of the invocation, which is the version's timeout. See [Operators Capacity and Limits](Operators-Capacity-and-Limits) for the throughput model.
+The burst of the bucket equals `tenant_rps`; there is no separate setting for it. The gateway has no timeout setting of its own for the invocation: a call waits for the invoker until the deadline of the invocation, which is the version's timeout, and 15 seconds more for the invoker to record the outcome and answer. A load balancer or proxy in front of the gateway or the control plane must allow a request as long: the longest `timeout_ms` of the functions it serves plus that margin. See [Operators Capacity and Limits](Operators-Capacity-and-Limits) for the throughput model.
 
 ## cs_invoker_pool
 

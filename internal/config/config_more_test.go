@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func validConfigForTests() Config {
@@ -66,6 +67,9 @@ func TestValidateBranches(t *testing.T) {
 		{"missing cs_control addr", func(c *Config) { c.CSControl.HTTP.Addr = "" }, "cs_control.http.addr is required"},
 		{"missing cs_http_gateway addr", func(c *Config) { c.CSHTTPGateway.HTTP.Addr = "" }, "cs_http_gateway.http.addr is required"},
 		{"missing cs_invoker_pool addr", func(c *Config) { c.CSInvokerPool.HTTP.Addr = "" }, "cs_invoker_pool.http.addr is required"},
+		{"negative cs_control write timeout", func(c *Config) { c.CSControl.HTTP.WriteTimeoutMS = -1 }, "cs_control.http.write_timeout_ms must not be negative"},
+		{"negative cs_http_gateway read timeout", func(c *Config) { c.CSHTTPGateway.HTTP.ReadTimeoutMS = -1 }, "cs_http_gateway.http.read_timeout_ms must not be negative"},
+		{"negative cs_http_gateway idle timeout", func(c *Config) { c.CSHTTPGateway.HTTP.IdleTimeoutMS = -1 }, "cs_http_gateway.http.idle_timeout_ms must not be negative"},
 		{"invalid max bundle", func(c *Config) { c.CSControl.Limits.MaxBundleBytes = 0 }, "max_bundle_bytes must be > 0"},
 		{"invalid draft ttl", func(c *Config) { c.CSControl.Limits.DraftTTLSeconds = 0 }, "draft_ttl_seconds must be > 0"},
 		{"invalid act ttl", func(c *Config) { c.CSControl.Limits.ActTTLSeconds = 0 }, "activation_ttl_seconds must be > 0"},
@@ -217,5 +221,50 @@ func TestSettingsOfTheFormerSchedulerAreIgnored(t *testing.T) {
 	cfg.CSScheduler.LeaderElection.Enabled = true
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("Validate() = %v", err)
+	}
+}
+
+// The listeners of the control plane and the gateway take the timeouts a file
+// sets, and their defaults for those it leaves out.
+func TestServerTimeouts(t *testing.T) {
+	example, err := os.ReadFile(filepath.Join("..", "..", "config.example.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const gateway = "\ncs_http_gateway:\n  http:\n    addr: :8081\n"
+	if !strings.Contains(string(example), gateway) {
+		t.Fatal("config.example.yaml no longer has the cs_http_gateway block this test edits")
+	}
+	for name, tc := range map[string]struct {
+		block            string
+		control, gateway ServerTimeouts
+	}{
+		"left out": {
+			block:   gateway,
+			control: ServerTimeouts{Read: 10 * time.Second, Write: 30 * time.Second, Idle: time.Minute},
+			gateway: ServerTimeouts{Read: 15 * time.Second, Write: time.Minute, Idle: time.Minute},
+		},
+		"set": {
+			block:   gateway + "    read_timeout_ms: 5000\n    write_timeout_ms: 960000\n    idle_timeout_ms: 0\n",
+			control: ServerTimeouts{Read: 10 * time.Second, Write: 30 * time.Second, Idle: time.Minute},
+			gateway: ServerTimeouts{Read: 5 * time.Second, Write: 16 * time.Minute, Idle: time.Minute},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			if err := os.WriteFile(path, []byte(strings.Replace(string(example), gateway, tc.block, 1)), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := Load(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := cfg.ControlTimeouts(); got != tc.control {
+				t.Errorf("control: %+v, want %+v", got, tc.control)
+			}
+			if got := cfg.GatewayTimeouts(); got != tc.gateway {
+				t.Errorf("gateway: %+v, want %+v", got, tc.gateway)
+			}
+		})
 	}
 }

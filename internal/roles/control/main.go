@@ -67,12 +67,13 @@ func Run(ctx context.Context, deps roles.Deps) error {
 	s := &server{cfg: cfg, store: deps.Store, broker: deps.Broker, invoker: deps.Invoker, logger: logger, recorder: recorder, metrics: deps.Metrics}
 	go s.reconcileSchedules(ctx, scheduleReconcileInterval)
 	logger.Info(ctx, "cs-control starting on "+cfg.CSControl.HTTP.Addr)
+	timeouts := cfg.ControlTimeouts()
 	return roles.Serve(ctx, &http.Server{
 		Addr:         cfg.CSControl.HTTP.Addr,
 		Handler:      s.router(deps.AuthN),
-		ReadTimeout:  10 * time.Second,
-		WriteTimeout: 30 * time.Second,
-		IdleTimeout:  60 * time.Second,
+		ReadTimeout:  timeouts.Read,
+		WriteTimeout: timeouts.Write,
+		IdleTimeout:  timeouts.Idle,
 	})
 }
 
@@ -627,7 +628,11 @@ func (s *server) invokeAPI(w http.ResponseWriter, r *http.Request) {
 		api.WriteJSON(w, http.StatusAccepted, map[string]any{"activation_id": activationID, "status": "queued"})
 		return
 	}
-	// The caller waits: the function runs now, without a queue in between.
+	// The caller waits: the function runs now, without a queue in between,
+	// and may run for longer than the server's write timeout allows.
+	if err := invoke.ExtendWriteDeadline(w, time.UnixMilli(deadline), s.cfg.ControlTimeouts().Write); err != nil {
+		s.logger.Warn(r.Context(), "the answer of a long invocation may be cut at the write timeout: "+err.Error())
+	}
 	res, err := s.invoker.Invoke(r.Context(), inv)
 	if err != nil {
 		var csErr *cserrors.CSError

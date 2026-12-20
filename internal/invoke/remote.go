@@ -23,8 +23,10 @@ const (
 	maxRequestBytes = 32 << 20
 	maxAnswerBytes  = 8 << 20
 	// deadlineGrace is how long after the function's deadline the caller
-	// still waits for the invoker to answer.
-	deadlineGrace = 2 * time.Second
+	// still waits for the invoker to answer. The invoker stops the function
+	// at its deadline and then records the outcome, which may take up to
+	// 10 seconds, before it answers.
+	deadlineGrace = 15 * time.Second
 )
 
 // Remote runs invocations on an invoker in another process. It is what the
