@@ -16,6 +16,9 @@ type LogPage struct {
 	Next int64
 	// Truncated says that the log reached the size limit and was cut.
 	Truncated bool
+	// End says that the log is complete, which it is once its activation
+	// finished, and the page reaches its last line.
+	End bool
 }
 
 // Store reads the records of activations, their logs, and the activations
@@ -72,12 +75,18 @@ func (s *Service) Get(ctx context.Context, tenant, activationID string) (domain.
 // Logs is a page of the log of an activation.
 type Logs struct {
 	Lines []string
+	// First is the offset of the first line of the page.
+	First int64
 	// Next is the offset of the line after the page.
 	Next int64
 	// More says that the page is full: the log may go on after it.
 	More bool
 	// Truncated says that the log reached the size limit and was cut.
 	Truncated bool
+	// EOF says that there is no more to read: the log is complete and the
+	// page reaches its end. A log is complete once its activation finished;
+	// until then a reader that follows it asks again.
+	EOF bool
 }
 
 // LogLimit returns the size of the page a reader asking for limit lines
@@ -92,10 +101,13 @@ func LogLimit(limit int64) int64 {
 // Logs returns the page of the log of an activation that starts at offset,
 // of the size LogLimit gives limit.
 func (s *Service) Logs(ctx context.Context, tenant, activationID string, offset, limit int64) (Logs, error) {
-	limit = LogLimit(limit)
-	page, err := s.store.ListLogs(ctx, tenant, activationID, max(0, offset), limit)
+	limit, offset = LogLimit(limit), max(0, offset)
+	page, err := s.store.ListLogs(ctx, tenant, activationID, offset, limit)
 	if err != nil {
 		return Logs{}, err
 	}
-	return Logs{Lines: page.Lines, Next: page.Next, More: int64(len(page.Lines)) >= limit, Truncated: page.Truncated}, nil
+	return Logs{
+		Lines: page.Lines, First: offset, Next: page.Next, More: int64(len(page.Lines)) >= limit,
+		Truncated: page.Truncated, EOF: page.End,
+	}, nil
 }

@@ -3,11 +3,11 @@ Content-Type: text/event-stream
 X-CS-Truncated: logs
 
 event: log
-data: {"level":"info","msg":"one"}
+data: {"offset":0,"line":"{\"level\":\"info\",\"msg\":\"one\"}"}
 
 event: log
-data: {"level":"info","msg":"two"}
+data: {"offset":1,"line":"{\"level\":\"info\",\"msg\":\"two\"}"}
 
-event: eof
-data: {"next_cursor":"2","truncated":true}
+event: trailer
+data: {"eof":false,"next_cursor":"2","truncated":true}
 

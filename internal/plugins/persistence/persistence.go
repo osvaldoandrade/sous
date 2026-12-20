@@ -68,6 +68,10 @@ type LogPage struct {
 	Next int64
 	// Truncated says that the log reached the size limit and was cut.
 	Truncated bool
+	// End says that the log is complete and the page reaches its last
+	// line. A log is stored whole once its activation finished; before that
+	// it reads as empty, without End.
+	End bool
 }
 
 // Provider is the storage behind every Sous service. All services of an

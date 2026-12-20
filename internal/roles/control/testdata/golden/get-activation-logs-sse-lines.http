@@ -1,0 +1,12 @@
+200
+Content-Type: text/event-stream
+
+event: log
+data: {"offset":0,"line":"[error] Error: boom\n    at handler (function.js:3:9)"}
+
+event: log
+data: {"offset":1,"line":"[info] done\r\n"}
+
+event: trailer
+data: {"eof":true,"next_cursor":"2","truncated":false}
+

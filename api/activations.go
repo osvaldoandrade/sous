@@ -76,12 +76,24 @@ type ActivationLogs struct {
 	Truncated bool `json:"truncated"`
 }
 
+// LogEntry is a line of the log of an activation streamed as NDJSON, as a
+// line of the stream, or as Server-Sent Events, as the data of an event log.
+type LogEntry struct {
+	// Offset is the number of the line in the log, from 0.
+	Offset int64 `json:"offset"`
+	// Line is what the function logged, such as "[info] started", and may
+	// hold line breaks.
+	Line string `json:"line"`
+}
+
 // LogTrailer ends a page of the log streamed as NDJSON, as its last line, or
-// as Server-Sent Events, as the data of the event eof.
+// as Server-Sent Events, as the data of the event trailer.
 type LogTrailer struct {
-	// EOF is true at the end of an NDJSON stream, and left out of the eof
-	// event of Server-Sent Events.
-	EOF        bool   `json:"eof,omitempty"`
+	// EOF is true when there is no more to read: the log is complete, which
+	// it is once its activation finished, and the page reaches its end.
+	// Until then a client that follows the log asks again from NextCursor.
+	EOF bool `json:"eof"`
+	// NextCursor is the cursor of the line after the page.
 	NextCursor string `json:"next_cursor"`
 	Truncated  bool   `json:"truncated"`
 }

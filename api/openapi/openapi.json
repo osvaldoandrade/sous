@@ -1433,7 +1433,7 @@
           "Activations"
         ],
         "summary": "Read the log of an activation",
-        "description": "Requires the action cs:activation:read. A page of log lines from cursor on. The answer is JSON by default; format=ndjson or an Accept header with application/x-ndjson streams one line per log line followed by a trailer object, and format=sse or text/event-stream streams Server-Sent Events (\"log\" for each line, then \"eof\"). The format parameter wins over Accept. An activation without a log answers an empty page.",
+        "description": "Requires the action cs:activation:read. A page of log lines from cursor on. The answer is JSON by default; format=ndjson or an Accept header with application/x-ndjson answers NDJSON, a LogEntry per line of the log followed by a LogTrailer, and format=sse or text/event-stream answers Server-Sent Events, an event \"log\" whose data is a LogEntry for each line of the log, then an event \"trailer\" whose data is a LogTrailer. The format parameter wins over Accept. The log is stored whole when its activation finished; before that it reads as an empty page. The eof of the trailer is true only when the log is complete and the page reaches its end: a client that follows the log asks again from next_cursor until then. The JSON answer has no eof.",
         "security": [
           {
             "bearerAuth": []
@@ -1496,13 +1496,13 @@
               "application/x-ndjson": {
                 "schema": {
                   "type": "string",
-                  "description": "Each log line on a line of its own, then a LogTrailer {\"eof\": true, \"next_cursor\": \"\u003coffset\u003e\", \"truncated\": \u003cbool\u003e}."
+                  "description": "A LogEntry {\"offset\": \u003cn\u003e, \"line\": \"\u003cline\u003e\"} on a line of its own for each line of the log, then a LogTrailer {\"eof\": \u003cbool\u003e, \"next_cursor\": \"\u003coffset\u003e\", \"truncated\": \u003cbool\u003e}."
                 }
               },
               "text/event-stream": {
                 "schema": {
                   "type": "string",
-                  "description": "An event \"log\" for each line, then an event \"eof\" whose data is a LogTrailer {\"next_cursor\": \"\u003coffset\u003e\", \"truncated\": \u003cbool\u003e}."
+                  "description": "For each line of the log an event \"log\" whose data is a LogEntry, then an event \"trailer\" whose data is a LogTrailer. The data of an event is JSON on one line, in which the line breaks of the log are escaped."
                 }
               }
             }
@@ -4488,21 +4488,41 @@
           }
         }
       },
+      "LogEntry": {
+        "type": "object",
+        "description": "A line of the log streamed as NDJSON, as a line of the stream, or as Server-Sent Events, as the data of the event log. api.LogEntry.",
+        "required": [
+          "offset",
+          "line"
+        ],
+        "properties": {
+          "offset": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The number of the line in the log, from 0."
+          },
+          "line": {
+            "type": "string",
+            "description": "What the function logged, such as \"[info] started\". It may hold line breaks."
+          }
+        }
+      },
       "LogTrailer": {
         "type": "object",
-        "description": "The end of a page of the log streamed as NDJSON, as its last line, or as Server-Sent Events, as the data of the event eof. api.LogTrailer.",
+        "description": "The end of a page of the log streamed as NDJSON, as its last line, or as Server-Sent Events, as the data of the event trailer. api.LogTrailer.",
         "required": [
+          "eof",
           "next_cursor",
           "truncated"
         ],
         "properties": {
           "eof": {
             "type": "boolean",
-            "description": "true at the end of an NDJSON stream. Absent from the eof event of Server-Sent Events."
+            "description": "true when there is no more to read: the log is complete, which it is once its activation finished, and the page reaches its end."
           },
           "next_cursor": {
             "type": "string",
-            "description": "The offset after the page."
+            "description": "The cursor of the line after the page."
           },
           "truncated": {
             "type": "boolean",

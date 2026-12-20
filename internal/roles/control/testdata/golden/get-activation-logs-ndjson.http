@@ -2,6 +2,6 @@
 Content-Type: application/x-ndjson
 X-CS-Truncated: logs
 
-{"level":"info","msg":"one"}
-{"level":"info","msg":"two"}
-{"eof":true,"next_cursor":"2","truncated":true}
+{"offset":0,"line":"{\"level\":\"info\",\"msg\":\"one\"}"}
+{"offset":1,"line":"{\"level\":\"info\",\"msg\":\"two\"}"}
+{"eof":false,"next_cursor":"2","truncated":true}

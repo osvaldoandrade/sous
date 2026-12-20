@@ -830,11 +830,15 @@ default). After that, and for an ID that never existed, it is
 GET /v1/tenants/{tenant}/activations/{activation_id}/logs
 ```
 
-Returns the log chunks the runtime wrote for the activation. The response
+Returns a page of the log the runtime wrote for the activation. The response
 shape switches between a JSON envelope (default), newline-delimited JSON
 (`Accept: application/x-ndjson` or `?format=ndjson`), and Server-Sent
 Events (`Accept: text/event-stream` or `?format=sse`). The mode is
-negotiated in `negotiateLogStream` in `internal/roles/control/main.go`.
+negotiated in `negotiateLogStream` in `internal/roles/control/activation_logs.go`.
+
+The invoker stores the log whole when the function has returned, together
+with the final state of the activation or right after it. Until then, while
+the activation is `queued` or `running`, the log reads as an empty page.
 
 Query parameters:
 
@@ -860,14 +864,44 @@ When the server returns fewer chunks than `limit`, `next_cursor` is empty
 to signal end-of-stream; the legacy `cursor` field is preserved for
 backward-compatibility with existing clients.
 
-Streaming variants:
+Streaming variants: each line of the log is a `LogEntry`, `{"offset": n,
+"line": "..."}`, where `offset` is the number of the line in the log from 0
+and `line` is what the function logged, line breaks included. The page ends
+with a `LogTrailer`, `{"eof": ..., "next_cursor": "...", "truncated": ...}`.
 
 - **NDJSON** (`Content-Type: application/x-ndjson`): one JSON object per
-  line; the trailing object is
-  `{"eof": true, "next_cursor": "...", "truncated": ...}`.
-- **SSE** (`Content-Type: text/event-stream`): each chunk is an
-  `event: log` frame; the final frame is an `event: eof` carrying the
-  same cursor/truncation payload as the NDJSON trailer.
+  line of the response: a `LogEntry` for each line of the log, then the
+  `LogTrailer`. A line break inside a log line is escaped in its JSON, so it
+  never splits an entry.
+
+  ```
+  {"offset":0,"line":"[info] hello"}
+  {"offset":1,"line":"[error] Error: boom\n    at handler (function.js:3:9)"}
+  {"eof":true,"next_cursor":"2","truncated":false}
+  ```
+
+- **SSE** (`Content-Type: text/event-stream`): an `event: log` for each
+  line of the log, whose `data` is the `LogEntry`, then an `event: trailer`
+  whose `data` is the `LogTrailer`. The `data` of every event is JSON on a
+  single line, so a log line that holds line breaks stays one event.
+
+  ```
+  event: log
+  data: {"offset":0,"line":"[info] hello"}
+
+  event: trailer
+  data: {"eof":false,"next_cursor":"1","truncated":false}
+  ```
+
+`eof` is `true` only when there is nothing more to read: the log is complete,
+which it is once the activation finished, and the page reaches its last line.
+A page of a log that goes on, and any page of an activation that is still
+`queued` or `running`, has `"eof": false`; a client that follows the log asks
+again with `cursor` set to `next_cursor` until it reads `"eof": true`. To
+follow an activation from its start, wait for it first
+(`GET .../activations/{activation_id}?wait=60s`, section 1.8.1) and then
+read the log page by page. The JSON envelope keeps its paging as it is and
+has no `eof`.
 
 When the cumulative log bytes for the activation reach
 `cs_invoker_pool.limits.max_log_bytes` (default 1 MiB), the response sets

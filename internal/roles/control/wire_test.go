@@ -153,8 +153,10 @@ func TestTheAnswersThatWereMapsKeepTheirBytes(t *testing.T) {
 		{"aliases", listOf(view.Aliases, aliasOf, "next"), map[string]any{"items": view.Aliases, "next_cursor": "next"}},
 		{"no aliases", listOf([]domain.Alias(nil), aliasOf, ""), map[string]any{"items": []domain.Alias{}, "next_cursor": ""}},
 		{"logs", activationLogsOf(logs), map[string]any{"chunks": logs.Lines, "cursor": encodeCursor(logs.Next), "next_cursor": encodeCursor(logs.Next), "truncated": logs.Truncated}},
-		{"ndjson trailer", api.LogTrailer{EOF: true, NextCursor: "7", Truncated: true}, map[string]any{"next_cursor": "7", "truncated": true, "eof": true}},
-		{"sse trailer", api.LogTrailer{NextCursor: "7"}, map[string]any{"next_cursor": "7", "truncated": false}},
+		{"trailer at the end of a log", api.LogTrailer{EOF: true, NextCursor: "7", Truncated: true}, map[string]any{"next_cursor": "7", "truncated": true, "eof": true}},
+		// The trailer of a log that goes on, or is not complete yet, says
+		// so: eof is false, not left out as it was.
+		{"trailer of a log that goes on", api.LogTrailer{NextCursor: "7"}, map[string]any{"next_cursor": "7", "truncated": false, "eof": false}},
 		{"deleted", api.Status{Status: api.StatusDeleted}, map[string]any{"status": "deleted"}},
 	} {
 		if got, want := mustJSON(t, c.got), mustJSON(t, c.want); !bytes.Equal(got, want) {

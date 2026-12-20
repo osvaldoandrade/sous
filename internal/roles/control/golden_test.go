@@ -65,6 +65,8 @@ func goldenCases(t *testing.T) []goldenCase {
 		{name: "get-activation-logs-last", method: http.MethodGet, path: "/v1/tenants/t_abc123/activations/act_1/logs?cursor=2", store: goldenLogs()},
 		{name: "get-activation-logs-ndjson", method: http.MethodGet, path: "/v1/tenants/t_abc123/activations/act_1/logs?limit=2&format=ndjson", store: goldenLogs()},
 		{name: "get-activation-logs-sse", method: http.MethodGet, path: "/v1/tenants/t_abc123/activations/act_1/logs?limit=2", accept: "text/event-stream", store: goldenLogs()},
+		{name: "get-activation-logs-ndjson-last", method: http.MethodGet, path: "/v1/tenants/t_abc123/activations/act_1/logs?cursor=2", accept: "application/x-ndjson", store: goldenLogs()},
+		{name: "get-activation-logs-sse-lines", method: http.MethodGet, path: "/v1/tenants/t_abc123/activations/act_2/logs?format=sse", store: goldenMultilineLog()},
 		{name: "get-activation-tree", method: http.MethodGet, path: "/v1/tenants/t_abc123/activations/act_1/tree", store: goldenTree()},
 		{name: "list-subscriptions", method: http.MethodGet, path: goldenNS + "/subscriptions", store: &testutil.FakePersistence{
 			ListSubscriptionBindingsFn: func(context.Context, string, string) ([]domain.Subscription, error) {
@@ -214,7 +216,18 @@ func goldenLogs() *testutil.FakePersistence {
 	return &testutil.FakePersistence{
 		ListLogsFn: func(_ context.Context, _, _ string, offset, limit int64) (persistence.LogPage, error) {
 			end := min(offset+limit, int64(len(lines)))
-			return persistence.LogPage{Lines: lines[offset:end], Next: end, Truncated: true}, nil
+			return persistence.LogPage{Lines: lines[offset:end], Next: end, Truncated: true, End: end == int64(len(lines))}, nil
+		},
+	}
+}
+
+// goldenMultilineLog is the whole log of an activation whose lines hold
+// line breaks.
+func goldenMultilineLog() *testutil.FakePersistence {
+	lines := []string{"[error] Error: boom\n    at handler (function.js:3:9)", "[info] done\r\n"}
+	return &testutil.FakePersistence{
+		ListLogsFn: func(context.Context, string, string, int64, int64) (persistence.LogPage, error) {
+			return persistence.LogPage{Lines: lines, Next: int64(len(lines)), End: true}, nil
 		},
 	}
 }

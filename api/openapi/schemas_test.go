@@ -54,6 +54,7 @@ var mirrors = map[string]reflect.Type{
 	"Trigger":                       reflect.TypeFor[api.Trigger](),
 	"SamplingPolicy":                reflect.TypeFor[api.SamplingPolicy](),
 	"ActivationLogs":                reflect.TypeFor[api.ActivationLogs](),
+	"LogEntry":                      reflect.TypeFor[api.LogEntry](),
 	"LogTrailer":                    reflect.TypeFor[api.LogTrailer](),
 	"ActivationList":                reflect.TypeFor[api.List[api.Activation]](),
 	"ActivationTree":                reflect.TypeFor[api.ActivationTree](),

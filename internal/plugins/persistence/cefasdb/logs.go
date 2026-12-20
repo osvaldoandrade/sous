@@ -23,7 +23,9 @@ const (
 // LogTruncationReason is the reason in the last line of a truncated log.
 const LogTruncationReason = "log_limit_exceeded"
 
-// logSummary is what the log row of an activation holds.
+// logSummary is what the log row of an activation holds. The row is written
+// after the lines, also for a log without any, so a log whose row is there is
+// whole.
 type logSummary struct {
 	Lines     int64 `json:"lines"`
 	Truncated bool  `json:"truncated"`
@@ -53,12 +55,10 @@ func (s *Store) logOf(p partition, logs []string, ttl time.Duration) ([]row, err
 	return append(rows, row{key: p.row(tombstoneRow), expires: s.db.expiry(ttl * tombstoneFactor)}), nil
 }
 
-// logRows cuts a log at the size limit and packs its lines into rows.
+// logRows cuts a log at the size limit and packs its lines into rows, which
+// its summary follows.
 func (s *Store) logRows(p partition, lines []string, expires time.Time) ([]row, error) {
 	lines, truncated := capLog(lines, s.limits.MaxLogBytes)
-	if len(lines) == 0 {
-		return nil, nil
-	}
 	var rows []row
 	for first := 0; first < len(lines); first += logLinesPerRow {
 		part := lines[first:min(len(lines), first+logLinesPerRow)]
@@ -72,7 +72,8 @@ func (s *Store) logRows(p partition, lines []string, expires time.Time) ([]row, 
 }
 
 // ListLogs reads up to limit lines of an activation's log from offset on. A
-// log that is not there reads as empty.
+// log that is not there, because its activation has not finished, reads as
+// empty; End tells a page that reaches the end of a whole log.
 func (s *Store) ListLogs(ctx context.Context, tenant, activationID string, offset, limit int64) (persistence.LogPage, error) {
 	p := activationPartition(tenant, activationID)
 	offset = max(0, offset)
@@ -89,6 +90,7 @@ func (s *Store) ListLogs(ctx context.Context, tenant, activationID string, offse
 	}
 	page.Truncated = summary.Truncated
 	end := min(offset+limit, summary.Lines)
+	page.End = end >= summary.Lines
 	if offset >= end {
 		return page, nil
 	}
