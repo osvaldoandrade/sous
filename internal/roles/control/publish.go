@@ -41,7 +41,8 @@ func (s *server) publishService(r *http.Request) *publish.Service {
 
 // publishVersion checks that the function is live before it reads the body,
 // so that a publish for a function that is not there is not found whatever
-// it carries.
+// it carries. It answers 201 with the version it made, or 200 with the
+// version an earlier publish of the draft made.
 func (s *server) publishVersion(w http.ResponseWriter, r *http.Request) {
 	principal, tenant, namespace, name, ok := s.authorize(w, r, "cs:function:publish")
 	if !ok {
@@ -61,6 +62,11 @@ func (s *server) publishVersion(w http.ResponseWriter, r *http.Request) {
 	res, err := s.publishService(r).Publish(r.Context(), fn, publish.Request{DraftID: req.DraftID, Config: versionConfigToDomain(req.Config), Alias: req.Alias})
 	if err != nil {
 		writePublishError(w, err, requestID(r))
+		return
+	}
+	if res.Repeated {
+		// An earlier publish of the draft made the version; nothing changed.
+		httpx.WriteJSON(w, http.StatusOK, versionPublishedOf(res))
 		return
 	}
 	s.auditAfterCommit(r, principal, "function.publish", fmt.Sprintf("%s@v%d", functionURN(id), res.Version),

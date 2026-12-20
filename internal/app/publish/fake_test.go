@@ -22,6 +22,8 @@ type fakeStore struct {
 	reserved  []string
 	published []Publication
 	consumed  []time.Duration
+	// versions are the versions stored before, by number.
+	versions map[int64]domain.Version
 }
 
 func (f *fakeStore) GetDraft(_ context.Context, _, _, _, draftID string) (domain.Draft, error) {
@@ -39,6 +41,14 @@ func (f *fakeStore) MarkDraftConsumed(_ context.Context, _, _, _, _ string, ttl 
 func (f *fakeStore) ReserveVersion(_ context.Context, _, _, _, draftID string) (int64, error) {
 	f.reserved = append(f.reserved, draftID)
 	return 7, nil
+}
+
+func (f *fakeStore) GetVersion(_ context.Context, _, _, _ string, version int64) (domain.Version, error) {
+	v, ok := f.versions[version]
+	if !ok {
+		return domain.Version{}, domain.NotFound("version")
+	}
+	return v, nil
 }
 
 func (f *fakeStore) PublishVersion(_ context.Context, p Publication) error {

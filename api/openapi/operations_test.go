@@ -81,7 +81,7 @@ var operations = map[string]operation{
 	"getFunction":    {answers: answer[api.FunctionDetail]("200"), errors: lookupErrors},
 	"deleteFunction": {answers: noContent(), errors: lookupErrors},
 	"uploadDraft":    {request: typeOf[api.UploadDraftRequest](), answers: answer[api.DraftUploaded]("200"), errors: []int{400, 401, 403, 404, 409, 413, 500, 503}},
-	"publishVersion": {request: typeOf[api.PublishVersionRequest](), answers: answer[api.VersionPublished]("201"), errors: []int{400, 401, 403, 404, 409, 413, 422, 500, 503}},
+	"publishVersion": {request: typeOf[api.PublishVersionRequest](), answers: answer[api.VersionPublished]("200", "201"), errors: []int{400, 401, 403, 404, 409, 413, 422, 500, 503}},
 	"listVersions":   {answers: answer[api.List[api.Version]]("200"), errors: readErrors},
 	"getVersion":     {answers: answer[api.Version]("200"), errors: readErrors},
 	"getVersionSBOM": {answers: notAPI("200"), errors: readErrors},

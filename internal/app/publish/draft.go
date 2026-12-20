@@ -10,24 +10,24 @@ import (
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 )
 
-// loadDraft reads the draft draftID of the function id, refuses it when it
-// was consumed or expired, and returns it with its decoded files.
-func (s *Service) loadDraft(ctx context.Context, id functions.ID, draftID string) (domain.Draft, map[string][]byte, error) {
+// loadDraft reads the draft draftID of the function id. A consumed draft
+// comes without its files: its publish dropped them, and it stays for the
+// draft TTL after it, whatever its own expiry said, so that a repeated
+// publish finds it.
+func (s *Service) loadDraft(ctx context.Context, id functions.ID, draftID string) (domain.Draft, error) {
 	draft, err := s.store.GetDraft(ctx, id.Tenant, id.Namespace, id.Name, draftID)
 	if err != nil {
-		return domain.Draft{}, nil, fmt.Errorf("read the draft: %w", err)
+		return domain.Draft{}, fmt.Errorf("read the draft: %w", err)
 	}
-	if draft.Consumed {
-		return domain.Draft{}, nil, cserrors.New(cserrors.CSValidationFailed, "draft already consumed")
-	}
+	return draft, nil
+}
+
+// draftFiles refuses a draft that expired, and returns its decoded files.
+func (s *Service) draftFiles(draft domain.Draft) (map[string][]byte, error) {
 	if functions.DraftExpired(draft, s.opts.Now()) {
-		return domain.Draft{}, nil, cserrors.New(cserrors.CSValidationFailed, "draft expired")
+		return nil, cserrors.New(cserrors.CSValidationFailed, "draft expired")
 	}
-	files, err := decodeDraft(draft)
-	if err != nil {
-		return domain.Draft{}, nil, err
-	}
-	return draft, files, nil
+	return decodeDraft(draft)
 }
 
 // decodeDraft decodes the files of a draft and checks that they are still

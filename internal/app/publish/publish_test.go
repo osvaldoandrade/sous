@@ -77,7 +77,6 @@ func TestPublishRefusals(t *testing.T) {
 		"timeout too long":   {draft: good, req: Request{DraftID: "drf_1", Config: domain.VersionConfig{TimeoutMS: 900001}}, code: cserrors.CSValidationFailed},
 		"escaping secret":    {draft: good, req: Request{DraftID: "drf_1", Config: domain.VersionConfig{Secrets: []string{"K=../x"}}}, code: cserrors.CSValidationFailed},
 		"unknown draft":      {draft: good, req: Request{DraftID: "drf_2"}, code: cserrors.CSNotFound},
-		"consumed draft":     {draft: func(t *testing.T) domain.Draft { d := good(t); d.Consumed = true; return d }, req: Request{DraftID: "drf_1"}, code: cserrors.CSValidationFailed},
 		"expired draft":      {draft: func(t *testing.T) domain.Draft { d := good(t); d.ExpiresAtMS = now.UnixMilli() - 1; return d }, req: Request{DraftID: "drf_1"}, code: cserrors.CSValidationFailed},
 		"not base64":         {draft: func(t *testing.T) domain.Draft { d := good(t); d.Files["function.js"] = "@@@"; return d }, req: Request{DraftID: "drf_1"}, code: cserrors.CSValidationFailed},
 		"changed files":      {draft: func(t *testing.T) domain.Draft { d := good(t); d.SHA256 = strings.Repeat("b", 64); return d }, req: Request{DraftID: "drf_1"}, code: cserrors.CSValidationFailed},

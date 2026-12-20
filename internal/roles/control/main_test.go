@@ -682,7 +682,7 @@ func TestAdditionalHandlerErrorBranches(t *testing.T) {
 		t.Fatalf("publishVersion invalid config code=%s", code)
 	}
 
-	// publishVersion consumed draft.
+	// publishVersion consumed draft: the version its publish made.
 	store.GetDraftFn = func(context.Context, string, string, string, string) (domain.Draft, error) {
 		return domain.Draft{
 			DraftID:     "drf1",
@@ -692,17 +692,19 @@ func TestAdditionalHandlerErrorBranches(t *testing.T) {
 			ExpiresAtMS: time.Now().Add(time.Minute).UnixMilli(),
 		}, nil
 	}
+	store.ReserveVersionFn = func(context.Context, string, string, string, string) (int64, error) { return 3, nil }
+	store.GetVersionFn = func(context.Context, string, string, string, int64) (domain.Version, error) {
+		return domain.Version{Version: 3, SHA256: "x", PublishedAtMS: 1700000000000, Config: domain.VersionConfig{TimeoutMS: 1000}}, nil
+	}
 	w = httptest.NewRecorder()
 	req = controlRequest(http.MethodPost, "/publish", `{"draft_id":"drf1"}`, map[string]string{
 		"tenant": "t_abc123", "namespace": "ns1", "name": "fn1",
 	}, principalWith("t_abc123", "cs:function:publish"))
 	s.publishVersion(w, req)
-	if w.Code != http.StatusBadRequest {
-		t.Fatalf("publishVersion consumed draft status=%d", w.Code)
+	if repeated := parseJSONBody(t, w.Body.Bytes()); w.Code != http.StatusOK || repeated["version"] != float64(3) || repeated["sha256"] != "x" {
+		t.Fatalf("publishVersion consumed draft status=%d body=%s", w.Code, w.Body)
 	}
-	if code := parseErrorCode(t, w.Body.Bytes()); code != cserrors.CSValidationFailed {
-		t.Fatalf("publishVersion consumed draft code=%s", code)
-	}
+	store.ReserveVersionFn, store.GetVersionFn = nil, nil
 
 	// setAlias invalid alias format.
 	w = httptest.NewRecorder()

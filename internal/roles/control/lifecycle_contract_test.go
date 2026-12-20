@@ -518,8 +518,9 @@ func TestLifecyclePublishIsResumedWithTheSameDraft(t *testing.T) {
 			if failing < 8 {
 				t.Fatalf("a publish took only %d writes", failing-1)
 			}
-			if status, body := publish(); status != http.StatusBadRequest || !strings.Contains(string(body), "already consumed") {
-				t.Fatalf("publishing a used draft: status=%d body=%s", status, body)
+			// The publish repeated after its answer got the version it made.
+			if again, repeated := publish(); again != http.StatusOK || string(repeated) != string(body) {
+				t.Fatalf("publishing a used draft: status=%d body=%s, want 200 %s", again, repeated, body)
 			}
 			return
 		}

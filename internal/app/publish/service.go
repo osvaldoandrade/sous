@@ -2,8 +2,8 @@
 // publish runs in small steps, each of which can refuse it:
 //
 //  1. the request: a draft ID and a configuration within the limits;
-//  2. the draft: not consumed, not expired, and its files still the ones
-//     uploaded;
+//  2. the draft: not expired, and its files still the ones uploaded. A
+//     draft that a publish consumed answers with the version it became;
 //  3. the manifest: parsed and valid;
 //  4. determinism: a workflow calls no API that breaks replay;
 //  5. imports: frozen into the bundle, which must still fit the size cap;
@@ -14,7 +14,8 @@
 //
 // Each draft has one version number, so a publish that failed after step 8
 // began can be repeated with the same draft and does not create a second
-// version.
+// version, and one repeated after it ended, whose answer was lost, gets the
+// version it created.
 package publish
 
 import (
@@ -41,6 +42,8 @@ type Versions interface {
 	// PublishVersion makes a version exist with its bundle and SBOM, or not
 	// at all, and then moves the alias. Repeating it succeeds.
 	PublishVersion(ctx context.Context, p Publication) error
+	// GetVersion reads a version of a function.
+	GetVersion(ctx context.Context, tenant, namespace, function string, version int64) (domain.Version, error)
 }
 
 // Store is the storage a publish needs.
@@ -139,6 +142,9 @@ type Result struct {
 	SHA256        string
 	PublishedAtMS int64
 	DraftID       string
+	// Repeated says that an earlier publish consumed the draft and made the
+	// version: this one changed nothing.
+	Repeated bool
 }
 
 // Publish publishes the draft req names as the next version of fn.
@@ -147,7 +153,14 @@ func (s *Service) Publish(ctx context.Context, fn functions.Live, req Request) (
 		return Result{}, err
 	}
 	id := fn.ID()
-	draft, files, err := s.loadDraft(ctx, id, req.DraftID)
+	draft, err := s.loadDraft(ctx, id, req.DraftID)
+	if err != nil {
+		return Result{}, err
+	}
+	if draft.Consumed {
+		return s.published(ctx, id, draft.DraftID, req.Config)
+	}
+	files, err := s.draftFiles(draft)
 	if err != nil {
 		return Result{}, err
 	}
