@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -90,33 +89,6 @@ func TestUtilityFunctions(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/", nil).WithContext(observability.WithRequestID(context.Background(), "req_1"))
 	if got := requestID(req); got != "req_1" {
 		t.Fatalf("requestID = %q", got)
-	}
-	if got := mustJSON(map[string]any{"a": 1}); got == "" {
-		t.Fatal("mustJSON should serialize value")
-	}
-	if got := parseInt("7", 9); got != 7 {
-		t.Fatalf("parseInt parse=%d", got)
-	}
-	if got := parseInt("x", 9); got != 9 {
-		t.Fatalf("parseInt fallback=%d", got)
-	}
-	if got := clamp(1, 3, 8); got != 3 {
-		t.Fatalf("clamp low=%d", got)
-	}
-	if got := clamp(9, 3, 8); got != 8 {
-		t.Fatalf("clamp high=%d", got)
-	}
-	if got := clamp(5, 3, 8); got != 5 {
-		t.Fatalf("clamp mid=%d", got)
-	}
-	if got := fmtErr(nil); got != "" {
-		t.Fatalf("fmtErr nil=%q", got)
-	}
-	if got := fmtErr(errors.New("x")); got != "x" {
-		t.Fatalf("fmtErr err=%q", got)
-	}
-	if got := debugf("%s-%d", "x", 2); got != "x-2" {
-		t.Fatalf("debugf=%q", got)
 	}
 }
 

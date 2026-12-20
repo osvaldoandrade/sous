@@ -1,12 +1,13 @@
+// Package control is the control plane of Sous: the HTTP API that creates,
+// publishes, deletes and inspects functions, and manages what triggers them.
+// Its handlers decode a request, authorize it, call a use case of
+// internal/app and encode the answer.
 package control
 
 import (
 	"context"
-	"encoding/json"
-	"fmt"
 	"net/http"
 	"os"
-	"strconv"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -114,7 +115,7 @@ func (s *server) router(authnProvider authz.Provider) http.Handler {
 	return r
 }
 
-func (s *server) healthz(w http.ResponseWriter, r *http.Request) {
+func (s *server) healthz(w http.ResponseWriter, _ *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"status": "ok"})
 }
 
@@ -174,38 +175,4 @@ func (s *server) auditAfterCommit(r *http.Request, principal authz.Principal, ac
 	event.RequestID = requestID(r)
 	event.Detail = detail
 	_ = s.recorder.AfterCommit(r.Context(), event)
-}
-
-func mustJSON(v any) string {
-	b, _ := json.Marshal(v)
-	return string(b)
-}
-
-func parseInt(v string, fallback int) int {
-	x, err := strconv.Atoi(v)
-	if err != nil {
-		return fallback
-	}
-	return x
-}
-
-func clamp(v, min, max int) int {
-	if v < min {
-		return min
-	}
-	if v > max {
-		return max
-	}
-	return v
-}
-
-func fmtErr(err error) string {
-	if err == nil {
-		return ""
-	}
-	return err.Error()
-}
-
-func debugf(format string, args ...any) string {
-	return fmt.Sprintf(format, args...)
 }
