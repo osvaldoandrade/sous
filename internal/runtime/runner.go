@@ -253,15 +253,15 @@ func TriggerSource(trigger api.Trigger) map[string]any {
 	return source
 }
 
-// runJS executes the publisher's function.js in a fresh goja isolate.
-// importMap and files come from the bundle and let bare-specifier
-// imports resolve against the frozen deps/ subtree; both are zero
-// values for bundles without imports, in which case the runtime
-// behaves exactly like the v0.1 single-file path.
+// runJS executes the publisher's function.js in a fresh goja isolate,
+// interrupted at the deadline or when the caller goes away.
 //
-// A panic inside it, of a host function or of the engine, fails the
-// invocation with ErrRuntimePanic instead of ending the process; an
-// interrupt that reached Go code unwrapped is returned as the error it is.
+// Nothing the function does ends the process or outlives the call: what
+// its code throws where goja does not catch it, such as a getter of the
+// result, fails the function; the error is read while the interrupt still
+// holds (see settle); a panic of a host function or of the engine fails the
+// invocation with ErrRuntimePanic; and an interrupt that reached Go code
+// unwrapped is returned as the error it is.
 func (r *Runner) runJS(ctx context.Context, code []byte, manifest api.FunctionManifest, request api.InvocationRequest, logs *logCollector, importMap bundle.FrozenImportMap, files map[string][]byte) (res *api.FunctionResponse, err error) {
 	defer func() {
 		if rec := recover(); rec != nil {
@@ -294,6 +294,21 @@ func (r *Runner) runJS(ctx context.Context, code []byte, manifest api.FunctionMa
 	defer stopOnCancel()
 	defer rt.ClearInterrupt()
 
+	if thrown := rt.Try(func() { res, err = r.callHandler(ctx, rt, manifest, request, logs, code, importMap, files) }); thrown != nil {
+		res, err = nil, thrown
+	}
+	if err != nil {
+		return nil, settle(rt, err)
+	}
+	return res, nil
+}
+
+// callHandler sets up the cs.* surface and the imports of the bundle in rt,
+// runs function.js and calls its default handler. importMap and files come
+// from the bundle and let bare-specifier imports resolve against the frozen
+// deps/ subtree; both are zero values for bundles without imports, in which
+// case the runtime behaves exactly like the v0.1 single-file path.
+func (r *Runner) callHandler(ctx context.Context, rt *goja.Runtime, manifest api.FunctionManifest, request api.InvocationRequest, logs *logCollector, code []byte, importMap bundle.FrozenImportMap, files map[string][]byte) (*api.FunctionResponse, error) {
 	csObj := rt.NewObject()
 	if err := r.bindLog(rt, csObj, logs); err != nil {
 		return nil, err
@@ -417,22 +432,44 @@ func (r *Runner) awaitValue(ctx context.Context, rt *goja.Runtime, val goja.Valu
 		// Export() for JS Error objects tends to lose the meaningful message (often ends up as an empty map),
 		// so prefer extracting stack/message/name or falling back to JS stringification.
 		reason := prom.Result()
-		return nil, &rejection{message: formatPromiseRejection(rt, reason), cause: hostError(reason)}
+		return nil, &jsError{message: formatPromiseRejection(rt, reason), cause: hostError(reason)}
 	}
 	return prom.Result(), nil
 }
 
-// rejection is the failure of an async function. It keeps the error of a
-// host function the function let through, so that it is classified as it
-// would be had the function not been async.
-type rejection struct {
+// jsError is what the function threw, or rejected with, read into Go: its
+// text, and the error of a host function it let through, so that it is
+// classified as it would be had the function not caught it, or not been
+// async. Reading it calls nothing in the runtime.
+type jsError struct {
 	message string
 	cause   error
 }
 
-func (e *rejection) Error() string { return e.message }
+func (e *jsError) Error() string { return e.message }
 
-func (e *rejection) Unwrap() error { return e.cause }
+func (e *jsError) Unwrap() error { return e.cause }
+
+// unreadableThrow is the text of a thrown value whose own code throws when
+// it is read.
+const unreadableThrow = "the function threw a value that cannot be read"
+
+// settle reads an error goja returned while the function's interrupt still
+// holds. The text of a thrown value comes from the value itself, by its
+// toString or a getter, which may throw, or run until the deadline; read
+// later, outside the runtime, it could end the process or never return.
+// What settle returns calls nothing in the runtime.
+func settle(rt *goja.Runtime, err error) error {
+	var thrown *goja.Exception
+	if !errors.As(err, &thrown) {
+		return err
+	}
+	read := &jsError{message: unreadableThrow}
+	// A value whose reading throws keeps what was read before.
+	_ = rt.Try(func() { read.message = err.Error() })
+	_ = rt.Try(func() { read.cause = errors.Unwrap(thrown) })
+	return read
+}
 
 // hostError is the Go error a host function threw, when reason is the error
 // object goja made of it (a GoError), or nil. Only a host function can put a

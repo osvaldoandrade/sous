@@ -76,3 +76,28 @@ func TestAPanicOfTheRuntimeFailsTheInvocation(t *testing.T) {
 		t.Fatalf("the message gives the runtime away: %q", out.Error.Message)
 	}
 }
+
+// What a function throws or returns may run its own code when it is read: a
+// toString, a getter. When that code throws too, the function failed with an
+// exception; when it runs on, the function times out. The process that runs
+// it goes on.
+func TestValuesThatThrowWhenReadFailTheFunctionOnly(t *testing.T) {
+	cases := map[string]struct{ js, errType string }{
+		"a thrown value whose text throws":      {`export default function() { throw { toString() { throw new Error("no") } } }`, "Exception"},
+		"a rejection whose stack throws":        {`export default async function() { throw { get stack() { throw new Error("no") } } }`, "Exception"},
+		"a rejection whose text throws":         {`export default async function() { throw { toString() { throw new Error("no") } } }`, "Exception"},
+		"a result whose status throws":          {`export default function() { return { get statusCode() { throw new Error("no") } } }`, "Exception"},
+		"a thrown value whose text never stops": {`export default function() { throw { toString() { for (;;) {} } } }`, "Timeout"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			r := NewRunner(NewMemoryKV(), NopCodeQ{}, 0, 0, 0)
+			manifest := baseManifest()
+			manifest.Limits.TimeoutMS = 300
+			out := r.Execute(t.Context(), buildBundle(t, manifest, tc.js), invocationReq("api", map[string]any{}, time.Now().Add(300*time.Millisecond)))
+			if out.Status == "success" || out.Error == nil || out.Error.Type != tc.errType {
+				t.Fatalf("outcome = %s %+v, want %s", out.Status, out.Error, tc.errType)
+			}
+		})
+	}
+}
