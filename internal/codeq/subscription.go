@@ -1,3 +1,5 @@
+// Package codeq runs the subscriptions of functions to codeQ topics: it
+// parses their filters and drives a consumer per subscription.
 package codeq
 
 import (

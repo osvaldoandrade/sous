@@ -115,13 +115,13 @@ func parseMacro(expr string) (*Schedule, error) {
 	}
 }
 
-func parseField(raw string, min, max int) (fieldSet, error) {
+func parseField(raw string, lo, hi int) (fieldSet, error) {
 	var set fieldSet
 	for _, term := range strings.Split(raw, ",") {
 		if term == "" {
 			return 0, fmt.Errorf("empty term")
 		}
-		bits, err := parseTerm(term, min, max)
+		bits, err := parseTerm(term, lo, hi)
 		if err != nil {
 			return 0, err
 		}
@@ -160,7 +160,7 @@ func remapSunday(term string) string {
 	return term
 }
 
-func parseTerm(term string, min, max int) (fieldSet, error) {
+func parseTerm(term string, first, last int) (fieldSet, error) {
 	step := 1
 	if i := strings.Index(term, "/"); i >= 0 {
 		s, err := strconv.Atoi(term[i+1:])
@@ -173,7 +173,7 @@ func parseTerm(term string, min, max int) (fieldSet, error) {
 	var lo, hi int
 	switch {
 	case term == "*":
-		lo, hi = min, max
+		lo, hi = first, last
 	case strings.Contains(term, "-"):
 		parts := strings.SplitN(term, "-", 2)
 		l, err := strconv.Atoi(parts[0])
@@ -192,8 +192,8 @@ func parseTerm(term string, min, max int) (fieldSet, error) {
 		}
 		lo, hi = v, v
 	}
-	if lo < min || hi > max || lo > hi {
-		return 0, fmt.Errorf("value out of range [%d,%d]: %d-%d", min, max, lo, hi)
+	if lo < first || hi > last || lo > hi {
+		return 0, fmt.Errorf("value out of range [%d,%d]: %d-%d", first, last, lo, hi)
 	}
 	var set fieldSet
 	for v := lo; v <= hi; v += step {
@@ -281,7 +281,7 @@ func advanceTo(cur, target time.Time, loc *time.Location) time.Time {
 // day-of-week: if both are restricted, either match fires; if one is "*",
 // only the restricted field gates.
 func (s *Schedule) dayMatches(t time.Time) bool {
-	dom := int(t.Day())
+	dom := t.Day()
 	dow := int(t.Weekday()) // time.Sunday == 0
 	domOK := s.dayOfMonth.contains(dom)
 	dowOK := s.dayOfWeek.contains(dow)

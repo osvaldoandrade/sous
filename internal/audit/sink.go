@@ -46,6 +46,7 @@ func NewStdoutJSONSink(w io.Writer) *StdoutJSONSink {
 	return &StdoutJSONSink{w: w}
 }
 
+// Emit writes the event as one line of JSON.
 func (s *StdoutJSONSink) Emit(_ context.Context, event Event) error {
 	raw, err := event.Marshal()
 	if err != nil {
@@ -60,7 +61,10 @@ func (s *StdoutJSONSink) Emit(_ context.Context, event Event) error {
 	return err
 }
 
+// Name is "stdout".
 func (s *StdoutJSONSink) Name() string { return "stdout" }
+
+// Close does nothing: the writer belongs to the caller.
 func (s *StdoutJSONSink) Close() error { return nil }
 
 // CodeQPublisher is the part of messaging.Provider that CodeQSink uses.
@@ -86,6 +90,7 @@ func NewCodeQSink(pub CodeQPublisher, topicPrefix string) *CodeQSink {
 	return &CodeQSink{pub: pub, topicPrefix: topicPrefix}
 }
 
+// Emit publishes the event on the platform topic <prefix>.<tenant>.
 func (c *CodeQSink) Emit(ctx context.Context, event Event) error {
 	if c.pub == nil {
 		return errors.New("audit codeq sink: publisher is nil")
@@ -94,7 +99,10 @@ func (c *CodeQSink) Emit(ctx context.Context, event Event) error {
 	return c.pub.PublishPlatform(ctx, topic, event.Tenant, "AuditEvent", event)
 }
 
+// Name is "codeq".
 func (c *CodeQSink) Name() string { return "codeq" }
+
+// Close does nothing: the publisher belongs to the caller.
 func (c *CodeQSink) Close() error { return nil }
 
 // WebhookSink POSTs each event to a tenant URL with an HMAC-SHA256
@@ -121,6 +129,8 @@ func NewWebhookSink(url, secret string, client *http.Client) *WebhookSink {
 	}
 }
 
+// Emit POSTs the event as JSON, signed when the sink has a secret. An
+// answer other than 2xx is an error.
 func (s *WebhookSink) Emit(ctx context.Context, event Event) error {
 	if s.url == "" {
 		return errors.New("audit webhook sink: url is empty")
@@ -141,7 +151,7 @@ func (s *WebhookSink) Emit(ctx context.Context, event Event) error {
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	_, _ = io.Copy(io.Discard, resp.Body)
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return fmt.Errorf("audit webhook sink: non-2xx status %d", resp.StatusCode)
@@ -149,7 +159,10 @@ func (s *WebhookSink) Emit(ctx context.Context, event Event) error {
 	return nil
 }
 
+// Name is "webhook".
 func (s *WebhookSink) Name() string { return "webhook" }
+
+// Close does nothing: idle connections belong to the HTTP client.
 func (s *WebhookSink) Close() error { return nil }
 
 // computeSignature returns the hex-encoded HMAC-SHA256 of body keyed

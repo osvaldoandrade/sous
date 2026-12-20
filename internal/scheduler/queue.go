@@ -68,5 +68,6 @@ func Jitter(rec domain.Schedule) time.Duration {
 	}
 	h := fnv.New64a()
 	_, _ = h.Write([]byte(rec.Tenant + "|" + rec.Namespace + "|" + rec.Name))
-	return time.Duration(h.Sum64()%uint64(rec.JitterMs)) * time.Millisecond
+	offset := h.Sum64() % uint64(rec.JitterMs)
+	return time.Duration(offset) * time.Millisecond //nolint:gosec // G115: offset is below JitterMs, an int64
 }

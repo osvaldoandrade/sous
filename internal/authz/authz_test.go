@@ -2,7 +2,6 @@ package authz
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -129,9 +128,6 @@ func TestRequireAction(t *testing.T) {
 
 func TestAuthnProviderInterfaceCompile(t *testing.T) {
 	var _ Provider = fakeProvider{name: "x"}
-	if errors.Is(nil, nil) {
-		// keep linter quiet for imported errors package
-	}
 }
 
 func TestTenantMatchesFailsClosed(t *testing.T) {

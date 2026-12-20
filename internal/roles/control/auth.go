@@ -15,7 +15,7 @@ import (
 
 // loginInfo answers GET /v1/auth/provider: what a client needs to get a token
 // this installation accepts. All of it is public; the issuer is in every token.
-func (s *server) loginInfo(w http.ResponseWriter, r *http.Request) {
+func (s *server) loginInfo(w http.ResponseWriter, _ *http.Request) {
 	identity := s.cfg.Plugins.AuthN.Tikti
 	issuer := strings.TrimRight(strings.TrimSpace(identity.IssuerURL), "/")
 	httpx.WriteJSON(w, http.StatusOK, api.LoginInfo{
