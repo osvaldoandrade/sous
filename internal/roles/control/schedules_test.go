@@ -211,7 +211,7 @@ func TestDeletingDoesNotWaitForTheQueue(t *testing.T) {
 		t.Fatal("the record is still there")
 	}
 	a.queue.refuse = nil
-	if err := a.s.reconcileSchedulesOnce(t.Context()); err != nil {
+	if err := a.s.scheduleService().ReconcileOnce(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	if len(a.queue.schedules) != 0 {
@@ -245,7 +245,7 @@ func TestReconciliationBringsTheQueueInLineWithTheRecords(t *testing.T) {
 		"somebody-elses":  {Name: "somebody-elses", Rule: "@daily"},
 		"cs-not-a-digest": {Name: "cs-not-a-digest", Rule: "@daily"},
 	}
-	if err := a.s.reconcileSchedulesOnce(ctx); err != nil {
+	if err := a.s.scheduleService().ReconcileOnce(ctx); err != nil {
 		t.Fatal(err)
 	}
 	want := []string{"delete " + orphan, "put " + changed, "put " + disabled, "put " + missing}
@@ -261,12 +261,12 @@ func TestReconciliationBringsTheQueueInLineWithTheRecords(t *testing.T) {
 		t.Fatal("a schedule that is not Sous's was deleted")
 	}
 	// In line, there is nothing to ask.
-	if err := a.s.reconcileSchedulesOnce(ctx); err != nil || len(a.queue.took()) != 0 {
+	if err := a.s.scheduleService().ReconcileOnce(ctx); err != nil || len(a.queue.took()) != 0 {
 		t.Fatalf("a second reconciliation asked the queue again (%v)", err)
 	}
 
 	a.queue.refuse = cserrors.New(cserrors.CSCodeQUnavailable, "codeQ is not ready")
-	if err := a.s.reconcileSchedulesOnce(ctx); err == nil {
+	if err := a.s.scheduleService().ReconcileOnce(ctx); err == nil {
 		t.Fatal("a reconciliation without the queue reported no error")
 	}
 	// The queue lists its schedules but takes no change: that is reported
@@ -276,7 +276,7 @@ func TestReconciliationBringsTheQueueInLineWithTheRecords(t *testing.T) {
 	a.s.broker.(*testutil.FakeMessaging).PutScheduleFn = func(context.Context, messaging.Schedule) error {
 		return cserrors.New(cserrors.CSCodeQPublishFailed, "no")
 	}
-	if err := a.s.reconcileSchedulesOnce(ctx); err == nil {
+	if err := a.s.scheduleService().ReconcileOnce(ctx); err == nil {
 		t.Fatal("a reconciliation that could not set a schedule reported no error")
 	}
 }

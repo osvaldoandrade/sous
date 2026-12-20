@@ -9,13 +9,17 @@ package control
 // tenant. The history itself is kept by the Recorder of internal/app/audit.
 
 import (
+	"context"
 	"net/http"
 	"strconv"
 
 	"github.com/go-chi/chi/v5"
 
 	appaudit "github.com/osvaldoandrade/sous/internal/app/audit"
+	"github.com/osvaldoandrade/sous/internal/audit"
+	"github.com/osvaldoandrade/sous/internal/authz"
 	"github.com/osvaldoandrade/sous/internal/httpx"
+	"github.com/osvaldoandrade/sous/internal/observability"
 )
 
 func (s *server) getAuditHistory(w http.ResponseWriter, r *http.Request) {
@@ -57,4 +61,33 @@ func parseInt64Query(v string, fallback int64) int64 {
 		return fallback
 	}
 	return parsed
+}
+
+// auditTrail is the audit log of the use cases. It records a change as made
+// by the principal of the request whose context comes with it, and does
+// what auditAfterCommit does for the handlers that record their own.
+type auditTrail struct {
+	recorder *audit.Recorder
+}
+
+// trail is the audit log the use cases record their changes in.
+func (s *server) trail() appaudit.Trail {
+	return auditTrail{recorder: s.recorder}
+}
+
+// Committed records the change with outcome success. The tenant of the
+// principal names the tenant of the event, as in auditAfterCommit.
+func (t auditTrail) Committed(ctx context.Context, c appaudit.Change) {
+	if t.recorder == nil {
+		return
+	}
+	principal, _ := authz.PrincipalFromContext(ctx)
+	tenant := c.Tenant
+	if principal.Tenant != "" {
+		tenant = principal.Tenant
+	}
+	event := audit.NewEvent(tenant, principal.Sub, c.Action, c.Resource, audit.OutcomeSuccess)
+	event.RequestID = observability.RequestIDFromContext(ctx)
+	event.Detail = c.Detail
+	_ = t.recorder.AfterCommit(ctx, event)
 }
