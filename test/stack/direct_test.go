@@ -285,7 +285,7 @@ func TestAFunctionAnswersTheTaskOfAnotherProducer(t *testing.T) {
 		return json.Unmarshal(answer, &got)
 	})
 	result := got.Result.Result
-	if got.Result.Status != "COMPLETED" || result.Status != "success" || result.Result.StatusCode != 200 || result.Result.Body != `{"doubled":42,"topic":"`+topic+`"}` {
+	if got.Result.Status != "COMPLETED" || result.Status != "success" || result.Result.StatusCode != http.StatusOK || result.Result.Body != `{"doubled":42,"topic":"`+topic+`"}` {
 		t.Fatalf("the result of the task = %+v", got.Result)
 	}
 	// The activation the answer names is on record in Sous.
