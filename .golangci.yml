@@ -31,7 +31,10 @@ linters:
         - name: package-comments
         - name: unused-parameter
         - name: redefines-builtin-id
+        # A test helper may take its *testing.T before the context.
         - name: context-as-argument
+          arguments:
+            - allowTypesBefore: "*testing.T"
         - name: empty-block
         - name: blank-imports
         - name: increment-decrement
