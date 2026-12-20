@@ -1719,8 +1719,9 @@ components:
         CS_CODEQ_CORRELATION_TIMEOUT; 400 for CS_RUNTIME_UNSUPPORTED,
         CS_SIGNATURE_MISSING and CS_SIGNATURE_INVALID; 502 for
         CS_RETRY_EXHAUSTED; 422 for CS_IMPORT_NOT_FOUND and
-        CS_WORKFLOW_NON_DETERMINISTIC; 404 for CS_SECRET_NOT_FOUND and
-        CS_SIGNATURE_KEY_NOT_FOUND; 403 for CS_EGRESS_DENIED. Otherwise 401 for
+        CS_WORKFLOW_NON_DETERMINISTIC; 404 for CS_SECRET_NOT_FOUND,
+        CS_SIGNATURE_KEY_NOT_FOUND and CS_NOT_FOUND; 403 for CS_EGRESS_DENIED;
+        500 for CS_INTERNAL. Otherwise 401 for
         CS_AUTHN_*, 403 for CS_AUTHZ_*, 400 for CS_VALIDATION_*, 503 for codes
         that end in _UNAVAILABLE, and 500 for the rest.
       enum:
@@ -1773,6 +1774,8 @@ components:
         - CS_SIGNATURE_MISSING
         - CS_SIGNATURE_INVALID
         - CS_SIGNATURE_KEY_NOT_FOUND
+        - CS_NOT_FOUND
+        - CS_INTERNAL
     WorkflowNonDeterministicError:
       type: object
       description: The error envelope, with the call sites that break replay.

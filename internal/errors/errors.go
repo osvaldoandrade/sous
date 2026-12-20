@@ -125,6 +125,12 @@ const (
 	CSSignatureMissing     Code = "CS_SIGNATURE_MISSING"
 	CSSignatureInvalid     Code = "CS_SIGNATURE_INVALID"
 	CSSignatureKeyNotFound Code = "CS_SIGNATURE_KEY_NOT_FOUND"
+	// CSNotFound is the resource named by the request (a function, an
+	// alias, a schedule, a binding...) that does not exist. HTTP 404.
+	CSNotFound Code = "CS_NOT_FOUND"
+	// CSInternal is a failure of the server itself. Its message never
+	// carries the internal cause, which stays in the server's log. HTTP 500.
+	CSInternal Code = "CS_INTERNAL"
 )
 
 type CSError struct {
@@ -195,8 +201,10 @@ func StatusCode(code Code) int {
 		return http.StatusForbidden // 403
 	case CSSignatureMissing, CSSignatureInvalid:
 		return http.StatusBadRequest // 400
-	case CSSignatureKeyNotFound:
+	case CSSignatureKeyNotFound, CSNotFound:
 		return http.StatusNotFound // 404
+	case CSInternal:
+		return http.StatusInternalServerError // 500
 	}
 	switch {
 	case strings.HasPrefix(string(code), "CS_AUTHN_"):

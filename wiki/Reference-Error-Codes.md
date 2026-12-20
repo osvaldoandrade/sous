@@ -49,6 +49,7 @@ These codes mean the path or reference is well-formed but the backing record is 
 |------|------|-------------|----------|
 | `CS_SECRET_NOT_FOUND` | 404 | The secret reference does not resolve in the configured vault. | Create the secret or fix the path in `VersionConfig.Secrets`. |
 | `CS_SIGNATURE_KEY_NOT_FOUND` | 404 | The tenant has no signing key: a signed publish, or a read of the active key, before the tenant's first rotation. | Create the key with `POST /v1/tenants/{tenant}/signing-keys/rotate`. |
+| `CS_NOT_FOUND` | 404 | The resource named in the path (a function, alias, schedule, binding or subscription) does not exist. | Check the name and the namespace; list what exists. |
 | `CS_ACTIVATION_TTL_EXPIRED` | 410 | The requested activation record has aged past its retention window. | Refer to fresh activations; lengthen retention if needed. |
 
 ## Conflict (HTTP 409)
@@ -72,6 +73,12 @@ The two concurrency codes are answered to a caller that waits (HTTP, a synchrono
 | Code | HTTP | Description | Recovery |
 |------|------|-------------|----------|
 | `CS_INVOKER_UNAVAILABLE` | 503 | No invoker could be reached to run the function for a caller that waits. It is answered at once, by a process that does not have the `invoker` role itself, when the invoker named by `cs_invoker_pool.url` does not answer or refuses the process. The invoker answers it too, with the message `the invoker could not give the invocation to a process`, when it could not start or reach a function process. In both cases the function did not run. | Check that processes with the `invoker` role run and that `cs_invoker_pool.url` reaches them, or read the invoker's log for why it cannot start function processes; then repeat the request. |
+
+## Server (HTTP 500)
+
+| Code | HTTP | Description | Recovery |
+|------|------|-------------|----------|
+| `CS_INTERNAL` | 500 | The server failed for a reason that is not the request's. The message does not carry the cause; the server's log has it, under the same `request_id`. | Repeat the request; if it keeps failing, report the `request_id` to the operator. |
 
 ## Storage (HTTP 5xx)
 
