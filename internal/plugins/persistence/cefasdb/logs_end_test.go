@@ -18,7 +18,7 @@ func testLogEnds(t *testing.T, a, b *Store) {
 	if page := must(b.ListLogs(ctx, tenant, "a1", 0, 10)); page.End {
 		t.Fatalf("a log not saved yet = %+v", page)
 	}
-	check(t, a.SaveActivationLogs(ctx, tenant, "a1", []string{"one", "two", "three"}, time.Hour))
+	check(t, a.SaveActivationLogs(ctx, finished(tenant, "a1"), []string{"one", "two", "three"}, time.Hour))
 	for _, c := range []struct {
 		offset, limit int64
 		lines         int
