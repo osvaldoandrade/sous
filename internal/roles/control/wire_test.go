@@ -107,7 +107,6 @@ func TestTheWireFormOfARecordIsItsJSON(t *testing.T) {
 	sameJSON(t, triggerOf)
 	sameJSON(t, scheduleOf)
 	sameJSON(t, workerBindingOf)
-	sameJSON(t, subscriptionOf)
 	sameJSON(t, signingKeyOf)
 	sameJSON(t, auditEventOf)
 	sameJSON(t, func(r domain.FunctionResponse) *api.FunctionResponse { return functionResponseOf(&r) })

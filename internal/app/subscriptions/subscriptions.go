@@ -7,9 +7,12 @@ package subscriptions
 import (
 	"context"
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/osvaldoandrade/sous/internal/app/audit"
+	"github.com/osvaldoandrade/sous/internal/app/paging"
 	"github.com/osvaldoandrade/sous/internal/domain"
 )
 
@@ -17,7 +20,11 @@ import (
 type Store interface {
 	// PutSubscriptionBinding fails with domain.ErrExists while another
 	// subscription of the tenant has the topic.
+	// It also frees the topic the subscription consumed before, when the
+	// topic moved.
 	PutSubscriptionBinding(ctx context.Context, rec domain.Subscription) error
+	// GetSubscriptionBinding fails with domain.ErrNotFound when there is no
+	// subscription.
 	GetSubscriptionBinding(ctx context.Context, tenant, namespace, name string) (domain.Subscription, error)
 	ListSubscriptionBindings(ctx context.Context, tenant, namespace string) ([]domain.Subscription, error)
 	// DeleteSubscriptionBinding fails with domain.ErrNotFound when there
@@ -78,7 +85,7 @@ func (s *Service) Create(ctx context.Context, tenant, namespace string, req Requ
 		Tenant:   tenant,
 		Action:   "subscription.create",
 		Resource: resource(tenant, namespace, rec.Name),
-		Detail:   map[string]any{"topic": rec.Topic, "function": rec.Ref.Function, "mode": rec.Mode},
+		Detail:   detail(rec),
 	})
 	return rec, nil
 }
@@ -91,16 +98,21 @@ func (s *Service) Get(ctx context.Context, tenant, namespace, name string) (doma
 	return s.store.GetSubscriptionBinding(ctx, tenant, namespace, name)
 }
 
-// List returns the subscriptions of the namespace; none is an empty list.
-func (s *Service) List(ctx context.Context, tenant, namespace string) ([]domain.Subscription, error) {
-	out, err := s.store.ListSubscriptionBindings(ctx, tenant, namespace)
+// List returns the page of the subscriptions of the namespace that page
+// asks for, in the order of their names, and the cursor of the next page,
+// empty after the last. No subscription is an empty page. The store reads
+// the namespace in one call, which a namespace's few subscriptions allow.
+func (s *Service) List(ctx context.Context, tenant, namespace string, page paging.Request) ([]domain.Subscription, string, error) {
+	all, err := s.store.ListSubscriptionBindings(ctx, tenant, namespace)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
+	slices.SortFunc(all, func(a, b domain.Subscription) int { return strings.Compare(a.Name, b.Name) })
+	out, next := paging.Slice(all, func(rec domain.Subscription) string { return rec.Name }, page)
 	if out == nil {
 		out = []domain.Subscription{}
 	}
-	return out, nil
+	return out, next, nil
 }
 
 // Delete deletes the subscription with the name.
@@ -113,6 +125,12 @@ func (s *Service) Delete(ctx context.Context, tenant, namespace, name string) er
 	}
 	s.trail.Committed(ctx, audit.Change{Tenant: tenant, Action: "subscription.delete", Resource: resource(tenant, namespace, name)})
 	return nil
+}
+
+// detail is what the audit log tells of a subscription that was created or
+// changed.
+func detail(rec domain.Subscription) map[string]any {
+	return map[string]any{"topic": rec.Topic, "function": rec.Ref.Function, "mode": rec.Mode}
 }
 
 // resource names a subscription in the audit log.

@@ -88,7 +88,7 @@ func TestDeletingAFunctionRemovesWhatTriggersIt(t *testing.T) {
 	a.createFunction("other")
 	for name, target := range map[string]string{"nightly": "billing", "hourly": "other"} {
 		a.want(http.StatusCreated, http.MethodPost, nsPath+"schedules", fmt.Sprintf(`{"name":%q,"every_seconds":60,"ref":{"function":%q}}`, name, target))
-		a.want(http.StatusCreated, http.MethodPost, nsPath+"subscriptions", fmt.Sprintf(`{"name":%q,"topic":%q,"function_ref":{"function":%q}}`, name, name, target))
+		a.want(http.StatusCreated, http.MethodPost, nsPath+"subscriptions", fmt.Sprintf(`{"name":%q,"topic":%q,"ref":{"function":%q}}`, name, name, target))
 	}
 	a.want(http.StatusCreated, http.MethodPost, nsPath+"cadence/workers",
 		`{"name":"mixed","domain":"d","tasklist":"tl","worker_id":"w","activity_map":{"Charge":{"function":"billing"},"Report":{"function":"other"}}}`)

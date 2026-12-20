@@ -1396,7 +1396,7 @@
           "Subscriptions"
         ],
         "summary": "Create or replace a subscription",
-        "description": "Requires the action cs:subscription:create. codeQ gives each message to one consumer, so a topic of the tenant that another enabled subscription consumes is refused with 409 CS_IDEMPOTENCY_CONFLICT; of subscriptions to one topic created at once, one is stored. A subscription with the same name is replaced, and the topic it consumed before is freed.",
+        "description": "Requires the action cs:subscription:create. codeQ gives each message to one consumer, so a topic of the tenant that another enabled subscription consumes is refused with 409 CS_IDEMPOTENCY_CONFLICT; of subscriptions to one topic created at once, one is stored. A subscription with the same name is replaced, enabled, and the topic it consumed before is freed. To change a subscription and keep its state, use PUT.",
         "security": [
           {
             "bearerAuth": []
@@ -1449,15 +1449,23 @@
           "Subscriptions"
         ],
         "summary": "List the subscriptions of a namespace",
-        "description": "Requires the action cs:subscription:read.",
+        "description": "Requires the action cs:subscription:read. The subscriptions come in the order of their names, a page at a time: next_cursor, passed as cursor, asks for the page after this one, and is empty after the last.",
         "security": [
           {
             "bearerAuth": []
           }
         ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Limit"
+          },
+          {
+            "$ref": "#/components/parameters/Cursor"
+          }
+        ],
         "responses": {
           "200": {
-            "description": "The subscriptions, possibly none.",
+            "description": "A page of the subscriptions, possibly empty.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1465,6 +1473,9 @@
                 }
               }
             }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -1542,13 +1553,124 @@
           }
         }
       },
+      "put": {
+        "operationId": "updateSubscription",
+        "tags": [
+          "Subscriptions"
+        ],
+        "summary": "Change a subscription",
+        "description": "Requires the action cs:subscription:update. Replaces the topic, filter, mode, function and max_concurrency of the subscription, checked as on create; its name, created_at_ms and enabled stay. A subscription that does not exist is 404 CS_NOT_FOUND. A new topic is claimed as on create: one that another enabled subscription consumes is 409 CS_IDEMPOTENCY_CONFLICT, and the topic the subscription leaves is freed for others. The invoker's consumer takes the new settings at its next refresh (cs_control.subscriptions.refresh_seconds, 10 by default).",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateSubscriptionRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The subscription as it is now.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Subscription"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
+          }
+        }
+      },
       "delete": {
         "operationId": "deleteSubscription",
         "tags": [
           "Subscriptions"
         ],
         "summary": "Delete a subscription",
-        "description": "Requires the action cs:subscription:delete. A subscription that does not exist is 404 CS_NOT_FOUND.",
+        "description": "Requires the action cs:subscription:delete. The answer has no body. A subscription that does not exist is 404 CS_NOT_FOUND. The topic is freed, and the invoker stops the consumer at its next refresh.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The subscription is deleted. There is no body."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
+          }
+        }
+      }
+    },
+    "/v1/tenants/{tenant}/namespaces/{namespace}/subscriptions/{name}:enable": {
+      "servers": [
+        {
+          "url": "http://localhost:8080",
+          "description": "Control plane"
+        }
+      ],
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/Tenant"
+        },
+        {
+          "$ref": "#/components/parameters/Namespace"
+        },
+        {
+          "$ref": "#/components/parameters/SubscriptionName"
+        }
+      ],
+      "post": {
+        "operationId": "enableSubscription",
+        "tags": [
+          "Subscriptions"
+        ],
+        "summary": "Enable a subscription",
+        "description": "Requires the action cs:subscription:update. Takes no body. The subscription runs its function again for each message, from the invoker's next refresh on, the messages that waited on the topic included. Enabling claims the topic again: when another subscription took it while this one was disabled, the answer is 409 CS_IDEMPOTENCY_CONFLICT and the subscription stays disabled. A subscription already enabled is answered as it is.",
         "security": [
           {
             "bearerAuth": []
@@ -1556,7 +1678,79 @@
         ],
         "responses": {
           "200": {
-            "$ref": "#/components/responses/Deleted"
+            "description": "The subscription as it is now.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Subscription"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
+          }
+        }
+      }
+    },
+    "/v1/tenants/{tenant}/namespaces/{namespace}/subscriptions/{name}:disable": {
+      "servers": [
+        {
+          "url": "http://localhost:8080",
+          "description": "Control plane"
+        }
+      ],
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/Tenant"
+        },
+        {
+          "$ref": "#/components/parameters/Namespace"
+        },
+        {
+          "$ref": "#/components/parameters/SubscriptionName"
+        }
+      ],
+      "post": {
+        "operationId": "disableSubscription",
+        "tags": [
+          "Subscriptions"
+        ],
+        "summary": "Disable a subscription",
+        "description": "Requires the action cs:subscription:update. Takes no body. The invoker stops the consumer at its next refresh, after the message in hand is answered; from then on the function runs for no message, and the messages wait on the topic. A disabled subscription keeps its settings but not its topic: a minute after it was disabled, another subscription may take the topic. A subscription already disabled is answered as it is.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The subscription as it is now.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Subscription"
+                }
+              }
+            }
           },
           "400": {
             "$ref": "#/components/responses/BadRequest"
@@ -2503,6 +2697,27 @@
         "schema": {
           "type": "string",
           "pattern": "^[a-z][a-z0-9_-]{2,63}$"
+        }
+      },
+      "Limit": {
+        "name": "limit",
+        "in": "query",
+        "required": false,
+        "description": "The most items of the page, from 1 to 500; 100 when not given. Any other value is 400 CS_VALIDATION_FAILED naming limit.",
+        "schema": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 500,
+          "default": 100
+        }
+      },
+      "Cursor": {
+        "name": "cursor",
+        "in": "query",
+        "required": false,
+        "description": "Where the page starts: the next_cursor of the page before, opaque. Empty or not given, the first page. A cursor the list did not give is 400 CS_VALIDATION_FAILED naming cursor.",
+        "schema": {
+          "type": "string"
         }
       },
       "WebFunction": {
@@ -4068,7 +4283,7 @@
         "required": [
           "name",
           "topic",
-          "function_ref"
+          "ref"
         ],
         "properties": {
           "name": {
@@ -4085,7 +4300,42 @@
             "type": "string",
             "description": "An expression a message must match, such as body.kind != \"ignored\". Empty matches every message."
           },
-          "function_ref": {
+          "ref": {
+            "$ref": "#/components/schemas/ScheduleRef"
+          },
+          "mode": {
+            "type": "string",
+            "description": "ordered (also when empty) handles one message at a time; unordered up to max_concurrency.",
+            "enum": [
+              "ordered",
+              "unordered"
+            ]
+          },
+          "max_concurrency": {
+            "type": "integer",
+            "description": "For unordered mode. 0 takes the configured default; more than 64 is cut to 64."
+          }
+        }
+      },
+      "UpdateSubscriptionRequest": {
+        "type": "object",
+        "description": "What PUT .../subscriptions/{name} replaces. A field left out takes its default, as on create: no filter, ordered mode. api.UpdateSubscriptionRequest.",
+        "additionalProperties": false,
+        "required": [
+          "topic",
+          "ref"
+        ],
+        "properties": {
+          "topic": {
+            "type": "string",
+            "description": "A topic of the tenant's own codeQ queues, up to 256 characters. Topics that start with \"cs.\" are the platform's.",
+            "maxLength": 256
+          },
+          "filter": {
+            "type": "string",
+            "description": "An expression a message must match, such as body.kind != \"ignored\". Empty matches every message."
+          },
+          "ref": {
             "$ref": "#/components/schemas/ScheduleRef"
           },
           "mode": {
@@ -4110,7 +4360,7 @@
           "namespace",
           "name",
           "topic",
-          "function_ref",
+          "ref",
           "mode",
           "created_at_ms",
           "enabled"
@@ -4131,7 +4381,7 @@
           "filter": {
             "type": "string"
           },
-          "function_ref": {
+          "ref": {
             "$ref": "#/components/schemas/ScheduleRef"
           },
           "mode": {
@@ -4153,21 +4403,28 @@
             "format": "int64"
           },
           "enabled": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "False while the subscription is disabled."
           }
         }
       },
       "SubscriptionList": {
         "type": "object",
+        "description": "A page of subscriptions. api.List[api.Subscription].",
         "required": [
-          "subscriptions"
+          "items",
+          "next_cursor"
         ],
         "properties": {
-          "subscriptions": {
+          "items": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/Subscription"
             }
+          },
+          "next_cursor": {
+            "type": "string",
+            "description": "The cursor of the next page, or empty after the last."
           }
         }
       },

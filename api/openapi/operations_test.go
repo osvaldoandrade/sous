@@ -40,6 +40,9 @@ func answer[T any](statuses ...string) map[string]reflect.Type {
 // notAPI is an answer whose body is not JSON of package api.
 func notAPI(status string) map[string]reflect.Type { return map[string]reflect.Type{status: nil} }
 
+// noBody is an answer without a body, such as 204.
+func noBody(status string) map[string]reflect.Type { return notAPI(status) }
+
 var (
 	// The errors of a route behind the token that reads or deletes a
 	// record a path names.
@@ -85,9 +88,12 @@ var operations = map[string]operation{
 	"createWorkerBinding": {request: typeOf[api.CreateWorkerBindingRequest](), answers: answer[api.WorkerBinding]("201"), errors: writeErrors},
 	"deleteWorkerBinding": {answers: answer[api.Status]("200"), errors: readErrors},
 	"createSubscription":  {request: typeOf[api.CreateSubscriptionRequest](), answers: answer[api.Subscription]("201"), errors: []int{400, 401, 403, 409, 500, 503}},
-	"listSubscriptions":   {answers: answer[api.SubscriptionList]("200"), errors: []int{401, 403, 500, 503}},
+	"listSubscriptions":   {answers: answer[api.List[api.Subscription]]("200"), errors: writeErrors},
 	"getSubscription":     {answers: answer[api.Subscription]("200"), errors: readErrors},
-	"deleteSubscription":  {answers: answer[api.Status]("200"), errors: readErrors},
+	"updateSubscription":  {request: typeOf[api.UpdateSubscriptionRequest](), answers: answer[api.Subscription]("200"), errors: []int{400, 401, 403, 404, 409, 500, 503}},
+	"enableSubscription":  {answers: answer[api.Subscription]("200"), errors: []int{400, 401, 403, 404, 409, 500, 503}},
+	"disableSubscription": {answers: answer[api.Subscription]("200"), errors: readErrors},
+	"deleteSubscription":  {answers: noBody("204"), errors: readErrors},
 
 	"getEgressPolicy":     {answers: answer[api.AppliedEgressPolicy]("200"), errors: writeErrors},
 	"putEgressPolicy":     {request: typeOf[api.AppliedEgressPolicy](), answers: answer[api.AppliedEgressPolicy]("200"), errors: writeErrors},

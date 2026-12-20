@@ -8,7 +8,7 @@ needs a codeQ credential in its secret `codeq/credential`.
 ```
 curl -X POST "$API/v1/tenants/$TENANT/namespaces/default/subscriptions" \
   -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-  -d '{"name":"{{.Name}}","topic":"orders.created","function_ref":{"function":"{{.Name}}","alias":"prod"},"mode":"ordered"}'
+  -d '{"name":"{{.Name}}","topic":"orders.created","ref":{"function":"{{.Name}}","alias":"prod"},"mode":"ordered"}'
 ```
 
 ## Event shape

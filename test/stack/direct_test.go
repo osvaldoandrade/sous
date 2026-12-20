@@ -255,9 +255,9 @@ func TestAFunctionAnswersTheTaskOfAnotherProducer(t *testing.T) {
   return { statusCode: 200, body: JSON.stringify({ doubled: event.n * 2, topic: ctx.trigger.source.topic }) };
 }`)
 	in.api(http.StatusCreated, http.MethodPost, "/namespaces/default/subscriptions", map[string]any{
-		"name": "sub_" + suffix, "topic": topic, "mode": "unordered", "function_ref": map[string]any{"function": name, "alias": "prod"},
+		"name": "sub_" + suffix, "topic": topic, "mode": "unordered", "ref": map[string]any{"function": name, "alias": "prod"},
 	}, nil)
-	defer in.api(http.StatusOK, http.MethodDelete, "/namespaces/default/subscriptions/sub_"+suffix, nil, nil)
+	defer in.api(http.StatusNoContent, http.MethodDelete, "/namespaces/default/subscriptions/sub_"+suffix, nil, nil)
 
 	token := codeqToken(t)
 	taskID := "task-" + suffix

@@ -84,37 +84,3 @@ type WorkerLimits struct {
 	// MaxInflightTasks bounds the tasks in flight; 0 means the default.
 	MaxInflightTasks int `json:"max_inflight_tasks"`
 }
-
-// CreateSubscriptionRequest is the body of POST .../subscriptions.
-type CreateSubscriptionRequest struct {
-	Name  string `json:"name"`
-	Topic string `json:"topic"`
-	// Filter is an expression a message must match; empty matches all.
-	Filter      string      `json:"filter,omitempty"`
-	FunctionRef FunctionRef `json:"function_ref"`
-	// Mode is ordered (also when empty) or unordered.
-	Mode string `json:"mode"`
-	// MaxConcurrency bounds the messages handled at once in unordered mode.
-	MaxConcurrency int `json:"max_concurrency,omitempty"`
-}
-
-// Subscription runs a function for each message on a codeQ topic. It is the
-// answer of POST and GET .../subscriptions/{name}.
-type Subscription struct {
-	Tenant         string      `json:"tenant"`
-	Namespace      string      `json:"namespace"`
-	Name           string      `json:"name"`
-	Topic          string      `json:"topic"`
-	Filter         string      `json:"filter,omitempty"`
-	FunctionRef    FunctionRef `json:"function_ref"`
-	Mode           string      `json:"mode"`
-	MaxConcurrency int         `json:"max_concurrency,omitempty"`
-	CreatedAtMS    int64       `json:"created_at_ms"`
-	DeletedAtMS    *int64      `json:"deleted_at_ms,omitempty"`
-	Enabled        bool        `json:"enabled"`
-}
-
-// SubscriptionList is the answer of GET .../subscriptions.
-type SubscriptionList struct {
-	Subscriptions []Subscription `json:"subscriptions"`
-}

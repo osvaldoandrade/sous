@@ -25,13 +25,14 @@ type Request struct {
 	Name           string
 	Topic          string
 	Filter         string
-	FunctionRef    domain.Ref
+	Ref            domain.Ref
 	Mode           string
 	MaxConcurrency int
 }
 
-// build validates req and produces the record to store. Errors are 400s, so
-// misconfigured filters or bad refs are rejected at create time, matching
+// build validates req and produces the record to store, enabled and stamped
+// now. Errors are 400s, so misconfigured filters or bad refs are rejected
+// before anything is stored, matching
 // the acceptance criteria in issue #7: CS_VALIDATION_NAME for the name,
 // CS_VALIDATION_FAILED for the rest.
 func (s *Service) build(tenant, namespace string, req Request) (domain.Subscription, error) {
@@ -43,7 +44,7 @@ func (s *Service) build(tenant, namespace string, req Request) (domain.Subscript
 	if err := validateTopic(topic); err != nil {
 		return domain.Subscription{}, err
 	}
-	if err := validateRef(req.FunctionRef); err != nil {
+	if err := validateRef(req.Ref); err != nil {
 		return domain.Subscription{}, err
 	}
 	mode := strings.TrimSpace(req.Mode)
@@ -62,7 +63,7 @@ func (s *Service) build(tenant, namespace string, req Request) (domain.Subscript
 		Name:           name,
 		Topic:          topic,
 		Filter:         strings.TrimSpace(req.Filter),
-		Ref:            req.FunctionRef,
+		Ref:            req.Ref,
 		Mode:           mode,
 		MaxConcurrency: s.maxConcurrency(mode, req.MaxConcurrency),
 		CreatedAtMS:    s.opts.Now().UnixMilli(),
@@ -84,13 +85,13 @@ func validateTopic(topic string) error {
 
 func validateRef(ref domain.Ref) error {
 	if strings.TrimSpace(ref.Function) == "" {
-		return invalid("function_ref.function is required")
+		return invalid("ref.function is required")
 	}
 	if err := domain.ValidateAlias(ref.Alias); err != nil {
 		return invalid(err.Error())
 	}
 	if ref.Version < 0 {
-		return invalid("invalid function_ref.version")
+		return invalid("invalid ref.version")
 	}
 	return nil
 }

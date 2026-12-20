@@ -83,7 +83,7 @@ func code(err error) cserrors.Code {
 
 func TestCreateAppliesTheDefaults(t *testing.T) {
 	svc, st, tr := newService(0)
-	rec, err := svc.Create(t.Context(), "acme", "default", Request{Name: " orders ", Topic: " orders.created ", Filter: ` kind == "x" `, FunctionRef: domain.Ref{Function: "fn1"}})
+	rec, err := svc.Create(t.Context(), "acme", "default", Request{Name: " orders ", Topic: " orders.created ", Filter: ` kind == "x" `, Ref: domain.Ref{Function: "fn1"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,7 +109,7 @@ func TestUnorderedTakesThePoolAndTheCap(t *testing.T) {
 		{MaxConcurrencyCap * 2, 0, MaxConcurrencyCap},
 	} {
 		svc, _, _ := newService(tc.pool)
-		rec, err := svc.Create(t.Context(), "acme", "default", Request{Name: "orders", Topic: "orders", FunctionRef: domain.Ref{Function: "fn1"}, Mode: " unordered ", MaxConcurrency: tc.asked})
+		rec, err := svc.Create(t.Context(), "acme", "default", Request{Name: "orders", Topic: "orders", Ref: domain.Ref{Function: "fn1"}, Mode: " unordered ", MaxConcurrency: tc.asked})
 		if err != nil || rec.MaxConcurrency != tc.want {
 			t.Errorf("pool %d, asked %d: %d, %v; want %d", tc.pool, tc.asked, rec.MaxConcurrency, err, tc.want)
 		}
@@ -117,7 +117,7 @@ func TestUnorderedTakesThePoolAndTheCap(t *testing.T) {
 }
 
 func TestCreateRefusesBadRequests(t *testing.T) {
-	ok := Request{Name: "orders", Topic: "orders", FunctionRef: domain.Ref{Function: "fn1"}}
+	ok := Request{Name: "orders", Topic: "orders", Ref: domain.Ref{Function: "fn1"}}
 	for name, tc := range map[string]struct {
 		change func(*Request)
 		code   cserrors.Code
@@ -127,9 +127,9 @@ func TestCreateRefusesBadRequests(t *testing.T) {
 		"topic":    {func(r *Request) { r.Topic = " " }, cserrors.CSValidationFailed, "invalid topic"},
 		"long":     {func(r *Request) { r.Topic = strings.Repeat("t", maxTopicLength+1) }, cserrors.CSValidationFailed, "invalid topic"},
 		"reserved": {func(r *Request) { r.Topic = "cs.invoke" }, cserrors.CSValidationFailed, "reserved for the platform"},
-		"function": {func(r *Request) { r.FunctionRef.Function = " " }, cserrors.CSValidationFailed, "function_ref.function is required"},
-		"alias":    {func(r *Request) { r.FunctionRef.Alias = "7" }, cserrors.CSValidationFailed, "invalid alias"},
-		"version":  {func(r *Request) { r.FunctionRef.Version = -1 }, cserrors.CSValidationFailed, "invalid function_ref.version"},
+		"function": {func(r *Request) { r.Ref.Function = " " }, cserrors.CSValidationFailed, "ref.function is required"},
+		"alias":    {func(r *Request) { r.Ref.Alias = "7" }, cserrors.CSValidationFailed, "invalid alias"},
+		"version":  {func(r *Request) { r.Ref.Version = -1 }, cserrors.CSValidationFailed, "invalid ref.version"},
 		"mode":     {func(r *Request) { r.Mode = "weird" }, cserrors.CSValidationFailed, "invalid mode"},
 		"filter":   {func(r *Request) { r.Filter = "not a filter" }, cserrors.CSValidationFailed, "invalid filter expression"},
 	} {
@@ -145,7 +145,7 @@ func TestCreateRefusesBadRequests(t *testing.T) {
 
 func TestTheStoreKeepsATopicToOneSubscription(t *testing.T) {
 	svc, _, tr := newService(0)
-	first := Request{Name: "first", Topic: "orders", FunctionRef: domain.Ref{Function: "fn1"}}
+	first := Request{Name: "first", Topic: "orders", Ref: domain.Ref{Function: "fn1"}}
 	if _, err := svc.Create(t.Context(), "acme", "default", first); err != nil {
 		t.Fatal(err)
 	}
@@ -161,18 +161,18 @@ func TestTheStoreKeepsATopicToOneSubscription(t *testing.T) {
 
 func TestReadListAndDelete(t *testing.T) {
 	svc, _, tr := newService(0)
-	list, err := svc.List(t.Context(), "acme", "default")
-	if raw, _ := json.Marshal(list); err != nil || string(raw) != "[]" {
-		t.Fatalf("no subscriptions = %s, %v", raw, err)
+	list, next, err := svc.List(t.Context(), "acme", "default", firstPage)
+	if raw, _ := json.Marshal(list); err != nil || string(raw) != "[]" || next != "" {
+		t.Fatalf("no subscriptions = %s, %q, %v", raw, next, err)
 	}
-	if _, err := svc.Create(t.Context(), "acme", "default", Request{Name: "orders", Topic: "orders", FunctionRef: domain.Ref{Function: "fn1"}}); err != nil {
+	if _, err := svc.Create(t.Context(), "acme", "default", Request{Name: "orders", Topic: "orders", Ref: domain.Ref{Function: "fn1"}}); err != nil {
 		t.Fatal(err)
 	}
 	if rec, err := svc.Get(t.Context(), "acme", "default", "orders"); err != nil || rec.Name != "orders" {
 		t.Fatalf("Get = %+v, %v", rec, err)
 	}
-	if list, _ := svc.List(t.Context(), "acme", "default"); len(list) != 1 {
-		t.Fatalf("List = %+v", list)
+	if list, next, _ := svc.List(t.Context(), "acme", "default", firstPage); len(list) != 1 || next != "" {
+		t.Fatalf("List = %+v, %q", list, next)
 	}
 	if err := svc.Delete(t.Context(), "acme", "default", "orders"); err != nil {
 		t.Fatal(err)

@@ -56,7 +56,7 @@ var namedResources = []struct {
 		return fmt.Sprintf(`{"name":%q,"domain":"d","tasklist":"tl","worker_id":"w1","activity_map":{"A":{"function":"fn1"}}}`, name)
 	}},
 	{"subscription", "subscriptions", func(name string) string {
-		return fmt.Sprintf(`{"name":%q,"topic":"orders.%s","function_ref":{"function":"fn1"}}`, name, strings.ToLower(strings.TrimSpace(name)))
+		return fmt.Sprintf(`{"name":%q,"topic":"orders.%s","ref":{"function":"fn1"}}`, name, strings.ToLower(strings.TrimSpace(name)))
 	}},
 }
 
@@ -100,7 +100,11 @@ func TestDeletingWhatDoesNotExistIsNotFound(t *testing.T) {
 			if rec := a.do(http.MethodPost, nsPath+res.collection, res.body("report_one")); rec.Code != http.StatusCreated {
 				t.Fatalf("creating the %s: %d %s", res.kind, rec.Code, rec.Body)
 			}
-			if rec := a.do(http.MethodDelete, path, ""); rec.Code != http.StatusOK {
+			deleted := http.StatusOK
+			if res.collection == "subscriptions" {
+				deleted = http.StatusNoContent // the delete of a subscription answers no body
+			}
+			if rec := a.do(http.MethodDelete, path, ""); rec.Code != deleted {
 				t.Fatalf("deleting the %s: %d %s", res.kind, rec.Code, rec.Body)
 			}
 			if rec := a.do(http.MethodDelete, path, ""); rec.Code != http.StatusNotFound {

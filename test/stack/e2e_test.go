@@ -409,14 +409,14 @@ func TestAsynchronousWorkSurvivesKilledServices(t *testing.T) {
   return { statusCode: 200, body: "stored" };
 }`, seen, seen), "prod")
 	in.api(http.StatusCreated, http.MethodPost, "/namespaces/default/subscriptions", map[string]any{
-		"name": "sub_" + suffix, "topic": topic, "mode": "unordered", "function_ref": map[string]any{"function": consumer, "alias": "prod"},
+		"name": "sub_" + suffix, "topic": topic, "mode": "unordered", "ref": map[string]any{"function": consumer, "alias": "prod"},
 	}, nil)
 	schedule := "sched_" + suffix
 	in.api(http.StatusCreated, http.MethodPost, "/namespaces/default/schedules", map[string]any{
 		"name": schedule, "every_seconds": 1, "overlap_policy": "skip", "ref": map[string]any{"function": consumer, "alias": "prod"}, "payload": map[string]any{},
 	}, nil)
 	defer in.api(http.StatusOK, http.MethodDelete, "/namespaces/default/schedules/"+schedule, nil, nil)
-	defer in.api(http.StatusOK, http.MethodDelete, "/namespaces/default/subscriptions/sub_"+suffix, nil, nil)
+	defer in.api(http.StatusNoContent, http.MethodDelete, "/namespaces/default/subscriptions/sub_"+suffix, nil, nil)
 
 	const messages = 10
 	var queued []string

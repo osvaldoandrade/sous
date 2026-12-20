@@ -47,7 +47,7 @@ func TestConcurrentSubscriptionsToOneTopicAreRefused(t *testing.T) {
 	for _, name := range []string{"first", "second"} {
 		go func() {
 			req := httptest.NewRequest(http.MethodPost, nsPath+"subscriptions",
-				strings.NewReader(fmt.Sprintf(`{"name":%q,"topic":"orders","function_ref":{"function":"fn1"}}`, name)))
+				strings.NewReader(fmt.Sprintf(`{"name":%q,"topic":"orders","ref":{"function":"fn1"}}`, name)))
 			req.Header.Set("Authorization", "Bearer t")
 			rec := httptest.NewRecorder()
 			router.ServeHTTP(rec, req)
@@ -72,7 +72,8 @@ func TestConcurrentSubscriptionsToOneTopicAreRefused(t *testing.T) {
 	}
 }
 
-// Creating and deleting a subscription are audited like the other changes.
+// Every change of a subscription is audited like the other changes:
+// create, update, disable, enable and delete.
 func TestSubscriptionChangesAreAudited(t *testing.T) {
 	store := newStorage(t)
 	s := newControlServer(store, &testutil.FakeMessaging{})
@@ -84,8 +85,11 @@ func TestSubscriptionChangesAreAudited(t *testing.T) {
 		method, path, body string
 		status             int
 	}{
-		{http.MethodPost, nsPath + "subscriptions", `{"name":"orders","topic":"orders","function_ref":{"function":"fn1"}}`, http.StatusCreated},
-		{http.MethodDelete, nsPath + "subscriptions/orders", "", http.StatusOK},
+		{http.MethodPost, nsPath + "subscriptions", `{"name":"orders","topic":"orders","ref":{"function":"fn1"}}`, http.StatusCreated},
+		{http.MethodPut, nsPath + "subscriptions/orders", `{"topic":"invoices","ref":{"function":"fn2"}}`, http.StatusOK},
+		{http.MethodPost, nsPath + "subscriptions/orders:disable", "", http.StatusOK},
+		{http.MethodPost, nsPath + "subscriptions/orders:enable", "", http.StatusOK},
+		{http.MethodDelete, nsPath + "subscriptions/orders", "", http.StatusNoContent},
 	} {
 		req := httptest.NewRequest(step.method, step.path, strings.NewReader(step.body))
 		req.Header.Set("Authorization", "Bearer t")
@@ -102,7 +106,7 @@ func TestSubscriptionChangesAreAudited(t *testing.T) {
 		}
 		actions = append(actions, ev.Action)
 	}
-	if strings.Join(actions, " ") != "subscription.create subscription.delete" {
-		t.Fatalf("audited actions = %v, want subscription.create and subscription.delete", actions)
+	if want := "subscription.create subscription.update subscription.disable subscription.enable subscription.delete"; strings.Join(actions, " ") != want {
+		t.Fatalf("audited actions = %v, want %s", actions, want)
 	}
 }

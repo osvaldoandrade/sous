@@ -99,11 +99,13 @@ func refsToDomain(refs map[string]api.FunctionRef) map[string]domain.Ref {
 	return mapValues(refs, refToDomain)
 }
 
-// subscriptionOf is the wire form of a subscription.
+// subscriptionOf is the wire form of a subscription. It is the stored record
+// but for the name of the function it runs, ref on the wire and
+// function_ref in the record.
 func subscriptionOf(s domain.Subscription) api.Subscription {
 	return api.Subscription{
 		Tenant: s.Tenant, Namespace: s.Namespace, Name: s.Name, Topic: s.Topic, Filter: s.Filter,
-		FunctionRef: refOf(s.Ref), Mode: s.Mode, MaxConcurrency: s.MaxConcurrency,
+		Ref: refOf(s.Ref), Mode: s.Mode, MaxConcurrency: s.MaxConcurrency,
 		CreatedAtMS: s.CreatedAtMS, DeletedAtMS: s.DeletedAtMS, Enabled: s.Enabled,
 	}
 }

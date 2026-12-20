@@ -3,6 +3,7 @@ package openapi_test
 import (
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/osvaldoandrade/sous/api"
@@ -59,8 +60,9 @@ var mirrors = map[string]reflect.Type{
 	"CreateWorkerBindingRequest":    reflect.TypeFor[api.CreateWorkerBindingRequest](),
 	"WorkerBinding":                 reflect.TypeFor[api.WorkerBinding](),
 	"CreateSubscriptionRequest":     reflect.TypeFor[api.CreateSubscriptionRequest](),
+	"UpdateSubscriptionRequest":     reflect.TypeFor[api.UpdateSubscriptionRequest](),
 	"Subscription":                  reflect.TypeFor[api.Subscription](),
-	"SubscriptionList":              reflect.TypeFor[api.SubscriptionList](),
+	"SubscriptionList":              reflect.TypeFor[api.List[api.Subscription]](),
 	"EgressPolicy":                  reflect.TypeFor[api.EgressPolicy](),
 	"AppliedEgressPolicy":           reflect.TypeFor[api.AppliedEgressPolicy](),
 	"AuditEvent":                    reflect.TypeFor[api.AuditEvent](),
@@ -87,10 +89,18 @@ func TestEverySchemaHasItsGoType(t *testing.T) {
 		}
 	}
 	for name, typ := range mirrors {
-		if typ.Name() != name && !slices.Contains([]string{"ScheduleRef", "WorkerBindingRef", "HealthStatus", "ReadyStatus", "DeletedStatus"}, name) {
+		if typ.Name() != name && !isPageOf(name, typ) && !slices.Contains([]string{"ScheduleRef", "WorkerBindingRef", "HealthStatus", "ReadyStatus", "DeletedStatus"}, name) {
 			t.Errorf("the schema %s describes api.%s: a schema has the name of its type", name, typ.Name())
 		}
 	}
+}
+
+// isPageOf reports whether the schema name, <X>List, describes typ as a page
+// of a listing, api.List[api.X]: the one name a generic type cannot give.
+func isPageOf(name string, typ reflect.Type) bool {
+	item, ok := strings.CutSuffix(name, "List")
+	pkg := reflect.TypeFor[api.Status]().PkgPath()
+	return ok && typ.PkgPath() == pkg && typ.Name() == "List["+pkg+"."+item+"]"
 }
 
 func sortedKeys[V any](m map[string]V) []string {
