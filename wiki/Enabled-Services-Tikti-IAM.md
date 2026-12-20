@@ -105,7 +105,7 @@ A user's access token for Sous has another audience and another tenant, and a te
 
 ## Local stack
 
-`make stack-up` builds the Tikti release pinned in `hack/stack/versions.env`, starts it with its Redis and with API keys enabled, and creates the development tenant `acme-dev` with its `sous` client, a development user and an API key. The key is written to `.stack/run/sous-acme-dev.credential`. It carries the same 21 actions as the development user: every action except `cs:tenant:signing-key:rotate`. Tikti takes the actions when the stack is created, so a stack created before an action was added lacks it until `make stack-reset` and `make stack-up` create it again. Start the server in one terminal:
+`make stack-up` builds the Tikti release pinned in `hack/stack/versions.env`, starts it with its Redis and with API keys enabled, and creates the development tenant `acme-dev` with its `sous` client, a development user and an API key. The key is written to `.stack/run/sous-acme-dev.credential`. It carries the same 23 actions as the development user: every action except `cs:tenant:signing-key:rotate` and `cs:tenant:signing-key:revoke`. Tikti takes the actions when the stack is created, so a stack created before an action was added lacks it until `make stack-reset` and `make stack-up` create it again. Start the server in one terminal:
 
 ```bash
 make stack-up && make build && make stack-config

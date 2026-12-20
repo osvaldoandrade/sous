@@ -32,7 +32,7 @@ The record carries the durable identity attributes â€” runtime, entry, handler â
 
 The record is created idempotently: re-issuing the same create call with the same identity attributes returns the existing record.
 
-Conflicting attributes return `CS_IDEMPOTENCY_CONFLICT`.
+Conflicting attributes return `CS_ALREADY_EXISTS`.
 
 The implementation lives in `internal/roles/control/lifecycle.go` and the contract is anchored in `lifecycle_contract_test.go`.
 

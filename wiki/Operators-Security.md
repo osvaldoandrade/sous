@@ -133,7 +133,7 @@ The capability declarations are immutable per version: changing the allowlist re
 
 ## Authentication and authorization
 
-Every external request to a Sous cluster carries a bearer token issued by [Tikti IAM](Enabled-Services-Tikti-IAM). The control plane and the HTTP gateway verify the token with the signing keys Tikti publishes and reject requests with invalid or expired tokens. They do not ask Tikti about each token, so a revoked one is accepted until it expires.
+Every external request to a Sous cluster but the public ones (health, metrics, the OpenAPI document, `GET /v1/info` and `GET /v1/auth/provider`) carries a bearer token issued by [Tikti IAM](Enabled-Services-Tikti-IAM). The control plane and the HTTP gateway verify the token with the signing keys Tikti publishes and reject requests with invalid or expired tokens. They do not ask Tikti about each token, so a revoked one is accepted until it expires.
 
 The token resolves to a `sub` (the subject identifier) and a list of roles. The control plane enforces Tikti actions on every mutation; the action name follows the colon-separated convention (`cs:function:create`, `cs:function:publish`, `cs:schedule:create`, `cs:egress:policy:write`, `cs:audit:read`). There is no central action map: each handler names its action when it calls `authorize` (`internal/roles/control/main.go`), and `authz.CheckAction` (`internal/authz/authz.go`) checks it against the principal's roles. A new endpoint names its action the same way.
 
@@ -165,7 +165,19 @@ A missing secret fails the activation with `CS_SECRET_NOT_FOUND` (HTTP 404) befo
 
 ## Signing and SBOM
 
-Every publish carries an Ed25519 signature over a canonical payload that binds the bundle digest and the configuration of the version to the (tenant, namespace, function) tuple and the id of the key. The publish handler verifies the signature against the tenant's active public key and persists the signature on the `VersionRecord`. The invoker re-verifies before every invocation, with the key that signed the version. A tampered bundle, a changed configuration, or an unknown key all refuse to execute; a key rotation does not stop the versions signed before it.
+Every publish carries an Ed25519 signature over a canonical payload that binds the bundle digest and the configuration of the version to the (tenant, namespace, function) tuple and the id of the key. The publish handler verifies the signature against the tenant's active public key and persists the signature on the `VersionRecord`. The invoker re-verifies before every invocation, with the key that signed the version. A tampered bundle, a changed configuration, an unknown key or a revoked key all refuse to execute; a key rotation does not stop the versions signed before it.
+
+### Revoking a signing key
+
+A rotation keeps the replaced public key so that the versions it signed go on running. A key whose private half leaked must not keep them running: whoever holds it could have signed other code. Revoke it with `POST /v1/tenants/{tenant}/signing-keys/{kid}:revoke`, which needs the action `cs:tenant:signing-key:revoke`. From then on:
+
+- every version the key signed fails the verification the invoker runs before every invocation, with `CS_SIGNATURE_INVALID` (a caller that waits gets `400 CS_SIGNATURE_INVALID`, and queued work fails with it);
+- a publish signed with it is refused with `400 CS_SIGNATURE_INVALID`;
+- a revoked active key stays the active key, revoked, and signs nothing until the tenant rotates.
+
+The revocation is permanent: a key revoked again keeps the time of its first revocation, and no route takes a revocation back. It is stored in the key's row of the tenant's key history, and in the active slot when it is the active key, so the invoker learns it with the read it already makes before every invocation; a rotation that runs at the same time does not undo it. The first revocation is audited as `tenant.signing_key.revoke`.
+
+To recover from a leaked key: rotate to a new key, revoke the leaked one, and publish again, signed with the new key, the versions it signed that must go on running; point their aliases at the new versions. Between the revocation and the new publishes, those versions do not run.
 
 `plugins.signing.required` controls publish-time enforcement. The default is `false`, which records signatures when supplied but accepts unsigned publishes for backward compatibility. Operators flip the knob to `true` once every active tenant has rotated a signing key, after which unsigned publishes fail with `CS_SIGNATURE_MISSING`.
 
@@ -175,7 +187,7 @@ The end-to-end mechanics — canonical-payload format, key rotation endpoints, S
 
 ## Audit
 
-The control plane emits a structured audit event for every successful control-plane mutation: function create/delete/draft, version publish, alias set, schedule create/delete, Cadence worker create/delete, signing-key rotate, egress-policy write. Events are emitted **after** the mutation is stored — phantom mutations are never logged.
+The control plane emits a structured audit event for every successful control-plane mutation: function create/delete/draft, version publish, alias set, schedule create/delete, Cadence worker create/delete, signing-key rotate and revoke, egress-policy write. Events are emitted **after** the mutation is stored — phantom mutations are never logged.
 
 The audit stream is configured through `plugins.audit`. Three sinks ship in tree: `stdout`, `codeq`, and HMAC-signed `webhook`. Sink failures do not roll back the mutation; the recorder logs a warning through the structured logger.
 
@@ -257,6 +269,8 @@ The list below is the final gate operators run before opening a cluster to produ
 - [ ] Ed25519 publish-time signatures are recorded for every publish.
 - [ ] `plugins.signing.required` is `true` for production clusters once tenants have rotated.
 - [ ] The invoker re-verifies signatures before every invocation when `VersionRecord.Signature != nil`.
+- [ ] A signing key whose private half may have leaked is revoked (`POST /v1/tenants/{tenant}/signing-keys/{kid}:revoke`), and the versions it signed are published again with a new key.
+- [ ] `cs:tenant:signing-key:rotate` and `cs:tenant:signing-key:revoke` are granted to the tenant's administrators only.
 - [ ] Every published version has an associated CycloneDX SBOM.
 - [ ] Container images pin base-image digests in the Helm values.
 - [ ] `cs_control.publish.imports.allowed_mirrors` is either empty (no remote fetching) or restricted to operator-owned mirrors.

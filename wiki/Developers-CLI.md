@@ -338,7 +338,7 @@ $ cs fn create resize --namespace payments --runtime cs-wasm
 {"tenant":"acme-dev","namespace":"payments","name":"resize","runtime":"cs-wasm","entry":"module.wasm","handler":"default","created_at_ms":1730000000000,"deleted_at_ms":null}
 ```
 
-The control-plane response is printed verbatim, in both output modes. Creating a function that exists with the same runtime, entry and handler answers with the stored record; with a different runtime it fails with `CS_IDEMPOTENCY_CONFLICT`. Exit codes: `0` on success; `1` on usage errors; `2` when the server returns a 4xx or 5xx.
+The control-plane response is printed verbatim, in both output modes. Creating a function that exists with the same runtime, entry and handler answers with the stored record; with a different runtime it fails with `CS_ALREADY_EXISTS`. Exit codes: `0` on success; `1` on usage errors; `2` when the server returns a 4xx or 5xx.
 
 ### cs fn draft upload
 
@@ -589,8 +589,10 @@ Example:
 
 ```
 $ cs schedule delete reconcile_30s --namespace payments
-{"status":"deleted"}
 ```
+
+The control plane answers a delete with `204 No Content`, so the command
+prints an empty line.
 
 Exit codes: `0` on success; `1` on usage errors; `2` on server errors.
 

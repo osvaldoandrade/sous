@@ -143,9 +143,11 @@ is missing. A publish that stops before that moment leaves only content
 that nothing refers to.
 
 A publish that was interrupted is completed by repeating it with the
-same draft, and finishes under the same version number. Repeating it
-with other configuration fails with `CS_IDEMPOTENCY_CONFLICT` if the
-version already exists.
+same draft, and finishes under the same version number. A publish that
+ended but whose answer was lost, repeated with the same draft, answers
+`200` with the version it made, without moving the alias again.
+Repeating it with other configuration fails with
+`CS_IDEMPOTENCY_CONFLICT` if the version already exists.
 
 ### Immutability
 
@@ -322,7 +324,7 @@ Three of the lifecycle handlers carry explicit idempotency guarantees.
 `POST /functions` safe to retry: a second create of the same logical
 function (same tenant, namespace, name, runtime, entry, handler) is a
 no-op that returns the existing record. A second create with
-conflicting identity fails with `CS_IDEMPOTENCY_CONFLICT` so a buggy
+conflicting identity fails with `CS_ALREADY_EXISTS` so a buggy
 client cannot accidentally rewire an existing function under a
 different runtime.
 

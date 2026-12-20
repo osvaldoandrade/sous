@@ -111,7 +111,7 @@ Cited at internal/roles/gateway/main.go, the gateway role terminates the public 
 5. Optionally honors `Idempotency-Key`, answering a repeated identical request with the stored answer to the first one (internal/roles/gateway/idempotency_mw.go).
 6. Maps the HTTP request into an API Gateway v2-shaped event payload and packs it into an `InvocationRequest` whose deadline is now plus the version's timeout.
 7. Hands the request to an invoker — the one in its process, or one it reaches at `cs_invoker_pool.url` — and waits for the outcome.
-8. Maps the result back to an HTTP response — status code, headers, body — and writes it to the client. A function that failed is answered `500` with `CS_RUNTIME_TIMEOUT` when it timed out, `CS_RUNTIME_MEMORY_LIMIT` when it passed its memory limit, and `CS_RUNTIME_EXCEPTION` otherwise.
+8. Maps the result back to an HTTP response — status code, headers, body — and writes it to the client. A function that failed is answered `504 CS_RUNTIME_TIMEOUT` when it timed out, `500 CS_RUNTIME_MEMORY_LIMIT` when it passed its memory limit, and `500 CS_RUNTIME_EXCEPTION` otherwise.
 
 The gateway keeps only its rate-limit buckets and Tikti's signing keys in memory and is sized for capacity: N replicas behind a service. Idempotency records are in CefasDB and shared by all replicas.
 

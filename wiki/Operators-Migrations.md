@@ -27,6 +27,20 @@ What is stored stays as it is, but the lists need rows that earlier releases did
 1. Functions created by an earlier release are not listed until their create is repeated: `POST .../functions` with the same name, runtime, entry and handler answers 200 and lists the function. A script that creates every function of a project, as a deploy does, lists them all.
 2. Activations recorded by an earlier release are not listed. They expire after `cs_control.limits.activation_ttl_seconds`, and the list is complete from then on.
 
+## The error model, idempotency and key revocation of API v1
+
+Sous is not in production yet, so these changes to the API v1 land without a deprecation window. Nothing changes in storage: stored records keep their format, and keys and versions stored before keep working. What clients see:
+
+- **A record that holds the place of another is `409 CS_ALREADY_EXISTS`.** Creating a function of an existing name with another runtime, entry or handler, or while its delete has not finished, and a subscription to a topic another one consumes, answered `409 CS_IDEMPOTENCY_CONFLICT`. `CS_IDEMPOTENCY_CONFLICT` is now for an `Idempotency-Key` used with another request or in progress, and for a draft published before with other code or configuration. Clients that branched on it for an existing record branch on `CS_ALREADY_EXISTS`.
+- **A function that does not end by its deadline is `504 CS_RUNTIME_TIMEOUT`** at the gateway, which answered `500 CS_RUNTIME_TIMEOUT`, and on a synchronous `:invoke` of the control plane, which answered `200` with `status: timeout`. The message names the activation.
+- **A delete of a function or a schedule answers `204 No Content`**, without the body `{"status": "deleted"}`. `cs schedule delete` prints an empty line.
+- **A JSON body of the control plane larger than 32 MiB is `413 CS_BODY_TOO_LARGE`**; it was cut and refused as `400 CS_VALIDATION_FAILED`. An invalid request names the fields at fault in the new `details` of the error envelope.
+- **A path that no route has is `404 CS_NOT_FOUND`, and a method a path does not serve `405 CS_METHOD_NOT_ALLOWED`**, in the error envelope, on both roles, instead of a text answer.
+- **A publish repeated with a consumed draft answers `200` with the version it made**, instead of `400 CS_VALIDATION_FAILED` ("draft already consumed").
+- **Every `POST` and `PUT` of the control plane takes an `Idempotency-Key`**, but the rotation of a signing key. Requests without one behave as before.
+- **`GET /v1/info`**, without a token, tells the release, the API version, the limits and the features.
+- **A signing key can be revoked**, with `POST /v1/tenants/{tenant}/signing-keys/{kid}:revoke` and the new action `cs:tenant:signing-key:revoke`; grant it to the administrators of a tenant. The versions a revoked key signed stop running. See [Security](Operators-Security#revoking-a-signing-key).
+
 ## Functions in processes of their own, with memory and processor-time limits
 
 The invoker runs every function in a process of its own unless the configuration says otherwise. The process is `cs-server` started again by the invoker, and it runs one version of one function of one tenant. The memory of a version (`memory_mb`, from the manifest's `limits.memoryMb`) is now a limit, functions have a limit of processor time, a cs-js function may nest at most 10,000 calls, and the values of a version's secrets are replaced by `[redacted]` in activation logs and errors. Stored functions, versions, activations and the rest are kept as they are. [Capacity and Limits](Operators-Capacity-and-Limits#limits-of-a-running-function) describes the limits; [Security](Operators-Security#a-process-for-each-function) describes what the process isolates and what it does not.

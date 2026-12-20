@@ -302,7 +302,7 @@ Two layers of timeout bound a call. The inner layer is the function's wall-time 
 deadline := time.Now().Add(time.Duration(meta.Config.TimeoutMS) * time.Millisecond)
 ```
 
-The invoker hands `deadline_ms` to the runtime, which stops the function when wall-clock time exceeds it. The activation is recorded with status `timeout` and error type `Timeout`. The gateway answers the client with HTTP 500 and `CS_RUNTIME_TIMEOUT`. The same deadline bounds the wait for a place under `max_concurrency`, so the time a call spends in line is taken from the time its function has left to run.
+The invoker hands `deadline_ms` to the runtime, which stops the function when wall-clock time exceeds it. The activation is recorded with status `timeout` and error type `Timeout`. The gateway answers the client with HTTP 504 and `CS_RUNTIME_TIMEOUT`. The same deadline bounds the wait for a place under `max_concurrency`, so the time a call spends in line is taken from the time its function has left to run.
 
 There is no correlation timeout any more. `CS_CODEQ_CORRELATION_TIMEOUT` (HTTP 504) does not occur on this path, because the gateway no longer waits for a result to appear in the database. When the invoker is in another process, the gateway's request to it ends 15 seconds after the function's deadline at the latest: the invoker stops the function at its deadline and records the outcome before it answers. An invoker that has not answered by then is reported as `503 CS_INVOKER_UNAVAILABLE`.
 
@@ -316,13 +316,13 @@ The idle timeout (`idle_timeout_ms`, default 60 s) controls how long the gateway
 
 The gateway distinguishes four error categories, each with its own HTTP shape and operational meaning.
 
-The first category is gateway-level errors. These are the errors the gateway produces before it calls the invoker. They include `CS_AUTHN_MISSING_TOKEN` and `CS_AUTHN_INVALID_TOKEN` (401), `CS_AUTHZ_DENIED` (403), `CS_AUTHZ_RESOURCE_MISMATCH` for a cross-tenant token (403), `CS_VALIDATION_FAILED` for an oversized header or malformed idempotency key (400), `CS_BODY_TOO_LARGE` (413), `CS_IDEMPOTENCY_CONFLICT` (409), and `CS_RATE_LIMITED` (429). All of them carry a JSON envelope of the form
+The first category is gateway-level errors. These are the errors the gateway produces before it calls the invoker. They include `CS_AUTHN_MISSING_TOKEN` and `CS_AUTHN_INVALID_TOKEN` (401), `CS_AUTHZ_DENIED` (403), `CS_AUTHZ_RESOURCE_MISMATCH` for a cross-tenant token (403), `CS_VALIDATION_FAILED` for an oversized header or malformed idempotency key (400), `CS_BODY_TOO_LARGE` (413), `CS_IDEMPOTENCY_CONFLICT` (409), and `CS_RATE_LIMITED` (429). A path that no route has is `404 CS_NOT_FOUND`, and a method the route does not serve `405 CS_METHOD_NOT_ALLOWED`. All of them carry a JSON envelope of the form
 
 ```json
 { "error": { "code": "CS_RATE_LIMITED", "message": "tenant rate limit exceeded", "request_id": "..." } }
 ```
 
-and the mapping from code to status is centralized in `internal/errors/errors.go` so the gateway and the other roles of Sous agree on the contract. The client owns the retry decision: 429 and 503 are retryable, 4xx authentication errors are not.
+and the mapping from code to status is centralized in `internal/httpx/errors.go` so the gateway and the other roles of Sous agree on the contract. The client owns the retry decision: 429 and 503 are retryable, 4xx authentication errors are not.
 
 The second category is refusals of the invoker. The invoker had no room, or could not be reached, and the function did not run. `CS_CONCURRENCY_LIMIT` and `CS_TENANT_INFLIGHT_LIMIT` are HTTP 429 and carry `Retry-After: 1`; `CS_INVOKER_UNAVAILABLE` is HTTP 503. The handler adds the header in `writeInvokeError`:
 
@@ -334,12 +334,12 @@ if errors.As(err, &csErr) && (csErr.Code == cserrors.CSConcurrencyLimit || csErr
 
 A refused call is not stored under an `Idempotency-Key`, so repeating it runs the function.
 
-The third category is failures of the function. When the function throws, times out, passes one of its limits, or its process ends, the invoker returns an InvocationResult whose `result` is nil and whose `error` carries the type and the text of the failure, with the values of the version's secrets replaced by `[redacted]`. The gateway answers HTTP 500 with a code chosen by `failureCode` and forwards the message verbatim:
+The third category is failures of the function. When the function throws, times out, passes one of its limits, or its process ends, the invoker returns an InvocationResult whose `result` is nil and whose `error` carries the type and the text of the failure, with the values of the version's secrets replaced by `[redacted]`. The gateway answers with a code chosen by `failureCode`, HTTP 504 for a timeout and 500 for the others, and forwards the message verbatim:
 
 ```go
-func failureCode(result api.InvocationResult) cserrors.Code {
+func failureCode(result domain.InvocationResult) cserrors.Code {
     switch {
-    case result.Status == "timeout":
+    case result.TimedOut():
         return cserrors.CSRuntimeTimeout
     case result.Error != nil && result.Error.Type == runtime.ErrorTypeMemoryLimit:
         return cserrors.CSRuntimeMemory
@@ -508,7 +508,7 @@ The first is "the invoker has no room". The client sees a 429 with `CS_CONCURREN
 
 The second is "no invoker can be reached". The client sees a 503 with `CS_INVOKER_UNAVAILABLE`, at once. Most often it occurs in installations that run the invoker in other processes than the gateway. Check that processes with `--roles invoker` are running and that `cs_invoker_pool.url` names them. A message that says the invoker refused this process means the two processes do not have the same installation credential (`plugins.messaging.codeq.credential`). The invoker itself answers the same code, in any installation, with the message `the invoker could not give the invocation to a process` when it could not start a function process; its log says why.
 
-The third is "the function timed out". The function exceeded its `TimeoutMS` and the runtime stopped it. The client sees a 500 with `CS_RUNTIME_TIMEOUT`, and the activation record has status `timeout` and error type `Timeout`. The fix is application-level: either reduce the function's work or increase `TimeoutMS` on the version. A function that passed its memory limit is the same kind of failure: the client sees a 500 with `CS_RUNTIME_MEMORY_LIMIT`, and the fix is a version with a larger `memoryMb` or a function that holds less.
+The third is "the function timed out". The function exceeded its `TimeoutMS` and the runtime stopped it. The client sees a 504 with `CS_RUNTIME_TIMEOUT`, and the activation record has status `timeout` and error type `Timeout`. The fix is application-level: either reduce the function's work or increase `TimeoutMS` on the version. A function that passed its memory limit is the same kind of failure: the client sees a 500 with `CS_RUNTIME_MEMORY_LIMIT`, and the fix is a version with a larger `memoryMb` or a function that holds less.
 
 The fourth is "the client went away". The client closed the TCP socket before the function completed (mobile network drop, browser tab close, intermediate proxy timeout). The function is interrupted and the activation is recorded with status `error` (error type `Canceled` on cs-js). Side effects the function had already produced stay. A request with an `Idempotency-Key` is treated differently: its run goes on to its end, its answer is stored, and the client gets that answer when it asks again with the same key. Clients that must learn the outcome of a call despite a lost connection therefore send an idempotency key.
 

@@ -282,7 +282,7 @@ The full token lifecycle, action vocabulary, and resource model live in [IAM wit
 
 ## Idempotency and retries
 
-The HTTP gateway accepts an `Idempotency-Key` request header for client-supplied idempotency keys. The key must match `[A-Za-z0-9_-]{8,128}` (enforced in `internal/roles/gateway/idempotency_mw.go`). When present, the gateway:
+The HTTP gateway, and every `POST` and `PUT` of the control plane (see [REST API](Developers-REST-API#33-idempotency-headers)), accept an `Idempotency-Key` request header for client-supplied idempotency keys. This section is about the gateway. The key must match `[A-Za-z0-9_-]{8,128}` (enforced in `internal/roles/gateway/idempotency_mw.go`). When present, the gateway:
 
 1. fingerprints the request (method, path, query string and body) with SHA-256,
 2. looks for a stored answer under the caller, the function reference and the key, and
@@ -322,11 +322,11 @@ A clean separation between platform failures and function failures is the most i
 
 The two invoke paths report a function's failure differently.
 
-The HTTP gateway answers with the function's own response when the function returned one: its `statusCode`, its headers and its body, whatever the status. A function that chooses `400` or `500` gets exactly that, with its own body. When the function failed instead, the gateway answers `500` with a `CS_*` error envelope: `CS_RUNTIME_EXCEPTION` (it threw, or returned no valid result), `CS_RUNTIME_TIMEOUT` (it reached its timeout) or `CS_RUNTIME_MEMORY_LIMIT` (it held more than its memory). The body tells the two apart: a `{"error": {"code": "CS_..."}}` envelope came from the platform, anything else from the function.
+The HTTP gateway answers with the function's own response when the function returned one: its `statusCode`, its headers and its body, whatever the status. A function that chooses `400` or `500` gets exactly that, with its own body. When the function failed instead, the gateway answers with a `CS_*` error envelope: `500 CS_RUNTIME_EXCEPTION` (it threw, or returned no valid result), `504 CS_RUNTIME_TIMEOUT` (it reached its timeout) or `500 CS_RUNTIME_MEMORY_LIMIT` (it held more than its memory). The body tells the two apart: a `{"error": {"code": "CS_..."}}` envelope came from the platform, anything else from the function.
 
 The other `5xx` answers are infrastructure failures. The gateway or the control plane could not complete the request: CefasDB unreachable, no invoker reachable (`503 CS_INVOKER_UNAVAILABLE`), the write that records the activation failed, or, for an API call in async mode, the queue did not take the invocation. These are safe to retry with the same idempotency key: if the function finished in the meantime, the retry gets its result. After a `CS_RUNTIME_*` answer the function itself failed: a retry with the same key returns the same failure, and running the function again takes a new key.
 
-The control plane's API invoke path (`POST …/functions/{name}:invoke`) answers a synchronous call that ran with `200` and an `InvocationResult`: `status` is `success`, `error` or `timeout`; on a failure `result` is `null` and `error` carries `{ type, message, stack }`. The shape is `InvokeResult` in the OpenAPI document, `api.InvokeResult` in Go. Do not retry a failure blindly: it is usually deterministic with respect to the input.
+The control plane's API invoke path (`POST …/functions/{name}:invoke`) answers a synchronous call that ran with `200` and an `InvocationResult`: `status` is `success` or `error`; on a failure `result` is `null` and `error` carries `{ type, message, stack }`. A function that reached its timeout is `504 CS_RUNTIME_TIMEOUT` instead, whose message names the activation. The shape is `InvokeResult` in the OpenAPI document, `api.InvokeResult` in Go. Do not retry a failure blindly: it is usually deterministic with respect to the input.
 
 Concretely, a robust client distinguishes these buckets:
 
@@ -335,7 +335,7 @@ Concretely, a robust client distinguishes these buckets:
 | Transport error; `5xx` with a `CS_*` code other than `CS_RUNTIME_*` | Infrastructure | Retry with idempotency key + backoff |
 | `429` with `Retry-After`                                  | At a limit       | Nothing ran; wait, then repeat          |
 | Other `4xx` with a `CS_*` envelope                        | Client error     | Fix the request; do not retry           |
-| Gateway `500` with `CS_RUNTIME_*`; API `200` with `status` `error` or `timeout` | Function failure | Surface to caller; do not retry blindly |
+| `500` or `504` with `CS_RUNTIME_*`; API `200` with `status` `error` | Function failure | Surface to caller; do not retry blindly |
 | Gateway answer without a `CS_*` envelope, status `>= 400` | Function HTTP    | Surface to caller; treat like upstream  |
 | Gateway answer without a `CS_*` envelope, status `< 400`; API `200` with `status` `success` | Success | Use the response |
 

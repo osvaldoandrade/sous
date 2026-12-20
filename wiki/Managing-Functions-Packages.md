@@ -354,8 +354,9 @@ idempotent create and the `DraftExpired` helper.
 
 The draft → version transition is irreversible. Once a draft is
 published, `MarkDraftConsumed` sets `Consumed=true` on the record, and
-any subsequent publish attempt against the same `draft_id` fails with
-`CS_VALIDATION_FAILED` ("draft already consumed"). See
+any subsequent publish against the same `draft_id` answers `200` with the
+version the draft became, so that a publisher that lost the answer gets it;
+a new version needs a new draft. See
 [Managing Functions: Versioning and Aliases](Managing-Functions-Versioning-and-Aliases)
 for the full lifecycle and the FSM.
 
@@ -376,9 +377,10 @@ Every publish failure surfaces a typed `CS_*` code from
 - `CS_VALIDATION_FAILED` ("draft expired") — the publisher waited
   longer than `draft_ttl_seconds` between upload and publish.
   Re-upload the draft.
-- `CS_VALIDATION_FAILED` ("draft already consumed") — a second
-  publish call against the same `draft_id`. Drafts are
-  single-redeem; allocate a new one.
+- `CS_IDEMPOTENCY_CONFLICT` ("the draft was already published as
+  version N with another configuration") — a second publish call
+  against the same `draft_id` that asks for another configuration.
+  Drafts are single-redeem; allocate a new one.
 - `CS_BUNDLE_TOO_LARGE` ("bundle too large", or "bundle too large
   after freezing imports" at publish) — the bundle tripped the
   bundle-size cap. Prune deps, split the function, or talk to
@@ -392,7 +394,7 @@ Every publish failure surfaces a typed `CS_*` code from
   `internal/domain/runtime.go`: `cs-js`, `cs-python`, and `cs-wasm`.
   (`CS_RUNTIME_UNSUPPORTED` is what an invocation reports when the
   invoker has no runner for the runtime.)
-- `CS_IDEMPOTENCY_CONFLICT` — a `POST /functions` call against an
+- `CS_ALREADY_EXISTS` — a `POST /functions` call against an
   existing function with a different runtime, entry, or handler.
   Resolve the conflict explicitly (rename, delete, or amend); the
   platform does not silently rewire identities.

@@ -34,8 +34,8 @@ the one Tikti and codeQ share; the second is the form Sous used on its own
 and is still accepted for existing data.
 
 Every request carries `Authorization: Bearer <tikti-token>`, except the
-health and metrics endpoints, the OpenAPI document (below) and
-`GET /v1/auth/provider` (section 1.15.1).
+health and metrics endpoints, the OpenAPI document (below),
+`GET /v1/info` (section 1.1.1) and `GET /v1/auth/provider` (section 1.15.1).
 The Tikti integration is the source of truth for tenant scoping (see
 [IAM with Tikti](Enabled-Services-Tikti-IAM)); the gateway middleware validates the token,
 extracts the principal, and rejects mismatches between the URL `{tenant}` and
@@ -51,18 +51,23 @@ publish) are intrinsically idempotent on their natural keys: re-posting an
 identical `CreateFunctionRequest` returns the existing record with `200 OK`
 rather than allocating a duplicate; a publish that failed halfway can be
 repeated with the same draft and finishes under the same version number, and
-re-publishing a draft that has already been consumed returns
-`400 CS_VALIDATION_FAILED`. The synchronous invoke
-surface honors an `Idempotency-Key` header: when present, the gateway replays
-the stored response when the same request is repeated — see section 2.2.
+re-publishing a draft that has already been consumed answers `200 OK` with the
+version its publish made. On top of that, every `POST` and `PUT` of the control
+plane (but the rotation of a signing key) and every request of the gateway
+honor an `Idempotency-Key` header: the same request repeated with the key gets
+the stored answer instead of running again — see section 3.3 for the control
+plane and section 2.2 for the gateway.
 
-Errors share a single envelope across both surfaces. Every non-2xx response
+Errors share a single envelope across both surfaces. Every error response
 carries a JSON body of the form `{"error": {"code": "CS_*", "message": "...",
-"request_id": "req_..."}}`. The `request_id` is the value of the
+"request_id": "req_...", "details": [...]}}`, described in section 3.1. The
+`request_id` is the value of the
 `X-Request-Id` header that the observability middleware stamps on every
 incoming request; clients should echo it back when reporting incidents. A
 record that the request names and that does not exist is
-`404 CS_NOT_FOUND`. A failure of the server itself is `500 CS_INTERNAL`: its
+`404 CS_NOT_FOUND`, and so is a path that no route has; a method that the
+routes of a path do not serve is `405 CS_METHOD_NOT_ALLOWED`, with `Allow`.
+A failure of the server itself is `500 CS_INTERNAL`: its
 message does not say what failed, and the server's log has the cause under
 the same `request_id`. The
 mapping from `CS_*` code to HTTP status, and the full catalogue of codes,
@@ -130,7 +135,14 @@ through `go-chi`. The middleware stack is, in order:
    `cs_api_request_duration_ms`).
 4. `authz.AuthnMiddleware(authnProvider)` — Tikti bearer validation
    (skipped for `/healthz`, `/readyz`, `/metrics`, the OpenAPI document,
-   and `/v1/auth/provider`).
+   `/v1/info` and `/v1/auth/provider`).
+5. `s.idempotent()` — the `Idempotency-Key` of a `POST` or `PUT` (section
+   3.3).
+
+A path that no route has is answered `404 CS_NOT_FOUND`, and a method that
+the routes of a path do not serve `405 CS_METHOD_NOT_ALLOWED` with `Allow`,
+both in the error envelope and without a token (`httpx.AnswerUnrouted`); the
+gateway does the same.
 
 Each handler then calls `s.authorize(...)` to extract the principal, match
 the URL tenant against the principal's tenant claim, and check the requested
@@ -154,6 +166,46 @@ for codeQ. `GET /metrics`
 serves the measurements of the process in the Prometheus exposition format
 (`observability.Metrics`); the series are listed in
 [Observability](Operators-Observability).
+
+#### 1.1.1 Server information
+
+```
+GET /v1/info
+```
+
+What a client negotiates with, without a token (`api.Info`): the release of
+the server, the version of the API, the limits of the installation and its
+features.
+
+```json
+{
+  "version":     "v1.2.3",
+  "api_version": "v1",
+  "limits": {
+    "max_bundle_bytes":       16777216,
+    "max_request_body_bytes": 33554432,
+    "max_web_body_bytes":     6291456,
+    "max_timeout_ms":         900000,
+    "max_memory_mb":          4096,
+    "max_concurrency":        100,
+    "draft_ttl_seconds":      86400
+  },
+  "features": {
+    "runtimes":         ["cs-js", "cs-python", "cs-wasm"],
+    "cadence":          true,
+    "signing_required": false
+  }
+}
+```
+
+`version` is `devel` for a build that is not a release.
+`max_bundle_bytes` is `cs_control.limits.max_bundle_bytes`,
+`max_request_body_bytes` the largest JSON body the control plane reads,
+`max_web_body_bytes` the largest body the gateway passes to a function
+(`cs_http_gateway.limits.max_body_bytes`), and the limits of a version are
+those `publish.ValidateConfig` enforces. `runtimes` are the runtimes the
+server wires, `cadence` says whether `cs_cadence_poller.cadence.addr` is set,
+and `signing_required` is `plugins.signing.required`.
 None of these endpoints require authentication; deployments should restrict
 them to the cluster network. See cited source `internal/roles/control/main.go`.
 
@@ -198,9 +250,9 @@ manifest's `runtime` is checked at publish (see
 Idempotency: when a function with the same `(tenant, namespace, name,
 runtime, entry, handler)` already exists, the response is `200 OK` with the
 existing record; when the existing record's runtime, entry, or handler
-differ, the response is `409 CS_IDEMPOTENCY_CONFLICT`. A deleted function
+differ, the response is `409 CS_ALREADY_EXISTS`. A deleted function
 can be created again (section 1.2.3); while its delete has not finished, the
-response is `409 CS_IDEMPOTENCY_CONFLICT`. The
+response is `409 CS_ALREADY_EXISTS`. The
 contract is enforced in `Service.Create` in
 `internal/app/functions/create.go`.
 
@@ -279,11 +331,7 @@ and are never reused: the counter survives the delete, so a version number
 always names the same code. Bundles and SBOMs are stored under their digests
 and are not removed.
 
-Response `200`:
-
-```json
-{ "status": "deleted" }
-```
+Response `204 No Content`, without a body.
 
 A function that does not exist, or whose delete finished, is
 `404 CS_NOT_FOUND`. A delete that stopped midway (an error, a crash) leaves
@@ -422,10 +470,16 @@ the version record and (optionally) the alias supplied in the request body, in
 this order. The version exists once its record is stored.
 
 A publish that fails halfway can be repeated with the same `draft_id` and the
-same body, and finishes under the same version number. If the version already
-exists with other code or configuration, the answer is
-`409 CS_IDEMPOTENCY_CONFLICT`. The number of an abandoned publish is never used,
-so versions can have gaps.
+same body, and finishes under the same version number. A publish repeated
+after it ended, because its answer was lost, answers `200 OK` with the version
+it made (its `version`, `sha256` and `published_at_ms`), as long as the
+consumed draft is kept: `cs_control.limits.draft_ttl_seconds` after the
+publish. Nothing changes then: no version is stored, no event is audited and
+the alias does not move again. If the version already exists with other code
+or configuration, or the repeated request asks for another configuration than
+the version has (the limits and capabilities it leaves out are the
+manifest's), the answer is `409 CS_IDEMPOTENCY_CONFLICT`. The number of an
+abandoned publish is never used, so versions can have gaps.
 
 Required action: `cs:function:publish`. The function must exist and not be
 deleted, or the answer is `404 CS_NOT_FOUND`; so does a `draft_id` that does
@@ -468,7 +522,8 @@ from the manifest `capabilities` block. The legal ranges enforced by
 | `memory_mb`       | 16  | 4096    |
 | `max_concurrency` | 1   | 100     |
 
-Out-of-range values return `400 CS_VALIDATION_FAILED`.
+Out-of-range values return `400 CS_VALIDATION_FAILED`, whose `details` name the
+field, such as `config.timeout_ms`.
 
 Optional request header `X-CS-Signature`: `<kid>:<signature>`, the id
 of the tenant's active signing key and the base64-encoded Ed25519
@@ -492,6 +547,7 @@ Signature outcomes:
 |------------------------------------------------------|--------|-------------------------------|
 | `required=true`, header absent                       | 400    | `CS_SIGNATURE_MISSING`        |
 | Not `<kid>:<base64>`, or `kid` not the active key    | 400    | `CS_SIGNATURE_INVALID`        |
+| The active key was revoked (section 1.13.3)          | 400    | `CS_SIGNATURE_INVALID`        |
 | Tenant has not rotated yet                           | 404    | `CS_SIGNATURE_KEY_NOT_FOUND`  |
 | Signature does not verify                            | 400    | `CS_SIGNATURE_INVALID`        |
 
@@ -516,7 +572,8 @@ actionable diagnostics:
 }
 ```
 
-Response `201`:
+Response `201` (or `200` for a publish of a draft an earlier publish
+consumed):
 
 ```json
 {
@@ -530,8 +587,7 @@ On success the publish handler also:
 
 1. Persists the CycloneDX 1.5 SBOM for the new version (see section 1.5).
 2. Marks the draft consumed; a second publish call with the same
-   `draft_id` is rejected with `400 CS_VALIDATION_FAILED` ("draft already
-   consumed").
+   `draft_id` answers `200` with this version, as described above.
 3. Stamps the optional alias in the request body to point at the new
    version (when supplied).
 
@@ -730,9 +786,11 @@ sent, so `GET` at `Location` reads it at once. To wait for the outcome, read
 it with `?wait=` (section 1.8.1): the answer is held until the activation
 finished, for up to 60 seconds per request.
 
-A sync call whose function fails or reaches its timeout is still a `200`:
-`status` is `error` or `timeout`, `result` is `null`, and `error` carries the
-type and the message. The function's deadline is the version's `timeout_ms`,
+A sync call whose function fails is still a `200`: `status` is `error`,
+`result` is `null`, and `error` carries the type and the message. A function
+that reaches its timeout is `504 CS_RUNTIME_TIMEOUT` instead, in the error
+envelope, whose message names the activation; its record and its log tell the
+rest (section 1.8). The function's deadline is the version's `timeout_ms`,
 counted from the moment the control plane accepted the call. A sync call can
 also be refused before the function runs:
 
@@ -1115,11 +1173,7 @@ DELETE /v1/tenants/{tenant}/namespaces/{namespace}/schedules/{name}
 
 Required action: `cs:schedule:delete`.
 
-Response `200`:
-
-```json
-{ "status": "deleted" }
-```
+Response `204 No Content`, without a body.
 
 A schedule that does not exist returns `404 CS_NOT_FOUND`, and so does a
 second delete of the same schedule. The record is removed first and the rule on codeQ after it. If codeQ cannot
@@ -1310,7 +1364,7 @@ Validation:
   reserved for the platform and return `400 CS_VALIDATION_FAILED`.
 - A topic has at most one enabled subscription per tenant, because codeQ
   gives each message to one consumer. A second one returns
-  `409 CS_IDEMPOTENCY_CONFLICT`. The storage claims the topic for the
+  `409 CS_ALREADY_EXISTS`. The storage claims the topic for the
   subscription in one conditional write, so of two subscriptions to one topic
   created at the same time, one is stored. Deleting a subscription, or moving
   it to another topic, frees its topic.
@@ -1522,7 +1576,9 @@ Required action: `cs:tenant:signing-key:rotate`.
 The handler generates a fresh Ed25519 keypair, stores the public half as the
 tenant's active key, and returns the private half once. From then on only the
 new key signs publishes. The previous public key is kept, and the versions it
-signed keep running.
+signed keep running until the tenant revokes it (section 1.13.3). The
+rotation ignores an `Idempotency-Key`: its answer holds the private key, which
+the control plane never stores, so each request makes a new key.
 
 Response `200`:
 
@@ -1559,7 +1615,43 @@ Response `200`:
 ```
 
 Response `404 CS_SIGNATURE_KEY_NOT_FOUND` when the tenant has never
-rotated.
+rotated. An active key that the tenant revoked carries `revoked_at_ms`, and
+signs nothing until the tenant rotates.
+
+#### 1.13.3 Revoke signing key
+
+```
+POST /v1/tenants/{tenant}/signing-keys/{kid}:revoke
+```
+
+Required action: `cs:tenant:signing-key:revoke`.
+
+Revokes the key `kid` of the tenant for good, whether it is the active key or
+one a rotation replaced. A rotation keeps the replaced key so that the versions
+it signed go on running; a key that leaked must not, and revoking it stops
+them: every version it signed fails the verification the invoker runs before
+it runs the code, with `CS_SIGNATURE_INVALID` (a caller that waits gets
+`400 CS_SIGNATURE_INVALID`, and queued work fails with it), and a publish
+signed with it is refused with `400 CS_SIGNATURE_INVALID`. A revoked active key
+stays the active key, revoked, until the tenant rotates; publish those
+versions again, signed with the new key. Revoking a revoked key changes
+nothing and keeps the time of its first revocation. The first revocation emits
+the audit event `tenant.signing_key.revoke`.
+
+Response `200`: the public half of the key, with the time of its revocation.
+
+```json
+{
+  "kid":           "kid_a1b2c3d4e5f6",
+  "algorithm":     "ed25519",
+  "public_key":    "<base64 32 bytes>",
+  "created_at_ms": 1731600000000,
+  "revoked_at_ms": 1731700000000
+}
+```
+
+A key the tenant never had is `404 CS_NOT_FOUND`; a `kid` that is not 1 to 64
+letters, digits, `-` and `_` is `400 CS_VALIDATION_FAILED`.
 
 ### 1.14 Audit history
 
@@ -1819,7 +1911,7 @@ Error responses surface as the `CS_*` envelope at the gateway boundary:
 | 429    | `CS_RATE_LIMITED`              | Tenant token bucket empty; carries `Retry-After`.           |
 | 429    | `CS_TENANT_INFLIGHT_LIMIT`     | The tenant's share of the invoker is in use; `Retry-After: 1`. |
 | 429    | `CS_CONCURRENCY_LIMIT`         | The invoker is at `max_inflight`, or the function ran `max_concurrency` times until the deadline; `Retry-After: 1`. |
-| 500    | `CS_RUNTIME_TIMEOUT`           | The function reached its timeout (status `timeout`). |
+| 504    | `CS_RUNTIME_TIMEOUT`           | The function reached its timeout (status `timeout`). |
 | 500    | `CS_RUNTIME_MEMORY_LIMIT`      | The function held more than its version's `memory_mb` (error type `MemoryLimitExceeded`). |
 | 500    | `CS_RUNTIME_EXCEPTION`         | The function failed in any other way, or returned no result. |
 | 503    | `CS_INVOKER_UNAVAILABLE`       | The gateway runs without the `invoker` role and could not reach the invoker at `cs_invoker_pool.url`, or the invoker could not start a process for the function. |
@@ -1899,26 +1991,53 @@ the control plane does.
 
 ### 3.1 Error envelope
 
-Every non-2xx response across both surfaces shares this structure:
+Every error response across both surfaces shares this structure
+(`api.ErrorEnvelope`):
 
 ```json
 {
   "error": {
-    "code":       "CS_AUTHZ_DENIED",
-    "message":    "role missing: cs:function:publish",
-    "request_id": "req_01h7c..."
+    "code":       "CS_VALIDATION_FAILED",
+    "message":    "colour: is not a field of this request",
+    "request_id": "req_01h7c...",
+    "details":    [ { "field": "colour", "message": "is not a field of this request" } ]
   }
 }
 ```
+
+`details` is there when the request is invalid because of some of its
+fields, and left out otherwise. Each names a field by its path in the
+request (`name`, `config.timeout_ms`, `draft_id`, `Idempotency-Key`...) and
+what is wrong with it. A body that is not JSON, a field the request does not
+have, a value of the wrong type or out of range, and a name that breaks its
+rule are answered this way. A JSON body larger than 32 MiB is
+`413 CS_BODY_TOO_LARGE`; it is not read in part.
 
 A few endpoints extend the envelope with structured fields when the code
 is well-known. The current extensions are:
 
 - `CS_WORKFLOW_NON_DETERMINISTIC` adds `error.violations[]` (see 1.4).
 
-The canonical mapping from `CS_*` code to HTTP status lives in
-`internal/errors/errors.go::StatusCode`; the full catalogue is at
-[Reference: Error Codes](Reference-Error-Codes).
+The status of an answer comes from the code of its error, never from the text
+of a message: `StatusCode` in `internal/httpx/errors.go` maps each code to its
+status, and the full catalogue is at
+[Reference: Error Codes](Reference-Error-Codes). In brief:
+
+| Status | When |
+|--------|------|
+| 400 | The request is invalid: `CS_VALIDATION_*`, `CS_SIGNATURE_MISSING`, `CS_SIGNATURE_INVALID`, `CS_RUNTIME_UNSUPPORTED`. |
+| 401 | No token, or one the installation does not accept: `CS_AUTHN_*`. |
+| 403 | The token may not do this: `CS_AUTHZ_*`, `CS_EGRESS_DENIED`. |
+| 404 | `CS_NOT_FOUND`: a record the request names, or a path no route has. |
+| 405 | `CS_METHOD_NOT_ALLOWED`: the routes of the path do not serve the method; `Allow` lists the ones they serve. |
+| 409 | `CS_ALREADY_EXISTS`: another record holds the place of the one to create. `CS_IDEMPOTENCY_CONFLICT`: an `Idempotency-Key` used with another request, or in progress (with `Retry-After`). |
+| 413 | `CS_BODY_TOO_LARGE`, `CS_BUNDLE_TOO_LARGE`. |
+| 429 | A limit, with `Retry-After`: `CS_RATE_LIMITED`, `CS_TENANT_INFLIGHT_LIMIT`, `CS_CONCURRENCY_LIMIT`. |
+| 500 | `CS_INTERNAL`, and the failures of storage, codeQ or a function that carry their own code. |
+| 503 | Something Sous depends on is out of reach: `CS_STORAGE_UNAVAILABLE`, `CS_CODEQ_UNAVAILABLE`, `CS_IDENTITY_UNAVAILABLE`, `CS_INVOKER_UNAVAILABLE`, `CS_SECRET_UNAVAILABLE`. |
+| 504 | `CS_RUNTIME_TIMEOUT`: a function a caller waits for did not end by its deadline. |
+
+A delete answers `204 No Content`, without a body.
 
 ### 3.2 Pagination model
 
@@ -1947,17 +2066,32 @@ The activation log (section 1.8.2) keeps its own `cursor`, a line offset.
 
 ### 3.3 Idempotency headers
 
-The control plane reads no idempotency header: its lifecycle endpoints are
-idempotent on their natural keys (see the introduction).
+Every `POST` and `PUT` of the control plane, `:invoke` included, takes an
+`Idempotency-Key` (`^[A-Za-z0-9_-]{8,128}$`), with the semantics of the
+gateway (section 2.2), over the same records in CefasDB and the same
+conditional start:
+
+- The same request again with the key, by the same caller (the tenant of the
+  path and the subject of the token) to the same method and path, gets the
+  stored answer, marked with `X-CS-Idempotency-Replay: 1`, and nothing runs.
+- Another request with the key (another body or query) is
+  `409 CS_IDEMPOTENCY_CONFLICT`.
+- The same request while the first one runs, at any replica, is
+  `409 CS_IDEMPOTENCY_CONFLICT` with `Retry-After: 1`. A run holds its key for
+  the write timeout of the server plus 30 seconds, and a synchronous `:invoke`
+  for the longest a function may run besides.
+- Only a successful answer (2xx) is stored, for 24 hours. Any other answer lets
+  the key go, so that the request repeated with it runs again: an error says
+  that nothing took effect, or that the request may be repeated.
+
+The rotation of a signing key ignores the key: its answer holds the private
+key, which the control plane never stores. A key of the wrong form is
+`400 CS_VALIDATION_FAILED`. Requests without a key run as before.
 
 `X-Request-Id` is not an idempotency header. Both surfaces take the value a
 client sends, or make one up, return it in the response header of the same
 name and put it in the `request_id` of an error envelope. Send one to
 correlate a request with the server's logs.
-
-`Idempotency-Key` is the gateway invoke dedup knob (section 2.2). It is
-purely an invocation-time contract and is not consumed by the control
-plane.
 
 ### 3.4 Versioning policy
 

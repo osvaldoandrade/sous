@@ -12,12 +12,13 @@ Every numeric limit below is centralised in the `internal/limits` package, loade
 | Draft TTL | seconds | 86,400 (24 h) | control plane, draft write | draft becomes unresolvable; publish rejected |
 | Activation TTL | seconds | 604,800 (7 d) | invoker, activation write | read returns `410 CS_ACTIVATION_TTL_EXPIRED` for three more lifetimes, then not found |
 | HTTP request body | bytes | 6,291,456 (6 MiB) | gateway, invoke | `413 CS_BODY_TOO_LARGE` |
+| JSON body of the control plane | bytes | 33,554,432 (32 MiB) | control plane | `413 CS_BODY_TOO_LARGE`; the body is refused, not read in part |
 | HTTP header bytes | bytes | 65,536 (64 KiB) | gateway, invoke | `400 CS_VALIDATION_FAILED` |
 | HTTP query bytes | bytes | 16,384 (16 KiB) | gateway, invoke | `400 CS_VALIDATION_FAILED` |
 | Function result | bytes | 262,144 (256 KiB) | invoker, runtime | truncated, `X-CS-Truncated: response` |
 | Function error | bytes | 65,536 (64 KiB) | invoker, runtime | truncated, `X-CS-Truncated: error` |
 | Activation logs | bytes | 1,048,576 (1 MiB) | invoker, runtime | truncated + sentinel `CS_LOG_LIMIT_EXCEEDED`, `X-CS-Truncated: logs` |
-| Function timeout | ms | the version's `timeout_ms` | invoker, runtime | the function is interrupted; the activation ends with status `timeout`, error type `Timeout`; the gateway answers `500 CS_RUNTIME_TIMEOUT` |
+| Function timeout | ms | the version's `timeout_ms` | invoker, runtime | the function is interrupted; the activation ends with status `timeout`, error type `Timeout`; the gateway and a synchronous `:invoke` answer `504 CS_RUNTIME_TIMEOUT` |
 | Function timeout max | ms | 900,000 | control plane, publish validation | `400 CS_VALIDATION_FAILED` |
 | Function memory | MB | the version's `memory_mb`, 16 to 4,096 | the function's process or its runtime; see [Limits of a running function](#limits-of-a-running-function) | the activation ends with status `error`, error type `MemoryLimitExceeded`; the gateway answers `500 CS_RUNTIME_MEMORY_LIMIT` |
 | Function processor time | seconds | derived from the timeout | operating system | the activation ends with status `error`, error type `CPULimitExceeded` |

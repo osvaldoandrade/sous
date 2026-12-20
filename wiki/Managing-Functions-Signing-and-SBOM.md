@@ -37,8 +37,9 @@ signature with the tenant's key that the signature names: the active
 one, or one that a rotation replaced. A signature that no longer
 verifies (because the record or its configuration was tampered with,
 or the bytes were swapped out) fails the invocation with
-`CS_SIGNATURE_INVALID`. A rotation does not: versions signed with an
-earlier key keep running. See `internal/roles/invoker/signature.go`.
+`CS_SIGNATURE_INVALID`, and so does a signature whose key the tenant
+revoked. A rotation does not: versions signed with an earlier key keep
+running until the tenant revokes it. See `internal/app/invocation/signature.go`.
 
 The publish also calls `buildSBOM` in `internal/app/publish/sbom.go`, which
 builds a CycloneDX 1.5 document inventorying the bundle's runtime and
@@ -93,17 +94,32 @@ published version running.
 
 ### Revocation
 
-There is no separate revoke endpoint in v0.1, and a rotation is not
-one: after it, the previous private key can no longer publish, but the
-versions it signed keep verifying. To take such a version out of
-service, publish its function again with the new key and move its
-aliases to the new version.
+A rotation is not a revocation: after it, the previous private key can
+no longer publish, but the versions it signed keep verifying.
+`POST /v1/tenants/{tenant}/signing-keys/{kid}:revoke` (action
+`cs:tenant:signing-key:revoke`) revokes a key, the active one or one a
+rotation replaced, for good:
 
-Tenants that need a harder revoke (e.g. retire a CI signer and
-everything it published) should provision separate tenants for CI
-identities, so the signing-key axis aligns with the trust axis. The
-platform's tenancy model is the only revocation boundary v0.1
-supports.
+- every version it signed fails the verification before every
+  invocation with `CS_SIGNATURE_INVALID` ("the signing key ... was
+  revoked");
+- a publish signed with it is refused with `400 CS_SIGNATURE_INVALID`;
+- a revoked active key stays active, revoked, until the tenant rotates.
+
+The store marks the key with `revoked_at_ms` in its `signing-keys/<kid>`
+row and, for the active key, in the `signing-key` row too, with a
+conditional write, so that a rotation that runs at the same time does not
+undo it; the invoker reads that row before every invocation anyway, so the
+revocation costs no read. Revoking a revoked key keeps the time of its
+first revocation, and nothing takes a revocation back. The first one is
+audited as `tenant.signing_key.revoke`. The answer is the public half of
+the key with `revoked_at_ms`.
+
+To retire a key without stopping what it published, publish the
+functions again with the new key and move their aliases first, then
+revoke it. Tenants that want the signing-key axis to follow a trust
+axis (a CI signer and everything it published) can still provision
+separate tenants for those identities.
 
 ### Reading the active key
 
@@ -282,7 +298,7 @@ The invoker re-verifies a signed version before every invocation:
    `signing.LoadTenantKey`: the active key or one a rotation
    replaced. A key the tenant never had fails with
    `CS_SIGNATURE_INVALID` ("this signed bundle cannot be trusted
-   right now").
+   right now"), and so does a key the tenant revoked.
 5. The payload is recomputed from the `KID`, the persisted sha256, the
    request tuple and the digest of the persisted configuration.
 6. `signing.Verify` runs the Ed25519 verification. A `false`
@@ -412,12 +428,12 @@ must be signed with the active key.
 
 The versions that were published under the compromised key keep
 running: the invoker verifies each one with the key that signed it.
-That is the trade v0.1 makes for continuity — a rotation is routine
-and costs no re-publish — and it means a rotation does not undo what
-the leaked key published. Review the versions published since the
-leak (the audit ledger lists every `function.publish`), publish the
-legitimate functions again with the new key and move their aliases;
-see [Revocation](#revocation).
+That is the trade a rotation makes for continuity — a rotation is
+routine and costs no re-publish — and it means a rotation does not undo
+what the leaked key published. Revoke the leaked key: every version it
+signed stops running, whoever published it. Then publish the legitimate
+functions again with the new key and move their aliases (the audit
+ledger lists every `function.publish`); see [Revocation](#revocation).
 
 ### Rollback attacks
 
