@@ -69,31 +69,40 @@ func (g *memoryGuard) disarm() {
 	debug.SetMemoryLimit(math.MaxInt64)
 }
 
+// watch ends the process once the function holds more than its limit. It
+// runs as long as the process does.
 func (g *memoryGuard) watch() {
-	ticker := time.NewTicker(memoryCheckInterval)
-	defer ticker.Stop()
-	for range ticker.C {
-		limit := g.limit.Load()
-		if limit <= 0 {
-			continue // no invocation runs
-		}
-		held := heldMemory() - g.base.Load()
-		if held <= limit {
-			continue
-		}
-		// Up to twice the limit, part of it may be garbage that a collection
-		// frees. Beyond that the collector, which is told the limit, would
-		// not have let garbage alone come, and a process this far over is
-		// not asked to do more work first.
-		if held <= 2*limit {
-			goruntime.GC()
-			held = heldMemory() - g.base.Load()
-		}
-		if held > limit {
+	for range time.Tick(memoryCheckInterval) {
+		if held, limit := g.over(); held > 0 {
 			fmt.Fprintf(os.Stderr, "worker: the function holds %d MB, over its limit of %d MB\n", held>>20, limit>>20)
 			os.Exit(exitMemory)
 		}
 	}
+}
+
+// over returns what the function holds and its limit when it holds more,
+// and zeros when it does not or no invocation runs.
+func (g *memoryGuard) over() (held, limit int64) {
+	limit = g.limit.Load()
+	if limit <= 0 {
+		return 0, 0 // no invocation runs
+	}
+	held = heldMemory() - g.base.Load()
+	if held <= limit {
+		return 0, 0
+	}
+	// Up to twice the limit, part of it may be garbage that a collection
+	// frees. Beyond that the collector, which is told the limit, would not
+	// have let garbage alone come, and a process this far over is not asked
+	// to do more work first.
+	if held <= 2*limit {
+		goruntime.GC()
+		held = heldMemory() - g.base.Load()
+	}
+	if held <= limit {
+		return 0, 0
+	}
+	return held, limit
 }
 
 // heldMemory is the memory the Go runtime holds for this process and has in
@@ -106,5 +115,14 @@ func heldMemory() int64 {
 		{Name: "/memory/classes/heap/free:bytes"},
 	}
 	metrics.Read(samples)
-	return int64(samples[0].Value.Uint64()) - int64(samples[1].Value.Uint64()) - int64(samples[2].Value.Uint64())
+	return bytesOf(samples[0]) - bytesOf(samples[1]) - bytesOf(samples[2])
+}
+
+// bytesOf is the value of a sample of memory, in bytes.
+func bytesOf(sample metrics.Sample) int64 {
+	n := sample.Value.Uint64()
+	if n > math.MaxInt64 {
+		return math.MaxInt64
+	}
+	return int64(n)
 }

@@ -18,6 +18,7 @@ import (
 	goruntime "runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -85,9 +86,11 @@ func TestMain(m *testing.M) {
 	case "burn":
 		// Uses processor time until the system ends it.
 		setCPULimit(1)
+		var spins atomic.Uint64
 		for range goruntime.NumCPU() {
 			go func() {
 				for {
+					spins.Add(1)
 				}
 			}()
 		}
@@ -286,7 +289,7 @@ func jobFor(tenant string, raw []byte, memoryMB int, timeout time.Duration) Job 
 	}
 }
 
-func (h *harness) run(t *testing.T, ctx context.Context, job Job) runtime.ExecutionOutput {
+func (h *harness) run(ctx context.Context, t *testing.T, job Job) runtime.ExecutionOutput {
 	t.Helper()
 	out, err := h.pool.Execute(ctx, job)
 	if err != nil {
@@ -312,8 +315,8 @@ func TestAFunctionRunsInAProcessOfItsOwn(t *testing.T) {
 }`)
 	job := jobFor("acme", raw, 64, 10*time.Second)
 	job.Env = map[string]string{"TOKEN": "s3cr3t"}
-	out := h.run(t, t.Context(), job)
-	if out.Status != "success" || out.Result == nil || out.Result.StatusCode != 201 || out.Result.Headers["x-tenant"] != "acme" {
+	out := h.run(t.Context(), t, job)
+	if out.Status != "success" || out.Result == nil || out.Result.StatusCode != http.StatusCreated || out.Result.Headers["x-tenant"] != "acme" {
 		t.Fatalf("outcome = %s %+v %+v", out.Status, out.Error, out.Result)
 	}
 	if want := `{"count":"4","secret":"s3cr3t","activation":"act-acme","trigger":"http","path":"/x"}`; out.Result.Body != want {
@@ -348,7 +351,7 @@ func TestCapabilitiesAndPlatformErrorsCrossTheProcess(t *testing.T) {
   try { cs.codeq.publish("cs.invoke", {}) } catch (e) { seen.push(String(e)) }
   return { statusCode: 200, body: JSON.stringify(seen) }
 }`)
-	out := h.run(t, t.Context(), jobFor("acme", raw, 64, 10*time.Second))
+	out := h.run(t.Context(), t, jobFor("acme", raw, 64, 10*time.Second))
 	if out.Status != "success" {
 		t.Fatalf("outcome = %s %+v", out.Status, out.Error)
 	}
@@ -431,7 +434,7 @@ while True:
 				neighbor <- out
 			}()
 			started := time.Now()
-			out := h.run(t, t.Context(), jobFor("hungry", hungry, 32, 20*time.Second))
+			out := h.run(t.Context(), t, jobFor("hungry", hungry, 32, 20*time.Second))
 			if out.Status != "error" || out.Error == nil || out.Error.Type != runtime.ErrorTypeMemoryLimit || out.ResolvedCode != cserrors.CSRuntimeMemory {
 				t.Fatalf("the hungry function = %s %+v (%s), logs %q", out.Status, out.Error, out.ResolvedCode, out.Logs)
 			}
@@ -462,7 +465,7 @@ func TestGarbageIsNotHeldAgainstAFunction(t *testing.T) {
   for (let i = 0; i < 150; i++) { const a = new Array(100000).fill(i); last = a[99999] }
   return { statusCode: 200, body: String(last) }
 }`)
-	out := h.run(t, t.Context(), jobFor("acme", raw, 32, 120*time.Second))
+	out := h.run(t.Context(), t, jobFor("acme", raw, 32, 120*time.Second))
 	if out.Status != "success" || out.Result.Body != "149" {
 		t.Fatalf("outcome = %s %+v, stopped %v", out.Status, out.Error, h.reasons())
 	}
@@ -474,7 +477,7 @@ func TestAFunctionPastItsDeadlineTimesOut(t *testing.T) {
 	h := newHarness(t)
 	raw := jsBundle(t, 64, `export default function() { cs.log.info("spinning"); for (;;) {} }`)
 	started := time.Now()
-	out := h.run(t, t.Context(), jobFor("acme", raw, 64, 300*time.Millisecond))
+	out := h.run(t.Context(), t, jobFor("acme", raw, 64, 300*time.Millisecond))
 	if out.Status != "timeout" || out.Error == nil || out.Error.Type != "Timeout" || out.ResolvedCode != cserrors.CSRuntimeTimeout {
 		t.Fatalf("outcome = %s %+v (%s)", out.Status, out.Error, out.ResolvedCode)
 	}
@@ -488,7 +491,7 @@ func TestAFunctionPastItsDeadlineTimesOut(t *testing.T) {
 	// A process that does not answer at all is ended after the grace.
 	stuck := newHarness(t, func(c *Config) { c.Command = misbehaving(t, "hang") })
 	started = time.Now()
-	out = stuck.run(t, t.Context(), jobFor("acme", raw, 64, 200*time.Millisecond))
+	out = stuck.run(t.Context(), t, jobFor("acme", raw, 64, 200*time.Millisecond))
 	elapsed := time.Since(started)
 	if out.Status != "timeout" || out.Error.Type != "Timeout" || out.ResolvedCode != cserrors.CSRuntimeTimeout {
 		t.Fatalf("a process that hangs = %s %+v", out.Status, out.Error)
@@ -503,7 +506,7 @@ func TestAFunctionPastItsDeadlineTimesOut(t *testing.T) {
 	// The deadline of the caller's context counts as the function's.
 	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer cancel()
-	if out := stuck.run(t, ctx, jobFor("acme", raw, 64, 30*time.Second)); out.Status != "timeout" {
+	if out := stuck.run(ctx, t, jobFor("acme", raw, 64, 30*time.Second)); out.Status != "timeout" {
 		t.Fatalf("at the deadline of the context = %s %+v", out.Status, out.Error)
 	}
 }
@@ -515,7 +518,7 @@ func TestCancelingStopsTheFunction(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	time.AfterFunc(100*time.Millisecond, cancel)
 	started := time.Now()
-	out := h.run(t, ctx, jobFor("acme", raw, 64, 30*time.Second))
+	out := h.run(ctx, t, jobFor("acme", raw, 64, 30*time.Second))
 	if out.Status != "error" || out.Error == nil || out.Error.Type != "Canceled" {
 		t.Fatalf("outcome = %s %+v", out.Status, out.Error)
 	}
@@ -531,7 +534,7 @@ func TestCancelingStopsTheFunction(t *testing.T) {
 	ctx, cancel = context.WithCancel(t.Context())
 	time.AfterFunc(100*time.Millisecond, cancel)
 	started = time.Now()
-	out = stuck.run(t, ctx, jobFor("acme", raw, 64, 30*time.Second))
+	out = stuck.run(ctx, t, jobFor("acme", raw, 64, 30*time.Second))
 	if out.Status != "error" || out.Error.Type != "Canceled" || strings.Join(stuck.reasons(), ",") != StoppedCanceled {
 		t.Fatalf("a process that hangs = %s %+v, stopped %v", out.Status, out.Error, stuck.reasons())
 	}
@@ -545,7 +548,7 @@ func TestCancelingStopsTheFunction(t *testing.T) {
 func TestABrokenProcessOrPlatformCallIsContained(t *testing.T) {
 	broken := newHarness(t, func(c *Config) { c.Command = misbehaving(t, "crash") })
 	raw := jsBundle(t, 64, `export default function() { return { statusCode: 200, body: "ok" } }`)
-	out := broken.run(t, t.Context(), jobFor("acme", raw, 64, 10*time.Second))
+	out := broken.run(t.Context(), t, jobFor("acme", raw, 64, 10*time.Second))
 	if out.Status != "error" || out.Error == nil || out.Error.Type != runtime.ErrorTypeCrashed || out.ResolvedCode != cserrors.CSRuntimeException {
 		t.Fatalf("a process that breaks = %s %+v (%s)", out.Status, out.Error, out.ResolvedCode)
 	}
@@ -554,7 +557,7 @@ func TestABrokenProcessOrPlatformCallIsContained(t *testing.T) {
 		t.Fatalf("message %q, logs %q, stopped %v", out.Error.Message, out.Logs, broken.reasons())
 	}
 	// The next invocation gets a process like any other.
-	if out := broken.run(t, t.Context(), jobFor("acme", raw, 64, 10*time.Second)); out.Error.Type != runtime.ErrorTypeCrashed {
+	if out := broken.run(t.Context(), t, jobFor("acme", raw, 64, 10*time.Second)); out.Error.Type != runtime.ErrorTypeCrashed {
 		t.Fatalf("the next invocation = %s %+v", out.Status, out.Error)
 	}
 
@@ -564,12 +567,12 @@ func TestABrokenProcessOrPlatformCallIsContained(t *testing.T) {
   try { cs.kv.get("app:key") } catch (e) { return { statusCode: 200, body: String(e) } }
   return { statusCode: 200, body: "no error" }
 }`)
-	out = h.run(t, t.Context(), jobFor("acme", asks, 64, 10*time.Second))
+	out = h.run(t.Context(), t, jobFor("acme", asks, 64, 10*time.Second))
 	if out.Status != "success" || !strings.Contains(out.Result.Body, "the platform failed to serve the call") || strings.Contains(out.Result.Body, "driver broke") {
 		t.Fatalf("a call the platform panics on = %s %+v %+v", out.Status, out.Error, out.Result)
 	}
 	h.kv.boom = false
-	if out := h.run(t, t.Context(), jobFor("acme", asks, 64, 10*time.Second)); out.Status != "success" || out.Result.Body != "no error" {
+	if out := h.run(t.Context(), t, jobFor("acme", asks, 64, 10*time.Second)); out.Status != "success" || out.Result.Body != "no error" {
 		t.Fatalf("the invocation after it = %s %+v", out.Status, out.Result)
 	}
 }
@@ -583,7 +586,7 @@ func TestADeadSpareIsReplaced(t *testing.T) {
 	h.pool.spares <- spare
 
 	raw := jsBundle(t, 64, `export default function() { return { statusCode: 200, body: "ok" } }`)
-	if out := h.run(t, t.Context(), jobFor("acme", raw, 64, 10*time.Second)); out.Status != "success" {
+	if out := h.run(t.Context(), t, jobFor("acme", raw, 64, 10*time.Second)); out.Status != "success" {
 		t.Fatalf("outcome = %s %+v", out.Status, out.Error)
 	}
 	// And the pool goes back to having one ready.
@@ -655,7 +658,7 @@ func TestTheEnvironmentOfTheInvokerStaysBehind(t *testing.T) {
 	// What a process started by the pool finds in its environment.
 	h := newHarness(t, func(c *Config) { c.Command = misbehaving(t, "env") })
 	raw := jsBundle(t, 64, `export default function() {}`)
-	out := h.run(t, t.Context(), jobFor("acme", raw, 64, 10*time.Second))
+	out := h.run(t.Context(), t, jobFor("acme", raw, 64, 10*time.Second))
 	found := strings.Join(out.Logs, "\n")
 	if out.Status != "success" || !strings.Contains(found, EnvMarker+"=1") || !strings.Contains(found, "PATH=") {
 		t.Fatalf("the process reported %s and the environment %q", out.Status, out.Logs)
@@ -797,7 +800,7 @@ func TestTheEgressPolicyCrossesTheProcess(t *testing.T) {
 }`)
 	job := jobFor("acme", raw, 64, 10*time.Second)
 	job.Egress = &egress.Policy{DefaultDeny: true}
-	out := h.run(t, t.Context(), job)
+	out := h.run(t.Context(), t, job)
 	if out.Status != "success" || !strings.Contains(out.Result.Body, string(cserrors.CSEgressDenied)) {
 		t.Fatalf("with a policy that denies everything = %s %+v %+v", out.Status, out.Error, out.Result)
 	}
@@ -828,7 +831,7 @@ func TestTheGatewayHostsCrossTheProcess(t *testing.T) {
 		})
 		job := jobFor("acme", raw, 64, 10*time.Second)
 		job.Request.Event = map[string]any{"url": gateway.URL}
-		if out := h.run(t, t.Context(), job); out.Status != "success" {
+		if out := h.run(t.Context(), t, job); out.Status != "success" {
 			t.Fatalf("outcome = %s %+v", out.Status, out.Error)
 		}
 		if got := <-seen; got != want {
@@ -866,7 +869,7 @@ func TestAProcessIsKeptForItsFunctionOnly(t *testing.T) {
 		job.Request.Event = map[string]any{"n": i}
 		job.Request.ActivationID = fmt.Sprintf("act-%d", i)
 		job.Env = map[string]string{"TOKEN": token}
-		out := h.run(t, t.Context(), job)
+		out := h.run(t.Context(), t, job)
 		// Its own event, its own secrets, its own activation, and a state
 		// that starts over.
 		if want := fmt.Sprintf("1 %d %s acme act-%d", i, token, i); out.Status != "success" || out.Result.Body != want {
@@ -879,19 +882,19 @@ func TestAProcessIsKeptForItsFunctionOnly(t *testing.T) {
 
 	// The same code as another tenant's function is another function.
 	other := named("globex/fn@1", jobFor("globex", raw, 64, 10*time.Second))
-	if out := h.run(t, t.Context(), other); out.Status != "success" || !strings.Contains(out.Result.Body, " globex ") {
+	if out := h.run(t.Context(), t, other); out.Status != "success" || !strings.Contains(out.Result.Body, " globex ") {
 		t.Fatalf("the other tenant's run = %s %+v %+v", out.Status, out.Error, out.Result)
 	}
 	if last := h.starts()[3]; last == StartKept {
 		t.Fatal("a process that ran one tenant's function ran another's")
 	}
 	// So is another version of the same function.
-	if h.run(t, t.Context(), named("acme/fn@2", jobFor("acme", raw, 64, 10*time.Second))); h.starts()[4] == StartKept {
+	if h.run(t.Context(), t, named("acme/fn@2", jobFor("acme", raw, 64, 10*time.Second))); h.starts()[4] == StartKept {
 		t.Fatal("a process that ran one version ran another")
 	}
 	// And a job that names no function shares with nobody, itself included.
-	h.run(t, t.Context(), jobFor("acme", raw, 64, 10*time.Second))
-	h.run(t, t.Context(), jobFor("acme", raw, 64, 10*time.Second))
+	h.run(t.Context(), t, jobFor("acme", raw, 64, 10*time.Second))
+	h.run(t.Context(), t, jobFor("acme", raw, 64, 10*time.Second))
 	if starts := h.starts(); starts[5] == StartKept || starts[6] == StartKept {
 		t.Fatalf("jobs without a function shared a process: %v", starts)
 	}
@@ -930,10 +933,10 @@ func TestOnlyAProcessThatAnsweredIsKept(t *testing.T) {
 				time.AfterFunc(tc.cancel, cancel)
 			}
 			before := len(h.starts())
-			h.run(t, ctx, named(function, jobFor("acme", raw, tc.memory, tc.timeout)))
+			h.run(ctx, t, named(function, jobFor("acme", raw, tc.memory, tc.timeout)))
 			// The next invocation of the same function, whatever its code
 			// does now.
-			h.run(t, t.Context(), named(function, jobFor("acme", jsBundle(t, tc.memory, ok), tc.memory, 10*time.Second)))
+			h.run(t.Context(), t, named(function, jobFor("acme", jsBundle(t, tc.memory, ok), tc.memory, 10*time.Second)))
 			if got := h.starts()[before+1] == StartKept; got != tc.kept {
 				t.Fatalf("after %s the next run started as %s", name, h.starts()[before+1])
 			}
@@ -950,14 +953,14 @@ func TestKeptProcessesAreBoundedAndRetired(t *testing.T) {
 	// In number: the one that waited longest makes room.
 	h := newHarness(t, func(c *Config) { c.Spare, c.Keep = 1, 2 })
 	for _, function := range []string{"f1", "f2", "f3"} {
-		h.run(t, t.Context(), job(function))
+		h.run(t.Context(), t, job(function))
 		time.Sleep(5 * time.Millisecond)
 	}
 	if h.keptNow() != 2 {
 		t.Fatalf("%d processes kept with a limit of 2", h.keptNow())
 	}
-	h.run(t, t.Context(), job("f3"))
-	h.run(t, t.Context(), job("f1"))
+	h.run(t.Context(), t, job("f3"))
+	h.run(t.Context(), t, job("f1"))
 	if starts := h.starts(); starts[3] != StartKept || starts[4] == StartKept {
 		t.Fatalf("after f1, f2, f3 the runs of f3 and f1 started as %v", starts[3:])
 	}
@@ -965,7 +968,7 @@ func TestKeptProcessesAreBoundedAndRetired(t *testing.T) {
 	// In how much they run.
 	h = newHarness(t, func(c *Config) { c.Spare, c.Keep, c.MaxUses = 1, 4, 2 })
 	for range 3 {
-		h.run(t, t.Context(), job("f"))
+		h.run(t.Context(), t, job("f"))
 	}
 	if starts := h.starts(); starts[1] != StartKept || starts[2] == StartKept {
 		t.Fatalf("with two uses a process, three runs started as %v", starts)
@@ -973,7 +976,7 @@ func TestKeptProcessesAreBoundedAndRetired(t *testing.T) {
 
 	// In how long they wait.
 	h = newHarness(t, func(c *Config) { c.Spare, c.Keep, c.KeptIdle = 1, 4, 100*time.Millisecond })
-	h.run(t, t.Context(), job("f"))
+	h.run(t.Context(), t, job("f"))
 	deadline := time.Now().Add(5 * time.Second)
 	for h.keptNow() != 0 {
 		if time.Now().After(deadline) {
@@ -981,31 +984,31 @@ func TestKeptProcessesAreBoundedAndRetired(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	if h.run(t, t.Context(), job("f")); h.starts()[1] == StartKept {
+	if h.run(t.Context(), t, job("f")); h.starts()[1] == StartKept {
 		t.Fatal("the run after the idle limit got the retired process")
 	}
 
 	// One that died while it waited is passed over.
 	h = newHarness(t, func(c *Config) { c.Spare, c.Keep = 1, 4 })
-	h.run(t, t.Context(), job("f"))
+	h.run(t.Context(), t, job("f"))
 	waiting := h.pool.kept.first("f")
 	killGroup(waiting.cmd.Process.Pid)
 	<-waiting.exited
-	if out := h.run(t, t.Context(), job("f")); out.Status != "success" || h.starts()[1] == StartKept {
+	if out := h.run(t.Context(), t, job("f")); out.Status != "success" || h.starts()[1] == StartKept {
 		t.Fatalf("after the kept process died: %s %+v, started as %s", out.Status, out.Error, h.starts()[1])
 	}
 
 	// With nothing kept, every invocation gets a process nothing ran in.
 	h = newHarness(t, func(c *Config) { c.Spare, c.Keep = 1, 0 })
-	h.run(t, t.Context(), job("f"))
-	h.run(t, t.Context(), job("f"))
+	h.run(t.Context(), t, job("f"))
+	h.run(t.Context(), t, job("f"))
 	if starts := h.starts(); starts[0] == StartKept || starts[1] == StartKept || h.keptNow() != 0 {
 		t.Fatalf("with keep 0 the runs started as %v and %d processes are kept", starts, h.keptNow())
 	}
 
 	// Closing the pool ends the ones that wait.
 	h = newHarness(t, func(c *Config) { c.Spare, c.Keep = 1, 4 })
-	h.run(t, t.Context(), job("f"))
+	h.run(t.Context(), t, job("f"))
 	waiting = h.pool.kept.first("f")
 	h.pool.Close()
 	select {
@@ -1060,7 +1063,7 @@ func TestGarbageOfEarlierRunsIsNotHeldAgainstLaterOnes(t *testing.T) {
   return { statusCode: 200, body: String(last) }
 }`)
 	for i := range 6 {
-		out := h.run(t, t.Context(), named("acme/fn@1", jobFor("acme", raw, 32, 60*time.Second)))
+		out := h.run(t.Context(), t, named("acme/fn@1", jobFor("acme", raw, 32, 60*time.Second)))
 		if out.Status != "success" || out.Result.Body != "29" {
 			t.Fatalf("run %d in the same process = %s %+v, stopped %v", i, out.Status, out.Error, h.reasons())
 		}
@@ -1078,7 +1081,7 @@ func TestTheInvokerBoundsTheLogOfAProcess(t *testing.T) {
 		c.MaxLogBytes = 10_000
 	})
 	raw := jsBundle(t, 64, `export default function() {}`)
-	out := h.run(t, t.Context(), jobFor("acme", raw, 64, 10*time.Second))
+	out := h.run(t.Context(), t, jobFor("acme", raw, 64, 10*time.Second))
 	size := 0
 	for _, line := range out.Logs {
 		size += len(line)
@@ -1106,7 +1109,7 @@ for fd in (3, 4):
         pass
 print(json.dumps({"statusCode": 200, "headers": {}, "body": json.dumps(found)}))
 `)
-	out := h.run(t, t.Context(), jobFor("acme", raw, 64, 20*time.Second))
+	out := h.run(t.Context(), t, jobFor("acme", raw, 64, 20*time.Second))
 	if out.Status != "success" || out.Result == nil || out.Result.Body != "[]" {
 		t.Fatalf("descriptors open in the interpreter: %s %+v %+v", out.Status, out.Error, out.Result)
 	}
@@ -1125,12 +1128,12 @@ func TestTheMemoryLimitIsTheInvocationsAndIsKept(t *testing.T) {
 }`
 	h := newHarness(t)
 	// The manifest allows 512 MB, the invocation 32.
-	out := h.run(t, t.Context(), jobFor("acme", jsBundle(t, 512, holds), 32, 20*time.Second))
+	out := h.run(t.Context(), t, jobFor("acme", jsBundle(t, 512, holds), 32, 20*time.Second))
 	if out.Status != "error" || out.Error == nil || out.Error.Type != runtime.ErrorTypeMemoryLimit {
 		t.Fatalf("a function that holds twice its 32 MB = %s %+v %+v", out.Status, out.Error, out.Result)
 	}
 	// With room for it, the same function answers.
-	if out := h.run(t, t.Context(), jobFor("acme", jsBundle(t, 16, holds), 256, 20*time.Second)); out.Status != "success" || out.Result.Body != "40" {
+	if out := h.run(t.Context(), t, jobFor("acme", jsBundle(t, 16, holds), 256, 20*time.Second)); out.Status != "success" || out.Result.Body != "40" {
 		t.Fatalf("the same function with 256 MB = %s %+v", out.Status, out.Error)
 	}
 }
@@ -1175,7 +1178,7 @@ func TestATakenSpareIsReplaced(t *testing.T) {
 	}
 	// Twice: the first replacement may come from the pool's start.
 	for i := range 2 {
-		if out := h.run(t, t.Context(), jobFor("acme", raw, 64, 10*time.Second)); out.Status != "success" || h.starts()[i] != StartSpare {
+		if out := h.run(t.Context(), t, jobFor("acme", raw, 64, 10*time.Second)); out.Status != "success" || h.starts()[i] != StartSpare {
 			t.Fatalf("invocation %d = %s, started as %v", i, out.Status, h.starts())
 		}
 		deadline = time.Now().Add(10 * time.Second)
@@ -1246,7 +1249,7 @@ for name, path, flags in (
         tried[name] = type(e).__name__
 print(json.dumps({"statusCode": 200, "headers": {}, "body": json.dumps(tried)}))
 `)
-	out := h.run(t, t.Context(), named("acme/py@1", jobFor("acme", raw, 64, 20*time.Second)))
+	out := h.run(t.Context(), t, named("acme/py@1", jobFor("acme", raw, 64, 20*time.Second)))
 	if out.Status != "success" || out.Result == nil {
 		t.Fatalf("outcome = %s %+v, logs %q", out.Status, out.Error, out.Logs)
 	}
@@ -1322,7 +1325,7 @@ func TestAnInvocationPastItsDeadlineDoesNotRun(t *testing.T) {
 		t.Fatalf("the function ran: calls %v, starts %v", h.kv.calls, h.starts())
 	}
 	// The process it took waits for the next invocation.
-	if out := h.run(t, t.Context(), jobFor("acme", raw, 64, 10*time.Second)); out.Status != "success" {
+	if out := h.run(t.Context(), t, jobFor("acme", raw, 64, 10*time.Second)); out.Status != "success" {
 		t.Fatalf("the next invocation = %s %+v", out.Status, out.Error)
 	}
 }
@@ -1342,7 +1345,7 @@ func TestAKeptProcessMeasuresEachInvocationFromItsStart(t *testing.T) {
 	// hold, not the function's.
 	big.Request.Event = map[string]any{"blob": strings.Repeat("y", 20<<20)}
 	for i, job := range []Job{small, big, small, big} {
-		out := h.run(t, t.Context(), job)
+		out := h.run(t.Context(), t, job)
 		if out.Status != "success" {
 			t.Fatalf("invocation %d = %s %+v, stopped %v", i, out.Status, out.Error, h.reasons())
 		}

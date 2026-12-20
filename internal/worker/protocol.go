@@ -132,14 +132,15 @@ type doneMessage struct {
 }
 
 func writeFrame(w io.Writer, kind byte, payload []byte) error {
-	if len(payload) > maxFrameBytes {
-		return fmt.Errorf("worker: a frame of %d bytes is too large", len(payload))
+	size := len(payload)
+	if size > maxFrameBytes {
+		return fmt.Errorf("worker: a frame of %d bytes is too large", size)
 	}
 	// One write for the frame, so that frames written under a lock never
 	// interleave and a small frame costs one system call.
-	buf := make([]byte, 5, 5+len(payload))
+	buf := make([]byte, 5, 5+size)
 	buf[0] = kind
-	binary.BigEndian.PutUint32(buf[1:], uint32(len(payload)))
+	binary.BigEndian.PutUint32(buf[1:], uint32(size))
 	_, err := w.Write(append(buf, payload...))
 	return err
 }
