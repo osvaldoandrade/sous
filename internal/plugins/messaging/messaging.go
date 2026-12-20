@@ -1,3 +1,5 @@
+// Package messaging declares the queues of Sous: the Provider that its
+// asynchronous work goes through and the messages that travel on it.
 package messaging
 
 import (

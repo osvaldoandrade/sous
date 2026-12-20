@@ -16,7 +16,7 @@ import (
 
 // TenantCredentialPath is where a tenant keeps the Tikti API key that lets
 // Sous use the tenant's queues. Secret providers scope the path to the tenant.
-const TenantCredentialPath = "codeq/credential"
+const TenantCredentialPath = "codeq/credential" //nolint:gosec // G101: the path of a secret, not a credential
 
 // owner says whose queues a call reaches. The zero value is a tenant without
 // a name, which has no credential, so a missing tenant can never fall back to

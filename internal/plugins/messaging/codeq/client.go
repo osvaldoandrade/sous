@@ -11,6 +11,9 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/osvaldoandrade/sous/internal/plugins/secrets"
+	"github.com/osvaldoandrade/sous/internal/tikti"
 )
 
 const (
@@ -37,6 +40,7 @@ func (e *statusError) Error() string {
 	return fmt.Sprintf("codeQ refused to %s: %d %s", e.op, e.status, e.code)
 }
 
+// hasStatus reports whether codeQ answered err with status.
 func hasStatus(err error, status int) bool {
 	var se *statusError
 	return errors.As(err, &se) && se.status == status
@@ -70,6 +74,7 @@ func retryable(err error) bool {
 	return errors.As(err, &ue)
 }
 
+// task is a task of codeQ as a worker claims it.
 type task struct {
 	ID       string `json:"id"`
 	Command  string `json:"command"`
@@ -85,97 +90,50 @@ type client struct {
 	tokens  *tokenSource
 }
 
-// create enqueues a task under an ID chosen by the caller. Creating the same
-// ID again returns the existing task, so the call is safe to repeat. With
-// maxAttempts 0 the installation of codeQ decides.
-func (c *client) create(ctx context.Context, o owner, id, command string, payload any, maxAttempts int) error {
-	body := map[string]any{"taskId": id, "command": command, "payload": payload}
-	if maxAttempts > 0 {
-		body["maxAttempts"] = maxAttempts
+// newClient returns a client of the codeQ at baseURL. It exchanges the
+// installation's credential, and those of tenants that tenantSecrets holds,
+// for tokens at tokenURL.
+func newClient(baseURL, tokenURL, credential string, tenantSecrets secrets.Provider) *client {
+	// A worker holds one long-poll per thread.
+	httpClient := tikti.NewHTTPClient(256)
+	return &client{
+		baseURL: baseURL,
+		http:    httpClient,
+		tokens: &tokenSource{
+			tokenURL: tokenURL,
+			platform: credential,
+			secrets:  tenantSecrets,
+			client:   httpClient,
+			now:      time.Now,
+			keys:     map[owner]*tikti.APIKey{},
+		},
 	}
-	return c.call(ctx, o, "create a task", http.MethodPost, "/tasks", body, 0, http.StatusAccepted, nil)
 }
 
-// claim leases the next task of a command, waiting up to wait for one.
-func (c *client) claim(ctx context.Context, o owner, command string, lease, wait time.Duration) (task, bool, error) {
-	body := map[string]any{"commands": []string{command}, "leaseSeconds": seconds(lease), "waitSeconds": seconds(wait)}
-	var out task
-	err := c.call(ctx, o, "claim a task", http.MethodPost, "/tasks/claim", body, wait, http.StatusOK, &out)
-	if hasStatus(err, http.StatusNoContent) {
-		return task{}, false, nil
-	}
-	if err != nil {
-		return task{}, false, err
-	}
-	return out, true, nil
+// apiRequest is one call of codeQ's API.
+type apiRequest struct {
+	// op says what the call does, in errors.
+	op     string
+	method string
+	path   string
+	// body is encoded as JSON when it is set.
+	body any
+	// wait is how long the call asks codeQ to hold it for an answer.
+	wait time.Duration
+	// want is the status of success.
+	want int
+	// out receives the answer when it is set.
+	out any
 }
-
-func (c *client) heartbeat(ctx context.Context, o owner, id string, lease time.Duration) error {
-	return c.call(ctx, o, "extend a lease", http.MethodPost, taskPath(id, "/heartbeat"), map[string]any{"extendSeconds": seconds(lease)}, 0, http.StatusOK, nil)
-}
-
-func (c *client) submit(ctx context.Context, o owner, id, status string, result any, message string) error {
-	body := map[string]any{"status": status, "result": result}
-	if message != "" {
-		body["error"] = message
-	}
-	return c.call(ctx, o, "submit a result", http.MethodPost, taskPath(id, "/result"), body, 0, http.StatusOK, nil)
-}
-
-func (c *client) nack(ctx context.Context, o owner, id string, delay time.Duration, reason string) error {
-	body := map[string]any{"delaySeconds": seconds(delay), "reason": reason}
-	return c.call(ctx, o, "return a task", http.MethodPost, taskPath(id, "/nack"), body, 0, http.StatusOK, nil)
-}
-
-// scheduleSpec is a codeQ schedule as its admin API takes and lists it.
-type scheduleSpec struct {
-	Cron        string          `json:"cron"`
-	Timezone    string          `json:"timezone,omitempty"`
-	Command     string          `json:"command"`
-	Payload     json.RawMessage `json:"payload,omitempty"`
-	MaxAttempts int             `json:"maxAttempts,omitempty"`
-	Paused      bool            `json:"paused,omitempty"`
-}
-
-type scheduleEntry struct {
-	Name string       `json:"name"`
-	Spec scheduleSpec `json:"spec"`
-}
-
-func (c *client) putSchedule(ctx context.Context, o owner, name string, spec scheduleSpec) error {
-	err := c.call(ctx, o, "set a schedule", http.MethodPut, schedulePath(name), spec, 0, http.StatusOK, nil)
-	if hasStatus(err, http.StatusCreated) {
-		return nil
-	}
-	return err
-}
-
-func (c *client) deleteSchedule(ctx context.Context, o owner, name string) error {
-	err := c.call(ctx, o, "delete a schedule", http.MethodDelete, schedulePath(name), nil, 0, http.StatusNoContent, nil)
-	if hasStatus(err, http.StatusNotFound) {
-		return nil
-	}
-	return err
-}
-
-func (c *client) listSchedules(ctx context.Context, o owner) ([]scheduleEntry, error) {
-	var out struct {
-		Schedules []scheduleEntry `json:"schedules"`
-	}
-	err := c.call(ctx, o, "list the schedules", http.MethodGet, "/admin/schedules", nil, 0, http.StatusOK, &out)
-	return out.Schedules, err
-}
-
-func schedulePath(name string) string { return "/admin/schedules/" + url.PathEscape(name) }
 
 // call performs one request. A refused token is replaced once: Tikti may have
 // rotated its signing key or revoked the credential since it was cached.
-func (c *client) call(ctx context.Context, o owner, op, method, path string, body any, wait time.Duration, want int, out any) error {
+func (c *client) call(ctx context.Context, o owner, req apiRequest) error {
 	var raw []byte
-	if body != nil {
+	if req.body != nil {
 		var err error
-		if raw, err = json.Marshal(body); err != nil {
-			return fmt.Errorf("encode the request to %s: %w", op, err)
+		if raw, err = json.Marshal(req.body); err != nil {
+			return fmt.Errorf("encode the request to %s: %w", req.op, err)
 		}
 	}
 	for attempt := 0; ; attempt++ {
@@ -183,7 +141,7 @@ func (c *client) call(ctx context.Context, o owner, op, method, path string, bod
 		if err != nil {
 			return err
 		}
-		err = c.send(ctx, token, op, method, path, raw, wait, want, out)
+		err = c.send(ctx, token, req, raw)
 		if attempt == 0 && hasStatus(err, http.StatusUnauthorized) && c.tokens.Replace(o, token) {
 			continue
 		}
@@ -191,46 +149,49 @@ func (c *client) call(ctx context.Context, o owner, op, method, path string, bod
 	}
 }
 
-func (c *client) send(ctx context.Context, token, op, method, path string, body []byte, wait time.Duration, want int, out any) error {
-	ctx, cancel := context.WithTimeout(ctx, requestTimeout+wait)
+// send makes one HTTP request with token and body, the encoded req.body.
+func (c *client) send(ctx context.Context, token string, req apiRequest, body []byte) error {
+	ctx, cancel := context.WithTimeout(ctx, requestTimeout+req.wait)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+apiPrefix+path, bytes.NewReader(body))
+	target := c.baseURL + apiPrefix + req.path
+	httpReq, err := http.NewRequestWithContext(ctx, req.method, target, bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Authorization", "Bearer "+token)
+	httpReq.Header.Set("Authorization", "Bearer "+token)
 	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
+		httpReq.Header.Set("Content-Type", "application/json")
 	}
-	resp, err := c.http.Do(req)
+	resp, err := c.http.Do(httpReq)
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
 	if err != nil {
-		return &url.Error{Op: method, URL: c.baseURL + apiPrefix + path, Err: err}
+		return &url.Error{Op: req.method, URL: target, Err: err}
 	}
-	if resp.StatusCode != want {
+	if resp.StatusCode != req.want {
 		var problem struct {
 			Error string `json:"error"`
 		}
 		_ = json.Unmarshal(raw, &problem)
-		return &statusError{op: op, status: resp.StatusCode, code: problem.Error}
+		return &statusError{op: req.op, status: resp.StatusCode, code: problem.Error}
 	}
-	if out == nil {
+	if req.out == nil {
 		return nil
 	}
-	if err := json.Unmarshal(raw, out); err != nil {
-		return fmt.Errorf("decode codeQ's answer to %s: %w", op, err)
+	if err := json.Unmarshal(raw, req.out); err != nil {
+		return fmt.Errorf("decode codeQ's answer to %s: %w", req.op, err)
 	}
 	return nil
 }
 
-func taskPath(id, suffix string) string { return "/tasks/" + url.PathEscape(id) + suffix }
-
+// seconds is d in whole seconds, as codeQ takes durations.
 func seconds(d time.Duration) int { return int(d / time.Second) }
 
+// normalizeBaseURL trims the base URL of codeQ and gives one without a
+// scheme http://.
 func normalizeBaseURL(raw string) string {
 	trimmed := strings.TrimRight(strings.TrimSpace(raw), "/")
 	if trimmed == "" || strings.HasPrefix(trimmed, "http://") || strings.HasPrefix(trimmed, "https://") {
