@@ -1,0 +1,4 @@
+422
+Content-Type: application/json
+
+{"error":{"code":"CS_WORKFLOW_NON_DETERMINISTIC","message":"workflow function contains 1 nondeterministic call(s); see violations[]","request_id":"req_golden","violations":[{"file":"function.js","line":2,"column":42,"pattern":"Date.now","message":"Date.now() reads the wall clock; use cs.workflow.now() inside workflows."}]}}

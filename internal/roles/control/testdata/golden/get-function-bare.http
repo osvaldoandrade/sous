@@ -1,0 +1,4 @@
+200
+Content-Type: application/json
+
+{"aliases":null,"function":{"tenant":"t_abc123","namespace":"ns1","name":"fn1","runtime":"","entry":"","handler":"","created_at_ms":0,"deleted_at_ms":null},"latest_version":null}

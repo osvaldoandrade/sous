@@ -1,0 +1,4 @@
+200
+Content-Type: application/json
+
+{"events":[{"schema_version":"1","ts":"2023-11-14T22:13:22Z","tenant":"t_abc123","action":"function.create","resource":"fn://t_abc123/ns1/fn1","outcome":"success"},{"schema_version":"1","event_id":"evt_2","ts":"2023-11-14T22:13:23Z","tenant":"t_abc123","actor":"u1","action":"function.publish","resource":"fn://t_abc123/ns1/fn1@v4","outcome":"success","request_id":"req_9","detail":{"alias":"prod","sha256":"abc"}}]}

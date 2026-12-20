@@ -1,0 +1,13 @@
+200
+Content-Type: text/event-stream
+X-CS-Truncated: logs
+
+event: log
+data: {"level":"info","msg":"one"}
+
+event: log
+data: {"level":"info","msg":"two"}
+
+event: eof
+data: {"next_cursor":"2","truncated":true}
+

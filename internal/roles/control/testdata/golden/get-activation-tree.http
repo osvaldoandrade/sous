@@ -1,0 +1,4 @@
+200
+Content-Type: application/json
+
+{"activation_id":"act_1","max_depth":10,"max_nodes":1000,"tree":{"activation_id":"act_1","function":"fn1","version":2,"trigger_type":"http","status":"success","start_ms":1700000002000,"duration_ms":30,"children":[{"activation_id":"act_2","parent_activation_id":"act_1","root_activation_id":"act_1","function":"fn2","version":1,"trigger_type":"http","status":"success","start_ms":1700000002010,"duration_ms":5},{"activation_id":"act_gone","parent_activation_id":"act_1"}]},"truncated":false}

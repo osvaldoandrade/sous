@@ -1,0 +1,7 @@
+200
+Content-Type: application/x-ndjson
+X-CS-Truncated: logs
+
+{"level":"info","msg":"one"}
+{"level":"info","msg":"two"}
+{"eof":true,"next_cursor":"2","truncated":true}

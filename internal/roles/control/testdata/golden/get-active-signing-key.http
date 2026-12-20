@@ -1,0 +1,4 @@
+200
+Content-Type: application/json
+
+{"kid":"kid_abc","algorithm":"ed25519","public_key":"AQIDBA==","created_at_ms":1700000000700}
