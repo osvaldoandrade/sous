@@ -845,9 +845,7 @@ func (h *harness) starts() []string {
 }
 
 func (h *harness) keptNow() int {
-	h.pool.mu.Lock()
-	defer h.pool.mu.Unlock()
-	return h.pool.count
+	return h.pool.kept.size()
 }
 
 func named(function string, job Job) Job {
@@ -990,9 +988,7 @@ func TestKeptProcessesAreBoundedAndRetired(t *testing.T) {
 	// One that died while it waited is passed over.
 	h = newHarness(t, func(c *Config) { c.Spare, c.Keep = 1, 4 })
 	h.run(t, t.Context(), job("f"))
-	h.pool.mu.Lock()
-	waiting := h.pool.kept["f"][0]
-	h.pool.mu.Unlock()
+	waiting := h.pool.kept.first("f")
 	killGroup(waiting.cmd.Process.Pid)
 	<-waiting.exited
 	if out := h.run(t, t.Context(), job("f")); out.Status != "success" || h.starts()[1] == StartKept {
@@ -1010,9 +1006,7 @@ func TestKeptProcessesAreBoundedAndRetired(t *testing.T) {
 	// Closing the pool ends the ones that wait.
 	h = newHarness(t, func(c *Config) { c.Spare, c.Keep = 1, 4 })
 	h.run(t, t.Context(), job("f"))
-	h.pool.mu.Lock()
-	waiting = h.pool.kept["f"][0]
-	h.pool.mu.Unlock()
+	waiting = h.pool.kept.first("f")
 	h.pool.Close()
 	select {
 	case <-waiting.exited:

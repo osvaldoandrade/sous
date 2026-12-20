@@ -1,0 +1,142 @@
+//go:build unix
+
+package worker
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+
+	cserrors "github.com/osvaldoandrade/sous/internal/errors"
+	"github.com/osvaldoandrade/sous/internal/runtime"
+)
+
+// served is how the conversation with a process ended.
+type served struct {
+	// output is the outcome the process sent; nil when it ended without.
+	output *runtime.ExecutionOutput
+	logs   []string
+	// logBytes is what the lines in logs cost against the limit.
+	logBytes int
+	// truncated says the log was cut at its limit here.
+	truncated bool
+	err       error
+}
+
+// serve talks to the process until it sends its outcome or ends: it keeps
+// what the function logs and does what the function asks of the platform.
+func (p *Pool) serve(ctx context.Context, w *process, job Job) (end served) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			end.err = fmt.Errorf("worker: serving the process failed: %v", rec)
+		}
+	}()
+	for {
+		kind, payload, err := readFrame(w.reader, maxAnswerBytes)
+		if err != nil {
+			end.err = err
+			return end
+		}
+		switch kind {
+		case frameLog:
+			end.log(payload, p.cfg.MaxLogBytes)
+		case frameCall:
+			if err := p.reply(ctx, w, job.Request.Tenant, payload); err != nil {
+				end.err = err
+				return end
+			}
+		case frameDone:
+			end.output, end.err = readDone(payload)
+			return end
+		default:
+			end.err = fmt.Errorf("worker: unexpected frame %q", kind)
+			return end
+		}
+	}
+}
+
+// log keeps a line the function logged, unless it passes limit. The runtime
+// in the process keeps to the limit already; this side does not rely on it.
+func (s *served) log(line []byte, limit int) {
+	// An empty line costs a byte, or lines of nothing would be kept without
+	// end.
+	cost := max(len(line), 1)
+	if limit > 0 && s.logBytes+cost > limit {
+		s.truncated = true
+		return
+	}
+	s.logBytes += cost
+	s.logs = append(s.logs, string(line))
+}
+
+// readDone reads the outcome the process sent.
+func readDone(payload []byte) (*runtime.ExecutionOutput, error) {
+	var msg doneMessage
+	if err := json.Unmarshal(payload, &msg); err != nil {
+		return nil, err
+	}
+	return &msg.Output, nil
+}
+
+// reply answers a call of the function with what the platform made of it.
+func (p *Pool) reply(ctx context.Context, w *process, tenant string, payload []byte) error {
+	var call callMessage
+	if err := json.Unmarshal(payload, &call); err != nil {
+		return err
+	}
+	raw, err := json.Marshal(p.answer(ctx, tenant, call))
+	if err != nil {
+		return err
+	}
+	return w.send(frameReply, raw)
+}
+
+// answer does for the function what it asked of the platform. The tenant is
+// the one of the invocation, whatever the process says.
+func (p *Pool) answer(ctx context.Context, tenant string, call callMessage) (reply replyMessage) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			p.warn(ctx, fmt.Sprintf("serving %s for a function failed: %v", call.Op, rec))
+			reply = replyMessage{ID: call.ID, Failed: true, Error: "the platform failed to serve the call"}
+		}
+	}()
+	value, err := p.do(ctx, tenant, call)
+	if err != nil {
+		return failedReply(call.ID, err)
+	}
+	return replyMessage{ID: call.ID, Value: value}
+}
+
+// do carries out one call against the providers of the pool.
+func (p *Pool) do(ctx context.Context, tenant string, call callMessage) (string, error) {
+	switch call.Op {
+	case opKVGet:
+		return p.cfg.KV.Get(ctx, tenant, call.Key)
+	case opKVSet:
+		return "", p.cfg.KV.Set(ctx, tenant, call.Key, call.Value, call.TTL)
+	case opKVDel:
+		return "", p.cfg.KV.Del(ctx, tenant, call.Key)
+	case opCodeQPublish:
+		return "", p.cfg.CodeQ.Publish(ctx, tenant, call.Topic, call.Payload)
+	default:
+		return "", fmt.Errorf("unknown call %q", call.Op)
+	}
+}
+
+// failedReply says that the call id failed with err.
+func failedReply(id uint64, err error) replyMessage {
+	reply := replyMessage{ID: id, Failed: true}
+	var csErr *cserrors.CSError
+	if errors.As(err, &csErr) {
+		// Code and text come apart here and are joined again in the
+		// process, so that the function sees the same error as it would
+		// inside the invoker.
+		reply.Code = string(csErr.Code)
+		reply.Error = strings.TrimPrefix(csErr.Error(), string(csErr.Code)+": ")
+	} else {
+		reply.Error = err.Error()
+	}
+	return reply
+}
