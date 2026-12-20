@@ -31,9 +31,9 @@ const (
 	// send a draft: an upload may take the read timeout plus the time the
 	// largest body takes at this rate.
 	minUploadRate = 128 << 10
-	// jsonUploadSlack is what the JSON of an upload may hold besides the
-	// base64 of its files: their paths, quotes and spaces.
-	jsonUploadSlack = 1 << 20
+	// uploadSlack is what a body may hold besides the bytes of its files: the
+	// paths, quotes and spaces of JSON, or the headers and padding of tar.
+	uploadSlack = 1 << 20
 )
 
 // errUnpackedTooLarge is a compressed archive that unpacks to more than any
@@ -56,7 +56,7 @@ func (s *server) readDraftFiles(w http.ResponseWriter, r *http.Request) (map[str
 		defer func() { _ = body.Close() }()
 		return readArchive(body, mediaType != mediaTar, maxBundle)
 	default:
-		maxJSON := base64.StdEncoding.EncodedLen(maxBundle) + jsonUploadSlack
+		maxJSON := base64.StdEncoding.EncodedLen(maxBundle) + uploadSlack
 		s.allowUpload(w, r, maxJSON)
 		r.Body = http.MaxBytesReader(w, r.Body, int64(maxJSON))
 		var req api.UploadDraftRequest
@@ -83,19 +83,34 @@ func (s *server) allowUpload(w http.ResponseWriter, r *http.Request, maxBody int
 }
 
 // readArchive reads the regular files of a tar stream, gzipped when zipped,
-// by their paths in base64. Directories are skipped, and a leading "./" is
-// taken off each path; UploadDraft checks what remains. The files may hold
-// maxBundle bytes in all.
+// by their paths in base64. The files may hold maxBundle bytes in all.
 func readArchive(body io.Reader, zipped bool, maxBundle int) (map[string]string, error) {
-	if zipped {
-		unzipped, err := gzip.NewReader(body)
-		if err != nil {
-			return nil, uploadFailure("the body is not gzip", err)
-		}
-		// Headers and padding make a tar larger than its files, but not
-		// twice as large as a bundle within the cap.
-		body = &capped{r: unzipped, left: 2*int64(maxBundle) + jsonUploadSlack}
+	if !zipped {
+		return readTar(body, maxBundle)
 	}
+	unzipped, err := gzip.NewReader(body)
+	if err != nil {
+		return nil, uploadFailure("the body is not gzip", err)
+	}
+	// Headers and padding make a tar larger than its files, but not twice as
+	// large as a bundle within the cap.
+	stream := &capped{r: unzipped, left: 2*int64(maxBundle) + uploadSlack}
+	files, err := readTar(stream, maxBundle)
+	if err != nil {
+		return nil, err
+	}
+	// What follows the end of the tar is read too, so that gzip checks the
+	// whole stream against its checksum.
+	if _, err := io.Copy(io.Discard, stream); err != nil {
+		return nil, uploadFailure("the body is not gzip", err)
+	}
+	return files, nil
+}
+
+// readTar reads the regular files of a tar stream by their paths in base64.
+// Directories are skipped, and a leading "./" is taken off each path;
+// UploadDraft checks what remains.
+func readTar(body io.Reader, maxBundle int) (map[string]string, error) {
 	files := map[string]string{}
 	total := 0
 	tr := tar.NewReader(body)

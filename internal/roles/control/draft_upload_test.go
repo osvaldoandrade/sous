@@ -223,3 +223,14 @@ func TestASlowUploadIsNotCutAtTheReadTimeout(t *testing.T) {
 		t.Fatalf("%d %s after %v", status, code, time.Since(start))
 	}
 }
+
+// A .tar.gz whose checksum does not match its content is refused, even when
+// its files read whole.
+func TestADraftArchiveWithABadChecksumIsRefused(t *testing.T) {
+	u := newUploads(t)
+	body := gzipOf(t, tarOf(t, bundleEntries(t)))
+	body[len(body)-8] ^= 0xff // the CRC-32 of the gzip trailer
+	if status, _, code := u.put("application/gzip", bytes.NewReader(body)); status != http.StatusBadRequest || code != string(cserrors.CSValidationFailed) {
+		t.Fatalf("%d %s", status, code)
+	}
+}
