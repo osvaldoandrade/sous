@@ -69,8 +69,9 @@ CEFASDB_AUDIENCE="cefasdb"
 # dev user gets all of them except cs:tenant:signing-key:rotate, which the
 # stack tests use to prove that an action without its scope is refused.
 SCOPES="cs:function:create,cs:function:read,cs:function:delete,cs:function:draft:upload,cs:function:publish,cs:function:alias:set"
+SCOPES="$SCOPES,cs:function:alias:delete"
 SCOPES="$SCOPES,cs:function:invoke:api,cs:function:invoke:http,cs:activation:read,cs:audit:read,cs:egress:policy:read,cs:egress:policy:write"
-SCOPES="$SCOPES,cs:schedule:create,cs:schedule:delete,cs:subscription:create,cs:subscription:read,cs:subscription:delete"
+SCOPES="$SCOPES,cs:schedule:create,cs:schedule:read,cs:schedule:delete,cs:subscription:create,cs:subscription:read,cs:subscription:delete"
 SCOPES="$SCOPES,cs:subscription:update"
 SCOPES="$SCOPES,cs:cadence:worker:create,cs:cadence:worker:delete,cs:tenant:signing-key:read"
 # The "sous" client serves the two ways to a token: the dev user exchanges a

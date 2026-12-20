@@ -253,6 +253,67 @@
         }
       }
     },
+    "/v1/tenants/{tenant}/namespaces": {
+      "servers": [
+        {
+          "url": "http://localhost:8080",
+          "description": "Control plane"
+        }
+      ],
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/Tenant"
+        }
+      ],
+      "get": {
+        "operationId": "listNamespaces",
+        "tags": [
+          "Functions"
+        ],
+        "summary": "List the namespaces that hold functions",
+        "description": "Requires the action cs:function:read. The namespaces of the tenant that hold a function whose delete has not started, by name, a page at a time.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Limit"
+          },
+          {
+            "$ref": "#/components/parameters/Cursor"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of the namespaces, possibly empty.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NamespaceList"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
+          }
+        }
+      }
+    },
     "/v1/tenants/{tenant}/namespaces/{namespace}/functions": {
       "servers": [
         {
@@ -322,6 +383,54 @@
           },
           "409": {
             "$ref": "#/components/responses/Conflict"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
+          }
+        }
+      },
+      "get": {
+        "operationId": "listFunctions",
+        "tags": [
+          "Functions"
+        ],
+        "summary": "List the functions of a namespace",
+        "description": "Requires the action cs:function:read. The functions of the namespace whose delete has not started, by name, a page at a time. A function is listed from the moment its create answers.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Limit"
+          },
+          {
+            "$ref": "#/components/parameters/Cursor"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of the functions, possibly empty.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FunctionList"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
           },
           "500": {
             "$ref": "#/components/responses/InternalError"
@@ -603,6 +712,122 @@
             "$ref": "#/components/responses/ServiceUnavailable"
           }
         }
+      },
+      "get": {
+        "operationId": "listVersions",
+        "tags": [
+          "Functions"
+        ],
+        "summary": "List the versions of a function",
+        "description": "Requires the action cs:function:read. The published versions of the function, by number, a page at a time. A function that does not exist, or whose delete has started, is 404 CS_NOT_FOUND.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Limit"
+          },
+          {
+            "$ref": "#/components/parameters/Cursor"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of the versions, possibly empty.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VersionList"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
+          }
+        }
+      }
+    },
+    "/v1/tenants/{tenant}/namespaces/{namespace}/functions/{name}/versions/{version}": {
+      "servers": [
+        {
+          "url": "http://localhost:8080",
+          "description": "Control plane"
+        }
+      ],
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/Tenant"
+        },
+        {
+          "$ref": "#/components/parameters/Namespace"
+        },
+        {
+          "$ref": "#/components/parameters/FunctionName"
+        },
+        {
+          "$ref": "#/components/parameters/Version"
+        }
+      ],
+      "get": {
+        "operationId": "getVersion",
+        "tags": [
+          "Functions"
+        ],
+        "summary": "Read a version of a function",
+        "description": "Requires the action cs:function:read. A function that does not exist or whose delete has started, or a version it does not have, is 404 CS_NOT_FOUND.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The version.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Version"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
+          }
+        }
       }
     },
     "/v1/tenants/{tenant}/namespaces/{namespace}/functions/{name}/versions/{version}/sbom": {
@@ -744,6 +969,85 @@
             "$ref": "#/components/responses/ServiceUnavailable"
           }
         }
+      },
+      "get": {
+        "operationId": "getAlias",
+        "tags": [
+          "Functions"
+        ],
+        "summary": "Read an alias of a function",
+        "description": "Requires the action cs:function:read. A function that does not exist or whose delete has started, or an alias it does not have, is 404 CS_NOT_FOUND. An alias that does not match its pattern is 400 CS_VALIDATION_NAME_INVALID.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The alias.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Alias"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteAlias",
+        "tags": [
+          "Functions"
+        ],
+        "summary": "Delete an alias of a function",
+        "description": "Requires the action cs:function:alias:delete. The version stays; what runs the function through the alias (an invocation, a schedule, a subscription or a worker binding) is 404 CS_NOT_FOUND from then on. A function that does not exist or whose delete has started, or an alias it does not have, is 404 CS_NOT_FOUND.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The alias is deleted."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
+          }
+        }
       }
     },
     "/v1/tenants/{tenant}/namespaces/{namespace}/functions/{name}/aliases": {
@@ -770,15 +1074,23 @@
           "Functions"
         ],
         "summary": "List the aliases of a function",
-        "description": "Requires the action cs:function:read.",
+        "description": "Requires the action cs:function:read. The aliases of the function, by name, a page at a time. A function that does not exist, or whose delete has started, is 404 CS_NOT_FOUND.",
         "security": [
           {
             "bearerAuth": []
           }
         ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Limit"
+          },
+          {
+            "$ref": "#/components/parameters/Cursor"
+          }
+        ],
         "responses": {
           "200": {
-            "description": "The aliases, possibly none.",
+            "description": "A page of the aliases, possibly empty.",
             "content": {
               "application/json": {
                 "schema": {
@@ -787,11 +1099,17 @@
               }
             }
           },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
           "403": {
             "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
           },
           "500": {
             "$ref": "#/components/responses/InternalError"
@@ -880,6 +1198,116 @@
           },
           "429": {
             "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
+          }
+        }
+      }
+    },
+    "/v1/tenants/{tenant}/activations": {
+      "servers": [
+        {
+          "url": "http://localhost:8080",
+          "description": "Control plane"
+        }
+      ],
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/Tenant"
+        }
+      ],
+      "get": {
+        "operationId": "listActivations",
+        "tags": [
+          "Activations"
+        ],
+        "summary": "List the activations of a tenant",
+        "description": "Requires the action cs:activation:read. The finished activations of the tenant that the query selects, newest first, a page at a time. An activation is listed once it finished, until its record expires; an item has no result and no error stack, and the message of its error is cut to 1024 bytes: GET .../activations/{activation_id} reads the whole record. A page looks at no more than 1000 activations to find the ones the query selects, so it can hold fewer than limit and still have a next_cursor.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "namespace",
+            "in": "query",
+            "required": false,
+            "description": "Only the activations of functions of this namespace.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "function",
+            "in": "query",
+            "required": false,
+            "description": "Only the activations of functions of this name. With namespace, the list of that one function is read, which is the fastest.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "description": "Only the activations with this status, such as success, error or timeout.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "since",
+            "in": "query",
+            "required": false,
+            "description": "Only the activations that started at or after this time, in Unix milliseconds. Anything but a number from 0 on is 400 CS_VALIDATION_FAILED.",
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "until",
+            "in": "query",
+            "required": false,
+            "description": "Only the activations that started before this time, in Unix milliseconds. Anything but a number from 0 on is 400 CS_VALIDATION_FAILED.",
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
+            "$ref": "#/components/parameters/Limit"
+          },
+          {
+            "$ref": "#/components/parameters/Cursor"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of the activations, possibly empty.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActivationList"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
           },
           "500": {
             "$ref": "#/components/responses/InternalError"
@@ -1197,6 +1625,54 @@
             "$ref": "#/components/responses/ServiceUnavailable"
           }
         }
+      },
+      "get": {
+        "operationId": "listSchedules",
+        "tags": [
+          "Schedules"
+        ],
+        "summary": "List the schedules of a namespace",
+        "description": "Requires the action cs:schedule:read. The schedules of the namespace, by name, a page at a time.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Limit"
+          },
+          {
+            "$ref": "#/components/parameters/Cursor"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of the schedules, possibly empty.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScheduleList"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
+          }
+        }
       }
     },
     "/v1/tenants/{tenant}/namespaces/{namespace}/schedules/{name}": {
@@ -1217,6 +1693,49 @@
           "$ref": "#/components/parameters/ScheduleName"
         }
       ],
+      "get": {
+        "operationId": "getSchedule",
+        "tags": [
+          "Schedules"
+        ],
+        "summary": "Read a schedule",
+        "description": "Requires the action cs:schedule:read. A schedule that does not exist is 404 CS_NOT_FOUND.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The schedule.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Schedule"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
+          }
+        }
+      },
       "delete": {
         "operationId": "deleteSchedule",
         "tags": [
@@ -3570,15 +4089,93 @@
       },
       "AliasList": {
         "type": "object",
+        "description": "A page of aliases. api.List[api.Alias].",
         "required": [
-          "aliases"
+          "items",
+          "next_cursor"
         ],
         "properties": {
-          "aliases": {
+          "items": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/Alias"
             }
+          },
+          "next_cursor": {
+            "type": "string",
+            "description": "The cursor of the next page, or empty after the last."
+          }
+        }
+      },
+      "FunctionList": {
+        "type": "object",
+        "description": "A page of functions. api.List[api.Function].",
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Function"
+            }
+          },
+          "next_cursor": {
+            "type": "string",
+            "description": "The cursor of the next page, or empty after the last."
+          }
+        }
+      },
+      "Namespace": {
+        "type": "object",
+        "description": "A namespace that holds functions. api.Namespace.",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "NamespaceList": {
+        "type": "object",
+        "description": "A page of namespaces. api.List[api.Namespace].",
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Namespace"
+            }
+          },
+          "next_cursor": {
+            "type": "string",
+            "description": "The cursor of the next page, or empty after the last."
+          }
+        }
+      },
+      "VersionList": {
+        "type": "object",
+        "description": "A page of versions. api.List[api.Version].",
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Version"
+            }
+          },
+          "next_cursor": {
+            "type": "string",
+            "description": "The cursor of the next page, or empty after the last."
           }
         }
       },
@@ -3910,6 +4507,26 @@
           }
         }
       },
+      "ActivationList": {
+        "type": "object",
+        "description": "A page of finished activations, newest first, without their results and error stacks. api.List[api.Activation].",
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Activation"
+            }
+          },
+          "next_cursor": {
+            "type": "string",
+            "description": "The cursor of the next page, or empty after the last."
+          }
+        }
+      },
       "ActivationTree": {
         "type": "object",
         "required": [
@@ -4118,6 +4735,26 @@
           "jitter_ms": {
             "type": "integer",
             "format": "int64"
+          }
+        }
+      },
+      "ScheduleList": {
+        "type": "object",
+        "description": "A page of schedules. api.List[api.Schedule].",
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Schedule"
+            }
+          },
+          "next_cursor": {
+            "type": "string",
+            "description": "The cursor of the next page, or empty after the last."
           }
         }
       },

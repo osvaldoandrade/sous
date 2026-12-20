@@ -103,7 +103,8 @@ explicit.
 
 A draft write requires the `cs:function:draft:upload` action. A
 publish requires `cs:function:publish`. An alias write requires
-`cs:function:alias:set`. The action map is consulted by the
+`cs:function:alias:set`, and the delete of an alias
+`cs:function:alias:delete`. The action map is consulted by the
 `authorize` helper in `internal/roles/control/main.go` and resolved against
 the principal returned by [IAM with Tikti](Enabled-Services-Tikti-IAM).
 
@@ -150,7 +151,9 @@ version already exists.
 
 There is no `PATCH /versions/{v}` and no `DELETE /versions/{v}` in
 v0.1. The only way to influence an already-published version is to
-point its aliases elsewhere. This is deliberate: the audit ledger
+point its aliases elsewhere, or to delete an alias
+(`DELETE .../aliases/{alias}`), after which what runs the function through
+it is not found. This is deliberate: the audit ledger
 ([ledgerDB Audit](Enabled-Services-ledgerDB-Audit)) records every alias move, and a
 post-incident investigation can replay exactly which bytes served
 which window of time.
@@ -254,7 +257,8 @@ causes the control plane to set the alias once the version exists). A
 manual promotion is a separate `PUT /aliases/prod` call that names the
 version `staging` currently resolves to; with the CLI it is
 `cs fn alias set <name> prod --version <n>`. `GET .../aliases` lists the
-version each alias points at. Traffic flips on the next invocation.
+version each alias points at, a page at a time, and `GET .../versions`
+the versions a promotion can name. Traffic flips on the next invocation.
 
 ### Canary by alias mirroring
 

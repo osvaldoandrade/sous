@@ -145,7 +145,7 @@ If the response is `403 CS_AUTHZ_ROLE_MISSING`, the principal does not carry a r
 
 ## 9. Read the activation record
 
-Every invocation produces an activation record, which the invoker writes and the control plane serves. For a call whose caller waits, the record and its log are written before the caller is answered, so they can be read back at once. `cs fn logs --activation <id>` prints the log of the activation; the record itself, with the status, the result and any reported error, is `GET /v1/tenants/{tenant}/activations/{id}`, which `cs http invoke /v1/tenants/acme-dev/activations/<id> -X GET` reads. The gateway does not return the `activation_id`, and Sous has no listing of activations; invoking through the CLI returns the id:
+Every invocation produces an activation record, which the invoker writes and the control plane serves. For a call whose caller waits, the record and its log are written before the caller is answered, so they can be read back at once. `cs fn logs --activation <id>` prints the log of the activation; the record itself, with the status, the result and any reported error, is `GET /v1/tenants/{tenant}/activations/{id}`, which `cs http invoke /v1/tenants/acme-dev/activations/<id> -X GET` reads. The gateway does not return the `activation_id`; `GET /v1/tenants/acme-dev/activations?function=<name>` lists the finished activations newest first, and invoking through the CLI returns the id:
 
 ```bash
 ./bin/cs fn invoke --event reconcile/event.json reconcile@dev

@@ -16,7 +16,9 @@ type VersionPublished struct {
 	Version int64  `json:"version"`
 }
 
-// Version is a published version of a function. It never changes.
+// Version is a published version of a function, the answer of GET
+// .../versions/{version} and an item of GET .../versions. It never
+// changes.
 type Version struct {
 	Version       int64         `json:"version"`
 	SHA256        string        `json:"sha256"`

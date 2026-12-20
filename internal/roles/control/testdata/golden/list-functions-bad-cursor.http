@@ -1,0 +1,4 @@
+400
+Content-Type: application/json
+
+{"error":{"code":"CS_VALIDATION_FAILED","message":"cursor: not a cursor of this list","request_id":"req_golden"}}

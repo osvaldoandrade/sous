@@ -63,7 +63,7 @@ func TestADeletedFunctionCanBeCreatedAgainFresh(t *testing.T) {
 	a.want(http.StatusNotFound, http.MethodGet, fnPath+"reborn", "")
 
 	a.createFunction("reborn")
-	if aliases := a.want(http.StatusOK, http.MethodGet, fnPath+"reborn/aliases", "")["aliases"]; aliases != nil && len(aliases.([]any)) != 0 {
+	if aliases := a.want(http.StatusOK, http.MethodGet, fnPath+"reborn/aliases", "")["items"]; aliases != nil && len(aliases.([]any)) != 0 {
 		t.Fatalf("the function created again has the aliases %v", aliases)
 	}
 	if _, err := a.store.GetVersion(ctx, "t_abc123", "ns1", "reborn", 1); !errors.Is(err, persistence.ErrNotFound) {
@@ -164,7 +164,7 @@ func TestAnInterruptedDeleteIsFinishedByDeletingAgain(t *testing.T) {
 	a.want(http.StatusOK, http.MethodDelete, fnPath+"half", "")
 	a.want(http.StatusNotFound, http.MethodDelete, fnPath+"half", "")
 	a.createFunction("half")
-	if aliases := a.want(http.StatusOK, http.MethodGet, fnPath+"half/aliases", "")["aliases"]; aliases != nil && len(aliases.([]any)) != 0 {
+	if aliases := a.want(http.StatusOK, http.MethodGet, fnPath+"half/aliases", "")["items"]; aliases != nil && len(aliases.([]any)) != 0 {
 		t.Fatalf("the function created again has the aliases %v", aliases)
 	}
 }

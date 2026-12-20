@@ -250,8 +250,7 @@ The `latest_version` field is `null` when no version exists. See
 [Programming Model: Functions](Programming-Model-Functions#lifecycle-draft-version-alias) for state
 transitions.
 
-There is no endpoint that lists the functions of a namespace; a function is
-read by its name.
+Section 1.2.4 lists the functions of a namespace.
 
 #### 1.2.3 Delete function
 
@@ -291,6 +290,46 @@ A function that does not exist, or whose delete finished, is
 the function marked, and running the delete again finishes it. The audit
 event `function.delete` lists, in its `detail`, the schedules and
 subscriptions removed and the worker bindings changed.
+
+#### 1.2.4 List functions
+
+```
+GET /v1/tenants/{tenant}/namespaces/{namespace}/functions?limit=&cursor=
+```
+
+Required action: `cs:function:read`. A page of the functions of the
+namespace, by name, as section 3.2 describes. A function whose delete has
+started is left out. A function is listed from the moment its create
+answers; a create that failed after it stored the record is completed, and
+listed, by repeating it.
+
+Response `200` (`api.List[api.Function]`):
+
+```json
+{
+  "items": [
+    { "tenant": "t_abc123", "namespace": "payments", "name": "reconcile", "runtime": "cs-js",
+      "entry": "function.js", "handler": "default", "created_at_ms": 1731600000000, "deleted_at_ms": null }
+  ],
+  "next_cursor": ""
+}
+```
+
+#### 1.2.5 List namespaces
+
+```
+GET /v1/tenants/{tenant}/namespaces?limit=&cursor=
+```
+
+Required action: `cs:function:read`. A page of the namespaces of the tenant
+that hold a function whose delete has not started, by name. A namespace has
+no record of its own: it exists while it holds functions.
+
+Response `200` (`api.List[api.Namespace]`):
+
+```json
+{ "items": [ { "name": "billing" }, { "name": "payments" } ], "next_cursor": "" }
+```
 
 ### 1.3 Draft upload
 
@@ -469,6 +508,28 @@ On success the publish handler also:
 3. Stamps the optional alias in the request body to point at the new
    version (when supplied).
 
+#### 1.4.1 List versions
+
+```
+GET /v1/tenants/{tenant}/namespaces/{namespace}/functions/{name}/versions?limit=&cursor=
+```
+
+Required action: `cs:function:read`. A page of the published versions of the
+function, by number, oldest first, as section 3.2 describes. Each item is
+the `Version` that `latest_version` of section 1.2.2 shows. A function that
+does not exist, or whose delete has started, is `404 CS_NOT_FOUND`.
+
+#### 1.4.2 Read a version
+
+```
+GET /v1/tenants/{tenant}/namespaces/{namespace}/functions/{name}/versions/{version}
+```
+
+Required action: `cs:function:read`. The `Version`. A `version` that is not
+a number from 1 on is `400 CS_VALIDATION_FAILED`; a function that does not
+exist or whose delete has started, or a version it does not have, is
+`404 CS_NOT_FOUND`.
+
 ### 1.5 SBOM
 
 ```
@@ -531,28 +592,57 @@ Response `200`:
 ```
 
 An alias mutation writes one record; concurrent readers see either the
-previous or the new value, never a torn state. There is no DELETE
-endpoint for aliases in the current control plane — re-point or leave
-stale; the wire surface is intentionally narrow until a use case emerges.
+previous or the new value, never a torn state. Section 1.6.4 deletes an
+alias.
 
 #### 1.6.2 List aliases
 
 ```
-GET /v1/tenants/{tenant}/namespaces/{namespace}/functions/{name}/aliases
+GET /v1/tenants/{tenant}/namespaces/{namespace}/functions/{name}/aliases?limit=&cursor=
 ```
 
-Required action: `cs:function:read`.
+Required action: `cs:function:read`. A page of the aliases of the function,
+by name, as section 3.2 describes. A function that does not exist, or whose
+delete has started, is `404 CS_NOT_FOUND`.
 
-Response `200`:
+Response `200` (`api.List[api.Alias]`):
 
 ```json
 {
-  "aliases": [
-    { "alias": "prod",   "version": 17, "updated_at_ms": 1731600000000 },
-    { "alias": "canary", "version": 18, "updated_at_ms": 1731603600000 }
-  ]
+  "items": [
+    { "alias": "canary", "version": 18, "updated_at_ms": 1731603600000 },
+    { "alias": "prod",   "version": 17, "updated_at_ms": 1731600000000 }
+  ],
+  "next_cursor": ""
 }
 ```
+
+This answer used to be `{"aliases": [...]}`, in no set order, for a function
+that did not exist too. It is now a page of a list, like every list of v1.
+
+#### 1.6.3 Read alias
+
+```
+GET /v1/tenants/{tenant}/namespaces/{namespace}/functions/{name}/aliases/{alias}
+```
+
+Required action: `cs:function:read`. Response `200`: the `Alias`, as the
+answer of section 1.6.1. A function that does not exist or whose delete has
+started, or an alias it does not have, is `404 CS_NOT_FOUND`; an alias that
+breaks its pattern is `400 CS_VALIDATION_NAME_INVALID`.
+
+#### 1.6.4 Delete alias
+
+```
+DELETE /v1/tenants/{tenant}/namespaces/{namespace}/functions/{name}/aliases/{alias}
+```
+
+Required action: `cs:function:alias:delete`. Response `204 No Content`. The
+version stays. Whatever runs the function through the alias (an invocation,
+a tick of a schedule, a message of a subscription, a Cadence activity) is
+not found from then on, until the alias is set again. A function that does
+not exist or whose delete has started, or an alias it does not have, is
+`404 CS_NOT_FOUND`. The audit event is `function.alias.delete`.
 
 ### 1.7 Invoke (control-plane API)
 
@@ -645,7 +735,7 @@ caller is answered, so it never shows the status `running`. Queued work (an
 async API call, a tick of a schedule, a message of a subscription) is recorded
 as `running` when it starts and updated when it ends. Records are tenant-scoped; the `{namespace}` and function
 name are not in the path because activation IDs are globally unique within
-a tenant. Required action: `cs:activation:read` for all three endpoints.
+a tenant. Required action: `cs:activation:read` for all four endpoints.
 
 An activation ID is a UUID. Where it comes from depends on how the work
 started:
@@ -660,9 +750,7 @@ started:
 | Message of a subscription | UUID v5 of the binding and the message. |
 | Second and later attempt of retried work | UUID v5 of the first attempt's ID and the attempt number (section 1.8.3). |
 
-There is no endpoint that lists activations. A client keeps the
-`activation_id` it was given (in the invoke answer, or in the activation
-tree) and reads the activation by it.
+Section 1.8.4 lists the finished activations of a tenant, newest first.
 
 #### 1.8.1 Get activation
 
@@ -799,6 +887,48 @@ The attempts of retried work show up here as well: every attempt after the
 first is an activation of its own and a child of the first attempt, whose ID is
 the one an async caller was given.
 
+#### 1.8.4 List activations
+
+```
+GET /v1/tenants/{tenant}/activations?namespace=&function=&status=&since=&until=&limit=&cursor=
+```
+
+A page of the finished activations of the tenant that the query selects,
+newest first, as section 3.2 describes. Every parameter is optional:
+
+| Param       | Notes |
+|-------------|-------|
+| `namespace` | Activations of functions of this namespace. |
+| `function`  | Activations of functions of this name. With `namespace`, the list of that one function is read, which is the fastest. |
+| `status`    | Activations with this status, such as `success`, `error` or `timeout`. |
+| `since`     | Activations that started at or after this time, in UNIX millis. |
+| `until`     | Activations that started before this time, in UNIX millis. |
+
+A `since` or `until` that is not a number from 0 on is
+`400 CS_VALIDATION_FAILED`.
+
+An activation is listed once it finished, until its record expires
+(`cs_control.limits.activation_ttl_seconds`): one whose caller waited from
+the write that records it, queued work from the write of its log. A running
+activation is not listed; read it by its ID. An item is the `Activation` of
+section 1.8.1 without `result` and without the `stack` of its `error`, whose
+`message` is cut to 1024 bytes. A page looks at no more than 1000
+activations to find the ones the query selects.
+
+Response `200` (`api.List[api.Activation]`):
+
+```json
+{
+  "items": [
+    { "activation_id": "3f1c...", "tenant": "t_abc123", "namespace": "payments", "function": "reconcile",
+      "ref": { "function": "reconcile", "alias": "prod" }, "trigger": { "type": "api", "source": { "mode": "sync" } },
+      "status": "success", "start_ms": 1731600000000, "end_ms": 1731600000012, "duration_ms": 12,
+      "result_truncated": false, "resolved_version": 17 }
+  ],
+  "next_cursor": "djE6MDkyMjMzNzA..."
+}
+```
+
 ### 1.9 Schedules
 
 Schedules let an operator drive a function on an interval or a cron
@@ -892,9 +1022,25 @@ be told at that moment, the call still succeeds: the next tick finds no record
 and removes the rule, and so does the reconciliation that the control plane
 runs once a minute.
 
-There is no `GET /schedules` listing endpoint in the current surface. The
-audit history (section 1.14) with `action=schedule.create` shows which ones
-were created recently.
+#### 1.9.3 List schedules
+
+```
+GET /v1/tenants/{tenant}/namespaces/{namespace}/schedules?limit=&cursor=
+```
+
+Required action: `cs:schedule:read`. A page of the schedules of the
+namespace, by name, as section 3.2 describes. Each item is the
+`ScheduleRecord` of section 1.9.1.
+
+#### 1.9.4 Read schedule
+
+```
+GET /v1/tenants/{tenant}/namespaces/{namespace}/schedules/{name}
+```
+
+Required action: `cs:schedule:read`. Response `200`: the `ScheduleRecord`. A
+schedule that does not exist is `404 CS_NOT_FOUND`, and a name that breaks
+the rule of names `400 CS_VALIDATION_NAME_INVALID`.
 
 ### 1.10 Cadence worker bindings
 
@@ -1671,30 +1817,28 @@ The canonical mapping from `CS_*` code to HTTP status lives in
 
 ### 3.2 Pagination model
 
-The audit history of section 1.14 pages in the way every list of the
-control plane is to page:
+Every list of the control plane pages in one way: the functions and the
+namespaces of section 1.2, the versions of section 1.4, the aliases of
+section 1.6, the activations of section 1.8.4, the schedules of section 1.9
+and the audit history of section 1.14.
 
 - `limit` is the most items a page holds, 1 to 500, and 100 when it is
   absent. Any other value is `400 CS_VALIDATION_FAILED`.
 - `cursor` is absent for the first page, and the `next_cursor` of the page
   before for the next ones. It is opaque: a client sends it back as it came.
-  One that the list did not give is `400 CS_VALIDATION_FAILED`.
+  One that the list did not give, such as a cursor of another namespace, is
+  `400 CS_VALIDATION_FAILED`.
 - The answer is `api.List[T]`, `{"items": [...], "next_cursor": "..."}`.
   `items` is never `null`. `next_cursor` is empty after the last page.
 
 Following the cursors walks every item once, in the order of the list. A
-list that filters looks at a bounded number of stored records for each
-page, so a page can hold fewer items than `limit`, or none, and still have a
-`next_cursor`: a client follows the cursors until one is empty.
+list that filters (activations, audit history) looks at a bounded number of
+stored records for each page, so a page can hold fewer items than `limit`,
+or none, and still have a `next_cursor`: a client follows the cursors until
+one is empty. Items created while a client walks a list appear if they sort
+after the cursor.
 
 The activation log (section 1.8.2) keeps its own `cursor`, a line offset.
-
-The list of subscriptions follows the convention of API v1 for lists: `limit`
-(1 to 500, 100 by default) and an opaque `cursor`, and an answer
-`{"items": [...], "next_cursor": "..."}` whose `next_cursor`, empty after the
-last page, asks for the next one. A `limit` or `cursor` the list cannot read
-is `400 CS_VALIDATION_FAILED` naming the parameter. Schedules and worker
-bindings are not listed via HTTP.
 
 ### 3.3 Idempotency headers
 

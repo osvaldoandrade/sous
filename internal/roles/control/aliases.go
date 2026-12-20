@@ -51,15 +51,22 @@ func (s *server) setAlias(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, aliasOf(alias))
 }
 
+// listAliases answers a page of the aliases of a live function.
 func (s *server) listAliases(w http.ResponseWriter, r *http.Request) {
 	_, tenant, namespace, name, ok := s.authorize(w, r, "cs:function:read")
 	if !ok {
 		return
 	}
-	list, err := s.aliasService().List(r.Context(), functions.ID{Tenant: tenant, Namespace: namespace, Name: name})
+	page, err := pageOf(r)
 	if err != nil {
 		httpx.WriteHTTP(w, err, requestID(r))
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, api.AliasList{Aliases: aliasesOf(list)})
+	fn, err := s.functionService().Live(r.Context(), functions.ID{Tenant: tenant, Namespace: namespace, Name: name})
+	if err != nil {
+		httpx.WriteHTTP(w, err, requestID(r))
+		return
+	}
+	items, next, err := s.aliasService().List(r.Context(), fn, page)
+	writeList(w, r, listOf(items, aliasOf, next), err)
 }

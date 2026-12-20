@@ -596,7 +596,7 @@ func TestLifecycleAliasSetAndList(t *testing.T) {
 		t.Fatalf("listAliases status=%d body=%s", status, string(body))
 	}
 	listed := parseJSONBody(t, body)
-	aliases, _ := listed["aliases"].([]any)
+	aliases, _ := listed["items"].([]any)
 	if len(aliases) != 1 || aliases[0].(map[string]any)["alias"] != "prod" {
 		t.Fatalf("listAliases payload mismatch: %+v", listed)
 	}

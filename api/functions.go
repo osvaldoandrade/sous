@@ -11,7 +11,8 @@ type CreateFunctionRequest struct {
 	Handler string `json:"handler"`
 }
 
-// Function is a function of a namespace, the answer of POST .../functions.
+// Function is a function of a namespace, the answer of POST .../functions
+// and an item of the answer of GET .../functions.
 type Function struct {
 	Tenant      string `json:"tenant"`
 	Namespace   string `json:"namespace"`
@@ -54,14 +55,16 @@ type SetAliasRequest struct {
 }
 
 // Alias is a name that points at a version of a function. It is the answer
-// of PUT .../functions/{name}/aliases/{alias}.
+// of PUT and GET .../functions/{name}/aliases/{alias}, and an item of the
+// answer of GET .../functions/{name}/aliases.
 type Alias struct {
 	Alias       string `json:"alias"`
 	Version     int64  `json:"version"`
 	UpdatedAtMS int64  `json:"updated_at_ms"`
 }
 
-// AliasList is the answer of GET .../functions/{name}/aliases.
-type AliasList struct {
-	Aliases []Alias `json:"aliases"`
+// Namespace is a namespace of a tenant that holds functions, an item of the
+// answer of GET /v1/tenants/{tenant}/namespaces.
+type Namespace struct {
+	Name string `json:"name"`
 }

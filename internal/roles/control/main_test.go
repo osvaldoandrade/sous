@@ -439,7 +439,7 @@ func TestAliasInvokeAndActivationHandlers(t *testing.T) {
 		t.Fatalf("listAliases status=%d", w.Code)
 	}
 	listAliasResp := parseJSONBody(t, w.Body.Bytes())
-	if aliases, ok := listAliasResp["aliases"].([]any); !ok || len(aliases) != 1 {
+	if aliases, ok := listAliasResp["items"].([]any); !ok || len(aliases) != 1 {
 		t.Fatalf("listAliases response mismatch: %+v", listAliasResp)
 	}
 

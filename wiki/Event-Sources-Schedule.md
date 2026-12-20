@@ -192,9 +192,11 @@ The control plane exposes a small REST surface for schedule management. The rout
 | Action | Method | Path | Required principal action |
 | --- | --- | --- | --- |
 | Create | POST | `/v1/tenants/{tenant}/namespaces/{namespace}/schedules` | `cs:schedule:create` |
+| List | GET | `/v1/tenants/{tenant}/namespaces/{namespace}/schedules?limit=&cursor=` | `cs:schedule:read` |
+| Read | GET | `/v1/tenants/{tenant}/namespaces/{namespace}/schedules/{name}` | `cs:schedule:read` |
 | Delete | DELETE | `/v1/tenants/{tenant}/namespaces/{namespace}/schedules/{name}` | `cs:schedule:delete` |
 
-Create takes a `CreateScheduleRequest` body. It first registers the rule on codeQ and then stores the record, and it returns the stored `ScheduleRecord` with status 201. Creating a schedule under an existing name replaces its definition, on record and on codeQ.
+Create takes a `CreateScheduleRequest` body. It first registers the rule on codeQ and then stores the record, and it returns the stored `ScheduleRecord` with status 201. List answers a page of the schedules of the namespace by name, `{"items": [...], "next_cursor": "..."}`, as every list of the API does ([REST API](Developers-REST-API#32-pagination-model)). Creating a schedule under an existing name replaces its definition, on record and on codeQ.
 
 Delete removes the record and the running mark and then the rule on codeQ. If codeQ cannot be told at that moment, the delete still succeeds: the next tick finds no record and removes the rule, and so does the reconciliation.
 

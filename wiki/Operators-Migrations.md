@@ -12,6 +12,21 @@ Sous follows semantic versioning at the release level. The version applies to th
 
 Deprecated surfaces remain functional for at least one minor release after the deprecation note lands in the release notes. The release notes name the replacement and the target removal release. The pre-deprecation cycle gives tenants and operators a window long enough to plan a migration without scheduling pressure.
 
+## Every list pages with a cursor
+
+The control plane lists functions, namespaces, versions, aliases, schedules and activations, reads one version, alias or schedule, and deletes an alias. Every list takes `limit` (1 to 500, 100 by default) and `cursor`, and answers `{"items": [...], "next_cursor": "..."}`; see [REST API](Developers-REST-API#32-pagination-model). Two answers change shape, and so does the audit history:
+
+- **`GET .../functions/{name}/aliases`** answered `{"aliases": [...]}`. It answers a page, sorted by name, and a function that does not exist, or whose delete has started, is `404 CS_NOT_FOUND`.
+- **`GET /v1/tenants/{tenant}/audit`** answered `{"events": [...]}`, the latest `limit` matches oldest first, and left out the events between `since` and them. It answers a page, newest first, whose cursor reaches every event the history keeps. `plugins.audit.history_limit` now bounds how many stored events one page looks at, not which events can be read. A stored event that cannot be decoded is left out instead of failing the request.
+- **A bad `limit`, `since` or `cursor` is `400 CS_VALIDATION_FAILED`.** The audit history used to ignore an invalid `since` or `limit`.
+
+The new actions `cs:function:alias:delete` and `cs:schedule:read` guard the delete of an alias and the reads of schedules. Add them to the `defaultScopes` of the `sous` client in Tikti for the people who need them ([Tikti IAM](Enabled-Services-Tikti-IAM#api-keys-for-the-cli)); `role:admin` grants them already.
+
+What is stored stays as it is, but the lists need rows that earlier releases did not write:
+
+1. Functions created by an earlier release are not listed until their create is repeated: `POST .../functions` with the same name, runtime, entry and handler answers 200 and lists the function. A script that creates every function of a project, as a deploy does, lists them all.
+2. Activations recorded by an earlier release are not listed. They expire after `cs_control.limits.activation_ttl_seconds`, and the list is complete from then on.
+
 ## Functions in processes of their own, with memory and processor-time limits
 
 The invoker runs every function in a process of its own unless the configuration says otherwise. The process is `cs-server` started again by the invoker, and it runs one version of one function of one tenant. The memory of a version (`memory_mb`, from the manifest's `limits.memoryMb`) is now a limit, functions have a limit of processor time, a cs-js function may nest at most 10,000 calls, and the values of a version's secrets are replaced by `[redacted]` in activation logs and errors. Stored functions, versions, activations and the rest are kept as they are. [Capacity and Limits](Operators-Capacity-and-Limits#limits-of-a-running-function) describes the limits; [Security](Operators-Security#a-process-for-each-function) describes what the process isolates and what it does not.

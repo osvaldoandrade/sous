@@ -21,7 +21,8 @@ type CreateScheduleRequest struct {
 }
 
 // Schedule runs a function at an interval or on a cron rule. It is the answer
-// of POST .../schedules.
+// of POST .../schedules and GET .../schedules/{name}, and an item of GET
+// .../schedules.
 type Schedule struct {
 	Tenant        string      `json:"tenant"`
 	Namespace     string      `json:"namespace"`

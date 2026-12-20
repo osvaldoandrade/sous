@@ -1,0 +1,4 @@
+200
+Content-Type: application/json
+
+{"items":[{"tenant":"t_abc123","namespace":"ns1","name":"nightly","every_seconds":0,"overlap_policy":"skip","ref":{"function":"fn1","alias":"prod"},"payload":{"n":1},"enabled":true,"created_at_ms":1700000000400,"kind":"cron","cron":"0 3 * * *","tz":"UTC"}],"next_cursor":""}

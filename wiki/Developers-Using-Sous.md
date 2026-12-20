@@ -172,7 +172,7 @@ Both promotions are single PUTs on the alias resource. Rollback is the inverse P
 
 The activation record is the unit of audit and the unit of debugging. Every invocation produces one, and every trigger family populates the same fields.
 
-A user who needs to investigate a failed invocation reads the activation by ID. There is no listing of the recent activations of a function: the ID comes from the caller (`cs fn invoke` prints it), from the activation tree of a parent activation, or not at all, and the recent traffic of a function shows in the metrics (`cs_invocations_total` by function, trigger and status). Reading an activation is documented in [Functions: the activation](Programming-Model-Functions#the-activation-the-durable-record).
+A user who needs to investigate a failed invocation reads the activation by ID. The ID comes from the caller (`cs fn invoke` prints it), from the activation tree of a parent activation, or from the list of the finished activations of the function, newest first (`GET /v1/tenants/{tenant}/activations?namespace=<ns>&function=<name>&status=error`), and the recent traffic of a function shows in the metrics (`cs_invocations_total` by function, trigger and status). Reading an activation is documented in [Functions: the activation](Programming-Model-Functions#the-activation-the-durable-record).
 
 ## Where to go next
 

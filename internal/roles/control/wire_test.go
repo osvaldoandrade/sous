@@ -149,8 +149,9 @@ func TestTheAnswersThatWereMapsKeepTheirBytes(t *testing.T) {
 		{"publish", versionPublishedOf(published), map[string]any{"version": published.Version, "sha256": published.SHA256, "published_at_ms": published.PublishedAtMS}},
 		{"function detail", functionDetailOf(view), map[string]any{"function": view.Function, "aliases": view.Aliases, "latest_version": view.LatestVersion}},
 		{"bare function detail", functionDetailOf(functions.View{}), map[string]any{"function": domain.Function{}, "aliases": []domain.Alias(nil), "latest_version": (*domain.Version)(nil)}},
-		{"aliases", api.AliasList{Aliases: aliasesOf(view.Aliases)}, map[string]any{"aliases": view.Aliases}},
-		{"no aliases", api.AliasList{Aliases: aliasesOf(nil)}, map[string]any{"aliases": []domain.Alias(nil)}},
+		// The list of aliases is a page of a list since v1 lists page.
+		{"aliases", listOf(view.Aliases, aliasOf, "next"), map[string]any{"items": view.Aliases, "next_cursor": "next"}},
+		{"no aliases", listOf([]domain.Alias(nil), aliasOf, ""), map[string]any{"items": []domain.Alias{}, "next_cursor": ""}},
 		{"logs", activationLogsOf(logs), map[string]any{"chunks": logs.Lines, "cursor": encodeCursor(logs.Next), "next_cursor": encodeCursor(logs.Next), "truncated": logs.Truncated}},
 		{"ndjson trailer", api.LogTrailer{EOF: true, NextCursor: "7", Truncated: true}, map[string]any{"next_cursor": "7", "truncated": true, "eof": true}},
 		{"sse trailer", api.LogTrailer{NextCursor: "7"}, map[string]any{"next_cursor": "7", "truncated": false}},

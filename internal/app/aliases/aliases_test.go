@@ -3,10 +3,12 @@ package aliases
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/osvaldoandrade/sous/internal/app/functions"
+	"github.com/osvaldoandrade/sous/internal/app/paging"
 	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 )
@@ -15,6 +17,7 @@ import (
 type fakeStore struct {
 	set     []domain.Alias
 	aliases []domain.Alias
+	deleted []string
 }
 
 func (f *fakeStore) GetVersion(_ context.Context, _, _, _ string, version int64) (domain.Version, error) {
@@ -31,6 +34,23 @@ func (f *fakeStore) SetAlias(_ context.Context, _, _, _, alias string, version i
 
 func (f *fakeStore) ListAliases(context.Context, string, string, string) ([]domain.Alias, error) {
 	return f.aliases, nil
+}
+
+func (f *fakeStore) GetAlias(_ context.Context, _, _, _, alias string) (domain.Alias, error) {
+	for _, a := range f.aliases {
+		if a.Alias == alias {
+			return a, nil
+		}
+	}
+	return domain.Alias{}, domain.NotFound("alias")
+}
+
+func (f *fakeStore) DeleteAlias(ctx context.Context, tenant, namespace, function, alias string) error {
+	if _, err := f.GetAlias(ctx, tenant, namespace, function, alias); err != nil {
+		return err
+	}
+	f.deleted = append(f.deleted, alias)
+	return nil
 }
 
 // liveFunctions is the storage behind functions.Service.Live: every function
@@ -102,10 +122,62 @@ func TestSetRefusesAVersionThatIsNotPublished(t *testing.T) {
 	}
 }
 
+func live(t *testing.T) functions.Live {
+	t.Helper()
+	fn, err := functions.New(liveFunctions{}, nil, functions.Options{}).Live(context.Background(), fn1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return fn
+}
+
 func TestList(t *testing.T) {
 	store := &fakeStore{aliases: []domain.Alias{{Alias: "prod", Version: 1}}}
-	list, err := New(store, nil).List(context.Background(), fn1)
-	if err != nil || len(list) != 1 || list[0].Alias != "prod" {
-		t.Fatalf("List = %+v, %v", list, err)
+	list, next, err := New(store, nil).List(context.Background(), live(t), paging.Request{Limit: 10})
+	if err != nil || len(list) != 1 || list[0].Alias != "prod" || next != "" {
+		t.Fatalf("List = %+v, %q, %v", list, next, err)
+	}
+}
+
+// The aliases come by name, page by page, each once.
+func TestListWalksTheAliasesByName(t *testing.T) {
+	store := &fakeStore{aliases: []domain.Alias{{Alias: "prod"}, {Alias: "canary"}, {Alias: "beta"}, {Alias: "stage"}, {Alias: "alpha"}}}
+	svc := New(store, nil)
+	var seen []string
+	page := paging.Request{Limit: 2}
+	for pages := 1; ; pages++ {
+		list, next, err := svc.List(context.Background(), live(t), page)
+		if err != nil || len(list) > 2 || pages > 3 {
+			t.Fatalf("page %d = %+v, %v", pages, list, err)
+		}
+		for _, a := range list {
+			seen = append(seen, a.Alias)
+		}
+		if next == "" {
+			break
+		}
+		if page, err = paging.Parse("2", next); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !slices.Equal(seen, []string{"alpha", "beta", "canary", "prod", "stage"}) {
+		t.Fatalf("aliases = %v", seen)
+	}
+}
+
+func TestGetAndDelete(t *testing.T) {
+	store := &fakeStore{aliases: []domain.Alias{{Alias: "prod", Version: 2}}}
+	svc := New(store, nil)
+	if got, err := svc.Get(context.Background(), target(t, "prod")); err != nil || got.Version != 2 {
+		t.Fatalf("Get(prod) = %+v, %v", got, err)
+	}
+	if _, err := svc.Get(context.Background(), target(t, "canary")); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("Get(canary) = %v, want not found", err)
+	}
+	if err := svc.Delete(context.Background(), target(t, "prod")); err != nil || !slices.Equal(store.deleted, []string{"prod"}) {
+		t.Fatalf("Delete(prod) = %v, deleted %v", err, store.deleted)
+	}
+	if err := svc.Delete(context.Background(), target(t, "canary")); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("Delete(canary) = %v, want not found", err)
 	}
 }

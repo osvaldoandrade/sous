@@ -115,7 +115,7 @@ func goldenCases(t *testing.T) []goldenCase {
 }
 
 func TestTheAnswersKeepTheirWireFormat(t *testing.T) {
-	for _, c := range goldenCases(t) {
+	for _, c := range append(goldenCases(t), goldenListCases()...) {
 		t.Run(c.name, func(t *testing.T) {
 			got := serveGolden(t, c)
 			path := filepath.Join("testdata", "golden", c.name+".http")

@@ -1,7 +1,10 @@
 package api
 
 // Activation is a run of a function, the answer of GET
-// /v1/tenants/{tenant}/activations/{activation_id}.
+// /v1/tenants/{tenant}/activations/{activation_id}. As an item of GET
+// /v1/tenants/{tenant}/activations it is a finished run without its result
+// and the stack of its error, and with the message of the error cut to 1024
+// bytes.
 type Activation struct {
 	ActivationID string      `json:"activation_id"`
 	Tenant       string      `json:"tenant"`
