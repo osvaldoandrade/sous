@@ -3,6 +3,7 @@ package wasm
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -52,7 +53,7 @@ func TestTheResultOfAModuleIsCutToItsCap(t *testing.T) {
 	if out.Result.Body == "" || !strings.HasPrefix(body, out.Result.Body) {
 		t.Fatalf("the body must be cut at its end, got %d bytes", len(out.Result.Body))
 	}
-	if out.Result.StatusCode != 201 || out.Result.Headers["x-kept"] != "yes" {
+	if out.Result.StatusCode != http.StatusCreated || out.Result.Headers["x-kept"] != "yes" {
 		t.Fatalf("the status and headers must be kept: %+v", out.Result)
 	}
 }

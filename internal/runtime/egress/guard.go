@@ -1,6 +1,7 @@
 package egress
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net"
@@ -69,12 +70,12 @@ func IsBlockedIP(ip net.IP) bool {
 // HostBlocked resolves hostname and reports whether any of its addresses
 // is blocked. It is a pre-flight check that gives the function a clear
 // error; the authoritative check is DialControl, which runs on the
-// address the connection is actually made to.
-func HostBlocked(hostname string) (bool, error) {
+// address the connection is actually made to. The lookup ends with ctx.
+func HostBlocked(ctx context.Context, hostname string) (bool, error) {
 	if ip := net.ParseIP(hostname); ip != nil {
 		return IsBlockedIP(ip), nil
 	}
-	ips, err := net.LookupIP(hostname)
+	ips, err := net.DefaultResolver.LookupIP(ctx, "ip", hostname)
 	if err != nil {
 		return false, err
 	}
@@ -93,7 +94,7 @@ func HostBlocked(hostname string) (bool, error) {
 func DialControl(_ string, address string, _ syscall.RawConn) error {
 	host, _, err := net.SplitHostPort(address)
 	if err != nil {
-		return fmt.Errorf("%w: %v", ErrBlockedAddress, err)
+		return fmt.Errorf("%w: %w", ErrBlockedAddress, err)
 	}
 	ip := net.ParseIP(host)
 	if ip == nil || IsBlockedIP(ip) {

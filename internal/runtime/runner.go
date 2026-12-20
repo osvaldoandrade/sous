@@ -181,7 +181,7 @@ func (r *Runner) runJS(ctx context.Context, call *jsCall) (res *domain.FunctionR
 				res, err = nil, interrupted
 				return
 			}
-			res, err = nil, RuntimePanic(ctx, rec)
+			res, err = nil, Recovered(ctx, rec)
 		}
 	}()
 	rt := goja.New()

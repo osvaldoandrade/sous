@@ -14,7 +14,7 @@ type panickingKV struct{ *rt.MemoryKV }
 
 func (panickingKV) Get(context.Context, string, string) (string, error) {
 	var m map[string]string
-	m["boom"] = "x" // assignment to a nil map
+	m["boom"] = "x" //nolint:staticcheck // SA5000: the provider panics on purpose, as a broken one would
 	return "", nil
 }
 

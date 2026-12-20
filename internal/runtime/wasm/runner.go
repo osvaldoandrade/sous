@@ -145,7 +145,7 @@ func classify(ctx, runCtx context.Context, err error, memory *memoryLimiter, mem
 	// carries the Go stack, which is not for the caller.
 	var goPanic goruntime.Error
 	if errors.As(err, &goPanic) {
-		err = rt.RuntimePanic(ctx, goPanic)
+		err = rt.Recovered(ctx, goPanic)
 	}
 	// wazero ends a module at the deadline with an exit error that is the
 	// context's: see Classify.

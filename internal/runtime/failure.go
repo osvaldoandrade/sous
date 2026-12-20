@@ -66,15 +66,15 @@ var (
 	// ErrCanceled is what stops a function whose caller went away.
 	ErrCanceled = &Error{Code: cserrors.CSRuntimeException, Type: ErrorTypeCanceled, Err: errors.New("the invocation was canceled: its caller stopped waiting")}
 	// ErrRuntimePanic is how an invocation fails when its runtime panicked.
-	// The caller is told only that it happened: see RuntimePanic.
+	// The caller is told only that it happened: see Recovered.
 	ErrRuntimePanic = &Error{Code: cserrors.CSRuntimeException, Type: ErrorTypeRuntimePanic, Err: errors.New("the runtime failed while executing the function")}
 )
 
-// RuntimePanic logs what a runtime recovered from while it ran a function,
+// Recovered logs what a runtime recovered from while it ran a function,
 // for the operator, and returns ErrRuntimePanic. What panicked may be a
 // host function or the engine: it ends the invocation, not the process that
 // runs it.
-func RuntimePanic(ctx context.Context, recovered any) error {
+func Recovered(ctx context.Context, recovered any) error {
 	slog.ErrorContext(ctx, "the runtime of a function panicked", "activation_id", observability.ParentFrom(ctx), "panic", fmt.Sprint(recovered))
 	return ErrRuntimePanic
 }
@@ -99,14 +99,24 @@ func Classify(runCtx context.Context, err error) *Error {
 	}
 	var coded *cserrors.CSError
 	if errors.As(err, &coded) {
-		switch coded.Code {
-		case cserrors.CSEgressDenied:
-			return &Error{Code: coded.Code, Type: ErrorTypeEgressDenied, Err: err}
-		case cserrors.CSImportNotFound:
-			return &Error{Code: coded.Code, Type: ErrorTypeImport, Err: err}
+		if errType := codedType(coded.Code); errType != "" {
+			return &Error{Code: coded.Code, Type: errType, Err: err}
 		}
 	}
 	return &Error{Code: cserrors.CSRuntimeException, Type: ErrorTypeException, Err: err}
+}
+
+// codedType is the error type that a code the platform put on a failure
+// reports it with, or "" for a code that leaves the failure an Exception.
+func codedType(code cserrors.Code) string {
+	switch code {
+	case cserrors.CSEgressDenied:
+		return ErrorTypeEgressDenied
+	case cserrors.CSImportNotFound:
+		return ErrorTypeImport
+	default:
+		return ""
+	}
 }
 
 // contextFailure is the failure that the end of an invocation's context

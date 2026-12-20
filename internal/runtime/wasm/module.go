@@ -40,7 +40,7 @@ func (r *Runner) runWasm(
 ) (res *domain.FunctionResponse, err error) {
 	defer func() {
 		if rec := recover(); rec != nil {
-			res, err = nil, rt.RuntimePanic(ctx, rec)
+			res, err = nil, rt.Recovered(ctx, rec)
 		}
 	}()
 

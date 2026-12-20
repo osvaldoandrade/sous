@@ -23,8 +23,10 @@ type CodeQProvider interface {
 	Publish(ctx context.Context, tenant, topic string, payload any) error
 }
 
+// NopCodeQ is a CodeQProvider that drops what it is given.
 type NopCodeQ struct{}
 
+// Publish drops the message and reports success.
 func (NopCodeQ) Publish(context.Context, string, string, any) error { return nil }
 
 // MemoryKV keeps the data of functions for `cs fn test` and unit tests.
@@ -40,10 +42,13 @@ type memoryItem struct {
 	expiresAt time.Time
 }
 
+// NewMemoryKV returns an empty MemoryKV.
 func NewMemoryKV() *MemoryKV {
 	return &MemoryKV{data: make(map[memoryKey]memoryItem)}
 }
 
+// Get returns the value of key for tenant, or "" when it has none or it
+// expired.
 func (m *MemoryKV) Get(_ context.Context, tenant, key string) (string, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -54,6 +59,8 @@ func (m *MemoryKV) Get(_ context.Context, tenant, key string) (string, error) {
 	return item.value, nil
 }
 
+// Set stores value under key for tenant, for ttlSeconds when that is
+// positive and for good otherwise.
 func (m *MemoryKV) Set(_ context.Context, tenant, key, value string, ttlSeconds int) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -65,6 +72,7 @@ func (m *MemoryKV) Set(_ context.Context, tenant, key, value string, ttlSeconds 
 	return nil
 }
 
+// Del removes key for tenant.
 func (m *MemoryKV) Del(_ context.Context, tenant, key string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -72,6 +80,8 @@ func (m *MemoryKV) Del(_ context.Context, tenant, key string) error {
 	return nil
 }
 
+// JSONString is v encoded as JSON, or "null" when v is nil or cannot be
+// encoded.
 func JSONString(v any) string {
 	if v == nil {
 		return "null"

@@ -62,7 +62,7 @@ func HostCheck(ctx context.Context, allowHosts []string, denyPrivate bool) func(
 			return cserrors.New(cserrors.CSRuntimeCapDenied, "http host not allowed")
 		}
 		if denyPrivate {
-			denied, err := egress.HostBlocked(hostname)
+			denied, err := egress.HostBlocked(ctx, hostname)
 			if err != nil {
 				return err
 			}

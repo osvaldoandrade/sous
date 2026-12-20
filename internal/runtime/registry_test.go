@@ -212,7 +212,7 @@ func TestRunnerRejectsUnregisteredExecutor(t *testing.T) {
 	mraw, _ := json.Marshal(manifest)
 	tarBytes, _, _, err := bundle.BuildCanonical(map[string][]byte{
 		"manifest.json": mraw,
-		"module.wasm":   []byte{0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00},
+		"module.wasm":   {0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00},
 	})
 	if err != nil {
 		t.Fatalf("BuildCanonical: %v", err)

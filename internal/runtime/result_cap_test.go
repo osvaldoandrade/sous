@@ -3,6 +3,7 @@ package runtime
 import (
 	"encoding/base64"
 	"encoding/json"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -50,7 +51,7 @@ func TestTheResultOfAFunctionIsCutToItsCap(t *testing.T) {
 				t.Fatal("the result was cut and the outcome does not say so")
 			}
 			assertCutBody(t, out.Result.Body, tc.base64)
-			if out.Result.StatusCode != 201 || out.Result.Headers["x-kept"] != "yes" {
+			if out.Result.StatusCode != http.StatusCreated || out.Result.Headers["x-kept"] != "yes" {
 				t.Fatalf("the status and headers must be kept: %+v", out.Result)
 			}
 		})

@@ -112,38 +112,40 @@ func ReadString(mem api.Memory, ptr, length uint32) (string, error) {
 // the same Memory the function uses. The host context is passed
 // through to alloc.Call so a deadline on ctx is honoured.
 func WriteToGuest(ctx context.Context, alloc api.Function, mem api.Memory, data []byte) (uint64, error) {
-	if len(data) == 0 {
+	size := len(data)
+	if size == 0 {
 		return 0, nil
 	}
-	if len(data) > math.MaxUint32 {
-		return 0, fmt.Errorf("wasm: payload too large: %d bytes", len(data))
+	if size > math.MaxUint32 {
+		return 0, fmt.Errorf("wasm: payload too large: %d bytes", size)
 	}
+	length := uint32(size)
 	if alloc == nil {
 		return 0, fmt.Errorf("wasm: guest does not export cs_alloc")
 	}
 	if mem == nil {
 		return 0, fmt.Errorf("wasm: memory is nil")
 	}
-	res, err := alloc.Call(ctx, uint64(len(data)))
+	res, err := alloc.Call(ctx, api.EncodeU32(length))
 	if err != nil {
 		return 0, fmt.Errorf("wasm: cs_alloc failed: %w", err)
 	}
 	if len(res) == 0 {
 		return 0, fmt.Errorf("wasm: cs_alloc returned no value")
 	}
-	ptr := uint32(res[0])
+	ptr := api.DecodeU32(res[0])
 	if ptr == 0 {
 		return 0, fmt.Errorf("wasm: cs_alloc returned null pointer")
 	}
 	if ok := mem.Write(ptr, data); !ok {
-		return 0, fmt.Errorf("wasm: write out of bounds ptr=%d len=%d mem=%d", ptr, len(data), mem.Size())
+		return 0, fmt.Errorf("wasm: write out of bounds ptr=%d len=%d mem=%d", ptr, size, mem.Size())
 	}
-	return PackPtrLen(ptr, uint32(len(data))), nil
+	return PackPtrLen(ptr, length), nil
 }
 
 // EncodeStatusU32 packs an int32 status into a uint32 with two's
 // complement representation. wazero's host-function plumbing surfaces
 // i32 returns as u32; the guest reinterprets the value as i32.
 func EncodeStatusU32(s int32) uint32 {
-	return uint32(s)
+	return api.DecodeU32(api.EncodeI32(s))
 }

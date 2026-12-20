@@ -3,6 +3,7 @@ package python
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -48,7 +49,7 @@ print(json.dumps({"statusCode": 201, "headers": {"x-kept": "yes"}, "body": "` + 
 			if out.Result.Body == "" || strings.Trim(out.Result.Body, tc.char) != "" {
 				t.Fatalf("the body must be cut at its end, got %q", out.Result.Body)
 			}
-			if out.Result.StatusCode != 201 || out.Result.Headers["x-kept"] != "yes" {
+			if out.Result.StatusCode != http.StatusCreated || out.Result.Headers["x-kept"] != "yes" {
 				t.Fatalf("the status and headers must be kept: %+v", out.Result)
 			}
 		})

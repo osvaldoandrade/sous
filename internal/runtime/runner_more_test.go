@@ -237,7 +237,7 @@ export default async function handle(event, ctx) {
 `
 	b := buildBundle(t, manifest, js)
 	out := r.Execute(t.Context(), b, invocationReq("cadence", map[string]any{"url": httpSrv.URL}, time.Now().Add(time.Second)))
-	if out.Status != "success" || out.Result == nil || out.Result.StatusCode != 201 {
+	if out.Status != "success" || out.Result == nil || out.Result.StatusCode != http.StatusCreated {
 		t.Fatalf("unexpected execution output: %+v", out)
 	}
 	if len(out.Logs) == 0 {
@@ -339,11 +339,11 @@ func TestTransformESModuleAndPrivateHostHelpers(t *testing.T) {
 		t.Fatalf("anon export transform failed: %s", anon)
 	}
 
-	denied, err := egress.HostBlocked("127.0.0.1")
+	denied, err := egress.HostBlocked(context.Background(), "127.0.0.1")
 	if err != nil || !denied {
 		t.Fatalf("127.0.0.1 should be denied, got denied=%v err=%v", denied, err)
 	}
-	denied, err = egress.HostBlocked("example.invalid")
+	denied, err = egress.HostBlocked(context.Background(), "example.invalid")
 	if err == nil {
 		t.Fatalf("expected lookup error for invalid host, got denied=%v", denied)
 	}

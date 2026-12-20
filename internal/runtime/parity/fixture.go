@@ -118,7 +118,7 @@ type Expected struct {
 // with a path-prefixed message on malformed JSON so failures can be
 // traced back to the offending fixture without `dlv`-style spelunking.
 func LoadFixture(path string) (*Fixture, error) {
-	data, err := os.ReadFile(path)
+	data, err := os.ReadFile(filepath.Clean(path))
 	if err != nil {
 		return nil, fmt.Errorf("parity: read fixture %q: %w", path, err)
 	}

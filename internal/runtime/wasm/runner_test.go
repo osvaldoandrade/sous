@@ -161,7 +161,7 @@ func TestRunnerEchoSuccess(t *testing.T) {
 	if out.Status != "success" {
 		t.Fatalf("status = %s, err=%+v", out.Status, out.Error)
 	}
-	if out.Result == nil || out.Result.StatusCode != 200 || out.Result.Body != "echo-ok" {
+	if out.Result == nil || out.Result.StatusCode != http.StatusOK || out.Result.Body != "echo-ok" {
 		t.Fatalf("unexpected result: %+v", out.Result)
 	}
 }

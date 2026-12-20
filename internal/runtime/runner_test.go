@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -53,7 +54,7 @@ func TestRunnerExecutesModule(t *testing.T) {
 	if out.Status != "success" {
 		t.Fatalf("unexpected status: %s error=%+v", out.Status, out.Error)
 	}
-	if out.Result == nil || out.Result.StatusCode != 200 || out.Result.Body != "ok" {
+	if out.Result == nil || out.Result.StatusCode != http.StatusOK || out.Result.Body != "ok" {
 		t.Fatalf("unexpected result: %+v", out.Result)
 	}
 }

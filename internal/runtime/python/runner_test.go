@@ -3,6 +3,7 @@ package python
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"os/exec"
 	"strings"
 	"testing"
@@ -286,7 +287,7 @@ print(json.dumps({"hello": "there"}))
 	if out.Status != "success" {
 		t.Fatalf("status = %q, want success; err=%+v", out.Status, out.Error)
 	}
-	if out.Result.StatusCode != 200 {
+	if out.Result.StatusCode != http.StatusOK {
 		t.Fatalf("statusCode = %d, want 200", out.Result.StatusCode)
 	}
 	if !strings.Contains(out.Result.Body, `"hello"`) {
