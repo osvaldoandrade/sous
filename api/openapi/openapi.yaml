@@ -33,7 +33,9 @@ info:
 
     Request bodies are JSON, and the control plane refuses a body with a field
     it does not know (400 CS_VALIDATION_FAILED) and a body larger than 32 MiB
-    (413 CS_BODY_TOO_LARGE).
+    (413 CS_BODY_TOO_LARGE). Every POST and PUT of the control plane but the
+    rotation of a signing key, and every request of the gateway, take an
+    Idempotency-Key (see the parameter IdempotencyKey).
   license:
     name: MIT
     identifier: MIT
@@ -242,6 +244,8 @@ paths:
         A field at fault is named in the details of the error.
       security:
         - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
         required: true
         content:
@@ -400,6 +404,8 @@ paths:
         of the control plane plus the time its largest size takes at 128 KiB/s.
       security:
         - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
         required: true
         content:
@@ -434,6 +440,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
         '500':
@@ -472,6 +480,7 @@ paths:
       security:
         - bearerAuth: []
       parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
         - $ref: '#/components/parameters/Signature'
       requestBody:
         required: true
@@ -630,6 +639,8 @@ paths:
         alias that does not match its pattern is 400 CS_VALIDATION_NAME_INVALID.
       security:
         - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
         required: true
         content:
@@ -651,6 +662,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
         '500':
@@ -783,6 +796,8 @@ paths:
         is 404 CS_NOT_FOUND, and nothing runs or is queued.
       security:
         - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
         required: true
         content:
@@ -811,6 +826,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
         '429':
@@ -1080,6 +1097,8 @@ paths:
         the same name is replaced.
       security:
         - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
         required: true
         content:
@@ -1097,6 +1116,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
         '500':
@@ -1209,6 +1230,8 @@ paths:
         name is replaced.
       security:
         - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
         required: true
         content:
@@ -1226,6 +1249,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
         '500':
@@ -1286,6 +1311,8 @@ paths:
         freed. To change a subscription and keep its state, use PUT.
       security:
         - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
         required: true
         content:
@@ -1570,6 +1597,8 @@ paths:
         CS_VALIDATION_FAILED.
       security:
         - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
         required: true
         content:
@@ -1589,6 +1618,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
         '500':
@@ -1670,6 +1701,8 @@ paths:
         The replaced key is kept and still verifies the versions it signed.
         The private key is in this answer only: the control plane keeps the
         public key. An invalid tenant name is 400 CS_VALIDATION_NAME_INVALID.
+        The rotation ignores an Idempotency-Key: its answer, which holds the
+        private key, is never stored.
       security:
         - bearerAuth: []
       responses:
@@ -2182,8 +2215,15 @@ components:
       in: header
       required: false
       description: >-
-        Makes the function run once for this request. A key that does not
-        match the pattern is 400 CS_VALIDATION_FAILED.
+        Makes the request take effect once. The same request again with the
+        key, by the same caller, gets the stored answer, marked with
+        X-CS-Idempotency-Replay; another request with the key is 409
+        CS_IDEMPOTENCY_CONFLICT, and so is the same request while the first
+        one is in progress, with Retry-After. On the gateway the function runs
+        once and its answer is stored whatever its status. On the control
+        plane only a successful answer is stored, for 24 hours, and an error
+        lets the key be used again. A key that does not match the pattern is
+        400 CS_VALIDATION_FAILED.
       schema: {type: string, pattern: '^[A-Za-z0-9_-]{8,128}$'}
     ParentActivation:
       name: X-CS-Parent-Activation

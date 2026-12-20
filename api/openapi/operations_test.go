@@ -42,6 +42,7 @@ func notAPI(status string) map[string]reflect.Type { return map[string]reflect.T
 
 // noBody is an answer without a body, such as 204.
 func noBody(status string) map[string]reflect.Type { return notAPI(status) }
+
 // noContent is the answer 204 of a delete, which has no body.
 func noContent() map[string]reflect.Type { return notAPI("204") }
 
@@ -55,8 +56,9 @@ var (
 	// The errors of a route behind the token that reads or deletes a
 	// record whose names it does not check.
 	lookupErrors = []int{401, 403, 404, 500, 503}
-	// The errors of a route behind the token that creates from a JSON body.
-	createErrors = []int{400, 401, 403, 413, 500, 503}
+	// The errors of a route behind the token that creates from a JSON body
+	// and takes an Idempotency-Key.
+	createErrors = []int{400, 401, 403, 409, 413, 500, 503}
 	// The errors of running a function through the gateway.
 	webErrors = []int{400, 401, 403, 404, 409, 413, 429, 500, 503, 504}
 )
@@ -78,19 +80,19 @@ var operations = map[string]operation{
 	"listFunctions":  {answers: answer[api.List[api.Function]]("200"), errors: writeErrors},
 	"getFunction":    {answers: answer[api.FunctionDetail]("200"), errors: lookupErrors},
 	"deleteFunction": {answers: noContent(), errors: lookupErrors},
-	"uploadDraft":    {request: typeOf[api.UploadDraftRequest](), answers: answer[api.DraftUploaded]("200"), errors: []int{400, 401, 403, 404, 413, 500, 503}},
+	"uploadDraft":    {request: typeOf[api.UploadDraftRequest](), answers: answer[api.DraftUploaded]("200"), errors: []int{400, 401, 403, 404, 409, 413, 500, 503}},
 	"publishVersion": {request: typeOf[api.PublishVersionRequest](), answers: answer[api.VersionPublished]("201"), errors: []int{400, 401, 403, 404, 409, 413, 422, 500, 503}},
 	"listVersions":   {answers: answer[api.List[api.Version]]("200"), errors: readErrors},
 	"getVersion":     {answers: answer[api.Version]("200"), errors: readErrors},
 	"getVersionSBOM": {answers: notAPI("200"), errors: readErrors},
-	"setAlias":       {request: typeOf[api.SetAliasRequest](), answers: answer[api.Alias]("200"), errors: []int{400, 401, 403, 404, 413, 500, 503}},
+	"setAlias":       {request: typeOf[api.SetAliasRequest](), answers: answer[api.Alias]("200"), errors: []int{400, 401, 403, 404, 409, 413, 500, 503}},
 	"getAlias":       {answers: answer[api.Alias]("200"), errors: readErrors},
 	"deleteAlias":    {answers: notAPI("204"), errors: readErrors},
 	"listAliases":    {answers: answer[api.List[api.Alias]]("200"), errors: readErrors},
 	"invokeFunction": {
 		request: typeOf[api.InvokeAPIRequest](),
 		answers: map[string]reflect.Type{"200": typeOf[api.InvokeResult](), "202": typeOf[api.InvokeQueued]()},
-		errors:  []int{400, 401, 403, 404, 413, 429, 500, 503, 504},
+		errors:  []int{400, 401, 403, 404, 409, 413, 429, 500, 503, 504},
 	},
 
 	"listActivations":   {answers: answer[api.List[api.Activation]]("200"), errors: writeErrors},

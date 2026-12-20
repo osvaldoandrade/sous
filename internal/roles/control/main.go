@@ -88,6 +88,7 @@ func (s *server) router(authnProvider authz.Provider) http.Handler {
 
 	r.Group(func(pr chi.Router) {
 		pr.Use(authz.AuthnMiddleware(authnProvider))
+		pr.Use(s.idempotent())
 		s.whoamiRoutes(pr)
 		pr.Get("/v1/tenants/{tenant}/namespaces", s.listNamespaces)
 		pr.Post("/v1/tenants/{tenant}/namespaces/{namespace}/functions", s.createFunction)

@@ -4,7 +4,7 @@
     "title": "Sous HTTP API",
     "version": "v1",
     "summary": "The control plane and the HTTP gateway of Sous.",
-    "description": "The HTTP API of Sous. The control plane manages functions, their drafts,\nversions and aliases, schedules, Cadence worker bindings, codeQ\nsubscriptions, the egress policy and signing keys of a tenant, and reads\nactivations and the audit history. The HTTP gateway runs functions for web\nclients.\n\nThis file documents the API, version v1. Its source is\napi/openapi/openapi.yaml, and package api holds the same contract in Go:\neach schema here is a type there. Tests in api/openapi and in the control\nand gateway roles fail when the document disagrees with the routers, with\nthe statuses and query parameters of the handlers, or with the Go types.\nWithin v1 the API changes additively only. Both roles serve the document\nat GET /v1/openapi.json and GET /v1/openapi.yaml.\n\nEvery error has the body ErrorEnvelope, and its HTTP status follows from\nits code (see ErrorCode). An invalid request is 400, and its details name\nthe fields at fault when there are some. A record that does not exist is\nreported as 404 CS_NOT_FOUND, and so is a path that no route has; a method\nthat the routes of a path do not serve is 405 CS_METHOD_NOT_ALLOWED, with\nAllow. A record that cannot be created because another holds its place is\n409 CS_ALREADY_EXISTS. A failure of the server itself is 500 CS_INTERNAL,\nwhose message does not carry the cause: the log of the server has it under\nthe request_id. CefasDB or codeQ out of reach is 503, and a function that\ndoes not end by its deadline, for a caller that waits, is 504\nCS_RUNTIME_TIMEOUT. Every response carries X-Request-Id: the value of the\nrequest's X-Request-Id header, or a new one.\n\nRequest bodies are JSON, and the control plane refuses a body with a field\nit does not know (400 CS_VALIDATION_FAILED) and a body larger than 32 MiB\n(413 CS_BODY_TOO_LARGE).\n",
+    "description": "The HTTP API of Sous. The control plane manages functions, their drafts,\nversions and aliases, schedules, Cadence worker bindings, codeQ\nsubscriptions, the egress policy and signing keys of a tenant, and reads\nactivations and the audit history. The HTTP gateway runs functions for web\nclients.\n\nThis file documents the API, version v1. Its source is\napi/openapi/openapi.yaml, and package api holds the same contract in Go:\neach schema here is a type there. Tests in api/openapi and in the control\nand gateway roles fail when the document disagrees with the routers, with\nthe statuses and query parameters of the handlers, or with the Go types.\nWithin v1 the API changes additively only. Both roles serve the document\nat GET /v1/openapi.json and GET /v1/openapi.yaml.\n\nEvery error has the body ErrorEnvelope, and its HTTP status follows from\nits code (see ErrorCode). An invalid request is 400, and its details name\nthe fields at fault when there are some. A record that does not exist is\nreported as 404 CS_NOT_FOUND, and so is a path that no route has; a method\nthat the routes of a path do not serve is 405 CS_METHOD_NOT_ALLOWED, with\nAllow. A record that cannot be created because another holds its place is\n409 CS_ALREADY_EXISTS. A failure of the server itself is 500 CS_INTERNAL,\nwhose message does not carry the cause: the log of the server has it under\nthe request_id. CefasDB or codeQ out of reach is 503, and a function that\ndoes not end by its deadline, for a caller that waits, is 504\nCS_RUNTIME_TIMEOUT. Every response carries X-Request-Id: the value of the\nrequest's X-Request-Id header, or a new one.\n\nRequest bodies are JSON, and the control plane refuses a body with a field\nit does not know (400 CS_VALIDATION_FAILED) and a body larger than 32 MiB\n(413 CS_BODY_TOO_LARGE). Every POST and PUT of the control plane but the\nrotation of a signing key, and every request of the gateway, take an\nIdempotency-Key (see the parameter IdempotencyKey).\n",
     "license": {
       "name": "MIT",
       "identifier": "MIT"
@@ -341,6 +341,11 @@
             "bearerAuth": []
           }
         ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
         "requestBody": {
           "required": true,
           "content": {
@@ -580,6 +585,11 @@
             "bearerAuth": []
           }
         ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
         "requestBody": {
           "required": true,
           "content": {
@@ -634,6 +644,9 @@
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
           },
@@ -677,6 +690,9 @@
           }
         ],
         "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
           {
             "$ref": "#/components/parameters/Signature"
           }
@@ -947,6 +963,11 @@
             "bearerAuth": []
           }
         ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
         "requestBody": {
           "required": true,
           "content": {
@@ -979,6 +1000,9 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
           },
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
@@ -1171,6 +1195,11 @@
             "bearerAuth": []
           }
         ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
         "requestBody": {
           "required": true,
           "content": {
@@ -1221,6 +1250,9 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
           },
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
@@ -1635,6 +1667,11 @@
             "bearerAuth": []
           }
         ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
         "requestBody": {
           "required": true,
           "content": {
@@ -1664,6 +1701,9 @@
           },
           "403": {
             "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
           },
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
@@ -1850,6 +1890,11 @@
             "bearerAuth": []
           }
         ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
         "requestBody": {
           "required": true,
           "content": {
@@ -1879,6 +1924,9 @@
           },
           "403": {
             "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
           },
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
@@ -1972,6 +2020,11 @@
         "security": [
           {
             "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
           }
         ],
         "requestBody": {
@@ -2412,6 +2465,11 @@
             "bearerAuth": []
           }
         ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
         "requestBody": {
           "required": true,
           "content": {
@@ -2441,6 +2499,9 @@
           },
           "403": {
             "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
           },
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
@@ -2562,7 +2623,7 @@
           "Signing keys"
         ],
         "summary": "Make a new signing key for a tenant",
-        "description": "Requires the action cs:tenant:signing-key:rotate. A new Ed25519 key pair replaces the active key, which signs new versions from then on. The replaced key is kept and still verifies the versions it signed. The private key is in this answer only: the control plane keeps the public key. An invalid tenant name is 400 CS_VALIDATION_NAME_INVALID.",
+        "description": "Requires the action cs:tenant:signing-key:rotate. A new Ed25519 key pair replaces the active key, which signs new versions from then on. The replaced key is kept and still verifies the versions it signed. The private key is in this answer only: the control plane keeps the public key. An invalid tenant name is 400 CS_VALIDATION_NAME_INVALID. The rotation ignores an Idempotency-Key: its answer, which holds the private key, is never stored.",
         "security": [
           {
             "bearerAuth": []
@@ -3354,7 +3415,7 @@
         "name": "Idempotency-Key",
         "in": "header",
         "required": false,
-        "description": "Makes the function run once for this request. A key that does not match the pattern is 400 CS_VALIDATION_FAILED.",
+        "description": "Makes the request take effect once. The same request again with the key, by the same caller, gets the stored answer, marked with X-CS-Idempotency-Replay; another request with the key is 409 CS_IDEMPOTENCY_CONFLICT, and so is the same request while the first one is in progress, with Retry-After. On the gateway the function runs once and its answer is stored whatever its status. On the control plane only a successful answer is stored, for 24 hours, and an error lets the key be used again. A key that does not match the pattern is 400 CS_VALIDATION_FAILED.",
         "schema": {
           "type": "string",
           "pattern": "^[A-Za-z0-9_-]{8,128}$"
