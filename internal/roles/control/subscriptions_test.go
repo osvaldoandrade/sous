@@ -13,6 +13,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/osvaldoandrade/sous/internal/app/subscriptions"
 	"github.com/osvaldoandrade/sous/internal/authz"
 	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
@@ -165,8 +166,8 @@ func TestCreateSubscriptionUnorderedClampsConcurrency(t *testing.T) {
 		t.Fatalf("createSubscription status=%d body=%s", w.Code, w.Body.String())
 	}
 	got := decodeBinding(t, w.Body.Bytes())
-	if got.MaxConcurrency != subscriptionMaxConcurrencyCap {
-		t.Fatalf("expected clamped concurrency=%d, got %d", subscriptionMaxConcurrencyCap, got.MaxConcurrency)
+	if got.MaxConcurrency != subscriptions.MaxConcurrencyCap {
+		t.Fatalf("expected clamped concurrency=%d, got %d", subscriptions.MaxConcurrencyCap, got.MaxConcurrency)
 	}
 }
 
