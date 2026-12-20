@@ -186,6 +186,7 @@ func (e *Executor) record(ctx context.Context, j *job, out runtime.ExecutionOutp
 		if err := e.recordTo().Finish(ctx, rec); err != nil {
 			return domain.InvocationResult{}, err
 		}
+		e.finishedActivation(j.req.Tenant, j.req.ActivationID)
 	}
 	return invocation.Answer(j.req, output), nil
 }

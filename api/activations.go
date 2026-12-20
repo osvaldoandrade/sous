@@ -12,8 +12,12 @@ type Activation struct {
 	Function     string      `json:"function"`
 	Ref          FunctionRef `json:"ref"`
 	Trigger      Trigger     `json:"trigger"`
-	// Status is running, success, error or timeout.
-	Status          string            `json:"status"`
+	// Status is queued, running, or a final state: success, error or
+	// timeout. ActivationQueued and ActivationRunning are the states that
+	// are not final.
+	Status string `json:"status"`
+	// StartMS is when the activation started running, or for a queued one
+	// when it was queued.
 	StartMS         int64             `json:"start_ms"`
 	EndMS           int64             `json:"end_ms,omitempty"`
 	DurationMS      int64             `json:"duration_ms,omitempty"`
@@ -31,6 +35,12 @@ type Activation struct {
 	// sampling policy applied.
 	SamplingDecision string `json:"sampling_decision,omitempty"`
 }
+
+// The states of an activation that are not final.
+const (
+	ActivationQueued  = "queued"
+	ActivationRunning = "running"
+)
 
 // Trigger is what started an activation.
 type Trigger struct {

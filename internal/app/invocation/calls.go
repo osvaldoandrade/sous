@@ -2,11 +2,13 @@ package invocation
 
 import (
 	"context"
+	"fmt"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/osvaldoandrade/sous/internal/domain"
+	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 )
 
 // Invoker runs an invocation whose caller waits for its outcome.
@@ -20,20 +22,50 @@ type Queue interface {
 	PublishInvocation(ctx context.Context, req domain.InvocationRequest) error
 }
 
+// ActivationStarter records an activation that is not over. A queued record
+// is written only where the activation has none: it returns false otherwise.
+type ActivationStarter interface {
+	StartActivation(ctx context.Context, rec domain.Activation, ttl time.Duration) (bool, error)
+}
+
+// CallStore is the storage of Calls: what the Resolver reads, and the records
+// of the activations that are queued.
+type CallStore interface {
+	Store
+	ActivationStarter
+}
+
 // Calls is how the callers of a function ask for an invocation: they resolve
 // what they name, and the invocation of a caller that waits runs now, while
 // that of one that does not wait is queued.
 type Calls struct {
-	resolver *Resolver
-	invoker  Invoker
-	queue    Queue
-	newID    func() string
+	resolver    *Resolver
+	activations ActivationStarter
+	invoker     Invoker
+	queue       Queue
+	newID       func() string
+	now         func() time.Time
+	ttl         time.Duration
 }
+
+// CallOption changes how Calls work.
+type CallOption func(*Calls)
+
+// WithClock makes Calls read the time from now instead of the system clock.
+func WithClock(now func() time.Time) CallOption { return func(c *Calls) { c.now = now } }
+
+// WithActivationTTL sets how long the record of a queued activation lives
+// before it runs. Without it the record does not expire.
+func WithActivationTTL(ttl time.Duration) CallOption { return func(c *Calls) { c.ttl = ttl } }
 
 // NewCalls returns the calls over store, run by invoker or queued on queue.
 // newID returns a new unique identifier.
-func NewCalls(store Store, invoker Invoker, queue Queue, newID func() string) *Calls {
-	return &Calls{resolver: NewResolver(store, nil), invoker: invoker, queue: queue, newID: newID}
+func NewCalls(store CallStore, invoker Invoker, queue Queue, newID func() string, opts ...CallOption) *Calls {
+	c := &Calls{resolver: NewResolver(store, nil), activations: store, invoker: invoker, queue: queue, newID: newID, now: time.Now}
+	for _, opt := range opts {
+		opt(c)
+	}
+	return c
 }
 
 // RefOf reads the reference a caller gives in a path: a positive number is a
@@ -45,12 +77,16 @@ func RefOf(function, ref string) domain.Ref {
 	return domain.Ref{Function: function, Alias: ref}
 }
 
-// ModeOf reads the mode a caller asks for: async, in any case, or sync.
-func ModeOf(raw string) string {
-	if strings.EqualFold(raw, domain.InvokeModeAsync) {
-		return domain.InvokeModeAsync
+// ParseMode reads the mode a caller asks for: sync, also when it names none,
+// or async, in any case. Any other mode is CS_VALIDATION_FAILED.
+func ParseMode(raw string) (string, error) {
+	switch {
+	case raw == "" || strings.EqualFold(raw, domain.InvokeModeSync):
+		return domain.InvokeModeSync, nil
+	case strings.EqualFold(raw, domain.InvokeModeAsync):
+		return domain.InvokeModeAsync, nil
 	}
-	return domain.InvokeModeSync
+	return "", cserrors.New(cserrors.CSValidationFailed, fmt.Sprintf("mode must be %s or %s, not %q", domain.InvokeModeSync, domain.InvokeModeAsync, raw))
 }
 
 // Resolve finds the version that ref names, and its configuration, which
@@ -99,11 +135,21 @@ func (c *Calls) Run(ctx context.Context, target Target, req domain.InvocationReq
 	return c.invoker.Invoke(WithTarget(ctx, target), req)
 }
 
-// Enqueue queues the invocation of a caller that does not wait. A deleted
-// function is refused here, where the caller still hears of it: the refusal
-// of the invoker that takes it from the queue would reach nobody.
+// Enqueue queues the invocation of a caller that does not wait.
+//
+// A deleted function is refused here, where the caller still hears of it: the
+// refusal of the invoker that takes it from the queue would reach nobody. The
+// activation is recorded as queued before the invocation is queued, so that
+// the caller can read it as soon as it is answered, and so that a record that
+// cannot be written leaves nothing on the queue. An activation that is
+// already recorded is not queued again. Should the queue refuse the
+// invocation, the queued record is left to expire: nobody was told its ID.
 func (c *Calls) Enqueue(ctx context.Context, req domain.InvocationRequest) error {
 	if err := c.resolver.Live(ctx, req.Tenant, req.Namespace, req.Ref.Function); err != nil {
+		return err
+	}
+	queued, err := c.activations.StartActivation(ctx, Queued(req, c.now().UnixMilli()), c.ttl)
+	if err != nil || !queued {
 		return err
 	}
 	return c.queue.PublishInvocation(ctx, req)

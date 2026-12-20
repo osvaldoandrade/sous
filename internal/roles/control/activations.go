@@ -17,7 +17,7 @@ import (
 
 // activationReads is the use case that reads activations.
 func (s *server) activationReads() *activations.Service {
-	return activations.New(activationStore{s.store})
+	return activations.New(activationStore{s.store}, s.readOptions()...)
 }
 
 // activationStore gives the use case the pages of logs that the store keeps.
@@ -31,12 +31,21 @@ func (s activationStore) ListLogs(ctx context.Context, tenant, activationID stri
 	return activations.LogPage{Lines: page.Lines, Next: page.Next, Truncated: page.Truncated}, err
 }
 
+// getActivation serves GET /v1/tenants/{tenant}/activations/{id}. With
+// ?wait= it holds the answer until the activation finished or the wait is
+// over, and answers the record either way: its status tells which.
 func (s *server) getActivation(w http.ResponseWriter, r *http.Request) {
 	_, tenant, _, _, ok := s.authorize(w, r, "cs:activation:read")
 	if !ok {
 		return
 	}
-	rec, err := s.activationReads().Get(r.Context(), tenant, chi.URLParam(r, "activation_id"))
+	wait, err := waitOf(r.URL.Query().Get("wait"))
+	if err != nil {
+		httpx.WriteHTTP(w, err, requestID(r))
+		return
+	}
+	s.allowWait(w, r, wait)
+	rec, err := s.activationReads().Await(r.Context(), tenant, chi.URLParam(r, "activation_id"), wait)
 	if err != nil {
 		httpx.WriteHTTP(w, err, requestID(r))
 		return

@@ -24,24 +24,40 @@ const (
 	childRow     = "child"     // child/<activation>
 	attrStatus   = "status"    // of the activation
 	attrAt       = "at"        // when the child was linked
-	statusActive = "running"   // the only state that can change
+	// The states that can change: an activation that waits on the queue, and
+	// one that runs.
+	statusQueued  = domain.ActivationQueued
+	statusRunning = domain.ActivationRunning
 	// tombstoneFactor is how many times longer than the record a tombstone
 	// stays.
 	tombstoneFactor = 4
 )
 
-// StartActivation records an activation that starts running. It returns false
-// when the activation already has a final state.
+// StartActivation records an activation that is not over: one that was
+// queued, or one that starts running. It returns false when it writes
+// nothing: the activation has a final state or, for a queued one, any record.
+//
+// A queued record is written where there is none, so that it never takes the
+// place of a run. A running one takes the place of a queued one, and of a
+// running one, which belongs to an earlier delivery that never finished or
+// that lost its lease.
 func (s *Store) StartActivation(ctx context.Context, rec domain.Activation, ttl time.Duration) (bool, error) {
-	// A row that says running belongs to an earlier delivery that never
-	// finished, or that lost its lease. This execution replaces it.
-	return s.putActivation(ctx, rec, ttl, s.db.absentOr("status = :running", map[string]string{"running": statusActive}))
+	return s.putActivation(ctx, rec, ttl, s.startCondition(rec.Status))
+}
+
+// startCondition is the condition under which an activation in status is
+// recorded as not over.
+func (s *Store) startCondition(status string) condition {
+	if status == statusQueued {
+		return s.db.absent()
+	}
+	return s.db.absentOr("status = :running OR status = :queued", map[string]string{"running": statusRunning, "queued": statusQueued})
 }
 
 // CompleteActivation records the final state of a running activation. It
 // returns false when the activation is not running.
 func (s *Store) CompleteActivation(ctx context.Context, rec domain.Activation, ttl time.Duration) (bool, error) {
-	return s.putActivation(ctx, rec, ttl, condition{expression: "status = :running", values: map[string]string{"running": statusActive}})
+	return s.putActivation(ctx, rec, ttl, condition{expression: "status = :running", values: map[string]string{"running": statusRunning}})
 }
 
 // putActivation writes the record of an activation if cond holds.
@@ -72,7 +88,7 @@ func (s *Store) GetActivation(ctx context.Context, tenant, activationID string) 
 }
 
 // IsActivationTerminal reports whether an activation has a final state, and
-// returns it.
+// returns it. A queued activation has none yet.
 func (s *Store) IsActivationTerminal(ctx context.Context, tenant, activationID string) (bool, domain.Activation, error) {
 	// An expired activation is forgotten, not finished. A request that repeats
 	// its Idempotency-Key after that runs again.
@@ -84,7 +100,7 @@ func (s *Store) IsActivationTerminal(ctx context.Context, tenant, activationID s
 	if err != nil {
 		return false, domain.Activation{}, err
 	}
-	return rec.Status != statusActive, rec, nil
+	return rec.Finished(), rec, nil
 }
 
 // RecordActivation stores, in one write, an activation that was not recorded

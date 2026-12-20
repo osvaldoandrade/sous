@@ -91,6 +91,7 @@ func (e *Executor) runWithRetries(ctx context.Context, req domain.InvocationRequ
 		if errors.Is(err, domain.ErrNotFound) {
 			// The function, its alias or its version is gone, for this
 			// delivery and every later one.
+			e.abandonQueued(ctx, current, err)
 			return messaging.Outcome{Failed: true, Reason: err.Error()}, nil
 		}
 		if err != nil {

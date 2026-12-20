@@ -669,7 +669,8 @@ Request body (`InvokeAPIRequest`):
 
 `ref.version` is also accepted; when both are set, `version` wins (the
 resolver matches the gateway). `mode` is `sync` (wait for the result, the
-default) or `async` (return immediately with the activation ID).
+default) or `async` (return immediately with the activation ID), in any case.
+Any other `mode` is `400 CS_VALIDATION_FAILED`, and nothing runs or is queued.
 
 In `sync` mode the control plane hands the invocation straight to an invoker:
 a function call when the `invoker` role is in the same process,
@@ -690,11 +691,17 @@ Response `200` (sync, function returned successfully):
 }
 ```
 
-Response `202` (async):
+Response `202` (async), with the header
+`Location: /v1/tenants/{tenant}/activations/8c3f...`:
 
 ```json
 { "activation_id": "8c3f...", "status": "queued" }
 ```
+
+The activation is on record, with the status `queued`, before the answer is
+sent, so `GET` at `Location` reads it at once. To wait for the outcome, read
+it with `?wait=` (section 1.8.1): the answer is held until the activation
+finished, for up to 60 seconds per request.
 
 A sync call whose function fails or reaches its timeout is still a `200`:
 `status` is `error` or `timeout`, `result` is `null`, and `error` carries the
@@ -714,10 +721,17 @@ write that records the activation fails, the caller gets the storage error
 waits, the function is interrupted and the activation is recorded with the
 status `error`; the cs-js runtime records the error type `Canceled`.
 
-In `async` mode the control plane puts the invocation on the codeQ topic
-`cs.invoke` and answers `202`; a function that is deleted, or whose alias or
-version does not exist, is `404 CS_NOT_FOUND` instead, and nothing is queued. An invoker takes it from the queue; the outcome
-is read from the activation (section 1.8.1). Queued work is not refused for
+In `async` mode the control plane records the activation as `queued`, puts
+the invocation on the codeQ topic `cs.invoke` and answers `202`; a function
+that is deleted, or whose alias or version does not exist, is
+`404 CS_NOT_FOUND` instead, and nothing is recorded or queued. If the record
+cannot be written, the call fails and nothing is queued; if codeQ refuses the
+invocation, the call fails and the queued record, whose ID nobody was told,
+expires with the activation TTL. An invoker takes the invocation from the
+queue and moves the record from `queued` to `running` to its outcome, which is
+read from the activation (section 1.8.1). If the function is deleted before an
+invoker takes the invocation, the activation ends with the status `error` and
+the error type `CS_NOT_FOUND`. Queued work is not refused for
 lack of room: when its tenant runs its share of the invoker, or the function
 runs `max_concurrency` times, it goes back to the queue for a while, without
 using an attempt of the retry policy, and the invoker takes other work
@@ -731,9 +745,11 @@ call. See [Retries and dead letters](Managing-Functions-Retries).
 The control plane exposes the durable activation record produced by the
 invoker. An invocation whose caller waited (HTTP, a sync API call, a Cadence
 activity) is recorded in one write after the function returned and before the
-caller is answered, so it never shows the status `running`. Queued work (an
+caller is answered, so it never shows the status `running`. An async API call
+is recorded as `queued` when the control plane accepts it. Queued work (an
 async API call, a tick of a schedule, a message of a subscription) is recorded
-as `running` when it starts and updated when it ends. Records are tenant-scoped; the `{namespace}` and function
+as `running` when it starts and updated when it ends. `queued` and `running`
+are the only states that change; `success`, `error` and `timeout` are final. Records are tenant-scoped; the `{namespace}` and function
 name are not in the path because activation IDs are globally unique within
 a tenant. Required action: `cs:activation:read` for all four endpoints.
 
@@ -758,7 +774,23 @@ Section 1.8.4 lists the finished activations of a tenant, newest first.
 GET /v1/tenants/{tenant}/activations/{activation_id}
 ```
 
-Returns the `ActivationRecord`. Response shape:
+Returns the `ActivationRecord`. With the query parameter `wait`, the
+answer is held while the activation is `queued` or `running`, until it reached
+its final state or the wait is over, whichever comes first, and is `200` with
+the record either way: its `status` says whether it finished. `wait` is a
+duration such as `30s` or `1m`, or a number of seconds, and is cut to 60
+seconds; anything else is `400 CS_VALIDATION_FAILED`. An activation that is
+not on record, or that expired, is answered at once, as without `wait`. A
+client that waits longer asks again. When the invoker that runs the activation
+is in the same process as the control plane, the answer leaves as soon as the
+outcome is on record; otherwise the control plane reads the record again,
+after 100 ms at first and then twice as long each time, up to every 2 s.
+
+```
+GET /v1/tenants/{tenant}/activations/{activation_id}?wait=30s
+```
+
+Response shape:
 
 ```json
 {

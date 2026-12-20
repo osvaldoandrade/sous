@@ -2,6 +2,7 @@ package control
 
 import (
 	"net/http"
+	"net/url"
 	"time"
 
 	"github.com/google/uuid"
@@ -17,12 +18,13 @@ import (
 
 // invocations is the invocation use case of the control plane.
 func (s *server) invocations() *invocation.Calls {
-	return invocation.NewCalls(s.store, s.invoker, s.broker, uuid.NewString)
+	ttl := time.Duration(s.cfg.CSControl.Limits.ActTTLSeconds) * time.Second
+	return invocation.NewCalls(s.store, s.invoker, s.broker, uuid.NewString, invocation.WithActivationTTL(ttl))
 }
 
 // invokeAPI serves POST .../functions/{name}:invoke. A call that waits runs
 // the function now, without a queue in between; one that does not wait is
-// queued and answered at once.
+// queued and answered at once. A mode other than sync or async is refused.
 func (s *server) invokeAPI(w http.ResponseWriter, r *http.Request) {
 	principal, tenant, namespace, name, ok := s.authorize(w, r, "cs:function:invoke:api")
 	if !ok {
@@ -31,6 +33,11 @@ func (s *server) invokeAPI(w http.ResponseWriter, r *http.Request) {
 	var body api.InvokeAPIRequest
 	if err := httpx.ReadJSON(r, &body); err != nil {
 		httpx.WriteHTTP(w, cserrors.Wrap(cserrors.CSValidationFailed, "invalid request body", err), requestID(r))
+		return
+	}
+	mode, err := invocation.ParseMode(body.Mode)
+	if err != nil {
+		httpx.WriteHTTP(w, err, requestID(r))
 		return
 	}
 	calls := s.invocations()
@@ -43,7 +50,6 @@ func (s *server) invokeAPI(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteHTTP(w, err, requestID(r))
 		return
 	}
-	mode := invocation.ModeOf(body.Mode)
 	req := calls.Request(invocation.Call{
 		Target:    target,
 		Principal: domain.Principal{Sub: principal.Sub, Roles: principal.Roles},
@@ -59,13 +65,19 @@ func (s *server) invokeAPI(w http.ResponseWriter, r *http.Request) {
 }
 
 // enqueueInvocation queues an invocation that nobody waits for, and answers
-// with the activation it will run as.
+// with the activation it will run as, which can be read at Location at once.
 func (s *server) enqueueInvocation(w http.ResponseWriter, r *http.Request, calls *invocation.Calls, req domain.InvocationRequest) {
 	if err := calls.Enqueue(r.Context(), req); err != nil {
 		httpx.WriteHTTP(w, err, requestID(r))
 		return
 	}
+	w.Header().Set("Location", activationPath(req.Tenant, req.ActivationID))
 	httpx.WriteJSON(w, http.StatusAccepted, api.InvokeQueued{ActivationID: req.ActivationID, Status: api.InvokeStatusQueued})
+}
+
+// activationPath is where GET reads an activation.
+func activationPath(tenant, activationID string) string {
+	return "/v1/tenants/" + url.PathEscape(tenant) + "/activations/" + url.PathEscape(activationID)
 }
 
 // runInvocation runs an invocation whose caller waits, which may run for

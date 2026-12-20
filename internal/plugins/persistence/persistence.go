@@ -135,9 +135,11 @@ type Provider interface {
 	DeleteAlias(ctx context.Context, tenant, namespace, function, alias string) error
 	ResolveVersion(ctx context.Context, tenant, namespace, function, alias string, version int64) (int64, error)
 
-	// StartActivation records that an activation runs. It returns false when
-	// the activation already reached its final state, which happens when the
-	// queue delivers an invocation twice.
+	// StartActivation records that an activation runs, or with the status
+	// queued that it waits on the queue; a queued record is written only
+	// where there is no record. It returns false when it writes nothing, as
+	// when the queue delivers an invocation twice and the activation already
+	// reached its final state.
 	StartActivation(ctx context.Context, rec domain.Activation, ttl time.Duration) (bool, error)
 	// CompleteActivation records the final state. It returns false when the
 	// activation is not running, so only one execution can complete it.

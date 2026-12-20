@@ -3,8 +3,8 @@ package api
 // InvokeAPIRequest is the body of POST .../functions/{name}:invoke.
 type InvokeAPIRequest struct {
 	Ref InvokeRef `json:"ref"`
-	// Mode is async, in any case, to queue the invocation; any other value
-	// runs it now.
+	// Mode is sync, the default, to run the invocation now, or async to queue
+	// it, either in any case. Any other value is refused with 400.
 	Mode string `json:"mode"`
 	// Event is what the function receives, any JSON value.
 	Event any `json:"event"`
@@ -30,7 +30,8 @@ type InvokeResult struct {
 	Status string `json:"status"`
 }
 
-// InvokeQueued is the answer of a queued invocation (status 202).
+// InvokeQueued is the answer of a queued invocation (status 202). Its
+// header Location is the path of the activation, which reads queued at once.
 type InvokeQueued struct {
 	ActivationID string `json:"activation_id"`
 	// Status is queued.

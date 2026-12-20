@@ -1144,7 +1144,7 @@
           "Invocations"
         ],
         "summary": "Run a function",
-        "description": "Requires the action cs:function:invoke:api, and a role that the version's authz.invoke_http_roles lists (403 CS_AUTHZ_ROLE_MISSING). In sync mode the function runs now and the answer is its outcome, also when the function failed. In async mode the invocation is queued on codeQ and the answer is 202 at once. A function or invoker at its concurrency limit is 429 with Retry-After. A function that is deleted, or whose alias or version does not exist, is 404 CS_NOT_FOUND, and nothing runs or is queued.",
+        "description": "Requires the action cs:function:invoke:api, and a role that the version's authz.invoke_http_roles lists (403 CS_AUTHZ_ROLE_MISSING). In sync mode the function runs now and the answer is its outcome, also when the function failed. In async mode the activation is recorded as queued, the invocation is queued on codeQ, and the answer is 202 at once, with the activation at Location: GET it, with ?wait= to hold until it finished. A mode other than sync or async is 400 CS_VALIDATION_FAILED. A function or invoker at its concurrency limit is 429 with Retry-After. A function that is deleted, or whose alias or version does not exist, is 404 CS_NOT_FOUND, and nothing runs or is queued.",
         "security": [
           {
             "bearerAuth": []
@@ -1173,6 +1173,14 @@
           },
           "202": {
             "description": "The invocation was queued (async mode).",
+            "headers": {
+              "Location": {
+                "description": "The path of the activation, /v1/tenants/{tenant}/activations/{activation_id}, which reads queued at once.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -1339,10 +1347,25 @@
           "Activations"
         ],
         "summary": "Read an activation",
-        "description": "Requires the action cs:activation:read. A finished activation that expired a short while ago is 410 CS_ACTIVATION_TTL_EXPIRED.",
+        "description": "Requires the action cs:activation:read. A finished activation that expired a short while ago is 410 CS_ACTIVATION_TTL_EXPIRED. With wait, the answer is held until the activation reached its final state or the wait is over, whichever comes first, and is the record either way: its status says whether it finished. An activation that is not on record, or that expired, is answered at once.",
         "security": [
           {
             "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "wait",
+            "in": "query",
+            "required": false,
+            "description": "How long to hold the answer while the activation is queued or running: a duration such as 30s or 1m, or a number of seconds. It is cut to 60s. Anything else is 400 CS_VALIDATION_FAILED.",
+            "schema": {
+              "type": "string",
+              "examples": [
+                "30s",
+                "60"
+              ]
+            }
           }
         ],
         "responses": {
@@ -4181,7 +4204,7 @@
           },
           "mode": {
             "type": "string",
-            "description": "async, in any case, queues the invocation. Any other value runs it now (sync).",
+            "description": "sync, the default, runs the invocation now; async queues it. Either in any case. Any other value is 400 CS_VALIDATION_FAILED.",
             "examples": [
               "sync",
               "async"
@@ -4326,11 +4349,12 @@
           },
           "status": {
             "type": "string",
-            "description": "running, success, error or timeout."
+            "description": "queued (waits on the queue, recorded when an async invocation was accepted), running, or a final state: success, error or timeout."
           },
           "start_ms": {
             "type": "integer",
-            "format": "int64"
+            "format": "int64",
+            "description": "When the activation started running, or for a queued one when it was queued."
           },
           "end_ms": {
             "type": "integer",

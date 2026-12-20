@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/osvaldoandrade/sous/internal/app/activations"
 	"github.com/osvaldoandrade/sous/internal/app/invocation"
 	"github.com/osvaldoandrade/sous/internal/config"
 	"github.com/osvaldoandrade/sous/internal/domain"
@@ -59,6 +60,9 @@ type Executor struct {
 	// flights holds the activations this process is running, so that the
 	// same invocation arriving twice at once runs once.
 	flights invocation.Flights
+	// watchers are told of each activation whose final state this executor
+	// recorded. Nil tells nobody.
+	watchers *activations.Hub
 
 	retryMetrics *retryMetrics
 	metrics      *observability.Metrics
@@ -90,6 +94,7 @@ func New(deps roles.Deps) (*Executor, error) {
 		retryMetrics:       &retryMetrics{},
 		metrics:            deps.Metrics,
 		defaultRetryPolicy: defaultRetryPolicyFromConfig(cfg),
+		watchers:           &activations.Hub{},
 	}
 	e.exposeCounts()
 	functionKV := runtimeKV{store: deps.Store}

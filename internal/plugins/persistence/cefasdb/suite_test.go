@@ -39,6 +39,7 @@ func runSuite(t *testing.T, open func(t *testing.T) *Store) {
 		"publishing":                                  testPublish,
 		"a publish cannot change a version":           testPublishTwice,
 		"activations complete once":                   testActivations,
+		"a queued activation starts once":             testQueuedActivations,
 		"an activation recorded in one write":         testRecordActivation,
 		"logs":                                        testLogs,
 		"children of an activation":                   testChildren,

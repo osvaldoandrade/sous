@@ -4,6 +4,7 @@ package activations
 
 import (
 	"context"
+	"time"
 
 	"github.com/osvaldoandrade/sous/internal/domain"
 )
@@ -34,11 +35,33 @@ const (
 
 // Service reads activations.
 type Service struct {
-	store Store
+	store   Store
+	watcher Watcher
+	// pollMin and pollMax bound the waits between the reads of Await.
+	pollMin, pollMax time.Duration
+}
+
+// Option changes how the Service reads.
+type Option func(*Service)
+
+// WithWatcher lets Await learn from w that an activation finished, sooner
+// than its next read of the record would.
+func WithWatcher(w Watcher) Option { return func(s *Service) { s.watcher = w } }
+
+// WithPolling sets the first wait of Await between two reads of a record,
+// which doubles up to maxWait, instead of PollMin and PollMax.
+func WithPolling(first, maxWait time.Duration) Option {
+	return func(s *Service) { s.pollMin, s.pollMax = first, maxWait }
 }
 
 // New returns the service over store.
-func New(store Store) *Service { return &Service{store: store} }
+func New(store Store, opts ...Option) *Service {
+	s := &Service{store: store, watcher: (*Hub)(nil), pollMin: PollMin, pollMax: PollMax}
+	for _, opt := range opts {
+		opt(s)
+	}
+	return s
+}
 
 // Get returns the record of an activation. One that expired a while ago is
 // CS_ACTIVATION_TTL_EXPIRED; one that never was, not found.

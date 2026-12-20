@@ -24,6 +24,7 @@ import (
 type invokeAPI struct {
 	t         *testing.T
 	http      *httptest.Server
+	store     persistence.Provider
 	invoked   []domain.InvocationRequest
 	published []domain.InvocationRequest
 	answer    func(domain.InvocationRequest) (domain.InvocationResult, error)
@@ -66,6 +67,7 @@ func newInvokeAPI(t *testing.T, configure ...func(*http.Server)) *invokeAPI {
 		})
 	})
 	r.Post("/v1/tenants/{tenant}/namespaces/{namespace}/functions/{name}:invoke", s.invokeAPI)
+	a.store = store
 	a.http = httptest.NewUnstartedServer(r)
 	for _, change := range configure {
 		change(a.http.Config)

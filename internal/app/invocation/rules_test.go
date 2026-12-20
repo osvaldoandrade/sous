@@ -172,8 +172,13 @@ func TestCallsOfAFunction(t *testing.T) {
 	if RefOf("f", "7") != (domain.Ref{Function: "f", Version: 7}) || RefOf("f", "prod") != (domain.Ref{Function: "f", Alias: "prod"}) || RefOf("f", "0") != (domain.Ref{Function: "f", Alias: "0"}) {
 		t.Fatal("RefOf")
 	}
-	if ModeOf("ASYNC") != domain.InvokeModeAsync || ModeOf("") != domain.InvokeModeSync || ModeOf("later") != domain.InvokeModeSync {
-		t.Fatal("ModeOf")
+	for raw, want := range map[string]string{"ASYNC": domain.InvokeModeAsync, "": domain.InvokeModeSync, "Sync": domain.InvokeModeSync} {
+		if mode, err := ParseMode(raw); err != nil || mode != want {
+			t.Fatalf("ParseMode(%q) = %q, %v", raw, mode, err)
+		}
+	}
+	if _, err := ParseMode("later"); codeOf(err) != cserrors.CSValidationFailed {
+		t.Fatalf("an unknown mode: %v", err)
 	}
 	store := newMemStore("code")
 	runner := &invoked{}

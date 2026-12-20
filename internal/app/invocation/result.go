@@ -74,11 +74,31 @@ func Running(req domain.InvocationRequest, startMS int64) domain.Activation {
 		Function:        req.Ref.Function,
 		Ref:             req.Ref,
 		Trigger:         req.Trigger,
-		Status:          "running",
+		Status:          domain.ActivationRunning,
 		StartMS:         startMS,
 		RequestID:       req.RequestID,
 		ResolvedVersion: req.Ref.Version,
 	}
+}
+
+// Queued returns the record of an activation that waits on the queue since
+// queuedMS, which stands as its start until it starts running.
+func Queued(req domain.InvocationRequest, queuedMS int64) domain.Activation {
+	rec := Running(req, queuedMS)
+	rec.Status = domain.ActivationQueued
+	return rec
+}
+
+// Abandoned returns the final state of a queued activation that will never
+// run, because what it names is gone (err), at endMS: an error of the type
+// CS_NOT_FOUND. Otherwise whoever waits for it would see it queued until it
+// expires.
+func Abandoned(queued domain.Activation, err error, endMS int64) domain.Activation {
+	rec := queued
+	rec.Status = "error"
+	rec.EndMS = endMS
+	rec.Error = &domain.InvocationError{Type: string(cserrors.CSNotFound), Message: err.Error()}
+	return rec
 }
 
 // Finished returns the record of a running activation once its function

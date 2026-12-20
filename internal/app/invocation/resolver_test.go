@@ -22,6 +22,10 @@ type memStore struct {
 	keys    map[string]domain.SigningKey
 	reads   map[string]int
 	down    error
+	// activations are the records StartActivation wrote, by activation.
+	activations map[string]domain.Activation
+	// writeDown fails the writes of records.
+	writeDown error
 }
 
 func newMemStore(code string) *memStore {
