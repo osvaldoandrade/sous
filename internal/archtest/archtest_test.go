@@ -83,6 +83,11 @@ var concrete = []string{
 	"internal/plugins/secrets/vault", "internal/plugins/secrets/memory",
 }
 
+// runtimeAdapters are the runtimes besides cs-js. Only a command wires them
+// into the registry of its runtimes (runtime.Assembler): no runtime
+// registers itself, and no role or worker picks one.
+var runtimeAdapters = []string{"internal/runtime/wasm", "internal/runtime/python"}
+
 // testSupport are the packages that only tests import. Their doubles speak
 // the protocols of the real services, so they may import those adapters.
 var testSupport = []string{"internal/testutil"}
@@ -167,6 +172,9 @@ func allowed(from, imp, to string, mine bool) string {
 	if under(to, concrete...) && !under(from, "cmd") && !under(from, concrete...) && !under(from, testSupport...) {
 		return "only a command puts concrete adapters together"
 	}
+	if under(to, runtimeAdapters...) && !under(from, "cmd") && !under(from, runtimeAdapters...) && !under(from, testSupport...) {
+		return "only a command wires the runtimes"
+	}
 	if r, ok := role(from); ok {
 		if other, ok := role(to); ok && other != r {
 			return "a role does not import another role"
@@ -200,6 +208,8 @@ func TestTheRulesRefuseWhatTheySay(t *testing.T) {
 		{"internal/roles/control", module + "cmd/cs-server"},
 		{"client", module + "internal/domain"},
 		{"internal/roles/invoker", module + "internal/testutil"},
+		{"internal/roles/invoker", module + "internal/runtime/wasm"},
+		{"internal/worker", module + "internal/runtime/python"},
 	} {
 		to, mine := local(tc.imp)
 		if allowed(tc.from, tc.imp, to, mine) == "" {
@@ -213,6 +223,8 @@ func TestTheRulesRefuseWhatTheySay(t *testing.T) {
 		{"internal/app/publish", module + "internal/app/functions"},
 		{"internal/roles/control", module + "internal/app/functions"},
 		{"cmd/cs-server", module + "internal/plugins/persistence/cefasdb"},
+		{"cmd/cs-server", module + "internal/runtime/wasm"},
+		{"cmd/cs-cli", module + "internal/runtime/python"},
 	} {
 		to, mine := local(tc.imp)
 		if why := allowed(tc.from, tc.imp, to, mine); why != "" {
