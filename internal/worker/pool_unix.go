@@ -693,8 +693,9 @@ func (p *Pool) Execute(ctx context.Context, job Job) (runtime.ExecutionOutput, e
 		// A function that reached an outcome of its own, be it a failure,
 		// leaves its process fit for another run. One that was stopped at
 		// its deadline or by its caller does not: the runtime interrupted
-		// it wherever it was.
-		if out.Status == "success" || (out.Error != nil && out.Error.Type != "Timeout" && out.Error.Type != "Canceled" && out.Error.Type != "RuntimePanic") {
+		// it wherever it was. The runtime set the type where it detected
+		// the condition, never from the text of an error.
+		if out.Status == "success" || (out.Error != nil && out.Error.Type != runtime.ErrorTypeTimeout && out.Error.Type != runtime.ErrorTypeCanceled && out.Error.Type != "RuntimePanic") {
 			answered = true
 			p.keep(job.Function, w)
 		}
@@ -847,9 +848,9 @@ func stopped(reason string, job Job, cpuSeconds int) runtime.ExecutionOutput {
 	case StoppedTimeout:
 		out.Status = "timeout"
 		out.ResolvedCode = cserrors.CSRuntimeTimeout
-		out.Error = &api.InvocationError{Type: "Timeout", Message: "runtime timeout: the function did not answer by its deadline"}
+		out.Error = &api.InvocationError{Type: runtime.ErrorTypeTimeout, Message: "runtime timeout: the function did not answer by its deadline"}
 	case StoppedCanceled:
-		out.Error = &api.InvocationError{Type: "Canceled", Message: "the invocation was canceled: its caller stopped waiting"}
+		out.Error = &api.InvocationError{Type: runtime.ErrorTypeCanceled, Message: runtime.ErrCanceled.Error()}
 	case StoppedMemory:
 		out.ResolvedCode = cserrors.CSRuntimeMemory
 		out.Error = &api.InvocationError{Type: runtime.ErrorTypeMemoryLimit, Message: runtime.MemoryLimitMessage(job.MemoryMB)}

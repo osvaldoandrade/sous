@@ -117,20 +117,20 @@ The values of the version's secrets are replaced by `[redacted]` in the message 
 
 ### Error types
 
-The `error.type` of a failed activation says what happened. It is what the [retry policy](Managing-Functions-Retries) matches in `retryable_errors`, next to the codes `CS_RUNTIME_TIMEOUT` and `CS_RUNTIME_EXCEPTION`.
+The `error.type` of a failed activation says what happened. It is what the [retry policy](Managing-Functions-Retries) matches in `retryable_errors`, next to the codes `CS_RUNTIME_TIMEOUT` and `CS_RUNTIME_EXCEPTION`. The runtime sets it where it detects what happened (the deadline, the caller going away, a refusal of the platform), never from the text of an error: a function that throws `Error("payment gateway timeout")` fails with `Exception`, is not retried as a timeout, and leaves its process fit for the next invocation.
 
 | Error type | Status | HTTP gateway | When |
 |------------|--------|--------------|------|
-| `Timeout` | `timeout` | `500 CS_RUNTIME_TIMEOUT` | The function did not finish by its deadline. |
+| `Timeout` | `timeout` | `500 CS_RUNTIME_TIMEOUT` | The function did not finish by its deadline. A request of the function that ran out of a shorter timeout of its own is not one. |
 | `Canceled` | `error` | `500 CS_RUNTIME_EXCEPTION` | The caller stopped waiting and the function was stopped. cs-js reports it; for any runtime, a function process that does not stop within 500 ms is ended and reported so. |
-| `Exception` | `error` | `500 CS_RUNTIME_EXCEPTION` | The function threw, or the cs-python interpreter exited with an error. |
+| `Exception` | `error` | `500 CS_RUNTIME_EXCEPTION` | The function threw, whatever the message, or the cs-python interpreter exited with an error. |
 | `MemoryLimitExceeded` | `error` | `500 CS_RUNTIME_MEMORY_LIMIT` | The function held more than its version's `memory_mb`. Message: `the function used more memory than its limit of N MB`. |
 | `CPULimitExceeded` | `error` | `500 CS_RUNTIME_EXCEPTION` | The function's process, or its Python interpreter, used up its processor time. Message: `the function used more than N seconds of processor time`. |
 | `StackOverflow` | `error` | `500 CS_RUNTIME_EXCEPTION` | A cs-js function nested more than 10,000 calls, or the stack of a function process was full. |
 | `RuntimeCrashed` | `error` | `500 CS_RUNTIME_EXCEPTION` | The function's process ended without an answer for another reason. Message: `the process that ran the function ended unexpectedly`. |
 | `RuntimePanic` | `error` | `500 CS_RUNTIME_EXCEPTION` | The runtime itself failed while it ran the function. |
 
-The runtimes report further types for failures of their own, such as `ValidationError` for an invalid result, `CapabilityDenied` for a cs-python audit-hook denial and `ForbiddenImport` for a cs-wasm module; see the pages of [JavaScript](Creating-Functions-JavaScript), [Python](Creating-Functions-Python) and [WebAssembly](Creating-Functions-WebAssembly). Where each limit applies is in [Capacity and Limits](Operators-Capacity-and-Limits#limits-of-a-running-function).
+The runtimes report further types for failures of their own, such as `ValidationError` for an invalid result, `CapabilityDenied` for a cs-python audit-hook denial that ended the function, `EgressDenied` and `ImportError` for a cs-js function, and `ForbiddenImport` for a cs-wasm module; see the pages of [JavaScript](Creating-Functions-JavaScript), [Python](Creating-Functions-Python) and [WebAssembly](Creating-Functions-WebAssembly). Where each limit applies is in [Capacity and Limits](Operators-Capacity-and-Limits#limits-of-a-running-function).
 
 ## Cadence (HTTP 5xx)
 

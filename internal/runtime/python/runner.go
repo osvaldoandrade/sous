@@ -233,16 +233,13 @@ func (r *Runner) Execute(ctx context.Context, bundleBytes []byte, request api.In
 	// `event` and `ctx` plus a real sys.stdin pipe. We deliberately
 	// keep this inline rather than calling exec via a file because a
 	// single -c argument prevents the user from shadowing the audit
-	// bootstrap by shipping their own __cs_audit.py.
+	// bootstrap by shipping their own __cs_audit.py. See runSource.
 	//
 	// Before either, the interpreter takes on the limits of the function
 	// (limitsSource), which nothing that runs afterwards can lift.
 	memoryMB := rt.MemoryLimitMB(ctx, manifest)
 	cpuSeconds := int(math.Ceil(timeout.Seconds())) + 1
-	bootstrap := limitsSource(memoryMB, cpuSeconds) +
-		`import os, sys; ` +
-		`exec(open(os.path.join(os.getcwd(), '` + auditFile + `'), 'rb').read(), {'__name__': '__cs_audit__'}); ` +
-		`exec(open(os.path.join(os.getcwd(), '` + entryFile + `'), 'rb').read(), {'__name__': '__main__'})`
+	bootstrap := limitsSource(memoryMB, cpuSeconds) + runSource()
 
 	cmd := exec.CommandContext(runCtx, python3, "-I", "-S", "-c", bootstrap)
 	cmd.Dir = dir
@@ -274,7 +271,7 @@ func (r *Runner) Execute(ctx context.Context, bundleBytes []byte, request api.In
 	// the context is done so we don't leak a Python interpreter.
 	if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
 		out.Status = "timeout"
-		out.Error = &api.InvocationError{Type: "Timeout", Message: "python3 runtime timeout"}
+		out.Error = &api.InvocationError{Type: rt.ErrorTypeTimeout, Message: "python3 runtime timeout"}
 		out.ResolvedCode = cserrors.CSRuntimeTimeout
 		return out
 	}
@@ -282,19 +279,19 @@ func (r *Runner) Execute(ctx context.Context, bundleBytes []byte, request api.In
 	if execErr != nil {
 		// Non-zero exit. Surface the stderr tail (capped at
 		// maxErrorBytes) so the operator sees a Python traceback in
-		// the activation record. The audit hook raises with a string
-		// containing "CS_RUNTIME_CAPABILITY_DENIED" when it trips,
-		// which we map to the matching cserror code so policy denials
-		// look the same across runtimes.
+		// the activation record. A refusal of the audit hook that ended
+		// the function ends the interpreter with exitCapabilityDenied
+		// (see runSource); what the function wrote does not count.
 		tail := stderr.TailString(r.maxErrorBytes)
 		if tail == "" {
 			tail = execErr.Error()
 		}
 		mapped := cserrors.CSRuntimeException
-		errType := "Exception"
-		if strings.Contains(tail, string(cserrors.CSRuntimeCapDenied)) {
+		errType := rt.ErrorTypeException
+		var exitErr *exec.ExitError
+		if errors.As(execErr, &exitErr) && exitErr.ExitCode() == exitCapabilityDenied {
 			mapped = cserrors.CSRuntimeCapDenied
-			errType = "CapabilityDenied"
+			errType = rt.ErrorTypeCapabilityDenied
 		}
 		// The interpreter ran into the memory limit of its process, and the
 		// function did not handle it: the traceback ends in MemoryError, or,
@@ -341,6 +338,31 @@ func (r *Runner) Execute(ctx context.Context, bundleBytes []byte, request api.In
 	out.Result = res
 	out.ResolvedCode = ""
 	return out
+}
+
+// exitCapabilityDenied is how the interpreter ends when a refusal of the
+// audit hook ended the function: EX_NOPERM of sysexits.h. A function that
+// exits with it itself is taken at its word.
+const exitCapabilityDenied = 77
+
+// runSource installs the audit hook, then runs function.py. When a refusal of
+// the hook ends the function, Python's report of it is printed as for any
+// exception the function did not handle, and the interpreter ends with
+// exitCapabilityDenied. A refusal the function handled, or one it never
+// raised, does not: only the class of the hook's own exception is matched,
+// never a text.
+func runSource() string {
+	return fmt.Sprintf(`import os as _os, sys as _sys
+_cs_audit = {'__name__': '__cs_audit__'}
+exec(open(_os.path.join(_os.getcwd(), %q), 'rb').read(), _cs_audit)
+try:
+    exec(open(_os.path.join(_os.getcwd(), %q), 'rb').read(), {'__name__': '__main__'})
+except _cs_audit['CapabilityDenied']:
+    import traceback as _tb
+    _tb.print_exc()
+    _sys.stderr.flush()
+    _os._exit(%d)
+`, auditFile, entryFile, exitCapabilityDenied)
 }
 
 // stdoutLimit is how much of what the interpreter writes on stdout is read:

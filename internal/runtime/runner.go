@@ -119,10 +119,20 @@ func (r *Runner) SetAllowPrivateIPCheck(enabled bool) {
 	r.allowPrivateIPCheck = enabled
 }
 
-// errInvocationCanceled is what interrupts a function whose invocation was
-// canceled. It is a value of its own, so that nothing a function throws can
-// pass for it.
-var errInvocationCanceled = errors.New("invocation canceled")
+// jsFailure names the failures goja reports by their type: a stack overflow
+// is a limit of the function, and an interrupt carries the Error it was given
+// (ErrDeadlineExceeded or ErrCanceled), which nothing a function throws can
+// pass for. A cancellation is reported without the line it stopped at.
+func jsFailure(err error) error {
+	var overflow *goja.StackOverflowError
+	switch {
+	case errors.As(err, &overflow):
+		return &Error{Code: cserrors.CSRuntimeException, Type: ErrorTypeStackOverflow, Err: fmt.Errorf("the function nested more than %d calls", MaxCallStackSize)}
+	case errors.Is(err, ErrCanceled):
+		return ErrCanceled
+	}
+	return err
+}
 
 func (r *Runner) Execute(ctx context.Context, bundleBytes []byte, request api.InvocationRequest) (out ExecutionOutput) {
 	start := time.Now()
@@ -199,47 +209,17 @@ func (r *Runner) Execute(ctx context.Context, bundleBytes []byte, request api.In
 	out.Logs = collector.Logs()
 	out.Truncated = collector.Truncated()
 	if execErr != nil {
-		mappedCode := cserrors.CSRuntimeException
-		status := "error"
-		errType := "Exception"
-		if errors.Is(execErr, context.DeadlineExceeded) || strings.Contains(execErr.Error(), "timeout") {
-			mappedCode = cserrors.CSRuntimeTimeout
-			status = "timeout"
-			errType = "Timeout"
-		}
-		var interrupted *goja.InterruptedError
-		if errors.As(execErr, &interrupted) && interrupted.Value() == errInvocationCanceled {
-			errType = "Canceled"
-			execErr = errors.New("the invocation was canceled: its caller stopped waiting")
-		}
-		var overflow *goja.StackOverflowError
-		if errors.As(execErr, &overflow) {
-			errType = ErrorTypeStackOverflow
-			execErr = fmt.Errorf("the function nested more than %d calls", MaxCallStackSize)
-		}
-		// goja wraps host errors in GoError; the original CS_* code
-		// shows up inside the error message ("CS_IMPORT_NOT_FOUND: ...").
-		// Surface it as ResolvedCode so cs-invoker-pool returns the
-		// correct typed error / HTTP status.
-		if strings.Contains(execErr.Error(), string(cserrors.CSImportNotFound)) {
-			mappedCode = cserrors.CSImportNotFound
-			errType = "ImportError"
-		}
-		// E6.02: an egress allowlist denial bubbles up the same way.
-		// Map it so the synchronous caller (gateway / API invoke) sees
-		// a 403 with CS_EGRESS_DENIED rather than a generic 500.
-		if strings.Contains(execErr.Error(), string(cserrors.CSEgressDenied)) {
-			mappedCode = cserrors.CSEgressDenied
-			errType = "EgressDenied"
-		}
-		msg := Redact(execErr.Error(), secrets)
+		// What goja reports is classified by its type and by what the host
+		// functions threw, never by its text: see Classify.
+		failure := Classify(runCtx, jsFailure(execErr))
+		msg := Redact(failure.Error(), secrets)
 		if len(msg) > r.maxErrorBytes {
 			msg = msg[:r.maxErrorBytes]
 			out.Truncated = true
 		}
-		out.Status = status
-		out.Error = &api.InvocationError{Type: errType, Message: msg}
-		out.ResolvedCode = mappedCode
+		out.Status = failure.Status()
+		out.Error = &api.InvocationError{Type: failure.Type, Message: msg}
+		out.ResolvedCode = failure.Code
 		out.DurationMS = time.Since(start).Milliseconds()
 		return out
 	}
@@ -289,13 +269,13 @@ func (r *Runner) runJS(ctx context.Context, code []byte, manifest api.FunctionMa
 		timeout = time.Duration(manifest.Limits.TimeoutMS) * time.Millisecond
 	}
 	timer := time.AfterFunc(timeout, func() {
-		rt.Interrupt("runtime timeout")
+		rt.Interrupt(ErrDeadlineExceeded)
 	})
 	defer timer.Stop()
 	// Whoever waited for this invocation went away: the function stops too.
 	stopOnCancel := context.AfterFunc(ctx, func() {
 		if errors.Is(context.Cause(ctx), context.Canceled) {
-			rt.Interrupt(errInvocationCanceled)
+			rt.Interrupt(ErrCanceled)
 		}
 	})
 	defer stopOnCancel()
@@ -423,9 +403,38 @@ func (r *Runner) awaitValue(ctx context.Context, rt *goja.Runtime, val goja.Valu
 	if prom.State() == goja.PromiseStateRejected {
 		// Export() for JS Error objects tends to lose the meaningful message (often ends up as an empty map),
 		// so prefer extracting stack/message/name or falling back to JS stringification.
-		return nil, fmt.Errorf("%s", formatPromiseRejection(rt, prom.Result()))
+		reason := prom.Result()
+		return nil, &rejection{message: formatPromiseRejection(rt, reason), cause: hostError(reason)}
 	}
 	return prom.Result(), nil
+}
+
+// rejection is the failure of an async function. It keeps the error of a
+// host function the function let through, so that it is classified as it
+// would be had the function not been async.
+type rejection struct {
+	message string
+	cause   error
+}
+
+func (e *rejection) Error() string { return e.message }
+
+func (e *rejection) Unwrap() error { return e.cause }
+
+// hostError is the Go error a host function threw, when reason is the error
+// object goja made of it (a GoError), or nil. Only a host function can put a
+// Go error in a JS value.
+func hostError(reason goja.Value) error {
+	obj, ok := reason.(*goja.Object)
+	if !ok {
+		return nil
+	}
+	value := obj.Get("value")
+	if value == nil {
+		return nil
+	}
+	err, _ := value.Export().(error)
+	return err
 }
 
 func formatPromiseRejection(rt *goja.Runtime, reason goja.Value) string {

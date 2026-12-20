@@ -143,35 +143,24 @@ func (r *Runner) Execute(ctx context.Context, bundleBytes []byte, request apipkg
 	out.Truncated = truncated
 
 	if execErr != nil {
-		mapped := cserrors.CSRuntimeException
-		status := "error"
-		errType := "Exception"
-		msg := execErr.Error()
-		if errors.Is(execErr, context.DeadlineExceeded) || strings.Contains(msg, "timeout") {
-			mapped = cserrors.CSRuntimeTimeout
-			status = "timeout"
-			errType = "Timeout"
-		}
-		if errors.Is(execErr, errForbiddenImport) {
-			mapped = cserrors.CSRuntimeCapDenied
-			errType = "ForbiddenImport"
-		}
+		// wazero ends a module at the deadline with an exit error that is
+		// the context's: see Classify.
+		failure := rt.Classify(runCtx, execErr)
 		// The module asked for more memory than it may have, and then
 		// trapped, as allocators do when they are refused. One that took
 		// the refusal and failed for another reason, such as a call the
 		// host refused, failed for that reason.
-		if memory.exceeded.Load() && status != "timeout" && (errors.Is(execErr, errMemoryLimit) || strings.Contains(msg, "wasm error:")) {
-			mapped = cserrors.CSRuntimeMemory
-			errType = rt.ErrorTypeMemoryLimit
-			msg = rt.MemoryLimitMessage(memoryMB)
+		if memory.exceeded.Load() && failure.Status() != "timeout" && (errors.Is(execErr, errMemoryLimit) || strings.Contains(execErr.Error(), "wasm error:")) {
+			failure = &rt.Error{Code: cserrors.CSRuntimeMemory, Type: rt.ErrorTypeMemoryLimit, Err: errors.New(rt.MemoryLimitMessage(memoryMB))}
 		}
+		msg := failure.Error()
 		if len(msg) > r.maxErrorBytes {
 			msg = msg[:r.maxErrorBytes]
 			out.Truncated = true
 		}
-		out.Status = status
-		out.Error = &apipkg.InvocationError{Type: errType, Message: msg}
-		out.ResolvedCode = mapped
+		out.Status = failure.Status()
+		out.Error = &apipkg.InvocationError{Type: failure.Type, Message: msg}
+		out.ResolvedCode = failure.Code
 		out.DurationMS = time.Since(start).Milliseconds()
 		return out
 	}
@@ -195,8 +184,9 @@ func (r *Runner) Execute(ctx context.Context, bundleBytes []byte, request apipkg
 // errForbiddenImport is the sentinel error returned by the host when
 // the guest tries to import a symbol outside the cs.* allowlist. It
 // is wrapped by wazero in module-instantiation errors, so callers
-// detect it via errors.Is.
-var errForbiddenImport = errors.New("forbidden import")
+// detect it via errors.Is, and it fails the invocation as a capability
+// denial of type ForbiddenImport.
+var errForbiddenImport = &rt.Error{Code: cserrors.CSRuntimeCapDenied, Type: "ForbiddenImport", Err: errors.New("forbidden import")}
 
 // runWasm performs the heavy lifting: compile the module, validate
 // its imports against the allowlist, instantiate, and invoke handle.

@@ -877,12 +877,13 @@ func TestOnlyAProcessThatAnsweredIsKept(t *testing.T) {
 		cancel  time.Duration
 		kept    bool
 	}{
-		"success":          {ok, 64, 10 * time.Second, 0, true},
-		"an exception":     {`export default function() { throw new Error("boom") }`, 64, 10 * time.Second, 0, true},
-		"a stack overflow": {`export default function() { function f(){ return f() } return f() }`, 64, 10 * time.Second, 0, true},
-		"a timeout":        {`export default function() { for (;;) {} }`, 64, 200 * time.Millisecond, 0, false},
-		"a cancellation":   {`export default function() { for (;;) {} }`, 64, 10 * time.Second, 100 * time.Millisecond, false},
-		"the memory limit": {`export default function() { const keep = []; for (;;) { keep.push(new Array(100000).fill(7)) } }`, 32, 20 * time.Second, 0, false},
+		"success":                           {ok, 64, 10 * time.Second, 0, true},
+		"an exception":                      {`export default function() { throw new Error("boom") }`, 64, 10 * time.Second, 0, true},
+		"an exception that names a timeout": {`export default function() { throw new Error("payment gateway timeout") }`, 64, 10 * time.Second, 0, true},
+		"a stack overflow":                  {`export default function() { function f(){ return f() } return f() }`, 64, 10 * time.Second, 0, true},
+		"a timeout":                         {`export default function() { for (;;) {} }`, 64, 200 * time.Millisecond, 0, false},
+		"a cancellation":                    {`export default function() { for (;;) {} }`, 64, 10 * time.Second, 100 * time.Millisecond, false},
+		"the memory limit":                  {`export default function() { const keep = []; for (;;) { keep.push(new Array(100000).fill(7)) } }`, 32, 20 * time.Second, 0, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			function := "acme/" + name

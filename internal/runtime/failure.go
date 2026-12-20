@@ -1,0 +1,104 @@
+package runtime
+
+import (
+	"context"
+	"errors"
+
+	cserrors "github.com/osvaldoandrade/sous/internal/errors"
+)
+
+// The error types of failures that a runtime detects as they happen, next to
+// the ones of the limits in limits.go.
+const (
+	// ErrorTypeException: the function threw, or failed in a way of its own.
+	ErrorTypeException = "Exception"
+	// ErrorTypeTimeout: the function did not finish by its deadline.
+	ErrorTypeTimeout = "Timeout"
+	// ErrorTypeCanceled: whoever waited for the invocation went away, and
+	// the function was stopped.
+	ErrorTypeCanceled = "Canceled"
+	// ErrorTypeImport: a cs-js function imported what its bundle does not
+	// have.
+	ErrorTypeImport = "ImportError"
+	// ErrorTypeEgressDenied: the tenant's egress policy refused a request of
+	// the function.
+	ErrorTypeEgressDenied = "EgressDenied"
+	// ErrorTypeCapabilityDenied: the audit hook of cs-python refused what
+	// the function did, and the function ended with that refusal.
+	ErrorTypeCapabilityDenied = "CapabilityDenied"
+)
+
+// Error is a failure of an invocation that the platform detected where it
+// happened: the deadline passed, the caller went away, a request was refused.
+// It says how the invocation is reported. Nothing a function throws or
+// prints is one, so the text of an error never decides how a failure is
+// classified (see Classify).
+type Error struct {
+	// Code is the code the invocation resolves to.
+	Code cserrors.Code
+	// Type is the error type the invocation is reported with.
+	Type string
+	// Err is what happened. Its text is the message of the failure.
+	Err error
+}
+
+func (e *Error) Error() string { return e.Err.Error() }
+
+func (e *Error) Unwrap() error { return e.Err }
+
+// Status is the status of an invocation that failed with e.
+func (e *Error) Status() string {
+	if e.Code == cserrors.CSRuntimeTimeout {
+		return "timeout"
+	}
+	return "error"
+}
+
+var (
+	// ErrDeadlineExceeded is what stops a function at its deadline.
+	ErrDeadlineExceeded = &Error{Code: cserrors.CSRuntimeTimeout, Type: ErrorTypeTimeout, Err: errors.New("runtime timeout")}
+	// ErrCanceled is what stops a function whose caller went away.
+	ErrCanceled = &Error{Code: cserrors.CSRuntimeException, Type: ErrorTypeCanceled, Err: errors.New("the invocation was canceled: its caller stopped waiting")}
+)
+
+// Classify says how an invocation that failed with err is reported. runCtx is
+// the context the function ran under.
+//
+// Only what the platform detected decides: an Error in err, raised where the
+// condition was detected; the end of runCtx, when err is that end reaching
+// the function; and a code the platform put on err for a refused request or
+// a missing import. A wait of the function that ended with a deadline of its
+// own, such as a request with a shorter timeout, did not make the function
+// time out. The text of err, which the function or a service it calls
+// chooses, decides nothing. Every other failure is an Exception.
+func Classify(runCtx context.Context, err error) *Error {
+	var detected *Error
+	if errors.As(err, &detected) {
+		return &Error{Code: detected.Code, Type: detected.Type, Err: err}
+	}
+	if ended := contextFailure(runCtx); ended != nil && (errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)) {
+		return &Error{Code: ended.Code, Type: ended.Type, Err: err}
+	}
+	var coded *cserrors.CSError
+	if errors.As(err, &coded) {
+		switch coded.Code {
+		case cserrors.CSEgressDenied:
+			return &Error{Code: coded.Code, Type: ErrorTypeEgressDenied, Err: err}
+		case cserrors.CSImportNotFound:
+			return &Error{Code: coded.Code, Type: ErrorTypeImport, Err: err}
+		}
+	}
+	return &Error{Code: cserrors.CSRuntimeException, Type: ErrorTypeException, Err: err}
+}
+
+// contextFailure is the failure that the end of an invocation's context
+// means, or nil while it has not ended.
+func contextFailure(runCtx context.Context) *Error {
+	switch err := runCtx.Err(); {
+	case errors.Is(err, context.DeadlineExceeded):
+		return ErrDeadlineExceeded
+	case errors.Is(err, context.Canceled):
+		return ErrCanceled
+	}
+	return nil
+}
