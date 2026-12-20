@@ -22,6 +22,18 @@ func (s *server) egressRoutes(pr chi.Router) {
 	pr.Put("/v1/tenants/{tenant}/egress-policy", s.putEgressPolicy)
 }
 
+// appliedEgressPolicy is what the egress routes answer: the policy that
+// applies to the functions of the tenant, and whether the tenant configured
+// it.
+type appliedEgressPolicy struct {
+	api.EgressPolicy
+	// Configured is false for a tenant without a policy of its own. Nothing
+	// then limits its functions beyond their manifests' http.allowHosts and
+	// the block of private addresses, which is what the policy of the
+	// answer, default_deny false with no lists, does too.
+	Configured bool `json:"configured"`
+}
+
 func (s *server) getEgressPolicy(w http.ResponseWriter, r *http.Request) {
 	_, tenant, _, _, ok := s.authorize(w, r, "cs:egress:policy:read")
 	if !ok {
@@ -32,18 +44,17 @@ func (s *server) getEgressPolicy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	policy, err := s.store.GetEgressPolicy(r.Context(), tenant)
-	if err != nil {
-		// Missing policy is steady-state for new tenants. Return the
-		// implicit default-deny stub so CLI callers can render
-		// "no policy installed" without a dedicated 404 path.
-		if errors.Is(err, persistence.ErrNotFound) {
-			api.WriteJSON(w, http.StatusOK, api.EgressPolicy{DefaultDeny: true})
-			return
-		}
+	switch {
+	case errors.Is(err, persistence.ErrNotFound):
+		// The invoker runs the functions of a tenant without a policy with
+		// no tenant matcher at all (loadEgressPolicy), and so says the
+		// answer.
+		api.WriteJSON(w, http.StatusOK, appliedEgressPolicy{})
+	case err != nil:
 		cserrors.WriteHTTP(w, err, requestID(r))
-		return
+	default:
+		api.WriteJSON(w, http.StatusOK, appliedEgressPolicy{EgressPolicy: policy, Configured: true})
 	}
-	api.WriteJSON(w, http.StatusOK, policy)
 }
 
 func (s *server) putEgressPolicy(w http.ResponseWriter, r *http.Request) {
@@ -55,13 +66,14 @@ func (s *server) putEgressPolicy(w http.ResponseWriter, r *http.Request) {
 		cserrors.WriteHTTP(w, cserrors.New(cserrors.CSValidationName, err.Error()), requestID(r))
 		return
 	}
-	var policy api.EgressPolicy
-	if err := api.ReadJSON(r, &policy); err != nil {
+	// The body may be what the GET answered, configured included, which
+	// the server decides, as it does updated_at_ms.
+	var body appliedEgressPolicy
+	if err := api.ReadJSON(r, &body); err != nil {
 		cserrors.WriteHTTP(w, cserrors.Wrap(cserrors.CSValidationFailed, "invalid request body", err), requestID(r))
 		return
 	}
-	// Defensive: clients are not allowed to forge UpdatedAtMS; the
-	// store stamps wall-clock authority server-side.
+	policy := body.EgressPolicy
 	policy.UpdatedAtMS = 0
 	if err := egress.Validate(egress.Policy{
 		AllowedHosts: policy.AllowedHosts,
@@ -92,5 +104,5 @@ func (s *server) putEgressPolicy(w http.ResponseWriter, r *http.Request) {
 			"denied_hosts":  len(stored.DeniedHosts),
 			"default_deny":  stored.DefaultDeny,
 		})
-	api.WriteJSON(w, http.StatusOK, stored)
+	api.WriteJSON(w, http.StatusOK, appliedEgressPolicy{EgressPolicy: stored, Configured: true})
 }

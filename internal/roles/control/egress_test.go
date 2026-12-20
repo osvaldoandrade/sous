@@ -16,6 +16,7 @@ import (
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/observability"
 	"github.com/osvaldoandrade/sous/internal/plugins/persistence/cefasdb"
+	"github.com/osvaldoandrade/sous/internal/runtime/egress"
 	"github.com/osvaldoandrade/sous/internal/testutil"
 )
 
@@ -80,22 +81,35 @@ func egressDo(t *testing.T, method, url string, body any) (int, []byte) {
 	return resp.StatusCode, raw
 }
 
-func TestEgressPolicyGetReturnsDefaultDenyWhenAbsent(t *testing.T) {
+// What the GET answers is the policy that applies to the tenant's functions.
+// A tenant without a policy of its own has none restricting them: the invoker
+// runs its functions without a tenant matcher, so they reach every host their
+// manifests allow (beyond the block of private addresses). The answer says
+// so, and says that the tenant configured nothing, instead of claiming a deny
+// that is not applied.
+func TestTheEgressPolicyOfATenantWithoutOneSaysWhatApplies(t *testing.T) {
 	ts, _ := egressTestServer(t)
 
 	status, body := egressDo(t, http.MethodGet, ts.URL+"/v1/tenants/t_abc123/egress-policy", nil)
 	if status != http.StatusOK {
 		t.Fatalf("expected 200, got %d body=%s", status, body)
 	}
-	var got api.EgressPolicy
+	var got struct {
+		api.EgressPolicy
+		Configured *bool `json:"configured"`
+	}
 	if err := json.Unmarshal(body, &got); err != nil {
 		t.Fatalf("decode: %v body=%s", err, body)
 	}
-	if !got.DefaultDeny {
-		t.Fatalf("missing policy should default to default-deny stub, got %+v", got)
+	if got.Configured == nil || *got.Configured {
+		t.Errorf("the answer must say that the tenant configured no policy: %s", body)
 	}
-	if len(got.AllowedHosts) != 0 || len(got.AllowedCIDRs) != 0 {
-		t.Fatalf("default stub should be empty, got %+v", got)
+	matcher, err := egress.Compile(egress.Policy{AllowedHosts: got.AllowedHosts, AllowedCIDRs: got.AllowedCIDRs, DeniedHosts: got.DeniedHosts, DefaultDeny: got.DefaultDeny})
+	if err != nil {
+		t.Fatalf("the answer is not a policy: %v: %s", err, body)
+	}
+	if !matcher.Allowed("api.partner.com") {
+		t.Fatalf("the answer denies a host that the tenant's functions may reach: %s", body)
 	}
 }
 
@@ -217,5 +231,26 @@ func TestEgressPolicyPutClearsClientUpdatedAt(t *testing.T) {
 	}
 	if got.UpdatedAtMS == 1 {
 		t.Fatal("server must overwrite client-supplied UpdatedAtMS")
+	}
+}
+
+// The answer of the GET can be changed and put back: the server decides
+// configured, as it decides updated_at_ms.
+func TestTheEgressAnswerCanBePutBack(t *testing.T) {
+	ts, _ := egressTestServer(t)
+	url := ts.URL + "/v1/tenants/t_abc123/egress-policy"
+	_, body := egressDo(t, http.MethodGet, url, nil)
+	var answer map[string]any
+	if err := json.Unmarshal(body, &answer); err != nil {
+		t.Fatalf("decode: %v body=%s", err, body)
+	}
+	answer["default_deny"] = true
+	answer["allowed_hosts"] = []string{"api.partner.com"}
+	if status, body := egressDo(t, http.MethodPut, url, answer); status != http.StatusOK || !strings.Contains(string(body), `"configured":true`) {
+		t.Fatalf("PUT of the changed answer = %d %s", status, body)
+	}
+	_, body = egressDo(t, http.MethodGet, url, nil)
+	if !strings.Contains(string(body), `"configured":true`) || !strings.Contains(string(body), `"default_deny":true`) {
+		t.Fatalf("GET after the PUT = %s", body)
 	}
 }

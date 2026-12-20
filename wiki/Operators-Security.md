@@ -10,7 +10,7 @@ Sous is designed against the following adversaries, ordered by how often they ap
 
 **Malicious tenant code.** A tenant publishes a function that attempts to read another tenant's stored data, dial an internal-only service, exfiltrate the platform's signing key, or escape the sandbox into the host process. Mitigation: a process for each function, the runtime sandbox, capability allowlists, the per-tenant inflight semaphore, and the private-IP block.
 
-**Credential exfiltration.** A function captures the secret material the invoker injects, then leaks it through a response body, a log line, an outbound HTTP call, or a side-channel encoded into a deliberate timing pattern. Mitigation: the invoker replaces the values of a version's secrets by `[redacted]` in the activation's log and in its error; the egress allowlist limits where leaked material can travel; the per-version egress policy default-denies new tenants. The result a function returns is not searched: a function can hand a secret to its caller.
+**Credential exfiltration.** A function captures the secret material the invoker injects, then leaks it through a response body, a log line, an outbound HTTP call, or a side-channel encoded into a deliberate timing pattern. Mitigation: the invoker replaces the values of a version's secrets by `[redacted]` in the activation's log and in its error; the egress allowlists limit where leaked material can travel: a function reaches only the hosts its manifest lists, and a tenant's egress policy, when the tenant has one, narrows that further. The result a function returns is not searched: a function can hand a secret to its caller.
 
 **Supply-chain forgery.** An attacker who compromised a tenant's deploy pipeline pushes a tampered bundle. The bundle SHA matches what the publisher uploaded, but the bundle did not originate from the tenant. Mitigation: Ed25519 publish-time signatures pinned to the tenant's active public key, plus invoke-time re-verification.
 
@@ -97,7 +97,9 @@ The manifest list is the per-version contract. Operators run a per-tenant policy
 
 The matcher evaluates `denied_hosts` first, then `allowed_hosts` (case-insensitive), then `allowed_cidrs` (when the host parses as a literal IP). With `default_deny: true` the matcher rejects any destination that does not match, returning `CS_EGRESS_DENIED` (HTTP 403) with a reason naming the rule that fired. With `default_deny: false` the matcher permits everything not on the deny list, suitable only for trusted internal tenants.
 
-The control plane CRUD endpoints (`GET /v1/tenants/{tenant}/egress-policy`, `PUT .../egress-policy`) gate writes through the Tikti actions `cs:egress:policy:read` and `cs:egress:policy:write`.
+A tenant without a policy has no tenant-level limit: its functions reach the hosts their manifests list, and the private-IP block below still applies. A new tenant therefore starts without one; to deny what the tenant did not allow, put a policy with `default_deny: true`.
+
+The control plane CRUD endpoints (`GET /v1/tenants/{tenant}/egress-policy`, `PUT .../egress-policy`) gate reads and writes through the Tikti actions `cs:egress:policy:read` and `cs:egress:policy:write`. The GET answers the policy that applies, with `configured` saying whether the tenant has one of its own; for a tenant without one, that is `{"default_deny": false, "configured": false}`.
 
 ### The private-IP block
 

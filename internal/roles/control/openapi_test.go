@@ -35,6 +35,7 @@ func TestTheOpenAPIDocumentDescribesEveryControlRoute(t *testing.T) {
 func TestTheOpenAPISchemasMirrorTheControlTypes(t *testing.T) {
 	openapitest.CheckSchema(t, "RotatedSigningKey", reflect.TypeFor[rotateSigningKeyResponse]())
 	openapitest.CheckSchema(t, "ActivationTreeNode", reflect.TypeFor[activationTreeNode]())
+	openapitest.CheckSchema(t, "AppliedEgressPolicy", reflect.TypeFor[appliedEgressPolicy]())
 }
 
 func TestTheControlPlaneServesTheOpenAPIDocumentWithoutAToken(t *testing.T) {

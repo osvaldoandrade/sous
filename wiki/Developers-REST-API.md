@@ -1072,6 +1072,9 @@ GET /v1/tenants/{tenant}/egress-policy
 
 Required action: `cs:egress:policy:read`.
 
+The answer is the policy that applies to the tenant's functions, with
+`configured`, which says whether the tenant has a policy of its own.
+
 Response `200` (configured tenant):
 
 ```json
@@ -1080,13 +1083,22 @@ Response `200` (configured tenant):
   "allowed_cidrs": ["203.0.113.0/24"],
   "denied_hosts":  ["abuse.example.com"],
   "default_deny":  true,
-  "updated_at_ms": 1731600000000
+  "updated_at_ms": 1731600000000,
+  "configured":    true
 }
 ```
 
-Response `200` (tenant with no installed policy): the implicit
-default-deny stub `{"default_deny": true}` — operators can render "no
-policy installed" without branching on `404`.
+Response `200` (tenant with no policy):
+
+```json
+{ "default_deny": false, "configured": false }
+```
+
+A tenant without a policy has no tenant-level limit: its functions reach the
+hosts their manifests list in `http.allowHosts`, and the block of private
+addresses still applies. The empty policy with `default_deny: false` limits
+exactly that much, which is why it is the answer. To deny what a tenant did
+not allow, put a policy with `default_deny: true`.
 
 #### 1.12.2 Put egress policy
 
@@ -1096,8 +1108,10 @@ PUT /v1/tenants/{tenant}/egress-policy
 
 Required action: `cs:egress:policy:write`.
 
-Request body: the same shape as the GET response. Clients must omit
-`updated_at_ms`; the server stamps it. Validation rules (enforced by
+Request body: the same shape as the GET response. The server sets
+`updated_at_ms` and `configured` and ignores them in the request, so the
+answer of a GET can be changed and put back. The response is the stored
+policy, with `configured: true`. Validation rules (enforced by
 `internal/runtime/egress.Validate`):
 
 - Each `allowed_hosts` / `denied_hosts` entry is either a hostname or a

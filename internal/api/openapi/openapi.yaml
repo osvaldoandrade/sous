@@ -994,17 +994,20 @@ paths:
       tags: [Egress]
       summary: Read the egress policy of a tenant
       description: >-
-        Requires the action cs:egress:policy:read. A tenant without a policy
-        gets {"default_deny": true}. An invalid tenant name is 400
+        Requires the action cs:egress:policy:read. The answer is the policy
+        that applies to the tenant's functions. A tenant without a policy of
+        its own gets {"configured": false, "default_deny": false}: nothing
+        limits its functions beyond their manifests' http.allowHosts and the
+        block of private addresses. An invalid tenant name is 400
         CS_VALIDATION_NAME_INVALID.
       security:
         - bearerAuth: []
       responses:
         '200':
-          description: The policy.
+          description: The policy that applies.
           content:
             application/json:
-              schema: {$ref: '#/components/schemas/EgressPolicy'}
+              schema: {$ref: '#/components/schemas/AppliedEgressPolicy'}
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -1020,8 +1023,9 @@ paths:
       tags: [Egress]
       summary: Replace the egress policy of a tenant
       description: >-
-        Requires the action cs:egress:policy:write. updated_at_ms in the request
-        is ignored; the server sets it. An invalid host or CIDR is 400
+        Requires the action cs:egress:policy:write. updated_at_ms and configured
+        in the request are ignored; the server sets them, so the answer of the
+        GET can be put back. An invalid host or CIDR is 400
         CS_VALIDATION_FAILED.
       security:
         - bearerAuth: []
@@ -1029,15 +1033,15 @@ paths:
         required: true
         content:
           application/json:
-            schema: {$ref: '#/components/schemas/EgressPolicy'}
+            schema: {$ref: '#/components/schemas/AppliedEgressPolicy'}
       responses:
         '200':
           description: >-
-            The policy as stored. If it cannot be read back, the policy of the
-            request, without updated_at_ms.
+            The policy as stored, with configured true. If it cannot be read
+            back, the policy of the request, without updated_at_ms.
           content:
             application/json:
-              schema: {$ref: '#/components/schemas/EgressPolicy'}
+              schema: {$ref: '#/components/schemas/AppliedEgressPolicy'}
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -2495,6 +2499,41 @@ components:
           type: integer
           format: int64
           description: Set by the server.
+
+    AppliedEgressPolicy:
+      type: object
+      description: >-
+        The egress policy that applies to the functions of a tenant: the
+        tenant's own, or, when it has none, the empty policy with default_deny
+        false, which limits nothing beyond the functions' manifests and the
+        block of private addresses. internal/roles/control.appliedEgressPolicy.
+      additionalProperties: false
+      required: [default_deny]
+      properties:
+        allowed_hosts:
+          type: array
+          description: Host names, or *.domain wildcards, that may be reached. Case does not matter.
+          items: {type: string}
+        allowed_cidrs:
+          type: array
+          description: IP addresses or CIDR ranges that may be reached.
+          items: {type: string}
+        denied_hosts:
+          type: array
+          description: Host names that may not be reached, checked before allowed_hosts.
+          items: {type: string}
+        default_deny:
+          type: boolean
+          description: true refuses what nothing allows; false refuses only denied_hosts.
+        updated_at_ms:
+          type: integer
+          format: int64
+          description: When the tenant's policy was last written. Absent without one.
+        configured:
+          type: boolean
+          description: >-
+            Whether the tenant has a policy of its own. Always in an answer;
+            ignored in a request.
 
     AuditEvent:
       type: object
