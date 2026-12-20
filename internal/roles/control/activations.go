@@ -1,6 +1,7 @@
 package control
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"strconv"
@@ -8,16 +9,33 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/osvaldoandrade/sous/internal/app/activations"
 	"github.com/osvaldoandrade/sous/internal/httpx"
+	"github.com/osvaldoandrade/sous/internal/plugins/persistence"
 )
+
+// activationReads is the use case that reads activations.
+func (s *server) activationReads() *activations.Service {
+	return activations.New(activationStore{s.store})
+}
+
+// activationStore gives the use case the pages of logs that the store keeps.
+type activationStore struct {
+	persistence.Provider
+}
+
+// ListLogs reads a page of the log of an activation.
+func (s activationStore) ListLogs(ctx context.Context, tenant, activationID string, offset, limit int64) (activations.LogPage, error) {
+	page, err := s.Provider.ListLogs(ctx, tenant, activationID, offset, limit)
+	return activations.LogPage{Lines: page.Lines, Next: page.Next, Truncated: page.Truncated}, err
+}
 
 func (s *server) getActivation(w http.ResponseWriter, r *http.Request) {
 	_, tenant, _, _, ok := s.authorize(w, r, "cs:activation:read")
 	if !ok {
 		return
 	}
-	activationID := chi.URLParam(r, "activation_id")
-	rec, err := s.store.GetActivation(r.Context(), tenant, activationID)
+	rec, err := s.activationReads().Get(r.Context(), tenant, chi.URLParam(r, "activation_id"))
 	if err != nil {
 		httpx.WriteHTTP(w, err, requestID(r))
 		return
@@ -32,65 +50,43 @@ func (s *server) getActivation(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, rec)
 }
 
-// logsLimitFallback is the default page size for GET .../logs.
-// logsLimitMax is the per-request cap; clients beyond it must paginate via next_cursor.
-const (
-	logsLimitFallback int64 = 100
-	logsLimitMax      int64 = 500
-)
-
 func (s *server) getActivationLogs(w http.ResponseWriter, r *http.Request) {
 	_, tenant, _, _, ok := s.authorize(w, r, "cs:activation:read")
 	if !ok {
 		return
 	}
-	activationID := chi.URLParam(r, "activation_id")
-	cursor := parseCursor(r.URL.Query().Get("cursor"))
-	limit := logsLimitFallback
-	if raw := r.URL.Query().Get("limit"); raw != "" {
-		if parsed, err := strconv.ParseInt(raw, 10, 64); err == nil && parsed > 0 && parsed <= logsLimitMax {
-			limit = parsed
-		}
-	}
-
-	// Detect whether the caller wants the ndjson streaming variant. The
-	// presence of application/x-ndjson or text/event-stream in Accept (or the
-	// equivalent ?format=ndjson|sse query knob) flips the response into a
-	// chunked stream so CLIs can tail without buffering. See
-	// wiki/Developers-REST-API.md "Activations" for the contract.
-	streamMode := negotiateLogStream(r)
-
-	page, err := s.store.ListLogs(r.Context(), tenant, activationID, cursor, limit)
+	query := r.URL.Query()
+	// A limit that is not a number asks for the default page.
+	limit, _ := strconv.ParseInt(query.Get("limit"), 10, 64)
+	page, err := s.activationReads().Logs(r.Context(), tenant, chi.URLParam(r, "activation_id"), parseCursor(query.Get("cursor")), limit)
 	if err != nil {
 		httpx.WriteHTTP(w, err, requestID(r))
 		return
 	}
-	chunks, next, truncated := page.Lines, page.Next, page.Truncated
-	if truncated {
+	if page.Truncated {
 		w.Header().Set("X-CS-Truncated", "logs")
 	}
-
-	switch streamMode {
+	// The client may ask for the page as a stream, so that a CLI can tail
+	// without buffering. See wiki/Developers-REST-API.md "Activations".
+	switch negotiateLogStream(r) {
 	case "ndjson":
-		writeLogsNDJSON(w, chunks, next, truncated)
+		writeLogsNDJSON(w, page.Lines, page.Next, page.Truncated)
 	case "sse":
-		writeLogsSSE(w, chunks, next, truncated)
+		writeLogsSSE(w, page.Lines, page.Next, page.Truncated)
 	default:
-		// Backwards-compatible JSON body: emit both "cursor" (the legacy
-		// field name) and "next_cursor" (the contract documented in
-		// wiki/Developers-REST-API.md) so existing CLI callers keep working while
-		// new clients can rely on the documented name.
+		// "cursor" is the legacy name of the next cursor, which existing
+		// CLIs read; "next_cursor", the documented one, is empty after the
+		// last page.
 		nextCursor := ""
-		if int64(len(chunks)) >= limit {
-			nextCursor = encodeCursor(next)
+		if page.More {
+			nextCursor = encodeCursor(page.Next)
 		}
-		body := map[string]any{
-			"chunks":      chunks,
-			"cursor":      encodeCursor(next),
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{
+			"chunks":      page.Lines,
+			"cursor":      encodeCursor(page.Next),
 			"next_cursor": nextCursor,
-			"truncated":   truncated,
-		}
-		httpx.WriteJSON(w, http.StatusOK, body)
+			"truncated":   page.Truncated,
+		})
 	}
 }
 
