@@ -8,7 +8,7 @@ Because codeQ produces the ticks, they do not depend on Sous being up. Ticks pro
 
 ## Schedule model
 
-A schedule is a tenant-scoped record of shape `(tenant, namespace, name, every_seconds, overlap_policy, ref, payload, enabled)`, with a small set of optional cron extensions. The Go definition is `Schedule` in `internal/domain/types.go`.
+A schedule is a tenant-scoped record of shape `(tenant, namespace, name, every_seconds, overlap_policy, ref, payload, enabled)`, with a small set of optional cron extensions. The Go definition is `Schedule` in `internal/domain/schedule.go`.
 
 Field by field:
 

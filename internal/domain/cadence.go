@@ -39,3 +39,47 @@ const (
 	CadenceBindingKindActivity = "activity"
 	CadenceBindingKindWorkflow = "workflow"
 )
+
+// WorkerBinding ties a Cadence domain and task list to functions: which
+// function runs each activity type the task list carries.
+type WorkerBinding struct {
+	Tenant      string         `json:"tenant"`
+	Namespace   string         `json:"namespace"`
+	Name        string         `json:"name"`
+	Domain      string         `json:"domain"`
+	Tasklist    string         `json:"tasklist"`
+	WorkerID    string         `json:"worker_id"`
+	ActivityMap map[string]Ref `json:"activity_map"`
+	Pollers     struct {
+		Activity int `json:"activity"`
+	} `json:"pollers"`
+	Limits struct {
+		MaxInflightTasks int `json:"max_inflight_tasks"`
+	} `json:"limits"`
+	Enabled bool `json:"enabled"`
+	// InputCodec selects the codec used to decode Activity input bytes
+	// before the function sees them. Empty defaults to JSON for backward
+	// compatibility — bindings created before E8.02 keep behaving as if
+	// "json" was set. Recognised values: "json", "msgpack", "raw".
+	InputCodec string `json:"input_codec,omitempty"`
+	// OutputCodec selects the codec used to encode the function's
+	// FunctionResponse before shipping it to RespondActivityTaskCompleted.
+	// Empty defaults to JSON. Recognised values: "json", "msgpack", "raw".
+	OutputCodec string `json:"output_codec,omitempty"`
+	// Kind selects which Cadence task surface this binding polls:
+	//
+	//   - "activity" (default, also when omitted): the poller long-polls
+	//     ActivityTasks on the tasklist and routes them through the
+	//     ActivityMap to a cs function — the v0.1 behaviour.
+	//   - "workflow": the poller long-polls DecisionTasks and dispatches
+	//     them to the workflow executor (internal/cadence/workflow). The
+	//     workflow function authored in cs-js produces a list of
+	//     Decisions which the executor ships back to Cadence via
+	//     RespondDecisionTaskCompleted. Workflow bundles are subject to
+	//     the determinism linter at publish time.
+	//
+	// Append-only: this field landed in E8.01 and is intentionally last
+	// so pre-E8.01 WorkerBinding JSON round-trips byte-identically with
+	// Kind == "" (which the poller treats as activity for back-compat).
+	Kind string `json:"kind,omitempty"`
+}

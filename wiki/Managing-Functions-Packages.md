@@ -317,7 +317,7 @@ summary for the package context:
   supported runtime. The runtime discriminator is `runtime`, not the
   schema name.
 - `runtime` — one of `cs-js`, `cs-python`, `cs-wasm` (the runtime
-  catalogue lives in `internal/domain/types.go`).
+  catalogue lives in `internal/domain/runtime.go`).
 - `entry` — required. The file the bundle must contain is the
   runtime's entry file (`entryFileForRuntime` in
   `internal/bundle/bundle.go`).
@@ -389,7 +389,7 @@ Every publish failure surfaces a typed `CS_*` code from
   target.
 - `CS_VALIDATION_MANIFEST_INVALID` ("unsupported runtime") — the
   manifest declares a runtime outside the catalogue in
-  `internal/domain/types.go`: `cs-js`, `cs-python`, and `cs-wasm`.
+  `internal/domain/runtime.go`: `cs-js`, `cs-python`, and `cs-wasm`.
   (`CS_RUNTIME_UNSUPPORTED` is what an invocation reports when the
   invoker has no runner for the runtime.)
 - `CS_IDEMPOTENCY_CONFLICT` — a `POST /functions` call against an

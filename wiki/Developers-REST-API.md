@@ -147,8 +147,8 @@ them to the cluster network. See cited source `internal/roles/control/main.go`.
 
 A `FunctionRecord` is the durable identity of a function (tenant, namespace,
 name, runtime, entry, handler, creation/deletion timestamps). The handler
-helpers live in `internal/roles/control/lifecycle.go`; the wire types are defined in
-`internal/domain/types.go`.
+helpers live in `internal/roles/control/lifecycle.go`; the record is `Function` in
+`internal/domain/function.go`.
 
 #### 1.2.1 Create function
 

@@ -1,6 +1,6 @@
 # Reference: Schemas
 
-This page consolidates the JSON schemas Sous uses for persisted records and on-the-wire messages. Each schema is the authoritative contract — the control plane validates at publish, the gateway validates at invoke, and the contract tests validate in CI. Where a schema lives as a `.json` file under `spec/`, the file is the canonical source and this page transcribes it verbatim. Where a schema lives as a Go struct in `internal/domain/types.go`, this page documents the JSON shape the struct produces with `encoding/json`. All schemas target JSON Schema draft 2020-12. When a field is appended to a schema, the change is additive — existing producers and consumers round-trip the new schema unchanged.
+This page consolidates the JSON schemas Sous uses for persisted records and on-the-wire messages. Each schema is the authoritative contract — the control plane validates at publish, the gateway validates at invoke, and the contract tests validate in CI. Where a schema lives as a `.json` file under `spec/`, the file is the canonical source and this page transcribes it verbatim. Where a schema lives as a Go struct in `internal/domain`, this page documents the JSON shape the struct produces with `encoding/json`. All schemas target JSON Schema draft 2020-12. When a field is appended to a schema, the change is additive — existing producers and consumers round-trip the new schema unchanged.
 
 ## 1. Function manifest
 
@@ -83,7 +83,7 @@ Source: `spec/cs.function.script.v1.json`.
 }
 ```
 
-The Go struct that backs the manifest at runtime — `Manifest` in `internal/domain/types.go` — adds two append-only fields beyond the schema above: `runtimeVersion` (optional adapter pin such as `cs-js@1` or `python3.12`) and `imports` (the publisher-declared dependency map for the cs-js bundler). Both fields are optional and existing v1 manifests round-trip without them.
+The Go struct that backs the manifest at runtime — `Manifest` in `internal/domain/manifest.go` — adds two append-only fields beyond the schema above: `runtimeVersion` (optional adapter pin such as `cs-js@1` or `python3.12`) and `imports` (the publisher-declared dependency map for the cs-js bundler). Both fields are optional and existing v1 manifests round-trip without them.
 
 ## 2. InvocationRequest
 
@@ -243,7 +243,7 @@ Source: `internal/audit/event.go` (no separate JSON file; the schema below is th
 
 ## 5. WorkerBinding
 
-A `WorkerBinding` ties a Cadence task list to a function. The Cadence poller (the `cadence` role of `cs-server`) reads bindings to learn which domain and task list to long-poll, how to map activity names to function refs, and which codecs to apply on the wire. The Go struct is `WorkerBinding` in `internal/domain/types.go`; the schema below documents the JSON form. Consumers: [Cadence activities](Event-Sources-Cadence-Activities), [REST-API](Developers-REST-API).
+A `WorkerBinding` ties a Cadence task list to a function. The Cadence poller (the `cadence` role of `cs-server`) reads bindings to learn which domain and task list to long-poll, how to map activity names to function refs, and which codecs to apply on the wire. The Go struct is `WorkerBinding` in `internal/domain/cadence.go`; the schema below documents the JSON form. Consumers: [Cadence activities](Event-Sources-Cadence-Activities), [REST-API](Developers-REST-API).
 
 ```json
 {
@@ -311,7 +311,7 @@ The create-time request shape, `CreateWorkerBindingRequest`, omits the server-ow
 
 ## 6. Schedule
 
-A `ScheduleRecord` makes a function run periodically: the control plane registers it as a rule on codeQ, codeQ produces a tick at every slot of the rule, and the invoker runs the function for each tick. The v0.1 form uses `every_seconds`; the E4.01 form adds cron expressions with timezone and jitter. An overlap policy controls what happens when the previous tick is still running. The Go struct is `Schedule` in `internal/domain/types.go`; the schema below documents the JSON form. Consumers: [Schedule](Event-Sources-Schedule), [REST API](Developers-REST-API).
+A `ScheduleRecord` makes a function run periodically: the control plane registers it as a rule on codeQ, codeQ produces a tick at every slot of the rule, and the invoker runs the function for each tick. The v0.1 form uses `every_seconds`; the E4.01 form adds cron expressions with timezone and jitter. An overlap policy controls what happens when the previous tick is still running. The Go struct is `Schedule` in `internal/domain/schedule.go`; the schema below documents the JSON form. Consumers: [Schedule](Event-Sources-Schedule), [REST API](Developers-REST-API).
 
 ```json
 {

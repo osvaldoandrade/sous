@@ -15,12 +15,12 @@ the control plane allocates a monotonic version number and writes the
 canonical sha256 of the bundle is fixed; the manifest is fixed; the
 signing record (if any) is fixed. Publishing the same bytes from a new
 draft allocates a new version number, not an in-place update. See
-`internal/domain/types.go` for the `Version` shape and
+`internal/domain/function.go` for the `Version` shape and
 `publishVersion` in `internal/roles/control/main.go` for the publish path.
 
 An alias is a mutable named pointer at a version. The alias name is a
 short, lowercase token (regex `^[a-z][a-z0-9_-]{1,31}$`,
-`internal/domain/types.go`); the platform reserves no aliases, so tenants
+`internal/domain/names.go`); the platform reserves no aliases, so tenants
 choose names that match their deploy story (`prod`, `staging`,
 `canary`, `green`). Setting an alias writes one record in CefasDB:
 readers observe either the pre or the post version, never a torn state.
@@ -115,7 +115,7 @@ without a separate human approval.
 ## Version semantics
 
 A version is an immutable record of a successful publish. The
-`Version` (see `internal/domain/types.go`) holds:
+`Version` (see `internal/domain/function.go`) holds:
 
 - `Version` — an integer that `ReserveVersion` gives to the draft
   before anything is written. Numbers only grow, and allocation is per
@@ -192,7 +192,7 @@ version" and skips re-verification. See
 An alias is a single record that holds the version number it currently
 points at, plus the millis timestamp of the last update.
 
-The `Alias` shape lives in `internal/domain/types.go`:
+The `Alias` shape lives in `internal/domain/function.go`:
 
 - `Alias` — the alias name (e.g. `prod`).
 - `Version` — the version number this alias currently resolves to.

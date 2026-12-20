@@ -110,7 +110,7 @@ At activation start, the invoker resolves each reference. `STRIPE_KEY` and `STRI
 
 ## Capability gating
 
-A function may only read secrets it has declared. The `VersionConfig.Secrets` field of the published version (`internal/domain/types.go`) is the allowlist: it lists each entry in the wire form parsed by `ParseRef`. The invoker walks the list at activation start, asks the configured driver to resolve each entry, and stamps the resulting `{name → value}` map onto the runtime context via `runtime.WithEnv`. The map only contains the names that appeared in the list; reads for any other name resolve to `null`.
+A function may only read secrets it has declared. The `VersionConfig.Secrets` field of the published version (`internal/domain/function.go`) is the allowlist: it lists each entry in the wire form parsed by `ParseRef`. The invoker walks the list at activation start, asks the configured driver to resolve each entry, and stamps the resulting `{name → value}` map onto the runtime context via `runtime.WithEnv`. The map only contains the names that appeared in the list; reads for any other name resolve to `null`.
 
 A function that calls `cs.env.get("UNDECLARED_KEY")` does not throw; it receives `null`, which lets author code distinguish "unconfigured" from "empty string" without crashing. Declared names that fail to resolve at activation start — Vault unreachable, path missing, malformed format — fail the activation before user code runs, so user code never observes a half-injected env. The result is the principle of least authority: the runtime cannot leak a value the version did not name, and the activation cannot start with a partial env.
 
