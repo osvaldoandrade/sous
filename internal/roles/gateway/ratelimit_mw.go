@@ -1,17 +1,15 @@
 package gateway
 
 import (
-	"math"
 	"net/http"
 	"strconv"
 	"strings"
-	"sync"
-	"time"
 
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/httpx"
 	"github.com/osvaldoandrade/sous/internal/limits"
 	"github.com/osvaldoandrade/sous/internal/observability"
+	"github.com/osvaldoandrade/sous/internal/ratelimit"
 )
 
 // rateLimitConfig captures the per-tenant token-bucket parameters. RPS is the
@@ -38,141 +36,12 @@ func rateLimitConfigFromLimits(l limits.Limits) rateLimitConfig {
 	return rateLimitConfig{TenantRPS: rps, TenantBurst: burst}
 }
 
-// tokenBucket is a minimal time-based token-bucket implementation. It is
-// intentionally allocation-free on the steady-state path: a single mutex
-// guards two scalar fields. We avoid pulling in golang.org/x/time/rate to
-// keep the dependency surface unchanged.
-type tokenBucket struct {
-	mu         sync.Mutex
-	tokens     float64 // current balance, in tokens; capped at burst
-	lastRefill time.Time
-	rps        float64 // refill rate (tokens per second)
-	burst      float64 // bucket capacity
-}
+// rateLimiter is the per-tenant rate limiter of the gateway.
+type rateLimiter = ratelimit.Limiter
 
-func newTokenBucket(rps float64, burst int, now time.Time) *tokenBucket {
-	b := float64(burst)
-	if b < 1 {
-		b = 1
-	}
-	return &tokenBucket{
-		tokens:     b,
-		lastRefill: now,
-		rps:        rps,
-		burst:      b,
-	}
-}
-
-// allow attempts to consume one token. It returns (true, 0) when permitted
-// and (false, retryAfter) when the bucket is empty, where retryAfter is the
-// time until the next token will be available.
-func (b *tokenBucket) allow(now time.Time) (bool, time.Duration) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	elapsed := now.Sub(b.lastRefill).Seconds()
-	if elapsed < 0 {
-		elapsed = 0
-	}
-	b.tokens += elapsed * b.rps
-	if b.tokens > b.burst {
-		b.tokens = b.burst
-	}
-	b.lastRefill = now
-	if b.tokens >= 1 {
-		b.tokens--
-		return true, 0
-	}
-	// Tokens missing: 1 - tokens, at rate b.rps tokens/sec.
-	missing := 1 - b.tokens
-	if b.rps <= 0 {
-		// Pathological config; surface a one-second retry rather than
-		// dividing by zero.
-		return false, time.Second
-	}
-	retry := time.Duration(math.Ceil(missing/b.rps*1000)) * time.Millisecond
-	if retry < time.Millisecond {
-		retry = time.Millisecond
-	}
-	return false, retry
-}
-
-// bucketEntry tracks a bucket together with its last-used timestamp for LRU
-// eviction. Buckets that have not been touched for evictTTL are removed by
-// the next janitor pass.
-type bucketEntry struct {
-	bucket   *tokenBucket
-	lastSeen time.Time
-}
-
-// rateLimiter is the per-tenant rate limiter. It owns a small map of
-// tenant -> bucket, protected by a single mutex. A janitor evicts entries
-// older than evictTTL to keep memory bounded in long-running gateways.
-type rateLimiter struct {
-	cfg      rateLimitConfig
-	now      func() time.Time
-	evictTTL time.Duration
-
-	mu      sync.Mutex
-	tenants map[string]*bucketEntry
-
-	// rejects counts 429 responses produced by this limiter. It is a
-	// best-effort, in-process counter used by tests and surfaced via the
-	// /metrics handler in future work (see wiki/Operators-Observability.md).
-	rejects map[string]uint64
-}
-
-// newRateLimiter constructs a rate limiter from limits.Limits. The clock and
-// eviction TTL are exposed so tests can drive deterministic scenarios.
-func newRateLimiter(cfg rateLimitConfig) *rateLimiter {
-	return &rateLimiter{
-		cfg:      cfg,
-		now:      time.Now,
-		evictTTL: 10 * time.Minute,
-		tenants:  make(map[string]*bucketEntry),
-		rejects:  make(map[string]uint64),
-	}
-}
-
-// allow returns whether the request for tenant t should be admitted. The
-// retryAfter return is only meaningful when allowed is false.
-func (l *rateLimiter) allow(tenant string) (allowed bool, retryAfter time.Duration) {
-	now := l.now()
-	l.mu.Lock()
-	entry, ok := l.tenants[tenant]
-	if !ok {
-		entry = &bucketEntry{bucket: newTokenBucket(l.cfg.TenantRPS, l.cfg.TenantBurst, now)}
-		l.tenants[tenant] = entry
-	}
-	entry.lastSeen = now
-	bucket := entry.bucket
-	// Opportunistic janitor: every call may evict a single stale entry to
-	// keep map size bounded without holding the mutex across allow().
-	l.evictOneLocked(now)
-	l.mu.Unlock()
-
-	ok, retry := bucket.allow(now)
-	if !ok {
-		l.mu.Lock()
-		l.rejects[tenant]++
-		l.mu.Unlock()
-	}
-	return ok, retry
-}
-
-func (l *rateLimiter) evictOneLocked(now time.Time) {
-	for key, entry := range l.tenants {
-		if now.Sub(entry.lastSeen) > l.evictTTL {
-			delete(l.tenants, key)
-			return
-		}
-	}
-}
-
-// rejectCount returns the in-process 429 count for tenant t. Used by tests.
-func (l *rateLimiter) rejectCount(tenant string) uint64 {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.rejects[tenant]
+// newRateLimiter constructs the rate limiter of cfg.
+func newRateLimiter(cfg rateLimitConfig, opts ...ratelimit.Option) *rateLimiter {
+	return ratelimit.New(cfg.TenantRPS, cfg.TenantBurst, opts...)
 }
 
 // rateLimitMiddleware enforces a per-tenant token bucket on all requests
@@ -186,13 +55,9 @@ func rateLimitMiddleware(limiter *rateLimiter) func(http.Handler) http.Handler {
 				next.ServeHTTP(w, r)
 				return
 			}
-			ok, retry := limiter.allow(tenant)
+			ok, retry := limiter.Allow(tenant)
 			if !ok {
-				seconds := int(math.Ceil(retry.Seconds()))
-				if seconds < 1 {
-					seconds = 1
-				}
-				w.Header().Set("Retry-After", strconv.Itoa(seconds))
+				w.Header().Set("Retry-After", strconv.Itoa(ratelimit.RetryAfterSeconds(retry)))
 				httpx.WriteHTTP(w,
 					cserrors.New(cserrors.CSRateLimited, "tenant rate limit exceeded"),
 					observability.RequestIDFromContext(r.Context()))
