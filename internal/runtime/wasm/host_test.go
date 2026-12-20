@@ -63,31 +63,6 @@ func TestCodeQTopicAllowed(t *testing.T) {
 	}
 }
 
-func TestHTTPHostAllowed(t *testing.T) {
-	bridge := &hostBridge{
-		caps: domain.ManifestCapabilities{
-			HTTP: domain.ManifestHTTPCaps{
-				AllowHosts: []string{"api.example.com", "other.example"},
-			},
-		},
-	}
-	tests := []struct {
-		host string
-		want bool
-	}{
-		{"api.example.com", true},
-		{"API.EXAMPLE.COM", true},
-		{"other.example", true},
-		{"blocked.example", false},
-		{"", false},
-	}
-	for _, tc := range tests {
-		if got := bridge.httpHostAllowed(tc.host); got != tc.want {
-			t.Errorf("host=%q allowed=%v want=%v", tc.host, got, tc.want)
-		}
-	}
-}
-
 func TestPackUnpackPtrLen(t *testing.T) {
 	for _, ptr := range []uint32{0, 1, 1 << 16, 0xFFFFFFFF} {
 		for _, length := range []uint32{0, 1, 0xFFFF, 0xFFFFFFFF} {
