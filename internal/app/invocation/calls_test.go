@@ -3,11 +3,13 @@ package invocation
 import (
 	"context"
 	"errors"
+	"maps"
 	"testing"
 	"time"
 
 	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
+	"github.com/osvaldoandrade/sous/internal/testutil"
 )
 
 // StartActivation writes a queued record where there is none, as the
@@ -100,5 +102,30 @@ func TestEnqueueReportsAQueueThatRefuses(t *testing.T) {
 	queue.down = cserrors.New(cserrors.CSCodeQUnavailable, "down")
 	if err := calls.Enqueue(context.Background(), req); !errors.Is(err, queue.down) {
 		t.Fatalf("Enqueue with the queue down: %v", err)
+	}
+}
+
+// A call that does not wait reads what it names, checks that the function is
+// live, and writes the queued record: one write more than before the record
+// existed, and no other.
+func TestTheStorageRoundTripsOfAnAsynchronousCall(t *testing.T) {
+	store := testutil.NewCountingPersistence(&testutil.FakePersistence{
+		ResolveVersionFn: func(context.Context, string, string, string, string, int64) (int64, error) { return 1, nil },
+		GetVersionFn: func(context.Context, string, string, string, int64) (domain.Version, error) {
+			return domain.Version{Version: 1, SHA256: "abc", Config: domain.VersionConfig{TimeoutMS: 1000}}, nil
+		},
+	})
+	calls := NewCalls(store, &invoked{}, &testutil.FakeMessaging{}, func() string { return "id" })
+	target, err := calls.Resolve(context.Background(), "acme", "shop", domain.Ref{Function: "pay", Alias: "prod"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := calls.Request(Call{Target: target, Trigger: domain.Trigger{Type: "api", Source: map[string]any{"mode": domain.InvokeModeAsync}}})
+	if err := calls.Enqueue(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]int{"ResolveVersion": 1, "GetVersion": 1, "GetFunction": 1, "StartActivation": 1}
+	if got := store.Calls(); !maps.Equal(got, want) {
+		t.Fatalf("the call went to the storage %v, want %v", got, want)
 	}
 }
