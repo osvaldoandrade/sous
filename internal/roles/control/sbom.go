@@ -4,8 +4,8 @@ package control
 //
 // E5.03 (#15) requires every published version to carry a CycloneDX 1.5
 // Software Bill of Materials so regulated tenants can answer "what is
-// inside this version, and who signed it?" The publish path stores the
-// SBOM with the version (see buildSBOM below) and this file exposes the
+// inside this version, and who signed it?" The publish stores the SBOM
+// with the version (see internal/app/publish) and this file exposes the
 // read endpoint:
 //
 //   GET /v1/tenants/{tenant}/namespaces/{namespace}/functions/{name}/versions/{version}/sbom
@@ -16,14 +16,12 @@ package control
 // rather than a synthesized empty body.
 
 import (
-	"fmt"
 	"net/http"
 	"strconv"
 
 	"github.com/go-chi/chi/v5"
 
 	"github.com/osvaldoandrade/sous/internal/app/functions"
-	"github.com/osvaldoandrade/sous/internal/domain"
 	"github.com/osvaldoandrade/sous/internal/httpx"
 	"github.com/osvaldoandrade/sous/internal/sbom"
 )
@@ -51,31 +49,4 @@ func (s *server) getVersionSBOM(w http.ResponseWriter, r *http.Request) {
 	// The body is the CycloneDX JSON the publish built and stored, served
 	// as application/vnd.cyclonedx+json, which no browser renders as HTML.
 	_, _ = w.Write(raw) //nolint:gosec // G705: stored JSON under a non-HTML content type, not a reflected value.
-}
-
-// buildSBOM builds the CycloneDX SBOM of a version that is about to be
-// published. An error fails the publish: regulated tenants would rather see
-// that than discover a version without supply-chain metadata during an audit.
-//
-// files is the canonical, already-decoded file map the publish handler
-// built from the draft; passing it directly avoids a redundant tar
-// extraction on the publish hot path.
-func buildSBOM(tenant, namespace, function string, version int64, manifest domain.Manifest, files map[string][]byte, bundleSize int, bundleSHA256 string) ([]byte, error) {
-	runtime, runtimeVersion := sbom.RuntimeFromManifest(manifest)
-	doc, err := sbom.Build(sbom.Input{
-		Tenant:         tenant,
-		Namespace:      namespace,
-		Function:       function,
-		Version:        version,
-		Runtime:        runtime,
-		RuntimeVersion: runtimeVersion,
-		BundleSHA256:   bundleSHA256,
-		BundleSize:     bundleSize,
-		Files:          files,
-	})
-	if err != nil {
-		// Nothing the publisher sent makes the document fail: the server does.
-		return nil, fmt.Errorf("build the sbom: %w", err)
-	}
-	return doc, nil
 }

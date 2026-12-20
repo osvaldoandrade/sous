@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/osvaldoandrade/sous/internal/app/publish"
 	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/testutil"
@@ -49,11 +50,11 @@ func TestAuthorizeRejectsPrincipalWithoutTenant(t *testing.T) {
 // that tries to leave it is refused at publish time.
 func TestValidatePublishConfigRejectsEscapingSecretPaths(t *testing.T) {
 	for _, ref := range []string{"K=../t_other/key", "K=a/../../b", "K=a//b", "=x"} {
-		if err := validatePublishConfig(domain.VersionConfig{Secrets: []string{ref}}); err == nil {
+		if err := publish.ValidateConfig(domain.VersionConfig{Secrets: []string{ref}}, secretRefs{}); err == nil {
 			t.Errorf("secret reference %q must be rejected", ref)
 		}
 	}
-	if err := validatePublishConfig(domain.VersionConfig{Secrets: []string{"STRIPE_KEY=payments/stripe#json-field:key", "PLAIN"}}); err != nil {
+	if err := publish.ValidateConfig(domain.VersionConfig{Secrets: []string{"STRIPE_KEY=payments/stripe#json-field:key", "PLAIN"}}, secretRefs{}); err != nil {
 		t.Fatalf("valid secret references rejected: %v", err)
 	}
 }

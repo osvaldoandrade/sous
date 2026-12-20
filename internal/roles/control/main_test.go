@@ -15,6 +15,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/osvaldoandrade/sous/internal/api"
+	"github.com/osvaldoandrade/sous/internal/app/publish"
 	"github.com/osvaldoandrade/sous/internal/authz"
 	"github.com/osvaldoandrade/sous/internal/bundle"
 	"github.com/osvaldoandrade/sous/internal/config"
@@ -854,19 +855,19 @@ func TestRunReturnsListenError(t *testing.T) {
 }
 
 func TestValidationHelpersForPublishScheduleWorker(t *testing.T) {
-	if err := validatePublishConfig(domain.VersionConfig{TimeoutMS: 1000, MemoryMB: 64, MaxConcurrency: 1}); err != nil {
+	if err := publish.ValidateConfig(domain.VersionConfig{TimeoutMS: 1000, MemoryMB: 64, MaxConcurrency: 1}, secretRefs{}); err != nil {
 		t.Fatalf("validatePublishConfig valid failed: %v", err)
 	}
-	if err := validatePublishConfig(domain.VersionConfig{TimeoutMS: 900001}); err == nil {
+	if err := publish.ValidateConfig(domain.VersionConfig{TimeoutMS: 900001}, secretRefs{}); err == nil {
 		t.Fatal("validatePublishConfig should reject timeout_ms > 900000")
 	}
-	if err := validatePublishConfig(domain.VersionConfig{MemoryMB: 8}); err == nil {
+	if err := publish.ValidateConfig(domain.VersionConfig{MemoryMB: 8}, secretRefs{}); err == nil {
 		t.Fatal("validatePublishConfig should reject memory_mb < 16")
 	}
-	if err := validatePublishConfig(domain.VersionConfig{MaxConcurrency: 0}); err != nil {
+	if err := publish.ValidateConfig(domain.VersionConfig{MaxConcurrency: 0}, secretRefs{}); err != nil {
 		t.Fatalf("validatePublishConfig should allow zero (defer to manifest defaults): %v", err)
 	}
-	if err := validatePublishConfig(domain.VersionConfig{MaxConcurrency: 101}); err == nil {
+	if err := publish.ValidateConfig(domain.VersionConfig{MaxConcurrency: 101}, secretRefs{}); err == nil {
 		t.Fatal("validatePublishConfig should reject max_concurrency > 100")
 	}
 }
