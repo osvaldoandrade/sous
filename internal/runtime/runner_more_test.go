@@ -18,6 +18,7 @@ import (
 	"github.com/osvaldoandrade/sous/internal/bundle"
 	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
+	"github.com/osvaldoandrade/sous/internal/runtime/egress"
 )
 
 type recordingKV struct {
@@ -338,19 +339,19 @@ func TestTransformESModuleAndPrivateHostHelpers(t *testing.T) {
 		t.Fatalf("anon export transform failed: %s", anon)
 	}
 
-	denied, err := denyPrivateHost("127.0.0.1")
+	denied, err := egress.HostBlocked("127.0.0.1")
 	if err != nil || !denied {
 		t.Fatalf("127.0.0.1 should be denied, got denied=%v err=%v", denied, err)
 	}
-	denied, err = denyPrivateHost("example.invalid")
+	denied, err = egress.HostBlocked("example.invalid")
 	if err == nil {
 		t.Fatalf("expected lookup error for invalid host, got denied=%v", denied)
 	}
 
-	if !isPrivateIP(net.ParseIP("10.0.0.1")) {
+	if !egress.IsBlockedIP(net.ParseIP("10.0.0.1")) {
 		t.Fatal("10.0.0.1 should be private")
 	}
-	if isPrivateIP(net.ParseIP("8.8.8.8")) {
+	if egress.IsBlockedIP(net.ParseIP("8.8.8.8")) {
 		t.Fatal("8.8.8.8 should not be private")
 	}
 }

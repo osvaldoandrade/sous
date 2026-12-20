@@ -1,9 +1,14 @@
 package runtime
 
 import (
+	"context"
+	"encoding/base64"
+	"io"
 	"net/http"
+	"strings"
 	"time"
 
+	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/observability"
 	"github.com/osvaldoandrade/sous/internal/runtime/egress"
 )
@@ -38,4 +43,66 @@ func FetchClient(client *http.Client, checkHost func(hostname string) error) *ht
 		return nil
 	}
 	return c
+}
+
+// HostCheck returns the check that every runtime applies to the host of a
+// cs.http.fetch request, and again to every redirect target: the tenant's
+// egress policy on ctx first, so that its denial surfaces as CS_EGRESS_DENIED
+// rather than the generic capability denial; then the manifest's
+// http.allowHosts; then, when denyPrivate is set, the blocked-address check.
+// The egress policy only widens what is denied, never what is allowed. The
+// connection itself is checked again at dial time (egress.DialControl).
+func HostCheck(ctx context.Context, allowHosts []string, denyPrivate bool) func(hostname string) error {
+	matcher := EgressMatcherFromContext(ctx)
+	return func(hostname string) error {
+		if matcher != nil && !matcher.Allowed(hostname) {
+			return cserrors.New(cserrors.CSEgressDenied, "egress denied: "+matcher.DenyReason(hostname))
+		}
+		if !hostAllowed(allowHosts, hostname) {
+			return cserrors.New(cserrors.CSRuntimeCapDenied, "http host not allowed")
+		}
+		if denyPrivate {
+			denied, err := egress.HostBlocked(hostname)
+			if err != nil {
+				return err
+			}
+			if denied {
+				return cserrors.New(cserrors.CSRuntimeCapDenied, "private ip denied")
+			}
+		}
+		return nil
+	}
+}
+
+// hostAllowed reports whether host is in allowHosts, whatever its case.
+func hostAllowed(allowHosts []string, host string) bool {
+	for _, h := range allowHosts {
+		if strings.EqualFold(host, h) {
+			return true
+		}
+	}
+	return false
+}
+
+// ReadFetchResponse reads resp into what a function gets back from
+// cs.http.fetch: its status, its headers by their lower-case names, and its
+// body in base64. A body larger than egress.MaxResponseBodyBytes fails the
+// fetch instead of being held in memory.
+func ReadFetchResponse(resp *http.Response) (map[string]any, error) {
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, egress.MaxResponseBodyBytes+1))
+	if len(body) > egress.MaxResponseBodyBytes {
+		return nil, cserrors.New(cserrors.CSRuntimeCapDenied, "http response body exceeds the host limit")
+	}
+	headers := map[string]string{}
+	for k, values := range resp.Header {
+		if len(values) > 0 {
+			headers[strings.ToLower(k)] = strings.Join(values, ",")
+		}
+	}
+	return map[string]any{
+		"status":          resp.StatusCode,
+		"headers":         headers,
+		"body":            base64.StdEncoding.EncodeToString(body),
+		"isBase64Encoded": true,
+	}, nil
 }
