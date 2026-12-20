@@ -167,7 +167,10 @@ func fnCreate(args []string) error {
 		return err
 	}
 	body := api.CreateFunctionRequest{Name: name, Runtime: runtimeName, Entry: bundle.EntryFile(runtimeName), Handler: "default"}
-	url := fmt.Sprintf("%s/v1/tenants/%s/namespaces/%s/functions", cfg.APIURL, cfg.Tenant, namespace)
+	url, err := endpoint(cfg.APIURL, "/v1/tenants/%s/namespaces/%s/functions", cfg.Tenant, namespace)
+	if err != nil {
+		return err
+	}
 	respBody, err := doJSON(cfg.Token, http.MethodPost, url, body)
 	if err != nil {
 		return err
@@ -299,7 +302,10 @@ func fnDraftUpload(args []string) error {
 	for file, data := range files {
 		encoded[file] = base64.StdEncoding.EncodeToString(data)
 	}
-	url := fmt.Sprintf("%s/v1/tenants/%s/namespaces/%s/functions/%s/draft", cfg.APIURL, cfg.Tenant, namespace, name)
+	url, err := endpoint(cfg.APIURL, "/v1/tenants/%s/namespaces/%s/functions/%s/draft", cfg.Tenant, namespace, name)
+	if err != nil {
+		return err
+	}
 	respBody, err := doJSON(cfg.Token, http.MethodPut, url, api.UploadDraftRequest{Files: encoded})
 	if err != nil {
 		return err
@@ -346,7 +352,10 @@ func fnPublish(args []string) error {
 			},
 		},
 	}
-	url := fmt.Sprintf("%s/v1/tenants/%s/namespaces/%s/functions/%s/versions", cfg.APIURL, cfg.Tenant, namespace, name)
+	url, err := endpoint(cfg.APIURL, "/v1/tenants/%s/namespaces/%s/functions/%s/versions", cfg.Tenant, namespace, name)
+	if err != nil {
+		return err
+	}
 	respBody, err := doJSON(cfg.Token, http.MethodPost, url, body)
 	if err != nil {
 		return err
@@ -373,7 +382,10 @@ func fnAliasSet(args []string) error {
 	if err != nil {
 		return err
 	}
-	url := fmt.Sprintf("%s/v1/tenants/%s/namespaces/%s/functions/%s/aliases/%s", cfg.APIURL, cfg.Tenant, namespace, name, alias)
+	url, err := endpoint(cfg.APIURL, "/v1/tenants/%s/namespaces/%s/functions/%s/aliases/%s", cfg.Tenant, namespace, name, alias)
+	if err != nil {
+		return err
+	}
 	respBody, err := doJSON(cfg.Token, http.MethodPut, url, api.SetAliasRequest{Version: version})
 	if err != nil {
 		return err
@@ -421,7 +433,10 @@ func fnInvoke(args []string) error {
 	} else {
 		body.Ref.Alias = ref
 	}
-	url := fmt.Sprintf("%s/v1/tenants/%s/namespaces/%s/functions/%s:invoke", cfg.APIURL, cfg.Tenant, namespace, name)
+	url, err := endpoint(cfg.APIURL, "/v1/tenants/%s/namespaces/%s/functions/%s:invoke", cfg.Tenant, namespace, name)
+	if err != nil {
+		return err
+	}
 	respBody, err := doJSON(cfg.Token, http.MethodPost, url, body)
 	if err != nil {
 		return err
@@ -457,7 +472,11 @@ func httpInvoke(args []string) error {
 			body = []byte(data)
 		}
 	}
-	req, err := http.NewRequest(method, strings.TrimRight(cfg.APIURL, "/")+path, bytes.NewReader(body))
+	target, err := resolveAPIPath(cfg.APIURL, path)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequest(method, target.String(), bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
@@ -528,7 +547,10 @@ func scheduleCreate(args []string) error {
 		}
 		body.Payload = payload
 	}
-	url := fmt.Sprintf("%s/v1/tenants/%s/namespaces/%s/schedules", cfg.APIURL, cfg.Tenant, namespace)
+	url, err := endpoint(cfg.APIURL, "/v1/tenants/%s/namespaces/%s/schedules", cfg.Tenant, namespace)
+	if err != nil {
+		return err
+	}
 	respBody, err := doJSON(cfg.Token, http.MethodPost, url, body)
 	if err != nil {
 		return err
@@ -552,7 +574,10 @@ func scheduleDelete(args []string) error {
 	if err != nil {
 		return err
 	}
-	url := fmt.Sprintf("%s/v1/tenants/%s/namespaces/%s/schedules/%s", cfg.APIURL, cfg.Tenant, namespace, name)
+	url, err := endpoint(cfg.APIURL, "/v1/tenants/%s/namespaces/%s/schedules/%s", cfg.Tenant, namespace, name)
+	if err != nil {
+		return err
+	}
 	respBody, err := doJSON(cfg.Token, http.MethodDelete, url, nil)
 	if err != nil {
 		return err
@@ -604,7 +629,10 @@ func cadenceWorkerCreate(args []string) error {
 	if err != nil {
 		return err
 	}
-	url := fmt.Sprintf("%s/v1/tenants/%s/namespaces/%s/cadence/workers", cfg.APIURL, cfg.Tenant, namespace)
+	url, err := endpoint(cfg.APIURL, "/v1/tenants/%s/namespaces/%s/cadence/workers", cfg.Tenant, namespace)
+	if err != nil {
+		return err
+	}
 	respBody, err := doJSON(cfg.Token, http.MethodPost, url, body)
 	if err != nil {
 		return err

@@ -56,6 +56,10 @@ Every command takes `-o json`, or `--output json`; the default is `-o text`. Com
 
 Errors go to standard error, never to standard output, so `-o json` output can be piped to `jq` as it is. The first line starts with `error:`, and further lines give the `cause:` and the `next step:` (see [Exit codes](#exit-codes)). The exit code says what kind of failure it was: `1` for usage or configuration, `2` for the server, `3` for a local runtime failure.
 
+### Names in request paths
+
+The commands put the tenant of the session and the names they are given (namespace, function, alias, schedule) into the path of the request, each escaped as one path segment. A name therefore cannot reach another route: `cs fn alias set reconcile 'prod?x' --version 1` addresses the alias `prod?x`, which the control plane refuses as an invalid name, and not the alias `prod`. A name that is empty, `.` or `..` is refused with exit code `1` before anything is sent.
+
 A typical local-development session walks through the lifecycle from blank directory to live invocation:
 
 ```mermaid
@@ -519,7 +523,7 @@ The HTTP gateway (`/v1/web/{tenant}/{namespace}/{function}/{alias}`) listens on 
 | `-X <method>` | `POST` | HTTP method. |
 | `-d <data>` | (empty body) | Request body. Prefix with `@` to read from a file (e.g. `-d @event.json`). |
 
-Positional argument: the request path. Joined to `api_url` with trailing-slash trimming.
+Positional argument: the request path, with an optional query, such as `/v1/auth/whoami` or `/v1/tenants/acme-dev/activations/<id>/logs?limit=10`. It is a path below `api_url`: when `api_url` has a path of its own, such as `https://sous.example.com/api`, the request path is added to it, and a path without a leading `/` is read as if it had one. The request always goes to the scheme and host of `api_url`, so the token is sent nowhere else: a URL (`https://host/x`), a network path (`//host/x`), an empty path or a bare query is refused with exit code `1` before anything is sent.
 
 Example:
 
@@ -531,7 +535,7 @@ status=200
 
 With `-o json` the command prints `{"status": <code>, "body": <the body>}`, with the body as JSON when it is JSON and as a string otherwise.
 
-Exit codes: `0` on `2xx`/`3xx`; `1` on local errors (cannot read `-d @file`); `2` on response status `>= 400`.
+Exit codes: `0` on `2xx`/`3xx`; `1` on local errors (cannot read `-d @file`, a path that is not a path of the API); `2` on response status `>= 400`.
 
 ## cs schedule
 
