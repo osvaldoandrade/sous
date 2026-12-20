@@ -6,12 +6,13 @@ const fs = require('fs');
 const https = require('https');
 const path = require('path');
 
+// The hosts that get GITHUB_TOKEN. A release download redirects to a signed
+// URL on another host, which needs no token, so the token is not sent there.
+const TOKEN_HOSTS = new Set(['github.com', 'api.github.com']);
+const MAX_REDIRECTS = 5;
+
 function log(msg) {
   console.log(`[cs] ${msg}`);
-}
-
-function warn(msg) {
-  console.warn(`[cs] warning: ${msg}`);
 }
 
 function fail(msg) {
@@ -43,28 +44,43 @@ function getGoArch() {
   }
 }
 
-function authHeaders() {
-  const token = process.env.GITHUB_TOKEN || process.env.GH_TOKEN || '';
+// headersFor returns the headers of a request to url, a URL object. The
+// token goes to GitHub's own hosts over TLS and nowhere else.
+function headersFor(url) {
   const headers = {
     'User-Agent': '@osvaldoandrade/cs postinstall',
     Accept: '*/*',
   };
-  if (token) {
+  const token = process.env.GITHUB_TOKEN || process.env.GH_TOKEN || '';
+  if (token && url.protocol === 'https:' && TOKEN_HOSTS.has(url.hostname)) {
     headers.Authorization = `token ${token}`;
   }
   return headers;
 }
 
-function request(url, headers, redirectsLeft) {
+// request GETs url over TLS and follows redirects, choosing the headers of
+// every request for the URL it goes to.
+function request(url, redirectsLeft = MAX_REDIRECTS) {
+  const target = new URL(url);
+  if (target.protocol !== 'https:') {
+    return Promise.reject(new Error(`refusing to download ${target.href}: only https URLs are followed`));
+  }
   return new Promise((resolve, reject) => {
-    const req = https.request(url, { headers }, (res) => {
+    const req = https.request(target.href, { headers: headersFor(target) }, (res) => {
       const code = res.statusCode || 0;
       const location = res.headers.location;
 
       if (code >= 300 && code < 400 && location && redirectsLeft > 0) {
         // GitHub release downloads redirect to a signed URL.
         res.resume();
-        resolve(request(location, headers, redirectsLeft - 1));
+        let next;
+        try {
+          next = new URL(location, target);
+        } catch {
+          reject(new Error(`HTTP ${code} for ${target.href} names an invalid location: ${location}`));
+          return;
+        }
+        resolve(request(next, redirectsLeft - 1));
         return;
       }
 
@@ -75,7 +91,7 @@ function request(url, headers, redirectsLeft) {
           body += d;
         });
         res.on('end', () => {
-          reject(new Error(`HTTP ${code} for ${url}${body ? `: ${body.slice(0, 200)}` : ''}`));
+          reject(new Error(`HTTP ${code} for ${target.href}${body ? `: ${body.slice(0, 200)}` : ''}`));
         });
         return;
       }
@@ -89,7 +105,7 @@ function request(url, headers, redirectsLeft) {
 }
 
 async function downloadText(url) {
-  const res = await request(url, authHeaders(), 5);
+  const res = await request(url);
   return await new Promise((resolve, reject) => {
     let out = '';
     res.setEncoding('utf8');
@@ -108,17 +124,22 @@ function parseExpectedSha256(sumText, assetName) {
     if (!trimmed) continue;
     const parts = trimmed.split(/\s+/);
     if (parts.length < 2) continue;
-    const sha = parts[0];
-    const file = parts[1].replace(/^dist\//, '');
-    if (file === assetName) {
-      return sha.toLowerCase();
+    const sha = parts[0].toLowerCase();
+    const file = parts[1].replace(/^\*?dist\//, '').replace(/^\*/, '');
+    if (file === assetName && /^[0-9a-f]{64}$/.test(sha)) {
+      return sha;
     }
   }
   return null;
 }
 
+// downloadFileWithSha256 writes the file at url to outPath only when its
+// sha256 is expectedSha256.
 async function downloadFileWithSha256(url, outPath, expectedSha256) {
-  const res = await request(url, authHeaders(), 5);
+  if (!expectedSha256) {
+    throw new Error(`no sha256 to verify ${path.basename(outPath)} against`);
+  }
+  const res = await request(url);
 
   await fs.promises.mkdir(path.dirname(outPath), { recursive: true });
   const tmpPath = `${outPath}.tmp`;
@@ -126,16 +147,21 @@ async function downloadFileWithSha256(url, outPath, expectedSha256) {
   const hash = crypto.createHash('sha256');
   const ws = fs.createWriteStream(tmpPath, { mode: 0o755 });
 
-  await new Promise((resolve, reject) => {
-    res.on('data', (chunk) => hash.update(chunk));
-    res.pipe(ws);
-    res.on('error', reject);
-    ws.on('error', reject);
-    ws.on('finish', resolve);
-  });
+  try {
+    await new Promise((resolve, reject) => {
+      res.on('data', (chunk) => hash.update(chunk));
+      res.pipe(ws);
+      res.on('error', reject);
+      ws.on('error', reject);
+      ws.on('finish', resolve);
+    });
+  } catch (e) {
+    await fs.promises.rm(tmpPath, { force: true });
+    throw e;
+  }
 
   const got = hash.digest('hex').toLowerCase();
-  if (expectedSha256 && got !== expectedSha256) {
+  if (got !== expectedSha256) {
     await fs.promises.rm(tmpPath, { force: true });
     throw new Error(`sha256 mismatch for ${path.basename(outPath)}: expected ${expectedSha256}, got ${got}`);
   }
@@ -169,13 +195,17 @@ async function main() {
   const outPath = path.join(__dirname, '..', 'bin', `cs-bin${ext}`);
   log(`downloading ${assetName} (${tag})`);
 
-  let expected = null;
+  // The binary is installed only when the checksum file of the release lists
+  // it and its sha256 matches.
+  let sums;
   try {
-    const txt = await downloadText(checksumUrl);
-    expected = parseExpectedSha256(txt, assetName);
-    if (!expected) warn(`checksum entry not found for ${assetName}; continuing without verification`);
+    sums = await downloadText(checksumUrl);
   } catch (e) {
-    warn(`failed to download checksums (${e.message}); continuing without verification`);
+    throw new Error(`cannot download ${checksumUrl} (${e.message}); ${assetName} is not installed without its checksum`);
+  }
+  const expected = parseExpectedSha256(sums, assetName);
+  if (!expected) {
+    throw new Error(`no checksum for ${assetName} in ${checksumUrl}; it is not installed`);
   }
 
   await downloadFileWithSha256(binUrl, outPath, expected);
