@@ -337,16 +337,22 @@ Response `200` (`api.List[api.Namespace]`):
 PUT /v1/tenants/{tenant}/namespaces/{namespace}/functions/{name}/draft
 ```
 
-Uploads the candidate bundle for a future version. The body is the
-`UploadDraftRequest` shape; `files` is a map of relative path to
-base64-encoded bytes. The control plane decodes, builds the canonical bundle
-(sorted entries, tar layout), and computes the SHA-256 digest. The bundle
-must include `manifest.json` (parsed at publish time, not here) and the
-runtime-specific entry file. Required action: `cs:function:draft:upload`.
-The function must exist and not be deleted, or the answer is
-`404 CS_NOT_FOUND`.
+Uploads the candidate bundle for a future version. The control plane reads
+the files, builds the canonical bundle (sorted entries, tar layout), and
+computes the SHA-256 digest. The bundle must include `manifest.json` (parsed
+at publish time, not here) and the runtime-specific entry file. Required
+action: `cs:function:draft:upload`. The function must exist and not be
+deleted, or the answer is `404 CS_NOT_FOUND`.
 
-Request body:
+The body comes in one of three formats, chosen by its `Content-Type`:
+
+| `Content-Type` | Body |
+|----------------|------|
+| `application/json` (or none) | The `UploadDraftRequest` shape: `files` maps each relative path to its bytes in base64. |
+| `application/gzip` or `application/x-gzip` | The bundle as a `.tar.gz`, such as `tar -C dir -czf bundle.tar.gz .` makes. |
+| `application/x-tar` | The bundle as a `.tar`. |
+
+JSON request body:
 
 ```json
 {
@@ -357,10 +363,31 @@ Request body:
 }
 ```
 
+An archive may hold regular files and directories. Directories are skipped,
+and a leading `./` is taken off each path, so a path in the archive is the
+path in the bundle. A path may appear once; a symbolic link, a hard link or a
+device is `400 CS_VALIDATION_FAILED`, and so is a body that is not gzip or not
+tar. Whatever the format, the same files make the same canonical bundle and
+the same `sha256`.
+
+```
+curl -X PUT -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/gzip" --data-binary @bundle.tar.gz \
+  "http://localhost:8080/v1/tenants/$TENANT/namespaces/$NS/functions/$FN/draft"
+```
+
 Limits:
 
 - Decoded bundle size must be `<= cs_control.limits.max_bundle_bytes`
-  (default 16 MiB). Larger bundles return `413 CS_BUNDLE_TOO_LARGE`.
+  (default 16 MiB). Larger bundles return `413 CS_BUNDLE_TOO_LARGE`. The body
+  itself is capped too, and a larger one is refused with the same `413` as
+  soon as the cap is crossed: an archive body at `max_bundle_bytes` (its files
+  as well, however well they compress), a JSON body at the base64 size of
+  `max_bundle_bytes` plus 1 MiB.
+- Time: the body of an upload may take the read timeout of the control plane
+  (`cs_control.http.read_timeout_ms`, default 10 s) plus the time its largest
+  allowed size takes at 128 KiB/s (about 2 minutes for a 16 MiB `.tar.gz`, 3
+  for its JSON), and the answer gets the write timeout after that.
 - TTL: drafts expire `cs_control.limits.draft_ttl_seconds` after creation
   (default 24 h). Expired drafts cannot be published; the publish handler
   rejects them with `400 CS_VALIDATION_FAILED`.

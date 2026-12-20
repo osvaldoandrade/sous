@@ -577,7 +577,7 @@
           "Functions"
         ],
         "summary": "Upload the files of a new draft",
-        "description": "Requires the action cs:function:draft:upload. The function must exist and not be deleted (404 CS_NOT_FOUND). Each upload makes a new draft with its own ID, which expires after cs_control.limits.draft_ttl_seconds. A bundle larger than cs_control.limits.max_bundle_bytes is refused with 413 CS_BUNDLE_TOO_LARGE.",
+        "description": "Requires the action cs:function:draft:upload. The function must exist and not be deleted (404 CS_NOT_FOUND). Each upload makes a new draft with its own ID, which expires after cs_control.limits.draft_ttl_seconds. The body is the JSON of UploadDraftRequest, or the bundle itself as a .tar.gz (Content-Type application/gzip, or application/x-gzip) or a .tar (application/x-tar). An archive may hold files and directories, each path once; a leading ./ is taken off the paths. Whatever the format, the draft is the same canonical bundle of the same files. A bundle larger than cs_control.limits.max_bundle_bytes, or an archive body larger than that, is refused with 413 CS_BUNDLE_TOO_LARGE; an archive that cannot be read, or that holds a link or another kind of entry, is 400 CS_VALIDATION_FAILED. The body may take the read timeout of the control plane plus the time its largest size takes at 128 KiB/s.",
         "security": [
           {
             "bearerAuth": []
@@ -589,6 +589,27 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/UploadDraftRequest"
+              }
+            },
+            "application/gzip": {
+              "schema": {
+                "type": "string",
+                "contentMediaType": "application/gzip",
+                "description": "A .tar.gz of the files of the bundle, by their paths in it."
+              }
+            },
+            "application/x-gzip": {
+              "schema": {
+                "type": "string",
+                "contentMediaType": "application/gzip",
+                "description": "The same as application/gzip."
+              }
+            },
+            "application/x-tar": {
+              "schema": {
+                "type": "string",
+                "contentMediaType": "application/x-tar",
+                "description": "A .tar of the files of the bundle, by their paths in it."
               }
             }
           }

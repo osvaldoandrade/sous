@@ -86,12 +86,12 @@ func (s *server) uploadDraft(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteHTTP(w, err, requestID(r))
 		return
 	}
-	var req api.UploadDraftRequest
-	if err := httpx.ReadJSON(r, &req); err != nil {
-		httpx.WriteHTTP(w, cserrors.Wrap(cserrors.CSValidationFailed, "invalid request body", err), requestID(r))
+	files, err := s.readDraftFiles(w, r)
+	if err != nil {
+		httpx.WriteHTTP(w, err, requestID(r))
 		return
 	}
-	receipt, err := svc.UploadDraft(r.Context(), fn, req.Files)
+	receipt, err := svc.UploadDraft(r.Context(), fn, files)
 	if err != nil {
 		httpx.WriteHTTP(w, err, requestID(r))
 		return
