@@ -32,7 +32,7 @@ func (s *server) getAuditHistory(w http.ResponseWriter, r *http.Request) {
 		SinceMS: parseInt64Query(q.Get("since"), 0),
 		Actor:   q.Get("actor"),
 		Action:  q.Get("action"),
-		Limit:   parseInt(q.Get("limit"), 0),
+		Limit:   parseIntQuery(q.Get("limit")),
 	})
 	if err != nil {
 		httpx.WriteHTTP(w, err, requestID(r))
@@ -59,6 +59,16 @@ func parseInt64Query(v string, fallback int64) int64 {
 	parsed, err := strconv.ParseInt(v, 10, 64)
 	if err != nil {
 		return fallback
+	}
+	return parsed
+}
+
+// parseIntQuery parses a query-string int, returning 0, which the use case
+// reads as "the default", when v is empty or not a number.
+func parseIntQuery(v string) int {
+	parsed, err := strconv.Atoi(v)
+	if err != nil {
+		return 0
 	}
 	return parsed
 }
