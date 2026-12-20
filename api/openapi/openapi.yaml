@@ -1257,7 +1257,9 @@ paths:
       summary: Create or replace a Cadence worker binding
       description: >-
         Requires the action cs:cadence:worker:create. A binding with the same
-        name is replaced.
+        name is replaced. The binding keeps its kind (activity, the default,
+        or workflow) and its codecs; a codec the poller does not have is 400
+        CS_VALIDATION_UNSUPPORTED_CODEC.
       security:
         - bearerAuth: []
       parameters:
@@ -1287,6 +1289,27 @@ paths:
           $ref: '#/components/responses/InternalError'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
+    get:
+      operationId: listWorkerBindings
+      tags: [Cadence]
+      summary: List the Cadence worker bindings of a namespace
+      description: Requires the action cs:cadence:worker:read. The bindings come by name.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: The bindings, possibly none.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/WorkerBindingList'}
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
 
   /v1/tenants/{tenant}/namespaces/{namespace}/cadence/workers/{name}:
     servers:
@@ -1296,6 +1319,65 @@ paths:
       - $ref: '#/components/parameters/Tenant'
       - $ref: '#/components/parameters/Namespace'
       - $ref: '#/components/parameters/WorkerBindingName'
+    get:
+      operationId: getWorkerBinding
+      tags: [Cadence]
+      summary: Read a Cadence worker binding
+      description: Requires the action cs:cadence:worker:read.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: The binding.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/WorkerBinding'}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    put:
+      operationId: updateWorkerBinding
+      tags: [Cadence]
+      summary: Update a Cadence worker binding
+      description: >-
+        Requires the action cs:cadence:worker:update. Replaces the settings of
+        a binding that exists with those of the body, under the name of the
+        path (a name in the body is ignored); enabled false pauses the
+        binding. A binding that does not exist is 404 CS_NOT_FOUND.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CreateWorkerBindingRequest'}
+      responses:
+        '200':
+          description: The binding.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/WorkerBinding'}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
     delete:
       operationId: deleteWorkerBinding
       tags: [Cadence]
@@ -3300,10 +3382,25 @@ components:
               maximum: 100000
         input_codec:
           type: string
-          description: Accepted, but not stored in the binding.
+          description: >-
+            The codec of activity inputs: json (the default), msgpack or raw.
+            Another name is 400 CS_VALIDATION_UNSUPPORTED_CODEC.
         output_codec:
           type: string
-          description: Accepted, but not stored in the binding.
+          description: >-
+            The codec of activity results: json (the default), msgpack or raw.
+            Another name is 400 CS_VALIDATION_UNSUPPORTED_CODEC.
+        kind:
+          type: string
+          enum: [activity, workflow]
+          description: >-
+            activity (the default): the poller takes activity tasks and runs
+            the function each activity type maps to. workflow: it takes
+            decision tasks and runs the workflow function each workflow type
+            maps to, in activity_map.
+        enabled:
+          type: boolean
+          description: Whether the poller serves the binding. true when omitted.
     WorkerBinding:
       type: object
       description: api.WorkerBinding.
@@ -3338,6 +3435,13 @@ components:
         kind:
           type: string
           description: activity or workflow. activity when empty.
+    WorkerBindingList:
+      type: object
+      required: [workers]
+      properties:
+        workers:
+          type: array
+          items: {$ref: '#/components/schemas/WorkerBinding'}
 
     CreateSubscriptionRequest:
       type: object

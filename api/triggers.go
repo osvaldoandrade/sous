@@ -39,7 +39,8 @@ type Schedule struct {
 	JitterMs      int64       `json:"jitter_ms,omitempty"`
 }
 
-// CreateWorkerBindingRequest is the body of POST .../cadence/workers.
+// CreateWorkerBindingRequest is the body of POST .../cadence/workers, and of
+// PUT .../cadence/workers/{name}, which takes the name from its path.
 type CreateWorkerBindingRequest struct {
 	Name     string `json:"name"`
 	Domain   string `json:"domain"`
@@ -49,13 +50,20 @@ type CreateWorkerBindingRequest struct {
 	ActivityMap map[string]FunctionRef `json:"activity_map"`
 	Pollers     WorkerPollers          `json:"pollers"`
 	Limits      WorkerLimits           `json:"limits"`
-	// InputCodec and OutputCodec are accepted, but the binding uses JSON.
+	// InputCodec and OutputCodec are json (the default), msgpack or raw.
 	InputCodec  string `json:"input_codec,omitempty"`
 	OutputCodec string `json:"output_codec,omitempty"`
+	// Kind is activity (the default) or workflow: whether the task list
+	// carries activities or the decisions of workflows.
+	Kind string `json:"kind,omitempty"`
+	// Enabled says whether the poller serves the binding; omitted means it
+	// does.
+	Enabled *bool `json:"enabled,omitempty"`
 }
 
 // WorkerBinding ties a Cadence domain and task list to functions. It is the
-// answer of POST .../cadence/workers.
+// answer of POST .../cadence/workers and of GET and PUT
+// .../cadence/workers/{name}.
 type WorkerBinding struct {
 	Tenant      string                 `json:"tenant"`
 	Namespace   string                 `json:"namespace"`
@@ -72,6 +80,12 @@ type WorkerBinding struct {
 	OutputCodec string `json:"output_codec,omitempty"`
 	// Kind is activity or workflow; activity when empty.
 	Kind string `json:"kind,omitempty"`
+}
+
+// WorkerBindingList is the answer of GET .../cadence/workers: the bindings of
+// a namespace, by name.
+type WorkerBindingList struct {
+	Workers []WorkerBinding `json:"workers"`
 }
 
 // WorkerPollers are the pollers of a worker binding.

@@ -1206,13 +1206,13 @@ the rule of names `400 CS_VALIDATION_NAME_INVALID`.
 ### 1.10 Cadence worker bindings
 
 A `WorkerBinding` registers a Cadence domain/tasklist pair with the
-Cadence poller (the `cadence` role of `cs-server`). Each binding maps Cadence
-activity types to a function reference. The stored `WorkerBinding` record
-also has a `kind` field (`activity` or `workflow`) and input and output
-codecs, but this endpoint cannot set them: the request has no `kind`, and a
-request that sends one is refused as an unknown field. Every binding it
-creates is an activity binding with the JSON codec. See
-[Cadence Integration](Event-Sources-Cadence-Activities).
+Cadence poller (the `cadence` role of `cs-server`). An activity binding (the
+default `kind`) maps the activity types of the task list to functions; a
+workflow binding (`"kind": "workflow"`) maps its workflow types to workflow
+functions, which the poller runs for each decision task. The binding also
+names the codecs of activity payloads. See
+[Cadence Integration](Event-Sources-Cadence-Activities) and
+[Cadence Workflows](Event-Sources-Cadence-Workflows).
 
 #### 1.10.1 Create worker binding
 
@@ -1220,7 +1220,8 @@ creates is an activity binding with the JSON codec. See
 POST /v1/tenants/{tenant}/namespaces/{namespace}/cadence/workers
 ```
 
-Required action: `cs:cadence:worker:create`.
+Required action: `cs:cadence:worker:create`. A binding with the same name is
+replaced.
 
 Request body (`CreateWorkerBindingRequest`):
 
@@ -1230,15 +1231,19 @@ Request body (`CreateWorkerBindingRequest`):
   "domain":       "payments",
   "tasklist":     "payments-activities",
   "worker_id":    "cs-payments-01",
+  "kind":         "activity",
   "activity_map": {
     "SousInvokeActivity": { "function": "reconcile", "alias": "prod" }
   },
   "pollers":      { "activity": 8 },
-  "limits":       { "max_inflight_tasks": 256 }
+  "limits":       { "max_inflight_tasks": 256 },
+  "input_codec":  "json",
+  "output_codec": "json",
+  "enabled":      true
 }
 ```
 
-Validation (enforced by `validateWorkerBindingRequest`):
+Validation (enforced by `ValidateWorker` in `internal/app/cadence`):
 
 - `name` follows the rule of function names, `[a-z][a-z0-9_-]{2,63}`
   (spaces around it are dropped); any other name returns
@@ -1246,19 +1251,60 @@ Validation (enforced by `validateWorkerBindingRequest`):
   deletes the resource, so a name with `/` or `%` is refused.
 - `domain` is non-empty and `<= 128` chars.
 - `tasklist` is non-empty and `<= 128` chars.
-- `worker_id` is non-empty and `<= 128` chars.
+- `worker_id` is non-empty and `<= 128` chars. The poller names its polls
+  by it.
+- `kind` is `activity` (the default) or `workflow`.
 - `activity_map` has at least one entry; each entry's `function` is
-  non-empty and `<= 64` chars; each entry's `alias` is validated.
-- `pollers.activity` is `0..256` (defaults to 1 when zero).
+  non-empty and `<= 64` chars; each entry's `alias` is validated. A workflow
+  binding keys it by workflow type.
+- `pollers.activity` is `0..256` (defaults to 1 when zero). It is the number
+  of long polls of the task list, of activity or decision tasks by kind.
 - `limits.max_inflight_tasks` is `0..100000` (defaults to
   `cs_cadence_poller.limits.max_inflight_tasks_default` when zero).
-- `input_codec` / `output_codec` are accepted in the request but neither
-  checked nor stored: the binding keeps the default JSON codec whatever
-  they say.
+- `input_codec` / `output_codec` are `json` (the default), `msgpack` or
+  `raw`; any other name returns `400 CS_VALIDATION_UNSUPPORTED_CODEC`.
+- `enabled` defaults to `true`; a binding with `false` is kept but not
+  polled.
 
-Response `201`: the persisted `WorkerBinding`.
+Response `201`: the persisted `WorkerBinding`, with its `kind` and codecs.
 
-#### 1.10.2 Delete worker binding
+#### 1.10.2 List worker bindings
+
+```
+GET /v1/tenants/{tenant}/namespaces/{namespace}/cadence/workers
+```
+
+Required action: `cs:cadence:worker:read`.
+
+Response `200`: `{"workers": [WorkerBinding, ...]}`, by name; an empty list
+when the namespace has none.
+
+#### 1.10.3 Read worker binding
+
+```
+GET /v1/tenants/{tenant}/namespaces/{namespace}/cadence/workers/{name}
+```
+
+Required action: `cs:cadence:worker:read`.
+
+Response `200`: the `WorkerBinding`. A binding that does not exist returns
+`404 CS_NOT_FOUND`.
+
+#### 1.10.4 Update worker binding
+
+```
+PUT /v1/tenants/{tenant}/namespaces/{namespace}/cadence/workers/{name}
+```
+
+Required action: `cs:cadence:worker:update`.
+
+The body is a `CreateWorkerBindingRequest`, validated as for a create; the
+name of the path is the binding's, and a name in the body is ignored. The
+settings of the body replace those of the binding: send `"enabled": false`
+to pause it. Response `200`: the updated `WorkerBinding`. A binding that does
+not exist returns `404 CS_NOT_FOUND`.
+
+#### 1.10.5 Delete worker binding
 
 ```
 DELETE /v1/tenants/{tenant}/namespaces/{namespace}/cadence/workers/{name}
@@ -1273,10 +1319,6 @@ Response `200`:
 ```
 
 A binding that does not exist returns `404 CS_NOT_FOUND`.
-
-There is no GET on worker bindings at the HTTP layer. The audit history
-(section 1.14) with `action=cadence.worker.create` shows which ones were
-created recently.
 
 ### 1.11 codeQ subscription bindings
 

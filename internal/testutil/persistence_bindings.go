@@ -66,6 +66,23 @@ func (f *FakePersistence) PutWorkerBinding(ctx context.Context, rec domain.Worke
 	return nil
 }
 
+// GetWorkerBinding calls GetWorkerBindingFn; without it, there is no such
+// binding.
+func (f *FakePersistence) GetWorkerBinding(ctx context.Context, tenant, namespace, name string) (domain.WorkerBinding, error) {
+	if f.GetWorkerBindingFn != nil {
+		return f.GetWorkerBindingFn(ctx, tenant, namespace, name)
+	}
+	return domain.WorkerBinding{}, persistence.NotFound("worker binding")
+}
+
+// ListWorkerBindings calls ListWorkerBindingsFn; without it, there are none.
+func (f *FakePersistence) ListWorkerBindings(ctx context.Context, tenant, namespace string) ([]domain.WorkerBinding, error) {
+	if f.ListWorkerBindingsFn != nil {
+		return f.ListWorkerBindingsFn(ctx, tenant, namespace)
+	}
+	return nil, nil
+}
+
 // ListAllWorkerBindings calls ListAllWorkerBindingsFn; without it, there are
 // none.
 func (f *FakePersistence) ListAllWorkerBindings(ctx context.Context) ([]domain.WorkerBinding, error) {

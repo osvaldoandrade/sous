@@ -3,6 +3,8 @@ package cadence
 import (
 	"context"
 	"errors"
+	"maps"
+	"slices"
 	"testing"
 
 	"github.com/osvaldoandrade/sous/internal/app/audit"
@@ -21,6 +23,28 @@ func (s *store) PutWorkerBinding(_ context.Context, rec domain.WorkerBinding) er
 	}
 	s.bindings[rec.Name] = rec
 	return nil
+}
+
+func (s *store) GetWorkerBinding(_ context.Context, _, _, name string) (domain.WorkerBinding, error) {
+	if s.err != nil {
+		return domain.WorkerBinding{}, s.err
+	}
+	rec, ok := s.bindings[name]
+	if !ok {
+		return domain.WorkerBinding{}, domain.NotFound("worker binding")
+	}
+	return rec, nil
+}
+
+func (s *store) ListWorkerBindings(context.Context, string, string) ([]domain.WorkerBinding, error) {
+	if s.err != nil {
+		return nil, s.err
+	}
+	var out []domain.WorkerBinding
+	for _, name := range slices.Sorted(maps.Keys(s.bindings)) {
+		out = append(out, s.bindings[name])
+	}
+	return out, nil
 }
 
 func (s *store) DeleteWorkerBinding(_ context.Context, _, _, name string) error {
@@ -93,5 +117,88 @@ func TestDeleteWorker(t *testing.T) {
 	var csErr *cserrors.CSError
 	if err := svc.DeleteWorker(t.Context(), "acme", "default", "Payments"); !errors.As(err, &csErr) || csErr.Code != cserrors.CSValidationName {
 		t.Fatalf("a name no binding has = %v", err)
+	}
+}
+
+// The kind and the codecs of a request are kept: a binding is an activity
+// binding unless it says workflow, and enabled unless it says otherwise.
+func TestCreateWorkerKeepsTheKindAndTheCodecs(t *testing.T) {
+	st := &store{bindings: map[string]domain.WorkerBinding{}}
+	svc := New(st, nil, Options{})
+	rec, err := svc.CreateWorker(t.Context(), "acme", "default", payments)
+	if err != nil || rec.Kind != domain.CadenceBindingKindActivity || rec.InputCodec != "" || !rec.Enabled {
+		t.Fatalf("a binding that names no kind = %+v, %v", rec, err)
+	}
+	off := false
+	req := payments
+	req.Kind, req.InputCodec, req.OutputCodec, req.Enabled = "workflow", "msgpack", "raw", &off
+	if rec, err = svc.CreateWorker(t.Context(), "acme", "default", req); err != nil {
+		t.Fatal(err)
+	}
+	stored := st.bindings["payments"]
+	if stored.Kind != "workflow" || stored.InputCodec != "msgpack" || stored.OutputCodec != "raw" || stored.Enabled || rec.Kind != "workflow" {
+		t.Fatalf("stored %+v", stored)
+	}
+	var csErr *cserrors.CSError
+	req.Kind = "child"
+	if _, err := svc.CreateWorker(t.Context(), "acme", "default", req); !errors.As(err, &csErr) || csErr.Code != cserrors.CSValidationFailed {
+		t.Fatalf("a kind that does not exist = %v", err)
+	}
+	req.Kind, req.OutputCodec = "", "protobuf"
+	if _, err := svc.CreateWorker(t.Context(), "acme", "default", req); !errors.As(err, &csErr) || csErr.Code != cserrors.CSValidationUnsupportedCodec {
+		t.Fatalf("a codec the poller does not have = %v", err)
+	}
+	// The poller may have more codecs than the built-in ones.
+	known := New(st, nil, Options{CodecKnown: func(name string) bool { return name == "protobuf" || builtinCodec(name) }})
+	if _, err := known.CreateWorker(t.Context(), "acme", "default", req); err != nil {
+		t.Fatalf("a codec the poller has = %v", err)
+	}
+}
+
+func TestGetAndListWorkers(t *testing.T) {
+	st := &store{bindings: map[string]domain.WorkerBinding{"b-two": {Name: "b-two"}, "a-one": {Name: "a-one"}}}
+	svc := New(st, nil, Options{})
+	if rec, err := svc.GetWorker(t.Context(), "acme", "default", "a-one"); err != nil || rec.Name != "a-one" {
+		t.Fatalf("GetWorker = %+v, %v", rec, err)
+	}
+	if _, err := svc.GetWorker(t.Context(), "acme", "default", "missing"); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("a binding that does not exist = %v", err)
+	}
+	var csErr *cserrors.CSError
+	if _, err := svc.GetWorker(t.Context(), "acme", "default", "Bad Name"); !errors.As(err, &csErr) || csErr.Code != cserrors.CSValidationName {
+		t.Fatalf("a name no binding can have = %v", err)
+	}
+	list, err := svc.ListWorkers(t.Context(), "acme", "default")
+	if err != nil || len(list) != 2 || list[0].Name != "a-one" || list[1].Name != "b-two" {
+		t.Fatalf("ListWorkers = %+v, %v", list, err)
+	}
+	empty, err := New(&store{bindings: map[string]domain.WorkerBinding{}}, nil, Options{}).ListWorkers(t.Context(), "acme", "default")
+	if err != nil || empty == nil || len(empty) != 0 {
+		t.Fatalf("no bindings = %#v, %v; want an empty list", empty, err)
+	}
+}
+
+// An update replaces the settings of a binding that exists, under the name
+// of the path, and is audited as such.
+func TestUpdateWorker(t *testing.T) {
+	st, tr := &store{bindings: map[string]domain.WorkerBinding{}}, &trail{}
+	svc := New(st, tr, Options{MaxInflightTasksDefault: 4})
+	if _, err := svc.UpdateWorker(t.Context(), "acme", "default", "payments", payments); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("updating a binding that does not exist = %v", err)
+	}
+	if _, err := svc.CreateWorker(t.Context(), "acme", "default", payments); err != nil {
+		t.Fatal(err)
+	}
+	req := payments
+	req.Name, req.Tasklist = "ignored", "other"
+	rec, err := svc.UpdateWorker(t.Context(), "acme", "default", "payments", req)
+	if err != nil || rec.Name != "payments" || rec.Tasklist != "other" || st.bindings["payments"].Tasklist != "other" {
+		t.Fatalf("UpdateWorker = %+v, %v", rec, err)
+	}
+	if _, ok := st.bindings["ignored"]; ok {
+		t.Fatal("the update created a binding under the name of its body")
+	}
+	if last := tr.changes[len(tr.changes)-1]; last.Action != "cadence.worker.update" || last.Resource != "cadence://acme/default/payments" {
+		t.Fatalf("audited %+v", last)
 	}
 }

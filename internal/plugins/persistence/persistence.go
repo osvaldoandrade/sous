@@ -189,6 +189,10 @@ type Provider interface {
 	EndScheduleRun(ctx context.Context, tenant, namespace, name, holder string) error
 
 	PutWorkerBinding(ctx context.Context, rec domain.WorkerBinding) error
+	// GetWorkerBinding fails with ErrNotFound when there is no binding.
+	GetWorkerBinding(ctx context.Context, tenant, namespace, name string) (domain.WorkerBinding, error)
+	// ListWorkerBindings lists the bindings of a namespace, by name.
+	ListWorkerBindings(ctx context.Context, tenant, namespace string) ([]domain.WorkerBinding, error)
 	ListAllWorkerBindings(ctx context.Context) ([]domain.WorkerBinding, error)
 	DeleteWorkerBinding(ctx context.Context, tenant, namespace, name string) error
 

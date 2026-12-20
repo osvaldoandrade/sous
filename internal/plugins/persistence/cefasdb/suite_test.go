@@ -640,7 +640,21 @@ func testBindings(t *testing.T, a, b *Store) {
 		t.Fatalf("binding = %+v", got)
 	}
 
-	check(t, a.PutWorkerBinding(ctx, domain.WorkerBinding{Tenant: tenant, Namespace: "pay", Name: "w", Domain: "d"}))
+	check(t, a.PutWorkerBinding(ctx, domain.WorkerBinding{Tenant: tenant, Namespace: "pay", Name: "w", Domain: "d", Kind: "workflow", InputCodec: "msgpack", OutputCodec: "raw"}))
+	check(t, a.PutWorkerBinding(ctx, domain.WorkerBinding{Tenant: tenant, Namespace: "pay", Name: "v", Domain: "e"}))
+	check(t, a.PutWorkerBinding(ctx, domain.WorkerBinding{Tenant: tenant, Namespace: "payments", Name: "u", Domain: "e"}))
+	if got := must(b.GetWorkerBinding(ctx, tenant, "pay", "w")); got.Domain != "d" || got.Kind != "workflow" || got.InputCodec != "msgpack" || got.OutputCodec != "raw" {
+		t.Fatalf("worker binding = %+v", got)
+	}
+	var listed []string
+	for _, rec := range must(b.ListWorkerBindings(ctx, tenant, "pay")) {
+		listed = append(listed, rec.Namespace+"/"+rec.Name)
+	}
+	if strings.Join(listed, " ") != "pay/v pay/w" {
+		t.Fatalf("worker bindings of pay = %q", listed)
+	}
+	check(t, b.DeleteWorkerBinding(ctx, tenant, "pay", "v"))
+	check(t, b.DeleteWorkerBinding(ctx, tenant, "payments", "u"))
 	found := func() (n int) {
 		for _, rec := range must(b.ListAllWorkerBindings(ctx)) {
 			if rec.Tenant == tenant && rec.Domain == "d" {
@@ -657,6 +671,8 @@ func testBindings(t *testing.T, a, b *Store) {
 		t.Fatal("a deleted worker binding is still listed")
 	}
 	wantNotFound(t, a.DeleteWorkerBinding(ctx, tenant, "pay", "w"))
+	_, err = a.GetWorkerBinding(ctx, tenant, "pay", "w")
+	wantNotFound(t, err)
 }
 
 // codeQ gives each message of a topic to one consumer, so a tenant's topic has

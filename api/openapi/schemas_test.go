@@ -70,6 +70,7 @@ var mirrors = map[string]reflect.Type{
 	"WorkerBindingRef":              reflect.TypeFor[api.FunctionRef](),
 	"CreateWorkerBindingRequest":    reflect.TypeFor[api.CreateWorkerBindingRequest](),
 	"WorkerBinding":                 reflect.TypeFor[api.WorkerBinding](),
+	"WorkerBindingList":             reflect.TypeFor[api.WorkerBindingList](),
 	"CreateSubscriptionRequest":     reflect.TypeFor[api.CreateSubscriptionRequest](),
 	"UpdateSubscriptionRequest":     reflect.TypeFor[api.UpdateSubscriptionRequest](),
 	"Subscription":                  reflect.TypeFor[api.Subscription](),
