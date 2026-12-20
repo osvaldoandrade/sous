@@ -102,7 +102,7 @@ func (s *server) router(authnProvider authz.Provider) http.Handler {
 		pr.Get("/v1/tenants/{tenant}/namespaces/{namespace}/functions/{name}/aliases/{alias}", s.getAlias)
 		pr.Delete("/v1/tenants/{tenant}/namespaces/{namespace}/functions/{name}/aliases/{alias}", s.deleteAlias)
 		pr.Get("/v1/tenants/{tenant}/namespaces/{namespace}/functions/{name}/aliases", s.listAliases)
-		pr.Post("/v1/tenants/{tenant}/namespaces/{namespace}/functions/{name}:invoke", s.invokeAPI)
+		pr.With(s.invocationRate()).Post("/v1/tenants/{tenant}/namespaces/{namespace}/functions/{name}:invoke", s.invokeAPI)
 		pr.Get("/v1/tenants/{tenant}/activations", s.listActivations)
 		pr.Get("/v1/tenants/{tenant}/activations/{activation_id}", s.getActivation)
 		pr.Get("/v1/tenants/{tenant}/activations/{activation_id}/logs", s.getActivationLogs)

@@ -75,7 +75,7 @@ With `mode: none` there are no function processes, and `spare` and `keep` are no
 
 | Surface | Limit | Default | Enforced at | On violation |
 |---|---:|---:|---|---|
-| Tenant RPS (gateway) | rps | 200 | gateway token bucket | `429 CS_RATE_LIMITED` + `Retry-After` |
+| Tenant RPS (gateway, control plane `:invoke`) | rps | 200 | token bucket per tenant, in each process | `429 CS_RATE_LIMITED` + `Retry-After` |
 | Function RPS (gateway) | rps | 20 | not enforced yet | — |
 | Tenant inflight (invoker) | activations | 64 per invoker process | invoker semaphore | a caller that waits: `429 CS_TENANT_INFLIGHT_LIMIT` + `Retry-After: 1`, at once; queued work: waits for a slot |
 | Global inflight (invoker) | activations | 2,048 per invoker process | invoker semaphore | a caller that waits: `429 CS_CONCURRENCY_LIMIT` + `Retry-After: 1`, at once; queued work: waits for a slot |
@@ -83,7 +83,7 @@ With `mode: none` there are no function processes, and `spare` and `keep` are no
 
 The gateway rate-limit knobs map to `cs_http_gateway.rate_limits.tenant_rps`; `function_rps` is parsed but not enforced yet. The invoker inflight caps map to `cs_invoker_pool.workers.max_inflight` (global) and `internal/limits.DefaultTenantMaxInflight` (per tenant; overridable through `CS_INVOKER_TENANT_INFLIGHT`). The Cadence inflight cap maps to `cs_cadence_poller.limits.max_inflight_tasks_default`.
 
-The per-tenant gateway limiter uses a token bucket whose capacity equals `tenant_rps`, giving a 1-second burst. Requests at or below the steady-state rate always pass; up to `tenant_rps` requests can arrive in the same instant and all pass; the next request is rejected with `429 CS_RATE_LIMITED` and a `Retry-After` header derived from the time until the next token. The map of buckets is keyed by tenant; entries idle for more than 10 minutes are opportunistically evicted on the next call to keep the map bounded. The scope is in-process per replica; cluster-wide rate limiting is tracked in the [Reference Roadmap](Reference-Roadmap).
+The per-tenant limiter (`internal/ratelimit`) uses a token bucket whose capacity equals `tenant_rps`, giving a 1-second burst. The gateway applies it to its invoke routes and the control plane to `POST .../functions/{name}:invoke`, each with buckets of its own. Requests at or below the steady-state rate always pass; up to `tenant_rps` requests can arrive in the same instant and all pass; the next request is rejected with `429 CS_RATE_LIMITED` and a `Retry-After` header derived from the time until the next token. The map of buckets is keyed by tenant; entries idle for more than 10 minutes are opportunistically evicted on the next call to keep the map bounded. The scope is in-process per replica; cluster-wide rate limiting is tracked in the [Reference Roadmap](Reference-Roadmap).
 
 The invoker's semaphores separate the calls whose callers wait from the work nobody waits for:
 

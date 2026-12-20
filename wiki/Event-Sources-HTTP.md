@@ -128,7 +128,7 @@ The interaction between idempotency and rate limiting is worth pinning down. Rat
 
 ## Rate limiting
 
-The gateway enforces a per-tenant token bucket on every invoke request. The middleware runs after authentication and the tenant check, so only a tenant's own callers can use up its tokens. Requests without a valid token are refused earlier and are not limited by the gateway; limit them in front of it. The bucket is keyed by the tenant rather than by IP or by token — Sous is multi-tenant and quotas live on the tenant. The implementation is `internal/roles/gateway/ratelimit_mw.go`.
+The gateway enforces a per-tenant token bucket on every invoke request. The middleware runs after authentication and the tenant check, so only a tenant's own callers can use up its tokens. Requests without a valid token are refused earlier and are not limited by the gateway; limit them in front of it. The bucket is keyed by the tenant rather than by IP or by token — Sous is multi-tenant and quotas live on the tenant. The middleware is `internal/roles/gateway/ratelimit_mw.go`, and the buckets are in `internal/ratelimit`, which the control plane's `:invoke` route uses as well, with the same setting and buckets of its own (see [REST API](Developers-REST-API#17-invoke-control-plane-api)).
 
 The bucket is a textbook token-bucket: `TenantRPS` tokens replenish per second up to `TenantBurst`. Both knobs come from `internal/limits`, which in turn reads `cs_http_gateway.rate_limits` from `config.example.yaml`:
 

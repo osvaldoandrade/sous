@@ -738,6 +738,7 @@ also be refused before the function runs:
 
 | Status | Code                        | When                                                                 |
 |--------|-----------------------------|----------------------------------------------------------------------|
+| 429    | `CS_RATE_LIMITED`           | The tenant is over its request rate on this route (see below). Carries `Retry-After`. Async calls as well. |
 | 429    | `CS_TENANT_INFLIGHT_LIMIT`  | The tenant already runs as many invocations at once as its share of the invoker allows (64 by default). Carries `Retry-After: 1`. |
 | 429    | `CS_CONCURRENCY_LIMIT`      | The invoker is at `cs_invoker_pool.workers.max_inflight`, or the function ran `max_concurrency` times for as long as this call could wait, which is until its deadline. Carries `Retry-After: 1`. |
 | 503    | `CS_INVOKER_UNAVAILABLE`    | The control plane runs without the `invoker` role and could not reach the invoker at `cs_invoker_pool.url`, or the invoker could not start a process for the function. |
@@ -766,6 +767,14 @@ meanwhile. A failed attempt is repeated when the
 installation's retry policy allows it, each attempt as an activation of its
 own, listed as a child of the first (section 1.8.3). Sous never retries a sync
 call. See [Retries and dead letters](Managing-Functions-Retries).
+
+Calls to this route, sync or async, count against the tenant's request rate
+with the per-tenant token bucket the gateway applies (section 2), and the same
+setting: `cs_http_gateway.rate_limits.tenant_rps` requests per second, in
+bursts of as many. The control plane keeps buckets of its own, per process. A
+call over the rate is `429 CS_RATE_LIMITED` with `Retry-After` in whole
+seconds, and nothing runs or is queued; only the callers of the tenant in the
+path count against it. The other routes of the control plane are not limited.
 
 ### 1.8 Activations
 
