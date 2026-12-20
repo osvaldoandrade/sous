@@ -6,6 +6,7 @@ import (
 
 	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
+	"github.com/osvaldoandrade/sous/internal/runtime"
 )
 
 // awaitResult runs the function of one activity and reports its outcome to
@@ -33,10 +34,24 @@ func (p *poller) completeActivity(ctx context.Context, res domain.InvocationResu
 		return nil
 	}
 	defer releaseSlot(info.Semaphore)
-	if res.Status == "success" {
+	switch {
+	case res.Status == "success":
 		return p.respondCompleted(ctx, info, res.Result)
+	case res.Error != nil && res.Error.Type == runtime.ErrorTypeActivityCanceled:
+		return p.respondCanceled(ctx, info.TaskToken, res.Error)
+	default:
+		return p.respondFailed(ctx, info.TaskToken, res.Status, res.Error)
 	}
-	return p.respondFailed(ctx, info.TaskToken, res.Status, res.Error)
+}
+
+// respondCanceled answers an activity whose function ended on the
+// cancellation the workflow requested as canceled, with the invocation's
+// error as JSON for details.
+func (p *poller) respondCanceled(ctx context.Context, taskToken []byte, failure *domain.InvocationError) error {
+	if err := p.client.RespondActivityCanceled(ctx, taskToken, encodeFailure(failure)); err != nil {
+		return cserrors.Wrap(cserrors.CSCadenceRespFailed, "failed to respond canceled", err)
+	}
+	return nil
 }
 
 // respondCompleted completes an activity with the function's response,

@@ -69,6 +69,8 @@ func (p *poller) activityInvocation(binding domain.WorkerBinding, task *cadence.
 		Trigger:      domain.Trigger{Type: "cadence", Source: activitySource(task)},
 		Principal:    pollerPrincipal(),
 		DeadlineMS:   resolved.Deadline(p.now()).UnixMilli(),
+		// The invoker records the function's heartbeats by it.
+		CadenceTaskToken: task.TaskToken,
 		Event: map[string]any{
 			"type":    "cadence.activity",
 			"cadence": activitySource(task),

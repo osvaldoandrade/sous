@@ -18,6 +18,9 @@ type Wiring struct {
 	KV KVProvider
 	// CodeQ publishes the messages of functions (cs.codeq). Nil drops them.
 	CodeQ CodeQProvider
+	// Cadence records the heartbeats of the Cadence activities functions
+	// run as (cs.cadence.heartbeat). Nil makes a heartbeat fail.
+	Cadence CadenceProvider
 	// MaxResultBytes, MaxErrorBytes and MaxLogBytes cut the result, the
 	// error and the log of an outcome. Zero or less is the default.
 	MaxResultBytes int

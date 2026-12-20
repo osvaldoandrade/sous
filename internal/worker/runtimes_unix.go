@@ -55,6 +55,7 @@ func (c *child) buildRuntimes(settings runtimeSettings) *runtime.Runner {
 	wiring := runtime.Wiring{
 		KV:                remoteKV{c},
 		CodeQ:             remoteCodeQ{c},
+		Cadence:           remoteCadence{c},
 		MaxResultBytes:    settings.maxResultBytes,
 		MaxErrorBytes:     settings.maxErrorBytes,
 		MaxLogBytes:       settings.maxLogBytes,

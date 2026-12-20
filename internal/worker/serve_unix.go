@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/runtime"
 )
@@ -43,7 +44,7 @@ func (p *Pool) serve(ctx context.Context, w *process, job Job) (end served) {
 		case frameLog:
 			end.log(payload, p.cfg.MaxLogBytes)
 		case frameCall:
-			if err := p.reply(ctx, w, job.Request.Tenant, payload); err != nil {
+			if err := p.reply(ctx, w, job.Request, payload); err != nil {
 				end.err = err
 				return end
 			}
@@ -81,28 +82,28 @@ func readDone(payload []byte) (*runtime.ExecutionOutput, error) {
 }
 
 // reply answers a call of the function with what the platform made of it.
-func (p *Pool) reply(ctx context.Context, w *process, tenant string, payload []byte) error {
+func (p *Pool) reply(ctx context.Context, w *process, req domain.InvocationRequest, payload []byte) error {
 	var call callMessage
 	if err := json.Unmarshal(payload, &call); err != nil {
 		return err
 	}
-	raw, err := json.Marshal(p.answer(ctx, tenant, call))
+	raw, err := json.Marshal(p.answer(ctx, req, call))
 	if err != nil {
 		return err
 	}
 	return w.send(frameReply, raw)
 }
 
-// answer does for the function what it asked of the platform. The tenant is
-// the one of the invocation, whatever the process says.
-func (p *Pool) answer(ctx context.Context, tenant string, call callMessage) (reply replyMessage) {
+// answer does for the function what it asked of the platform. The tenant, and
+// the task of a heartbeat, are the invocation's, whatever the process says.
+func (p *Pool) answer(ctx context.Context, req domain.InvocationRequest, call callMessage) (reply replyMessage) {
 	defer func() {
 		if rec := recover(); rec != nil {
 			p.warn(ctx, fmt.Sprintf("serving %s for a function failed: %v", call.Op, rec))
 			reply = replyMessage{ID: call.ID, Failed: true, Error: "the platform failed to serve the call"}
 		}
 	}()
-	value, err := p.do(ctx, tenant, call)
+	value, err := p.do(ctx, req, call)
 	if err != nil {
 		return failedReply(call.ID, err)
 	}
@@ -110,7 +111,8 @@ func (p *Pool) answer(ctx context.Context, tenant string, call callMessage) (rep
 }
 
 // do carries out one call against the providers of the pool.
-func (p *Pool) do(ctx context.Context, tenant string, call callMessage) (string, error) {
+func (p *Pool) do(ctx context.Context, req domain.InvocationRequest, call callMessage) (string, error) {
+	tenant := req.Tenant
 	switch call.Op {
 	case opKVGet:
 		return p.cfg.KV.Get(ctx, tenant, call.Key)
@@ -120,9 +122,28 @@ func (p *Pool) do(ctx context.Context, tenant string, call callMessage) (string,
 		return "", p.cfg.KV.Del(ctx, tenant, call.Key)
 	case opCodeQPublish:
 		return "", p.cfg.CodeQ.Publish(ctx, tenant, call.Topic, call.Payload)
+	case opCadenceHeartbeat:
+		return p.heartbeat(ctx, req, call.Payload)
 	default:
 		return "", fmt.Errorf("unknown call %q", call.Op)
 	}
+}
+
+// heartbeat records a heartbeat of the Cadence activity req runs, by the token
+// of its task, and returns cancelRequested when the workflow asked to cancel
+// the activity.
+func (p *Pool) heartbeat(ctx context.Context, req domain.InvocationRequest, details []byte) (string, error) {
+	if p.cfg.Cadence == nil {
+		return "", cserrors.New(cserrors.CSCadenceHBFailed, "cadence heartbeat: this invoker does not reach Cadence (cs_cadence_poller.cadence.addr)")
+	}
+	if len(details) == 0 || string(details) == "null" {
+		details = nil
+	}
+	canceled, err := p.cfg.Cadence.RecordActivityTaskHeartbeat(ctx, req.CadenceTaskToken, details)
+	if err != nil || !canceled {
+		return "", err
+	}
+	return cancelRequested, nil
 }
 
 // failedReply says that the call id failed with err.

@@ -20,6 +20,7 @@ import (
 type Runner struct {
 	kv                  KVProvider
 	codeq               CodeQProvider
+	cadence             CadenceProvider
 	httpClient          *http.Client
 	maxResultBytes      int
 	maxErrorBytes       int
@@ -47,6 +48,7 @@ func New(w Wiring, runtimes *Registry) *Runner {
 	r := &Runner{
 		kv:                  w.KV,
 		codeq:               w.CodeQ,
+		cadence:             w.Cadence,
 		httpClient:          w.HTTPClient,
 		maxResultBytes:      w.MaxResultBytes,
 		maxErrorBytes:       w.MaxErrorBytes,
@@ -247,7 +249,7 @@ func (r *Runner) bindSurface(ctx context.Context, rt *goja.Runtime, call *jsCall
 		func() error { return r.bindKV(ctx, rt, csObj, caps.KV, ScopeKV(r.kv, tenant)) },
 		func() error { return r.bindCodeQ(ctx, rt, csObj, caps.CodeQ, tenant) },
 		func() error { return r.bindHTTP(ctx, rt, csObj, caps.HTTP) },
-		func() error { return r.bindCadence(rt, csObj, call.request) },
+		func() error { return r.bindCadence(ctx, rt, csObj, call.request) },
 		func() error { return r.bindEnv(ctx, rt, csObj) },
 		func() error { return rt.Set("cs", csObj) },
 		func() error { return rt.Set("exports", map[string]any{}) },

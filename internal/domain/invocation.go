@@ -46,6 +46,10 @@ type InvocationRequest struct {
 	Principal    Principal `json:"principal"`
 	DeadlineMS   int64     `json:"deadline_ms"`
 	Event        any       `json:"event"`
+	// CadenceTaskToken is the token of the Cadence activity the invocation
+	// runs, by which the invoker records the function's heartbeats. Empty
+	// for any other trigger. The function does not see it.
+	CadenceTaskToken []byte `json:"cadence_task_token,omitempty"`
 }
 
 // The values of InvokeAPIRequest.Mode, also recorded in the trigger source.

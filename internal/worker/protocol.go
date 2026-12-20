@@ -113,7 +113,15 @@ const (
 	opKVSet        = "kv.set"
 	opKVDel        = "kv.del"
 	opCodeQPublish = "codeq.publish"
+	// opCadenceHeartbeat records a heartbeat of the Cadence activity the
+	// invocation runs; Payload holds its details. The invoker takes the
+	// task's token from the invocation, not from the process.
+	opCadenceHeartbeat = "cadence.heartbeat"
 )
+
+// cancelRequested is the value of the reply to a heartbeat whose activity the
+// workflow asked to cancel.
+const cancelRequested = "cancel_requested"
 
 // replyMessage answers a call.
 type replyMessage struct {

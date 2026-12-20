@@ -216,7 +216,8 @@ func TestRunnerExecuteKVCodeQHTTPAndCadence(t *testing.T) {
 
 	kv := &recordingKV{data: map[string]string{}}
 	codeq := &recordingCodeQ{}
-	r := NewRunner(kv, codeq, 0, 0, 128)
+	heartbeats := &recordingCadence{}
+	r := New(Wiring{KV: kv, CodeQ: codeq, Cadence: heartbeats, MaxLogBytes: 128}, nil)
 	r.allowPrivateIPCheck = false
 
 	js := `
@@ -236,9 +237,14 @@ export default async function handle(event, ctx) {
 }
 `
 	b := buildBundle(t, manifest, js)
-	out := r.Execute(t.Context(), b, invocationReq("cadence", map[string]any{"url": httpSrv.URL}, time.Now().Add(time.Second)))
+	req := invocationReq("cadence", map[string]any{"url": httpSrv.URL}, time.Now().Add(time.Second))
+	req.CadenceTaskToken = []byte("task-1")
+	out := r.Execute(t.Context(), b, req)
 	if out.Status != "success" || out.Result == nil || out.Result.StatusCode != http.StatusCreated {
 		t.Fatalf("unexpected execution output: %+v", out)
+	}
+	if got := heartbeats.recorded(); len(got) != 1 || got[0] != `task-1 {"step":1}` {
+		t.Fatalf("cadence got the heartbeats %q, want the one of task-1", got)
 	}
 	if len(out.Logs) == 0 {
 		t.Fatal("expected runtime logs")

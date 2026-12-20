@@ -101,12 +101,12 @@ func New(deps roles.Deps) (*Executor, error) {
 	functionPublisher := newRuntimePublisher(deps.Broker, cfg)
 	caps := cfg.CSInvokerPool.Limits
 	wiring := runtime.Wiring{
-		KV: functionKV, CodeQ: functionPublisher,
+		KV: functionKV, CodeQ: functionPublisher, Cadence: deps.CadenceHeartbeats,
 		MaxResultBytes: caps.MaxResultBytes, MaxErrorBytes: caps.MaxErrorBytes, MaxLogBytes: caps.MaxLogBytes,
 	}
 	e.runner = runtime.New(wiring, deps.Runtimes.Build(wiring))
 	if cfg.CSInvokerPool.Isolation.Mode == config.IsolationProcess {
-		workers, err := e.newWorkers(functionKV, functionPublisher)
+		workers, err := e.newWorkers(wiring)
 		if err != nil {
 			return nil, fmt.Errorf("cs_invoker_pool.isolation.mode %q: %w", config.IsolationProcess, err)
 		}
@@ -115,8 +115,9 @@ func New(deps roles.Deps) (*Executor, error) {
 	return e, nil
 }
 
-// newWorkers starts the pool of processes that functions run in.
-func (e *Executor) newWorkers(kv runtime.KVProvider, publisher runtime.CodeQProvider) (*worker.Pool, error) {
+// newWorkers starts the pool of processes that functions run in, which serve
+// the functions with what wiring gives them.
+func (e *Executor) newWorkers(wiring runtime.Wiring) (*worker.Pool, error) {
 	isolation, caps := e.cfg.CSInvokerPool.Isolation, e.cfg.CSInvokerPool.Limits
 	spare := isolation.Spare
 	if spare < 1 {
@@ -127,7 +128,7 @@ func (e *Executor) newWorkers(kv runtime.KVProvider, publisher runtime.CodeQProv
 		keep = *isolation.Keep
 	}
 	return worker.New(worker.Config{
-		Spare: spare, Keep: keep, KV: kv, CodeQ: publisher,
+		Spare: spare, Keep: keep, KV: wiring.KV, CodeQ: wiring.CodeQ, Cadence: wiring.Cadence,
 		MaxResultBytes: caps.MaxResultBytes, MaxErrorBytes: caps.MaxErrorBytes, MaxLogBytes: caps.MaxLogBytes,
 		ParentActivationHosts: e.cfg.CSInvokerPool.ParentActivationHosts, Logger: e.logger,
 		Started: e.metrics.FunctionProcess,

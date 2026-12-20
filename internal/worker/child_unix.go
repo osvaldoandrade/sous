@@ -307,3 +307,12 @@ func (q remoteCodeQ) Publish(ctx context.Context, _, topic string, payload any) 
 	_, err = q.c.call(ctx, callMessage{Op: opCodeQPublish, Topic: topic, Payload: raw})
 	return err
 }
+
+// remoteCadence records heartbeats through the invoker, which knows the task
+// of the invocation it gave this process: the token argument is not sent.
+type remoteCadence struct{ c *child }
+
+func (h remoteCadence) RecordActivityTaskHeartbeat(ctx context.Context, _, details []byte) (bool, error) {
+	reply, err := h.c.call(ctx, callMessage{Op: opCadenceHeartbeat, Payload: details})
+	return reply.Value == cancelRequested, err
+}

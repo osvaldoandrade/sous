@@ -74,14 +74,17 @@ const (
 	// was refused, so its queues cannot be used.
 	CSCodeQNotConnected Code = "CS_CODEQ_NOT_CONNECTED"
 	// CSCodeQUnavailable means codeQ could not be reached or is not ready.
-	CSCodeQUnavailable    Code = "CS_CODEQ_UNAVAILABLE"
-	CSRuntimeTimeout      Code = "CS_RUNTIME_TIMEOUT"
-	CSRuntimeMemory       Code = "CS_RUNTIME_MEMORY_LIMIT"
-	CSRuntimeException    Code = "CS_RUNTIME_EXCEPTION"
-	CSRuntimeCapDenied    Code = "CS_RUNTIME_CAPABILITY_DENIED"
-	CSCadencePollFailed   Code = "CS_CADENCE_POLL_FAILED"
-	CSCadenceRespFailed   Code = "CS_CADENCE_RESPOND_FAILED"
-	CSCadenceHBFailed     Code = "CS_CADENCE_HEARTBEAT_FAILED"
+	CSCodeQUnavailable  Code = "CS_CODEQ_UNAVAILABLE"
+	CSRuntimeTimeout    Code = "CS_RUNTIME_TIMEOUT"
+	CSRuntimeMemory     Code = "CS_RUNTIME_MEMORY_LIMIT"
+	CSRuntimeException  Code = "CS_RUNTIME_EXCEPTION"
+	CSRuntimeCapDenied  Code = "CS_RUNTIME_CAPABILITY_DENIED"
+	CSCadencePollFailed Code = "CS_CADENCE_POLL_FAILED"
+	CSCadenceRespFailed Code = "CS_CADENCE_RESPOND_FAILED"
+	CSCadenceHBFailed   Code = "CS_CADENCE_HEARTBEAT_FAILED"
+	// CSCadenceCanceled is what a heartbeat of an activity throws when the
+	// workflow requested the activity's cancellation.
+	CSCadenceCanceled     Code = "CS_CADENCE_CANCELED"
 	CSSchedulerStateWrite Code = "CS_SCHEDULER_STATE_WRITE_FAILED"
 	// CSRuntimeUnsupported is returned when a manifest declares a runtime
 	// that has no registered handler in the control plane. Carries HTTP 400

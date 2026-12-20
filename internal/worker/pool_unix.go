@@ -83,6 +83,9 @@ type Config struct {
 	// KV and CodeQ are what the functions reach through cs.kv and cs.codeq.
 	KV    runtime.KVProvider
 	CodeQ runtime.CodeQProvider
+	// Cadence records the heartbeats of the activities functions run
+	// (cs.cadence.heartbeat). Nil makes a heartbeat fail.
+	Cadence runtime.CadenceProvider
 
 	MaxResultBytes int
 	MaxErrorBytes  int

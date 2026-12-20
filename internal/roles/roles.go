@@ -50,6 +50,11 @@ type Deps struct {
 	// Cadence is the Cadence frontend, built from cs_cadence_poller.cadence;
 	// nil when the configuration names none. The cadence role needs it.
 	Cadence cadence.Frontend
+	// CadenceHeartbeats records the heartbeats of the activities the
+	// invoker role runs (cs.cadence.heartbeat), at the rate
+	// cs_cadence_poller.heartbeat.max_per_second allows. Nil when there is
+	// no Cadence: a heartbeat then fails.
+	CadenceHeartbeats runtime.CadenceProvider
 }
 
 // Serve runs an HTTP server until ctx ends, then lets requests in flight
