@@ -120,14 +120,14 @@ A redelivery is therefore handed to the invoker as the same activation. When the
 
 ## Task to InvocationRequest mapping
 
-When a poll returns a task, the loop performs four checks before it invokes the function (`resolveActivity` in `internal/roles/poller/resolve.go`, which also resolves the function of a workflow task):
+When a poll returns a task, the loop performs four checks before it invokes the function (`resolveActivity` in `internal/roles/poller/resolve.go`, which also resolves the function of a workflow task). It resolves with the same resolver as the gateway and the control plane (`invocation.Resolver` in `internal/app/invocation`):
 
 1. **Activity-type resolution**. The `binding.ActivityMap[task.ActivityType]` lookup yields the target `FunctionRef`. A missing entry results in `RespondActivityTaskFailed(taskToken, reason="mapping_not_found", details=...)` and the loop moves on.
-2. **Version resolution**. `store.ResolveVersion` materialises the alias or pinned version into a concrete integer. A resolution failure yields `RespondActivityTaskFailed(..., reason="resolve_version_failed", ...)`.
-3. **Version load**. `store.GetVersion` loads the version's manifest and bundle. A missing version yields `RespondActivityTaskFailed(..., reason="version_not_found", ...)`.
+2. **Version resolution**. The resolver's `Version` materialises the alias or pinned version into a concrete integer (`store.ResolveVersion`). A resolution failure yields `RespondActivityTaskFailed(..., reason="resolve_version_failed", ...)`.
+3. **Version load**. The resolver then loads the version's record (`store.GetVersion`). A version whose record cannot be read yields `RespondActivityTaskFailed(..., reason="version_not_found", ...)`.
 4. **Role allowlist**. The poller's own service principal must intersect with the version's `authz.invoke_cadence_roles`. A missing role yields `RespondActivityTaskFailed(..., reason="role_missing", ...)`.
 
-Once the four checks pass, the poller constructs an `InvocationRequest`. The activity input bytes (delivered as `task.InputBase64`) are wrapped into the function's `event.input` envelope. The shape is fixed regardless of codec — the bytes always ride as base64 on the JSON wire — but a `codec` and `content_type` hint accompanies them so the runtime can route the decoder correctly:
+Once the four checks pass, the poller constructs an `InvocationRequest` and passes the resolved version along with it (`invocation.WithTarget`), so that an invoker in the same process does not read the version again. The activity input bytes (delivered as `task.InputBase64`) are wrapped into the function's `event.input` envelope. The shape is fixed regardless of codec — the bytes always ride as base64 on the JSON wire — but a `codec` and `content_type` hint accompanies them so the runtime can route the decoder correctly:
 
 ```json
 {

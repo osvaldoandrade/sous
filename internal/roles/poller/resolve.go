@@ -3,16 +3,9 @@ package poller
 import (
 	"context"
 
+	"github.com/osvaldoandrade/sous/internal/app/invocation"
 	"github.com/osvaldoandrade/sous/internal/domain"
-	"github.com/osvaldoandrade/sous/internal/plugins/persistence"
 )
-
-// resolution is the function a task runs: its ref, pinned to a version, and
-// that version's record.
-type resolution struct {
-	Ref     domain.Ref
-	Version domain.Version
-}
 
 // resolveFailure is why the function of a task could not be resolved: the
 // reason and detail an activity is failed with, and the error behind them.
@@ -42,27 +35,36 @@ const (
 // function must also not be deleted; the invoker checks that itself for the
 // activities it runs.
 //
-// It is the one place that resolves the version of a task.
-func (p *poller) resolveActivity(ctx context.Context, binding domain.WorkerBinding, taskType string, live bool) (resolution, *resolveFailure) {
+// It resolves with the resolver of the invocations (internal/app/invocation),
+// as the gateway and the control plane do, and reads what it read before:
+// the function when live is set, then the alias and the version.
+func (p *poller) resolveActivity(ctx context.Context, binding domain.WorkerBinding, taskType string, live bool) (invocation.Target, *resolveFailure) {
 	ref, ok := binding.ActivityMap[taskType]
 	if !ok {
-		return resolution{}, &resolveFailure{reason: reasonNotMapped, detail: "activity not mapped"}
+		return invocation.Target{}, &resolveFailure{reason: reasonNotMapped, detail: "activity not mapped"}
 	}
+	resolver := invocation.NewResolver(p.store, nil)
 	if live {
-		if err := persistence.RequireLiveFunction(ctx, p.store, binding.Tenant, binding.Namespace, ref.Function); err != nil {
-			return resolution{}, &resolveFailure{reason: reasonNotRunnable, detail: err.Error(), cause: err}
+		if err := resolver.Live(ctx, binding.Tenant, binding.Namespace, ref.Function); err != nil {
+			return invocation.Target{}, &resolveFailure{reason: reasonNotRunnable, detail: err.Error(), cause: err}
 		}
 	}
-	version, err := p.store.ResolveVersion(ctx, binding.Tenant, binding.Namespace, ref.Function, ref.Alias, ref.Version)
+	target, err := resolver.Version(ctx, binding.Tenant, binding.Namespace, ref)
 	if err != nil {
-		return resolution{}, &resolveFailure{reason: reasonResolveVersion, detail: err.Error(), cause: err}
+		return invocation.Target{}, &resolveFailure{reason: versionFailure(err), detail: err.Error(), cause: err}
 	}
-	meta, err := p.store.GetVersion(ctx, binding.Tenant, binding.Namespace, ref.Function, version)
-	if err != nil {
-		return resolution{}, &resolveFailure{reason: reasonNoVersion, detail: err.Error(), cause: err}
+	if !domain.IntersectsRoles(target.Version.Config.Authz.InvokeCadenceRoles, pollerPrincipal()) {
+		return invocation.Target{}, &resolveFailure{reason: reasonRoleMissing, detail: "invoke_cadence_roles missing"}
 	}
-	if !domain.IntersectsRoles(meta.Config.Authz.InvokeCadenceRoles, pollerPrincipal()) {
-		return resolution{}, &resolveFailure{reason: reasonRoleMissing, detail: "invoke_cadence_roles missing"}
+	return target, nil
+}
+
+// versionFailure is the reason Cadence is told when the version of a task
+// could not be resolved: the record of the version could not be read, or
+// before that its alias or number could not be resolved.
+func versionFailure(err error) string {
+	if invocation.FailedStep(err) == invocation.StepVersion {
+		return reasonNoVersion
 	}
-	return resolution{Ref: domain.Ref{Function: ref.Function, Alias: ref.Alias, Version: version}, Version: meta}, nil
+	return reasonResolveVersion
 }

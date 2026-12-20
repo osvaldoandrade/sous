@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/osvaldoandrade/sous/internal/app/invocation"
 	"github.com/osvaldoandrade/sous/internal/cadence"
 	"github.com/osvaldoandrade/sous/internal/domain"
 )
@@ -50,21 +51,24 @@ func (p *poller) startActivity(ctx context.Context, binding domain.WorkerBinding
 		OutputCodec: binding.OutputCodec,
 	})
 	inv := p.activityInvocation(binding, task, resolved, activationID)
-	p.work.Go(func() { p.awaitResult(ctx, inv) })
+	// An invoker in this process takes the version along instead of
+	// reading it again, as it does for the gateway and the control plane.
+	invokeCtx := invocation.WithTarget(ctx, resolved)
+	p.work.Go(func() { p.awaitResult(invokeCtx, inv) })
 }
 
 // activityInvocation is the invocation that runs the function of an
 // activity. Its deadline is the function's own timeout from now.
-func (p *poller) activityInvocation(binding domain.WorkerBinding, task *cadence.ActivityTask, resolved resolution, activationID string) domain.InvocationRequest {
+func (p *poller) activityInvocation(binding domain.WorkerBinding, task *cadence.ActivityTask, resolved invocation.Target, activationID string) domain.InvocationRequest {
 	return domain.InvocationRequest{
 		ActivationID: activationID,
 		RequestID:    "req_" + uuid.NewString(),
 		Tenant:       binding.Tenant,
 		Namespace:    binding.Namespace,
-		Ref:          resolved.Ref,
+		Ref:          resolved.Ref(),
 		Trigger:      domain.Trigger{Type: "cadence", Source: activitySource(task)},
 		Principal:    pollerPrincipal(),
-		DeadlineMS:   p.now().Add(time.Duration(resolved.Version.Config.TimeoutMS) * time.Millisecond).UnixMilli(),
+		DeadlineMS:   resolved.Deadline(p.now()).UnixMilli(),
 		Event: map[string]any{
 			"type":    "cadence.activity",
 			"cadence": activitySource(task),

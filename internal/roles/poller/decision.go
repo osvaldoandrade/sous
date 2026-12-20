@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/osvaldoandrade/sous/internal/app/invocation"
 	"github.com/osvaldoandrade/sous/internal/bundle"
 	"github.com/osvaldoandrade/sous/internal/cadence"
 	"github.com/osvaldoandrade/sous/internal/cadence/workflow"
@@ -73,9 +74,12 @@ func (p *poller) runWorkflowDecision(ctx context.Context, binding domain.WorkerB
 }
 
 // workflowSource reads function.js out of the bundle of a resolved workflow
-// function.
-func (p *poller) workflowSource(ctx context.Context, binding domain.WorkerBinding, resolved resolution) ([]byte, error) {
-	raw, err := p.store.GetBundle(ctx, binding.Tenant, binding.Namespace, resolved.Ref.Function, resolved.Version.SHA256)
+// function. The bundle is read as stored, and not through the resolver's
+// Code, which also checks it against its digest and its signature: a
+// workflow function never had its bundle checked, and checking it here would
+// refuse workflows that run today.
+func (p *poller) workflowSource(ctx context.Context, binding domain.WorkerBinding, resolved invocation.Target) ([]byte, error) {
+	raw, err := p.store.GetBundle(ctx, binding.Tenant, binding.Namespace, resolved.Function, resolved.Version.SHA256)
 	if err != nil {
 		return nil, fmt.Errorf("workflow bundle unreadable: %w", err)
 	}
