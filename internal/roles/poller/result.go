@@ -7,7 +7,6 @@ import (
 
 	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
-	"github.com/osvaldoandrade/sous/internal/idempotency"
 )
 
 // awaitResult runs the function of one activity and reports its outcome to
@@ -35,17 +34,6 @@ func (p *poller) completeActivity(ctx context.Context, res domain.InvocationResu
 		return nil
 	}
 	defer releaseSlot(info.Semaphore)
-
-	// Persist the terminal result so a subsequent Cadence redelivery
-	// of the same task_token short-circuits to the cached completion
-	// (see startActivity's dedup check).
-	cached, _ := json.Marshal(cadenceCachedResult{Status: res.Status, Result: res.Result, Err: res.Error})
-	errMsg := ""
-	if res.Error != nil {
-		errMsg = res.Error.Message
-	}
-	_ = p.idemStore.Commit(ctx, info.TaskHash, info.TaskHash, cached, errMsg)
-
 	if res.Status == "success" {
 		return p.respondCompleted(ctx, info, res.Result)
 	}
@@ -96,35 +84,4 @@ func failureReason(status string) string {
 func encodeFailure(failure *domain.InvocationError) []byte {
 	details, _ := json.Marshal(failure)
 	return []byte(base64.StdEncoding.EncodeToString(details))
-}
-
-// cadenceCachedResult is the payload stored in the dedup store after a
-// Cadence activity completes. A retried delivery reads this back and
-// responds to Cadence with the prior result instead of re-running the
-// function — see startActivity.
-type cadenceCachedResult struct {
-	Status string                   `json:"status"`
-	Result *domain.FunctionResponse `json:"result,omitempty"`
-	Err    *domain.InvocationError  `json:"error,omitempty"`
-}
-
-// replayCadenceResult sends a cached completion back to Cadence using the
-// supplied task token. It mirrors the logic in completeActivity but pulls the
-// status/result/error from the idempotency record persisted on the original
-// activation's success.
-func (p *poller) replayCadenceResult(ctx context.Context, taskToken string, rec idempotency.Record) {
-	var cached cadenceCachedResult
-	if err := json.Unmarshal(rec.Result, &cached); err != nil {
-		// If the cached payload is corrupt, fail closed: tell Cadence the
-		// activity failed so the workflow can decide whether to retry.
-		_ = p.client.RespondActivityFailed(ctx, taskToken, "dedup_cache_corrupt", []byte(err.Error()))
-		return
-	}
-	if cached.Status == "success" {
-		payload, _ := json.Marshal(cached.Result)
-		encoded := []byte(base64.StdEncoding.EncodeToString(payload))
-		_ = p.client.RespondActivityCompleted(ctx, taskToken, encoded)
-		return
-	}
-	_ = p.client.RespondActivityFailed(ctx, taskToken, failureReason(cached.Status), encodeFailure(cached.Err))
 }

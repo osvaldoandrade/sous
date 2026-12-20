@@ -12,7 +12,6 @@ import (
 
 	"github.com/osvaldoandrade/sous/internal/cadence"
 	"github.com/osvaldoandrade/sous/internal/config"
-	"github.com/osvaldoandrade/sous/internal/idempotency"
 	"github.com/osvaldoandrade/sous/internal/invoke"
 	"github.com/osvaldoandrade/sous/internal/observability"
 	"github.com/osvaldoandrade/sous/internal/plugins/messaging"
@@ -39,19 +38,7 @@ type poller struct {
 
 	// activities are the activities accepted and not yet answered.
 	activities *inflight
-
-	// idemStore deduplicates Cadence activity-task deliveries by hashing the
-	// task_token. When a poll returns a task whose token already has a
-	// terminal record, we skip publishing a fresh invocation and reply to
-	// Cadence with the cached completion instead.
-	idemStore idempotency.Store
 }
-
-// cadenceIdemTTL is the TTL the poller uses for token-keyed dedup
-// reservations. It dominates Cadence's activity heartbeat/retry windows so
-// even long-running activities can survive a poller restart without losing
-// their dedup state.
-const cadenceIdemTTL = 24 * time.Hour
 
 // Run serves the Cadence poller role until ctx ends.
 func Run(ctx context.Context, deps roles.Deps) error {
@@ -76,7 +63,6 @@ func newPoller(deps roles.Deps, client cadence.Client, logger *observability.Log
 		running:     make(map[string]context.CancelFunc),
 		bindingSems: make(map[string]chan struct{}),
 		activities:  newInflight(),
-		idemStore:   idempotency.NewMemoryStore(nil),
 	}
 }
 

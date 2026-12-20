@@ -302,8 +302,8 @@ func TestCompleteActivitiesAndHeartbeats(t *testing.T) {
 		sem := make(chan struct{}, 2)
 		sem <- struct{}{}
 		sem <- struct{}{}
-		p.activities.add("act-success", taskInfo{Tenant: "t1", Namespace: "n1", TaskToken: "tok_success", TaskHash: "h1", Semaphore: sem})
-		p.activities.add("act-failed", taskInfo{Tenant: "t1", Namespace: "n1", TaskToken: "tok_failed", TaskHash: "h2", Semaphore: sem})
+		p.activities.add("act-success", taskInfo{Tenant: "t1", Namespace: "n1", TaskToken: "tok_success", Semaphore: sem})
+		p.activities.add("act-failed", taskInfo{Tenant: "t1", Namespace: "n1", TaskToken: "tok_failed", Semaphore: sem})
 
 		for _, res := range []domain.InvocationResult{
 			{ActivationID: "act-success", Status: "success", Result: &domain.FunctionResponse{StatusCode: 200, Body: "ok"}},
@@ -1119,10 +1119,7 @@ func TestAwaitResultFailsAnActivityThatCouldNotRun(t *testing.T) {
 	})
 	sem := make(chan struct{}, 1)
 	sem <- struct{}{}
-	p.activities.add("act1", taskInfo{TaskToken: "token1", TaskHash: "h1", Semaphore: sem})
-	if _, err := p.idemStore.Reserve(context.Background(), "h1", "act1", "h1", time.Hour); err != nil {
-		t.Fatalf("reserve: %v", err)
-	}
+	p.activities.add("act1", taskInfo{TaskToken: "token1", Semaphore: sem})
 	bindingCtx, remove := context.WithCancel(context.Background())
 	remove()
 	inv := domain.InvocationRequest{ActivationID: "act1", RequestID: "req1", Trigger: domain.Trigger{Type: "cadence"}, DeadlineMS: time.Now().UnixMilli()}
@@ -1136,12 +1133,6 @@ func TestAwaitResultFailsAnActivityThatCouldNotRun(t *testing.T) {
 	}
 	if got := failureDetails(t, details); got.Type != "InvokeFailed" || !strings.Contains(got.Message, "the invoker is at its limit") {
 		t.Fatalf("failure details = %+v", got)
-	}
-	// A redelivery of the task is answered with the same failure.
-	rec, ok := p.idemStore.Get(context.Background(), "h1")
-	var cached cadenceCachedResult
-	if !ok || !rec.Terminal || json.Unmarshal(rec.Result, &cached) != nil || cached.Status != "error" || cached.Err == nil || cached.Err.Type != "InvokeFailed" {
-		t.Fatalf("dedup record = %+v (found %v), cached = %+v", rec, ok, cached)
 	}
 }
 
@@ -1181,7 +1172,7 @@ func TestAwaitResultReportsTheInvokersResult(t *testing.T) {
 			})
 			sem := make(chan struct{}, 1)
 			sem <- struct{}{}
-			p.activities.add("act1", taskInfo{TaskToken: "token1", TaskHash: "h1", Semaphore: sem})
+			p.activities.add("act1", taskInfo{TaskToken: "token1", Semaphore: sem})
 			p.awaitResult(context.Background(), domain.InvocationRequest{ActivationID: "act1", RequestID: "req1"})
 
 			if len(sem) != 0 || p.activities.count() != 0 {

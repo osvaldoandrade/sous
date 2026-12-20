@@ -11,7 +11,6 @@ type taskInfo struct {
 	Tenant     string
 	Namespace  string
 	TaskToken  string
-	TaskHash   string
 	BindingKey string
 	// Semaphore is the binding's bound of activities in flight, of which
 	// the activity holds a slot until it is answered.

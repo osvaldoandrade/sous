@@ -41,22 +41,13 @@ func (p *poller) startActivity(ctx context.Context, binding domain.WorkerBinding
 		releaseSlot(sem)
 		return
 	}
-	taskHash := hashToken(task.TaskToken)
-	activationID := activationIDOf(binding.Tenant, taskHash)
-	// Consult the dedup store before publishing — if a prior delivery
-	// of the same token already produced a terminal result, replay it
-	// to Cadence rather than re-running the function.
-	reserved, idemErr := p.idemStore.Reserve(ctx, taskHash, activationID, taskHash, cadenceIdemTTL)
-	if idemErr == nil && !reserved.Created && reserved.Record.Terminal {
-		p.replayCadenceResult(ctx, task.TaskToken, reserved.Record)
-		releaseSlot(sem)
-		return
-	}
+	// A task delivered again continues the activation of its token: the
+	// invoker answers it from the activation's record once it finished.
+	activationID := activationIDOf(binding.Tenant, hashToken(task.TaskToken))
 	p.activities.add(activationID, taskInfo{
 		Tenant:      binding.Tenant,
 		Namespace:   binding.Namespace,
 		TaskToken:   task.TaskToken,
-		TaskHash:    taskHash,
 		BindingKey:  bindingKey(binding),
 		Semaphore:   sem,
 		OutputCodec: binding.OutputCodec,
