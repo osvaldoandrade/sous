@@ -58,7 +58,7 @@ func stackProvider(t *testing.T, change ...func(*config.Config)) *Provider {
 	for _, c := range change {
 		c(&cfg)
 	}
-	built, err := NewFromConfig(cfg)
+	built, err := newFromTestConfig(cfg)
 	if err != nil {
 		t.Fatalf("NewFromConfig: %v", err)
 	}

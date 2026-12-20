@@ -27,7 +27,6 @@ import (
 	"github.com/osvaldoandrade/sous/internal/observability"
 	"github.com/osvaldoandrade/sous/internal/plugins/persistence"
 	"github.com/osvaldoandrade/sous/internal/plugins/persistence/cefasdb/cefaspb"
-	"github.com/osvaldoandrade/sous/internal/plugins/registry"
 	"github.com/osvaldoandrade/sous/internal/tikti"
 )
 
@@ -57,10 +56,6 @@ type Store struct {
 }
 
 var _ persistence.Provider = (*Store)(nil)
-
-func init() {
-	registry.RegisterPersistence("cefasdb", NewFromConfig)
-}
 
 // NewFromConfig builds the store. It does not contact CefasDB: the services
 // report themselves ready only once Ping succeeds.

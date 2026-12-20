@@ -18,6 +18,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/osvaldoandrade/sous/internal/plugins/secrets"
+
 	"github.com/osvaldoandrade/sous/internal/config"
 	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
@@ -115,7 +117,7 @@ func newPeer(t *testing.T) (*peer, *Provider) {
 		"thief/" + TenantCredentialPath:  "tk_acme",
 		"hollow/" + TenantCredentialPath: "  ",
 	}
-	built, err := NewFromConfig(cfg)
+	built, err := newFromTestConfig(cfg)
 	if err != nil {
 		t.Fatalf("NewFromConfig: %v", err)
 	}
@@ -181,7 +183,7 @@ func TestNewFromConfigRequiresAWorkingSetup(t *testing.T) {
 		cfg.Plugins.Secrets.Driver = "memory"
 		return cfg
 	}
-	built, err := NewFromConfig(valid())
+	built, err := newFromTestConfig(valid())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -199,7 +201,7 @@ func TestNewFromConfigRequiresAWorkingSetup(t *testing.T) {
 	} {
 		cfg := valid()
 		breakIt(&cfg)
-		if _, err := NewFromConfig(cfg); err == nil || !strings.Contains(err.Error(), name) {
+		if _, err := newFromTestConfig(cfg); err == nil || !strings.Contains(err.Error(), name) {
 			t.Errorf("%s: error = %v", name, err)
 		}
 	}
@@ -1019,4 +1021,18 @@ func TestCloseReleasesTheSecretProvider(t *testing.T) {
 	if _, ok := p.client.tokens.secrets.(*memory.Provider); !ok {
 		t.Fatalf("secrets provider = %T", p.client.tokens.secrets)
 	}
+}
+
+// newFromTestConfig builds the provider with the secrets provider cfg names,
+// as cs-server assembles it: memory, or none for any other driver.
+func newFromTestConfig(cfg config.Config) (messaging.Provider, error) {
+	var tenantSecrets secrets.Provider
+	if cfg.Plugins.Secrets.Driver == "memory" {
+		built, err := memory.NewFromConfig(cfg)
+		if err != nil {
+			return nil, err
+		}
+		tenantSecrets = built
+	}
+	return NewFromConfig(cfg, tenantSecrets)
 }

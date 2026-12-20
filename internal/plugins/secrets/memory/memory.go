@@ -11,7 +11,6 @@ import (
 
 	"github.com/osvaldoandrade/sous/internal/config"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
-	"github.com/osvaldoandrade/sous/internal/plugins/registry"
 	"github.com/osvaldoandrade/sous/internal/plugins/secrets"
 )
 
@@ -23,10 +22,6 @@ import (
 type Provider struct {
 	mu   sync.RWMutex
 	seed map[string]string
-}
-
-func init() {
-	registry.RegisterSecrets("memory", NewFromConfig)
 }
 
 // NewFromConfig builds a Provider seeded from plugins.secrets.memory.seed.

@@ -20,6 +20,7 @@ import (
 	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/httpx"
+	"github.com/osvaldoandrade/sous/internal/invoke"
 	"github.com/osvaldoandrade/sous/internal/observability"
 	"github.com/osvaldoandrade/sous/internal/plugins/persistence"
 	secretsmemory "github.com/osvaldoandrade/sous/internal/plugins/secrets/memory"
@@ -374,7 +375,11 @@ func TestNewFollowsTheIsolationMode(t *testing.T) {
 		cfg.CSInvokerPool.Isolation.Spare = 1
 		cfg.Plugins.Messaging.CodeQ.Credential = "key"
 		cfg.Plugins.Messaging.CodeQ.TokenURL = "http://127.0.0.1:1/v1/oauth2/token"
-		return roles.Deps{Config: cfg, Store: &testutil.FakePersistence{}, Broker: &testutil.FakeMessaging{}, Secrets: secretsmemory.New(nil), Metrics: observability.NewMetrics()}
+		installation, err := invoke.NewInstallation(cfg, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return roles.Deps{Config: cfg, Store: &testutil.FakePersistence{}, Broker: &testutil.FakeMessaging{}, Secrets: secretsmemory.New(nil), Metrics: observability.NewMetrics(), Installation: installation}
 	}
 	for mode, wantPool := range map[string]bool{config.IsolationProcess: true, config.IsolationNone: false, "": false} {
 		e, err := New(deps(mode))

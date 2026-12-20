@@ -211,7 +211,7 @@ func TestTheRoleServesItsEndpoints(t *testing.T) {
 	cfg := config.Config{}
 	cfg.Plugins.Messaging.CodeQ.Credential = "key"
 	cfg.Plugins.Messaging.CodeQ.TokenURL = "http://127.0.0.1:1/v1/oauth2/token"
-	installation, err := invoke.NewInstallation(cfg)
+	installation, err := invoke.NewInstallation(cfg, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

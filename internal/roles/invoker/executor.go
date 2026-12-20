@@ -11,6 +11,7 @@ package invoker
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -71,9 +72,9 @@ var _ invoke.Invoker = (*Executor)(nil)
 // New builds the executor of this process from the shared dependencies.
 func New(deps roles.Deps) (*Executor, error) {
 	cfg := deps.Config
-	installation, err := invoke.NewInstallation(cfg)
-	if err != nil {
-		return nil, err
+	installation := deps.Installation
+	if installation == nil {
+		return nil, errors.New("the invoker role needs the identity of the installation (roles.Deps.Installation)")
 	}
 	e := &Executor{
 		cfg:                cfg,
@@ -97,9 +98,11 @@ func New(deps roles.Deps) (*Executor, error) {
 	e.runner = runtime.NewRunner(functionKV, functionPublisher, caps.MaxResultBytes, caps.MaxErrorBytes, caps.MaxLogBytes)
 	registerRuntimeAdapters(functionKV, functionPublisher, caps.MaxResultBytes, caps.MaxErrorBytes, caps.MaxLogBytes)
 	if cfg.CSInvokerPool.Isolation.Mode == config.IsolationProcess {
-		if e.workers, err = e.newWorkers(functionKV, functionPublisher); err != nil {
+		workers, err := e.newWorkers(functionKV, functionPublisher)
+		if err != nil {
 			return nil, fmt.Errorf("cs_invoker_pool.isolation.mode %q: %w", config.IsolationProcess, err)
 		}
+		e.workers = workers
 	}
 	return e, nil
 }

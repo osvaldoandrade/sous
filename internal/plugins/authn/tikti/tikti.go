@@ -34,7 +34,6 @@ import (
 	"github.com/osvaldoandrade/sous/internal/config"
 	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
-	"github.com/osvaldoandrade/sous/internal/plugins/registry"
 )
 
 const (
@@ -65,10 +64,6 @@ type Provider struct {
 	keys        map[string]*rsa.PublicKey
 	fetchedAt   time.Time
 	lastAttempt time.Time
-}
-
-func init() {
-	registry.RegisterAuthN("tikti", NewFromConfig)
 }
 
 // NewFromConfig builds the provider from plugins.authn.tikti.

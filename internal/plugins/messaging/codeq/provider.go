@@ -20,7 +20,7 @@ import (
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/observability"
 	"github.com/osvaldoandrade/sous/internal/plugins/messaging"
-	"github.com/osvaldoandrade/sous/internal/plugins/registry"
+	"github.com/osvaldoandrade/sous/internal/plugins/secrets"
 	"github.com/osvaldoandrade/sous/internal/tikti"
 )
 
@@ -57,9 +57,8 @@ const (
 // Invocations use the request ID as the codeQ task ID, which makes
 // publishing one idempotent.
 type Provider struct {
-	client  *client
-	logger  *observability.Logger
-	closeFn func() error
+	client *client
+	logger *observability.Logger
 
 	invokeTopic    string
 	dlqInvokeTopic string
@@ -74,13 +73,9 @@ type Provider struct {
 
 var _ messaging.Provider = (*Provider)(nil)
 
-func init() {
-	registry.RegisterMessaging("codeq", NewFromConfig)
-}
-
 // NewFromConfig builds the provider. It does not contact codeQ: the services
 // report themselves ready only once Ping succeeds.
-func NewFromConfig(cfg config.Config) (messaging.Provider, error) {
+func NewFromConfig(cfg config.Config, tenantSecrets secrets.Provider) (messaging.Provider, error) {
 	settings := cfg.Plugins.Messaging.CodeQ
 	baseURL := normalizeBaseURL(settings.BaseURL)
 	if baseURL == "" {
@@ -97,9 +92,8 @@ func NewFromConfig(cfg config.Config) (messaging.Provider, error) {
 	if settings.Topics.Invoke == "" {
 		return nil, errors.New("plugins.messaging.codeq.topics.invoke is required")
 	}
-	tenantSecrets, err := registry.NewSecrets(cfg)
-	if err != nil {
-		return nil, err
+	if tenantSecrets == nil {
+		return nil, errors.New("plugins.secrets: the codeq driver reads the credentials of tenants from a secrets provider, and none is configured")
 	}
 	// A worker holds one long-poll per thread.
 	httpClient := tikti.NewHTTPClient(256)
@@ -117,7 +111,6 @@ func NewFromConfig(cfg config.Config) (messaging.Provider, error) {
 			},
 		},
 		logger:         observability.NewLogger("codeq"),
-		closeFn:        tenantSecrets.Close,
 		invokeTopic:    settings.Topics.Invoke,
 		dlqInvokeTopic: settings.Topics.DLQInvoke,
 		scheduleTopic:  cmp.Or(settings.Topics.Schedule, "cs.schedule"),
@@ -126,7 +119,7 @@ func NewFromConfig(cfg config.Config) (messaging.Provider, error) {
 	}, nil
 }
 
-func (p *Provider) Close() error { return p.closeFn() }
+func (p *Provider) Close() error { return nil }
 
 func (p *Provider) Ping(ctx context.Context) error {
 	_, _, err := p.client.claim(ctx, platform, pingCommand, p.lease, 0)

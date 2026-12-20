@@ -80,11 +80,6 @@ var concrete = []string{
 	"internal/plugins/secrets/vault", "internal/plugins/secrets/memory",
 }
 
-// assemblers may import concrete adapters besides the commands. The phase
-// that makes cmd/cs-server the only place that assembles the server empties
-// this list.
-var assemblers = []string{"internal/plugins/drivers"}
-
 // testSupport are the packages that only tests import. Their doubles speak
 // the protocols of the real services, so they may import those adapters.
 var testSupport = []string{"internal/testutil"}
@@ -140,7 +135,7 @@ func allowed(from, imp, to string, mine bool) string {
 	if under(to, testSupport...) && !under(from, testSupport...) {
 		return "only tests import the test support"
 	}
-	if under(to, concrete...) && !under(from, "cmd") && !under(from, assemblers...) && !under(from, concrete...) && !under(from, testSupport...) {
+	if under(to, concrete...) && !under(from, "cmd") && !under(from, concrete...) && !under(from, testSupport...) {
 		return "only a command puts concrete adapters together"
 	}
 	if r, ok := role(from); ok {

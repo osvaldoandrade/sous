@@ -39,6 +39,9 @@ type Deps struct {
 	Invoker invoke.Invoker
 	// Metrics are served by every role at /metrics. Nil measures nothing.
 	Metrics *observability.Metrics
+	// Installation is the identity the processes of this installation show
+	// and recognize each other by. The invoker role needs it.
+	Installation *invoke.Installation
 }
 
 // Serve runs an HTTP server until ctx ends, then lets requests in flight

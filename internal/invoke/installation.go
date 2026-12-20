@@ -7,7 +7,6 @@ import (
 	"github.com/osvaldoandrade/sous/internal/authz"
 	"github.com/osvaldoandrade/sous/internal/config"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
-	"github.com/osvaldoandrade/sous/internal/plugins/registry"
 	"github.com/osvaldoandrade/sous/internal/tikti"
 )
 
@@ -21,23 +20,30 @@ import (
 // It grants nothing new. Whoever holds such a token can already put
 // invocations for any tenant on the installation's queue.
 type Installation struct {
-	cfg config.Config
-	key *tikti.APIKey
+	cfg         config.Config
+	key         *tikti.APIKey
+	newVerifier VerifierFactory
 
 	mu       sync.Mutex
 	tenant   string
 	verifier authz.Provider
 }
 
+// VerifierFactory builds the verifier of tokens that cfg configures: the
+// driver of plugins.authn, which cs-server chooses.
+type VerifierFactory func(cfg config.Config) (authz.Provider, error)
+
 // NewInstallation reads the installation's credential from the configuration
-// of codeQ. It does not contact Tikti.
-func NewInstallation(cfg config.Config) (*Installation, error) {
+// of codeQ. It does not contact Tikti. newVerifier builds, once the audience
+// of the installation's tokens is known, the verifier of the tokens of the
+// other processes; without one, Verify refuses every token.
+func NewInstallation(cfg config.Config, newVerifier VerifierFactory) (*Installation, error) {
 	settings := cfg.Plugins.Messaging.CodeQ
 	credential, err := tikti.ReadCredential("plugins.messaging.codeq", settings.Credential, settings.CredentialFile)
 	if err != nil {
 		return nil, err
 	}
-	return &Installation{cfg: cfg, key: tikti.NewAPIKey(settings.TokenURL, credential)}, nil
+	return &Installation{cfg: cfg, key: tikti.NewAPIKey(settings.TokenURL, credential), newVerifier: newVerifier}, nil
 }
 
 // Token returns the token this process shows to the others.
@@ -80,7 +86,10 @@ func (i *Installation) identity(ctx context.Context) (string, authz.Provider, er
 	}
 	cfg := i.cfg
 	cfg.Plugins.AuthN.Tikti.Audience = audience
-	verifier, err := registry.NewAuthN(cfg)
+	if i.newVerifier == nil {
+		return "", nil, cserrors.New(cserrors.CSIdentityUnavailable, "this process has no verifier of the installation's tokens")
+	}
+	verifier, err := i.newVerifier(cfg)
 	if err != nil {
 		return "", nil, err
 	}

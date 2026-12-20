@@ -131,7 +131,7 @@ Tests live next to the package they test — for example, `internal/roles/contro
 - **`internal/plugins/secrets`** ships an in-memory implementation for tests and a Vault adapter for production.
   The secrets resolver is invoked from the invoker before the runtime starts.
 
-- **`internal/plugins/registry`** wires the four plugin namespaces into a single boot-time registry consumed by the server.
+- **`cmd/cs-server/plugins.go`** builds the adapter that each `plugins.*.driver` setting names; no package registers itself, and `internal/archtest` holds every import of a concrete adapter to the commands.
 
 ### Cross-cutting concerns
 

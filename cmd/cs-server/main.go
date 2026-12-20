@@ -28,8 +28,6 @@ import (
 	"github.com/osvaldoandrade/sous/internal/config"
 	"github.com/osvaldoandrade/sous/internal/invoke"
 	"github.com/osvaldoandrade/sous/internal/observability"
-	_ "github.com/osvaldoandrade/sous/internal/plugins/drivers"
-	"github.com/osvaldoandrade/sous/internal/plugins/registry"
 	"github.com/osvaldoandrade/sous/internal/roles"
 	"github.com/osvaldoandrade/sous/internal/roles/control"
 	"github.com/osvaldoandrade/sous/internal/roles/gateway"
@@ -85,19 +83,22 @@ func run(configPath, rolesFlag string) error {
 	}()
 
 	deps := roles.Deps{Config: cfg, Metrics: observability.NewMetrics()}
-	if deps.Store, err = registry.NewPersistence(cfg); err != nil {
+	if deps.Store, err = newPersistence(cfg); err != nil {
 		return err
 	}
 	defer deps.Store.Close()
-	if deps.Broker, err = registry.NewMessaging(cfg); err != nil {
-		return err
-	}
-	defer deps.Broker.Close()
-	if deps.Secrets, err = registry.NewSecrets(cfg); err != nil {
+	if deps.Secrets, err = newSecrets(cfg); err != nil {
 		return err
 	}
 	defer deps.Secrets.Close()
-	if deps.AuthN, err = registry.NewAuthN(cfg); err != nil {
+	if deps.Broker, err = newMessaging(cfg, deps.Secrets); err != nil {
+		return err
+	}
+	defer deps.Broker.Close()
+	if deps.AuthN, err = newAuthN(cfg); err != nil {
+		return err
+	}
+	if deps.Installation, err = invoke.NewInstallation(cfg, newAuthN); err != nil {
 		return err
 	}
 
@@ -110,7 +111,7 @@ func run(configPath, rolesFlag string) error {
 		}
 		deps.Invoker = executor
 	} else {
-		if deps.Invoker, err = remoteInvoker(cfg); err != nil {
+		if deps.Invoker, err = remoteInvoker(cfg, deps.Installation); err != nil {
 			return err
 		}
 	}
@@ -171,14 +172,10 @@ func parseRoles(flag string) ([]string, error) {
 }
 
 // remoteInvoker reaches the invoker role of another process.
-func remoteInvoker(cfg config.Config) (invoke.Invoker, error) {
+func remoteInvoker(cfg config.Config, installation *invoke.Installation) (invoke.Invoker, error) {
 	url := strings.TrimSpace(cfg.CSInvokerPool.URL)
 	if url == "" {
 		return nil, errors.New("this process does not have the invoker role, so it needs cs_invoker_pool.url: the address of the processes that have it")
-	}
-	installation, err := invoke.NewInstallation(cfg)
-	if err != nil {
-		return nil, err
 	}
 	// One connection per invocation in flight.
 	return &invoke.Remote{URL: url, Client: tikti.NewHTTPClient(256), Token: installation.Token}, nil
