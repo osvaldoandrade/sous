@@ -173,16 +173,10 @@ Within v1 the package changes additively only.
 `api/openapi` holds `openapi.yaml`, the OpenAPI document of the same contract, its JSON form, and the handler that serves both.
 Its tests, with `internal/openapitest`, check every schema against its Go type, every answer of every operation against the type and the statuses its handler answers, every `operationId`, and, in the roles, the routes and the query parameters the handlers read.
 
-## `spec/` — wire-format JSON Schemas
+## `spec/` — the JSON Schema of the manifest
 
-`spec/` carries the JSON Schemas that pin the public wire format.
-Today it holds three files.
-
-`cs.function.script.v1.json` is the bundle script envelope.
-`cs.invoke.v1.json` is the invocation request envelope.
-`cs.results.v1.json` is the activation result.
-
-The schemas are referenced by integration tests and by the schema-rendering page.
+`spec/cs.function.script.v1.json` is the JSON Schema of `manifest.json`, for authors and their editors.
+`spec/spec_test.go` validates the manifests of `examples/` and of the `cs fn init` scaffolds against it, checks that it and `Manifest.Validate` accept and refuse the same variants of them, and that it has every field of `domain.Manifest`.
 See [Schemas](Reference-Schemas) for the rendered view.
 
 ## `deploy/` — deployment artifacts

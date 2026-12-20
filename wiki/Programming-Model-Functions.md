@@ -264,7 +264,7 @@ Aliases do not automatically point at the new version. A publish moves an alias 
 
 ## Identity in the invocation envelope
 
-When any trigger family produces an invocation, the request envelope (schema `cs.invoke.v1`, see `spec/cs.invoke.v1.json`) carries the function's identity as `tenant`, `namespace`, and a `ref` block.
+When any trigger family produces an invocation, the request envelope (schema `cs.invoke.v1`, see [Reference: Schemas](Reference-Schemas#2-invocationrequest)) carries the function's identity as `tenant`, `namespace`, and a `ref` block.
 
 The `ref` always contains the function `name` and one of `alias` or `version`.
 

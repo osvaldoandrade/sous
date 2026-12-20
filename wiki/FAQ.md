@@ -315,8 +315,8 @@ activity) does not pass through codeQ: it goes straight to an invoker.
 codeQ is also what lets user functions emit events for downstream
 consumers under the `codeq.publish` capability.
 
-The message format is documented under `spec/cs.invoke.v1.json` and the
-related schemas; the topics are described in
+The message format is documented in
+[Reference: Schemas](Reference-Schemas#2-invocationrequest); the topics are described in
 [Event Sources: codeQ Topics](Event-Sources-codeQ-Topics) and the setup in
 [Enabled Services: codeQ](Enabled-Services-codeQ). A topic is a work
 queue: each message goes to one consumer, at least once. There are no

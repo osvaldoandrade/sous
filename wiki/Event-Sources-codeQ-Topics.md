@@ -94,7 +94,7 @@ Sous wraps what it publishes in an envelope, defined by `Envelope` in `internal/
 
 ## InvocationRequest
 
-The `InvocationRequest` is described by `spec/cs.invoke.v1.json` (`$id: cs.invoke.v1`). It is the unit of work the invoker runs, whether it arrives directly from a role with a caller waiting or as the body of a message on `cs.invoke`. Every field below is part of the schema; required fields are flagged in the JSON Schema document.
+The `InvocationRequest` is the struct of that name in `internal/domain/invocation.go`, whose JSON shape, named `cs.invoke.v1`, [Reference: Schemas](Reference-Schemas#2-invocationrequest) transcribes. It is the unit of work the invoker runs, whether it arrives directly from a role with a caller waiting or as the body of a message on `cs.invoke`. Every field below is part of the shape; the reference marks the required ones.
 
 Required fields:
 
@@ -119,7 +119,7 @@ For the full machine-readable schema and a side-by-side reference of all platfor
 
 ## InvocationResult
 
-The `InvocationResult` is described by `spec/cs.results.v1.json` (`$id: cs.results.v1`). A caller that waits gets it as the answer of its call. For work from a queue, the invoker submits it to codeQ as the result of the task: codeQ marks the task `COMPLETED` when the function succeeded and `FAILED` when it failed for good, and the whole body travels in both cases. A failed attempt that will be repeated does not answer the task; the task returns to the queue instead.
+The `InvocationResult` is the struct of that name in `internal/domain/invocation.go`, whose JSON shape, named `cs.results.v1`, [Reference: Schemas](Reference-Schemas#3-invocationresult) transcribes. A caller that waits gets it as the answer of its call. For work from a queue, the invoker submits it to codeQ as the result of the task: codeQ marks the task `COMPLETED` when the function succeeded and `FAILED` when it failed for good, and the whole body travels in both cases. A failed attempt that will be repeated does not answer the task; the task returns to the queue instead.
 
 Required fields:
 
@@ -147,7 +147,7 @@ Callers that wait are never retried by Sous. An HTTP client or the caller of a s
 
 ## Schema evolution
 
-The `schema` field on every envelope and the `$id` on every JSON Schema document together enable forward-compatible additions. Adding an optional field to `cs.invoke.v1` does not bump the version: producers emit the new field, consumers that do not understand it ignore it, and `additionalProperties: false` in the schema is relaxed only at validation boundaries that the platform controls (the invoker is the strict validator; pass-through paths are tolerant).
+The `schema` field on every envelope and the name of every shape (`cs.invoke.v1`, `cs.results.v1`) together enable forward-compatible additions. Adding an optional field to `cs.invoke.v1` does not bump the version: producers emit the new field, and consumers that do not understand it ignore it, as `encoding/json` does when the invoker decodes a request.
 
 Removing a field, renaming a field, or changing a field's type requires a new major version. The protocol then operates in a migration window: producers emit the new schema string on a new topic version (`cs.invoke.v2`, or a new envelope `schema` value), consumers support both schema strings during the window, and the old version is retired once the lag-monitoring evidence shows no live producers remain.
 

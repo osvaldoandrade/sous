@@ -209,7 +209,7 @@ The cap is `cs_http_gateway.limits.max_body_bytes` from `config.example.yaml` (d
 
 Two pieces of trigger metadata travel alongside the event but outside of it. The handler builds a `triggerSource` map carrying the URL path and the inbound `traceparent` header, and it propagates the `X-CS-Parent-Activation` header into `parent_activation_id` when the request originated from another Sous activation via the runtime egress shim. That parent chain is what lets the control plane materialize an agent decision tree later; the detail belongs to [Observability](Operators-Observability) but the gateway is the producer of those links for HTTP-triggered work. The function reads the map as `ctx.trigger.source`, with the keys `path`, `traceparent` and, when the header was present, `parent_activation_id`.
 
-The `trigger.type` field is always the literal string `"http"` for requests arriving on this path; a function invoked by a schedule sees `trigger.type == "schedule"` instead. The schema for the trigger block, including the enum of accepted types, is `spec/cs.invoke.v1.json`:
+The `trigger.type` field is always the literal string `"http"` for requests arriving on this path; a function invoked by a schedule sees `trigger.type == "schedule"` instead. The schema for the trigger block, including the enum of accepted types, is part of `cs.invoke.v1` (see [Reference: Schemas](Reference-Schemas#2-invocationrequest)):
 
 ```json
 "trigger": {
@@ -226,7 +226,7 @@ The full InvocationRequest that the gateway builds carries nine top-level fields
 
 ## Response wrapping
 
-The gateway expects the function to return a structured response object so the HTTP layer can be reconstructed faithfully. The schema is defined in `spec/cs.results.v1.json` and the response carries four optional fields:
+The gateway expects the function to return a structured response object so the HTTP layer can be reconstructed faithfully. The shape is `FunctionResponse` in `internal/domain/invocation.go` (the `result` of `cs.results.v1`, see [Reference: Schemas](Reference-Schemas#3-invocationresult)) and the response carries four optional fields:
 
 ```json
 {

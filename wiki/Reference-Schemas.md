@@ -1,6 +1,6 @@
 # Reference: Schemas
 
-This page consolidates the JSON schemas Sous uses for persisted records and on-the-wire messages. Each schema is the authoritative contract — the control plane validates at publish, the gateway validates at invoke, and the contract tests validate in CI. Where a schema lives as a `.json` file under `spec/`, the file is the canonical source and this page transcribes it verbatim. Where a schema lives as a Go struct in `internal/domain`, this page documents the JSON shape the struct produces with `encoding/json`. All schemas target JSON Schema draft 2020-12. When a field is appended to a schema, the change is additive — existing producers and consumers round-trip the new schema unchanged.
+This page consolidates the JSON schemas Sous uses for persisted records and on-the-wire messages. The function manifest has a JSON Schema file, `spec/cs.function.script.v1.json`, which this page transcribes verbatim and whose test keeps it true to the validator of the control plane. The requests and answers of the HTTP API are described by the OpenAPI document `api/openapi/openapi.yaml` and by the Go types of package `api`, which tests keep equal (see [REST API](Developers-REST-API)). The other shapes are Go structs in `internal/domain`, and this page documents the JSON each produces with `encoding/json`. All schemas target JSON Schema draft 2020-12. When a field is appended to a schema, the change is additive — existing producers and consumers round-trip the new schema unchanged.
 
 ## 1. Function manifest
 
@@ -12,13 +12,27 @@ Source: `spec/cs.function.script.v1.json`.
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "cs.function.script.v1",
+  "title": "manifest.json of a Sous function",
+  "description": "The manifest a function's bundle carries. The control plane validates it at publish with Manifest.Validate (internal/domain/manifest.go), and spec/spec_test.go keeps this schema in step with it. Fields the control plane does not know are ignored, so the schema allows them.",
   "type": "object",
-  "required": ["schema", "runtime", "entry", "handler", "limits", "capabilities"],
+  "required": ["schema", "entry", "handler", "limits", "capabilities"],
   "properties": {
     "schema": { "const": "cs.function.script.v1" },
-    "runtime": { "const": "cs-js" },
+    "name": {
+      "type": "string",
+      "description": "The name of the function, for people. The scaffolds of cs fn init write it; the control plane does not read it."
+    },
+    "runtime": {
+      "enum": ["", "cs-js", "cs-python", "cs-wasm"],
+      "description": "The runtime. cs-js when absent or empty."
+    },
+    "runtimeVersion": {
+      "type": "string",
+      "pattern": "^$|^[A-Za-z][A-Za-z0-9._@:+-]{0,63}$",
+      "description": "A pin of the version of the runtime, such as node20-goja, python3.12 or wasm32. The latest installed one when absent or empty."
+    },
     "entry": { "type": "string", "pattern": "^[a-zA-Z0-9._/-]+$" },
-    "handler": { "type": "string", "const": "default" },
+    "handler": { "const": "default" },
     "limits": {
       "type": "object",
       "required": ["timeoutMs", "memoryMb", "maxConcurrency"],
@@ -26,8 +40,7 @@ Source: `spec/cs.function.script.v1.json`.
         "timeoutMs": { "type": "integer", "minimum": 1, "maximum": 900000 },
         "memoryMb": { "type": "integer", "minimum": 16, "maximum": 4096 },
         "maxConcurrency": { "type": "integer", "minimum": 1, "maximum": 100 }
-      },
-      "additionalProperties": false
+      }
     },
     "capabilities": {
       "type": "object",
@@ -47,8 +60,7 @@ Source: `spec/cs.function.script.v1.json`.
               "items": { "enum": ["get", "set", "del"] },
               "maxItems": 3
             }
-          },
-          "additionalProperties": false
+          }
         },
         "codeq": {
           "type": "object",
@@ -56,11 +68,16 @@ Source: `spec/cs.function.script.v1.json`.
           "properties": {
             "publishTopics": {
               "type": "array",
-              "items": { "type": "string", "minLength": 1, "maxLength": 256 },
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256,
+                "not": { "pattern": "^cs\\." },
+                "description": "Topics that start with cs. are the platform's."
+              },
               "maxItems": 64
             }
-          },
-          "additionalProperties": false
+          }
         },
         "http": {
           "type": "object",
@@ -72,24 +89,52 @@ Source: `spec/cs.function.script.v1.json`.
               "maxItems": 128
             },
             "timeoutMs": { "type": "integer", "minimum": 1, "maximum": 30000 }
-          },
-          "additionalProperties": false
+          }
         }
-      },
-      "additionalProperties": false
+      }
+    },
+    "imports": {
+      "type": "object",
+      "description": "The JavaScript dependencies frozen into the bundle at publish, by bare specifier.",
+      "maxProperties": 128,
+      "propertyNames": { "minLength": 1, "maxLength": 256, "pattern": "\\S" },
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "url": { "type": "string", "description": "An http(s) URL on an allowed mirror." },
+          "path": { "type": "string", "description": "A file of the bundle." },
+          "integrity": {
+            "type": "string",
+            "pattern": "^$|^sha(256|384)-",
+            "description": "A Subresource Integrity hash. The control plane fills it in when absent."
+          }
+        },
+        "oneOf": [
+          { "required": ["url"], "properties": { "url": { "pattern": "\\S" } } },
+          { "required": ["path"], "properties": { "path": { "pattern": "\\S" } } }
+        ]
+      }
+    },
+    "cadence": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "description": "workflow for a Cadence workflow, whose code is checked for calls that break replay; activity, the default, otherwise."
+        }
+      }
     }
-  },
-  "additionalProperties": false
+  }
 }
 ```
 
-The Go struct that backs the manifest at runtime — `Manifest` in `internal/domain/manifest.go` — adds two append-only fields beyond the schema above: `runtimeVersion` (optional adapter pin such as `cs-js@1` or `python3.12`) and `imports` (the publisher-declared dependency map for the cs-js bundler). Both fields are optional and existing v1 manifests round-trip without them.
+The schema has every field of the Go struct that backs the manifest, `Manifest` in `internal/domain/manifest.go`, including the optional `runtimeVersion` (an adapter pin such as `cs-js@1` or `python3.12`), `imports` (the dependencies frozen into the bundle) and `cadence` (whose `kind` `workflow` turns on the determinism check), plus `name`, which the scaffolds of `cs fn init` write and the control plane does not read. Fields the control plane does not know are ignored, so the schema allows them. `spec/spec_test.go` validates the manifests of `examples/` and of the scaffolds against the schema, and checks that the schema and `Manifest.Validate` accept and refuse the same variants of them.
 
 ## 2. InvocationRequest
 
 Every invocation is described by an `InvocationRequest`. The schema is the contract between whatever starts an invocation and the invoker, which is its sole consumer. For a caller that waits, the HTTP gateway, the control plane (a synchronous `:invoke`), and the Cadence poller build the request and hand it straight to an invoker: a function call when the `invoker` role is in the same process, `POST /internal/v1/invoke` on the invoker's listener otherwise. For an API call in async mode the control plane puts the request on the topic `cs.invoke`. For a tick of a schedule and a message of a subscription the invoker builds the request itself, from the tick or the message it took from codeQ. Consumers: [HTTP](Event-Sources-HTTP), [Schedule](Event-Sources-Schedule), [Cadence Activities](Event-Sources-Cadence-Activities), [codeQ Topics](Event-Sources-codeQ-Topics).
 
-Source: `spec/cs.invoke.v1.json`.
+Source: `InvocationRequest` in `internal/domain/invocation.go` (no separate JSON file; the schema below is the transcribed contract).
 
 ```json
 {
@@ -169,7 +214,7 @@ Work that came from a queue (an API call in async mode, a tick, a message) also 
 
 After user code runs (or the activation times out), the invoker returns an `InvocationResult`. A caller that waits (the HTTP gateway, the control plane for a synchronous `:invoke`, the Cadence poller) receives it as the answer of its direct call, after the activation was recorded. For work that came from a queue the invoker submits it to codeQ as the result of the task, where whoever created the task reads it. There is no results topic and no stored result that a caller polls for: `cs.results.v1` is only the name of the schema. Consumers: [HTTP](Event-Sources-HTTP), [codeQ Topics](Event-Sources-codeQ-Topics), [Observability](Operators-Observability).
 
-Source: `spec/cs.results.v1.json`.
+Source: `InvocationResult` in `internal/domain/invocation.go` (no separate JSON file; the schema below is the transcribed contract). The control plane answers a synchronous `:invoke` with the `InvokeResult` of the OpenAPI document (`api.InvokeResult`), which carries `activation_id`, `status`, `duration_ms`, `result` and `error`, the last two `null` when absent.
 
 ```json
 {
