@@ -3261,27 +3261,6 @@
           "type": "string"
         }
       },
-      "Limit": {
-        "name": "limit",
-        "in": "query",
-        "required": false,
-        "description": "The most items the page holds, 1 to 500. Any other value is 400 CS_VALIDATION_FAILED.",
-        "schema": {
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 500,
-          "default": 100
-        }
-      },
-      "Cursor": {
-        "name": "cursor",
-        "in": "query",
-        "required": false,
-        "description": "Where the page starts: the next_cursor of the page before, or nothing for the first page. The value is opaque. One that this list did not give is 400 CS_VALIDATION_FAILED.",
-        "schema": {
-          "type": "string"
-        }
-      },
       "IdempotencyKey": {
         "name": "Idempotency-Key",
         "in": "header",
