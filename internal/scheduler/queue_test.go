@@ -70,12 +70,12 @@ func TestSameRule(t *testing.T) {
 		"another timezone": {Rule: "@every 60s"},
 		"paused":           {Rule: "@every 60s", Timezone: "UTC", Paused: true},
 	} {
-		if SameRule(have, want) {
+		if SameRule(Listed(have), Listed(want)) {
 			t.Errorf("%s counts as the same", name)
 		}
 	}
 	// What a list of the queue's schedules does not carry does not count.
-	if !SameRule(messaging.Schedule{Rule: "@every 60s", Timezone: "UTC"}, messaging.Schedule{Name: "x", Rule: "@every 60s", Timezone: "UTC", Tenant: "t", Body: 1}) {
+	if !SameRule(Listed(messaging.Schedule{Rule: "@every 60s", Timezone: "UTC"}), Listed(messaging.Schedule{Name: "x", Rule: "@every 60s", Timezone: "UTC", Tenant: "t", Body: 1})) {
 		t.Fatal("the same rule counts as different")
 	}
 }
@@ -94,5 +94,17 @@ func TestJitterIsAFixedPartOfItsBound(t *testing.T) {
 	rec.JitterMs = 0
 	if Jitter(rec) != 0 {
 		t.Fatal("a schedule without jitter waits")
+	}
+}
+
+// The rule of a record is what the queue lists for the schedule it puts.
+func TestRuleOfIsWhatTheQueueLists(t *testing.T) {
+	for _, rec := range []domain.Schedule{
+		{Tenant: "acme-dev", Namespace: "default", Name: "often", EverySeconds: 90, Enabled: true},
+		{Tenant: "acme-dev", Namespace: "default", Name: "nightly", Kind: "cron", Cron: "0 3 * * *", TZ: "America/Sao_Paulo"},
+	} {
+		if got, want := RuleOf(rec), Listed(ForQueue(rec)); got != want {
+			t.Errorf("RuleOf(%s) = %+v, the queue lists %+v", rec.Name, got, want)
+		}
 	}
 }

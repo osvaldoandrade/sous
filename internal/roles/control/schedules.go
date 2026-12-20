@@ -4,7 +4,6 @@ import (
 	"context"
 	"time"
 
-	"github.com/osvaldoandrade/sous/internal/plugins/messaging"
 	cronpkg "github.com/osvaldoandrade/sous/internal/scheduler"
 )
 
@@ -50,19 +49,19 @@ func (s *server) reconcileSchedulesOnce(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	have := make(map[string]messaging.Schedule, len(queued))
+	have := make(map[string]cronpkg.Rule, len(queued))
 	for _, q := range queued {
-		have[q.Name] = q
+		have[q.Name] = cronpkg.Listed(q)
 	}
 	var failed error
 	for _, rec := range records {
-		want := cronpkg.ForQueue(rec)
+		want := cronpkg.RuleOf(rec)
 		current, exists := have[want.Name]
 		delete(have, want.Name)
 		if exists && cronpkg.SameRule(current, want) {
 			continue
 		}
-		if err := s.broker.PutSchedule(ctx, want); err != nil {
+		if err := s.broker.PutSchedule(ctx, cronpkg.ForQueue(rec)); err != nil {
 			failed = err
 		}
 	}
