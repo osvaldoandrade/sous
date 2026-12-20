@@ -1317,7 +1317,9 @@ middleware stack:
 6. `rateLimitMiddleware(newRateLimiter(...))` — per-tenant token bucket.
 
 The handler then authorizes the caller for the function, and applies
-`idempotencyMiddleware(s.idemStore, 0)` for `Idempotency-Key` deduplication.
+`idempotencyMiddleware(s.idemStore, 0, hold)` for `Idempotency-Key`
+deduplication, where `hold` is the function's timeout plus
+`idempotencyHoldGrace`.
 
 ### 2.1 Synchronous invoke
 
@@ -1422,7 +1424,7 @@ Error responses surface as the `CS_*` envelope at the gateway boundary:
 | 403    | `CS_AUTHZ_ROLE_MISSING`        | The caller holds none of the version's `invoke_http_roles`. |
 | 403    | `CS_AUTHZ_RESOURCE_MISMATCH`   | Principal tenant != URL tenant.                             |
 | 404    | `CS_NOT_FOUND`                 | The function, the alias or the version of `ref` does not exist. |
-| 409    | `CS_IDEMPOTENCY_CONFLICT`      | Key reused with a different body fingerprint.               |
+| 409    | `CS_IDEMPOTENCY_CONFLICT`      | Key reused with a different body fingerprint, or the same request is still running; the latter carries `Retry-After: 1`. |
 | 413    | `CS_BODY_TOO_LARGE`            | Body exceeds `max_body_bytes`.                              |
 | 429    | `CS_RATE_LIMITED`              | Tenant token bucket empty; carries `Retry-After`.           |
 | 429    | `CS_TENANT_INFLIGHT_LIMIT`     | The tenant's share of the invoker is in use; `Retry-After: 1`. |
@@ -1443,33 +1445,42 @@ function, the gateway:
 1. Validates the key against `^[A-Za-z0-9_-]{8,128}$`. Bad keys return
    `400 CS_VALIDATION_FAILED`.
 2. Computes a SHA-256 fingerprint of the method, path, query string and body.
-3. Reserves a record for the caller, namespace, function, ref and key in
-   CefasDB, which all gateway replicas share. Different callers can use the
-   same key.
-4. On a cache hit with the same fingerprint: replays the terminal
-   response verbatim and stamps `X-CS-Idempotency-Replay: 1`.
-5. On a cache hit with a different fingerprint: returns
-   `409 CS_IDEMPOTENCY_CONFLICT` without re-executing.
-6. On a miss: forwards the request, captures the terminal status,
-   headers, and body, and commits them when the function ran and the status
-   is below 500. Only what the function answered is stored: a request that
-   was refused before the function ran (`429`, `503`) leaves nothing under
-   the key, so repeating it runs the function.
+3. Starts the request under a record for the caller, namespace, function,
+   ref and key in CefasDB, which all gateway replicas share. Different
+   callers can use the same key. The start is one conditional write: of the
+   requests with the key that arrive at once, at any replica, exactly one
+   runs the function, and its run holds the record.
+4. When the record holds an answer and the fingerprint is the same: replays
+   the terminal response verbatim and stamps `X-CS-Idempotency-Replay: 1`.
+5. When the fingerprint differs: returns `409 CS_IDEMPOTENCY_CONFLICT`
+   without re-executing.
+6. When another run of the same request holds the record: returns
+   `409 CS_IDEMPOTENCY_CONFLICT` with `Retry-After: 1`, without running the
+   function. Repeated after the run answered, the request gets that answer.
+7. Otherwise: runs the request, captures the terminal status, headers, and
+   body, and commits them when the function ran and the status is below 500.
+   Only what the function answered is stored. A request that was refused
+   before the function ran (`429`, `400`) gives the record up, so repeating
+   it runs the function; so does a function that failed with a status of 500
+   or above, whose activation keeps the outcome.
 
-Reservations expire after `defaultIdempotencyTTL` (1 h). Per-request
-correlation headers (`X-Request-Id`, `X-CS-Idempotency-Replay`) are stripped
-from the cached headers before replay.
+A run holds the record until its function's deadline plus 30 seconds
+(`idempotencyHoldGrace`). A run whose outcome the gateway does not know, such
+as one where the invoker did not answer (`503 CS_INVOKER_UNAVAILABLE`), keeps
+holding it until then, and so does the run of a gateway that stopped: the
+function may still run, and a retry before that time is told to come back.
+After it, the retry runs under the same activation ID and the invoker answers
+from the activation's record if the first run left one.
+
+Records expire after `defaultIdempotencyTTL` (1 h), and never before the hold
+of their run ends. Per-request correlation headers (`X-Request-Id`,
+`X-CS-Idempotency-Replay`) are stripped from the cached headers before replay.
 
 The record and the fingerprint also determine the `activation_id`, so a repeated
 request always asks for the same activation. While that activation is stored,
 the invoker answers with its result instead of running the function again. This
-holds after the reservation expired, and also when the function failed. Use a new
+holds after the record expired, and also when the function failed. Use a new
 key to run an identical request again.
-
-Two requests with the same key that overlap ask for the same activation. When
-both reach the same invoker process, the function runs once and both get its
-outcome. The guarantee is per process: overlapping requests that reach
-different invoker processes can each run the function.
 
 A request with an `Idempotency-Key` is not interrupted when its client
 disconnects. The function runs to its end and the answer is stored, so the

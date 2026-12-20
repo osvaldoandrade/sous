@@ -47,10 +47,11 @@ func runSuite(t *testing.T, open func(t *testing.T) *Store) {
 		"a schedule runs for one holder at a time":    testScheduleRuns,
 		"function data is separate per tenant":        testKV,
 		"colliding partition keys do not mix tenants": testPartitionCollision,
-		"leases":         testLeases,
-		"audit history":  testAudit,
-		"idempotency":    testIdempotency,
-		"tenant records": testTenantRecords,
+		"leases":                          testLeases,
+		"audit history":                   testAudit,
+		"idempotency":                     testIdempotency,
+		"an idempotent request runs once": testIdempotentRuns,
+		"tenant records":                  testTenantRecords,
 	} {
 		t.Run(name, func(t *testing.T) {
 			a, b := open(t), open(t)
@@ -1023,6 +1024,74 @@ func testIdempotency(t *testing.T, a, b *Store) {
 	again, err := later(a, 2*time.Hour).Idempotency().Reserve(ctx, key, "act", "other body", time.Hour)
 	if err != nil || !again.Created {
 		t.Fatalf("the key after it expired = %+v, err = %v", again, err)
+	}
+}
+
+// Of the requests with one key that start at once, from any process, one
+// runs. Its run holds the key until it answers, gives the key up, or its hold
+// ends because its process stopped.
+func testIdempotentRuns(t *testing.T, a, b *Store) {
+	ctx, key := context.Background(), newTenant()
+	var runner string
+	ran := race(t, 12, a, b, func(s *Store, i int) (bool, error) {
+		got, err := s.Idempotency().Start(ctx, key, "act", "body", time.Hour, time.Minute)
+		if err == nil && (got.Record.ActivationID != "act" || got.Record.Terminal || !got.Record.Running(time.Now())) {
+			err = fmt.Errorf("record = %+v", got.Record)
+		}
+		if got.Run {
+			runner = got.Record.Runner
+		}
+		return got.Run, err
+	})
+	if ran != 1 {
+		t.Fatalf("%d of 12 requests run, want 1", ran)
+	}
+	if _, err := b.Idempotency().Start(ctx, key, "act", "other body", time.Hour, time.Minute); !errors.Is(err, idempotency.ErrConflict) {
+		t.Fatalf("another body: err = %v", err)
+	}
+	start := func(s *Store) idempotency.Started {
+		t.Helper()
+		got, err := s.Idempotency().Start(ctx, key, "act", "body", time.Hour, time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+
+	check(t, b.Idempotency().Release(ctx, key, "another run"))
+	if got := start(a); got.Run {
+		t.Fatal("a request ran after another run released a key it did not hold")
+	}
+	check(t, b.Idempotency().Release(ctx, key, runner))
+	second := start(b)
+	if !second.Run || second.Record.Runner == runner {
+		t.Fatalf("after the release: %+v", second)
+	}
+
+	// The process of the second run stops: its hold ends, and then the key
+	// goes to the next request, once.
+	if got := start(later(a, 50*time.Second)); got.Run {
+		t.Fatal("a request ran while the hold lasted")
+	}
+	third := race(t, 6, later(a, 70*time.Second), later(b, 70*time.Second), func(s *Store, _ int) (bool, error) {
+		got, err := s.Idempotency().Start(ctx, key, "act", "body", time.Hour, time.Minute)
+		return got.Run, err
+	})
+	if third != 1 {
+		t.Fatalf("%d of 6 requests ran after the hold ended, want 1", third)
+	}
+
+	check(t, a.Idempotency().Commit(ctx, key, "body", []byte("answer"), ""))
+	if got := start(later(b, 3*time.Minute)); got.Run || !got.Record.Terminal || string(got.Record.Result) != "answer" {
+		t.Fatalf("after the answer: %+v", got)
+	}
+	// A key that is held lives at least as long as its hold.
+	short := newTenant()
+	if got, err := a.Idempotency().Start(ctx, short, "act", "body", time.Second, time.Minute); err != nil || !got.Run {
+		t.Fatalf("a key with a short life: %+v, %v", got, err)
+	}
+	if got, err := later(b, 30*time.Second).Idempotency().Start(ctx, short, "act", "body", time.Second, time.Minute); err != nil || got.Run {
+		t.Fatalf("a held key outlived by its hold: %+v, %v", got, err)
 	}
 }
 

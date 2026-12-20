@@ -9,6 +9,10 @@
 //     `X-CS-Idempotency-Replay: 1`.
 //   - Another request with the same key gets `409 CS_IDEMPOTENCY_CONFLICT`
 //     per wiki/Reference-Error-Codes.md, and the function does not run.
+//   - The same request while the first one runs, at this replica or another,
+//     gets `409 CS_IDEMPOTENCY_CONFLICT` with `Retry-After`: one run holds
+//     the key until it answers, or until its function's deadline plus a
+//     grace when its gateway stopped.
 //   - Both requests share one activation ID, so the function runs once even
 //     if the first answer was lost with the gateway that produced it.
 //
@@ -55,6 +59,21 @@ const defaultIdempotencyTTL = time.Hour
 // idempotencyCommitTimeout bounds the write that follows an answer.
 const idempotencyCommitTimeout = 5 * time.Second
 
+// idempotencyHoldGrace is how long after the deadline of its function a run
+// still holds its key: time for the invoker to record the outcome and for the
+// gateway to store the answer. A gateway that stops during a run leaves the
+// key held until then. A retry meanwhile does not start a second run, and one
+// after it finds the outcome of the first in the record of its activation.
+const idempotencyHoldGrace = 30 * time.Second
+
+// defaultIdempotencyHold is the hold of a run whose function's timeout is not
+// known: the longest a function may run, and the grace.
+const defaultIdempotencyHold = 900*time.Second + idempotencyHoldGrace
+
+// idempotencyRetryAfter is when a request that found its key held is told to
+// come back, in seconds.
+const idempotencyRetryAfter = "1"
+
 // idempotencyKeyPattern enforces the wire format documented in
 // wiki/Event-Sources-HTTP.md ("Idempotency"): `[A-Za-z0-9_-]{8,128}`.
 var idempotencyKeyPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{8,128}$`)
@@ -89,10 +108,15 @@ func keyed(ctx context.Context) bool {
 
 // idempotencyMiddleware returns a chi middleware that enforces the
 // Idempotency-Key contract using the supplied store. ttl is the wall-clock
-// TTL for new reservations; pass <=0 to use defaultIdempotencyTTL.
-func idempotencyMiddleware(store idempotency.Store, ttl time.Duration) func(http.Handler) http.Handler {
+// TTL for new reservations; pass <=0 to use defaultIdempotencyTTL. hold is
+// how long a run holds its key, at most; pass <=0 to use
+// defaultIdempotencyHold.
+func idempotencyMiddleware(store idempotency.Store, ttl, hold time.Duration) func(http.Handler) http.Handler {
 	if ttl <= 0 {
 		ttl = defaultIdempotencyTTL
+	}
+	if hold <= 0 {
+		hold = defaultIdempotencyHold
 	}
 	logger := observability.NewLogger("cs-http-gateway")
 	return func(next http.Handler) http.Handler {
@@ -127,21 +151,22 @@ func idempotencyMiddleware(store idempotency.Store, ttl time.Duration) func(http
 			fp := fingerprint(r, body)
 			activationID := uuid.NewSHA1(uuid.NameSpaceOID, []byte(storeKey+"\n"+fp)).String()
 
-			reserved, err := store.Reserve(r.Context(), storeKey, activationID, fp, ttl)
-			if err != nil {
-				if errors.Is(err, idempotency.ErrConflict) {
-					cserrors.WriteHTTP(w,
-						cserrors.New(cserrors.CSIdempotencyConflict,
-							"Idempotency-Key reused with a different request body"),
-						observability.RequestIDFromContext(r.Context()))
-					return
-				}
+			started, err := store.Start(r.Context(), storeKey, activationID, fp, ttl, hold)
+			switch {
+			case errors.Is(err, idempotency.ErrConflict):
+				cserrors.WriteHTTP(w,
+					cserrors.New(cserrors.CSIdempotencyConflict,
+						"Idempotency-Key reused with a different request body"),
+					observability.RequestIDFromContext(r.Context()))
+				return
+			case err != nil:
 				cserrors.WriteHTTP(w, err, observability.RequestIDFromContext(r.Context()))
 				return
-			}
-
-			if !reserved.Created && reserved.Record.Terminal {
-				replayCachedResponse(w, reserved.Record.Result)
+			case started.Record.Terminal:
+				replayCachedResponse(w, started.Record.Result)
+				return
+			case !started.Run:
+				writeInProgress(w, r)
 				return
 			}
 
@@ -152,33 +177,60 @@ func idempotencyMiddleware(store idempotency.Store, ttl time.Duration) func(http
 			ctx := context.WithValue(r.Context(), activationIDKey{}, activationID)
 			next.ServeHTTP(cw, r.WithContext(context.WithValue(ctx, notRunKey{}, notRun)))
 
-			// Only what the function answered is stored. A request that was
-			// refused before the function ran, for lack of room for example,
-			// is to be repeated and must then run. A server error may only
-			// mean that the gateway could not get the outcome: the retry asks
-			// for the same activation and gets what became of it.
-			if *notRun || cw.status >= 500 {
-				return
-			}
-
-			cached := cachedResponse{
-				Status:  cw.status,
-				Headers: filteredHeaders(cw.Header()),
-				Body:    cw.body.Bytes(),
-			}
-			payload, err := json.Marshal(cached)
-			if err != nil {
-				return
-			}
 			// The caller may have hung up right after the answer, which must not
 			// keep it from being replayed.
-			commit, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), idempotencyCommitTimeout)
+			settle, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), idempotencyCommitTimeout)
 			defer cancel()
-			if err := store.Commit(commit, storeKey, fp, payload, ""); err != nil {
-				logger.Warn(commit, "the answer to a request with an Idempotency-Key was not stored: "+err.Error())
+			run := keyedRun{store: store, key: storeKey, fingerprint: fp, runner: started.Record.Runner}
+			if err := run.settle(settle, cw, *notRun); err != nil {
+				logger.Warn(settle, "the outcome of a request with an Idempotency-Key was not stored: "+err.Error())
 			}
 		})
 	}
+}
+
+// writeInProgress answers a request whose key a run of the same request holds.
+// Its client asks again later and then gets the answer of that run.
+func writeInProgress(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Retry-After", idempotencyRetryAfter)
+	cserrors.WriteHTTP(w,
+		cserrors.New(cserrors.CSIdempotencyConflict,
+			"a request with this Idempotency-Key is in progress; repeat it later for its answer"),
+		observability.RequestIDFromContext(r.Context()))
+}
+
+// keyedRun is the run that holds an Idempotency-Key.
+type keyedRun struct {
+	store                    idempotency.Store
+	key, fingerprint, runner string
+}
+
+// settle decides what becomes of the key once the run answered.
+//
+// What the function answered is stored and replayed. A request that was
+// refused before the function ran, for lack of room for example, gives the
+// key up, so that its retry runs. So does a server error of the function: its
+// activation keeps the outcome, and the retry, which asks for the same
+// activation, gets it from there. A server error without an outcome, such as
+// an invoker that did not answer, keeps the key held until its hold ends: the
+// function may still run, and a retry meanwhile must not start it again.
+func (k keyedRun) settle(ctx context.Context, cw *capturingWriter, notRun bool) error {
+	failed := cw.status >= http.StatusInternalServerError
+	switch {
+	case notRun && failed:
+		return nil
+	case notRun || failed:
+		return k.store.Release(ctx, k.key, k.runner)
+	}
+	payload, err := json.Marshal(cachedResponse{
+		Status:  cw.status,
+		Headers: filteredHeaders(cw.Header()),
+		Body:    cw.body.Bytes(),
+	})
+	if err != nil {
+		return err
+	}
+	return k.store.Commit(ctx, k.key, k.fingerprint, payload, "")
 }
 
 type activationIDKey struct{}

@@ -164,16 +164,18 @@ func (s *server) invokeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	r.Body = io.NopCloser(bytes.NewReader(body))
 	target := api.FunctionRef{Function: function, Alias: alias, Version: resolvedVersion}
-	run := func(w http.ResponseWriter, r *http.Request) { s.runInvocation(w, r, principal, target, meta, body) }
-	idempotencyMiddleware(s.idemStore, 0)(http.HandlerFunc(run)).ServeHTTP(w, r)
+	deadline := time.Now().Add(time.Duration(meta.Config.TimeoutMS) * time.Millisecond)
+	run := func(w http.ResponseWriter, r *http.Request) { s.runInvocation(w, r, principal, target, deadline, body) }
+	hold := time.Until(deadline) + idempotencyHoldGrace
+	idempotencyMiddleware(s.idemStore, 0, hold)(http.HandlerFunc(run)).ServeHTTP(w, r)
 }
 
-// runInvocation runs the function and writes its result.
-func (s *server) runInvocation(w http.ResponseWriter, r *http.Request, principal authz.Principal, ref api.FunctionRef, meta api.VersionRecord, body []byte) {
+// runInvocation runs the function, which must answer by deadline, and writes
+// its result.
+func (s *server) runInvocation(w http.ResponseWriter, r *http.Request, principal authz.Principal, ref api.FunctionRef, deadline time.Time, body []byte) {
 	tenant := chi.URLParam(r, "tenant")
 	activationID := activationIDFrom(r.Context())
 	reqID := "req_" + strings.ReplaceAll(uuid.NewString(), "-", "")
-	deadline := time.Now().Add(time.Duration(meta.Config.TimeoutMS) * time.Millisecond).UnixMilli()
 
 	event := map[string]any{
 		"version":         "2.0",
@@ -207,7 +209,7 @@ func (s *server) runInvocation(w http.ResponseWriter, r *http.Request, principal
 		Ref:          ref,
 		Trigger:      api.Trigger{Type: "http", Source: triggerSource},
 		Principal:    api.Principal{Sub: principal.Sub, Roles: principal.Roles},
-		DeadlineMS:   deadline,
+		DeadlineMS:   deadline.UnixMilli(),
 		Event:        event,
 	}
 

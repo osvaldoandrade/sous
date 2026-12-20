@@ -104,6 +104,10 @@ func TestLostAnswersAreResolved(t *testing.T) {
 			got, err := s.Idempotency().Reserve(ctx, tenant, "act", "body", time.Hour)
 			return wantTrue(got.Created, err)
 		},
+		"start a request with an idempotency key": func(s *Store, tenant string) error {
+			got, err := s.Idempotency().Start(ctx, tenant, "act", "body", time.Hour, time.Minute)
+			return wantTrue(got.Run, err)
+		},
 		"record an activation": func(s *Store, tenant string) error {
 			if err := s.RecordActivation(ctx, finished(tenant, "a2"), []string{"x"}, time.Hour); err != nil {
 				return err

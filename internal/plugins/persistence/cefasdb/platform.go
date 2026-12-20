@@ -304,6 +304,62 @@ func (s reservations) Reserve(ctx context.Context, key, activationID, fingerprin
 	}
 }
 
+// Start writes a new record held by its run only where none lives, and takes
+// over a live one only if it is still the row that was read: of the callers
+// that find the same record free, one write succeeds.
+func (s reservations) Start(ctx context.Context, key, activationID, fingerprint string, ttl, runFor time.Duration) (idempotency.Started, error) {
+	for {
+		now := s.db.now()
+		fresh := idempotency.Record{ActivationID: activationID, BodyFingerprint: fingerprint, CreatedAt: now, ExpiresAt: now.Add(ttl)}.Hold(now.Add(runFor))
+		created, err := s.write(ctx, key, fresh, s.db.absent())
+		if err != nil {
+			return idempotency.Started{}, err
+		}
+		if created {
+			return idempotency.Started{Run: true, Record: fresh}, nil
+		}
+		existing, stored, err := s.read(ctx, key)
+		if errors.Is(err, persistence.ErrNotFound) {
+			continue // it expired in between
+		}
+		if err != nil {
+			return idempotency.Started{}, err
+		}
+		if existing.BodyFingerprint != fingerprint {
+			return idempotency.Started{Record: existing}, idempotency.ErrConflict
+		}
+		if existing.Terminal || existing.Running(now) {
+			return idempotency.Started{Record: existing}, nil
+		}
+		// No run holds the record: the last one released it or stopped.
+		held := existing.Hold(now.Add(runFor))
+		taken, err := s.write(ctx, key, held, unchanged(stored))
+		if err != nil {
+			return idempotency.Started{}, err
+		}
+		if taken {
+			return idempotency.Started{Run: true, Record: held}, nil
+		}
+		// Another caller changed the record in between: look at it again.
+	}
+}
+
+func (s reservations) Release(ctx context.Context, key, runner string) error {
+	rec, stored, err := s.read(ctx, key)
+	if errors.Is(err, persistence.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if rec.Terminal || rec.Runner != runner {
+		return nil
+	}
+	// A record that changed in between is no longer this run's to release.
+	_, err = s.write(ctx, key, rec.Released(), unchanged(stored))
+	return err
+}
+
 func (s reservations) Commit(ctx context.Context, key, fingerprint string, result []byte, errMsg string) error {
 	rec, stored, err := s.read(ctx, key)
 	if err != nil {

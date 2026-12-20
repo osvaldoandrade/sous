@@ -56,7 +56,7 @@ These codes mean the path or reference is well-formed but the backing record is 
 
 | Code | HTTP | Description | Recovery |
 |------|------|-------------|----------|
-| `CS_IDEMPOTENCY_CONFLICT` | 409 | The request conflicts with a record that exists: a retried mutation found a record with a different identity (for example, a re-create with a different runtime), a function's delete has not finished, or another subscription consumes the topic. | Send the original payload, pick a new resource name, finish the delete by deleting again, or delete the other subscription. |
+| `CS_IDEMPOTENCY_CONFLICT` | 409 | The request conflicts with a record that exists: a retried mutation found a record with a different identity (for example, a re-create with a different runtime, or an `Idempotency-Key` reused with another request), a function's delete has not finished, or another subscription consumes the topic. At the gateway it also answers a request whose `Idempotency-Key` another run of the same request holds, at any replica; that answer carries `Retry-After: 1` and the function did not run for it. | Send the original payload, pick a new resource name or key, finish the delete by deleting again, or delete the other subscription. For a request still in progress, repeat it after `Retry-After` to get its answer. |
 
 ## Rate and Concurrency Limits (HTTP 429)
 
