@@ -19,6 +19,7 @@ import (
 	"github.com/osvaldoandrade/sous/internal/api"
 	"github.com/osvaldoandrade/sous/internal/config"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
+	"github.com/osvaldoandrade/sous/internal/httpx"
 	"github.com/osvaldoandrade/sous/internal/observability"
 	"github.com/osvaldoandrade/sous/internal/plugins/persistence"
 	secretsmemory "github.com/osvaldoandrade/sous/internal/plugins/secrets/memory"
@@ -388,7 +389,7 @@ func TestNewFollowsTheIsolationMode(t *testing.T) {
 	}
 	// What cannot be given to a process did not run, and is the invoker's
 	// failure, not the function's.
-	if code := cserrors.StatusCode(cserrors.CSInvokerUnavailable); code != 503 {
+	if code := httpx.StatusCode(cserrors.CSInvokerUnavailable); code != 503 {
 		t.Fatalf("CS_INVOKER_UNAVAILABLE is HTTP %d", code)
 	}
 }

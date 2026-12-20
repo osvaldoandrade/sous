@@ -1,4 +1,4 @@
-package errors
+package httpx
 
 import (
 	"bytes"
@@ -10,11 +10,13 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 )
 
-func decodeEnvelope(t *testing.T, body []byte) HTTPErrorEnvelope {
+func decodeEnvelope(t *testing.T, body []byte) ErrorEnvelope {
 	t.Helper()
-	var env HTTPErrorEnvelope
+	var env ErrorEnvelope
 	if err := json.Unmarshal(body, &env); err != nil {
 		t.Fatalf("the body is not the error envelope: %v: %s", err, body)
 	}
@@ -47,7 +49,7 @@ func TestEncodeAnswersAnErrorWithoutACodeAsInternal(t *testing.T) {
 				t.Fatalf("status = %d, want 500", status)
 			}
 			env := decodeEnvelope(t, body)
-			if env.Error.Code != CSInternal || env.Error.RequestID != "req_2" || env.Error.Message == "" {
+			if env.Error.Code != cserrors.CSInternal || env.Error.RequestID != "req_2" || env.Error.Message == "" {
 				t.Fatalf("envelope = %+v, want CS_INTERNAL with a message and request_id req_2", env)
 			}
 			if strings.Contains(string(body), "10.0.0.7") {
@@ -62,10 +64,10 @@ func TestEncodeAnswersAnErrorWithoutACodeAsInternal(t *testing.T) {
 
 // A coded error inside a wrapped chain keeps its code.
 func TestEncodeFindsTheCodeOfAWrappedError(t *testing.T) {
-	err := fmt.Errorf("read the alias: %w", New(CSNotFound, "alias not found"))
+	err := fmt.Errorf("read the alias: %w", cserrors.New(cserrors.CSNotFound, "alias not found"))
 	status, body := Encode(err, "req_3")
 	env := decodeEnvelope(t, body)
-	if status != http.StatusNotFound || env.Error.Code != CSNotFound || env.Error.Message != "alias not found" || env.Error.RequestID != "req_3" {
+	if status != http.StatusNotFound || env.Error.Code != cserrors.CSNotFound || env.Error.Message != "alias not found" || env.Error.RequestID != "req_3" {
 		t.Fatalf("Encode = %d %+v, want 404 CS_NOT_FOUND", status, env)
 	}
 }
@@ -74,7 +76,7 @@ func TestEncodeFindsTheCodeOfAWrappedError(t *testing.T) {
 // request. Encoding one must not write the request ID into it: the next
 // request would report the ID of another, and concurrent requests race.
 func TestEncodeLeavesTheErrorUnchanged(t *testing.T) {
-	shared := New(CSValidationFailed, "a tenant is required")
+	shared := cserrors.New(cserrors.CSValidationFailed, "a tenant is required")
 	var wg sync.WaitGroup
 	for i := range 8 {
 		wg.Add(1)
@@ -94,7 +96,7 @@ func TestEncodeLeavesTheErrorUnchanged(t *testing.T) {
 
 // A request ID the error already carries wins over the one of the request.
 func TestEncodeKeepsTheRequestIDOfTheError(t *testing.T) {
-	err := WithRequestID(New(CSRuntimeException, "boom"), "req_origin")
+	err := cserrors.WithRequestID(cserrors.New(cserrors.CSRuntimeException, "boom"), "req_origin")
 	if env := decodeEnvelope(t, second(Encode(err, "req_here"))); env.Error.RequestID != "req_origin" {
 		t.Fatalf("request_id = %q, want req_origin", env.Error.RequestID)
 	}
@@ -106,7 +108,7 @@ func second(_ int, body []byte) []byte { return body }
 // meant for the client, and its cause goes to the log.
 func TestEncodeLogsTheCauseOfAnInternalError(t *testing.T) {
 	logged := captureLog(t)
-	err := Wrap(CSInternal, "failed to encode the schedule", stdErrors.New("json: unsupported value: NaN"))
+	err := cserrors.Wrap(cserrors.CSInternal, "failed to encode the schedule", stdErrors.New("json: unsupported value: NaN"))
 	status, body := Encode(err, "req_4")
 	env := decodeEnvelope(t, body)
 	if status != http.StatusInternalServerError || env.Error.Message != "failed to encode the schedule" || strings.Contains(string(body), "NaN") {

@@ -11,6 +11,7 @@ import (
 	"github.com/osvaldoandrade/sous/internal/api"
 	"github.com/osvaldoandrade/sous/internal/codeq"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
+	"github.com/osvaldoandrade/sous/internal/httpx"
 )
 
 // subscriptionMaxConcurrencyCap bounds the per-binding worker pool size for
@@ -37,25 +38,25 @@ func (s *server) createSubscription(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req api.CreateSubscriptionRequest
-	if err := api.ReadJSON(r, &req); err != nil {
-		cserrors.WriteHTTP(w, cserrors.Wrap(cserrors.CSValidationFailed, "invalid request body", err), requestID(r))
+	if err := httpx.ReadJSON(r, &req); err != nil {
+		httpx.WriteHTTP(w, cserrors.Wrap(cserrors.CSValidationFailed, "invalid request body", err), requestID(r))
 		return
 	}
 	rec, err := s.buildSubscription(tenant, namespace, req)
 	if err != nil {
-		cserrors.WriteHTTP(w, refusal(err), requestID(r))
+		httpx.WriteHTTP(w, refusal(err), requestID(r))
 		return
 	}
 	// The storage refuses a second subscription to a topic (409): codeQ
 	// gives each message to one consumer, so two subscriptions would split
 	// the messages and each would miss the other's share.
 	if err := s.store.PutSubscriptionBinding(r.Context(), rec); err != nil {
-		cserrors.WriteHTTP(w, err, requestID(r))
+		httpx.WriteHTTP(w, err, requestID(r))
 		return
 	}
 	s.auditAfterCommit(r, principal, "subscription.create", subscriptionResource(tenant, namespace, rec.Name),
 		map[string]any{"topic": rec.Topic, "function": rec.FunctionRef.Function, "mode": rec.Mode})
-	api.WriteJSON(w, http.StatusCreated, rec)
+	httpx.WriteJSON(w, http.StatusCreated, rec)
 }
 
 func (s *server) readSubscription(w http.ResponseWriter, r *http.Request) {
@@ -64,15 +65,15 @@ func (s *server) readSubscription(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := validateName("subscription", name); err != nil {
-		cserrors.WriteHTTP(w, err, requestID(r))
+		httpx.WriteHTTP(w, err, requestID(r))
 		return
 	}
 	rec, err := s.store.GetSubscriptionBinding(r.Context(), tenant, namespace, name)
 	if err != nil {
-		cserrors.WriteHTTP(w, err, requestID(r))
+		httpx.WriteHTTP(w, err, requestID(r))
 		return
 	}
-	api.WriteJSON(w, http.StatusOK, rec)
+	httpx.WriteJSON(w, http.StatusOK, rec)
 }
 
 func (s *server) listSubscriptions(w http.ResponseWriter, r *http.Request) {
@@ -82,13 +83,13 @@ func (s *server) listSubscriptions(w http.ResponseWriter, r *http.Request) {
 	}
 	out, err := s.store.ListSubscriptionBindings(r.Context(), tenant, namespace)
 	if err != nil {
-		cserrors.WriteHTTP(w, err, requestID(r))
+		httpx.WriteHTTP(w, err, requestID(r))
 		return
 	}
 	if out == nil {
 		out = []api.SubscriptionBinding{}
 	}
-	api.WriteJSON(w, http.StatusOK, map[string]any{"subscriptions": out})
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"subscriptions": out})
 }
 
 func (s *server) deleteSubscription(w http.ResponseWriter, r *http.Request) {
@@ -97,15 +98,15 @@ func (s *server) deleteSubscription(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := validateName("subscription", name); err != nil {
-		cserrors.WriteHTTP(w, err, requestID(r))
+		httpx.WriteHTTP(w, err, requestID(r))
 		return
 	}
 	if err := s.store.DeleteSubscriptionBinding(r.Context(), tenant, namespace, name); err != nil {
-		cserrors.WriteHTTP(w, err, requestID(r))
+		httpx.WriteHTTP(w, err, requestID(r))
 		return
 	}
 	s.auditAfterCommit(r, principal, "subscription.delete", subscriptionResource(tenant, namespace, name), nil)
-	api.WriteJSON(w, http.StatusOK, map[string]any{"status": "deleted"})
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"status": "deleted"})
 }
 
 func subscriptionResource(tenant, namespace, name string) string {

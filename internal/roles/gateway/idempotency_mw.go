@@ -39,6 +39,7 @@ import (
 
 	"github.com/osvaldoandrade/sous/internal/authz"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
+	"github.com/osvaldoandrade/sous/internal/httpx"
 	"github.com/osvaldoandrade/sous/internal/idempotency"
 	"github.com/osvaldoandrade/sous/internal/observability"
 )
@@ -127,7 +128,7 @@ func idempotencyMiddleware(store idempotency.Store, ttl, hold time.Duration) fun
 				return
 			}
 			if !idempotencyKeyPattern.MatchString(key) {
-				cserrors.WriteHTTP(w,
+				httpx.WriteHTTP(w,
 					cserrors.New(cserrors.CSValidationFailed,
 						"Idempotency-Key must match [A-Za-z0-9_-]{8,128}"),
 					observability.RequestIDFromContext(r.Context()))
@@ -138,7 +139,7 @@ func idempotencyMiddleware(store idempotency.Store, ttl, hold time.Duration) fun
 			// the middleware computes the fingerprint.
 			body, err := io.ReadAll(r.Body)
 			if err != nil {
-				cserrors.WriteHTTP(w,
+				httpx.WriteHTTP(w,
 					cserrors.New(cserrors.CSValidationFailed, "failed to read request body"),
 					observability.RequestIDFromContext(r.Context()))
 				return
@@ -154,13 +155,13 @@ func idempotencyMiddleware(store idempotency.Store, ttl, hold time.Duration) fun
 			started, err := store.Start(r.Context(), storeKey, activationID, fp, ttl, hold)
 			switch {
 			case errors.Is(err, idempotency.ErrConflict):
-				cserrors.WriteHTTP(w,
+				httpx.WriteHTTP(w,
 					cserrors.New(cserrors.CSIdempotencyConflict,
 						"Idempotency-Key reused with a different request body"),
 					observability.RequestIDFromContext(r.Context()))
 				return
 			case err != nil:
-				cserrors.WriteHTTP(w, err, observability.RequestIDFromContext(r.Context()))
+				httpx.WriteHTTP(w, err, observability.RequestIDFromContext(r.Context()))
 				return
 			case started.Record.Terminal:
 				replayCachedResponse(w, started.Record.Result)
@@ -193,7 +194,7 @@ func idempotencyMiddleware(store idempotency.Store, ttl, hold time.Duration) fun
 // Its client asks again later and then gets the answer of that run.
 func writeInProgress(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Retry-After", idempotencyRetryAfter)
-	cserrors.WriteHTTP(w,
+	httpx.WriteHTTP(w,
 		cserrors.New(cserrors.CSIdempotencyConflict,
 			"a request with this Idempotency-Key is in progress; repeat it later for its answer"),
 		observability.RequestIDFromContext(r.Context()))
@@ -270,7 +271,7 @@ func replayCachedResponse(w http.ResponseWriter, payload []byte) {
 	var cached cachedResponse
 	if err := json.Unmarshal(payload, &cached); err != nil {
 		// Fall through to a generic 500 rather than crash the gateway.
-		cserrors.WriteHTTP(w, cserrors.New(cserrors.CSRuntimeException, "cached response corrupt"), "")
+		httpx.WriteHTTP(w, cserrors.New(cserrors.CSRuntimeException, "cached response corrupt"), "")
 		return
 	}
 	for k, v := range cached.Headers {

@@ -15,6 +15,7 @@ import (
 	"github.com/osvaldoandrade/sous/internal/api"
 	"github.com/osvaldoandrade/sous/internal/config"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
+	"github.com/osvaldoandrade/sous/internal/httpx"
 	"github.com/osvaldoandrade/sous/internal/observability"
 	"github.com/osvaldoandrade/sous/internal/plugins/messaging"
 	"github.com/osvaldoandrade/sous/internal/plugins/persistence"
@@ -312,7 +313,7 @@ func refusedWhileBusy(t *testing.T, b *bench, function string, want cserrors.Cod
 	}
 	started := time.Now()
 	_, err := b.exec.Invoke(t.Context(), waiting(function, 2*time.Second))
-	if codeOf(err) != want || cserrors.StatusCode(want) != 429 {
+	if codeOf(err) != want || httpx.StatusCode(want) != 429 {
 		t.Fatalf("second invocation = %v, want %s", err, want)
 	}
 	if elapsed := time.Since(started); elapsed > 100*time.Millisecond {

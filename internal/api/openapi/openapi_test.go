@@ -22,14 +22,14 @@ import (
 	"github.com/osvaldoandrade/sous/internal/api/openapi/openapitest"
 	"github.com/osvaldoandrade/sous/internal/audit"
 	"github.com/osvaldoandrade/sous/internal/cadence/determinism"
-	cserrors "github.com/osvaldoandrade/sous/internal/errors"
+	"github.com/osvaldoandrade/sous/internal/httpx"
 )
 
 // mirrors maps each schema that describes a Go type to that type. Schemas
 // built from the keys of a map[string]any in a handler are not listed; the
 // types the roles keep to themselves are checked in their own tests.
 var mirrors = map[string]reflect.Type{
-	"ErrorEnvelope":              reflect.TypeFor[cserrors.HTTPErrorEnvelope](),
+	"ErrorEnvelope":              reflect.TypeFor[httpx.ErrorEnvelope](),
 	"DeterminismViolation":       reflect.TypeFor[determinism.Violation](),
 	"LoginInfo":                  reflect.TypeFor[api.LoginInfo](),
 	"Whoami":                     reflect.TypeFor[api.Whoami](),

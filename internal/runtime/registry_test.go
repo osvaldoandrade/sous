@@ -10,6 +10,7 @@ import (
 	"github.com/osvaldoandrade/sous/internal/api"
 	"github.com/osvaldoandrade/sous/internal/bundle"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
+	"github.com/osvaldoandrade/sous/internal/httpx"
 )
 
 func TestRegistryRegisterLookup(t *testing.T) {
@@ -79,7 +80,7 @@ func TestRegistryEnsureSupported(t *testing.T) {
 	if csErr.Code != cserrors.CSRuntimeUnsupported {
 		t.Fatalf("code = %s, want %s", csErr.Code, cserrors.CSRuntimeUnsupported)
 	}
-	if got := cserrors.StatusCode(csErr.Code); got != 400 {
+	if got := httpx.StatusCode(csErr.Code); got != 400 {
 		t.Fatalf("status = %d, want 400", got)
 	}
 }

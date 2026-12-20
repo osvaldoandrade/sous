@@ -9,6 +9,7 @@ import (
 	"time"
 
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
+	"github.com/osvaldoandrade/sous/internal/httpx"
 	"github.com/osvaldoandrade/sous/internal/limits"
 	"github.com/osvaldoandrade/sous/internal/observability"
 )
@@ -192,7 +193,7 @@ func rateLimitMiddleware(limiter *rateLimiter) func(http.Handler) http.Handler {
 					seconds = 1
 				}
 				w.Header().Set("Retry-After", strconv.Itoa(seconds))
-				cserrors.WriteHTTP(w,
+				httpx.WriteHTTP(w,
 					cserrors.New(cserrors.CSRateLimited, "tenant rate limit exceeded"),
 					observability.RequestIDFromContext(r.Context()))
 				return

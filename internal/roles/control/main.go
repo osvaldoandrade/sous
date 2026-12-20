@@ -24,6 +24,7 @@ import (
 	"github.com/osvaldoandrade/sous/internal/cadence/determinism"
 	"github.com/osvaldoandrade/sous/internal/config"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
+	"github.com/osvaldoandrade/sous/internal/httpx"
 	"github.com/osvaldoandrade/sous/internal/invoke"
 	"github.com/osvaldoandrade/sous/internal/observability"
 	"github.com/osvaldoandrade/sous/internal/plugins/messaging"
@@ -123,7 +124,7 @@ func (s *server) router(authnProvider authz.Provider) http.Handler {
 }
 
 func (s *server) healthz(w http.ResponseWriter, r *http.Request) {
-	api.WriteJSON(w, http.StatusOK, map[string]any{"status": "ok"})
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"status": "ok"})
 }
 
 func (s *server) readyz(w http.ResponseWriter, r *http.Request) {
@@ -132,27 +133,27 @@ func (s *server) readyz(w http.ResponseWriter, r *http.Request) {
 		err = s.broker.Ping(r.Context())
 	}
 	if err != nil {
-		cserrors.WriteHTTP(w, err, observability.RequestIDFromContext(r.Context()))
+		httpx.WriteHTTP(w, err, observability.RequestIDFromContext(r.Context()))
 		return
 	}
-	api.WriteJSON(w, http.StatusOK, map[string]any{"status": "ready"})
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"status": "ready"})
 }
 
 func (s *server) authorize(w http.ResponseWriter, r *http.Request, action string) (authz.Principal, string, string, string, bool) {
 	principal, ok := authz.PrincipalFromContext(r.Context())
 	if !ok {
-		cserrors.WriteHTTP(w, cserrors.New(cserrors.CSAuthnInvalidToken, "principal missing"), requestID(r))
+		httpx.WriteHTTP(w, cserrors.New(cserrors.CSAuthnInvalidToken, "principal missing"), requestID(r))
 		return authz.Principal{}, "", "", "", false
 	}
 	tenant := chi.URLParam(r, "tenant")
 	namespace := chi.URLParam(r, "namespace")
 	name := chi.URLParam(r, "name")
 	if !authz.TenantMatches(principal, tenant) {
-		cserrors.WriteHTTP(w, cserrors.New(cserrors.CSAuthzResourceMis, "tenant mismatch"), requestID(r))
+		httpx.WriteHTTP(w, cserrors.New(cserrors.CSAuthzResourceMis, "tenant mismatch"), requestID(r))
 		return authz.Principal{}, "", "", "", false
 	}
 	if !authz.CheckAction(principal, action) {
-		cserrors.WriteHTTP(w, cserrors.New(cserrors.CSAuthzDenied, "action denied"), requestID(r))
+		httpx.WriteHTTP(w, cserrors.New(cserrors.CSAuthzDenied, "action denied"), requestID(r))
 		return authz.Principal{}, "", "", "", false
 	}
 	return principal, tenant, namespace, name, true
@@ -190,20 +191,20 @@ func (s *server) createFunction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req api.CreateFunctionRequest
-	if err := api.ReadJSON(r, &req); err != nil {
-		cserrors.WriteHTTP(w, cserrors.Wrap(cserrors.CSValidationFailed, "invalid request body", err), requestID(r))
+	if err := httpx.ReadJSON(r, &req); err != nil {
+		httpx.WriteHTTP(w, cserrors.Wrap(cserrors.CSValidationFailed, "invalid request body", err), requestID(r))
 		return
 	}
 	if err := api.ValidateTenant(tenant); err != nil {
-		cserrors.WriteHTTP(w, cserrors.New(cserrors.CSValidationName, err.Error()), requestID(r))
+		httpx.WriteHTTP(w, cserrors.New(cserrors.CSValidationName, err.Error()), requestID(r))
 		return
 	}
 	if err := api.ValidateNamespace(namespace); err != nil {
-		cserrors.WriteHTTP(w, cserrors.New(cserrors.CSValidationName, err.Error()), requestID(r))
+		httpx.WriteHTTP(w, cserrors.New(cserrors.CSValidationName, err.Error()), requestID(r))
 		return
 	}
 	if err := api.ValidateFunction(req.Name); err != nil {
-		cserrors.WriteHTTP(w, cserrors.New(cserrors.CSValidationName, err.Error()), requestID(r))
+		httpx.WriteHTTP(w, cserrors.New(cserrors.CSValidationName, err.Error()), requestID(r))
 		return
 	}
 	rec := api.FunctionRecord{
@@ -226,7 +227,7 @@ func (s *server) createFunction(w http.ResponseWriter, r *http.Request) {
 	}
 	stored, created, err := createFunctionIdempotent(r.Context(), s.store, rec)
 	if err != nil {
-		cserrors.WriteHTTP(w, err, requestID(r))
+		httpx.WriteHTTP(w, err, requestID(r))
 		return
 	}
 	status := http.StatusCreated
@@ -236,7 +237,7 @@ func (s *server) createFunction(w http.ResponseWriter, r *http.Request) {
 	if created {
 		s.auditAfterCommit(r, principal, "function.create", fmt.Sprintf("fn://%s/%s/%s", tenant, namespace, stored.Name), map[string]any{"runtime": stored.Runtime})
 	}
-	api.WriteJSON(w, status, stored)
+	httpx.WriteJSON(w, status, stored)
 }
 
 func (s *server) readFunction(w http.ResponseWriter, r *http.Request) {
@@ -246,18 +247,18 @@ func (s *server) readFunction(w http.ResponseWriter, r *http.Request) {
 	}
 	rec, err := s.store.GetFunction(r.Context(), tenant, namespace, name)
 	if err != nil {
-		cserrors.WriteHTTP(w, err, requestID(r))
+		httpx.WriteHTTP(w, err, requestID(r))
 		return
 	}
 	if rec.DeletedAtMS != nil {
 		if r.URL.Query().Get("include_deleted") != "true" {
-			cserrors.WriteHTTP(w, persistence.NotFound("function"), requestID(r))
+			httpx.WriteHTTP(w, persistence.NotFound("function"), requestID(r))
 			return
 		}
 	}
 	aliases, err := s.store.ListAliases(r.Context(), tenant, namespace, name)
 	if err != nil {
-		cserrors.WriteHTTP(w, err, requestID(r))
+		httpx.WriteHTTP(w, err, requestID(r))
 		return
 	}
 	var latestVersion *api.VersionRecord
@@ -266,10 +267,10 @@ func (s *server) readFunction(w http.ResponseWriter, r *http.Request) {
 	case err == nil:
 		latestVersion = &latest
 	case !errors.Is(err, persistence.ErrNotFound):
-		cserrors.WriteHTTP(w, err, requestID(r))
+		httpx.WriteHTTP(w, err, requestID(r))
 		return
 	}
-	api.WriteJSON(w, http.StatusOK, map[string]any{"function": rec, "aliases": aliases, "latest_version": latestVersion})
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"function": rec, "aliases": aliases, "latest_version": latestVersion})
 }
 
 func (s *server) deleteFunction(w http.ResponseWriter, r *http.Request) {
@@ -279,11 +280,11 @@ func (s *server) deleteFunction(w http.ResponseWriter, r *http.Request) {
 	}
 	removed, err := s.removeFunction(r.Context(), tenant, namespace, name)
 	if err != nil {
-		cserrors.WriteHTTP(w, err, requestID(r))
+		httpx.WriteHTTP(w, err, requestID(r))
 		return
 	}
 	s.auditAfterCommit(r, principal, "function.delete", fmt.Sprintf("fn://%s/%s/%s", tenant, namespace, name), removed.detail())
-	api.WriteJSON(w, http.StatusOK, map[string]any{"status": "deleted"})
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"status": "deleted"})
 }
 
 func (s *server) uploadDraft(w http.ResponseWriter, r *http.Request) {
@@ -292,16 +293,16 @@ func (s *server) uploadDraft(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := persistence.RequireLiveFunction(r.Context(), s.store, tenant, namespace, name); err != nil {
-		cserrors.WriteHTTP(w, err, requestID(r))
+		httpx.WriteHTTP(w, err, requestID(r))
 		return
 	}
 	var req api.UploadDraftRequest
-	if err := api.ReadJSON(r, &req); err != nil {
-		cserrors.WriteHTTP(w, cserrors.Wrap(cserrors.CSValidationFailed, "invalid request body", err), requestID(r))
+	if err := httpx.ReadJSON(r, &req); err != nil {
+		httpx.WriteHTTP(w, cserrors.Wrap(cserrors.CSValidationFailed, "invalid request body", err), requestID(r))
 		return
 	}
 	if len(req.Files) == 0 {
-		cserrors.WriteHTTP(w, cserrors.New(cserrors.CSValidationFailed, "files are required"), requestID(r))
+		httpx.WriteHTTP(w, cserrors.New(cserrors.CSValidationFailed, "files are required"), requestID(r))
 		return
 	}
 
@@ -309,18 +310,18 @@ func (s *server) uploadDraft(w http.ResponseWriter, r *http.Request) {
 	for name, b64 := range req.Files {
 		b, err := base64.StdEncoding.DecodeString(b64)
 		if err != nil {
-			cserrors.WriteHTTP(w, cserrors.New(cserrors.CSValidationFailed, "files must be base64"), requestID(r))
+			httpx.WriteHTTP(w, cserrors.New(cserrors.CSValidationFailed, "files must be base64"), requestID(r))
 			return
 		}
 		decoded[name] = b
 	}
 	bundleBytes, sha, size, err := bundle.BuildCanonical(decoded)
 	if err != nil {
-		cserrors.WriteHTTP(w, cserrors.New(cserrors.CSValidationFailed, err.Error()), requestID(r))
+		httpx.WriteHTTP(w, cserrors.New(cserrors.CSValidationFailed, err.Error()), requestID(r))
 		return
 	}
 	if size > s.cfg.CSControl.Limits.MaxBundleBytes {
-		cserrors.WriteHTTP(w, cserrors.New(cserrors.CSBundleTooLarge, "bundle too large"), requestID(r))
+		httpx.WriteHTTP(w, cserrors.New(cserrors.CSBundleTooLarge, "bundle too large"), requestID(r))
 		return
 	}
 	draftID := "drf_" + strings.ReplaceAll(uuid.NewString(), "-", "")
@@ -335,12 +336,12 @@ func (s *server) uploadDraft(w http.ResponseWriter, r *http.Request) {
 		ExpiresAtMS: expires,
 	}
 	if err := s.store.PutDraft(r.Context(), tenant, namespace, name, rec, time.Duration(s.cfg.CSControl.Limits.DraftTTLSeconds)*time.Second); err != nil {
-		cserrors.WriteHTTP(w, err, requestID(r))
+		httpx.WriteHTTP(w, err, requestID(r))
 		return
 	}
 	_ = bundleBytes
 	s.auditAfterCommit(r, principal, "function.draft.upload", fmt.Sprintf("fn://%s/%s/%s/draft/%s", tenant, namespace, name, draftID), map[string]any{"sha256": sha, "size_bytes": size})
-	api.WriteJSON(w, http.StatusOK, map[string]any{
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{
 		"draft_id":      draftID,
 		"sha256":        sha,
 		"size_bytes":    size,
@@ -354,33 +355,33 @@ func (s *server) publishVersion(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := persistence.RequireLiveFunction(r.Context(), s.store, tenant, namespace, name); err != nil {
-		cserrors.WriteHTTP(w, err, requestID(r))
+		httpx.WriteHTTP(w, err, requestID(r))
 		return
 	}
 	var req api.PublishVersionRequest
-	if err := api.ReadJSON(r, &req); err != nil {
-		cserrors.WriteHTTP(w, cserrors.Wrap(cserrors.CSValidationFailed, "invalid request body", err), requestID(r))
+	if err := httpx.ReadJSON(r, &req); err != nil {
+		httpx.WriteHTTP(w, cserrors.Wrap(cserrors.CSValidationFailed, "invalid request body", err), requestID(r))
 		return
 	}
 	if req.DraftID == "" {
-		cserrors.WriteHTTP(w, cserrors.New(cserrors.CSValidationFailed, "draft_id is required"), requestID(r))
+		httpx.WriteHTTP(w, cserrors.New(cserrors.CSValidationFailed, "draft_id is required"), requestID(r))
 		return
 	}
 	if err := validatePublishConfig(req.Config); err != nil {
-		cserrors.WriteHTTP(w, cserrors.New(cserrors.CSValidationFailed, err.Error()), requestID(r))
+		httpx.WriteHTTP(w, cserrors.New(cserrors.CSValidationFailed, err.Error()), requestID(r))
 		return
 	}
 	draft, err := s.store.GetDraft(r.Context(), tenant, namespace, name, req.DraftID)
 	if err != nil {
-		cserrors.WriteHTTP(w, err, requestID(r))
+		httpx.WriteHTTP(w, err, requestID(r))
 		return
 	}
 	if draft.Consumed {
-		cserrors.WriteHTTP(w, cserrors.New(cserrors.CSValidationFailed, "draft already consumed"), requestID(r))
+		httpx.WriteHTTP(w, cserrors.New(cserrors.CSValidationFailed, "draft already consumed"), requestID(r))
 		return
 	}
 	if draftExpired(draft, time.Now()) {
-		cserrors.WriteHTTP(w, cserrors.New(cserrors.CSValidationFailed, "draft expired"), requestID(r))
+		httpx.WriteHTTP(w, cserrors.New(cserrors.CSValidationFailed, "draft expired"), requestID(r))
 		return
 	}
 
@@ -388,7 +389,7 @@ func (s *server) publishVersion(w http.ResponseWriter, r *http.Request) {
 	for fn, v := range draft.Files {
 		b, err := base64.StdEncoding.DecodeString(v)
 		if err != nil {
-			cserrors.WriteHTTP(w, cserrors.New(cserrors.CSValidationFailed, "invalid draft file encoding"), requestID(r))
+			httpx.WriteHTTP(w, cserrors.New(cserrors.CSValidationFailed, "invalid draft file encoding"), requestID(r))
 			return
 		}
 		decoded[fn] = b
@@ -398,16 +399,16 @@ func (s *server) publishVersion(w http.ResponseWriter, r *http.Request) {
 	// see the same sha256 it computed locally.
 	_, draftSHA, _, err := bundle.BuildCanonical(decoded)
 	if err != nil {
-		cserrors.WriteHTTP(w, cserrors.New(cserrors.CSValidationFailed, err.Error()), requestID(r))
+		httpx.WriteHTTP(w, cserrors.New(cserrors.CSValidationFailed, err.Error()), requestID(r))
 		return
 	}
 	if draftSHA != draft.SHA256 {
-		cserrors.WriteHTTP(w, cserrors.New(cserrors.CSValidationFailed, "sha256 mismatch with draft"), requestID(r))
+		httpx.WriteHTTP(w, cserrors.New(cserrors.CSValidationFailed, "sha256 mismatch with draft"), requestID(r))
 		return
 	}
 	manifest, err := api.ParseManifest(decoded["manifest.json"])
 	if err != nil {
-		cserrors.WriteHTTP(w, cserrors.New(cserrors.CSValidationManifest, err.Error()), requestID(r))
+		httpx.WriteHTTP(w, cserrors.New(cserrors.CSValidationManifest, err.Error()), requestID(r))
 		return
 	}
 
@@ -440,18 +441,18 @@ func (s *server) publishVersion(w http.ResponseWriter, r *http.Request) {
 	})
 	resolved, err := resolver.Resolve(r.Context(), manifest, decoded)
 	if err != nil {
-		cserrors.WriteHTTP(w, cserrors.New(cserrors.CSValidationFailed, err.Error()), requestID(r))
+		httpx.WriteHTTP(w, cserrors.New(cserrors.CSValidationFailed, err.Error()), requestID(r))
 		return
 	}
 	bundleBytes, sha, size, err := bundle.BuildCanonical(resolved.Files)
 	if err != nil {
-		cserrors.WriteHTTP(w, cserrors.New(cserrors.CSValidationFailed, err.Error()), requestID(r))
+		httpx.WriteHTTP(w, cserrors.New(cserrors.CSValidationFailed, err.Error()), requestID(r))
 		return
 	}
 	// The frozen bundle (uploaded files + deps/ + import-map.json) must
 	// still fit the 16 MiB cap. Hard ceiling per wiki/Operators-Capacity-and-Limits.md.
 	if size > s.cfg.CSControl.Limits.MaxBundleBytes {
-		cserrors.WriteHTTP(w, cserrors.New(cserrors.CSBundleTooLarge, "bundle too large after freezing imports"), requestID(r))
+		httpx.WriteHTTP(w, cserrors.New(cserrors.CSBundleTooLarge, "bundle too large after freezing imports"), requestID(r))
 		return
 	}
 
@@ -477,7 +478,7 @@ func (s *server) publishVersion(w http.ResponseWriter, r *http.Request) {
 	// manifest's defaults are in. See wiki/Managing-Functions-Signing-and-SBOM.md.
 	sig, sigErr := verifyPublishSignature(r, s.store, s.cfg.Plugins.Signing.Required, sha, tenant, namespace, name, req.Config)
 	if sigErr != nil {
-		cserrors.WriteHTTP(w, sigErr, requestID(r))
+		httpx.WriteHTTP(w, sigErr, requestID(r))
 		return
 	}
 
@@ -485,7 +486,7 @@ func (s *server) publishVersion(w http.ResponseWriter, r *http.Request) {
 	// can be repeated with the same draft and does not create a second version.
 	version, err := s.store.ReserveVersion(r.Context(), tenant, namespace, name, draft.DraftID)
 	if err != nil {
-		cserrors.WriteHTTP(w, err, requestID(r))
+		httpx.WriteHTTP(w, err, requestID(r))
 		return
 	}
 	// The CycloneDX 1.5 SBOM describes the files of the draft, which are
@@ -493,7 +494,7 @@ func (s *server) publishVersion(w http.ResponseWriter, r *http.Request) {
 	// and E5.03 (#15).
 	sbomDoc, err := buildSBOM(tenant, namespace, name, version, manifest, decoded, len(bundleBytes), sha)
 	if err != nil {
-		cserrors.WriteHTTP(w, err, requestID(r))
+		httpx.WriteHTTP(w, err, requestID(r))
 		return
 	}
 	now := time.Now().UnixMilli()
@@ -513,15 +514,15 @@ func (s *server) publishVersion(w http.ResponseWriter, r *http.Request) {
 		SBOM:   sbomDoc,
 		Alias:  req.Alias,
 	}); err != nil {
-		cserrors.WriteHTTP(w, err, requestID(r))
+		httpx.WriteHTTP(w, err, requestID(r))
 		return
 	}
 	if err := s.store.MarkDraftConsumed(r.Context(), tenant, namespace, name, draft.DraftID, time.Duration(s.cfg.CSControl.Limits.DraftTTLSeconds)*time.Second); err != nil {
-		cserrors.WriteHTTP(w, err, requestID(r))
+		httpx.WriteHTTP(w, err, requestID(r))
 		return
 	}
 	s.auditAfterCommit(r, principal, "function.publish", fmt.Sprintf("fn://%s/%s/%s@v%d", tenant, namespace, name, version), map[string]any{"sha256": sha, "alias": req.Alias, "draft_id": draft.DraftID})
-	api.WriteJSON(w, http.StatusCreated, map[string]any{"version": version, "sha256": sha, "published_at_ms": now})
+	httpx.WriteJSON(w, http.StatusCreated, map[string]any{"version": version, "sha256": sha, "published_at_ms": now})
 }
 
 func (s *server) setAlias(w http.ResponseWriter, r *http.Request) {
@@ -530,33 +531,33 @@ func (s *server) setAlias(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := persistence.RequireLiveFunction(r.Context(), s.store, tenant, namespace, name); err != nil {
-		cserrors.WriteHTTP(w, err, requestID(r))
+		httpx.WriteHTTP(w, err, requestID(r))
 		return
 	}
 	alias := chi.URLParam(r, "alias")
 	if err := api.ValidateAlias(alias); err != nil {
-		cserrors.WriteHTTP(w, cserrors.New(cserrors.CSValidationName, err.Error()), requestID(r))
+		httpx.WriteHTTP(w, cserrors.New(cserrors.CSValidationName, err.Error()), requestID(r))
 		return
 	}
 	var req api.SetAliasRequest
-	if err := api.ReadJSON(r, &req); err != nil {
-		cserrors.WriteHTTP(w, cserrors.Wrap(cserrors.CSValidationFailed, "invalid request body", err), requestID(r))
+	if err := httpx.ReadJSON(r, &req); err != nil {
+		httpx.WriteHTTP(w, cserrors.Wrap(cserrors.CSValidationFailed, "invalid request body", err), requestID(r))
 		return
 	}
 	if req.Version <= 0 {
-		cserrors.WriteHTTP(w, cserrors.New(cserrors.CSValidationFailed, "version must be positive"), requestID(r))
+		httpx.WriteHTTP(w, cserrors.New(cserrors.CSValidationFailed, "version must be positive"), requestID(r))
 		return
 	}
 	if _, err := s.store.GetVersion(r.Context(), tenant, namespace, name, req.Version); err != nil {
-		cserrors.WriteHTTP(w, err, requestID(r))
+		httpx.WriteHTTP(w, err, requestID(r))
 		return
 	}
 	if err := s.store.SetAlias(r.Context(), tenant, namespace, name, alias, req.Version); err != nil {
-		cserrors.WriteHTTP(w, err, requestID(r))
+		httpx.WriteHTTP(w, err, requestID(r))
 		return
 	}
 	s.auditAfterCommit(r, principal, "function.alias.set", fmt.Sprintf("fn://%s/%s/%s/alias/%s", tenant, namespace, name, alias), map[string]any{"version": req.Version})
-	api.WriteJSON(w, http.StatusOK, map[string]any{"alias": alias, "version": req.Version, "updated_at_ms": time.Now().UnixMilli()})
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"alias": alias, "version": req.Version, "updated_at_ms": time.Now().UnixMilli()})
 }
 
 func (s *server) listAliases(w http.ResponseWriter, r *http.Request) {
@@ -566,10 +567,10 @@ func (s *server) listAliases(w http.ResponseWriter, r *http.Request) {
 	}
 	aliases, err := s.store.ListAliases(r.Context(), tenant, namespace, name)
 	if err != nil {
-		cserrors.WriteHTTP(w, err, requestID(r))
+		httpx.WriteHTTP(w, err, requestID(r))
 		return
 	}
-	api.WriteJSON(w, http.StatusOK, map[string]any{"aliases": aliases})
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"aliases": aliases})
 }
 
 func (s *server) invokeAPI(w http.ResponseWriter, r *http.Request) {
@@ -578,22 +579,22 @@ func (s *server) invokeAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req api.InvokeAPIRequest
-	if err := api.ReadJSON(r, &req); err != nil {
-		cserrors.WriteHTTP(w, cserrors.Wrap(cserrors.CSValidationFailed, "invalid request body", err), requestID(r))
+	if err := httpx.ReadJSON(r, &req); err != nil {
+		httpx.WriteHTTP(w, cserrors.Wrap(cserrors.CSValidationFailed, "invalid request body", err), requestID(r))
 		return
 	}
 	version, err := s.store.ResolveVersion(r.Context(), tenant, namespace, name, req.Ref.Alias, req.Ref.Version)
 	if err != nil {
-		cserrors.WriteHTTP(w, err, requestID(r))
+		httpx.WriteHTTP(w, err, requestID(r))
 		return
 	}
 	meta, err := s.store.GetVersion(r.Context(), tenant, namespace, name, version)
 	if err != nil {
-		cserrors.WriteHTTP(w, err, requestID(r))
+		httpx.WriteHTTP(w, err, requestID(r))
 		return
 	}
 	if err := authz.RequireRoleIntersection(meta.Config.Authz.InvokeHTTPRoles, principal); err != nil {
-		cserrors.WriteHTTP(w, err, requestID(r))
+		httpx.WriteHTTP(w, err, requestID(r))
 		return
 	}
 	mode := api.InvokeModeSync
@@ -620,14 +621,14 @@ func (s *server) invokeAPI(w http.ResponseWriter, r *http.Request) {
 		// the caller still hears of it; the invoker's refusal would reach
 		// nobody. A call that waits hears the invoker's.
 		if err := persistence.RequireLiveFunction(r.Context(), s.store, tenant, namespace, name); err != nil {
-			cserrors.WriteHTTP(w, err, requestID(r))
+			httpx.WriteHTTP(w, err, requestID(r))
 			return
 		}
 		if err := s.broker.PublishInvocation(r.Context(), inv); err != nil {
-			cserrors.WriteHTTP(w, err, requestID(r))
+			httpx.WriteHTTP(w, err, requestID(r))
 			return
 		}
-		api.WriteJSON(w, http.StatusAccepted, map[string]any{"activation_id": activationID, "status": "queued"})
+		httpx.WriteJSON(w, http.StatusAccepted, map[string]any{"activation_id": activationID, "status": "queued"})
 		return
 	}
 	// The caller waits: the function runs now, without a queue in between,
@@ -641,10 +642,10 @@ func (s *server) invokeAPI(w http.ResponseWriter, r *http.Request) {
 		if errors.As(err, &csErr) && (csErr.Code == cserrors.CSConcurrencyLimit || csErr.Code == cserrors.CSTenantInflightLim) {
 			w.Header().Set("Retry-After", "1")
 		}
-		cserrors.WriteHTTP(w, err, requestID(r))
+		httpx.WriteHTTP(w, err, requestID(r))
 		return
 	}
-	api.WriteJSON(w, http.StatusOK, map[string]any{
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{
 		"activation_id": res.ActivationID,
 		"status":        res.Status,
 		"result":        res.Result,
@@ -661,7 +662,7 @@ func (s *server) getActivation(w http.ResponseWriter, r *http.Request) {
 	activationID := chi.URLParam(r, "activation_id")
 	rec, err := s.store.GetActivation(r.Context(), tenant, activationID)
 	if err != nil {
-		cserrors.WriteHTTP(w, err, requestID(r))
+		httpx.WriteHTTP(w, err, requestID(r))
 		return
 	}
 	if rec.ResultTruncated {
@@ -671,7 +672,7 @@ func (s *server) getActivation(w http.ResponseWriter, r *http.Request) {
 		// wiki/Operators-Capacity-and-Limits.md.
 		w.Header().Set("X-CS-Truncated", "result")
 	}
-	api.WriteJSON(w, http.StatusOK, rec)
+	httpx.WriteJSON(w, http.StatusOK, rec)
 }
 
 // logsLimitFallback is the default page size for GET .../logs.
@@ -704,7 +705,7 @@ func (s *server) getActivationLogs(w http.ResponseWriter, r *http.Request) {
 
 	page, err := s.store.ListLogs(r.Context(), tenant, activationID, cursor, limit)
 	if err != nil {
-		cserrors.WriteHTTP(w, err, requestID(r))
+		httpx.WriteHTTP(w, err, requestID(r))
 		return
 	}
 	chunks, next, truncated := page.Lines, page.Next, page.Truncated
@@ -732,7 +733,7 @@ func (s *server) getActivationLogs(w http.ResponseWriter, r *http.Request) {
 			"next_cursor": nextCursor,
 			"truncated":   truncated,
 		}
-		api.WriteJSON(w, http.StatusOK, body)
+		httpx.WriteJSON(w, http.StatusOK, body)
 	}
 }
 
@@ -829,12 +830,12 @@ func (s *server) createSchedule(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req api.CreateScheduleRequest
-	if err := api.ReadJSON(r, &req); err != nil {
-		cserrors.WriteHTTP(w, cserrors.Wrap(cserrors.CSValidationFailed, "invalid request body", err), requestID(r))
+	if err := httpx.ReadJSON(r, &req); err != nil {
+		httpx.WriteHTTP(w, cserrors.Wrap(cserrors.CSValidationFailed, "invalid request body", err), requestID(r))
 		return
 	}
 	if err := validateScheduleRequest(&req); err != nil {
-		cserrors.WriteHTTP(w, refusal(err), requestID(r))
+		httpx.WriteHTTP(w, refusal(err), requestID(r))
 		return
 	}
 	rec := api.ScheduleRecord{
@@ -856,15 +857,15 @@ func (s *server) createSchedule(w http.ResponseWriter, r *http.Request) {
 	// the rule, and a schedule it produces ticks for without a record here
 	// removes itself at its first tick.
 	if err := s.broker.PutSchedule(r.Context(), cronpkg.ForQueue(rec)); err != nil {
-		cserrors.WriteHTTP(w, err, requestID(r))
+		httpx.WriteHTTP(w, err, requestID(r))
 		return
 	}
 	if err := s.store.PutSchedule(r.Context(), rec); err != nil {
-		cserrors.WriteHTTP(w, err, requestID(r))
+		httpx.WriteHTTP(w, err, requestID(r))
 		return
 	}
 	s.auditAfterCommit(r, principal, "schedule.create", fmt.Sprintf("schedule://%s/%s/%s", tenant, namespace, rec.Name), map[string]any{"every_seconds": rec.EverySeconds, "overlap_policy": rec.OverlapPolicy})
-	api.WriteJSON(w, http.StatusCreated, rec)
+	httpx.WriteJSON(w, http.StatusCreated, rec)
 }
 
 func (s *server) deleteSchedule(w http.ResponseWriter, r *http.Request) {
@@ -873,16 +874,16 @@ func (s *server) deleteSchedule(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := validateName("schedule", name); err != nil {
-		cserrors.WriteHTTP(w, err, requestID(r))
+		httpx.WriteHTTP(w, err, requestID(r))
 		return
 	}
 	if err := s.store.DeleteSchedule(r.Context(), tenant, namespace, name); err != nil {
-		cserrors.WriteHTTP(w, err, requestID(r))
+		httpx.WriteHTTP(w, err, requestID(r))
 		return
 	}
 	s.unschedule(r.Context(), tenant, namespace, name)
 	s.auditAfterCommit(r, principal, "schedule.delete", fmt.Sprintf("schedule://%s/%s/%s", tenant, namespace, name), nil)
-	api.WriteJSON(w, http.StatusOK, map[string]any{"status": "deleted"})
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"status": "deleted"})
 }
 
 func (s *server) createWorkerBinding(w http.ResponseWriter, r *http.Request) {
@@ -891,13 +892,13 @@ func (s *server) createWorkerBinding(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req api.CreateWorkerBindingRequest
-	if err := api.ReadJSON(r, &req); err != nil {
-		cserrors.WriteHTTP(w, cserrors.Wrap(cserrors.CSValidationFailed, "invalid request body", err), requestID(r))
+	if err := httpx.ReadJSON(r, &req); err != nil {
+		httpx.WriteHTTP(w, cserrors.Wrap(cserrors.CSValidationFailed, "invalid request body", err), requestID(r))
 		return
 	}
 	req.Name = strings.TrimSpace(req.Name)
 	if err := validateWorkerBindingRequest(req); err != nil {
-		cserrors.WriteHTTP(w, refusal(err), requestID(r))
+		httpx.WriteHTTP(w, refusal(err), requestID(r))
 		return
 	}
 	rec := api.WorkerBinding{
@@ -919,11 +920,11 @@ func (s *server) createWorkerBinding(w http.ResponseWriter, r *http.Request) {
 		rec.Limits.MaxInflightTasks = s.cfg.CSCadencePoller.Limits.MaxInflightTasksDefault
 	}
 	if err := s.store.PutWorkerBinding(r.Context(), rec); err != nil {
-		cserrors.WriteHTTP(w, err, requestID(r))
+		httpx.WriteHTTP(w, err, requestID(r))
 		return
 	}
 	s.auditAfterCommit(r, principal, "cadence.worker.create", fmt.Sprintf("cadence://%s/%s/%s", tenant, namespace, rec.Name), map[string]any{"domain": rec.Domain, "tasklist": rec.Tasklist})
-	api.WriteJSON(w, http.StatusCreated, rec)
+	httpx.WriteJSON(w, http.StatusCreated, rec)
 }
 
 func (s *server) deleteWorkerBinding(w http.ResponseWriter, r *http.Request) {
@@ -932,15 +933,15 @@ func (s *server) deleteWorkerBinding(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := validateName("worker binding", name); err != nil {
-		cserrors.WriteHTTP(w, err, requestID(r))
+		httpx.WriteHTTP(w, err, requestID(r))
 		return
 	}
 	if err := s.store.DeleteWorkerBinding(r.Context(), tenant, namespace, name); err != nil {
-		cserrors.WriteHTTP(w, err, requestID(r))
+		httpx.WriteHTTP(w, err, requestID(r))
 		return
 	}
 	s.auditAfterCommit(r, principal, "cadence.worker.delete", fmt.Sprintf("cadence://%s/%s/%s", tenant, namespace, name), nil)
-	api.WriteJSON(w, http.StatusOK, map[string]any{"status": "deleted"})
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"status": "deleted"})
 }
 
 func validatePublishConfig(cfg api.VersionConfig) error {
@@ -1118,7 +1119,7 @@ func debugf(format string, args ...any) string {
 // re-parsing the message string. See wiki/Event-Sources-Cadence-Activities.md
 // "Determinism rules" and roadmap task E8.03.
 func writeDeterminismViolations(w http.ResponseWriter, violations []determinism.Violation, reqID string) {
-	api.WriteJSON(w, cserrors.StatusCode(cserrors.CSWorkflowNonDeterministic), map[string]any{
+	httpx.WriteJSON(w, httpx.StatusCode(cserrors.CSWorkflowNonDeterministic), map[string]any{
 		"error": map[string]any{
 			"code":       cserrors.CSWorkflowNonDeterministic,
 			"message":    fmt.Sprintf("workflow function contains %d nondeterministic call(s); see violations[]", len(violations)),

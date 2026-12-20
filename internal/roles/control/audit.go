@@ -14,8 +14,8 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"github.com/osvaldoandrade/sous/internal/api"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
+	"github.com/osvaldoandrade/sous/internal/httpx"
 )
 
 // auditListLimitFallback is the default page size when ?limit= is
@@ -33,11 +33,11 @@ func (s *server) getAuditHistory(w http.ResponseWriter, r *http.Request) {
 	}
 	tenant := chi.URLParam(r, "tenant")
 	if tenant == "" {
-		cserrors.WriteHTTP(w, cserrors.New(cserrors.CSValidationFailed, "tenant required"), requestID(r))
+		httpx.WriteHTTP(w, cserrors.New(cserrors.CSValidationFailed, "tenant required"), requestID(r))
 		return
 	}
 	if s.recorder == nil {
-		api.WriteJSON(w, http.StatusOK, map[string]any{"events": []any{}})
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{"events": []any{}})
 		return
 	}
 
@@ -54,10 +54,10 @@ func (s *server) getAuditHistory(w http.ResponseWriter, r *http.Request) {
 
 	events, err := s.recorder.ReadHistory(r.Context(), tenant, since, actor, action, limit)
 	if err != nil {
-		cserrors.WriteHTTP(w, err, requestID(r))
+		httpx.WriteHTTP(w, err, requestID(r))
 		return
 	}
-	api.WriteJSON(w, http.StatusOK, map[string]any{"events": events})
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"events": events})
 }
 
 // parseInt64Query parses a query-string int64, returning fallback for

@@ -24,6 +24,7 @@ import (
 
 	"github.com/osvaldoandrade/sous/internal/api"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
+	"github.com/osvaldoandrade/sous/internal/httpx"
 	"github.com/osvaldoandrade/sous/internal/sbom"
 )
 
@@ -38,12 +39,12 @@ func (s *server) getVersionSBOM(w http.ResponseWriter, r *http.Request) {
 	}
 	version, err := strconv.ParseInt(chi.URLParam(r, "version"), 10, 64)
 	if err != nil || version <= 0 {
-		cserrors.WriteHTTP(w, cserrors.New(cserrors.CSValidationFailed, "invalid version"), requestID(r))
+		httpx.WriteHTTP(w, cserrors.New(cserrors.CSValidationFailed, "invalid version"), requestID(r))
 		return
 	}
 	raw, err := s.store.GetSBOM(r.Context(), tenant, namespace, name, version)
 	if err != nil {
-		cserrors.WriteHTTP(w, err, requestID(r))
+		httpx.WriteHTTP(w, err, requestID(r))
 		return
 	}
 	w.Header().Set("Content-Type", sbom.ContentType)

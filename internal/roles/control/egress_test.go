@@ -14,6 +14,7 @@ import (
 	"github.com/osvaldoandrade/sous/internal/api"
 	"github.com/osvaldoandrade/sous/internal/authz"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
+	"github.com/osvaldoandrade/sous/internal/httpx"
 	"github.com/osvaldoandrade/sous/internal/observability"
 	"github.com/osvaldoandrade/sous/internal/plugins/persistence/cefasdb"
 	"github.com/osvaldoandrade/sous/internal/runtime/egress"
@@ -171,7 +172,7 @@ func TestEgressPolicyPutRejectsInvalidPolicy(t *testing.T) {
 			if status != http.StatusBadRequest {
 				t.Fatalf("expected 400, got %d body=%s", status, body)
 			}
-			var env cserrors.HTTPErrorEnvelope
+			var env httpx.ErrorEnvelope
 			if err := json.Unmarshal(body, &env); err != nil {
 				t.Fatalf("decode err: %v", err)
 			}
@@ -203,7 +204,7 @@ func TestEgressPolicyRejectsInvalidTenant(t *testing.T) {
 	if status != http.StatusBadRequest {
 		t.Fatalf("expected 400 on bad tenant, got %d body=%s", status, body)
 	}
-	var env cserrors.HTTPErrorEnvelope
+	var env httpx.ErrorEnvelope
 	if err := json.Unmarshal(body, &env); err != nil {
 		t.Fatalf("decode env: %v", err)
 	}

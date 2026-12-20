@@ -19,6 +19,7 @@ import (
 	"github.com/osvaldoandrade/sous/internal/authz"
 	"github.com/osvaldoandrade/sous/internal/config"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
+	"github.com/osvaldoandrade/sous/internal/httpx"
 )
 
 // issuer is a stand-in for Tikti's token endpoint and JWKS document. It
@@ -276,7 +277,7 @@ func TestUnreachableKeySetIsReportedAsUnavailable(t *testing.T) {
 	if _, err := p.Introspect(context.Background(), token); codeOf(err) != cserrors.CSIdentityUnavailable {
 		t.Fatalf("expected CS_IDENTITY_UNAVAILABLE, got %v", err)
 	}
-	if cserrors.StatusCode(cserrors.CSIdentityUnavailable) != http.StatusServiceUnavailable {
+	if httpx.StatusCode(cserrors.CSIdentityUnavailable) != http.StatusServiceUnavailable {
 		t.Fatalf("CS_IDENTITY_UNAVAILABLE must map to 503")
 	}
 

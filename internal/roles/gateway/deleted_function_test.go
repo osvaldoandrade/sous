@@ -11,6 +11,7 @@ import (
 
 	"github.com/osvaldoandrade/sous/internal/api"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
+	"github.com/osvaldoandrade/sous/internal/httpx"
 	"github.com/osvaldoandrade/sous/internal/invoke"
 	"github.com/osvaldoandrade/sous/internal/plugins/persistence"
 	"github.com/osvaldoandrade/sous/internal/testutil"
@@ -47,7 +48,7 @@ func TestTheGatewayAnswersNotFoundForADeletedFunction(t *testing.T) {
 		req.Header.Set("Authorization", "Bearer acme/ana/cs:function:invoke:http+payer")
 		rec := httptest.NewRecorder()
 		router.ServeHTTP(rec, req)
-		var env cserrors.HTTPErrorEnvelope
+		var env httpx.ErrorEnvelope
 		_ = json.Unmarshal(rec.Body.Bytes(), &env)
 		return rec.Code, env.Error.Code
 	}

@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
+	"github.com/osvaldoandrade/sous/internal/httpx"
 )
 
 type Principal struct {
@@ -39,13 +40,13 @@ func AuthnMiddleware(provider Provider) func(http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			authHeader := r.Header.Get("Authorization")
 			if !strings.HasPrefix(authHeader, "Bearer ") {
-				cserrors.WriteHTTP(w, cserrors.New(cserrors.CSAuthnMissingToken, "missing bearer token"), "")
+				httpx.WriteHTTP(w, cserrors.New(cserrors.CSAuthnMissingToken, "missing bearer token"), "")
 				return
 			}
 			token := strings.TrimSpace(strings.TrimPrefix(authHeader, "Bearer "))
 			principal, err := provider.Introspect(r.Context(), token)
 			if err != nil {
-				cserrors.WriteHTTP(w, err, "")
+				httpx.WriteHTTP(w, err, "")
 				return
 			}
 			next.ServeHTTP(w, r.WithContext(WithPrincipal(r.Context(), principal)))
@@ -70,12 +71,12 @@ func RequireAction(action string, resourceFn func(*http.Request) string) func(ht
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			principal, ok := PrincipalFromContext(r.Context())
 			if !ok {
-				cserrors.WriteHTTP(w, cserrors.New(cserrors.CSAuthnInvalidToken, "principal missing in context"), "")
+				httpx.WriteHTTP(w, cserrors.New(cserrors.CSAuthnInvalidToken, "principal missing in context"), "")
 				return
 			}
 			if !CheckAction(principal, action) {
 				msg := fmt.Sprintf("action denied: %s resource=%s", action, resourceFn(r))
-				cserrors.WriteHTTP(w, cserrors.New(cserrors.CSAuthzDenied, msg), "")
+				httpx.WriteHTTP(w, cserrors.New(cserrors.CSAuthzDenied, msg), "")
 				return
 			}
 			next.ServeHTTP(w, r)

@@ -12,6 +12,7 @@ import (
 
 	"github.com/osvaldoandrade/sous/internal/api"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
+	"github.com/osvaldoandrade/sous/internal/httpx"
 )
 
 const (
@@ -84,7 +85,7 @@ func (r *Remote) Invoke(ctx context.Context, req api.InvocationRequest) (api.Inv
 // refusal turns the invoker's error answer back into the error it stands
 // for, so that the caller answers as if the invoker were in its process.
 func refusal(status int, raw []byte) error {
-	var envelope cserrors.HTTPErrorEnvelope
+	var envelope httpx.ErrorEnvelope
 	if err := json.Unmarshal(raw, &envelope); err != nil || envelope.Error.Code == "" {
 		return cserrors.New(cserrors.CSInvokerUnavailable, "the invoker answered "+http.StatusText(status))
 	}
@@ -108,11 +109,11 @@ func Handler(inv Invoker, verify func(ctx context.Context, bearer string) error)
 		}
 		bearer, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 		if !ok || strings.TrimSpace(bearer) == "" {
-			cserrors.WriteHTTP(w, cserrors.New(cserrors.CSAuthnMissingToken, "missing bearer token"), "")
+			httpx.WriteHTTP(w, cserrors.New(cserrors.CSAuthnMissingToken, "missing bearer token"), "")
 			return
 		}
 		if err := verify(r.Context(), strings.TrimSpace(bearer)); err != nil {
-			cserrors.WriteHTTP(w, err, "")
+			httpx.WriteHTTP(w, err, "")
 			return
 		}
 		var req api.InvocationRequest
@@ -120,17 +121,17 @@ func Handler(inv Invoker, verify func(ctx context.Context, bearer string) error)
 		if err := json.NewDecoder(body).Decode(&req); err != nil {
 			var tooLarge *http.MaxBytesError
 			if errors.As(err, &tooLarge) {
-				cserrors.WriteHTTP(w, cserrors.New(cserrors.CSBodyTooLarge, "the invocation is too large"), "")
+				httpx.WriteHTTP(w, cserrors.New(cserrors.CSBodyTooLarge, "the invocation is too large"), "")
 				return
 			}
-			cserrors.WriteHTTP(w, cserrors.Wrap(cserrors.CSValidationFailed, "the invocation is not valid JSON", err), "")
+			httpx.WriteHTTP(w, cserrors.Wrap(cserrors.CSValidationFailed, "the invocation is not valid JSON", err), "")
 			return
 		}
 		result, err := inv.Invoke(r.Context(), req)
 		if err != nil {
-			cserrors.WriteHTTP(w, err, req.RequestID)
+			httpx.WriteHTTP(w, err, req.RequestID)
 			return
 		}
-		api.WriteJSON(w, http.StatusOK, result)
+		httpx.WriteJSON(w, http.StatusOK, result)
 	})
 }

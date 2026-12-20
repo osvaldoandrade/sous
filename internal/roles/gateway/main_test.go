@@ -15,6 +15,7 @@ import (
 	"github.com/osvaldoandrade/sous/internal/authz"
 	"github.com/osvaldoandrade/sous/internal/config"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
+	"github.com/osvaldoandrade/sous/internal/httpx"
 	"github.com/osvaldoandrade/sous/internal/invoke"
 	"github.com/osvaldoandrade/sous/internal/observability"
 	"github.com/osvaldoandrade/sous/internal/roles"
@@ -35,9 +36,9 @@ func gatewayRequest(method, path, body string, params map[string]string, princip
 	return req.WithContext(ctx)
 }
 
-func decodeError(t *testing.T, body []byte) cserrors.HTTPErrorEnvelope {
+func decodeError(t *testing.T, body []byte) httpx.ErrorEnvelope {
 	t.Helper()
-	var env cserrors.HTTPErrorEnvelope
+	var env httpx.ErrorEnvelope
 	if err := json.Unmarshal(body, &env); err != nil {
 		t.Fatalf("invalid error response: %v body=%s", err, string(body))
 	}

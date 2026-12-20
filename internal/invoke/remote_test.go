@@ -12,6 +12,7 @@ import (
 
 	"github.com/osvaldoandrade/sous/internal/api"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
+	"github.com/osvaldoandrade/sous/internal/httpx"
 )
 
 const installationToken = "token-of-the-installation"
@@ -188,7 +189,7 @@ func TestTheCallerGivesUpALittleAfterTheDeadline(t *testing.T) {
 
 func TestAnInvokerOutOfReachIsUnavailable(t *testing.T) {
 	remote := &Remote{URL: "http://127.0.0.1:1", Client: http.DefaultClient, Token: func(context.Context) (string, error) { return installationToken, nil }}
-	if _, err := remote.Invoke(t.Context(), request()); code(err) != cserrors.CSInvokerUnavailable || cserrors.StatusCode(code(err)) != http.StatusServiceUnavailable {
+	if _, err := remote.Invoke(t.Context(), request()); code(err) != cserrors.CSInvokerUnavailable || httpx.StatusCode(code(err)) != http.StatusServiceUnavailable {
 		t.Fatalf("Invoke without an invoker = %v", err)
 	}
 	// Without a token nothing is sent.

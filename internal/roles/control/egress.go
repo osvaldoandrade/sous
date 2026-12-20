@@ -9,6 +9,7 @@ import (
 
 	"github.com/osvaldoandrade/sous/internal/api"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
+	"github.com/osvaldoandrade/sous/internal/httpx"
 	"github.com/osvaldoandrade/sous/internal/plugins/persistence"
 	"github.com/osvaldoandrade/sous/internal/runtime/egress"
 )
@@ -40,7 +41,7 @@ func (s *server) getEgressPolicy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := api.ValidateTenant(tenant); err != nil {
-		cserrors.WriteHTTP(w, cserrors.New(cserrors.CSValidationName, err.Error()), requestID(r))
+		httpx.WriteHTTP(w, cserrors.New(cserrors.CSValidationName, err.Error()), requestID(r))
 		return
 	}
 	policy, err := s.store.GetEgressPolicy(r.Context(), tenant)
@@ -49,11 +50,11 @@ func (s *server) getEgressPolicy(w http.ResponseWriter, r *http.Request) {
 		// The invoker runs the functions of a tenant without a policy with
 		// no tenant matcher at all (loadEgressPolicy), and so says the
 		// answer.
-		api.WriteJSON(w, http.StatusOK, appliedEgressPolicy{})
+		httpx.WriteJSON(w, http.StatusOK, appliedEgressPolicy{})
 	case err != nil:
-		cserrors.WriteHTTP(w, err, requestID(r))
+		httpx.WriteHTTP(w, err, requestID(r))
 	default:
-		api.WriteJSON(w, http.StatusOK, appliedEgressPolicy{EgressPolicy: policy, Configured: true})
+		httpx.WriteJSON(w, http.StatusOK, appliedEgressPolicy{EgressPolicy: policy, Configured: true})
 	}
 }
 
@@ -63,14 +64,14 @@ func (s *server) putEgressPolicy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := api.ValidateTenant(tenant); err != nil {
-		cserrors.WriteHTTP(w, cserrors.New(cserrors.CSValidationName, err.Error()), requestID(r))
+		httpx.WriteHTTP(w, cserrors.New(cserrors.CSValidationName, err.Error()), requestID(r))
 		return
 	}
 	// The body may be what the GET answered, configured included, which
 	// the server decides, as it does updated_at_ms.
 	var body appliedEgressPolicy
-	if err := api.ReadJSON(r, &body); err != nil {
-		cserrors.WriteHTTP(w, cserrors.Wrap(cserrors.CSValidationFailed, "invalid request body", err), requestID(r))
+	if err := httpx.ReadJSON(r, &body); err != nil {
+		httpx.WriteHTTP(w, cserrors.Wrap(cserrors.CSValidationFailed, "invalid request body", err), requestID(r))
 		return
 	}
 	policy := body.EgressPolicy
@@ -81,11 +82,11 @@ func (s *server) putEgressPolicy(w http.ResponseWriter, r *http.Request) {
 		DeniedHosts:  policy.DeniedHosts,
 		DefaultDeny:  policy.DefaultDeny,
 	}); err != nil {
-		cserrors.WriteHTTP(w, cserrors.New(cserrors.CSValidationFailed, "invalid egress policy: "+err.Error()), requestID(r))
+		httpx.WriteHTTP(w, cserrors.New(cserrors.CSValidationFailed, "invalid egress policy: "+err.Error()), requestID(r))
 		return
 	}
 	if err := s.store.PutEgressPolicy(r.Context(), tenant, policy); err != nil {
-		cserrors.WriteHTTP(w, err, requestID(r))
+		httpx.WriteHTTP(w, err, requestID(r))
 		return
 	}
 	// Re-read so the response carries the server-stamped UpdatedAtMS.
@@ -104,5 +105,5 @@ func (s *server) putEgressPolicy(w http.ResponseWriter, r *http.Request) {
 			"denied_hosts":  len(stored.DeniedHosts),
 			"default_deny":  stored.DefaultDeny,
 		})
-	api.WriteJSON(w, http.StatusOK, appliedEgressPolicy{EgressPolicy: stored, Configured: true})
+	httpx.WriteJSON(w, http.StatusOK, appliedEgressPolicy{EgressPolicy: stored, Configured: true})
 }

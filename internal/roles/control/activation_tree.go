@@ -8,6 +8,7 @@ import (
 
 	"github.com/osvaldoandrade/sous/internal/api"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
+	"github.com/osvaldoandrade/sous/internal/httpx"
 	"github.com/osvaldoandrade/sous/internal/plugins/persistence"
 )
 
@@ -52,15 +53,15 @@ func (s *server) getActivationTree(w http.ResponseWriter, r *http.Request) {
 	}
 	activationID := chi.URLParam(r, "activation_id")
 	if activationID == "" {
-		cserrors.WriteHTTP(w, cserrors.New(cserrors.CSValidationFailed, "activation_id required"), requestID(r))
+		httpx.WriteHTTP(w, cserrors.New(cserrors.CSValidationFailed, "activation_id required"), requestID(r))
 		return
 	}
 	root, truncated, err := buildActivationTree(r.Context(), s.store, tenant, activationID)
 	if err != nil {
-		cserrors.WriteHTTP(w, err, requestID(r))
+		httpx.WriteHTTP(w, err, requestID(r))
 		return
 	}
-	api.WriteJSON(w, http.StatusOK, map[string]any{
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{
 		"activation_id": activationID,
 		"tree":          root,
 		"truncated":     truncated,

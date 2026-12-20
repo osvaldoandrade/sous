@@ -22,6 +22,7 @@ import (
 	"github.com/osvaldoandrade/sous/internal/api"
 	"github.com/osvaldoandrade/sous/internal/authz"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
+	"github.com/osvaldoandrade/sous/internal/httpx"
 	"github.com/osvaldoandrade/sous/internal/plugins/persistence"
 	"github.com/osvaldoandrade/sous/internal/signing"
 )
@@ -53,7 +54,7 @@ func (s *server) rotateSigningKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := api.ValidateTenant(tenant); err != nil {
-		cserrors.WriteHTTP(w, cserrors.New(cserrors.CSValidationName, err.Error()), requestID(r))
+		httpx.WriteHTTP(w, cserrors.New(cserrors.CSValidationName, err.Error()), requestID(r))
 		return
 	}
 
@@ -66,14 +67,14 @@ func (s *server) rotateSigningKey(w http.ResponseWriter, r *http.Request) {
 	}
 	// Rotation replaces the active key; the store keeps the one it replaces.
 	if err := s.store.PutSigningKey(r.Context(), tenant, rec); err != nil {
-		cserrors.WriteHTTP(w, err, requestID(r))
+		httpx.WriteHTTP(w, err, requestID(r))
 		return
 	}
 	s.auditAfterCommit(r, principal, "tenant.signing_key.rotate",
 		fmt.Sprintf("tenant://%s/signing-keys/%s", tenant, rec.KID),
 		map[string]any{"kid": rec.KID, "algorithm": rec.Algorithm})
 
-	api.WriteJSON(w, http.StatusOK, rotateSigningKeyResponse{
+	httpx.WriteJSON(w, http.StatusOK, rotateSigningKeyResponse{
 		KID:         rec.KID,
 		Algorithm:   rec.Algorithm,
 		PublicKey:   rec.PublicKey,
@@ -91,15 +92,15 @@ func (s *server) getActiveSigningKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := api.ValidateTenant(tenant); err != nil {
-		cserrors.WriteHTTP(w, cserrors.New(cserrors.CSValidationName, err.Error()), requestID(r))
+		httpx.WriteHTTP(w, cserrors.New(cserrors.CSValidationName, err.Error()), requestID(r))
 		return
 	}
 	rec, err := signing.LoadActiveTenantKey(r.Context(), s.store, tenant, cserrors.CSSignatureKeyNotFound)
 	if err != nil {
-		cserrors.WriteHTTP(w, err, requestID(r))
+		httpx.WriteHTTP(w, err, requestID(r))
 		return
 	}
-	api.WriteJSON(w, http.StatusOK, rec)
+	httpx.WriteJSON(w, http.StatusOK, rec)
 }
 
 // authorizeTenantOnly is the signing-keys variant of authorize(). The
@@ -109,16 +110,16 @@ func (s *server) getActiveSigningKey(w http.ResponseWriter, r *http.Request) {
 func (s *server) authorizeTenantOnly(w http.ResponseWriter, r *http.Request, action string) (authz.Principal, string, bool) {
 	principal, ok := authz.PrincipalFromContext(r.Context())
 	if !ok {
-		cserrors.WriteHTTP(w, cserrors.New(cserrors.CSAuthnInvalidToken, "principal missing"), requestID(r))
+		httpx.WriteHTTP(w, cserrors.New(cserrors.CSAuthnInvalidToken, "principal missing"), requestID(r))
 		return authz.Principal{}, "", false
 	}
 	tenant := chi.URLParam(r, "tenant")
 	if !authz.TenantMatches(principal, tenant) {
-		cserrors.WriteHTTP(w, cserrors.New(cserrors.CSAuthzResourceMis, "tenant mismatch"), requestID(r))
+		httpx.WriteHTTP(w, cserrors.New(cserrors.CSAuthzResourceMis, "tenant mismatch"), requestID(r))
 		return authz.Principal{}, "", false
 	}
 	if !authz.CheckAction(principal, action) {
-		cserrors.WriteHTTP(w, cserrors.New(cserrors.CSAuthzDenied, "action denied"), requestID(r))
+		httpx.WriteHTTP(w, cserrors.New(cserrors.CSAuthzDenied, "action denied"), requestID(r))
 		return authz.Principal{}, "", false
 	}
 	return principal, tenant, true

@@ -20,6 +20,7 @@ import (
 	"github.com/osvaldoandrade/sous/internal/authz"
 	"github.com/osvaldoandrade/sous/internal/config"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
+	"github.com/osvaldoandrade/sous/internal/httpx"
 	"github.com/osvaldoandrade/sous/internal/idempotency"
 	"github.com/osvaldoandrade/sous/internal/invoke"
 	"github.com/osvaldoandrade/sous/internal/limits"
@@ -68,7 +69,7 @@ func (s *server) router(authnProvider authz.Provider) http.Handler {
 	r.Use(s.metrics.Middleware("gateway"))
 
 	r.Get("/healthz", func(w http.ResponseWriter, r *http.Request) {
-		api.WriteJSON(w, http.StatusOK, map[string]any{"status": "ok"})
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{"status": "ok"})
 	})
 	r.Get("/readyz", s.readyz)
 	r.Method(http.MethodGet, openapi.JSONPath, openapi.Handler())
@@ -105,7 +106,7 @@ func ownTenantMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		principal, ok := authz.PrincipalFromContext(r.Context())
 		if !ok || !authz.TenantMatches(principal, chi.URLParam(r, "tenant")) {
-			cserrors.WriteHTTP(w, cserrors.New(cserrors.CSAuthzResourceMis, "tenant mismatch"), requestID(r))
+			httpx.WriteHTTP(w, cserrors.New(cserrors.CSAuthzResourceMis, "tenant mismatch"), requestID(r))
 			return
 		}
 		next.ServeHTTP(w, r)
@@ -117,11 +118,11 @@ func ownTenantMiddleware(next http.Handler) http.Handler {
 func (s *server) invokeHTTP(w http.ResponseWriter, r *http.Request) {
 	principal, ok := authz.PrincipalFromContext(r.Context())
 	if !ok {
-		cserrors.WriteHTTP(w, cserrors.New(cserrors.CSAuthnInvalidToken, "principal missing"), requestID(r))
+		httpx.WriteHTTP(w, cserrors.New(cserrors.CSAuthnInvalidToken, "principal missing"), requestID(r))
 		return
 	}
 	if !authz.CheckAction(principal, "cs:function:invoke:http") {
-		cserrors.WriteHTTP(w, cserrors.New(cserrors.CSAuthzDenied, "action denied"), requestID(r))
+		httpx.WriteHTTP(w, cserrors.New(cserrors.CSAuthzDenied, "action denied"), requestID(r))
 		return
 	}
 	tenant := chi.URLParam(r, "tenant")
@@ -129,7 +130,7 @@ func (s *server) invokeHTTP(w http.ResponseWriter, r *http.Request) {
 	function := chi.URLParam(r, "function")
 	ref := chi.URLParam(r, "ref")
 	if !authz.TenantMatches(principal, tenant) {
-		cserrors.WriteHTTP(w, cserrors.New(cserrors.CSAuthzResourceMis, "tenant mismatch"), requestID(r))
+		httpx.WriteHTTP(w, cserrors.New(cserrors.CSAuthzResourceMis, "tenant mismatch"), requestID(r))
 		return
 	}
 
@@ -142,34 +143,34 @@ func (s *server) invokeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	resolvedVersion, err := s.store.ResolveVersion(r.Context(), tenant, namespace, function, alias, version)
 	if err != nil {
-		cserrors.WriteHTTP(w, err, requestID(r))
+		httpx.WriteHTTP(w, err, requestID(r))
 		return
 	}
 	meta, err := s.store.GetVersion(r.Context(), tenant, namespace, function, resolvedVersion)
 	if err != nil {
-		cserrors.WriteHTTP(w, err, requestID(r))
+		httpx.WriteHTTP(w, err, requestID(r))
 		return
 	}
 	if err := authz.RequireRoleIntersection(meta.Config.Authz.InvokeHTTPRoles, principal); err != nil {
-		cserrors.WriteHTTP(w, err, requestID(r))
+		httpx.WriteHTTP(w, err, requestID(r))
 		return
 	}
 	if len(r.URL.RawQuery) > applyDefaultLimit(s.cfg.CSHTTPGateway.Limits.MaxQueryBytes, 16*1024) {
-		cserrors.WriteHTTP(w, cserrors.New(cserrors.CSValidationFailed, "query string too large"), requestID(r))
+		httpx.WriteHTTP(w, cserrors.New(cserrors.CSValidationFailed, "query string too large"), requestID(r))
 		return
 	}
 	if estimateHeaderBytes(r.Header) > applyDefaultLimit(s.cfg.CSHTTPGateway.Limits.MaxHeaderBytes, 64*1024) {
-		cserrors.WriteHTTP(w, cserrors.New(cserrors.CSValidationFailed, "headers too large"), requestID(r))
+		httpx.WriteHTTP(w, cserrors.New(cserrors.CSValidationFailed, "headers too large"), requestID(r))
 		return
 	}
 
 	body, err := readBoundedBody(r, int64(s.cfg.CSHTTPGateway.Limits.MaxBodyBytes))
 	if err != nil {
 		if errors.Is(err, errBodyTooLarge) {
-			cserrors.WriteHTTP(w, cserrors.New(cserrors.CSBodyTooLarge, "request body too large"), requestID(r))
+			httpx.WriteHTTP(w, cserrors.New(cserrors.CSBodyTooLarge, "request body too large"), requestID(r))
 			return
 		}
-		cserrors.WriteHTTP(w, cserrors.New(cserrors.CSValidationFailed, err.Error()), requestID(r))
+		httpx.WriteHTTP(w, cserrors.New(cserrors.CSValidationFailed, err.Error()), requestID(r))
 		return
 	}
 	r.Body = io.NopCloser(bytes.NewReader(body))
@@ -245,10 +246,10 @@ func (s *server) runInvocation(w http.ResponseWriter, r *http.Request, principal
 	}
 	if result.Result == nil {
 		if result.Error != nil {
-			cserrors.WriteHTTP(w, cserrors.New(failureCode(result), result.Error.Message), requestID(r))
+			httpx.WriteHTTP(w, cserrors.New(failureCode(result), result.Error.Message), requestID(r))
 			return
 		}
-		cserrors.WriteHTTP(w, cserrors.New(cserrors.CSRuntimeException, "missing function result"), requestID(r))
+		httpx.WriteHTTP(w, cserrors.New(cserrors.CSRuntimeException, "missing function result"), requestID(r))
 		return
 	}
 
@@ -272,10 +273,10 @@ func (s *server) readyz(w http.ResponseWriter, r *http.Request) {
 		err = s.broker.Ping(r.Context())
 	}
 	if err != nil {
-		cserrors.WriteHTTP(w, err, requestID(r))
+		httpx.WriteHTTP(w, err, requestID(r))
 		return
 	}
-	api.WriteJSON(w, http.StatusOK, map[string]any{"status": "ready"})
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"status": "ready"})
 }
 
 // writeInvokeError answers an invocation that did not run. A refusal for
@@ -285,7 +286,7 @@ func writeInvokeError(w http.ResponseWriter, err error, reqID string) {
 	if errors.As(err, &csErr) && (csErr.Code == cserrors.CSConcurrencyLimit || csErr.Code == cserrors.CSTenantInflightLim) {
 		w.Header().Set("Retry-After", "1")
 	}
-	cserrors.WriteHTTP(w, err, reqID)
+	httpx.WriteHTTP(w, err, reqID)
 }
 
 func requestID(r *http.Request) string {

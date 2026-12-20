@@ -1,12 +1,8 @@
 package errors
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
-	"net/http"
-	"strings"
 )
 
 type Code string
@@ -174,94 +170,4 @@ func WithRequestID(err error, requestID string) error {
 		return &clone
 	}
 	return err
-}
-
-func StatusCode(code Code) int {
-	switch code {
-	case CSBundleTooLarge, CSBodyTooLarge, CSResultTooLarge, CSLogLimitExceeded:
-		return http.StatusRequestEntityTooLarge // 413
-	case CSRateLimited, CSTenantInflightLim, CSConcurrencyLimit:
-		return http.StatusTooManyRequests // 429
-	case CSIdempotencyConflict, CSCodeQNotConnected:
-		return http.StatusConflict // 409
-	case CSActivationTTLExpired:
-		return http.StatusGone // 410
-	case CSCodeQTimeout:
-		return http.StatusGatewayTimeout
-	case CSRuntimeUnsupported:
-		return http.StatusBadRequest // 400
-	case CSRetryExhausted:
-		return http.StatusBadGateway // 502
-	case CSImportNotFound:
-		return http.StatusUnprocessableEntity // 422
-	case CSWorkflowNonDeterministic:
-		return http.StatusUnprocessableEntity // 422
-	case CSSecretNotFound:
-		return http.StatusNotFound // 404
-	case CSEgressDenied:
-		return http.StatusForbidden // 403
-	case CSSignatureMissing, CSSignatureInvalid:
-		return http.StatusBadRequest // 400
-	case CSSignatureKeyNotFound, CSNotFound:
-		return http.StatusNotFound // 404
-	case CSInternal:
-		return http.StatusInternalServerError // 500
-	}
-	switch {
-	case strings.HasPrefix(string(code), "CS_AUTHN_"):
-		return http.StatusUnauthorized
-	case strings.HasPrefix(string(code), "CS_AUTHZ_"):
-		return http.StatusForbidden
-	case strings.HasPrefix(string(code), "CS_VALIDATION_"):
-		return http.StatusBadRequest
-	case strings.HasSuffix(string(code), "_UNAVAILABLE"):
-		return http.StatusServiceUnavailable
-	default:
-		return http.StatusInternalServerError
-	}
-}
-
-type HTTPErrorEnvelope struct {
-	Error struct {
-		Code      Code   `json:"code"`
-		Message   string `json:"message"`
-		RequestID string `json:"request_id,omitempty"`
-	} `json:"error"`
-}
-
-// internalMessage is all a client learns of a failure of the server.
-const internalMessage = "the server failed to handle the request"
-
-// Encode returns the HTTP status and the error envelope that answer err. A
-// *CSError anywhere in err's chain gives the code and the message. Any other
-// error is a failure of the server: it is answered 500 CS_INTERNAL with a
-// generic message. The text of a failure of the server, which may name hosts,
-// files or queries, is never sent: it goes to the log, under the request ID.
-// The request ID that err carries wins over requestID. Encode does not change
-// err, which may be shared.
-func Encode(err error, requestID string) (int, []byte) {
-	env := HTTPErrorEnvelope{}
-	env.Error.Code, env.Error.Message, env.Error.RequestID = CSInternal, internalMessage, requestID
-	var csErr *CSError
-	if errors.As(err, &csErr) {
-		env.Error.Code, env.Error.Message = csErr.Code, csErr.Message
-		if csErr.RequestID != "" {
-			env.Error.RequestID = csErr.RequestID
-		}
-	}
-	if env.Error.Code == CSInternal {
-		slog.Error("a request failed in the server", "request_id", env.Error.RequestID, "error", err)
-	}
-	b, marshalErr := json.Marshal(env)
-	if marshalErr != nil {
-		return http.StatusInternalServerError, []byte(`{"error":{"code":"CS_INTERNAL","message":"failed to encode the error"}}`)
-	}
-	return StatusCode(env.Error.Code), b
-}
-
-func WriteHTTP(w http.ResponseWriter, err error, requestID string) {
-	status, body := Encode(err, requestID)
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_, _ = w.Write(body)
 }

@@ -19,6 +19,7 @@ import (
 	"github.com/osvaldoandrade/sous/internal/bundle"
 	"github.com/osvaldoandrade/sous/internal/config"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
+	"github.com/osvaldoandrade/sous/internal/httpx"
 	"github.com/osvaldoandrade/sous/internal/invoke"
 	"github.com/osvaldoandrade/sous/internal/observability"
 	"github.com/osvaldoandrade/sous/internal/plugins/persistence"
@@ -73,7 +74,7 @@ func parseJSONBody(t *testing.T, raw []byte) map[string]any {
 
 func parseErrorCode(t *testing.T, raw []byte) cserrors.Code {
 	t.Helper()
-	var env cserrors.HTTPErrorEnvelope
+	var env httpx.ErrorEnvelope
 	if err := json.Unmarshal(raw, &env); err != nil {
 		t.Fatalf("invalid error json: %v body=%s", err, string(raw))
 	}
