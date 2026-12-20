@@ -101,7 +101,7 @@ func (b *hostBridge) fetch(ctx context.Context, req wasmHTTPRequest) (map[string
 	}
 	// The parent activation goes to the installation's gateway only, as
 	// from cs-js: see rt.FetchClient.
-	observability.InjectParentHeader(httpReq, ctx)
+	observability.InjectParentHeader(ctx, httpReq)
 	resp, err := rt.FetchClient(b.http, checkHost).Do(httpReq)
 	if err != nil {
 		return nil, false

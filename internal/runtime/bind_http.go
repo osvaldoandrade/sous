@@ -64,7 +64,7 @@ func (r *Runner) fetch(ctx context.Context, rt *goja.Runtime, caps domain.Manife
 	// only (cs_invoker_pool.parent_activation_hosts, stamped on ctx with the
 	// activation by the invoker), redirects included, and never to another
 	// host, whoever set it. See wiki/Operators-Observability.md.
-	observability.InjectParentHeader(req, ctx)
+	observability.InjectParentHeader(ctx, req)
 	resp, err := FetchClient(r.httpClient, checkHost).Do(req)
 	if err != nil {
 		return nil, err

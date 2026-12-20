@@ -39,7 +39,7 @@ func FetchClient(client *http.Client, checkHost func(hostname string) error) *ht
 		if err := checkRedirect(req, via); err != nil {
 			return err
 		}
-		observability.InjectParentHeader(req, req.Context())
+		observability.InjectParentHeader(req.Context(), req)
 		return nil
 	}
 	return c

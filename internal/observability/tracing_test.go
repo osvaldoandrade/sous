@@ -53,12 +53,12 @@ func TestInjectParentHeader(t *testing.T) {
 			if tc.preset != "" {
 				req.Header.Set(ParentActivationHeader, tc.preset)
 			}
-			InjectParentHeader(req, tc.ctx)
+			InjectParentHeader(tc.ctx, req)
 			if got := req.Header.Get(ParentActivationHeader); got != tc.want {
 				t.Fatalf("%s = %q, want %q", ParentActivationHeader, got, tc.want)
 			}
 		})
 	}
 	// A nil request is safe.
-	InjectParentHeader(nil, withParent)
+	InjectParentHeader(withParent, nil)
 }

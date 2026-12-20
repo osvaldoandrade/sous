@@ -190,10 +190,12 @@ func (m *Metrics) Middleware(service string) func(http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			started := time.Now()
 			recorder := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+			// The router fills in the route as it matches the request.
+			routing := chi.RouteContext(r.Context())
 			defer func() {
 				route := "unmatched"
-				if rc := chi.RouteContext(r.Context()); rc != nil && rc.RoutePattern() != "" {
-					route = rc.RoutePattern()
+				if routing != nil && routing.RoutePattern() != "" {
+					route = routing.RoutePattern()
 				}
 				m.apiRequests.WithLabelValues(service, route, r.Method, strconv.Itoa(recorder.status)).Inc()
 				m.apiDuration.WithLabelValues(service, route).Observe(float64(time.Since(started).Milliseconds()))

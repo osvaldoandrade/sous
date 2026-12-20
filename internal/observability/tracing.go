@@ -80,7 +80,7 @@ func parentHostAllowed(ctx context.Context, hostname string) bool {
 // activations of a tenant are not told to third parties. Call it after the
 // function's own headers are set, and again for every redirect. Safe to call
 // with a nil request or context.
-func InjectParentHeader(req *http.Request, ctx context.Context) {
+func InjectParentHeader(ctx context.Context, req *http.Request) {
 	if req == nil || req.URL == nil {
 		return
 	}
