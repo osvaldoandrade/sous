@@ -49,6 +49,10 @@ const retryAfter = "1"
 // settleTimeout bounds the write that stores an answer or lets a key go.
 const settleTimeout = 5 * time.Second
 
+// defaultHold is how long a request holds its key when Options.Hold is not
+// set.
+const defaultHold = time.Minute
+
 // keyPattern is the form of a key: 8 to 128 letters, digits, - and _.
 var keyPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{8,128}$`)
 
@@ -65,7 +69,8 @@ type Options struct {
 	Store idempotency.Store
 	// TTL is how long the answer of a request is kept.
 	TTL time.Duration
-	// Hold is how long a request may hold its key while it runs, at most.
+	// Hold is how long a request may hold its key while it runs, at most: a
+	// minute when nil.
 	Hold func(r *http.Request) time.Duration
 	// Scope names the caller and the resource of a request, such as its
 	// tenant and the subject of its token.
@@ -100,6 +105,9 @@ func KeyedID(ctx context.Context) string {
 func Middleware(opts Options) func(http.Handler) http.Handler {
 	if opts.MaxBodyBytes <= 0 {
 		opts.MaxBodyBytes = httpx.MaxJSONBytes
+	}
+	if opts.Hold == nil {
+		opts.Hold = func(*http.Request) time.Duration { return defaultHold }
 	}
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
