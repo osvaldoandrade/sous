@@ -8,10 +8,8 @@ import (
 // taskInfo is what the poller keeps of an activity it accepted, to answer
 // Cadence once the function has run.
 type taskInfo struct {
-	Tenant     string
-	Namespace  string
-	TaskToken  string
-	BindingKey string
+	// TaskToken is the token Cadence handed the activity with.
+	TaskToken string
 	// Semaphore is the binding's bound of activities in flight, of which
 	// the activity holds a slot until it is answered.
 	Semaphore chan struct{}

@@ -301,8 +301,8 @@ func TestCompleteActivitiesAndHeartbeats(t *testing.T) {
 		sem := make(chan struct{}, 2)
 		sem <- struct{}{}
 		sem <- struct{}{}
-		p.activities.add("act-success", taskInfo{Tenant: "t1", Namespace: "n1", TaskToken: "tok_success", Semaphore: sem})
-		p.activities.add("act-failed", taskInfo{Tenant: "t1", Namespace: "n1", TaskToken: "tok_failed", Semaphore: sem})
+		p.activities.add("act-success", taskInfo{TaskToken: "tok_success", Semaphore: sem})
+		p.activities.add("act-failed", taskInfo{TaskToken: "tok_failed", Semaphore: sem})
 
 		for _, res := range []domain.InvocationResult{
 			{ActivationID: "act-success", Status: "success", Result: &domain.FunctionResponse{StatusCode: 200, Body: "ok"}},

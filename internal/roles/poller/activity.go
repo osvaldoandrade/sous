@@ -45,10 +45,7 @@ func (p *poller) startActivity(ctx context.Context, binding domain.WorkerBinding
 	// invoker answers it from the activation's record once it finished.
 	activationID := activationIDOf(binding.Tenant, hashToken(task.TaskToken))
 	p.activities.add(activationID, taskInfo{
-		Tenant:      binding.Tenant,
-		Namespace:   binding.Namespace,
 		TaskToken:   task.TaskToken,
-		BindingKey:  bindingKey(binding),
 		Semaphore:   sem,
 		OutputCodec: binding.OutputCodec,
 	})
