@@ -110,6 +110,15 @@ func goldenCases(t *testing.T) []goldenCase {
 				Error: &domain.InvocationError{Type: "TypeError", Message: "boom", Stack: "at f"},
 			}),
 		},
+		{
+			name: "invoke-sync-timeout", method: http.MethodPost, path: goldenNS + "/functions/fn1:invoke", body: `{"ref":{"version":1}}`,
+			store: goldenInvokable(), invoker: goldenInvoker(domain.InvocationResult{
+				ActivationID: "act_slow", Status: domain.StatusTimeout, DurationMS: 2000,
+				Error: &domain.InvocationError{Type: "Timeout", Message: "runtime timeout"},
+			}),
+		},
+		{name: "delete-function", method: http.MethodDelete, path: goldenNS + "/functions/fn1", store: &testutil.FakePersistence{}},
+		{name: "no-route", method: http.MethodGet, path: "/v1/nowhere", store: &testutil.FakePersistence{}},
 		{name: "publish-nondeterministic", method: http.MethodPost, path: goldenNS + "/functions/wf/versions", body: `{"draft_id":"drf_1"}`, store: goldenWorkflowDraft(t)},
 		{name: "healthz", method: http.MethodGet, path: "/healthz", store: &testutil.FakePersistence{}},
 		{name: "readyz", method: http.MethodGet, path: "/readyz", store: &testutil.FakePersistence{}},

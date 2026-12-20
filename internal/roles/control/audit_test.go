@@ -175,7 +175,7 @@ func TestDeleteFunctionEmitsAudit(t *testing.T) {
 		"tenant": "t_del", "namespace": "ns1", "name": "fn1",
 	}, principalWith("t_del", "cs:function:delete"))
 	s.deleteFunction(w, req)
-	if w.Code != http.StatusOK {
+	if w.Code != http.StatusNoContent {
 		t.Fatalf("delete status=%d body=%s", w.Code, w.Body.String())
 	}
 	events := sink.snapshot()

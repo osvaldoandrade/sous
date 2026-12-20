@@ -161,7 +161,7 @@ func TestSchedulesLiveOnTheQueue(t *testing.T) {
 	}
 	a.queue.took()
 
-	if status, body := a.do(http.MethodDelete, "/nightly", nil); status != http.StatusOK {
+	if status, body := a.do(http.MethodDelete, "/nightly", nil); status != http.StatusNoContent {
 		t.Fatalf("delete: %d %s", status, body)
 	}
 	if _, still := a.queue.schedules[name]; still {
@@ -204,7 +204,7 @@ func TestDeletingDoesNotWaitForTheQueue(t *testing.T) {
 		t.Fatalf("create: %d %s", status, body)
 	}
 	a.queue.refuse = cserrors.New(cserrors.CSCodeQUnavailable, "codeQ is not ready")
-	if status, body := a.do(http.MethodDelete, "/nightly", nil); status != http.StatusOK {
+	if status, body := a.do(http.MethodDelete, "/nightly", nil); status != http.StatusNoContent {
 		t.Fatalf("delete with the queue down: %d %s", status, body)
 	}
 	if _, still := a.stored("nightly"); still {

@@ -243,7 +243,7 @@ func TestLifecycleCreateReadDelete(t *testing.T) {
 
 	// Delete removes the function; the next read is 404 CS_NOT_FOUND.
 	status, body = h.do(http.MethodDelete, h.fnPath("reconcile"), nil)
-	if status != http.StatusOK {
+	if status != http.StatusNoContent {
 		t.Fatalf("delete status=%d body=%s", status, string(body))
 	}
 	status, body = h.do(http.MethodGet, h.fnPath("reconcile"), nil)

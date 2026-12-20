@@ -42,6 +42,8 @@ func notAPI(status string) map[string]reflect.Type { return map[string]reflect.T
 
 // noBody is an answer without a body, such as 204.
 func noBody(status string) map[string]reflect.Type { return notAPI(status) }
+// noContent is the answer 204 of a delete, which has no body.
+func noContent() map[string]reflect.Type { return notAPI("204") }
 
 var (
 	// The errors of a route behind the token that reads or deletes a
@@ -75,7 +77,7 @@ var operations = map[string]operation{
 	"createFunction": {request: typeOf[api.CreateFunctionRequest](), answers: answer[api.Function]("200", "201"), errors: []int{400, 401, 403, 409, 413, 500, 503}},
 	"listFunctions":  {answers: answer[api.List[api.Function]]("200"), errors: writeErrors},
 	"getFunction":    {answers: answer[api.FunctionDetail]("200"), errors: lookupErrors},
-	"deleteFunction": {answers: answer[api.Status]("200"), errors: lookupErrors},
+	"deleteFunction": {answers: noContent(), errors: lookupErrors},
 	"uploadDraft":    {request: typeOf[api.UploadDraftRequest](), answers: answer[api.DraftUploaded]("200"), errors: []int{400, 401, 403, 404, 413, 500, 503}},
 	"publishVersion": {request: typeOf[api.PublishVersionRequest](), answers: answer[api.VersionPublished]("201"), errors: []int{400, 401, 403, 404, 409, 413, 422, 500, 503}},
 	"listVersions":   {answers: answer[api.List[api.Version]]("200"), errors: readErrors},
@@ -99,7 +101,7 @@ var operations = map[string]operation{
 	"createSchedule":      {request: typeOf[api.CreateScheduleRequest](), answers: answer[api.Schedule]("201"), errors: createErrors},
 	"listSchedules":       {answers: answer[api.List[api.Schedule]]("200"), errors: writeErrors},
 	"getSchedule":         {answers: answer[api.Schedule]("200"), errors: readErrors},
-	"deleteSchedule":      {answers: answer[api.Status]("200"), errors: readErrors},
+	"deleteSchedule":      {answers: noContent(), errors: readErrors},
 	"createWorkerBinding": {request: typeOf[api.CreateWorkerBindingRequest](), answers: answer[api.WorkerBinding]("201"), errors: createErrors},
 	"deleteWorkerBinding": {answers: answer[api.Status]("200"), errors: readErrors},
 	"createSubscription":  {request: typeOf[api.CreateSubscriptionRequest](), answers: answer[api.Subscription]("201"), errors: []int{400, 401, 403, 409, 413, 500, 503}},

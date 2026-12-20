@@ -522,15 +522,15 @@
           "Functions"
         ],
         "summary": "Delete a function",
-        "description": "Requires the action cs:function:delete. Stops the function on every path and frees its name: the function is marked deleted, so that nothing runs it; its schedules (with their rules on codeQ), its subscriptions and its activities in worker bindings are removed; then its aliases, versions, drafts and record. Version numbers are never reused: a function created again under the name goes on from the last number. A function that does not exist, or whose delete finished, is 404 CS_NOT_FOUND; deleting again finishes a delete that stopped midway.",
+        "description": "Requires the action cs:function:delete. Stops the function on every path and frees its name: the function is marked deleted, so that nothing runs it; its schedules (with their rules on codeQ), its subscriptions and its activities in worker bindings are removed; then its aliases, versions, drafts and record. Version numbers are never reused: a function created again under the name goes on from the last number. A function that does not exist, or whose delete finished, is 404 CS_NOT_FOUND; deleting again finishes a delete that stopped midway. The answer is 204 without a body.",
         "security": [
           {
             "bearerAuth": []
           }
         ],
         "responses": {
-          "200": {
-            "$ref": "#/components/responses/Deleted"
+          "204": {
+            "$ref": "#/components/responses/NoContent"
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -1792,15 +1792,15 @@
           "Schedules"
         ],
         "summary": "Delete a schedule",
-        "description": "Requires the action cs:schedule:delete. Removes the schedule and its rule on codeQ. A schedule that does not exist is 404 CS_NOT_FOUND.",
+        "description": "Requires the action cs:schedule:delete. Removes the schedule and its rule on codeQ, and answers 204 without a body. A schedule that does not exist is 404 CS_NOT_FOUND.",
         "security": [
           {
             "bearerAuth": []
           }
         ],
         "responses": {
-          "200": {
-            "$ref": "#/components/responses/Deleted"
+          "204": {
+            "$ref": "#/components/responses/NoContent"
           },
           "400": {
             "$ref": "#/components/responses/BadRequest"
@@ -3417,6 +3417,9 @@
             "schema": {}
           }
         }
+      },
+      "NoContent": {
+        "description": "The record is deleted. The answer has no body."
       },
       "Deleted": {
         "description": "The record is deleted.",

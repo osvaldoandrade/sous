@@ -344,7 +344,7 @@ func TestAScheduleTicksAcrossARestart(t *testing.T) {
 	for in.count(name) < slotsSoFar()-1 && time.Now().Before(settle) {
 		time.Sleep(500 * time.Millisecond)
 	}
-	in.api(http.StatusOK, http.MethodDelete, "/namespaces/default/schedules/"+name, nil, nil)
+	in.api(http.StatusNoContent, http.MethodDelete, "/namespaces/default/schedules/"+name, nil, nil)
 	slots := slotsSoFar()
 	time.Sleep(every + 2*time.Second)
 	// The slot at either end of the measurement may fall on either side of it.

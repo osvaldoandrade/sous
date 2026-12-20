@@ -59,7 +59,7 @@ func TestADeletedFunctionCanBeCreatedAgainFresh(t *testing.T) {
 	if v := a.publish("reborn", ""); v != 2 {
 		t.Fatalf("second version = %d", v)
 	}
-	a.want(http.StatusOK, http.MethodDelete, fnPath+"reborn", "")
+	a.want(http.StatusNoContent, http.MethodDelete, fnPath+"reborn", "")
 	a.want(http.StatusNotFound, http.MethodGet, fnPath+"reborn", "")
 
 	a.createFunction("reborn")
@@ -95,7 +95,7 @@ func TestDeletingAFunctionRemovesWhatTriggersIt(t *testing.T) {
 	a.want(http.StatusCreated, http.MethodPost, nsPath+"cadence/workers",
 		`{"name":"solo","domain":"d","tasklist":"tl2","worker_id":"w","activity_map":{"Charge":{"function":"billing"}}}`)
 
-	a.want(http.StatusOK, http.MethodDelete, fnPath+"billing", "")
+	a.want(http.StatusNoContent, http.MethodDelete, fnPath+"billing", "")
 
 	if _, err := a.store.GetSchedule(ctx, "t_abc123", "ns1", "nightly"); !errors.Is(err, persistence.ErrNotFound) {
 		t.Errorf("the schedule of the deleted function is still there: %v", err)
@@ -147,7 +147,7 @@ func TestDraftsAndPublishesNeedALiveFunction(t *testing.T) {
 	}
 
 	a.createFunction("gone")
-	a.want(http.StatusOK, http.MethodDelete, fnPath+"gone", "")
+	a.want(http.StatusNoContent, http.MethodDelete, fnPath+"gone", "")
 	a.want(http.StatusNotFound, http.MethodPut, fnPath+"gone/draft", string(files))
 }
 
@@ -161,7 +161,7 @@ func TestAnInterruptedDeleteIsFinishedByDeletingAgain(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.want(http.StatusConflict, http.MethodPost, nsPath+"functions", `{"name":"half"}`)
-	a.want(http.StatusOK, http.MethodDelete, fnPath+"half", "")
+	a.want(http.StatusNoContent, http.MethodDelete, fnPath+"half", "")
 	a.want(http.StatusNotFound, http.MethodDelete, fnPath+"half", "")
 	a.createFunction("half")
 	if aliases := a.want(http.StatusOK, http.MethodGet, fnPath+"half/aliases", "")["items"]; aliases != nil && len(aliases.([]any)) != 0 {

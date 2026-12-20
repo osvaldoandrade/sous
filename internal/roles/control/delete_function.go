@@ -4,14 +4,13 @@ import (
 	"context"
 	"net/http"
 
-	"github.com/osvaldoandrade/sous/api"
 	"github.com/osvaldoandrade/sous/internal/app/functions"
 	"github.com/osvaldoandrade/sous/internal/httpx"
 	cronpkg "github.com/osvaldoandrade/sous/internal/scheduler"
 )
 
-// deleteFunction stops a function everywhere and frees its name; see
-// functions.Service.Delete.
+// deleteFunction stops a function everywhere and frees its name (see
+// functions.Service.Delete), and answers 204 without a body.
 func (s *server) deleteFunction(w http.ResponseWriter, r *http.Request) {
 	principal, tenant, namespace, name, ok := s.authorize(w, r, "cs:function:delete")
 	if !ok {
@@ -24,7 +23,7 @@ func (s *server) deleteFunction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.auditAfterCommit(r, principal, "function.delete", functionURN(id), deleteDetail(removed))
-	httpx.WriteJSON(w, http.StatusOK, api.Status{Status: api.StatusDeleted})
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // deleteDetail is the audit detail of a delete: what it removed besides the

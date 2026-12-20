@@ -279,12 +279,8 @@ func TestFunctionLifecycleHandlers(t *testing.T) {
 		"tenant": "t_abc123", "namespace": "ns1", "name": "fn1",
 	}, principalWith("t_abc123", "cs:function:delete"))
 	s.deleteFunction(w, req)
-	if w.Code != http.StatusOK {
-		t.Fatalf("delete status=%d", w.Code)
-	}
-	delResp := parseJSONBody(t, w.Body.Bytes())
-	if delResp["status"] != "deleted" {
-		t.Fatalf("delete response=%+v", delResp)
+	if w.Code != http.StatusNoContent || w.Body.Len() != 0 {
+		t.Fatalf("delete status=%d body=%q, want 204 without a body", w.Code, w.Body)
 	}
 }
 
@@ -565,12 +561,8 @@ func TestScheduleAndWorkerBindingHandlers(t *testing.T) {
 		"tenant": "t_abc123", "namespace": "ns1", "name": "sch1",
 	}, principalWith("t_abc123", "cs:schedule:delete"))
 	s.deleteSchedule(w, req)
-	if w.Code != http.StatusOK {
-		t.Fatalf("deleteSchedule success status=%d", w.Code)
-	}
-	delSched := parseJSONBody(t, w.Body.Bytes())
-	if delSched["status"] != "deleted" {
-		t.Fatalf("deleteSchedule response mismatch: %+v", delSched)
+	if w.Code != http.StatusNoContent || w.Body.Len() != 0 {
+		t.Fatalf("deleteSchedule success status=%d body=%q, want 204 without a body", w.Code, w.Body)
 	}
 
 	// createWorkerBinding applies defaults

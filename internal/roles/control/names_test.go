@@ -62,6 +62,10 @@ var namedResources = []struct {
 
 const nsPath = "/v1/tenants/t_abc123/namespaces/ns1/"
 
+// deletedStatus is the status a delete of each kind of namedResources
+// answers.
+var deletedStatus = map[string]int{"schedule": http.StatusNoContent, "worker binding": http.StatusOK, "subscription": http.StatusNoContent}
+
 // A name is one segment of the path that deletes the resource. One that is
 // not, or that the router would decode differently, makes a resource that
 // nothing can delete, so it is refused when the resource is created. The
@@ -100,12 +104,8 @@ func TestDeletingWhatDoesNotExistIsNotFound(t *testing.T) {
 			if rec := a.do(http.MethodPost, nsPath+res.collection, res.body("report_one")); rec.Code != http.StatusCreated {
 				t.Fatalf("creating the %s: %d %s", res.kind, rec.Code, rec.Body)
 			}
-			deleted := http.StatusOK
-			if res.collection == "subscriptions" {
-				deleted = http.StatusNoContent // the delete of a subscription answers no body
-			}
-			if rec := a.do(http.MethodDelete, path, ""); rec.Code != deleted {
-				t.Fatalf("deleting the %s: %d %s", res.kind, rec.Code, rec.Body)
+			if rec := a.do(http.MethodDelete, path, ""); rec.Code != deletedStatus[res.kind] {
+				t.Fatalf("deleting the %s: %d %s, want %d", res.kind, rec.Code, rec.Body, deletedStatus[res.kind])
 			}
 			if rec := a.do(http.MethodDelete, path, ""); rec.Code != http.StatusNotFound {
 				t.Fatalf("deleting the %s again: %d %s, want 404", res.kind, rec.Code, rec.Body)
@@ -141,7 +141,7 @@ func TestDeletingAScheduleStopsItsTicks(t *testing.T) {
 	if rec := a.do(http.MethodPost, nsPath+"schedules", namedResources[0].body("nightly")); rec.Code != http.StatusCreated {
 		t.Fatalf("create: %d %s", rec.Code, rec.Body)
 	}
-	if rec := a.do(http.MethodDelete, nsPath+"schedules/nightly", ""); rec.Code != http.StatusOK {
+	if rec := a.do(http.MethodDelete, nsPath+"schedules/nightly", ""); rec.Code != http.StatusNoContent {
 		t.Fatalf("delete: %d %s", rec.Code, rec.Body)
 	}
 	if _, err := a.store.GetSchedule(context.Background(), "t_abc123", "ns1", "nightly"); !errors.Is(err, persistence.ErrNotFound) {

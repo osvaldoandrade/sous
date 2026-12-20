@@ -35,7 +35,7 @@ func (s *server) deleteSchedule(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteHTTP(w, err, requestID(r))
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, api.Status{Status: api.StatusDeleted})
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // scheduleRequest is the request of the schedules use case for the body of
