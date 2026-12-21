@@ -2086,6 +2086,11 @@ conditional start:
   the key go, so that the request repeated with it runs again: an error says
   that nothing took effect, or that the request may be repeated.
 
+An `:invoke` with a key runs as the activation the key names, as at the
+gateway, so every attempt of one call is one activation: when the queue
+refused an async attempt, its retry queues the same activation again, and the
+invoker runs it once however many times it is delivered.
+
 The rotation of a signing key ignores the key: its answer holds the private
 key, which the control plane never stores. A key of the wrong form is
 `400 CS_VALIDATION_FAILED`. Requests without a key run as before.
