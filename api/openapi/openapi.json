@@ -1925,8 +1925,8 @@
         "tags": [
           "Cadence"
         ],
-        "summary": "Create or replace a Cadence worker binding",
-        "description": "Requires the action cs:cadence:worker:create. A binding with the same name is replaced. The binding keeps its kind (activity, the default, or workflow) and its codecs; a codec the poller does not have is 400 CS_VALIDATION_UNSUPPORTED_CODEC.",
+        "summary": "Create a Cadence worker binding",
+        "description": "Requires the action cs:cadence:worker:create. A name that is taken is 409 CS_ALREADY_EXISTS and changes nothing: PUT changes a binding. The binding keeps its kind (activity, the default, or workflow) and its codecs; a codec the poller does not have is 400 CS_VALIDATION_UNSUPPORTED_CODEC.",
         "security": [
           {
             "bearerAuth": []
@@ -2136,6 +2136,9 @@
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
           "500": {
             "$ref": "#/components/responses/InternalError"
           },
@@ -2157,8 +2160,8 @@
           }
         ],
         "responses": {
-          "200": {
-            "$ref": "#/components/responses/Deleted"
+          "204": {
+            "$ref": "#/components/responses/NoContent"
           },
           "400": {
             "$ref": "#/components/responses/BadRequest"

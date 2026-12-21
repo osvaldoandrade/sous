@@ -1220,8 +1220,9 @@ names the codecs of activity payloads. See
 POST /v1/tenants/{tenant}/namespaces/{namespace}/cadence/workers
 ```
 
-Required action: `cs:cadence:worker:create`. A binding with the same name is
-replaced.
+Required action: `cs:cadence:worker:create`. A name that is taken returns
+`409 CS_ALREADY_EXISTS` and changes nothing; `PUT` (1.10.4) changes a
+binding.
 
 Request body (`CreateWorkerBindingRequest`):
 
@@ -1317,13 +1318,8 @@ DELETE /v1/tenants/{tenant}/namespaces/{namespace}/cadence/workers/{name}
 
 Required action: `cs:cadence:worker:delete`.
 
-Response `200`:
-
-```json
-{ "status": "deleted" }
-```
-
-A binding that does not exist returns `404 CS_NOT_FOUND`.
+Response `204`, without a body. A binding that does not exist returns
+`404 CS_NOT_FOUND`.
 
 ### 1.11 codeQ subscription bindings
 

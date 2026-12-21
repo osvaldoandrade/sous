@@ -600,12 +600,8 @@ func TestScheduleAndWorkerBindingHandlers(t *testing.T) {
 		"tenant": "t_abc123", "namespace": "ns1", "name": "worker1",
 	}, principalWith("t_abc123", "cs:cadence:worker:delete"))
 	s.deleteWorkerBinding(w, req)
-	if w.Code != http.StatusOK {
-		t.Fatalf("deleteWorkerBinding status=%d", w.Code)
-	}
-	delWB := parseJSONBody(t, w.Body.Bytes())
-	if delWB["status"] != "deleted" {
-		t.Fatalf("deleteWorkerBinding response mismatch: %+v", delWB)
+	if w.Code != http.StatusNoContent || w.Body.Len() != 0 {
+		t.Fatalf("deleteWorkerBinding status=%d body=%q, want 204 without a body", w.Code, w.Body)
 	}
 }
 

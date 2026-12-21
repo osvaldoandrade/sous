@@ -145,7 +145,9 @@ func TestTheWorkerBindingRoutes(t *testing.T) {
 		t.Fatal("the paused binding is still enabled")
 	}
 
-	api.want(http.StatusOK, http.MethodDelete, "/flows", "", nil)
+	api.want(http.StatusConflict, http.MethodPost, "", workflowBinding, nil)
+
+	api.want(http.StatusNoContent, http.MethodDelete, "/flows", "", nil)
 	for _, method := range []string{http.MethodGet, http.MethodDelete} {
 		api.want(http.StatusNotFound, method, "/flows", "", nil)
 	}

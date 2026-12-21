@@ -64,7 +64,7 @@ const nsPath = "/v1/tenants/t_abc123/namespaces/ns1/"
 
 // deletedStatus is the status a delete of each kind of namedResources
 // answers.
-var deletedStatus = map[string]int{"schedule": http.StatusNoContent, "worker binding": http.StatusOK, "subscription": http.StatusNoContent}
+var deletedStatus = map[string]int{"schedule": http.StatusNoContent, "worker binding": http.StatusNoContent, "subscription": http.StatusNoContent}
 
 // A name is one segment of the path that deletes the resource. One that is
 // not, or that the router would decode differently, makes a resource that

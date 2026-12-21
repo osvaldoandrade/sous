@@ -97,7 +97,7 @@ func (s *server) deleteWorkerBinding(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteHTTP(w, err, requestID(r))
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, api.Status{Status: api.StatusDeleted})
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // workerService is the use case of worker bindings, over the storage of the

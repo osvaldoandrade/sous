@@ -5,6 +5,7 @@ package cadence
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -53,9 +54,19 @@ func New(store Store, trail audit.Trail, opts Options) *Service {
 }
 
 // CreateWorker validates req and creates the worker binding in the
-// namespace, or replaces the one of the same name.
+// namespace. A name that is taken is domain.ErrExists (409
+// CS_ALREADY_EXISTS) and changes nothing: UpdateWorker changes a binding.
 func (s *Service) CreateWorker(ctx context.Context, tenant, namespace string, req WorkerRequest) (domain.WorkerBinding, error) {
 	req.Name = strings.TrimSpace(req.Name)
+	if err := validateWorker(req, s.opts.CodecKnown); err != nil {
+		return domain.WorkerBinding{}, err
+	}
+	switch _, err := s.store.GetWorkerBinding(ctx, tenant, namespace, req.Name); {
+	case err == nil:
+		return domain.WorkerBinding{}, domain.Exists(fmt.Sprintf("a worker binding named %q exists: change it with PUT", req.Name))
+	case !errors.Is(err, domain.ErrNotFound):
+		return domain.WorkerBinding{}, err
+	}
 	return s.put(ctx, tenant, namespace, req, "cadence.worker.create")
 }
 

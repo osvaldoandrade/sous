@@ -82,6 +82,7 @@ func TestCreateWorkerAppliesTheDefaults(t *testing.T) {
 		t.Fatalf("audited %+v", tr.changes)
 	}
 	set := payments
+	set.Name = "payments-set"
 	set.ActivityPollers, set.MaxInflightTasks = 3, 9
 	if rec, _ := svc.CreateWorker(t.Context(), "acme", "default", set); rec.Pollers.Activity != 3 || rec.Limits.MaxInflightTasks != 9 {
 		t.Fatalf("a binding that sets its pollers and limit = %+v", rec)
@@ -133,7 +134,7 @@ func TestCreateWorkerKeepsTheKindAndTheCodecs(t *testing.T) {
 	off := false
 	req := payments
 	req.Kind, req.InputCodec, req.OutputCodec, req.Enabled = "workflow", "msgpack", "raw", &off
-	if rec, err = svc.CreateWorker(t.Context(), "acme", "default", req); err != nil {
+	if rec, err = svc.UpdateWorker(t.Context(), "acme", "default", "payments", req); err != nil {
 		t.Fatal(err)
 	}
 	stored := st.bindings["payments"]
@@ -151,7 +152,7 @@ func TestCreateWorkerKeepsTheKindAndTheCodecs(t *testing.T) {
 	}
 	// The poller may have more codecs than the built-in ones.
 	known := New(st, nil, Options{CodecKnown: func(name string) bool { return name == "protobuf" || builtinCodec(name) }})
-	if _, err := known.CreateWorker(t.Context(), "acme", "default", req); err != nil {
+	if _, err := known.UpdateWorker(t.Context(), "acme", "default", "payments", req); err != nil {
 		t.Fatalf("a codec the poller has = %v", err)
 	}
 }
@@ -212,5 +213,25 @@ func TestUpdateWorker(t *testing.T) {
 	}
 	if last := tr.changes[len(tr.changes)-1]; last.Action != "cadence.worker.update" || last.Resource != "cadence://acme/default/payments" {
 		t.Fatalf("audited %+v", last)
+	}
+}
+
+// A binding is created once: a create under a taken name is 409
+// CS_ALREADY_EXISTS and changes nothing. Changing it is UpdateWorker's job.
+func TestCreateWorkerRefusesANameThatIsTaken(t *testing.T) {
+	st, tr := &store{bindings: map[string]domain.WorkerBinding{}}, &trail{}
+	svc := New(st, tr, Options{})
+	if _, err := svc.CreateWorker(t.Context(), "acme", "default", payments); err != nil {
+		t.Fatal(err)
+	}
+	other := payments
+	other.Tasklist = "elsewhere"
+	_, err := svc.CreateWorker(t.Context(), "acme", "default", other)
+	var csErr *cserrors.CSError
+	if !errors.Is(err, domain.ErrExists) || !errors.As(err, &csErr) || csErr.Code != cserrors.CSAlreadyExists {
+		t.Fatalf("a second create of the name: %v", err)
+	}
+	if rec := st.bindings["payments"]; rec.Tasklist != "activities" || len(tr.changes) != 1 {
+		t.Fatalf("the refused create changed %+v, audited %d", rec, len(tr.changes))
 	}
 }
