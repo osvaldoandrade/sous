@@ -26,14 +26,19 @@ func (p *poller) awaitResult(ctx context.Context, inv domain.InvocationRequest) 
 	}
 }
 
-// completeActivity reports a result to Cadence and forgets the activity. A
-// result of an activity the poller does not track is dropped.
+// completeActivity reports a result to Cadence and forgets the delivery of
+// the activity it ends, giving back its slot. A result of an activity the
+// poller does not track is dropped, and so is a second delivery's.
 func (p *poller) completeActivity(ctx context.Context, res domain.InvocationResult) error {
-	info, ok := p.activities.take(res.ActivationID)
+	info, answer, ok := p.activities.take(res.ActivationID)
 	if !ok {
 		return nil
 	}
 	defer releaseSlot(info.Semaphore)
+	if !answer {
+		// Another delivery of the same task answered it already.
+		return nil
+	}
 	switch {
 	case res.Status == "success":
 		return p.respondCompleted(ctx, info, res.Result)
