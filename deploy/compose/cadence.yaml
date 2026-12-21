@@ -9,7 +9,9 @@
 #   make test-cadence    run Sous against it, on the running stack
 #   make cadence-down    stop it and delete its database
 #
-# Without make: docker compose -f deploy/compose/cadence.yaml up --detach --wait
+# Without make: docker compose -f deploy/compose/cadence.yaml up --detach,
+# then the same with --wait cadence. Waiting for every service fails, since
+# cadence-domain exits once it registered the domain.
 #
 # It is apart from compose.yaml and from the process stack (`make stack-up`),
 # which run without Cadence, and uses none of their ports.

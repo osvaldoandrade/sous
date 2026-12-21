@@ -182,8 +182,12 @@ test-compose:
 CADENCE_COMPOSE := docker compose -f deploy/compose/cadence.yaml
 
 .PHONY: cadence-up cadence-down test-cadence
+# Waits for the server alone: cadence-domain exits once the domain is
+# registered, which up --wait takes for a failure, and the server is healthy
+# only when the domain is there.
 cadence-up:
-	$(CADENCE_COMPOSE) up --detach --wait
+	$(CADENCE_COMPOSE) up --detach
+	$(CADENCE_COMPOSE) up --detach --wait cadence
 
 # Stops Cadence and deletes its database.
 cadence-down:
