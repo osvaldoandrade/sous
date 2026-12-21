@@ -28,6 +28,15 @@ func (s *memStore) StartActivation(_ context.Context, rec domain.Activation, _ t
 	return true, nil
 }
 
+// GetActivation reads the record StartActivation wrote.
+func (s *memStore) GetActivation(_ context.Context, _, id string) (domain.Activation, error) {
+	rec, ok := s.activations[id]
+	if !ok {
+		return domain.Activation{}, domain.NotFound("activation")
+	}
+	return rec, nil
+}
+
 // queueOf is a queue that says what it holds when an invocation arrives.
 type queueOf struct {
 	store  *memStore
@@ -91,8 +100,16 @@ func TestEnqueueQueuesNothingWithoutANewRecord(t *testing.T) {
 	if err := calls.Enqueue(context.Background(), req); err != nil {
 		t.Fatal(err)
 	}
-	if err := calls.Enqueue(context.Background(), req); err != nil || len(queue.queued) != 1 {
-		t.Fatalf("the same activation again: %v, %d on the queue", err, len(queue.queued))
+	// The same activation again while it is still queued, as the retry of a
+	// call whose queue refused it, is queued again; the invoker runs it once.
+	if err := calls.Enqueue(context.Background(), req); err != nil || len(queue.queued) != 2 {
+		t.Fatalf("the same activation again while queued: %v, %d on the queue", err, len(queue.queued))
+	}
+	running := store.activations[req.ActivationID]
+	running.Status = "running"
+	store.activations[req.ActivationID] = running
+	if err := calls.Enqueue(context.Background(), req); err != nil || len(queue.queued) != 2 {
+		t.Fatalf("the same activation once it runs: %v, %d on the queue", err, len(queue.queued))
 	}
 }
 

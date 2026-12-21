@@ -1,7 +1,9 @@
 package control
 
 import (
+	"context"
 	"encoding/json"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -78,5 +80,44 @@ func TestARotationIsNotStoredForItsKey(t *testing.T) {
 	again := a.doKeyed("rotate-keyed-1", http.MethodPost, "/v1/tenants/t_abc123/signing-keys/rotate", "")
 	if first.Code != http.StatusOK || again.Code != http.StatusOK || again.Header().Get(idempotent.ReplayHeader) != "" || first.Body.String() == again.Body.String() {
 		t.Fatalf("rotate: %d, again %d %v", first.Code, again.Code, again.Header())
+	}
+}
+
+// An async :invoke with an Idempotency-Key runs as the activation its key
+// names, as at the gateway: when the first attempt fails to queue, its retry
+// queues the same activation, so the invoker runs it once whichever attempt
+// reaches it.
+func TestAKeyedInvocationRunsAsTheActivationOfItsKey(t *testing.T) {
+	a := newAdminRouter(t)
+	a.createFunction("keyedrun")
+	a.publish("keyedrun", "prod")
+	var queued []string
+	refuse := true
+	a.broker.PublishInvocationFn = func(_ context.Context, req domain.InvocationRequest) error {
+		queued = append(queued, req.ActivationID)
+		if refuse {
+			refuse = false
+			return cserrors.New(cserrors.CSCodeQUnavailable, "codeQ is down")
+		}
+		return nil
+	}
+	invoke := `{"mode":"async","ref":{"alias":"prod"},"event":{}}`
+	if rec := a.doKeyed("invoke-keyed-1", http.MethodPost, fnPath+"keyedrun:invoke", invoke); rec.Code < 500 {
+		t.Fatalf("the first attempt, with codeQ down: %d %s", rec.Code, rec.Body)
+	}
+	rec := a.doKeyed("invoke-keyed-1", http.MethodPost, fnPath+"keyedrun:invoke", invoke)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("the retry: %d %s", rec.Code, rec.Body)
+	}
+	var answer map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &answer)
+	if len(queued) != 2 || queued[0] != queued[1] || answer["activation_id"] != queued[1] {
+		t.Fatalf("the attempts queued %v and answered %v: one activation was wanted", queued, answer["activation_id"])
+	}
+	other := a.doKeyed("invoke-keyed-2", http.MethodPost, fnPath+"keyedrun:invoke", invoke)
+	var second map[string]any
+	_ = json.Unmarshal(other.Body.Bytes(), &second)
+	if other.Code != http.StatusAccepted || second["activation_id"] == answer["activation_id"] {
+		t.Fatalf("another key ran as the same activation: %d %v", other.Code, second)
 	}
 }

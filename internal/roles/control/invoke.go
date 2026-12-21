@@ -12,6 +12,7 @@ import (
 	"github.com/osvaldoandrade/sous/internal/authz"
 	"github.com/osvaldoandrade/sous/internal/domain"
 	"github.com/osvaldoandrade/sous/internal/httpx"
+	"github.com/osvaldoandrade/sous/internal/httpx/idempotent"
 	"github.com/osvaldoandrade/sous/internal/invoke"
 )
 
@@ -50,11 +51,14 @@ func (s *server) invokeAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req := calls.Request(invocation.Call{
-		Target:    target,
-		Principal: domain.Principal{Sub: principal.Sub, Roles: principal.Roles},
-		Trigger:   domain.Trigger{Type: "api", Source: map[string]any{"path": r.URL.Path, "mode": mode}},
-		Event:     body.Event,
-		Deadline:  target.Deadline(time.Now()),
+		// With an Idempotency-Key, the activation is the one the key names,
+		// so that a retry of an attempt that failed runs the same one.
+		ActivationID: idempotent.KeyedID(r.Context()),
+		Target:       target,
+		Principal:    domain.Principal{Sub: principal.Sub, Roles: principal.Roles},
+		Trigger:      domain.Trigger{Type: "api", Source: map[string]any{"path": r.URL.Path, "mode": mode}},
+		Event:        body.Event,
+		Deadline:     target.Deadline(time.Now()),
 	})
 	if mode == domain.InvokeModeAsync {
 		s.enqueueInvocation(w, r, calls, req)

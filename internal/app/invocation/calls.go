@@ -33,6 +33,7 @@ type ActivationStarter interface {
 type CallStore interface {
 	Store
 	ActivationStarter
+	ActivationReader
 }
 
 // Calls is how the callers of a function ask for an invocation: they resolve
@@ -41,6 +42,7 @@ type CallStore interface {
 type Calls struct {
 	resolver    *Resolver
 	activations ActivationStarter
+	records     ActivationReader
 	invoker     Invoker
 	queue       Queue
 	newID       func() string
@@ -61,7 +63,7 @@ func WithActivationTTL(ttl time.Duration) CallOption { return func(c *Calls) { c
 // NewCalls returns the calls over store, run by invoker or queued on queue.
 // newID returns a new unique identifier.
 func NewCalls(store CallStore, invoker Invoker, queue Queue, newID func() string, opts ...CallOption) *Calls {
-	c := &Calls{resolver: NewResolver(store, nil), activations: store, invoker: invoker, queue: queue, newID: newID, now: time.Now}
+	c := &Calls{resolver: NewResolver(store, nil), activations: store, records: store, invoker: invoker, queue: queue, newID: newID, now: time.Now}
 	for _, opt := range opts {
 		opt(c)
 	}
@@ -141,16 +143,28 @@ func (c *Calls) Run(ctx context.Context, target Target, req domain.InvocationReq
 // refusal of the invoker that takes it from the queue would reach nobody. The
 // activation is recorded as queued before the invocation is queued, so that
 // the caller can read it as soon as it is answered, and so that a record that
-// cannot be written leaves nothing on the queue. An activation that is
-// already recorded is not queued again. Should the queue refuse the
-// invocation, the queued record is left to expire: nobody was told its ID.
+// cannot be written leaves nothing on the queue. Should the queue refuse the
+// invocation, the queued record stays, and expires unless the call is made
+// again under the same activation, as a retry with its Idempotency-Key is: an
+// activation that is still queued is queued again, since the invoker runs an
+// activation once however many times it is delivered, while one that started
+// or finished is not.
 func (c *Calls) Enqueue(ctx context.Context, req domain.InvocationRequest) error {
 	if err := c.resolver.Live(ctx, req.Tenant, req.Namespace, req.Ref.Function); err != nil {
 		return err
 	}
 	queued, err := c.activations.StartActivation(ctx, Queued(req, c.now().UnixMilli()), c.ttl)
-	if err != nil || !queued {
+	if err != nil {
 		return err
+	}
+	if !queued {
+		recorded, err := c.records.GetActivation(ctx, req.Tenant, req.ActivationID)
+		if err != nil {
+			return err
+		}
+		if recorded.Status != domain.ActivationQueued {
+			return nil
+		}
 	}
 	return c.queue.PublishInvocation(ctx, req)
 }
