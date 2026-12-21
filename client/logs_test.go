@@ -1,0 +1,225 @@
+package client
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"reflect"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/osvaldoandrade/sous/api"
+)
+
+func TestParseLogStream(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		body    string
+		want    logPage
+		wantErr bool
+	}{
+		{
+			name: "entries and the trailer",
+			body: "{\"offset\":0,\"line\":\"[info] a\"}\n{\"offset\":1,\"line\":\"b\\nc\"}\n{\"eof\":true,\"next_cursor\":\"2\",\"truncated\":true}\n",
+			want: logPage{entries: []api.LogEntry{{Offset: 0, Line: "[info] a"}, {Offset: 1, Line: "b\nc"}}, trailer: api.LogTrailer{EOF: true, NextCursor: "2", Truncated: true}},
+		},
+		{
+			name: "an empty page",
+			body: "{\"eof\":false,\"next_cursor\":\"0\",\"truncated\":false}\n",
+			want: logPage{entries: []api.LogEntry{}, trailer: api.LogTrailer{NextCursor: "0"}},
+		},
+		{
+			name: "a line of a later kind, and no final line break",
+			body: "{\"offset\":0,\"line\":\"a\"}\n{\"kind\":\"later\"}\n\n{\"eof\":true,\"next_cursor\":\"1\",\"truncated\":false}",
+			want: logPage{entries: []api.LogEntry{{Offset: 0, Line: "a"}}, trailer: api.LogTrailer{EOF: true, NextCursor: "1"}},
+		},
+		{name: "no trailer", body: "{\"offset\":0,\"line\":\"a\"}\n", wantErr: true},
+		{name: "nothing", body: "", wantErr: true},
+		{name: "a line after the trailer", body: "{\"eof\":true,\"next_cursor\":\"0\"}\n{\"offset\":0,\"line\":\"a\"}\n", wantErr: true},
+		{name: "a line that is not JSON", body: "[info] a\n{\"eof\":true}\n", wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := parseLogStream([]byte(tc.body))
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("no error, %+v", got)
+				}
+				return
+			}
+			if err != nil || !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("%+v, %v, want %+v", got, err, tc.want)
+			}
+		})
+	}
+}
+
+// logServer serves the log of activation act-1 and its record. pages are the
+// answers of the reads of the log, the last one again after the others, and
+// statuses those of the reads of the activation.
+type logServer struct {
+	mu         sync.Mutex
+	pages      []string
+	statuses   []string
+	logReads   []string
+	waitsAsked []string
+}
+
+func entry(offset int, line string) string {
+	return fmt.Sprintf(`{"offset":%d,"line":%q}`, offset, line)
+}
+
+func trailer(eof bool, next int) string {
+	return fmt.Sprintf(`{"eof":%t,"next_cursor":"%d","truncated":false}`, eof, next)
+}
+
+func stream(lines ...string) string { return strings.Join(lines, "\n") + "\n" }
+
+func (s *logServer) answer(w http.ResponseWriter, r request) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch r.Path {
+	case "/v1/tenants/acme/activations/act-1/logs":
+		if r.Query.Get("format") != "ndjson" || r.Header.Get("Accept") != contentTypeNDJSON {
+			writeError(w, 400, "CS_VALIDATION_FAILED", "not ndjson")
+			return
+		}
+		page := s.pages[min(len(s.logReads), len(s.pages)-1)]
+		s.logReads = append(s.logReads, r.Query.Get("cursor"))
+		if page == "fail" {
+			writeError(w, 503, "CS_STORAGE_UNAVAILABLE", "down")
+			return
+		}
+		w.Header().Set("Content-Type", contentTypeNDJSON)
+		_, _ = w.Write([]byte(page))
+	case "/v1/tenants/acme/activations/act-1":
+		status := s.statuses[min(len(s.waitsAsked), len(s.statuses)-1)]
+		s.waitsAsked = append(s.waitsAsked, r.Query.Get("wait"))
+		writeJSON(w, http.StatusOK, api.Activation{ActivationID: "act-1", Status: status})
+	default:
+		writeError(w, 404, "CS_NOT_FOUND", r.Path)
+	}
+}
+
+func collect(t *testing.T, seq func(func(api.LogEntry, error) bool)) ([]string, error) {
+	t.Helper()
+	var lines []string
+	var last error
+	for e, err := range seq {
+		if err != nil {
+			last = err
+			continue
+		}
+		lines = append(lines, fmt.Sprintf("%d:%s", e.Offset, e.Line))
+	}
+	return lines, last
+}
+
+func TestFollowWaitsForTheActivationAndReadsItsLogToTheEnd(t *testing.T) {
+	s := &logServer{
+		pages: []string{
+			stream(trailer(false, 0)),
+			stream(trailer(false, 0)),
+			stream(entry(0, "[info] a"), entry(1, "[info] b"), trailer(false, 2)),
+			stream(entry(2, "[error] c\nd"), trailer(true, 3)),
+		},
+		statuses: []string{api.ActivationRunning, "error"},
+	}
+	h := newHarness(t, s.answer)
+	lines, err := collect(t, h.c.Logs.Follow(context.Background(), "act-1", ListOptions{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"0:[info] a", "1:[info] b", "2:[error] c\nd"}; !reflect.DeepEqual(lines, want) {
+		t.Errorf("lines %q, want %q", lines, want)
+	}
+	if want := []string{"", "0", "0", "2"}; !reflect.DeepEqual(s.logReads, want) {
+		t.Errorf("cursors %q, want %q", s.logReads, want)
+	}
+	if want := []string{"60s", "60s"}; !reflect.DeepEqual(s.waitsAsked, want) {
+		t.Errorf("waits %q, want %q", s.waitsAsked, want)
+	}
+}
+
+// The log of an ended activation is stored with its end or right after it.
+// One that is still not there after a few reads will not come.
+func TestFollowEndsAtAnEndedActivationWithoutALog(t *testing.T) {
+	s := &logServer{pages: []string{stream(trailer(false, 0))}, statuses: []string{"success"}}
+	h := newHarness(t, s.answer)
+	lines, err := collect(t, h.c.Logs.Follow(context.Background(), "act-1", ListOptions{}))
+	if err != nil || len(lines) != 0 {
+		t.Fatalf("lines %q, error %v", lines, err)
+	}
+	if len(s.logReads) != 2+followGraceReads || len(s.waitsAsked) != 1 {
+		t.Errorf("%d reads of the log, %d of the activation", len(s.logReads), len(s.waitsAsked))
+	}
+	if got := h.waits(); !equalDurations(got, []time.Duration{100 * time.Millisecond, 200 * time.Millisecond, 400 * time.Millisecond}) {
+		t.Errorf("pauses %v", got)
+	}
+}
+
+func TestFollowStartsAtItsCursorAndEndsAtEOF(t *testing.T) {
+	s := &logServer{pages: []string{stream(entry(5, "x"), trailer(true, 6))}, statuses: []string{"success"}}
+	h := newHarness(t, s.answer)
+	lines, err := collect(t, h.c.Logs.Follow(context.Background(), "act-1", ListOptions{Cursor: "5", Limit: 10}))
+	if err != nil || !reflect.DeepEqual(lines, []string{"5:x"}) {
+		t.Fatalf("lines %q, error %v", lines, err)
+	}
+	if len(s.logReads) != 1 || s.logReads[0] != "5" || len(s.waitsAsked) != 0 {
+		t.Errorf("log reads %q, activation reads %d", s.logReads, len(s.waitsAsked))
+	}
+}
+
+func TestFollowYieldsAnErrorLast(t *testing.T) {
+	s := &logServer{pages: []string{stream(entry(0, "a"), trailer(false, 1)), "fail"}, statuses: []string{"success"}}
+	h := newHarness(t, s.answer, func(o *Options) { o.Retry = RetryPolicy{MaxAttempts: 1} })
+	lines, err := collect(t, h.c.Logs.Follow(context.Background(), "act-1", ListOptions{}))
+	if !reflect.DeepEqual(lines, []string{"0:a"}) || ErrorCodeOf(err) != api.CodeStorageUnavailable {
+		t.Fatalf("lines %q, error %v", lines, err)
+	}
+}
+
+func TestFollowEndsWithItsContext(t *testing.T) {
+	s := &logServer{pages: []string{stream(trailer(false, 0))}, statuses: []string{"success"}}
+	h := newHarness(t, s.answer)
+	ctx, cancel := context.WithCancel(context.Background())
+	h.c.t.sleep = func(ctx context.Context, _ time.Duration) error {
+		cancel()
+		return ctx.Err()
+	}
+	_, err := collect(t, h.c.Logs.Follow(ctx, "act-1", ListOptions{}))
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("error %v", err)
+	}
+}
+
+func TestListReadsTheLogToItsEnd(t *testing.T) {
+	s := &logServer{pages: []string{
+		stream(entry(0, "a"), entry(1, "b"), trailer(false, 2)),
+		stream(entry(2, "c"), trailer(true, 3)),
+	}}
+	h := newHarness(t, s.answer)
+	lines, err := collect(t, h.c.Logs.List(context.Background(), "act-1", ListOptions{Limit: 2}))
+	if err != nil || !reflect.DeepEqual(lines, []string{"0:a", "1:b", "2:c"}) {
+		t.Fatalf("lines %q, error %v", lines, err)
+	}
+	if !reflect.DeepEqual(s.logReads, []string{"", "2"}) {
+		t.Errorf("cursors %q", s.logReads)
+	}
+}
+
+// The log of an activation that runs is empty: List does not wait for it.
+func TestListOfARunningActivationIsEmpty(t *testing.T) {
+	s := &logServer{pages: []string{stream(trailer(false, 0))}}
+	h := newHarness(t, s.answer)
+	lines, err := collect(t, h.c.Logs.List(context.Background(), "act-1", ListOptions{}))
+	if err != nil || len(lines) != 0 || len(s.logReads) != 1 {
+		t.Fatalf("lines %q, error %v, %d reads", lines, err, len(s.logReads))
+	}
+	page, err := h.c.Logs.ListPage(context.Background(), "act-1", ListOptions{})
+	if err != nil || page.NextCursor != "" || page.Items == nil {
+		t.Fatalf("page %+v, %v", page, err)
+	}
+}
