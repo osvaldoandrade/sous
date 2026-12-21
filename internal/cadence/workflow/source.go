@@ -2,60 +2,33 @@ package workflow
 
 import (
 	"encoding/json"
+	"regexp"
 	"strings"
 
 	"github.com/osvaldoandrade/sous/internal/cadence"
 )
 
-// wrapWorkflowSource adapts the publisher's ESM `export default`
-// module into a script the goja interpreter can parse, then lands the
-// default export on globalThis under a known name. The wrapper mirrors
-// runner.transformESModule but uses a workflow-scoped global to keep
-// the surfaces apart in mixed test rigs.
+// namedDefault matches the export of a named function declaration, whose
+// name the module may use before the declaration.
+var namedDefault = regexp.MustCompile(`export default(\s+async)?\s+function\s+([A-Za-z_$][\w$]*)\s*\(`)
+
+// wrapWorkflowSource adapts the publisher's ESM `export default` module into
+// a script the goja interpreter can parse, and lands the default export on
+// globalThis under a known name. A named function stays a declaration; any
+// other default export (an anonymous function, with or without a space
+// before its parameters, an arrow function) becomes the value of a const.
 func wrapWorkflowSource(src string) string {
-	switch {
-	case strings.Contains(src, "export default function "):
-		// `export default function name(...) { ... }` — rename then reassign.
-		out := strings.Replace(src, "export default function ", "function ", 1)
-		name := identAfter(out, "function ")
+	if m := namedDefault.FindStringSubmatchIndex(src); m != nil {
+		name := src[m[4]:m[5]]
+		out := src[:m[0]] + strings.TrimPrefix(src[m[0]:m[1]], "export default") + src[m[1]:]
 		return out + "\nglobalThis.__cs_workflow_default = " + name + ";\n"
-	case strings.Contains(src, "export default async function "):
-		out := strings.Replace(src, "export default async function ", "async function ", 1)
-		name := identAfter(out, "async function ")
-		return out + "\nglobalThis.__cs_workflow_default = " + name + ";\n"
-	case strings.Contains(src, "export default function("):
-		out := strings.Replace(src, "export default function(", "const __cs_workflow_default = function(", 1)
-		return out + "\nglobalThis.__cs_workflow_default = __cs_workflow_default;\n"
-	case strings.Contains(src, "export default async function("):
-		out := strings.Replace(src, "export default async function(", "const __cs_workflow_default = async function(", 1)
-		return out + "\nglobalThis.__cs_workflow_default = __cs_workflow_default;\n"
-	case strings.Contains(src, "export default "):
+	}
+	if strings.Contains(src, "export default ") {
 		out := strings.Replace(src, "export default ", "const __cs_workflow_default = ", 1)
 		return out + "\nglobalThis.__cs_workflow_default = __cs_workflow_default;\n"
-	default:
-		// CommonJS-style fallback: pick up module.exports.default.
-		return src + "\nif (typeof module !== 'undefined' && module.exports && module.exports.default) { globalThis.__cs_workflow_default = module.exports.default; }\n"
 	}
-}
-
-// identAfter returns the JS-identifier-like token immediately after
-// the first occurrence of marker. Used by wrapWorkflowSource to
-// recover the function name from a `function NAME(...)` shape.
-func identAfter(s, marker string) string {
-	idx := strings.Index(s, marker)
-	if idx < 0 {
-		return ""
-	}
-	start := idx + len(marker)
-	end := start
-	for end < len(s) && isIdentByte(s[end]) {
-		end++
-	}
-	return s[start:end]
-}
-
-func isIdentByte(b byte) bool {
-	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '$'
+	// CommonJS-style fallback: pick up module.exports.default.
+	return src + "\nif (typeof module !== 'undefined' && module.exports && module.exports.default) { globalThis.__cs_workflow_default = module.exports.default; }\n"
 }
 
 // workflowInput shapes the input payload passed to the workflow function:

@@ -331,3 +331,21 @@ func TestTheCadenceNameAndPlainFunctions(t *testing.T) {
 		t.Fatalf("completed with %v", got)
 	}
 }
+
+// Every way of writing the default export loads: named or anonymous, async
+// or not, with or without a space before the parameters, and arrows.
+func TestEveryFormOfTheDefaultExportLoads(t *testing.T) {
+	for _, src := range []string{
+		`export default function flow(input) { return input.n }`,
+		`export default async function flow (input) { return input.n }`,
+		`export default function(input) { return input.n }`,
+		`export default function (input) { return input.n }`,
+		`export default async function (input) { return input.n }`,
+		`export default async (input) => input.n`,
+		`export default (input) => input.n`,
+	} {
+		if got := completion(t, mustRun(t, src, started(`{"n":7}`), decisionStarted())); got != float64(7) {
+			t.Errorf("%s: completed with %v", src, got)
+		}
+	}
+}
