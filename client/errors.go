@@ -171,17 +171,19 @@ func decodeError(status int, header http.Header, body []byte, now time.Time) *AP
 	return e
 }
 
-// bodyStart is the start of a body, as text, for a message.
+// bodyStart is the start of a body, as valid UTF-8 of maxMessageBytes at most,
+// for a message.
 func bodyStart(body []byte) string {
-	if len(body) > maxMessageBytes {
+	s := strings.ToValidUTF8(string(body[:min(len(body), maxMessageBytes)]), string(utf8.RuneError))
+	if len(s) > maxMessageBytes {
 		// Cut at the start of a character, not inside one.
 		cut := maxMessageBytes
-		for cut > 0 && !utf8.RuneStart(body[cut]) {
+		for cut > 0 && !utf8.RuneStart(s[cut]) {
 			cut--
 		}
-		body = body[:cut]
+		s = s[:cut]
 	}
-	return strings.TrimSpace(strings.ToValidUTF8(string(body), "�"))
+	return strings.TrimSpace(s)
 }
 
 // retryAfter reads a Retry-After header: a number of seconds, or an HTTP
