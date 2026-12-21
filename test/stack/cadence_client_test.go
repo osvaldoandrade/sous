@@ -245,12 +245,6 @@ func scheduleActivity(id, activityType, tasklist string, input any, opts activit
 	return &apiv1.Decision{Attributes: &apiv1.Decision_ScheduleActivityTaskDecisionAttributes{ScheduleActivityTaskDecisionAttributes: attrs}}
 }
 
-func startTimer(id string, after time.Duration) *apiv1.Decision {
-	return &apiv1.Decision{Attributes: &apiv1.Decision_StartTimerDecisionAttributes{StartTimerDecisionAttributes: &apiv1.StartTimerDecisionAttributes{
-		TimerId: id, StartToFireTimeout: durationpb.New(after),
-	}}}
-}
-
 func cancelActivity(id string) *apiv1.Decision {
 	return &apiv1.Decision{Attributes: &apiv1.Decision_RequestCancelActivityTaskDecisionAttributes{
 		RequestCancelActivityTaskDecisionAttributes: &apiv1.RequestCancelActivityTaskDecisionAttributes{ActivityId: id},
@@ -311,11 +305,12 @@ func response(t *testing.T, ev *apiv1.HistoryEvent) (status int, body string) {
 	return r.StatusCode, r.Body
 }
 
-// publishCadence publishes a function that the poller may run (its
-// invoke_cadence_roles names role:cadence), as an activity or, with kind
-// "workflow", as a workflow.
+// publishCadence creates a function and publishes it as one that the poller
+// may run (its invoke_cadence_roles names role:cadence), as an activity or,
+// with kind "workflow", as a workflow.
 func (in *installation) publishCadence(name, source, kind string, timeoutMS int) {
 	in.t.Helper()
+	in.api(http.StatusCreated, http.MethodPost, "/namespaces/default/functions", map[string]any{"name": name}, nil)
 	cadence := ""
 	if kind != "" {
 		cadence = fmt.Sprintf(`,"cadence":{"kind":%q}`, kind)

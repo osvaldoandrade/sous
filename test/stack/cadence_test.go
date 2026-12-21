@@ -153,23 +153,34 @@ func TestCadenceCancelsAnActivity(t *testing.T) {
 
 	run := c.start("CancelFlow", decider, nil)
 	c.decide(decider, func([]*apiv1.HistoryEvent) []*apiv1.Decision {
-		return []*apiv1.Decision{
-			scheduleActivity("long", "Long", acts, nil, activityOptions{heartbeat: 5 * time.Second}),
-			startTimer("give-up", 3*time.Second),
-		}
+		return []*apiv1.Decision{scheduleActivity("long", "Long", acts, nil, activityOptions{heartbeat: 5 * time.Second})}
 	})
+	// Cadence cancels an activity no poller has started by itself, without
+	// Sous: the request waits until the function runs, and a signal gives
+	// the decider the decision task that sends it.
+	c.eventually("the activity started", 30*time.Second, func() error {
+		resp, err := call(10*time.Second, func(ctx context.Context) (*apiv1.DescribeWorkflowExecutionResponse, error) {
+			return c.workflow.DescribeWorkflowExecution(ctx, &apiv1.DescribeWorkflowExecutionRequest{Domain: testDomain, WorkflowExecution: run})
+		})
+		if err != nil {
+			return err
+		}
+		for _, pending := range resp.GetPendingActivities() {
+			if pending.GetActivityId() == "long" && pending.GetState() == apiv1.PendingActivityState_PENDING_ACTIVITY_STATE_STARTED {
+				return nil
+			}
+		}
+		return errNotYet
+	})
+	c.signal(run, "give-up", nil)
 	canceled := false
 	for !canceled {
 		c.decide(decider, func(events []*apiv1.HistoryEvent) []*apiv1.Decision {
-			ended, fired := outcomes(events), false
-			for _, ev := range events {
-				fired = fired || ev.GetTimerFiredEventAttributes() != nil
-			}
 			switch {
-			case ended["long"].name != "":
+			case outcomes(events)["long"].name != "":
 				canceled = true
 				return []*apiv1.Decision{completeWorkflow()}
-			case fired && !hasCancelRequest(events):
+			case !hasCancelRequest(events):
 				return []*apiv1.Decision{cancelActivity("long")}
 			}
 			return nil
