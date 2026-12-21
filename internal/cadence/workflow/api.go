@@ -2,88 +2,59 @@ package workflow
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
+	"math"
+	"time"
 
 	"github.com/dop251/goja"
 
 	"github.com/osvaldoandrade/sous/internal/cadence"
 )
 
-// pendingMarker is the string we throw inside JS when an unresolved
-// schedule is requested. The executor recognises it as "the workflow
-// suspended on a pending activity" and uses it to differentiate the
-// suspension flow from a real error. The marker is intentionally
-// opaque to user code: workflow authors should not catch it.
-const pendingMarker = "__cs_workflow_pending__"
+// failMarker is the property of the Error that cs.workflow.fail throws: the
+// workflow ends as failed instead of failing its decision task.
+const failMarker = "__csWorkflowFail"
 
-// activation is the per-execution state the workflow API binding
-// reads and writes. The Executor builds one per Execute call.
-type activation struct {
-	// outcomes is the slot table derived from history, in the order
-	// the activities were originally scheduled. scheduleActivity
-	// pops from the head of this table on each call.
-	outcomes []ActivityOutcome
-	// outcomeIdx is the index of the next outcome the workflow will
-	// consume. Once it exceeds len(outcomes) the workflow is past
-	// the "replay tail" and any new scheduleActivity call emits a
-	// fresh ScheduleActivityTask decision.
-	outcomeIdx int
-	// scheduleSeq is the activity_id counter the workflow uses for
-	// freshly-scheduled activities. It starts at len(outcomes) so
-	// each replay assigns identical IDs across re-runs of the same
-	// history; "act-0", "act-1", ... is the canonical sequence.
-	scheduleSeq int64
-	// decisions is the ordered list of decisions emitted during
-	// this activation. The poller ships these back to Cadence.
-	decisions []cadence.Decision
-	// logs holds console.log output for the test harness.
-	logs []string
-	// maxSteps is the runaway-loop cap from Executor.MaxRunSteps.
-	maxSteps int
-	// stepsConsumed counts scheduleActivity calls in this activation.
-	stepsConsumed int
-}
-
-// result is the Result of an activation that made its decisions.
-func (a *activation) result() Result {
-	return Result{Decisions: a.decisions, Logs: a.logs}
-}
-
-// logsOnly is the Result of an activation that failed: no decisions.
-func (a *activation) logsOnly() Result {
-	return Result{Logs: a.logs}
-}
-
-// bindWorkflowAPI installs the cs.cadence.scheduleActivity host call
-// into the goja runtime. The shape mirrors the activity-side
-// cs.cadence binding so user code can pivot from activity to workflow
-// without rewriting capability access patterns.
-func bindWorkflowAPI(rt *goja.Runtime, state *activation) error {
-	csObj := rt.NewObject()
+// bindWorkflowAPI installs cs.workflow, the workflow API, and cs.cadence,
+// which keeps scheduleActivity under the name activities see.
+func bindWorkflowAPI(rt *goja.Runtime, a *activation) error {
+	wf := rt.NewObject()
+	for name, fn := range map[string]func(goja.FunctionCall) goja.Value{
+		"scheduleActivity": a.scheduleActivity,
+		"sleep":            a.sleep,
+		"now":              a.now,
+		"random":           a.randomNumber,
+		"sideEffect":       a.sideEffect,
+		"waitForSignal":    a.waitForSignal,
+		"fail":             a.failWorkflow,
+	} {
+		if err := wf.Set(name, fn); err != nil {
+			return err
+		}
+	}
 	cad := rt.NewObject()
-	if err := cad.Set("scheduleActivity", func(call goja.FunctionCall) goja.Value {
-		return state.scheduleActivity(rt, call)
-	}); err != nil {
+	if err := cad.Set("scheduleActivity", a.scheduleActivity); err != nil {
 		return err
 	}
-	if err := csObj.Set("cadence", cad); err != nil {
+	cs := rt.NewObject()
+	if err := cs.Set("workflow", wf); err != nil {
 		return err
 	}
-	return rt.Set("cs", csObj)
+	if err := cs.Set("cadence", cad); err != nil {
+		return err
+	}
+	return rt.Set("cs", cs)
 }
 
-// bindConsole drops a console object into the runtime so workflow code can
-// log without crashing. The lines are held on the activation for the test
-// harness and a future log-shipping hook.
-func bindConsole(rt *goja.Runtime, state *activation) {
+// bindConsole lets workflow code log: the lines stay with the activation.
+func bindConsole(rt *goja.Runtime, a *activation) {
 	console := rt.NewObject()
 	logFn := func(call goja.FunctionCall) goja.Value {
 		args := make([]any, 0, len(call.Arguments))
-		for _, a := range call.Arguments {
-			args = append(args, a.Export())
+		for _, arg := range call.Arguments {
+			args = append(args, arg.Export())
 		}
-		state.logs = append(state.logs, fmt.Sprint(args...))
+		a.logs = append(a.logs, fmt.Sprint(args...))
 		return goja.Undefined()
 	}
 	_ = console.Set("log", logFn)
@@ -91,95 +62,131 @@ func bindConsole(rt *goja.Runtime, state *activation) {
 	_ = rt.Set("console", console)
 }
 
-// scheduleActivity is cs.cadence.scheduleActivity(activityType, input). On
-// replay it returns the result history recorded for the activity, or throws
-// its failure; past the end of history it schedules the activity and
-// suspends the workflow.
-func (a *activation) scheduleActivity(rt *goja.Runtime, call goja.FunctionCall) goja.Value {
-	a.stepsConsumed++
-	if a.stepsConsumed > a.maxSteps {
-		panic(rt.NewGoError(fmt.Errorf("workflow: exceeded max run steps (%d)", a.maxSteps)))
-	}
+// scheduleActivity is cs.workflow.scheduleActivity(activityType, input,
+// options): a promise of the activity's result, which rejects with an Error
+// when the activity fails, times out or is canceled. The activity is
+// scheduled unless the history has it already; the activities of a run are
+// named act-0, act-1, ... in the order the workflow schedules them.
+func (a *activation) scheduleActivity(call goja.FunctionCall) goja.Value {
+	a.step()
 	activityType := call.Argument(0).String()
-	if activityType == "" {
-		panic(rt.NewGoError(errors.New("scheduleActivity: activity_type is required")))
+	if goja.IsUndefined(call.Argument(0)) || activityType == "" {
+		panic(a.rt.NewTypeError("scheduleActivity: the activity type is required"))
 	}
-	input, err := encodeActivityInput(call.Argument(1))
+	input, err := encodeJSON(call.Argument(1))
 	if err != nil {
-		panic(rt.NewGoError(err))
+		panic(a.rt.NewTypeError("scheduleActivity: the input is not JSON: " + err.Error()))
 	}
-	if a.outcomeIdx < len(a.outcomes) {
-		return a.replay(rt, activityType)
+	opts, err := activityOptionsOf(call.Argument(2).Export())
+	if err != nil {
+		panic(a.rt.NewTypeError("scheduleActivity: " + err.Error()))
 	}
-	// No history slot left: this is a fresh schedule. The workflow
-	// function suspends right after it (a "single-await" workflow does
-	// that naturally), so the pending marker short-circuits its body.
-	a.schedule(activityType, input)
-	panic(rt.NewGoError(errors.New(pendingMarker)))
+	id := fmt.Sprintf("act-%d", a.activities)
+	a.activities++
+	if scheduled, ok := a.log.scheduled[id]; ok {
+		if scheduled.ActivityType != activityType {
+			a.fail(fmt.Errorf("workflow: nondeterministic activity at %s: history had %q, code requested %q", id, scheduled.ActivityType, activityType))
+		}
+		return a.await(id)
+	}
+	decision := opts.decision(id, activityType, input)
+	a.decisions = append(a.decisions, cadence.Decision{Type: cadence.DecisionScheduleActivityTask, ScheduleActivityTask: &decision})
+	return a.await(id)
 }
 
-// encodeActivityInput is the JSON of the input a workflow passed to
-// scheduleActivity, or nothing when it passed none.
-func encodeActivityInput(v goja.Value) ([]byte, error) {
-	if goja.IsUndefined(v) || goja.IsNull(v) {
+// sleep is cs.workflow.sleep(ms): a promise that resolves once a Cadence
+// timer of ms milliseconds, rounded up to whole seconds, fired.
+func (a *activation) sleep(call goja.FunctionCall) goja.Value {
+	a.step()
+	ms := call.Argument(0).ToFloat()
+	if math.IsNaN(ms) || ms < 0 {
+		panic(a.rt.NewTypeError("sleep: the duration must be a number of milliseconds"))
+	}
+	id := fmt.Sprintf("timer-%d", a.timers)
+	a.timers++
+	if !a.log.timers[id] {
+		seconds := max(1, int64(math.Ceil(ms/1000)))
+		a.decisions = append(a.decisions, cadence.Decision{Type: cadence.DecisionStartTimer, StartTimer: &cadence.StartTimerDecision{
+			TimerID: id, StartToFire: time.Duration(seconds) * time.Second,
+		}})
+	}
+	return a.await(id)
+}
+
+// now is cs.workflow.now(): the workflow's time, in milliseconds since the
+// epoch, the same in every replay: the time of the decision task in which
+// the workflow first reached this point.
+func (a *activation) now(goja.FunctionCall) goja.Value {
+	return a.rt.ToValue(a.clock.UnixMilli())
+}
+
+// randomNumber is cs.workflow.random(): a number in [0, 1), drawn from a
+// generator seeded by the run, so that a replay draws the same.
+func (a *activation) randomNumber(goja.FunctionCall) goja.Value {
+	return a.rt.ToValue(a.random.Float64())
+}
+
+// sideEffect is cs.workflow.sideEffect(fn): the value fn returns, computed
+// once and recorded in the history; a replay reads the recorded value and
+// does not call fn.
+func (a *activation) sideEffect(call goja.FunctionCall) goja.Value {
+	a.step()
+	fn, ok := goja.AssertFunction(call.Argument(0))
+	if !ok {
+		panic(a.rt.NewTypeError("sideEffect: the argument must be a function"))
+	}
+	id := a.sideEffects
+	a.sideEffects++
+	if recorded, ok := a.log.markers[id]; ok {
+		return a.decode(recorded)
+	}
+	value, err := fn(goja.Undefined())
+	if err != nil {
+		panic(err)
+	}
+	encoded, err := encodeJSON(value)
+	if err != nil || encoded == nil {
+		encoded = []byte("null")
+	}
+	details, _ := json.Marshal(sideEffect{ID: id, Value: encoded})
+	a.decisions = append(a.decisions, cadence.Decision{Type: cadence.DecisionRecordMarker, RecordMarker: &cadence.RecordMarkerDecision{
+		MarkerName: sideEffectMarker, Details: details,
+	}})
+	return a.decode(encoded)
+}
+
+// waitForSignal is cs.workflow.waitForSignal(name): a promise of the input of
+// the next signal of that name the run receives.
+func (a *activation) waitForSignal(call goja.FunctionCall) goja.Value {
+	a.step()
+	name := call.Argument(0).String()
+	p, s := a.promise()
+	if queued := a.signals[name]; len(queued) > 0 {
+		a.signals[name] = queued[1:]
+		if err := s.resolve(a.decode(queued[0])); err != nil {
+			a.fail(err)
+		}
+		return a.rt.ToValue(p)
+	}
+	a.signalWaiters[name] = append(a.signalWaiters[name], s)
+	return a.rt.ToValue(p)
+}
+
+// failWorkflow is cs.workflow.fail(reason, details): it throws an Error that,
+// when the workflow function ends with it, closes the run as failed.
+func (a *activation) failWorkflow(call goja.FunctionCall) goja.Value {
+	reason := call.Argument(0).String()
+	if goja.IsUndefined(call.Argument(0)) || reason == "" {
+		reason = "workflow failed"
+	}
+	panic(a.jsError(reason, map[string]any{failMarker: true, "details": call.Argument(1)}))
+}
+
+// encodeJSON is the JSON of a value the workflow passes, or nothing for
+// undefined and null.
+func encodeJSON(v goja.Value) ([]byte, error) {
+	if v == nil || goja.IsUndefined(v) || goja.IsNull(v) {
 		return nil, nil
 	}
-	b, err := json.Marshal(v.Export())
-	if err != nil {
-		return nil, fmt.Errorf("scheduleActivity: input encode failed: %w", err)
-	}
-	return b, nil
-}
-
-// replay consumes the next history outcome: the result of the activity, its
-// failure thrown, or a suspension when it has not finished.
-func (a *activation) replay(rt *goja.Runtime, activityType string) goja.Value {
-	slot := a.outcomes[a.outcomeIdx]
-	a.outcomeIdx++
-	// A mismatched activity_type between history and current code is a
-	// nondeterminism bug. Throw with a clear message so the determinism
-	// story at publish time has a runtime backstop.
-	if slot.ActivityType != "" && slot.ActivityType != activityType {
-		panic(rt.NewGoError(fmt.Errorf(
-			"workflow: nondeterministic activity at %s: history had %q, code requested %q",
-			slot.ActivityID, slot.ActivityType, activityType,
-		)))
-	}
-	if !slot.Resolved {
-		// Scheduled but not completed: suspend until the next decision
-		// task delivers the resolution.
-		panic(rt.NewGoError(errors.New(pendingMarker)))
-	}
-	if slot.Failed {
-		msg := slot.FailureReason
-		if msg == "" {
-			msg = "activity failed"
-		}
-		panic(rt.NewGoError(fmt.Errorf("activity %s failed: %s", slot.ActivityID, msg)))
-	}
-	if len(slot.ResultBytes) == 0 {
-		return goja.Undefined()
-	}
-	var v any
-	if err := json.Unmarshal(slot.ResultBytes, &v); err != nil {
-		// Activity payloads that aren't JSON come through as a raw
-		// string so the workflow at least has something to inspect.
-		return rt.ToValue(string(slot.ResultBytes))
-	}
-	return rt.ToValue(v)
-}
-
-// schedule assigns the next activity ID and records the decision that
-// schedules the activity.
-func (a *activation) schedule(activityType string, input []byte) {
-	actID := fmt.Sprintf("act-%d", a.scheduleSeq)
-	a.scheduleSeq++
-	a.decisions = append(a.decisions, cadence.Decision{
-		Type: cadence.DecisionScheduleActivityTask,
-		ScheduleActivityTask: &cadence.ScheduleActivityTaskDecision{
-			ActivityID:   actID,
-			ActivityType: activityType,
-			Input:        input,
-		},
-	})
+	return json.Marshal(v.Export())
 }

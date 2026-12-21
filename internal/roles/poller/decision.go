@@ -2,6 +2,7 @@ package poller
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -14,17 +15,11 @@ import (
 )
 
 // pollDecisionLoop is the workflow-side counterpart to pollLoop. It
-// long-polls Cadence for DecisionTasks on a workflow-kind binding,
-// resolves the workflow function from binding.ActivityMap (keyed by
-// WorkflowType for symmetry with the activity surface), runs the
-// workflow executor inline against the delivered history, and ships
-// the resulting decisions back via RespondDecisionTaskCompleted.
-//
-// E8.01 MVP scope: one decision at a time, no pagination of the
-// embedded history, no parent-workflow/signal routing. The executor
-// itself (internal/cadence/workflow) is the seam where deferred
-// features (Timer, Signal, ContinueAsNew, ...) plug in later. See
-// wiki/Event-Sources-Cadence-Workflows.md.
+// long-polls a workflow-kind binding's task list for decision tasks, resolves
+// the workflow function the binding maps the workflow type to (in its
+// ActivityMap), replays it against the history of the run in process
+// (internal/cadence/workflow) and answers Cadence with its decisions, or with
+// RespondDecisionTaskFailed when it could not decide.
 func (p *poller) pollDecisionLoop(ctx context.Context, binding domain.WorkerBinding, sem chan struct{}) {
 	exec := &workflow.Executor{}
 	for takeSlot(ctx, sem) {
@@ -39,57 +34,76 @@ func (p *poller) pollDecisionLoop(ctx context.Context, binding domain.WorkerBind
 			releaseSlot(sem)
 			continue
 		}
-		decisions := p.runWorkflowDecision(ctx, binding, exec, task)
-		if respErr := p.client.RespondDecisionTaskCompleted(ctx, task.TaskToken, decisions); respErr != nil {
-			p.logger.Warn(ctx, "respond decision completed failed: "+respErr.Error())
-		}
+		p.answerDecision(ctx, binding, exec, task)
 		releaseSlot(sem)
 	}
 }
 
-// runWorkflowDecision resolves the workflow function, executes it
-// against the task's history, and returns the decisions to ship back
-// to Cadence. Any precondition failure (missing mapping, deleted
-// function, missing version, role mismatch, malformed bundle) is logged
-// and returns nil decisions — the caller still acks the task so Cadence
-// stops re-delivering it. A future revision will distinguish "ack with
-// fail" vs "ack with complete" via RespondDecisionTaskFailed.
-func (p *poller) runWorkflowDecision(ctx context.Context, binding domain.WorkerBinding, exec *workflow.Executor, task *cadence.DecisionTask) []cadence.Decision {
+// answerDecision runs the workflow of a decision task and answers Cadence:
+// completed with the workflow's decisions, or failed with why it could not
+// decide, which Cadence retries.
+func (p *poller) answerDecision(ctx context.Context, binding domain.WorkerBinding, exec *workflow.Executor, task *cadence.DecisionTask) {
+	decisions, err := p.runWorkflowDecision(ctx, binding, exec, task)
+	if err != nil {
+		p.logger.Warn(ctx, "workflow "+task.WorkflowType+" of run "+task.RunID+" could not decide: "+err.Error())
+		if respErr := p.client.RespondDecisionTaskFailed(ctx, task.TaskToken, []byte(err.Error())); respErr != nil {
+			p.logger.Warn(ctx, "respond decision failed failed: "+respErr.Error())
+		}
+		return
+	}
+	if respErr := p.client.RespondDecisionTaskCompleted(ctx, task.TaskToken, decisions); respErr != nil {
+		p.logger.Warn(ctx, "respond decision completed failed: "+respErr.Error())
+	}
+}
+
+// runWorkflowDecision resolves the workflow function, executes it against
+// the task's history, and returns the decisions to answer the task with. It
+// fails when the function cannot be resolved (no mapping, a deleted function,
+// no version, the poller's role missing), when its bundle does not verify,
+// and when the workflow fails to decide.
+func (p *poller) runWorkflowDecision(ctx context.Context, binding domain.WorkerBinding, exec *workflow.Executor, task *cadence.DecisionTask) ([]cadence.Decision, error) {
 	resolved, failure := p.resolveActivity(ctx, binding, task.WorkflowType, true)
 	if failure != nil {
-		p.logger.Warn(ctx, "workflow "+task.WorkflowType+" not run, "+failure.Error())
-		return nil
+		return nil, failure
 	}
-	source, err := p.workflowSource(ctx, binding, resolved)
+	source, err := p.workflowSource(ctx, resolved)
 	if err != nil {
-		p.logger.Warn(ctx, err.Error())
-		return nil
+		return nil, err
 	}
 	res, err := exec.Execute(ctx, source, task)
 	if err != nil {
-		p.logger.Warn(ctx, "workflow executor error: "+err.Error())
-		return nil
+		return nil, err
 	}
-	return res.Decisions
+	return res.Decisions, nil
 }
 
-// workflowSource reads function.js out of the bundle of a resolved workflow
-// function. The bundle is read as stored, and not through the resolver's
-// Code, which also checks it against its digest and its signature: a
-// workflow function never had its bundle checked, and checking it here would
-// refuse workflows that run today.
-func (p *poller) workflowSource(ctx context.Context, binding domain.WorkerBinding, resolved invocation.Target) ([]byte, error) {
-	raw, err := p.store.GetBundle(ctx, binding.Tenant, binding.Namespace, resolved.Function, resolved.Version.SHA256)
+// workflowSource reads the entry file of a resolved workflow function's
+// bundle. The bundle comes through the resolver's Code, as the invoker's
+// does: it runs only when it matches its digest and, for a signed version,
+// while its signature verifies. A function that is not a workflow (its
+// manifest's cadence.kind) is refused, since the determinism linter did not
+// check it.
+func (p *poller) workflowSource(ctx context.Context, resolved invocation.Target) ([]byte, error) {
+	code, err := invocation.NewResolver(p.store, nil).Code(ctx, resolved)
 	if err != nil {
-		return nil, fmt.Errorf("workflow bundle unreadable: %w", err)
+		return nil, fmt.Errorf("workflow bundle refused: %w", err)
 	}
-	files, err := bundle.ExtractTar(raw)
+	files, err := bundle.ExtractTar(code.Bundle)
 	if err != nil {
 		return nil, fmt.Errorf("workflow bundle extract failed: %w", err)
 	}
-	source, ok := files["function.js"]
+	// The control plane validated the manifest when it published the
+	// version; the bundle verified against that version's digest.
+	var manifest domain.Manifest
+	if err := json.Unmarshal(files["manifest.json"], &manifest); err != nil {
+		return nil, fmt.Errorf("workflow manifest unreadable: %w", err)
+	}
+	if manifest.Cadence == nil || manifest.Cadence.Kind != domain.CadenceKindWorkflow {
+		return nil, fmt.Errorf("function %s is not a workflow: its manifest does not say cadence.kind %q", resolved.Function, domain.CadenceKindWorkflow)
+	}
+	source, ok := files[manifest.Entry]
 	if !ok {
-		return nil, errors.New("workflow bundle missing function.js")
+		return nil, errors.New("workflow bundle missing its entry file " + manifest.Entry)
 	}
 	return source, nil
 }

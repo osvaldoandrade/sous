@@ -88,15 +88,3 @@ func startedInput(ev cadence.HistoryEvent) (map[string]any, bool) {
 	}
 	return map[string]any{"value": v}, true
 }
-
-// isPendingException reports whether err is the pendingMarker thrown
-// from inside a scheduleActivity call. The marker crosses the JS
-// boundary, where workflow code may catch and rethrow it inside an
-// error of its own, so it is recognised by its text: the canonical
-// handshake between the binding and the executor.
-func isPendingException(err error) bool {
-	if err == nil {
-		return false
-	}
-	return strings.Contains(err.Error(), pendingMarker)
-}

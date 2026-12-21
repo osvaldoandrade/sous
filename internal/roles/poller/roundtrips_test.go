@@ -33,7 +33,7 @@ func readsStore(t *testing.T, reads *[]string, mu *sync.Mutex) *testutil.FakePer
 		},
 		GetVersionFn: func(context.Context, string, string, string, int64) (domain.Version, error) {
 			note("version")
-			return domain.Version{SHA256: "sha", Config: domain.VersionConfig{TimeoutMS: 500, Authz: domain.VersionAuthz{InvokeCadenceRoles: []string{"role:cadence"}}}}, nil
+			return domain.Version{SHA256: bundleSHA(bundle), Config: domain.VersionConfig{TimeoutMS: 500, Authz: domain.VersionAuthz{InvokeCadenceRoles: []string{"role:cadence"}}}}, nil
 		},
 		GetBundleFn: func(context.Context, string, string, string, string) ([]byte, error) {
 			note("bundle")
@@ -73,7 +73,7 @@ func TestResolvingATaskReadsTheStorageAsBefore(t *testing.T) {
 	if got := taken(); got != "function,alias,version" {
 		t.Fatalf("a workflow read %s", got)
 	}
-	if _, err := p.workflowSource(t.Context(), binding, target); err != nil {
+	if _, err := p.workflowSource(t.Context(), target); err != nil {
 		t.Fatal(err)
 	}
 	if got := taken(); got != "bundle" {

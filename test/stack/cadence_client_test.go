@@ -357,3 +357,24 @@ func (in *installation) bind(name, tasklist, kind string, functions map[string]s
 
 // errNotYet is what a check that waits for something answers until it came.
 var errNotYet = errors.New("not yet")
+
+// terminate ends a run the test leaves open.
+func (c *cadenceTest) terminate(run *apiv1.WorkflowExecution) {
+	_, _ = call(10*time.Second, func(ctx context.Context) (*apiv1.TerminateWorkflowExecutionResponse, error) {
+		return c.workflow.TerminateWorkflowExecution(ctx, &apiv1.TerminateWorkflowExecutionRequest{Domain: testDomain, WorkflowExecution: run, Reason: "test done"})
+	})
+}
+
+// signal sends a signal to a run, with input as JSON.
+func (c *cadenceTest) signal(run *apiv1.WorkflowExecution, name string, input any) {
+	c.t.Helper()
+	raw, _ := json.Marshal(input)
+	if _, err := call(10*time.Second, func(ctx context.Context) (*apiv1.SignalWorkflowExecutionResponse, error) {
+		return c.workflow.SignalWorkflowExecution(ctx, &apiv1.SignalWorkflowExecutionRequest{
+			Domain: testDomain, WorkflowExecution: run, SignalName: name, SignalInput: &apiv1.Payload{Data: raw},
+			Identity: "sous-test", RequestId: uuid.NewString(),
+		})
+	}); err != nil {
+		c.t.Fatalf("signal %s: %v", name, err)
+	}
+}

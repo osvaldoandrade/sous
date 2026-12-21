@@ -4,200 +4,330 @@ import (
 	"context"
 	"encoding/json"
 	"reflect"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/osvaldoandrade/sous/internal/cadence"
 )
 
-// TestExecutorFirstDecisionSchedulesActivity covers the very first
-// activation of a workflow: history is empty, the function calls
-// scheduleActivity once, and the executor must emit a
-// ScheduleActivityTask decision (and nothing else) so Cadence can
-// dispatch the work. A regression here breaks the entry-point of
-// every workflow.
-func TestExecutorFirstDecisionSchedulesActivity(t *testing.T) {
-	src := []byte(`export default function(input, ctx) {
-		const r = cs.cadence.scheduleActivity("EchoActivity", { msg: "hi" });
-		return { statusCode: 200, body: r };
-	}`)
-	task := &cadence.DecisionTask{
-		WorkflowType: "EchoWorkflow",
-		WorkflowID:   "wf1",
-		RunID:        "run1",
+// at is a time of the history of a test, seconds after a fixed start.
+func at(s int) time.Time { return time.Unix(1_800_000_000+int64(s), 0) }
+
+// history builds the history of a run from its events, numbering them from 1
+// and timing them a second apart.
+func history(events ...cadence.HistoryEvent) []cadence.HistoryEvent {
+	for i := range events {
+		events[i].ID = int64(i + 1)
+		if events[i].Time.IsZero() {
+			events[i].Time = at(i)
+		}
 	}
-	got, err := (&Executor{}).Execute(context.Background(), src, task)
+	return events
+}
+
+func started(input string) cadence.HistoryEvent {
+	return cadence.HistoryEvent{Type: cadence.EventWorkflowExecutionStarted, Payload: []byte(input)}
+}
+
+func decisionStarted() cadence.HistoryEvent {
+	return cadence.HistoryEvent{Type: cadence.EventDecisionTaskStarted}
+}
+
+func scheduled(id, activityType string) cadence.HistoryEvent {
+	return cadence.HistoryEvent{Type: cadence.EventActivityTaskScheduled, ActivityID: id, ActivityType: activityType}
+}
+
+func completed(scheduledID int64, result string) cadence.HistoryEvent {
+	return cadence.HistoryEvent{Type: cadence.EventActivityTaskCompleted, ScheduledEventID: scheduledID, Payload: []byte(result)}
+}
+
+func run(t *testing.T, src string, events ...cadence.HistoryEvent) (Result, error) {
+	t.Helper()
+	task := &cadence.DecisionTask{WorkflowType: "Flow", WorkflowID: "wf-1", RunID: "run-1", History: history(events...)}
+	return (&Executor{}).Execute(context.Background(), []byte(src), task)
+}
+
+func mustRun(t *testing.T, src string, events ...cadence.HistoryEvent) []cadence.Decision {
+	t.Helper()
+	got, err := run(t, src, events...)
 	if err != nil {
 		t.Fatalf("execute: %v", err)
 	}
-	if len(got.Decisions) != 1 {
-		t.Fatalf("decisions = %d, want 1: %#v", len(got.Decisions), got.Decisions)
+	return got.Decisions
+}
+
+// completion is the value a run completed with, or fails the test.
+func completion(t *testing.T, decisions []cadence.Decision) any {
+	t.Helper()
+	last := decisions[len(decisions)-1]
+	if last.Type != cadence.DecisionCompleteWorkflowExecution {
+		t.Fatalf("the last decision is %q, want the completion: %+v", last.Type, decisions)
 	}
-	d := got.Decisions[0]
-	if d.Type != cadence.DecisionScheduleActivityTask {
-		t.Fatalf("type = %q, want ScheduleActivityTask", d.Type)
+	var v any
+	if err := json.Unmarshal(last.CompleteWorkflowExecution.Result, &v); err != nil {
+		t.Fatal(err)
 	}
-	if d.ScheduleActivityTask == nil {
-		t.Fatal("ScheduleActivityTask attributes nil")
+	return v
+}
+
+const echoFlow = `export default async function(input, ctx) {
+	const r = await cs.workflow.scheduleActivity("EchoActivity", { msg: input.msg });
+	return { echoed: r };
+}`
+
+// The first decision of a run schedules the activity the function awaits,
+// with its input as JSON, and nothing else.
+func TestTheFirstDecisionSchedulesTheActivity(t *testing.T) {
+	decisions := mustRun(t, echoFlow, started(`{"msg":"hi"}`), decisionStarted())
+	if len(decisions) != 1 || decisions[0].Type != cadence.DecisionScheduleActivityTask {
+		t.Fatalf("decisions = %+v", decisions)
 	}
-	if d.ScheduleActivityTask.ActivityType != "EchoActivity" {
-		t.Fatalf("activity_type = %q, want EchoActivity", d.ScheduleActivityTask.ActivityType)
+	d := decisions[0].ScheduleActivityTask
+	if d.ActivityID != "act-0" || d.ActivityType != "EchoActivity" || string(d.Input) != `{"msg":"hi"}` {
+		t.Fatalf("schedule = %+v", d)
 	}
-	if d.ScheduleActivityTask.ActivityID != "act-0" {
-		t.Fatalf("activity_id = %q, want act-0", d.ScheduleActivityTask.ActivityID)
-	}
-	// Input round-trips through base64+JSON.
-	raw := d.ScheduleActivityTask.Input
-	var in map[string]any
-	if err := json.Unmarshal(raw, &in); err != nil {
-		t.Fatalf("input not JSON: %v", err)
-	}
-	if in["msg"] != "hi" {
-		t.Fatalf("input = %v, want {msg: hi}", in)
+	if d.ScheduleToStartTimeout != defaultActivityTimeout || d.StartToCloseTimeout != defaultActivityTimeout {
+		t.Fatalf("an activity without timeouts got %v and %v", d.ScheduleToStartTimeout, d.StartToCloseTimeout)
 	}
 }
 
-// TestExecutorReplayWithCompletionReturnsResult exercises the second
-// activation of a workflow: history now contains the schedule plus
-// the completion event, scheduleActivity returns the resolved value
-// synchronously, and the workflow function runs to completion. The
-// executor must emit exactly one CompleteWorkflowExecution decision
-// with the function's return value.
-func TestExecutorReplayWithCompletionReturnsResult(t *testing.T) {
-	src := []byte(`export default function(input, ctx) {
-		const r = cs.cadence.scheduleActivity("EchoActivity", { msg: "hi" });
-		return { statusCode: 200, body: r };
-	}`)
-	resultPayload, _ := json.Marshal("hello back")
-	task := &cadence.DecisionTask{
-		WorkflowType: "EchoWorkflow",
-		History: []cadence.HistoryEvent{
-			{ID: 5, Type: EventActivityTaskScheduled, ActivityID: "act-0", ActivityType: "EchoActivity"},
-			{ID: 7, Type: EventActivityTaskCompleted, ScheduledEventID: 5, Payload: resultPayload},
-		},
+// Once the history has the activity's result, the function gets it and the
+// run completes with what the function returned.
+func TestTheResultOfAnActivityReachesTheWorkflow(t *testing.T) {
+	decisions := mustRun(t, echoFlow,
+		started(`{"msg":"hi"}`), decisionStarted(), scheduled("act-0", "EchoActivity"), completed(3, `"hello back"`), decisionStarted())
+	if len(decisions) != 1 {
+		t.Fatalf("decisions = %+v", decisions)
 	}
-	got, err := (&Executor{}).Execute(context.Background(), src, task)
-	if err != nil {
-		t.Fatalf("execute: %v", err)
+	if got := completion(t, decisions); !reflect.DeepEqual(got, map[string]any{"echoed": "hello back"}) {
+		t.Fatalf("completed with %v", got)
 	}
-	if len(got.Decisions) != 1 {
-		t.Fatalf("decisions = %d, want 1: %#v", len(got.Decisions), got.Decisions)
-	}
-	d := got.Decisions[0]
-	if d.Type != cadence.DecisionCompleteWorkflowExecution {
-		t.Fatalf("type = %q, want CompleteWorkflowExecution", d.Type)
-	}
-	if d.CompleteWorkflowExecution == nil {
-		t.Fatal("complete attributes nil")
-	}
-	raw := d.CompleteWorkflowExecution.Result
-	var resp map[string]any
-	if err := json.Unmarshal(raw, &resp); err != nil {
-		t.Fatalf("result_base64 not JSON: %v", err)
-	}
-	if resp["body"] != "hello back" {
-		t.Fatalf("body = %v, want hello back", resp["body"])
+	// An activity scheduled but not ended keeps the workflow waiting.
+	if waiting := mustRun(t, echoFlow, started(`{}`), decisionStarted(), scheduled("act-0", "EchoActivity")); len(waiting) != 0 {
+		t.Fatalf("a workflow that waits decided %+v", waiting)
 	}
 }
 
-// TestExecutorReplayWithFailurePropagates exercises the failure
-// path: history contains a schedule + a failure event, the workflow
-// function's scheduleActivity throws, and (since the function does
-// not catch) the executor surfaces a handler error. The poller
-// translates this into a RespondDecisionTaskFailed in production —
-// the MVP only locks down the executor's contract.
-func TestExecutorReplayWithFailurePropagates(t *testing.T) {
-	src := []byte(`export default function(input, ctx) {
-		const r = cs.cadence.scheduleActivity("BadActivity", null);
-		return { statusCode: 200, body: r };
-	}`)
-	task := &cadence.DecisionTask{
-		WorkflowType: "EchoWorkflow",
-		History: []cadence.HistoryEvent{
-			{ID: 3, Type: EventActivityTaskScheduled, ActivityID: "act-0", ActivityType: "BadActivity"},
-			{ID: 5, Type: EventActivityTaskFailed, ScheduledEventID: 3, Reason: "timeout"},
-		},
+// An activity that failed rejects its promise: uncaught, the decision task
+// fails; caught, the workflow goes on.
+func TestAFailedActivityRejects(t *testing.T) {
+	failed := cadence.HistoryEvent{Type: cadence.EventActivityTaskFailed, ScheduledEventID: 3, Reason: "error", Payload: []byte(`{"message":"boom"}`)}
+	_, err := run(t, echoFlow, started(`{}`), decisionStarted(), scheduled("act-0", "EchoActivity"), failed, decisionStarted())
+	if err == nil || !strings.Contains(err.Error(), "activity act-0 failed: error") {
+		t.Fatalf("an uncaught failure = %v", err)
 	}
-	_, err := (&Executor{}).Execute(context.Background(), src, task)
-	if err == nil {
-		t.Fatal("expected handler error from activity failure")
+	caught := mustRun(t, `export default async function() {
+		try {
+			await cs.workflow.scheduleActivity("EchoActivity", null);
+		} catch (e) {
+			return { kind: e.kind, reason: e.reason, message: e.details.message, type: e.activityType };
+		}
+	}`, started(`{}`), decisionStarted(), scheduled("act-0", "EchoActivity"), failed, decisionStarted())
+	want := map[string]any{"kind": "failed", "reason": "error", "message": "boom", "type": "EchoActivity"}
+	if got := completion(t, caught); !reflect.DeepEqual(got, want) {
+		t.Fatalf("the caught failure = %v, want %v", got, want)
 	}
-}
-
-// TestExecutorReplayDeterminism is the contract test for replay
-// safety: running the same DecisionTask through the executor twice
-// MUST yield byte-identical Decisions. Cadence's correctness model
-// hinges on this — if any source of nondeterminism leaks into the
-// executor (counter resets, map iteration order, etc.) workflows
-// will appear to work in tests and silently corrupt in production.
-func TestExecutorReplayDeterminism(t *testing.T) {
-	src := []byte(`export default function(input, ctx) {
-		const r = cs.cadence.scheduleActivity("EchoActivity", { msg: "hi" });
-		return { statusCode: 200, body: r };
-	}`)
-	// Same task drives both runs; the executor must not mutate the
-	// task in a way that the second run observes.
-	taskA := &cadence.DecisionTask{WorkflowType: "EchoWorkflow"}
-	taskB := &cadence.DecisionTask{WorkflowType: "EchoWorkflow"}
-	gotA, err := (&Executor{}).Execute(context.Background(), src, taskA)
-	if err != nil {
-		t.Fatalf("first execute: %v", err)
-	}
-	gotB, err := (&Executor{}).Execute(context.Background(), src, taskB)
-	if err != nil {
-		t.Fatalf("second execute: %v", err)
-	}
-	if !reflect.DeepEqual(gotA.Decisions, gotB.Decisions) {
-		t.Fatalf("decisions diverged across runs:\nA=%#v\nB=%#v", gotA.Decisions, gotB.Decisions)
+	timedOut := cadence.HistoryEvent{Type: cadence.EventActivityTaskTimedOut, ScheduledEventID: 3, Reason: "HEARTBEAT"}
+	if _, err := run(t, echoFlow, started(`{}`), decisionStarted(), scheduled("act-0", "EchoActivity"), timedOut); err == nil || !strings.Contains(err.Error(), "timedOut: HEARTBEAT") {
+		t.Fatalf("a timed-out activity = %v", err)
 	}
 }
 
-// TestExecutorAsyncHandlerSchedules locks down the async-function
-// path: a workflow author using `export default async function`
-// throws the pending marker through a rejected Promise, and the
-// executor still extracts the schedule decision instead of treating
-// the rejection as a real error.
-func TestExecutorAsyncHandlerSchedules(t *testing.T) {
-	src := []byte(`export default async function(input, ctx) {
-		const r = cs.cadence.scheduleActivity("EchoActivity", null);
-		return { statusCode: 200, body: r };
-	}`)
-	task := &cadence.DecisionTask{WorkflowType: "EchoWorkflow"}
-	got, err := (&Executor{}).Execute(context.Background(), src, task)
-	if err != nil {
-		t.Fatalf("execute: %v", err)
-	}
-	if len(got.Decisions) != 1 || got.Decisions[0].Type != cadence.DecisionScheduleActivityTask {
-		t.Fatalf("expected single ScheduleActivityTask, got %#v", got.Decisions)
+// A workflow that waits for an activity it catches the failure of does not
+// end because the activity is pending: a pending activity is no failure.
+func TestAPendingActivityIsNotCaught(t *testing.T) {
+	decisions := mustRun(t, `export default async function() {
+		try { await cs.workflow.scheduleActivity("A", null) } catch (e) { return "fallback" }
+		return "done";
+	}`, started(`{}`), decisionStarted())
+	if len(decisions) != 1 || decisions[0].Type != cadence.DecisionScheduleActivityTask {
+		t.Fatalf("decisions = %+v", decisions)
 	}
 }
 
-// TestExecutorNilTask checks the defensive nil-guard so a buggy
-// poller can't crash the executor by handing it an empty pointer.
-func TestExecutorNilTask(t *testing.T) {
-	if _, err := (&Executor{}).Execute(context.Background(), []byte(`export default function(){return 1}`), nil); err == nil {
-		t.Fatal("expected error for nil task")
+// Activities started together are scheduled in one decision task, and the
+// workflow goes on once both ended, in whatever order.
+func TestActivitiesRunTogether(t *testing.T) {
+	src := `export default async function() {
+		const [a, b] = await Promise.all([
+			cs.workflow.scheduleActivity("A", 1, { taskList: "acts", startToCloseTimeoutSeconds: 30, heartbeatTimeoutSeconds: 5,
+				retryPolicy: { initialIntervalSeconds: 1, backoffCoefficient: 2, maximumAttempts: 3 } }),
+			cs.workflow.scheduleActivity("B", 2),
+		]);
+		return a + b;
+	}`
+	first := mustRun(t, src, started(`{}`), decisionStarted())
+	if len(first) != 2 || first[0].ScheduleActivityTask.ActivityID != "act-0" || first[1].ScheduleActivityTask.ActivityID != "act-1" {
+		t.Fatalf("decisions = %+v", first)
+	}
+	a := first[0].ScheduleActivityTask
+	if a.Tasklist != "acts" || a.StartToCloseTimeout != 30*time.Second || a.HeartbeatTimeout != 5*time.Second || a.ScheduleToStartTimeout != defaultActivityTimeout ||
+		a.RetryPolicy == nil || a.RetryPolicy.MaximumAttempts != 3 || a.RetryPolicy.InitialInterval != time.Second || a.RetryPolicy.BackoffCoefficient != 2 {
+		t.Fatalf("the options of A = %+v", a)
+	}
+	done := mustRun(t, src, started(`{}`), decisionStarted(), scheduled("act-0", "A"), scheduled("act-1", "B"),
+		completed(4, "20"), decisionStarted(), completed(3, "10"), decisionStarted())
+	if got := completion(t, done); got != float64(30) {
+		t.Fatalf("completed with %v", got)
 	}
 }
 
-// TestWalkActivityOutcomesMatchesByScheduledEventID locks down the
-// history walker's correlation: a completion event uses
-// scheduled_event_id to point at the schedule event, not the
-// activity_id. Without this match an out-of-order history corrupts
-// the slot table and replay returns the wrong value.
-func TestWalkActivityOutcomesMatchesByScheduledEventID(t *testing.T) {
-	hist := []cadence.HistoryEvent{
-		{ID: 10, Type: EventActivityTaskScheduled, ActivityID: "act-0", ActivityType: "A"},
-		{ID: 11, Type: EventActivityTaskScheduled, ActivityID: "act-1", ActivityType: "A"},
-		{ID: 12, Type: EventActivityTaskCompleted, ScheduledEventID: 11, Payload: []byte(`"second"`)},
+// sleep starts a timer, rounded up to whole seconds, and the workflow goes
+// on when it fires.
+func TestSleepStartsATimer(t *testing.T) {
+	src := `export default async function() {
+		await cs.workflow.sleep(1500);
+		return "woke";
+	}`
+	first := mustRun(t, src, started(`{}`), decisionStarted())
+	if len(first) != 1 || first[0].Type != cadence.DecisionStartTimer || first[0].StartTimer.TimerID != "timer-0" || first[0].StartTimer.StartToFire != 2*time.Second {
+		t.Fatalf("decisions = %+v", first)
 	}
-	outs := WalkActivityOutcomes(hist)
-	if len(outs) != 2 {
-		t.Fatalf("outcomes = %d, want 2", len(outs))
+	if waiting := mustRun(t, src, started(`{}`), decisionStarted(), cadence.HistoryEvent{Type: cadence.EventTimerStarted, TimerID: "timer-0"}); len(waiting) != 0 {
+		t.Fatalf("a workflow whose timer did not fire decided %+v", waiting)
 	}
-	if outs[0].Resolved {
-		t.Fatalf("act-0 must be unresolved, got %+v", outs[0])
+	woke := mustRun(t, src, started(`{}`), decisionStarted(), cadence.HistoryEvent{Type: cadence.EventTimerStarted, TimerID: "timer-0"},
+		cadence.HistoryEvent{Type: cadence.EventTimerFired, TimerID: "timer-0"}, decisionStarted())
+	if got := completion(t, woke); got != "woke" {
+		t.Fatalf("completed with %v", got)
 	}
-	if !outs[1].Resolved {
-		t.Fatalf("act-1 must be resolved, got %+v", outs[1])
+}
+
+// now is the time of the decision task in which the workflow reached the
+// call, however late the replay runs.
+func TestNowIsTheTimeOfTheDecision(t *testing.T) {
+	src := `export default async function() {
+		const before = cs.workflow.now();
+		await cs.workflow.scheduleActivity("A", null);
+		return [before, cs.workflow.now()];
+	}`
+	first, second := at(10), at(20)
+	got := completion(t, mustRun(t, src, started(`{}`), cadence.HistoryEvent{Type: cadence.EventDecisionTaskStarted, Time: first},
+		scheduled("act-0", "A"), completed(3, "1"), cadence.HistoryEvent{Type: cadence.EventDecisionTaskStarted, Time: second}))
+	want := []any{float64(first.UnixMilli()), float64(second.UnixMilli())}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("now = %v, want %v", got, want)
+	}
+}
+
+// random draws the same numbers in every replay of a run, and others in
+// another run.
+func TestRandomIsTheSameInEveryReplay(t *testing.T) {
+	src := `export default function() { return [cs.workflow.random(), cs.workflow.random()] }`
+	a := completion(t, mustRun(t, src, started(`{}`), decisionStarted()))
+	b := completion(t, mustRun(t, src, started(`{}`), decisionStarted()))
+	if !reflect.DeepEqual(a, b) {
+		t.Fatalf("two replays drew %v and %v", a, b)
+	}
+	task := &cadence.DecisionTask{RunID: "another-run", History: history(started(`{}`), decisionStarted())}
+	other, err := (&Executor{}).Execute(context.Background(), []byte(src), task)
+	if err != nil || reflect.DeepEqual(completion(t, other.Decisions), a) {
+		t.Fatalf("another run drew the same numbers: %v", err)
+	}
+}
+
+// sideEffect records its value in the history; a replay reads it back and
+// does not call the function again.
+func TestASideEffectIsRecordedOnce(t *testing.T) {
+	first := mustRun(t, `export default function() { return cs.workflow.sideEffect(() => ({ id: "first" })) }`, started(`{}`), decisionStarted())
+	if len(first) != 2 || first[0].Type != cadence.DecisionRecordMarker || first[0].RecordMarker.MarkerName != "SideEffect" ||
+		string(first[0].RecordMarker.Details) != `{"id":0,"value":{"id":"first"}}` {
+		t.Fatalf("decisions = %+v", first)
+	}
+	replayed := mustRun(t, `export default function() { return cs.workflow.sideEffect(() => ({ id: "second" })) }`, started(`{}`), decisionStarted(),
+		cadence.HistoryEvent{Type: cadence.EventMarkerRecorded, MarkerName: "SideEffect", Payload: first[0].RecordMarker.Details}, decisionStarted())
+	if len(replayed) != 1 || !reflect.DeepEqual(completion(t, replayed), map[string]any{"id": "first"}) {
+		t.Fatalf("the replay decided %+v", replayed)
+	}
+}
+
+// A workflow waits for a signal until the history has one, received before
+// or after it started to wait.
+func TestAWorkflowWaitsForASignal(t *testing.T) {
+	src := `export default async function() {
+		const approval = await cs.workflow.waitForSignal("approve");
+		return approval.by;
+	}`
+	if waiting := mustRun(t, src, started(`{}`), decisionStarted()); len(waiting) != 0 {
+		t.Fatalf("a workflow without its signal decided %+v", waiting)
+	}
+	signaled := cadence.HistoryEvent{Type: cadence.EventWorkflowExecutionSignaled, SignalName: "approve", Payload: []byte(`{"by":"ana"}`)}
+	for name, events := range map[string][]cadence.HistoryEvent{
+		"after":  {started(`{}`), decisionStarted(), signaled, decisionStarted()},
+		"before": {started(`{}`), signaled, decisionStarted()},
+	} {
+		if got := completion(t, mustRun(t, src, events...)); got != "ana" {
+			t.Fatalf("signaled %s: completed with %v", name, got)
+		}
+	}
+}
+
+// fail ends the run as failed, after the decisions made before it.
+func TestFailEndsTheRunAsFailed(t *testing.T) {
+	decisions := mustRun(t, `export default async function() {
+		cs.workflow.sideEffect(() => 1);
+		cs.workflow.fail("out of stock", { sku: "x" });
+	}`, started(`{}`), decisionStarted())
+	if len(decisions) != 2 || decisions[1].Type != cadence.DecisionFailWorkflowExecution {
+		t.Fatalf("decisions = %+v", decisions)
+	}
+	if f := decisions[1].FailWorkflowExecution; f.Reason != "out of stock" || string(f.Details) != `{"sku":"x"}` {
+		t.Fatalf("fail = %+v", f)
+	}
+}
+
+// What the history contradicts, a function that throws or loops for ever,
+// and a source without a default export fail the decision task.
+func TestWhatCannotDecideIsAnError(t *testing.T) {
+	if _, err := run(t, echoFlow, started(`{}`), decisionStarted(), scheduled("act-0", "OtherActivity")); err == nil || !strings.Contains(err.Error(), "nondeterministic") {
+		t.Fatalf("a contradicting history = %v", err)
+	}
+	if _, err := run(t, `export default function() { throw new Error("bug") }`, started(`{}`)); err == nil || !strings.Contains(err.Error(), "bug") {
+		t.Fatalf("a function that throws = %v", err)
+	}
+	if _, err := run(t, `export default async function() { await null; throw new Error("late bug") }`, started(`{}`)); err == nil || !strings.Contains(err.Error(), "late bug") {
+		t.Fatalf("a function that rejects = %v", err)
+	}
+	if _, err := run(t, `const x = 1;`, started(`{}`)); err == nil {
+		t.Fatal("a source without a default export ran")
+	}
+	looping := &Executor{Timeout: 100 * time.Millisecond}
+	if _, err := looping.Execute(context.Background(), []byte(`export default function() { for (;;) {} }`), &cadence.DecisionTask{}); err == nil {
+		t.Fatal("a function that loops for ever was not stopped")
+	}
+	steps := &Executor{MaxRunSteps: 3}
+	if _, err := steps.Execute(context.Background(), []byte(`export default async function() { for (;;) { cs.workflow.sideEffect(() => 1) } }`), &cadence.DecisionTask{}); err == nil || !strings.Contains(err.Error(), "max run steps") {
+		t.Fatalf("a function past its steps = %v", err)
+	}
+	if _, err := (&Executor{}).Execute(context.Background(), []byte(echoFlow), nil); err == nil {
+		t.Fatal("a nil task ran")
+	}
+}
+
+// The same history gives the same decisions, run after run.
+func TestTheSameHistoryGivesTheSameDecisions(t *testing.T) {
+	src := `export default async function() {
+		const x = cs.workflow.random();
+		await Promise.all([cs.workflow.scheduleActivity("A", x), cs.workflow.sleep(1000)]);
+		return cs.workflow.now();
+	}`
+	a := mustRun(t, src, started(`{}`), decisionStarted())
+	b := mustRun(t, src, started(`{}`), decisionStarted())
+	if !reflect.DeepEqual(a, b) || len(a) != 2 {
+		t.Fatalf("decisions diverged:\nA=%+v\nB=%+v", a, b)
+	}
+}
+
+// The legacy name of scheduleActivity, cs.cadence.scheduleActivity, and a
+// workflow written as a plain function that returns its promise both work.
+func TestTheCadenceNameAndPlainFunctions(t *testing.T) {
+	src := `export default function() { return cs.cadence.scheduleActivity("A", null) }`
+	if first := mustRun(t, src, started(`{}`), decisionStarted()); len(first) != 1 || first[0].Type != cadence.DecisionScheduleActivityTask {
+		t.Fatalf("decisions = %+v", first)
+	}
+	done := mustRun(t, src, started(`{}`), decisionStarted(), scheduled("act-0", "A"), completed(3, `"r"`), decisionStarted())
+	if got := completion(t, done); got != "r" {
+		t.Fatalf("completed with %v", got)
 	}
 }

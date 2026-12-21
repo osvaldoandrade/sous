@@ -14,6 +14,8 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"sync/atomic"
 	"testing"
@@ -75,8 +77,8 @@ func TestPollDecisionLoopSchedulesActivity(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	source := `export default function(input, ctx) {
-		const r = cs.cadence.scheduleActivity("EchoActivity", { msg: "hi" });
+	source := `export default async function(input, ctx) {
+		const r = await cs.cadence.scheduleActivity("EchoActivity", { msg: "hi" });
 		return { statusCode: 200, body: r };
 	}`
 	bundleBytes := buildWorkflowBundle(t, source)
@@ -87,6 +89,7 @@ func TestPollDecisionLoopSchedulesActivity(t *testing.T) {
 		},
 		GetVersionFn: func(context.Context, string, string, string, int64) (domain.Version, error) {
 			return domain.Version{
+				SHA256: bundleSHA(bundleBytes),
 				Config: domain.VersionConfig{
 					TimeoutMS: 500,
 					Authz: domain.VersionAuthz{
@@ -162,18 +165,17 @@ func TestPollDecisionLoopSchedulesActivity(t *testing.T) {
 	}
 }
 
-// TestPollDecisionLoopUnmappedWorkflowAcks proves the poller doesn't
-// stall on a misconfigured binding: a DecisionTask whose
-// WorkflowType is not in ActivityMap is acked with an empty
-// completion (so Cadence stops re-delivering it) and a warning is
-// logged. Failing this test would mean a single bad workflow type
-// could pin a poll slot forever.
-func TestPollDecisionLoopUnmappedWorkflowAcks(t *testing.T) {
+// TestPollDecisionLoopFailsAnUnmappedWorkflow proves the poller doesn't
+// stall on a misconfigured binding: a DecisionTask whose WorkflowType is
+// not in ActivityMap is answered with RespondDecisionTaskFailed, which
+// Cadence retries until the binding maps it, and never with an empty
+// completion, which would leave the run with no decision to wait on.
+func TestPollDecisionLoopFailsAnUnmappedWorkflow(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
 	var taskReturned atomic.Bool
-	var ackedToken []byte
+	var failedToken, failedDetails []byte
 	done := make(chan struct{})
 	client := &fakeCadenceClient{
 		pollDecisionFn: func(ctx context.Context, domain, tasklist, workerID string) (*cadence.DecisionTask, error) {
@@ -187,8 +189,12 @@ func TestPollDecisionLoopUnmappedWorkflowAcks(t *testing.T) {
 				WorkflowType: "UnknownWorkflow",
 			}, nil
 		},
-		respondDecisionFn: func(ctx context.Context, taskToken []byte, decisions []cadence.Decision) error {
-			ackedToken = append([]byte{}, taskToken...)
+		respondDecisionFn: func(context.Context, []byte, []cadence.Decision) error {
+			t.Error("an unmapped workflow was answered as completed")
+			return nil
+		},
+		failDecisionFn: func(_ context.Context, taskToken, details []byte) error {
+			failedToken, failedDetails = append([]byte{}, taskToken...), details
 			close(done)
 			cancel()
 			return nil
@@ -208,10 +214,10 @@ func TestPollDecisionLoopUnmappedWorkflowAcks(t *testing.T) {
 	select {
 	case <-done:
 	case <-time.After(2 * time.Second):
-		t.Fatal("unmapped task was not acked")
+		t.Fatal("unmapped task was not answered")
 	}
-	if string(ackedToken) != "unmapped-1" {
-		t.Fatalf("ack token = %q, want unmapped-1", ackedToken)
+	if string(failedToken) != "unmapped-1" || !bytes.Contains(failedDetails, []byte("mapping_not_found")) {
+		t.Fatalf("failed %q with %q, want unmapped-1 and the reason", failedToken, failedDetails)
 	}
 }
 
@@ -269,4 +275,10 @@ func TestRefreshBindingsSpawnsWorkflowPoller(t *testing.T) {
 	if activityPolls.Load() != 0 {
 		t.Fatalf("PollActivityTask was invoked %d times despite workflow-kind binding", activityPolls.Load())
 	}
+}
+
+// bundleSHA is the digest a version records for its bundle.
+func bundleSHA(raw []byte) string {
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
 }
