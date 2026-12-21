@@ -192,3 +192,19 @@ func TestReadListAndDelete(t *testing.T) {
 		}
 	}
 }
+
+// A subscription is created once: creating one whose name is taken is
+// 409 CS_ALREADY_EXISTS and changes nothing. Changing it is Update's job.
+func TestCreateRefusesANameThatIsTaken(t *testing.T) {
+	svc, st, tr := newService(0)
+	if _, err := svc.Create(t.Context(), "acme", "default", Request{Name: "orders", Topic: "orders.created", Ref: domain.Ref{Function: "fn1"}}); err != nil {
+		t.Fatal(err)
+	}
+	_, err := svc.Create(t.Context(), "acme", "default", Request{Name: "orders", Topic: "orders.paid", Ref: domain.Ref{Function: "fn2"}})
+	if code(err) != cserrors.CSAlreadyExists || !errors.Is(err, domain.ErrExists) {
+		t.Fatalf("a second create of the name: %v", err)
+	}
+	if rec := st.byName["orders"]; rec.Topic != "orders.created" || rec.Ref.Function != "fn1" || len(tr.changes) != 1 {
+		t.Fatalf("the refused create changed %+v, audited %d", rec, len(tr.changes))
+	}
+}

@@ -6,6 +6,7 @@ package subscriptions
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -76,6 +77,12 @@ func New(store Store, checkFilter FilterCheck, trail audit.Trail, opts Options) 
 func (s *Service) Create(ctx context.Context, tenant, namespace string, req Request) (domain.Subscription, error) {
 	rec, err := s.build(tenant, namespace, req)
 	if err != nil {
+		return domain.Subscription{}, err
+	}
+	switch _, err := s.store.GetSubscriptionBinding(ctx, tenant, namespace, rec.Name); {
+	case err == nil:
+		return domain.Subscription{}, domain.Exists(fmt.Sprintf("a subscription named %q exists: change it with PUT", rec.Name))
+	case !errors.Is(err, domain.ErrNotFound):
 		return domain.Subscription{}, err
 	}
 	if err := s.store.PutSubscriptionBinding(ctx, rec); err != nil {

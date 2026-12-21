@@ -49,7 +49,7 @@ func newSubStore() *subStoreFake {
 		if v, ok := s.items[tenant+"/"+namespace+"/"+name]; ok {
 			return v, nil
 		}
-		return domain.Subscription{}, cserrors.New(cserrors.CSValidationFailed, "subscription binding not found")
+		return domain.Subscription{}, domain.NotFound("subscription")
 	}
 	s.ListSubscriptionBindingsFn = func(_ context.Context, tenant, namespace string) ([]domain.Subscription, error) {
 		s.mu.Lock()
@@ -384,7 +384,7 @@ func TestCreateSubscriptionGuardsTopics(t *testing.T) {
 		want         int
 	}{
 		{"t_abc123", "first", http.StatusCreated},
-		{"t_abc123", "first", http.StatusCreated},
+		{"t_abc123", "first", http.StatusConflict}, // the name is taken: PUT changes it
 		{"t_abc123", "second", http.StatusConflict},
 		{"t_other1", "second", http.StatusCreated},
 	} {

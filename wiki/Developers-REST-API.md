@@ -1383,9 +1383,9 @@ Validation:
   subscription always has 1.
 - Unknown fields are rejected with `400 CS_VALIDATION_FAILED`.
 
-Creating a subscription under a name that exists replaces it: the new one
-is enabled and stamped now. To change a subscription and keep its state and
-time of creation, use the update.
+A name that a subscription of the namespace already has is
+`409 CS_ALREADY_EXISTS`, and nothing changes: the update (section 1.11.4)
+changes a subscription and keeps its state and time of creation.
 
 Response `201`: the subscription.
 
