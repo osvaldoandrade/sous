@@ -11,7 +11,7 @@ keeps every dependency inside the `cs-js` host so there is no external service
 to provision before invoking it.
 
 The scaffold for this template lives under
-`internal/cli/templates/files/http-handler/` and is produced on disk by `cs fn
+`internal/cli/templates/files/cs-js/http-handler/` and is produced on disk by `cs fn
 init <name> --template http-handler` (see `cmd/cs-cli/main.go` for the
 command). The walk-through below assumes the resulting directory contains
 `function.js` and `manifest.json` and that the local stack from

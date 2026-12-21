@@ -40,7 +40,7 @@ func loadSchema(t *testing.T) map[string]any {
 func shippedManifests(t *testing.T) map[string][]byte {
 	t.Helper()
 	var paths []string
-	for _, pattern := range []string{"../examples/*/manifest.json", "../internal/cli/templates/files/*/manifest.json"} {
+	for _, pattern := range []string{"../examples/*/manifest.json", "../internal/cli/templates/files/*/*/manifest.json"} {
 		found, err := filepath.Glob(pattern)
 		if err != nil {
 			t.Fatal(err)

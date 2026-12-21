@@ -100,8 +100,8 @@ func fnInit(args []string) error {
 			Description string `json:"description,omitempty"`
 		}
 		var list []entry
-		for _, name := range templates.Names() {
-			list = append(list, entry{name, templates.Description(name)})
+		for _, name := range templates.Names(domain.RuntimeCSJS) {
+			list = append(list, entry{name, templates.Description(domain.RuntimeCSJS, name)})
 		}
 		if fs.json() {
 			return printJSON(os.Stdout, list)
@@ -118,8 +118,8 @@ func fnInit(args []string) error {
 	if fs.NArg() < 1 {
 		return usageError("usage: cs fn init <dir> [--template <name>] [--list]")
 	}
-	if !templates.Exists(templateName) {
-		return fmt.Errorf("unknown template %q (available: %s)", templateName, strings.Join(templates.Names(), ", "))
+	if !templates.Exists(domain.RuntimeCSJS, templateName) {
+		return fmt.Errorf("unknown template %q (available: %s)", templateName, strings.Join(templates.Names(domain.RuntimeCSJS), ", "))
 	}
 	dir := fs.Arg(0)
 	// The new function is source code the user shares and commits, so it gets
@@ -127,7 +127,7 @@ func fnInit(args []string) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil { //nolint:gosec // G301: source code, readable by everyone as in a checkout
 		return err
 	}
-	files, err := templates.Render(templateName, templates.Variables{Name: filepath.Base(dir)})
+	files, err := templates.Render(domain.RuntimeCSJS, templateName, templates.Variables{Name: filepath.Base(dir)})
 	if err != nil {
 		return err
 	}

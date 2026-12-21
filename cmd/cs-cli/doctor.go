@@ -299,7 +299,7 @@ func probeConfigDir() doctorCheck {
 // `cs-js` runtime path used by `cs fn test`. It's the closest thing to a
 // parity smoke check we can do without an external dependency.
 func runDoctorRuntimeProbe(ctx context.Context) error {
-	files, err := templates.Render(defaultTemplate, templates.Variables{Name: "doctor"})
+	files, err := templates.Render(domain.RuntimeCSJS, defaultTemplate, templates.Variables{Name: "doctor"})
 	if err != nil {
 		return fmt.Errorf("render canary template: %w", err)
 	}

@@ -1,0 +1,13 @@
+{
+  "name": "{{.Name}}",
+  "schema": "cs.function.script.v1",
+  "runtime": "cs-wasm",
+  "entry": "module.wasm",
+  "handler": "default",
+  "limits": { "timeoutMs": 3000, "memoryMb": 64, "maxConcurrency": 1 },
+  "capabilities": {
+    "kv": { "prefixes": [], "ops": [] },
+    "codeq": { "publishTopics": [] },
+    "http": { "allowHosts": [], "timeoutMs": 1000 }
+  }
+}

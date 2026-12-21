@@ -10,7 +10,7 @@ and logs that show the resulting activations. It runs under `cs-js`, whose
 surface the bundle needs.
 
 The scaffold for this template lives under
-`internal/cli/templates/files/scheduled-job/` and is written with
+`internal/cli/templates/files/cs-js/scheduled-job/` and is written with
 `cs fn init reconcile --template scheduled-job`. This walk-through replaces
 its handler and tightens the manifest so the only capabilities granted are
 HTTP egress to the upstream API and KV under one prefix. The sample cannot

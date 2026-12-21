@@ -18,7 +18,7 @@ import (
 )
 
 func TestTemplatesListAndDescriptions(t *testing.T) {
-	names := templates.Names()
+	names := templates.Names(domain.RuntimeCSJS)
 	want := []string{"cadence-activity", "codeq-consumer", "http-handler", "scheduled-job"}
 	if len(names) != len(want) {
 		t.Fatalf("got %v want %v", names, want)
@@ -27,11 +27,11 @@ func TestTemplatesListAndDescriptions(t *testing.T) {
 		if names[i] != n {
 			t.Fatalf("Names[%d]=%q want %q", i, names[i], n)
 		}
-		if d := templates.Description(n); d == "" {
+		if d := templates.Description(domain.RuntimeCSJS, n); d == "" {
 			t.Fatalf("template %q missing description", n)
 		}
 	}
-	if templates.Exists("does-not-exist") {
+	if templates.Exists(domain.RuntimeCSJS, "does-not-exist") {
 		t.Fatal("unexpected template exists")
 	}
 }
@@ -109,10 +109,10 @@ func TestFnInitFlagsAfterPositional(t *testing.T) {
 // bundle.BuildCanonical and the in-process runner with a representative event
 // and asserts status=success plus the manifest snapshot fields.
 func TestEveryTemplateBundleAndRun(t *testing.T) {
-	for _, name := range templates.Names() {
+	for _, name := range templates.Names(domain.RuntimeCSJS) {
 		name := name
 		t.Run(name, func(t *testing.T) {
-			rendered, err := templates.Render(name, templates.Variables{Name: name})
+			rendered, err := templates.Render(domain.RuntimeCSJS, name, templates.Variables{Name: name})
 			if err != nil {
 				t.Fatalf("Render: %v", err)
 			}
