@@ -199,7 +199,10 @@ tikti_env() {
 
 tikti_files() {
   tikti_env
-  { sed "s/^port: .*/port: $TIKTI_LISTEN/" "$TIKTI_CONFIG"; printf 'iam:\n  apiKeys:\n    enabled: true\n'; } > "$RUN/tikti.yaml"
+  # The stack tests start many processes at once that each exchange the same
+  # API key for a token, more than Tikti's default of 60 a minute per key; a
+  # process of Sous keeps its token, so a deployment never needs this.
+  { sed "s/^port: .*/port: $TIKTI_LISTEN/" "$TIKTI_CONFIG"; printf 'iam:\n  apiKeys:\n    enabled: true\n    rateLimit:\n      requests: 600\n      windowSeconds: 60\n'; } > "$RUN/tikti.yaml"
 }
 
 # codeQ trusts this Tikti for both roles. Tikti does not issue API-key tokens
