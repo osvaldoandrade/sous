@@ -76,12 +76,14 @@ func (s *InvocationsService) invoke(ctx context.Context, function string, ref ap
 // as it last read it, with the error of ctx.
 func (s *InvocationsService) Wait(ctx context.Context, activationID string, opts ...CallOption) (api.Activation, error) {
 	pause := minPollPause
+	var activation api.Activation
 	for {
 		started := s.c.t.now()
-		activation, err := s.c.Activations.wait(ctx, activationID, s.c.hold(ctx), opts)
+		read, err := s.c.Activations.wait(ctx, activationID, s.c.hold(ctx), opts)
 		if err != nil {
 			return activation, err
 		}
+		activation = read
 		if final(activation.Status) {
 			return activation, nil
 		}
