@@ -72,16 +72,19 @@ Overlap semantics: when `overlap_policy` is `skip`, the invoker marks the schedu
 
 ## 6. WorkerBinding
 
-A worker binding is created by `POST /v1/tenants/{tenant}/namespaces/{namespace}/cadence/workers` and deleted by `DELETE .../cadence/workers/{name}`; there is no endpoint that changes one. While it exists, the Cadence poller (the `cadence` role of `cs-server`) long-polls the configured task list and dispatches every received task through `activity_map`. Once it is deleted, the poller stops polling that task list on its next refresh.
+A worker binding is created by `POST /v1/tenants/{tenant}/namespaces/{namespace}/cadence/workers`, changed by `PUT .../cadence/workers/{name}` and deleted by `DELETE .../cadence/workers/{name}` (see [REST API](Developers-REST-API#110-cadence-worker-bindings)). While it is enabled, the Cadence poller (the `cadence` role of `cs-server`) long-polls the configured task list, for activity tasks or, with `"kind": "workflow"`, for decision tasks, and dispatches every received task through `activity_map`. A `PUT` with `"enabled": false` pauses it, and one with `"enabled": true` resumes it. The poller follows each change, and a deletion, at its next refresh.
 
 ```mermaid
 stateDiagram-v2
     [*] --> active: POST .../cadence/workers
+    active --> paused: PUT with enabled false
+    paused --> active: PUT with enabled true
     active --> deleted: DELETE .../cadence/workers/{name}
+    paused --> deleted: DELETE .../cadence/workers/{name}
     deleted --> [*]
 ```
 
-The record also has an `enabled` flag, which the poller honours: a binding with `enabled: false` is not polled. The control plane sets it to `true` when it creates a binding and has no way to change it, so a binding cannot be paused through the API. Likewise the record's `kind` is always empty, an activity binding (see [Cadence workflows](Event-Sources-Cadence-Workflows)).
+A `POST` with `"enabled": false` creates a paused binding. A `PUT` replaces every setting of the binding, its `kind` and codecs included, and one that leaves `enabled` out enables the binding. The poller restarts the polls of a binding whose settings changed.
 
 Polling consequence: deleting a binding does not "lose" tasks from Cadence's perspective — Cadence retains them on the task list until a worker polls it again. Operators should ensure the Cadence task list has another worker before deleting.
 

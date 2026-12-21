@@ -114,7 +114,7 @@ E8 lets agents author workflows, not just activities.
 The tasks are the DecisionTask MVP for schedule-activity workflows (E8.01), per-tasklist Cadence payload codecs (E8.02), and the publish-time static determinism linter (E8.03).
 
 E8 is in flight.
-Workflow expressiveness, replay coverage, and timer / signal support are open.
+Timers, signals and side effects in workflows have landed; child workflows, ContinueAsNew and queries are open.
 
 ## Out-of-scope items
 

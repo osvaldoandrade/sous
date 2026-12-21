@@ -332,7 +332,14 @@ The `cs_scheduler` section is ignored. Sous has no scheduler of its own any more
 ```yaml
 cs_cadence_poller:
   cadence:
-    addr: localhost:7933
+    addr: localhost:7833
+    # identity: sous-1
+    # tls:
+    #   enabled: true
+    #   ca_file: /etc/cadence/ca.pem
+    #   cert_file: /etc/cadence/client.pem
+    #   key_file: /etc/cadence/client.key
+    #   server_name: cadence-frontend
   refresh_seconds: 10
   heartbeat:
     max_per_second: 2
@@ -340,12 +347,17 @@ cs_cadence_poller:
     max_inflight_tasks_default: 256
 ```
 
-`cs_cadence_poller` tunes the `cadence` role, the Cadence poller. The role starts only when `--roles` names it, and it listens on `:8084`, which is not configurable.
+`cs_cadence_poller` says how the processes of an installation reach Cadence, and tunes the `cadence` role, the Cadence poller. The role starts only when `--roles` names it, and it listens on `:8084`, which is not configurable. Sous speaks the gRPC API of the Cadence frontend (`uber.cadence.api.v1`) directly; see [Cadence Activities](Event-Sources-Cadence-Activities#how-sous-reaches-cadence).
 
-- `cadence.addr` — `host:port` of the Cadence frontend (the Cadence frontend service).
-- `refresh_seconds` — interval at which the poller re-reads `WorkerBinding` records and reconciles its long-poll loops. Bindings added since the last refresh start polling on the next iteration; deleted bindings stop. Default `10`.
-- `heartbeat.max_per_second` — heartbeat cap. The poller forwards the heartbeats of one activity, taken from `cs.cadence.heartbeat`, to Cadence at most this often. Nothing in Sous publishes such heartbeats today, so the setting has no effect (see [Heartbeats](Event-Sources-Cadence-Activities#heartbeats)).
-- `limits.max_inflight_tasks_default` — default inflight-task cap applied to a binding that omits `limits.max_inflight_tasks`. Cadence DecisionTasks and ActivityTasks share the cap. Default `256`.
+- `cadence.addr` — `host:port` of the gRPC API of the Cadence frontend. A host without a port uses `7833`. The variable `CS_CADENCE_ADDR` overrides it. Empty means the installation has no Cadence: the `cadence` role then refuses to start, and a heartbeat of a function fails with `CS_CADENCE_HEARTBEAT_FAILED`. The poller needs it to take and answer tasks, and the invoker to record the heartbeats of the activities it runs, so every process with either role needs it; the Helm chart sets `cadence-frontend:7833` for all of them.
+- `cadence.identity` — how the process names itself to Cadence in its answers and heartbeats. Default `sous@<hostname>`. Polls carry the `worker_id` of their binding instead.
+- `cadence.tls.enabled` — connect with TLS. Without it the connection is plain gRPC.
+- `cadence.tls.ca_file` — PEM file of the authorities the frontend's certificate must come from. Empty means those of the system.
+- `cadence.tls.cert_file`, `cadence.tls.key_file` — client certificate and key, for a frontend that asks for one. Both or neither; one without the other fails the load of the file.
+- `cadence.tls.server_name` — the name the frontend's certificate must have, when it is not the host of `addr`.
+- `refresh_seconds` — how often the poller re-reads the worker bindings and reconciles its long polls: it starts those of new or re-enabled bindings, restarts those of changed ones, and stops those of deleted or disabled ones. The example sets `10`; a missing value or one below `1` means one second.
+- `heartbeat.max_per_second` — how many heartbeats of one activity go to Cadence each second, at most. A heartbeat that comes sooner after the last one sent is not sent, and gets the answer the last one got. The example sets `2`; a missing value or one below `1` means `1`. See [Heartbeats](Event-Sources-Cadence-Activities#heartbeats).
+- `limits.max_inflight_tasks_default` — the `limits.max_inflight_tasks` that the control plane gives a binding created or changed without one: how many of its tasks, activities or decision tasks, one poller process has in flight at once. The example sets `256`; a missing value leaves such bindings at `0`, which the poller runs as `1`.
 
 ## Activation sampling
 
@@ -372,6 +384,7 @@ Sous deliberately keeps the YAML as the main configuration surface. The environm
 - `CS_CLUSTER_NAME`, `CS_ENVIRONMENT` — override `cluster_name` and `environment`.
 - `CS_CEFASDB_ADDR`, `CS_CEFASDB_CREDENTIAL` — override `plugins.persistence.cefasdb.addr` and `credential`.
 - `CS_CODEQ_BASE_URL`, `CS_CODEQ_CREDENTIAL` — override `plugins.messaging.codeq.base_url` and `credential`.
+- `CS_CADENCE_ADDR` — overrides `cs_cadence_poller.cadence.addr`.
 - `CS_INVOKER_TENANT_INFLIGHT` — how many invocations of one tenant an invoker process runs at once, instead of the default `64`. Read at the start of a process with the `invoker` role. There is no YAML key for it.
 - `VAULT_TOKEN` — read by the `vault` secrets driver when `plugins.secrets.vault.token` is blank.
 

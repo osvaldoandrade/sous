@@ -60,7 +60,7 @@ The invoker, on `:8082`, is the execution plane. It runs the function in the run
 
 There is no scheduler process. The ticks of a schedule are produced by codeQ itself, and the invoker runs the function for each tick, so a later `cs schedule create` call works with what is already running.
 
-A fourth role, `cadence`, polls for Cadence activity tasks and runs the functions bound to them. It is only started when it is named in `--roles`, and it needs a service that answers its JSON-over-HTTP protocol at `cs_cadence_poller.cadence.addr`; [Tutorial: Building a Workflow](Tutorial-Building-a-Workflow) describes it. A larger installation can also run the roles in separate processes, for example one with `--roles invoker` and another with `--roles control,gateway`; [Architecture](Operators-Architecture) describes that layout.
+A fourth role, `cadence`, polls Cadence for activity and decision tasks and runs the functions bound to them. It is only started when it is named in `--roles`, and it needs the gRPC API of a Cadence frontend at `cs_cadence_poller.cadence.addr`; [Tutorial: Building a Workflow](Tutorial-Building-a-Workflow) describes it. A larger installation can also run the roles in separate processes, for example one with `--roles invoker` and another with `--roles control,gateway`; [Architecture](Operators-Architecture) describes that layout.
 
 At this point the server is running and the gateway is accepting traffic on `localhost:8081`. The reader can confirm that each role reaches CefasDB and codeQ with `GET /readyz`:
 
@@ -265,6 +265,6 @@ The dashed edges are not exercised by this tutorial but exist in the running sta
 ## Next steps
 
 - [Tutorial: Promote Through Aliases](Tutorial-Promote-Through-Aliases) ships v2 of this function safely.
-- [Tutorial: Building a Workflow](Tutorial-Building-a-Workflow) runs two Sous functions as the activities of a Cadence workflow that runs in the reader's own Cadence worker.
+- [Tutorial: Building a Workflow](Tutorial-Building-a-Workflow) runs a Cadence workflow and its two activities, all three Sous functions, on a local Cadence.
 - [Versioning and Aliases](Managing-Functions-Versioning-and-Aliases) covers the draft-to-version-to-alias state machine in detail.
 - [CLI](Developers-CLI) lists every subcommand and flag the tutorial referenced.

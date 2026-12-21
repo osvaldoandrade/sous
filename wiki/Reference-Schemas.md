@@ -350,9 +350,9 @@ A `WorkerBinding` ties a Cadence task list to a function. The Cadence poller (th
 }
 ```
 
-`kind` selects which Cadence task surface the binding polls: `activity` (the v0.1 default, also used when omitted) long-polls ActivityTasks and routes them through `activity_map`; `workflow` long-polls DecisionTasks and dispatches them to the workflow executor. Workflow bundles are subject to the determinism linter at publish time and fail with `CS_WORKFLOW_NON_DETERMINISTIC` if they call banned APIs.
+`kind` selects which Cadence task surface the binding polls: `activity` (the default, also used when omitted) long-polls ActivityTasks and routes them through `activity_map`; `workflow` long-polls DecisionTasks and dispatches them to the workflow executor. Workflow bundles are subject to the determinism linter at publish time and fail with `CS_WORKFLOW_NON_DETERMINISTIC` if they call banned APIs.
 
-The create-time request shape, `CreateWorkerBindingRequest`, omits the server-owned fields (`tenant`, `namespace`, `enabled`) — the path parameters carry tenant and namespace and the server initialises `enabled` to true. It has no `kind` either, and a request that carries one is refused as an unknown field, so every binding created through the API is stored with an empty `kind`, an activity binding. The request accepts `input_codec` and `output_codec`, but `createWorkerBinding` does not copy them into the record, which therefore always has them empty (JSON).
+The request shape of `POST` and `PUT .../cadence/workers`, `CreateWorkerBindingRequest`, omits the server-owned fields (`tenant`, `namespace`): the path carries them. Its `enabled` is optional and defaults to true. The control plane stores the request's `kind` (`activity` when it is left out) and its `input_codec` and `output_codec`, and refuses a codec it does not know with `CS_VALIDATION_UNSUPPORTED_CODEC`. See [REST API](Developers-REST-API#110-cadence-worker-bindings).
 
 ## 6. Schedule
 

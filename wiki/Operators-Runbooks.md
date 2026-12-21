@@ -73,16 +73,16 @@ Sous has no scheduler process. codeQ's cron produces one tick per slot of a sche
 
 - **Invoker full or unreachable.** The poller hands an activity straight to an invoker. An invoker without room refuses it at once, and an invoker that cannot be reached does not answer; in both cases the poller fails the activity, and Cadence retries it by the activity's own retry policy. Sous does not retry activities itself. Remediation: scale `cs-invoker-pool`, or restore it; give the activities a retry policy in the workflow.
 - **Cadence frontend slow.** Polls succeed but completion responses time out. Remediation: scale `cs-cadence-poller` replicas; check Cadence frontend health.
-- **A heartbeat timeout on the activity.** No heartbeat of a Sous activity reaches Cadence (see [Heartbeats](Event-Sources-Cadence-Activities#heartbeats)), so an activity whose workflow sets a `HeartbeatTimeout` shorter than its run is timed out by Cadence as unresponsive. Raising `heartbeat.max_per_second` changes nothing. Remediation: the tenant removes the `HeartbeatTimeout` from the activity options, or makes it longer than the activity runs.
+- **A heartbeat timeout on the activity.** An activity whose workflow sets a heartbeat timeout must call `cs.cadence.heartbeat` more often than that, or Cadence times it out (timeout type `HEARTBEAT`). Heartbeats are recorded by the invoker, so an invoker without `cs_cadence_poller.cadence.addr` fails every heartbeat with `CS_CADENCE_HEARTBEAT_FAILED` (see [Heartbeats](Event-Sources-Cadence-Activities#heartbeats)). Remediation: give the invoker processes the Cadence address; the tenant sends heartbeats more often, or lengthens the heartbeat timeout.
 - **Tenant activity exceeds its declared timeout.** The function runs past its version's `timeout_ms`; a binding has no timeout of its own. Remediation: the tenant publishes a version with a longer timeout, below the activity's `StartToCloseTimeout`.
 
 **Escalation.** If Cadence frontend latency drives the symptom, engage whoever runs the Cadence cluster.
 
 ## 4. Cadence DecisionTask determinism violations
 
-This applies only to a workflow binding that exists in storage: the API cannot create one today (see [Cadence workflows](Event-Sources-Cadence-Workflows)).
+This applies to workflow bindings (`"kind": "workflow"`; see [Cadence workflows](Event-Sources-Cadence-Workflows)).
 
-**Symptoms.** Cadence frontend logs `NonDeterministicWorkflowPolicyError` against workflows that previously ran clean. The log of `cs-cadence-poller` shows `workflow executor error: workflow: nondeterministic activity at ...` when the executor catches the mismatch itself.
+**Symptoms.** Runs of a workflow that previously ran clean stay open, and their history shows `DecisionTaskFailed`. When the executor catches the mismatch itself, the log of `cs-cadence-poller` shows `workflow <type> of run <id> could not decide: workflow: nondeterministic activity at ...`, and the same text is in the details of the failed decision.
 
 **Triage.**
 

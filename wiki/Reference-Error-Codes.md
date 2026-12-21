@@ -36,12 +36,12 @@ Validation codes come from the manifest and payload validators. They indicate th
 | `CS_VALIDATION_MANIFEST_INVALID` | 400 | `manifest.json` violates `cs.function.script.v1`. | Fix `manifest.json` and upload the draft again with `cs fn draft upload`. |
 | `CS_VALIDATION_BUNDLE_TOO_LARGE` | 400 | Defined, but nothing returns it. A bundle over the cap is refused with `CS_BUNDLE_TOO_LARGE` (413). | None. |
 | `CS_VALIDATION_NAME_INVALID` | 400 | A tenant/namespace/function/alias identifier does not match its pattern; `details` names it. | Use the patterns documented in [Reference-Schemas](Reference-Schemas). |
-| `CS_VALIDATION_UNSUPPORTED_CODEC` | 400 | Defined, but nothing returns it. The control plane does not keep the codecs of a worker binding, so none is checked; see [Cadence activities](Event-Sources-Cadence-Activities#codecs-e802). | None. |
+| `CS_VALIDATION_UNSUPPORTED_CODEC` | 400 | The `input_codec` or `output_codec` of a worker binding names a codec the poller does not have; see [Cadence activities](Event-Sources-Cadence-Activities#codecs). | Use `json`, `msgpack` or `raw`. |
 | `CS_RUNTIME_UNSUPPORTED` | 400 | The manifest declares a runtime that has no registered adapter. | Use `cs-js`, `cs-python`, or `cs-wasm` — whatever the cluster has installed. |
 | `CS_SIGNATURE_MISSING` | 400 | The cluster requires signed bundles and this publish has none. | Sign the bundle with a tenant key. |
 | `CS_SIGNATURE_INVALID` | 400 | The bundle signature failed verification, names a key that is not the tenant's active one, or names a key the tenant revoked. An invocation of a version whose signature does not verify any more, because its key was revoked for example, fails with it too. | Re-sign with the active key; verify bundle integrity. A version signed with a revoked key must be published again, signed with a key in use. |
 | `CS_IMPORT_NOT_FOUND` | 422 | cs-js code referenced a bare specifier that is not in the frozen import map. | Declare the import in `manifest.json` and re-publish. |
-| `CS_WORKFLOW_NON_DETERMINISTIC` | 422 | The publish-time determinism linter flagged banned APIs in a workflow bundle. | Move the clock read, randomness or timer into an activity. The `cs.workflow.*` replacements that the linter's messages name are not implemented. |
+| `CS_WORKFLOW_NON_DETERMINISTIC` | 422 | The publish-time determinism linter flagged banned APIs in a workflow bundle. | Use the `cs.workflow` replacement that the violation's message names (`now()`, `random()`, `sideEffect`, `sleep`), or move the I/O into an activity. |
 
 ## Not Found (HTTP 404 / 410)
 

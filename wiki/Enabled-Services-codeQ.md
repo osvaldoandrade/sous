@@ -10,7 +10,7 @@ codeQ takes the tenant of a request only from its access token. Sous uses that t
 
 | Queue | Whose credential reaches it | What it carries |
 | --- | --- | --- |
-| Platform queues | The installation's | `cs.invoke`, `cs.schedule`, `cs.dlq.invoke`, `cs.audit.<tenant>`, `cs.cadence.heartbeat` |
+| Platform queues | The installation's | `cs.invoke`, `cs.schedule`, `cs.dlq.invoke`, `cs.audit.<tenant>` |
 | Tenant queues | The tenant's own | Topics the tenant's functions publish to and subscribe to |
 
 The platform topics that carry work are three:

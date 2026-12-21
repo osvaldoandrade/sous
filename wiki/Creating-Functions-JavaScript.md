@@ -70,7 +70,7 @@ The shape of `event` depends on the trigger:
 - **API invocation** (`trigger.type === "api"`): `event` is the `event` field of the request body sent to the control plane's `:invoke` endpoint, in sync or async mode.
 - **Schedule trigger** (`trigger.type === "schedule"`): `event` is the `payload` field configured on the `ScheduleRecord`, unchanged on every tick. The schedule and the tick are named in `ctx.trigger.source` (see [Schedule](Event-Sources-Schedule)).
 - **Subscription** (`trigger.type === "subscription"`): `event` is the message taken from the topic, decoded from JSON; a message that is not JSON arrives as a string. See [codeQ Topics](Event-Sources-codeQ-Topics).
-- **Cadence activity** (`trigger.type === "cadence"`): `event` is an object the Cadence poller builds (`internal/roles/poller`): `{ type: "cadence.activity", cadence: { domain, tasklist, workflowId, runId, activityId, activityType, attempt }, input: { raw_base64, codec, content_type } }`. The activity input is not decoded: `input.raw_base64` holds the bytes Cadence delivered, base64-encoded, and `codec` is `json` (the control plane does not yet store a codec given when a worker binding is created). goja has no `atob`, so a handler that needs the input decodes the base64 itself. Workflow handlers (E8.01) receive a different shape; see [Cadence Workflows](Event-Sources-Cadence-Workflows).
+- **Cadence activity** (`trigger.type === "cadence"`): `event` is an object the Cadence poller builds (`internal/roles/poller`): `{ type: "cadence.activity", cadence: { domain, tasklist, workflowId, runId, activityId, activityType, workflowType, attempt }, input: { raw_base64, codec, content_type } }`. The activity input is not decoded: `input.raw_base64` holds the bytes Cadence delivered, base64-encoded, and `codec` is the binding's `input_codec` (`json` by default). goja has no `atob`, so a handler that needs the input decodes the base64 itself. Workflow handlers receive `(input, ctx)` instead; see [Cadence Workflows](Event-Sources-Cadence-Workflows).
 
 The runner enforces no schema on `event` beyond "must be JSON-serialisable". Validation is the function author's responsibility; the determinism linter does not look at `event`.
 
@@ -78,7 +78,7 @@ The handler's return value is mapped to a `FunctionResponse` by the runner. A re
 
 The `statusCode` field is what the HTTP gateway forwards as the response status. It does not decide whether the invocation succeeded: a handler that returns a response, whatever its `statusCode`, ends with the activation status `success`. An invocation fails when the handler throws (status `error`) or runs past its deadline (status `timeout`). That distinction matters outside HTTP:
 
-- The Cadence poller completes the Activity when the status is `success` and fails it otherwise; it does not look at `statusCode`.
+- The Cadence poller completes the Activity when the status is `success` and fails it otherwise (or answers it as canceled when the function ended on a cancellation); it does not look at `statusCode`.
 - The retry policy applies to failed invocations of queued work only: an API call in async mode, a tick of a schedule, a message of a subscription. A returned `5xx` is not a failure and is not retried. A handler that wants its work repeated must fail, by throwing, and the failure must be on the policy's `retryable_errors` list, which by default names timeouts and not exceptions. Callers that wait (HTTP, a synchronous API call, a Cadence activity) are never retried by Sous. See [Retries and dead letters](Managing-Functions-Retries).
 
 The `isBase64Encoded` flag tells the HTTP gateway to base64-decode the body before writing it onto the response. A handler that returns a binary payload (PDF, image, protobuf) should set `body` to the base64-encoded bytes and `isBase64Encoded: true`; a handler that returns text should leave `isBase64Encoded` unset (it defaults to `false`) and write plain text into `body`. The flag matches the shape of the HTTP gateway's request envelope so the round trip is symmetric.
@@ -122,7 +122,7 @@ These fields are stable: the invoker will add new fields over time, but the v0.1
 | `api` | `path`, `mode` (`"sync"` or `"async"`) |
 | `schedule` | `schedule_name`, `tick_id` |
 | `subscription` | `binding`, `topic`, `envelope_id` (the id of the message on codeQ), `delivery` (how often codeQ has handed the message out, starting at 1) |
-| `cadence` | `domain`, `tasklist`, `workflowId`, `runId`, `activityId`, `activityType`, `attempt` |
+| `cadence` | `domain`, `tasklist`, `workflowId`, `runId`, `activityId`, `activityType`, `workflowType`, `attempt` (`0` for the first) |
 
 Queued work (an async API call, a tick of a schedule, a message of a subscription) also carries `attempt`, the number of the attempt starting at 1, and from the second attempt on `retry_of`, the activation id of the first attempt. A handler can use `ctx.trigger.source.attempt` to tell a first run from a retry. The retry policy itself is not passed to the function.
 
@@ -226,16 +226,16 @@ Authors should not log secret material. The runner replaces every value of the v
 
 ### cs.cadence
 
-Cadence-aware affordances. Two methods are bound on the activity-side runtime, both with strict trigger gating.
+Cadence-aware affordances of an activity. Two methods are bound on the runtime the invoker runs (`bind_cadence.go`).
 
 ```js
-cs.cadence.heartbeat();                                   // activity only
-const result = cs.cadence.scheduleActivity(type, input);  // workflow only
+cs.cadence.heartbeat({ done: 40, total: 100 });   // a Cadence activity only
+cs.cadence.scheduleActivity(type, input);         // always throws: workflows only
 ```
 
-`heartbeat` is a no-op under the Cadence trigger and panics with `CS_RUNTIME_CAPABILITY_DENIED` for any other trigger (HTTP, API, schedule, subscription). `scheduleActivity` always panics in an activation that the invoker runs: it is a *workflow-only* API whose real implementation lives in the workflow executor's own goja runtime under `internal/cadence/workflow/executor.go`. The denial in the activity-side binding (`bindCadence` in `runner.go`) exists so an author who writes `cs.cadence.scheduleActivity(...)` in an activity handler gets a clear "this is the wrong runtime" message instead of an `undefined is not a function` TypeError. In the workflow executor it is the only host call there is: there is no `cs.workflow` object. See [Cadence Workflows](Event-Sources-Cadence-Workflows) for the workflow handler shape.
+`heartbeat(details)` records `details`, as JSON, as the progress of the Cadence activity the function runs as (`RecordActivityTaskHeartbeat`), and returns `undefined`. The invoker records it, at most `cs_cadence_poller.heartbeat.max_per_second` times a second for one activity; a call that comes sooner returns at once. A heartbeat keeps an activity with a heartbeat timeout alive. Once the workflow requested the cancellation of the activity, the call throws an error with the code `CS_CADENCE_CANCELED`; a function that does not catch it, or throws it again, ends canceled. A heartbeat that cannot be recorded throws `CS_CADENCE_HEARTBEAT_FAILED`. Under any trigger other than `cadence` (HTTP, API, schedule, subscription), the call throws `CS_RUNTIME_CAPABILITY_DENIED`. See [Heartbeats](Event-Sources-Cadence-Activities#heartbeats).
 
-The heartbeat surface in v0.1 is a stub — it accepts the call and returns `undefined`, but the actual Cadence `RecordActivityTaskHeartbeat` round-trip is performed by the Cadence poller on a fixed timer for the duration of the activity. Authors should call `cs.cadence.heartbeat()` at progress milestones for forward compatibility (a future runner will plumb the call through to the poller), but the v0.1 contract is that the poller is responsible for keeping the task alive. A long-running activity that exceeds `scheduleToCloseTimeoutSeconds` will be aborted by Cadence regardless of how often it calls `heartbeat`; authors who need finer-grained progress reporting should split the activity into smaller activities.
+`scheduleActivity` always throws `CS_RUNTIME_CAPABILITY_DENIED` here: scheduling is for workflows, which run in the workflow executor (`internal/cadence/workflow`) with their own API, `cs.workflow`, where `cs.cadence.scheduleActivity` is another name of `cs.workflow.scheduleActivity`. See [Programming Model: Workflows](Programming-Model-Workflows).
 
 ## Capability enforcement
 
@@ -388,22 +388,22 @@ The control plane runs a publish-time static linter (`internal/cadence/determini
 - `setTimeout`, `setInterval`, `setImmediate` — async timers (these are unbound in cs-js anyway, but the linter flags the reference so the author sees the error at publish time rather than at first replay). `queueMicrotask` is not in the table.
 - bare `fetch(` — the global, which is unbound. The workflow executor binds no `cs.http` at all: workflows must schedule activities for I/O, not perform it directly.
 
-The workflow executor (`internal/cadence/workflow`) offers one host call, `cs.cadence.scheduleActivity(type, input)`. There is no `cs.workflow` object: the `cs.workflow.now()` and `cs.workflow.sideEffect` helpers that the linter's messages name are not implemented. A workflow that needs the time or a random value takes it from its input, or has an activity produce it and uses the activity's result, which history records.
+The workflow executor (`internal/cadence/workflow`) offers the workflow API, `cs.workflow`, whose `now()`, `random()`, `sideEffect(fn)` and `sleep(ms)` are the deterministic replacements that the linter's messages name. See [Programming Model: Workflows](Programming-Model-Workflows#the-workflow-api).
 
 A single line can opt out of a violation by suffixing it with `// cs-determinism-allow` — operator review at code-review time is the override gate. The scan implementation, the full table, and the override semantics are documented in [Determinism Linter](Development-Tools-Determinism-Linter).
 
 The full v0.1 banned-API table is:
 
-| Pattern                  | Why it is banned                                                  | What to do today                                     |
+| Pattern                  | Why it is banned                                                  | What to do instead                                   |
 | ------------------------ | ----------------------------------------------------------------- | ---------------------------------------------------- |
-| `Date.now`               | Reads the host wall clock.                                        | take the time from the input or an activity result   |
-| `new Date()`             | Same; no-arg constructor reads the wall clock.                    | same                                                 |
-| `Math.random`            | Host entropy source.                                              | have an activity produce the value                   |
-| `crypto.getRandomValues` | Same.                                                             | same                                                 |
-| `setTimeout`             | Schedules real-time callbacks.                                    | none: durable timers are not implemented             |
-| `setInterval`            | Same; recurrence must model through the workflow loop.            | none                                                 |
-| `setImmediate`           | Yields to host event loop.                                        | workflows are synchronous between activity calls     |
-| `performance.now`        | Reads the monotonic clock.                                        | take the time from the input or an activity result   |
+| `Date.now`               | Reads the host wall clock.                                        | `cs.workflow.now()`                                  |
+| `new Date()`             | Same; no-arg constructor reads the wall clock.                    | `new Date(cs.workflow.now())`                        |
+| `Math.random`            | Host entropy source.                                              | `cs.workflow.random()`                               |
+| `crypto.getRandomValues` | Same.                                                             | `cs.workflow.random()` or `cs.workflow.sideEffect`   |
+| `setTimeout`             | Schedules real-time callbacks.                                    | `await cs.workflow.sleep(ms)`                        |
+| `setInterval`            | Same; recurrence must model through the workflow loop.            | a loop around `cs.workflow.sleep`                    |
+| `setImmediate`           | Yields to host event loop.                                        | `await` a `cs.workflow` promise                      |
+| `performance.now`        | Reads the monotonic clock.                                        | `cs.workflow.now()`                                  |
 | `fetch(`                 | Unmediated network IO bypasses replay.                            | schedule an activity that performs the fetch         |
 
 The linter is a regex pass over `function.js` and every `.js` file under `deps/` in the draft as uploaded; it runs before the manifest's `imports` are frozen into `deps/`, so frozen dependencies are not scanned. It does not parse the source, so a `Date.now` reference inside a comment *is* flagged (regexes don't see comments as comments), while `Math.random123` is *not* flagged (the `\b` anchor stops the match). The opt-out marker is a substring match on the same line as the violation, case-sensitive: `// cs-determinism-allow` opts out, `// cs-determinism-Allow` does not. The marker is intentionally noisy in code review so a reviewer sees every opt-out.
@@ -648,8 +648,8 @@ export default async function handle(event, ctx) {
   }
   await cs.kv.set(lockKey, "1", { ttlSeconds: 30 });
 
-  // Heartbeat to Cadence so a long-running Activity does not time out.
-  cs.cadence.heartbeat();
+  // Tell Cadence the activity is alive; throws once the workflow cancels it.
+  cs.cadence.heartbeat({ accountId, step: "locked" });
 
   const resp = await cs.http.fetch("https://api.example.com/v1/charge", {
     method: "POST",
@@ -679,7 +679,7 @@ export default async function handle(event, ctx) {
 }
 ```
 
-Four notes. First, the function checks `ctx.trigger.type` explicitly because a Cadence-bound handler should refuse non-Cadence invocations — running the same code through the HTTP gateway would skip the at-most-once semantics Cadence provides. Second, `cs.cadence.heartbeat()` is a no-op when the trigger is `cadence` but panics for any other trigger; the explicit `if` above is redundant if heartbeat is the first call, but defensive guards on `trigger.type` are still the recommended pattern. Third, the function uses `cs.kv.del` to release the lock, which means the manifest must include `"del"` in `kv.ops` — a common manifest-and-code drift bug to watch for in code review. Fourth, the lock is advisory: two activations that overlap can both find it absent and both go on, so the downstream API must still refuse a duplicate charge. See [Cadence Activity Invoke](Event-Sources-Cadence-Activities) for the binding side and the at-most-once semantics; see [Cadence Workflows](Event-Sources-Cadence-Workflows) for the workflow-handler shape (which is *not* this contract — workflows run in an executor of their own whose only host call is `cs.cadence.scheduleActivity`).
+Four notes. First, the function checks `ctx.trigger.type` explicitly because a Cadence-bound handler should refuse non-Cadence invocations — running the same code through the HTTP gateway would skip the at-most-once semantics Cadence provides. Second, `cs.cadence.heartbeat` records the activity's progress in Cadence when the trigger is `cadence` and throws for any other trigger; it also throws when the workflow requested the cancellation of the activity, which here would leave the lock to expire with its TTL. Third, the function uses `cs.kv.del` to release the lock, which means the manifest must include `"del"` in `kv.ops` — a common manifest-and-code drift bug to watch for in code review. Fourth, the lock is advisory: two activations that overlap can both find it absent and both go on, so the downstream API must still refuse a duplicate charge. See [Cadence Activity Invoke](Event-Sources-Cadence-Activities) for the binding side and the at-most-once semantics; see [Cadence Workflows](Event-Sources-Cadence-Workflows) for the workflow-handler shape (which is *not* this contract — workflows run in an executor of their own, with the API `cs.workflow`).
 
 ## Troubleshooting common failures
 
@@ -754,7 +754,7 @@ A small set of patterns recurs across well-behaved cs-js functions.
 - [HTTP](Event-Sources-HTTP) — how an HTTP request becomes an `InvocationRequest` and the event shape the gateway produces.
 - [Schedule](Event-Sources-Schedule) — how codeQ produces the ticks of a schedule, and the overlap-policy contract.
 - [Retries and dead letters](Managing-Functions-Retries) — which failures of queued work are repeated, and where work that failed for good ends up.
-- [Cadence Workflows](Event-Sources-Cadence-Workflows) — the workflow-handler runtime, `cs.cadence.scheduleActivity`, and the determinism story.
+- [Cadence Workflows](Event-Sources-Cadence-Workflows) — the workflow-handler runtime, `cs.workflow`, and the determinism story.
 - [Cadence Activity Invoke](Event-Sources-Cadence-Activities) — the activity-handler binding model and the at-most-once semantics.
 - [CefasDB](Enabled-Services-CefasDB) — the database behind `cs.kv`.
 - [Vault Secrets](Enabled-Services-Vault-Secrets) — the secret-reference grammar and provider configuration.

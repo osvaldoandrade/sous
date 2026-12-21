@@ -604,7 +604,7 @@ Exit codes: `0` on success; `1` on usage errors; `2` on server errors.
 cs cadence worker create <name> --domain <d> --tasklist <t> --worker-id <w> --activity <type>=<name>@<alias> [flags]
 ```
 
-`cs cadence worker create` registers a [Cadence](Event-Sources-Cadence-Activities) `WorkerBinding` that maps an `ActivityType` to a SOUS function reference. The Cadence poller (the `cadence` role of `cs-server`) dispatches matching activity tasks to the bound function until the binding is deleted or replaced. Worker bindings live per-tasklist and per-domain; the request matches `CreateWorkerBindingRequest`. A binding made this way serves activity tasks only. The poller has code for workflow bindings, which take decision tasks, but neither the CLI nor the API can set a binding's `kind`, so a Cadence workflow cannot be bound to a function today (see [Cadence Workflows](Event-Sources-Cadence-Workflows)). The API's `input_codec` and `output_codec` are not stored either, so every binding decodes and encodes with the default codec.
+`cs cadence worker create` registers a [Cadence](Event-Sources-Cadence-Activities) `WorkerBinding` that maps an `ActivityType` to a SOUS function reference. The Cadence poller (the `cadence` role of `cs-server`) dispatches matching activity tasks to the bound function until the binding is deleted or replaced. Worker bindings live per-tasklist and per-domain; the request matches `CreateWorkerBindingRequest`. A binding made this way is an activity binding with one activity type, `pollers.activity` 8, `limits.max_inflight_tasks` 256 and the `json` codecs. A binding with several activity types, a workflow binding (`"kind": "workflow"`, see [Cadence Workflows](Event-Sources-Cadence-Workflows)), other codecs, and reading, changing or deleting bindings go through the [REST API](Developers-REST-API#110-cadence-worker-bindings), for example with `cs http invoke`.
 
 | Flag | Default | Description |
 | --- | --- | --- |
@@ -625,7 +625,7 @@ $ cs cadence worker create payments-activities \
     --tasklist payments-activities \
     --worker-id cs-payments-01 \
     --activity SousInvokeActivity=reconcile@prod
-{"tenant":"acme-dev","namespace":"payments","name":"payments-activities","domain":"payments","tasklist":"payments-activities","worker_id":"cs-payments-01","activity_map":{"SousInvokeActivity":{"function":"reconcile","alias":"prod"}},"pollers":{"activity":8},"limits":{"max_inflight_tasks":256},"enabled":true}
+{"tenant":"acme-dev","namespace":"payments","name":"payments-activities","domain":"payments","tasklist":"payments-activities","worker_id":"cs-payments-01","activity_map":{"SousInvokeActivity":{"function":"reconcile","alias":"prod"}},"pollers":{"activity":8},"limits":{"max_inflight_tasks":256},"enabled":true,"kind":"activity"}
 ```
 
 The CLI pre-fills `pollers.activity=8` and `limits.max_inflight_tasks=256` (see [`cmd/cs-cli/main.go`](https://github.com/osvaldoandrade/sous/blob/main/cmd/cs-cli/main.go)). A binding with several activity types, or with other poller and in-flight values, is created with a direct call to `POST /v1/tenants/{tenant}/namespaces/{namespace}/cadence/workers` (see [REST API](Developers-REST-API)), whose `activity_map` takes any number of entries.

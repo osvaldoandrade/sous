@@ -77,7 +77,6 @@ These live on the installation's own queues. Tenants can neither read nor write 
 | `cs.schedule` | `ScheduleTick`, one per slot of a schedule | codeQ's cron, by the rules the control plane registers | invoker |
 | `cs.dlq.invoke` | `DeadLetter`, the envelope `cs.dlq.invoke.v1` | invoker | operators |
 | `cs.audit.<tenant>` | `AuditEvent` | control plane, when `plugins.audit.sink` is `codeq` | operators |
-| `cs.cadence.heartbeat` | heartbeat of a Cadence activity | nothing in Sous; see [Heartbeats](Event-Sources-Cadence-Activities#heartbeats) | Cadence poller |
 
 The names of the first three come from `plugins.messaging.codeq.topics` (`invoke`, `schedule`, `dlq_invoke`); the table shows the defaults.
 

@@ -6,7 +6,7 @@ The replay model imposes one absolute requirement on the workflow handler: the s
 
 The determinism linter, introduced in roadmap task E8.03, is the publish-time static analyzer that catches these violations before the bundle is accepted. It lives in `internal/cadence/determinism/`. The control plane (the `control` role of `cs-server`) runs `ScanWorkflow` against the JS source files of any bundle whose manifest declares `cadence.kind == "workflow"` and rejects the publish with `CS_WORKFLOW_NON_DETERMINISTIC` when violations are found. That is the only place it runs: the CLI has no command that runs the scanner on its own, so the check happens when `cs fn publish` (or `POST .../versions`) is called.
 
-Workflow support itself is a minimal first version. The workflow executor gives the handler one host call, `cs.cadence.scheduleActivity(activityType, input)`; timers, side effects, signals and `continueAsNew` are not implemented. The remediation messages in the banned-API table below name `cs.workflow.now()`, `cs.workflow.sideEffect` and `cs.workflow.sleep`, but no `cs.workflow` object exists in the runtime. The control plane also cannot yet create a worker binding of kind `workflow` (the `cadence/workers` request has no `kind` field), so a published workflow function is not polled for decision tasks. [Programming Model: Workflows](Programming-Model-Workflows) describes what exists.
+The workflow executor gives the handler the workflow API, `cs.workflow`: `scheduleActivity`, `sleep`, `now`, `random`, `sideEffect`, `waitForSignal` and `fail`. The remediation messages in the banned-API table below name its replacements for the banned calls. A published workflow runs for the decision tasks of a worker binding of kind `workflow`. [Programming Model: Workflows](Programming-Model-Workflows) describes the API.
 
 The linter is a contract enforcer, not a code reviewer. It does not understand the workflow's intent, does not propose remediations beyond the per-pattern message, and does not look at any code outside the bundle's JS sources. Its job is to catch the small, finite set of banned APIs that experience has shown to break replay; the bigger problem of "is this workflow well-designed" is left to human review. The narrow scope is the source of the linter's value — a publish-time check that takes milliseconds and never falsely passes a Date.now call is more useful than a long-running heuristic that flags 5% of clean workflows.
 
@@ -14,15 +14,15 @@ The linter is a contract enforcer, not a code reviewer. It does not understand t
 
 The banned-API table is in `internal/cadence/determinism/scan.go`, in the `bannedPatterns` slice. The v0.1 list covers the canonical sources of non-determinism in a JavaScript workflow handler:
 
-`Date.now` reads the wall clock. Two replays of the same handler observe different values, so any branch that compares `Date.now()` to a stored timestamp drifts on replay. The table's message suggests `cs.workflow.now()`, which does not exist yet; today the time must come from the workflow input or from the result of an activity, both of which history records.
+`Date.now` reads the wall clock. Two replays of the same handler observe different values, so any branch that compares `Date.now()` to a stored timestamp drifts on replay. The table's message suggests `cs.workflow.now()`, the workflow's time, which every replay reads the same.
 
-`Math.random` reads the system entropy pool. The same argument applies: every replay observes a different number. The table's message suggests `cs.workflow.sideEffect`, which does not exist yet; today the random value must be produced by an activity, whose result history records.
+`Math.random` reads the system entropy pool. The same argument applies: every replay observes a different number. The table's message suggests `cs.workflow.sideEffect`, which records a value in the history; `cs.workflow.random()` gives numbers that every replay of a run draws the same.
 
 `new Date()` with no arguments reads the wall clock, exactly like `Date.now()`. The regex is anchored to the no-arg form (`new Date(\s*)`); `new Date(input.startedAtMs)` is deterministic when the argument comes from history and is not flagged.
 
-`setTimeout`, `setInterval`, and `setImmediate` schedule callbacks against the host event loop. Workflows must be synchronous between activity calls — the decision history is what would record "wait one hour" or "wait until X". Durable timers (`cs.workflow.sleep`, named in the table's message) and `continueAsNew` are not implemented, so a workflow cannot wait on a timer today.
+`setTimeout`, `setInterval`, and `setImmediate` schedule callbacks against the host event loop. A workflow waits through the decision history instead: `cs.workflow.sleep(ms)`, named in the table's message, starts a Cadence timer, and the history records when it fired.
 
-`fetch` performs unmediated network I/O. Two replays of the same handler will see different responses (or the same response with a different `Date` header), and the network call is not recorded in history. The remediation is to delegate the I/O to an activity that the workflow schedules with `cs.cadence.scheduleActivity` — the activity result is what lands in history, and the workflow handler observes the same recorded result on every replay.
+`fetch` performs unmediated network I/O. Two replays of the same handler will see different responses (or the same response with a different `Date` header), and the network call is not recorded in history. The remediation is to delegate the I/O to an activity that the workflow schedules with `cs.workflow.scheduleActivity` — the activity result is what lands in history, and the workflow handler observes the same recorded result on every replay.
 
 `performance.now` reads the monotonic clock. Same problem as `Date.now`, same remediation.
 
@@ -58,15 +58,16 @@ Markers should be rare. A workflow that needs more than a handful of opt-outs is
 
 ## What to do instead
 
-The replacements share a single idea: anything that is not in the decision history must be recorded into history before it is read. Today the workflow executor records exactly two things: the workflow's input, from the `WorkflowExecutionStarted` event, and the result of each activity the workflow schedules with `cs.cadence.scheduleActivity`.
+The replacements share a single idea: anything that is not in the decision history must be recorded into history, or derived from it, before it is read. The workflow API (`cs.workflow`) does that:
 
-For wall-clock time, entropy and unique identifiers, take the value from the input, or have an activity produce it and use the activity's result. The `cs.workflow.now()` and `cs.workflow.sideEffect` helpers that the linter's messages name do not exist yet.
+- For wall-clock time, `cs.workflow.now()`: the time of the decision task in which the workflow reached the call, the same in every replay.
+- For random numbers, `cs.workflow.random()`: a generator seeded by the run ID.
+- For any other value that must not change between replays, `cs.workflow.sideEffect(fn)`: `fn` runs once and its value is recorded in the history. A banned call inside `fn` still needs the `cs-determinism-allow` marker.
+- For waiting, `cs.workflow.sleep(ms)`: a durable Cadence timer.
 
-For timers and sleep there is no replacement yet: durable timers are not implemented, and a workflow handler that returns a promise that is still pending fails with `workflow: pending promise is not supported (use cs.cadence.scheduleActivity)`.
+For network and disk I/O, call an activity. Activities are the platform's unit of non-deterministic work — the poller runs them as ordinary function invocations, their results are recorded into history, and the workflow handler observes the activity result deterministically on every replay. `cs.workflow.scheduleActivity(activityType, input, options)` returns a promise that resolves with the recorded result once the history has it. The full pattern is documented in [Event Sources: Cadence Workflows](Event-Sources-Cadence-Workflows).
 
-For network and disk I/O, call an activity. Activities are the platform's unit of non-deterministic work — the poller runs them as ordinary function invocations, their results are recorded into history, and the workflow handler observes the activity result deterministically on every replay. `cs.cadence.scheduleActivity(activityType, input)` returns the recorded result when history has one; otherwise it schedules the activity and suspends the handler until the next decision task. The full pattern is documented in [Event Sources: Cadence Workflows](Event-Sources-Cadence-Workflows).
-
-A workflow handler that follows these conventions has no need for the escape hatch. It reads time and identifiers from its input or from activity results, and pushes I/O to activities. The determinism linter then has nothing to flag, the publish goes through clean, and the workflow replays correctly on every DecisionTask.
+A workflow handler that follows these conventions has no need for the escape hatch. It reads time and randomness from `cs.workflow`, and pushes I/O to activities. The determinism linter then has nothing to flag, the publish goes through clean, and the workflow replays correctly on every DecisionTask.
 
 ## Static analysis scope
 
@@ -102,7 +103,7 @@ When the linter fails a publish, the control plane answers HTTP 422 with the sta
 }
 ```
 
-The diagnostic is intentionally structured so that editor integrations, CI annotators, and the publishing agent can all parse it. The `file:line:column` triple is the GNU-standard error location; the `pattern` slug is a stable identifier the author can search for; the `message` is the remediation hint, which still names `cs.workflow` helpers that are not implemented (see [What to do instead](#what-to-do-instead)).
+The diagnostic is intentionally structured so that editor integrations, CI annotators, and the publishing agent can all parse it. The `file:line:column` triple is the GNU-standard error location; the `pattern` slug is a stable identifier the author can search for; the `message` is the remediation hint, which names the `cs.workflow` replacement (see [What to do instead](#what-to-do-instead)).
 
 `cs fn publish` prints this body after `error: server error (422):` on standard error and exits `2`. The publish-time check is silent on success — the bundle simply lands as a new version. The control plane writes no log line of its own for a scan.
 
@@ -111,17 +112,19 @@ The diagnostic is intentionally structured so that editor integrations, CI annot
 A clean workflow handler that the linter accepts. The executor calls it with the workflow's input and a context that carries `workflow_id`, `run_id` and `workflow_type`:
 
 ```js
-export default function (input, ctx) {
-  const order = cs.cadence.scheduleActivity("LoadOrder", { id: input.orderId });
+export default async function remind(input, ctx) {
+  const loaded = await cs.workflow.scheduleActivity("LoadOrder", { id: input.orderId });
+  const order = JSON.parse(loaded.body);
   if (order.status === "pending") {
-    cs.cadence.scheduleActivity("ReminderEmail", { id: order.id, requestId: ctx.run_id });
+    await cs.workflow.sleep(60000);
+    await cs.workflow.scheduleActivity("ReminderEmail", { id: order.id, requestId: ctx.run_id });
   }
 
-  return { workflowId: ctx.workflow_id, orderId: order.id };
+  return { workflowId: ctx.workflow_id, orderId: order.id, checkedAt: cs.workflow.now() };
 }
 ```
 
-Every non-deterministic operation is routed through an activity, and the identifier comes from the context rather than from entropy. On the first decision task `scheduleActivity("LoadOrder", ...)` schedules the activity and suspends the handler; on later decision tasks it returns the result that history recorded. The value the handler returns becomes the workflow's result. The linter sees zero violations.
+Every non-deterministic operation is routed through an activity or the workflow API, and the identifier comes from the context rather than from entropy. On the first decision task `scheduleActivity("LoadOrder", ...)` schedules the activity and the handler waits on its promise; on the next one the promise resolves with the result that history recorded (for a Sous activity, the function's response, whose data is in `body`). The value the handler returns becomes the workflow's result. The linter sees zero violations.
 
 A dirty workflow handler that the linter rejects:
 
@@ -141,7 +144,7 @@ export default async function (input) {
 }
 ```
 
-The linter reports four violations on this handler: `Date.now` on line 2, `Math.random` on line 3, `fetch` on line 5, and `setTimeout` on line 9. Each violation carries the remediation hint from the banned-API table. The author rewrites the handler to match the clean example above, uploads a new draft, and the publish proceeds.
+The linter reports four violations on this handler: `Date.now` on line 2, `Math.random` on line 3, `fetch` on line 5, and `setTimeout` on line 9. Each violation carries the remediation hint from the banned-API table. The author rewrites the handler to match the clean example above (`cs.workflow.now()`, `cs.workflow.random()`, an activity for the fetch, `cs.workflow.sleep`), uploads a new draft, and the publish proceeds.
 
 ## Linter performance
 
