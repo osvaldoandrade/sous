@@ -3,11 +3,12 @@ package control
 import (
 	"context"
 	"encoding/json"
-	"github.com/osvaldoandrade/sous/internal/domain"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/osvaldoandrade/sous/internal/domain"
 
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/httpx/idempotent"

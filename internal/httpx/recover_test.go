@@ -2,6 +2,7 @@ package httpx
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -39,7 +40,8 @@ func TestAnAbortedHandlerIsLetThrough(t *testing.T) {
 		panic(http.ErrAbortHandler)
 	}))
 	defer func() {
-		if rec := recover(); rec != http.ErrAbortHandler {
+		rec := recover()
+		if err, ok := rec.(error); !ok || !errors.Is(err, http.ErrAbortHandler) {
 			t.Fatalf("recovered %v, want http.ErrAbortHandler", rec)
 		}
 	}()
