@@ -175,6 +175,28 @@ compose-login:
 test-compose:
 	deploy/compose/smoke.sh
 
+# A Cadence server for the tests of the Cadence integration: the official
+# image on Postgres, with its schema set up and the domain sous-test
+# registered. See deploy/compose/cadence.yaml. The stacks above run without
+# Cadence.
+CADENCE_COMPOSE := docker compose -f deploy/compose/cadence.yaml
+
+.PHONY: cadence-up cadence-down test-cadence
+cadence-up:
+	$(CADENCE_COMPOSE) up --detach --wait
+
+# Stops Cadence and deletes its database.
+cadence-down:
+	$(CADENCE_COMPOSE) down --volumes
+
+# Runs Sous, on the running process stack (make stack-up), against the
+# Cadence of make cadence-up: activities, heartbeats, cancellation, retries
+# and workflows, end to end. They fail, rather than skip, when either is not
+# up.
+test-cadence:
+	env $$(hack/stack/stack.sh env | xargs) SOUS_CADENCE_ADDR=127.0.0.1:$${SOUS_CADENCE_PORT:-7833} \
+		go test -tags stack,cadence -count=1 -timeout 20m -v -run 'TestCadence' ./test/stack/
+
 # From a clone to a function answering: starts the Compose stack, logs bin/cs
 # in and publishes and invokes examples/hello. See CONTRIBUTING.md.
 .PHONY: quickstart

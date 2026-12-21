@@ -75,6 +75,33 @@ jobs:
         if: failure()
         run: tail -n 100 .stack/run/*.log
 
+  # Sous against a real Cadence: the process stack for Tikti, CefasDB and
+  # codeQ, and the Cadence server of deploy/compose/cadence.yaml, with its
+  # schema set up and the domain of the tests registered.
+  cadence:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Install Redis
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y redis-server
+          sudo systemctl stop redis-server
+      - name: Start Cadence
+        run: make cadence-up
+      - name: Start the stack
+        run: make stack-up
+      - name: Test against Cadence
+        run: make test-cadence
+      - name: Service logs
+        if: failure()
+        run: |
+          tail -n 100 .stack/run/*.log
+          docker compose -f deploy/compose/cadence.yaml logs --tail 200
+
   # The same services and Sous itself as containers, built from the same
   # pinned releases.
   compose:

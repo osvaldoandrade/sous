@@ -104,3 +104,22 @@ func TestAHeartbeatThatCadenceDoesNotTakeFails(t *testing.T) {
 		t.Fatalf("without a task token: %+v, %+v", out, out.Error)
 	}
 }
+
+// A function that catches the cancellation to clean up, and throws it again,
+// still ends as canceled.
+func TestARethrownCancellationStaysACancellation(t *testing.T) {
+	out := runHeartbeats(t, &recordingCadence{cancel: true}, `
+export default function() {
+  try {
+    cs.cadence.heartbeat({ working: true })
+  } catch (e) {
+    cs.log.info("cleaning up")
+    throw e
+  }
+  return { statusCode: 200, body: "not canceled" }
+}
+`)
+	if out.Status != "error" || out.Error == nil || out.Error.Type != ErrorTypeActivityCanceled {
+		t.Fatalf("out = %+v, %+v", out, out.Error)
+	}
+}
