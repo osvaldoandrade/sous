@@ -10,7 +10,6 @@ import (
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
-	"github.com/go-chi/chi/v5/middleware"
 	"github.com/google/uuid"
 
 	"github.com/osvaldoandrade/sous/api"
@@ -67,8 +66,8 @@ func (s *server) httpServer(handler http.Handler) *http.Server {
 
 func (s *server) router(authnProvider authz.Provider) http.Handler {
 	r := chi.NewRouter()
-	r.Use(middleware.Recoverer)
 	r.Use(observability.RequestIDMiddleware)
+	r.Use(httpx.Recover(requestID))
 	r.Use(s.metrics.Middleware("gateway"))
 	httpx.AnswerUnrouted(r, requestID)
 

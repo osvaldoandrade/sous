@@ -128,8 +128,10 @@ The control-plane HTTP server listens on `cs_control.http.addr` (default
 `:8080`). Routes are defined in `internal/roles/control/main.go` and dispatched
 through `go-chi`. The middleware stack is, in order:
 
-1. `middleware.Recoverer` — panics become a `500 CS_RUNTIME_EXCEPTION`.
-2. `observability.RequestIDMiddleware` — stamps `X-Request-Id`.
+1. `observability.RequestIDMiddleware` — stamps `X-Request-Id`.
+2. `httpx.Recover` — a handler that panics is answered `500 CS_INTERNAL` in
+   the error envelope, with the request's ID; the panic and its stack go to
+   the server's log, not to the client.
 3. `Metrics.Middleware("control")` — counts and times the request under the
    route pattern it matched (`cs_api_requests_total`,
    `cs_api_request_duration_ms`).

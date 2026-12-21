@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
-	"github.com/go-chi/chi/v5/middleware"
 
 	"github.com/osvaldoandrade/sous/api"
 	"github.com/osvaldoandrade/sous/api/openapi"
@@ -75,8 +74,8 @@ func Run(ctx context.Context, deps roles.Deps) error {
 
 func (s *server) router(authnProvider authz.Provider) http.Handler {
 	r := chi.NewRouter()
-	r.Use(middleware.Recoverer)
 	r.Use(observability.RequestIDMiddleware)
+	r.Use(httpx.Recover(requestID))
 	r.Use(s.metrics.Middleware("control"))
 	httpx.AnswerUnrouted(r, requestID)
 
