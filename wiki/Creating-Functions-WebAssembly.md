@@ -89,6 +89,7 @@ The guest may import functions only from the wasm module named `env`. Any other 
 | `cs_env_get`         | `(name_ptr: i32, name_len: i32, out: i32)`                  | `i32 status`; the secret at `out`                |
 | `cs_env_list`        | `(out: i32)`                                                | `i32 status`; the names at `out`                 |
 | `cs_last_error`      | `(out: i32)`                                                | `i32 status`; the last failure at `out`          |
+| `cs_fail`            | `(failure_ptr: i32, failure_len: i32)`                      | does not return                                  |
 | `cs_kv_get`          | `(key_ptr: i32, key_len: i32)`                              | `i64 packed (ptr, len)`, of the first ABI        |
 | `cs_http_fetch`      | `(req_ptr: i32, req_len: i32)`                              | `i64 packed (ptr, len)`, of the first ABI        |
 
@@ -119,6 +120,16 @@ The status codes are defined in `internal/runtime/wasm/abi.go` (`wasm.Statuses` 
 ```
 
 It returns `1` and `{0, 0}` when no call failed yet. A call that succeeds leaves the last failure as it was, as `errno` does, so a guest reads it right after the call whose status was negative. A failure that the service behind a call reports without a code of the platform has the code of the failure of that call: `CS_STORAGE_READ_FAILED` for `cs_kv_get2`, `CS_STORAGE_WRITE_FAILED` for `cs_kv_set` and `cs_kv_del`, `CS_CODEQ_PUBLISH_FAILED` for `cs_codeq_publish`, `CS_HTTP_FETCH_FAILED` for `cs_http_fetch2`. An argument the host cannot take is `CS_VALIDATION_FAILED`. `cs_last_error` itself does not change the last failure, even when it fails.
+
+### Failing on purpose
+
+`cs_fail(failure_ptr, failure_len)` fails the invocation with a failure the module chose, given as JSON in the shape of the [host contract](Reference-Host-Contract#failures-a-function-chooses), and does not return: what the module would do after it never happens.
+
+```json
+{ "code": "CARD_DECLINED", "message": "the card was declined", "retryable": false }
+```
+
+The invocation fails as an `Exception` whose error carries `code`, `message` and `retryable`, as a failure a function chooses does in every runtime: queued work honours `retryable` (see [Retries](Managing-Functions-Retries#what-counts-as-a-failure)), and the message has the version's secrets replaced by `[redacted]`. `retryable` may be left out, which leaves the decision to the retry policy. A code is a letter followed by up to 63 letters, digits, `_`, `.` or `-`, and codes that start with `CS_` are the platform's. A failure `cs_fail` cannot take — a code of the platform, no code, bytes that are not JSON or that are out of the memory of the module — ends the invocation all the same, as an `Exception` with no code whose message starts with `CS_VALIDATION_FAILED` and says why. Everything else the module answers keeps the [response rule](#guest-abi): a JSON object with an `error` field is an answer like any other, not a failure. Declare `cs_fail` as a function that does not return (`__attribute__((noreturn))` in C, `-> !` in Rust).
 
 ### Versions of the ABI
 

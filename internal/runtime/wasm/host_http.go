@@ -31,6 +31,7 @@ func (b *hostBridge) httpFetch(ctx context.Context, mod api.Module, stack []uint
 	}
 	packed, err := WriteToGuest(callCtx, b.alloc(), mem, out)
 	if err != nil {
+		endIfFailed(err)
 		b.failed(err, cserrors.CSValidationFailed)
 		return
 	}

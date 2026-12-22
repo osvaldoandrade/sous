@@ -69,14 +69,21 @@ func (g *guest) place(b []byte) int32 {
 	return at
 }
 
-// call makes the guest call the import name with args, instructions that
-// push its arguments, and returns the number of the call.
-func (g *guest) call(name string, args ...[]byte) int {
+// imported returns the index of the import name, which it adds when the
+// guest does not have it yet.
+func (g *guest) imported(name string) int {
 	fn := slices.IndexFunc(g.mod.Imports, func(imp wasmmod.Import) bool { return imp.Name == name })
 	if fn < 0 {
 		fn = len(g.mod.Imports)
 		g.mod.Imports = append(g.mod.Imports, importOf(name))
 	}
+	return fn
+}
+
+// call makes the guest call the import name with args, instructions that
+// push its arguments, and returns the number of the call.
+func (g *guest) call(name string, args ...[]byte) int {
+	fn := g.imported(name)
 	n := g.calls
 	g.calls++
 	g.mod.Handle = append(g.mod.Handle, g.mod.Keep(guestResults+8*n, fn, args...)...)

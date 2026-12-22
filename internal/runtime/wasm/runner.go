@@ -133,6 +133,11 @@ func (r *Runner) services() rt.Services {
 // classify says how a module that failed with err is reported. runCtx is
 // the context it ran under.
 func classify(ctx, runCtx context.Context, err error, memory *memoryLimiter, memoryMB int) *rt.Error {
+	// A module that failed on purpose (cs_fail) fails with what it chose.
+	var chosen *guestFailure
+	if errors.As(err, &chosen) {
+		return rt.Classify(runCtx, chosen.err)
+	}
 	// wazero recovers a host function that panicked into an error that
 	// carries the Go stack, which is not for the caller.
 	var goPanic goruntime.Error

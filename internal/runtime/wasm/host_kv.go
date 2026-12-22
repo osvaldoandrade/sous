@@ -42,6 +42,7 @@ func (b *hostBridge) kvGet(ctx context.Context, mod api.Module, stack []uint64) 
 	}
 	packed, err := WriteToGuest(callCtx, b.alloc(), mem, []byte(value))
 	if err != nil {
+		endIfFailed(err)
 		b.failed(err, cserrors.CSValidationFailed)
 		return
 	}

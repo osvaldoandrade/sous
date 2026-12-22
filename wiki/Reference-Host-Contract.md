@@ -67,7 +67,7 @@ A function may fail on purpose with a code of its own and say whether running th
 
 Queued work — an async API call, a tick of a schedule, a message of a subscription — honours `retryable`: `false` never runs again, `true` runs again while the retry policy has attempts left, and without it the policy decides by the names of the failure, the code the function chose among them (see [Retries](Managing-Functions-Retries#what-counts-as-a-failure)). Where a caller waits, repeating stays the caller's decision.
 
-The surface each runtime gives a function to fail this way comes with a later version of each runtime; the platform already records, returns and honours what such a failure says.
+cs-wasm gives a module the import `cs_fail`, which takes the failure in that shape as JSON and does not return; the surface of the other runtimes comes with a later version of each, and the platform already records, returns and honours what such a failure says.
 
 ## Host calls
 
@@ -150,7 +150,8 @@ Source: `spec/cs.host.v1.json`.
         "-3": "Anything else the call failed with, such as a failure of the storage or of codeQ."
       },
       "errorImports": {
-        "cs_last_error": "cs_last_error(out) answers the last failure of a host call in this invocation as JSON {code, message, retryable}, or 1 when none failed. A call that succeeds leaves it as it was, and cs_last_error itself does not change it. A failure without a code of the platform has the code of the failure of its call, such as CS_STORAGE_READ_FAILED for a read of a key."
+        "cs_last_error": "cs_last_error(out) answers the last failure of a host call in this invocation as JSON {code, message, retryable}, or 1 when none failed. A call that succeeds leaves it as it was, and cs_last_error itself does not change it. A failure without a code of the platform has the code of the failure of its call, such as CS_STORAGE_READ_FAILED for a read of a key.",
+        "cs_fail": "cs_fail(ptr, len) fails the invocation with the failure the module chose, errors.functionError as JSON, and does not return. A failure it cannot take, such as a code of the platform or bytes that are not JSON, ends the invocation with CS_VALIDATION_FAILED instead."
       },
       "versioning": "Imports are added to cs-wasm@1 and never changed, so that a module keeps working with the imports it was built against: cs_kv_get and cs_http_fetch keep their packed answer beside cs_kv_get2 and cs_http_fetch2, the same calls with a status."
     }
