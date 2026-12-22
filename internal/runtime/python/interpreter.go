@@ -30,6 +30,9 @@ var moduleSource string
 type interpreterRun struct {
 	memoryMB   int
 	cpuSeconds int
+	// closeProc closes its entries under /proc to the other processes of
+	// its user (closeProcSource).
+	closeProc  bool
 	stderrTail *tailBuffer
 	cmd        *exec.Cmd
 }
@@ -46,12 +49,17 @@ type interpreterRun struct {
 //
 // The bootstrap (chained via -c) puts the limits of the function on the
 // process first (limitsSource), which nothing that runs afterwards can lift,
-// then installs the audit hook, so that no code of the function runs
+// closes its entries under /proc to the other processes of its user when it
+// runs as that user on Linux (closeProcSource), then installs the audit hook, so that no code of the function runs
 // without it, then runs the runtime of the interpreter (cs_runtime.py),
 // which installs the module cs (cs_module.py) and serves the requests. See
 // runSource.
 func interpreter(ctx context.Context, python3, dir string, run *interpreterRun, stdout, stderr io.Writer, bridgeFiles []*os.File) *exec.Cmd {
-	bootstrap := limitsSource(run.memoryMB, run.cpuSeconds) + runSource()
+	bootstrap := limitsSource(run.memoryMB, run.cpuSeconds)
+	if run.closeProc {
+		bootstrap += closeProcSource()
+	}
+	bootstrap += runSource()
 	//nolint:gosec // G204: python3 is the runner's own interpreter, and the script is the bootstrap above; the function's code is a file it reads.
 	cmd := exec.CommandContext(ctx, python3, "-I", "-S", "-c", bootstrap)
 	cmd.Dir = dir

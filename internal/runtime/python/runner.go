@@ -45,6 +45,7 @@ import (
 	"math"
 	"net/http"
 	"os/exec"
+	goruntime "runtime"
 	"time"
 
 	"github.com/osvaldoandrade/sous/internal/bundle"
@@ -209,6 +210,10 @@ func (r *Runner) Execute(ctx context.Context, bundleBytes []byte, request domain
 	run := &interpreterRun{
 		memoryMB:   rt.MemoryLimitMB(ctx, manifest),
 		cpuSeconds: int(math.Ceil(timeout.Seconds())) + 1,
+		// On Linux an interpreter in namespaces of its own is out of sight
+		// of the others; one that runs as the user of the server closes
+		// itself to them.
+		closeProc:  goruntime.GOOS == "linux" && !r.isolate,
 		stderrTail: &tailBuffer{max: r.maxErrorBytes},
 	}
 	ended, err := r.interpret(runCtx, host, python3, where, run, reqJSON)

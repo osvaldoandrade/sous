@@ -48,8 +48,16 @@ _CS_BLOCKED_EVENTS = frozenset({
     "ctypes.dlopen",
     "ctypes.LoadLibrary",
     "ctypes.cdll.LoadLibrary",
-    # FFI / arbitrary memory access
+    # FFI / arbitrary memory access: finding a function of a library, calling
+    # one through _ctypes, and reading memory by its address.
     "ctypes.addressof",
+    "ctypes.dlsym",
+    "ctypes.dlsym/handle",
+    "ctypes.call_function",
+    "ctypes.cdata",
+    "ctypes.string_at",
+    "ctypes.wstring_at",
+    "ctypes.PyObj_FromPtr",
     # The limits of the process are set before this hook, and stay.
     "resource.setrlimit",
     "resource.prlimit",
@@ -82,6 +90,35 @@ def _cs_audit_hook(event, args):
 sys.addaudithook(_cs_audit_hook)
 
 `)
+
+// closeProcSource closes the entries of the interpreter under /proc (its open
+// files, its bridge among them, its environment and its memory) to the other
+// processes of its user, as the server and the function processes close
+// theirs (worker.Protect): it makes the process not dumpable. Only Linux has
+// them, and only an interpreter that runs as the user of the server, with
+// isolation off, needs it: in namespaces of its own no other interpreter
+// sees it. The interpreter runs it after its limits and before the audit
+// hook, and stops when it cannot.
+//
+// The kernel makes a process dumpable again at every exec, so the
+// interpreter does it itself, with prctl(PR_SET_DUMPABLE, 0) called through
+// _ctypes, the core of ctypes, which a function may import anyway. It does
+// not import ctypes, which would leave a library and functions loaded with
+// it, ready to call; the audit hook refuses ctypes to the function.
+func closeProcSource() string {
+	return `import _ctypes as _k, gc as _g
+class _I(_k._SimpleCData):
+    _type_ = "i"
+class _F(_k.CFuncPtr):
+    _flags_ = _k.FUNCFLAG_CDECL | _k.FUNCFLAG_USE_ERRNO
+    _restype_ = _I
+if _F(_k.dlsym(_k.dlopen(None), "prctl"))(4, 0, 0, 0, 0) != 0:
+    raise SystemExit("cs-python: the interpreter cannot close its entries under /proc to the other processes of its user: errno %d" % _k.get_errno())
+del _k, _I, _F
+_g.collect()
+del _g
+`
+}
 
 // limitsSource is the first thing the interpreter runs: it puts the limits of
 // the function on its own process, where the operating system enforces them
