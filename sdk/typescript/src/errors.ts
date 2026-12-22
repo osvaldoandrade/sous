@@ -1,0 +1,186 @@
+import { isRecord, parseJson } from "./json.js";
+import type { DeterminismViolation, ErrorCode, ErrorDetail } from "./models.js";
+
+/**
+ * The code of an error: one of {@link ErrorCode}, or a code that a newer
+ * server added, since v1 may add codes.
+ */
+export type SousErrorCode = ErrorCode | (string & {});
+
+/** The base class of the errors this SDK throws. */
+export class SousError extends Error {
+  override name = "SousError";
+}
+
+/** The fields of a {@link SousApiError}. */
+export interface SousApiErrorInit {
+  status: number;
+  code: SousErrorCode;
+  message: string;
+  requestId?: string | undefined;
+  retryAfter?: number | undefined;
+  details?: readonly ErrorDetail[] | undefined;
+  violations?: readonly DeterminismViolation[] | undefined;
+}
+
+/**
+ * An answer outside 2xx. Its fields come from the error envelope
+ * `{"error":{code,message,request_id,details}}`. An answer that is not an
+ * envelope, such as the HTML of a proxy, has the code `CS_INTERNAL` and the
+ * start of its body as the message.
+ */
+export class SousApiError extends SousError {
+  override name = "SousApiError";
+  /** The HTTP status. */
+  readonly status: number;
+  /** The `CS_*` code. */
+  readonly code: SousErrorCode;
+  /** The request id: the envelope's, or else the `X-Request-Id` of the answer. */
+  readonly requestId: string | undefined;
+  /** How long `Retry-After` asks to wait, in milliseconds. */
+  readonly retryAfter: number | undefined;
+  /** The fields at fault, for an invalid request. */
+  readonly details: readonly ErrorDetail[];
+  /** The call sites that break replay, for `CS_WORKFLOW_NON_DETERMINISTIC`. */
+  readonly violations: readonly DeterminismViolation[];
+
+  constructor(init: SousApiErrorInit) {
+    super(init.message);
+    this.status = init.status;
+    this.code = init.code;
+    this.requestId = init.requestId;
+    this.retryAfter = init.retryAfter;
+    this.details = init.details ?? [];
+    this.violations = init.violations ?? [];
+  }
+}
+
+/**
+ * A request that got no answer: the server could not be reached, or the
+ * connection broke. The error of the runtime is the cause.
+ */
+export class SousNetworkError extends SousError {
+  override name = "SousNetworkError";
+  readonly method: string;
+  readonly url: string;
+
+  constructor(method: string, url: string, cause: unknown) {
+    super(`${method} ${url}: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
+    this.method = method;
+    this.url = url;
+  }
+}
+
+/** Tikti did not exchange an API key for an access token. */
+export class TokenExchangeError extends SousError {
+  override name = "TokenExchangeError";
+  /** The status of Tikti's answer, when there was one. */
+  readonly status: number | undefined;
+  /** The OAuth 2.0 `error` of Tikti's answer, such as `invalid_client`. */
+  readonly reason: string | undefined;
+  /** Tikti refused the key (400 or 401): it is mistyped, expired, revoked or of another Tikti. */
+  readonly refused: boolean;
+
+  constructor(message: string, status?: number, reason?: string) {
+    super(message);
+    this.status = status;
+    this.reason = reason;
+    this.refused = status === 400 || status === 401;
+  }
+}
+
+// The part of a body that is not an envelope kept as the message.
+const bodyStart = 512;
+
+/** Reads the error of an answer outside 2xx. */
+export async function apiErrorOf(response: Response): Promise<SousApiError> {
+  const text = await response.text().catch(() => "");
+  return apiErrorFromBody(response, text);
+}
+
+/** The error of an answer whose body was already read. */
+export function apiErrorFromBody(response: Response, text: string): SousApiError {
+  const retryAfter = parseRetryAfter(response.headers.get("retry-after"));
+  const headerRequestId = response.headers.get("x-request-id") ?? undefined;
+  const envelope = parseEnvelope(text);
+  if (envelope === undefined) {
+    return new SousApiError({
+      status: response.status,
+      code: "CS_INTERNAL",
+      message: startOf(text) || `${response.status} ${response.statusText}`.trim(),
+      requestId: headerRequestId,
+      retryAfter,
+    });
+  }
+  return new SousApiError({
+    status: response.status,
+    code: envelope.code,
+    message: envelope.message,
+    requestId: envelope.requestId ?? headerRequestId,
+    retryAfter,
+    details: envelope.details,
+    violations: envelope.violations,
+  });
+}
+
+interface ParsedEnvelope {
+  code: string;
+  message: string;
+  requestId: string | undefined;
+  details: ErrorDetail[];
+  violations: DeterminismViolation[];
+}
+
+/** The error of an envelope, or undefined when text is not one. */
+export function parseEnvelope(text: string): ParsedEnvelope | undefined {
+  const parsed = parseJson(text);
+  if (!isRecord(parsed) || !isRecord(parsed["error"])) {
+    return undefined;
+  }
+  const error = parsed["error"];
+  const code = error["code"];
+  if (typeof code !== "string" || code === "") {
+    return undefined;
+  }
+  const message = error["message"];
+  const requestId = error["request_id"];
+  const details = error["details"];
+  const violations = error["violations"];
+  return {
+    code,
+    message: typeof message === "string" ? message : "",
+    requestId: typeof requestId === "string" && requestId !== "" ? requestId : undefined,
+    details: Array.isArray(details) ? details.filter(isDetail) : [],
+    violations: Array.isArray(violations) ? violations.filter(isRecord).map((v) => v as DeterminismViolation) : [],
+  };
+}
+
+/**
+ * The wait `Retry-After` asks for, in milliseconds: a number of seconds or
+ * an HTTP date.
+ */
+export function parseRetryAfter(value: string | null, now: number = Date.now()): number | undefined {
+  if (value === null) {
+    return undefined;
+  }
+  const trimmed = value.trim();
+  if (/^\d+$/.test(trimmed)) {
+    return Number(trimmed) * 1000;
+  }
+  const date = Date.parse(trimmed);
+  return Number.isNaN(date) ? undefined : Math.max(0, date - now);
+}
+
+function startOf(text: string): string {
+  let start = text.trim().slice(0, bodyStart);
+  // Do not cut a character of two UTF-16 units in half.
+  const last = start.charCodeAt(start.length - 1);
+  if (last >= 0xd800 && last <= 0xdbff) {
+    start = start.slice(0, -1);
+  }
+  return start;
+}
+
+function isDetail(value: unknown): value is ErrorDetail {
+  return isRecord(value) && typeof value["field"] === "string" && typeof value["message"] === "string";
+}

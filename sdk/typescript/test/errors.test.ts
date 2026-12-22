@@ -1,0 +1,138 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { SousApiError, SousError, SousNetworkError } from "../src/index.js";
+import { clientOf, closedUrl, sendError, sendJson, serve } from "./helpers.js";
+
+test("an error envelope becomes a SousApiError with its fields", async (t) => {
+  const server = await serve(t, (_req, res) =>
+    sendError(res, 400, "CS_VALIDATION_FAILED", "colour: is not a field of this request", {
+      headers: { "x-request-id": "req_header" },
+      fields: { request_id: "req_body", details: [{ field: "colour", message: "is not a field of this request" }] },
+    }),
+  );
+  const error = await clientOf(server)
+    .functions.create({ name: "hello" })
+    .then(
+      () => assert.fail("the call succeeded"),
+      (e: unknown) => e,
+    );
+  assert.ok(error instanceof SousApiError);
+  assert.ok(error instanceof SousError);
+  assert.equal(error.name, "SousApiError");
+  assert.equal(error.status, 400);
+  assert.equal(error.code, "CS_VALIDATION_FAILED");
+  assert.equal(error.message, "colour: is not a field of this request");
+  assert.equal(error.requestId, "req_body");
+  assert.deepEqual(error.details, [{ field: "colour", message: "is not a field of this request" }]);
+  assert.equal(error.retryAfter, undefined);
+});
+
+test("the request id comes from X-Request-Id when the envelope has none", async (t) => {
+  const server = await serve(t, (_req, res) =>
+    sendJson(res, 404, { error: { code: "CS_NOT_FOUND", message: "function not found" } }, { "x-request-id": "req_h" }),
+  );
+  await assert.rejects(clientOf(server).functions.get("hello"), { code: "CS_NOT_FOUND", requestId: "req_h", status: 404 });
+});
+
+test("Retry-After is kept on the error, in milliseconds", async (t) => {
+  const server = await serve(t, (_req, res) =>
+    sendError(res, 429, "CS_RATE_LIMITED", "slow down", { headers: { "retry-after": "7" } }),
+  );
+  await assert.rejects(clientOf(server, { retry: { maxAttempts: 1 } }).functions.get("hello"), {
+    code: "CS_RATE_LIMITED",
+    retryAfter: 7000,
+  });
+});
+
+test("an answer that is not an envelope, such as a proxy's HTML, is CS_INTERNAL with the start of the body", async (t) => {
+  const page = `<html><body>${"Bad gateway. ".repeat(100)}</body></html>`;
+  const server = await serve(t, (_req, res) => {
+    res.writeHead(502, { "content-type": "text/html", "x-request-id": "req_proxy" });
+    res.end(page);
+  });
+  const error = await clientOf(server).functions.get("hello").catch((e: unknown) => e);
+  assert.ok(error instanceof SousApiError);
+  assert.equal(error.status, 502);
+  assert.equal(error.code, "CS_INTERNAL");
+  assert.equal(error.message, page.slice(0, 512));
+  assert.equal(error.requestId, "req_proxy");
+});
+
+test("JSON that is not an envelope, and an empty body, are CS_INTERNAL too", async (t) => {
+  let answer = 0;
+  const server = await serve(t, (_req, res) => {
+    answer++;
+    if (answer === 1) {
+      sendJson(res, 500, { message: "no envelope here" });
+      return;
+    }
+    res.writeHead(500);
+    res.end();
+  });
+  const sous = clientOf(server);
+  await assert.rejects(sous.info.get(), { code: "CS_INTERNAL", message: '{"message":"no envelope here"}' });
+  await assert.rejects(sous.info.get(), { code: "CS_INTERNAL", message: "500 Internal Server Error" });
+});
+
+test("the violations of a workflow that is not deterministic are on the error", async (t) => {
+  const violation = { file: "function.js", line: 12, column: 5, pattern: "Date.now", message: "use workflow time" };
+  const server = await serve(t, (_req, res) =>
+    sendError(res, 422, "CS_WORKFLOW_NON_DETERMINISTIC", "1 call", { fields: { violations: [violation] } }),
+  );
+  const error = await clientOf(server)
+    .versions.publish("wf", { draft_id: "drf_1" })
+    .catch((e: unknown) => e);
+  assert.ok(error instanceof SousApiError);
+  assert.deepEqual(error.violations, [violation]);
+});
+
+test("a server that cannot be reached is a SousNetworkError with the cause", async () => {
+  const sous = clientOf({ url: await closedUrl(), requests: [] }, { retry: { maxAttempts: 1 } });
+  const error = await sous.info.get().catch((e: unknown) => e);
+  assert.ok(error instanceof SousNetworkError, String(error));
+  assert.ok(error instanceof SousError);
+  assert.ok(error.cause !== undefined);
+  assert.equal(error.method, "GET");
+  assert.match(error.url, /\/v1\/info$/);
+});
+
+test("a call ended by its signal rejects with the abort, not a SousError", async (t) => {
+  const server = await serve(t, () => undefined);
+  const controller = new AbortController();
+  const call = clientOf(server).info.get({ signal: controller.signal });
+  setTimeout(() => controller.abort(), 20);
+  const error = await call.catch((e: unknown) => e);
+  assert.ok(error instanceof Error);
+  assert.equal(error.name, "AbortError");
+  assert.ok(!(error instanceof SousError));
+});
+
+test("a 2xx answer whose body is not the JSON the call reads is a SousError", async (t) => {
+  const server = await serve(t, (_req, res) => {
+    res.writeHead(200, { "content-type": "text/html" });
+    res.end("<html>a captive portal</html>");
+  });
+  await assert.rejects(clientOf(server).info.get(), (e: unknown) => e instanceof SousError && !(e instanceof SousApiError));
+});
+
+test("a function that ran and failed is not an error: sync returns its activation", async (t) => {
+  const failed = {
+    activation_id: "a1",
+    status: "error",
+    result: null,
+    duration_ms: 3,
+    error: { type: "Error", message: "boom" },
+  };
+  const server = await serve(t, (_req, res) => sendJson(res, 200, failed));
+  const result = await clientOf(server).invocations.sync("hello", { ref: { alias: "prod" } });
+  assert.deepEqual(result, failed);
+});
+
+test("a function that ran out of time is a SousApiError, and is not retried", async (t) => {
+  const server = await serve(t, (_req, res) => sendError(res, 504, "CS_RUNTIME_TIMEOUT", "activation a1 timed out"));
+  await assert.rejects(
+    clientOf(server).invocations.sync("hello", { ref: { alias: "prod" } }, { idempotencyKey: "key-12345678" }),
+    { status: 504, code: "CS_RUNTIME_TIMEOUT" },
+  );
+  assert.equal(server.requests.length, 1);
+});

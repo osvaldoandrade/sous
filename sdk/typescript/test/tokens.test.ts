@@ -1,0 +1,234 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { ApiKeyTokenSource, StaticTokenSource, TokenExchangeError, type TokenRequest, type TokenSource } from "../src/index.js";
+import { clientOf, sendError, sendJson, serve } from "./helpers.js";
+
+const info = {
+  version: "v1.2.3",
+  api_version: "v1",
+  limits: {
+    max_bundle_bytes: 1,
+    max_request_body_bytes: 1,
+    max_web_body_bytes: 1,
+    max_timeout_ms: 1,
+    max_memory_mb: 1,
+    max_concurrency: 1,
+    draft_ttl_seconds: 1,
+  },
+  features: { runtimes: ["cs-js"], cadence: false, signing_required: false },
+};
+const whoami = { sub: "svc", tenant: "acme", roles: ["admin"], expires_at: 0 };
+
+// A token source that gives tokens[0], and the next token each time a call
+// says that the one it had was refused.
+class Rotating implements TokenSource {
+  readonly requests: TokenRequest[] = [];
+  #current = 0;
+  constructor(private readonly tokens: string[]) {}
+  token(request: TokenRequest = {}): Promise<string> {
+    this.requests.push(request);
+    if (request.refused !== undefined && this.#current < this.tokens.length - 1) {
+      this.#current++;
+    }
+    return Promise.resolve(this.tokens[this.#current] ?? "");
+  }
+}
+
+test("a call without a token source carries no Authorization", async (t) => {
+  const server = await serve(t, (_req, res) => sendJson(res, 200, whoami));
+  await clientOf(server).auth.whoami();
+  assert.equal(server.requests[0]?.headers.authorization, undefined);
+});
+
+test("a static token is the bearer of every call", async (t) => {
+  const server = await serve(t, (_req, res) => sendJson(res, 200, whoami));
+  const sous = clientOf(server, { tokenSource: new StaticTokenSource("  tok-1 ") });
+  await sous.auth.whoami();
+  await sous.auth.whoami();
+  assert.deepEqual(
+    server.requests.map((r) => r.headers.authorization),
+    ["Bearer tok-1", "Bearer tok-1"],
+  );
+  assert.throws(() => new StaticTokenSource(" "), TypeError);
+});
+
+test("a 401 asks the source for a new token once, then retries the call once", async (t) => {
+  const server = await serve(t, (req, res) =>
+    req.headers.authorization === "Bearer new"
+      ? sendJson(res, 200, whoami)
+      : sendError(res, 401, "CS_AUTHN_EXPIRED_TOKEN", "the token has expired"),
+  );
+  const source = new Rotating(["old", "new"]);
+  // A 401 means that nothing ran: even a POST without a key, under a policy
+  // without retries, is sent again with the new token.
+  await clientOf(server, { tokenSource: source, retry: { maxAttempts: 1 } }).functions.create({ name: "x" });
+  assert.deepEqual(
+    server.requests.map((r) => r.headers.authorization),
+    ["Bearer old", "Bearer new"],
+  );
+  assert.deepEqual(
+    source.requests.map((r) => r.refused),
+    [undefined, "old"],
+  );
+});
+
+test("a second 401 is the error: the renewal is done once", async (t) => {
+  const server = await serve(t, (_req, res) => sendError(res, 401, "CS_AUTHN_INVALID_TOKEN", "not for this installation"));
+  const source = new Rotating(["a", "b", "c"]);
+  await assert.rejects(clientOf(server, { tokenSource: source }).auth.whoami(), {
+    status: 401,
+    code: "CS_AUTHN_INVALID_TOKEN",
+  });
+  assert.deepEqual(
+    server.requests.map((r) => r.headers.authorization),
+    ["Bearer a", "Bearer b"],
+  );
+  assert.equal(source.requests.filter((r) => r.refused !== undefined).length, 1);
+});
+
+test("a source that has no other token ends the call at the 401", async (t) => {
+  const server = await serve(t, (_req, res) => sendError(res, 401, "CS_AUTHN_EXPIRED_TOKEN", "expired"));
+  await assert.rejects(clientOf(server, { tokenSource: new StaticTokenSource("fixed") }).auth.whoami(), { status: 401 });
+  assert.equal(server.requests.length, 1);
+});
+
+test("the calls that need no token never ask the source", async (t) => {
+  const server = await serve(t, (req, res) => {
+    if (req.path === "/v1/auth/provider") {
+      sendJson(res, 200, { provider: "tikti", issuer: "i", token_url: "http://t/v1/oauth2/token", audience: "sous" });
+    } else if (req.path === "/v1/info") {
+      sendJson(res, 200, info);
+    } else {
+      sendJson(res, 200, { status: req.path === "/healthz" ? "ok" : "ready" });
+    }
+  });
+  const refusing: TokenSource = { token: () => Promise.reject(new Error("asked for a token")) };
+  const sous = clientOf(server, { tokenSource: refusing });
+  await sous.health.live();
+  await sous.health.ready();
+  await sous.info.get();
+  await sous.auth.provider();
+  assert.ok(server.requests.every((r) => r.headers.authorization === undefined));
+});
+
+test("an API key is exchanged through client_credentials, and the token is cached", async (t) => {
+  const server = await serve(t, (req, res) => {
+    if (req.path === "/v1/oauth2/token") {
+      sendJson(res, 200, { access_token: "tok-1", token_type: "Bearer", expires_in: 300 });
+      return;
+    }
+    sendJson(res, 200, whoami);
+  });
+  const source = new ApiKeyTokenSource({ apiKey: " key-123 \n", tokenUrl: `${server.url}/v1/oauth2/token` });
+  const sous = clientOf(server, { tokenSource: source });
+  await sous.auth.whoami();
+  await sous.auth.whoami();
+  const exchanges = server.requests.filter((r) => r.path === "/v1/oauth2/token");
+  assert.equal(exchanges.length, 1);
+  const exchange = exchanges[0];
+  assert.equal(exchange?.method, "POST");
+  assert.equal(exchange?.headers["content-type"], "application/x-www-form-urlencoded");
+  assert.deepEqual(Object.fromEntries(new URLSearchParams(exchange?.body.toString("utf8"))), {
+    grant_type: "client_credentials",
+    client_secret: "key-123",
+  });
+  assert.deepEqual(
+    server.requests.filter((r) => r.path === "/v1/auth/whoami").map((r) => r.headers.authorization),
+    ["Bearer tok-1", "Bearer tok-1"],
+  );
+});
+
+test("the token URL comes from GET /v1/auth/provider when it is not given", async (t) => {
+  const server = await serve(t, (req, res) => {
+    if (req.path === "/v1/auth/provider") {
+      sendJson(res, 200, { provider: "tikti", issuer: "i", token_url: `http://${req.headers.host}/tikti/token`, audience: "sous" });
+    } else if (req.path === "/tikti/token") {
+      sendJson(res, 200, { access_token: "tok-d", expires_in: 300 });
+    } else {
+      sendJson(res, 200, whoami);
+    }
+  });
+  const sous = clientOf(server, { tokenSource: new ApiKeyTokenSource({ apiKey: "k", baseUrl: server.url }) });
+  await sous.auth.whoami();
+  await sous.auth.whoami();
+  assert.deepEqual(
+    server.requests.map((r) => r.path),
+    ["/v1/auth/provider", "/tikti/token", "/v1/auth/whoami", "/v1/auth/whoami"],
+  );
+  assert.equal(server.requests[1]?.headers.authorization, undefined);
+});
+
+test("calls that wait for a token at once share one exchange", async (t) => {
+  const server = await serve(t, (req, res) => {
+    if (req.path === "/token") {
+      setTimeout(() => sendJson(res, 200, { access_token: "shared", expires_in: 60 }), 30);
+      return;
+    }
+    sendJson(res, 200, whoami);
+  });
+  const sous = clientOf(server, { tokenSource: new ApiKeyTokenSource({ apiKey: "k", tokenUrl: `${server.url}/token` }) });
+  await Promise.all([sous.auth.whoami(), sous.auth.whoami(), sous.auth.whoami()]);
+  assert.equal(server.requests.filter((r) => r.path === "/token").length, 1);
+});
+
+test("a token is renewed shortly before it expires, and used while the renewal runs", async (t) => {
+  let issued = 0;
+  const server = await serve(t, (_req, res) => {
+    issued++;
+    sendJson(res, 200, { access_token: `tok-${issued}`, expires_in: 300 });
+  });
+  let now = 1_000_000;
+  const source = new ApiKeyTokenSource({ apiKey: "k", tokenUrl: `${server.url}/token`, now: () => now });
+  assert.equal(await source.token(), "tok-1");
+  now += 200_000;
+  assert.equal(await source.token(), "tok-1", "a token with 100 s left is kept");
+  now += 50_000;
+  assert.equal(await source.token(), "tok-1", "a token within a minute of its end is used while it is renewed");
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(await source.token(), "tok-2");
+  now += 300_000;
+  assert.equal(await source.token(), "tok-3", "an expired token is never used");
+});
+
+test("a refused token is replaced by a new exchange, unless another call already renewed it", async (t) => {
+  let issued = 0;
+  const server = await serve(t, (_req, res) => {
+    issued++;
+    sendJson(res, 200, { access_token: `tok-${issued}`, expires_in: 300 });
+  });
+  const source = new ApiKeyTokenSource({ apiKey: "k", tokenUrl: `${server.url}/token` });
+  assert.equal(await source.token(), "tok-1");
+  assert.equal(await source.token({ refused: "tok-1" }), "tok-2");
+  assert.equal(await source.token({ refused: "tok-1" }), "tok-2");
+  assert.equal(issued, 2);
+});
+
+test("an API key that Tikti refuses is a TokenExchangeError, and the call is not sent", async (t) => {
+  const server = await serve(t, (req, res) =>
+    req.path === "/token" ? sendJson(res, 401, { error: "invalid_client" }) : sendJson(res, 200, whoami),
+  );
+  const sous = clientOf(server, { tokenSource: new ApiKeyTokenSource({ apiKey: "bad", tokenUrl: `${server.url}/token` }) });
+  const error = await sous.auth.whoami().catch((e: unknown) => e);
+  assert.ok(error instanceof TokenExchangeError);
+  assert.equal(error.refused, true);
+  assert.equal(error.reason, "invalid_client");
+  assert.equal(error.status, 401);
+  assert.ok(!error.message.includes("bad"), "the message does not hold the key");
+  assert.deepEqual(
+    server.requests.map((r) => r.path),
+    ["/token"],
+  );
+});
+
+test("an answer of Tikti without a token is a TokenExchangeError that is not a refusal", async (t) => {
+  const server = await serve(t, (_req, res) => sendJson(res, 200, { token_type: "Bearer" }));
+  const error = await new ApiKeyTokenSource({ apiKey: "k", tokenUrl: `${server.url}/token` }).token().catch((e: unknown) => e);
+  assert.ok(error instanceof TokenExchangeError);
+  assert.equal(error.refused, false);
+});
+
+test("an API key source needs a key and a way to the token URL", () => {
+  assert.throws(() => new ApiKeyTokenSource({ apiKey: "  ", tokenUrl: "http://t/token" }), TypeError);
+  assert.throws(() => new ApiKeyTokenSource({ apiKey: "k" }), TypeError);
+  assert.throws(() => new ApiKeyTokenSource({ apiKey: "k", tokenUrl: "ftp://t/token" }), TypeError);
+});

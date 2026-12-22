@@ -1,0 +1,85 @@
+/**
+ * When a call is tried again. A call is retried only when repeating it cannot
+ * do the work twice: a GET, PUT or DELETE, or a POST that carries an
+ * Idempotency-Key. It is retried after a network failure before any answer,
+ * and after 429 or 503, never after 500 or 504.
+ */
+export interface RetryPolicy {
+  /** The attempts in all, the first one included. 1 turns retries off. Default 3. */
+  maxAttempts?: number;
+  /** The first wait of the exponential backoff, in milliseconds. Default 200. */
+  initialBackoffMs?: number;
+  /** The longest wait of the exponential backoff, in milliseconds. Default 5000. */
+  maxBackoffMs?: number;
+}
+
+/** A policy with every field set. */
+export type ResolvedRetryPolicy = Readonly<Required<RetryPolicy>>;
+
+export const defaultRetryPolicy: ResolvedRetryPolicy = Object.freeze({
+  maxAttempts: 3,
+  initialBackoffMs: 200,
+  maxBackoffMs: 5000,
+});
+
+export function resolveRetryPolicy(policy: RetryPolicy | undefined): ResolvedRetryPolicy {
+  const resolved = { ...defaultRetryPolicy, ...withoutUndefined(policy ?? {}) };
+  if (!Number.isInteger(resolved.maxAttempts) || resolved.maxAttempts < 1) {
+    throw new RangeError(`retry.maxAttempts must be a whole number from 1 on, got ${resolved.maxAttempts}`);
+  }
+  if (!(resolved.initialBackoffMs >= 0) || !(resolved.maxBackoffMs >= resolved.initialBackoffMs)) {
+    throw new RangeError("retry.initialBackoffMs must be from 0 on, and retry.maxBackoffMs at least as long");
+  }
+  return Object.freeze(resolved);
+}
+
+/** Whether a call of this method may be repeated without doing its work twice. */
+export function retryableMethod(method: string, hasIdempotencyKey: boolean): boolean {
+  switch (method) {
+    case "GET":
+    case "PUT":
+    case "DELETE":
+      return true;
+    case "POST":
+      return hasIdempotencyKey;
+    default:
+      return false;
+  }
+}
+
+/** Whether an answer says that nothing ran and the call may be repeated. */
+export function retryableStatus(status: number): boolean {
+  return status === 429 || status === 503;
+}
+
+/**
+ * The wait before attempt `attempt + 1`: an exponential backoff with jitter,
+ * between half and all of the backoff of that attempt.
+ */
+export function backoff(policy: ResolvedRetryPolicy, attempt: number, random: () => number = Math.random): number {
+  const ceiling = Math.min(policy.maxBackoffMs, policy.initialBackoffMs * 2 ** (attempt - 1));
+  return ceiling / 2 + (random() * ceiling) / 2;
+}
+
+/** Waits ms milliseconds, or until signal aborts, which rejects with its reason. */
+export function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason);
+      return;
+    }
+    const onAbort = (): void => {
+      clearTimeout(timer);
+      reject(signal?.reason);
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+function withoutUndefined<T extends object>(value: T): Partial<T> {
+  return Object.fromEntries(Object.entries(value).filter(([, v]) => v !== undefined)) as Partial<T>;
+}
