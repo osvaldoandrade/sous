@@ -137,7 +137,9 @@ func (r *Runner) Execute(ctx context.Context, bundleBytes []byte, request domain
 		timing.Ran = time.Since(start)
 		out.Timing = *timing
 	}()
-	files, err := bundle.ExtractTar(bundleBytes)
+	// The bundle is checked whole, but the files of a function of another
+	// runtime, which goes to that runtime as it is, are not read here.
+	files, whole, err := bundle.ExtractForRuntime(bundleBytes, func(runtime string) bool { return !isCSJS(runtime) })
 	if err != nil {
 		return Failed("BundleError", err.Error(), cserrors.CSValidationManifest, start)
 	}
@@ -152,6 +154,12 @@ func (r *Runner) Execute(ctx context.Context, bundleBytes []byte, request domain
 	}
 	if !isCSJS(manifest.Runtime) {
 		return Failed("RuntimeUnsupported", "runtime not installed in this binary: "+manifest.Runtime, cserrors.CSRuntimeUnsupported, start)
+	}
+	if !whole {
+		// A bundle whose manifests named another runtime first.
+		if files, err = bundle.ExtractTar(bundleBytes); err != nil {
+			return Failed("BundleError", err.Error(), cserrors.CSValidationManifest, start)
+		}
 	}
 	// E5.01: the frozen import map, if any, lets the runtime satisfy bare
 	// specifiers locally. LoadImportMap returns an empty map when

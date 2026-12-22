@@ -43,8 +43,13 @@ func EntryFile(runtime string) string { return entryFileForRuntime(runtime) }
 // helper standalone means we never re-import internal/api here, which
 // would create a cycle (api -> bundle -> api).
 func peekRuntime(files map[string][]byte) string {
-	raw, ok := files["manifest.json"]
-	if !ok || len(raw) == 0 {
+	return runtimeOf(files["manifest.json"])
+}
+
+// runtimeOf is the runtime the manifest raw names, or "" when it names none
+// or cannot be read (see peekRuntime).
+func runtimeOf(raw []byte) string {
+	if len(raw) == 0 {
 		return ""
 	}
 	var probe struct {
@@ -137,36 +142,76 @@ func VerifySHA256(data []byte, expected string) bool {
 // path that leaves the bundle and a bundle without manifest.json or the entry
 // file of the manifest's runtime.
 func ExtractTar(data []byte) (map[string][]byte, error) {
+	files, _, err := extract(data, nil)
+	return files, err
+}
+
+// ExtractForRuntime unpacks and checks a bundle as ExtractTar does, and fails
+// as it would, but once it read manifest.json it leaves out the content of
+// the files that follow when skip says so of the runtime the manifest names:
+// a runner that hands such a bundle to another runtime needs nothing but the
+// manifest. whole says that no file was left out. The files of a canonical
+// bundle are in path order, so the manifest comes before module.wasm.
+func ExtractForRuntime(data []byte, skip func(runtime string) bool) (files map[string][]byte, whole bool, err error) {
+	return extract(data, skip)
+}
+
+// extract is ExtractTar, leaving out what skip says (ExtractForRuntime); a
+// nil skip leaves out nothing.
+func extract(data []byte, skip func(runtime string) bool) (map[string][]byte, bool, error) {
 	tr := tar.NewReader(bytes.NewReader(data))
 	out := make(map[string][]byte)
+	// skipped holds the names of the files left out, once some are, and
+	// runtime is the runtime of the manifest read last, once one was read.
+	var skipped map[string]bool
+	runtime, probed := "", false
 	for {
 		hdr, err := tr.Next()
 		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		if hdr.Typeflag != tar.TypeReg {
 			continue
 		}
 		if !validFilePath(hdr.Name) {
-			return nil, fmt.Errorf("invalid file path %q", hdr.Name)
+			return nil, false, fmt.Errorf("invalid file path %q", hdr.Name)
+		}
+		if skipped != nil && hdr.Name != "manifest.json" {
+			skipped[hdr.Name] = true
+			continue // the next header skips its content, and fails as reading it would
 		}
 		content, err := ReadFile(tr, hdr, len(data))
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		out[hdr.Name] = content
+		if hdr.Name == "manifest.json" && skip != nil {
+			runtime, probed = runtimeOf(content), true
+			if skipped == nil && skip(runtime) {
+				skipped = map[string]bool{}
+			}
+		}
 	}
-	if _, ok := out["manifest.json"]; !ok {
-		return nil, fmt.Errorf("bundle missing manifest.json")
+	if !holds(out, skipped, "manifest.json") {
+		return nil, false, fmt.Errorf("bundle missing manifest.json")
 	}
-	entry := entryFileForRuntime(peekRuntime(out))
-	if _, ok := out[entry]; !ok {
-		return nil, fmt.Errorf("bundle missing %s", entry)
+	if !probed {
+		runtime = peekRuntime(out)
 	}
-	return out, nil
+	if entry := entryFileForRuntime(runtime); !holds(out, skipped, entry) {
+		return nil, false, fmt.Errorf("bundle missing %s", entry)
+	}
+	return out, skipped == nil, nil
+}
+
+// holds reports whether a bundle extracted into out, but for the files
+// skipped, holds the file name.
+func holds(out map[string][]byte, skipped map[string]bool, name string) bool {
+	_, read := out[name]
+	return read || skipped[name]
 }
 
 // ReadFile reads the content of the file of tr whose header is hdr, from an
