@@ -5,15 +5,133 @@
 // fails when the runtime gives a function something this file does not
 // declare, or the other way round.
 
-/** What started an invocation. */
-interface CsTrigger {
-  /** "api", "http", "schedule", "subscription", "cadence", or "invoke" for a
-   * function that another called with cs.invoke. */
-  type: string;
-  /** Details of the trigger, such as the schedule and its tick, the topic
-   * of a subscription, or the attempt of work that is retried. */
-  source: Record<string, unknown>;
+/** The keys of ctx.trigger.source of a call of the API. A call queued with
+ * mode "async" also has attempt, the number of the attempt from 1, and from
+ * the second attempt on retry_of, the activation of the first. */
+interface CsApiSource {
+  /** The path of the request to the control plane. */
+  path: string;
+  /** "sync" or "async". */
+  mode: string;
+  attempt?: number;
+  retry_of?: string;
 }
+
+/** The keys of ctx.trigger.source of a request to the HTTP gateway. */
+interface CsHttpSource {
+  path: string;
+  /** The traceparent header of the request, or "". */
+  traceparent: string;
+  /** The activation of the function that sent the request, when one did. */
+  parent_activation_id?: string;
+}
+
+/** The keys of ctx.trigger.source of a tick of a schedule. */
+interface CsScheduleSource {
+  schedule_name: string;
+  tick_id: string;
+  /** The number of the attempt, from 1. */
+  attempt?: number;
+  /** From the second attempt on, the activation of the first. */
+  retry_of?: string;
+}
+
+/** The keys of ctx.trigger.source of a message of a subscription. */
+interface CsSubscriptionSource {
+  binding: string;
+  topic: string;
+  envelope_id: string;
+  /** How many times codeQ delivered the message. */
+  delivery: number;
+  /** The number of the attempt, from 1. */
+  attempt?: number;
+  /** From the second attempt on, the activation of the first. */
+  retry_of?: string;
+}
+
+/** The keys of ctx.trigger.source of a function that another called with
+ * cs.invoke. */
+interface CsInvokeSource {
+  /** The activation of the function that called. */
+  parent_activation_id: string;
+  /** The first activation of the chain of calls, when the caller knows it. */
+  root_activation_id?: string;
+  /** How many calls of cs.invoke lead from the root to this one. */
+  depth: number;
+}
+
+/** The keys of ctx.trigger.source of a task of a Cadence activity, and the
+ * activity in its event. */
+interface CsCadenceSource {
+  domain: string;
+  tasklist: string;
+  workflowId: string;
+  runId: string;
+  activityId: string;
+  activityType: string;
+  workflowType: string;
+  attempt: number;
+}
+
+/** The source of each type of trigger, by its type, as the host contract
+ * gives them (spec/cs.host.v1.json, triggers). */
+interface CsTriggerSources {
+  api: CsApiSource;
+  http: CsHttpSource;
+  schedule: CsScheduleSource;
+  subscription: CsSubscriptionSource;
+  invoke: CsInvokeSource;
+  cadence: CsCadenceSource;
+}
+
+/** The event of a request to the HTTP gateway: the request in the shape of
+ * an HTTP API payload, version 2.0. */
+interface CsHttpEvent {
+  version: "2.0";
+  routeKey: "$default";
+  rawPath: string;
+  rawQueryString: string;
+  /** The headers of the request, without Authorization. */
+  headers: Record<string, string>;
+  requestContext: { http: { method: string; path: string } };
+  /** The body, always base64: Uint8Array.fromBase64(event.body). */
+  body: string;
+  isBase64Encoded: true;
+}
+
+/** The input of a Cadence activity, not decoded: raw_base64 holds the bytes
+ * Cadence delivered. */
+interface CsCadenceInput {
+  raw_base64: string;
+  codec: string;
+  content_type: string;
+}
+
+/** The event of a task of a Cadence activity. */
+interface CsCadenceEvent {
+  type: "cadence.activity";
+  cadence: CsCadenceSource;
+  input: CsCadenceInput;
+}
+
+/** The event of each type of trigger, by its type. */
+interface CsEvents {
+  /** The event field of the request, any JSON value. */
+  api: unknown;
+  http: CsHttpEvent;
+  /** The payload of the schedule, the same on every tick. */
+  schedule: unknown;
+  /** The message, decoded from JSON, or a string when it is not JSON. */
+  subscription: unknown;
+  /** The event of the call of cs.invoke; null when it has none. */
+  invoke: unknown;
+  cadence: CsCadenceEvent;
+}
+
+/** What started an invocation: its type, "invoke" for a function that
+ * another called with cs.invoke, and the source of that type. Checking
+ * ctx.trigger.type narrows the source. */
+type CsTrigger = { [T in keyof CsTriggerSources]: { type: T; source: CsTriggerSources[T] } }[keyof CsTriggerSources];
 
 /** The second argument of the handler. */
 interface CsContext {
@@ -64,9 +182,10 @@ interface CsInvokeResult {
  * is a number is read as a CsResponse (other fields are dropped, and `body`
  * must be a string); undefined and null answer 200 with no body; any other
  * value, such as { ok: true }, is sent as JSON with status 200 and
- * content-type application/json.
+ * content-type application/json. E is the event, such as CsHttpEvent or
+ * CsEvents["schedule"] for a function only that trigger starts.
  */
-type CsHandler = (event: any, ctx: CsContext) => unknown | Promise<unknown>;
+type CsHandler<E = any> = (event: E, ctx: CsContext) => unknown | Promise<unknown>;
 
 /** The options of a CsError. */
 interface CsErrorOptions {
