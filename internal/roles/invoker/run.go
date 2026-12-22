@@ -26,8 +26,9 @@ const maxTimeoutMS = 900_000
 
 // run executes the function: in a process of its own, or inside the invoker
 // when the installation is set up so. An error means the function did not
-// run. Where its time went are stages of inv (timeRun).
-func (e *Executor) run(ctx context.Context, inv *observability.Invocation, bundleBytes []byte, req domain.InvocationRequest, meta domain.Version, env map[string]string, policy *egress.Policy) (out runtime.ExecutionOutput, err error) {
+// run. Where its time went are stages of inv (timeRun). logs, when set, is
+// handed each line the function logs as it logs it (liveSink).
+func (e *Executor) run(ctx context.Context, inv *observability.Invocation, bundleBytes []byte, req domain.InvocationRequest, meta domain.Version, env map[string]string, policy *egress.Policy, logs func(string)) (out runtime.ExecutionOutput, err error) {
 	version := meta.Config
 	began := time.Now()
 	if e.workers != nil {
@@ -48,6 +49,7 @@ func (e *Executor) run(ctx context.Context, inv *observability.Invocation, bundl
 			Capabilities: capabilitiesOfBundle(bundleBytes),
 			MemoryMB:     version.MemoryMB, Deadline: deadline,
 			Trace: e.tracing.Carry(ctx),
+			Log:   logs,
 		})
 		handedOver(err)
 		if err != nil {
@@ -59,6 +61,9 @@ func (e *Executor) run(ctx context.Context, inv *observability.Invocation, bundl
 	fnCtx := runtime.WithEnv(ctx, env)
 	fnCtx = runtime.WithEgressMatcher(fnCtx, compileEgress(policy))
 	fnCtx = runtime.WithLimits(fnCtx, runtime.Limits{MemoryMB: version.MemoryMB})
+	// Also when logs is nil: a function that another runs here does not
+	// hand its lines to the writer of its caller.
+	fnCtx = runtime.WithLogSink(fnCtx, logs)
 	out = e.safeExecute(fnCtx, bundleBytes, req)
 	timeRun(ctx, inv, out.Timing, began, time.Since(began), false)
 	return out, nil

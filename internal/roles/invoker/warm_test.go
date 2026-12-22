@@ -30,13 +30,20 @@ type warmCall struct {
 
 func newWarmCall(tb testing.TB, roundTrip time.Duration) *warmCall {
 	tb.Helper()
+	return newWarmCallOf(tb, roundTrip, `export default function(){ return { statusCode: 200, body: "ok" } }`, domain.VersionConfig{})
+}
+
+// newWarmCallOf is newWarmCall of a function of another source, whose
+// version's configuration has the logs of cfg.
+func newWarmCallOf(tb testing.TB, roundTrip time.Duration, source string, given domain.VersionConfig) *warmCall {
+	tb.Helper()
 	const tenant, namespace, function = "acme", "shop", "pay"
 	manifest, err := json.Marshal(defaultInvokerManifest())
 	if err != nil {
 		tb.Fatal(err)
 	}
 	raw, sha, _, err := bundle.BuildCanonical(map[string][]byte{
-		"function.js":   []byte(`export default function(){ return { statusCode: 200, body: "ok" } }`),
+		"function.js":   []byte(source),
 		"manifest.json": manifest,
 	})
 	if err != nil {
@@ -45,7 +52,7 @@ func newWarmCall(tb testing.TB, roundTrip time.Duration) *warmCall {
 	created := time.Now().Add(-time.Hour).UnixMilli()
 	pair := signing.Generate()
 	key := domain.SigningKey{KID: "kid_warm", Algorithm: signing.Algorithm, PublicKey: pair.Public, CreatedAtMS: created}
-	cfg := domain.VersionConfig{TimeoutMS: 1000, MaxConcurrency: 8, Authz: domain.VersionAuthz{InvokeHTTPRoles: []string{"payer"}}}
+	cfg := domain.VersionConfig{TimeoutMS: 1000, MaxConcurrency: 8, Authz: domain.VersionAuthz{InvokeHTTPRoles: []string{"payer"}}, Logs: given.Logs}
 	payload, err := signing.VersionPayload(key.KID, sha, tenant, namespace, function, cfg)
 	if err != nil {
 		tb.Fatal(err)

@@ -206,6 +206,9 @@ func (e *Executor) record(ctx context.Context, j *job, out runtime.ExecutionOutp
 	}
 	output := outputOf(out).Marked()
 	keep := j.sampling.keep(output)
+	if invocation.LiveLogged(j.target.Version.Config, j.recorded) {
+		keep = invocation.KeepLive(keep)
+	}
 	if j.recorded {
 		terminal, logs := invocation.Finished(j.activation, output, keep, e.clock().UnixMilli())
 		rec := invocation.Record{
