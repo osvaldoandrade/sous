@@ -30,6 +30,10 @@ type Module struct {
 	// Alloc is the body of cs_alloc(size i32) i32, without its end; nil
 	// hands out blocks from AllocBase on.
 	Alloc []byte
+	// Fillers is how many functions of arithmetic, which nothing calls, the
+	// module carries besides, so that it has the size of a module built
+	// with a library: about 190 bytes each.
+	Fillers int
 }
 
 // ValueType is the type of a parameter or a result of a function.
@@ -137,9 +141,10 @@ func (m Module) Build() []byte {
 		}
 		section(&out, 0x02, imports.Bytes())
 	}
-	// Functions: cs_alloc has type 0, handle type 1. They follow the
-	// imports.
-	section(&out, 0x03, []byte{0x02, 0x00, 0x01})
+	// Functions: cs_alloc has type 0, handle type 1, then the fillers, of
+	// type 0. They follow the imports.
+	functions := append(uleb(2+m.Fillers), 0x00, 0x01)
+	section(&out, 0x03, append(functions, bytes.Repeat([]byte{0x00}, m.Fillers)...))
 	// Memory: one, with a minimum and no maximum.
 	section(&out, 0x05, append([]byte{0x01, 0x00}, uleb(int(max(1, m.MinPages)))...))
 	// Globals: the next block cs_alloc hands out, a mutable i32.
@@ -153,13 +158,16 @@ func (m Module) Build() []byte {
 	section(&out, 0x07, exports.Bytes())
 	// Code.
 	var code bytes.Buffer
-	code.WriteByte(0x02)
+	code.Write(uleb(2 + m.Fillers))
 	alloc := m.Alloc
 	if alloc == nil {
 		alloc = BumpAlloc()
 	}
 	function(&code, alloc)
 	function(&code, m.Handle)
+	for i := range m.Fillers {
+		function(&code, filler(i))
+	}
 	section(&out, 0x0a, code.Bytes())
 	// Data: one segment at address 0.
 	if len(m.Data) > 0 {
@@ -173,6 +181,17 @@ func (m Module) Build() []byte {
 		section(&out, 0x0b, data.Bytes())
 	}
 	return out.Bytes()
+}
+
+// filler is the body of filler function i: arithmetic on its argument, which
+// it returns.
+func filler(i int) []byte {
+	body := []byte{0x20, 0x00} // local.get 0
+	for k := range 24 {
+		body = append(body, I32Const(int32(i*31+k))...)
+		body = append(body, 0x6a, 0x20, 0x00, 0x6c) // i32.add; local.get 0; i32.mul
+	}
+	return body
 }
 
 // BumpAlloc is the body of the cs_alloc(size) of a module that has no other:

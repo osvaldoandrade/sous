@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"testing"
 	"time"
+
+	rt "github.com/osvaldoandrade/sous/internal/runtime"
 )
 
 // opLocalGet, opI32Add and opI32Mul are the instructions of the filler
@@ -87,6 +89,34 @@ func BenchmarkWasmRunner(b *testing.B) {
 			module := benchModule(tc.fillers)
 			raw := benchBundle(b, module)
 			runner := NewRunner(nil, nil, 0, 0, 0)
+			request := invocation(time.Hour)
+			ctx := context.Background()
+			if out := runner.Execute(ctx, raw, request); out.Status != "success" {
+				b.Fatalf("status %s: %+v", out.Status, out.Error)
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				if out := runner.Execute(ctx, raw, request); out.Status != "success" {
+					b.Fatalf("status %s: %+v", out.Status, out.Error)
+				}
+			}
+		})
+	}
+}
+
+// BenchmarkWasmInProcess measures an invocation of a cs-wasm function that
+// ran before as the runtimes of a program run it inside the invoker: the
+// cs-js runner hands it to the cs-wasm one, and both keep their code in the
+// cache of the program. The modules are those of BenchmarkWasmRunner.
+func BenchmarkWasmInProcess(b *testing.B) {
+	for _, tc := range []struct {
+		name    string
+		fillers int
+	}{{"small", 0}, {"large", 1100}} {
+		b.Run(tc.name, func(b *testing.B) {
+			raw := benchBundle(b, benchModule(tc.fillers))
+			w := rt.Wiring{Code: rt.NewCodeCache(rt.DefaultCodeCacheBytes)}
+			runner := rt.New(w, rt.NewRegistry(append(rt.Placeholders(), New(w))...))
 			request := invocation(time.Hour)
 			ctx := context.Background()
 			if out := runner.Execute(ctx, raw, request); out.Status != "success" {
