@@ -1,6 +1,8 @@
 # @osvaldoandrade/cs
 
-`cs` CLI distributed as a prebuilt Go binary downloaded from GitHub Releases during `npm install`.
+`cs` is the command-line client for [Sous](https://github.com/osvaldoandrade/sous), a serverless functions runtime.
+
+This package distributes the prebuilt Go binary, which `npm install` downloads from the matching GitHub Release.
 
 ## Install
 

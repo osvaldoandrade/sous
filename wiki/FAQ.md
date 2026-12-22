@@ -13,7 +13,7 @@ current build, the answer says so in prose. Roadmap context is tracked in
 
 ## What is Sous?
 
-Sous is a function-execution platform for agent-built automation. It
+Sous is a serverless functions runtime. It
 accepts small pieces of code as UTF-8 text, stores them addressed by
 content hash, and runs them under guarded language runtimes when an HTTP
 request, a scheduled tick, a message on a topic, or a Cadence activity

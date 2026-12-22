@@ -1,9 +1,8 @@
 # Sous
 
-Sous runs functions for automation that agents and people write. You
-publish a JavaScript, Python or WebAssembly function with the `cs` CLI and
-call it over HTTP, on a schedule, from a codeQ queue or as a Cadence
-activity.
+Sous is a serverless functions runtime. You publish a JavaScript, Python
+or WebAssembly function with the `cs` CLI and call it over HTTP, on a
+schedule, from a codeQ queue or as a Cadence activity.
 
 - **Versioned and recorded.** Versions are immutable, and aliases move
   between them. Every call is recorded with its logs.
