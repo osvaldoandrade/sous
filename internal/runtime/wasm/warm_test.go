@@ -175,3 +175,71 @@ func TestAModuleTheCacheLetsGoOfWhileItRunsFinishes(t *testing.T) {
 		t.Fatalf("the cache has %+v", stats)
 	}
 }
+
+// twinModules returns two modules of the same size that differ in one byte,
+// outside what knownModules samples: the handle of one answers "one", that
+// of the other "two".
+func twinModules(t *testing.T) (one, two []byte) {
+	t.Helper()
+	// The responses are at 64 and 128, whose packed answers have as many
+	// bytes.
+	responses := []string{`{"statusCode":200,"headers":{},"body":"one"}`, `{"statusCode":200,"headers":{},"body":"two"}`}
+	data := make([]byte, 128, 128+len(responses[1]))
+	copy(data[64:], responses[0])
+	data = append(data, responses[1]...)
+	build := func(at uint32) []byte {
+		return wasmmod.Module{Data: data, Handle: wasmmod.Answer(at, uint32(len(responses[0]))), Fillers: 100}.Build()
+	}
+	one, two = build(64), build(128)
+	if len(one) != len(two) {
+		t.Fatalf("the twins have %d and %d bytes", len(one), len(two))
+	}
+	return one, two
+}
+
+// Modules that knownModules cannot tell apart by their sample are told apart
+// by their bytes: each invocation runs the module of its own bundle.
+func TestModulesWithTheSameSampleRunEachTheirOwnCode(t *testing.T) {
+	one, two := twinModules(t)
+	known := newKnownModules()
+	if known.print(one) != known.print(two) {
+		t.Fatal("the twins differ in their sample; the test needs them alike")
+	}
+	code := rt.NewCodeCache(rt.DefaultCodeCacheBytes)
+	r := New(rt.Wiring{Code: code})
+	bundles := map[string][]byte{"one": buildWasmBundle(t, one, defaultManifest()), "two": buildWasmBundle(t, two, defaultManifest())}
+	for i := range 4 {
+		want := []string{"one", "two"}[i%2]
+		if body, out := runBody(t.Context(), r, bundles[want]); body != want {
+			t.Fatalf("run %d of %q answered %q: %s %+v", i, want, body, out.Status, out.Error)
+		}
+	}
+	if stats := code.Stats(); stats.Entries != 2 || stats.Misses != 2 || stats.Hits != 2 {
+		t.Fatalf("the cache has %+v", stats)
+	}
+}
+
+// knownModules finds a module only by bytes equal to those it was compiled
+// from, and no longer once it forgot it.
+func TestKnownModulesFindAModuleOnlyByItsBytes(t *testing.T) {
+	one, two := twinModules(t)
+	known := newKnownModules()
+	first := &shared{source: one, print: known.print(one)}
+	known.add(first)
+	if found := known.find(known.print(two), two); found != nil {
+		t.Fatal("other bytes with the same sample found the module")
+	}
+	second := &shared{source: two, print: known.print(two)}
+	known.add(second)
+	if known.find(known.print(one), one) != first || known.find(known.print(two), two) != second {
+		t.Fatal("each module is not found by its own bytes")
+	}
+	known.forget(first)
+	if known.find(known.print(one), one) != nil || known.find(known.print(two), two) != second {
+		t.Fatal("forgetting one module changed what the other is found by")
+	}
+	known.forget(second)
+	if len(known.byPrint) != 0 {
+		t.Fatalf("after forgetting every module %d fingerprints are kept", len(known.byPrint))
+	}
+}

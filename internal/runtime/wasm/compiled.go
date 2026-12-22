@@ -11,10 +11,12 @@ import (
 	rt "github.com/osvaldoandrade/sous/internal/runtime"
 )
 
-// compiledBytesPerByte is about how much memory wazero takes for each byte of
-// a module it compiled, in machine code and in the module it decoded: about
-// 2.5, measured on a module of 215 KB.
-const compiledBytesPerByte = 3
+// compiledBytesPerByte is about how much memory a module kept compiled takes
+// for each of its bytes: about 2.5 that wazero takes, in machine code and in
+// the module it decoded, measured on a module of 215 KB, and 1 for the bytes
+// themselves, which the runner keeps to know the module again
+// (knownModules).
+const compiledBytesPerByte = 4
 
 // modules runs the modules of cs-wasm functions in one wazero runtime that
 // outlives invocations, compiles each module once in it, and keeps it
@@ -28,8 +30,8 @@ const compiledBytesPerByte = 3
 // instance whose call outlives the context of the call (CloseOnContextDone),
 // which is the invocation's.
 //
-// The CodeCache of the runner holds the modules it keeps compiled (shared).
-// An invocation holds the module it runs until
+// The CodeCache of the runner holds the modules it keeps compiled (shared),
+// by the digest of their bytes. An invocation holds the module it runs until
 // it ends, so that the cache may let go of a module while invocations run
 // it.
 type modules struct {
@@ -39,6 +41,9 @@ type modules struct {
 	// a program share: what one runner compiled is not in the runtime of
 	// another.
 	prefix string
+	// known finds the modules the cache holds by their bytes, without
+	// computing their digest.
+	known *knownModules
 	// guest is the configuration of the instances of modules.
 	guest wazero.ModuleConfig
 
@@ -50,7 +55,7 @@ type modules struct {
 
 func newModules(cache *rt.CodeCache) *modules {
 	compilation := wazero.NewCompilationCache()
-	return &modules{cache: cache, compilation: compilation, prefix: fmt.Sprintf("cs-wasm/%p/", compilation), guest: guestConfig()}
+	return &modules{cache: cache, compilation: compilation, prefix: fmt.Sprintf("cs-wasm/%p/", compilation), known: newKnownModules(), guest: guestConfig()}
 }
 
 // start returns the runtime of the runner, which the first call sets up.
@@ -74,15 +79,23 @@ func (m *modules) start() (wazero.Runtime, error) {
 
 // compile returns the module of moduleBytes compiled in runtime, the runtime
 // of the runner, held for the invocation that asks, and keeps it compiled
-// for the invocations that follow. The caller releases what compile returns
-// when the invocation ends.
+// for the invocations that follow. moduleBytes are the invocation's own,
+// which a module compiled from them keeps. The caller releases what compile
+// returns when the invocation ends.
 //
 // The time it takes is the invocation's compilation (rt.Compiling), found in
 // the cache when the cache holds the module.
 func (m *modules) compile(ctx context.Context, runtime wazero.Runtime, moduleBytes []byte) (*shared, error) {
 	done := rt.Compiling(ctx)
-	digest := sha256.Sum256(moduleBytes)
-	key := m.prefix + string(digest[:])
+	print := m.known.print(moduleBytes)
+	var key string
+	if known := m.known.find(print, moduleBytes); known != nil {
+		// The same bytes have the same digest.
+		key = known.key
+	} else {
+		digest := sha256.Sum256(moduleBytes)
+		key = m.prefix + string(digest[:])
+	}
 	if kept, found := m.cache.Get(key); found {
 		if module, _ := kept.(*shared); module != nil && module.hold() {
 			done(true)
@@ -94,10 +107,15 @@ func (m *modules) compile(ctx context.Context, runtime wazero.Runtime, moduleByt
 		done(false)
 		return nil, err
 	}
-	module := &shared{compiled: compiled, holds: 1}
-	// A module the cache does not take is let go of at once, and closed once
+	module := &shared{compiled: compiled, source: moduleBytes, key: key, print: print, holds: 1}
+	// Known before the cache may let go of it, and forgotten when it does. A
+	// module the cache does not take is let go of at once, and closed once
 	// this invocation releases it.
-	m.cache.Put(key, module, int64(len(moduleBytes))*compiledBytesPerByte, module.drop)
+	m.known.add(module)
+	m.cache.Put(key, module, int64(len(moduleBytes))*compiledBytesPerByte, func() {
+		m.known.forget(module)
+		module.drop()
+	})
 	done(false)
 	return module, nil
 }
@@ -107,6 +125,12 @@ func (m *modules) compile(ctx context.Context, runtime wazero.Runtime, moduleByt
 // invocation holds it, it is closed, which lets wazero drop its code.
 type shared struct {
 	compiled wazero.CompiledModule
+	// source are the bytes the module was compiled from, which nothing
+	// changes, key names it in the cache and print is the fingerprint of
+	// source (knownModules).
+	source []byte
+	key    string
+	print  fingerprint
 
 	mu sync.Mutex
 	// holds counts the invocations that hold the module.
