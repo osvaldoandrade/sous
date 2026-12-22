@@ -210,8 +210,11 @@ func commonRun(text, secret string) int {
 // unsupported is a system without a keychain that cs uses.
 type unsupported struct{ goos string }
 
-func (unsupported) name() string        { return "no keychain" }
-func (unsupported) where(string) string { return "no keychain" }
+func (unsupported) name() string { return "the system keychain" }
+
+func (u unsupported) where(string) string {
+	return "the system keychain (cs uses none on " + u.goos + ")"
+}
 
 func (u unsupported) err() error { return fmt.Errorf("%w (%s)", ErrUnsupported, u.goos) }
 

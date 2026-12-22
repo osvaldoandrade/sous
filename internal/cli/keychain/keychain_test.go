@@ -279,7 +279,7 @@ func TestNames(t *testing.T) {
 	tests := []struct{ goos, name, where string }{
 		{"darwin", "the macOS keychain", "the macOS keychain (service sous, account prod)"},
 		{"linux", "the Secret Service", "the Secret Service (secret-tool, service sous, account prod)"},
-		{"windows", "no keychain", "no keychain"},
+		{"windows", "the system keychain", "the system keychain (cs uses none on windows)"},
 	}
 	for _, tt := range tests {
 		k := New(tt.goos, nil)
