@@ -157,57 +157,24 @@ func (w *process) handOver(header []byte, job Job, bundleFollows bool) error {
 // by the deadline of the job, or whose caller went away and that does not
 // stop in time, is ended, and what it logged until then is collected. reason
 // is why the invocation ended without an answer, or "" when it has one.
+//
+// The process is served on the goroutine of the invocation, which so gets
+// the outcome as it arrives; the deadline and the caller are watched from
+// timers (watchProcess).
 func (p *Pool) await(ctx context.Context, w *process, job Job) (end served, reason string) {
 	// What the function asks of the platform ends with the invocation at
 	// the latest.
 	callCtx, endCalls := context.WithDeadline(ctx, job.Deadline.Add(deadlineGrace))
 	defer endCalls()
-	done := make(chan served, 1)
-	go func() { done <- p.serve(callCtx, w, job) }()
-
-	deadline := time.NewTimer(max(time.Until(job.Deadline), 0) + deadlineGrace)
-	defer deadline.Stop()
-
-	ended := false // the conversation with the process is over
-	select {
-	case end = <-done:
-		ended = true
-	case <-deadline.C:
-		reason = StoppedTimeout
-	case <-ctx.Done():
-		end, ended, reason = askToStop(ctx, w, done)
-	}
-	if reason != "" || end.output == nil {
-		// The process is ended, if it has not ended by itself, and what it
-		// logged until then is collected. A call of the function that the
-		// platform is still serving ends now too.
+	watch := watchProcess(ctx, w, max(time.Until(job.Deadline), 0)+deadlineGrace, endCalls)
+	end = p.serve(callCtx, w, job)
+	if reason = watch.done(end); reason != "" || end.output == nil {
+		// The process is ended, if it has not ended by itself. A call of the
+		// function that the platform is still serving ends now too.
 		w.stop()
 		endCalls()
-		if !ended {
-			end = <-done
-		}
 	}
 	return end, reason
-}
-
-// askToStop handles the end of ctx while the function runs. Past its
-// deadline, the invocation timed out. When the caller went away, the runtime
-// stops the function and answers with what it has; a process that does not
-// answer within cancelGrace is ended by the caller of askToStop.
-func askToStop(ctx context.Context, w *process, done <-chan served) (end served, ended bool, reason string) {
-	if errors.Is(context.Cause(ctx), context.DeadlineExceeded) {
-		return served{}, false, StoppedTimeout
-	}
-	_ = w.send(frameCancel, nil)
-	select {
-	case end = <-done:
-		if end.output != nil {
-			return end, true, ""
-		}
-		return end, true, StoppedCanceled
-	case <-time.After(cancelGrace):
-		return served{}, false, StoppedCanceled
-	}
 }
 
 // outcome is the outcome the process sent, with what was logged around it.
