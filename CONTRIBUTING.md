@@ -134,6 +134,34 @@ that shows it:
 A method added to the SDKs goes into the table of `sdk/README.md`, the table
 of methods of the specification and the table of each runner.
 
+## Packages for function authors
+
+[`sdk/function`](sdk/function/README.md) holds a package per runtime for the
+code of a function: the declarations of cs-js on npm, the stubs of cs-python
+on PyPI, and the crates of cs-wasm in Rust. Each is tied to what its runtime
+is held to, so a change to a runtime shows up in its package:
+- a change to `internal/runtime/types/cs.d.ts` or `cs_python.pyi` is copied
+  into the packages with
+  `go test ./internal/runtime/types -run TestThePackagesShipTheDeclarations -update`;
+- a change to `spec/wasm/cs_host.h` fails
+  `go test ./internal/runtime/wasm -run TestTheRustCrateDeclaresTheHeader`
+  until `sdk/function/rust/sous-function/src/abi` declares it too;
+- the template of `cs fn init --runtime wasm`, `src/lib.rs`, is the example
+  `http_handler` of the crate: change both.
+
+Their own tests:
+
+```bash
+cd sdk/function/typescript && npm ci && npm test
+cd sdk/function/rust && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
+```
+
+The parity harness (`make test-parity`) runs one set of fixtures through the
+three runtimes. A fixture that names an outcome has a function for each:
+JavaScript in the fixture, Python and the module of cs-wasm next to it. The
+modules are built from Go source in `internal/runtime/parity/guests_test.go`:
+`go test ./internal/runtime/parity -run TestTheWasmFixturesAreBuiltFromTheirSource -update`.
+
 ## Releases
 
 Maintainers release by pushing a version tag (`v1.2.3`). The release workflow

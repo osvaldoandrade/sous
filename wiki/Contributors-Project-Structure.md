@@ -99,7 +99,7 @@ Tests live next to the package they test — for example, `internal/roles/contro
   On systems other than Unix the package reports that it is not supported.
 
 - **`internal/runtime/parity`** is the cross-runtime parity harness.
-  It loads JSON fixtures from `test/parity/fixtures/`, dispatches each fixture against every runtime the manifest accepts for which the fixture carries code, and fails the build if a runtime drifts from the expected result. The fixtures carry code for cs-js only today.
+  It loads JSON fixtures from `test/parity/fixtures/`, dispatches each fixture against every runtime the manifest accepts for which the fixture carries code, through the real runner of that runtime, and fails the build if a runtime drifts from the expected result or from the outcome of the other runtimes. The fixtures carry code for cs-js, cs-python and, for most, cs-wasm.
   See [Parity Harness](Development-Tools-Parity-Harness) for the fixture format.
 
 ### Cadence layer
@@ -219,9 +219,8 @@ See [Roadmap](Reference-Roadmap) for the rendered view and [Contributors: What t
 `test/integration` holds the build-tagged integration suite invoked by `make integration`.
 The suite runs only under `-tags=integration`, so the default `go test ./...` stays fast and dependency-free.
 
-`test/parity/fixtures` carries the JSON fixtures consumed by the runtime parity harness.
-The current corpus is `simple-echo.json`, `kv-roundtrip.json`, `log-emission.json`, `capability-denied.json`, and `timeout.json`.
-`make test-parity` exercises every runtime against every fixture that carries code for it; today that is cs-js alone.
+`test/parity/fixtures` carries the JSON fixtures consumed by the runtime parity harness, and next to each, in a directory of its name, its function in Python and its module of WebAssembly.
+`make test-parity` exercises every runtime against every fixture that carries code for it: cs-js, cs-python when `python3` is installed, and cs-wasm.
 See [Parity Harness](Development-Tools-Parity-Harness) for the fixture format.
 
 `test/stack` holds the tests that need the real Tikti, CefasDB and codeQ.

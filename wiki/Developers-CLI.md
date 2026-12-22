@@ -164,7 +164,7 @@ The run has none of the services of the platform. A call to `cs.kv`, `cs.codeq` 
 
 ## Templates: cs fn init
 
-`cs fn init <dir>` writes a new function into a directory: its manifest, the code of a template, and the declarations of what its runtime gives it, `cs.d.ts` for `--runtime js` and `cs.pyi`, the module `cs`, for `--runtime python`, for an editor. `--runtime wasm` writes the manifest and a README on building `module.wasm` from Rust, TinyGo, AssemblyScript, C or Zig. The name of the function is the name of the directory.
+`cs fn init <dir>` writes a new function into a directory: its manifest, the code of a template, and the declarations of what its runtime gives it, `cs.d.ts` for `--runtime js` and `cs.pyi`, the module `cs`, for `--runtime python`, for an editor. The packages `@osvaldoandrade/sous-function` on npm and `sous-function` on PyPI ship the same declarations, for a project that keeps them in one place. `--runtime wasm` writes a function in Rust: `Cargo.toml`, which depends on the crate [`sous-function`](Creating-Functions-WebAssembly#the-crate-sous-function) of the release of the CLI, `src/lib.rs`, and a README on building `module.wasm`, or building it from TinyGo, AssemblyScript, C or Zig instead. The name of the function is the name of the directory.
 
 ```bash
 cs fn init reconcile
