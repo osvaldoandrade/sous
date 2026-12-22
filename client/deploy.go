@@ -37,29 +37,35 @@ type DeployOptions struct {
 	Name string
 	// Alias, when set, is pointed at the new version by the publish.
 	Alias string
-	// Config is the configuration of the version. Its limits left at 0 take
-	// the manifest's, and its capabilities left nil the server takes from
-	// the manifest. Its Authz names the roles that may run the version: with
-	// none, nobody can.
+	// Config is the configuration of the version. Deploy fills in what the
+	// server would: limits left at 0 take the manifest's, and capabilities
+	// left nil the manifest's. It sends the result, every field explicit.
+	// Its Authz names the roles that may run the version: with none, nobody
+	// can.
 	Config api.VersionConfig
 	// Sign, when set, gives the X-CS-Signature of the publish, which an
 	// installation that requires signatures needs. It is called after the
-	// upload, with what the signature covers.
+	// upload, with what the signature covers; Ed25519Signer makes one. A
+	// function whose manifest declares imports cannot be signed: Deploy
+	// refuses it, with ErrNotSignable, before it sends anything.
 	Sign func(ctx context.Context, req SignRequest) (string, error)
 }
 
 // SignRequest is what the signature of a publish covers: see
-// wiki/Managing-Functions-Signing-and-SBOM.md.
+// wiki/Managing-Functions-Signing-and-SBOM.md. SigningPayload writes the
+// bytes to sign from it.
 type SignRequest struct {
 	Tenant    string
 	Namespace string
 	Function  string
 	// Draft is the draft the publish makes a version of. Its SHA256 is the
 	// digest of the bundle the version gets, unless the manifest declares
-	// imports, which the publish adds to it.
+	// imports, which the publish adds to the bundle: Deploy signs no such
+	// function.
 	Draft api.DraftUploaded
-	// Config is the configuration the publish sends, the manifest's limits
-	// filled in.
+	// Config is the configuration the version is stored with, which the
+	// signature covers: in a Deploy, the one the publish sends, the
+	// manifest's limits and capabilities filled in.
 	Config api.VersionConfig
 }
 
@@ -80,7 +86,8 @@ type DeployResult struct {
 	Alias string
 }
 
-// manifest is what Deploy reads of manifest.json.
+// manifest is what Deploy reads of manifest.json: the fields that the server
+// fills a configuration in with, and those that name files.
 type manifest struct {
 	Runtime string `json:"runtime"`
 	Limits  struct {
@@ -88,9 +95,48 @@ type manifest struct {
 		MemoryMB       int `json:"memoryMb"`
 		MaxConcurrency int `json:"maxConcurrency"`
 	} `json:"limits"`
+	Capabilities struct {
+		KV struct {
+			Prefixes []string `json:"prefixes"`
+			Ops      []string `json:"ops"`
+		} `json:"kv"`
+		CodeQ struct {
+			PublishTopics []string `json:"publishTopics"`
+		} `json:"codeq"`
+		HTTP struct {
+			AllowHosts []string `json:"allowHosts"`
+			TimeoutMS  int      `json:"timeoutMs"`
+		} `json:"http"`
+	} `json:"capabilities"`
 	Imports map[string]struct {
 		Path string `json:"path"`
 	} `json:"imports"`
+}
+
+// configFor returns cfg with the manifest's defaults filled in, as the server
+// fills them in before it stores and verifies a configuration: limits left at
+// 0 take the manifest's, and capabilities left nil the manifest's, in the
+// shape of the configuration. A list the manifest leaves out is null in it,
+// as on the server.
+func (m manifest) configFor(cfg api.VersionConfig) api.VersionConfig {
+	if cfg.TimeoutMS == 0 {
+		cfg.TimeoutMS = m.Limits.TimeoutMS
+	}
+	if cfg.MemoryMB == 0 {
+		cfg.MemoryMB = m.Limits.MemoryMB
+	}
+	if cfg.MaxConcurrency == 0 {
+		cfg.MaxConcurrency = m.Limits.MaxConcurrency
+	}
+	if cfg.Capabilities == nil {
+		caps := m.Capabilities
+		cfg.Capabilities = map[string]any{
+			"kv":    map[string]any{"prefixes": caps.KV.Prefixes, "ops": caps.KV.Ops},
+			"codeq": map[string]any{"publish_topics": caps.CodeQ.PublishTopics},
+			"http":  map[string]any{"allow_hosts": caps.HTTP.AllowHosts, "timeout_ms": caps.HTTP.TimeoutMS},
+		}
+	}
+	return cfg
 }
 
 // Deploy publishes the function in dir: it reads manifest.json, creates the
@@ -100,8 +146,11 @@ type manifest struct {
 // The files are manifest.json, the entry file of the runtime the manifest
 // names (function.js for cs-js, function.py for cs-python, module.wasm for
 // cs-wasm), and the files that its imports name by path. None may be outside
-// dir. The creation and the publish carry Idempotency-Keys of their own, so
-// that the client can repeat them.
+// dir. The publish sends the configuration the version is stored with: the
+// one of opts with the manifest's limits and capabilities filled in, every
+// field explicit, which is what Sign is given to sign. The creation and the
+// publish carry Idempotency-Keys of their own, so that the client can repeat
+// them.
 func (s *FunctionsService) Deploy(ctx context.Context, dir string, opts DeployOptions) (DeployResult, error) {
 	var result DeployResult
 	name := opts.Name
@@ -115,6 +164,9 @@ func (s *FunctionsService) Deploy(ctx context.Context, dir string, opts DeployOp
 	m, files, err := readFunctionDir(dir)
 	if err != nil {
 		return result, fmt.Errorf("sous: deploy %s: %w", dir, err)
+	}
+	if opts.Sign != nil && len(m.Imports) > 0 {
+		return result, fmt.Errorf("%w: the manifest in %s declares imports, which the publish adds to the bundle, so its sha256 is not known before the publish: deploy it unsigned, or without imports", ErrNotSignable, dir)
 	}
 	for file := range files {
 		result.Files = append(result.Files, file)
@@ -148,10 +200,7 @@ func (s *FunctionsService) Deploy(ctx context.Context, dir string, opts DeployOp
 		return result, fmt.Errorf("sous: deploy %s: upload the draft: %w", name, err)
 	}
 
-	config := opts.Config
-	config.TimeoutMS = firstSet(config.TimeoutMS, m.Limits.TimeoutMS)
-	config.MemoryMB = firstSet(config.MemoryMB, m.Limits.MemoryMB)
-	config.MaxConcurrency = firstSet(config.MaxConcurrency, m.Limits.MaxConcurrency)
+	config := m.configFor(opts.Config)
 	publish := []CallOption{IdempotencyKey(NewIdempotencyKey())}
 	if opts.Sign != nil {
 		signature, err := opts.Sign(ctx, SignRequest{
@@ -214,14 +263,4 @@ func readFunctionDir(dir string) (manifest, map[string][]byte, error) {
 		files[p] = data
 	}
 	return m, files, nil
-}
-
-// firstSet returns the first of its values that is not 0, or 0.
-func firstSet(values ...int) int {
-	for _, v := range values {
-		if v != 0 {
-			return v
-		}
-	}
-	return 0
 }
