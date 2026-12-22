@@ -17,7 +17,9 @@ import (
 // returned counters expose the side effects each sampling mode is meant
 // to control: how many running rows were written, how many terminal
 // rows were CAS-completed, how many log chunks were appended, and which
-// sampling_decision values were stamped on the activation records.
+// sampling_decision values were stamped on the activation records. The
+// invocations are ticks of a schedule: queued work that may be sampled, as
+// an asynchronous API call, whose caller reads its record, may not.
 type samplingCounters struct {
 	put        atomic.Int32
 	cas        atomic.Int32
@@ -103,7 +105,7 @@ func runSamplingInvocation(t *testing.T, i *invoker, activationID string, trigge
 
 func TestHandleInvocationAlwaysSampler(t *testing.T) {
 	i, c := buildSamplingInvoker(t, nil, time.Now)
-	trigger := domain.Trigger{Type: "api"} // no policy => always
+	trigger := domain.Trigger{Type: "schedule"} // no policy => always
 	runSamplingInvocation(t, i, "act1", trigger, `export default function(){ cs.log.info("hi"); return { statusCode: 200, body: "ok" } }`)
 	if c.put.Load() != 1 || c.cas.Load() != 1 {
 		t.Fatalf("always sampler must write start and complete: put=%d cas=%d", c.put.Load(), c.cas.Load())
@@ -125,7 +127,7 @@ func TestHandleInvocationHeadSampler(t *testing.T) {
 	clock := func() time.Time { return now }
 	i, c := buildSamplingInvoker(t, nil, clock)
 	policy := &domain.SamplingPolicy{Mode: domain.SamplingModeHead, HeadPerMinute: 2}
-	trigger := domain.Trigger{Type: "api", Sampling: policy}
+	trigger := domain.Trigger{Type: "schedule", Sampling: policy}
 	for n := 0; n < 5; n++ {
 		runSamplingInvocation(t, i, fmt.Sprintf("act%d", n), trigger,
 			`export default function(){ return { statusCode: 200, body: "ok" } }`)
@@ -138,7 +140,7 @@ func TestHandleInvocationHeadSampler(t *testing.T) {
 func TestHandleInvocationTailSamplerSuccessKeepsSkeleton(t *testing.T) {
 	i, c := buildSamplingInvoker(t, nil, time.Now)
 	policy := &domain.SamplingPolicy{Mode: domain.SamplingModeTail, TailOnError: true, TailOnSlowMs: 10_000}
-	trigger := domain.Trigger{Type: "api", Sampling: policy}
+	trigger := domain.Trigger{Type: "schedule", Sampling: policy}
 	runSamplingInvocation(t, i, "act_ok", trigger,
 		`export default function(){ cs.log.info("ignored"); return { statusCode: 200, body: "ok" } }`)
 	if c.put.Load() != 1 || c.cas.Load() != 1 {
@@ -159,7 +161,7 @@ func TestHandleInvocationTailSamplerSuccessKeepsSkeleton(t *testing.T) {
 func TestHandleInvocationTailSamplerErrorPromotes(t *testing.T) {
 	i, c := buildSamplingInvoker(t, nil, time.Now)
 	policy := &domain.SamplingPolicy{Mode: domain.SamplingModeTail, TailOnError: true}
-	trigger := domain.Trigger{Type: "api", Sampling: policy}
+	trigger := domain.Trigger{Type: "schedule", Sampling: policy}
 	runSamplingInvocation(t, i, "act_err", trigger,
 		`export default function(){ throw new Error("boom") }`)
 	if c.put.Load() != 1 || c.cas.Load() != 1 {
@@ -177,7 +179,7 @@ func TestHandleInvocationTailSamplerErrorPromotes(t *testing.T) {
 func TestHandleInvocationProbabilisticDropSkipsWrites(t *testing.T) {
 	i, c := buildSamplingInvoker(t, nil, time.Now)
 	policy := &domain.SamplingPolicy{Mode: domain.SamplingModeProbabilistic, Probability: 0}
-	trigger := domain.Trigger{Type: "api", Sampling: policy}
+	trigger := domain.Trigger{Type: "schedule", Sampling: policy}
 	runSamplingInvocation(t, i, "act_drop", trigger,
 		`export default function(){ return { statusCode: 200, body: "ok" } }`)
 	if c.put.Load() != 0 || c.cas.Load() != 0 {
@@ -191,7 +193,7 @@ func TestHandleInvocationProbabilisticDropSkipsWrites(t *testing.T) {
 func TestHandleInvocationProbabilisticKeepWritesEverything(t *testing.T) {
 	i, c := buildSamplingInvoker(t, nil, time.Now)
 	policy := &domain.SamplingPolicy{Mode: domain.SamplingModeProbabilistic, Probability: 1}
-	trigger := domain.Trigger{Type: "api", Sampling: policy}
+	trigger := domain.Trigger{Type: "schedule", Sampling: policy}
 	runSamplingInvocation(t, i, "act_keep", trigger,
 		`export default function(){ cs.log.info("kept"); return { statusCode: 200, body: "ok" } }`)
 	if c.put.Load() != 1 || c.cas.Load() != 1 || c.logs.Load() != 1 {
@@ -202,12 +204,12 @@ func TestHandleInvocationProbabilisticKeepWritesEverything(t *testing.T) {
 func TestSamplerCacheReusesDeciderForSamePolicy(t *testing.T) {
 	c := newSamplerCache()
 	policy := &domain.SamplingPolicy{Mode: domain.SamplingModeHead, HeadPerMinute: 4}
-	first := c.deciderFor(domain.Trigger{Sampling: policy}, time.Now)
-	second := c.deciderFor(domain.Trigger{Sampling: &domain.SamplingPolicy{Mode: domain.SamplingModeHead, HeadPerMinute: 4}}, time.Now)
+	first := c.deciderFor(policy, time.Now)
+	second := c.deciderFor(&domain.SamplingPolicy{Mode: domain.SamplingModeHead, HeadPerMinute: 4}, time.Now)
 	if first != second {
 		t.Fatalf("samplerCache must return the same Decider for equivalent policies")
 	}
-	other := c.deciderFor(domain.Trigger{Sampling: &domain.SamplingPolicy{Mode: domain.SamplingModeHead, HeadPerMinute: 8}}, time.Now)
+	other := c.deciderFor(&domain.SamplingPolicy{Mode: domain.SamplingModeHead, HeadPerMinute: 8}, time.Now)
 	if first == other {
 		t.Fatalf("samplerCache must return distinct Deciders for different policies")
 	}
@@ -218,7 +220,7 @@ func TestSamplerInvalidPolicyFallsBackToAlways(t *testing.T) {
 	// Probability outside [0,1] is rejected by Normalize; the invoker
 	// must default to always-on rather than silently dropping traffic.
 	policy := &domain.SamplingPolicy{Mode: domain.SamplingModeProbabilistic, Probability: -1}
-	trigger := domain.Trigger{Type: "api", Sampling: policy}
+	trigger := domain.Trigger{Type: "schedule", Sampling: policy}
 	runSamplingInvocation(t, i, "act_bad", trigger,
 		`export default function(){ return { statusCode: 200, body: "ok" } }`)
 	if c.put.Load() != 1 || c.cas.Load() != 1 {

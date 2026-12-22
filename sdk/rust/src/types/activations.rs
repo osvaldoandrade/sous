@@ -98,12 +98,15 @@ pub struct Trigger {
     pub sampling: Option<SamplingPolicy>,
 }
 
-/// Schema `SamplingPolicy`.
+/// Schema `SamplingPolicy`: which activations of a version, or of a trigger,
+/// are kept in full.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
-#[non_exhaustive]
 pub struct SamplingPolicy {
-    /// `always` (also when empty), `head`, `tail` or `probabilistic`.
+    /// `always` (also when empty) keeps every activation; `head` keeps the
+    /// first `head_per_minute` of a function a minute; `tail` keeps the
+    /// result and the log of those that failed or were slow; `probabilistic`
+    /// keeps the share `probability` of them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
     /// Activations kept per minute, for `head`.

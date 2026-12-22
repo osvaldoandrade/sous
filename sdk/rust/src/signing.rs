@@ -19,7 +19,8 @@
 //!
 //! The canonical configuration is the JSON object of every member of
 //! [`VersionConfig`], with a list or an object it leaves out written as `[]`
-//! or `{}` and the durability there only when it is not the default, `sync`,
+//! or `{}`, the durability there only when it is not the default, `sync`, and
+//! the sampling only when there is a policy, with every member of it,
 //! serialized with the JSON Canonicalization Scheme of RFC 8785.
 //!
 //! With the feature `ed25519`, `Ed25519Signer` signs with a key of
@@ -33,7 +34,7 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::error::{Error, Result};
-use crate::types::{Durability, VersionConfig};
+use crate::types::{Durability, SamplingPolicy, VersionConfig};
 
 /// The magic that starts every payload of this layout.
 const MAGIC: &[u8] = b"cs.bundle.signature.v2\0";
@@ -107,6 +108,7 @@ fn sha256_from_hex(text: &str) -> Result<[u8; 32]> {
 
 /// The canonical form of a configuration: every member present, a list or
 /// an object it leaves out empty, the durability only when it is not `sync`,
+/// the sampling only when there is a policy, with every member of it,
 /// serialized by RFC 8785.
 pub fn canonical_config(config: &VersionConfig) -> Vec<u8> {
     let list = |l: Option<&Vec<String>>| Value::from(l.cloned().unwrap_or_default());
@@ -130,9 +132,23 @@ pub fn canonical_config(config: &VersionConfig) -> Vec<u8> {
             tree["durability"] = Value::from(durability.as_str());
         }
     }
+    if let Some(sampling) = &config.sampling {
+        tree["sampling"] = canonical_sampling(sampling);
+    }
     let mut out = Vec::new();
     write_canonical(&mut out, &tree);
     out
+}
+
+/// A sampling policy as the canonical form has it: every member present.
+fn canonical_sampling(policy: &SamplingPolicy) -> Value {
+    json!({
+        "head_per_minute": policy.head_per_minute.unwrap_or(0),
+        "mode": policy.mode.clone().unwrap_or_default(),
+        "probability": policy.probability.unwrap_or(0.0),
+        "tail_on_error": policy.tail_on_error.unwrap_or(false),
+        "tail_on_slow_ms": policy.tail_on_slow_ms.unwrap_or(0),
+    })
 }
 
 /// The SHA-256 of [`canonical_config`].
@@ -377,6 +393,7 @@ mod tests {
             // The default durability, named, leaves the canonical form as
             // it was before versions had one.
             durability: Some(Durability::Sync),
+            sampling: None,
         }
     }
 
@@ -456,6 +473,47 @@ mod tests {
         assert_eq!(
             hex(&config_digest(&config)),
             "e10af0b9b9e23cce1629a17bda3c1af587b5bf055a4655d7b71ab43238075b95"
+        );
+    }
+
+    #[test]
+    fn the_sampling_is_in_the_canonical_form_when_there_is_a_policy() {
+        let config = VersionConfig {
+            sampling: Some(SamplingPolicy {
+                mode: Some("tail".into()),
+                tail_on_error: Some(true),
+                tail_on_slow_ms: Some(250),
+                ..SamplingPolicy::default()
+            }),
+            ..wiki_config()
+        };
+        let canonical = String::from_utf8(canonical_config(&config)).expect("utf-8");
+        assert!(
+            canonical.contains(r#","sampling":{"head_per_minute":0,"mode":"tail","probability":0,"tail_on_error":true,"tail_on_slow_ms":250},"secrets":"#),
+            "{canonical}"
+        );
+        // internal/signing pins the same digest.
+        assert_eq!(
+            hex(&config_digest(&config)),
+            "62a6123ad62829dd4d6d45ff5b7ea8cfd3fe72a94f7e9e711c64662523235220"
+        );
+        let probabilistic = VersionConfig {
+            sampling: Some(SamplingPolicy {
+                mode: Some("probabilistic".into()),
+                probability: Some(0.05),
+                ..SamplingPolicy::default()
+            }),
+            ..wiki_config()
+        };
+        let canonical = String::from_utf8(canonical_config(&probabilistic)).expect("utf-8");
+        assert!(canonical.contains(r#""probability":0.05,"#), "{canonical}");
+        // None leaves the form as it was.
+        assert_eq!(
+            hex(&config_digest(&VersionConfig {
+                sampling: None,
+                ..wiki_config()
+            })),
+            "acc0fc6d9ecef5dd35e87077da1185a0d4cff66cd895150431c922c96fdb8177"
         );
     }
 

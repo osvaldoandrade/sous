@@ -17,8 +17,8 @@ use crate::error::{Error, Result};
 use crate::signing::SignRequest;
 use crate::types::{
     Alias, CreateFunctionRequest, DraftUploaded, Durability, Function, FunctionDetail, List,
-    ListOptions, PublishVersionRequest, UploadDraftRequest, VersionAuthz, VersionConfig,
-    VersionPublished,
+    ListOptions, PublishVersionRequest, SamplingPolicy, UploadDraftRequest, VersionAuthz,
+    VersionConfig, VersionPublished,
 };
 
 /// The functions of the namespace.
@@ -274,8 +274,8 @@ impl Functions {
 /// that of the options, with what the server fills in from the manifest.
 /// A `timeout_ms`, `memory_mb` or `max_concurrency` left at `None` or 0
 /// takes the limit of the manifest, capabilities left out take the
-/// manifest's, in the shape the server stores them, and a durability left
-/// out the manifest's, if it names one.
+/// manifest's, in the shape the server stores them, and a durability or a
+/// sampling policy left out the manifest's, if it names one.
 fn full_config(mut config: VersionConfig, bundle: &Bundle) -> VersionConfig {
     let limits = bundle.limits;
     let pick = |given: Option<i64>, manifest: Option<i64>| {
@@ -289,6 +289,9 @@ fn full_config(mut config: VersionConfig, bundle: &Bundle) -> VersionConfig {
     }
     if config.durability.is_none() {
         config.durability = bundle.durability.clone();
+    }
+    if config.sampling.is_none() {
+        config.sampling = bundle.sampling.as_ref().map(ManifestSampling::policy);
     }
     config.env.get_or_insert_with(BTreeMap::new);
     config.secrets.get_or_insert_with(Vec::new);
@@ -358,7 +361,8 @@ pub struct DeployOptions {
     pub alias: Option<String>,
     /// The configuration of the version. A limit left at `None` or 0 takes the
     /// manifest's, and capabilities left out take the manifest's; the deploy
-    /// sends the whole of it.
+    /// sends the whole of it. The server refuses capabilities other than the
+    /// manifest's, which are the ones the runtimes apply: leave them out.
     pub config: VersionConfig,
     /// The signing callback, set with [`with_signer`](DeployOptions::with_signer).
     pub sign: Option<Signer>,
@@ -463,6 +467,36 @@ struct Manifest {
     imports: Option<BTreeMap<String, ManifestImport>>,
     #[serde(default)]
     durability: Option<Durability>,
+    #[serde(default)]
+    sampling: Option<ManifestSampling>,
+}
+
+/// The sampling policy of a manifest, in its camelCase.
+#[derive(Clone, Default, Deserialize)]
+struct ManifestSampling {
+    #[serde(default)]
+    mode: Option<String>,
+    #[serde(default, rename = "headPerMinute")]
+    head_per_minute: Option<i64>,
+    #[serde(default, rename = "tailOnError")]
+    tail_on_error: Option<bool>,
+    #[serde(default, rename = "tailOnSlowMs")]
+    tail_on_slow_ms: Option<i64>,
+    #[serde(default)]
+    probability: Option<f64>,
+}
+
+impl ManifestSampling {
+    /// The policy as the configuration of a version has it.
+    fn policy(&self) -> SamplingPolicy {
+        SamplingPolicy {
+            mode: self.mode.clone(),
+            head_per_minute: self.head_per_minute,
+            tail_on_error: self.tail_on_error,
+            tail_on_slow_ms: self.tail_on_slow_ms,
+            probability: self.probability,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Default, Deserialize)]
@@ -490,6 +524,7 @@ struct Bundle {
     limits: ManifestLimits,
     capabilities: Option<Value>,
     durability: Option<Durability>,
+    sampling: Option<ManifestSampling>,
     has_imports: bool,
     files: BTreeMap<String, Vec<u8>>,
 }
@@ -567,6 +602,7 @@ impl Bundle {
             limits: manifest.limits.unwrap_or_default(),
             capabilities: manifest.capabilities,
             durability: manifest.durability.filter(|d| !d.as_str().is_empty()),
+            sampling: manifest.sampling,
             has_imports: manifest.imports.as_ref().is_some_and(|i| !i.is_empty()),
             files,
         })
@@ -638,6 +674,7 @@ mod tests {
             limits,
             capabilities,
             durability: None,
+            sampling: None,
             has_imports: false,
             files: BTreeMap::new(),
         }

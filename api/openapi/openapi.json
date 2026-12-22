@@ -1231,7 +1231,7 @@
           "Invocations"
         ],
         "summary": "Run a function",
-        "description": "Requires the action cs:function:invoke:api, and a role that the version's authz.invoke_http_roles lists (403 CS_AUTHZ_ROLE_MISSING). In sync mode the function runs now and the answer is its outcome, also when the function failed, but a function that does not end by its deadline is 504 CS_RUNTIME_TIMEOUT, whose message names the activation. In async mode the activation is recorded as queued, the invocation is queued on codeQ, and the answer is 202 at once, with the activation at Location: GET it, with ?wait= to hold until it finished. A mode other than sync or async is 400 CS_VALIDATION_FAILED. A tenant over its request rate (the per-tenant token bucket of the gateway, of cs_http_gateway.rate_limits.tenant_rps, 429 CS_RATE_LIMITED), or a function or invoker at its concurrency limit, is 429 with Retry-After. A function that is deleted, or whose alias or version does not exist, is 404 CS_NOT_FOUND, and nothing runs or is queued.",
+        "description": "Requires the action cs:function:invoke:api, and a role that the version's authz.invoke_http_roles lists (403 CS_AUTHZ_ROLE_MISSING). In sync mode the function runs now and the answer is its outcome, also when the function failed, but a function that does not end by its deadline is 504 CS_RUNTIME_TIMEOUT, whose message names the activation. In async mode the activation is recorded as queued, the invocation is queued on codeQ, and the answer is 202 at once, with the activation at Location: GET it, with ?wait= to hold until it finished. A mode other than sync or async is 400 CS_VALIDATION_FAILED. A tenant over its request rate (the per-tenant token bucket of the gateway, of cs_http_gateway.rate_limits.tenant_rps, 429 CS_RATE_LIMITED), a function over its own (of function_rps, when the installation sets it), or a function or invoker at its concurrency limit, is 429 with Retry-After. A function that is deleted, or whose alias or version does not exist, is 404 CS_NOT_FOUND, and nothing runs or is queued.",
         "security": [
           {
             "bearerAuth": []
@@ -2978,7 +2978,7 @@
         }
       ],
       "summary": "Run a function as an HTTP endpoint",
-      "description": "Runs the function now and answers with its response. The route answers every HTTP method; this document describes GET, POST, PUT, PATCH and DELETE, and HEAD, OPTIONS, TRACE and CONNECT reach the function in the same way. The caller needs the action cs:function:invoke:http and a role that the version's authz.invoke_http_roles lists. The function receives an event with version \"2.0\", routeKey \"$default\", rawPath, rawQueryString, headers (lowercase, without Authorization), requestContext.http.method and .path, and the body in base64 with isBase64Encoded true. Each tenant has a request rate limit (429 CS_RATE_LIMITED). A request with an Idempotency-Key runs the function once: the same request again gets the stored answer, marked with X-CS-Idempotency-Replay, and another request with the same key is 409 CS_IDEMPOTENCY_CONFLICT. A function that fails without a response is 500 CS_RUNTIME_EXCEPTION or CS_RUNTIME_MEMORY_LIMIT, and one that does not end by its deadline is 504 CS_RUNTIME_TIMEOUT.",
+      "description": "Runs the function now and answers with its response. The route answers every HTTP method; this document describes GET, POST, PUT, PATCH and DELETE, and HEAD, OPTIONS, TRACE and CONNECT reach the function in the same way. The caller needs the action cs:function:invoke:http and a role that the version's authz.invoke_http_roles lists. The function receives an event with version \"2.0\", routeKey \"$default\", rawPath, rawQueryString, headers (lowercase, without Authorization), requestContext.http.method and .path, and the body in base64 with isBase64Encoded true. Each tenant has a request rate limit, and each function one of its own when the installation sets it (429 CS_RATE_LIMITED). A request with an Idempotency-Key runs the function once: the same request again gets the stored answer, marked with X-CS-Idempotency-Replay, and another request with the same key is 409 CS_IDEMPOTENCY_CONFLICT. A function that fails without a response is 500 CS_RUNTIME_EXCEPTION or CS_RUNTIME_MEMORY_LIMIT, and one that does not end by its deadline is 504 CS_RUNTIME_TIMEOUT.",
       "parameters": [
         {
           "$ref": "#/components/parameters/Tenant"
@@ -4427,7 +4427,7 @@
       },
       "VersionConfig": {
         "type": "object",
-        "description": "How a version runs. In a publish request, limits left at 0 take the values of the manifest, and missing capabilities and durability the manifest's.",
+        "description": "How a version runs. In a publish request, limits left at 0 take the values of the manifest, and missing durability and sampling the manifest's. The capabilities are always the manifest's.",
         "additionalProperties": false,
         "properties": {
           "timeout_ms": {
@@ -4462,7 +4462,7 @@
               "object",
               "null"
             ],
-            "description": "The kv, codeq and http capabilities, in the shape of the manifest's, and invoke, {\"functions\": [...]}, the functions of the tenant the function may call with cs.invoke, when the manifest lists any. The runtime enforces those of the manifest in the bundle."
+            "description": "The capabilities of the manifest in the bundle, the ones the runtime enforces: kv {\"prefixes\", \"ops\"}, codeq {\"publish_topics\"}, http {\"allow_hosts\", \"timeout_ms\"}, and invoke {\"functions\"}, the functions of the tenant the function may call with cs.invoke, only when the manifest lists any. A publish request may leave them out, and the version gets the manifest's; one that names others is 400 CS_VALIDATION_FAILED with a detail for config.capabilities. A version stores and signs the manifest's."
           },
           "authz": {
             "$ref": "#/components/schemas/VersionAuthz"
@@ -4481,6 +4481,10 @@
               "async"
             ],
             "description": "When the activation of a call whose caller waits (a web call or a synchronous invoke) is written. sync, the default and what a version without the member has, writes it before the call is answered, so a read of the activation right after the answer finds it. async answers first and writes it afterwards, with the activations of other calls in one write: GET /v1/tenants/{tenant}/activations/{id}, its logs and the lists of activations may not find it until it is written, usually a few milliseconds after the answer and at most for the lag that cs_invoker_activation_lag_seconds shows. When the invoker cannot hold the activation it is written before the answer, as with sync. Calls with an Idempotency-Key, Cadence activities and queued work are written before the answer whatever this says, so that a repeat finds the outcome of the first run. In a publish request, left out takes the durability of the manifest. A signature covers it when it is async."
+          },
+          "sampling": {
+            "$ref": "#/components/schemas/SamplingPolicy",
+            "description": "Which activations of the version are kept in full, when their trigger carries no policy of its own. A version without it keeps every activation. A policy that its mode refuses (head without head_per_minute above 0, tail without tail_on_error or tail_on_slow_ms above 0, a probability outside [0, 1], an unknown mode) is 400 CS_VALIDATION_FAILED naming config.sampling. The record of an activation that is read back as its outcome is kept in full whatever the policy says: a call with an Idempotency-Key, a Cadence activity, an asynchronous API call, and queued work whose retry policy allows more than one attempt. In a publish request, left out takes the sampling of the manifest. A signature covers it when it is set."
           }
         }
       },
@@ -4989,25 +4993,29 @@
       },
       "SamplingPolicy": {
         "type": "object",
-        "description": "api.SamplingPolicy.",
+        "description": "Which activations are kept in full: those of a version, or of a trigger, whose policy wins over its version's. api.SamplingPolicy.",
         "properties": {
           "mode": {
             "type": "string",
-            "description": "always (also when empty), head, tail or probabilistic."
+            "description": "always (also when empty) keeps every activation; head keeps the first head_per_minute activations of a function a minute and does not record the others; tail records every activation and keeps the result and the log of those that failed (tail_on_error) or ran at least tail_on_slow_ms; probabilistic keeps the share probability of them, chosen by their activation IDs, and does not record the others."
           },
           "head_per_minute": {
-            "type": "integer"
+            "type": "integer",
+            "description": "For head, above 0."
           },
           "tail_on_error": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "For tail."
           },
           "tail_on_slow_ms": {
-            "type": "integer"
+            "type": "integer",
+            "description": "For tail, in milliseconds; 0 for no rule on the duration."
           },
           "probability": {
             "type": "number",
             "minimum": 0,
-            "maximum": 1
+            "maximum": 1,
+            "description": "For probabilistic."
           }
         }
       },

@@ -25,15 +25,15 @@ func (e *Executor) Run(ctx context.Context) error {
 	mux := http.NewServeMux()
 	mux.Handle("/metrics", e.metrics.Handler())
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok")) })
-	// The readiness depends on the storage and the queue alone: an invoker
-	// whose cs-python interpreters cannot be isolated still runs cs-js and
-	// cs-wasm functions. Its last line says how cs-python runs.
+	// Ready is reaching the storage. The calls whose callers wait come here
+	// through the Service of the invoker and never touch the queue, so an
+	// outage of the queue, which the consumers below wait out on their own,
+	// does not take the invoker out of the Service. An invoker whose cs-python
+	// interpreters cannot be isolated still runs cs-js and cs-wasm functions,
+	// so that does not change its readiness either: its last line says how
+	// cs-python runs.
 	mux.HandleFunc("/readyz", func(w http.ResponseWriter, r *http.Request) {
-		err := e.store.Ping(r.Context())
-		if err == nil {
-			err = e.broker.Ping(r.Context())
-		}
-		if err != nil {
+		if err := e.store.Ping(r.Context()); err != nil {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			_, _ = w.Write([]byte(err.Error() + "\n" + e.pythonReadiness() + "\n"))
 			return

@@ -163,29 +163,44 @@ configuration the version is stored with (`signing.ConfigDigest`).
 That is the `config` of the publish request with the manifest's
 defaults filled in: a `timeout_ms`, `memory_mb` or `max_concurrency`
 left at `0` takes `limits.timeoutMs`, `limits.memoryMb` or
-`limits.maxConcurrency` of the manifest, `capabilities` left out
-takes the manifest's capabilities as the object
+`limits.maxConcurrency` of the manifest, `capabilities` are always
+the manifest's capabilities as the object
 `{"kv": {"prefixes": [...], "ops": [...]}, "codeq": {"publish_topics": [...]}, "http": {"allow_hosts": [...], "timeout_ms": n}}`,
-and a `durability` left out takes the `durability` of the manifest.
+with `"invoke": {"functions": [...]}` when the manifest lists functions
+under it, a `durability` left out takes the `durability` of the manifest, and a
+`sampling` left out the `sampling` of the manifest, as
+`{"mode", "head_per_minute", "tail_on_error", "tail_on_slow_ms", "probability"}`.
+A request may leave `capabilities` out or repeat the
+manifest's; any other value is refused with `400 CS_VALIDATION_FAILED`
+before the signature is checked. Since the canonical form does not
+depend on the Go or JSON types of numbers and lists, a request that
+repeats the manifest's capabilities and one that leaves them out are
+stored, and verified, with the same digest.
 It is the `config` that reading the version returns afterwards. The
 simplest way to sign is to send every field: the version is then
 stored with the configuration as sent.
 
 The canonical form is this JSON object, with every member present but
-`durability`:
+`durability` and `sampling`:
 
 ```
 {"authz": {"invoke_cadence_roles": [...], "invoke_http_roles": [...],
            "invoke_schedule_roles": [...]},
  "capabilities": {...}, "durability": "async", "env": {...},
- "max_concurrency": n, "memory_mb": n, "secrets": [...], "timeout_ms": n}
+ "max_concurrency": n, "memory_mb": n,
+ "sampling": {"head_per_minute": n, "mode": "...", "probability": n,
+              "tail_on_error": b, "tail_on_slow_ms": n},
+ "secrets": [...], "timeout_ms": n}
 ```
 
 A list or an object the configuration leaves out, or sets to `null`,
 is empty (`[]` or `{}`). `durability` is there only when it is not the
 default: a configuration whose durability is `sync`, named or left
 out, has no member for it, and so the bytes it had before versions had
-a durability. The capabilities are taken as they are,
+a durability. `sampling` is there only when the configuration has a
+sampling policy, and then with all five members, those the policy
+leaves out at `0`, `""` or `false`: a configuration without one has the
+bytes it had before versions had a sampling policy. The capabilities are taken as they are,
 `null` values inside them included. The object is serialized with the
 JSON Canonicalization Scheme of [RFC 8785](https://www.rfc-editor.org/rfc/rfc8785):
 no whitespace; the members of every object sorted by their names in
@@ -195,7 +210,8 @@ that implement RFC 8785 exist for most languages; in JavaScript,
 sorting the keys of every object and calling `JSON.stringify` gives the
 same bytes when no key is a decimal integer. A field added to the
 configuration in a later release is added to the canonical form. When
-the field's default leaves the form as it was, as `durability` does,
+the field's default leaves the form as it was, as `durability` and
+`sampling` do,
 the magic stays: a configuration with the default has the bytes it
 had, and one without it has a member no earlier form had. Otherwise
 the magic of the payload changes.
@@ -236,7 +252,13 @@ The same configuration with `"durability": "async"` has the member
 canonical form, and the digest
 `e10af0b9b9e23cce1629a17bda3c1af587b5bf055a4655d7b71ab43238075b95`,
 which the SDKs pin as well; with `"durability": "sync"` it has the
-form and the digest above.
+form and the digest above. With
+`"sampling": {"mode": "tail", "tail_on_error": true, "tail_on_slow_ms": 250}`
+it has the member
+`"sampling":{"head_per_minute":0,"mode":"tail","probability":0,"tail_on_error":true,"tail_on_slow_ms":250}`
+between `memory_mb` and `secrets`, and the digest
+`62a6123ad62829dd4d6d45ff5b7ea8cfd3fe72a94f7e9e711c64662523235220`,
+which the SDKs pin as well.
 
 ### What is signed
 

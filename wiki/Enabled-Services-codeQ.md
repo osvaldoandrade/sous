@@ -1,6 +1,6 @@
 # Enabled Services: codeQ
 
-[codeQ](https://github.com/osvaldoandrade/codeq) is the task queue behind everything asynchronous in Sous: invocations that nobody waits for, the ticks of schedules, messages that functions publish, and the subscriptions that turn messages into invocations. An invocation whose caller waits (the HTTP gateway, a synchronous API call, a Cadence activity) does not pass through codeQ: it goes straight to an invoker. Sous still does not start serving without codeQ: `/readyz` of every listener of the server fails while codeQ is unreachable or refuses the installation's credential.
+[codeQ](https://github.com/osvaldoandrade/codeq) is the task queue behind everything asynchronous in Sous: invocations that nobody waits for, the ticks of schedules, messages that functions publish, and the subscriptions that turn messages into invocations. An invocation whose caller waits (the HTTP gateway, a synchronous API call, a Cadence activity) does not pass through codeQ: it goes straight to an invoker. `/readyz` of the control plane and of the Cadence poller fails while codeQ is unreachable or refuses the installation's credential. That of the gateway and of the invoker does not: the calls whose callers wait go on while codeQ is down, and only what needs the queue fails, each call with its own error.
 
 This page is for the operator who connects the two. [codeQ Topics](Event-Sources-codeQ-Topics) describes the messages.
 

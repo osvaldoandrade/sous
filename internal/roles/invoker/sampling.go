@@ -14,7 +14,7 @@ import (
 // samplerCache memoises a Decider per normalized SamplingPolicy so that
 // stateful samplers (HeadSampler, which holds rolling-minute counters)
 // keep their state across activations that share a policy. The cache key
-// is the trigger's policy fields rendered into a stable string.
+// is the policy's fields rendered into a stable string.
 type samplerCache struct {
 	mu sync.Mutex
 	by map[string]observability.Decider
@@ -24,11 +24,12 @@ func newSamplerCache() *samplerCache {
 	return &samplerCache{by: map[string]observability.Decider{}}
 }
 
-// deciderFor returns the Decider for the supplied trigger. An unknown or
-// invalid policy falls back to the always-on decider so the invoker
-// never silently drops traffic when the operator's config is broken.
-func (c *samplerCache) deciderFor(trigger domain.Trigger, clock func() time.Time) observability.Decider {
-	policy, err := trigger.Sampling.Normalize()
+// deciderFor returns the Decider for the supplied policy; nil is the
+// always-on one. An unknown or invalid policy falls back to the always-on
+// decider so the invoker never silently drops traffic when the operator's
+// config is broken.
+func (c *samplerCache) deciderFor(sampling *domain.SamplingPolicy, clock func() time.Time) observability.Decider {
+	policy, err := sampling.Normalize()
 	if err != nil {
 		policy = domain.DefaultSamplingPolicy()
 	}
@@ -72,29 +73,32 @@ func samplingMetaFromRequest(req domain.InvocationRequest) observability.Samplin
 	}
 }
 
-// sampler returns the Decider for the supplied trigger. It lazily
+// sampler returns the Decider for the supplied policy. It lazily
 // constructs samplers per normalized policy so stateful samplers (head)
 // keep their per-minute counters across invocations.
-func (e *Executor) sampler(trigger domain.Trigger) observability.Decider {
+func (e *Executor) sampler(policy *domain.SamplingPolicy) observability.Decider {
 	if e.samplers == nil {
 		e.samplers = newSamplerCache()
 	}
-	return e.samplers.deciderFor(trigger, e.clock)
+	return e.samplers.deciderFor(policy, e.clock)
 }
 
-// sampling is the sampling of one activation: the decider of its trigger's
-// policy and what the decider said when the activation started. Head
-// samplers decide then whether to record the activation at all; tail
-// samplers may promote a skeleton to a full record once the outcome is
-// known. See wiki/Operators-Observability.md.
+// sampling is the sampling of one activation: the decider of its policy
+// (invocation.SamplingPolicyOf: its trigger's, or else its version's) and
+// what the decider said when the activation started. Head samplers decide
+// then whether to record the activation at all; tail samplers may promote a
+// skeleton to a full record once the outcome is known. See
+// wiki/Operators-Observability.md.
 type sampling struct {
 	decider observability.Decider
 	meta    observability.SamplingMeta
 	initial observability.SamplingDecision
 }
 
-func (e *Executor) startSampling(req domain.InvocationRequest) sampling {
-	decider := e.sampler(req.Trigger)
+// startSampling starts the sampling of the activation of req, an invocation
+// of a version whose configuration is cfg.
+func (e *Executor) startSampling(req domain.InvocationRequest, cfg domain.VersionConfig) sampling {
+	decider := e.sampler(invocation.SamplingPolicyOf(req, cfg))
 	meta := samplingMetaFromRequest(req)
 	return sampling{decider: decider, meta: meta, initial: decider.OnStart(meta)}
 }

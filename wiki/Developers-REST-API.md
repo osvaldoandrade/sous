@@ -75,8 +75,11 @@ are in [Reference: Error Codes](Reference-Error-Codes).
 
 Rate limits apply at two layers. The HTTP gateway enforces a per-tenant
 token-bucket on the invoke path (`/v1/web/...`) with the rate and burst
-sourced from `cs_http_gateway.rate_limits.tenant_rps`; exceeding the bucket
-returns `429 CS_RATE_LIMITED` with a `Retry-After` header in whole seconds.
+sourced from `cs_http_gateway.rate_limits.tenant_rps`, and, when
+`cs_http_gateway.rate_limits.function_rps` is above 0, a per-function one on
+top; exceeding a bucket returns `429 CS_RATE_LIMITED` with a `Retry-After`
+header in whole seconds, and a message that says which rate it was
+(`tenant rate limit exceeded` or `function rate limit exceeded`).
 Apart from the rate, an invocation whose caller waits is refused at once when
 the invoker has no room for it: `429 CS_TENANT_INFLIGHT_LIMIT` or
 `429 CS_CONCURRENCY_LIMIT`, both with `Retry-After: 1` (sections 1.7 and 2.1).
@@ -482,7 +485,7 @@ consumed draft is kept: `cs_control.limits.draft_ttl_seconds` after the
 publish. Nothing changes then: no version is stored, no event is audited and
 the alias does not move again. If the version already exists with other code
 or configuration, or the repeated request asks for another configuration than
-the version has (the limits and capabilities it leaves out are the
+the version has (the limits it leaves out, and the capabilities, are the
 manifest's), the answer is `409 CS_IDEMPOTENCY_CONFLICT`. The number of an
 abandoned publish is never used, so versions can have gaps.
 
@@ -512,20 +515,37 @@ Request body (`PublishVersionRequest`):
       "invoke_cadence_roles":  ["role:cadence"]
     },
     "secrets": ["DB_PASSWORD=vault/payments/db#json-field:value"],
-    "durability": "sync"
+    "durability": "sync",
+    "sampling": { "mode": "tail", "tail_on_error": true, "tail_on_slow_ms": 250 }
   }
 }
 ```
 
 Omitted `config.timeout_ms`, `memory_mb`, and `max_concurrency` inherit
-from the manifest `limits` block. Omitted `config.capabilities` inherits
-from the manifest `capabilities` block, and an omitted `config.durability`
-the manifest's `durability`, `sync` when the manifest names none.
+from the manifest `limits` block, and an omitted `config.durability` the
+manifest's `durability`, `sync` when the manifest names none.
+`config.capabilities` is always the manifest `capabilities` block, in the
+shape above (`invoke` only when the manifest lists functions under it): the
+runtimes apply the capabilities of the manifest in the bundle and no others.
+A request may leave it out, or repeat it; one whose `config.capabilities` is
+any other value, `{}` included, is `400 CS_VALIDATION_FAILED` naming
+`config.capabilities`, and nothing is stored. The version is stored and
+signed with the manifest's.
 `durability` is `sync` or `async`: when the activation of a call whose
 caller waits is written, before the answer or after it (section 1.8,
 [Durability of activations](Programming-Model-Functions#durability-of-activations));
 any other value is `400 CS_VALIDATION_FAILED` naming `config.durability`. A
-version without the member in its `config` has `sync`. The legal ranges enforced by
+version without the member in its `config` has `sync`. An omitted
+`config.sampling` takes the manifest's `sampling`, whose camelCase fields
+(`headPerMinute`, `tailOnError`, `tailOnSlowMs`) become the snake case ones
+above; a version with none keeps every activation. `sampling` says which
+activations of the version are kept in full when their trigger carries no
+policy of its own: `mode` `always`, `head` with `head_per_minute`, `tail`
+with `tail_on_error` or `tail_on_slow_ms`, or `probabilistic` with
+`probability` (see
+[Observability](Operators-Observability#activation-sampling)). A policy that
+its mode refuses, or a mode other than these in lowercase, is
+`400 CS_VALIDATION_FAILED` naming `config.sampling`. The legal ranges enforced by
 `publish.ValidateConfig` (`internal/app/publish/config.go`):
 
 | Field             | Min | Max     |
@@ -542,8 +562,8 @@ of the tenant's active signing key and the base64-encoded Ed25519
 signature of the payload
 `signing.VersionPayload(kid, sha, tenant, namespace, function, config)`,
 which covers the bundle and the configuration the version is stored with (the `config` of the request,
-with the manifest's limits and capabilities for the fields it leaves
-out). When `plugins.signing.required` is `true`, the header is
+with the manifest's limits for the fields it leaves out and the
+manifest's capabilities). When `plugins.signing.required` is `true`, the header is
 mandatory; when it is `false` (the default in `config.example.yaml`),
 the header is optional but, if supplied, must verify. The signed sha is
 the one the response returns: that of the bundle after the declared
@@ -843,7 +863,8 @@ call. See [Retries and dead letters](Managing-Functions-Retries).
 Calls to this route, sync or async, count against the tenant's request rate
 with the per-tenant token bucket the gateway applies (section 2), and the same
 setting: `cs_http_gateway.rate_limits.tenant_rps` requests per second, in
-bursts of as many. The control plane keeps buckets of its own, per process. A
+bursts of as many, and the per-function bucket of `function_rps` when it is
+above 0. The control plane keeps buckets of its own, per process. A
 call over the rate is `429 CS_RATE_LIMITED` with `Retry-After` in whole
 seconds, and nothing runs or is queued; only the callers of the tenant in the
 path count against it. The other routes of the control plane are not limited.
@@ -1917,6 +1938,7 @@ Limit checks (defaults from `internal/limits`):
 | Headers size         | `cs_http_gateway.limits.max_header_bytes` (default 64 KiB) | `CS_VALIDATION_FAILED`     |
 | Body size            | `cs_http_gateway.limits.max_body_bytes` (default 6 MiB)   | `CS_BODY_TOO_LARGE`        |
 | Per-tenant RPS       | `cs_http_gateway.rate_limits.tenant_rps`                  | `CS_RATE_LIMITED` + `Retry-After` header |
+| Per-function RPS     | `cs_http_gateway.rate_limits.function_rps` (default 0, none) | `CS_RATE_LIMITED` + `Retry-After` header |
 
 The gateway resolves the version (`ResolveVersion(ref)`), reads the
 version metadata to obtain the timeout and authz roles, and builds an

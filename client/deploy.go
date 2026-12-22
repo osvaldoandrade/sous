@@ -38,8 +38,11 @@ type DeployOptions struct {
 	// Alias, when set, is pointed at the new version by the publish.
 	Alias string
 	// Config is the configuration of the version. Deploy fills in what the
-	// server would: limits left at 0 take the manifest's, and capabilities
+	// server would: limits left at 0 take the manifest's, capabilities left
+	// nil the manifest's, and a durability left empty or a sampling policy
 	// left nil the manifest's. It sends the result, every field explicit.
+	// The server refuses capabilities other than the manifest's, which are
+	// the ones the runtimes apply, with CS_VALIDATION_FAILED: leave them nil.
 	// Its Authz names the roles that may run the version: with none, nobody
 	// can.
 	Config api.VersionConfig
@@ -115,17 +118,32 @@ type manifest struct {
 	Imports map[string]struct {
 		Path string `json:"path"`
 	} `json:"imports"`
+	Sampling *struct {
+		Mode          string  `json:"mode"`
+		HeadPerMinute int     `json:"headPerMinute"`
+		TailOnError   bool    `json:"tailOnError"`
+		TailOnSlowMs  int     `json:"tailOnSlowMs"`
+		Probability   float64 `json:"probability"`
+	} `json:"sampling"`
 }
 
 // configFor returns cfg with the manifest's defaults filled in, as the server
 // fills them in before it stores and verifies a configuration: limits left at
 // 0 take the manifest's, capabilities left nil the manifest's, in the shape of
-// the configuration, and a durability left empty the manifest's. A list the
-// manifest leaves out is null in it, as on the server, and invoke is there
-// only when the manifest lists functions under it.
+// the configuration, and a durability left empty or a sampling policy left
+// nil the manifest's. A list the manifest leaves out is null in it, as on the
+// server, and invoke is there only when the manifest lists functions under
+// it.
 func (m manifest) configFor(cfg api.VersionConfig) api.VersionConfig {
 	if cfg.Durability == "" {
 		cfg.Durability = m.Durability
+	}
+	if cfg.Sampling == nil && m.Sampling != nil {
+		s := m.Sampling
+		cfg.Sampling = &api.SamplingPolicy{
+			Mode: s.Mode, HeadPerMinute: s.HeadPerMinute, TailOnError: s.TailOnError,
+			TailOnSlowMs: s.TailOnSlowMs, Probability: s.Probability,
+		}
 	}
 	if cfg.TimeoutMS == 0 {
 		cfg.TimeoutMS = m.Limits.TimeoutMS

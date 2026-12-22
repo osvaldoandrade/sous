@@ -583,15 +583,19 @@ func TestInvokeHTTPRejectsPrincipalWithoutTenant(t *testing.T) {
 	}
 }
 
-func TestReadyNeedsStorageAndQueue(t *testing.T) {
+// The gateway is ready when it can reach the storage, which every call it
+// serves reads. Its calls never touch the queue, whose callers do not wait:
+// an outage of the queue must not take the gateway out of the load balancer.
+func TestReadyNeedsTheStorageOnly(t *testing.T) {
 	down := cserrors.New(cserrors.CSCodeQUnavailable, "down")
 	for name, tc := range map[string]struct {
 		store, queue error
 		want         int
 	}{
-		"both":       {nil, nil, http.StatusOK},
-		"no storage": {cserrors.New(cserrors.CSStorageUnavailable, "down"), nil, http.StatusServiceUnavailable},
-		"no queue":   {nil, down, http.StatusServiceUnavailable},
+		"both":            {nil, nil, http.StatusOK},
+		"no storage":      {cserrors.New(cserrors.CSStorageUnavailable, "down"), nil, http.StatusServiceUnavailable},
+		"no queue":        {nil, down, http.StatusOK},
+		"neither of them": {cserrors.New(cserrors.CSStorageUnavailable, "down"), down, http.StatusServiceUnavailable},
 	} {
 		s := &server{
 			store:  &testutil.FakePersistence{PingFn: func(context.Context) error { return tc.store }},

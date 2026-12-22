@@ -35,8 +35,10 @@ pub struct VersionConfig {
     /// The environment of the function.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub env: Option<BTreeMap<String, String>>,
-    /// The kv, codeq and http capabilities, in the shape of the manifest's,
-    /// and invoke, the functions the function may call, when it lists any.
+    /// The capabilities of the manifest, which the runtime enforces: kv,
+    /// codeq and http in the shape of the manifest's, and invoke, the
+    /// functions the function may call, when it lists any. A publish may
+    /// leave them out; the server refuses others than the manifest's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capabilities: Option<serde_json::Map<String, serde_json::Value>>,
     /// The roles that may run the version, by trigger.
@@ -52,6 +54,12 @@ pub struct VersionConfig {
     /// yet. A publish that leaves it out takes the manifest's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub durability: Option<Durability>,
+    /// Which activations of the version are kept in full, when their trigger
+    /// carries no policy of its own: `None` keeps every one. A publish that
+    /// leaves it out takes the manifest's; a signature covers it when it is
+    /// set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sampling: Option<super::SamplingPolicy>,
 }
 
 string_enum! {

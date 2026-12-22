@@ -62,7 +62,7 @@ There is no scheduler process. The ticks of a schedule are produced by codeQ its
 
 A fourth role, `cadence`, polls Cadence for activity and decision tasks and runs the functions bound to them. It is only started when it is named in `--roles`, and it needs the gRPC API of a Cadence frontend at `cs_cadence_poller.cadence.addr`; [Tutorial: Building a Workflow](Tutorial-Building-a-Workflow) describes it. A larger installation can also run the roles in separate processes, for example one with `--roles invoker` and another with `--roles control,gateway`; [Architecture](Operators-Architecture) describes that layout.
 
-At this point the server is running and the gateway is accepting traffic on `localhost:8081`. The reader can confirm that each role reaches CefasDB and codeQ with `GET /readyz`:
+At this point the server is running and the gateway is accepting traffic on `localhost:8081`. The reader can confirm with `GET /readyz` that each role reaches CefasDB, and the control plane codeQ as well:
 
 ```bash
 for port in 8080 8081 8082; do curl -s "http://localhost:$port/readyz"; echo; done

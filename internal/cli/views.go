@@ -72,6 +72,13 @@ func functionDetailView() output.View[api.FunctionDetail] {
 			}
 			return list(out)
 		}},
+		// The sampling of the latest version.
+		{Name: "sampling", Value: func(d api.FunctionDetail) string {
+			if d.LatestVersion == nil {
+				return ""
+			}
+			return samplingText(d.LatestVersion.Config.Sampling)
+		}},
 	}}
 }
 
@@ -84,6 +91,7 @@ func versionView() output.View[api.Version] {
 		{Name: "memory mb", Value: func(v api.Version) string { return num(int64(v.Config.MemoryMB)) }},
 		// A version that names no durability has the default.
 		{Name: "durability", Value: func(v api.Version) string { return cmp.Or(v.Config.Durability, api.DurabilitySync) }},
+		{Name: "sampling", Value: func(v api.Version) string { return samplingText(v.Config.Sampling) }},
 		{Name: "signed by", Value: func(v api.Version) string {
 			if v.Signature == nil {
 				return ""

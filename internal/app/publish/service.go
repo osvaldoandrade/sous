@@ -4,10 +4,12 @@
 //  1. the request: a draft ID and a configuration within the limits;
 //  2. the draft: not expired, and its files still the ones uploaded. A
 //     draft that a publish consumed answers with the version it became;
-//  3. the manifest: parsed and valid;
+//  3. the manifest: parsed and valid, and the capabilities the request
+//     names, if any, its own;
 //  4. determinism: a workflow calls no API that breaks replay;
 //  5. imports: frozen into the bundle, which must still fit the size cap;
-//  6. configuration: what the request leaves out comes from the manifest;
+//  6. configuration: what the request leaves out comes from the manifest,
+//     and the capabilities always do;
 //  7. signature: verified over the bundle and that configuration;
 //  8. storage: the draft gets its version number, then the version appears
 //     with its bundle and SBOM, and the alias, if any, moves to it.
@@ -168,6 +170,9 @@ func (s *Service) Publish(ctx context.Context, fn functions.Live, req Request) (
 	if err != nil {
 		return Result{}, err
 	}
+	if err := checkCapabilities(req.Config.Capabilities, manifest); err != nil {
+		return Result{}, err
+	}
 	if err := checkDeterminism(manifest, files); err != nil {
 		return Result{}, err
 	}
@@ -175,7 +180,12 @@ func (s *Service) Publish(ctx context.Context, fn functions.Live, req Request) (
 	if err != nil {
 		return Result{}, err
 	}
-	cfg := req.Config.WithManifestDefaults(manifest)
+	// The version is stored and signed with the capabilities of the
+	// manifest, those the runtimes apply, whether the request repeated them
+	// or left them out: both have one canonical form.
+	asked := req.Config
+	asked.Capabilities = nil
+	cfg := asked.WithManifestDefaults(manifest)
 	sig, err := s.signatures.Verify(ctx, Signed{Tenant: id.Tenant, Namespace: id.Namespace, Function: id.Name, SHA256: frozen.sha, Config: cfg})
 	if err != nil {
 		return Result{}, fmt.Errorf("verify the signature: %w", err)

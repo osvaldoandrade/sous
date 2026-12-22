@@ -34,6 +34,7 @@ export {
   type FunctionManifest,
   type ManifestImport,
   type ManifestLimits,
+  type ManifestSampling,
 } from "./manifest.js";
 export { VERSION } from "./version.js";
 

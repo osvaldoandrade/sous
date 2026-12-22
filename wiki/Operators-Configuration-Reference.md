@@ -259,7 +259,7 @@ cs_http_gateway:
     max_query_bytes: 16384
   rate_limits:
     tenant_rps: 200
-    function_rps: 20
+    function_rps: 0
 ```
 
 `cs_http_gateway` tunes the `gateway` role, the HTTP-invoke ingress.
@@ -272,9 +272,9 @@ cs_http_gateway:
 - `limits.max_header_bytes` — total header bytes per request. Above the cap, `400 CS_VALIDATION_FAILED`. Default `65536` (64 KiB).
 - `limits.max_query_bytes` — combined query-string size per request. Above the cap, `400 CS_VALIDATION_FAILED`. Default `16384` (16 KiB).
 - `rate_limits.tenant_rps` — steady-state per-tenant token-bucket rate enforced in-process per replica. When the bucket empties the gateway returns `429 CS_RATE_LIMITED` with a `Retry-After` header. Default `200`.
-- `rate_limits.function_rps` — reserved. Nothing limits the rate of a single function yet.
+- `rate_limits.function_rps` — steady-state token-bucket rate of each function of a tenant, on top of `tenant_rps`, enforced in-process per replica on the same routes. A function over it gets `429 CS_RATE_LIMITED` with a `Retry-After` header and the message `function rate limit exceeded`, while the other functions of its tenant go on: its refused requests do not count against `tenant_rps`. A function is named by its tenant, namespace and name, whatever alias or version a call names. Default `0`, which sets no rate per function.
 
-The burst of the bucket equals `tenant_rps`; there is no separate setting for it. The gateway has no timeout setting of its own for the invocation: a call waits for the invoker until the deadline of the invocation, which is the version's timeout, and 15 seconds more for the invoker to record the outcome and answer. A load balancer or proxy in front of the gateway or the control plane must allow a request as long: the longest `timeout_ms` of the functions it serves plus that margin. See [Operators Capacity and Limits](Operators-Capacity-and-Limits) for the throughput model.
+The burst of a tenant's bucket equals `tenant_rps`, and that of a function's bucket `function_rps`; there is no separate setting for them. The gateway has no timeout setting of its own for the invocation: a call waits for the invoker until the deadline of the invocation, which is the version's timeout, and 15 seconds more for the invoker to record the outcome and answer. A load balancer or proxy in front of the gateway or the control plane must allow a request as long: the longest `timeout_ms` of the functions it serves plus that margin. See [Operators Capacity and Limits](Operators-Capacity-and-Limits) for the throughput model.
 
 ## cs_invoker_pool
 
@@ -389,20 +389,10 @@ cs_cadence_poller:
 
 ## Activation sampling
 
-Activation sampling lives on the trigger of an invocation rather than in the YAML config. The invoker reads the `sampling` block of the trigger and dispatches every activation through the matching `Decider`. The block shape, validation rules, and retention impact are documented in [Operators Observability](Operators-Observability).
+Activation sampling is not a YAML knob: it is a policy of a function, declared as `sampling` in its manifest or given as `config.sampling` when a version is published, and the invoker applies it to the activations of that version. The block shape, validation rules, the invocations whose records are kept in full whatever the policy says, and the retention impact are documented in [Operators Observability](Operators-Observability#activation-sampling).
 
-```yaml
-trigger:
-  type: http
-  source:
-    method: POST
-    path: /webhook
-  sampling:
-    mode: tail
-    head_per_minute: 50
-    tail_on_error: true
-    tail_on_slow_ms: 250
-    probability: 0.05
+```json
+"sampling": { "mode": "tail", "tailOnError": true, "tailOnSlowMs": 250 }
 ```
 
 ## Environment variable overrides

@@ -112,7 +112,9 @@ config: |
       max_query_bytes: 16384
     rate_limits:
       tenant_rps: 200
-      function_rps: 20
+      # The rate of one function of a tenant, on top of tenant_rps. 0 sets
+      # no rate per function.
+      function_rps: 0
   cs_invoker_pool:
     http:
       addr: :8082

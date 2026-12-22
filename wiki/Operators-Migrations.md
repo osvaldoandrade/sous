@@ -245,7 +245,7 @@ The same order applies to the calls that do not use the queue. When the invoker 
 
 Function manifests carry a `schema` string. The only one accepted is `cs.function.script.v1`; it is fixed in the code (`Manifest.Validate` in `internal/domain/manifest.go`), not listed in the configuration. A manifest with another schema is refused at publish time with `400 CS_VALIDATION_MANIFEST_INVALID`, and a stored bundle whose manifest is refused at invoke time fails its activation with error type `ManifestError` and the same code. A future schema needs a release whose code accepts it.
 
-The trigger of an invocation has no schema version of its own. The most recent additive change to it introduced the `sampling` block (E7.02). A trigger without `sampling` records every activation, as `mode: always`; one with a `sampling` block flows through the per-mode `Decider`.
+The trigger of an invocation has no schema version of its own. The most recent additive change to it introduced the `sampling` block (E7.02). A trigger without `sampling` takes the sampling policy of its version, and a version without one records every activation, as `mode: always`; a policy flows through the per-mode `Decider`. The manifest and the configuration of a version gained an optional `sampling` the same way: versions published before have none and keep every activation, and their signatures still verify, since the canonical form names `sampling` only when a version has one. Asynchronous API calls are kept in full whatever a policy says, as calls with an `Idempotency-Key`, Cadence activities and queued work that may be retried are.
 
 ## Rollback rules
 

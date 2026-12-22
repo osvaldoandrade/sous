@@ -1,6 +1,9 @@
 package gateway
 
 import (
+	"context"
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -9,7 +12,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/osvaldoandrade/sous/internal/config"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
+	"github.com/osvaldoandrade/sous/internal/invoke"
 	"github.com/osvaldoandrade/sous/internal/limits"
 	"github.com/osvaldoandrade/sous/internal/ratelimit"
 )
@@ -29,42 +35,29 @@ func (c *fakeClock) Now() time.Time {
 	return c.now
 }
 
-func TestRateLimitConfigFromLimits(t *testing.T) {
-	cfg := rateLimitConfigFromLimits(limits.Defaults())
-	if cfg.TenantRPS != float64(limits.DefaultTenantRPS) {
-		t.Fatalf("TenantRPS=%v want=%v", cfg.TenantRPS, limits.DefaultTenantRPS)
-	}
-	if cfg.TenantBurst != limits.DefaultTenantRPS {
-		t.Fatalf("TenantBurst=%v want=%v", cfg.TenantBurst, limits.DefaultTenantRPS)
-	}
-
-	// Zero TenantRPS falls back to defaults.
-	cfg = rateLimitConfigFromLimits(limits.Limits{TenantRPS: 0})
-	if cfg.TenantRPS != float64(limits.DefaultTenantRPS) {
-		t.Fatalf("zero fallback RPS=%v", cfg.TenantRPS)
-	}
-}
-
-func TestTenantFromInvokePath(t *testing.T) {
-	cases := []struct{ path, want string }{
-		{"/v1/web/t1/ns/fn/prod", "t1"},
-		{"/v1/web/t1/ns/fn/prod/sub", "t1"},
-		{"/v1/web/t1", "t1"},
-		{"/healthz", ""},
-		{"/metrics", ""},
-		{"/", ""},
+func TestInvokeTargetOf(t *testing.T) {
+	cases := []struct {
+		path string
+		want invokeTarget
+	}{
+		{"/v1/web/t1/ns/fn/prod", invokeTarget{"t1", "ns", "fn"}},
+		{"/v1/web/t1/ns/fn/prod/sub/path", invokeTarget{"t1", "ns", "fn"}},
+		{"/v1/web/t1/ns/fn", invokeTarget{"t1", "ns", "fn"}},
+		{"/v1/web/t1", invokeTarget{tenant: "t1"}},
+		{"/healthz", invokeTarget{}},
+		{"/metrics", invokeTarget{}},
+		{"/", invokeTarget{}},
 	}
 	for _, c := range cases {
-		got := tenantFromInvokePath(c.path)
-		if got != c.want {
-			t.Fatalf("tenantFromInvokePath(%q)=%q want=%q", c.path, got, c.want)
+		if got := invokeTargetOf(c.path); got != c.want {
+			t.Fatalf("invokeTargetOf(%q) = %+v, want %+v", c.path, got, c.want)
 		}
 	}
 }
 
 func TestRateLimitMiddleware429Envelope(t *testing.T) {
 	clk := newFakeClock(time.Unix(0, 0))
-	limiter := newRateLimiter(rateLimitConfig{TenantRPS: 1, TenantBurst: 1}, ratelimit.WithClock(clk.Now))
+	limiter := ratelimit.ForInvocations(limits.Limits{TenantRPS: 1}, ratelimit.WithClock(clk.Now))
 
 	calls := 0
 	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -105,7 +98,7 @@ func TestRateLimitMiddleware429Envelope(t *testing.T) {
 }
 
 func TestRateLimitMiddlewareBypassesNonInvokePaths(t *testing.T) {
-	limiter := newRateLimiter(rateLimitConfig{TenantRPS: 0, TenantBurst: 0})
+	limiter := ratelimit.ForInvocations(limits.Limits{TenantRPS: 1, FunctionRPS: 1})
 	called := false
 	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		called = true
@@ -113,10 +106,65 @@ func TestRateLimitMiddlewareBypassesNonInvokePaths(t *testing.T) {
 	})
 	handler := rateLimitMiddleware(limiter)(next)
 
-	w := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
-	handler.ServeHTTP(w, req)
-	if !called || w.Code != http.StatusOK {
-		t.Fatalf("non-invoke paths must bypass limiter, got code=%d called=%v", w.Code, called)
+	for range 3 {
+		called = false
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
+		handler.ServeHTTP(w, req)
+		if !called || w.Code != http.StatusOK {
+			t.Fatalf("non-invoke paths must bypass limiter, got code=%d called=%v", w.Code, called)
+		}
+	}
+}
+
+// A function has a request rate of its own, function_rps, on top of the rate
+// of its tenant. A function over its rate is refused with 429
+// CS_RATE_LIMITED and a Retry-After, while the other functions of its tenant
+// go on: its refused requests do not use up the rate of the tenant.
+func TestAFunctionOverItsRateIsRefusedAlone(t *testing.T) {
+	server, _ := directGateway(t, invoke.Func(func(_ context.Context, req domain.InvocationRequest) (domain.InvocationResult, error) {
+		return domain.InvocationResult{ActivationID: req.ActivationID, Status: "success", Result: &domain.FunctionResponse{StatusCode: 200, Body: "ok"}}, nil
+	}), func(cfg *config.Config) {
+		cfg.CSHTTPGateway.RateLimits.TenantRPS = 10
+		cfg.CSHTTPGateway.RateLimits.FunctionRPS = 2
+	})
+	call := func(function string) (int, string, cserrors.Code, string) {
+		t.Helper()
+		req, _ := http.NewRequest(http.MethodPost, server.URL+"/v1/web/acme/shop/"+function+"/prod", strings.NewReader(`{}`))
+		req.Header.Set("Authorization", "Bearer acme/ana/cs:function:invoke:http+payer")
+		resp, err := server.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var env struct {
+			Error struct {
+				Code    cserrors.Code `json:"code"`
+				Message string        `json:"message"`
+			} `json:"error"`
+		}
+		_ = json.NewDecoder(resp.Body).Decode(&env)
+		return resp.StatusCode, resp.Header.Get("Retry-After"), env.Error.Code, env.Error.Message
+	}
+	for i := range 2 {
+		if status, _, code, _ := call("pay"); status != http.StatusOK {
+			t.Fatalf("call %d of pay within its rate: %d %s", i, status, code)
+		}
+	}
+	for range 20 {
+		status, retry, code, message := call("pay")
+		if status != http.StatusTooManyRequests || code != cserrors.CSRateLimited || retry != "1" || message != "function rate limit exceeded" {
+			t.Fatalf("a call of pay over its rate: %d %s %q, Retry-After %q", status, code, message, retry)
+		}
+	}
+	// The tenant has 8 of its 10 requests left: other functions, which do
+	// not exist, get them, and the next is refused for the tenant's rate.
+	for i := range 8 {
+		if status, _, code, _ := call(fmt.Sprintf("other%d", i)); status == http.StatusTooManyRequests {
+			t.Fatalf("call %d of another function of the tenant: %d %s", i, status, code)
+		}
+	}
+	if status, _, code, message := call("last"); status != http.StatusTooManyRequests || code != cserrors.CSRateLimited || message != "tenant rate limit exceeded" {
+		t.Fatalf("the call over the rate of the tenant: %d %s %q", status, code, message)
 	}
 }

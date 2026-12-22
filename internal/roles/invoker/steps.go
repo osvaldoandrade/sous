@@ -142,7 +142,7 @@ func (e *Executor) enterVersion(ctx context.Context, j *job) (leave func(), err 
 func (e *Executor) begin(ctx context.Context, j *job) (stored domain.InvocationResult, done bool, err error) {
 	j.activation = invocation.Running(j.req, e.clock().UnixMilli())
 	invocation.Lineage(ctx, e.store, &j.activation)
-	j.sampling = e.startSampling(j.req)
+	j.sampling = e.startSampling(j.req, j.target.Version.Config)
 	j.activation.SamplingDecision = j.sampling.initial.Reason
 	j.recorded = j.sampling.initial.PersistFull || j.sampling.initial.Skeleton
 	if j.recorded && !j.waits {

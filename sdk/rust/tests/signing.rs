@@ -16,7 +16,9 @@ use serde_json::{Value, json};
 use sous_client::Error;
 use sous_client::services::DeployOptions;
 use sous_client::signing::{Ed25519Signer, SignRequest, signature_header, signing_payload};
-use sous_client::types::{Durability, ErrorCode, RotatedSigningKey, VersionAuthz, VersionConfig};
+use sous_client::types::{
+    Durability, ErrorCode, RotatedSigningKey, SamplingPolicy, VersionAuthz, VersionConfig,
+};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
@@ -65,6 +67,16 @@ fn server_defaults(mut config: VersionConfig, manifest: &Value) -> VersionConfig
     }
     if config.durability.is_none() {
         config.durability = manifest["durability"].as_str().map(Durability::from);
+    }
+    if config.sampling.is_none() && manifest["sampling"].is_object() {
+        let sampling = &manifest["sampling"];
+        config.sampling = Some(SamplingPolicy {
+            mode: sampling["mode"].as_str().map(str::to_owned),
+            head_per_minute: sampling["headPerMinute"].as_i64(),
+            tail_on_error: sampling["tailOnError"].as_bool(),
+            tail_on_slow_ms: sampling["tailOnSlowMs"].as_i64(),
+            probability: sampling["probability"].as_f64(),
+        });
     }
     config
 }
@@ -237,6 +249,50 @@ async fn a_signed_deploy_covers_the_durability_of_the_options_or_of_the_manifest
             .await
             .expect("a signature the server accepts");
         assert_eq!(deployed.config.durability, want, "given {given:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_signed_deploy_covers_the_sampling_of_the_options_or_of_the_manifest() {
+    let tail_manifest = MANIFEST.replace(
+        r#""handler": "default","#,
+        r#""handler": "default", "sampling": {"mode": "tail", "tailOnError": true, "tailOnSlowMs": 250},"#,
+    );
+    let tail = SamplingPolicy {
+        mode: Some("tail".into()),
+        tail_on_error: Some(true),
+        tail_on_slow_ms: Some(250),
+        ..SamplingPolicy::default()
+    };
+    let head = SamplingPolicy {
+        mode: Some("head".into()),
+        head_per_minute: Some(10),
+        ..SamplingPolicy::default()
+    };
+    let cases = [
+        (tail_manifest.as_str(), None, Some(tail)),
+        (MANIFEST, Some(head.clone()), Some(head.clone())),
+        (tail_manifest.as_str(), Some(head.clone()), Some(head)),
+        (MANIFEST, None, None),
+    ];
+    for (manifest, given, want) in cases {
+        let signer = Ed25519Signer::new(KID, &[1u8; 32]).expect("signer");
+        let server = verifying_server(signer.public_key()).await;
+        let dir = Dir::with_manifest(manifest);
+        let options = DeployOptions {
+            config: VersionConfig {
+                sampling: given.clone(),
+                ..roles_only()
+            },
+            ..DeployOptions::default()
+        }
+        .with_ed25519(signer);
+        let deployed = client(&server)
+            .functions()
+            .deploy(&dir.0, options)
+            .await
+            .expect("a signature the server accepts");
+        assert_eq!(deployed.config.sampling, want, "given {given:?}");
     }
 }
 

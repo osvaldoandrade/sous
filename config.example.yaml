@@ -174,11 +174,16 @@ cs_http_gateway:
     max_header_bytes: 65536
     max_query_bytes: 16384
   rate_limits:
-    # E1.04: per-tenant token bucket. When the bucket is empty the gateway
-    # responds 429 CS_RATE_LIMITED with a Retry-After header. tenant_burst
-    # defaults to tenant_rps when omitted.
+    # A token bucket per tenant, of tenant_rps requests a second in bursts of
+    # as many, on the invoke routes of the gateway and the :invoke route of
+    # the control plane. When the bucket is empty the answer is 429
+    # CS_RATE_LIMITED with a Retry-After header.
     tenant_rps: 200
-    function_rps: 20
+    # A token bucket per function of a tenant on top, of function_rps
+    # requests a second in bursts of as many: a function over it is refused
+    # alone, and does not use up the rate of the other functions of its
+    # tenant. 0, the default, sets no rate per function.
+    function_rps: 0
 
 cs_invoker_pool:
   http:
