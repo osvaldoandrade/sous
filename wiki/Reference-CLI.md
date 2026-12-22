@@ -29,8 +29,8 @@ Every command prints in the format of `-o`: `text` for people, `table`, `json` o
 | Code | Meaning |
 | --- | --- |
 | `0` | success |
-| `1` | wrong usage, a configuration or a local file that cannot be used, or the API refused the request (4xx) |
-| `2` | the API failed (5xx) or could not be reached: the same command may work if repeated |
+| `1` | wrong usage, a configuration or a local file that cannot be used, or the API refused the request (4xx but 429) |
+| `2` | the API failed (5xx), was busy (429) or could not be reached: the same command may work if repeated |
 | `3` | the function ran and failed |
 
 ## Global flags

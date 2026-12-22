@@ -4,9 +4,9 @@
 //
 //	0  success
 //	1  the command was used wrong, the configuration cannot be used, or the
-//	   API refused the request (4xx)
-//	2  the API failed (5xx) or could not be reached: the same command may
-//	   work if repeated
+//	   API refused the request (4xx but 429)
+//	2  the API failed (5xx), was busy (429) or could not be reached: the
+//	   same command may work if repeated
 //	3  the function ran and failed
 package failure
 
@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"net/url"
 	"time"
 
@@ -26,10 +27,10 @@ const (
 	ExitOK = 0
 	// ExitUsage is wrong usage, a configuration that cannot be used, a local
 	// file that cannot be read or written, or an answer of the API with a
-	// 4xx status.
+	// 4xx status other than 429.
 	ExitUsage = 1
-	// ExitRetry is an answer with a 5xx status, or a request that got no
-	// answer: repeating the command may work.
+	// ExitRetry is an answer with a 5xx status or 429, or a request that got
+	// no answer: repeating the command may work.
 	ExitRetry = 2
 	// ExitFunction is a function that ran and failed.
 	ExitFunction = 3
@@ -46,8 +47,8 @@ type ExitStatus struct {
 func ExitStatuses() []ExitStatus {
 	return []ExitStatus{
 		{ExitOK, "success"},
-		{ExitUsage, "wrong usage, a configuration or a local file that cannot be used, or the API refused the request (4xx)"},
-		{ExitRetry, "the API failed (5xx) or could not be reached: the same command may work if repeated"},
+		{ExitUsage, "wrong usage, a configuration or a local file that cannot be used, or the API refused the request (4xx but 429)"},
+		{ExitRetry, "the API failed (5xx), was busy (429) or could not be reached: the same command may work if repeated"},
 		{ExitFunction, "the function ran and failed"},
 	}
 }
@@ -60,10 +61,11 @@ const (
 	// Local is a failure on this machine: wrong usage, a configuration that
 	// cannot be used, a file that cannot be read or written.
 	Local Kind = iota + 1
-	// Refused is an answer of the API with a 4xx status: the request, as it
-	// is, will not be done.
+	// Refused is an answer of the API with a 4xx status but 429: the
+	// request, as it is, will not be done.
 	Refused
-	// Unavailable is an answer with a 5xx status, or no answer at all.
+	// Unavailable is an answer with a 5xx status, an answer 429 of an API
+	// that has no room for the request now, or no answer at all.
 	Unavailable
 	// FunctionFailed is a function that ran and failed.
 	FunctionFailed
@@ -192,11 +194,14 @@ func isFunctionCode(code api.ErrorCode) bool {
 }
 
 // KindOf is the kind of an error answer of the API, by its code first and
-// then by its status.
+// then by its status. A 429 is no refusal: nothing ran, and the same
+// request may be done later.
 func KindOf(status int, code api.ErrorCode) Kind {
 	switch {
 	case isFunctionCode(code):
 		return FunctionFailed
+	case status == http.StatusTooManyRequests:
+		return Unavailable
 	case status >= 400 && status < 500:
 		return Refused
 	default:

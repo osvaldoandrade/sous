@@ -190,6 +190,10 @@ func TestErrorAnswers(t *testing.T) {
 			failure.ExitUsage,
 			[]string{"field function.js:3:7: Date.now: reads the clock"},
 		},
+		{
+			429, `{"error":{"code":"CS_RATE_LIMITED","message":"too many requests"}}`, failure.ExitRetry,
+			[]string{"code: CS_RATE_LIMITED (429)", "next step: repeat the command later"},
+		},
 		{500, `{"error":{"code":"CS_INTERNAL","message":"failed","request_id":"req_5"}}`, failure.ExitRetry, []string{"the log of the server has request req_5"}},
 		{502, `<html>bad gateway</html>`, failure.ExitRetry, []string{"<html>bad gateway</html>"}},
 		{504, `{"error":{"code":"CS_RUNTIME_TIMEOUT","message":"the function did not end by its deadline; activation a1"}}`, failure.ExitFunction, []string{"CS_RUNTIME_TIMEOUT (504)"}},

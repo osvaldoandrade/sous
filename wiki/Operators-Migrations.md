@@ -158,7 +158,7 @@ One release closes several ways a function could reach outside its own tenant. T
 | `cs http invoke <path>` | the command of the route, or `curl` with `cs auth token`; `cs http` now sends a request to a function through the gateway |
 | `--format json`, `--json`, `cs help -o json` | `-o json` on every command; `cs <command> --help` and [Reference: CLI](Reference-CLI) describe the commands |
 
-The exit statuses keep their meaning, with one change: an answer of the API with a `4xx` status now exits `1`, as a request the API refused, and `2` is kept for `5xx` and for no answer, which may work if repeated.
+The exit statuses keep their meaning, with one change: an answer of the API with a `4xx` status now exits `1`, as a request the API refused, and `2` is kept for what may work if repeated: a `5xx`, a `429` and no answer.
 
 The session of `code-sous/auth.json` becomes the profile `default`, in `sous/config.json` and `sous/credentials.json` of the same configuration directory, the first time the new `cs` runs, and the old file is removed. `cs fn test` no longer gives a function an in-memory `cs.kv` and a `cs.codeq` that sends nothing: a call to either, or to `cs.http`, fails and says so.
 
