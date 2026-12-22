@@ -40,7 +40,7 @@ func (r *Runner) interpret(runCtx context.Context, h *rt.Host, python3 string, w
 	// A host call in progress ends with the interpreter.
 	callCtx, endCalls := context.WithCancel(runCtx)
 	defer endCalls()
-	s, err := newSession(callCtx, h, br.runnerReads, br.runnerWrites, request)
+	s, err := newSession(callCtx, h, newFrameReader(br.runnerReads, maxFrameBytes), br.runnerWrites, request, 1, false)
 	if err != nil {
 		return nil, err
 	}

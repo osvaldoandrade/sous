@@ -70,14 +70,11 @@ func (b *bridge) close() {
 // of the protocol, or one where the protocol does not allow it.
 var errBroken = errors.New("the interpreter broke its bridge")
 
-// requestID is the number of the one request an interpreter gets.
-const requestID = 1
-
-// session is the runner's side of the bridge of one interpreter: it sends the
-// request once the interpreter is ready, makes the host calls of the function
-// on the host of the invocation, writes what the function logs, and keeps how
-// the request ended. It runs on one goroutine; its fields are read once
-// serve returned.
+// session is the runner's side of the bridge of one interpreter for one
+// request: it sends the request once the interpreter is ready, makes the host
+// calls of the function on the host of the invocation, writes what the
+// function logs, and keeps how the request ended. It runs on one goroutine;
+// its fields are read once serve returned.
 type session struct {
 	// ctx is what host calls run under: the invocation's, until the
 	// interpreter ends.
@@ -85,8 +82,13 @@ type session struct {
 	host   host
 	frames *frameReader
 	out    io.WriteCloser
-	// invoke is the frame of the request.
+	// id numbers the request among those of its interpreter, and invoke is
+	// its frame.
+	id     uint64
 	invoke []byte
+	// keep says the runner keeps the interpreter for its next request: the
+	// session ends at the answer, and leaves the bridge open.
+	keep bool
 	// sent says the request went out; closed that the runner's side is
 	// closed, or cannot be written any more.
 	sent, closed bool
@@ -100,21 +102,27 @@ type session struct {
 	cut bool
 }
 
-// newSession serves the bridge whose frames come from in and go to out, for
-// request, a document of runtime.EncodeRequest.
-func newSession(ctx context.Context, h host, in io.Reader, out io.WriteCloser, request []byte) (*session, error) {
-	invoke, err := json.Marshal(invokeMessage{Type: frameInvoke, ID: requestID, Request: request})
+// newSession serves request id, a document of runtime.EncodeRequest, over the
+// bridge whose frames come from frames and go to out. keep says the runner
+// keeps the interpreter once it answered.
+func newSession(ctx context.Context, h host, frames *frameReader, out io.WriteCloser, request []byte, id uint64, keep bool) (*session, error) {
+	invoke, err := json.Marshal(invokeMessage{Type: frameInvoke, ID: id, Request: request})
 	if err != nil {
 		return nil, err
 	}
-	return &session{ctx: ctx, host: h, frames: newFrameReader(in, maxFrameBytes), out: out, invoke: invoke, failed: map[uint64]error{}}, nil
+	return &session{ctx: ctx, host: h, frames: frames, out: out, id: id, invoke: invoke, keep: keep, failed: map[uint64]error{}}, nil
 }
 
 // serve runs the bridge until the interpreter's side ends or the runner
-// closes it. A frame the protocol does not allow ends it with an error that
-// wraps errBroken; the runner then ends the interpreter.
+// closes it, or, when the runner keeps the interpreter, until it answered. A
+// frame the protocol does not allow ends it with an error that wraps
+// errBroken; the runner then ends the interpreter.
 func (s *session) serve() error {
-	defer s.closeOut()
+	defer func() {
+		if !s.keep {
+			s.closeOut()
+		}
+	}()
 	for {
 		raw, err := s.frames.next()
 		switch {
@@ -135,8 +143,21 @@ func (s *session) serve() error {
 		if err := s.handle(m); err != nil {
 			return err
 		}
+		if s.keep && s.ending != nil {
+			return nil
+		}
 	}
 }
+
+// begin sends the request, to an interpreter that is ready.
+func (s *session) begin() {
+	s.sent = true
+	s.send(s.invoke)
+}
+
+// answered reports whether the interpreter answered the request: with what
+// the handler returned, or how it failed.
+func (s *session) answered() bool { return s.ending != nil && s.sent }
 
 // handle acts on a message of the interpreter.
 func (s *session) handle(m message) error {
@@ -145,11 +166,10 @@ func (s *session) handle(m message) error {
 		if s.sent {
 			return fmt.Errorf("%w: it was ready twice", errBroken)
 		}
-		s.sent = true
-		s.send(s.invoke)
+		s.begin()
 	case frameCall:
 		// Once the request is answered nothing serves a call: the
-		// interpreter ends.
+		// interpreter ends, or waits for its next request.
 		if s.ending == nil {
 			s.answer(m)
 		}
@@ -160,7 +180,7 @@ func (s *session) handle(m message) error {
 		// 0; anything else answers the request.
 		want := uint64(0)
 		if s.sent {
-			want = requestID
+			want = s.id
 		}
 		switch {
 		case s.ending != nil:
@@ -171,9 +191,11 @@ func (s *session) handle(m message) error {
 			return fmt.Errorf("%w: it answered request %d, not %d", errBroken, m.ID, want)
 		}
 		s.ending = &m
-		// The one request is answered: closing the runner's side ends the
-		// interpreter. A runner that keeps it would send the next request.
-		s.closeOut()
+		// The request is answered: closing the runner's side ends the
+		// interpreter, unless the runner keeps it for the next request.
+		if !s.keep {
+			s.closeOut()
+		}
 	}
 	return nil
 }

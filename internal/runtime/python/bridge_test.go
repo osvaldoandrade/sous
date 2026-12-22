@@ -22,15 +22,21 @@ func (r *recorder) Close() error {
 }
 
 // frames are the messages a test interpreter sends, as frames.
-func frames(t *testing.T, messages ...string) *bytes.Reader {
+func frames(t *testing.T, messages ...string) *frameReader {
 	t.Helper()
-	var wire bytes.Buffer
+	return newFrameReader(wire(t, messages...), maxFrameBytes)
+}
+
+// wire is the bytes of the messages a test interpreter sends.
+func wire(t *testing.T, messages ...string) *bytes.Reader {
+	t.Helper()
+	var w bytes.Buffer
 	for _, m := range messages {
-		if err := writeFrame(&wire, []byte(m)); err != nil {
+		if err := writeFrame(&w, []byte(m)); err != nil {
 			t.Fatal(err)
 		}
 	}
-	return bytes.NewReader(wire.Bytes())
+	return bytes.NewReader(w.Bytes())
 }
 
 // sent decodes what the runner wrote.
@@ -58,7 +64,7 @@ func sent(t *testing.T, r *recorder) []map[string]any {
 func TestTheRunnerKeepsToTheOrderOfTheBridge(t *testing.T) {
 	h := newDoubles(t).host(defaultInvocation(time.Minute), nil)
 	out := &recorder{}
-	in := frames(t,
+	in := wire(t,
 		`{"type":"call","id":1,"op":"kv.set","args":{"key":"ctr:a","value":1}}`,
 		`{"type":"ready"}`,
 		`{"type":"log","level":"warn","values":["half",1]}`,
@@ -66,7 +72,7 @@ func TestTheRunnerKeepsToTheOrderOfTheBridge(t *testing.T) {
 		`{"type":"result","id":1,"value":{"ok":true}}`,
 		`{"type":"call","id":3,"op":"kv.get","args":{"key":"ctr:a"}}`,
 	)
-	s, err := newSession(t.Context(), h, in, out, []byte(`{"event":{},"ctx":{}}`))
+	s, err := newSession(t.Context(), h, newFrameReader(in, maxFrameBytes), out, []byte(`{"event":{},"ctx":{}}`), 1, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -102,7 +108,7 @@ func TestWhatTheProtocolDoesNotAllowBreaksTheBridge(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := newDoubles(t).host(defaultInvocation(time.Minute), nil)
-			s, err := newSession(t.Context(), h, frames(t, messages...), &recorder{}, []byte(`{}`))
+			s, err := newSession(t.Context(), h, frames(t, messages...), &recorder{}, []byte(`{}`), 1, false)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -113,7 +119,7 @@ func TestWhatTheProtocolDoesNotAllowBreaksTheBridge(t *testing.T) {
 	}
 	// A failure to load function.py comes before any request.
 	h := newDoubles(t).host(defaultInvocation(time.Minute), nil)
-	s, _ := newSession(t.Context(), h, frames(t, `{"type":"error","id":0,"error":{"kind":"exception","message":"no handler"}}`), &recorder{}, []byte(`{}`))
+	s, _ := newSession(t.Context(), h, frames(t, `{"type":"error","id":0,"error":{"kind":"exception","message":"no handler"}}`), &recorder{}, []byte(`{}`), 1, false)
 	if err := s.serve(); err != nil || s.ending == nil || s.ending.Error.Message != "no handler" {
 		t.Fatalf("serve = %v, ending %+v", err, s.ending)
 	}
@@ -142,5 +148,60 @@ func TestTheFailureOfARequest(t *testing.T) {
 	var invalid *rt.Error
 	if err := s.failure(&requestFailure{Kind: failedAnswer, Message: "not JSON"}); !errors.As(err, &invalid) || invalid.Type != rt.ErrorTypeInvalidResponse {
 		t.Errorf("an answer that is not JSON: %v", err)
+	}
+}
+
+// A session of an interpreter the runner keeps ends at the answer of its
+// request and leaves the bridge open: the next request, numbered 2, goes out
+// at once to the interpreter that is ready, and what the interpreter sent
+// after the first answer is the next session's.
+func TestAKeptSessionEndsAtItsAnswer(t *testing.T) {
+	first := newDoubles(t).host(defaultInvocation(time.Minute), nil)
+	second := newDoubles(t).host(defaultInvocation(time.Minute), nil)
+	out := &recorder{}
+	in := frames(t,
+		`{"type":"ready"}`,
+		`{"type":"log","level":"info","values":["one"]}`,
+		`{"type":"result","id":1,"value":1,"used":0.5,"spent":0.25}`,
+		`{"type":"log","level":"info","values":["two"]}`,
+		`{"type":"error","id":2,"error":{"kind":"function","code":"CARD_DECLINED","message":"declined"}}`,
+	)
+	s, err := newSession(t.Context(), first, in, out, []byte(`{}`), 1, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.serve(); err != nil || !s.answered() || out.closed || s.ending.Used != 0.5 || s.ending.Spent != 0.25 {
+		t.Fatalf("the first session = %v, ending %+v, closed %v", err, s.ending, out.closed)
+	}
+	s, err = newSession(t.Context(), second, in, out, []byte(`{}`), 2, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.begin()
+	if err := s.serve(); err != nil || !s.answered() || s.ending.Type != frameError || out.closed {
+		t.Fatalf("the second session = %v, ending %+v, closed %v", err, s.ending, out.closed)
+	}
+	got := sent(t, out)
+	if len(got) != 2 || got[0]["type"] != "invoke" || got[0]["id"] != 1.0 || got[1]["type"] != "invoke" || got[1]["id"] != 2.0 {
+		t.Fatalf("the runner sent %v", got)
+	}
+	for i, h := range []*rt.Host{first, second} {
+		if logs, _ := h.Logs(); len(logs) != 1 || logs[0] != []string{"[info] one", "[info] two"}[i] {
+			t.Fatalf("request %d logged %q", i+1, logs)
+		}
+	}
+
+	// A later request is not answered by a ready, nor by the answer of
+	// another.
+	for name, message := range map[string]string{
+		"ready again":              `{"type":"ready"}`,
+		"the answer of request 2":  `{"type":"result","id":2}`,
+		"a failure to load at all": `{"type":"error","id":0,"error":{"kind":"exception","message":"m"}}`,
+	} {
+		s, _ := newSession(t.Context(), second, frames(t, message), &recorder{}, []byte(`{}`), 3, true)
+		s.begin()
+		if err := s.serve(); !errors.Is(err, errBroken) {
+			t.Errorf("%s: serve = %v, want errBroken", name, err)
+		}
 	}
 }

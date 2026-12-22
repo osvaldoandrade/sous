@@ -90,7 +90,7 @@ func (discard) Close() error                { return nil }
 // bridge is the interpreter's side and the pipes between them.
 func BenchmarkTheRunnersSideOfAHostCall(b *testing.B) {
 	h := (&doubles{kv: rt.NewMemoryKV(), codeq: &recordingCodeQ{}, cadence: &heartbeats{}}).host(defaultInvocation(time.Minute), nil)
-	s, err := newSession(b.Context(), h, nil, discard{}, []byte(`{}`))
+	s, err := newSession(b.Context(), h, nil, discard{}, []byte(`{}`), 1, false)
 	if err != nil {
 		b.Fatal(err)
 	}
