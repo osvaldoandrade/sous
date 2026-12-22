@@ -53,7 +53,7 @@ func TestTheCanonicalFormIsTheSameWithoutJSON(t *testing.T) {
 		{"empty within", domain.VersionConfig{Capabilities: map[string]any{"b": map[string]any{}, "c": []any{}}}, true},
 		{"numbers", domain.VersionConfig{
 			TimeoutMS: math.MaxInt64, MemoryMB: -1, MaxConcurrency: 1 << 53,
-			Capabilities: map[string]any{"z": -0.0, "big": 1e21, "small": 5e-324, "int": 7, "int64": int64(math.MinInt64), "frac": 333333333.33333325, "huge": 1.7976931348623157e308},
+			Capabilities: map[string]any{"z": math.Copysign(0, -1), "big": 1e21, "small": 5e-324, "int": 7, "int64": int64(math.MinInt64), "frac": 333333333.33333325, "huge": 1.7976931348623157e308},
 		}, true},
 		{"strings", domain.VersionConfig{
 			Env: map[string]string{
@@ -86,7 +86,7 @@ func TestTheCanonicalFormIsTheSameWithoutJSON(t *testing.T) {
 // the one made through JSON.
 func FuzzTheCanonicalFormIsTheSameWithoutJSON(f *testing.F) {
 	f.Add("MODE", "prod", "ops", "get", "€<&>", 2500.0, int64(5000), true, "async")
-	f.Add("\U0001f600", "דּ", "\r", "\x00", "\xff", -0.0, int64(-1), false, "")
+	f.Add("\U0001f600", "דּ", "\r", "\x00", "\xff", math.Copysign(0, -1), int64(-1), false, "")
 	f.Add("", "", "", "", "", 1e21, int64(math.MaxInt64), true, "sync")
 	f.Fuzz(func(t *testing.T, name, value, key, element, role string, number float64, integer int64, flag bool, durability string) {
 		cfg := domain.VersionConfig{

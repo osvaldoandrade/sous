@@ -87,9 +87,9 @@ func (m *modules) start() (wazero.Runtime, error) {
 // the cache when the cache holds the module.
 func (m *modules) compile(ctx context.Context, runtime wazero.Runtime, moduleBytes []byte) (*shared, error) {
 	done := rt.Compiling(ctx)
-	print := m.known.print(moduleBytes)
+	sample := m.known.print(moduleBytes)
 	var key string
-	if known := m.known.find(print, moduleBytes); known != nil {
+	if known := m.known.find(sample, moduleBytes); known != nil {
 		// The same bytes have the same digest.
 		key = known.key
 	} else {
@@ -107,15 +107,12 @@ func (m *modules) compile(ctx context.Context, runtime wazero.Runtime, moduleByt
 		done(false)
 		return nil, err
 	}
-	module := &shared{compiled: compiled, source: moduleBytes, key: key, print: print, holds: 1}
+	module := &shared{compiled: compiled, source: moduleBytes, key: key, print: sample, known: m.known, holds: 1}
 	// Known before the cache may let go of it, and forgotten when it does. A
 	// module the cache does not take is let go of at once, and closed once
 	// this invocation releases it.
 	m.known.add(module)
-	m.cache.Put(key, module, int64(len(moduleBytes))*compiledBytesPerByte, func() {
-		m.known.forget(module)
-		module.drop()
-	})
+	m.cache.Put(key, module, int64(len(moduleBytes))*compiledBytesPerByte, module.evicted)
 	done(false)
 	return module, nil
 }
@@ -131,6 +128,8 @@ type shared struct {
 	source []byte
 	key    string
 	print  fingerprint
+	// known is where the runner knows the module by its bytes.
+	known *knownModules
 
 	mu sync.Mutex
 	// holds counts the invocations that hold the module.
@@ -153,27 +152,29 @@ func (s *shared) hold() bool {
 	return true
 }
 
-// release lets go of the module for an invocation that held it.
-func (s *shared) release() {
+// release lets go of the module for the invocation of ctx, which held it.
+func (s *shared) release(ctx context.Context) {
 	s.mu.Lock()
 	s.holds--
 	s.mu.Unlock()
-	s.closeIfUnused()
+	s.closeIfUnused(ctx)
 }
 
-// drop lets go of the module for the cache.
-func (s *shared) drop() {
+// evicted lets go of the module for the cache, which calls it once it let go
+// of the module. The invocation that compiled the module may be long over by
+// then, and what its context carries, such as the secrets of the function,
+// is not kept with the code for it: closing waits for nothing and reads
+// nothing of a context.
+func (s *shared) evicted() {
+	s.known.forget(s)
 	s.mu.Lock()
 	s.dropped = true
 	s.mu.Unlock()
-	s.closeIfUnused()
+	s.closeIfUnused(context.Background())
 }
 
-// closeIfUnused closes the module once nothing holds it. Closing waits for
-// nothing and reads nothing of a context; the invocation that compiled the
-// module may be long over by then, and what its context carries, such as
-// the secrets of the function, is not kept with the code for it.
-func (s *shared) closeIfUnused() {
+// closeIfUnused closes the module once nothing holds it.
+func (s *shared) closeIfUnused(ctx context.Context) {
 	s.mu.Lock()
 	unused := s.dropped && s.holds == 0 && !s.closed
 	if unused {
@@ -181,6 +182,6 @@ func (s *shared) closeIfUnused() {
 	}
 	s.mu.Unlock()
 	if unused {
-		_ = s.compiled.Close(context.Background())
+		_ = s.compiled.Close(ctx)
 	}
 }

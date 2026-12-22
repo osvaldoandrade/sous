@@ -47,7 +47,7 @@ func (r *Runner) runWasm(
 		}
 	}()
 
-	runtime, err := r.modules.start()
+	runtime, err := r.modules.start() //nolint:contextcheck // the runtime outlives the invocation and keeps nothing of its context
 	if err != nil {
 		return nil, err
 	}
@@ -57,7 +57,7 @@ func (r *Runner) runWasm(
 	}
 	// The invocation's hold on the compiled code, let go of once its
 	// instance is closed.
-	defer compiled.release()
+	defer compiled.release(ctx)
 
 	// What the module asks of the platform from here on is served by the
 	// host of this invocation.

@@ -188,8 +188,10 @@ func (m Module) Build() []byte {
 func filler(i int) []byte {
 	body := []byte{0x20, 0x00} // local.get 0
 	for k := range 24 {
-		body = append(body, I32Const(int32(i*31+k))...)
-		body = append(body, 0x6a, 0x20, 0x00, 0x6c) // i32.add; local.get 0; i32.mul
+		// A few thousand fillers at most: far below 2^31.
+		body = append(body, I32Const(int32(i*31+k))...) //nolint:gosec // G115: see above
+		// i32.add; local.get 0; i32.mul
+		body = append(body, 0x6a, 0x20, 0x00, 0x6c)
 	}
 	return body
 }

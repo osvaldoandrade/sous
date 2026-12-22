@@ -61,10 +61,10 @@ func (k *knownModules) print(moduleBytes []byte) fingerprint {
 }
 
 // find returns the module compiled from moduleBytes, whose fingerprint is
-// print, or nil when no module known was.
-func (k *knownModules) find(print fingerprint, moduleBytes []byte) *shared {
+// sample, or nil when no module known was.
+func (k *knownModules) find(sample fingerprint, moduleBytes []byte) *shared {
 	k.mu.Lock()
-	candidates := k.byPrint[print]
+	candidates := k.byPrint[sample]
 	k.mu.Unlock()
 	for _, module := range candidates {
 		if bytes.Equal(module.source, moduleBytes) {
