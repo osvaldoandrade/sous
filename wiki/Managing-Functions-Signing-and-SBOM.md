@@ -11,8 +11,9 @@ way?" and "what is inside them?".
 
 ## Supply-chain story in two acts
 
-At publish time, a tenant agent (a CI runner or another client of the
-REST API; the `cs` CLI does not sign) computes the canonical bundle's
+At publish time, a tenant agent (a CI runner, `cs publish --sign-key`,
+which signs with the Go SDK, or another client of the REST API) computes
+the canonical bundle's
 sha256 — see
 [Managing Functions: Packages](Managing-Functions-Packages) — and the
 digest of the configuration the version will run with, and signs both,

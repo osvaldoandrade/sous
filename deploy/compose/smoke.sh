@@ -26,7 +26,7 @@ cs() { HOME="$WORK/home" XDG_CONFIG_HOME="$WORK/home/.config" "$WORK/cs" "$@"; }
 mkdir -p "$WORK/home"
 
 compose run --rm --no-deps -T setup credential | cs auth login --api-url "$CONTROL" > /dev/null || die "the login failed"
-tenant="$(cs auth whoami | sed -n 's/^tenant: *//p')"
+tenant="$(cs auth whoami -o json | field tenant)"
 [ "$tenant" = acme-dev ] || die "logged in as tenant '$tenant', want acme-dev"
 
 name="smoke_$(date +%s)"
@@ -39,12 +39,11 @@ export default async function(event, ctx){
 }
 JS
 cs fn create "$name" > /dev/null
-draft="$(cs fn draft upload "$name" --path "$WORK/fn" | field draft_id)"
-cs fn publish "$name" --draft "$draft" --alias prod --invoke-http-roles cs:function:invoke:api,cs:function:invoke:http > /dev/null
+cs publish "$name" "$WORK/fn" --alias prod --invoke-http-roles cs:function:invoke:api,cs:function:invoke:http > /dev/null
 
-invocation="$(cs fn invoke "$name@prod")"
+invocation="$(cs invoke "$name@prod" -o json)"
 [ "$(field result.body <<< "$invocation")" = "$answer" ] || die "the control plane answered: $invocation"
-cs fn logs --activation "$(field activation_id <<< "$invocation")" | grep -q "smoke run" || die "the log of the invocation is missing"
+cs logs "$(field activation_id <<< "$invocation")" | grep -q "smoke run" || die "the log of the invocation is missing"
 
 through_gateway="$(curl -fsS -X POST -H "Authorization: Bearer $(cs auth token)" -H 'Content-Type: application/json' -d '{}' \
   "$GATEWAY/v1/web/$tenant/default/$name/prod")" || die "the gateway refused the call"

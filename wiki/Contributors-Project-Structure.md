@@ -28,7 +28,7 @@ Each has its own `main.go` under `cmd/`.
   The code of the roles is not here; it lives in `internal/roles/`, described below.
 
 - **`cmd/cs-cli`** is the CLI (`cs`).
-  It owns the developer-facing surface: `cs auth login`, `cs fn init`, `cs fn publish`, `cs fn invoke`, `cs fn logs`, `cs schedule create`, `cs doctor`, and the typed error model documented in [Error Codes](Reference-Error-Codes).
+  It owns the developer-facing surface: `cs auth login`, `cs fn init`, `cs publish`, `cs invoke`, `cs logs`, `cs schedule create`, `cs doctor`, and the typed error model documented in [Error Codes](Reference-Error-Codes).
   The CLI is the same binary distributed via the npm wrapper.
 
 `make build` builds both, as `bin/cs-server` and `bin/cs`, and so does the build step in `.github/workflows/ci.yml`.

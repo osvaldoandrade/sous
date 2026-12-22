@@ -103,8 +103,7 @@ The `x-cs-activation-id` header lets the export service's logs be tied to the So
 
 ```bash
 ./bin/cs fn create export-report
-./bin/cs fn draft upload export-report --path export-report
-./bin/cs fn publish export-report --draft <draft-id> --alias prod \
+./bin/cs publish export-report export-report --alias prod \
   --invoke-cadence-roles role:cadence
 ```
 
@@ -127,15 +126,9 @@ The binding maps the activity type of the task list `reports` to the function. `
 ```
 
 ```bash
-./bin/cs http invoke /v1/tenants/acme-dev/namespaces/default/cadence/workers -d @binding.json
-```
-
-For a binding with a single activity type, the CLI is enough; it sets `pollers.activity` to 8 and `limits.max_inflight_tasks` to 256:
-
-```bash
-./bin/cs cadence worker create reports-activities \
+./bin/cs worker create reports-activities \
   --domain sous-test --tasklist reports --worker-id sous-reports \
-  --activity ExportReport=export-report@prod
+  --activity ExportReport=export-report@prod --pollers 4 --max-inflight 16
 ```
 
 The poller picks the binding up at its next refresh, `cs_cadence_poller.refresh_seconds`.

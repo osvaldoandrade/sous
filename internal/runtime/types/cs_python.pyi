@@ -1,8 +1,8 @@
 # Types of the cs-python runtime of Sous. A function is a script: it reads
 # one Request as JSON from standard input and prints one Response as JSON
 # on the last line of standard output. What it writes to standard error
-# becomes the activation's log. `cs fn init` does not write this file; copy
-# it next to function.py for an editor or a type checker. The source is
+# becomes the activation's log. `cs fn init --runtime python` writes this
+# file next to function.py, for an editor or a type checker. The source is
 # internal/runtime/types/cs_python.pyi, and a test there fails when the
 # runtime gives a function something this file does not declare.
 #

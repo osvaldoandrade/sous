@@ -4,7 +4,7 @@ Cadence workflows are durable because they are replayed. Every time a worker pic
 
 The replay model imposes one absolute requirement on the workflow handler: the same input must always produce the same sequence of decisions. Any call that observes state outside the decision history — wall-clock time, system entropy, the network, the filesystem, the host event loop — breaks the invariant. The handler that sees a different `Date.now()` on replay takes a different branch and schedules a different activity than the one history recorded in that place; the workflow executor in [`internal/cadence/workflow`](https://github.com/osvaldoandrade/sous/blob/main/internal/cadence/workflow) then fails the decision with `workflow: nondeterministic activity at act-<n>: history had "<type>", code requested "<type>"`. The failure surfaces hours or days after the offending publish, when the broken handler happens to be replayed.
 
-The determinism linter, introduced in roadmap task E8.03, is the publish-time static analyzer that catches these violations before the bundle is accepted. It lives in `internal/cadence/determinism/`. The control plane (the `control` role of `cs-server`) runs `ScanWorkflow` against the JS source files of any bundle whose manifest declares `cadence.kind == "workflow"` and rejects the publish with `CS_WORKFLOW_NON_DETERMINISTIC` when violations are found. That is the only place it runs: the CLI has no command that runs the scanner on its own, so the check happens when `cs fn publish` (or `POST .../versions`) is called.
+The determinism linter, introduced in roadmap task E8.03, is the publish-time static analyzer that catches these violations before the bundle is accepted. It lives in `internal/cadence/determinism/`. The control plane (the `control` role of `cs-server`) runs `ScanWorkflow` against the JS source files of any bundle whose manifest declares `cadence.kind == "workflow"` and rejects the publish with `CS_WORKFLOW_NON_DETERMINISTIC` when violations are found. That is the only place it runs: the CLI has no command that runs the scanner on its own, so the check happens when `cs publish` (or `POST .../versions`) is called.
 
 The workflow executor gives the handler the workflow API, `cs.workflow`: `scheduleActivity`, `sleep`, `now`, `random`, `sideEffect`, `waitForSignal` and `fail`. The remediation messages in the banned-API table below name its replacements for the banned calls. A published workflow runs for the decision tasks of a worker binding of kind `workflow`. [Programming Model: Workflows](Programming-Model-Workflows) describes the API.
 
@@ -34,11 +34,11 @@ The patterns are pre-compiled regular expressions, not AST queries. A full JS AS
 
 The linter runs in one place, and automatically: the control plane invokes `ScanWorkflow` on every publish of a bundle whose manifest declares `cadence.kind == "workflow"` (`checkDeterminism` in [`internal/app/publish/manifest.go`](https://github.com/osvaldoandrade/sous/blob/main/internal/app/publish/manifest.go)). Violations produce an HTTP 422 error envelope with `code: CS_WORKFLOW_NON_DETERMINISTIC` and a `violations` array that gives, for each call site, the file path, the 1-indexed (line, column) pair, the banned pattern name, and the remediation hint. The publish is rejected — no version record is created, no draft is consumed, the author sees the diagnostic and fixes the handler.
 
-There is no local command for the check. `cs fn publish` prints the control plane's error and exits `2`, so the diagnostic reaches the author through the publish itself. A failed publish leaves the draft as it was; after fixing the handler, the author uploads a new draft and publishes that.
+There is no local command for the check. `cs publish` prints the control plane's error and exits `1`, so the diagnostic reaches the author through the publish itself. A failed publish leaves the draft as it was; after fixing the handler, the author uploads a new draft and publishes that.
 
 ## What scanning covers
 
-The scanner walks the file map of the draft, as it was uploaded, and applies every banned pattern to every JS source it finds. `function.js` is always scanned. Files under `deps/` that end in `.js` are also scanned when the draft itself contains them. The scan runs before the control plane resolves the manifest's `imports` into `deps/`, so a dependency that is frozen at publish time is not scanned: a banned API reached through such a dependency passes the linter, and only replay catches it. `cs fn draft upload` sends only `manifest.json` and the entry file, so for a draft uploaded with the CLI the scan covers `function.js` alone.
+The scanner walks the file map of the draft, as it was uploaded, and applies every banned pattern to every JS source it finds. `function.js` is always scanned. Files under `deps/` that end in `.js` are also scanned when the draft itself contains them. The scan runs before the control plane resolves the manifest's `imports` into `deps/`, so a dependency that is frozen at publish time is not scanned: a banned API reached through such a dependency passes the linter, and only replay catches it. `cs publish` uploads only `manifest.json`, the entry file and the files that imports name by path, so for a draft uploaded with the CLI the scan covers `function.js` alone.
 
 Files outside the JS source set are skipped. `manifest.json` is not scanned (the regex would happily match the substring `Date.now` inside an unrelated comment). `lib/` and other non-`deps/` directories are not scanned. Non-`.js` files under `deps/` (README, TypeScript sources, source maps) are not scanned. The filter is conservative: anything that will not execute under the runtime is out of scope.
 
@@ -105,7 +105,7 @@ When the linter fails a publish, the control plane answers HTTP 422 with the sta
 
 The diagnostic is intentionally structured so that editor integrations, CI annotators, and the publishing agent can all parse it. The `file:line:column` triple is the GNU-standard error location; the `pattern` slug is a stable identifier the author can search for; the `message` is the remediation hint, which names the `cs.workflow` replacement (see [What to do instead](#what-to-do-instead)).
 
-`cs fn publish` prints this body after `error: server error (422):` on standard error and exits `2`. The publish-time check is silent on success — the bundle simply lands as a new version. The control plane writes no log line of its own for a scan.
+`cs publish` prints each violation on standard error as a line `field <file>:<line>:<column>: <pattern>: <message>`, after the code `CS_WORKFLOW_NON_DETERMINISTIC (422)`, and exits `1`; with `-o json` they are the `details` of the error. The publish-time check is silent on success — the bundle simply lands as a new version. The control plane writes no log line of its own for a scan.
 
 ## Examples of clean and dirty workflows
 
@@ -186,7 +186,7 @@ The standard Go test workflow exercises the linter through `internal/cadence/det
 
 The control plane's tests cover the integration: a publish of a non-workflow bundle skips the linter, a publish of a workflow with violations returns the typed error, a publish of a clean workflow proceeds. The integration tests are in `internal/roles/control/` (`determinism_test.go` and `publish_workflow_test.go`); they exercise the draft-upload-and-publish path against a control plane started in the test.
 
-There is no CLI command for the linter, so the CLI's tests do not cover it; the diagnostic reaches the author through the error that `cs fn publish` prints.
+There is no CLI command for the linter, so the CLI's tests do not cover it; the diagnostic reaches the author through the error that `cs publish` prints.
 
 ## The relationship to the workflow runtime
 

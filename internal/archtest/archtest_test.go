@@ -88,6 +88,12 @@ var concrete = []string{
 // registers itself, and no role or worker picks one.
 var runtimeAdapters = []string{"internal/runtime/wasm", "internal/runtime/python"}
 
+// cliUses are the packages of the module that the CLI may import: the API
+// and its SDK, which it is a shell over, the cs-js runtime of cs fn test, the
+// version of the build and, through pure, the rules it shares with the
+// server. No role, plugin, use case or configuration of the server.
+var cliUses = []string{"api", "client", "internal/cli", "internal/runtime", "internal/version"}
+
 // testSupport are the packages that only tests import. Their doubles speak
 // the protocols of the real services, so they may import those adapters.
 var testSupport = []string{"internal/testutil"}
@@ -159,6 +165,10 @@ func allowed(from, imp, to string, mine bool) string {
 		if !isStdlib(imp) && (!mine || !under(to, "api")) {
 			return "the public API and its client depend on the standard library and api alone"
 		}
+	case under(from, "internal/cli"):
+		if mine && !under(to, cliUses...) && !under(to, pure...) {
+			return "the CLI is a shell over the SDK: of the module it uses the API, the SDK, the local runtime and the pure packages alone"
+		}
 	}
 	if !mine {
 		return ""
@@ -212,6 +222,12 @@ func TestTheRulesRefuseWhatTheySay(t *testing.T) {
 		{"internal/roles/invoker", module + "internal/testutil"},
 		{"internal/roles/invoker", module + "internal/runtime/wasm"},
 		{"internal/worker", module + "internal/runtime/python"},
+		{"internal/cli", module + "internal/roles/control"},
+		{"internal/cli", module + "internal/tikti"},
+		{"internal/cli/profile", module + "internal/config"},
+		{"internal/cli", module + "internal/plugins/persistence/cefasdb"},
+		{"internal/cli/localrun", module + "internal/runtime/python"},
+		{"internal/cli", module + "cmd/cs-cli"},
 	} {
 		to, mine := local(tc.imp)
 		if allowed(tc.from, tc.imp, to, mine) == "" {
@@ -227,6 +243,13 @@ func TestTheRulesRefuseWhatTheySay(t *testing.T) {
 		{"cmd/cs-server", module + "internal/plugins/persistence/cefasdb"},
 		{"cmd/cs-server", module + "internal/runtime/wasm"},
 		{"cmd/cs-cli", module + "internal/runtime/python"},
+		{"internal/cli", module + "client"},
+		{"internal/cli", module + "api"},
+		{"internal/cli/localrun", module + "internal/runtime"},
+		{"internal/cli/templates", module + "internal/runtime/types"},
+		{"internal/cli/fundir", module + "internal/bundle"},
+		{"internal/cli", module + "internal/version"},
+		{"internal/cli", "github.com/spf13/cobra"},
 	} {
 		to, mine := local(tc.imp)
 		if why := allowed(tc.from, tc.imp, to, mine); why != "" {

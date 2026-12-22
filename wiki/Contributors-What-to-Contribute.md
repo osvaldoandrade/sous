@@ -45,7 +45,7 @@ Remaining work tends to be hardening, additional edge-case tests, and contract d
 Folder: `roadmap/e2-dx-cli/`.
 
 E2 owns the `cs` CLI surface.
-Typed errors, the `cs doctor` subcommand, `cs fn logs --follow`, and template scaffolding are the headline tasks.
+Typed errors, the `cs doctor` subcommand, `cs logs --follow`, and template scaffolding are the headline tasks.
 
 Most of E2 has shipped.
 Remaining work is incremental — more templates, better diagnostic messages, deeper `cs doctor` checks.

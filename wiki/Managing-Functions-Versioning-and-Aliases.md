@@ -254,11 +254,11 @@ The simplest topology has two aliases:
   traffic.
 
 A publish updates `staging` (the publisher passes `alias: "staging"`
-to the publish body, or `--alias staging` to `cs fn publish`, which
+to the publish body, or `--alias staging` to `cs publish`, which
 causes the control plane to set the alias once the version exists). A
 manual promotion is a separate `PUT /aliases/prod` call that names the
 version `staging` currently resolves to; with the CLI it is
-`cs fn alias set <name> prod --version <n>`. `GET .../aliases` lists the
+`cs alias set <name> prod <n>`. `GET .../aliases` lists the
 version each alias points at, a page at a time, and `GET .../versions`
 the versions a promotion can name. Traffic flips on the next invocation.
 
@@ -300,7 +300,7 @@ The flow:
    [Observability](Operators-Observability), the activation log, or the audit
    trail.
 2. `PUT /aliases/prod` with that version number
-   (`cs fn alias set <name> prod --version <n>`).
+   (`cs alias set <name> prod <n>`).
 3. Verify that a synthetic invocation ran the rolled-back version: the
    invoke answer does not name the version, but its activation does
    (`resolved_version` in `GET /v1/tenants/{tenant}/activations/{id}`;

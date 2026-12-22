@@ -453,14 +453,13 @@ cp target/wasm32-unknown-unknown/release/counter_reader.wasm module.wasm
 The `cs` CLI handles cs-wasm functions as it does the other runtimes, and builds the bundle itself from `manifest.json` and `module.wasm`; nothing else in the directory goes into it:
 
 ```sh
-cs fn test --path .
-cs fn create counter-reader --runtime cs-wasm
-cs fn draft upload counter-reader --path .
-cs fn publish counter-reader --draft <draft_id> --alias prod --invoke-http-roles cs:function:invoke:http
-cs fn invoke counter-reader@prod
+cs fn test .
+cs fn create counter-reader --runtime wasm
+cs publish counter-reader . --alias prod --invoke-http-roles cs:function:invoke:http
+cs invoke counter-reader@prod
 ```
 
-`cs fn test` runs the module through the same `wasm.Runner` the invoker uses, under the deadline of the manifest's `limits.timeoutMs` (3 seconds without one), as tenant `local` and namespace `local`. Its `cs_kv_*` calls go to an in-memory store that lasts as long as the command, so `cs_kv_get` returns `0` here and the body is `hits=0`; its `cs_codeq_publish` calls send nothing. After the publish, the activation log of an invocation will contain `[info] reading counter` and the response body will be `hits=<value>`.
+`cs fn test` runs the module through the same `wasm.Runner` the invoker uses, under the deadline of the manifest's `limits.timeoutMs` (3 seconds without one), as tenant `local` and namespace `local`. It has none of the services of the platform: its `cs_kv_*`, `cs_codeq_publish` and `cs_http_fetch` calls fail, so `cs_kv_get` reports a failure here and the run says that the store is not available. After the publish, the activation log of an invocation will contain `[info] reading counter` and the response body will be `hits=<value>`.
 
 ### AssemblyScript variant
 
@@ -564,7 +563,7 @@ A short field guide for the most common failure modes.
 
 **KV writes silently disappear** — The guest receives `StatusOK` but the value is gone on the next invocation. Two common causes: `ttl_seconds` was set to a small positive value (the entry expired between calls), or the guest is writing to a key whose prefix is not declared in the manifest. Inspect the activation log for `kv prefix not allowed`; a denied `set` returns `StatusErrCapDenied`, not `StatusOK`.
 
-**HTTP fetch returns 0 for an allowlisted host** — The hostname resolves to an RFC1918 address. This is the private-IP guard at work, under `cs fn test` as in the cluster; the CLI has no flag to disable it. Route the request through a proxy on a public address.
+**HTTP fetch returns 0 for an allowlisted host** — The hostname resolves to an RFC1918 address. This is the private-IP guard of the cluster, which nothing disables; under `cs fn test` every fetch fails, since a local run has no network. Route the request through a proxy on a public address.
 
 **Response decoded as a 200 with raw body** — The guest returned bytes that did not match the `FunctionResponse` envelope shape. This is the documented fallback: any non-JSON bytes (or JSON with `statusCode=0`) are wrapped as `200 OK` with the bytes as `body`. To return a specific status, emit a full envelope: `{"statusCode":418,"headers":{},"body":"teapot"}`.
 

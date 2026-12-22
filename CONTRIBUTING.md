@@ -61,7 +61,7 @@ The first run builds every image and takes several minutes. Afterwards:
 
 ```bash
 make compose-login                 # log bin/cs in as the development tenant
-bin/cs fn invoke hello@prod
+bin/cs invoke hello@prod
 make compose-down                  # stop; make compose-reset also deletes the data
 ```
 

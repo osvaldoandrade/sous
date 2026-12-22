@@ -24,7 +24,7 @@ A workflow is published like any function, with `"cadence": { "kind": "workflow"
 }
 ```
 
-The `cadence.kind` makes the control plane run the [Determinism Linter](Development-Tools-Determinism-Linter) at publish. The poller refuses to run a function whose manifest does not say it is a workflow. The version's `authz.invoke_cadence_roles` must name a role of the poller, as for an activity: `cs fn publish ... --invoke-cadence-roles role:cadence`. The capabilities are required by the manifest schema and grant nothing: the workflow executor binds no `cs.kv`, `cs.codeq`, `cs.http` or `cs.log`. The limits do not apply either; the executor has [limits of its own](#limits).
+The `cadence.kind` makes the control plane run the [Determinism Linter](Development-Tools-Determinism-Linter) at publish. The poller refuses to run a function whose manifest does not say it is a workflow. The version's `authz.invoke_cadence_roles` must name a role of the poller, as for an activity: `cs publish ... <dir> --invoke-cadence-roles role:cadence`. The capabilities are required by the manifest schema and grant nothing: the workflow executor binds no `cs.kv`, `cs.codeq`, `cs.http` or `cs.log`. The limits do not apply either; the executor has [limits of its own](#limits).
 
 ```js
 export default async function order(input, ctx) {

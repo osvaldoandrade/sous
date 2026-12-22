@@ -70,25 +70,3 @@ func ValidateConfig(cfg domain.VersionConfig, secrets SecretRefs) error {
 	}
 	return nil
 }
-
-// withManifestDefaults fills the limits and capabilities a publisher left
-// out of cfg with those of the manifest.
-func withManifestDefaults(cfg domain.VersionConfig, m domain.Manifest) domain.VersionConfig {
-	if cfg.TimeoutMS == 0 {
-		cfg.TimeoutMS = m.Limits.TimeoutMS
-	}
-	if cfg.MemoryMB == 0 {
-		cfg.MemoryMB = m.Limits.MemoryMB
-	}
-	if cfg.MaxConcurrency == 0 {
-		cfg.MaxConcurrency = m.Limits.MaxConcurrency
-	}
-	if cfg.Capabilities == nil {
-		cfg.Capabilities = map[string]any{
-			"kv":    map[string]any{"prefixes": m.Capabilities.KV.Prefixes, "ops": m.Capabilities.KV.Ops},
-			"codeq": map[string]any{"publish_topics": m.Capabilities.CodeQ.PublishTopics},
-			"http":  map[string]any{"allow_hosts": m.Capabilities.HTTP.AllowHosts, "timeout_ms": m.Capabilities.HTTP.TimeoutMS},
-		}
-	}
-	return cfg
-}

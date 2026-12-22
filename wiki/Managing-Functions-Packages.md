@@ -69,12 +69,13 @@ no `..` segments, no path-traversal sequences. The tar writer in
 `internal/bundle/bundle.go` rejects any file whose canonical path does
 not equal its declared path.
 
-The `cs` CLI uploads only the two mandatory files: `cs fn draft upload`
-reads `manifest.json` and the runtime's entry file from the directory
-and nothing else. A bundle with additional files (vendored modules,
-`path:` imports) is uploaded with the REST API's draft endpoint, whose
-`files` map takes any number of files; see
-[REST API](Developers-REST-API).
+The `cs` CLI uploads the two mandatory files and the files that the
+manifest's imports name by path: `cs publish` and `cs fn deploy` read
+`manifest.json`, the runtime's entry file and those files from the
+directory, none of them outside it, and nothing else. A bundle with
+other files (vendored modules no import names) is uploaded with the
+REST API's draft endpoint, whose `files` map takes any number of files;
+see [REST API](Developers-REST-API).
 
 Dependencies, when the runtime supports them, live in a reserved
 subtree:
@@ -245,7 +246,7 @@ The sha256 is what every other piece of the platform refers to:
   run one that does not match the version.
 
 The draft upload answers with the sha256 the control plane computed
-(`cs fn draft upload` prints it). A publisher that signs computes the
+(`cs publish -o json` prints it). A publisher that signs computes the
 same sha locally and uses it as the canonical signing input — see
 `internal/signing/payload.go`. Determinism in `BuildCanonical` is what
 makes the agent's sha and the control plane's sha agree without

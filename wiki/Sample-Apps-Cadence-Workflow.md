@@ -153,13 +153,11 @@ The workflow's `scheduleActivity` input reaches the function as JSON in `event.i
 
 ```bash
 ./bin/cs fn create order-workflow
-./bin/cs fn draft upload order-workflow --path order-workflow
-./bin/cs fn publish order-workflow --draft <draft-id> --alias prod \
+./bin/cs publish order-workflow order-workflow --alias prod \
   --invoke-cadence-roles role:cadence
 
 ./bin/cs fn create order-steps
-./bin/cs fn draft upload order-steps --path order-steps
-./bin/cs fn publish order-steps --draft <draft-id> --alias prod \
+./bin/cs publish order-steps order-steps --alias prod \
   --invoke-cadence-roles role:cadence
 ```
 
@@ -201,9 +199,14 @@ The activity binding takes the activity tasks of the same task list:
 ```
 
 ```bash
-./bin/cs http invoke /v1/tenants/acme-dev/namespaces/default/cadence/workers -d @orders-workflows.json
-./bin/cs http invoke /v1/tenants/acme-dev/namespaces/default/cadence/workers -d @orders-activities.json
-./bin/cs http invoke /v1/tenants/acme-dev/namespaces/default/cadence/workers -X GET
+./bin/cs worker create orders-workflows --kind workflow \
+  --domain sous-test --tasklist orders --worker-id sous-orders-workflows \
+  --activity OrderWorkflow=order-workflow@prod --pollers 2
+./bin/cs worker create orders-activities \
+  --domain sous-test --tasklist orders --worker-id sous-orders-activities \
+  --activity ReserveStock=order-steps@prod --activity PriceOrder=order-steps@prod \
+  --activity ChargeOrder=order-steps@prod --pollers 4
+./bin/cs worker list
 ```
 
 ## Start it and signal it

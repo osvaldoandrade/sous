@@ -78,6 +78,7 @@
 - [Resources](Operators-Resources)
 
 ## Reference
+- [CLI](Reference-CLI)
 - [Glossary](Reference-Glossary)
 - [Schemas](Reference-Schemas)
 - [Error Codes](Reference-Error-Codes)

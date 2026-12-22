@@ -213,7 +213,7 @@ With `cs_invoker_pool.isolation.mode: process` the function processes run in the
 
 **Triage.**
 
-1. Compute the per-tenant log volume: `sum by (tenant) (rate(cs_invocations_total[5m])) * <average log bytes per activation>`. Operators that have not instrumented average log bytes can sample with `cs fn logs --activation <id>` against a few activations of each tenant.
+1. Compute the per-tenant log volume: `sum by (tenant) (rate(cs_invocations_total[5m])) * <average log bytes per activation>`. Operators that have not instrumented average log bytes can sample with `cs logs <id>` against a few activations of each tenant.
 2. Confirm that CefasDB runs with its TTL reaper on. Without it, or when its batch size is too small, expired rows stay on disk (see [CefasDB](Enabled-Services-CefasDB)).
 
 **Likely causes.**

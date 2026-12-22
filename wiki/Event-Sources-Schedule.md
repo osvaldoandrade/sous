@@ -205,11 +205,11 @@ There is no update endpoint. To change a schedule's interval, payload, or refere
 The CLI maps onto the REST surface:
 
 ```
-cs schedule create <name> --every 30 --fn reconcile@prod [--payload payload.json] [--namespace default]
-cs schedule delete <name> [--namespace default]
+cs schedule create <name> --function reconcile@prod (--every 30s | --cron <rule> [--tz <zone>]) [--overlap skip|queue|parallel] [--jitter 5s] [--payload payload.json] [--namespace default]
+cs schedule list|get|delete [<name>] [--namespace default]
 ```
 
-The CLI parses `--fn` as `function@aliasOrVersion` and produces a `ScheduleRef` with either `alias` or `version` populated depending on whether the suffix parses as an integer (`handleSchedule` in `cmd/cs-cli/main.go`). The CLI creates interval schedules with the overlap policy `skip`; a cron schedule, another overlap policy or `jitter_ms` requires sending the JSON body to the REST endpoint directly.
+The CLI reads `--function` as `function@aliasOrVersion` and sends a `ref` with either `alias` or `version`, depending on whether the suffix is a number. `--every` takes a number of seconds or a duration such as `5m`; `--cron` makes a cron schedule instead; `--overlap` is `skip` by default. A schedule cannot be changed: delete it and create it again.
 
 Cross-link: see [Developers: REST API](Developers-REST-API) for envelope conventions, error codes, and authentication headers.
 
@@ -292,7 +292,7 @@ Cross-link: see [Reference: Roadmap](Reference-Roadmap) for the full delivery se
 An operator wants `reconcile@prod` to run every 30 seconds with skip-on-overlap semantics. The CLI invocation:
 
 ```
-cs schedule create reconcile-30s --every 30 --fn reconcile@prod --namespace payments
+cs schedule create reconcile-30s --every 30 --function reconcile@prod --namespace payments
 ```
 
 The CLI loads the auth config, builds a `CreateScheduleRequest`, POSTs to `/v1/tenants/{tenant}/namespaces/payments/schedules`, and prints the persisted record. The control plane validates the request, registers the rule `@every 30s` on codeQ, stores the schedule, and emits a `schedule.create` audit event. The first tick comes at the first slot of the rule, and from then on codeQ produces one tick every 30 seconds.
@@ -300,7 +300,7 @@ The CLI loads the auth config, builds a `CreateScheduleRequest`, POSTs to `/v1/t
 The function's published `prod` version must include `sp:cs-scheduler` or `role:worker` in `authz.invoke_schedule_roles`. The publish CLI surfaces this via `--invoke-schedule-roles`:
 
 ```
-cs fn publish reconcile --draft <draft-id> --alias prod --invoke-schedule-roles role:worker
+cs publish reconcile <dir> --alias prod --invoke-schedule-roles role:worker
 ```
 
 If the allowlist is empty, codeQ still produces the ticks, but `IntersectsRoles` returns false and each tick is answered as skipped: the schedule exists, but no activations are produced. This is intentional defensive behavior: a function owner has the final say.
@@ -310,8 +310,8 @@ If the allowlist is empty, codeQ still produces the ticks, but `IntersectsRoles`
 The schedule from the prior example points at `reconcile@prod`. The team publishes `reconcile` version 18 and promotes the `prod` alias from version 17 to 18:
 
 ```
-cs fn publish reconcile --draft <draft-id>     # creates version 18
-cs fn alias set reconcile prod --version 18
+cs publish reconcile <dir>     # creates version 18
+cs alias set reconcile prod 18
 ```
 
 The schedule record is unchanged. For the very next tick the invoker calls `ResolveVersion(tenant, namespace, "reconcile", "prod", 0)`, which now returns 18, and runs version 18. Activations of version 17 already running under the prior alias resolution complete normally; new activations target 18.

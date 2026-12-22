@@ -57,11 +57,12 @@ A binding that serves two activity types of a task list:
 
 One activity binding of a task list maps every activity type that Cadence sends there. Two activity bindings on the same task list take each other's tasks, and each fails the types it does not map with `mapping_not_found`. A task list may have one activity binding and one workflow binding: the first takes the activity tasks, the second the decision tasks.
 
-`cs cadence worker create` creates an activity binding with one activity type, and fixed values for the rest (`pollers.activity` 8, `limits.max_inflight_tasks` 256). Everything else goes through the API, for example with `cs http invoke`:
+`cs worker create` creates the binding above, with an `--activity` for each type; `--kind`, `--pollers`, `--max-inflight`, `--input-codec`, `--output-codec` and `--disabled` set the other fields, which take their defaults when left out. `cs worker update` replaces a binding the same way, and `cs worker list`, `get` and `delete` read and remove them:
 
 ```bash
-./bin/cs http invoke /v1/tenants/acme-dev/namespaces/default/cadence/workers -d @binding.json
-./bin/cs http invoke /v1/tenants/acme-dev/namespaces/default/cadence/workers -X GET
+./bin/cs worker create payments-activities --domain payments --tasklist payments --worker-id sous-payments \
+  --activity Reconcile=reconcile@prod --activity Settle=settle@prod --pollers 4 --max-inflight 64
+./bin/cs worker list
 ```
 
 ### How the poller follows the bindings
@@ -87,7 +88,7 @@ When a task arrives, the poller resolves its function with the resolver that the
 | The version's record can be read. | `version_not_found` |
 | The version's `authz.invoke_cadence_roles` names a role of the poller. | `role_missing` |
 
-The poller runs functions as `sp:cs-cadence-poller`, with the roles `role:cadence` and `sp:cs-cadence-poller`. A version allows it by naming one of them, for example with `cs fn publish ... --invoke-cadence-roles role:cadence`.
+The poller runs functions as `sp:cs-cadence-poller`, with the roles `role:cadence` and `sp:cs-cadence-poller`. A version allows it by naming one of them, for example with `cs publish ... <dir> --invoke-cadence-roles role:cadence`.
 
 ### What the function receives
 

@@ -329,7 +329,7 @@ tenant that neither publishes nor subscribes needs none.
 ## How is local development kept in parity with the cluster?
 
 The `cs` CLI links against the same runtime libraries that
-the invoker uses, so `cs fn test --path mine` exercises the
+the invoker uses, so `cs fn test mine` exercises the
 function under the same `goja` (or Python, or `wazero`) host that the
 cluster will use. Capability enforcement, host APIs, timeout handling,
 and error mapping are identical because they are the same code. The
@@ -370,7 +370,7 @@ Versions are addressed by a monotonically increasing integer per
 function; each also records the SHA-256 of its bundle. Once a version is
 published, neither its code nor its manifest can change — a new version
 must be published instead. Aliases can be moved between versions freely
-with `cs fn alias set`, and each move is a `function.alias.set` audit event, so
+with `cs alias set`, and each move is a `function.alias.set` audit event, so
 the alias's history can be read back from the audit stream.
 
 Promotion workflows — for example, promoting a function from `dev` to

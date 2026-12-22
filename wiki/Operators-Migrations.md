@@ -47,7 +47,7 @@ The invoker runs every function in a process of its own unless the configuration
 
 1. Install nothing. The function processes are the server's own program, started from the path of the running `cs-server`, as children of the invoker in the same machine or container. The server image needs no change. A configuration file without `cs_invoker_pool.isolation` runs functions in processes of their own (on Windows, where that is not available, inside the invoker). To keep functions inside the invoker, as before, set `cs_invoker_pool.isolation.mode: none`.
 2. Size the memory of every process with the `invoker` role. Each running function holds a process, with up to its version's `memory_mb`, and `isolation.spare` (default 4) and `isolation.keep` (default 32) add processes that wait. Lower `workers.max_inflight` or raise the memory limit of the container until the bound in [Capacity and Limits](Operators-Capacity-and-Limits#sizing-with-a-process-per-running-function) fits. The example configuration and the Helm chart keep `max_inflight: 2048`, which is a number of places, not an amount of memory.
-3. Check the `memory_mb` of the versions in use. It used to be stored and not enforced, and `cs fn publish` gave a version 64 MB unless `--memory-mb` said otherwise; it now leaves the limit to the manifest unless the flag is given. A cs-js or cs-wasm function that needs more now fails with `MemoryLimitExceeded`, and so does a cs-python function on Linux. A version's limit cannot be changed: tenants whose functions need more publish a new version with a larger `memoryMb` and move their aliases to it.
+3. Check the `memory_mb` of the versions in use. It used to be stored and not enforced, and the publish of the CLI gave a version 64 MB unless `--memory-mb` said otherwise; it now leaves the limit to the manifest unless the flag is given. A cs-js or cs-wasm function that needs more now fails with `MemoryLimitExceeded`, and so does a cs-python function on Linux. A version's limit cannot be changed: tenants whose functions need more publish a new version with a larger `memoryMb` and move their aliases to it.
 4. Leave `SOUS_FUNCTION_PROCESS` unset in every environment. The invoker sets it for the processes it starts; a `cs-server` started with it does not become a server.
 5. Review `cs_invoker_pool.retry.retryable_errors`. Queued work that fails with one of the new error types is repeated only if the list names it, or names `CS_RUNTIME_EXCEPTION`, which covers every failure with status `error`.
 6. Update monitoring. `cs_invoker_function_processes_total{start}` and `cs_invoker_functions_stopped_total{reason}` are new, and the bundled dashboards do not show them; see [Observability](Operators-Observability#invocations) and runbooks 12 and 13 in [Runbooks](Operators-Runbooks). Alerts or clients that read `CS_RUNTIME_EXCEPTION` as "the function timed out" now get `CS_RUNTIME_TIMEOUT` for that.
@@ -142,9 +142,29 @@ One release closes several ways a function could reach outside its own tenant. T
 
 **Bundle file paths must stay inside the bundle.** Absolute paths, `.`/`..` segments and backslashes are rejected when a bundle is built and when it is unpacked.
 
+## The CLI follows the services of the SDK
+
+`cs` is now a shell over the Go SDK, on cobra, with a command for each service of the SDK. Scripts that call it change as follows:
+
+| Before | Now |
+| --- | --- |
+| `cs fn draft upload <name> --path <dir>`, then `cs fn publish <name> --draft <id>` | `cs publish <name> <dir>`, or `cs fn deploy <dir>`, which also creates the function |
+| `cs fn invoke <ref> --mode async` | `cs invoke <ref> --async`, with `--wait` to wait for the activation |
+| `cs fn logs --activation <id>` | `cs logs <id>`, with `--follow` that ends when the activation does |
+| `cs fn alias set <name> <alias> --version <n>` | `cs alias set <name> <alias> <n>` |
+| `cs fn test --path <dir>` | `cs fn test <dir>` |
+| `cs schedule create <name> --fn <ref> --every 30` | `cs schedule create <name> --function <ref> --every 30s` |
+| `cs cadence worker create` | `cs worker create`; the old name stays |
+| `cs http invoke <path>` | the command of the route, or `curl` with `cs auth token`; `cs http` now sends a request to a function through the gateway |
+| `--format json`, `--json`, `cs help -o json` | `-o json` on every command; `cs <command> --help` and [Reference: CLI](Reference-CLI) describe the commands |
+
+The exit statuses keep their meaning, with one change: an answer of the API with a `4xx` status now exits `1`, as a request the API refused, and `2` is kept for what may work if repeated: a `5xx`, a `429` and no answer.
+
+The session of `code-sous/auth.json` becomes the profile `default`, in `sous/config.json` and `sous/credentials.json` of the same configuration directory, the first time the new `cs` runs, and the old file is removed. `cs fn test` no longer gives a function an in-memory `cs.kv` and a `cs.codeq` that sends nothing: a call to either, or to `cs.http`, fails and says so.
+
 ## The CLI logs in with a Tikti API key
 
-`cs auth login` used to store whatever token it was given and check nothing. It now takes a Tikti API key of the tenant, asks the control plane where Tikti is and whether it accepts the token, and renews the token while the key is valid. See [Developers: CLI](Developers-CLI#cs-auth-login).
+`cs auth login` used to store whatever token it was given and check nothing. It now takes a Tikti API key of the tenant, asks the control plane where Tikti is and whether it accepts the token, and renews the token while the key is valid. See [Developers: CLI](Developers-CLI#logging-in).
 
 1. In Tikti, give each tenant a `sous` client that accepts API keys, and create a key for every person or job that uses the CLI, as described in [Tikti IAM](Enabled-Services-Tikti-IAM#api-keys-for-the-cli). A `sous` client created by `tikti-bootstrap` does not accept API keys and cannot be changed.
 2. Make sure `plugins.authn.tikti.issuer_url` is an address that the users of the CLI reach: the control plane now hands it to them.

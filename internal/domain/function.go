@@ -81,3 +81,26 @@ type Alias struct {
 	Version     int64  `json:"version"`
 	UpdatedAtMS int64  `json:"updated_at_ms"`
 }
+
+// WithManifestDefaults returns c with the limits and the capabilities it
+// leaves out taken from m: the configuration a version is published, stored
+// and signed with.
+func (c VersionConfig) WithManifestDefaults(m Manifest) VersionConfig {
+	if c.TimeoutMS == 0 {
+		c.TimeoutMS = m.Limits.TimeoutMS
+	}
+	if c.MemoryMB == 0 {
+		c.MemoryMB = m.Limits.MemoryMB
+	}
+	if c.MaxConcurrency == 0 {
+		c.MaxConcurrency = m.Limits.MaxConcurrency
+	}
+	if c.Capabilities == nil {
+		c.Capabilities = map[string]any{
+			"kv":    map[string]any{"prefixes": m.Capabilities.KV.Prefixes, "ops": m.Capabilities.KV.Ops},
+			"codeq": map[string]any{"publish_topics": m.Capabilities.CodeQ.PublishTopics},
+			"http":  map[string]any{"allow_hosts": m.Capabilities.HTTP.AllowHosts, "timeout_ms": m.Capabilities.HTTP.TimeoutMS},
+		}
+	}
+	return c
+}

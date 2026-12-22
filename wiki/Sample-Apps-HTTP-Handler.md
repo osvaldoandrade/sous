@@ -11,9 +11,9 @@ keeps every dependency inside the `cs-js` host so there is no external service
 to provision before invoking it.
 
 The scaffold for this template lives under
-`internal/cli/templates/files/http-handler/` and is produced on disk by `cs fn
-init <name> --template http-handler` (see `cmd/cs-cli/main.go` for the
-command). The walk-through below assumes the resulting directory contains
+`internal/cli/templates/files/cs-js/http-handler/` and is produced on disk by `cs fn
+init <name> --template http-handler` (see
+[Reference: CLI](Reference-CLI#cs-fn-init)). The walk-through below assumes the resulting directory contains
 `function.js` and `manifest.json` and that the local stack from
 [Get Started](Developers-Getting-Started) is already running.
 
@@ -168,17 +168,15 @@ invoke the function if the caller's token does not include it.
 
 ```bash
 ./bin/cs fn create user-profile
-./bin/cs fn draft upload user-profile --path .
-./bin/cs fn publish user-profile \
-  --draft <draft_id> \
+./bin/cs publish user-profile . \
   --timeout-ms 3000 \
   --memory-mb 64 \
   --invoke-http-roles cs:function:invoke:http
-./bin/cs fn alias set user-profile prod --version 1
+./bin/cs alias set user-profile prod 1
 ```
 
 After this completes, the gateway resolves `prod` to version `1` for every
-request, and a `cs fn alias set user-profile prod --version 2` later swaps
+request, and a `cs alias set user-profile prod 2` later swaps
 traffic with no client change.
 
 ## Invoke
@@ -224,7 +222,7 @@ body in base64.
 ```bash
 printf '{"requestContext":{"http":{"method":"POST"}},"isBase64Encoded":true,"body":"%s"}' \
   "$(printf '{"name":"Ada Lovelace"}' | base64)" > post.json
-./bin/cs fn test --path . --event post.json
+./bin/cs fn test . --event post.json
 ```
 
 The run succeeds with the profile in `Result.body`. Its `cs.kv` lasts only

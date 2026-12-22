@@ -32,7 +32,7 @@ Sous defines three trigger families today. Each one solves a different problem a
 
 A fourth shape — `api` — appears in the invocation schema's `trigger.type` enum (see [Reference: Schemas](Reference-Schemas#2-invocationrequest)).
 
-It marks invocations made through the control plane's invoke endpoint (`POST .../functions/{name}:invoke`, the endpoint behind `cs fn invoke`), for example a runbook step that runs a specific version by hand.
+It marks invocations made through the control plane's invoke endpoint (`POST .../functions/{name}:invoke`, the endpoint behind `cs invoke`), for example a runbook step that runs a specific version by hand.
 
 In sync mode the control plane calls the invoker directly and returns the result; with `"mode":"async"` it queues the invocation on codeQ and answers `202` with the activation ID.
 
