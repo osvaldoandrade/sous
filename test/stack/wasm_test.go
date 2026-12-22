@@ -19,21 +19,29 @@ import (
 )
 
 // wasmManifest grants a WebAssembly function every op on the keys under
-// e2e:, and calls of wasm-read and wasm-fail.
-const wasmManifest = `{"schema":"cs.function.script.v1","runtime":"cs-wasm","entry":"module.wasm","handler":"default",
+// e2e:, and calls of the functions callable names.
+func wasmManifest(callable ...string) string {
+	invoke := ""
+	if len(callable) > 0 {
+		listed, _ := json.Marshal(callable)
+		invoke = `,"invoke":{"functions":` + string(listed) + `}`
+	}
+	return `{"schema":"cs.function.script.v1","runtime":"cs-wasm","entry":"module.wasm","handler":"default",
  "limits":{"timeoutMs":5000,"memoryMb":64,"maxConcurrency":8},
- "capabilities":{"kv":{"prefixes":["e2e:"],"ops":["get","set","del","incr","setIf"]},"codeq":{"publishTopics":[]},"http":{"allowHosts":[],"timeoutMs":1000},
-  "invoke":{"functions":["wasm-read","wasm-fail"]}}}`
+ "capabilities":{"kv":{"prefixes":["e2e:"],"ops":["get","set","del","incr","setIf"]},"codeq":{"publishTopics":[]},"http":{"allowHosts":[],"timeoutMs":1000}` + invoke + `}}`
+}
 
-// publishWasm publishes module as name under the alias prod.
-func (in *installation) publishWasm(name string, module []byte) {
+// publishWasm publishes module as name under the alias prod, with a
+// manifest that lets it call the functions callable names.
+func (in *installation) publishWasm(name string, module []byte, callable ...string) {
 	in.t.Helper()
 	encode := base64.StdEncoding.EncodeToString
+	in.api(http.StatusCreated, http.MethodPost, "/namespaces/default/functions", map[string]any{"name": name}, nil)
 	var draft struct {
 		ID string `json:"draft_id"`
 	}
 	in.api(http.StatusOK, http.MethodPut, in.functionPath(name)+"/draft", map[string]any{
-		"files": map[string]string{"module.wasm": encode(module), "manifest.json": encode([]byte(wasmManifest))},
+		"files": map[string]string{"module.wasm": encode(module), "manifest.json": encode([]byte(wasmManifest(callable...)))},
 	}, &draft)
 	in.api(http.StatusCreated, http.MethodPost, in.functionPath(name)+"/versions", map[string]any{
 		"draft_id": draft.ID, "alias": "prod",
@@ -161,24 +169,29 @@ func TestAWebAssemblyFunctionUsesTheHostOnTheRealStack(t *testing.T) {
 }
 
 func useTheHost(t *testing.T, in *installation) {
-	counter := fmt.Sprintf("e2e:wasm-%d", time.Now().UnixNano())
-	in.publishWasm("wasm-count", counting(counter))
-	in.publishWasm("wasm-read", reading(counter))
-	in.publishWasm("wasm-fail", failing(`{"code":"WASM_DECLINED","message":"declined by the module","retryable":false}`))
-	in.publishWasm("wasm-call", calling(`{"ref":"wasm-read@prod"}`))
-	in.publishWasm("wasm-call-fail", explaining(`{"ref":"wasm-fail@prod"}`))
+	suffix := fmt.Sprint(time.Now().UnixNano())
+	counter := "e2e:wasm-" + suffix
+	// Every run has functions of its own: the tenant keeps those of earlier
+	// runs.
+	count, read, fail := "wasm-count-"+suffix, "wasm-read-"+suffix, "wasm-fail-"+suffix
+	call, callFail := "wasm-call-"+suffix, "wasm-call-fail-"+suffix
+	in.publishWasm(count, counting(counter))
+	in.publishWasm(read, reading(counter))
+	in.publishWasm(fail, failing(`{"code":"WASM_DECLINED","message":"declined by the module","retryable":false}`))
+	in.publishWasm(call, calling(`{"ref":"`+read+`@prod"}`), read)
+	in.publishWasm(callFail, explaining(`{"ref":"`+fail+`@prod"}`), fail)
 
 	const calls = 24
 	var wg sync.WaitGroup
 	for range calls {
 		wg.Go(func() {
-			if status, err := in.invokeStatus("wasm-count"); err != nil || status != "success" {
-				t.Errorf("wasm-count: %s %v", status, err)
+			if status, err := in.invokeStatus(count); err != nil || status != "success" {
+				t.Errorf("%s: %s %v", count, status, err)
 			}
 		})
 	}
 	wg.Wait()
-	if got := in.invoke("wasm-read", map[string]any{}); got != strconv.Itoa(calls) {
+	if got := in.invoke(read, map[string]any{}); got != strconv.Itoa(calls) {
 		t.Errorf("the counter is %q after %d increments", got, calls)
 	}
 
@@ -191,13 +204,13 @@ func useTheHost(t *testing.T, in *installation) {
 			Retryable *bool  `json:"retryable"`
 		} `json:"error"`
 	}
-	in.api(http.StatusOK, http.MethodPost, in.functionPath("wasm-fail")+":invoke", map[string]any{"ref": map[string]any{"alias": "prod"}, "event": map[string]any{}}, &failed)
+	in.api(http.StatusOK, http.MethodPost, in.functionPath(fail)+":invoke", map[string]any{"ref": map[string]any{"alias": "prod"}, "event": map[string]any{}}, &failed)
 	if failed.Status != "error" || failed.Error.Type != "Exception" || failed.Error.Code != "WASM_DECLINED" || failed.Error.Message != "declined by the module" ||
 		failed.Error.Retryable == nil || *failed.Error.Retryable {
 		t.Errorf("wasm-fail answered %+v", failed)
 	}
 
-	if got := in.invoke("wasm-call", map[string]any{}); got != strconv.Itoa(calls) {
+	if got := in.invoke(call, map[string]any{}); got != strconv.Itoa(calls) {
 		t.Errorf("wasm-call answered %q, what wasm-read answers is %d", got, calls)
 	}
 	var last struct {
@@ -209,7 +222,7 @@ func useTheHost(t *testing.T, in *installation) {
 			Retryable *bool  `json:"retryable"`
 		} `json:"functionError"`
 	}
-	explained := in.invoke("wasm-call-fail", map[string]any{})
+	explained := in.invoke(callFail, map[string]any{})
 	if err := json.Unmarshal([]byte(explained), &last); err != nil {
 		t.Fatalf("wasm-call-fail answered %q: %v", explained, err)
 	}
