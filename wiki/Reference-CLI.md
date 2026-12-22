@@ -534,7 +534,7 @@ Write a new function from a template.
 cs fn init <dir> [flags]
 ```
 
-Write a new function into a directory, created if needed: its manifest.json, the code of a template and the declarations of what its runtime gives it, cs.d.ts for js and cs_python.pyi for python. A wasm function gets its manifest and a README on building module.wasm. The name of the function is that of the directory.
+Write a new function into a directory, created if needed: its manifest.json, the code of a template and the declarations of what its runtime gives it, cs.d.ts for js and cs.pyi, the module cs, for python. A wasm function gets its manifest and a README on building module.wasm. The name of the function is that of the directory.
 
 Examples:
 

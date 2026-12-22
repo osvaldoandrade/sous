@@ -481,12 +481,13 @@ func TestAFunctionOverItsMemoryLimitEndsAlone(t *testing.T) {
 			}
 			return pyBundle(t, 32, `
 import sys
-sys.stderr.write("before\n")
-keep = []
-while True:
-    keep.append(bytearray(1 << 20))
+def handler(event, ctx):
+    sys.stderr.write("before\n")
+    keep = []
+    while True:
+        keep.append(bytearray(1 << 20))
 `)
-		}, "before"},
+		}, "[error] before"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -1159,26 +1160,31 @@ func TestTheInvokerBoundsTheLogOfAProcess(t *testing.T) {
 }
 
 // What a function's process starts cannot talk to the invoker in its place:
-// the Python interpreter does not get the pipes.
+// the Python interpreter does not get the pipes. It gets its standard streams
+// and the two ends of its bridge to the process, 3 and 4, which the process
+// serves: a function that writes on them talks to the process, not to the
+// invoker.
 func TestTheInterpreterDoesNotGetThePipes(t *testing.T) {
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skipf("python3 not on PATH: %v", err)
 	}
 	h := newHarness(t)
 	raw := pyBundle(t, 64, `
-import json, os
-found = []
-for fd in (3, 4):
-    try:
-        os.fstat(fd)
-        found.append(fd)
-    except OSError:
-        pass
-print(json.dumps({"statusCode": 200, "headers": {}, "body": json.dumps(found)}))
+import json, os, cs
+def handler(event, ctx):
+    found = []
+    for fd in range(3, 256):
+        try:
+            os.fstat(fd)
+            found.append(fd)
+        except OSError:
+            pass
+    cs.log.info("over the bridge")
+    return {"statusCode": 200, "headers": {}, "body": json.dumps(found)}
 `)
 	out := h.run(t.Context(), t, jobFor("acme", raw, 64, 20*time.Second))
-	if out.Status != "success" || out.Result == nil || out.Result.Body != "[]" {
-		t.Fatalf("descriptors open in the interpreter: %s %+v %+v", out.Status, out.Error, out.Result)
+	if out.Status != "success" || out.Result == nil || out.Result.Body != "[3, 4]" || len(out.Logs) != 1 || out.Logs[0] != "[info] over the bridge" {
+		t.Fatalf("descriptors open in the interpreter: %s %+v %+v %q", out.Status, out.Error, out.Result, out.Logs)
 	}
 }
 
@@ -1294,27 +1300,28 @@ func TestAFunctionCannotReachThePlatformThroughProc(t *testing.T) {
 	h := newHarness(t)
 	raw := pyBundle(t, 64, `
 import json, os
-parent = os.getppid()
-invoker = int(open("/proc/%d/stat" % parent).read().rsplit(")", 1)[1].split()[1])
-tried = {}
-for name, path, flags in (
-    ("write to the pipe of its process", "/proc/%d/fd/4" % parent, os.O_WRONLY),
-    ("read the pipe of its process", "/proc/%d/fd/3" % parent, os.O_RDONLY),
-    ("read the environment of its process", "/proc/%d/environ" % parent, os.O_RDONLY),
-    ("read the environment of the invoker", "/proc/%d/environ" % invoker, os.O_RDONLY),
-    ("list the files of the invoker", "/proc/%d/fd" % invoker, os.O_RDONLY if os.geteuid() != 0 else -1),
-):
-    if flags < 0:
-        # Root reads every directory; the server runs as a user.
-        tried[name] = "PermissionError"
-        continue
-    try:
-        fd = os.open(path, flags)
-        os.close(fd)
-        tried[name] = "opened"
-    except OSError as e:
-        tried[name] = type(e).__name__
-print(json.dumps({"statusCode": 200, "headers": {}, "body": json.dumps(tried)}))
+def handler(event, ctx):
+    parent = os.getppid()
+    invoker = int(open("/proc/%d/stat" % parent).read().rsplit(")", 1)[1].split()[1])
+    tried = {}
+    for name, path, flags in (
+        ("write to the pipe of its process", "/proc/%d/fd/4" % parent, os.O_WRONLY),
+        ("read the pipe of its process", "/proc/%d/fd/3" % parent, os.O_RDONLY),
+        ("read the environment of its process", "/proc/%d/environ" % parent, os.O_RDONLY),
+        ("read the environment of the invoker", "/proc/%d/environ" % invoker, os.O_RDONLY),
+        ("list the files of the invoker", "/proc/%d/fd" % invoker, os.O_RDONLY if os.geteuid() != 0 else -1),
+    ):
+        if flags < 0:
+            # Root reads every directory; the server runs as a user.
+            tried[name] = "PermissionError"
+            continue
+        try:
+            fd = os.open(path, flags)
+            os.close(fd)
+            tried[name] = "opened"
+        except OSError as e:
+            tried[name] = type(e).__name__
+    return {"statusCode": 200, "headers": {}, "body": json.dumps(tried)}
 `)
 	out := h.run(t.Context(), t, named("acme/py@1", jobFor("acme", raw, 64, 20*time.Second)))
 	if out.Status != "success" || out.Result == nil {

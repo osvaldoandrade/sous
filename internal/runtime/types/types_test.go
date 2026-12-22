@@ -276,16 +276,56 @@ func TestDeclaredFunctionsAreFound(t *testing.T) {
 	}
 }
 
-// A cs-python function sees exactly what cs_python.pyi declares: its
-// request, its context and the cs_log builtin.
+// declaredPython reads what cs_python.pyi declares the module cs to have: each
+// class at its top level, with the methods of its own that do not start with
+// an underscore, and each function at its top level, with none. The host
+// calls are the functions and the methods of the classes in lower case,
+// which are namespaces.
+func declaredPython() map[string][]string {
+	classRe := regexp.MustCompile(`^class (\w+)\b`)
+	functionRe := regexp.MustCompile(`^def ([a-zA-Z]\w*)\(`)
+	methodRe := regexp.MustCompile(`^\s+def ([a-zA-Z]\w*)\(`)
+	out := map[string][]string{}
+	var current string
+	for _, line := range strings.Split(string(Python), "\n") {
+		if m := classRe.FindStringSubmatch(line); m != nil {
+			current = m[1]
+			out[current] = []string{}
+			continue
+		}
+		if m := functionRe.FindStringSubmatch(line); m != nil {
+			current = ""
+			out[m[1]] = []string{}
+			continue
+		}
+		if line != "" && !strings.HasPrefix(line, " ") && !strings.HasPrefix(line, "#") {
+			current = ""
+		}
+		if m := methodRe.FindStringSubmatch(line); m != nil && current != "" {
+			out[current] = append(out[current], m[1])
+		}
+	}
+	for name := range out {
+		sort.Strings(out[name])
+	}
+	return out
+}
+
+// A cs-python function sees exactly what cs_python.pyi declares: the classes
+// of the module cs, with their methods, and the fields of its context.
 func TestPythonStubDeclaresWhatCsPythonGives(t *testing.T) {
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skip("python3 is not installed")
 	}
-	code := `import builtins, json, sys
-req = json.load(sys.stdin)
-names = sorted(n for n in dir(builtins) if n.startswith("cs_"))
-print(json.dumps({"statusCode": 200, "body": json.dumps({"req": sorted(req), "ctx": sorted(req["ctx"]), "builtins": names})}))
+	code := `import cs
+def handler(event, ctx):
+    names = {}
+    for name in dir(cs):
+        if name.startswith("_"):
+            continue
+        obj = getattr(cs, name)
+        names[name] = sorted(k for k, v in vars(obj).items() if not k.startswith("_") and callable(v))
+    return {"names": names, "ctx": sorted(ctx), "all": sorted(cs.__all__)}
 `
 	b, _, _, err := bundle.BuildCanonical(map[string][]byte{"function.py": []byte(code), "manifest.json": manifest("cs-python", "function.py")})
 	if err != nil {
@@ -296,25 +336,42 @@ print(json.dumps({"statusCode": 200, "body": json.dumps({"req": sorted(req), "ct
 		t.Fatalf("%s: %+v", out.Status, out.Error)
 	}
 	var got struct {
-		Req      []string `json:"req"`
-		Ctx      []string `json:"ctx"`
-		Builtins []string `json:"builtins"`
+		Names map[string][]string `json:"names"`
+		Ctx   []string            `json:"ctx"`
+		All   []string            `json:"all"`
 	}
 	if err := json.Unmarshal([]byte(out.Result.Body), &got); err != nil {
 		t.Fatal(err)
 	}
-	if want := declaredFields(t, Python, "class Request(TypedDict):"); !reflect.DeepEqual(got.Req, want) {
-		t.Errorf("the request has %v, Request declares %v", got.Req, want)
+	if want := declaredPython(); !reflect.DeepEqual(got.Names, want) {
+		t.Errorf("the module cs has\n %v\ncs_python.pyi declares\n %v", got.Names, want)
+	}
+	public := make([]string, 0, len(got.Names))
+	for name := range got.Names {
+		public = append(public, name)
+	}
+	sort.Strings(public)
+	if !reflect.DeepEqual(got.All, public) {
+		t.Errorf("cs.__all__ is %v, the module has %v", got.All, public)
 	}
 	if want := declaredFields(t, Python, "class Context(TypedDict):"); !reflect.DeepEqual(got.Ctx, want) {
 		t.Errorf("ctx has %v, Context declares %v", got.Ctx, want)
 	}
-	defs := regexp.MustCompile(`(?m)^def (cs_\w+)\(`).FindAllStringSubmatch(string(Python), -1)
-	var declared []string
-	for _, d := range defs {
-		declared = append(declared, d[1])
-	}
-	if !reflect.DeepEqual(got.Builtins, declared) {
-		t.Errorf("the builtins are %v, the stub declares %v", got.Builtins, declared)
+}
+
+func TestDeclaredPythonIsFound(t *testing.T) {
+	got := declaredPython()
+	for class, want := range map[string][]string{
+		"kv":             {"delete", "get", "incr", "set", "set_if"},
+		"env":            {"get", "list"},
+		"FetchResponse":  {"json", "text"},
+		"InvokeResponse": {"json", "text"},
+		"invoke":         {},
+		"CsError":        {},
+		"Context":        {},
+	} {
+		if !reflect.DeepEqual(got[class], want) {
+			t.Errorf("%s declares %v, want %v", class, got[class], want)
+		}
 	}
 }

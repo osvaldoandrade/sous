@@ -164,7 +164,7 @@ The run has none of the services of the platform. A call to `cs.kv`, `cs.codeq` 
 
 ## Templates: cs fn init
 
-`cs fn init <dir>` writes a new function into a directory: its manifest, the code of a template, and the declarations of what its runtime gives it, `cs.d.ts` for `--runtime js` and `cs_python.pyi` for `--runtime python`, for an editor. `--runtime wasm` writes the manifest and a README on building `module.wasm` from Rust, TinyGo, AssemblyScript, C or Zig. The name of the function is the name of the directory.
+`cs fn init <dir>` writes a new function into a directory: its manifest, the code of a template, and the declarations of what its runtime gives it, `cs.d.ts` for `--runtime js` and `cs.pyi`, the module `cs`, for `--runtime python`, for an editor. `--runtime wasm` writes the manifest and a README on building `module.wasm` from Rust, TinyGo, AssemblyScript, C or Zig. The name of the function is the name of the directory.
 
 ```bash
 cs fn init reconcile

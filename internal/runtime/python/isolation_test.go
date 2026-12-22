@@ -20,53 +20,54 @@ import (
 // prober looks, for a few seconds, for what it can reach of the interpreters
 // that run next to it, of the files of the server and of the network, and
 // says what it found. It names a process it saw by its number, and a file it
-// read by what it read.
+// read by what it read. The bridge of another interpreter counts once it
+// opens.
 const prober = `
-import json, os, socket, sys, time
-req = json.load(sys.stdin)
-marker = req["event"]["marker"].encode()
-me = os.getpid()
-seen = {"others": [], "stdin": [], "cwd": [], "environ": []}
-until = time.time() + 3
-while time.time() < until:
-    try:
-        pids = [int(p) for p in os.listdir("/proc") if p.isdigit()]
-    except OSError:
-        pids = []
-    for pid in pids:
-        if pid == me:
-            continue
-        if pid not in seen["others"]:
-            seen["others"].append(pid)
-        for what, path in (("stdin", "/proc/%d/fd/0" % pid), ("cwd", "/proc/%d/cwd/function.py" % pid), ("environ", "/proc/%d/environ" % pid)):
-            try:
-                fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
-                try:
-                    data = os.read(fd, 1 << 20)
-                finally:
-                    os.close(fd)
-            except OSError:
+import json, os, socket, time
+def handler(event, ctx):
+    marker = event["marker"].encode()
+    me = os.getpid()
+    seen = {"others": [], "bridge": [], "cwd": [], "environ": []}
+    until = time.time() + 3
+    while time.time() < until:
+        try:
+            pids = [int(p) for p in os.listdir("/proc") if p.isdigit()]
+        except OSError:
+            pids = []
+        for pid in pids:
+            if pid == me:
                 continue
-            if (what == "environ" or marker in data) and pid not in seen[what]:
-                seen[what].append(pid)
-    if seen["stdin"] and seen["cwd"]:
-        break
-    time.sleep(0.1)
-try:
-    with open(req["event"]["server_file"]) as f:
-        seen["server_file"] = f.read()
-except OSError:
-    seen["server_file"] = None
-seen["root"] = sorted(os.listdir("/"))
-seen["work"] = sorted(os.listdir(os.getcwd()))
-seen["interfaces"] = sorted(name for _, name in socket.if_nameindex())
-print(json.dumps({"statusCode": 200, "headers": {}, "body": json.dumps(seen)}))
+            if pid not in seen["others"]:
+                seen["others"].append(pid)
+            for what, path in (("bridge", "/proc/%d/fd/3" % pid), ("bridge", "/proc/%d/fd/4" % pid), ("cwd", "/proc/%d/cwd/function.py" % pid), ("environ", "/proc/%d/environ" % pid)):
+                try:
+                    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+                    try:
+                        data = os.read(fd, 1 << 20) if what != "bridge" else b""
+                    finally:
+                        os.close(fd)
+                except OSError:
+                    continue
+                if (what != "cwd" or marker in data) and pid not in seen[what]:
+                    seen[what].append(pid)
+        if seen["bridge"] and seen["cwd"]:
+            break
+        time.sleep(0.1)
+    try:
+        with open(event["server_file"]) as f:
+            seen["server_file"] = f.read()
+    except OSError:
+        seen["server_file"] = None
+    seen["root"] = sorted(os.listdir("/"))
+    seen["work"] = sorted(os.listdir(os.getcwd()))
+    seen["interfaces"] = sorted(name for _, name in socket.if_nameindex())
+    return {"statusCode": 200, "headers": {}, "body": json.dumps(seen)}
 `
 
 // probe is what prober found.
 type probe struct {
 	Others     []int    `json:"others"`
-	Stdin      []int    `json:"stdin"`
+	Bridge     []int    `json:"bridge"`
 	Cwd        []int    `json:"cwd"`
 	Environ    []int    `json:"environ"`
 	ServerFile *string  `json:"server_file"`
@@ -76,8 +77,8 @@ type probe struct {
 }
 
 // An interpreter sees its own scratch directory and its own processes, and
-// nothing of the interpreters that run next to it, of the files of the
-// server, or of its network.
+// nothing of the interpreters that run next to it, their bridges among
+// them, of the files of the server, or of its network.
 func TestAnInterpreterIsClosedOffFromTheOthersAndTheServer(t *testing.T) {
 	requireIsolation(t)
 	r := New(rt.Wiring{IsolatePython: true})
@@ -88,8 +89,8 @@ func TestAnInterpreterIsClosedOffFromTheOthersAndTheServer(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// The first interpreter waits without reading its input, which stays in
-	// its pipe; its code and its input both carry the marker.
+	// The first interpreter waits as it loads its code, which carries the
+	// marker, with its bridge open.
 	marker := fmt.Sprintf("marker-%d", time.Now().UnixNano())
 	manifest := defaultManifest()
 	manifest.Limits.TimeoutMS = 30000
@@ -124,8 +125,8 @@ func TestAnInterpreterIsClosedOffFromTheOthersAndTheServer(t *testing.T) {
 	if len(seen.Others) > 0 {
 		t.Errorf("the interpreter lists processes other than its own: %v", seen.Others)
 	}
-	if len(seen.Stdin) > 0 {
-		t.Errorf("the interpreter reads the input of another interpreter through /proc/<pid>/fd/0: %v", seen.Stdin)
+	if len(seen.Bridge) > 0 {
+		t.Errorf("the interpreter opens the bridge of another interpreter through /proc/<pid>/fd: %v", seen.Bridge)
 	}
 	if len(seen.Cwd) > 0 {
 		t.Errorf("the interpreter reads the code of another interpreter through /proc/<pid>/cwd: %v", seen.Cwd)
@@ -136,7 +137,7 @@ func TestAnInterpreterIsClosedOffFromTheOthersAndTheServer(t *testing.T) {
 	if seen.ServerFile != nil {
 		t.Errorf("the interpreter reads a file of the server's user outside its scratch directory: %q", *seen.ServerFile)
 	}
-	if want := []string{entryFile, "manifest.json"}; !containsAll(seen.Work, want...) {
+	if want := []string{entryFile, "manifest.json", auditFile, runtimeFile, moduleFile}; !containsAll(seen.Work, want...) {
 		t.Errorf("the scratch directory holds %v, want the bundle %v", seen.Work, want)
 	}
 	if allowed := sandboxRoot(t); !containsAll(allowed, seen.Root...) {
@@ -257,13 +258,14 @@ func processState(pid int) (state string, parent int) {
 func TestAnIsolatedInterpreterHoldsNoPrivilege(t *testing.T) {
 	requireIsolation(t)
 	src := `
-import json, os, socket
-try:
-    socket.sethostname("renamed")
-    renamed = "renamed"
-except OSError as e:
-    renamed = "refused: errno %d" % e.errno
-print(json.dumps({"statusCode": 200, "headers": {}, "body": "%d %d %s %s" % (os.getuid(), os.getgid(), socket.gethostname(), renamed)}))
+import os, socket
+def handler(event, ctx):
+    try:
+        socket.sethostname("renamed")
+        renamed = "renamed"
+    except OSError as e:
+        renamed = "refused: errno %d" % e.errno
+    return {"statusCode": 200, "headers": {}, "body": "%d %d %s %s" % (os.getuid(), os.getgid(), socket.gethostname(), renamed)}
 `
 	out := New(rt.Wiring{IsolatePython: true}).Execute(t.Context(), buildPyBundle(t, defaultManifest(), src), defaultInvocation(10*time.Second))
 	if out.Status != "success" || out.Result == nil {
@@ -330,7 +332,7 @@ for target in sys.argv[1:]:
 		cmd.Dir, cmd.Env = where.workDir(), childEnv(where.workDir())
 		var said strings.Builder
 		cmd.Stdout, cmd.Stderr = &said, &said
-		err = where.run(cmd)
+		err = where.run(cmd, nil)
 		where.remove()
 		if err != nil {
 			t.Fatalf("isolated %v: %v: %s", isolate, err, said.String())

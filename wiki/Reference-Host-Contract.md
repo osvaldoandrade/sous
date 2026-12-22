@@ -4,11 +4,11 @@ The host contract says what a function gets from the platform, the same in every
 
 The contract is versioned by runtime: a runtime keeps to the version its key in `runtimes` names, `cs-js@1`, `cs-python@1` and `cs-wasm@1`. A change that would break a function written against a version is a new version of the runtime.
 
-Every runtime adapts one Go implementation of the host calls, `runtime.Host` (`internal/runtime/host*.go`): one per invocation, which checks each call against the manifest, confines it to the tenant of the invocation, takes the secrets of the version out of the log and of the error, and fails with a typed error. cs-js binds its methods to the global `cs`; cs-wasm to the `cs_*` imports. Besides the host calls, the contract names what else a runtime gives a function: the class it fails with a code of its own with, and [helpers](#helpers) that run in the function.
+Every runtime adapts one Go implementation of the host calls, `runtime.Host` (`internal/runtime/host*.go`): one per invocation, which checks each call against the manifest, confines it to the tenant of the invocation, takes the secrets of the version out of the log and of the error, and fails with a typed error. cs-js binds its methods to the global `cs`; cs-wasm to the `cs_*` imports; cs-python serves the functions of the module `cs` over the bridge between the runner and the interpreter (see [Creating Functions: Python](Creating-Functions-Python#the-bridge)). Besides the host calls, the contract names what else a runtime gives a function: the class it fails with a code of its own with, and [helpers](#helpers) that run in the function.
 
 ## The ctx
 
-The second argument of the handler, or the `ctx` of the request a cs-python or cs-wasm function reads, is the same document in every runtime (`runtime.ContextDoc`): `activation_id`, `deadline_ms` (Unix milliseconds), `tenant`, `namespace`, `function`, `ref` (`alias`, `version`), `trigger` (`type`, `source`) and `principal` (`sub`, `roles`); a function that another called with `cs.invoke` is invoked as that function, `{sub: "function:<namespace>/<function>", roles: []}`. New fields may be added; none of these goes away within a version. [Creating Functions: JavaScript](Creating-Functions-JavaScript#the-ctx-object) says what each holds.
+The second argument of the handler, or the `ctx` of the request a cs-wasm function reads, is the same document in every runtime (`runtime.ContextDoc`): `activation_id`, `deadline_ms` (Unix milliseconds), `tenant`, `namespace`, `function`, `ref` (`alias`, `version`), `trigger` (`type`, `source`) and `principal` (`sub`, `roles`); a function that another called with `cs.invoke` is invoked as that function, `{sub: "function:<namespace>/<function>", roles: []}`. New fields may be added; none of these goes away within a version. [Creating Functions: JavaScript](Creating-Functions-JavaScript#the-ctx-object) says what each holds.
 
 ## Triggers and their events
 
@@ -25,18 +25,18 @@ Queued work — an async API call, a tick, a message of a subscription — also 
 
 ## Response
 
-What a function answers becomes the response of the invocation by one rule, `runtime.ResponseOf`, in every runtime. cs-js applies it to the value the handler returns or resolves to; cs-python to the JSON on the last line of standard output; cs-wasm to the JSON that `handle` returns.
+What a function answers becomes the response of the invocation by one rule, `runtime.ResponseOf`, in every runtime. cs-js applies it to the value the handler returns or resolves to; cs-python to the value `handler` returns, sent as JSON over the bridge, so that what the function prints never changes it; cs-wasm to the JSON that `handle` returns.
 
 | The function answers | The response |
 | --- | --- |
-| Nothing: `undefined` or `null` in cs-js, JSON `null`, no output in cs-python, `0` or no bytes in cs-wasm | `200`, no headers, no body |
+| Nothing: `undefined` or `null` in cs-js, `None` in cs-python, JSON `null`, `0` or no bytes in cs-wasm | `200`, no headers, no body |
 | An object whose `statusCode` is a number | That response: `statusCode` (an integer from 100 to 599), `headers` (an object of strings), `body` (a string), `isBase64Encoded`. Other fields are dropped. |
 | Any other value: a string, a number, an array, an object without a numeric `statusCode` | `200`, `content-type: application/json`, the value as JSON in the body |
 | An answer that breaks the rule, or a value JSON cannot hold | The invocation fails with error type `ValidationError` and code `CS_RUNTIME_EXCEPTION` |
 
 Two edge cases follow from the rule. `{ "body": "x" }` has no `statusCode`, so it is a value: the response is `200` with the body `{"body":"x"}`, not `x`. `{ "statusCode": "200" }` has a status that is not a number, so it is a value too. A function that means an HTTP response always sets a numeric `statusCode`.
 
-The runtimes that get their answer as bytes differ in one point. cs-wasm sends bytes that are not JSON as the body, with `200` and no headers, for guests without a JSON encoder. cs-python fails with `ResponseDecodeError` when the last line of standard output is not JSON, which is what an interpreter that crashed leaves.
+cs-wasm, which gets its answer as bytes, differs in one point: it sends bytes that are not JSON as the body, with `200` and no headers, for guests without a JSON encoder. In cs-python a value `json.dumps` cannot encode, such as `bytes`, a `set` or `NaN`, is a value JSON cannot hold.
 
 A response larger than `max_result_bytes` of the invoker (256 KiB by default), encoded as JSON, keeps its status and headers and loses the end of its body, and the activation is marked truncated.
 
@@ -46,7 +46,7 @@ A failed invocation records an `InvocationError`, which its caller gets too: `ty
 
 | Type | Status | When |
 | --- | --- | --- |
-| `Exception` | `error` | The function threw, failed with an error of its own, or its cs-python interpreter exited with an error. |
+| `Exception` | `error` | The function threw, failed with an error of its own, or its cs-python interpreter could not load `function.py`, exited with an error or ended without an answer. |
 | `Timeout` | `timeout` | The function did not finish by its deadline. |
 | `Canceled` | `error` | The caller stopped waiting and the function was stopped. |
 | `MemoryLimitExceeded` | `error` | The function held more memory than its `memory_mb`. |
@@ -56,7 +56,7 @@ A failed invocation records an `InvocationError`, which its caller gets too: `ty
 | `RuntimeCrashed` | `error` | The process of the function ended without an answer for another reason. |
 | `RuntimePanic` | `error` | The runtime itself failed while it ran the function. |
 | `ValidationError` | `error` | The answer breaks the [response rule](#response). |
-| `ResponseDecodeError` | `error` | cs-python: the last line of standard output is not JSON. |
+| `ResponseDecodeError` | `error` | cs-python: the interpreter sent over its bridge what is not a frame of its protocol, and was ended at once. |
 | `ImportError` | `error` | cs-js: the function imported what its bundle does not have. |
 | `EgressDenied` | `error` | A request the tenant's egress policy refused ended the function. |
 | `CapabilityDenied` | `error` | cs-python: a refusal of the audit hook ended the function. |
@@ -75,29 +75,29 @@ cs-js gives a function the class `CsError`, a global that is also `cs.CsError`:
 throw new CsError("ORDER_MISSING", "no such order", { retryable: false })
 ```
 
-A `CsError` is an `Error` whose `name` is `CsError`, with the fields `code` and `retryable`, which cannot be changed once it is made; `retryable` is absent when it is not given, and `cause` is kept as an `Error` keeps it. It may be thrown from a function or an async one, and a subclass of it fails the same way. A code the schema refuses, or a `retryable` that is not a boolean, makes the constructor throw a `CsError` of the platform, `CS_VALIDATION_FAILED`. cs-wasm gives a module the import `cs_fail`, which takes the failure in that shape as JSON and does not return. cs-python offers the same failure in a later version; the platform already records, returns and honours what such a failure says.
+A `CsError` is an `Error` whose `name` is `CsError`, with the fields `code` and `retryable`, which cannot be changed once it is made; `retryable` is absent when it is not given, and `cause` is kept as an `Error` keeps it. It may be thrown from a function or an async one, and a subclass of it fails the same way. A code the schema refuses, or a `retryable` that is not a boolean, makes the constructor throw a `CsError` of the platform, `CS_VALIDATION_FAILED`. cs-wasm gives a module the import `cs_fail`, which takes the failure in that shape as JSON and does not return. cs-python gives a function the class `cs.CsError`, which it raises: `raise cs.CsError("ORDER_MISSING", "no such order", retryable=False)`; `retryable` is `None` when it is not given. A code the schema refuses fails the invocation as an `Exception` without it.
 
 ## Host calls
 
 | Call | cs-js | cs-python | cs-wasm | Fails with |
 | --- | --- | --- | --- | --- |
-| `log` | `cs.log.info`, `cs.log.warn`, `cs.log.error` | `cs_log` | `cs_log_write` | — |
-| `kv.get` | `cs.kv.get` | not yet | `cs_kv_get2`, `cs_kv_get` | `CS_RUNTIME_CAPABILITY_DENIED`, `CS_STORAGE_READ_FAILED`, `CS_STORAGE_UNAVAILABLE` |
-| `kv.set` | `cs.kv.set` | not yet | `cs_kv_set` | `CS_RUNTIME_CAPABILITY_DENIED`, `CS_STORAGE_WRITE_FAILED`, `CS_STORAGE_UNAVAILABLE` |
-| `kv.del` | `cs.kv.del` | not yet | `cs_kv_del` | `CS_RUNTIME_CAPABILITY_DENIED`, `CS_STORAGE_WRITE_FAILED`, `CS_STORAGE_UNAVAILABLE` |
-| `kv.incr` | `cs.kv.incr` | not yet | `cs_kv_incr` | `CS_RUNTIME_CAPABILITY_DENIED`, `CS_VALIDATION_FAILED`, `CS_STORAGE_CAS_FAILED`, and the failures of the storage |
-| `kv.setIf` | `cs.kv.setIf` | not yet | `cs_kv_set_if` | `CS_RUNTIME_CAPABILITY_DENIED`, `CS_VALIDATION_FAILED`, `CS_STORAGE_CAS_FAILED`, and the failures of the storage |
-| `codeq.publish` | `cs.codeq.publish` | not yet | `cs_codeq_publish` | `CS_RUNTIME_CAPABILITY_DENIED`, `CS_CODEQ_PUBLISH_FAILED`, `CS_CODEQ_UNAVAILABLE`, `CS_CODEQ_NOT_CONNECTED` |
-| `http.fetch` | `cs.http.fetch` | not yet | `cs_http_fetch2`, `cs_http_fetch` | `CS_RUNTIME_CAPABILITY_DENIED`, `CS_EGRESS_DENIED`, `CS_VALIDATION_FAILED`, `CS_HTTP_FETCH_FAILED` |
-| `env.get` | `cs.env.get` | not yet | `cs_env_get` | — |
-| `env.list` | `cs.env.list` | not yet | `cs_env_list` | — |
-| `cadence.heartbeat` | `cs.cadence.heartbeat` | not yet | not yet | `CS_RUNTIME_CAPABILITY_DENIED`, `CS_CADENCE_HEARTBEAT_FAILED`, `CS_CADENCE_CANCELED` |
+| `log` | `cs.log.info`, `cs.log.warn`, `cs.log.error` | `cs.log.info`, `cs.log.warn`, `cs.log.error`, and what it prints | `cs_log_write` | — |
+| `kv.get` | `cs.kv.get` | `cs.kv.get` | `cs_kv_get2`, `cs_kv_get` | `CS_RUNTIME_CAPABILITY_DENIED`, `CS_STORAGE_READ_FAILED`, `CS_STORAGE_UNAVAILABLE` |
+| `kv.set` | `cs.kv.set` | `cs.kv.set` | `cs_kv_set` | `CS_RUNTIME_CAPABILITY_DENIED`, `CS_STORAGE_WRITE_FAILED`, `CS_STORAGE_UNAVAILABLE` |
+| `kv.del` | `cs.kv.del` | `cs.kv.delete` | `cs_kv_del` | `CS_RUNTIME_CAPABILITY_DENIED`, `CS_STORAGE_WRITE_FAILED`, `CS_STORAGE_UNAVAILABLE` |
+| `kv.incr` | `cs.kv.incr` | `cs.kv.incr` | `cs_kv_incr` | `CS_RUNTIME_CAPABILITY_DENIED`, `CS_VALIDATION_FAILED`, `CS_STORAGE_CAS_FAILED`, and the failures of the storage |
+| `kv.setIf` | `cs.kv.setIf` | `cs.kv.set_if` | `cs_kv_set_if` | `CS_RUNTIME_CAPABILITY_DENIED`, `CS_VALIDATION_FAILED`, `CS_STORAGE_CAS_FAILED`, and the failures of the storage |
+| `codeq.publish` | `cs.codeq.publish` | `cs.codeq.publish` | `cs_codeq_publish` | `CS_RUNTIME_CAPABILITY_DENIED`, `CS_CODEQ_PUBLISH_FAILED`, `CS_CODEQ_UNAVAILABLE`, `CS_CODEQ_NOT_CONNECTED` |
+| `http.fetch` | `cs.http.fetch` | `cs.http.fetch` | `cs_http_fetch2`, `cs_http_fetch` | `CS_RUNTIME_CAPABILITY_DENIED`, `CS_EGRESS_DENIED`, `CS_VALIDATION_FAILED`, `CS_HTTP_FETCH_FAILED` |
+| `env.get` | `cs.env.get` | `cs.env.get` | `cs_env_get` | — |
+| `env.list` | `cs.env.list` | `cs.env.list` | `cs_env_list` | — |
+| `cadence.heartbeat` | `cs.cadence.heartbeat` | `cs.cadence.heartbeat` | not yet | `CS_RUNTIME_CAPABILITY_DENIED`, `CS_CADENCE_HEARTBEAT_FAILED`, `CS_CADENCE_CANCELED` |
 | `cadence.scheduleActivity` | `cs.cadence.scheduleActivity` | — | — | always `CS_RUNTIME_CAPABILITY_DENIED`: workflows only |
-| `invoke` | `cs.invoke` | not yet | `cs_invoke` | `CS_RUNTIME_CAPABILITY_DENIED`, `CS_VALIDATION_FAILED`, `CS_NOT_FOUND`, `CS_INVOKE_FAILED`, `CS_INVOKE_DEPTH_EXCEEDED`, `CS_RUNTIME_TIMEOUT`, `CS_CONCURRENCY_LIMIT`, `CS_TENANT_INFLIGHT_LIMIT`, `CS_INVOKER_UNAVAILABLE`, and the failures of reading the function (see [Calling another function](#calling-another-function)) |
+| `invoke` | `cs.invoke` | `cs.invoke` | `cs_invoke` | `CS_RUNTIME_CAPABILITY_DENIED`, `CS_VALIDATION_FAILED`, `CS_NOT_FOUND`, `CS_INVOKE_FAILED`, `CS_INVOKE_DEPTH_EXCEEDED`, `CS_RUNTIME_TIMEOUT`, `CS_CONCURRENCY_LIMIT`, `CS_TENANT_INFLIGHT_LIMIT`, `CS_INVOKER_UNAVAILABLE`, and the failures of reading the function (see [Calling another function](#calling-another-function)) |
 
 "Not yet" marks a call a later version of the runtime adds; the contract says so with `"offered": false`, and the tests fail when a runtime offers a call the contract does not name for it.
 
-`log` writes the line `[level] message` in every runtime: a string is the message as it is, any other value is the message as JSON, so `cs.log.info("reading counter")` in cs-js and `cs_log_write(0, "reading counter")` in cs-wasm both write `[info] reading counter`. The values of the version's secrets are replaced by `[redacted]`, and the log is cut at `max_log_bytes` (1 MiB by default). In cs-js a call takes several values, which it writes on one line joined by a space, each by the same rule: `cs.log.info("order", 42, { ok: true })` writes `[info] order 42 {"ok":true}`. An `Error`, wherever it is in a value, is written as `{name, message, stack}` with its own fields, such as the `code` and `retryable` of a `CsError`, and its `cause`.
+`log` writes the line `[level] message` in every runtime: a string is the message as it is, any other value is the message as JSON, so `cs.log.info("reading counter")` in cs-js and cs-python and `cs_log_write(0, "reading counter")` in cs-wasm all write `[info] reading counter`. The values of the version's secrets are replaced by `[redacted]`, and the log is cut at `max_log_bytes` (1 MiB by default). In cs-js and cs-python a call takes several values, which it writes on one line joined by a space, each by the same rule: `cs.log.info("order", 42, { ok: true })` in cs-js and `cs.log.info("order", 42, {"ok": True})` in cs-python write `[info] order 42 {"ok":true}`. An `Error`, wherever it is in a value, is written as `{name, message, stack}` with its own fields, such as the `code` and `retryable` of a `CsError`, and its `cause`. A line a cs-python function prints is a line at `info`, and one it writes to standard error a line at `error`.
 
 In cs-js `http.fetch` takes a body as a string, as bytes (an `ArrayBuffer`, a typed array or a `DataView`) or as any other value, sent as JSON with `content-type: application/json` unless the headers name a content-type. Its answer also has `ok`, and the methods `text()`, `json()`, `bytes()` and `arrayBuffer()`, which read the body as the `Response` of the Fetch API does and return at once. The checks and the limits of the request are those of every runtime.
 
@@ -125,11 +125,11 @@ A host call fails with a typed error: a code of the platform and whether making 
 | `CS_SECRET_UNAVAILABLE` | yes | `invoke`: the secrets of the version could not be read. |
 | `CS_INTERNAL` | yes | The call failed with an error that neither the platform nor the call gave a code to, as every error without a code of its own is in the platform. |
 
-How the function gets the error depends on the runtime. cs-js throws a `CsError` whose `code` is the code above, `retryable` what the table says of it, and message `CODE: what happened`, so that a function tells failures apart by their code: `catch (e) { if (e.code === "CS_STORAGE_CAS_FAILED") ... }`. A function that does not catch it, or throws it again, fails as the error would: an `Exception` without a code of its own, or the type the error sets, such as `ActivityCanceled`. cs-wasm returns a status from every call — `0` for success, `1` for a success with nothing to answer (a key without a value), `-1` for an argument the host cannot take, `-2` for a refusal (`CS_RUNTIME_CAPABILITY_DENIED`, `CS_EGRESS_DENIED`), `-3` for any other failure — and `cs_last_error` answers the last failure as `{"code", "message", "retryable"}`. The calls that answer bytes write them through a buffer descriptor the module passes. `cs_kv_get` and `cs_http_fetch`, of the first ABI, still answer bytes packed in an `i64`, and `0` when there is nothing or the call failed; `cs_kv_get` ends the invocation when the storage fails, so that a missing key is never taken for a failure. A module keeps the imports it was built against: cs-wasm adds imports and does not change them.
+How the function gets the error depends on the runtime. cs-js throws a `CsError` whose `code` is the code above, `retryable` what the table says of it, and message `CODE: what happened`, so that a function tells failures apart by their code: `catch (e) { if (e.code === "CS_STORAGE_CAS_FAILED") ... }`. A function that does not catch it, or throws it again, fails as the error would: an `Exception` without a code of its own, or the type the error sets, such as `ActivityCanceled`. cs-python raises `cs.HostError`, a `cs.CsError` with the same `code`, `retryable` and text, and a function that does not catch it, or raises it again, fails the same way. cs-wasm returns a status from every call — `0` for success, `1` for a success with nothing to answer (a key without a value), `-1` for an argument the host cannot take, `-2` for a refusal (`CS_RUNTIME_CAPABILITY_DENIED`, `CS_EGRESS_DENIED`), `-3` for any other failure — and `cs_last_error` answers the last failure as `{"code", "message", "retryable"}`. The calls that answer bytes write them through a buffer descriptor the module passes. `cs_kv_get` and `cs_http_fetch`, of the first ABI, still answer bytes packed in an `i64`, and `0` when there is nothing or the call failed; `cs_kv_get` ends the invocation when the storage fails, so that a missing key is never taken for a failure. A module keeps the imports it was built against: cs-wasm adds imports and does not change them.
 
 ## Calling another function
 
-`invoke(ref, event, options)` calls a function of the tenant and waits for its answer. In cs-js it is `cs.invoke("billing/charge@prod", {amount: 7}, {timeoutMs: 2000})`; in cs-wasm `cs_invoke` takes `{"ref", "event", "timeoutMs"}` as JSON and answers JSON through a buffer descriptor, or a negative status when the call is refused or fails, and `cs_last_error` says why, with the failure the called function chose as `functionError`. cs-python does not have it yet.
+`invoke(ref, event, options)` calls a function of the tenant and waits for its answer. In cs-js it is `cs.invoke("billing/charge@prod", {amount: 7}, {timeoutMs: 2000})`; in cs-wasm `cs_invoke` takes `{"ref", "event", "timeoutMs"}` as JSON and answers JSON through a buffer descriptor, or a negative status when the call is refused or fails, and `cs_last_error` says why, with the failure the called function chose as `functionError`. In cs-python it is `cs.invoke("billing/charge@prod", {"amount": 7}, timeout_ms=2000)`, which returns a `cs.InvokeResponse` and raises `cs.HostError`, whose `function_error` is the failure the called function chose, a `cs.CsError`.
 
 - **The ref** is `function`, `namespace/function`, and `@alias` or `@version` after it, such as `notify`, `notify@3` or `billing/charge@prod`. A function without a namespace is one of the caller's namespace; one without an alias or a version runs the latest version.
 - **The capability.** The function must be one of `capabilities.invoke.functions` of the caller's manifest, by its name in the caller's namespace or as `namespace/function`; any of its aliases and versions may be called. A function that is not listed is refused with `CS_RUNTIME_CAPABILITY_DENIED` before anything is read, and so is every call of a manifest without the section. The called function's `authz` does not apply: the caller's manifest decides.
@@ -138,12 +138,12 @@ How the function gets the error depends on the runtime. cs-js throws a `CsError`
 - **The depth.** A chain of calls goes at most `cs_invoker_pool.limits.invoke_depth` calls deep from its first function, 8 by default and at most 32; the call that would go deeper fails with `CS_INVOKE_DEPTH_EXCEEDED` and nothing runs, so that functions that call each other, A to B to A, end.
 - **Room.** The caller keeps its place in the invoker while the called function runs, so the call does not wait for a place of its own: without room in the invoker, in the tenant's share or in the function's `max_concurrency` it fails at once with `CS_CONCURRENCY_LIMIT` or `CS_TENANT_INFLIGHT_LIMIT`, and calling again later may succeed.
 - **The event** is any JSON value, at most 6 MiB of it; the called function gets it as a caller of the API would send it.
-- **The result** is what the function answered, under the [response rule](#response), and the activation that ran it: `{activationId, statusCode, headers, body, isBase64Encoded}`. An answer with any status, `500` among them, is a result. In cs-js `json()` returns the body decoded from JSON, `null` for no body, and `text()` the body as text, decoded from base64 when it is; neither is a field of the result, so a function may return it as its own response.
+- **The result** is what the function answered, under the [response rule](#response), and the activation that ran it: `{activationId, statusCode, headers, body, isBase64Encoded}`. An answer with any status, `500` among them, is a result. In cs-js `json()` returns the body decoded from JSON, `null` for no body, and `text()` the body as text, decoded from base64 when it is; neither is a field of the result, so a function may return it as its own response. In cs-python the result is a `dict` with the same fields and the same `json()` and `text()`, which a function may return as its own response too.
 - **Failures.** A called function that failed fails the call with `CS_INVOKE_FAILED`; one that ran out of time with `CS_RUNTIME_TIMEOUT`. The error names the function and its activation. A failure the called function chose carries its code and its word on retrying, so that a caller that does not catch it fails with that code: an uncaught `CARD_DECLINED` of `billing/charge` is the caller's `CARD_DECLINED`. A failure to read the function or its secrets keeps its code: `CS_STORAGE_READ_FAILED`, `CS_STORAGE_UNAVAILABLE`, `CS_SIGNATURE_INVALID`, `CS_SECRET_NOT_FOUND` or `CS_SECRET_UNAVAILABLE`.
 
 ## Keys and values
 
-`kv.*` is the key-value store of the tenant, which all its functions share. A key starts with one of `capabilities.kv.prefixes` of the manifest (at most 64), and each call needs its op in `capabilities.kv.ops`: `get`, `set`, `del`, `incr` or `setIf`. Values are JSON text in every runtime: cs-js stores a value as JSON and reads it back decoded; cs-wasm stores the bytes the module gives, which should be JSON, and reads back what is stored. A missing, expired or empty key has no value. A value can have up to 3.5 MiB. `ttlSeconds` keeps a value for that many seconds; 0 or less keeps it until it is deleted.
+`kv.*` is the key-value store of the tenant, which all its functions share. A key starts with one of `capabilities.kv.prefixes` of the manifest (at most 64), and each call needs its op in `capabilities.kv.ops`: `get`, `set`, `del`, `incr` or `setIf`. Values are JSON text in every runtime: cs-js and cs-python store a value as JSON, compact and with the keys of its objects in order, and read it back decoded; cs-wasm stores the bytes the module gives, which should be JSON, and reads back what is stored. A missing, expired or empty key has no value. A value can have up to 3.5 MiB. `ttlSeconds` keeps a value for that many seconds; 0 or less keeps it until it is deleted.
 
 `kv.get` followed by `kv.set` is not atomic: two invocations that overlap both read the old value, and one update is lost. Two calls are:
 
@@ -181,8 +181,8 @@ Source: `spec/cs.host.v1.json`.
     },
     "cs-python@1": {
       "runtime": "cs-python",
-      "description": "Python 3 in a process of its own. function.py reads {\"event\", \"ctx\"} as JSON on standard input and prints its answer as JSON on the last line of standard output; what it writes to standard error is its log. The host calls are builtins.",
-      "hostCallErrors": "cs_log does not fail."
+      "description": "Python 3 in a process of its own. The handler is handler(event, ctx), a function at the top level of function.py; the runtime sends it the request and gets back what it returns over a bridge, two pipes of the process, so that what it prints, on standard output or standard error, is its log and never its answer. The host calls are the functions of the module cs, which the runtime installs before function.py loads.",
+      "hostCallErrors": "A host call that fails raises cs.HostError, a cs.CsError whose code, message and retryable are those of the typed error of the host, and whose text is \"CODE: what happened\"; its code is the code of the platform, CS_INTERNAL for an error nothing gave a code to, as in cs-js. A function that does not catch it, or raises it again, fails as the error would: an Exception, or the type the error sets, such as ActivityCanceled or EgressDenied. An argument that cannot be sent as JSON raises TypeError or ValueError before the call is made."
     },
     "cs-wasm@1": {
       "runtime": "cs-wasm",
@@ -276,13 +276,13 @@ Source: `spec/cs.host.v1.json`.
     }
   },
   "response": {
-    "description": "How what a function answers becomes the response of the invocation, which the HTTP gateway sends and every other caller records. One rule for every runtime, runtime.ResponseOf: cs-js applies it to the value the handler returns or resolves to, cs-python to the JSON on the last line of standard output, cs-wasm to the JSON that handle returns.",
+    "description": "How what a function answers becomes the response of the invocation, which the HTTP gateway sends and every other caller records. One rule for every runtime, runtime.ResponseOf: cs-js applies it to the value the handler returns or resolves to, cs-python to the value the handler returns, as JSON, cs-wasm to the JSON that handle returns.",
     "rules": [
-      "Nothing answers 200 with no body: undefined or null in cs-js, JSON null, no output in cs-python, a result of 0 or of no bytes in cs-wasm.",
+      "Nothing answers 200 with no body: undefined or null in cs-js, None in cs-python, JSON null, a result of 0 or of no bytes in cs-wasm.",
       "An object whose statusCode is a number is an HTTP response. statusCode must be an integer from 100 to 599; headers, when present, an object whose values are strings; body, when present, a string; isBase64Encoded, when present, a boolean that says body is base64. Its other fields are dropped.",
       "Any other value answers 200 with the value as JSON in the body and the header content-type: application/json. An object without a numeric statusCode is such a value, even when it has a body or headers: {\"body\": \"x\"} answers the JSON {\"body\":\"x\"}, and {\"statusCode\": \"200\"} answers itself as JSON.",
       "An answer that breaks these rules, or a value that cannot be encoded as JSON, fails the invocation with error type ValidationError and code CS_RUNTIME_EXCEPTION.",
-      "cs-wasm only: bytes that are not JSON are the body as they are, with 200 and no headers, for guests without a JSON encoder. cs-python only: a last line of standard output that is not JSON fails the invocation with error type ResponseDecodeError.",
+      "cs-wasm only: bytes that are not JSON are the body as they are, with 200 and no headers, for guests without a JSON encoder. cs-python only: a value json.dumps cannot encode, such as bytes, a set or NaN, fails as a value that cannot be encoded as JSON.",
       "A response larger than max_result_bytes of the invoker, encoded as JSON, keeps its status and headers and loses the end of its body, and the invocation is marked truncated."
     ],
     "schema": {
@@ -393,7 +393,7 @@ Source: `spec/cs.host.v1.json`.
       }
     },
     "types": {
-      "Exception": { "status": "error", "description": "The function threw, failed with an error of its own, or its cs-python interpreter exited with an error." },
+      "Exception": { "status": "error", "description": "The function threw, failed with an error of its own, or its cs-python interpreter could not load function.py, exited with an error or ended without an answer." },
       "Timeout": { "status": "timeout", "description": "The function did not finish by its deadline. A request of the function that ran out of a shorter timeout of its own is not one." },
       "Canceled": { "status": "error", "description": "The caller stopped waiting and the function was stopped." },
       "MemoryLimitExceeded": { "status": "error", "description": "The function held more memory than its memory_mb." },
@@ -403,7 +403,7 @@ Source: `spec/cs.host.v1.json`.
       "RuntimeCrashed": { "status": "error", "description": "The process of the function ended without an answer for another reason." },
       "RuntimePanic": { "status": "error", "description": "The runtime itself failed while it ran the function." },
       "ValidationError": { "status": "error", "description": "The answer of the function breaks the response rule." },
-      "ResponseDecodeError": { "status": "error", "description": "cs-python: the last line of standard output is not JSON." },
+      "ResponseDecodeError": { "status": "error", "description": "cs-python: the interpreter sent over its bridge what is not a frame of its protocol: a frame over the limit, cut short, not JSON, or where the protocol does not allow it. The runtime ends such an interpreter at once." },
       "ImportError": { "status": "error", "description": "cs-js: the function imported what its bundle does not have." },
       "EgressDenied": { "status": "error", "description": "A request the tenant's egress policy refused ended the function." },
       "CapabilityDenied": { "status": "error", "description": "cs-python: a refusal of the audit hook ended the function." },
@@ -433,7 +433,11 @@ Source: `spec/cs.host.v1.json`.
           "names": ["CsError", "cs.CsError"],
           "description": "throw new CsError(code, message, { retryable, cause }), from a function or an async one. A CsError is an Error whose name is CsError, with the own fields code and retryable, which cannot be changed once it is made; retryable is absent when it is not given. The constructor throws a CsError of the platform, CS_VALIDATION_FAILED, for a code the schema refuses or a retryable that is not a boolean. A subclass of CsError fails the same way."
         },
-        "cs-python@1": { "offered": false },
+        "cs-python@1": {
+          "offered": true,
+          "names": ["cs.CsError"],
+          "description": "raise cs.CsError(code, message, retryable=None), an Exception with the fields code, message and retryable; retryable is None when it is not given. A code the schema refuses fails the invocation as an Exception without it. The cs.HostError a host call raises is a subclass of it, whose code is one of the platform."
+        },
         "cs-wasm@1": { "offered": false }
       }
     },
@@ -468,7 +472,7 @@ Source: `spec/cs.host.v1.json`.
     }
   },
   "kv": {
-    "description": "The key-value store of the tenant, which all its functions share. A key is text that starts with one of capabilities.kv.prefixes of the manifest; each call needs its op in capabilities.kv.ops. Values are JSON text: cs-js stores a value as JSON and reads it back decoded; cs-wasm stores the bytes the module gives, which should be JSON, and reads back what is stored. A missing, expired or empty key has no value. kv.setIf compares values as JSON: the order of the keys of an object, the spaces and the way a number is written do not matter. kv.incr keeps a JSON integer.",
+    "description": "The key-value store of the tenant, which all its functions share. A key is text that starts with one of capabilities.kv.prefixes of the manifest; each call needs its op in capabilities.kv.ops. Values are JSON text: cs-js and cs-python store a value as JSON, compact and with the keys of its objects in order, and read it back decoded; cs-wasm stores the bytes the module gives, which should be JSON, and reads back what is stored. A missing, expired or empty key has no value. kv.setIf compares values as JSON: the order of the keys of an object, the spaces and the way a number is written do not matter. kv.incr keeps a JSON integer.",
     "ttl": "ttlSeconds, a whole number of seconds; 0 or less keeps the value until it is deleted.",
     "atomic": "kv.incr and kv.setIf are atomic: of calls at once on a key, every increment counts and a condition is checked against what the key holds as the call writes. The storage reads the key and writes it on the condition that it did not change in between, and tries again when it did, a bounded number of times; then the call fails with CS_STORAGE_CAS_FAILED, and calling again may succeed.",
     "limits": {
@@ -489,7 +493,7 @@ Source: `spec/cs.host.v1.json`.
       "limits": { "maxLogBytes": 1048576 },
       "runtimes": {
         "cs-js@1": { "offered": true, "names": ["cs.log.info", "cs.log.warn", "cs.log.error"], "description": "cs.log.info(...values) writes the values on one line, joined by a space, each a string as it is and any other value as JSON; no value is an empty message. An Error, wherever it is in a value, is written as {name, message, stack} with its own fields, such as the code and retryable of a CsError, and its cause; an object inside itself as \"[Circular]\". A call reads 10000 values inside objects and arrays, and 64 levels deep; past that a value is written as goja exports it." },
-        "cs-python@1": { "offered": true, "names": ["cs_log"], "description": "cs_log(level, message) takes a string message and writes the line to standard error." },
+        "cs-python@1": { "offered": true, "names": ["cs.log.info", "cs.log.warn", "cs.log.error"], "description": "cs.log.info(*values) logs its values joined by spaces, each a string as it is and anything else as JSON. A line the function prints is a line at info, one it writes to standard error a line at error." },
         "cs-wasm@1": { "offered": true, "names": ["cs_log_write"], "description": "cs_log_write(level, ptr, len): level 0 is info, 1 warn, 2 error, any other info; the message is the bytes as text." }
       }
     },
@@ -497,11 +501,11 @@ Source: `spec/cs.host.v1.json`.
       "description": "The value of a key, or none.",
       "capability": { "kvOp": "get" },
       "args": [{ "name": "key", "type": "string" }],
-      "result": "The value: decoded from JSON in cs-js, or the stored text when it is not JSON; null when the key has none.",
+      "result": "The value: decoded from JSON in cs-js and cs-python, or the stored text when it is not JSON; null (None) when the key has none.",
       "errors": ["CS_RUNTIME_CAPABILITY_DENIED", "CS_STORAGE_READ_FAILED", "CS_STORAGE_UNAVAILABLE"],
       "runtimes": {
         "cs-js@1": { "offered": true, "names": ["cs.kv.get"] },
-        "cs-python@1": { "offered": false },
+        "cs-python@1": { "offered": true, "names": ["cs.kv.get"] },
         "cs-wasm@1": { "offered": true, "names": ["cs_kv_get2", "cs_kv_get"], "description": "cs_kv_get2(key_ptr, key_len, out) answers the stored bytes, or 1 when the key has none. cs_kv_get(key_ptr, key_len), of the first ABI, returns them packed, or 0 when the key has none or the call is refused." }
       }
     },
@@ -517,7 +521,7 @@ Source: `spec/cs.host.v1.json`.
       "errors": ["CS_RUNTIME_CAPABILITY_DENIED", "CS_STORAGE_WRITE_FAILED", "CS_STORAGE_UNAVAILABLE"],
       "runtimes": {
         "cs-js@1": { "offered": true, "names": ["cs.kv.set"], "description": "cs.kv.set(key, value, { ttlSeconds })" },
-        "cs-python@1": { "offered": false },
+        "cs-python@1": { "offered": true, "names": ["cs.kv.set"], "description": "cs.kv.set(key, value, ttl_seconds=0)" },
         "cs-wasm@1": { "offered": true, "names": ["cs_kv_set"] }
       }
     },
@@ -529,7 +533,7 @@ Source: `spec/cs.host.v1.json`.
       "errors": ["CS_RUNTIME_CAPABILITY_DENIED", "CS_STORAGE_WRITE_FAILED", "CS_STORAGE_UNAVAILABLE"],
       "runtimes": {
         "cs-js@1": { "offered": true, "names": ["cs.kv.del"] },
-        "cs-python@1": { "offered": false },
+        "cs-python@1": { "offered": true, "names": ["cs.kv.delete"] },
         "cs-wasm@1": { "offered": true, "names": ["cs_kv_del"] }
       }
     },
@@ -546,7 +550,7 @@ Source: `spec/cs.host.v1.json`.
       "limits": { "maxInteger": 9007199254740991 },
       "runtimes": {
         "cs-js@1": { "offered": true, "names": ["cs.kv.incr"], "description": "cs.kv.incr(key, by, { ttlSeconds })" },
-        "cs-python@1": { "offered": false },
+        "cs-python@1": { "offered": true, "names": ["cs.kv.incr"], "description": "cs.kv.incr(key, by=1, ttl_seconds=0)" },
         "cs-wasm@1": { "offered": true, "names": ["cs_kv_incr"], "description": "cs_kv_incr(key_ptr, key_len, by, ttl_seconds, sum): by is an i64, which the module passes, 1 included; the sum is written at sum as a little-endian i64." }
       }
     },
@@ -562,7 +566,7 @@ Source: `spec/cs.host.v1.json`.
       "errors": ["CS_RUNTIME_CAPABILITY_DENIED", "CS_VALIDATION_FAILED", "CS_STORAGE_CAS_FAILED", "CS_STORAGE_READ_FAILED", "CS_STORAGE_WRITE_FAILED", "CS_STORAGE_UNAVAILABLE"],
       "runtimes": {
         "cs-js@1": { "offered": true, "names": ["cs.kv.setIf"], "description": "cs.kv.setIf(key, value, { ifAbsent: true, ttlSeconds }) or cs.kv.setIf(key, value, { equals: expected, ttlSeconds })" },
-        "cs-python@1": { "offered": false },
+        "cs-python@1": { "offered": true, "names": ["cs.kv.set_if"], "description": "cs.kv.set_if(key, value, if_absent=True, ttl_seconds=...) or cs.kv.set_if(key, value, equals=expected, ttl_seconds=...)" },
         "cs-wasm@1": { "offered": true, "names": ["cs_kv_set_if"], "description": "cs_kv_set_if(key_ptr, key_len, val_ptr, val_len, condition, expected_ptr, expected_len, ttl_seconds): condition 0 writes where the key has no value, 1 where it holds the expected bytes, compared as JSON. It returns 0 when it wrote and 1 when the condition did not hold." }
       }
     },
@@ -577,7 +581,7 @@ Source: `spec/cs.host.v1.json`.
       "errors": ["CS_RUNTIME_CAPABILITY_DENIED", "CS_CODEQ_PUBLISH_FAILED", "CS_CODEQ_UNAVAILABLE", "CS_CODEQ_NOT_CONNECTED"],
       "runtimes": {
         "cs-js@1": { "offered": true, "names": ["cs.codeq.publish"] },
-        "cs-python@1": { "offered": false },
+        "cs-python@1": { "offered": true, "names": ["cs.codeq.publish"] },
         "cs-wasm@1": { "offered": true, "names": ["cs_codeq_publish"] }
       }
     },
@@ -593,7 +597,7 @@ Source: `spec/cs.host.v1.json`.
       "limits": { "maxTimeoutMs": 30000, "maxResponseBodyBytes": 16777216, "maxRedirects": 5 },
       "runtimes": {
         "cs-js@1": { "offered": true, "names": ["cs.http.fetch"], "description": "The body is a string as it is; the bytes of an ArrayBuffer, a typed array or a DataView; or any other value as JSON, with content-type: application/json unless headers names a content-type, and CS_VALIDATION_FAILED for a value JSON cannot hold. The result also has ok, whether status is from 200 to 299, and the methods text(), json(), bytes() and arrayBuffer(), which read the body as the Response of the Fetch API does, text as UTF-8 without a byte order mark, and return at once." },
-        "cs-python@1": { "offered": false },
+        "cs-python@1": { "offered": true, "names": ["cs.http.fetch"], "description": "cs.http.fetch(url, method=, headers=, body=, json=, timeout_ms=): body is a str or bytes, json a value sent as JSON. It returns a cs.FetchResponse: status, headers, body as bytes, text() and json()." },
         "cs-wasm@1": { "offered": true, "names": ["cs_http_fetch2", "cs_http_fetch"], "description": "cs_http_fetch2(req_ptr, req_len, out) takes {url, method, headers, body, isBase64Encoded, timeoutMs} as JSON and answers the result as JSON. cs_http_fetch(req_ptr, req_len), of the first ABI, returns it packed, or 0 when the request is refused or fails." }
       }
     },
@@ -605,7 +609,7 @@ Source: `spec/cs.host.v1.json`.
       "errors": [],
       "runtimes": {
         "cs-js@1": { "offered": true, "names": ["cs.env.get"] },
-        "cs-python@1": { "offered": false },
+        "cs-python@1": { "offered": true, "names": ["cs.env.get"] },
         "cs-wasm@1": { "offered": true, "names": ["cs_env_get"], "description": "cs_env_get(name_ptr, name_len, out) answers the value, or 1 for a name the version does not have." }
       }
     },
@@ -617,7 +621,7 @@ Source: `spec/cs.host.v1.json`.
       "errors": [],
       "runtimes": {
         "cs-js@1": { "offered": true, "names": ["cs.env.list"] },
-        "cs-python@1": { "offered": false },
+        "cs-python@1": { "offered": true, "names": ["cs.env.list"] },
         "cs-wasm@1": { "offered": true, "names": ["cs_env_list"], "description": "cs_env_list(out) answers the names as a JSON array." }
       }
     },
@@ -629,7 +633,7 @@ Source: `spec/cs.host.v1.json`.
       "errors": ["CS_RUNTIME_CAPABILITY_DENIED", "CS_CADENCE_HEARTBEAT_FAILED", "CS_CADENCE_CANCELED"],
       "runtimes": {
         "cs-js@1": { "offered": true, "names": ["cs.cadence.heartbeat"] },
-        "cs-python@1": { "offered": false },
+        "cs-python@1": { "offered": true, "names": ["cs.cadence.heartbeat"] },
         "cs-wasm@1": { "offered": false }
       }
     },
@@ -646,7 +650,7 @@ Source: `spec/cs.host.v1.json`.
       "limits": { "maxEventBytes": 6291456, "defaultMaxDepth": 8, "maxDepth": 32 },
       "runtimes": {
         "cs-js@1": { "offered": true, "names": ["cs.invoke"], "description": "cs.invoke(ref, event, { timeoutMs })" },
-        "cs-python@1": { "offered": false },
+        "cs-python@1": { "offered": true, "names": ["cs.invoke"], "description": "cs.invoke(ref, event=None, timeout_ms=0) returns a cs.InvokeResponse, a dict with the fields of the result and the methods json() and text(), which a function may return as its own response. A call that fails raises cs.HostError; when the called function failed on purpose, its function_error is the failure that function chose, a cs.CsError." },
         "cs-wasm@1": { "offered": true, "names": ["cs_invoke"], "description": "cs_invoke(req_ptr, req_len, out) takes {ref, event, timeoutMs} as JSON and answers the result as JSON in out. A call that is refused or fails returns a negative status, and cs_last_error says why: a called function that failed is CS_INVOKE_FAILED, with the failure it chose, if it chose one, as functionError." }
       }
     },

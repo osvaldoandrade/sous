@@ -41,17 +41,17 @@ func contractResponseExamples(t *testing.T) []responseExample {
 	return contract.Response.Examples
 }
 
-// A cs-python function that prints each example of the contract gets the
+// A cs-python handler that returns each example of the contract gets the
 // response, or fails with the error type, the contract says.
 func TestCsPythonKeepsTheResponseRule(t *testing.T) {
 	skipIfNoPython3(t)
 	r := NewRunner(rt.NewMemoryKV(), rt.NopCodeQ{}, 0, 0, 0)
 	for _, ex := range contractResponseExamples(t) {
 		t.Run(ex.Name, func(t *testing.T) {
-			source := "pass\n"
+			source := "def handler(event, ctx):\n    pass\n"
 			if ex.Value != nil {
-				// The JSON goes out as it is written in the contract.
-				source = "import sys\nsys.stdout.write(bytes.fromhex('" + hex.EncodeToString(ex.Value) + "').decode())\n"
+				// The value is the JSON of the contract, decoded.
+				source = "import json\ndef handler(event, ctx):\n    return json.loads(bytes.fromhex('" + hex.EncodeToString(ex.Value) + "'))\n"
 			}
 			out := r.Execute(t.Context(), buildPyBundle(t, defaultManifest(), source), defaultInvocation(3*time.Second))
 			if ex.Error != "" {

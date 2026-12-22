@@ -89,8 +89,9 @@ func Description(runtime, name string) string {
 
 // Render returns the rendered files of the template, keyed by filename,
 // with `{{.Name}}` (and other Variables fields) substituted, and the type
-// declarations of its runtime: cs.d.ts for cs-js and cs_python.pyi for
-// cs-python. The README.md is included so that consumers may write it
+// declarations of its runtime: cs.d.ts for cs-js, and for cs-python
+// cs_python.pyi written as cs.pyi, the name under which an editor finds the
+// module cs. The README.md is included so that consumers may write it
 // alongside the scaffold; callers that want only the runnable bundle can
 // drop it.
 func Render(runtime, name string, vars Variables) (map[string][]byte, error) {
@@ -133,7 +134,7 @@ func Types(runtime string) (string, []byte) {
 	case domain.RuntimeCSJS:
 		return "cs.d.ts", append([]byte(nil), types.JavaScript...)
 	case domain.RuntimeCSPython:
-		return "cs_python.pyi", append([]byte(nil), types.Python...)
+		return "cs.pyi", append([]byte(nil), types.Python...)
 	default:
 		return "", nil
 	}

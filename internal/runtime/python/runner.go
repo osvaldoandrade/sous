@@ -1,59 +1,58 @@
 // Package python implements the cs-python runtime adapter.
 //
-// v0.1 ships a subprocess-based execution model: every activation spawns
-// a fresh `python3 -I -S` child, hands it the canonical bundle layout
-// extracted to a per-activation tempdir, and reads back the
-// FunctionResponse over stdout. The Runner type satisfies the same
+// Every activation spawns a fresh `python3 -I -S` child, hands it the
+// canonical bundle layout extracted to a per-activation scratch directory,
+// and talks to it over a bridge: two pipes the child inherits as descriptors
+// 3 and 4, carrying length-prefixed JSON frames (frame.go, protocol.go). The
+// child loads function.py and calls its handler(event, ctx) with the request
+// the runner sends; the handler's host calls (the module cs) come back over
+// the bridge to the invocation's runtime.Host, which serves them as it
+// serves those of cs-js and cs-wasm (dispatch.go); and the handler's value
+// goes back over the bridge as the answer, so that nothing the function
+// prints changes it. What the child writes on standard output and standard
+// error becomes the activation's log. The Runner type satisfies the same
 // Execute signature as the cs-js runner so cs-invoker-pool and the
 // in-process CLI can route between adapters without conditional code at
-// the call site (see internal/runtime/runner.go selectRunner).
+// the call site.
 //
-// Why subprocess for v0.1? The CPython-embed path (linking libpython
-// via cgo, or going through gopy) brings a hard build dependency that
-// would block CI for every Go-only contributor. The subprocess adapter
-// gets us a working cs-python end-to-end today, runs on every box that
-// has `python3` on PATH, and ships zero new go.mod dependencies. The
-// production adapter is tracked as a follow-up issue and will replace
-// the runner body without touching the registry wiring or the manifest
-// contract.
+// Why a subprocess? Embedding CPython (cgo, or gopy) brings a hard build
+// dependency that would block CI for every Go-only contributor. The
+// subprocess adapter runs on every box that has `python3` on PATH and ships
+// zero new go.mod dependencies. The protocol of the bridge numbers its
+// requests, so that a later runner can keep one interpreter and send it
+// several, one after another; this one sends each interpreter one.
 //
 // Capability gates
 //
-//	v0.1 best-effort: a small bootstrap script (cs_audit.py) installed
-//	into the activation tempdir registers a sys.addaudithook that
-//	blocks os.system, subprocess.Popen, os.exec*, and socket.socket.
-//	The hook lives inside the child process and provides defence-in-
-//	depth, NOT a hermetic sandbox — Python introspection can usually
-//	defeat an in-process hook given enough effort. The full capability
-//	model (cs.kv.*, cs.codeq.publish, cs.http.fetch, egress allowlist,
-//	private-IP block) is intentionally deferred to the embedded-CPython
-//	adapter, where in-process host bridges replace the stdout pipe.
+//	Every host call is checked on the Go side of the bridge, by the host of
+//	the invocation: the manifest's prefixes, ops, topics and hosts, the
+//	tenant's egress policy and the block of private addresses, exactly as for
+//	cs-js. Inside the child, a small bootstrap (host.go) registers a
+//	sys.addaudithook that blocks os.system, subprocess.Popen, os.exec*,
+//	socket.socket and more: a function reaches the network only through
+//	cs.http.fetch. The hook is defence in depth, NOT a hermetic sandbox:
+//	Python introspection can usually defeat an in-process hook given enough
+//	effort.
 //
-//	On Linux the interpreter of an invoker runs, by default, in
-//	namespaces of its own (Wiring.IsolatePython): it sees its scratch
-//	directory and its own processes, has no network, and runs as an
-//	unprivileged user. See sandbox_linux.go.
-//
-// Wire format
-//
-//	The child reads ONE JSON document from stdin (the api.InvocationRequest)
-//	and writes ONE JSON document to stdout (an api.FunctionResponse-shaped
-//	object — `{statusCode, headers, body, isBase64Encoded}` or a bare value
-//	wrapped to {statusCode:200,body:<json>}). Anything the child writes to
-//	stderr is captured line-by-line as log output, mirroring cs.log.* in
-//	cs-js. The protocol is documented in wiki/Creating-Functions-Python.md.
+//	On Linux the interpreter of an invoker runs, by default, in namespaces of
+//	its own (Wiring.IsolatePython): it sees its scratch directory and its
+//	own processes, has no network, and runs as an unprivileged user. See
+//	sandbox_linux.go.
 package python
 
 import (
 	"context"
 	"math"
+	"net/http"
 	"os/exec"
+	goruntime "runtime"
 	"time"
 
 	"github.com/osvaldoandrade/sous/internal/bundle"
 	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	rt "github.com/osvaldoandrade/sous/internal/runtime"
+	"github.com/osvaldoandrade/sous/internal/runtime/egress"
 )
 
 // entryFile is the canonical name of the Python module inside a
@@ -69,17 +68,29 @@ const entryFile = "function.py"
 // runtime executes. See packageDoc above for the security caveats.
 const auditFile = "__cs_audit.py"
 
+// runtimeFile is the runtime of the interpreter, cs_runtime.py, and
+// moduleFile the module cs, cs_module.py, as they are installed next to
+// function.py.
+const (
+	runtimeFile = "__cs_runtime.py"
+	moduleFile  = "__cs_module.py"
+)
+
 // Runner is the cs-python execution adapter. Each call to Execute
-// extracts the bundle to a fresh tempdir, spawns `python3`, pipes the
-// request in via stdin, and reads the response from stdout. The
-// Runner itself is reusable across invocations and safe for concurrent
-// use because no per-invocation state lives on it.
+// extracts the bundle to a fresh tempdir, spawns `python3`, and serves the
+// bridge of the invocation until the interpreter ends. The Runner itself is
+// reusable across invocations and safe for concurrent use because no
+// per-invocation state lives on it.
 type Runner struct {
-	kv             rt.KVProvider
-	codeq          rt.CodeQProvider
-	maxResultBytes int
-	maxErrorBytes  int
-	maxLogBytes    int
+	kv                  rt.KVProvider
+	codeq               rt.CodeQProvider
+	cadence             rt.CadenceProvider
+	invoker             rt.FunctionInvoker
+	httpClient          *http.Client
+	allowPrivateIPCheck bool
+	maxResultBytes      int
+	maxErrorBytes       int
+	maxLogBytes         int
 	// python3Path is the resolved python3 binary used by Execute. Tests
 	// override it to point at a stub when needed; production callers
 	// leave it empty so the Runner resolves "python3" from PATH at each
@@ -92,32 +103,57 @@ type Runner struct {
 }
 
 // NewRunner returns a Runner wired with the same provider surface as
-// the cs-js runner. The KV / CodeQ providers are accepted for parity
-// with the cs-js / cs-wasm constructors but are NOT wired into the
-// subprocess in v0.1 — see the package doc for the deferred host API
-// surface. Passing nil for any provider installs the default no-op.
-// Zero or negative size caps fall back to the cs-js defaults so the
-// three adapters produce identical truncation behaviour for parity
-// fixtures.
+// the cs-js runner: the host calls of its functions use kv and codeq.
+// Passing nil for any provider installs the default: keys in memory, and
+// messages dropped. Zero or negative size caps fall back to the cs-js
+// defaults so the three adapters produce identical truncation behaviour
+// for parity fixtures.
 func NewRunner(kv rt.KVProvider, codeq rt.CodeQProvider, maxResultBytes, maxErrorBytes, maxLogBytes int) *Runner {
 	return New(rt.Wiring{KV: kv, CodeQ: codeq, MaxResultBytes: maxResultBytes, MaxErrorBytes: maxErrorBytes, MaxLogBytes: maxLogBytes})
 }
 
-// New returns the cs-python runtime wired as w says. The interpreter makes
-// no requests through the platform, so w.HTTPClient and
-// w.AllowPrivateHosts do not apply to it. With w.IsolatePython, the program
-// must call RunIfSandbox first thing in main.
+// New returns the cs-python runtime wired as w says, as the cs-js runtime of
+// the same Wiring is (runtime.New): the requests of its functions leave
+// through w.HTTPClient, or a client of its own. With w.IsolatePython, the
+// program must call RunIfSandbox first thing in main.
 func New(w rt.Wiring) *Runner {
 	w = w.WithDefaults()
-	return &Runner{
-		kv:             w.KV,
-		codeq:          w.CodeQ,
-		maxResultBytes: w.MaxResultBytes,
-		maxErrorBytes:  w.MaxErrorBytes,
-		maxLogBytes:    w.MaxLogBytes,
-		isolate:        w.IsolatePython,
+	r := &Runner{
+		kv:                  w.KV,
+		codeq:               w.CodeQ,
+		cadence:             w.Cadence,
+		invoker:             w.Invoker,
+		httpClient:          w.HTTPClient,
+		allowPrivateIPCheck: !w.AllowPrivateHosts,
+		maxResultBytes:      w.MaxResultBytes,
+		maxErrorBytes:       w.MaxErrorBytes,
+		maxLogBytes:         w.MaxLogBytes,
+		isolate:             w.IsolatePython,
+	}
+	if r.httpClient == nil {
+		r.httpClient = egress.NewHTTPClient(func() bool { return r.allowPrivateIPCheck })
+	}
+	return r
+}
+
+// services are what the hosts of the runner serve the calls of functions
+// from.
+func (r *Runner) services() rt.Services {
+	return rt.Services{
+		KV:          r.kv,
+		CodeQ:       r.codeq,
+		Cadence:     r.cadence,
+		HTTP:        r.httpClient,
+		DenyPrivate: r.allowPrivateIPCheck,
+		MaxLogBytes: r.maxLogBytes,
+		Invoker:     r.invoker,
 	}
 }
+
+// SetAllowPrivateIPCheck turns the check against private addresses on or
+// off, as the cs-js runner's method of the same name does. Tests that serve
+// on loopback turn it off.
+func (r *Runner) SetAllowPrivateIPCheck(enabled bool) { r.allowPrivateIPCheck = enabled }
 
 // Name implements the runtime.Handler interface: the Runner is the
 // Executor a runtime.Registry holds for cs-python.
@@ -168,25 +204,26 @@ func (r *Runner) Execute(ctx context.Context, bundleBytes []byte, request domain
 		return rt.Failed("MarshalError", err.Error(), cserrors.CSRuntimeException, start)
 	}
 
+	// The host takes the secrets out of what the function logs or fails
+	// with, as it does for every runtime.
+	host := rt.NewHost(ctx, r.services(), manifest.Capabilities, request)
 	run := &interpreterRun{
 		memoryMB:   rt.MemoryLimitMB(ctx, manifest),
 		cpuSeconds: int(math.Ceil(timeout.Seconds())) + 1,
-		stdout:     &boundedBuffer{max: stdoutLimit(r.maxResultBytes)},
-		stderr:     &boundedBuffer{max: r.maxLogBytes},
+		// On Linux an interpreter in namespaces of its own is out of sight
+		// of the others; one that runs as the user of the server closes
+		// itself to them.
+		closeProc:  goruntime.GOOS == "linux" && !r.isolate,
+		stderrTail: &tailBuffer{max: r.maxErrorBytes},
 	}
-	run.cmd = interpreter(runCtx, python3, where.workDir(), reqJSON, run)
-	// The interpreter ends with the process that started it, even if it left
-	// that process's group.
-	execErr := where.run(run.cmd)
-	durationMS := time.Since(start).Milliseconds()
-
-	out := rt.ExecutionOutput{
-		Status:     "error",
-		Logs:       run.stderr.Lines(),
-		Truncated:  run.stdout.Truncated() || run.stderr.Truncated(),
-		DurationMS: durationMS,
+	ended, err := r.interpret(runCtx, host, python3, where, run, reqJSON)
+	if err != nil {
+		return rt.Failed("BridgeError", err.Error(), cserrors.CSRuntimeException, start)
 	}
-	r.settle(runCtx, &out, run, execErr)
+	out := rt.ExecutionOutput{Status: "error"}
+	out.Logs, out.Truncated = host.Logs()
+	r.settle(runCtx, &out, host, run, ended)
+	out.DurationMS = time.Since(start).Milliseconds()
 	return out
 }
 

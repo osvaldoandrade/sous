@@ -25,7 +25,7 @@ The dispatch helper short-circuits to it before consulting the registry.
 
 **cs-python** at `internal/runtime/python/runner.go` is the `python3` subprocess adapter.
 It landed under E3.01.
-It marshals the invocation envelope over stdin and stdout and parses a JSON response.
+It sends the request to the interpreter, serves its host calls and takes its answer over a bridge of two pipes (see [Creating Functions: Python](Creating-Functions-Python#the-bridge)).
 
 **cs-wasm** at `internal/runtime/wasm/runner.go` is the wazero-backed wasm adapter.
 It landed under E3.02.
@@ -140,7 +140,7 @@ User code reaches the outside world only through host APIs that the runtime expl
 
 cs-js exposes `cs.kv`, `cs.codeq`, `cs.http`, `cs.cadence`, `cs.env`, and `cs.log` — nothing else.
 
-The other adapters fall short of that: cs-wasm exports the imports `wasm.Imports` lists (`internal/runtime/wasm/host*.go`): logging, the keys, codeQ, HTTP and the secrets, and no Cadence calls; cs-python binds only a `cs_log` helper (`internal/runtime/python/host.go`), so its functions have no key-value store, no codeQ, no secrets and no checked HTTP.
+cs-python offers the same calls in the module `cs`, which the runner serves over a bridge to the interpreter with the same `runtime.Host` (`internal/runtime/python/dispatch.go`). cs-wasm exports the imports `wasm.Imports` lists (`internal/runtime/wasm/host*.go`): logging, the keys, codeQ, HTTP, the secrets and calls of other functions, and no Cadence calls.
 
 A new runtime must expose the surface of the [host contract](Reference-Host-Contract) (`spec/cs.host.v1.json`), which says, for each runtime, under which name it offers each host call and which calls it does not offer yet.
 The arguments must match.

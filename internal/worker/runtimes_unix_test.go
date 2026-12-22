@@ -79,9 +79,10 @@ func TestAFunctionsProcessIsolatesItsInterpreter(t *testing.T) {
 	}
 	h := newHarness(t, func(c *Config) { c.IsolatePython = true })
 	raw := pyBundle(t, 64, `
-import json, os
-others = [p for p in os.listdir("/proc") if p.isdigit() and int(p) != os.getpid()]
-print(json.dumps({"statusCode": 200, "headers": {}, "body": "%d %d %d" % (os.getpid(), os.getuid(), len(others))}))
+import os
+def handler(event, ctx):
+    others = [p for p in os.listdir("/proc") if p.isdigit() and int(p) != os.getpid()]
+    return {"statusCode": 200, "headers": {}, "body": "%d %d %d" % (os.getpid(), os.getuid(), len(others))}
 `)
 	out := h.run(t.Context(), t, jobFor("acme", raw, 64, 10*time.Second))
 	if out.Error != nil && out.Error.Type == python.ErrorTypeIsolationUnavailable && os.Getenv("SOUS_REQUIRE_PYTHON_ISOLATION") == "" {

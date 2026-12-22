@@ -217,3 +217,48 @@ func TestRunReportsAFunctionThatFails(t *testing.T) {
 		t.Fatalf("a function past its deadline: %+v", res.Invocation)
 	}
 }
+
+const pyManifest = `{"schema":"cs.function.script.v1","runtime":"cs-python","entry":"function.py","handler":"default",
+"limits":{"timeoutMs":5000,"memoryMb":64,"maxConcurrency":1},
+"capabilities":{"kv":{"prefixes":["k:"],"ops":["get","set","del"]},"codeq":{"publishTopics":["jobs.*"]},"http":{"allowHosts":["api.example.com"],"timeoutMs":1000}}}`
+
+// A cs-python function runs as cs fn test runs a cs-js one: it gets its
+// event, its trigger and its variables, and offline every service of the
+// platform fails with an error that says why, after the checks of the
+// manifest.
+func TestAPythonFunctionRunsOffline(t *testing.T) {
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("python3 is not installed")
+	}
+	f := function(t, pyManifest, map[string][]byte{"function.py": []byte(`import cs
+def handler(event, ctx):
+    print("ran")
+    return {"statusCode": 201, "body": "%s %s %s" % (event["k"], ctx["trigger"]["type"], cs.env.get("GREETING"))}
+`)})
+	res := run(t, f, Input{Event: map[string]any{"k": "v"}, Trigger: TriggerSchedule, Env: map[string]string{"GREETING": "hi"}})
+	if inv := res.Invocation; inv.Status != "success" || inv.Result == nil || inv.Result.StatusCode != http.StatusCreated || inv.Result.Body != "v schedule hi" {
+		t.Fatalf("got %+v %+v", inv, inv.Error)
+	}
+	if len(res.Logs) != 1 || res.Logs[0] != "[info] ran" {
+		t.Fatalf("logs %q", res.Logs)
+	}
+	for _, tt := range []struct{ call, want string }{
+		{`cs.kv.get("k:1")`, "cs.kv.get is not available"},
+		{`cs.kv.set("k:1", 1)`, "cs.kv.set is not available"},
+		{`cs.kv.delete("k:1")`, "cs.kv.del is not available"},
+		{`cs.codeq.publish("jobs.x", {})`, "cs.codeq.publish is not available"},
+		{`cs.http.fetch("https://api.example.com/x")`, "cs.http.fetch is not available"},
+		{`cs.kv.get("other")`, "prefix"},
+	} {
+		t.Run(tt.call, func(t *testing.T) {
+			f := function(t, pyManifest, map[string][]byte{"function.py": []byte("import cs\ndef handler(event, ctx):\n    " + tt.call + "\n")})
+			res := run(t, f, Input{})
+			if res.Invocation.Status != "error" || res.Invocation.Error == nil || !strings.Contains(res.Invocation.Error.Message, tt.want) {
+				t.Fatalf("got %+v", res.Invocation.Error)
+			}
+			if tt.want != "prefix" && !strings.Contains(res.Invocation.Error.Message, "cs fn deploy and cs invoke") {
+				t.Fatalf("the error does not say what to do: %q", res.Invocation.Error.Message)
+			}
+		})
+	}
+}

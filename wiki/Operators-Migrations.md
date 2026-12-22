@@ -12,6 +12,17 @@ Sous follows semantic versioning at the release level. The version applies to th
 
 Deprecated surfaces remain functional for at least one minor release after the deprecation note lands in the release notes. The release notes name the replacement and the target removal release. The pre-deprecation cycle gives tenants and operators a window long enough to plan a migration without scheduling pressure.
 
+## cs-python functions are handlers
+
+Sous is not in production yet, so this change to cs-python lands without a deprecation window. A cs-python function was a script: `function.py` read `{"event", "ctx"}` from standard input and printed its response on the last line of standard output, so a `print` left at the end could break it, and it had no host calls but the builtin `cs_log`. It is now `handler(event, ctx)`, a function at the top level of `function.py`, and the runtime talks to it over a bridge of its own ([Creating Functions: Python](Creating-Functions-Python#handler-contract)):
+
+- **What the handler returns is the response**, by the rule of every runtime; what the function prints, on standard output or standard error, is its log, at `info` and `error`.
+- **The module `cs` has the host calls of cs-js**: `cs.log`, `cs.kv` (`get`, `set`, `delete`, `incr`, `set_if`), `cs.codeq.publish`, `cs.http.fetch`, `cs.env` and `cs.cadence.heartbeat`, checked against the manifest's `capabilities` as for cs-js, and `cs.CsError` for a failure the function chooses. A manifest whose `capabilities` a cs-python function did not need before, because nothing checked them, now holds it to them.
+- **A script no longer runs.** One without a handler fails with `Exception` and the message `function.py defines no handler`; one that reads standard input fails at the read with a message that says the request is the arguments of the handler. `cs_log` is gone.
+- **A caller that goes away fails the invocation with `Canceled`**, as in cs-js; it was `Exception`. `ResponseDecodeError` now means an interpreter that broke its bridge.
+
+To move a function, put the body of its script in `def handler(event, ctx):`, take the event and the ctx from the arguments instead of `json.load(sys.stdin)`, return the dict it printed instead of printing it, and replace `cs_log(level, message)` with `cs.log.info(message)`, `cs.log.warn(message)` or `cs.log.error(message)`; then publish a new version and move its aliases. Versions published before keep their code, and fail until they are replaced. `cs fn init --runtime python` writes the new shape, with `cs.pyi` for an editor.
+
 ## Every list pages with a cursor
 
 The control plane lists functions, namespaces, versions, aliases, schedules and activations, reads one version, alias or schedule, and deletes an alias. Every list takes `limit` (1 to 500, 100 by default) and `cursor`, and answers `{"items": [...], "next_cursor": "..."}`; see [REST API](Developers-REST-API#32-pagination-model). Two answers change shape, and so does the audit history:

@@ -25,24 +25,25 @@ func TestAFunctionCannotTakeMoreMemoryThanItMay(t *testing.T) {
 
 	hungry := `
 import sys
-sys.stderr.write("before\n")
-keep = []
-while True:
-    keep.append(bytearray(1 << 20))
+def handler(event, ctx):
+    sys.stderr.write("before\n")
+    keep = []
+    while True:
+        keep.append(bytearray(1 << 20))
 `
 	out := r.Execute(context.Background(), buildPyBundle(t, manifest, hungry), defaultInvocation(10*time.Second))
 	if out.Status != "error" || out.Error == nil || out.Error.Type != rt.ErrorTypeMemoryLimit || out.ResolvedCode != cserrors.CSRuntimeMemory {
 		t.Fatalf("a function that grows without end = %s %+v (%s)", out.Status, out.Error, out.ResolvedCode)
 	}
-	if out.Error.Message != rt.MemoryLimitMessage(64) || len(out.Logs) == 0 || out.Logs[0] != "before" {
+	if out.Error.Message != rt.MemoryLimitMessage(64) || len(out.Logs) == 0 || out.Logs[0] != "[error] before" {
 		t.Fatalf("message %q, logs %q", out.Error.Message, out.Logs)
 	}
 
 	// 40 MB of a limit of 64.
 	modest := `
-import json
-keep = bytearray(40 << 20)
-print(json.dumps({"statusCode": 200, "headers": {}, "body": str(len(keep))}))
+def handler(event, ctx):
+    keep = bytearray(40 << 20)
+    return {"statusCode": 200, "headers": {}, "body": str(len(keep))}
 `
 	if out := r.Execute(context.Background(), buildPyBundle(t, manifest, modest), defaultInvocation(10*time.Second)); out.Status != "success" || out.Result.Body != "41943040" {
 		t.Fatalf("a function within its limit = %s %+v", out.Status, out.Error)
@@ -58,13 +59,13 @@ print(json.dumps({"statusCode": 200, "headers": {}, "body": str(len(keep))}))
 
 	// A function that handles the failure goes on: the limit held.
 	careful := `
-import json
-try:
-    keep = bytearray(1 << 30)
-    body = "allocated"
-except MemoryError:
-    body = "refused"
-print(json.dumps({"statusCode": 200, "headers": {}, "body": body}))
+def handler(event, ctx):
+    try:
+        keep = bytearray(1 << 30)
+        body = "allocated"
+    except MemoryError:
+        body = "refused"
+    return {"statusCode": 200, "headers": {}, "body": body}
 `
 	if out := r.Execute(context.Background(), buildPyBundle(t, manifest, careful), defaultInvocation(10*time.Second)); out.Status != "success" || out.Result.Body != "refused" {
 		t.Fatalf("a function that handles MemoryError = %s %+v %+v", out.Status, out.Error, out.Result)
@@ -77,10 +78,11 @@ func TestTheLimitsOfTheInterpreterCannotBeLifted(t *testing.T) {
 	skipIfNoPython3(t)
 	r := testRunner(0, 0, 0)
 	reads := `
-import json, resource
-cpu = resource.getrlimit(resource.RLIMIT_CPU)
-core = resource.getrlimit(resource.RLIMIT_CORE)
-print(json.dumps({"statusCode": 200, "headers": {}, "body": "%d %d %d %d" % (cpu[0], cpu[1], core[0], core[1])}))
+import resource
+def handler(event, ctx):
+    cpu = resource.getrlimit(resource.RLIMIT_CPU)
+    core = resource.getrlimit(resource.RLIMIT_CORE)
+    return {"statusCode": 200, "headers": {}, "body": "%d %d %d %d" % (cpu[0], cpu[1], core[0], core[1])}
 `
 	// A deadline of 2.5 s rounds up to 3 s of processor time, and one more.
 	out := r.Execute(context.Background(), buildPyBundle(t, defaultManifest(), reads), defaultInvocation(2500*time.Millisecond))
@@ -169,16 +171,17 @@ m = mmap.mmap(-1, 1 << 30)
 
 	// A file at most as large as the function's memory, 64 MB here.
 	writes := `
-import json, os, tempfile
-path = os.path.join(tempfile.gettempdir(), "big")
-try:
-    with open(path, "wb") as f:
-        for _ in range(80):
-            f.write(bytes(1 << 20))
-    body = "wrote %d" % os.path.getsize(path)
-except OSError as e:
-    body = "stopped at %d: errno %d" % (os.path.getsize(path), e.errno)
-print(json.dumps({"statusCode": 200, "headers": {}, "body": body}))
+import os, tempfile
+def handler(event, ctx):
+    path = os.path.join(tempfile.gettempdir(), "big")
+    try:
+        with open(path, "wb") as f:
+            for _ in range(80):
+                f.write(bytes(1 << 20))
+        body = "wrote %d" % os.path.getsize(path)
+    except OSError as e:
+        body = "stopped at %d: errno %d" % (os.path.getsize(path), e.errno)
+    return {"statusCode": 200, "headers": {}, "body": body}
 `
 	out := r.Execute(context.Background(), buildPyBundle(t, defaultManifest(), writes), defaultInvocation(10*time.Second))
 	if out.Status != "success" || out.Result.Body != fmt.Sprintf("stopped at %d: errno 27", 64<<20) {

@@ -122,23 +122,48 @@ func declaredFields(t *testing.T, source []byte, opening string) []string {
 	return out
 }
 
+// declaredPythonCalls reads the host calls cs_python.pyi declares: the
+// functions of the module cs, as "cs.invoke", and the methods of its classes
+// in lower case, which are its namespaces, as "cs.kv.get".
+func declaredPythonCalls() []string {
+	namespaceRe := regexp.MustCompile(`^class ([a-z]\w*):`)
+	functionRe := regexp.MustCompile(`^def ([a-zA-Z]\w*)\(`)
+	methodRe := regexp.MustCompile(`^\s+def ([a-zA-Z]\w*)\(`)
+	var namespace string
+	var out []string
+	for _, line := range strings.Split(string(types.Python), "\n") {
+		if strings.HasPrefix(line, "class ") {
+			namespace = ""
+			if m := namespaceRe.FindStringSubmatch(line); m != nil {
+				namespace = m[1]
+			}
+			continue
+		}
+		if m := functionRe.FindStringSubmatch(line); m != nil {
+			namespace = ""
+			out = append(out, "cs."+m[1])
+			continue
+		}
+		if m := methodRe.FindStringSubmatch(line); m != nil && namespace != "" {
+			out = append(out, "cs."+namespace+"."+m[1])
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
 // Each runtime offers the host calls the contract says it does, under the
-// names it gives, and no other: cs-js the functions cs.d.ts declares (which
-// the tests of internal/runtime/types hold to what the runtime gives),
-// cs-python the builtins cs_python.pyi declares, cs-wasm the imports it
-// allows, which are also the imports of its error model.
+// names it gives, and no other: cs-js the functions cs.d.ts declares and
+// cs-python those of the module cs that cs_python.pyi declares (which the
+// tests of internal/runtime/types hold to what the runtimes give), cs-wasm
+// the imports it allows, which are also the imports of its error model.
 func TestEachRuntimeOffersTheHostCallsOfTheContract(t *testing.T) {
 	calls := hostCalls(t)
 	if got, want := offeredNames(t, calls, "cs-js@1"), declaredJSFunctions(); !slices.Equal(got, want) {
 		t.Errorf("cs-js: the contract names %v, cs.d.ts declares %v", got, want)
 	}
-	var builtins []string
-	for _, m := range regexp.MustCompile(`(?m)^def (cs_\w+)\(`).FindAllStringSubmatch(string(types.Python), -1) {
-		builtins = append(builtins, m[1])
-	}
-	slices.Sort(builtins)
-	if got := offeredNames(t, calls, "cs-python@1"); !slices.Equal(got, builtins) {
-		t.Errorf("cs-python: the contract names %v, cs_python.pyi declares %v", got, builtins)
+	if got, want := offeredNames(t, calls, "cs-python@1"), declaredPythonCalls(); !slices.Equal(got, want) || len(want) == 0 {
+		t.Errorf("cs-python: the contract names %v, cs_python.pyi declares %v", got, want)
 	}
 	imports := slices.Sorted(slices.Values(wasm.Imports()))
 	_, doc := loadHostContract(t)
