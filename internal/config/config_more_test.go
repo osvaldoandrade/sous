@@ -191,6 +191,7 @@ func TestInvokerSettingsAreChecked(t *testing.T) {
 		"a gateway host given as a URL":         {func(c *Config) { c.CSInvokerPool.ParentActivationHosts = []string{"https://gw.example.com"} }, "cs_invoker_pool.parent_activation_hosts"},
 		"a gateway host with a port":            {func(c *Config) { c.CSInvokerPool.ParentActivationHosts = []string{"gw.example.com:443"} }, "cs_invoker_pool.parent_activation_hosts"},
 		"an empty gateway host":                 {func(c *Config) { c.CSInvokerPool.ParentActivationHosts = []string{""} }, "cs_invoker_pool.parent_activation_hosts"},
+		"a code cache of negative size":         {func(c *Config) { c.CSInvokerPool.Cache.CodeBytesMax = -1 }, "cs_invoker_pool.cache.code_bytes_max"},
 	} {
 		cfg := validConfigForTests()
 		tc.change(&cfg)

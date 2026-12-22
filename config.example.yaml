@@ -191,9 +191,15 @@ cs_invoker_pool:
     mode: process
     spare: 4
     keep: 32
+  # bundles_max and bytes_max bound the cache of the bundles the invoker
+  # read. code_bytes_max bounds the memory a process keeps the compiled code
+  # of functions in, so that a function is compiled once and not at every
+  # invocation: each function process for its own function, the invoker for
+  # all of them with isolation none. Missing or 0 means 134217728 (128 MiB).
   cache:
     bundles_max: 1000
     bytes_max: 536870912
+    code_bytes_max: 134217728
   limits:
     max_result_bytes: 262144
     max_error_bytes: 65536

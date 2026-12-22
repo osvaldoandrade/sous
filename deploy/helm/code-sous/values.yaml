@@ -114,6 +114,7 @@ config: |
     cache:
       bundles_max: 1000
       bytes_max: 536870912
+      code_bytes_max: 134217728
     limits:
       max_result_bytes: 262144
       max_error_bytes: 65536

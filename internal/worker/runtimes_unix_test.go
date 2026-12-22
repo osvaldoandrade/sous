@@ -99,3 +99,39 @@ func TestAKeptProcessReusesItsConnections(t *testing.T) {
 		t.Fatalf("the two runs of a kept process called from %v, not over one connection", callers)
 	}
 }
+
+// A process keeps the code of its function compiled in one cache, which all
+// its runtimes share and which the next invocation finds as the last left
+// it. Its size is what the pool says, or the default.
+func TestAProcessKeepsItsCodeCompiledInOneCache(t *testing.T) {
+	for _, tc := range []struct {
+		sent, want int64
+	}{{0, runtime.DefaultCodeCacheBytes}, {1 << 20, 1 << 20}} {
+		var wirings []runtime.Wiring
+		c := &child{assemble: func(w runtime.Wiring) *runtime.Registry {
+			wirings = append(wirings, w)
+			return testRuntimes(w)
+		}}
+		run := runMessage{CodeCacheBytes: tc.sent}
+		c.runner(run)
+		c.runner(run)
+		if len(wirings) != 1 {
+			t.Fatalf("the runtimes of a process were assembled %d times", len(wirings))
+		}
+		if wirings[0].Code == nil {
+			t.Fatal("the runtimes of a process were assembled without a cache for their code")
+		}
+		if got := wirings[0].Code.Stats().MaxBytes; got != tc.want {
+			t.Fatalf("with %d bytes sent, the process keeps %d bytes of code, want %d", tc.sent, got, tc.want)
+		}
+	}
+}
+
+// The pool sends its processes the size of their code cache with every
+// invocation, as it sends the other settings of their runtimes.
+func TestThePoolSendsTheSizeOfTheCodeCache(t *testing.T) {
+	p := &Pool{cfg: Config{CodeCacheBytes: 3 << 20}}
+	if run := p.runMessage(Job{}); run.CodeCacheBytes != 3<<20 {
+		t.Fatalf("the pool sent a code cache of %d bytes", run.CodeCacheBytes)
+	}
+}
