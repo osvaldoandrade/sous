@@ -26,7 +26,13 @@ func preferAsVictim() {
 	if current, err := strconv.Atoi(strings.TrimSpace(string(raw))); err == nil && current >= victim {
 		return
 	}
-	_ = os.WriteFile(path, []byte(strconv.Itoa(victim)), 0o644)
+	// The file is the kernel's, so it is opened as it is, never created.
+	f, err := os.OpenFile(path, os.O_WRONLY, 0)
+	if err != nil {
+		return
+	}
+	_, _ = f.WriteString(strconv.Itoa(victim))
+	_ = f.Close()
 }
 
 // Protect makes this process one that other processes of the same user
