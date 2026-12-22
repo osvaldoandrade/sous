@@ -70,6 +70,15 @@ func ConfigDigest(cfg domain.VersionConfig) ([32]byte, error) {
 // CanonicalConfigJSON returns the canonical form of cfg that ConfigDigest
 // hashes.
 func CanonicalConfigJSON(cfg domain.VersionConfig) ([]byte, error) {
+	if canonical, ok := appendConfigDirect(make([]byte, 0, 512), cfg); ok {
+		return canonical, nil
+	}
+	return canonicalConfigOfJSON(cfg)
+}
+
+// canonicalConfigOfJSON is the canonical form of cfg, made from what JSON
+// makes of cfg.
+func canonicalConfigOfJSON(cfg domain.VersionConfig) ([]byte, error) {
 	normalized := canonicalConfig{
 		Authz: canonicalAuthz{
 			InvokeCadenceRoles:  nonNil(cfg.Authz.InvokeCadenceRoles),
@@ -177,9 +186,25 @@ func appendCanonicalJSON(dst []byte, v any) ([]byte, error) {
 }
 
 // compareUTF16 orders strings by their UTF-16 code units, as RFC 8785 sorts
-// the names of members.
+// the names of members. Strings of characters below U+E000 are in that order
+// byte by byte: each of their characters is one code unit of its own value,
+// and UTF-8 keeps the order of values.
 func compareUTF16(a, b string) int {
+	if belowU0E000(a) && belowU0E000(b) {
+		return strings.Compare(a, b)
+	}
 	return slices.Compare(utf16.Encode([]rune(a)), utf16.Encode([]rune(b)))
+}
+
+// belowU0E000 reports whether every character of s, valid UTF-8, is below
+// U+E000: whether no byte of s leads a character from U+E000 on.
+func belowU0E000(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0xee {
+			return false
+		}
+	}
+	return true
 }
 
 // appendCanonicalString writes s as ECMAScript's JSON.stringify does: only
@@ -221,6 +246,10 @@ func appendCanonicalString(dst []byte, s string) ([]byte, error) {
 func appendCanonicalNumber(dst []byte, f float64) []byte {
 	if f == 0 {
 		return append(dst, '0') // -0 as well
+	}
+	// An integer a double holds exactly is its digits.
+	if math.Abs(f) <= 1<<53 && f == math.Trunc(f) {
+		return strconv.AppendInt(dst, int64(f), 10)
 	}
 	if f < 0 {
 		dst = append(dst, '-')
