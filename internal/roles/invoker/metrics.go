@@ -42,4 +42,5 @@ func (e *Executor) exposeCounts() {
 	e.metrics.Observe("cs_invoke_dlq_total", "Queued work that failed for good and was dead-lettered.", true, func() float64 {
 		return float64(e.retryMetrics.dlq.Load())
 	})
+	e.metrics.Observe("cs_python_isolation_available", "1 when the cs-python interpreters of this invoker run in Linux namespaces of their own, as tried at start; 0 when they do not.", false, e.pythonIsolated)
 }
