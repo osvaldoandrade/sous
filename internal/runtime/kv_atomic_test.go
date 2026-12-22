@@ -158,6 +158,7 @@ func TestCsJSRefusesWhatIncrAndSetIfCannotTake(t *testing.T) {
 		{"incr by a fraction", `["incr"]`, `cs.kv.incr("ctr:n", 1.5)`, cserrors.CSValidationFailed},
 		{"incr by text", `["incr"]`, `cs.kv.incr("ctr:n", "2")`, cserrors.CSValidationFailed},
 		{"incr past the range", `["incr"]`, `cs.kv.incr("ctr:n", 2 ** 53)`, cserrors.CSValidationFailed},
+		{"incr by infinity", `["incr"]`, `cs.kv.incr("ctr:n", Infinity)`, cserrors.CSValidationFailed},
 		{"incr of text", `["set", "incr"]`, `cs.kv.set("ctr:n", "one"); cs.kv.incr("ctr:n")`, cserrors.CSValidationFailed},
 		{"setIf without a condition", `["setIf"]`, `cs.kv.setIf("ctr:n", 1, {})`, cserrors.CSValidationFailed},
 		{"setIf with both", `["setIf"]`, `cs.kv.setIf("ctr:n", 1, { ifAbsent: true, equals: 1 })`, cserrors.CSValidationFailed},

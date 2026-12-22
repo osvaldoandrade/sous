@@ -75,7 +75,7 @@ func bindKV(ctx context.Context, rt *goja.Runtime, csObj *goja.Object, h *Host) 
 var errIncrBy = cserrors.New(cserrors.CSValidationFailed, "cs.kv.incr adds a whole number")
 
 // incrBy is what cs.kv.incr adds: its argument, a whole number, or 1 when it
-// has none.
+// has none. The host refuses a whole number out of the range of a counter.
 func incrBy(arg goja.Value) (int64, error) {
 	if !present(arg) {
 		return 1, nil
@@ -84,7 +84,7 @@ func incrBy(arg goja.Value) (int64, error) {
 	case int64:
 		return n, nil
 	case float64:
-		if n == math.Trunc(n) && math.Abs(n) <= domain.MaxKVInteger {
+		if n == math.Trunc(n) && math.Abs(n) < math.MaxInt64 {
 			return int64(n), nil
 		}
 	}
