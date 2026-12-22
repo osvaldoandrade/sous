@@ -3,6 +3,7 @@ package invoker
 import (
 	"context"
 	"errors"
+	"os"
 	"os/exec"
 	goruntime "runtime"
 	"time"
@@ -32,14 +33,16 @@ func probeOf(runtimes *runtime.Registry) pythonProbe {
 }
 
 // pythonPlatform is what the isolation of cs-python depends on besides the
-// configuration: the system, which has the namespaces when it is Linux.
+// configuration: the system, which has the namespaces when it is Linux, and
+// whether the server runs as root.
 type pythonPlatform struct {
 	linux bool
+	root  bool
 }
 
 // currentPlatform is the platform of this process.
 func currentPlatform() pythonPlatform {
-	return pythonPlatform{linux: goruntime.GOOS == "linux"}
+	return pythonPlatform{linux: goruntime.GOOS == "linux", root: os.Geteuid() == 0}
 }
 
 // logLevel is the level of what the invoker logs at start.
@@ -79,13 +82,13 @@ func isolatesPython(pool config.InvokerPool) bool {
 func checkPython(ctx context.Context, mode string, platform pythonPlatform, probe pythonProbe) pythonIsolation {
 	switch {
 	case mode == config.PythonIsolationNone:
-		return unisolated("cs_invoker_pool.isolation.python is none", "cs_invoker_pool.isolation.python: none",
+		return unisolated("cs_invoker_pool.isolation.python is none", "cs_invoker_pool.isolation.python: none", platform.root,
 			"cs-python functions run as the user of the server, and read what it reads, the processes of other functions among it; "+
 				"for installations that run only code they trust", logWarn)
 	case mode != config.PythonIsolationNamespaces:
-		return unisolated("cs-python interpreters are not isolated", "", "", logNone)
+		return unisolated("cs-python interpreters are not isolated", "", platform.root, "", logNone)
 	case !platform.linux:
-		return unisolated("only Linux has the namespaces of cs_invoker_pool.isolation.python", "only Linux has the namespaces",
+		return unisolated("only Linux has the namespaces of cs_invoker_pool.isolation.python", "only Linux has the namespaces", platform.root,
 			"cs-python functions run as the user of the server", logInfo)
 	case probe == nil:
 		return pythonIsolation{readiness: "cs-python: not run by this invoker"}
@@ -125,14 +128,24 @@ const isolationRemedy = "Let the server create user, mount, PID, network, IPC an
 	"runs the interpreters as the user of the server instead. See the wiki page Operators-Deployment-Kubernetes"
 
 // unisolated is what an invoker whose interpreters run as the user of the
-// server says, for why (said, when not empty, at level).
-func unisolated(why, short string, said string, level logLevel) pythonIsolation {
+// server says, for why (said, when not empty, at level). As root that is a
+// warning whatever why is: every interpreter runs as root, which the files
+// of the other interpreters are open to, and their memory with
+// CAP_SYS_PTRACE.
+func unisolated(why, short string, root bool, said string, level logLevel) pythonIsolation {
 	p := pythonIsolation{readiness: "cs-python: not isolated"}
 	if short != "" {
 		p.readiness += " (" + short + ")"
 	}
 	if said != "" {
 		p.level, p.message = level, why+": "+said
+	}
+	if root {
+		p.readiness += ", and the interpreters run as root"
+		p.level, p.message = logWarn, why+", and the server runs as root: so does every cs-python interpreter. It reads every file "+
+			"in its view whatever its mode, those of the server and of the other interpreters among them, whatever their tenant, and, "+
+			"where root holds CAP_SYS_PTRACE, their memory too, since being not dumpable does not keep root out. Run the server as "+
+			"a user other than root, or isolate the interpreters (cs_invoker_pool.isolation.python: namespaces, on Linux)"
 	}
 	return p
 }

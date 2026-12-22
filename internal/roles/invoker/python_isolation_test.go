@@ -172,7 +172,7 @@ func (p *probeDouble) Probe(context.Context) error {
 func TestWhatTheInvokerSaysOfThePythonIsolation(t *testing.T) {
 	refused := fmt.Errorf("cs-python cannot run the interpreter in namespaces of its own on this invoker: making the mounts private: %w", syscall.EACCES)
 	noPython := fmt.Errorf("python3 is not on PATH: %w", exec.ErrNotFound)
-	linux, other := pythonPlatform{linux: true}, pythonPlatform{}
+	linux, linuxRoot, other, otherRoot := pythonPlatform{linux: true}, pythonPlatform{linux: true, root: true}, pythonPlatform{}, pythonPlatform{root: true}
 	for name, tc := range map[string]struct {
 		mode     string
 		platform pythonPlatform
@@ -184,6 +184,10 @@ func TestWhatTheInvokerSaysOfThePythonIsolation(t *testing.T) {
 	}{
 		"isolated": {
 			mode: config.PythonIsolationNamespaces, platform: linux, probe: &probeDouble{}, isolated: true,
+			level: logInfo, says: []string{"namespaces of its own"}, ready: []string{"cs-python: isolated"},
+		},
+		"isolated as root": {
+			mode: config.PythonIsolationNamespaces, platform: linuxRoot, probe: &probeDouble{}, isolated: true,
 			level: logInfo, says: []string{"namespaces of its own"}, ready: []string{"cs-python: isolated"},
 		},
 		"namespaces refused": {
@@ -204,14 +208,28 @@ func TestWhatTheInvokerSaysOfThePythonIsolation(t *testing.T) {
 			mode: config.PythonIsolationNamespaces, platform: other, probe: &probeDouble{},
 			level: logInfo, says: []string{"only Linux"}, ready: []string{"cs-python: not isolated", "only Linux"},
 		},
+		"not Linux, as root": {
+			mode: config.PythonIsolationNamespaces, platform: otherRoot, probe: &probeDouble{},
+			level: logWarn, says: []string{"only Linux", "runs as root"}, ready: []string{"cs-python: not isolated", "as root"},
+		},
 		"none": {
 			mode: config.PythonIsolationNone, platform: linux, probe: &probeDouble{},
 			level: logWarn, says: []string{"cs_invoker_pool.isolation.python is none", "only code they trust"},
 			ready: []string{"cs-python: not isolated", "cs_invoker_pool.isolation.python: none"},
 		},
+		"none, as root": {
+			mode: config.PythonIsolationNone, platform: linuxRoot, probe: &probeDouble{},
+			level: logWarn,
+			says:  []string{"cs_invoker_pool.isolation.python is none", "runs as root", "of the other interpreters", "their memory", "not dumpable", "a user other than root"},
+			ready: []string{"cs-python: not isolated", "cs_invoker_pool.isolation.python: none", "as root"},
+		},
 		"unset": {
 			mode: "", platform: linux, probe: &probeDouble{},
 			level: logNone, ready: []string{"cs-python: not isolated"},
+		},
+		"unset, as root": {
+			mode: "", platform: linuxRoot, probe: &probeDouble{},
+			level: logWarn, says: []string{"runs as root"}, ready: []string{"cs-python: not isolated", "as root"},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
