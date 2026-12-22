@@ -5,7 +5,6 @@ import (
 
 	"github.com/tetratelabs/wazero/api"
 
-	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	rt "github.com/osvaldoandrade/sous/internal/runtime"
 )
 
@@ -19,7 +18,7 @@ func (b *hostBridge) logWrite(_ context.Context, mod api.Module, stack []uint64)
 
 	msg, err := readArg(mod.Memory(), "the message", msgPtr, msgLen)
 	if err != nil {
-		stack[0] = status(b.failed(err, cserrors.CSValidationFailed))
+		stack[0] = status(b.failed(err))
 		return
 	}
 	b.host.Log(level, string(msg))

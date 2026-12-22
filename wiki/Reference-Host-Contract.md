@@ -101,7 +101,7 @@ A `CsError` is an `Error` whose `name` is `CsError`, with the fields `code` and 
 
 In cs-js `http.fetch` takes a body as a string, as bytes (an `ArrayBuffer`, a typed array or a `DataView`) or as any other value, sent as JSON with `content-type: application/json` unless the headers name a content-type. Its answer also has `ok`, and the methods `text()`, `json()`, `bytes()` and `arrayBuffer()`, which read the body as the `Response` of the Fetch API does and return at once. The checks and the limits of the request are those of every runtime.
 
-A host call fails with a typed error: a code of the platform and whether making the call again may succeed.
+A host call fails with a typed error: a code of the platform and whether making the call again may succeed. A service behind a call that fails without a code — a driver that answers a plain error, a pipe that breaks — fails the call with the code of the call's failure, with its error as the cause: `CS_STORAGE_READ_FAILED` for `kv.get`, `CS_STORAGE_WRITE_FAILED` for `kv.set`, `kv.del`, `kv.incr` and `kv.setIf`, `CS_CODEQ_PUBLISH_FAILED` for `codeq.publish`, `CS_HTTP_FETCH_FAILED` for `http.fetch`, `CS_CADENCE_HEARTBEAT_FAILED` for `cadence.heartbeat` and `CS_INVOKER_UNAVAILABLE` for `invoke`. The host of the invocation does this (`runtime.Host`), so every runtime gives a function the same code for the same failure; `CS_INTERNAL` is left for an error nothing gave a code to.
 
 | Code | Retryable | When |
 | --- | --- | --- |
@@ -123,7 +123,7 @@ A host call fails with a typed error: a code of the platform and whether making 
 | `CS_INVOKER_UNAVAILABLE` | yes | `invoke`: the function could not be given to an invoker or a process. |
 | `CS_SIGNATURE_INVALID`, `CS_SECRET_NOT_FOUND` | no | `invoke`: the signature of the version no longer verifies, or a secret of the version does not exist. |
 | `CS_SECRET_UNAVAILABLE` | yes | `invoke`: the secrets of the version could not be read. |
-| `CS_INTERNAL` | yes | The call failed with an error the platform gave no code to, as every error without a code of its own is in the platform. |
+| `CS_INTERNAL` | yes | The call failed with an error that neither the platform nor the call gave a code to, as every error without a code of its own is in the platform. |
 
 How the function gets the error depends on the runtime. cs-js throws a `CsError` whose `code` is the code above, `retryable` what the table says of it, and message `CODE: what happened`, so that a function tells failures apart by their code: `catch (e) { if (e.code === "CS_STORAGE_CAS_FAILED") ... }`. A function that does not catch it, or throws it again, fails as the error would: an `Exception` without a code of its own, or the type the error sets, such as `ActivityCanceled`. cs-wasm returns a status from every call — `0` for success, `1` for a success with nothing to answer (a key without a value), `-1` for an argument the host cannot take, `-2` for a refusal (`CS_RUNTIME_CAPABILITY_DENIED`, `CS_EGRESS_DENIED`), `-3` for any other failure — and `cs_last_error` answers the last failure as `{"code", "message", "retryable"}`. The calls that answer bytes write them through a buffer descriptor the module passes. `cs_kv_get` and `cs_http_fetch`, of the first ABI, still answer bytes packed in an `i64`, and `0` when there is nothing or the call failed; `cs_kv_get` ends the invocation when the storage fails, so that a missing key is never taken for a failure. A module keeps the imports it was built against: cs-wasm adds imports and does not change them.
 
@@ -177,7 +177,7 @@ Source: `spec/cs.host.v1.json`.
     "cs-js@1": {
       "runtime": "cs-js",
       "description": "JavaScript in goja. The handler is the default export of function.js, called as handler(event, ctx); the host calls are the functions of the global cs.",
-      "hostCallErrors": "A host call that fails throws a CsError (errors.functionError.runtimes): its code is the code of the platform, CS_INTERNAL for an error that carries none; retryable is what errors.hostCalls says of the code; its message is \"CODE: what happened\". A function that does not catch it, or throws it again, fails as the error would: an Exception without a code of its own, or the type the error sets, such as ActivityCanceled."
+      "hostCallErrors": "A host call that fails throws a CsError (errors.functionError.runtimes): its code is the code of the platform, CS_INTERNAL for an error nothing gave a code to; retryable is what errors.hostCalls says of the code; its message is \"CODE: what happened\". A function that does not catch it, or throws it again, fails as the error would: an Exception without a code of its own, or the type the error sets, such as ActivityCanceled."
     },
     "cs-python@1": {
       "runtime": "cs-python",
@@ -196,7 +196,7 @@ Source: `spec/cs.host.v1.json`.
         "-3": "Anything else the call failed with, such as a failure of the storage or of codeQ."
       },
       "errorImports": {
-        "cs_last_error": "cs_last_error(out) answers the last failure of a host call in this invocation as JSON {code, message, retryable}, or 1 when none failed. A failure that carries the failure a function chose, a function cs_invoke called that failed on purpose, has it as functionError, errors.functionError as cs_fail takes it, with that function's own word on retrying; retryable stays what errors.hostCalls says of the code, as in cs-js. A call that succeeds leaves it as it was, and cs_last_error itself does not change it. A failure without a code of the platform has the code of the failure of its call, such as CS_STORAGE_READ_FAILED for a read of a key.",
+        "cs_last_error": "cs_last_error(out) answers the last failure of a host call in this invocation as JSON {code, message, retryable}, or 1 when none failed. A failure that carries the failure a function chose, a function cs_invoke called that failed on purpose, has it as functionError, errors.functionError as cs_fail takes it, with that function's own word on retrying; retryable stays what errors.hostCalls says of the code, as in cs-js. A call that succeeds leaves it as it was, and cs_last_error itself does not change it. Its code is the code of errors.hostCalls the failure carries, as in cs-js.",
         "cs_fail": "cs_fail(ptr, len) fails the invocation with the failure the module chose, errors.functionError as JSON, and does not return. A failure it cannot take, such as a code of the platform or bytes that are not JSON, ends the invocation with CS_VALIDATION_FAILED instead."
       },
       "versioning": "Imports are added to cs-wasm@1 and never changed, so that a module keeps working with the imports it was built against: cs_kv_get and cs_http_fetch keep their packed answer beside cs_kv_get2 and cs_http_fetch2, the same calls with a status."
@@ -438,7 +438,7 @@ Source: `spec/cs.host.v1.json`.
       }
     },
     "hostCalls": {
-      "description": "A host call fails with a typed error: one of these codes of the platform, what happened, and whether making the call again may succeed. The runtimes hand it to the function as each says in runtimes.",
+      "description": "A host call fails with a typed error: one of these codes of the platform, what happened, and whether making the call again may succeed. A service behind a call that fails without a code fails the call with the code of the call's failure, its error the cause, the same in every runtime: CS_STORAGE_READ_FAILED for kv.get, CS_STORAGE_WRITE_FAILED for kv.set, kv.del, kv.incr and kv.setIf, CS_CODEQ_PUBLISH_FAILED for codeq.publish, CS_HTTP_FETCH_FAILED for http.fetch, CS_CADENCE_HEARTBEAT_FAILED for cadence.heartbeat and CS_INVOKER_UNAVAILABLE for invoke; CS_INTERNAL is left for an error nothing gave a code to. The runtimes hand it to the function as each says in runtimes.",
       "codes": {
         "CS_RUNTIME_CAPABILITY_DENIED": { "retryable": false, "description": "The manifest does not grant the call: the op or the prefix of a key, a topic, a host or a scheme. Also the platform's own topics, private addresses, a response body over the limit, and a heartbeat outside a Cadence activity." },
         "CS_EGRESS_DENIED": { "retryable": false, "description": "The tenant's egress policy refuses the host." },
@@ -463,7 +463,7 @@ Source: `spec/cs.host.v1.json`.
         "CS_SIGNATURE_INVALID": { "retryable": false, "description": "The signature of the version a call names no longer verifies. Nothing ran." },
         "CS_SECRET_NOT_FOUND": { "retryable": false, "description": "A secret of the version a call names does not exist. Nothing ran." },
         "CS_SECRET_UNAVAILABLE": { "retryable": true, "description": "The secrets of the version a call names could not be read. Nothing ran." },
-        "CS_INTERNAL": { "retryable": true, "description": "The call failed with an error the platform gave no code to, as every error without a code of its own is in the platform." }
+        "CS_INTERNAL": { "retryable": true, "description": "The call failed with an error that neither the platform nor the call gave a code to, as every error without a code of its own is in the platform." }
       }
     }
   },

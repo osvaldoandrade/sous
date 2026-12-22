@@ -5,8 +5,6 @@ import (
 	"fmt"
 
 	"github.com/tetratelabs/wazero/api"
-
-	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 )
 
 // kvGet implements cs.kv.get as the first version of the ABI does. Reads
@@ -25,13 +23,13 @@ func (b *hostBridge) kvGet(ctx context.Context, mod api.Module, stack []uint64) 
 	mem := mod.Memory()
 	key, err := readArg(mem, "the key", keyPtr, keyLen)
 	if err != nil {
-		b.failed(err, cserrors.CSValidationFailed)
+		b.failed(err)
 		return
 	}
 	callCtx := b.withCallContext(ctx)
 	value, found, err := b.host.KVGet(callCtx, string(key))
 	if denied(err) {
-		b.failed(err, cserrors.CSStorageReadFailed)
+		b.failed(err)
 		return
 	}
 	if err != nil {
@@ -43,7 +41,7 @@ func (b *hostBridge) kvGet(ctx context.Context, mod api.Module, stack []uint64) 
 	packed, err := WriteToGuest(callCtx, b.alloc(), mem, []byte(value))
 	if err != nil {
 		endIfFailed(err)
-		b.failed(err, cserrors.CSValidationFailed)
+		b.failed(untaken(err))
 		return
 	}
 	stack[0] = packed
@@ -60,22 +58,22 @@ func (b *hostBridge) kvGet2(ctx context.Context, mod api.Module, stack []uint64)
 
 func (b *hostBridge) kvGet2Call(ctx context.Context, mem api.Memory, keyPtr, keyLen, out uint32) int32 {
 	if err := openResult(mem, out); err != nil {
-		return b.failed(err, cserrors.CSValidationFailed)
+		return b.failed(err)
 	}
 	key, err := readArg(mem, "the key", keyPtr, keyLen)
 	if err != nil {
-		return b.failed(err, cserrors.CSValidationFailed)
+		return b.failed(err)
 	}
 	callCtx := b.withCallContext(ctx)
 	value, found, err := b.host.KVGet(callCtx, string(key))
 	if err != nil {
-		return b.failed(err, cserrors.CSStorageReadFailed)
+		return b.failed(err)
 	}
 	if !found {
 		return StatusNone
 	}
 	if err := b.give(callCtx, mem, out, []byte(value)); err != nil {
-		return b.failed(err, cserrors.CSValidationFailed)
+		return b.failed(err)
 	}
 	return StatusOK
 }
@@ -92,16 +90,16 @@ func (b *hostBridge) kvSet(ctx context.Context, mod api.Module, stack []uint64) 
 	mem := mod.Memory()
 	key, err := readArg(mem, "the key", keyPtr, keyLen)
 	if err != nil {
-		stack[0] = status(b.failed(err, cserrors.CSValidationFailed))
+		stack[0] = status(b.failed(err))
 		return
 	}
 	value, err := readArg(mem, "the value", valPtr, valLen)
 	if err != nil {
-		stack[0] = status(b.failed(err, cserrors.CSValidationFailed))
+		stack[0] = status(b.failed(err))
 		return
 	}
 	if err := b.host.KVSet(b.withCallContext(ctx), string(key), string(value), int(ttl)); err != nil {
-		stack[0] = status(b.failed(err, cserrors.CSStorageWriteFailed))
+		stack[0] = status(b.failed(err))
 		return
 	}
 	stack[0] = status(StatusOK)
@@ -115,11 +113,11 @@ func (b *hostBridge) kvDel(ctx context.Context, mod api.Module, stack []uint64) 
 	mem := mod.Memory()
 	key, err := readArg(mem, "the key", keyPtr, keyLen)
 	if err != nil {
-		stack[0] = status(b.failed(err, cserrors.CSValidationFailed))
+		stack[0] = status(b.failed(err))
 		return
 	}
 	if err := b.host.KVDel(b.withCallContext(ctx), string(key)); err != nil {
-		stack[0] = status(b.failed(err, cserrors.CSStorageWriteFailed))
+		stack[0] = status(b.failed(err))
 		return
 	}
 	stack[0] = status(StatusOK)

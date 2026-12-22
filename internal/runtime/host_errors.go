@@ -48,9 +48,25 @@ func HostCallRetryable(code cserrors.Code) bool {
 	return HostCallErrorCodes()[code]
 }
 
+// callFailure is err, what the service behind the host call named call
+// failed with, as the call fails: err itself when it carries a code of the
+// platform or is a failure the platform detected (Error), and otherwise a
+// failure with code, the code of the failure of that call, caused by err.
+// Every runtime then gives a function the same code for the same failure.
+func callFailure(err error, code cserrors.Code, call string) error {
+	var coded *cserrors.CSError
+	var detected *Error
+	if err == nil || errors.As(err, &coded) || errors.As(err, &detected) {
+		return err
+	}
+	return cserrors.Wrap(code, call, err)
+}
+
 // HostErrorCode is the code of the platform that err, the failure of a host
 // call, carries, or CS_INTERNAL for one that carries none, as an error
-// without a code of its own is everywhere in the platform.
+// without a code of its own is everywhere in the platform. The host gives
+// the failure of a service the code of its call (callFailure), so only an
+// error nothing gave a code to is CS_INTERNAL.
 func HostErrorCode(err error) cserrors.Code {
 	var coded *cserrors.CSError
 	if errors.As(err, &coded) {

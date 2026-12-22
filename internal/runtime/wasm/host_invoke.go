@@ -27,27 +27,27 @@ func (b *hostBridge) invoke(ctx context.Context, mod api.Module, stack []uint64)
 
 func (b *hostBridge) invokeCall(ctx context.Context, mem api.Memory, reqPtr, reqLen, out uint32) int32 {
 	if err := openResult(mem, out); err != nil {
-		return b.failed(err, cserrors.CSValidationFailed)
+		return b.failed(err)
 	}
 	raw, err := readArg(mem, "the call", reqPtr, reqLen)
 	if err != nil {
-		return b.failed(err, cserrors.CSValidationFailed)
+		return b.failed(err)
 	}
 	var req rt.InvokeRequest
 	if err := json.Unmarshal(raw, &req); err != nil {
-		return b.failed(cserrors.Wrap(cserrors.CSValidationFailed, "the call is not a JSON object of a call", err), cserrors.CSValidationFailed)
+		return b.failed(cserrors.Wrap(cserrors.CSValidationFailed, "the call is not a JSON object of a call", err))
 	}
 	callCtx := b.withCallContext(ctx)
 	resp, err := b.host.Invoke(callCtx, req)
 	if err != nil {
-		return b.failed(err, cserrors.CSInvokeFailed)
+		return b.failed(err)
 	}
 	answer, err := json.Marshal(resp)
 	if err == nil {
 		err = b.give(callCtx, mem, out, answer)
 	}
 	if err != nil {
-		return b.failed(err, cserrors.CSValidationFailed)
+		return b.failed(err)
 	}
 	return StatusOK
 }

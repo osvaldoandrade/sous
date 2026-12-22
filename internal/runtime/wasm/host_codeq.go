@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 
 	"github.com/tetratelabs/wazero/api"
-
-	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 )
 
 // codeqPublish implements cs.codeq.publish. The payload bytes are
@@ -23,12 +21,12 @@ func (b *hostBridge) codeqPublish(ctx context.Context, mod api.Module, stack []u
 	mem := mod.Memory()
 	topic, err := readArg(mem, "the topic", topicPtr, topicLen)
 	if err != nil {
-		stack[0] = status(b.failed(err, cserrors.CSValidationFailed))
+		stack[0] = status(b.failed(err))
 		return
 	}
 	payload, err := readArg(mem, "the payload", payloadPtr, payloadLen)
 	if err != nil {
-		stack[0] = status(b.failed(err, cserrors.CSValidationFailed))
+		stack[0] = status(b.failed(err))
 		return
 	}
 
@@ -37,7 +35,7 @@ func (b *hostBridge) codeqPublish(ctx context.Context, mod api.Module, stack []u
 		decoded = string(payload)
 	}
 	if err := b.host.Publish(b.withCallContext(ctx), string(topic), decoded); err != nil {
-		stack[0] = status(b.failed(err, cserrors.CSCodeQPublishFailed))
+		stack[0] = status(b.failed(err))
 		return
 	}
 	stack[0] = status(StatusOK)

@@ -2,6 +2,7 @@ package wasm
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"slices"
 	"testing"
@@ -61,5 +62,25 @@ func TestTheHostModuleExportsTheImports(t *testing.T) {
 	slices.Sort(exported)
 	if imports := slices.Sorted(slices.Values(Imports())); !slices.Equal(exported, imports) {
 		t.Errorf("the host module exports %v, Imports are %v", exported, imports)
+	}
+}
+
+// The code cs_last_error gives a failure is the one it carries, which the
+// host gives the failure of a service; an error nothing gave a code to is
+// CS_INTERNAL, as in cs-js.
+func TestTheLastErrorHasTheCodeTheFailureCarries(t *testing.T) {
+	for _, tc := range []struct {
+		err       error
+		code      cserrors.Code
+		retryable bool
+	}{
+		{cserrors.Wrap(cserrors.CSStorageReadFailed, "cs.kv.get", errors.New("the driver broke")), cserrors.CSStorageReadFailed, true},
+		{cserrors.New(cserrors.CSRuntimeCapDenied, "kv op not allowed"), cserrors.CSRuntimeCapDenied, false},
+		{untaken(errors.New("wasm: cs_alloc returned null pointer")), cserrors.CSValidationFailed, false},
+		{errors.New("nobody coded this"), cserrors.CSInternal, true},
+	} {
+		if f := failureOf(tc.err); f.Code != tc.code || f.Retryable != tc.retryable {
+			t.Errorf("%v: %+v, want %s, retryable %t", tc.err, f, tc.code, tc.retryable)
+		}
 	}
 }
