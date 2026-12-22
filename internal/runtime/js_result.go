@@ -12,35 +12,10 @@ import (
 	"github.com/osvaldoandrade/sous/internal/domain"
 )
 
-// toResponse is the response a handler answered with: an object is read as
-// a response, undefined and null as an empty 200, and anything else becomes
-// the JSON body of a 200.
-func toResponse(rt *goja.Runtime, resolved goja.Value) (*domain.FunctionResponse, error) {
-	if goja.IsUndefined(resolved) || goja.IsNull(resolved) {
-		return &domain.FunctionResponse{StatusCode: 200, Headers: map[string]string{}, Body: ""}, nil
-	}
-
-	if obj := resolved.ToObject(rt); obj != nil && obj.ClassName() == "Object" {
-		exported := resolved.Export()
-		raw, err := json.Marshal(exported)
-		if err != nil {
-			return nil, err
-		}
-		var res domain.FunctionResponse
-		if err := json.Unmarshal(raw, &res); err != nil {
-			return nil, err
-		}
-		if res.StatusCode == 0 {
-			res.StatusCode = 200
-		}
-		if res.Headers == nil {
-			res.Headers = map[string]string{}
-		}
-		return &res, nil
-	}
-
-	body := JSONString(resolved.Export())
-	return &domain.FunctionResponse{StatusCode: 200, Headers: map[string]string{}, Body: body}, nil
+// toResponse is the response a handler answered with, by the rule every
+// runtime keeps (ResponseOf). undefined and null export as nil.
+func toResponse(resolved goja.Value) (*domain.FunctionResponse, error) {
+	return ResponseOf(resolved.Export())
 }
 
 // awaitValue is what val settles to: val itself, or the outcome of the

@@ -87,13 +87,26 @@ func jsFailure(err error) error {
 }
 
 // jsCall is one invocation of a cs-js function: what its bundle holds, what
-// it is called with, and where what it logs goes.
+// it is called with, and the host that serves its calls.
 type jsCall struct {
 	manifest  domain.Manifest
 	request   domain.InvocationRequest
 	files     map[string][]byte
 	importMap bundle.FrozenImportMap
-	logs      *logCollector
+	host      *Host
+}
+
+// services are what the hosts of the runner serve the calls of functions
+// from.
+func (r *Runner) services() Services {
+	return Services{
+		KV:          r.kv,
+		CodeQ:       r.codeq,
+		Cadence:     r.cadence,
+		HTTP:        r.httpClient,
+		DenyPrivate: r.allowPrivateIPCheck,
+		MaxLogBytes: r.maxLogBytes,
+	}
 }
 
 // Execute runs the function of bundleBytes for request and returns its
@@ -143,23 +156,23 @@ func (r *Runner) executeJS(ctx context.Context, call *jsCall, start time.Time) E
 	runCtx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
 
-	// Secrets are taken out of what the function logs or fails with before
-	// either is cut to its limit: a cut could leave part of a secret behind,
-	// which nothing would recognize afterwards.
-	secrets := EnvFromContext(ctx)
-	call.logs = &logCollector{maxBytes: r.maxLogBytes, sink: LogSink(ctx), secrets: secrets}
+	// The host takes the secrets out of what the function logs or fails
+	// with before either is cut to its limit: a cut could leave part of a
+	// secret behind, which nothing would recognize afterwards.
+	call.host = NewHost(ctx, r.services(), call.manifest.Capabilities, call.request)
 
 	// From here on the memory the process takes is the function's.
 	memoryMB := MemoryLimitMB(ctx, call.manifest)
 	ArmMemoryGuard(ctx, int64(memoryMB)<<20)
 
 	res, execErr := r.runJS(runCtx, call)
-	out := ExecutionOutput{Status: "error", Logs: call.logs.Logs(), Truncated: call.logs.Truncated()}
+	out := ExecutionOutput{Status: "error"}
+	out.Logs, out.Truncated = call.host.Logs()
 	if execErr != nil {
 		// What goja reports is classified by its type and by what the host
 		// functions threw, never by its text: see Classify.
 		failure := Classify(runCtx, jsFailure(execErr))
-		out.SetFailure(failure, Redact(failure.Error(), secrets), r.maxErrorBytes)
+		out.SetFailure(failure, call.host.Redact(failure.Error()), r.maxErrorBytes)
 	} else {
 		out.SetResult(res, r.maxResultBytes)
 	}
@@ -236,21 +249,21 @@ func (r *Runner) callHandler(ctx context.Context, rt *goja.Runtime, call *jsCall
 	if err != nil {
 		return nil, err
 	}
-	return toResponse(rt, resolved)
+	return toResponse(resolved)
 }
 
-// bindSurface installs the global cs, with what the manifest grants the
-// function, and an empty exports object.
+// bindSurface installs the global cs, the calls of the invocation's host,
+// and an empty exports object.
 func (r *Runner) bindSurface(ctx context.Context, rt *goja.Runtime, call *jsCall) error {
 	csObj := rt.NewObject()
-	caps, tenant := call.manifest.Capabilities, call.request.Tenant
+	h := call.host
 	binds := []func() error{
-		func() error { return r.bindLog(rt, csObj, call.logs) },
-		func() error { return r.bindKV(ctx, rt, csObj, caps.KV, ScopeKV(r.kv, tenant)) },
-		func() error { return r.bindCodeQ(ctx, rt, csObj, caps.CodeQ, tenant) },
-		func() error { return r.bindHTTP(ctx, rt, csObj, caps.HTTP) },
-		func() error { return r.bindCadence(ctx, rt, csObj, call.request) },
-		func() error { return r.bindEnv(ctx, rt, csObj) },
+		func() error { return bindLog(rt, csObj, h) },
+		func() error { return bindKV(ctx, rt, csObj, h) },
+		func() error { return bindCodeQ(ctx, rt, csObj, h) },
+		func() error { return bindHTTP(ctx, rt, csObj, h) },
+		func() error { return bindCadence(ctx, rt, csObj, h) },
+		func() error { return bindEnv(rt, csObj, h) },
 		func() error { return rt.Set("cs", csObj) },
 		func() error { return rt.Set("exports", map[string]any{}) },
 	}

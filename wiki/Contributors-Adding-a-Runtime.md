@@ -142,11 +142,12 @@ cs-js exposes `cs.kv`, `cs.codeq`, `cs.http`, `cs.cadence`, `cs.env`, and `cs.lo
 
 The other adapters fall short of that: cs-wasm exports `cs_kv_get`, `cs_kv_set`, `cs_kv_del`, `cs_codeq_publish`, `cs_http_fetch` and `cs_log_write` (`internal/runtime/wasm/host.go`), with no secrets and no Cadence calls; cs-python binds only a `cs_log` helper (`internal/runtime/python/host.go`), so its functions have no key-value store, no codeQ, no secrets and no checked HTTP.
 
-A new runtime must expose the cs-js surface.
-The names must match.
+A new runtime must expose the surface of the [host contract](Reference-Host-Contract) (`spec/cs.host.v1.json`), which says, for each runtime, under which name it offers each host call and which calls it does not offer yet.
 The arguments must match.
 The error shapes must match.
 The capability gates (manifest `kv.prefixes` and `kv.ops`, `codeq.publishTopics`, `http.allowHosts`, etc.) must be honoured identically.
+
+The way to get there is to adapt `runtime.Host`, not to write the calls again: the host of one invocation, built with `runtime.NewHost`, has a method for each host call that checks it against the manifest, confines it to the tenant, keeps the log in the one format of every runtime with the secrets taken out, and fails with a typed error. cs-js (`internal/runtime/bind_*.go`) and cs-wasm (`internal/runtime/wasm/host_*.go`) are adapters of it. What a function answers becomes its response by `runtime.ResponseOf`, the same rule in every runtime. Add the runtime to the contract, with the names of its calls, and the tests of `spec/` hold the two to each other.
 
 The `ctx` value handed to the function must match as well.
 In particular, every adapter passes `ctx.trigger.source` as `runtime.TriggerSource(request.Trigger)` returns it: what started the invocation, without the platform's own `retry_policy` entry.

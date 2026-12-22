@@ -1,24 +1,18 @@
 package runtime
 
-import (
-	"fmt"
-	"sync"
+import "github.com/dop251/goja"
 
-	"github.com/dop251/goja"
-)
-
-// bindLog exposes cs.log.info, cs.log.warn and cs.log.error. Each writes a
-// line to logs.
-func (r *Runner) bindLog(rt *goja.Runtime, csObj *goja.Object, logs *logCollector) error {
+// bindLog exposes cs.log.info, cs.log.warn and cs.log.error, each a line of
+// the log of h.
+func bindLog(rt *goja.Runtime, csObj *goja.Object, h *Host) error {
 	logObj := rt.NewObject()
-	for _, level := range []string{"info", "warn", "error"} {
-		lvl := level
+	for _, level := range []string{LogInfo, LogWarn, LogError} {
 		if err := logObj.Set(level, func(call goja.FunctionCall) goja.Value {
 			var v any
 			if len(call.Arguments) > 0 {
 				v = call.Argument(0).Export()
 			}
-			logs.Append(lvl, v)
+			h.Log(level, v)
 			return goja.Undefined()
 		}); err != nil {
 			return err
@@ -27,56 +21,19 @@ func (r *Runner) bindLog(rt *goja.Runtime, csObj *goja.Object, logs *logCollecto
 	return csObj.Set("log", logObj)
 }
 
-// logCollector keeps what a function logs, within maxBytes, with its secrets
-// taken out.
-type logCollector struct {
-	mu        sync.Mutex
-	maxBytes  int
-	bytesUsed int
-	truncated bool
-	lines     []string
-	// sink, when set, gets each line as it is written.
-	sink func(line string)
-	// secrets are taken out of each line before it is measured.
-	secrets map[string]string
+// throw fails the host call of a cs-js function with err, which the
+// function may catch. The error stays a Go error inside the JavaScript one,
+// so that one the function lets through is classified as it is (Classify).
+func throw(rt *goja.Runtime, err error) {
+	panic(rt.NewGoError(err))
 }
 
-func (l *logCollector) keep(line string) {
-	l.lines = append(l.lines, line)
-	l.bytesUsed += len(line)
-	if l.sink != nil {
-		l.sink(line)
-	}
-}
-
-// Append writes value as a line of the given level.
-func (l *logCollector) Append(level string, value any) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	line := Redact(fmt.Sprintf("[%s] %s", level, JSONString(value)), l.secrets)
-	if l.bytesUsed+len(line) > l.maxBytes {
-		remaining := l.maxBytes - l.bytesUsed
-		if remaining > 0 {
-			l.keep(line[:remaining])
+// setMethods sets each function of methods on obj under its name.
+func setMethods(obj *goja.Object, methods map[string]func(goja.FunctionCall) goja.Value) error {
+	for name, fn := range methods {
+		if err := obj.Set(name, fn); err != nil {
+			return err
 		}
-		l.truncated = true
-		return
 	}
-	l.keep(line)
-}
-
-// Logs returns the lines written so far.
-func (l *logCollector) Logs() []string {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	out := make([]string, len(l.lines))
-	copy(out, l.lines)
-	return out
-}
-
-// Truncated reports whether a line was cut or left out at the limit.
-func (l *logCollector) Truncated() bool {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.truncated
+	return nil
 }

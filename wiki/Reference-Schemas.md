@@ -57,8 +57,8 @@ Source: `spec/cs.function.script.v1.json`.
             },
             "ops": {
               "type": "array",
-              "items": { "enum": ["get", "set", "del"] },
-              "maxItems": 3
+              "items": { "enum": ["get", "set", "del", "incr", "setIf"] },
+              "maxItems": 5
             }
           }
         },
@@ -242,7 +242,9 @@ Source: `InvocationResult` in `internal/domain/invocation.go` (no separate JSON 
       "properties": {
         "type": { "type": "string", "minLength": 1, "maxLength": 128 },
         "message": { "type": "string", "maxLength": 65536 },
-        "stack": { "type": "string", "maxLength": 8192 }
+        "stack": { "type": "string", "maxLength": 8192 },
+        "code": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,63}$" },
+        "retryable": { "type": "boolean" }
       },
       "additionalProperties": false
     }
@@ -251,7 +253,7 @@ Source: `InvocationResult` in `internal/domain/invocation.go` (no separate JSON 
 }
 ```
 
-The `result` and `error` fields are mutually exclusive: a `success` status carries `result`, an `error` or `timeout` status carries `error`. The status code inside `result.statusCode` is the value the function returned, not the HTTP status of the gateway's response.
+The `result` and `error` fields are mutually exclusive: a `success` status carries `result`, an `error` or `timeout` status carries `error`. `error.code` and `error.retryable` are there only for a failure the function chose: the code it chose and whether it said the work may succeed when it runs again (see [Host Contract](Reference-Host-Contract#errors)). The status code inside `result.statusCode` is the value the function returned, not the HTTP status of the gateway's response.
 
 ## 4. Audit event envelope
 

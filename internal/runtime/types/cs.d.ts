@@ -7,7 +7,7 @@
 
 /** What started an invocation. */
 interface CsTrigger {
-  /** "api", "http", "schedule", "cadence", "codeq" or "subscription". */
+  /** "api", "http", "schedule", "subscription" or "cadence". */
   type: string;
   /** Details of the trigger, such as the schedule and its tick, the topic
    * of a subscription, or the attempt of work that is retried. */
@@ -38,14 +38,17 @@ interface CsResponse {
 }
 
 /**
- * The default export of function.js. An object it returns is read as a
- * CsResponse (other fields are dropped, and `body` must be a string); any
- * other value is sent as JSON with status 200.
+ * The default export of function.js. An object it returns whose statusCode
+ * is a number is read as a CsResponse (other fields are dropped, and `body`
+ * must be a string); undefined and null answer 200 with no body; any other
+ * value, such as { ok: true }, is sent as JSON with status 200 and
+ * content-type application/json.
  */
 type CsHandler = (event: any, ctx: CsContext) => unknown | Promise<unknown>;
 
 declare namespace cs {
-  /** Lines of the activation's log, read with `cs fn logs`. */
+  /** Lines of the activation's log, read with `cs fn logs`: "[level] value",
+   * a string as it is and any other value as JSON. */
   namespace log {
     function info(value: unknown): void;
     function warn(value: unknown): void;
@@ -63,6 +66,27 @@ declare namespace cs {
     /** Stores the value as JSON; ttlSeconds makes it expire. */
     function set(key: string, value: unknown, options?: { ttlSeconds?: number }): void;
     function del(key: string): void;
+    /**
+     * Adds by, a whole number (1 when left out), to the integer under the
+     * key, 0 when it has none, and returns the sum, atomically: increments
+     * at once all count. ttlSeconds is how long a key it creates lives; a
+     * key that has a value keeps its expiry. Throws CS_VALIDATION_FAILED when
+     * the value is not an integer or the sum passes 2^53-1 either way, and
+     * CS_STORAGE_CAS_FAILED when the key kept changing; calling again may
+     * succeed. Needs the op "incr".
+     */
+    function incr(key: string, by?: number, options?: { ttlSeconds?: number }): number;
+    /**
+     * Stores the value as JSON only where the key has no value (ifAbsent) or
+     * holds a value equal to equals, compared as JSON, and returns whether it
+     * did, atomically. ttlSeconds makes what it stores expire. Needs the op
+     * "setIf".
+     */
+    function setIf(
+      key: string,
+      value: unknown,
+      condition: { ifAbsent: true; ttlSeconds?: number } | { equals: unknown; ttlSeconds?: number }
+    ): boolean;
   }
 
   /**

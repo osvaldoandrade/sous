@@ -121,7 +121,7 @@ func TestFnTest(t *testing.T) {
 			if res.Status != "success" || res.Result == nil || !strings.Contains(res.Result.Body, tt.wantBody) {
 				t.Fatalf("got %+v", res)
 			}
-			if !strings.Contains(r.stderr, `[info] "got `) {
+			if !strings.Contains(r.stderr, `[info] got `) {
 				t.Fatalf("the log is not on standard error: %q", r.stderr)
 			}
 		})

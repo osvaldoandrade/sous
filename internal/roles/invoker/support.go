@@ -8,6 +8,7 @@ import (
 
 	"github.com/osvaldoandrade/sous/internal/app/invocation"
 	"github.com/osvaldoandrade/sous/internal/config"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/plugins/messaging"
 	"github.com/osvaldoandrade/sous/internal/plugins/persistence"
@@ -93,11 +94,25 @@ func (k runtimeKV) Get(ctx context.Context, tenant, key string) (string, error) 
 }
 
 func (k runtimeKV) Set(ctx context.Context, tenant, key, value string, ttlSeconds int) error {
-	return k.store.KVSet(ctx, tenant, key, value, time.Duration(max(0, ttlSeconds))*time.Second)
+	return k.store.KVSet(ctx, tenant, key, value, seconds(ttlSeconds))
 }
 
 func (k runtimeKV) Del(ctx context.Context, tenant, key string) error {
 	return k.store.KVDel(ctx, tenant, key)
+}
+
+func (k runtimeKV) Incr(ctx context.Context, tenant, key string, delta int64, ttlSeconds int) (int64, error) {
+	return k.store.KVIncr(ctx, tenant, key, delta, seconds(ttlSeconds))
+}
+
+func (k runtimeKV) SetIf(ctx context.Context, tenant, key, value string, cond domain.KVCondition, ttlSeconds int) (bool, error) {
+	return k.store.KVSetIf(ctx, tenant, key, value, cond, seconds(ttlSeconds))
+}
+
+// seconds is a lifetime in seconds of a function as the storage takes it:
+// zero, for good, when it is not positive.
+func seconds(ttlSeconds int) time.Duration {
+	return time.Duration(max(0, ttlSeconds)) * time.Second
 }
 
 // runtimePublisher publishes messages on behalf of functions. The envelope

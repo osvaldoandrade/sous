@@ -60,6 +60,8 @@ type FakePersistence struct {
 	KVGetFn                       func(context.Context, string, string) (string, error)
 	KVSetFn                       func(context.Context, string, string, string, time.Duration) error
 	KVDelFn                       func(context.Context, string, string) error
+	KVIncrFn                      func(context.Context, string, string, int64, time.Duration) (int64, error)
+	KVSetIfFn                     func(context.Context, string, string, string, domain.KVCondition, time.Duration) (bool, error)
 	GetEgressPolicyFn             func(context.Context, string) (domain.EgressPolicy, error)
 	PutEgressPolicyFn             func(context.Context, string, domain.EgressPolicy) error
 	GetSigningKeyFn               func(context.Context, string) (domain.SigningKey, error)

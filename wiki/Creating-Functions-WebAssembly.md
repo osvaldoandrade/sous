@@ -41,11 +41,12 @@ The request document the host stages in linear memory has the shape:
 
 `ctx.trigger.type` is one of `http`, `api`, `schedule`, `subscription` or `cadence`. `ctx.trigger.source` is an object that says where the invocation came from; every runtime passes the same one. For example, a scheduled invocation carries `schedule_name` and `tick_id`, a message of a subscription carries `binding`, `topic`, `envelope_id` and `delivery`, and queued work that may be retried carries `attempt` (and `retry_of` from the second attempt on). The keys per trigger are listed in [Creating Functions: JavaScript](Creating-Functions-JavaScript#the-ctx-object).
 
-The `handle` return value follows three rules:
+The `handle` return value follows the rule every runtime keeps (`runtime.ResponseOf`, the `response` of the [host contract](Reference-Host-Contract#response)):
 
-- A return of `0` is equivalent to `{"statusCode":200,"headers":{},"body":""}`. Guests that already produced their entire output via host calls (e.g. by publishing to codeQ and returning nothing) take this path.
-- A non-zero return packs `(ptr, len)`. The host reads the bytes and tries to decode them as a [FunctionResponse](Reference-Schemas) envelope (`{"statusCode","headers","body","isBase64Encoded"}`). If decoding succeeds and `statusCode` is non-zero, the response is forwarded verbatim.
-- If the bytes fail to decode as a FunctionResponse, the host wraps them as a `200 OK` with the raw bytes as `body`. This lets guests in languages without a JSON encoder produce plain-text responses.
+- A return of `0`, of no bytes, or of the JSON `null` is equivalent to `{"statusCode":200,"headers":{},"body":""}`. Guests that already produced their entire output via host calls (e.g. by publishing to codeQ and returning nothing) take this path.
+- A non-zero return packs `(ptr, len)`. The host reads the bytes and decodes them as JSON. An object whose `statusCode` is a number is a [FunctionResponse](Reference-Schemas) envelope (`{"statusCode","headers","body","isBase64Encoded"}`): `statusCode` must be an integer from 100 to 599, `headers` an object of strings and `body` a string, or the invocation fails with `ValidationError`; other fields are dropped.
+- Any other JSON value — an object without a numeric `statusCode`, an array, a string, a number — answers `200` with the value as JSON in the body and `content-type: application/json`.
+- Bytes that are not JSON are the body as they are, with `200 OK` and no headers. This lets guests in languages without a JSON encoder produce plain-text responses.
 
 When `handle` is absent and only `_start` is exported, the runtime synthesises a `200 OK` with an empty body. This is the documented escape hatch for purely side-effectful modules.
 
@@ -104,7 +105,7 @@ The status codes are defined in `internal/runtime/wasm/abi.go`:
 
 `cs_log_write(level, msg_ptr, msg_len)` writes a single line to the activation's log buffer. The level encoding is numeric so the ABI stays language-neutral: `0` is info, `1` is warn, `2` is error, any other value is treated as info. The host prepends the level token (e.g. `[info]`) and persists the line into the activation record. The log buffer is bounded by `maxLogBytes`; once the cap is reached, further writes are silently truncated and `ExecutionOutput.Truncated` is set.
 
-The host does not interpret the message bytes — they are treated as opaque UTF-8 and recorded verbatim, with one exception: before the activation is recorded, the invoker replaces every value of the version's secrets by `[redacted]` in the log lines and in the error. In a function process each line reaches the invoker as it is written, so the lines of a module that was ended at a limit are kept. Guests that want structured logging are expected to emit JSON themselves, the same way cs-js guests would call `cs.log.info(JSON.stringify({event:"hit",count:1}))`. The activation log line format matches the cs-js side exactly so downstream log consumers (the activation viewer, audit pipelines) need not branch on the runtime identifier.
+The host does not interpret the message bytes — they are treated as opaque UTF-8 and recorded verbatim as the message of the line `[level] message`, with one exception: every value of the version's secrets is replaced by `[redacted]` in the log lines and in the error, by the host of the invocation (`runtime.Host`) and again by the invoker before the activation is recorded. In a function process each line reaches the invoker as it is written, so the lines of a module that was ended at a limit are kept. Guests that want structured logging are expected to emit JSON themselves, the same way cs-js guests would call `cs.log.info(JSON.stringify({event:"hit",count:1}))`. The activation log line format is the one of every runtime (see the [host contract](Reference-Host-Contract#host-calls)): `cs.log.info("reading counter")` in cs-js and `cs_log_write(0, "reading counter")` here both write `[info] reading counter`, so downstream log consumers (the activation viewer, audit pipelines) need not branch on the runtime identifier.
 
 ### KV access
 
@@ -156,7 +157,7 @@ The capability model is the same allowlist-first model the cs-js runtime uses, w
 
 The bridge enforces:
 
-- KV: `manifest.capabilities.kv.ops` lists the allowed operations (`get`, `set`, `del`); `manifest.capabilities.kv.prefixes` lists the allowed key prefixes. Both checks must pass.
+- KV: `manifest.capabilities.kv.ops` lists the allowed operations (`get`, `set`, `del`; `incr` and `setIf` are not imports of cs-wasm yet); `manifest.capabilities.kv.prefixes` lists the allowed key prefixes. Both checks must pass.
 - codeQ: `manifest.capabilities.codeq.publishTopics` lists the allowed topics. A trailing `*` makes the entry a prefix match.
 - HTTP: `manifest.capabilities.http.allowHosts` lists the allowed hostnames (case-insensitive exact match). Private/loopback addresses are blocked by default.
 
@@ -565,7 +566,7 @@ A short field guide for the most common failure modes.
 
 **HTTP fetch returns 0 for an allowlisted host** — The hostname resolves to an RFC1918 address. This is the private-IP guard of the cluster, which nothing disables; under `cs fn test` every fetch fails, since a local run has no network. Route the request through a proxy on a public address.
 
-**Response decoded as a 200 with raw body** — The guest returned bytes that did not match the `FunctionResponse` envelope shape. This is the documented fallback: any non-JSON bytes (or JSON with `statusCode=0`) are wrapped as `200 OK` with the bytes as `body`. To return a specific status, emit a full envelope: `{"statusCode":418,"headers":{},"body":"teapot"}`.
+**Response decoded as a 200 with raw body** — The guest returned bytes that are not JSON. This is the documented fallback: such bytes are the `body` of a `200 OK`. JSON without a numeric `statusCode` is a `200` too, with the JSON as its body. To return a specific status, emit a full envelope: `{"statusCode":418,"headers":{},"body":"teapot"}`.
 
 ## Cross-language testing
 

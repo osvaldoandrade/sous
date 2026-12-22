@@ -119,7 +119,7 @@ func invocationErrorOf(e *domain.InvocationError) *api.InvocationError {
 	if e == nil {
 		return nil
 	}
-	return &api.InvocationError{Type: e.Type, Message: e.Message, Stack: e.Stack}
+	return &api.InvocationError{Type: e.Type, Message: e.Message, Stack: e.Stack, Code: e.Code, Retryable: e.Retryable}
 }
 
 // nonDeterministicOf is the error answer of a workflow refused at publish.

@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 
 	"github.com/tetratelabs/wazero/api"
-
-	rt "github.com/osvaldoandrade/sous/internal/runtime"
 )
 
 // codeqPublish implements cs.codeq.publish. The payload bytes are
@@ -26,10 +24,6 @@ func (b *hostBridge) codeqPublish(ctx context.Context, mod api.Module, stack []u
 		stack[0] = status(StatusErrInvalidArg)
 		return
 	}
-	if rt.IsReservedTopic(topic) || !b.codeqTopicAllowed(topic) {
-		stack[0] = status(StatusErrCapDenied)
-		return
-	}
 	payload, err := ReadMemory(mem, payloadPtr, payloadLen)
 	if err != nil {
 		stack[0] = status(StatusErrInvalidArg)
@@ -40,15 +34,9 @@ func (b *hostBridge) codeqPublish(ctx context.Context, mod api.Module, stack []u
 	if len(payload) > 0 && json.Unmarshal(payload, &decoded) != nil {
 		decoded = string(payload)
 	}
-	if err := b.codeq.Publish(b.withCallContext(ctx), b.tenant, topic, decoded); err != nil {
-		stack[0] = status(StatusErrHostFailure)
+	if err := b.host.Publish(b.withCallContext(ctx), topic, decoded); err != nil {
+		stack[0] = status(statusOf(err))
 		return
 	}
 	stack[0] = status(StatusOK)
-}
-
-// codeqTopicAllowed reports whether the manifest lets the module publish on
-// topic, as it does a cs-js function (rt.TopicAllowed).
-func (b *hostBridge) codeqTopicAllowed(topic string) bool {
-	return rt.TopicAllowed(b.caps.CodeQ.PublishTopics, topic)
 }

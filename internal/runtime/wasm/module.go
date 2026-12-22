@@ -4,10 +4,10 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 
 	"github.com/tetratelabs/wazero"
@@ -184,9 +184,6 @@ func readResponse(ctx context.Context, mod api.Module, mem api.Memory, packed ui
 		_, _ = free.Call(ctx, api.EncodeU32(respPtr), api.EncodeU32(respLen))
 	}
 
-	if len(respBytes) == 0 {
-		return emptyResponse(), nil
-	}
 	return decodeResponse(respBytes)
 }
 
@@ -195,25 +192,16 @@ func emptyResponse() *domain.FunctionResponse {
 	return &domain.FunctionResponse{StatusCode: 200, Headers: map[string]string{}, Body: ""}
 }
 
-// decodeResponse normalises the bytes returned by the guest into a
-// FunctionResponse. The guest may return either a full JSON envelope
-// matching api.FunctionResponse or a raw value; in the latter case
-// we wrap it as a 200 with the value JSON-encoded into body, just
-// like the cs-js runner.
+// decodeResponse is the response of the bytes the guest answered with. JSON
+// makes it by the rule of every runtime (rt.ResponseOfJSON); bytes that are
+// not JSON are the body as they are, with 200, so that a guest without a
+// JSON encoder can answer text.
 func decodeResponse(raw []byte) (*domain.FunctionResponse, error) {
-	var res domain.FunctionResponse
-	if err := json.Unmarshal(raw, &res); err == nil && res.StatusCode != 0 {
-		if res.Headers == nil {
-			res.Headers = map[string]string{}
-		}
-		return &res, nil
+	res, err := rt.ResponseOfJSON(raw)
+	if errors.Is(err, rt.ErrResponseNotJSON) {
+		return &domain.FunctionResponse{StatusCode: 200, Headers: map[string]string{}, Body: string(raw)}, nil
 	}
-	// Not a FunctionResponse-shaped object; treat as raw body.
-	return &domain.FunctionResponse{
-		StatusCode: 200,
-		Headers:    map[string]string{},
-		Body:       string(raw),
-	}, nil
+	return res, err
 }
 
 // validateImports walks the compiled module's import declarations and
@@ -228,20 +216,13 @@ func decodeResponse(raw []byte) (*domain.FunctionResponse, error) {
 // fd_write / path_open / sock_* / proc_* will fail here. That keeps
 // the security model declarative (allowlist, not deny-rules).
 func validateImports(compiled wazero.CompiledModule) error {
-	allowedHost := map[string]bool{
-		exportHTTPFetch:    true,
-		exportKVGet:        true,
-		exportKVSet:        true,
-		exportKVDel:        true,
-		exportCodeQPublish: true,
-		exportLogWrite:     true,
-	}
+	allowedHost := Imports()
 	for _, imp := range compiled.ImportedFunctions() {
 		module, name, _ := imp.Import()
 		if module != hostName {
 			return fmt.Errorf("%w: import %q from module %q is not allowed", errForbiddenImport, name, module)
 		}
-		if !allowedHost[name] {
+		if !slices.Contains(allowedHost, name) {
 			return fmt.Errorf("%w: host function %q is not allowed", errForbiddenImport, name)
 		}
 	}

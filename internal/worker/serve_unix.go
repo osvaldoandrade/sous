@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/osvaldoandrade/sous/internal/domain"
@@ -120,6 +121,15 @@ func (p *Pool) do(ctx context.Context, req domain.InvocationRequest, call callMe
 		return "", p.cfg.KV.Set(ctx, tenant, call.Key, call.Value, call.TTL)
 	case opKVDel:
 		return "", p.cfg.KV.Del(ctx, tenant, call.Key)
+	case opKVIncr:
+		sum, err := p.cfg.KV.Incr(ctx, tenant, call.Key, call.Delta, call.TTL)
+		return strconv.FormatInt(sum, 10), err
+	case opKVSetIf:
+		if call.Cond == nil {
+			return "", (domain.KVCondition{}).Validate()
+		}
+		written, err := p.cfg.KV.SetIf(ctx, tenant, call.Key, call.Value, *call.Cond, call.TTL)
+		return strconv.FormatBool(written), err
 	case opCodeQPublish:
 		return "", p.cfg.CodeQ.Publish(ctx, tenant, call.Topic, call.Payload)
 	case opCadenceHeartbeat:

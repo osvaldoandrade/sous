@@ -106,7 +106,7 @@ func TestAnInvocationInAProcessOfItsOwn(t *testing.T) {
 		t.Fatalf("the activation = %+v, %v", rec, err)
 	}
 	page, err := b.store.ListLogs(t.Context(), testTenant, req.ActivationID, 0, 10)
-	if err != nil || len(page.Lines) != 1 || page.Lines[0] != `[info] "run 1"` {
+	if err != nil || len(page.Lines) != 1 || page.Lines[0] != `[info] run 1` {
 		t.Fatalf("the log = %+v, %v", page, err)
 	}
 	if got := metricValue(t, b.exec.metrics, "cs_invoker_function_processes_total", `start="spare"`); got != 1 {
@@ -161,7 +161,7 @@ func TestAFunctionOverItsMemoryLimitDoesNotDisturbAnotherTenant(t *testing.T) {
 		t.Fatalf("the activation = %+v, %v", rec, err)
 	}
 	page, err := b.store.ListLogs(t.Context(), "tenant-a", req.ActivationID, 0, 10)
-	if err != nil || len(page.Lines) != 1 || page.Lines[0] != `[info] "about to grow"` {
+	if err != nil || len(page.Lines) != 1 || page.Lines[0] != `[info] about to grow` {
 		t.Fatalf("the log = %+v, %v", page, err)
 	}
 	if got := metricValue(t, b.exec.metrics, "cs_invoker_functions_stopped_total", `reason="memory"`); got != 1 {
@@ -220,7 +220,7 @@ func TestSecretsAreKeptOutOfLogsAndErrors(t *testing.T) {
 			if err != nil || len(page.Lines) != 2 {
 				t.Fatalf("the log = %+v, %v", page, err)
 			}
-			if page.Lines[0] != `[info] "calling with [redacted]"` {
+			if page.Lines[0] != `[info] calling with [redacted]` {
 				t.Fatalf("first line = %s", page.Lines[0])
 			}
 			// The same secret inside a logged object, and a secret too short

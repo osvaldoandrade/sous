@@ -3,7 +3,6 @@ package python
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os/exec"
@@ -34,6 +33,12 @@ func (r *Runner) settle(runCtx context.Context, out *rt.ExecutionOutput, run *in
 		return
 	}
 	res, parseErr := parseResponse(run.stdout.Bytes())
+	var invalid *rt.Error
+	if errors.As(parseErr, &invalid) {
+		// JSON that breaks the response rule fails as in every runtime.
+		out.SetFailure(invalid, invalid.Error(), r.maxErrorBytes)
+		return
+	}
 	if parseErr != nil {
 		out.Status = "error"
 		out.Error = &domain.InvocationError{Type: "ResponseDecodeError", Message: parseErr.Error()}
@@ -108,42 +113,25 @@ func endedInMemoryError(stderr string) bool {
 	return strings.Contains(stderr, "object type name: MemoryError")
 }
 
-// parseResponse decodes the stdout payload into a FunctionResponse.
-// Empty stdout is treated as a 200 with no body (matches cs-js when
-// the user returns undefined). A full envelope is preferred; if the
-// stdout is a bare scalar we wrap it as a 200 with the bytes JSON-
-// encoded into body.
+// parseResponse is the response of the JSON on the last line of stdout, by
+// the rule of every runtime (rt.ResponseOfJSON): no output is an empty
+// 200. JSON that breaks the rule fails with an rt.Error; a last line that
+// is not JSON, such as what an interpreter that crashed left, with an error
+// of its own.
 func parseResponse(raw []byte) (*domain.FunctionResponse, error) {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 {
-		return &domain.FunctionResponse{StatusCode: 200, Headers: map[string]string{}, Body: ""}, nil
+		return rt.ResponseOf(nil)
 	}
 	// Some agent-generated Python ends its handler with print(json.dumps(...)).
 	// Take only the LAST non-empty line so a function that does both a
 	// progress print on stdout and then emits the envelope still works.
 	lines := splitNonEmptyLines(trimmed)
-	last := lines[len(lines)-1]
-
-	var res domain.FunctionResponse
-	if err := json.Unmarshal(last, &res); err == nil && res.StatusCode != 0 {
-		if res.Headers == nil {
-			res.Headers = map[string]string{}
-		}
-		return &res, nil
+	res, err := rt.ResponseOfJSON(lines[len(lines)-1])
+	if errors.Is(err, rt.ErrResponseNotJSON) {
+		return nil, fmt.Errorf("invalid response: not JSON")
 	}
-	// Not a FunctionResponse-shaped object: treat the raw bytes as the
-	// body and wrap. We try to round-trip through JSON first so a bare
-	// string is double-quoted consistently with cs-js JSONString.
-	var anyVal any
-	if err := json.Unmarshal(last, &anyVal); err == nil {
-		body, _ := json.Marshal(anyVal)
-		return &domain.FunctionResponse{
-			StatusCode: 200,
-			Headers:    map[string]string{},
-			Body:       string(body),
-		}, nil
-	}
-	return nil, fmt.Errorf("invalid response: not JSON")
+	return res, err
 }
 
 // splitNonEmptyLines splits on \n and drops blank trailing lines.

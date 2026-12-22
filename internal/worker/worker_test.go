@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	goruntime "runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -155,6 +156,43 @@ func (k *recordingKV) Set(_ context.Context, tenant, key, value string, ttl int)
 func (k *recordingKV) Del(_ context.Context, tenant, key string) error {
 	k.note("del " + tenant + " " + key)
 	return k.fail
+}
+
+func (k *recordingKV) Incr(_ context.Context, tenant, key string, delta int64, ttl int) (int64, error) {
+	k.note(fmt.Sprintf("incr %s %s %d %d", tenant, key, delta, ttl))
+	if k.fail != nil {
+		return 0, k.fail
+	}
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	current, found := k.data[tenant+"/"+key]
+	sum, err := domain.KVIncrement(current, found, delta)
+	if err != nil {
+		return 0, err
+	}
+	if k.data == nil {
+		k.data = map[string]string{}
+	}
+	k.data[tenant+"/"+key] = strconv.FormatInt(sum, 10)
+	return sum, nil
+}
+
+func (k *recordingKV) SetIf(_ context.Context, tenant, key, value string, cond domain.KVCondition, ttl int) (bool, error) {
+	k.note(fmt.Sprintf("setIf %s %s %s %d", tenant, key, value, ttl))
+	if k.fail != nil {
+		return false, k.fail
+	}
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	current, found := k.data[tenant+"/"+key]
+	if !cond.Holds(current, found) {
+		return false, nil
+	}
+	if k.data == nil {
+		k.data = map[string]string{}
+	}
+	k.data[tenant+"/"+key] = value
+	return true, nil
 }
 
 type recordingCodeQ struct {
@@ -322,7 +360,7 @@ func TestAFunctionRunsInAProcessOfItsOwn(t *testing.T) {
 	if want := `{"count":"4","secret":"s3cr3t","activation":"act-acme","trigger":"http","path":"/x"}`; out.Result.Body != want {
 		t.Fatalf("body = %s", out.Result.Body)
 	}
-	if out.Runtime != domain.RuntimeCSJS || len(out.Logs) != 2 || out.Logs[0] != `[info] "started"` || out.Logs[1] != `[warn] "done"` {
+	if out.Runtime != domain.RuntimeCSJS || len(out.Logs) != 2 || out.Logs[0] != `[info] started` || out.Logs[1] != `[warn] done` {
 		t.Fatalf("runtime %q, logs %q", out.Runtime, out.Logs)
 	}
 	// The platform served the function as the tenant of the invocation.
@@ -392,7 +430,7 @@ func TestAFunctionOverItsMemoryLimitEndsAlone(t *testing.T) {
   const keep = [];
   for (;;) { keep.push(new Array(100000).fill(7)) }
 }`)
-		}, `[info] "before"`},
+		}, `[info] before`},
 		"cs-js, one huge allocation": {func(t *testing.T) []byte {
 			return jsBundle(t, 32, `export default function() {
   cs.log.info("before");
@@ -401,7 +439,7 @@ func TestAFunctionOverItsMemoryLimitEndsAlone(t *testing.T) {
   for (let i = 0; i < big.length; i += 4096) { big[i] = 1 }
   return { statusCode: 200, body: String(big.length) }
 }`)
-		}, `[info] "before"`},
+		}, `[info] before`},
 		"cs-wasm": {func(t *testing.T) []byte {
 			return wasmBundle(t, 32, wasmmod.Module{Handle: wasmmod.GrowUntilRefused(wasmmod.Trap...)}.Build())
 		}, ""},
@@ -484,7 +522,7 @@ func TestAFunctionPastItsDeadlineTimesOut(t *testing.T) {
 	if elapsed := time.Since(started); elapsed > 300*time.Millisecond+deadlineGrace {
 		t.Fatalf("the runtime took %v to stop a function with 300 ms", elapsed)
 	}
-	if len(out.Logs) != 1 || out.Logs[0] != `[info] "spinning"` || len(h.reasons()) != 0 {
+	if len(out.Logs) != 1 || out.Logs[0] != `[info] spinning` || len(h.reasons()) != 0 {
 		t.Fatalf("logs %q, stopped %v", out.Logs, h.reasons())
 	}
 
