@@ -129,6 +129,7 @@
 //! The calls run on Tokio, as `reqwest` does; the crate uses Tokio's timer to
 //! wait between retries and while it follows a log, and nothing else of it.
 
+#![cfg_attr(docsrs, feature(doc_cfg))]
 #![forbid(unsafe_code)]
 #![warn(
     missing_docs,
@@ -147,6 +148,7 @@ mod error;
 mod path;
 mod retry;
 pub mod services;
+pub mod signing;
 mod token;
 pub mod types;
 

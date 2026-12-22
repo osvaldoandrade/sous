@@ -16,15 +16,25 @@ include = ["src/**/*.rs", "Cargo.toml", "README.md"]
 [dependencies]
 base64 = "0.22"
 bytes = "1"
+ed25519-dalek = { version = "2", optional = true, default-features = false, features = ["std", "zeroize"] }
 futures = { version = "0.3", default-features = false, features = ["std"] }
 http = "1"
 percent-encoding = "2"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.10"
 thiserror = "2"
 tokio = { version = "1", default-features = false, features = ["time"] }
 url = "2"
+
+[features]
+# Ed25519 signing of publishes and deploys: signing::Ed25519Signer.
+ed25519 = ["dep:ed25519-dalek"]
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
 
 [dev-dependencies]
 regex = "1"
