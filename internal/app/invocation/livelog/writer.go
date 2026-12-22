@@ -122,8 +122,7 @@ type Writer struct {
 	// worth of lines waits.
 	wake, due chan struct{}
 	stop      chan struct{}
-	// ctx ends the writes when the Writer is closed.
-	ctx     context.Context
+	// cancel ends the context of the writes when the Writer is closed.
 	cancel  context.CancelFunc
 	done    chan struct{}
 	stopped sync.Once
@@ -139,8 +138,9 @@ func Start(ctx context.Context, store Store, target Target, opts Options) *Write
 		store: store, target: target, opts: opts.withDefaults(),
 		wake: make(chan struct{}, 1), due: make(chan struct{}, 1), stop: make(chan struct{}), done: make(chan struct{}),
 	}
-	w.ctx, w.cancel = context.WithCancel(context.WithoutCancel(ctx))
-	go w.run()
+	writes, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	w.cancel = cancel
+	go w.run(writes)
 	return w
 }
 
@@ -197,10 +197,10 @@ func (w *Writer) Close() {
 	<-w.done
 }
 
-// run writes the parts as they fall due, one at a time, until Close. After
-// a write that failed it waits the whole interval before the next attempt,
-// which holds the lines of the failed one.
-func (w *Writer) run() {
+// run writes the parts as they fall due, one at a time, until Close, with
+// ctx, which Close ends. After a write that failed it waits the whole
+// interval before the next attempt, which holds the lines of the failed one.
+func (w *Writer) run(ctx context.Context) {
 	defer close(w.done)
 	retry := false
 	for {
@@ -218,7 +218,7 @@ func (w *Writer) run() {
 		if !w.pause(delay, due) {
 			return
 		}
-		retry = !w.flush()
+		retry = !w.flush(ctx)
 		if !w.pause(w.opts.Gap, nil) {
 			return
 		}
@@ -248,7 +248,7 @@ func (w *Writer) pause(d time.Duration, early <-chan struct{}) bool {
 
 // flush writes the lines that wait as one part, and reports whether it did.
 // The lines of a part that failed wait again, before those that came since.
-func (w *Writer) flush() bool {
+func (w *Writer) flush(ctx context.Context) bool {
 	w.mu.Lock()
 	lines, first := w.pending, w.next
 	w.pending = nil
@@ -259,8 +259,8 @@ func (w *Writer) flush() bool {
 		return true
 	}
 	w.inFlight.Add(1)
-	ctx, cancel := context.WithTimeout(w.ctx, w.opts.WriteTimeout)
-	err := w.store.AppendLiveLog(ctx, domain.LiveLogPart{
+	write, cancel := context.WithTimeout(ctx, w.opts.WriteTimeout)
+	err := w.store.AppendLiveLog(write, domain.LiveLogPart{
 		Tenant: w.target.Tenant, ActivationID: w.target.ActivationID, Run: w.target.Run,
 		First: first, Lines: lines, TTL: w.target.TTL,
 	})
@@ -275,7 +275,7 @@ func (w *Writer) flush() bool {
 		}
 		return true
 	}
-	if w.ctx.Err() != nil {
+	if ctx.Err() != nil {
 		// Close ended the write: nothing failed.
 		return false
 	}
