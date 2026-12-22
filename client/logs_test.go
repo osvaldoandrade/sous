@@ -172,6 +172,18 @@ func TestFollowStartsAtItsCursorAndEndsAtEOF(t *testing.T) {
 	}
 }
 
+func TestFollowGoesOnAfterAPageWithoutACursor(t *testing.T) {
+	s := &logServer{pages: []string{
+		stream(entry(0, "a"), `{"eof":false,"next_cursor":"","truncated":false}`),
+		stream(entry(1, "b"), trailer(true, 2)),
+	}, statuses: []string{"success"}}
+	h := newHarness(t, s.answer)
+	lines, err := collect(t, h.c.Logs.Follow(context.Background(), "act-1", ListOptions{}))
+	if err != nil || !reflect.DeepEqual(lines, []string{"0:a", "1:b"}) || !reflect.DeepEqual(s.logReads, []string{"", "1"}) {
+		t.Fatalf("lines %q, cursors %q, error %v", lines, s.logReads, err)
+	}
+}
+
 func TestFollowYieldsAnErrorLast(t *testing.T) {
 	s := &logServer{pages: []string{stream(entry(0, "a"), trailer(false, 1)), "fail"}, statuses: []string{"success"}}
 	h := newHarness(t, s.answer, func(o *Options) { o.Retry = RetryPolicy{MaxAttempts: 1} })

@@ -78,8 +78,12 @@ func (s *LogsService) Follow(ctx context.Context, activationID string, opts List
 					return
 				}
 			}
-			if page.trailer.NextCursor != "" {
+			switch {
+			case page.trailer.NextCursor != "":
 				opts.Cursor = page.trailer.NextCursor
+			case len(page.entries) > 0:
+				// A trailer without a cursor would read the page again.
+				opts.Cursor = itoa64(page.entries[len(page.entries)-1].Offset + 1)
 			}
 			switch {
 			case page.trailer.EOF:
