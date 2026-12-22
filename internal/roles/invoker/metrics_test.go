@@ -121,3 +121,32 @@ func TestTicksAndQueueLagAreMeasured(t *testing.T) {
 		t.Fatalf("the lag of a message that waited two seconds is %v", lag)
 	}
 }
+
+// Where the time of an invocation goes shows stage by stage. Inside the
+// invoker nothing is handed over; in a process of its own, the hand-over is
+// timed too.
+func TestTheStagesOfAnInvocationAreMeasured(t *testing.T) {
+	for _, apart := range []bool{false, true} {
+		b, scrape := measured(t, nil)
+		if apart {
+			b.inProcesses()
+		}
+		b.exec.stages = observability.NewStages(b.exec.metrics)
+		b.publish("hello", counting("ctr:hello", 0), 1, 1000)
+		for range 2 {
+			if _, err := b.exec.Invoke(t.Context(), waiting("hello", 5*time.Second)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		got := scrape()
+		for _, stage := range []string{"admission", "resolve", "code", "prepare", "compile", "execute", "record"} {
+			if line := `cs_invocation_stage_seconds_count{stage="` + stage + `"} 2`; !hasLine(got, line) {
+				t.Errorf("in a process of its own %v: the metrics have no line %s", apart, line)
+			}
+		}
+		handedOver := strings.Contains(got, `cs_invocation_stage_seconds_count{stage="handover"} 2`)
+		if handedOver != apart {
+			t.Errorf("in a process of its own %v: the hand-over was timed %v", apart, handedOver)
+		}
+	}
+}

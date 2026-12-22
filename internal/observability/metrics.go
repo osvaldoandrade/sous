@@ -32,6 +32,7 @@ type Metrics struct {
 	stopped            *prometheus.CounterVec
 	activations        *activationWrites
 	caches             *cacheLookups
+	stages             *prometheus.HistogramVec
 	// byFunction says that the invocation series carry the namespace and
 	// the function (WithFunctionLabels).
 	byFunction bool
@@ -106,7 +107,8 @@ func NewMetrics(opts ...MetricsOption) *Metrics {
 	m.activations = newActivationWrites()
 	m.registry.MustRegister(m.activations.collectors()...)
 	m.caches = newCacheLookups()
-	m.registry.MustRegister(m.caches)
+	m.stages = newStageHistogram()
+	m.registry.MustRegister(m.caches, m.stages)
 	return m
 }
 
@@ -150,6 +152,13 @@ func (m *Metrics) Invocation(tenant, namespace, function, trigger, runtime, stat
 	}
 	m.invocations.WithLabelValues(tenant, trigger, runtime, status).Inc()
 	m.invocationDuration.WithLabelValues(tenant, trigger).Observe(took.Seconds())
+}
+
+// stage records how long a stage of an invocation took (see Stages).
+func (m *Metrics) stage(stage string, took time.Duration) {
+	if m != nil {
+		m.stages.WithLabelValues(stage).Observe(took.Seconds())
+	}
 }
 
 // Admitted counts an invocation in while it holds a place in the invoker. The

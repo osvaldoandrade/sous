@@ -113,6 +113,25 @@ The three retry counters have no labels. [Retries and dead letters](Managing-Fun
 
 The bundled dashboards do not chart the two counters of function processes yet. [Runbooks](Operators-Runbooks) has the queries for them, and [Capacity and Limits](Operators-Capacity-and-Limits#limits-of-a-running-function) describes the limits behind `cs_invoker_functions_stopped_total`.
 
+### Stages of an invocation
+
+The invoker times where the time of each invocation goes, in stages that do not overlap, so that their times add up to about the time the invoker spent on it:
+
+- `cs_invocation_stage_seconds{stage}` — histogram of how long each stage of an invocation took, in the buckets of [Durations](#durations). An invocation counts once in each stage it reached, with all the time it spent there: a stage entered twice, as `admission`, counts once.
+
+| `stage` | What it covers |
+| --- | --- |
+| `admission` | Waiting for a place in the invoker, in the tenant's share of it, and among the copies of the function (`max_concurrency`). |
+| `resolve` | Finding what the invocation runs: the function, the version an alias names and its record, from the caches or CefasDB; for an invocation that may have run before (a retry, a keyed call, queued work), the read of its activation. |
+| `code` | The bundle, from the cache or CefasDB, checked against its digest and its signature. |
+| `prepare` | The record that queued work starts, the place of the activation in its tree of calls, the secrets and the egress policy. |
+| `handover` | Only with `isolation.mode: process`: taking a process for the function, handing it the invocation and the bundle, and taking its outcome back, that is the time of the run that its runtime did not spend. A process that has to start (`cs_invoker_function_processes_total{start="on_demand"}`) shows here. |
+| `compile` | Only for runtimes that compile (cs-js, cs-wasm): compiling the code, or finding it compiled (`cs_cache_hits_total{cache="code"}`). |
+| `execute` | The rest of the time of the runtime: running the function. A process that was ended without an answer counts all its time here. |
+| `record` | Making the outcome durable: writing the activation (`durability: sync`, queued work), or handing it to the writer of the activations (`durability: async`). |
+
+The mean of a stage is `rate(cs_invocation_stage_seconds_sum[5m]) / rate(cs_invocation_stage_seconds_count[5m])`. On a warm synchronous call of a small cs-js function, with a store that answers at once, the stages take about 1 µs (`admission`), 0.4 µs (`resolve`), 9 µs (`code`), 0.6 µs (`prepare`), 0.3 µs (`compile`), 35–40 µs (`execute`) and 1.5 µs (`record`) each, and about 60 µs of `handover` in a process kept for the function (`BenchmarkWarmCallStages` in `internal/roles/invoker`). On the real stack, `record` is the durable write of CefasDB, about 6 ms, unless the function has `durability: async`.
+
 ### Caches
 
 Each process counts the lookups of the caches it keeps for the invocations, by the name of the cache:
@@ -227,7 +246,7 @@ Sous bundles two Grafana dashboards under `deploy/observability/`. Both target G
 | File | Title | UID | Focus |
 |------|-------|-----|-------|
 | `control-plane.json` | code-sous / Control plane | `cs-control-plane` | API request rate, p50/p95/p99 latency, publish latency, alias-swap rate, function-create rate, version growth, draft uploads, control-plane error rate, 30-day error-budget burn, schedule ticks by outcome and the ticks that failed (`cs_schedule_ticks_total`). Dashboard version 2.0.0, which reads the durations in seconds. |
-| `execution.json` | code-sous / Execution plane | `cs-execution-plane` | Per-tenant invocations/s by trigger, success vs error split, p50/p95/p99 invocation latency by trigger, error rate by status, rate of `429` answers, invoker inflight, queue lag, cold-start rate, bundle cache occupancy, top-N functions. Dashboard version 2.0.0, which reads the durations in seconds. |
+| `execution.json` | code-sous / Execution plane | `cs-execution-plane` | Per-tenant invocations/s by trigger, success vs error split, p50/p95/p99 invocation latency by trigger, error rate by status, rate of `429` answers, invoker inflight, queue lag, cold-start rate, bundle cache occupancy, top-N functions, the mean time of each stage of an invocation, the hit ratio of each cache. Dashboard version 2.1.0, which reads the durations in seconds. |
 
 Both dashboards expose `$datasource` and `$tenant` template variables. `$tenant` is multi-select and derived from `label_values(cs_invocations_total, tenant)`; choosing `All` keeps every tenant in view, while picking a subset filters every per-tenant panel without manual editing.
 

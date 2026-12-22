@@ -13,6 +13,7 @@ import (
 
 	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
+	"github.com/osvaldoandrade/sous/internal/observability"
 	"github.com/osvaldoandrade/sous/internal/runtime"
 	"github.com/osvaldoandrade/sous/internal/runtime/egress"
 	"github.com/osvaldoandrade/sous/internal/worker"
@@ -25,8 +26,14 @@ const maxTimeoutMS = 900_000
 
 // run executes the function: in a process of its own, or inside the invoker
 // when the installation is set up so. An error means the function did not
-// run.
-func (e *Executor) run(ctx context.Context, bundleBytes []byte, req domain.InvocationRequest, meta domain.Version, env map[string]string, policy *egress.Policy) (runtime.ExecutionOutput, error) {
+// run. Where its time went are stages of inv (timeRun).
+func (e *Executor) run(ctx context.Context, inv *observability.Invocation, bundleBytes []byte, req domain.InvocationRequest, meta domain.Version, env map[string]string, policy *egress.Policy) (out runtime.ExecutionOutput, err error) {
+	began := time.Now()
+	defer func() {
+		if err == nil {
+			timeRun(inv, out.Timing, time.Since(began), e.workers != nil)
+		}
+	}()
 	version := meta.Config
 	if e.workers != nil {
 		deadline := time.UnixMilli(req.DeadlineMS)
@@ -49,6 +56,24 @@ func (e *Executor) run(ctx context.Context, bundleBytes []byte, req domain.Invoc
 	ctx = runtime.WithEgressMatcher(ctx, compileEgress(policy))
 	ctx = runtime.WithLimits(ctx, runtime.Limits{MemoryMB: version.MemoryMB})
 	return e.safeExecute(ctx, bundleBytes, req), nil
+}
+
+// timeRun adds the stages of a run that took took, as its runtime reports
+// them: compile, when the runtime compiles code, and execute; and, for a run
+// in a process of its own (apart), the rest as the hand-over. A run whose
+// runtime reported nothing, as a process that was ended, is all execute.
+func timeRun(inv *observability.Invocation, t runtime.Timing, took time.Duration, apart bool) {
+	if t.Ran <= 0 {
+		inv.Add(observability.StageExecute, took)
+		return
+	}
+	if t.CodeHits+t.CodeMisses > 0 {
+		inv.Add(observability.StageCompile, t.Compile)
+	}
+	inv.Add(observability.StageExecute, t.Ran-t.Compile)
+	if apart {
+		inv.Add(observability.StageHandOver, max(took-t.Ran, 0))
+	}
 }
 
 // safeExecute runs the function and turns a panic of the runtime into a

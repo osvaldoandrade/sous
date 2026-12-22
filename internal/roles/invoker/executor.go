@@ -76,6 +76,9 @@ type Executor struct {
 	metrics      *observability.Metrics
 	// code counts the lookups of compiled code the runtimes report.
 	code codeLookups
+	// stages measure where the time of each invocation goes. Nil measures
+	// nothing.
+	stages *observability.Stages
 	// defaultRetryPolicy applies to the invocations that nobody waits for.
 	// It comes from cs_invoker_pool.retry.
 	defaultRetryPolicy domain.RetryPolicy
@@ -105,6 +108,7 @@ func New(deps roles.Deps) (*Executor, error) {
 		egressPolicies:     deps.EgressPolicies,
 		retryMetrics:       &retryMetrics{},
 		metrics:            deps.Metrics,
+		stages:             observability.NewStages(deps.Metrics),
 		defaultRetryPolicy: defaultRetryPolicyFromConfig(cfg),
 		watchers:           &activations.Hub{},
 		recorder:           deps.Recorder,
@@ -185,45 +189,59 @@ func (e *Executor) execute(ctx context.Context, req domain.InvocationRequest) (d
 
 // executeAlone takes an invocation through its steps: it is admitted, what
 // it names is resolved, its activation begins, what the function needs is
-// prepared, the function runs, and the outcome is recorded.
+// prepared, the function runs, and the outcome is recorded. The time of
+// each step is a stage of the invocation (observability.Stages).
 func (e *Executor) executeAlone(ctx context.Context, req domain.InvocationRequest) (domain.InvocationResult, bool, error) {
+	ctx, inv := e.stages.Begin(ctx, req)
+	defer inv.End()
 	if err := invocation.Validate(req); err != nil {
 		return domain.InvocationResult{}, false, err
 	}
-	release, err := e.admit(ctx, req)
+	admitCtx, admitted := inv.Stage(ctx, observability.StageAdmission)
+	release, err := e.admit(admitCtx, req)
+	admitted(err)
 	if err != nil {
 		return domain.InvocationResult{}, false, err
 	}
 	defer release()
 	defer e.metrics.Admitted(req.Tenant)()
 
-	if stored, done, err := e.finished(ctx, req); done || err != nil {
+	j, stored, done, err := e.resolve(ctx, inv, req)
+	if done || err != nil {
 		return stored, false, err
 	}
-	j, err := e.resolve(ctx, req)
-	if err != nil {
-		return domain.InvocationResult{}, false, err
-	}
-	leave, err := e.enterVersion(ctx, j)
+	admitCtx, admitted = inv.Stage(ctx, observability.StageAdmission)
+	leave, err := e.enterVersion(admitCtx, j)
+	admitted(err)
 	if err != nil {
 		return domain.InvocationResult{}, false, err
 	}
 	defer leave()
-	if stored, done, err := e.begin(ctx, j); done || err != nil {
+	return e.runAdmitted(ctx, inv, j, leave)
+}
+
+// runAdmitted prepares, runs and records an invocation that holds its
+// places. leave gives up the place among the copies of the function.
+func (e *Executor) runAdmitted(ctx context.Context, inv *observability.Invocation, j *job, leave func()) (domain.InvocationResult, bool, error) {
+	prepareCtx, prepared := inv.Stage(ctx, observability.StagePrepare)
+	stored, done, err := e.begin(prepareCtx, j)
+	if !done && err == nil {
+		err = e.prepare(prepareCtx, j)
+	}
+	prepared(err)
+	if done || err != nil {
 		return stored, false, err
 	}
-	execCtx, err := e.prepare(ctx, j)
-	if err != nil {
-		return domain.InvocationResult{}, false, err
-	}
-	out, err := e.run(execCtx, j.code.Bundle, j.req, j.target.Version, j.env, j.egress)
+	out, err := e.run(e.functionContext(ctx, j), inv, j.code.Bundle, j.req, j.target.Version, j.env, j.egress)
 	if err != nil {
 		return domain.InvocationResult{}, false, err
 	}
 	// max_concurrency limits how many copies of the function run. The next
 	// one need not wait until the outcome of this one is written.
 	leave()
-	result, err := e.record(ctx, j, out)
+	recordCtx, recorded := inv.Stage(ctx, observability.StageRecord)
+	result, err := e.record(recordCtx, j, out)
+	recorded(err)
 	if err != nil {
 		return domain.InvocationResult{}, false, err
 	}
