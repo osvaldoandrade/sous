@@ -41,6 +41,7 @@ func runSuite(t *testing.T, open func(t *testing.T) *Store) {
 		"activations complete once":                   testActivations,
 		"a queued activation starts once":             testQueuedActivations,
 		"an activation recorded in one write":         testRecordActivation,
+		"activations recorded together":               testRecordActivations,
 		"logs":                                        testLogs,
 		"a log says where it ends":                    testLogEnds,
 		"children of an activation":                   testChildren,

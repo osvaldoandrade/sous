@@ -101,6 +101,9 @@ Capability families the manifest must declare:
 One capability family is optional, and a manifest without it grants nothing of it:
 
 - `invoke` — `{"functions": [...]}`, the functions of the tenant the function may call: each the name of a function in the namespace the caller runs in, or `namespace/function`, at most 64. The configuration of a version names it as `capabilities.invoke` only when the manifest lists at least one function, so that a manifest without it keeps the configuration, and the signature, it had.
+The manifest has one more optional field:
+
+- `durability` — `sync` (the default) or `async`: when the activation of a call whose caller waits is written. See [Durability of activations](#durability-of-activations).
 
 The `cs-js` and `cs-wasm` runtimes treat user code as untrusted.
 
@@ -405,9 +408,9 @@ The activation record (`Activation` in `internal/domain/activation.go`) captures
 
 For work from a queue, an activation is written as `running` when the function starts and gets its final state once.
 
-For an invocation whose caller waits (HTTP, a synchronous API call, a Cadence activity), nothing is written before the function runs: the final state and the log are written in one durable write after the function returned, and the caller is answered only then.
+For an invocation whose caller waits (HTTP, a synchronous API call, a Cadence activity), nothing is written before the function runs: the final state and the log are written in one durable write after the function returned, and the caller is answered only then, unless its function's durability is `async` (below).
 
-In both cases the record never changes once it is final.
+In every case the record never changes once it is final.
 
 A failed invocation produces an activation whose status is `error` or `timeout`.
 
@@ -428,6 +431,23 @@ Because activations preserve both the alias requested and the version resolved, 
 A `prod` alias that pointed at version 12 yesterday and version 13 today produces activations with the correct version in each window.
 
 A later audit replay does not need to reconstruct the alias's history because the activation already carries the answer.
+
+### Durability of activations
+
+A version's `durability` says when the activation of a call whose caller waits is written. It is `durability` in the manifest, or `config.durability` of the publish, which wins; a version that names it nowhere has `sync`, and the version keeps what it was published with.
+
+- **`sync`** (the default) writes the activation, its log and its entries in the lists of activations in one durable write, and answers the caller after it. A read of the activation right after the answer finds it.
+- **`async`** answers the caller as soon as the function returned, and writes the activation afterwards. The invoker holds the activations of such calls in a bounded queue and writes them in batches, many activations in one write of CefasDB, which makes them durable at once: the write that a `sync` call waits for, about 7 ms on the reference machine, is taken out of the answer and shared.
+
+The cost of `async` is consistency for readers: **a read of the activation right after the answer may not find it**. `GET /v1/tenants/{tenant}/activations/{id}`, its logs and the lists of activations answer `404` (or leave it out) until the invoker has written it, usually a few milliseconds after the answer and at most for the lag of the queue, which `cs_invoker_activation_lag_ms` shows (see [Observability](Operators-Observability)). A client that needs to read the activation right away keeps `sync`.
+
+What stays `sync` whatever the version says:
+
+- a call with an `Idempotency-Key`: a repeat of it is answered with the outcome of the first run, which must be on record before the first answer;
+- a Cadence activity, which Cadence may deliver again;
+- work from a queue (an asynchronous invoke, a tick of a schedule, a message of a subscription): it is recorded when it starts, so that a second delivery finds it.
+
+The invoker also writes the activation before the answer when its queue is full (1024 activations or 32 MiB; `cs_invoker_activation_sync_fallbacks_total` counts these calls). When it stops, it writes what the queue holds once its roles stopped and before the process ends, for up to 5 seconds. A write that fails is tried again a few times, and an activation that still could not be written is logged and counted in `cs_invoker_activation_write_failures_total`. So with `async`, an invoker that is killed rather than stopped, or a storage that is down when the invoker writes, loses the activations of calls whose callers already had their answers.
 
 ## Resource budgets
 

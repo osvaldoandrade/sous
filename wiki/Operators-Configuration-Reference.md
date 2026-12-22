@@ -37,9 +37,29 @@ environment: prod
 ```yaml
 server:
   shutdown_grace_ms: 10000
+  metrics:
+    function_labels: false
+  tracing:
+    endpoint: ""
+    insecure: false
+    sample_ratio: 1
+  invocation_reads:
+    cache_entries: 10000
+    cache_ttl_ms: 1000
+    attempt_timeout_ms: 300
+    attempts: 2
 ```
 
-- `shutdown_grace_ms` — how long the requests in flight get to finish when the process is told to stop, for every role of the process; the server takes no new requests meanwhile and closes those still open when it runs out. A synchronous invocation may run for its version's whole `timeout_ms` (up to 15 minutes), so an installation that serves long synchronous functions sets this to the longest of them, and keeps Kubernetes' `terminationGracePeriodSeconds` above it (the Helm chart sets 30000 and 40). Default `10000`. A negative value fails the load of the file.
+- `shutdown_grace_ms` — how long the requests in flight get to finish when the process is told to stop, for every role of the process; the server takes no new requests meanwhile and closes those still open when it runs out. A synchronous invocation may run for its version's whole `timeout_ms` (up to 15 minutes), so an installation that serves long synchronous functions sets this to the longest of them, and keeps Kubernetes' `terminationGracePeriodSeconds` above it (the Helm chart sets 30000 and 40). After the roles stopped, a process with the invoker role takes up to 5 seconds more to write the activations it holds for functions with `durability: async`, which the grace period must also cover. Default `10000`. A negative value fails the load of the file.
+- `metrics.function_labels` — when `true`, `cs_invocations_total` and `cs_invocation_duration_seconds` carry the `namespace` and the `function` of each invocation besides its `tenant`, one series per function, which grows with the functions of the installation without bound. Default `false`: the series are by tenant, trigger, runtime and outcome. See [Cardinality](Operators-Observability#cardinality).
+- `tracing` — traces of the requests and invocations, with OpenTelemetry, exported over OTLP/gRPC. See [Tracing](Operators-Observability#tracing).
+  - `endpoint` — `host:port` of the OTLP/gRPC receiver, with no scheme. Empty or left out, the process traces nothing, and neither reads nor sends the W3C trace context. A value that is not `host:port` fails the load of the file.
+  - `insecure` — `true` sends the spans without TLS, as to a collector beside the process. Default `false`.
+  - `sample_ratio` — the share of the traces that begin in the process that are kept, from 0 to 1; a trace a caller began is kept when the caller kept it. Default `1`. A value outside `[0, 1]` fails the load of the file.
+- `invocation_reads` — how the roles of a process read what an invocation names from CefasDB: the function, the version its alias points at, the record of the version, the signing key of a signed version and the egress policy of the tenant. The bundle is cached apart, by `cs_invoker_pool.cache`.
+  - `cache_entries` — how many records of each kind the process keeps in memory for the invocations that follow, from 0 to 1000000. Default `10000`; `0` keeps none, and every invocation reads them all.
+  - `cache_ttl_ms` — how long a record that can change is trusted after it was read: that a function is live, where an alias points, a signature that verified, the egress policy of a tenant. A version never changes and is kept until it is pushed out. A change made through the process itself (a delete, an alias set or deleted, a publish that moves an alias, an egress policy put, a key rotated or revoked) is seen by its invocations at once; one made through another process within this time, which bounds how long a function deleted elsewhere may still run here. At most 60000; left out or `0`, `1000`.
+  - `attempt_timeout_ms`, `attempts` — how long one attempt of a read may take, and how many attempts are made, before the invocation fails with `503 CS_STORAGE_UNAVAILABLE`. At most 30000 and 10; left out or `0`, `300` and `2`. The bundle and the calls of the control plane keep the timeouts and attempts of `plugins.persistence.cefasdb`.
 
 ## plugins.authn
 
@@ -270,10 +290,12 @@ cs_invoker_pool:
   isolation:
     mode: process
     spare: 4
+    spare_min: 1
     keep: 32
   cache:
     bundles_max: 1000
     bytes_max: 536870912
+    code_bytes_max: 134217728
   limits:
     max_result_bytes: 262144
     max_error_bytes: 65536
@@ -300,9 +322,11 @@ cs_invoker_pool:
 - `workers.threads` — the number of consumers of `cs.invoke` in one process. Each takes one message at a time. The ticks of schedules have consumers of their own, as many as `threads` and at most 4. The example sets `32`; a missing value means `1`.
 - `workers.max_inflight` — how many invocations one process holds a place for at once, counting both the calls whose callers wait and the queued work. A caller that waits is refused at once with `429 CS_CONCURRENCY_LIMIT` when no place is free; queued work waits for one. The example sets `2048`; a missing value means `1`. The tenant's share is separate: 64 at once per tenant in one process (`internal/limits.DefaultTenantMaxInflight`), changed at process start with `CS_INVOKER_TENANT_INFLIGHT`. A waiting caller above it is refused with `429 CS_TENANT_INFLIGHT_LIMIT`. Both answers carry `Retry-After: 1`. With `isolation.mode: process`, every place in use is a function process: size `max_inflight` to the memory of the machine (see [Capacity and Limits](Operators-Capacity-and-Limits#sizing-with-a-process-per-running-function)).
 - `isolation.mode` — where the code of functions runs. `process`: every function runs in a process of its own, which the invoker starts from its own program; nothing else has to be installed. A process runs one version of one function of one tenant and nothing else, it is held to the function's memory (`memory_mb`) and processor time as far as its runtime allows, and when it breaks or is ended only its invocation fails. `none`: functions run inside the invoker process; there is no hand-over to a process, a cs-js function has no memory limit, and a function that fills the memory of the process takes the invoker, and everything else it runs, with it. `none` is for installations that run only code they trust. A file without the setting means `process`, and `none` on Windows, where process isolation is not available. Any other value fails the load of the file. With `process`, the server does not start when it cannot start a function process, which is always the case on Windows.
-- `isolation.spare` — how many fresh function processes wait ready for functions that have none of their own. An invocation that finds none starts one, which takes a few milliseconds more and is counted in `cs_invoker_function_processes_total{start="on_demand"}`. Default `4`; a missing value or one below `1` means the default; a value above `256` fails the load of the file. Used only with `mode: process`.
+- `isolation.spare` — how many fresh function processes wait ready, at the most, for functions that have none of their own. The invoker keeps as many ready as invocations took fresh processes (spare or started on demand) in the busiest second of the last minute, from `spare_min` to `spare`: a burst of such functions finds the next burst like it ready, and a minute without one ends the spares beyond `spare_min`. An invocation that finds none ready starts one, which takes a few milliseconds more and is counted in `cs_invoker_function_processes_total{start="on_demand"}`. Default `4`; a missing value or one below `1` means the default; a value above `256` fails the load of the file. Used only with `mode: process`.
+- `isolation.spare_min` — how many fresh function processes wait ready however few were taken lately. Default `1`, or `spare` when that is less; `0` keeps none ready while no invocation needs one, so that the first one after a quiet minute starts its own; a value below `0` or above `spare` fails the load of the file. Used only with `mode: process`.
 - `isolation.keep` — how many processes that ran a function are kept, in all, for the next invocation of the same version of that function. A kept process waits up to one minute and runs at most 1000 invocations; neither is configurable. Default `32`; `0` keeps none, so that every invocation runs in a process that nothing ran in before, at the cost of starting one each time; a value below `0` or above `4096` fails the load of the file. Used only with `mode: process`.
 - `cache.bundles_max`, `cache.bytes_max` — bounds of the invoker's bundle cache: how many bundles it keeps and how many bytes they may be together. Bundles are cached by their SHA-256, so an entry never goes stale; when a bound is passed, the bundle used longest ago is dropped. A bundle is verified against its digest when it is read from storage. A missing or zero value for either turns the cache off, and every invocation reads its bundle from the database.
+- `cache.code_bytes_max` — how much memory the compiled code of functions may take in one process, in bytes. The runtimes compile the code of a function once, the files of a cs-js function into goja programs and a cs-wasm module through wazero, and keep it for the next invocations, named by the SHA-256 digest of the code, so an entry never goes stale; when the bound is passed, the code used longest ago is dropped, and compiled again when it runs again. Every invocation still runs the compiled code in a runtime of its own, so nothing of one invocation reaches the next. The size of an entry is estimated from the size of its code: eight times the source of a cs-js file, three times a cs-wasm module, about what they take compiled. With `isolation.mode: process` each function process has this bound for the code of its own function; with `none` the invoker has it for all functions. Default `134217728` (128 MiB); a missing or zero value means the default, and a value below `0` fails the load of the file.
 - `limits.max_result_bytes` — maximum size of the result a function returns, encoded as JSON as it is stored. The end of a longer body is cut until the result fits, and the answer carries `X-CS-Truncated`. Default `262144` (256 KiB), at most `524288`.
 - `limits.max_error_bytes` — maximum size of the error payload. Above the cap the error is truncated and `X-CS-Truncated: error` is stamped on the response. Default `65536` (64 KiB).
 - `limits.invoke_depth` — how many calls of `cs.invoke` deep a chain of functions may go from its first function: a function that an HTTP request, a schedule or any other trigger started is at depth 0, the function it calls at depth 1, and so on. The call that would go deeper fails with `CS_INVOKE_DEPTH_EXCEEDED` and runs nothing, so that functions that call each other, A to B to A, end. Default `8`; a missing value or `0` means the default; a value below `0` or above `32` fails the load of the file. See [Calling another function](Reference-Host-Contract#calling-another-function).

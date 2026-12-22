@@ -405,6 +405,41 @@ func TestDeploySignsTheFunctionsAManifestMayCall(t *testing.T) {
 	}
 }
 
+// A signature covers a durability of async, which the publish takes from the
+// manifest when the options name none: what Deploy signs is what the server
+// verifies, wherever the durability comes from.
+func TestDeploySignsTheDurability(t *testing.T) {
+	pair := signing.Generate()
+	manifest := func(durability string) string {
+		return `{"runtime":"cs-js","limits":{"timeoutMs":3000,"memoryMb":64},` + durability +
+			`"capabilities":{"kv":{"prefixes":["ctr:"]},"http":{"allowHosts":["api.example.com"],"timeoutMs":1500}}}`
+	}
+	for _, tc := range []struct {
+		name, manifest, given, want string
+	}{
+		{"named nowhere", manifest(""), "", ""},
+		{"named by the manifest", manifest(`"durability":"async",`), "", api.DurabilityAsync},
+		{"named by the options", manifest(""), api.DurabilityAsync, api.DurabilityAsync},
+		{"the options have the say", manifest(`"durability":"async",`), api.DurabilitySync, api.DurabilitySync},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &controlPlane{functions: map[string]api.Function{}, publicKey: pair.Public}
+			h := newHarness(t, p.answer)
+			files := map[string]string{"manifest.json": tc.manifest, "function.js": "export default () => ({statusCode: 200})"}
+			_, err := h.c.Functions.Deploy(context.Background(), functionDir(t, "reconcile", files), DeployOptions{
+				Config: api.VersionConfig{Durability: tc.given},
+				Sign:   Ed25519Signer("kid_test", pair.Private),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := p.published[0].Config.Durability; got != tc.want {
+				t.Fatalf("published the durability %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 // The publish adds the imports to the bundle, so no client can sign it
 // before: Deploy refuses before it sends anything.
 func TestDeployRefusesToSignImports(t *testing.T) {

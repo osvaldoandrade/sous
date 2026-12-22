@@ -195,6 +195,12 @@ func (c *CountingPersistence) RecordActivation(ctx context.Context, rec domain.A
 	return c.Provider.RecordActivation(ctx, rec, logs, ttl)
 }
 
+// RecordActivations counts the call and passes it on.
+func (c *CountingPersistence) RecordActivations(ctx context.Context, recs []domain.FinishedActivation) error {
+	c.count("RecordActivations")
+	return c.Provider.RecordActivations(ctx, recs)
+}
+
 // SaveActivationLogs counts the call and passes it on.
 func (c *CountingPersistence) SaveActivationLogs(ctx context.Context, rec domain.Activation, logs []string, ttl time.Duration) error {
 	c.count("SaveActivationLogs")

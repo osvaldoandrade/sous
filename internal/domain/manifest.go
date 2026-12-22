@@ -110,6 +110,10 @@ type Manifest struct {
 	// CS_WORKFLOW_NON_DETERMINISTIC. See wiki/Event-Sources-Cadence-Activities.md
 	// "Determinism rules" and roadmap task E8.03.
 	Cadence *CadenceConfig `json:"cadence,omitempty"`
+	// Durability is when the record of an invocation whose caller waits is
+	// written: DurabilitySync, the default when empty, or DurabilityAsync.
+	// A publish that names none in its configuration takes this one.
+	Durability string `json:"durability,omitempty"`
 }
 
 // Validate reports the first rule of the manifest schema that m breaks.
@@ -122,6 +126,9 @@ func (m Manifest) Validate() error {
 	}
 	if !IsValidRuntimeVersion(m.RuntimeVersion) {
 		return fmt.Errorf("runtimeVersion has invalid format")
+	}
+	if !IsDurability(m.Durability) {
+		return fmt.Errorf("durability must be %s or %s", DurabilitySync, DurabilityAsync)
 	}
 	if strings.TrimSpace(m.Entry) == "" {
 		return fmt.Errorf("entry is required")

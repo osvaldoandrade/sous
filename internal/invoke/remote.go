@@ -13,6 +13,7 @@ import (
 	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/httpx"
+	"github.com/osvaldoandrade/sous/internal/observability"
 )
 
 const (
@@ -39,6 +40,9 @@ type Remote struct {
 	// Token returns the credential that shows this process belongs to the
 	// installation.
 	Token func(ctx context.Context) (string, error)
+	// Tracing carries the trace context of the invocation to the invoker.
+	// Nil carries none.
+	Tracing *observability.Tracing
 }
 
 // Invoke sends the invocation and returns the invoker's answer. When ctx
@@ -64,6 +68,7 @@ func (r *Remote) Invoke(ctx context.Context, req domain.InvocationRequest) (doma
 	}
 	httpReq.Header.Set("Authorization", "Bearer "+token)
 	httpReq.Header.Set("Content-Type", "application/json")
+	r.Tracing.InjectHTTP(ctx, httpReq.Header)
 	resp, err := r.Client.Do(httpReq) //nolint:gosec // G704: the address comes from the operator's configuration, not from a request
 	if err != nil {
 		return result, cserrors.Wrap(cserrors.CSInvokerUnavailable, "the invoker did not answer", err)

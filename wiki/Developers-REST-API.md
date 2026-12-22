@@ -134,7 +134,7 @@ through `go-chi`. The middleware stack is, in order:
    the server's log, not to the client.
 3. `Metrics.Middleware("control")` — counts and times the request under the
    route pattern it matched (`cs_api_requests_total`,
-   `cs_api_request_duration_ms`).
+   `cs_api_request_duration_seconds`).
 4. `authz.AuthnMiddleware(authnProvider)` — Tikti bearer validation
    (skipped for `/healthz`, `/readyz`, `/metrics`, the OpenAPI document,
    `/v1/info` and `/v1/auth/provider`).
@@ -321,7 +321,10 @@ Stops the function on every path and frees its name. Required action:
    Cadence poller, which runs workflows, check that the function exists and
    is not deleted before they resolve its version. A caller that waits gets
    `404 CS_NOT_FOUND`; queued work for it fails for good instead of returning
-   to the queue.
+   to the queue. This holds at once in the process that answered the delete.
+   Another `cs-server` process may have read the function as live a moment
+   before, and runs it until it reads it again, for up to
+   `server.invocation_reads.cache_ttl_ms` (1 s by default).
 2. What triggers it is removed: its schedules, with their rules on codeQ, its
    subscriptions, and its activities in worker bindings. A worker binding left
    without activities is deleted; one that maps other activities keeps them.
@@ -508,14 +511,21 @@ Request body (`PublishVersionRequest`):
       "invoke_schedule_roles": ["role:worker"],
       "invoke_cadence_roles":  ["role:cadence"]
     },
-    "secrets": ["DB_PASSWORD=vault/payments/db#json-field:value"]
+    "secrets": ["DB_PASSWORD=vault/payments/db#json-field:value"],
+    "durability": "sync"
   }
 }
 ```
 
 Omitted `config.timeout_ms`, `memory_mb`, and `max_concurrency` inherit
 from the manifest `limits` block. Omitted `config.capabilities` inherits
-from the manifest `capabilities` block. The legal ranges enforced by
+from the manifest `capabilities` block, and an omitted `config.durability`
+the manifest's `durability`, `sync` when the manifest names none.
+`durability` is `sync` or `async`: when the activation of a call whose
+caller waits is written, before the answer or after it (section 1.8,
+[Durability of activations](Programming-Model-Functions#durability-of-activations));
+any other value is `400 CS_VALIDATION_FAILED` naming `config.durability`. A
+version without the member in its `config` has `sync`. The legal ranges enforced by
 `publish.ValidateConfig` (`internal/app/publish/config.go`):
 
 | Field             | Min | Max     |
@@ -843,7 +853,15 @@ path count against it. The other routes of the control plane are not limited.
 The control plane exposes the durable activation record produced by the
 invoker. An invocation whose caller waited (HTTP, a sync API call, a Cadence
 activity) is recorded in one write after the function returned and before the
-caller is answered, so it never shows the status `running`. An async API call
+caller is answered, so it never shows the status `running`. When the version's
+`config.durability` is `async`, a web call or a sync API call without an
+`Idempotency-Key` is answered first and recorded afterwards, in a batch with
+other activations: **a read of its activation right after the answer may
+answer `404 CS_NOT_FOUND`, and the lists and the logs may not show it yet**,
+for up to the lag of the invoker's queue (`cs_invoker_activation_lag_ms`,
+usually a few milliseconds). Calls with an `Idempotency-Key`, Cadence
+activities and queued work are recorded before the answer whatever the
+version says. An async API call
 is recorded as `queued` when the control plane accepts it. Queued work (an
 async API call, a tick of a schedule, a message of a subscription) is recorded
 as `running` when it starts and updated when it ends. `queued` and `running`

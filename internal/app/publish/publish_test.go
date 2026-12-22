@@ -46,6 +46,30 @@ func TestPublishStoresTheVersionAndConsumesTheDraft(t *testing.T) {
 	}
 }
 
+// A version takes the durability of its manifest unless the publish names
+// one.
+func TestPublishTakesTheDurabilityOfTheManifest(t *testing.T) {
+	async := strings.Replace(validManifest, `"handler":"default",`, `"handler":"default","durability":"async",`, 1)
+	for name, tt := range map[string]struct {
+		manifest, asked, want string
+	}{
+		"named nowhere":           {validManifest, "", ""},
+		"named by the manifest":   {async, "", domain.DurabilityAsync},
+		"named by the publish":    {validManifest, domain.DurabilityAsync, domain.DurabilityAsync},
+		"the publish has the say": {async, domain.DurabilitySync, domain.DurabilitySync},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t, draftOf(t, tt.manifest, code), resolver{})
+			if _, err := h.svc.Publish(context.Background(), live(t), Request{DraftID: "drf_1", Config: domain.VersionConfig{Durability: tt.asked}}); err != nil {
+				t.Fatal(err)
+			}
+			if got := h.store.published[0].Version.Config.Durability; got != tt.want {
+				t.Fatalf("stored durability = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
 // The manifest fills what the request leaves out, and the signature covers
 // the configuration the version is stored with.
 func TestPublishSignsTheConfigurationTheManifestCompletes(t *testing.T) {
@@ -189,6 +213,8 @@ func TestValidateConfig(t *testing.T) {
 		{},
 		{TimeoutMS: 1, MemoryMB: 16, MaxConcurrency: 1},
 		{TimeoutMS: 900000, MemoryMB: 4096, MaxConcurrency: 100, Secrets: []string{"K=a/b"}},
+		{Durability: domain.DurabilitySync},
+		{Durability: domain.DurabilityAsync},
 	} {
 		if err := ValidateConfig(cfg, secretRefs{}); err != nil {
 			t.Errorf("ValidateConfig(%+v) = %v", cfg, err)
@@ -199,6 +225,7 @@ func TestValidateConfig(t *testing.T) {
 		"memory_mb out of range":                        {MemoryMB: 8},
 		"max_concurrency out of range":                  {MaxConcurrency: 101},
 		"secrets: secret reference has an invalid path": {Secrets: []string{"K=../x"}},
+		"durability must be sync or async":              {Durability: "later"},
 	} {
 		if err := ValidateConfig(cfg, secretRefs{}); err == nil || err.Error() != want {
 			t.Errorf("ValidateConfig(%+v) = %v, want %q", cfg, err, want)

@@ -80,6 +80,9 @@ func TestANestedCallRunsTheFunctionItNames(t *testing.T) {
 		Principal:  domain.Principal{Sub: "function:orders/checkout", Roles: []string{}},
 		DeadlineMS: nestedNow.Add(1500 * time.Millisecond).UnixMilli(),
 		Event:      map[string]any{"amount": 7.0},
+		// The call made its activation id, which no earlier run can have
+		// finished: the executor does not look it up.
+		NewActivation: true,
 	}
 	if !reflect.DeepEqual(got, want) || got.ActivationID == "" || got.ActivationID == "act-root" {
 		t.Fatalf("ran\n %+v\nwant\n %+v", got, want)

@@ -38,10 +38,11 @@ func roundTrips(t *testing.T) (*Executor, *testutil.CountingPersistence) {
 
 // An invocation whose caller waits, as the gateway asks for it of an invoker
 // in its process: the gateway resolves the alias and reads the version; the
-// invoker checks that the activation is new and the function live, reads the
-// tenant's egress policy, and records the outcome in one write. The version
-// the gateway read travels with the request and is not read again, and the
-// bundle is read at the first call only.
+// invoker checks that the function is live, reads the tenant's egress
+// policy, and records the outcome in one write. The version the gateway read
+// travels with the request and is not read again, the bundle is read at the
+// first call only, and the activation, which the gateway made for the call,
+// is not looked for.
 func TestTheStorageRoundTripsOfASynchronousInvocation(t *testing.T) {
 	e, store := roundTrips(t)
 	calls := invocation.NewCalls(store, e, &testutil.FakeMessaging{}, uuid.NewString)
@@ -64,7 +65,7 @@ func TestTheStorageRoundTripsOfASynchronousInvocation(t *testing.T) {
 	}
 	warm := map[string]int{
 		"ResolveVersion": 1, "GetVersion": 1,
-		"IsActivationTerminal": 1, "GetFunction": 1, "GetEgressPolicy": 1, "RecordActivation": 1,
+		"GetFunction": 1, "GetEgressPolicy": 1, "RecordActivation": 1,
 	}
 	cold := maps.Clone(warm)
 	cold["GetBundle"] = 1
@@ -91,5 +92,33 @@ func TestTheStorageRoundTripsOfAnInvocationFromAnotherProcess(t *testing.T) {
 	}
 	if got := store.Calls(); !maps.Equal(got, want) {
 		t.Fatalf("the invocation went to the storage %v, want %v", got, want)
+	}
+}
+
+// An activation that may be on record already is looked for before the
+// function runs: one that a caller named by an Idempotency-Key or that came
+// from another process, a Cadence activity, and work from a queue, even if
+// its request said that its activation is new.
+func TestAnActivationThatMayBeOnRecordIsLookedFor(t *testing.T) {
+	cadence := waiting("pay", time.Second)
+	cadence.Trigger = domain.Trigger{Type: "cadence", Source: map[string]any{}}
+	marked := queued("pay")
+	marked.NewActivation = true
+	for name, req := range map[string]domain.InvocationRequest{
+		"a call that waits with its activation": waiting("pay", time.Second),
+		"a Cadence activity":                    cadence,
+		"work from a queue":                     queued("pay"),
+		"work from a queue marked new":          marked,
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, store := roundTrips(t)
+			req.Tenant, req.Namespace = "acme", "shop"
+			if _, err := e.Invoke(t.Context(), req); err != nil {
+				t.Fatal(err)
+			}
+			if n := store.Calls()["IsActivationTerminal"]; n != 1 {
+				t.Fatalf("the activation was looked for %d times, want 1", n)
+			}
+		})
 	}
 }

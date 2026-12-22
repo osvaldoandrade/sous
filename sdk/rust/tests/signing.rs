@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use sous_client::Error;
 use sous_client::services::DeployOptions;
 use sous_client::signing::{Ed25519Signer, SignRequest, signature_header, signing_payload};
-use sous_client::types::{ErrorCode, RotatedSigningKey, VersionAuthz, VersionConfig};
+use sous_client::types::{Durability, ErrorCode, RotatedSigningKey, VersionAuthz, VersionConfig};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
@@ -62,6 +62,9 @@ fn server_defaults(mut config: VersionConfig, manifest: &Value) -> VersionConfig
             "http": {"allow_hosts": caps["http"]["allowHosts"], "timeout_ms": caps["http"]["timeoutMs"].as_i64().unwrap_or(0)},
         });
         config.capabilities = shaped.as_object().cloned();
+    }
+    if config.durability.is_none() {
+        config.durability = manifest["durability"].as_str().map(Durability::from);
     }
     config
 }
@@ -137,13 +140,17 @@ struct Dir(std::path::PathBuf);
 
 impl Dir {
     fn new() -> Dir {
+        Dir::with_manifest(MANIFEST)
+    }
+
+    fn with_manifest(manifest: &str) -> Dir {
         let dir = std::env::temp_dir().join(format!(
             "sous-client-signing-{}-{}",
             std::process::id(),
             run_id()
         ));
         std::fs::create_dir_all(&dir).expect("dir");
-        std::fs::write(dir.join("manifest.json"), MANIFEST).expect("manifest");
+        std::fs::write(dir.join("manifest.json"), manifest).expect("manifest");
         std::fs::write(
             dir.join("function.js"),
             "export default () => ({statusCode: 200})",
@@ -194,6 +201,43 @@ async fn a_signed_deploy_verifies_against_the_configuration_the_server_stores() 
     // The capabilities the options left out were sent, from the manifest.
     let capabilities = Value::Object(deployed.config.capabilities.expect("capabilities"));
     assert_eq!(capabilities["codeq"], json!({"publish_topics": ["jobs.*"]}));
+}
+
+#[tokio::test]
+async fn a_signed_deploy_covers_the_durability_of_the_options_or_of_the_manifest() {
+    let async_manifest = MANIFEST.replace(
+        r#""handler": "default","#,
+        r#""handler": "default", "durability": "async","#,
+    );
+    let cases = [
+        (async_manifest.as_str(), None, Some(Durability::Async)),
+        (MANIFEST, Some(Durability::Async), Some(Durability::Async)),
+        (
+            async_manifest.as_str(),
+            Some(Durability::Sync),
+            Some(Durability::Sync),
+        ),
+        (MANIFEST, None, None),
+    ];
+    for (manifest, given, want) in cases {
+        let signer = Ed25519Signer::new(KID, &[1u8; 32]).expect("signer");
+        let server = verifying_server(signer.public_key()).await;
+        let dir = Dir::with_manifest(manifest);
+        let options = DeployOptions {
+            config: VersionConfig {
+                durability: given.clone(),
+                ..roles_only()
+            },
+            ..DeployOptions::default()
+        }
+        .with_ed25519(signer);
+        let deployed = client(&server)
+            .functions()
+            .deploy(&dir.0, options)
+            .await
+            .expect("a signature the server accepts");
+        assert_eq!(deployed.config.durability, want, "given {given:?}");
+    }
 }
 
 #[tokio::test]

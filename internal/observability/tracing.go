@@ -80,6 +80,12 @@ func parentHostAllowed(ctx context.Context, hostname string) bool {
 // activations of a tenant are not told to third parties. Call it after the
 // function's own headers are set, and again for every redirect. Safe to call
 // with a nil request or context.
+//
+// The request to the gateway also carries the W3C trace context of ctx
+// (traceparent, tracestate), when the invocation is traced, in place of
+// what the function set. No other request gets it from the platform: a
+// redirect from the gateway to another host drops it. What a function sets
+// itself for another host is left alone.
 func InjectParentHeader(ctx context.Context, req *http.Request) {
 	if req == nil || req.URL == nil {
 		return
@@ -87,7 +93,9 @@ func InjectParentHeader(ctx context.Context, req *http.Request) {
 	parent := ParentFrom(ctx)
 	if parent == "" || !parentHostAllowed(ctx, req.URL.Hostname()) {
 		req.Header.Del(ParentActivationHeader)
+		dropTrace(ctx, req.Header)
 		return
 	}
 	req.Header.Set(ParentActivationHeader, parent)
+	injectTrace(ctx, req.Header)
 }

@@ -32,6 +32,10 @@ type VersionConfig struct {
 	// persisted in the bundle, the database, or activation results — see
 	// wiki/Operators-Security.md "Secrets" and internal/plugins/secrets.
 	Secrets []string `json:"secrets,omitempty"`
+	// Durability is when the record of an invocation whose caller waits is
+	// written: DurabilitySync, also when empty, or DurabilityAsync. The
+	// signature of a version covers it when it is DurabilityAsync.
+	Durability string `json:"durability,omitempty"`
 }
 
 // Function is a function of a namespace: its name, runtime, entry and
@@ -82,13 +86,16 @@ type Alias struct {
 	UpdatedAtMS int64  `json:"updated_at_ms"`
 }
 
-// WithManifestDefaults returns c with the limits and the capabilities it
-// leaves out taken from m: the configuration a version is published, stored
-// and signed with. The capabilities of a manifest have invoke only when the
-// manifest lists functions under it, so that the configuration of one that
-// lists none has the form it had before functions could call functions, and
-// the signatures made then still verify.
+// WithManifestDefaults returns c with the limits, the capabilities and the
+// durability it leaves out taken from m: the configuration a version is
+// published, stored and signed with. The capabilities of a manifest have
+// invoke only when the manifest lists functions under it, so that the
+// configuration of one that lists none has the form it had before functions
+// could call functions, and the signatures made then still verify.
 func (c VersionConfig) WithManifestDefaults(m Manifest) VersionConfig {
+	if c.Durability == "" {
+		c.Durability = m.Durability
+	}
 	if c.TimeoutMS == 0 {
 		c.TimeoutMS = m.Limits.TimeoutMS
 	}

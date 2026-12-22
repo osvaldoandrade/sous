@@ -465,7 +465,7 @@ On Linux the tests run every interpreter in namespaces of its own where the syst
 A cs-python activation surfaces the same observability fields as any other runtime, with two cs-python-specific notes worth flagging:
 
 - **The log has levels.** A line of `cs.log.info`, `cs.log.warn` or `cs.log.error` is `[info] ...`, `[warn] ...` or `[error] ...`, as in cs-js; a line the function prints is `[info] ...`, and one it writes to standard error `[error] ...`. The 1 MiB cap on `maxLogBytes` applies to all of them together.
-- **Cold-start latency dominates short activations.** A handler that does nothing useful still takes the time `python3` needs to load. Operators alerting on the duration of cs-python activations should set wider thresholds than for cs-js, from measurements of their own installation. The metrics are the same for every runtime: `cs_invocations_total` carries a `runtime` label, so cs-python runs can be told apart; `cs_invocation_duration_ms` is labelled by `tenant` and `trigger` only.
+- **Cold-start latency dominates short activations.** A handler that does nothing useful still takes the time `python3` needs to load. Operators alerting on the duration of cs-python activations should set wider thresholds than for cs-js, from measurements of their own installation. The metrics are the same for every runtime: `cs_invocations_total` carries a `runtime` label, so cs-python runs can be told apart; `cs_invocation_duration_seconds` is labelled by `tenant` and `trigger` only.
 
 See [Observability](Operators-Observability) and [Capacity and Limits](Operators-Capacity-and-Limits) for the dashboards, the suggested SLO bands, and the rationale behind the truncation caps.
 

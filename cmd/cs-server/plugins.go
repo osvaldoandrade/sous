@@ -53,10 +53,10 @@ func newSecrets(cfg config.Config) (secrets.Provider, error) {
 
 // newMessaging builds the queue named by plugins.messaging.driver. codeQ
 // reads the credentials of tenants from tenantSecrets.
-func newMessaging(cfg config.Config, tenantSecrets secrets.Provider) (messaging.Provider, error) {
+func newMessaging(cfg config.Config, tenantSecrets secrets.Provider, opts ...codeq.Option) (messaging.Provider, error) {
 	switch driver := cfg.Plugins.Messaging.Driver; driver {
 	case "codeq":
-		return codeq.NewFromConfig(cfg, tenantSecrets)
+		return codeq.NewFromConfig(cfg, tenantSecrets, opts...)
 	default:
 		return nil, fmt.Errorf("messaging plugin not found: %s", driver)
 	}

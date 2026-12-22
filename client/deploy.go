@@ -89,8 +89,9 @@ type DeployResult struct {
 // manifest is what Deploy reads of manifest.json: the fields that the server
 // fills a configuration in with, and those that name files.
 type manifest struct {
-	Runtime string `json:"runtime"`
-	Limits  struct {
+	Runtime    string `json:"runtime"`
+	Durability string `json:"durability"`
+	Limits     struct {
 		TimeoutMS      int `json:"timeoutMs"`
 		MemoryMB       int `json:"memoryMb"`
 		MaxConcurrency int `json:"maxConcurrency"`
@@ -118,11 +119,14 @@ type manifest struct {
 
 // configFor returns cfg with the manifest's defaults filled in, as the server
 // fills them in before it stores and verifies a configuration: limits left at
-// 0 take the manifest's, and capabilities left nil the manifest's, in the
-// shape of the configuration. A list the manifest leaves out is null in it,
-// as on the server, and invoke is there only when the manifest lists
-// functions under it.
+// 0 take the manifest's, capabilities left nil the manifest's, in the shape of
+// the configuration, and a durability left empty the manifest's. A list the
+// manifest leaves out is null in it, as on the server, and invoke is there
+// only when the manifest lists functions under it.
 func (m manifest) configFor(cfg api.VersionConfig) api.VersionConfig {
+	if cfg.Durability == "" {
+		cfg.Durability = m.Durability
+	}
 	if cfg.TimeoutMS == 0 {
 		cfg.TimeoutMS = m.Limits.TimeoutMS
 	}

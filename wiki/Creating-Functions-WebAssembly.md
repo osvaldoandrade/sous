@@ -260,7 +260,7 @@ The runner also refuses RFC1918 addresses (10/8, 172.16/12, 192.168/16, 127/8) a
 
 ## Host-side lifecycle
 
-The `Runner.Execute` method in `internal/runtime/wasm/runner.go` follows a strict, request-scoped lifecycle. Every activation goes through the same eleven phases in the same order; there is no per-version caching and no shared state between activations.
+The `Runner.Execute` method in `internal/runtime/wasm/runner.go` follows a strict, request-scoped lifecycle. Every activation goes through the same eleven phases in the same order. What activations share is the compiled code of the module, kept by the runner after the first activation compiled it (see [Cold-start](#cold-start)); no state of a module is shared between activations.
 
 ```mermaid
 flowchart TD
@@ -271,9 +271,9 @@ flowchart TD
   D --> E[Compute deadline]
   E --> F[Construct hostBridge]
   F --> G[wazero.NewRuntimeWithConfig]
-  G --> H[registerHostModule env]
-  H --> I[CompileModule]
-  I --> J[validateImports allowlist]
+  G --> I[CompileModule, found in the compilation cache]
+  I --> H[registerHostModule env]
+  H --> J[validateImports allowlist]
   J -- forbidden --> X2[Return ForbiddenImport]
   J -- ok --> K[InstantiateModule]
   K --> L[Resolve cs_alloc export]
@@ -288,28 +288,28 @@ flowchart TD
 
 Every transition between phases is fail-fast. A failure in phase B (bundle extract), a missing `module.wasm`, or a manifest that does not validate returns immediately with `CS_VALIDATION_MANIFEST_INVALID`; a failure in phase J (import validation) returns with `CS_RUNTIME_CAPABILITY_DENIED`; a module whose declared memory is above the limit fails in phase K with `CS_RUNTIME_MEMORY_LIMIT`; a failure in phase O (handler call) returns with `CS_RUNTIME_TIMEOUT` when the deadline elapsed, `CS_RUNTIME_MEMORY_LIMIT` when the module had been refused memory, and `CS_RUNTIME_EXCEPTION` otherwise. The full error taxonomy is documented under [Error Codes](Reference-Error-Codes).
 
-The wazero runtime constructed in phase G is local to the `Execute` call and is closed in a `defer` before the function returns. This is the central simplification of v0.1: there is no compiled-module cache, no shared runtime, no warm pool. The invoker caches the bytes of the bundle, by their SHA-256 digest, but the runner compiles them again for every activation. Future epics may introduce caching keyed by the bundle SHA, but the public Runner API does not change in that scenario.
+The wazero runtime constructed in phase G is local to the `Execute` call and is closed in a `defer` before the function returns, with the module instance and the `env` host module of the activation. There is no shared runtime and no warm pool. Only the compiled code of the module outlives the activation: the runtime of every activation compiles into one `wazero.CompilationCache` of the runner, where it finds the module compiled by the first activation.
 
-This holds also when the invocation runs in a function process that the invoker kept from an earlier invocation of the same version: the process is reused, the wazero runtime is not. Nothing in one activation's linear memory or globals is there for the next.
+This holds also when the invocation runs in a function process that the invoker kept from an earlier invocation of the same version: the process is reused, with the module it compiled; the wazero runtime is not. Nothing in one activation's linear memory or globals is there for the next.
 
 ## Cold-start
 
 Every activation pays the cost of:
 
-1. Getting the bundle and extracting the tar (`extractBundle`). The invoker keeps the bundles it has read in a cache keyed by their SHA-256 digest (`cs_invoker_pool.cache.bundles_max`, `bytes_max`); a bundle that is not cached is read from CefasDB and checked against its digest. This step is the only one that later activations of the same version save.
+1. Getting the bundle and extracting the tar (`extractBundle`). The invoker keeps the bundles it has read in a cache keyed by their SHA-256 digest (`cs_invoker_pool.cache.bundles_max`, `bytes_max`); a bundle that is not cached is read from CefasDB and checked against its digest. Later activations of the same version save the read.
 2. Parsing `manifest.json` (`apipkg.ParseManifest`).
 3. Constructing a wazero runtime (`wazero.NewRuntimeWithConfig`).
-4. Registering the `env` host module (`registerHostModule`).
-5. Compiling the `.wasm` bytes (`runtime.CompileModule`).
+4. Compiling the `.wasm` bytes (`runtime.CompileModule`). Later activations of the same module find it compiled, and only decode and validate it.
+5. Registering the `env` host module (`registerHostModule`).
 6. Validating imports (`validateImports`).
 7. Instantiating the module (`runtime.InstantiateModule`).
 8. Running optional `_initialize` / `_start`.
 9. Staging the request payload and calling `handle`.
 10. Tearing the runtime down on return.
 
-Step 5 — compilation — is the dominant cost. wazero compiles the module ahead of execution; the compiler is single-threaded and proportional to module size. A small Rust handler (~50 KiB of wasm) compiles much faster than a TinyGo build that drags in the full Go runtime (1–4 MiB). The instantiation step (7) is cheap by comparison: it walks imports and allocates linear memory.
+Step 4 — compilation — is the dominant cost of the first activation of a module. wazero compiles the module ahead of execution; the compiler is single-threaded and proportional to module size. A small Rust handler (~50 KiB of wasm) compiles much faster than a TinyGo build that drags in the full Go runtime (1–4 MiB). The instantiation step (7) is cheap by comparison: it walks imports and allocates linear memory.
 
-In the current implementation the wazero runtime is constructed and torn down per activation. There is no shared compiled-module cache. This is a deliberate v0.1 simplification: it keeps `Execute` stateless and lets the invoker reuse a single Runner across activations without worrying about cache coherency under hot reload. A future patch may introduce a `wazero.CompilationCache` keyed by the bundle SHA so subsequent activations of the same version skip step 5; the public ABI does not change in that case.
+The runner compiles a module once. Its wazero runtimes share one `wazero.CompilationCache`, and the runner keeps each module it compiled there, named by the SHA-256 digest of the module, in the cache of compiled code of the process (`cs_invoker_pool.cache.code_bytes_max`, 128 MiB by default, shared with the programs of cs-js; a module counts three times its size, about what wazero takes for it compiled). When that cache lets go of a module, used longest ago, wazero drops its code, and the next activation of the module compiles it again. A digest names the content, so a compiled module never goes stale. For a module of 215 KB, the run drops from about 16 ms to under 2 ms. What remains of it on later activations is decoding and validating the module, which wazero does even when it finds it compiled, and compiling the `env` host module of the activation, which carries the state of the activation and is built for each one.
 
 The compile-time vs run-time tradeoff matters for build pipelines:
 

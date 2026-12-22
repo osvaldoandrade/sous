@@ -95,7 +95,7 @@ The surface is intentionally a single `Execute` call that owns its own lifecycle
 No runtime registers itself.
 Each program builds the registry of its runtimes in its composition root, from a `runtime.Wiring`, and passes it to whoever dispatches a function by its runtime.
 
-A `runtime.Wiring` (`internal/runtime/wiring.go`) is what every runtime gives the functions it runs: the `KVProvider` behind `cs.kv`, the `CodeQProvider` behind `cs.codeq`, the byte budgets of the outcome, the HTTP client that sends the requests of functions (nil gives each runtime its own), and whether private addresses may be reached (tests only).
+A `runtime.Wiring` (`internal/runtime/wiring.go`) is what every runtime gives the functions it runs: the `KVProvider` behind `cs.kv`, the `CodeQProvider` behind `cs.codeq`, the byte budgets of the outcome, the HTTP client that sends the requests of functions (nil gives each runtime its own), whether private addresses may be reached (tests only), and the `runtime.CodeCache` in which the runtimes keep the code they compiled, so that a function is compiled once and not at every invocation (nil gives each runtime its own). A runtime that compiles code keeps it there under a key of its own kind and the digest of the code, with an estimate of the memory it takes, and still runs it in a runtime and an instance of its own for every invocation.
 Every adapter has a constructor that takes one: `wasm.New(w)`, `python.New(w)`, and `runtime.New(w, registry)` for the cs-js runner, which also takes the registry it hands the other runtimes' functions to.
 `NewRunner(kv, codeq, maxResult, maxError, maxLog)` remains in each package as the shorthand for a Wiring of those five; the cs-js one wires no registry.
 

@@ -44,6 +44,12 @@ export interface FunctionManifest {
   limits?: ManifestLimits;
   capabilities?: ManifestCapabilities;
   imports?: Record<string, ManifestImport>;
+  /**
+   * When the activation of a call whose caller waits is written: sync (the
+   * default) before the call is answered, async after. A deploy whose
+   * configuration names none publishes this one.
+   */
+  durability?: string;
   [field: string]: unknown;
 }
 

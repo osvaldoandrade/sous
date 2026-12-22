@@ -103,6 +103,37 @@ server:
   # (up to 15 minutes): set this to the longest one served here, and keep the
   # pod's terminationGracePeriodSeconds above it in Kubernetes.
   shutdown_grace_ms: 10000
+  # What the roles read from CefasDB to run a function: the function, the
+  # version its alias points at, the version, the signing key of a signed
+  # version and the egress policy of the tenant. Each process keeps what it
+  # read in memory, up to cache_entries records of each kind (0 keeps none).
+  # A version never changes and is kept until it is pushed out. What can
+  # change is trusted for cache_ttl_ms: a change made through this process
+  # (a delete, an alias moved, a policy put, a key rotated or revoked) is
+  # seen at once, and one made through another process within that time.
+  # A read gets attempts attempts of attempt_timeout_ms each before the
+  # invocation fails with 503 CS_STORAGE_UNAVAILABLE; the control plane
+  # keeps the bounds of plugins.persistence.cefasdb.
+  # What the metrics at /metrics carry. cs_invocations_total and
+  # cs_invocation_duration_seconds are by tenant, trigger, runtime and
+  # outcome; function_labels adds the namespace and the function, one series
+  # per function, which grows with the functions of the installation.
+  metrics:
+    function_labels: false
+  # Traces of the invocations, with OpenTelemetry, exported over OTLP/gRPC to
+  # endpoint (host:port of a collector; insecure: true for one without TLS).
+  # Empty traces nothing: the processes then neither read nor send the W3C
+  # trace context. sample_ratio is the share of the traces that begin here
+  # that are kept (default 1); a trace a caller began is kept as it says.
+  tracing:
+    endpoint: ""
+    # insecure: false
+    # sample_ratio: 1
+  invocation_reads:
+    cache_entries: 10000
+    cache_ttl_ms: 1000
+    attempt_timeout_ms: 300
+    attempts: 2
 
 cs_control:
   http:
@@ -180,10 +211,11 @@ cs_invoker_pool:
   #             (see the wiki page Operators-Capacity-and-Limits), and with
   #             no memory limit for cs-js functions. For installations that
   #             run only code they trust.
-  # spare is how many fresh processes wait ready for functions that have
-  # none of their own. An invocation that finds none starts one, which
-  # takes a few milliseconds more
-  # (cs_invoker_function_processes_total{start="on_demand"}).
+  # spare is how many fresh processes wait ready, at the most, for functions
+  # that have none of their own: as many as invocations took in the busiest
+  # second of the last minute, and never fewer than spare_min. An
+  # invocation that finds none starts one, which takes a few milliseconds
+  # more (cs_invoker_function_processes_total{start="on_demand"}).
   # keep is how many processes that ran a function are kept, for a minute,
   # for its next invocation. With keep: 0 every invocation runs in a
   # process nothing ran in before, at the cost of starting one each time.
@@ -201,11 +233,18 @@ cs_invoker_pool:
   isolation:
     mode: process
     spare: 4
+    spare_min: 1
     keep: 32
     python: namespaces
+  # bundles_max and bytes_max bound the cache of the bundles the invoker
+  # read. code_bytes_max bounds the memory a process keeps the compiled code
+  # of functions in, so that a function is compiled once and not at every
+  # invocation: each function process for its own function, the invoker for
+  # all of them with isolation none. Missing or 0 means 134217728 (128 MiB).
   cache:
     bundles_max: 1000
     bytes_max: 536870912
+    code_bytes_max: 134217728
   # invoke_depth is how many calls of cs.invoke deep a chain of functions may
   # go from its first function; the call that would go deeper fails with
   # CS_INVOKE_DEPTH_EXCEEDED, so that functions that call each other end.

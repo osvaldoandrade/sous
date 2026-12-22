@@ -34,6 +34,7 @@ import (
 	"github.com/osvaldoandrade/sous/internal/config"
 	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
+	tiktiapi "github.com/osvaldoandrade/sous/internal/tikti"
 )
 
 const (
@@ -90,8 +91,10 @@ func NewFromConfig(cfg config.Config) (authz.Provider, error) {
 		audience: audience,
 		jwksURL:  jwksURL,
 		cacheTTL: cacheTTL,
-		client:   &http.Client{Timeout: 5 * time.Second},
-		now:      time.Now,
+		// Its own transport: the key set is fetched rarely, and never over
+		// connections that other code of the process shares.
+		client: &http.Client{Timeout: 5 * time.Second, Transport: tiktiapi.NewTransport(2)},
+		now:    time.Now,
 	}, nil
 }
 

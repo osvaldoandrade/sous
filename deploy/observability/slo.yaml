@@ -86,14 +86,14 @@ spec:
       description: >-
         99% of synchronous HTTP invocations complete below the default invoke
         timeout (3000 ms) reported in wiki/Operators-Observability.md. Latency burn
-        is measured against the histogram bucket boundary at 3000 ms.
+        is measured against the histogram bucket boundary at 3 s.
       sli:
         type: latency
         latency_threshold_ms: 3000
         # "good" = requests faster than 3000 ms, drawn from the cumulative
-        # histogram bucket at le="3000". "total" = the +Inf bucket.
-        good: 'sum(rate(cs_invocation_duration_ms_bucket{trigger="http",le="3000"}[5m]))'
-        total: 'sum(rate(cs_invocation_duration_ms_bucket{trigger="http",le="+Inf"}[5m]))'
+        # histogram bucket at le="3" (seconds). "total" = the +Inf bucket.
+        good: 'sum(rate(cs_invocation_duration_seconds_bucket{trigger="http",le="3"}[5m]))'
+        total: 'sum(rate(cs_invocation_duration_seconds_bucket{trigger="http",le="+Inf"}[5m]))'
         min_traffic_rps: 0.05
       labels:
         severity_page: critical

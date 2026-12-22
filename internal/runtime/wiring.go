@@ -42,6 +42,11 @@ type Wiring struct {
 	// Invoker runs the functions that functions call (cs.invoke). Nil makes
 	// such a call fail with CS_INVOKER_UNAVAILABLE.
 	Invoker FunctionInvoker
+	// Code keeps what the runtimes compiled from the code of functions, so
+	// that each is compiled once (see CodeCache). Nil gives each runtime a
+	// cache of its own, of DefaultCodeCacheBytes; a program passes one, so
+	// that its runtimes share one bound.
+	Code *CodeCache
 }
 
 // WithDefaults returns w with every field left empty set to its default.
@@ -61,6 +66,9 @@ func (w Wiring) WithDefaults() Wiring {
 	}
 	if w.MaxLogBytes <= 0 {
 		w.MaxLogBytes = DefaultMaxLogBytes
+	}
+	if w.Code == nil {
+		w.Code = NewCodeCache(DefaultCodeCacheBytes)
 	}
 	return w
 }

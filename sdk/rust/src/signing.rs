@@ -19,7 +19,8 @@
 //!
 //! The canonical configuration is the JSON object of every member of
 //! [`VersionConfig`], with a list or an object it leaves out written as `[]`
-//! or `{}`, serialized with the JSON Canonicalization Scheme of RFC 8785.
+//! or `{}` and the durability there only when it is not the default, `sync`,
+//! serialized with the JSON Canonicalization Scheme of RFC 8785.
 //!
 //! With the feature `ed25519`, `Ed25519Signer` signs with a key of
 //! [`SigningKeys::rotate`](crate::services::SigningKeys::rotate).
@@ -32,7 +33,7 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::error::{Error, Result};
-use crate::types::VersionConfig;
+use crate::types::{Durability, VersionConfig};
 
 /// The magic that starts every payload of this layout.
 const MAGIC: &[u8] = b"cs.bundle.signature.v2\0";
@@ -105,11 +106,12 @@ fn sha256_from_hex(text: &str) -> Result<[u8; 32]> {
 }
 
 /// The canonical form of a configuration: every member present, a list or
-/// an object it leaves out empty, serialized by RFC 8785.
+/// an object it leaves out empty, the durability only when it is not `sync`,
+/// serialized by RFC 8785.
 pub fn canonical_config(config: &VersionConfig) -> Vec<u8> {
     let list = |l: Option<&Vec<String>>| Value::from(l.cloned().unwrap_or_default());
     let authz = config.authz.as_ref();
-    let tree = json!({
+    let mut tree = json!({
         "authz": {
             "invoke_cadence_roles": list(authz.and_then(|a| a.invoke_cadence_roles.as_ref())),
             "invoke_http_roles": list(authz.and_then(|a| a.invoke_http_roles.as_ref())),
@@ -122,6 +124,12 @@ pub fn canonical_config(config: &VersionConfig) -> Vec<u8> {
         "secrets": list(config.secrets.as_ref()),
         "timeout_ms": config.timeout_ms.unwrap_or(0),
     });
+    match &config.durability {
+        None | Some(Durability::Sync) => {}
+        Some(durability) => {
+            tree["durability"] = Value::from(durability.as_str());
+        }
+    }
     let mut out = Vec::new();
     write_canonical(&mut out, &tree);
     out
@@ -366,6 +374,9 @@ mod tests {
                 ..Default::default()
             }),
             secrets: Some(vec!["DB_URL=vault/payments#url".into()]),
+            // The default durability, named, leaves the canonical form as
+            // it was before versions had one.
+            durability: Some(Durability::Sync),
         }
     }
 
@@ -428,6 +439,24 @@ mod tests {
         assert!(Ed25519Signer::new("k", &wrong).is_err());
         assert!(Ed25519Signer::new("k", &[1u8; 31]).is_err());
         assert!(!format!("{seed:?}").contains("[1"));
+    }
+
+    #[test]
+    fn the_durability_is_in_the_canonical_form_when_it_is_async() {
+        let config = VersionConfig {
+            durability: Some(Durability::Async),
+            ..wiki_config()
+        };
+        let canonical = String::from_utf8(canonical_config(&config)).expect("utf-8");
+        assert!(
+            canonical.contains(r#","durability":"async","env":"#),
+            "{canonical}"
+        );
+        // internal/signing pins the same digest.
+        assert_eq!(
+            hex(&config_digest(&config)),
+            "e10af0b9b9e23cce1629a17bda3c1af587b5bf055a4655d7b71ab43238075b95"
+        );
     }
 
     #[test]

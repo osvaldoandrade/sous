@@ -17,6 +17,12 @@ import (
 // and a count of the reads.
 type memStore struct {
 	deleted bool
+	// created is when the function was created.
+	created int64
+	// withdrawn makes the version gone, as a purge leaves it.
+	withdrawn bool
+	// stall makes GetFunction answer only when its ctx ends.
+	stall   bool
 	version domain.Version
 	bundle  []byte
 	keys    map[string]domain.SigningKey
@@ -37,12 +43,16 @@ func newMemStore(code string) *memStore {
 	}
 }
 
-func (s *memStore) GetFunction(_ context.Context, tenant, namespace, function string) (domain.Function, error) {
+func (s *memStore) GetFunction(ctx context.Context, tenant, namespace, function string) (domain.Function, error) {
 	s.reads["GetFunction"]++
+	if s.stall {
+		<-ctx.Done()
+		return domain.Function{}, ctx.Err()
+	}
 	if s.down != nil {
 		return domain.Function{}, s.down
 	}
-	rec := domain.Function{Tenant: tenant, Namespace: namespace, Name: function}
+	rec := domain.Function{Tenant: tenant, Namespace: namespace, Name: function, CreatedAtMS: s.created}
 	if s.deleted {
 		at := int64(1)
 		rec.DeletedAtMS = &at
@@ -63,7 +73,7 @@ func (s *memStore) ResolveVersion(_ context.Context, _, _, _, alias string, vers
 
 func (s *memStore) GetVersion(_ context.Context, _, _, _ string, version int64) (domain.Version, error) {
 	s.reads["GetVersion"]++
-	if version != 3 {
+	if version != 3 || s.withdrawn {
 		return domain.Version{}, domain.NotFound("version")
 	}
 	rec := s.version

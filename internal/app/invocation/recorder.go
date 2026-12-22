@@ -20,6 +20,10 @@ type Record struct {
 	// does for work that nobody waits for: the final state completes that
 	// record. Otherwise the activation is recorded whole.
 	Started bool
+	// Deferred says that the record may be written after Finish returned,
+	// as Deferrable decides. A recorder that writes every record before it
+	// returns, as DurableRecorder does, writes this one too.
+	Deferred bool
 }
 
 // Recorder makes the activations of an invoker durable.
@@ -30,7 +34,8 @@ type Record struct {
 // log. An invocation is answered once Finish returned, so what Finish
 // accepted must be readable once it is durable; an implementation that
 // writes after Finish returned, in batches, must say so to its callers and
-// drain what it holds when it is closed.
+// drain what it holds when it is closed. Package deferred has one, for the
+// records that Deferrable lets wait.
 type Recorder interface {
 	Start(ctx context.Context, rec domain.Activation, ttl time.Duration) (bool, error)
 	Finish(ctx context.Context, rec Record) error

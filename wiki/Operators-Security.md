@@ -112,6 +112,8 @@ A tenant without a policy has no tenant-level limit: its functions reach the hos
 
 The control plane CRUD endpoints (`GET /v1/tenants/{tenant}/egress-policy`, `PUT .../egress-policy`) gate reads and writes through the Tikti actions `cs:egress:policy:read` and `cs:egress:policy:write`. The GET answers the policy that applies, with `configured` saying whether the tenant has one of its own; for a tenant without one, that is `{"default_deny": false, "configured": false}`.
 
+The invoker reads the policy of a tenant once, compiles it, and keeps it for `server.invocation_reads.cache_ttl_ms` (1 s by default). A policy put through a `cs-server` process applies to the invocations that process starts from then on; the other processes apply it within that time. A policy that cannot be read is not kept: the invocation denies all egress, and the next one reads the policy again.
+
 ### The private-IP block
 
 The runtime applies a non-negotiable private-IP block after the allowlist resolves. The block matches the CIDR list pinned in `isPrivateIP` (`internal/runtime/runner.go`):
@@ -176,7 +178,7 @@ A missing secret fails the activation with `CS_SECRET_NOT_FOUND` (HTTP 404) befo
 
 ## Signing and SBOM
 
-Every publish carries an Ed25519 signature over a canonical payload that binds the bundle digest and the configuration of the version to the (tenant, namespace, function) tuple and the id of the key. The publish handler verifies the signature against the tenant's active public key and persists the signature on the `VersionRecord`. The invoker re-verifies before every invocation, with the key that signed the version. A tampered bundle, a changed configuration, an unknown key or a revoked key all refuse to execute; a key rotation does not stop the versions signed before it.
+Every publish carries an Ed25519 signature over a canonical payload that binds the bundle digest and the configuration of the version to the (tenant, namespace, function) tuple and the id of the key. The publish handler verifies the signature against the tenant's active public key and persists the signature on the `VersionRecord`. The invoker re-verifies before every invocation, with the key that signed the version: it keeps a signature that verified, with the payload it signs, for `server.invocation_reads.cache_ttl_ms` (1 s by default), and reads the key and verifies again after that. A tampered bundle, a changed configuration, an unknown key or a revoked key all refuse to execute; a key rotation does not stop the versions signed before it.
 
 ### Revoking a signing key
 
@@ -186,7 +188,7 @@ A rotation keeps the replaced public key so that the versions it signed go on ru
 - a publish signed with it is refused with `400 CS_SIGNATURE_INVALID`;
 - a revoked active key stays the active key, revoked, and signs nothing until the tenant rotates.
 
-The revocation is permanent: a key revoked again keeps the time of its first revocation, and no route takes a revocation back. It is stored in the key's row of the tenant's key history, and in the active slot when it is the active key, so the invoker learns it with the read it already makes before every invocation; a rotation that runs at the same time does not undo it. The first revocation is audited as `tenant.signing_key.revoke`.
+The revocation is permanent: a key revoked again keeps the time of its first revocation, and no route takes a revocation back. It is stored in the key's row of the tenant's key history, and in the active slot when it is the active key, so the invoker learns it when it reads the key again: at once in the `cs-server` process that revoked it, which forgets the signatures the keys of the tenant verified, and within `server.invocation_reads.cache_ttl_ms` (1 s by default) in every other process. A rotation that runs at the same time does not undo it. The first revocation is audited as `tenant.signing_key.revoke`.
 
 To recover from a leaked key: rotate to a new key, revoke the leaked one, and publish again, signed with the new key, the versions it signed that must go on running; point their aliases at the new versions. Between the revocation and the new publishes, those versions do not run.
 

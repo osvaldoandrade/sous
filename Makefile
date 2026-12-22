@@ -141,7 +141,8 @@ test-conformance:
 	env $$(hack/stack/stack.sh env | xargs) CARGO="$(CARGO)" sdk/conformance/run.sh
 
 # Measures the latency of a synchronous invocation through the gateway on the
-# running stack and prints p50, p95 and p99. SOUS_BENCH_MAX_P95_MS makes it
+# running stack, also of a function whose durability is async, and prints p50,
+# p95 and p99. SOUS_BENCH_MAX_P95_MS and SOUS_BENCH_MAX_ASYNC_P95_MS make it
 # fail above a limit.
 bench-sync:
 	@env $$(hack/stack/stack.sh env | xargs) SOUS_STACK_BENCH=1 go test -tags stack -count=1 -v -run TestBenchSyncInvocation ./test/stack/ \

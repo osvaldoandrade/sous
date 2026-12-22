@@ -257,12 +257,11 @@ func ReadCredential(setting, value, file string) (string, error) {
 }
 
 // NewHTTPClient returns a client for requests that carry credentials. They go
-// only to the configured address, so redirects are not followed.
+// only to the configured address, so redirects are not followed. It keeps up
+// to maxIdleConnsPerHost idle connections to each host (see NewTransport).
 func NewHTTPClient(maxIdleConnsPerHost int) *http.Client {
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.MaxIdleConnsPerHost = maxIdleConnsPerHost
 	return &http.Client{
-		Transport:     transport,
+		Transport:     NewTransport(maxIdleConnsPerHost),
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 }

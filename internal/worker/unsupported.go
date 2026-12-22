@@ -32,6 +32,7 @@ func IsChild() bool { return false }
 type Config struct {
 	Command               []string
 	Spare                 int
+	SpareMin              int
 	Keep                  int
 	KeptIdle              time.Duration
 	MaxUses               int
@@ -42,6 +43,7 @@ type Config struct {
 	MaxResultBytes        int
 	MaxErrorBytes         int
 	MaxLogBytes           int
+	CodeCacheBytes        int64
 	AllowPrivateHosts     bool
 	IsolatePython         bool
 	ParentActivationHosts []string
@@ -60,6 +62,7 @@ type Job struct {
 	Capabilities domain.ManifestCapabilities
 	MemoryMB     int
 	Deadline     time.Time
+	Trace        map[string]string
 }
 
 // Pool cannot be had on this system.

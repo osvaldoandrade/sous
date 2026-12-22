@@ -78,6 +78,33 @@ func TestConfigDigestTreatsAbsentListsAsEmpty(t *testing.T) {
 	}
 }
 
+// The durability is in the canonical form when it is async, the one that is
+// not the default. A configuration with the default, named or not, has the
+// form it had before versions had a durability, so that the signatures made
+// then still verify.
+func TestConfigDigestNamesTheDurabilityOnlyWhenItIsNotTheDefault(t *testing.T) {
+	base := mustDigest(t, goldenConfig())
+	named := goldenConfig()
+	named.Durability = domain.DurabilitySync
+	if mustDigest(t, named) != base {
+		t.Fatal("the default durability, named, changes the digest")
+	}
+	async := goldenConfig()
+	async.Durability = domain.DurabilityAsync
+	canonical, err := CanonicalConfigJSON(async)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(canonical), `,"durability":"async","env":`) {
+		t.Fatalf("canonical form %s has no durability in its place", canonical)
+	}
+	// The SDKs pin the same digest.
+	const wantDigest = "e10af0b9b9e23cce1629a17bda3c1af587b5bf055a4655d7b71ab43238075b95"
+	if got := mustDigest(t, async); hex.EncodeToString(got[:]) != wantDigest {
+		t.Fatalf("digest %x, want %s", got, wantDigest)
+	}
+}
+
 // The configuration the invoker reads back from storage has float64 numbers
 // and []any lists where the published one may have int and []string; both
 // have one digest.
@@ -117,6 +144,7 @@ func TestConfigDigestChangesWithEveryField(t *testing.T) {
 		{"schedule roles", func(c *domain.VersionConfig) { c.Authz.InvokeScheduleRoles = []string{"role:worker"} }},
 		{"cadence roles", func(c *domain.VersionConfig) { c.Authz.InvokeCadenceRoles = []string{"role:cadence"} }},
 		{"secrets", func(c *domain.VersionConfig) { c.Secrets = nil }},
+		{"durability", func(c *domain.VersionConfig) { c.Durability = domain.DurabilityAsync }},
 		{"order of a list", func(c *domain.VersionConfig) {
 			c.Capabilities["kv"].(map[string]any)["ops"] = []any{"set", "get"}
 		}},

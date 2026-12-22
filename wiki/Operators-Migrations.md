@@ -22,6 +22,20 @@ Sous is not in production yet, so this change to cs-python lands without a depre
 - **A caller that goes away fails the invocation with `Canceled`**, as in cs-js; it was `Exception`. `ResponseDecodeError` now means an interpreter that broke its bridge.
 
 To move a function, put the body of its script in `def handler(event, ctx):`, take the event and the ctx from the arguments instead of `json.load(sys.stdin)`, return the dict it printed instead of printing it, and replace `cs_log(level, message)` with `cs.log.info(message)`, `cs.log.warn(message)` or `cs.log.error(message)`; then publish a new version and move its aliases. Versions published before keep their code, and fail until they are replaced. `cs fn init --runtime python` writes the new shape, with `cs.pyi` for an editor.
+## Durations in seconds
+
+The histograms of durations are in seconds, with buckets down to a quarter of a millisecond (see [Durations](Operators-Observability#durations)), and their names say so:
+
+| Before | Now |
+| --- | --- |
+| `cs_invocation_duration_ms` | `cs_invocation_duration_seconds` |
+| `cs_api_request_duration_ms` | `cs_api_request_duration_seconds` |
+
+A query of a bucket changes its bound with the unit: `le="3000"` becomes `le="3"`.
+
+New series: `cs_invocation_stage_seconds{stage}`, `cs_cache_hits_total{cache}` and `cs_cache_misses_total{cache}`. New settings: `server.metrics.function_labels` and `server.tracing`, off by default; with tracing on, the envelopes of the platform's codeQ messages carry an optional `trace` field, which consumers of an earlier version ignore.
+
+`cs_invocations_total` and `cs_invocation_duration_seconds` no longer carry `namespace` and `function` unless `server.metrics.function_labels: true` says so: their series grew with the functions of the installation (see [Cardinality](Operators-Observability#cardinality)). A query that groups or filters by `function` needs the setting. The rules in `deploy/observability/alerts.rules.yaml` and `slo.yaml`, and both dashboards (version 2.0.0), read the new names; load them again. Recording rules or alerts of your own that read the old names find no series after the upgrade.
 
 ## Every list pages with a cursor
 

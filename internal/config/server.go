@@ -12,6 +12,12 @@ type Server struct {
 	// ShutdownGraceMS is how long requests in flight get to finish when
 	// the process is told to stop. Zero, or left out, is 10 s.
 	ShutdownGraceMS int `yaml:"shutdown_grace_ms"`
+	// InvocationReads is how the roles read what an invocation names.
+	InvocationReads InvocationReads `yaml:"invocation_reads"`
+	// Metrics is what the metrics of the process carry.
+	Metrics Metrics `yaml:"metrics"`
+	// Tracing is how the process traces invocations.
+	Tracing Tracing `yaml:"tracing"`
 }
 
 // HTTPServer is the HTTP listener of a role. A timeout left out, or zero,
@@ -106,6 +112,12 @@ func (c Config) validateIdentity() error {
 func (c Config) validateListeners() error {
 	if c.Server.ShutdownGraceMS < 0 {
 		return fmt.Errorf("server.shutdown_grace_ms must not be negative (got %d)", c.Server.ShutdownGraceMS)
+	}
+	if err := c.Server.InvocationReads.validate(); err != nil {
+		return err
+	}
+	if err := c.Server.Tracing.validate(); err != nil {
+		return err
 	}
 	if err := c.CSControl.HTTP.validate("cs_control.http"); err != nil {
 		return err

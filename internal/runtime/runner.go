@@ -30,6 +30,8 @@ type Runner struct {
 	invoker FunctionInvoker
 	// runtimes holds the Executors of the other runtimes. Nil holds none.
 	runtimes *Registry
+	// programs compiles the code of functions once for its content.
+	programs jsPrograms
 }
 
 // NewRunner returns a cs-js runtime that serves cs.kv from kv and cs.codeq
@@ -58,6 +60,7 @@ func New(w Wiring, runtimes *Registry) *Runner {
 		allowPrivateIPCheck: !w.AllowPrivateHosts,
 		invoker:             w.Invoker,
 		runtimes:            runtimes,
+		programs:            jsPrograms{cache: w.Code},
 	}
 	if r.httpClient == nil {
 		r.httpClient = egress.NewHTTPClient(func() bool { return r.allowPrivateIPCheck })
@@ -126,6 +129,14 @@ func (r *Runner) services() Services {
 // wrong runtime never runs the function silently.
 func (r *Runner) Execute(ctx context.Context, bundleBytes []byte, request domain.InvocationRequest) (out ExecutionOutput) {
 	start := time.Now()
+	// Whichever runtime runs the function, the outcome says where the time
+	// went (see Timing).
+	timing := &Timing{Started: start}
+	ctx = timed(ctx, timing)
+	defer func() {
+		timing.Ran = time.Since(start)
+		out.Timing = *timing
+	}()
 	files, err := bundle.ExtractTar(bundleBytes)
 	if err != nil {
 		return Failed("BundleError", err.Error(), cserrors.CSValidationManifest, start)
@@ -183,7 +194,9 @@ func (r *Runner) executeJS(ctx context.Context, call *jsCall, start time.Time) E
 }
 
 // runJS executes the publisher's function.js in a fresh goja isolate,
-// interrupted at the deadline or when the caller goes away.
+// interrupted at the deadline or when the caller goes away. The code it runs
+// was compiled once for its content (see jsPrograms); the isolate, and all
+// the state of the invocation, are its own.
 //
 // Nothing the function does ends the process or outlives the call: what
 // its code throws where goja does not catch it, such as a getter of the
@@ -257,7 +270,7 @@ func (r *Runner) callHandler(ctx context.Context, rt *goja.Runtime, call *jsCall
 	// From here on the memory the process takes is the function's: what
 	// the platform built for it so far, the event among them, is not.
 	ArmMemoryGuard(ctx, int64(MemoryLimitMB(ctx, call.manifest))<<20)
-	handler, err := loadHandler(rt, call.files["function.js"], call.importMap, call.files)
+	handler, err := loadHandler(rt, r.programs.timed(timingOf(ctx)), call.files["function.js"], call.importMap, call.files)
 	if err != nil {
 		return nil, err
 	}

@@ -230,7 +230,7 @@ Besides the end-to-end path of a user, they cover the roles in separate processe
 
 Two more targets use the same directory and the same running stack.
 `make test-stack-long` runs the two acceptance tests that take minutes: a function that runs for 400 seconds and must run once, and a schedule that ticks every minute for ten minutes with a restart in the middle.
-`make bench-sync` measures the latency of a synchronous call through the gateway, with functions in processes of their own, with functions inside the invoker, and with the invoker apart from the gateway, and what one durable write of an activation costs; it prints p50, p95 and p99, and setting `SOUS_BENCH_MAX_P95_MS` makes it fail when the p95 of one caller, with functions in processes of their own, is above that limit.
+`make bench-sync` measures the latency of a synchronous call through the gateway, with functions in processes of their own, with functions inside the invoker, with the invoker apart from the gateway, and with a function whose durability is `async`, and what one durable write of an activation costs; it prints p50, p95 and p99, and setting `SOUS_BENCH_MAX_P95_MS` makes it fail when the p95 of one caller, with functions in processes of their own, is above that limit (`SOUS_BENCH_MAX_ASYNC_P95_MS` for the function whose durability is `async`).
 
 ## `npm/cs/` — npm wrapper
 

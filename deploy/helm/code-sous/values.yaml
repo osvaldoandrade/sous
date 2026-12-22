@@ -48,6 +48,12 @@ config: |
     # Requests in flight get this long to finish when a pod stops; keep
     # terminationGracePeriodSeconds above it.
     shutdown_grace_ms: 30000
+    # Traces of requests and invocations, exported over OTLP/gRPC to a
+    # collector in the cluster. Left out, nothing is traced.
+    # tracing:
+    #   endpoint: otel-collector.observability.svc.cluster.local:4317
+    #   insecure: true
+    #   sample_ratio: 0.1
   plugins:
     authn:
       driver: tikti
@@ -121,6 +127,7 @@ config: |
     cache:
       bundles_max: 1000
       bytes_max: 536870912
+      code_bytes_max: 134217728
     limits:
       max_result_bytes: 262144
       max_error_bytes: 65536

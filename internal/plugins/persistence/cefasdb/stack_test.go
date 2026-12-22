@@ -117,7 +117,7 @@ func TestStackExpiredRowsAreRemoved(t *testing.T) {
 	deadline := time.Now().Add(30 * time.Second)
 	for _, key := range expiring {
 		for {
-			_, found, err := s.db.getRaw(ctx, key)
+			_, found, err := s.db.getRaw(ctx, key, strong)
 			check(t, err)
 			if !found {
 				break

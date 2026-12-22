@@ -37,7 +37,7 @@ func (p *Provider) ConsumePlatform(ctx context.Context, topic string, handler me
 		if err != nil {
 			return messaging.Outcome{}, err
 		}
-		return handler(ctx, delivery(env, t))
+		return handler(p.continueTrace(ctx, env), delivery(env, t))
 	})
 }
 
@@ -52,7 +52,7 @@ func (p *Provider) ConsumeInvocations(ctx context.Context, handler messaging.Inv
 		if err := json.Unmarshal(env.Body, &req); err != nil {
 			return messaging.Outcome{}, fmt.Errorf("decode the invocation in task %s: %w", t.ID, err)
 		}
-		return handler(ctx, delivery(env, t), req)
+		return handler(p.continueTrace(ctx, env), delivery(env, t), req)
 	})
 }
 

@@ -10,6 +10,7 @@
 package invoker
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -26,6 +27,7 @@ import (
 	"github.com/osvaldoandrade/sous/internal/plugins/secrets"
 	"github.com/osvaldoandrade/sous/internal/roles"
 	"github.com/osvaldoandrade/sous/internal/runtime"
+	"github.com/osvaldoandrade/sous/internal/runtime/egress"
 	"github.com/osvaldoandrade/sous/internal/worker"
 )
 
@@ -47,14 +49,20 @@ type Executor struct {
 	samplers *samplerCache
 	clock    func() time.Time
 	bundles  *bundleCache
+	// reading is how the executor reads what an invocation names: the
+	// caches of the process and the budget of each read.
+	reading invocation.Reading
+	// egressPolicies keeps the egress policies of the tenants; nil keeps
+	// none.
+	egressPolicies invocation.Cache[string, *egress.Policy]
 	// secretsProvider resolves VersionConfig.Secrets references at
 	// activation start so the runtime can expose them via cs.env.get.
 	secretsProvider secrets.Provider
 	// installation recognizes the other processes of this installation on
 	// the internal endpoint. It is nil in an Executor that serves none.
 	installation *invoke.Installation
-	// recorder makes the activations durable; nil writes each one to the
-	// store before the invocation is answered.
+	// recorder makes the activations durable (roles.Deps.Recorder); nil
+	// writes each one to the store before the invocation is answered.
 	recorder invocation.Recorder
 
 	// flights holds the activations this process is running, so that the
@@ -66,6 +74,14 @@ type Executor struct {
 
 	retryMetrics *retryMetrics
 	metrics      *observability.Metrics
+	// code counts the lookups of compiled code the runtimes report.
+	code codeLookups
+	// stages measure where the time of each invocation goes. Nil measures
+	// nothing.
+	stages *observability.Stages
+	// tracing carries the trace context of an invocation into the process
+	// of its function. Nil carries none.
+	tracing *observability.Tracing
 	// defaultRetryPolicy applies to the invocations that nobody waits for.
 	// It comes from cs_invoker_pool.retry.
 	defaultRetryPolicy domain.RetryPolicy
@@ -91,10 +107,15 @@ func New(deps roles.Deps) (*Executor, error) {
 		samplers:           newSamplerCache(),
 		clock:              time.Now,
 		bundles:            newBundleCache(cfg.CSInvokerPool.Cache.BundlesMax, cfg.CSInvokerPool.Cache.BytesMax),
+		reading:            deps.Reading,
+		egressPolicies:     deps.EgressPolicies,
 		retryMetrics:       &retryMetrics{},
 		metrics:            deps.Metrics,
+		stages:             observability.NewStages(deps.Metrics, deps.Tracing),
+		tracing:            deps.Tracing,
 		defaultRetryPolicy: defaultRetryPolicyFromConfig(cfg),
 		watchers:           &activations.Hub{},
+		recorder:           deps.Recorder,
 	}
 	e.exposeCounts()
 	functionKV := runtimeKV{store: deps.Store}
@@ -108,6 +129,7 @@ func New(deps roles.Deps) (*Executor, error) {
 		KV: functionKV, CodeQ: functionPublisher, Cadence: deps.CadenceHeartbeats, Invoker: e.functionCalls(),
 		MaxResultBytes: caps.MaxResultBytes, MaxErrorBytes: caps.MaxErrorBytes, MaxLogBytes: caps.MaxLogBytes,
 		IsolatePython: isolatePython,
+		Code:          runtime.NewCodeCache(cmp.Or(cfg.CSInvokerPool.Cache.CodeBytesMax, runtime.DefaultCodeCacheBytes)),
 	}
 	e.runner = runtime.New(wiring, deps.Runtimes.Build(wiring))
 	if cfg.CSInvokerPool.Isolation.Mode == config.IsolationProcess {
@@ -124,18 +146,16 @@ func New(deps roles.Deps) (*Executor, error) {
 // the functions with what wiring gives them.
 func (e *Executor) newWorkers(wiring runtime.Wiring) (*worker.Pool, error) {
 	isolation, caps := e.cfg.CSInvokerPool.Isolation, e.cfg.CSInvokerPool.Limits
-	spare := isolation.Spare
-	if spare < 1 {
-		spare = config.DefaultIsolationSpare
-	}
+	spareMin, spare := e.cfg.CSInvokerPool.Spares()
 	keep := config.DefaultIsolationKeep
 	if isolation.Keep != nil {
 		keep = *isolation.Keep
 	}
 	return worker.New(worker.Config{
-		Spare: spare, Keep: keep, KV: wiring.KV, CodeQ: wiring.CodeQ, Cadence: wiring.Cadence, Invoker: wiring.Invoker,
+		Spare: spare, SpareMin: spareMin, Keep: keep, KV: wiring.KV, CodeQ: wiring.CodeQ, Cadence: wiring.Cadence, Invoker: wiring.Invoker,
 		MaxResultBytes: caps.MaxResultBytes, MaxErrorBytes: caps.MaxErrorBytes, MaxLogBytes: caps.MaxLogBytes,
 		IsolatePython:         wiring.IsolatePython,
+		CodeCacheBytes:        e.cfg.CSInvokerPool.Cache.CodeBytesMax,
 		ParentActivationHosts: e.cfg.CSInvokerPool.ParentActivationHosts, Logger: e.logger,
 		Started: e.metrics.FunctionProcess,
 		Stopped: e.metrics.FunctionStopped,
@@ -195,45 +215,65 @@ func (e *Executor) execute(ctx context.Context, req domain.InvocationRequest) (d
 
 // executeAlone takes an invocation through its steps: it is admitted, what
 // it names is resolved, its activation begins, what the function needs is
-// prepared, the function runs, and the outcome is recorded.
-func (e *Executor) executeAlone(ctx context.Context, req domain.InvocationRequest) (domain.InvocationResult, bool, error) {
+// prepared, the function runs, and the outcome is recorded. The time of
+// each step is a stage of the invocation (observability.Stages).
+func (e *Executor) executeAlone(ctx context.Context, req domain.InvocationRequest) (_ domain.InvocationResult, _ bool, err error) {
+	ctx, inv := e.stages.Begin(ctx, req)
+	defer func() { inv.End(err) }()
 	if err := invocation.Validate(req); err != nil {
 		return domain.InvocationResult{}, false, err
 	}
-	release, err := e.admit(ctx, req)
+	admitCtx, admitted := inv.Stage(ctx, observability.StageAdmission)
+	release, err := e.admit(admitCtx, req)
+	admitted(err)
 	if err != nil {
 		return domain.InvocationResult{}, false, err
 	}
 	defer release()
 	defer e.metrics.Admitted(req.Tenant)()
 
-	if stored, done, err := e.finished(ctx, req); done || err != nil {
+	j, stored, done, err := e.resolve(ctx, inv, req)
+	if done || err != nil {
 		return stored, false, err
 	}
-	j, err := e.resolve(ctx, req)
-	if err != nil {
-		return domain.InvocationResult{}, false, err
-	}
-	leave, err := e.enterVersion(ctx, j)
+	admitCtx, admitted = inv.Stage(ctx, observability.StageAdmission)
+	leave, err := e.enterVersion(admitCtx, j)
+	admitted(err)
 	if err != nil {
 		return domain.InvocationResult{}, false, err
 	}
 	defer leave()
-	if stored, done, err := e.begin(ctx, j); done || err != nil {
+	return e.runAdmitted(ctx, inv, j, leave)
+}
+
+// runAdmitted prepares, runs and records an invocation that holds its
+// places. leave gives up the place among the copies of the function.
+func (e *Executor) runAdmitted(ctx context.Context, inv *observability.Invocation, j *job, leave func()) (domain.InvocationResult, bool, error) {
+	prepareCtx, prepared := inv.Stage(ctx, observability.StagePrepare)
+	stored, done, err := e.begin(prepareCtx, j)
+	if !done && err == nil {
+		err = e.prepare(prepareCtx, j)
+	}
+	prepared(err)
+	if done || err != nil {
 		return stored, false, err
 	}
-	execCtx, err := e.prepare(ctx, j)
+	out, err := e.run(e.functionContext(ctx, j), inv, j.code.Bundle, j.req, j.target.Version, j.env, j.egress)
 	if err != nil {
 		return domain.InvocationResult{}, false, err
 	}
-	out, err := e.run(execCtx, j.code.Bundle, j.req, j.target.Version, j.env, j.egress)
-	if err != nil {
-		return domain.InvocationResult{}, false, err
+	// A process that was ended did not say which runtime it ran. The bundle
+	// does.
+	if out.Runtime == "" {
+		out.Runtime = runtimeOfBundle(j.code.Bundle)
 	}
+	inv.Outcome(out.Runtime, out.Status)
 	// max_concurrency limits how many copies of the function run. The next
 	// one need not wait until the outcome of this one is written.
 	leave()
-	result, err := e.record(ctx, j, out)
+	recordCtx, recorded := inv.Stage(ctx, observability.StageRecord)
+	result, err := e.record(recordCtx, j, out)
+	recorded(err)
 	if err != nil {
 		return domain.InvocationResult{}, false, err
 	}
