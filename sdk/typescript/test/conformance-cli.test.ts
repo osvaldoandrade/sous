@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -66,13 +66,17 @@ function environment(server: TestServer): Record<string, string> {
   };
 }
 
-async function run(env: Record<string, string>, suitePath: string): Promise<{ code: number; lines: string[]; warnings: string[] }> {
+async function run(
+  env: Record<string, string>,
+  suitePath: string,
+  fixturesDir = "/nowhere",
+): Promise<{ code: number; lines: string[]; warnings: string[] }> {
   const lines: string[] = [];
   const warnings: string[] = [];
   const code = await runConformance({
     env,
     suitePath,
-    fixturesDir: "/nowhere",
+    fixturesDir,
     write: (line) => lines.push(line),
     warn: (line) => warnings.push(line),
   });
@@ -110,5 +114,61 @@ test("a run that cannot start fails: a variable missing, a filter that is wrong 
   assert.equal((await run({ ...env, SOUS_CONFORMANCE_RUN: "(" }, path)).code, 2);
   assert.equal((await run({ ...env, SOUS_CONFORMANCE_RUN: "^nothing$" }, path)).code, 2);
   assert.equal((await run(env, `${path}.missing`)).code, 2);
+  assert.equal(server.requests.length, 0);
+});
+
+// A suite whose one scenario uploads the files of the fixture tiny, and the
+// directory of that fixture, in a directory of the test.
+async function suiteWithFixture(t: TestContext, code: string): Promise<{ suitePath: string; fixturesDir: string }> {
+  const dir = await mkdtemp(join(tmpdir(), "sous-suite-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const fixturesDir = join(dir, "fixtures");
+  await mkdir(join(fixturesDir, "tiny"), { recursive: true });
+  await writeFile(join(fixturesDir, "tiny", "manifest.json"), '{"entry":"main.js"}');
+  await writeFile(join(fixturesDir, "tiny", "main.js"), code);
+  const suitePath = join(dir, "scenarios.json");
+  const upload = { call: "functions.uploadDraft", args: { function: "tiny", body: { files: { $fixture_files: "tiny" } } } };
+  await writeFile(suitePath, JSON.stringify({ format: "sous-conformance/v1", scenarios: [{ name: "upload", description: "d", steps: [upload] }] }));
+  return { suitePath, fixturesDir };
+}
+
+// The code of main.js that the draft of the run uploaded.
+function uploadedCode(server: TestServer): string {
+  const draft = server.requests.find((r) => r.path.endsWith("/draft"));
+  const files = (draft?.json() as { files: Record<string, string> }).files;
+  return Buffer.from(files["main.js"] ?? "", "base64").toString("utf8");
+}
+
+test("SOUS_CONFORMANCE_SUITE and SOUS_CONFORMANCE_FIXTURES name the suite and its fixtures", async (t) => {
+  const server = await stack(t);
+  const named = await suiteWithFixture(t, "named");
+  const { code, lines } = await run(
+    { ...environment(server), SOUS_CONFORMANCE_SUITE: named.suitePath, SOUS_CONFORMANCE_FIXTURES: named.fixturesDir },
+    "/nowhere/scenarios.json",
+    "/nowhere/fixtures",
+  );
+  assert.equal(code, 0);
+  assert.deepEqual(lines, ["PASS upload"]);
+  assert.equal(uploadedCode(server), "named");
+});
+
+test("without the variables, or with them empty, the runner reads its own suite and fixtures", async (t) => {
+  const own = await suiteWithFixture(t, "own");
+  const unsets: Record<string, string>[] = [{}, { SOUS_CONFORMANCE_SUITE: "", SOUS_CONFORMANCE_FIXTURES: "  " }];
+  for (const unset of unsets) {
+    const server = await stack(t);
+    const { code, lines } = await run({ ...environment(server), ...unset }, own.suitePath, own.fixturesDir);
+    assert.equal(code, 0);
+    assert.deepEqual(lines, ["PASS upload"]);
+    assert.equal(uploadedCode(server), "own");
+  }
+});
+
+test("a path of the suite that is not absolute stops the run", async (t) => {
+  const server = await stack(t);
+  const own = await suiteWithFixture(t, "own");
+  const relative = await run({ ...environment(server), SOUS_CONFORMANCE_FIXTURES: "sdk/conformance/fixtures" }, own.suitePath, own.fixturesDir);
+  assert.equal(relative.code, 2);
+  assert.match(relative.warnings[0] ?? "", /SOUS_CONFORMANCE_FIXTURES must be an absolute path/);
   assert.equal(server.requests.length, 0);
 });

@@ -1,6 +1,8 @@
 // npm run conformance: runs sdk/conformance/scenarios.json with this SDK.
-// The tests compile this file to dist-test/conformance/main.js, two levels
-// below the package.
+// SOUS_CONFORMANCE_SUITE and SOUS_CONFORMANCE_FIXTURES may name the suite and
+// its fixtures; without them, the runner finds those of the repository from
+// where the tests compile this file, dist-test/conformance/main.js, two
+// levels below the package.
 import { fileURLToPath } from "node:url";
 import { runConformance } from "./cli.js";
 

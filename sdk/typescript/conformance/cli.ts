@@ -2,6 +2,7 @@
 // sdk/conformance against the Sous that the environment names, one after the
 // other, and writes PASS <name> or FAIL <name>: <reason> for each.
 import { readFileSync } from "node:fs";
+import { isAbsolute } from "node:path";
 import { ApiKeyTokenSource, SousClient } from "../src/index.js";
 import { parseSuite, type EnvKey, type Principal, type Scenario } from "./format.js";
 import { runScenario } from "./runner.js";
@@ -10,9 +11,9 @@ import { runScenario } from "./runner.js";
 export interface RunOptions {
   /** The environment: the variables of sdk/conformance/README.md. */
   readonly env: Readonly<Record<string, string | undefined>>;
-  /** scenarios.json. */
+  /** scenarios.json, when SOUS_CONFORMANCE_SUITE does not name it. */
   readonly suitePath: string;
-  /** The directory of the fixtures. */
+  /** The directory of the fixtures, when SOUS_CONFORMANCE_FIXTURES does not name it. */
   readonly fixturesDir: string;
   /** Writes a line of the report. */
   readonly write: (line: string) => void;
@@ -48,11 +49,24 @@ export async function runConformance(options: RunOptions): Promise<number> {
     options.warn(`the conformance runner needs ${missing.join(", ")}: hack/stack/stack.sh env gives the SOUS_STACK_ ones`);
     return 2;
   }
+  // The paths of the suite: those the environment names, or those of the
+  // repository, which the runner finds from where it is.
+  const suitePath = pathFrom(env, "SOUS_CONFORMANCE_SUITE") ?? options.suitePath;
+  const fixturesDir = pathFrom(env, "SOUS_CONFORMANCE_FIXTURES") ?? options.fixturesDir;
+  for (const [name, path] of [
+    ["SOUS_CONFORMANCE_SUITE", suitePath],
+    ["SOUS_CONFORMANCE_FIXTURES", fixturesDir],
+  ] as const) {
+    if (!isAbsolute(path)) {
+      options.warn(`${name} must be an absolute path, got ${JSON.stringify(path)}`);
+      return 2;
+    }
+  }
   let scenarios: Scenario[];
   try {
-    scenarios = parseSuite(readFileSync(options.suitePath, "utf8")).scenarios;
+    scenarios = parseSuite(readFileSync(suitePath, "utf8")).scenarios;
   } catch (error) {
-    options.warn(`cannot read the suite ${options.suitePath}: ${error instanceof Error ? error.message : String(error)}`);
+    options.warn(`cannot read the suite ${suitePath}: ${error instanceof Error ? error.message : String(error)}`);
     return 2;
   }
   const filter = env["SOUS_CONFORMANCE_RUN"] ?? "";
@@ -104,7 +118,7 @@ export async function runConformance(options: RunOptions): Promise<number> {
     const report = await runScenario(scenario, {
       clients,
       env: envValues,
-      fixturesDir: options.fixturesDir,
+      fixturesDir,
       ...(options.runToken === undefined ? {} : { runToken: options.runToken }),
     });
     if (report.passed) {
@@ -119,4 +133,10 @@ export async function runConformance(options: RunOptions): Promise<number> {
 
 function value(env: Readonly<Record<string, string | undefined>>, name: string): string {
   return (env[name] ?? "").trim();
+}
+
+// A path the environment names; an empty value names none.
+function pathFrom(env: Readonly<Record<string, string | undefined>>, name: string): string | undefined {
+  const path = value(env, name);
+  return path === "" ? undefined : path;
 }
