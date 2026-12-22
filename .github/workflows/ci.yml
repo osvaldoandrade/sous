@@ -91,6 +91,14 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y redis-server
           sudo systemctl stop redis-server
+      # The cs-server of the stack runs each cs-python interpreter in user
+      # namespaces of its own, as an installation does by default; the
+      # restriction of AppArmor is lifted as in build-test.
+      - name: Allow user namespaces
+        run: |
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
       - name: Start the stack
         run: make stack-up
       - name: Test against the stack
