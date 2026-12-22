@@ -18,3 +18,5 @@ coverage.out
 .claude/
 # Local stack state: sources, binaries, logs and generated secrets.
 .stack/
+# Build output of the Rust SDK.
+sdk/rust/target/

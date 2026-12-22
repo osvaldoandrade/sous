@@ -158,6 +158,49 @@ jobs:
       - name: Test
         run: npm test
 
+  # The Rust SDK, sdk/rust: format, lints, tests and docs on stable Rust, with
+  # its default features and with all of them (ed25519), and a build of the
+  # library on the oldest Rust it supports, its rust-version.
+  sdk-rust:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: sdk/rust
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install stable Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy
+          rustup default stable
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            sdk/rust/target
+          key: sdk-rust-${{ runner.os }}-${{ hashFiles('sdk/rust/Cargo.lock') }}
+      - name: Format
+        run: cargo fmt --check
+      - name: Lint
+        run: |
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo clippy --locked --all-targets --all-features -- -D warnings
+      - name: Test
+        run: |
+          cargo test --locked
+          cargo test --locked --all-features
+      - name: Docs
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: |
+          cargo doc --locked --no-deps
+          cargo doc --locked --no-deps --all-features
+      - name: Build on the MSRV
+        run: |
+          msrv="$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' Cargo.toml)"
+          rustup toolchain install "$msrv" --profile minimal
+          cargo "+$msrv" build --locked --all-features
+
   govulncheck:
     runs-on: ubuntu-latest
     steps:

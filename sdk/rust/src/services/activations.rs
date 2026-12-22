@@ -1,0 +1,380 @@
+use std::future::IntoFuture;
+use std::time::{Duration, Instant};
+
+use bytes::Bytes;
+use futures::stream::{self, BoxStream, Stream, StreamExt};
+use reqwest::Method;
+use serde::Deserialize;
+
+use super::invocations::MAX_WAIT;
+use super::paginate;
+use crate::client::{Call, Client, sleep};
+use crate::error::{Error, Result};
+use crate::path::PathBuilder;
+use crate::types::{
+    Activation, ActivationListOptions, ActivationLogs, ActivationTree, List, LogEntry, LogOptions,
+};
+
+/// The activations of the tenant.
+#[derive(Clone, Debug)]
+pub struct Activations {
+    client: Client,
+}
+
+impl Activations {
+    pub(crate) fn new(client: Client) -> Self {
+        Activations { client }
+    }
+
+    fn path(&self, activation_id: &str) -> PathBuilder {
+        self.client
+            .tenant_path()
+            .lit("activations")
+            .param("activation_id", activation_id)
+    }
+
+    /// `listActivations`: one page of the finished activations the query
+    /// selects, newest first.
+    pub fn list_page(&self, options: &ActivationListOptions) -> Call<List<Activation>> {
+        self.client
+            .call(
+                "listActivations",
+                Method::GET,
+                self.client.tenant_path().lit("activations"),
+            )
+            .query_opt("namespace", options.namespace.as_deref())
+            .query_opt("function", options.function.as_deref())
+            .query_opt(
+                "status",
+                options.status.as_ref().map(|s| s.as_str().to_owned()),
+            )
+            .query_opt("since", options.since)
+            .query_opt("until", options.until)
+            .query_opt("limit", options.limit)
+            .query_opt(
+                "cursor",
+                options.cursor.as_deref().filter(|c| !c.is_empty()),
+            )
+    }
+
+    /// `listActivations`: every activation the query selects, page after
+    /// page. A page may hold fewer activations than the limit, or none, and
+    /// still have a next one.
+    pub fn list(
+        &self,
+        options: ActivationListOptions,
+    ) -> impl Stream<Item = Result<Activation>> + Send + 'static + use<> {
+        let this = self.clone();
+        let first = options.cursor.clone();
+        paginate(first, move |cursor| {
+            this.list_page(&ActivationListOptions {
+                cursor,
+                ..options.clone()
+            })
+            .into_future()
+        })
+    }
+
+    /// `getActivation`: the record of an activation. Add
+    /// [`wait`](Call::<Activation>::wait) to hold the answer while it runs, or
+    /// use [`Invocations::wait`](crate::services::Invocations::wait) to wait
+    /// until it is final.
+    pub fn get(&self, activation_id: &str) -> Call<Activation> {
+        self.client
+            .call("getActivation", Method::GET, self.path(activation_id))
+    }
+
+    /// `getActivationTree`: the activation and those its code started.
+    pub fn tree(&self, activation_id: &str) -> Call<ActivationTree> {
+        self.client.call(
+            "getActivationTree",
+            Method::GET,
+            self.path(activation_id).lit("tree"),
+        )
+    }
+}
+
+/// The logs of activations.
+#[derive(Clone, Debug)]
+pub struct Logs {
+    client: Client,
+}
+
+/// The lines of a page when none is given.
+const DEFAULT_LIMIT: u32 = 100;
+
+/// How many times a log is read again, after its activation ended, before a
+/// page without `eof` is taken as its end.
+const MAX_REREADS: u32 = 3;
+
+impl Logs {
+    pub(crate) fn new(client: Client) -> Self {
+        Logs { client }
+    }
+
+    fn path(&self, activation_id: &str) -> PathBuilder {
+        self.client
+            .tenant_path()
+            .lit("activations")
+            .param("activation_id", activation_id)
+            .lit("logs")
+    }
+
+    /// `getActivationLogs` as JSON: one page of the log.
+    pub fn list_page(&self, activation_id: &str, options: &LogOptions) -> Call<ActivationLogs> {
+        self.client
+            .call("getActivationLogs", Method::GET, self.path(activation_id))
+            .query_opt(
+                "cursor",
+                options.cursor.as_deref().filter(|c| !c.is_empty()),
+            )
+            .query_opt("limit", options.limit)
+    }
+
+    /// `getActivationLogs` as NDJSON: every line of the log stored now, page
+    /// after page, with its offset. It ends at the trailer that says `eof`, or
+    /// at a page that is not full; the log of an activation that still runs
+    /// reads as empty.
+    pub fn list(
+        &self,
+        activation_id: &str,
+        options: LogOptions,
+    ) -> impl Stream<Item = Result<LogEntry>> + Send + 'static + use<> {
+        LogStream::new(self.client.clone(), activation_id, options, false).into_stream()
+    }
+
+    /// `getActivationLogs` as NDJSON, followed: every line of the log, waiting
+    /// for the activation while it is queued or running. It ends at the
+    /// trailer that says `eof`, or, once the activation is final, at the end
+    /// of its log.
+    ///
+    /// ```no_run
+    /// # async fn run(client: sous_client::Client, id: &str) -> sous_client::Result<()> {
+    /// use futures::TryStreamExt;
+    /// use sous_client::types::LogOptions;
+    ///
+    /// let mut lines = Box::pin(client.logs().follow(id, LogOptions::default()));
+    /// while let Some(entry) = lines.try_next().await? {
+    ///     println!("{:>4} {}", entry.offset, entry.line);
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn follow(
+        &self,
+        activation_id: &str,
+        options: LogOptions,
+    ) -> impl Stream<Item = Result<LogEntry>> + Send + 'static + use<> {
+        LogStream::new(self.client.clone(), activation_id, options, true).into_stream()
+    }
+}
+
+/// A line of an NDJSON page: a [`LogEntry`] or the trailer.
+#[derive(Deserialize)]
+struct Line {
+    #[serde(default)]
+    offset: Option<i64>,
+    #[serde(default)]
+    line: Option<String>,
+    #[serde(default)]
+    eof: Option<bool>,
+    #[serde(default)]
+    next_cursor: Option<String>,
+}
+
+/// The lines of the body of an answer, as they arrive.
+struct Lines {
+    body: BoxStream<'static, reqwest::Result<Bytes>>,
+    buffer: Vec<u8>,
+    ended: bool,
+}
+
+impl Lines {
+    async fn next(&mut self) -> Result<Option<Vec<u8>>> {
+        loop {
+            if let Some(end) = self.buffer.iter().position(|b| *b == b'\n') {
+                let line = self.buffer.drain(..=end).collect();
+                return Ok(Some(line));
+            }
+            if self.ended {
+                return Ok((!self.buffer.is_empty()).then(|| std::mem::take(&mut self.buffer)));
+            }
+            match self.body.next().await {
+                Some(Ok(chunk)) => self.buffer.extend_from_slice(&chunk),
+                Some(Err(err)) => return Err(Error::Http(err)),
+                None => self.ended = true,
+            }
+        }
+    }
+}
+
+enum Phase {
+    /// Ask for the page at the cursor.
+    Fetch,
+    /// Read the page.
+    Read(Lines),
+    /// Wait for the activation to end.
+    Wait,
+    /// Read the page again after a pause.
+    Pause(Duration),
+    /// The stream ended.
+    Done,
+}
+
+struct LogStream {
+    logs: Logs,
+    activation_id: String,
+    cursor: Option<String>,
+    limit: u32,
+    each: Duration,
+    follow: bool,
+    phase: Phase,
+    entries: u32,
+    /// The offset of the last line of the page read so far.
+    last_offset: Option<i64>,
+    terminal: bool,
+    rereads: u32,
+}
+
+impl LogStream {
+    fn new(client: Client, activation_id: &str, options: LogOptions, follow: bool) -> Self {
+        LogStream {
+            logs: Logs::new(client),
+            activation_id: activation_id.to_owned(),
+            cursor: options.cursor.filter(|c| !c.is_empty()),
+            limit: options.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, 500),
+            each: options
+                .wait
+                .unwrap_or(MAX_WAIT)
+                .clamp(Duration::from_millis(1), MAX_WAIT),
+            follow,
+            phase: Phase::Fetch,
+            entries: 0,
+            last_offset: None,
+            terminal: false,
+            rereads: 0,
+        }
+    }
+
+    fn into_stream(self) -> impl Stream<Item = Result<LogEntry>> + Send + 'static {
+        stream::try_unfold(self, |mut state| async move {
+            Ok(state.next().await?.map(|entry| (entry, state)))
+        })
+    }
+
+    async fn next(&mut self) -> Result<Option<LogEntry>> {
+        loop {
+            match &mut self.phase {
+                Phase::Done => return Ok(None),
+                Phase::Fetch => {
+                    let answer = self
+                        .logs
+                        .client
+                        .call::<ActivationLogs>(
+                            "getActivationLogs",
+                            Method::GET,
+                            self.logs.path(&self.activation_id),
+                        )
+                        .query("format", "ndjson")
+                        .query_opt("cursor", self.cursor.as_deref())
+                        .query("limit", self.limit.to_string())
+                        .accept(Some("application/x-ndjson"))
+                        .response()
+                        .await?;
+                    self.entries = 0;
+                    self.last_offset = None;
+                    self.phase = Phase::Read(Lines {
+                        body: answer.bytes_stream().boxed(),
+                        buffer: Vec::new(),
+                        ended: false,
+                    });
+                }
+                Phase::Read(lines) => {
+                    let Some(raw) = lines.next().await? else {
+                        return Err(Error::Protocol {
+                            operation: "getActivationLogs",
+                            reason: "the page of the log ended without its trailer".into(),
+                        });
+                    };
+                    if raw.iter().all(u8::is_ascii_whitespace) {
+                        continue;
+                    }
+                    let line: Line =
+                        serde_json::from_slice(&raw).map_err(|source| Error::Decode {
+                            operation: "getActivationLogs",
+                            source,
+                        })?;
+                    match line.eof {
+                        None => {
+                            self.entries += 1;
+                            self.last_offset = line.offset;
+                            return Ok(Some(LogEntry {
+                                offset: line.offset.unwrap_or_default(),
+                                line: line.line.unwrap_or_default(),
+                            }));
+                        }
+                        Some(eof) => self.end_of_page(eof, line.next_cursor),
+                    }
+                }
+                Phase::Wait => {
+                    let started = Instant::now();
+                    let activation = self
+                        .logs
+                        .client
+                        .activations()
+                        .get(&self.activation_id)
+                        .wait(self.each)
+                        .await?;
+                    if activation.status.is_terminal() {
+                        self.terminal = true;
+                    } else {
+                        sleep(
+                            self.each
+                                .min(Duration::from_secs(1))
+                                .saturating_sub(started.elapsed()),
+                        )
+                        .await;
+                    }
+                    self.phase = Phase::Fetch;
+                }
+                Phase::Pause(pause) => {
+                    sleep(*pause).await;
+                    self.phase = Phase::Fetch;
+                }
+            }
+        }
+    }
+
+    /// What follows the trailer of a page.
+    fn end_of_page(&mut self, eof: bool, next_cursor: Option<String>) {
+        match (next_cursor.filter(|c| !c.is_empty()), self.last_offset) {
+            (Some(next), _) => self.cursor = Some(next),
+            // A trailer without a cursor would read the page again: go on
+            // after its last line.
+            (None, Some(last)) => self.cursor = Some((last + 1).to_string()),
+            (None, None) => {}
+        }
+        self.phase = if eof {
+            Phase::Done
+        } else if self.entries >= self.limit {
+            Phase::Fetch
+        } else if !self.follow {
+            Phase::Done
+        } else if !self.terminal {
+            Phase::Wait
+        } else {
+            // The activation ended, and its log may be stored a moment after
+            // its record: read it again a few times before taking the end of
+            // what is stored as the end of the log.
+            if self.entries > 0 {
+                self.rereads = 0;
+            }
+            self.rereads += 1;
+            if self.rereads > MAX_REREADS {
+                Phase::Done
+            } else {
+                Phase::Pause(Duration::from_millis(250) * (1 << (self.rereads - 1)))
+            }
+        };
+    }
+}
