@@ -104,7 +104,7 @@ There is no implicit filesystem, no implicit process spawn, no implicit network.
 
 Every side effect flows through host APIs surfaced as `cs.*`, and every host API checks the running version's manifest before it acts.
 
-`cs-python` is different: it runs the host's CPython as a separate interpreter process, with resource limits and an audit hook that refuses process spawn and sockets. The function has no `cs.*` host APIs, and it can read the host's filesystem as the server's user. It is not a sandbox and does not isolate tenants from each other.
+`cs-python` is different: it runs the host's CPython as a separate interpreter process, with resource limits and an audit hook that refuses process spawn and sockets. The function has no `cs.*` host APIs. On Linux the interpreter runs in namespaces of its own, which keep it from the host's files, from every other process and from the network; elsewhere, or with `cs_invoker_pool.isolation.python: none`, it runs as the server's user and reads what that user reads. See [Security](Operators-Security#the-runtimes).
 
 See [Reference: Schemas](Reference-Schemas) for the full manifest specification and field-by-field semantics.
 

@@ -36,18 +36,17 @@ What this gives:
 - **A small environment.** The process gets none of the invoker's environment except `PATH`, `TMPDIR`, `LANG`, `LC_ALL`, `TZ` and `GORACE`, plus `SOUS_FUNCTION_PROCESS=1` and `GOMAXPROCS=2`. The credentials that reach the server through its environment (`CS_CEFASDB_CREDENTIAL`, `CS_CODEQ_CREDENTIAL`, `VAULT_TOKEN`) are not in it. The process holds no connection to CefasDB, codeQ or Vault.
 - **Platform calls stay with the invoker.** The process is handed the bundle, the request, the secrets of the version, the tenant's egress policy and the limits. `cs.kv` and `cs.codeq` calls go back to the invoker, which serves them as the tenant of the invocation, whatever the process says. `cs.http.fetch` calls leave from the function's process, under the same checks as before.
 - **Clean endings.** The process runs in a process group of its own, so that it and whatever it started are ended together. When the invoker ends, its function processes end too. On Linux the process raises its `oom_score_adj` to 500, so that a kernel that runs out of memory chooses it before the invoker; where the value it inherited is already higher, it keeps that, and the kernel chooses by memory alone.
-- **Closed to other processes of the same user, on Linux.** The server and every function process mark themselves as not dumpable (`PR_SET_DUMPABLE`), so their entries under `/proc` (open files, environment, memory) are open only to root with `CAP_SYS_PTRACE`. A cs-python function, which can open files under `/proc`, cannot read the server's credentials from its environment, nor open the pipes between the invoker and the processes of other functions to read or forge what passes there. In exchange these processes write no core dumps, and a debugger running as the same user cannot attach to them.
+- **Closed to other processes of the same user, on Linux.** The server and every function process mark themselves as not dumpable (`PR_SET_DUMPABLE`), so their entries under `/proc` (open files, environment, memory) are open only to root with `CAP_SYS_PTRACE`. A cs-python interpreter that runs as the server's user (`cs_invoker_pool.isolation.python: none`, or a system other than Linux), which can open files under `/proc`, cannot read the server's credentials from its environment, nor open the pipes between the invoker and the processes of other functions to read or forge what passes there. In exchange these processes write no core dumps, and a debugger running as the same user cannot attach to them.
 
 What this does not give:
 
-- **No cgroups, no seccomp filter, no namespaces, no filesystem sandbox.** A function process runs as the same user as the server, in the same container, with the same network and the same view of the filesystem. Nothing but the runtime inside it keeps user code from the system.
+- **No cgroups, no seccomp filter, no namespaces, no filesystem sandbox for the function process.** A function process runs as the same user as the server, in the same container, with the same network and the same view of the filesystem. Nothing but the runtime inside it keeps cs-js and cs-wasm code from the system. A cs-python interpreter is a process apart, and on Linux has namespaces of its own (see [The runtimes](#the-runtimes)).
 - **No exact memory limit for cs-js.** The limit is kept by a guard inside the process that looks every 2 ms; a spike shorter than that can pass, and the process can be over the limit for as long as one collection of its garbage takes.
 - **Nothing on Windows.** Process isolation needs a Unix system. On Windows the default mode is `none`.
-- **cs-python is still not a sandbox.** See below.
 
 With `mode: none` functions run inside the invoker process, as they did before process isolation: a cs-js function has no memory limit, and a function that fills the memory of the process takes the invoker and the work of every tenant with it. Use it only for installations that run only code they trust.
 
-Process isolation and the memory limit of cs-python were tested on Linux in a container and on macOS. The Helm chart was not run on a cluster with them.
+Process isolation and the memory limit of cs-python were tested on Linux in a container and on macOS. The namespaces of cs-python were tested on Linux in Docker containers, as root and as another user, under Docker's default seccomp profile and without one, and with the container's `/proc` both masked, as Docker masks it by default, and unmasked. The Helm chart was not run on a cluster with them.
 
 ### The runtimes
 
@@ -57,7 +56,19 @@ Process isolation and the memory limit of cs-python were tested on Linux in a co
 
 `cs-python` runs Python source in a `python3` subprocess, started by the function's process or, with `mode: none`, by the invoker. The subprocess launches `python3` with the `-I` (isolated) and `-S` (no site init) flags, which disable user site-packages, ignore the `PYTHON*` environment variables, and skip the usual import-site bootstrap. The child inherits a minimal environment (`PATH` and a scratch directory): neither the operator's environment nor the resolved secrets reach it, and cs-python has no `cs.env` to read secrets with. Before any code of the function runs, the interpreter takes on a limit of processor time, a limit on the size of the files it writes, writes no core files and, on Linux, a limit of memory; the audit hook refuses `resource.setrlimit` and `resource.prlimit`, so the function cannot lift them. The hook also refuses signals (`os.kill`, `os.killpg`, `signal.pthread_kill`), so a function cannot end the server or other functions, and shared memory (`mmap`), which the memory limit would not count. On Linux the interpreter is ended by the system when the process that started it ends, even if it left that process's group. The activation deadline is enforced through `exec.CommandContext`, which kills the child when the context expires, and also when the caller of a synchronous invocation goes away.
 
-cs-python is not a sandbox. Its audit hook denies process spawning, raw sockets and native loading on a best-effort basis, and the limits above bound its memory and processor time. Nothing else is bounded: a cs-python function can read every file that the user the server runs as can read, the server's configuration and credential files among them, and it can make HTTPS requests through the standard library that no allowlist checks. The interpreters of different functions run as the same user and are not closed to one another: one cs-python function can read, under `/proc`, the input and the working directory, and so the code, of another cs-python function that runs at the same time on the same invoker, whatever its tenant. Run cs-python functions only for tenants trusted with that. The server image has no `python3`, so cs-python functions do not run in it as shipped.
+On Linux each interpreter runs in namespaces of its own, which is the default (`cs_invoker_pool.isolation.python: namespaces`):
+
+- **Its own user.** In its user namespace the interpreter is user 1000, holds no capability and cannot gain one (`no_new_privs`). Outside, it is the server's user, or `nobody` when the server runs as root, so that no code of a function ever runs as root.
+- **Its own files.** Its mount namespace has a root of its own that holds, read-only, only what `python3` needs to start: `/usr`, `/bin`, `/sbin`, the `/lib` directories, the cache of the dynamic linker, the time zone and, for an interpreter installed outside them, its installation. Besides those it has `/dev/null`, `/dev/zero`, `/dev/full`, `/dev/random` and `/dev/urandom`, and the scratch directory of its activation, at `/work` (its working directory and `TMPDIR`) and at `/tmp`, where nothing can be run as a program or loaded as a library. The server's configuration and credential files, the scratch directories of other activations and the rest of the host are not in its view.
+- **Its own processes.** In its PID namespace the interpreter is the first process and sees no other. Its `/proc` is that of its namespace; where the container's `/proc` hides some of its files, as container runtimes do by default, the kernel refuses a new one, and the interpreter gets a `/proc` that holds only its own memory figures. Either way it cannot list, signal or read the processes of other functions or of the server: not their input, their working directory or their environment.
+- **No network.** Its network namespace has nothing but a loopback of its own, which is down. A socket the interpreter opens, should one get past the audit hook, reaches nothing.
+- **Its own IPC and host name.** It shares no System V or POSIX IPC object with the host, and its host name is `cs-python`.
+
+The server's own program builds this view: the runner starts it again in the new namespaces, it mounts the interpreter's root, and then it becomes the interpreter, which keeps the limits, the audit hook, the deadline and the parent-death signal described above. This needs a kernel and a container policy that let an unprivileged process create user, mount, PID, network, IPC and UTS namespaces and mount in them. Docker's default seccomp profile does. AppArmor on recent Ubuntu releases, 24.04 among them, lets only the programs its profiles name create user namespaces (`kernel.apparmor_restrict_unprivileged_userns`), and other seccomp or AppArmor profiles may refuse the namespaces or the mounts. Where they are refused, a cs-python function fails with error type `IsolationUnavailable` (`CS_RUNTIME_EXCEPTION`), which says what was refused, and its code does not run.
+
+With `cs_invoker_pool.isolation.python: none` the interpreter runs as the server's user, with the server's view of the host, and the server logs a warning at start. A cs-python function then reads every file that user can read, the server's configuration and credential files among them, and sees the other cs-python interpreters on the same invoker, whatever their tenant: use it only for installations that run only code they trust. Systems other than Linux have no such namespaces, and there every interpreter runs as the server's user whatever the setting; that is how cs-python runs on macOS for development.
+
+The namespaces are what separates an interpreter from the host and from other functions; the audit hook, which denies process spawning, raw sockets and native loading, stays a best-effort gate inside the interpreter. The interpreter has no seccomp filter and no cgroup of its own: it shares the kernel with the server, and its memory and processor time are bounded by the limits above. The server image has no `python3`, so cs-python functions do not run in it as shipped.
 
 `cs-js` and `cs-wasm` block the same host primitives:
 
@@ -66,7 +77,7 @@ cs-python is not a sandbox. Its audit hook denies process spawning, raw sockets 
 - No raw network sockets. User code cannot open TCP, UDP, or Unix sockets directly; it dials through `cs.http.fetch`, which routes through the egress matcher.
 - No native module loading. User code cannot load shared libraries or invoke FFI.
 
-`cs-python` refuses process spawning, raw sockets and native loading through its audit hook, and does not refuse file access, as described above.
+`cs-python` refuses process spawning, raw sockets and native loading through its audit hook; on Linux its namespaces keep it from the files, the processes and the network of the host, as described above.
 
 In `cs-js` and `cs-wasm`, user code accesses external state exclusively through the `cs.*` host functions: `cs.env.get` (cs-js only), `cs.http.fetch`, `cs.kv.*`, `cs.codeq.publish`. Every host function runs under the activation's tenant identity and applies the capability checks described below before performing the underlying operation. With `mode: process` the checks run in the function's process, and the invoker carries out `cs.kv` and `cs.codeq` calls for the tenant of the invocation.
 
@@ -202,13 +213,15 @@ The list below is the final gate operators run before opening a cluster to produ
 - [ ] `cs_invoker_pool.isolation.mode` is `process` (the default) on every process with the `invoker` role, unless the installation runs only code it trusts.
 - [ ] `workers.max_inflight`, `isolation.spare` and `isolation.keep` fit the memory of the invoker's machine or container.
 - [ ] `SOUS_FUNCTION_PROCESS` is not set in the environment of any Deployment.
-- [ ] User code runs inside a per-runtime isolate (`cs-js` Goja, `cs-wasm` wazero, `cs-python` subprocess).
+- [ ] User code runs inside a per-runtime isolate (`cs-js` Goja, `cs-wasm` wazero, `cs-python` an interpreter in namespaces of its own).
 - [ ] `cs-js` and `cs-wasm` code cannot import host filesystem modules.
 - [ ] User code cannot spawn processes.
 - [ ] User code cannot open raw sockets.
 - [ ] User code cannot load native modules (`.so`, `.dll`, `.dylib`, Python C extensions).
 - [ ] The Python subprocess runs `python3 -I -S` with a minimal inherited environment and an activation-deadline-bound context.
-- [ ] cs-python functions are published only by tenants trusted to read what the server's user can read; the files of that user are kept to what the server needs.
+- [ ] `cs_invoker_pool.isolation.python` is `namespaces`, the default, on every Linux invoker that runs cs-python functions, and the log of its start has no warning about it.
+- [ ] The kernel and the container's seccomp and AppArmor profiles let the server create user, mount, PID, network, IPC and UTS namespaces and mount in them: a cs-python function that fails with `IsolationUnavailable` says they do not.
+- [ ] `SOUS_PYTHON_SANDBOX` is not set in the environment of any Deployment.
 
 ### 2. Capability enforcement
 
