@@ -214,3 +214,24 @@ func TestTheLineageOfANestedCall(t *testing.T) {
 		t.Fatalf("parent %q, root %q", rec.ParentActivationID, rec.RootActivationID)
 	}
 }
+
+// A call that names no function of the tenant is refused before anything is
+// read, whoever built it: a process that runs a function hands its calls
+// over as they are.
+func TestANestedCallMustNameAFunction(t *testing.T) {
+	n, store, invoker := nestedHarness(8)
+	for _, call := range []domain.FunctionCall{
+		{Namespace: "../other", Ref: domain.Ref{Function: "charge", Alias: "prod"}},
+		{Namespace: "billing", Ref: domain.Ref{Function: "Charge", Alias: "prod"}},
+		{Namespace: "billing", Ref: domain.Ref{Function: "charge", Alias: "Prod!"}},
+		{Namespace: "billing", Ref: domain.Ref{Function: "charge", Version: -2}},
+		{Namespace: "billing", Ref: domain.Ref{Function: "charge", Alias: "prod"}, TimeoutMS: -1},
+	} {
+		if _, err := n.InvokeFunction(t.Context(), caller(), call); codeOf(err) != cserrors.CSValidationFailed {
+			t.Errorf("%+v: %v", call, err)
+		}
+	}
+	if len(invoker.reqs) != 0 || store.reads["ResolveVersion"]+store.reads["GetLatestVersion"] != 0 {
+		t.Fatalf("a refused call ran %d invocations and read %v", len(invoker.reqs), store.reads)
+	}
+}

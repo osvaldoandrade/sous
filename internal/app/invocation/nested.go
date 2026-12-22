@@ -64,6 +64,9 @@ func NewNested(calls *Calls, latest LatestVersions, maxDepth int, now func() tim
 // the function, its alias or its version does not exist, or the invoker
 // refused it.
 func (n *Nested) InvokeFunction(ctx context.Context, caller domain.InvocationRequest, call domain.FunctionCall) (domain.InvocationResult, error) {
+	if err := validateCall(call); err != nil {
+		return domain.InvocationResult{}, err
+	}
 	depth := Depth(caller.Trigger) + 1
 	if depth > n.maxDepth {
 		return domain.InvocationResult{}, cserrors.New(cserrors.CSInvokeDepthExceeded,
@@ -90,6 +93,22 @@ func (n *Nested) InvokeFunction(ctx context.Context, caller domain.InvocationReq
 		Deadline:  deadline,
 	})
 	return n.calls.Run(ctx, target, req)
+}
+
+// validateCall refuses a call that names no function of the tenant. The host
+// of the calling function reads its ref, but a process that runs a function
+// hands its calls over as they are, and nothing is read for one that names
+// nothing.
+func validateCall(call domain.FunctionCall) error {
+	switch {
+	case domain.ValidateNamespace(call.Namespace) != nil:
+	case domain.ValidateFunction(call.Ref.Function) != nil:
+	case domain.ValidateAlias(call.Ref.Alias) != nil:
+	case call.Ref.Version < 0, call.TimeoutMS < 0:
+	default:
+		return nil
+	}
+	return cserrors.New(cserrors.CSValidationFailed, fmt.Sprintf("cs.invoke: the call names no function of the tenant: %s/%s", call.Namespace, call.Ref.Function))
 }
 
 // pin returns the ref of call, with the number of the latest version of its
