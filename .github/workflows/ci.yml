@@ -41,6 +41,11 @@ jobs:
         run: |
           go build ./cmd/cs-server
           go build ./cmd/cs-cli
+      # The release leaves the server out on Windows, but every package still
+      # builds there, so that the code meant for other systems stays whole.
+      - name: Build for Windows
+        if: runner.os == 'Linux'
+        run: GOOS=windows go build ./...
       # The same build a tag runs: every platform, SBOMs and checksums.
       - name: Rehearse a release
         if: runner.os == 'Linux'
