@@ -48,7 +48,7 @@ class _Bridge:
     reads the next ones and keeps those meant for other threads, so that the
     threads of a function may make host calls at once."""
 
-    def __init__(self, rfd, wfd, max_frame, host_error):
+    def __init__(self, rfd, wfd, max_frame, cs):
         # Read ahead, so that a frame's header and payload come in one read.
         self._rfile = io.BufferedReader(io.FileIO(rfd, "r", closefd=False), 64 << 10)
         self._wfd = wfd
@@ -59,8 +59,8 @@ class _Bridge:
         self._answers = {}
         self._requests = []
         self._ended = False
-        # What a call that fails raises: cs.HostError.
-        self._host_error = host_error
+        # The module cs, whose HostError a call that fails raises.
+        self._cs = cs
 
     def encode(self, message):
         data = _json.dumps(message, separators=(",", ":"), allow_nan=False).encode()
@@ -120,12 +120,10 @@ class _Bridge:
         self.write(self.encode({"type": "call", "id": call, "op": op, "args": args}))
         answer = self.wait(call)
         if answer is None:
-            raise self._host_error("CS_INTERNAL", "the invocation ended before %s answered" % op, False)
+            raise self._cs.HostError("CS_INTERNAL", "the invocation ended before %s answered" % op, False)
         error = answer.get("error")
         if error is not None:
-            failure = self._host_error(error.get("code"), error.get("message"), bool(error.get("retryable")))
-            failure._call = call
-            raise failure
+            raise self._cs._host_error(error, call)
         return answer.get("value")
 
     def log(self, level, values):
@@ -310,7 +308,7 @@ def serve(rfd, wfd, path, module, denied, max_frame):
     global _bridge, _cs, _streams
     sys.dont_write_bytecode = True
     _cs = _module(module, denied)
-    _bridge = _Bridge(rfd, wfd, max_frame, _cs.HostError)
+    _bridge = _Bridge(rfd, wfd, max_frame, _cs)
     _cs._transport = _bridge
     sys.modules["cs"] = _cs
     real = sys.stdout, sys.stderr

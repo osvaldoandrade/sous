@@ -25,15 +25,17 @@ import (
 // defaults.
 func bridgeRunner(d *doubles, maxLogBytes int) *Runner {
 	return New(rt.Wiring{
-		KV: d.kv, CodeQ: d.codeq, Cadence: d.cadence, MaxLogBytes: maxLogBytes,
+		KV: d.kv, CodeQ: d.codeq, Cadence: d.cadence, Invoker: d.invoker, MaxLogBytes: maxLogBytes,
 		AllowPrivateHosts: true, IsolatePython: isolation() == nil,
 	})
 }
 
-// allOps is defaultManifest with every op on keys.
+// allOps is defaultManifest with every op on keys, and the functions of
+// theCallees to call.
 func allOps() domain.Manifest {
 	m := defaultManifest()
 	m.Capabilities.KV.Ops = domain.KVOps
+	m.Capabilities.Invoke = &domain.ManifestInvokeCaps{Functions: []string{"total", "bytes", "empty", "declines"}}
 	return m
 }
 
@@ -527,5 +529,72 @@ def handler(event, ctx):
 	}
 	if len(out.Logs) != 400 {
 		t.Fatalf("%d lines of log", len(out.Logs))
+	}
+}
+
+// A cs-python function calls another function of its tenant with cs.invoke,
+// and gets what it answered as the response it is, with json() and text()
+// as in cs-js; the failure the called function chose comes with the error.
+func TestAPythonFunctionCallsAnother(t *testing.T) {
+	skipIfNoPython3(t)
+	src := `
+import cs
+def handler(event, ctx):
+    r = cs.invoke("total@prod", {"amount": 21}, timeout_ms=500)
+    out = {"status": r["statusCode"], "headers": r["headers"], "json": r.json(), "text": r.text(),
+           "activation": r["activationId"], "keys": sorted(r), "response": isinstance(r, cs.InvokeResponse)}
+    out["bytes"] = cs.invoke("bytes").text()
+    out["empty"] = [cs.invoke("empty").json(), cs.invoke("empty").text()]
+    try:
+        cs.invoke("declines", {})
+    except cs.HostError as e:
+        chosen = e.function_error
+        out["declined"] = [e.code, e.retryable, chosen.code, chosen.message, chosen.retryable, isinstance(chosen, cs.CsError)]
+    try:
+        cs.kv.get("other:key")
+    except cs.HostError as e:
+        out["refused"] = e.function_error
+    return out
+`
+	d := newDoubles(t)
+	out := bridgeRunner(d, 0).Execute(t.Context(), buildPyBundle(t, allOps(), src), defaultInvocation(10*time.Second))
+	var got map[string]any
+	body(t, out, &got)
+	want := map[string]any{
+		"status": 201.0, "headers": map[string]any{"x-made": "1"}, "json": map[string]any{"total": 42.0}, "text": `{"total":42}`,
+		"activation": "act-total", "keys": []any{"activationId", "body", "headers", "isBase64Encoded", "statusCode"}, "response": true,
+		"bytes": "café", "empty": []any{nil, ""},
+		"declined": []any{"CS_INVOKE_FAILED", false, "CARD_DECLINED", "the card was declined", false, true},
+		"refused":  nil,
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("the function got\n %v\nwant\n %v", got, want)
+	}
+	if len(d.invoker.calls) != 5 || d.invoker.calls[0].TimeoutMS != 500 || !reflect.DeepEqual(d.invoker.calls[0].Event, map[string]any{"amount": 21.0}) {
+		t.Fatalf("the calls were %+v", d.invoker.calls)
+	}
+}
+
+// What cs.invoke answers is a response: a function may answer it as its own.
+// A failure the called function chose that the caller lets through is the
+// caller's, with its code and its word on retrying.
+func TestWhatAnotherFunctionAnsweredIsAResponse(t *testing.T) {
+	skipIfNoPython3(t)
+	out := bridgeRunner(newDoubles(t), 0).Execute(t.Context(), buildPyBundle(t, allOps(), `
+import cs
+def handler(event, ctx):
+    return cs.invoke("total")
+`), defaultInvocation(10*time.Second))
+	if out.Status != "success" || out.Result == nil || out.Result.StatusCode != http.StatusCreated || out.Result.Body != `{"total":42}` || out.Result.Headers["x-made"] != "1" {
+		t.Fatalf("outcome = %s %+v %+v", out.Status, out.Result, out.Error)
+	}
+	out = bridgeRunner(newDoubles(t), 0).Execute(t.Context(), buildPyBundle(t, allOps(), `
+import cs
+def handler(event, ctx):
+    cs.invoke("declines")
+`), defaultInvocation(10*time.Second))
+	if e := out.Error; out.Status != "error" || e == nil || e.Type != rt.ErrorTypeException || e.Code != "CARD_DECLINED" || e.Retryable == nil || *e.Retryable ||
+		!strings.Contains(e.Message, "cs.HostError: CS_INVOKE_FAILED") {
+		t.Fatalf("outcome = %s %+v", out.Status, out.Error)
 	}
 }

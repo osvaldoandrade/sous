@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -27,6 +28,7 @@ type host interface {
 	EnvGet(name string) (string, bool)
 	EnvList() []string
 	Heartbeat(ctx context.Context, details any) error
+	Invoke(ctx context.Context, req rt.InvokeRequest) (rt.InvokeResponse, error)
 }
 
 // The arguments of the host calls, as the cs module of the interpreter sends
@@ -64,6 +66,11 @@ type (
 	}
 	heartbeatArgs struct {
 		Details json.RawMessage `json:"details"`
+	}
+	invokeArgs struct {
+		Ref       string          `json:"ref"`
+		Event     json.RawMessage `json:"event"`
+		TimeoutMS int             `json:"timeoutMs"`
 	}
 )
 
@@ -116,6 +123,10 @@ func dispatch(ctx context.Context, h host, op string, args json.RawMessage) (any
 	case "cadence.heartbeat":
 		return withArgs(op, args, func(a heartbeatArgs) (any, error) {
 			return nil, h.Heartbeat(ctx, decoded(a.Details))
+		})
+	case "invoke":
+		return withArgs(op, args, func(a invokeArgs) (any, error) {
+			return h.Invoke(ctx, rt.InvokeRequest{Ref: a.Ref, Event: decoded(a.Event), TimeoutMS: a.TimeoutMS})
 		})
 	}
 	return nil, cserrors.New(cserrors.CSValidationFailed, fmt.Sprintf("%q is not a host call", op))
@@ -191,14 +202,20 @@ func logValue(values []json.RawMessage) any {
 // callErrorOf is the typed error of a host call that failed with err, as
 // every runtime gives it: the code of the platform (runtime.HostErrorCode),
 // what happened without the code, and whether making the call again may
-// succeed (runtime.HostCallRetryable).
+// succeed (runtime.HostCallRetryable); and, for a call of cs.invoke whose
+// function failed on purpose, the failure that function chose.
 func callErrorOf(err error) *callError {
 	code := rt.HostErrorCode(err)
-	return &callError{
+	failed := &callError{
 		Code:      string(code),
 		Message:   strings.TrimPrefix(err.Error(), string(code)+": "),
 		Retryable: rt.HostCallRetryable(code),
 	}
+	var chosen *rt.FunctionError
+	if errors.As(err, &chosen) {
+		failed.FunctionError = &rt.FunctionError{Code: chosen.Code, Message: chosen.Message, Retryable: chosen.Retryable}
+	}
+	return failed
 }
 
 // callError is the typed error of a host call as the function gets it, the
@@ -208,4 +225,7 @@ type callError struct {
 	Code      string `json:"code"`
 	Message   string `json:"message"`
 	Retryable bool   `json:"retryable"`
+	// FunctionError is the failure a function that cs.invoke called chose,
+	// when it chose one.
+	FunctionError *rt.FunctionError `json:"functionError,omitempty"`
 }

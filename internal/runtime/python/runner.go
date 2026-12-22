@@ -84,6 +84,7 @@ type Runner struct {
 	kv                  rt.KVProvider
 	codeq               rt.CodeQProvider
 	cadence             rt.CadenceProvider
+	invoker             rt.FunctionInvoker
 	httpClient          *http.Client
 	allowPrivateIPCheck bool
 	maxResultBytes      int
@@ -120,6 +121,7 @@ func New(w rt.Wiring) *Runner {
 		kv:                  w.KV,
 		codeq:               w.CodeQ,
 		cadence:             w.Cadence,
+		invoker:             w.Invoker,
 		httpClient:          w.HTTPClient,
 		allowPrivateIPCheck: !w.AllowPrivateHosts,
 		maxResultBytes:      w.MaxResultBytes,
@@ -143,6 +145,7 @@ func (r *Runner) services() rt.Services {
 		HTTP:        r.httpClient,
 		DenyPrivate: r.allowPrivateIPCheck,
 		MaxLogBytes: r.maxLogBytes,
+		Invoker:     r.invoker,
 	}
 }
 

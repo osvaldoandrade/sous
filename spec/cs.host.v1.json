@@ -479,7 +479,7 @@
       "limits": { "maxEventBytes": 6291456, "defaultMaxDepth": 8, "maxDepth": 32 },
       "runtimes": {
         "cs-js@1": { "offered": true, "names": ["cs.invoke"], "description": "cs.invoke(ref, event, { timeoutMs })" },
-        "cs-python@1": { "offered": false },
+        "cs-python@1": { "offered": true, "names": ["cs.invoke"], "description": "cs.invoke(ref, event=None, timeout_ms=0) returns a cs.InvokeResponse, a dict with the fields of the result and the methods json() and text(), which a function may return as its own response. A call that fails raises cs.HostError; when the called function failed on purpose, its function_error is the failure that function chose, a cs.CsError." },
         "cs-wasm@1": { "offered": true, "names": ["cs_invoke"], "description": "cs_invoke(req_ptr, req_len, out) takes {ref, event, timeoutMs} as JSON and answers the result as JSON in out. A call that is refused or fails returns a negative status, and cs_last_error says why: a called function that failed is CS_INVOKE_FAILED, with the failure it chose, if it chose one, as functionError." }
       }
     },

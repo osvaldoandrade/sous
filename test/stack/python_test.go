@@ -4,6 +4,7 @@ package stack
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"os/exec"
@@ -13,12 +14,18 @@ import (
 )
 
 // publishPython uploads function.py and publishes it under an alias, with a
-// manifest that grants every op on keys under e2e: and the topics e2e.*.
-func (in *installation) publishPython(name, source, alias string) int64 {
+// manifest that grants every op on keys under e2e:, the topics e2e.* and
+// the functions calls lists.
+func (in *installation) publishPython(name, source, alias string, calls ...string) int64 {
 	in.t.Helper()
+	invoke := ""
+	if len(calls) > 0 {
+		listed, _ := json.Marshal(calls)
+		invoke = `,"invoke":{"functions":` + string(listed) + `}`
+	}
 	manifest := `{"schema":"cs.function.script.v1","runtime":"cs-python","entry":"function.py","handler":"default",
  "limits":{"timeoutMs":5000,"memoryMb":64,"maxConcurrency":4},
- "capabilities":{"kv":{"prefixes":["e2e:"],"ops":["get","set","del","incr","setIf"]},"codeq":{"publishTopics":["e2e.*"]},"http":{"allowHosts":[],"timeoutMs":1000}}}`
+ "capabilities":{"kv":{"prefixes":["e2e:"],"ops":["get","set","del","incr","setIf"]},"codeq":{"publishTopics":["e2e.*"]},"http":{"allowHosts":[],"timeoutMs":1000}` + invoke + `}}`
 	encode := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
 	var draft struct {
 		ID string `json:"draft_id"`
@@ -105,5 +112,93 @@ def handler(event, ctx):
 	in.api(http.StatusOK, http.MethodPost, in.functionPath(py)+":invoke", map[string]any{"ref": map[string]any{"alias": "prod"}, "event": map[string]any{"refused": true}}, &refused)
 	if refused.Status != "error" || refused.Error.Type != "Exception" || !strings.Contains(refused.Error.Message, "cs.HostError: CS_RUNTIME_CAPABILITY_DENIED") {
 		t.Fatalf("a key the manifest does not grant = %+v", refused)
+	}
+}
+
+// A cs-python function calls a cs-js one with cs.invoke on the real Tikti,
+// CefasDB and codeQ, with functions in processes of their own and inside the
+// invoker: it gets the callee's answer, the callee runs as its child, a
+// failure the callee chose that the caller lets through is the caller's, and
+// a function the manifest does not list is refused.
+func TestAPythonFunctionCallsAnotherOnTheStack(t *testing.T) {
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skipf("cs-server runs cs-python functions with the python3 on its PATH: %v", err)
+	}
+	for mode, setups := range map[string][]setup{"a process per function": nil, "in the invoker": {inPlace}} {
+		t.Run(mode, func(t *testing.T) {
+			in := install(t, setups...)
+			suffix := fmt.Sprint(time.Now().UnixNano())
+			caller, callee, declines := "pycaller_"+suffix, "total_"+suffix, "declines_"+suffix
+			in.publishCalling(callee, `export default function(event, ctx) {
+  return { total: event.amount * 2, principal: ctx.principal.sub, depth: ctx.trigger.source.depth };
+}`)
+			in.publishCalling(declines, `export default function() {
+  throw new CsError("CARD_DECLINED", "the card was declined", { retryable: false });
+}`)
+			in.api(http.StatusCreated, http.MethodPost, "/namespaces/default/functions", map[string]any{"name": caller, "runtime": "cs-python", "entry": "function.py"}, nil)
+			in.publishPython(caller, fmt.Sprintf(`import cs
+def handler(event, ctx):
+    if event.get("decline"):
+        cs.invoke(%[2]q)
+    if event.get("unlisted"):
+        try:
+            cs.invoke("unlisted")
+        except cs.HostError as e:
+            return {"refused": e.code}
+    r = cs.invoke(%[1]q, {"amount": 21})
+    return {"status": r["statusCode"], "answer": r.json(), "callee": r["activationId"]}
+`, callee+"@prod", declines+"@prod"), "prod", callee, declines)
+
+			type invocation struct {
+				ID     string `json:"activation_id"`
+				Status string `json:"status"`
+				Result struct {
+					Body string `json:"body"`
+				} `json:"result"`
+				Error struct {
+					Type      string `json:"type"`
+					Code      string `json:"code"`
+					Retryable *bool  `json:"retryable"`
+				} `json:"error"`
+			}
+			invoke := func(event map[string]any) invocation {
+				var out invocation
+				in.api(http.StatusOK, http.MethodPost, in.functionPath(caller)+":invoke", map[string]any{"ref": map[string]any{"alias": "prod"}, "event": event}, &out)
+				return out
+			}
+			called := invoke(map[string]any{})
+			var answer struct {
+				Status int `json:"status"`
+				Answer struct {
+					Total     float64 `json:"total"`
+					Principal string  `json:"principal"`
+					Depth     float64 `json:"depth"`
+				} `json:"answer"`
+				Callee string `json:"callee"`
+			}
+			if err := json.Unmarshal([]byte(called.Result.Body), &answer); err != nil || called.Status != "success" {
+				t.Fatalf("the caller answered %+v: %v", called, err)
+			}
+			if answer.Status != http.StatusOK || answer.Answer.Total != 42 || answer.Answer.Principal != "function:default/"+caller || answer.Answer.Depth != 1 || answer.Callee == "" {
+				t.Fatalf("the caller got %+v", answer)
+			}
+			var calleeRec struct {
+				Status string `json:"status"`
+				Parent string `json:"parent_activation_id"`
+			}
+			in.api(http.StatusOK, http.MethodGet, "/activations/"+answer.Callee, nil, &calleeRec)
+			if calleeRec.Status != "success" || calleeRec.Parent != called.ID {
+				t.Fatalf("the callee's activation: %+v", calleeRec)
+			}
+
+			declined := invoke(map[string]any{"decline": true})
+			if declined.Status != "error" || declined.Error.Type != "Exception" || declined.Error.Code != "CARD_DECLINED" || declined.Error.Retryable == nil || *declined.Error.Retryable {
+				t.Fatalf("a failure the callee chose = %+v", declined)
+			}
+			refused := invoke(map[string]any{"unlisted": true})
+			if refused.Status != "success" || refused.Result.Body != `{"refused":"CS_RUNTIME_CAPABILITY_DENIED"}` {
+				t.Fatalf("a function the manifest does not list = %+v", refused)
+			}
+		})
 	}
 }

@@ -130,6 +130,7 @@ What the interpreter writes on its descriptors 1 and 2 directly, below `sys.stdo
 | `cs.http.fetch(url, method="GET", headers=None, body=None, json=..., timeout_ms=0)` | Makes an HTTP request: `body` is a `str` or `bytes`, `json=` sends a value as JSON with `content-type: application/json`. It returns a `cs.FetchResponse`: `status`, `headers` by their names in lower case, `body` as `bytes`, `text()` and `json()`. |
 | `cs.env.get(name)`, `cs.env.list()` | A secret of the version, or `None`; the names of the secrets. |
 | `cs.cadence.heartbeat(details=None)` | Records the progress of the Cadence activity the invocation runs. |
+| `cs.invoke(ref, event=None, timeout_ms=0)` | Calls another function of the tenant that the manifest lists, and returns what it answered as a `cs.InvokeResponse`. |
 
 Values are JSON both ways. The runner stores and compares a value as every runtime does: compact, with the keys of its objects in order and its numbers as they were written, so a value written by cs-python reads the same in cs-js, and `cs.kv.set_if(..., equals=...)` compares as JSON. An argument `json.dumps` cannot encode raises `TypeError` or `ValueError` in the function before anything is sent.
 
@@ -137,7 +138,7 @@ A call that fails raises `cs.HostError`, a `cs.CsError`: `e.code` is the code of
 
 A function fails on purpose with `raise cs.CsError(code, message, retryable=...)`: a code of its own, such as `CARD_DECLINED` (a letter and up to 63 letters, digits, `_`, `.` or `-`, not starting with `CS_`), what it says, and whether running the work again may succeed. The invocation fails as an `Exception` whose error carries the code and `retryable`, and queued work honours `retryable=False` by not running again (see [Retries](Managing-Functions-Retries#what-counts-as-a-failure)). A code the function may not choose fails the invocation as an `Exception` without it.
 
-`cs.invoke`, a call of another function, is not offered yet: the contract reserves its name.
+`cs.invoke(ref, event=None, timeout_ms=0)` calls another function of the tenant, one of `capabilities.invoke.functions` of the manifest, and waits for its answer, as [Calling another function](Reference-Host-Contract#calling-another-function) describes for every runtime. It returns a `cs.InvokeResponse`, a `dict` with the fields of the answer — `activationId`, `statusCode`, `headers`, `body`, `isBase64Encoded` — and two methods, as in cs-js: `text()`, the body as text, decoded from base64 when it is, and `json()`, the body decoded from JSON, or `None` when there is none. Being the response itself, it can be returned as the function's own. A called function that failed raises `cs.HostError` with the code `CS_INVOKE_FAILED`; when it failed on purpose, `e.function_error` is the `cs.CsError` it chose, and a caller that lets the error through fails with that code and that word on retrying.
 
 `cs_python.pyi` declares the module for an editor or a type checker; `cs fn init --runtime python` writes it next to `function.py` as `cs.pyi`. It also declares `cs.Context` and `cs.Response`, the documents the handler gets and returns, which exist at run time too, so that annotations such as `def handler(event, ctx: cs.Context) -> cs.Response:` work.
 
@@ -418,7 +419,6 @@ The known limitations of the cs-python adapter, and the work staged to address t
 
 - **Cold start.** Forking a fresh CPython on every activation is the dominant cost. The protocol of the bridge is ready for an interpreter that serves several requests one after another; keeping one warm for the next invocation of the same version is the next step, and the module `cs`, the handler style and the manifest stay as they are.
 - **Host calls one at a time.** The runner serves the calls of one invocation one after another. Threads of a function may call at once, and wait their turn.
-- **No `cs.invoke`.** Calling another function is reserved in the contract and not offered to Python yet.
 - **In-process gates.** The `sys.addaudithook` denylist in `internal/runtime/python/host.go` is best-effort; the host calls are checked by the runner, and on Linux the namespaces keep the interpreter from the host.
 - **No native extensions.** Pure-Python wheels can be vendored into the bundle; C extensions and any `.so`-loading dependency are denied by the audit hook, on Linux the scratch dir is mounted so that nothing in it can be loaded as a library, and they would not survive the activation-scoped scratch dir anyway.
 - **Memory cap on Linux only.** On Linux the interpreter limits its data to the version's `memory_mb` (`RLIMIT_DATA`, see [Process isolation](#process-isolation)). Other systems have no such limit for a process to put on itself, and there a cs-python function's memory is not limited.
@@ -438,7 +438,7 @@ The cs-python adapter is covered by a Go test suite in `internal/runtime/python`
 
 - `frame_test.go` — the codec of the bridge, fuzzed (`FuzzFrameReader`, `FuzzDecodeMessage`): it decodes bytes a function writes.
 - `dispatch_test.go` — each host call dispatched to a `runtime.Host` over doubles, the typed error of a call, and that `retryable` is what the contract lists for each code.
-- `handler_test.go` — end to end with a real interpreter: the handler and its answer, the event and the ctx, `print` that does not change the answer, every host call of the module `cs`, heartbeats, the error model, a function that breaks or floods its bridge, the deadline and a caller that goes away in the middle of a host call, and threads that call at once.
+- `handler_test.go` — end to end with a real interpreter: the handler and its answer, the event and the ctx, `print` that does not change the answer, every host call of the module `cs`, heartbeats, calls of another function with `cs.invoke`, the error model, a function that breaks or floods its bridge, the deadline and a caller that goes away in the middle of a host call, and threads that call at once.
 - `runner_test.go` — the timeout, an exception, the audit hook's denial, the log, a missing `function.py`, a missing `python3`, and the registry.
 - `response_rule_test.go` and `result_cap_test.go` — the response rule of the contract and the cap of a result.
 - `bench_test.go` — what a host call over the bridge and a whole invocation cost.

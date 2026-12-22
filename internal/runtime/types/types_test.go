@@ -278,10 +278,12 @@ func TestDeclaredFunctionsAreFound(t *testing.T) {
 
 // declaredPython reads what cs_python.pyi declares the module cs to have: each
 // class at its top level, with the methods of its own that do not start with
-// an underscore. The host calls are the methods of the classes in lower case,
+// an underscore, and each function at its top level, with none. The host
+// calls are the functions and the methods of the classes in lower case,
 // which are namespaces.
 func declaredPython() map[string][]string {
 	classRe := regexp.MustCompile(`^class (\w+)\b`)
+	functionRe := regexp.MustCompile(`^def ([a-zA-Z]\w*)\(`)
 	methodRe := regexp.MustCompile(`^\s+def ([a-zA-Z]\w*)\(`)
 	out := map[string][]string{}
 	var current string
@@ -289,6 +291,11 @@ func declaredPython() map[string][]string {
 		if m := classRe.FindStringSubmatch(line); m != nil {
 			current = m[1]
 			out[current] = []string{}
+			continue
+		}
+		if m := functionRe.FindStringSubmatch(line); m != nil {
+			current = ""
+			out[m[1]] = []string{}
 			continue
 		}
 		if line != "" && !strings.HasPrefix(line, " ") && !strings.HasPrefix(line, "#") {
@@ -355,11 +362,13 @@ def handler(event, ctx):
 func TestDeclaredPythonIsFound(t *testing.T) {
 	got := declaredPython()
 	for class, want := range map[string][]string{
-		"kv":            {"delete", "get", "incr", "set", "set_if"},
-		"env":           {"get", "list"},
-		"FetchResponse": {"json", "text"},
-		"CsError":       {},
-		"Context":       {},
+		"kv":             {"delete", "get", "incr", "set", "set_if"},
+		"env":            {"get", "list"},
+		"FetchResponse":  {"json", "text"},
+		"InvokeResponse": {"json", "text"},
+		"invoke":         {},
+		"CsError":        {},
+		"Context":        {},
 	} {
 		if !reflect.DeepEqual(got[class], want) {
 			t.Errorf("%s declares %v, want %v", class, got[class], want)

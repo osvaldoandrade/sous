@@ -32,11 +32,24 @@ class CsError(Exception):
 
 class HostError(CsError):
     """A host call failed: code is the code of the platform, message what
-    happened, retryable whether making the call again may succeed."""
+    happened, retryable whether making the call again may succeed. A call of
+    invoke whose function failed on purpose has the failure that function
+    chose as function_error, a CsError; any other has None."""
 
-    def __init__(self, code, message, retryable=False):
+    def __init__(self, code, message, retryable=False, function_error=None):
         super().__init__(code, message, bool(retryable))
+        self.function_error = function_error
         self._call = None
+
+
+def _host_error(error, call):
+    """The HostError of call, a host call the runner answered with error."""
+    chosen = error.get("functionError")
+    if chosen is not None:
+        chosen = CsError(chosen.get("code"), chosen.get("message"), chosen.get("retryable"))
+    failure = HostError(error.get("code"), error.get("message"), error.get("retryable"), chosen)
+    failure._call = call
+    return failure
 
 
 def _call(op, args):
@@ -168,6 +181,33 @@ class cadence:
         _call("cadence.heartbeat", {"details": details})
 
 
+class InvokeResponse(dict):
+    """What a function that invoke called answered, under the response rule:
+    activationId, statusCode, headers, body and isBase64Encoded, the response
+    itself, which a function may return as its own. json() and text() read
+    the body, as in cs-js."""
+
+    def text(self):
+        """The body as text, decoded from base64 when it is."""
+        body = self.get("body") or ""
+        if self.get("isBase64Encoded"):
+            return _base64.b64decode(body).decode("utf-8", "replace")
+        return body
+
+    def json(self):
+        """The body decoded from JSON, or None when there is none."""
+        text = self.text()
+        return _json.loads(text) if text else None
+
+
+def invoke(ref, event=None, timeout_ms=0):
+    """Calls the function ref names, [namespace/]function[@alias|@version],
+    one of capabilities.invoke of the manifest, with event, and returns what
+    it answered. A function that failed raises a HostError, CS_INVOKE_FAILED,
+    with the failure it chose, if it chose one, as function_error."""
+    return InvokeResponse(_call("invoke", {"ref": ref, "event": event, "timeoutMs": timeout_ms}))
+
+
 # The documents a handler gets and returns, for annotations: cs_python.pyi
 # declares their fields.
 class Ref(dict):
@@ -190,5 +230,5 @@ class Response(dict):
     pass
 
 
-__all__ = ["CapabilityDenied", "Context", "CsError", "FetchResponse", "HostError", "Principal", "Ref", "Response", "Trigger",
-           "cadence", "codeq", "env", "http", "kv", "log"]
+__all__ = ["CapabilityDenied", "Context", "CsError", "FetchResponse", "HostError", "InvokeResponse", "Principal", "Ref",
+           "Response", "Trigger", "cadence", "codeq", "env", "http", "invoke", "kv", "log"]

@@ -93,7 +93,7 @@ A `CsError` is an `Error` whose `name` is `CsError`, with the fields `code` and 
 | `env.list` | `cs.env.list` | `cs.env.list` | `cs_env_list` | — |
 | `cadence.heartbeat` | `cs.cadence.heartbeat` | `cs.cadence.heartbeat` | not yet | `CS_RUNTIME_CAPABILITY_DENIED`, `CS_CADENCE_HEARTBEAT_FAILED`, `CS_CADENCE_CANCELED` |
 | `cadence.scheduleActivity` | `cs.cadence.scheduleActivity` | — | — | always `CS_RUNTIME_CAPABILITY_DENIED`: workflows only |
-| `invoke` | `cs.invoke` | not yet | `cs_invoke` | `CS_RUNTIME_CAPABILITY_DENIED`, `CS_VALIDATION_FAILED`, `CS_NOT_FOUND`, `CS_INVOKE_FAILED`, `CS_INVOKE_DEPTH_EXCEEDED`, `CS_RUNTIME_TIMEOUT`, `CS_CONCURRENCY_LIMIT`, `CS_TENANT_INFLIGHT_LIMIT`, `CS_INVOKER_UNAVAILABLE`, and the failures of reading the function (see [Calling another function](#calling-another-function)) |
+| `invoke` | `cs.invoke` | `cs.invoke` | `cs_invoke` | `CS_RUNTIME_CAPABILITY_DENIED`, `CS_VALIDATION_FAILED`, `CS_NOT_FOUND`, `CS_INVOKE_FAILED`, `CS_INVOKE_DEPTH_EXCEEDED`, `CS_RUNTIME_TIMEOUT`, `CS_CONCURRENCY_LIMIT`, `CS_TENANT_INFLIGHT_LIMIT`, `CS_INVOKER_UNAVAILABLE`, and the failures of reading the function (see [Calling another function](#calling-another-function)) |
 
 "Not yet" marks a call a later version of the runtime adds; the contract says so with `"offered": false`, and the tests fail when a runtime offers a call the contract does not name for it.
 
@@ -129,7 +129,7 @@ How the function gets the error depends on the runtime. cs-js throws a `CsError`
 
 ## Calling another function
 
-`invoke(ref, event, options)` calls a function of the tenant and waits for its answer. In cs-js it is `cs.invoke("billing/charge@prod", {amount: 7}, {timeoutMs: 2000})`; in cs-wasm `cs_invoke` takes `{"ref", "event", "timeoutMs"}` as JSON and answers JSON through a buffer descriptor, or a negative status when the call is refused or fails, and `cs_last_error` says why, with the failure the called function chose as `functionError`. cs-python does not have it yet.
+`invoke(ref, event, options)` calls a function of the tenant and waits for its answer. In cs-js it is `cs.invoke("billing/charge@prod", {amount: 7}, {timeoutMs: 2000})`; in cs-wasm `cs_invoke` takes `{"ref", "event", "timeoutMs"}` as JSON and answers JSON through a buffer descriptor, or a negative status when the call is refused or fails, and `cs_last_error` says why, with the failure the called function chose as `functionError`. In cs-python it is `cs.invoke("billing/charge@prod", {"amount": 7}, timeout_ms=2000)`, which returns a `cs.InvokeResponse` and raises `cs.HostError`, whose `function_error` is the failure the called function chose, a `cs.CsError`.
 
 - **The ref** is `function`, `namespace/function`, and `@alias` or `@version` after it, such as `notify`, `notify@3` or `billing/charge@prod`. A function without a namespace is one of the caller's namespace; one without an alias or a version runs the latest version.
 - **The capability.** The function must be one of `capabilities.invoke.functions` of the caller's manifest, by its name in the caller's namespace or as `namespace/function`; any of its aliases and versions may be called. A function that is not listed is refused with `CS_RUNTIME_CAPABILITY_DENIED` before anything is read, and so is every call of a manifest without the section. The called function's `authz` does not apply: the caller's manifest decides.
@@ -138,7 +138,7 @@ How the function gets the error depends on the runtime. cs-js throws a `CsError`
 - **The depth.** A chain of calls goes at most `cs_invoker_pool.limits.invoke_depth` calls deep from its first function, 8 by default and at most 32; the call that would go deeper fails with `CS_INVOKE_DEPTH_EXCEEDED` and nothing runs, so that functions that call each other, A to B to A, end.
 - **Room.** The caller keeps its place in the invoker while the called function runs, so the call does not wait for a place of its own: without room in the invoker, in the tenant's share or in the function's `max_concurrency` it fails at once with `CS_CONCURRENCY_LIMIT` or `CS_TENANT_INFLIGHT_LIMIT`, and calling again later may succeed.
 - **The event** is any JSON value, at most 6 MiB of it; the called function gets it as a caller of the API would send it.
-- **The result** is what the function answered, under the [response rule](#response), and the activation that ran it: `{activationId, statusCode, headers, body, isBase64Encoded}`. An answer with any status, `500` among them, is a result. In cs-js `json()` returns the body decoded from JSON, `null` for no body, and `text()` the body as text, decoded from base64 when it is; neither is a field of the result, so a function may return it as its own response.
+- **The result** is what the function answered, under the [response rule](#response), and the activation that ran it: `{activationId, statusCode, headers, body, isBase64Encoded}`. An answer with any status, `500` among them, is a result. In cs-js `json()` returns the body decoded from JSON, `null` for no body, and `text()` the body as text, decoded from base64 when it is; neither is a field of the result, so a function may return it as its own response. In cs-python the result is a `dict` with the same fields and the same `json()` and `text()`, which a function may return as its own response too.
 - **Failures.** A called function that failed fails the call with `CS_INVOKE_FAILED`; one that ran out of time with `CS_RUNTIME_TIMEOUT`. The error names the function and its activation. A failure the called function chose carries its code and its word on retrying, so that a caller that does not catch it fails with that code: an uncaught `CARD_DECLINED` of `billing/charge` is the caller's `CARD_DECLINED`. A failure to read the function or its secrets keeps its code: `CS_STORAGE_READ_FAILED`, `CS_STORAGE_UNAVAILABLE`, `CS_SIGNATURE_INVALID`, `CS_SECRET_NOT_FOUND` or `CS_SECRET_UNAVAILABLE`.
 
 ## Keys and values
@@ -650,7 +650,7 @@ Source: `spec/cs.host.v1.json`.
       "limits": { "maxEventBytes": 6291456, "defaultMaxDepth": 8, "maxDepth": 32 },
       "runtimes": {
         "cs-js@1": { "offered": true, "names": ["cs.invoke"], "description": "cs.invoke(ref, event, { timeoutMs })" },
-        "cs-python@1": { "offered": false },
+        "cs-python@1": { "offered": true, "names": ["cs.invoke"], "description": "cs.invoke(ref, event=None, timeout_ms=0) returns a cs.InvokeResponse, a dict with the fields of the result and the methods json() and text(), which a function may return as its own response. A call that fails raises cs.HostError; when the called function failed on purpose, its function_error is the failure that function chose, a cs.CsError." },
         "cs-wasm@1": { "offered": true, "names": ["cs_invoke"], "description": "cs_invoke(req_ptr, req_len, out) takes {ref, event, timeoutMs} as JSON and answers the result as JSON in out. A call that is refused or fails returns a negative status, and cs_last_error says why: a called function that failed is CS_INVOKE_FAILED, with the failure it chose, if it chose one, as functionError." }
       }
     },

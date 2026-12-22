@@ -62,11 +62,14 @@ class CsError(Exception):
     def __init__(self, code: str, message: str, retryable: bool | None = None) -> None: ...
 
 # What a host call raises when it fails, a CsError: the code of the platform,
-# such as CS_RUNTIME_CAPABILITY_DENIED, CS_INTERNAL for an error without one,
-# what happened, and whether making the call again may succeed. A function
-# that does not catch it, or raises it again, fails as the error would.
+# such as CS_RUNTIME_CAPABILITY_DENIED, CS_INTERNAL for an error nothing gave
+# a code to, what happened, and whether making the call again may succeed. A
+# function that does not catch it, or raises it again, fails as the error
+# would. A call of invoke whose function failed on purpose has the failure
+# that function chose as function_error.
 class HostError(CsError):
     retryable: bool
+    function_error: CsError | None
 
 # What the runtime raises when the function does what cs-python refuses, such
 # as starting a process or opening a socket. A function that does not catch it
@@ -135,3 +138,17 @@ class env:
 class cadence:
     @staticmethod
     def heartbeat(details: Any = None) -> None: ...
+
+# What a function invoke called answered, under the response rule: a dict
+# with activationId, statusCode, headers, body and isBase64Encoded, which a
+# function may return as its own response. text() is the body as text,
+# decoded from base64 when it is; json() the body decoded from JSON, or None
+# when there is none.
+class InvokeResponse(dict[str, Any]):
+    def text(self) -> str: ...
+    def json(self) -> Any: ...
+
+# Calls a function of the tenant, [namespace/]function[@alias|@version], one
+# of capabilities.invoke.functions of the manifest, with event, and returns
+# what it answered. A function that failed raises HostError, CS_INVOKE_FAILED.
+def invoke(ref: str, event: Any = None, timeout_ms: int = 0) -> InvokeResponse: ...

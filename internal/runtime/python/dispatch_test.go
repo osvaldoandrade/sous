@@ -53,11 +53,46 @@ func (h *heartbeats) RecordActivityTaskHeartbeat(_ context.Context, _, details [
 	return h.cancel, nil
 }
 
+// callees is an invoker of the tests: it answers a call of a function with
+// what answers holds for its name, and keeps the calls.
+type callees struct {
+	mu      sync.Mutex
+	calls   []domain.FunctionCall
+	answers map[string]domain.InvocationResult
+}
+
+func (c *callees) InvokeFunction(_ context.Context, _ domain.InvocationRequest, call domain.FunctionCall) (domain.InvocationResult, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.calls = append(c.calls, call)
+	answer, ok := c.answers[call.Ref.Function]
+	if !ok {
+		return domain.InvocationResult{}, cserrors.New(cserrors.CSNotFound, "no function "+call.Ref.Function)
+	}
+	return answer, nil
+}
+
+// theCallees answer as the functions the tests call: total doubles an
+// amount, bytes answers a body in base64, empty answers nothing, and
+// declines fails with a code it chose.
+func theCallees() *callees {
+	no := false
+	return &callees{answers: map[string]domain.InvocationResult{
+		"total": {ActivationID: "act-total", Status: "success", Result: &domain.FunctionResponse{
+			StatusCode: 201, Headers: map[string]string{"x-made": "1"}, Body: `{"total":42}`,
+		}},
+		"bytes":    {ActivationID: "act-bytes", Status: "success", Result: &domain.FunctionResponse{StatusCode: 200, Body: "Y2Fmw6k=", IsBase64Encoded: true}},
+		"empty":    {ActivationID: "act-empty", Status: "success"},
+		"declines": {ActivationID: "act-declines", Status: "error", Error: &domain.InvocationError{Type: "Exception", Message: "the card was declined", Code: "CARD_DECLINED", Retryable: &no}},
+	}}
+}
+
 // doubles are the services a host of the tests serves calls from.
 type doubles struct {
 	kv      *rt.MemoryKV
 	codeq   *recordingCodeQ
 	cadence *heartbeats
+	invoker *callees
 	server  *httptest.Server
 }
 
@@ -69,19 +104,18 @@ func newDoubles(t *testing.T) *doubles {
 		_, _ = w.Write([]byte("hello \xff"))
 	}))
 	t.Cleanup(server.Close)
-	return &doubles{kv: rt.NewMemoryKV(), codeq: &recordingCodeQ{}, cadence: &heartbeats{}, server: server}
+	return &doubles{kv: rt.NewMemoryKV(), codeq: &recordingCodeQ{}, cadence: &heartbeats{}, invoker: theCallees(), server: server}
 }
 
 // host is the host of an invocation of a function with the capabilities of
 // defaultManifest, over d, with the secrets env.
 func (d *doubles) host(request domain.InvocationRequest, env map[string]string) *rt.Host {
 	services := rt.Services{
-		KV: d.kv, CodeQ: d.codeq, Cadence: d.cadence,
+		KV: d.kv, CodeQ: d.codeq, Cadence: d.cadence, Invoker: d.invoker,
 		HTTP:        egress.NewHTTPClient(func() bool { return false }),
 		MaxLogBytes: rt.DefaultMaxLogBytes,
 	}
-	caps := defaultManifest().Capabilities
-	caps.KV.Ops = domain.KVOps
+	caps := allOps().Capabilities
 	return rt.NewHost(rt.WithEnv(context.Background(), env), services, caps, request)
 }
 
@@ -305,5 +339,50 @@ func TestTheValueOfALogLine(t *testing.T) {
 	}
 	if !strings.HasPrefix(rt.LogLine(rt.LogWarn, logValue(nil)), "[warn]") {
 		t.Error("an empty line lost its level")
+	}
+}
+
+// invoke calls another function through the host, which checks it against
+// the manifest, and answers what the function answered; a failure the
+// called function chose comes with the error of the call.
+func TestTheBridgeCallsAnotherFunctionThroughTheHost(t *testing.T) {
+	d := newDoubles(t)
+	h := d.host(defaultInvocation(0), nil)
+	got, err := call(t, h, "invoke", `{"ref":"total@prod","event":{"amount":21},"timeoutMs":500}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var res rt.InvokeResponse
+	if err := json.Unmarshal([]byte(got), &res); err != nil {
+		t.Fatal(err)
+	}
+	if res.ActivationID != "act-total" || res.StatusCode != http.StatusCreated || res.Body != `{"total":42}` || res.Headers["x-made"] != "1" {
+		t.Fatalf("got %+v", res)
+	}
+	called := d.invoker.calls[0]
+	if called.Namespace != "payments" || called.Ref.Function != "total" || called.Ref.Alias != "prod" || called.TimeoutMS != 500 ||
+		!reflect.DeepEqual(called.Event, map[string]any{"amount": 21.0}) {
+		t.Fatalf("the call was %+v", called)
+	}
+	for _, tc := range []struct {
+		args string
+		code cserrors.Code
+	}{
+		{`{"ref":"other"}`, cserrors.CSRuntimeCapDenied},
+		{`{"ref":1}`, cserrors.CSValidationFailed},
+		{`{"ref":"total","timeoutMs":-1}`, cserrors.CSValidationFailed},
+		{`{"ref":"declines","event":{}}`, cserrors.CSInvokeFailed},
+	} {
+		if _, err := call(t, h, "invoke", tc.args); codeOf(err) != tc.code {
+			t.Fatalf("%s: %v, want %s", tc.args, err, tc.code)
+		}
+	}
+	_, err = call(t, h, "invoke", `{"ref":"declines"}`)
+	chosen := callErrorOf(err).FunctionError
+	if chosen == nil || chosen.Code != "CARD_DECLINED" || chosen.Message != "the card was declined" || chosen.Retryable == nil || *chosen.Retryable {
+		t.Fatalf("the failure the called function chose: %+v", chosen)
+	}
+	if other := callErrorOf(cserrors.New(cserrors.CSRuntimeCapDenied, "no")); other.FunctionError != nil {
+		t.Fatalf("a refusal carries %+v", other.FunctionError)
 	}
 }

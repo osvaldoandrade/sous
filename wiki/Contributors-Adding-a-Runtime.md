@@ -140,7 +140,7 @@ User code reaches the outside world only through host APIs that the runtime expl
 
 cs-js exposes `cs.kv`, `cs.codeq`, `cs.http`, `cs.cadence`, `cs.env`, and `cs.log` — nothing else.
 
-cs-python offers the same calls in the module `cs`, `cs.invoke` aside, which the runner serves over a bridge to the interpreter with the same `runtime.Host` (`internal/runtime/python/dispatch.go`). cs-wasm exports the imports `wasm.Imports` lists (`internal/runtime/wasm/host*.go`): logging, the keys, codeQ, HTTP, the secrets and calls of other functions, and no Cadence calls.
+cs-python offers the same calls in the module `cs`, which the runner serves over a bridge to the interpreter with the same `runtime.Host` (`internal/runtime/python/dispatch.go`). cs-wasm exports the imports `wasm.Imports` lists (`internal/runtime/wasm/host*.go`): logging, the keys, codeQ, HTTP, the secrets and calls of other functions, and no Cadence calls.
 
 A new runtime must expose the surface of the [host contract](Reference-Host-Contract) (`spec/cs.host.v1.json`), which says, for each runtime, under which name it offers each host call and which calls it does not offer yet.
 The arguments must match.
