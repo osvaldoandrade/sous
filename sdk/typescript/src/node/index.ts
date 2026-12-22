@@ -4,3 +4,4 @@
 
 export { readApiKeyFile } from "./credentials.js";
 export { deploy, readFunctionDirectory } from "./directory.js";
+export { ed25519Signer } from "./signer.js";

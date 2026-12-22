@@ -17,11 +17,25 @@ export interface FunctionSource {
 }
 
 /**
- * Signs a version: called after the upload with the draft and the
- * configuration of the publish, it returns the X-CS-Signature header,
- * `<kid>:<signature>`.
+ * What the signature of a publish covers: see
+ * wiki/Managing-Functions-Signing-and-SBOM.md, "The signed payload".
  */
-export type DeploySigner = (draft: DraftUploaded, config: VersionConfig) => string | Promise<string>;
+export interface SignRequest {
+  tenant: string;
+  namespace: string;
+  function: string;
+  /** The draft the publish makes a version of: its sha256 is the bundle's. */
+  draft: DraftUploaded;
+  /** Exactly the configuration the publish sends, which the version is stored with. */
+  config: VersionConfig;
+}
+
+/**
+ * Signs a version: called after the upload with what the signature covers,
+ * it returns the X-CS-Signature header, `<kid>:<signature>`.
+ * `ed25519Signer` of `@osvaldoandrade/sous/node` makes one.
+ */
+export type DeploySigner = (request: SignRequest) => string | Promise<string>;
 
 /** The options of a deploy. */
 export interface DeployOptions extends RequestOptions {
@@ -61,7 +75,12 @@ interface Services {
  * The steps of `cs fn create`, `cs fn draft upload`, `cs fn publish` and
  * `cs fn alias set`, as the Deploy section of sdk/README.md lists them.
  */
-export async function deployFunction(services: Services, source: FunctionSource, options: DeployOptions): Promise<DeployResult> {
+export async function deployFunction(
+  services: Services,
+  target: { tenant: string; namespace: string },
+  source: FunctionSource,
+  options: DeployOptions,
+): Promise<DeployResult> {
   const { signal } = options;
   const manifestContent = source.files[manifestFile];
   if (manifestContent === undefined) {
@@ -94,7 +113,10 @@ export async function deployFunction(services: Services, source: FunctionSource,
 
   const draft = await services.functions.uploadDraft(name, { files: source.files }, { signal });
   const config = publishConfig(manifest, options.config);
-  const signature = options.sign === undefined ? undefined : await options.sign(draft, config);
+  const signature =
+    options.sign === undefined
+      ? undefined
+      : await options.sign({ tenant: target.tenant, namespace: target.namespace, function: name, draft, config });
   const version = await services.versions.publish(
     name,
     Object.keys(config).length === 0 ? { draft_id: draft.draft_id } : { draft_id: draft.draft_id, config },

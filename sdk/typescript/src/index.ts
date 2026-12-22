@@ -23,7 +23,8 @@ export {
 export type { RetryPolicy } from "./retry.js";
 export type { PageOptions, RequestOptions, WriteOptions } from "./options.js";
 export type { HeaderMap, QueryValue, RequestBody } from "./transport.js";
-export type { DeployOptions, DeployResult, DeploySigner, FunctionSource } from "./deploy.js";
+export type { DeployOptions, DeployResult, DeploySigner, FunctionSource, SignRequest } from "./deploy.js";
+export { canonicalConfigJson, signatureHeader, signingPayload, type SigningPayloadRequest } from "./signing.js";
 export {
   entryFile,
   importPaths,

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { SousError } from "../src/index.js";
+import { SousError, type SignRequest } from "../src/index.js";
 import { clientOf, controlPlane, drafted, draftFiles, fns, functionRecord, sendJson, serve } from "./helpers.js";
 
 test("uploadDraft sends the files as JSON, each in base64", async (t) => {
@@ -122,19 +122,21 @@ test("deploy needs a manifest, a name and a runtime it knows", async (t) => {
   assert.equal(server.requests.length, 0);
 });
 
-test("deploy signs the version with the draft and the configuration it publishes", async (t) => {
+test("deploy signs the version with what the signature covers, and the configuration it publishes", async (t) => {
   const server = await serve(t, controlPlane(true));
-  const seen: unknown[] = [];
+  const seen: SignRequest[] = [];
   await clientOf(server).functions.deploy(
     { files: { "manifest.json": '{"name":"hello","limits":{"memoryMb":64}}', "function.js": "x" } },
     {
-      sign: (draft, config) => {
-        seen.push(draft, config);
-        return `kid_1:${draft.draft_id}`;
+      sign: (request) => {
+        seen.push(request);
+        return `kid_1:${request.draft.draft_id}`;
       },
     },
   );
-  assert.deepEqual(seen, [drafted, { memory_mb: 64 }]);
+  assert.equal(seen.length, 1);
+  assert.deepEqual({ ...seen[0], config: undefined }, { tenant: "acme", namespace: "default", function: "hello", draft: drafted, config: undefined });
+  assert.deepEqual(seen[0]?.config, (server.requests[2]?.json() as { config: unknown }).config);
   assert.equal(server.requests[2]?.headers["x-cs-signature"], "kid_1:drf_1");
 });
 

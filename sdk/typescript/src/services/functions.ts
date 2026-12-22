@@ -129,6 +129,11 @@ export class FunctionsService extends Service {
    * directory.
    */
   async deploy(source: FunctionSource, options: DeployOptions = {}): Promise<DeployResult> {
-    return deployFunction({ functions: this, versions: this.#versions, aliases: this.#aliases }, source, options);
+    return deployFunction(
+      { functions: this, versions: this.#versions, aliases: this.#aliases },
+      { tenant: this.tenant, namespace: this.namespace },
+      source,
+      options,
+    );
   }
 }
