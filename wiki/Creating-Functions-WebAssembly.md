@@ -89,18 +89,18 @@ The guest may import functions only from the wasm module named `env`. Any other 
 | `cs_env_get`         | `(name_ptr: i32, name_len: i32, out: i32)`                  | `i32 status`; the secret at `out`                |
 | `cs_env_list`        | `(out: i32)`                                                | `i32 status`; the names at `out`                 |
 | `cs_last_error`      | `(out: i32)`                                                | `i32 status`; the last failure at `out`          |
+| `cs_invoke`          | `(req_ptr: i32, req_len: i32, out: i32)`                    | `i32 status`; the answer of the function at `out` |
 | `cs_fail`            | `(failure_ptr: i32, failure_len: i32)`                      | does not return                                  |
 | `cs_kv_get`          | `(key_ptr: i32, key_len: i32)`                              | `i64 packed (ptr, len)`, of the first ABI        |
 | `cs_http_fetch`      | `(req_ptr: i32, req_len: i32)`                              | `i64 packed (ptr, len)`, of the first ABI        |
-| `cs_invoke`          | `(req_ptr: i32, req_len: i32)`                              | `i64 packed (ptr, len)`                          |
 
 Conventions:
 
 - Pointers and lengths are `i32` values measured in bytes. Strings are UTF-8.
-- Every call but `cs_fail`, which does not return, `cs_invoke` and the two of the first ABI returns an `i32` status: `0` when it succeeded, `1` when it succeeded with nothing to answer, a negative value when it failed. `cs_last_error` says why the last call that failed did.
+- Every call but `cs_fail`, which does not return, and the two of the first ABI returns an `i32` status: `0` when it succeeded, `1` when it succeeded with nothing to answer, a negative value when it failed. `cs_last_error` says why the last call that failed did.
 - A call that answers bytes takes one more argument, `out`: the address of a buffer descriptor, 8 bytes that hold two little-endian `u32`, the address of the bytes and their length (`cs_buf`). The host checks `out` before the call does anything: `0`, or 8 bytes beyond the memory of the module, fail the call with `-1`, and nothing happens. On status `0` the host has called the guest's `cs_alloc(len)`, copied the bytes there and written their address and length at `out`; an answer of no bytes is `{0, 0}`, without a call to `cs_alloc`. On any other status the descriptor is `{0, 0}`. The bytes belong to the guest, which frees them with its own allocator.
 - When `cs_alloc` answers `0`, or room beyond the memory of the module, the call fails with `-1`; when `cs_alloc` traps, the invocation ends, as on any trap of the module.
-- `cs_invoke`, and `cs_kv_get` and `cs_http_fetch`, the calls of the first ABI, answer bytes as an `i64` that packs `(ptr << 32) | len`, and `0` means "no payload" — there was nothing to return, the call was refused or it failed; `cs_last_error` says which. `cs_kv_get` and `cs_http_fetch` stay for the modules built against them (see [Versions of the ABI](#versions-of-the-abi)); new modules use `cs_kv_get2` and `cs_http_fetch2`.
+- `cs_kv_get` and `cs_http_fetch` are the calls of the first ABI: they answer bytes as an `i64` that packs `(ptr << 32) | len`, and `0` means "no payload" — there was nothing to return, the call was refused or it failed; `cs_last_error` says which. `cs_kv_get` and `cs_http_fetch` stay for the modules built against them (see [Versions of the ABI](#versions-of-the-abi)); new modules use `cs_kv_get2` and `cs_http_fetch2`.
 
 The status codes are defined in `internal/runtime/wasm/abi.go` (`wasm.Statuses` lists them by the names below):
 
@@ -120,7 +120,7 @@ The status codes are defined in `internal/runtime/wasm/abi.go` (`wasm.Statuses` 
 { "code": "CS_STORAGE_UNAVAILABLE", "message": "CefasDB is not ready", "retryable": true }
 ```
 
-It returns `1` and `{0, 0}` when no call failed yet. A call that succeeds leaves the last failure as it was, as `errno` does, so a guest reads it right after the call whose status was negative. A failure that the service behind a call reports without a code of the platform has the code of the failure of that call: `CS_STORAGE_READ_FAILED` for `cs_kv_get2`, `CS_STORAGE_WRITE_FAILED` for `cs_kv_set`, `cs_kv_del`, `cs_kv_incr` and `cs_kv_set_if`, `CS_CODEQ_PUBLISH_FAILED` for `cs_codeq_publish`, `CS_HTTP_FETCH_FAILED` for `cs_http_fetch2`. An argument the host cannot take is `CS_VALIDATION_FAILED`. `cs_last_error` itself does not change the last failure, even when it fails.
+A failure that carries the failure a function chose — a function `cs_invoke` called that failed on purpose — has it as `functionError`, and `retryable` is then that function's word, when it said one (see [Calling another function](#calling-another-function)). It returns `1` and `{0, 0}` when no call failed yet. A call that succeeds leaves the last failure as it was, as `errno` does, so a guest reads it right after the call whose status was negative. A failure that the service behind a call reports without a code of the platform has the code of the failure of that call: `CS_STORAGE_READ_FAILED` for `cs_kv_get2`, `CS_STORAGE_WRITE_FAILED` for `cs_kv_set`, `cs_kv_del`, `cs_kv_incr` and `cs_kv_set_if`, `CS_CODEQ_PUBLISH_FAILED` for `cs_codeq_publish`, `CS_HTTP_FETCH_FAILED` for `cs_http_fetch2`. An argument the host cannot take is `CS_VALIDATION_FAILED`. `cs_last_error` itself does not change the last failure, even when it fails.
 
 ### Failing on purpose
 
@@ -198,7 +198,7 @@ On status `0` the JSON-encoded envelope is in a fresh guest allocation, describe
 
 ### Calling another function
 
-`cs_invoke(req_ptr, req_len)` calls another function of the tenant and waits for its answer, as `cs.invoke` does in cs-js. The request is a JSON document:
+`cs_invoke(req_ptr, req_len, out)` calls another function of the tenant and waits for its answer, as `cs.invoke` does in cs-js. The request is a JSON document:
 
 ```json
 { "ref": "billing/charge@prod", "event": { "amount": 7 }, "timeoutMs": 2000 }
@@ -210,7 +210,14 @@ On status `0` the JSON-encoded envelope is in a fresh guest allocation, describe
 { "activationId": "...", "statusCode": 200, "headers": { "content-type": "application/json" }, "body": "{\"total\":42}", "isBase64Encoded": false }
 ```
 
-The return is the packed `(ptr, len)` of that JSON in a fresh guest allocation, so a module may return it from `handle` as its own response. A return of `0` means the call was refused or failed: a function the manifest does not list, a ref that names nothing, a function that failed or ran out of time, a chain of calls past the depth limit, or no room for the call now; `cs_last_error` says which, with its code (`CS_INVOKE_FAILED` for a function that failed) and whether calling again may succeed. How the called function runs, and the limits of the call, are in [Calling another function](Reference-Host-Contract#calling-another-function).
+On status `0` that JSON is in a fresh guest allocation, described at `out`. It is an HTTP response by the response rule, so a module may answer it from `handle` as its own response: the answer of a function with any status, `500` among them, is a result. A call that is refused or fails returns a negative status and leaves `out` `{0, 0}`: `-2` for a function the manifest does not list, `-1` for a request that is not JSON or a ref that cannot be read, `-3` for a ref that names nothing (`CS_NOT_FOUND`), a function that failed (`CS_INVOKE_FAILED`) or ran out of time (`CS_RUNTIME_TIMEOUT`), a chain of calls past the depth limit, or no room for the call now. `cs_last_error` says which. When the called function failed with a code it chose, the last failure carries that failure as `functionError`, and `retryable` is its word on retrying:
+
+```json
+{ "code": "CS_INVOKE_FAILED", "message": "cs.invoke: billing/charge@prod failed (activation ...): CARD_DECLINED: the card was declined", "retryable": false,
+  "functionError": { "code": "CARD_DECLINED", "message": "the card was declined", "retryable": false } }
+```
+
+`functionError` has the shape `cs_fail` takes, so a module that does not handle the failure fails the same way by passing it to `cs_fail`, as a cs-js function that does not catch the error does. How the called function runs, and the limits of the call, are in [Calling another function](Reference-Host-Contract#calling-another-function).
 
 ## Capability enforcement
 

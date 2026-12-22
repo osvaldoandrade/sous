@@ -10,6 +10,7 @@ import (
 	"github.com/tetratelabs/wazero/api"
 
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
+	rt "github.com/osvaldoandrade/sous/internal/runtime"
 )
 
 // lastFailure is the failure of a host call as cs_last_error hands it to
@@ -20,22 +21,36 @@ type lastFailure struct {
 	Code      cserrors.Code `json:"code"`
 	Message   string        `json:"message"`
 	Retryable bool          `json:"retryable"`
+	// FunctionError is the failure a function chose, with its code and its
+	// word on retrying, when the call failed with one: a function that
+	// cs_invoke called and that failed on purpose. It has the shape cs_fail
+	// takes, so that a module may fail the same way.
+	FunctionError *rt.FunctionError `json:"functionError,omitempty"`
 }
 
 // failureOf is err, what a host call failed with, in the error model of the
 // contract. A failure that carries no code of the platform, such as one of
 // a service that answered a plain error, takes fallback, the code of the
-// failure of that call.
+// failure of that call. A failure that carries the failure a function
+// chose keeps it, and takes its word on retrying when it said one.
 func failureOf(err error, fallback cserrors.Code) lastFailure {
+	f := lastFailure{Code: fallback, Message: err.Error()}
 	var coded *cserrors.CSError
-	if !errors.As(err, &coded) {
-		return lastFailure{Code: fallback, Message: err.Error(), Retryable: retryable(fallback)}
+	if errors.As(err, &coded) {
+		f.Code, f.Message = coded.Code, coded.Message
+		if coded.Cause != nil {
+			f.Message += ": " + coded.Cause.Error()
+		}
 	}
-	message := coded.Message
-	if coded.Cause != nil {
-		message += ": " + coded.Cause.Error()
+	f.Retryable = retryable(f.Code)
+	var chosen *rt.FunctionError
+	if errors.As(err, &chosen) {
+		f.FunctionError = &rt.FunctionError{Code: chosen.Code, Message: chosen.Message, Retryable: chosen.Retryable}
+		if chosen.Retryable != nil {
+			f.Retryable = *chosen.Retryable
+		}
 	}
-	return lastFailure{Code: coded.Code, Message: message, Retryable: retryable(coded.Code)}
+	return f
 }
 
 // retryable says whether a host call that failed with code may succeed when
