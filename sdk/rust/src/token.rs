@@ -1,0 +1,378 @@
+//! Where the bearer token of a call comes from.
+
+use std::fmt;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use futures::future::BoxFuture;
+use futures::lock::Mutex;
+use reqwest::header::{ACCEPT, CONTENT_TYPE};
+use serde::Deserialize;
+use url::Url;
+
+use crate::error::{Error, Result};
+use crate::path::PathBuilder;
+use crate::types::LoginInfo;
+
+/// Gives the bearer token of each call.
+///
+/// The crate ships two: [`StaticToken`], a fixed token, and [`ApiKey`], which
+/// exchanges a Tikti API key for tokens and renews them. A call answered 401
+/// asks [`renew`](TokenSource::renew) for a new token once, and repeats the
+/// call once with it.
+///
+/// A source of one's own implements the trait with boxed futures, since the
+/// client holds it as `Arc<dyn TokenSource>`:
+///
+/// ```
+/// use futures::future::BoxFuture;
+/// use sous_client::{Result, TokenSource};
+///
+/// struct FromEnv;
+///
+/// impl TokenSource for FromEnv {
+///     fn token(&self) -> BoxFuture<'_, Result<String>> {
+///         Box::pin(async {
+///             std::env::var("SOUS_TOKEN").map_err(sous_client::Error::token)
+///         })
+///     }
+/// }
+/// ```
+pub trait TokenSource: Send + Sync {
+    /// The token for a call.
+    fn token(&self) -> BoxFuture<'_, Result<String>>;
+
+    /// A new token, after a call made with `rejected` was answered 401; `None`
+    /// when the source has no other token to give, and the 401 stands.
+    ///
+    /// The default has none.
+    fn renew<'a>(&'a self, rejected: &'a str) -> BoxFuture<'a, Result<Option<String>>> {
+        let _ = rejected;
+        Box::pin(async { Ok(None) })
+    }
+}
+
+impl<T: TokenSource + ?Sized> TokenSource for Arc<T> {
+    fn token(&self) -> BoxFuture<'_, Result<String>> {
+        (**self).token()
+    }
+
+    fn renew<'a>(&'a self, rejected: &'a str) -> BoxFuture<'a, Result<Option<String>>> {
+        (**self).renew(rejected)
+    }
+}
+
+/// A fixed token.
+///
+/// It cannot be renewed: a call answered 401 returns the error.
+#[derive(Clone)]
+pub struct StaticToken {
+    token: String,
+}
+
+impl StaticToken {
+    /// The source of `token`.
+    pub fn new(token: impl Into<String>) -> Self {
+        StaticToken {
+            token: token.into(),
+        }
+    }
+}
+
+impl fmt::Debug for StaticToken {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("StaticToken(<redacted>)")
+    }
+}
+
+impl TokenSource for StaticToken {
+    fn token(&self) -> BoxFuture<'_, Result<String>> {
+        Box::pin(async move { Ok(self.token.clone()) })
+    }
+}
+
+/// Why an [`ApiKey`] gave no token. It reaches the caller inside
+/// [`Error::Token`].
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum ApiKeyError {
+    /// Tikti does not accept the key: it may be mistyped, expired or revoked,
+    /// or belong to another Tikti.
+    #[error("Tikti refused the API key (HTTP {status}): {reason}")]
+    Refused {
+        /// The status of Tikti's answer, 400 or 401.
+        status: u16,
+        /// The `error` of the answer.
+        reason: String,
+    },
+    /// Tikti answered with another status.
+    #[error("Tikti answered {status} to a token request")]
+    Unavailable {
+        /// The status of the answer.
+        status: u16,
+    },
+    /// Tikti answered without a token or its lifetime.
+    #[error("Tikti answered a token request without a token")]
+    NoToken,
+    /// Tikti could not be reached.
+    #[error("could not reach Tikti: {0}")]
+    Http(#[source] reqwest::Error),
+    /// The control plane did not say where to exchange the key.
+    #[error("could not learn where to exchange the API key: {0}")]
+    Provider(#[source] Box<Error>),
+}
+
+fn token_error(err: ApiKeyError) -> Error {
+    Error::Token(Box::new(err))
+}
+
+/// Where an [`ApiKey`] exchanges its key.
+#[derive(Clone, Debug)]
+enum Endpoint {
+    /// This token URL.
+    TokenUrl(Url),
+    /// The `token_url` that `GET /v1/auth/provider` of this control plane
+    /// names.
+    Provider(Url),
+}
+
+#[derive(Default)]
+struct State {
+    token_url: Option<Url>,
+    token: Option<Cached>,
+}
+
+struct Cached {
+    value: String,
+    refresh_at: Instant,
+    expires_at: Instant,
+}
+
+/// A Tikti API key of the tenant, exchanged for access tokens through
+/// OAuth 2.0 `client_credentials`.
+///
+/// The token is cached and renewed shortly before it expires: when less than
+/// a minute, or half its lifetime, is left. Calls that ask at the same time
+/// share one exchange. A token refused with 401 is replaced at once.
+///
+/// The token URL is given, or read from `GET /v1/auth/provider` of the control
+/// plane on first use. Requests to it do not follow redirects, since they
+/// carry the key.
+pub struct ApiKey {
+    key: String,
+    endpoint: Endpoint,
+    http: Option<reqwest::Client>,
+    renew_before: Duration,
+    state: Mutex<State>,
+}
+
+impl fmt::Debug for ApiKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ApiKey")
+            .field("key", &"<redacted>")
+            .field("endpoint", &self.endpoint)
+            .field("renew_before", &self.renew_before)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ApiKey {
+    /// The key `api_key`, exchanged at `token_url`, such as
+    /// `https://tikti.example.com/v1/oauth2/token`.
+    pub fn new(token_url: &str, api_key: impl Into<String>) -> Result<Self> {
+        Ok(ApiKey::with_endpoint(
+            Endpoint::TokenUrl(http_url("token_url", token_url)?),
+            api_key,
+        ))
+    }
+
+    /// The key `api_key`, exchanged where the control plane at
+    /// `control_plane_url` says (`token_url` of `GET /v1/auth/provider`).
+    pub fn from_provider(control_plane_url: &str, api_key: impl Into<String>) -> Result<Self> {
+        Ok(ApiKey::with_endpoint(
+            Endpoint::Provider(http_url("control_plane_url", control_plane_url)?),
+            api_key,
+        ))
+    }
+
+    fn with_endpoint(endpoint: Endpoint, api_key: impl Into<String>) -> Self {
+        ApiKey {
+            key: api_key.into().trim().to_owned(),
+            endpoint,
+            http: None,
+            renew_before: Duration::from_secs(60),
+            state: Mutex::new(State::default()),
+        }
+    }
+
+    /// Exchanges the key with this HTTP client instead of one of the crate's
+    /// own. A client that follows redirects may send the key elsewhere.
+    pub fn with_http_client(mut self, http: reqwest::Client) -> Self {
+        self.http = Some(http);
+        self
+    }
+
+    /// How long before its expiry a token is renewed: 60 s by default, and
+    /// never more than half the token's lifetime.
+    pub fn with_renew_before(mut self, renew_before: Duration) -> Self {
+        self.renew_before = renew_before;
+        self
+    }
+
+    pub(crate) fn http_client_or(mut self, http: &reqwest::Client) -> Self {
+        if self.http.is_none() {
+            self.http = Some(http.clone());
+        }
+        self
+    }
+
+    fn http(&self) -> Result<reqwest::Client> {
+        match &self.http {
+            Some(http) => Ok(http.clone()),
+            None => crate::client::default_http_client(),
+        }
+    }
+
+    /// The token URL, read from the control plane the first time.
+    async fn token_url(&self, state: &mut State, http: &reqwest::Client) -> Result<Url> {
+        if let Some(url) = &state.token_url {
+            return Ok(url.clone());
+        }
+        let url = match &self.endpoint {
+            Endpoint::TokenUrl(url) => url.clone(),
+            Endpoint::Provider(base) => {
+                let provider = PathBuilder::new().lit("v1/auth/provider").build(base)?;
+                let answer = http
+                    .get(provider)
+                    .header(ACCEPT, "application/json")
+                    .send()
+                    .await
+                    .map_err(|e| token_error(ApiKeyError::Provider(Box::new(Error::Http(e)))))?;
+                if !answer.status().is_success() {
+                    let err = Error::from_response(answer).await;
+                    return Err(token_error(ApiKeyError::Provider(Box::new(err))));
+                }
+                let raw = answer
+                    .bytes()
+                    .await
+                    .map_err(|e| token_error(ApiKeyError::Provider(Box::new(Error::Http(e)))))?;
+                let info: LoginInfo = serde_json::from_slice(&raw).map_err(|source| {
+                    token_error(ApiKeyError::Provider(Box::new(Error::Decode {
+                        operation: "getLoginInfo",
+                        source,
+                    })))
+                })?;
+                http_url("token_url", &info.token_url)
+                    .map_err(|e| token_error(ApiKeyError::Provider(Box::new(e))))?
+            }
+        };
+        state.token_url = Some(url.clone());
+        Ok(url)
+    }
+
+    /// Exchanges the key for a new token and caches it.
+    async fn exchange(&self, state: &mut State) -> Result<String> {
+        let http = self.http()?;
+        let token_url = self.token_url(state, &http).await?;
+        let form = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("grant_type", "client_credentials")
+            .append_pair("client_secret", &self.key)
+            .finish();
+        let answer = http
+            .post(token_url)
+            .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .header(ACCEPT, "application/json")
+            .body(form)
+            .send()
+            .await
+            .map_err(|e| token_error(ApiKeyError::Http(e)))?;
+        let status = answer.status().as_u16();
+        let raw = answer
+            .bytes()
+            .await
+            .map_err(|e| token_error(ApiKeyError::Http(e)))?;
+
+        #[derive(Default, Deserialize)]
+        struct Answer {
+            #[serde(default)]
+            access_token: String,
+            #[serde(default)]
+            expires_in: i64,
+            #[serde(default)]
+            error: String,
+        }
+        let body: Answer = serde_json::from_slice(&raw).unwrap_or_default();
+        match status {
+            400 | 401 => {
+                return Err(token_error(ApiKeyError::Refused {
+                    status,
+                    reason: body.error,
+                }));
+            }
+            200 => {}
+            _ => return Err(token_error(ApiKeyError::Unavailable { status })),
+        }
+        let lifetime = u64::try_from(body.expires_in).unwrap_or(0);
+        if body.access_token.is_empty() || lifetime == 0 {
+            return Err(token_error(ApiKeyError::NoToken));
+        }
+        let lifetime = Duration::from_secs(lifetime);
+        let now = Instant::now();
+        let margin = self.renew_before.min(lifetime / 2);
+        state.token = Some(Cached {
+            value: body.access_token.clone(),
+            refresh_at: now + (lifetime - margin),
+            expires_at: now + lifetime,
+        });
+        Ok(body.access_token)
+    }
+}
+
+impl TokenSource for ApiKey {
+    fn token(&self) -> BoxFuture<'_, Result<String>> {
+        Box::pin(async move {
+            let mut state = self.state.lock().await;
+            let now = Instant::now();
+            if let Some(cached) = &state.token {
+                if now < cached.refresh_at {
+                    return Ok(cached.value.clone());
+                }
+            }
+            match self.exchange(&mut state).await {
+                Ok(token) => Ok(token),
+                // A token that has not expired keeps serving while Tikti is
+                // out of reach.
+                Err(err) => match &state.token {
+                    Some(cached) if now < cached.expires_at => Ok(cached.value.clone()),
+                    _ => Err(err),
+                },
+            }
+        })
+    }
+
+    fn renew<'a>(&'a self, rejected: &'a str) -> BoxFuture<'a, Result<Option<String>>> {
+        Box::pin(async move {
+            let mut state = self.state.lock().await;
+            if let Some(cached) = &state.token {
+                // Another call renewed it already.
+                if cached.value != rejected && Instant::now() < cached.expires_at {
+                    return Ok(Some(cached.value.clone()));
+                }
+            }
+            state.token = None;
+            self.exchange(&mut state).await.map(Some)
+        })
+    }
+}
+
+/// Parses an http or https URL.
+pub(crate) fn http_url(name: &str, raw: &str) -> Result<Url> {
+    let url = Url::parse(raw.trim())
+        .map_err(|e| Error::InvalidArgument(format!("{name} {raw:?}: {e}")))?;
+    if (url.scheme() != "http" && url.scheme() != "https") || !url.has_host() {
+        return Err(Error::InvalidArgument(format!(
+            "{name} must be an http or https URL, not {raw:?}"
+        )));
+    }
+    Ok(url)
+}
