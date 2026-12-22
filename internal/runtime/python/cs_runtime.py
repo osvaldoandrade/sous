@@ -254,13 +254,26 @@ def _load(path, denied):
         _drain()
         _bridge.send({"type": "error", "id": 0, "error": _failure(e)})
         return None
-    handler = module.__dict__.get("handler")
-    if not callable(handler):
+    handler, why = _entry(module)
+    if handler is None:
         _drain()
-        message = "function.py defines no handler: cs-python calls handler(event, ctx), a function at the top level of function.py"
-        _bridge.send({"type": "error", "id": 0, "error": {"kind": "exception", "message": message}})
-        return None
+        _bridge.send({"type": "error", "id": 0, "error": {"kind": "exception", "message": why}})
     return handler
+
+
+def _entry(module):
+    """The handler of function.py, loaded as module: the function cs.handler
+    marked, or else the function named handler; or None, and why there is
+    none."""
+    marked = _cs._marked
+    if len(marked) > 1:
+        names = ", ".join(getattr(f, "__qualname__", repr(f)) for f in marked)
+        return None, "INVALID_HANDLER: function.py marks %d functions with @cs.handler (%s): mark one" % (len(marked), names)
+    handler = marked[0] if marked else module.__dict__.get("handler")
+    if not callable(handler):
+        return None, ("INVALID_HANDLER: function.py defines no handler: cs-python calls handler(event, ctx), a function at the top "
+                      "level of function.py, or the function @cs.handler marks")
+    return handler, None
 
 
 def _answer(handler, request, denied):
