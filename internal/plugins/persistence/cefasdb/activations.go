@@ -106,25 +106,53 @@ func (s *Store) IsActivationTerminal(ctx context.Context, tenant, activationID s
 // RecordActivation stores, in one write, an activation that was not recorded
 // when it started: its final state, the rows that list it and its log.
 func (s *Store) RecordActivation(ctx context.Context, rec domain.Activation, logs []string, ttl time.Duration) error {
+	rows, err := s.recordedActivation(rec, logs, ttl)
+	if err != nil {
+		return err
+	}
+	return writeFailure("activation", s.db.putAll(ctx, rows))
+}
+
+// RecordActivations stores activations that were not recorded when they
+// started, each as RecordActivation stores it, in as few writes as their rows
+// fit. CefasDB makes a write durable at once, so many activations cost about
+// what one does. The rows of an activation that fit one write are never
+// split between two: should a later write fail, each activation is on record
+// whole or not at all.
+func (s *Store) RecordActivations(ctx context.Context, recs []domain.FinishedActivation) error {
+	groups := make([][]row, 0, len(recs))
+	for _, r := range recs {
+		rows, err := s.recordedActivation(r.Activation, r.Logs, r.TTL)
+		if err != nil {
+			return err
+		}
+		groups = append(groups, rows)
+	}
+	return writeFailure("activations", s.db.putGroups(ctx, groups...))
+}
+
+// recordedActivation returns the rows of an activation recorded whole: its
+// final state, the rows that list it, its log and its tombstone. The record
+// leads. Should the rows need more than one write and a later one fail, what
+// is left is an activation with part of its log, not a log, a tombstone or
+// an entry of a list of an activation that is not there.
+func (s *Store) recordedActivation(rec domain.Activation, logs []string, ttl time.Duration) ([]row, error) {
 	s.capResult(&rec)
 	doc, err := json.Marshal(rec)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	p := activationPartition(rec.Tenant, rec.ActivationID)
 	listed, err := s.listedActivation(rec, ttl)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	logRows, err := s.logOf(p, logs, ttl)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	// The record leads. Should the rows need more than one write and a later
-	// one fail, what is left is an activation with part of its log, not a log,
-	// a tombstone or an entry of a list of an activation that is not there.
 	rows := append([]row{{key: p.row(recordRow), doc: doc, attrs: map[string]string{attrStatus: rec.Status}, expires: s.db.expiry(ttl)}}, listed...)
-	return writeFailure("activation", s.db.putAll(ctx, append(rows, logRows...)))
+	return append(rows, logRows...), nil
 }
 
 // AppendActivationChild links a child activation to its parent. Empty ids

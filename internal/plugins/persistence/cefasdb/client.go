@@ -208,27 +208,75 @@ func (c *client) removeAll(ctx context.Context, keys []rowKey) error {
 // putAll stores rows of one table without conditions, in order. Rows that fit
 // one batch appear together.
 func (c *client) putAll(ctx context.Context, rows []row) error {
-	if len(rows) == 0 {
-		return nil
-	}
-	writeID := uuid.NewString()
-	ops := make([]*cefaspb.BatchWriteOp, 0, len(rows))
-	size := 0
-	for _, r := range rows {
-		item, err := encode(r, writeID)
-		if err != nil {
-			return err
-		}
-		if len(ops) == maxBatchOps || size > 0 && size+r.size() > maxBatchBytes {
-			if err := c.batch(ctx, rows[0].key.table, ops); err != nil {
+	return c.putGroups(ctx, rows)
+}
+
+// putGroups stores groups of rows of one table without conditions, in order
+// and in as few batches as they fit. A group that fits one batch is never
+// split between two, so its rows appear together; a larger one is split as
+// it must be.
+func (c *client) putGroups(ctx context.Context, groups ...[]row) error {
+	b := pending{writeID: uuid.NewString()}
+	for _, group := range groups {
+		if ops, size := len(group), rowsSize(group); ops <= maxBatchOps && size <= maxBatchBytes && !b.fits(ops, size) {
+			if err := c.flush(ctx, &b); err != nil {
 				return err
 			}
-			ops, size = ops[:0:0], 0
 		}
-		ops = append(ops, &cefaspb.BatchWriteOp{Kind: cefaspb.BatchWriteOp_KIND_PUT, Item: item})
-		size += r.size()
+		for _, r := range group {
+			item, err := encode(r, b.writeID)
+			if err != nil {
+				return err
+			}
+			if !b.fits(1, r.size()) {
+				if err := c.flush(ctx, &b); err != nil {
+					return err
+				}
+			}
+			b.add(r, item)
+		}
 	}
-	return c.batch(ctx, rows[0].key.table, ops)
+	return c.flush(ctx, &b)
+}
+
+// pending is a batch of puts that is being filled.
+type pending struct {
+	writeID string
+	table   int
+	ops     []*cefaspb.BatchWriteOp
+	size    int
+}
+
+// fits reports whether ops more rows of size bytes fit the batch. An empty
+// batch takes one row of any size that CefasDB stores.
+func (b *pending) fits(ops, size int) bool {
+	return len(b.ops)+ops <= maxBatchOps && (len(b.ops) == 0 || b.size+size <= maxBatchBytes)
+}
+
+// add puts r, encoded as item, into the batch.
+func (b *pending) add(r row, item map[string]*cefaspb.AttributeValue) {
+	b.table = r.key.table
+	b.ops = append(b.ops, &cefaspb.BatchWriteOp{Kind: cefaspb.BatchWriteOp_KIND_PUT, Item: item})
+	b.size += r.size()
+}
+
+// flush sends the batch, if it holds anything, and empties it.
+func (c *client) flush(ctx context.Context, b *pending) error {
+	if len(b.ops) == 0 {
+		return nil
+	}
+	err := c.batch(ctx, b.table, b.ops)
+	b.ops, b.size = nil, 0
+	return err
+}
+
+// rowsSize is the estimated size of rows in a message to CefasDB.
+func rowsSize(rows []row) int {
+	n := 0
+	for _, r := range rows {
+		n += r.size()
+	}
+	return n
 }
 
 // batch sends one unconditional batch of writes to a table.

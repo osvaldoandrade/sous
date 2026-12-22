@@ -157,6 +157,12 @@ type Provider interface {
 	// the lists of activations. It is for invocations whose caller waits,
 	// which nothing delivers a second time.
 	RecordActivation(ctx context.Context, rec domain.Activation, logs []string, ttl time.Duration) error
+	// RecordActivations stores activations as RecordActivation does, many
+	// in one write as far as their rows fit one: an invoker that answered
+	// their callers first makes them durable together. The rows of an
+	// activation that fit one write are written together, so a write that
+	// fails leaves each such activation whole or not there.
+	RecordActivations(ctx context.Context, recs []domain.FinishedActivation) error
 	// SaveActivationLogs stores, in one write, the log of the activation
 	// rec that StartActivation and CompleteActivation recorded, and its
 	// entries in the lists of activations.
