@@ -42,27 +42,15 @@ An activity is an ordinary function. Scaffold the two:
 
 The `cadence-activity` template writes `function.js`, `manifest.json` and `README.md`, with a 30-second timeout. Two facts shape the handlers:
 
-- **The input arrives in base64.** The poller puts the bytes of the activity's input in `event.input.raw_base64`. A Sous workflow sends its input as JSON, so the handler decodes the base64 and parses JSON. cs-js has no `atob`, so the handler carries a decoder.
+- **The input arrives in base64.** The poller puts the bytes of the activity's input in `event.input.raw_base64`. A Sous workflow sends its input as JSON, so the handler decodes the base64 with `Uint8Array.fromBase64` and `TextDecoder`, which cs-js has as other JavaScript runtimes do, and parses JSON.
 - **The result is a response.** cs-js keeps only `statusCode`, `headers`, `body` and `isBase64Encoded` of a returned object, and that response, as JSON, is the activity's result. The handler puts its data in `body`.
 
 Replace `reserve_capacity/function.js` with:
 
 ```javascript
-// cs-js has no atob: this turns base64 into a string.
+// The text of base64, as UTF-8.
 function fromBase64(s) {
-  const abc = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
-  let bits = 0, n = 0, out = ""
-  for (const ch of s) {
-    const v = abc.indexOf(ch)
-    if (v < 0) continue
-    bits = ((bits << 6) | v) & 0xffff
-    n += 6
-    if (n >= 8) {
-      n -= 8
-      out += "%" + ((bits >> n) & 0xff).toString(16).padStart(2, "0")
-    }
-  }
-  return decodeURIComponent(out)
+  return new TextDecoder().decode(Uint8Array.fromBase64(s))
 }
 
 export default async function handle(event, ctx) {

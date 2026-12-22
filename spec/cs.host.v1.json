@@ -6,7 +6,7 @@
     "cs-js@1": {
       "runtime": "cs-js",
       "description": "JavaScript in goja. The handler is the default export of function.js, called as handler(event, ctx); the host calls are the functions of the global cs.",
-      "hostCallErrors": "A host call that fails throws a JavaScript Error that holds the typed error of the host; its message is \"CODE: what happened\". A function that does not catch it fails as the error would: an Exception, or the type the error sets, such as ActivityCanceled."
+      "hostCallErrors": "A host call that fails throws a CsError (errors.functionError.runtimes): its code is the code of the platform, CS_INTERNAL for an error that carries none; retryable is what errors.hostCalls says of the code; its message is \"CODE: what happened\". A function that does not catch it, or throws it again, fails as the error would: an Exception without a code of its own, or the type the error sets, such as ActivityCanceled."
     },
     "cs-python@1": {
       "runtime": "cs-python",
@@ -255,7 +255,16 @@
           "retryable": { "type": "boolean" }
         }
       },
-      "retry": "Queued work (an async API call, a tick of a schedule, a message of a subscription) honours retryable: false never runs again; true runs again while the retry policy has attempts left; without it the policy decides by the names of the failure, the code among them. Where a caller waits, repeating stays the caller's decision."
+      "retry": "Queued work (an async API call, a tick of a schedule, a message of a subscription) honours retryable: false never runs again; true runs again while the retry policy has attempts left; without it the policy decides by the names of the failure, the code among them. Where a caller waits, repeating stays the caller's decision.",
+      "runtimes": {
+        "cs-js@1": {
+          "offered": true,
+          "names": ["CsError", "cs.CsError"],
+          "description": "throw new CsError(code, message, { retryable, cause }), from a function or an async one. A CsError is an Error whose name is CsError, with the own fields code and retryable, which cannot be changed once it is made; retryable is absent when it is not given. The constructor throws a CsError of the platform, CS_VALIDATION_FAILED, for a code the schema refuses or a retryable that is not a boolean. A subclass of CsError fails the same way."
+        },
+        "cs-python@1": { "offered": false },
+        "cs-wasm@1": { "offered": false }
+      }
     },
     "hostCalls": {
       "description": "A host call fails with a typed error: one of these codes of the platform, what happened, and whether making the call again may succeed. The runtimes hand it to the function as each says in runtimes.",
@@ -282,7 +291,8 @@
         "CS_INVOKER_UNAVAILABLE": { "retryable": true, "description": "The function could not be given to an invoker or a process, or the runtime reaches no invoker." },
         "CS_SIGNATURE_INVALID": { "retryable": false, "description": "The signature of the version a call names no longer verifies. Nothing ran." },
         "CS_SECRET_NOT_FOUND": { "retryable": false, "description": "A secret of the version a call names does not exist. Nothing ran." },
-        "CS_SECRET_UNAVAILABLE": { "retryable": true, "description": "The secrets of the version a call names could not be read. Nothing ran." }
+        "CS_SECRET_UNAVAILABLE": { "retryable": true, "description": "The secrets of the version a call names could not be read. Nothing ran." },
+        "CS_INTERNAL": { "retryable": true, "description": "The call failed with an error the platform gave no code to, as every error without a code of its own is in the platform." }
       }
     }
   },
@@ -307,7 +317,7 @@
       "errors": [],
       "limits": { "maxLogBytes": 1048576 },
       "runtimes": {
-        "cs-js@1": { "offered": true, "names": ["cs.log.info", "cs.log.warn", "cs.log.error"] },
+        "cs-js@1": { "offered": true, "names": ["cs.log.info", "cs.log.warn", "cs.log.error"], "description": "cs.log.info(...values) writes the values on one line, joined by a space, each a string as it is and any other value as JSON; no value is an empty message. An Error, wherever it is in a value, is written as {name, message, stack} with its own fields, such as the code and retryable of a CsError, and its cause; an object inside itself as \"[Circular]\". A call reads 10000 values inside objects and arrays, and 64 levels deep; past that a value is written as goja exports it." },
         "cs-python@1": { "offered": true, "names": ["cs_log"], "description": "cs_log(level, message) takes a string message and writes the line to standard error." },
         "cs-wasm@1": { "offered": true, "names": ["cs_log_write"], "description": "cs_log_write(level, ptr, len): level 0 is info, 1 warn, 2 error, any other info; the message is the bytes as text." }
       }
@@ -405,13 +415,13 @@
       "capability": { "manifest": "capabilities.http" },
       "args": [
         { "name": "url", "type": "string" },
-        { "name": "options", "optional": true, "description": "{method, headers, body, timeoutMs}: method GET by default, headers an object of strings, body a string, timeoutMs a shorter timeout than the manifest's. cs-wasm also takes isBase64Encoded for a body in base64." }
+        { "name": "options", "optional": true, "description": "{method, headers, body, timeoutMs}: method GET by default, headers an object of strings, body a string, timeoutMs a shorter timeout than the manifest's. cs-js also takes bytes or a JSON value as body, and cs-wasm isBase64Encoded for a body in base64." }
       ],
       "result": "{status, headers, body, isBase64Encoded: true}: headers by their names in lower case, the body always in base64.",
       "errors": ["CS_RUNTIME_CAPABILITY_DENIED", "CS_EGRESS_DENIED", "CS_VALIDATION_FAILED", "CS_HTTP_FETCH_FAILED"],
       "limits": { "maxTimeoutMs": 30000, "maxResponseBodyBytes": 16777216, "maxRedirects": 5 },
       "runtimes": {
-        "cs-js@1": { "offered": true, "names": ["cs.http.fetch"] },
+        "cs-js@1": { "offered": true, "names": ["cs.http.fetch"], "description": "The body is a string as it is; the bytes of an ArrayBuffer, a typed array or a DataView; or any other value as JSON, with content-type: application/json unless headers names a content-type, and CS_VALIDATION_FAILED for a value JSON cannot hold. The result also has ok, whether status is from 200 to 299, and the methods text(), json(), bytes() and arrayBuffer(), which read the body as the Response of the Fetch API does, text as UTF-8 without a byte order mark, and return at once." },
         "cs-python@1": { "offered": false },
         "cs-wasm@1": { "offered": true, "names": ["cs_http_fetch2", "cs_http_fetch"], "description": "cs_http_fetch2(req_ptr, req_len, out) takes {url, method, headers, body, isBase64Encoded, timeoutMs} as JSON and answers the result as JSON. cs_http_fetch(req_ptr, req_len), of the first ABI, returns it packed, or 0 when the request is refused or fails." }
       }
@@ -478,6 +488,21 @@
         "cs-js@1": { "offered": true, "names": ["cs.cadence.scheduleActivity"] },
         "cs-python@1": { "offered": false },
         "cs-wasm@1": { "offered": false }
+      }
+    }
+  },
+  "helpers": {
+    "description": "What a runtime gives a function besides the host calls: code that runs in the function, reaches nothing of the platform and needs no capability. Each helper has the name and the behaviour other runtimes of its language give it, so that the code of a function that uses one runs there unchanged.",
+    "encoding": {
+      "description": "Base64 and UTF-8, which the bodies a function handles need: the event of the http trigger and the input of a Cadence activity hold their bytes in base64, cs.http.fetch answers its body in base64, and a response with isBase64Encoded carries base64.",
+      "runtimes": {
+        "cs-js@1": {
+          "offered": true,
+          "names": ["atob", "btoa", "TextEncoder", "TextDecoder", "Uint8Array.fromBase64", "Uint8Array.prototype.toBase64"],
+          "description": "The globals of the Web: atob and btoa, the forgiving base64 of the Infra standard of WHATWG between base64 and a string of bytes, which throw an Error named InvalidCharacterError; TextEncoder, with encoding and encode; and TextDecoder for UTF-8 alone, with the labels of UTF-8, fatal, ignoreBOM and decode(input, {stream}), as the Encoding standard of WHATWG decodes it. And the base64 of ECMAScript (the arraybuffer-base64 proposal): Uint8Array.fromBase64(string, {alphabet, lastChunkHandling}), which throws a SyntaxError for what is not base64, and Uint8Array.prototype.toBase64({alphabet, omitPadding})."
+        },
+        "cs-python@1": { "offered": false, "description": "The standard library has base64, str.encode and bytes.decode." },
+        "cs-wasm@1": { "offered": false, "description": "A module brings its own." }
       }
     }
   }

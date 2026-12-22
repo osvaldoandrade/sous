@@ -68,6 +68,128 @@ interface CsInvokeResult {
  */
 type CsHandler = (event: any, ctx: CsContext) => unknown | Promise<unknown>;
 
+/** The options of a CsError. */
+interface CsErrorOptions {
+  /** Whether running the work again may succeed. Queued work never runs
+   * again after false, and runs again after true while its retry policy has
+   * attempts left; left out, the policy decides. */
+  retryable?: boolean;
+  /** What led to the error, as for Error. */
+  cause?: unknown;
+}
+
+/**
+ * A failure with a code. A function throws one to fail with a code of its
+ * own: `throw new CsError("ORDER_MISSING", "no such order", { retryable:
+ * false })` fails the invocation as an Exception whose error carries the code
+ * and retryable. A code is a letter and up to 63 letters, digits, "_", "." or
+ * "-"; codes that start with CS_ are the platform's, and the constructor
+ * throws CS_VALIDATION_FAILED for one, as for a retryable that is not a
+ * boolean.
+ *
+ * A host call that fails throws a CsError too, with the code of the platform
+ * (CS_...), retryable as the host contract says of the code, and the message
+ * "CODE: what happened".
+ */
+declare class CsError extends Error {
+  constructor(code: string, message?: string, options?: CsErrorOptions);
+  /** The code the function chose, or the platform's for a host call. */
+  readonly code: string;
+  /** Whether running the work again may succeed; absent when not said. */
+  readonly retryable?: boolean;
+}
+
+/** The class CsError. */
+type CsErrorConstructor = typeof CsError;
+
+// Base64 and UTF-8, under the names browsers, Node, Deno and Bun give them,
+// and with the behaviour their standards define, so that code that uses them
+// runs there unchanged. They are declared as TypeScript's lib "dom" declares
+// them, and add to it when it is there.
+
+/** Decodes base64 into a string of bytes, each a character from U+0000 to
+ * U+00FF; throws an InvalidCharacterError for what is not base64. */
+declare function atob(data: string): string;
+/** Encodes a string of bytes, each a character from U+0000 to U+00FF, as
+ * base64; throws an InvalidCharacterError for another character. */
+declare function btoa(data: string): string;
+
+/** Encodes text as UTF-8. */
+interface TextEncoder {
+  /** "utf-8". */
+  readonly encoding: string;
+  /** The UTF-8 bytes of input; a lone surrogate is U+FFFD. */
+  encode(input?: string): Uint8Array;
+}
+declare var TextEncoder: {
+  prototype: TextEncoder;
+  new (): TextEncoder;
+};
+
+interface TextDecoderOptions {
+  /** Throw a TypeError for bytes that are not UTF-8, instead of writing
+   * U+FFFD for them. */
+  fatal?: boolean;
+  /** Keep the byte order mark at the start. */
+  ignoreBOM?: boolean;
+}
+
+interface TextDecodeOptions {
+  /** More of the stream follows: a sequence cut at the end waits for the
+   * next call. */
+  stream?: boolean;
+}
+
+/** Decodes UTF-8 into text. Only UTF-8: another label throws a RangeError. */
+interface TextDecoder {
+  /** "utf-8". */
+  readonly encoding: string;
+  readonly fatal: boolean;
+  readonly ignoreBOM: boolean;
+  decode(input?: ArrayBuffer | ArrayBufferView, options?: TextDecodeOptions): string;
+}
+declare var TextDecoder: {
+  prototype: TextDecoder;
+  new (label?: string, options?: TextDecoderOptions): TextDecoder;
+};
+
+/** The base64 of ECMAScript (Uint8Array to and from base64). */
+interface Uint8Array<TArrayBuffer extends ArrayBufferLike = ArrayBufferLike> {
+  /** The bytes as base64; alphabet "base64url" uses - and _, and omitPadding
+   * leaves the padding out. */
+  toBase64(options?: { alphabet?: "base64" | "base64url"; omitPadding?: boolean }): string;
+}
+
+interface Uint8ArrayConstructor {
+  /** The bytes of base64 text; ASCII whitespace is skipped. lastChunkHandling
+   * "loose" (the default) takes a last chunk without its padding, "strict"
+   * only with it, "stop-before-partial" leaves it out. Throws a SyntaxError
+   * for what is not base64. */
+  fromBase64(
+    string: string,
+    options?: { alphabet?: "base64" | "base64url"; lastChunkHandling?: "loose" | "strict" | "stop-before-partial" }
+  ): Uint8Array<ArrayBuffer>;
+}
+
+/** What cs.http.fetch answers. */
+interface CsFetchResponse {
+  status: number;
+  /** Whether status is from 200 to 299. */
+  ok: boolean;
+  /** Header names in lower case. */
+  headers: Record<string, string>;
+  /** The body, base64 encoded. */
+  body: string;
+  isBase64Encoded: true;
+  /** The body as UTF-8 text, without a byte order mark. */
+  text(): string;
+  /** The body parsed as JSON; throws a SyntaxError when it is not JSON. */
+  json(): any;
+  /** The bytes of the body. */
+  bytes(): Uint8Array<ArrayBuffer>;
+  arrayBuffer(): ArrayBuffer;
+}
+
 declare namespace cs {
   /**
    * Calls a function of the tenant and waits for its answer. ref is
@@ -83,12 +205,17 @@ declare namespace cs {
    */
   function invoke(ref: string, event?: unknown, options?: { timeoutMs?: number }): CsInvokeResult;
 
-  /** Lines of the activation's log, read with `cs fn logs`: "[level] value",
-   * a string as it is and any other value as JSON. */
+  /** The global CsError. */
+  const CsError: CsErrorConstructor;
+
+  /** Lines of the activation's log, read with `cs fn logs`: "[level]
+   * message", the values joined by a space, each a string as it is and any
+   * other value as JSON. An Error, wherever it is in a value, is written as
+   * its name, message and stack, with its own fields and its cause. */
   namespace log {
-    function info(value: unknown): void;
-    function warn(value: unknown): void;
-    function error(value: unknown): void;
+    function info(...values: unknown[]): void;
+    function warn(...values: unknown[]): void;
+    function error(...values: unknown[]): void;
   }
 
   /**
@@ -135,20 +262,16 @@ declare namespace cs {
 
   /**
    * Calls a host in capabilities.http.allowHosts (and in the tenant's egress
-   * policy). Private addresses are refused, also after a redirect.
+   * policy). Private addresses are refused, also after a redirect. The body
+   * is a string, bytes (an ArrayBuffer or a view of one), or any other value,
+   * sent as JSON with content-type application/json unless headers names a
+   * content-type.
    */
   namespace http {
     function fetch(
       url: string,
-      options?: { method?: string; headers?: Record<string, string>; body?: string; timeoutMs?: number }
-    ): {
-      status: number;
-      /** Header names in lower case. */
-      headers: Record<string, string>;
-      /** The body, base64 encoded. */
-      body: string;
-      isBase64Encoded: true;
-    };
+      options?: { method?: string; headers?: Record<string, string>; body?: unknown; timeoutMs?: number }
+    ): CsFetchResponse;
   }
 
   /** Only for functions bound as Cadence activities. */

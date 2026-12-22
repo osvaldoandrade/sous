@@ -73,14 +73,22 @@ func settle(rt *goja.Runtime, err error) error {
 	read := &jsError{message: unreadableThrow}
 	// A value whose reading throws keeps what was read before.
 	_ = rt.Try(func() { read.message = err.Error() })
-	_ = rt.Try(func() { read.cause = errors.Unwrap(thrown) })
+	_ = rt.Try(func() {
+		if read.cause = causeOf(thrown.Value()); read.cause == nil {
+			read.cause = errors.Unwrap(thrown)
+		}
+	})
 	return read
 }
 
-// hostError is the Go error a host function threw, when reason is the error
-// object goja made of it (a GoError), or nil. Only a host function can put a
-// Go error in a JS value.
+// hostError is the Go error a host function threw, when reason is the
+// CsError it made of it or the error object goja made of it (a GoError), or
+// the failure the function chose, when reason is a CsError the function
+// made; nil otherwise. Only the runtime can put a Go error in a JS value.
 func hostError(reason goja.Value) error {
+	if err := causeOf(reason); err != nil {
+		return err
+	}
 	obj, ok := reason.(*goja.Object)
 	if !ok {
 		return nil

@@ -2,7 +2,9 @@
 //
 // Runner is the cs-js runtime: it runs a bundle's function.js in a goja
 // isolate, with the cs.* surface the manifest grants it (cs.log, cs.kv,
-// cs.codeq, cs.http, cs.env and cs.cadence). A manifest that names another
+// cs.codeq, cs.http, cs.env and cs.cadence), CsError, the class a function
+// fails with a code of its own with, and the helpers of base64 and UTF-8 of
+// the Web and ECMAScript that goja lacks. A manifest that names another
 // runtime goes to the Executor that the Runner's Registry holds for it, such
 // as those of the wasm and python packages. No runtime registers itself: the
 // composition root of a program builds the Registry from a Wiring (see

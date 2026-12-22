@@ -4,7 +4,7 @@ The cs-js runtime is the reference JavaScript execution surface for Sous. It is 
 
 The choice of goja over a Node subprocess is deliberate. A traditional Node-subprocess model carries a per-invocation tax: process spawn, JavaScript engine warm-up, module resolution against `node_modules`, IPC framing for every host call. For Sous-sized workloads — short-lived, capability-gated handlers — that tax is a poor trade. goja is a pure-Go ECMAScript implementation that runs inside a Go process: the function's process, which the invoker keeps ready or keeps from an earlier invocation, or the invoker itself. The start of an activation is dominated by source parsing rather than process creation, host calls are Go function dispatch (in a function process, `cs.kv` and `cs.codeq` calls cross a pipe to the invoker), and there is no language-level concurrency that could escape the interpreter. The result is a start-up cost that follows the size of the source, and deterministic timing for workflow handlers (no JIT warm-up to perturb replay).
 
-Isolation is enforced at the interpreter boundary and, by default, also by the process: a function process runs one version of one function of one tenant, is held to the function's memory, and when it ends only its invocation fails. goja has no syscall surface: there is no `fs`, no `child_process`, no native module loader, and no networking primitive that the runtime did not explicitly install. Every privileged operation — reading KV, publishing to codeQ, opening an outbound HTTP request, reading a secret — flows through a Go host hook bound to a property on `cs`, and every host hook consults the manifest's `capabilities` block before reaching the underlying provider. A denial surfaces as a thrown JavaScript error that propagates back to the runner as `InvocationResult.error` with `CS_RUNTIME_CAPABILITY_DENIED` (or `CS_EGRESS_DENIED` for the tenant-level egress matcher). The privilege boundary is therefore declared in source control (the manifest) and enforced at execution time by the same code that runs in the cluster and in the `cs fn test` local runner.
+Isolation is enforced at the interpreter boundary and, by default, also by the process: a function process runs one version of one function of one tenant, is held to the function's memory, and when it ends only its invocation fails. goja has no syscall surface: there is no `fs`, no `child_process`, no native module loader, and no networking primitive that the runtime did not explicitly install. Every privileged operation — reading KV, publishing to codeQ, opening an outbound HTTP request, reading a secret — flows through a Go host hook bound to a property on `cs`, and every host hook consults the manifest's `capabilities` block before reaching the underlying provider. A denial surfaces as a thrown `CsError` with the code of the denial, which propagates back to the runner as `InvocationResult.error` with `CS_RUNTIME_CAPABILITY_DENIED` (or `CS_EGRESS_DENIED` for the tenant-level egress matcher). The privilege boundary is therefore declared in source control (the manifest) and enforced at execution time by the same code that runs in the cluster and in the `cs fn test` local runner.
 
 The rest of this page is the contract a JavaScript author writes against: the handler signature, the shape of the `cs` context, the capability model, the runtime limits, the JavaScript surface that is intentionally not present, and the worked examples. Operators looking for the tenant-level egress allowlist and signing controls should read [Operators Security](Operators-Security); authors who want to understand how the bundle is built and frozen should read [Managing Functions Packages](Managing-Functions-Packages).
 
@@ -77,7 +77,7 @@ The shape of `event` depends on the trigger:
 - **API invocation** (`trigger.type === "api"`): `event` is the `event` field of the request body sent to the control plane's `:invoke` endpoint, in sync or async mode.
 - **Schedule trigger** (`trigger.type === "schedule"`): `event` is the `payload` field configured on the `ScheduleRecord`, unchanged on every tick. The schedule and the tick are named in `ctx.trigger.source` (see [Schedule](Event-Sources-Schedule)).
 - **Subscription** (`trigger.type === "subscription"`): `event` is the message taken from the topic, decoded from JSON; a message that is not JSON arrives as a string. See [codeQ Topics](Event-Sources-codeQ-Topics).
-- **Cadence activity** (`trigger.type === "cadence"`): `event` is an object the Cadence poller builds (`internal/roles/poller`): `{ type: "cadence.activity", cadence: { domain, tasklist, workflowId, runId, activityId, activityType, workflowType, attempt }, input: { raw_base64, codec, content_type } }`. The activity input is not decoded: `input.raw_base64` holds the bytes Cadence delivered, base64-encoded, and `codec` is the binding's `input_codec` (`json` by default). goja has no `atob`, so a handler that needs the input decodes the base64 itself. Workflow handlers receive `(input, ctx)` instead; see [Cadence Workflows](Event-Sources-Cadence-Workflows).
+- **Cadence activity** (`trigger.type === "cadence"`): `event` is an object the Cadence poller builds (`internal/roles/poller`): `{ type: "cadence.activity", cadence: { domain, tasklist, workflowId, runId, activityId, activityType, workflowType, attempt }, input: { raw_base64, codec, content_type } }`. The activity input is not decoded: `input.raw_base64` holds the bytes Cadence delivered, base64-encoded, and `codec` is the binding's `input_codec` (`json` by default). A handler that needs the input decodes it with the [helpers](#base64-and-utf-8): `JSON.parse(new TextDecoder().decode(Uint8Array.fromBase64(event.input.raw_base64)))`. Workflow handlers receive `(input, ctx)` instead; see [Cadence Workflows](Event-Sources-Cadence-Workflows).
 
 The runner enforces no schema on `event` beyond "must be JSON-serialisable". Validation is the function author's responsibility; the determinism linter does not look at `event`.
 
@@ -134,23 +134,26 @@ These fields are stable: the invoker will add new fields over time, but the v0.1
 
 Queued work (an async API call, a tick of a schedule, a message of a subscription) also carries `attempt`, the number of the attempt starting at 1, and from the second attempt on `retry_of`, the activation id of the first attempt. A handler can use `ctx.trigger.source.attempt` to tell a first run from a retry. The retry policy itself is not passed to the function.
 
-Layered on top of the data fields, the runner binds a single global `cs` object whose properties are capability namespaces, and one function, `cs.invoke`. Each namespace is created unconditionally — the property exists even when the manifest grants no operations — and each method on the namespace performs its own permission check before reaching the underlying provider. The six namespaces and the function below are exhaustively those installed by `bindLog`, `bindKV`, `bindCodeQ`, `bindHTTP`, `bindCadence`, `bindEnv` and `bindInvoke` (`internal/runtime/bind_*.go`).
+Layered on top of the data fields, the runner binds a single global `cs` object whose properties are capability namespaces, and one function, `cs.invoke`. Each namespace is created unconditionally — the property exists even when the manifest grants no operations — and each method on the namespace performs its own permission check before reaching the underlying provider. The six namespaces and the function below are exhaustively those installed by `bindLog`, `bindKV`, `bindCodeQ`, `bindHTTP`, `bindCadence`, `bindEnv` and `bindInvoke` (`internal/runtime/bind_*.go`). Next to them `cs.CsError` is the class a function [fails with a code of its own](#failing-with-a-code) with, also a global, and the globals of the [helpers](#base64-and-utf-8) handle base64 and UTF-8.
 
-Each `cs.*` method is a thin adapter over the host of the invocation, `runtime.Host` (`internal/runtime/host*.go`), which every runtime shares: it checks the call against the manifest, confines it to the tenant, takes the secrets out of the log and fails with a typed error whose code the [host contract](Reference-Host-Contract#host-calls) lists. The runner builds one host per invocation in `executeJS` (`runner.go`) and binds it in `bindSurface`: a fresh `csObj := rt.NewObject()`, then `bindLog`, `bindKV`, `bindCodeQ`, `bindHTTP`, `bindCadence`, `bindEnv` and `bindInvoke` with the host, and finally `rt.Set("cs", csObj)`. Every binding is per-activation: the closures captured by each `cs.*` method are fresh on each `Execute` call, so a misbehaving handler cannot mutate the capability surface seen by a sibling activation. The cost is a handful of pointer assignments per call, which the cold-start phase absorbs without measurable impact.
+Each `cs.*` method is a thin adapter over the host of the invocation, `runtime.Host` (`internal/runtime/host*.go`), which every runtime shares: it checks the call against the manifest, confines it to the tenant, takes the secrets out of the log and fails with a typed error whose code the [host contract](Reference-Host-Contract#host-calls) lists. The runner builds one host per invocation in `executeJS` (`runner.go`) and binds it in `bindSurface`: a fresh `csObj := rt.NewObject()`, then `bindErrors` and `bindEncoding`, then `bindLog`, `bindKV`, `bindCodeQ`, `bindHTTP`, `bindCadence`, `bindEnv` and `bindInvoke` with the host, and finally `rt.Set("cs", csObj)`. Every binding is per-activation: the closures captured by each `cs.*` method are fresh on each `Execute` call, so a misbehaving handler cannot mutate the capability surface seen by a sibling activation. The cost is a handful of pointer assignments per call, which the cold-start phase absorbs without measurable impact.
 
 ### cs.log
 
-Structured logging. Three levels are bound: `info`, `warn`, `error`. Each takes a single argument and writes the line `[level] message` to the activation's log through `Host.Log`, the same line every runtime writes: a string is the message as it is, and any other value is the message as JSON.
+Structured logging. Three levels are bound: `info`, `warn`, `error`. Each writes the line `[level] message` to the activation's log through `Host.Log`, the same line every runtime writes: a string is the message as it is, and any other value is the message as JSON. A call takes any number of values and writes them on one line, joined by a space, each by that rule; a call with none writes an empty message.
 
 ```js
-cs.log.info("starting reconcile");
-cs.log.warn({ retries: 3, account: event.accountId });
-cs.log.error(new Error("downstream returned 500"));
+cs.log.info("starting reconcile");                       // [info] starting reconcile
+cs.log.warn({ retries: 3, account: event.accountId });   // [warn] {"account":"a-1","retries":3}
+cs.log.info("charged", 1000, { currency: "usd" });       // [info] charged 1000 {"currency":"usd"}
+cs.log.error("downstream failed:", err);                 // [error] downstream failed: {"message":...}
 ```
+
+An `Error`, wherever it is in a value, is written as its `name`, `message` and `stack`, with its own fields, such as the `code` and `retryable` of a `CsError`, and its `cause`: `{"code":"CS_STORAGE_UNAVAILABLE","message":"CS_STORAGE_UNAVAILABLE: ...","name":"CsError","retryable":true,"stack":"CsError: ...\n\tat ..."}`. An object that holds itself is written with `"[Circular]"` where it holds itself. A call reads 10,000 values inside objects and arrays, and 64 levels deep; past that a value is written as goja exports it, where an `Error` is `{}`.
 
 The collector caps total log bytes at the runner's `maxLogBytes` (default 1 MiB; set by `cs_invoker_pool.limits.max_log_bytes`). When the cap is reached the in-flight line is truncated, subsequent lines are dropped, and the activation record is stamped with `result_truncated: true`. The implementation is `logCollector` in `internal/runtime/log.go`. In a function process each line is passed to the invoker as it is written, so the lines written before a process was ended at a limit are kept. Logs are written to CefasDB when the handler has returned and surface through the `GET /activations/{id}/logs` endpoint. Every value of the version's secrets is replaced by `[redacted]` in them, by the runtime before it cuts a line to the limit, so that a cut leaves no part of a secret behind; see [Secrets](Enabled-Services-Vault-Secrets).
 
-There is no `debug` level in v0.1. Authors who want a noisier development trace should write through `cs.log.info` and filter at retrieval time; the `level` label is preserved in each line. The serialiser of a value that is not a string is `JSONString` (defined in `internal/runtime/providers.go`), which falls back to the literal string `"null"` for any value that fails `json.Marshal` — passing a circular reference or a Symbol-keyed object yields the JSON literal rather than an error so a misbehaving log call never poisons the rest of the activation. Authors who want to log structured fields alongside a human-readable message should pass an object: `cs.log.info({ msg: "starting reconcile", account: id })` rather than concatenating strings.
+There is no `debug` level in v0.1. Authors who want a noisier development trace should write through `cs.log.info` and filter at retrieval time; the `level` label is preserved in each line. The values are read by `logMessage` (`internal/runtime/bind_log.go`), and the serialiser of a value that is not a string is `JSONString` (defined in `internal/runtime/providers.go`), which falls back to the literal string `"null"` for any value that fails `json.Marshal`, such as a function, rather than an error, so a misbehaving log call never poisons the rest of the activation. Authors who want to log structured fields alongside a human-readable message can pass both: `cs.log.info("starting reconcile", { account: id })`.
 
 ### cs.kv
 
@@ -202,16 +205,18 @@ Outbound HTTP with a synchronous fetch surface:
 const resp = await cs.http.fetch("https://api.example.com/v1/charge", {
   method: "POST",
   headers: { authorization: `Bearer ${cs.env.get("STRIPE_KEY")}` },
-  body: JSON.stringify({ amount: 1000, currency: "usd" }),
+  body: { amount: 1000, currency: "usd" },   // sent as JSON
   timeoutMs: 1500,
 });
+if (!resp.ok) throw new CsError("CHARGE_FAILED", "the charge answered " + resp.status, { retryable: resp.status >= 500 });
+const charge = await resp.json();
 ```
 
-The shape returned is `{ status, headers, body, isBase64Encoded: true }` — the body is always base64-encoded so binary responses round-trip unmolested. A request that cannot be completed — the host cannot be resolved or does not answer, the connection or TLS fails, there are too many redirects, or the request runs out of its timeout — throws `CS_HTTP_FETCH_FAILED`, which repeating may cure. Three guards run on every call, in order: (1) the tenant-level egress matcher (when one has been stamped onto the context by `WithEgressMatcher`) rejects any host the operator has not allow-listed for the tenant, surfacing `CS_EGRESS_DENIED`; (2) the manifest's `http.allowHosts` list rejects any host the publisher did not declare, surfacing `CS_RUNTIME_CAPABILITY_DENIED`; (3) the private-IP block (`egress.HostBlocked`, and again when the connection is dialed) rejects RFC 1918 addresses, link-local addresses, and loopback so a leaked SSRF cannot reach in-cluster services. The private-IP guard is on by default, also under `cs fn test`, and only Go code that builds a runner can disable it, for unit tests that target a loopback `httptest.Server`. The request timeout is the minimum of `http.timeoutMs` from the manifest (up to 30000) and the optional `timeoutMs` option on the call, and the request ends at the function's deadline in any case (`runtime.FetchTimeout`). Operators tune the egress matcher through `EgressPolicy` documents — see [Operators Security](Operators-Security).
+The shape returned is `{ status, ok, headers, body, isBase64Encoded: true }` — the body is always base64-encoded so binary responses round-trip unmolested, and `ok` is whether `status` is from 200 to 299. The answer also has the methods of a `Response` of the Fetch API that read the body: `text()` decodes it as UTF-8, without a byte order mark and with U+FFFD for bytes that are not UTF-8; `json()` parses that text, and throws a `SyntaxError` when it is not JSON; `bytes()` returns a `Uint8Array` and `arrayBuffer()` an `ArrayBuffer`, each a copy of its own. They return their value at once, since the request has already been made; `await res.json()`, as code written for the Fetch API has it, works the same. A request that cannot be completed — the host cannot be resolved or does not answer, the connection or TLS fails, there are too many redirects, or the request runs out of its timeout — throws `CS_HTTP_FETCH_FAILED`, which repeating may cure. Three guards run on every call, in order: (1) the tenant-level egress matcher (when one has been stamped onto the context by `WithEgressMatcher`) rejects any host the operator has not allow-listed for the tenant, surfacing `CS_EGRESS_DENIED`; (2) the manifest's `http.allowHosts` list rejects any host the publisher did not declare, surfacing `CS_RUNTIME_CAPABILITY_DENIED`; (3) the private-IP block (`egress.HostBlocked`, and again when the connection is dialed) rejects RFC 1918 addresses, link-local addresses, and loopback so a leaked SSRF cannot reach in-cluster services. The private-IP guard is on by default, also under `cs fn test`, and only Go code that builds a runner can disable it, for unit tests that target a loopback `httptest.Server`. The request timeout is the minimum of `http.timeoutMs` from the manifest (up to 30000) and the optional `timeoutMs` option on the call, and the request ends at the function's deadline in any case (`runtime.FetchTimeout`). Operators tune the egress matcher through `EgressPolicy` documents — see [Operators Security](Operators-Security).
 
-The supported options on the second argument are `method` (defaults to `"GET"`), `headers` (string map), `body` (string), and `timeoutMs` (clamped to the manifest cap). Every option may be left out, or set to `null` or `undefined`, and the second argument itself too: `cs.http.fetch(url, { method: "POST", body: "x" })`, `cs.http.fetch(url, { headers: {} })` and `cs.http.fetch(url, {})` each keep the defaults of what they do not name. `body` must be a string in v0.1 — passing an object yields the JS string `"[object Object]"`, which is almost certainly not what the author intended. Handlers that want to send JSON should `JSON.stringify` themselves and set `content-type: application/json` explicitly. Multi-part uploads, streaming bodies, and HTTP/2 server-push are out of scope; the underlying transport is the standard Go `*http.Client`, with no timeout of its own: each request carries its deadline in its context, as above, so a call may take up to the 30 seconds `http.timeoutMs` allows.
+The supported options on the second argument are `method` (defaults to `"GET"`), `headers` (string map), `body`, and `timeoutMs` (clamped to the manifest cap). Every option may be left out, or set to `null` or `undefined`, and the second argument itself too: `cs.http.fetch(url, { method: "POST", body: "x" })`, `cs.http.fetch(url, { headers: {} })` and `cs.http.fetch(url, {})` each keep the defaults of what they do not name. `body` is sent by what it is: a string as it is; the bytes of an `ArrayBuffer`, a typed array or a `DataView` as they are; any other value — an object, an array, a number, a boolean — as JSON, with `content-type: application/json` unless `headers` names a content-type of its own. A value JSON cannot hold, such as a function, throws `CS_VALIDATION_FAILED` before anything is sent, and one whose encoding throws, such as a `BigInt`, throws what it threw. Multi-part uploads, streaming bodies, and HTTP/2 server-push are out of scope; the underlying transport is the standard Go `*http.Client`, with no timeout of its own: each request carries its deadline in its context, as above, so a call may take up to the 30 seconds `http.timeoutMs` allows.
 
-Response decoding is always base64. The runner does this because the byte stream is otherwise lost when goja converts a Go `[]byte` to a JS string — non-UTF-8 bytes mojibake silently. goja has no built-in base64 decoder — `atob`, `Buffer` and `TextDecoder` are all undefined — so a handler that needs the response as text decodes the base64 with code of its own (a small decoder in `function.js` or in a frozen dependency); handlers expecting binary can pass the base64 string directly into a downstream KV write or codeQ publish without ever materialising the bytes as a string. Response headers are lower-cased and joined with commas (`Set-Cookie: a; ...` from a server that sends two headers becomes a single comma-joined string in `headers["set-cookie"]`) — this matches the conventional Go `http.Header.Get` behaviour and is the shape the gateway's response synthesiser expects.
+Response decoding is always base64. The runner does this because the byte stream is otherwise lost when goja converts a Go `[]byte` to a JS string — non-UTF-8 bytes mojibake silently. A handler that needs the response as text or JSON calls `text()` or `json()`, and one that needs its bytes `bytes()`; handlers expecting binary can also pass the base64 string directly into a downstream KV write or codeQ publish without ever materialising the bytes. Response headers are lower-cased and joined with commas (`Set-Cookie: a; ...` from a server that sends two headers becomes a single comma-joined string in `headers["set-cookie"]`) — this matches the conventional Go `http.Header.Get` behaviour and is the shape the gateway's response synthesiser expects.
 
 The runner adds an `X-CS-Parent-Activation` header, through `observability.InjectParentHeader`, to the requests that go to the installation's own HTTP gateway, so a downstream cs function reached through it can link its activation back to the parent. Which hosts are the gateway's is the operator's setting `cs_invoker_pool.parent_activation_hosts` (see [Configuration Reference](Operators-Configuration-Reference)); with none set, no request carries the header. The value is always the calling activation, whatever the function set. A request to any other host never carries the header, also after a redirect and also when the function set it itself, so third-party APIs never see the activations of a tenant.
 
@@ -281,6 +286,53 @@ The ref is `function`, `namespace/function`, and `@alias` or `@version` after it
 The called function runs as an activation of its own, with its own manifest, limits and secrets, as a child of the caller's in the tree of activations. It sees the trigger `invoke` and the caller as its principal (`function:<namespace>/<function>`, no roles); its own `authz` does not apply. It runs until the earliest of the caller's deadline, its own timeout and `timeoutMs`, and stops when the caller stops. The result is what it answered under the [response rule](Reference-Host-Contract#response): a function that returns `{ ok: true }` answers `statusCode` 200 and the body `{"ok":true}`, which `json()` gives back; an answer with status 500 is a result too. `json()` and `text()` are not fields of the result, so a function may return it as its own response: `return cs.invoke("render@prod", event)` answers what `render` answered.
 
 A called function that failed throws `CS_INVOKE_FAILED`, with its activation in the message; one that ran out of time throws `CS_RUNTIME_TIMEOUT`. A failure the called function chose keeps its code and its word on retrying: a caller that lets it through fails with that code. A chain of calls goes at most `cs_invoker_pool.limits.invoke_depth` deep (8 by default) and the call past it throws `CS_INVOKE_DEPTH_EXCEEDED`, so functions that call each other end. The caller keeps its place in the invoker while the called function runs, so a call that finds no room throws `CS_CONCURRENCY_LIMIT` or `CS_TENANT_INFLIGHT_LIMIT` at once instead of waiting; a function that calls itself needs a `maxConcurrency` above 1. The whole contract is in [Calling another function](Reference-Host-Contract#calling-another-function).
+
+### Failing with a code
+
+`CsError` is the class a function fails with a code of its own with: a global, which is also `cs.CsError`.
+
+```js
+const order = cs.kv.get("orders:" + event.id);
+if (order === null) {
+  throw new CsError("ORDER_MISSING", "no such order: " + event.id, { retryable: false });
+}
+```
+
+The invocation fails as an `Exception` whose error carries the code and `retryable` (see [the host contract](Reference-Host-Contract#failures-a-function-chooses)), and queued work honours the word on retrying: `retryable: false` is never repeated, `retryable: true` is repeated while its retry policy has attempts left, and without it the policy decides. A code is a letter followed by up to 63 letters, digits, `_`, `.` or `-`; codes that start with `CS_` are the platform's. The constructor throws `CS_VALIDATION_FAILED` for a code it cannot take, or a `retryable` that is not a boolean, so a mistake shows where the error is made. `new CsError(code, message, { retryable, cause })` is an `Error` whose `name` is `CsError`, with the own fields `code` and `retryable`, which cannot be changed once it is made; `retryable` is absent when it is not given, and `cause` is kept as an `Error` keeps it. It may be thrown from a function or an async one, and a class that extends it fails the same way: `class OrderMissing extends CsError { constructor(id) { super("ORDER_MISSING", "no such order: " + id, { retryable: false }) } }`.
+
+A host call that fails throws a `CsError` too, with the code of the platform: `code` is one of the codes the [host contract](Reference-Host-Contract#host-calls) lists (`CS_INTERNAL` for an error the platform gave no code to), `retryable` what the contract says of the code, and the message `CODE: what happened`. A function tells failures apart by their code, not their text:
+
+```js
+try {
+  cs.kv.incr("ctr:" + id);
+} catch (e) {
+  if (e.code === "CS_STORAGE_CAS_FAILED") return { statusCode: 409 };  // the key kept changing
+  throw e;
+}
+```
+
+A host error the function lets through, or throws again, fails the invocation as it would have had the function not caught it: `CS_EGRESS_DENIED` as `EgressDenied`, `CS_CADENCE_CANCELED` as `ActivityCanceled`, any other as an `Exception` without a code of the function's. A `CsError` with a code of the platform cannot be made with the constructor.
+
+### Base64 and UTF-8
+
+The bodies a function handles come in base64: the event of the HTTP trigger, the input of a Cadence activity, the answer of `cs.http.fetch`; and a response with `isBase64Encoded` carries base64. goja has none of the helpers other JavaScript runtimes have for them, so cs-js gives a function the standard ones, under their names and with the behaviour their standards define, so that code that uses them runs unchanged in other runtimes that have them: browsers, Node, Deno and Bun all have `atob`, `btoa`, `TextEncoder` and `TextDecoder`, and engines are adding `Uint8Array.fromBase64` and `toBase64`, which a polyfill gives the others. A helper of Sous's own would tie the code to Sous.
+
+| Global | What it does |
+| --- | --- |
+| `atob(base64)`, `btoa(bytes)` | Base64 to a string of bytes, each a character from U+0000 to U+00FF, and back. They throw an `Error` named `InvalidCharacterError` for what is not base64, or a character past U+00FF. |
+| `new TextEncoder().encode(text)` | The UTF-8 bytes of the text, as a `Uint8Array`; a lone surrogate is U+FFFD. |
+| `new TextDecoder(label, { fatal, ignoreBOM }).decode(bytes, { stream })` | The text of UTF-8 bytes (an `ArrayBuffer`, a typed array or a `DataView`). Only UTF-8: another label throws a `RangeError`. Bytes that are not UTF-8 are U+FFFD, or a `TypeError` with `fatal`; a byte order mark at the start is left out unless `ignoreBOM`; with `stream: true` a sequence cut at the end waits for the next call. |
+| `Uint8Array.fromBase64(base64, { alphabet, lastChunkHandling })` | The bytes of base64, as a `Uint8Array`, the base64 of ECMAScript (the arraybuffer-base64 proposal). ASCII whitespace is skipped; `alphabet` is `base64` or `base64url`; `lastChunkHandling` is `loose` (a last chunk with or without its padding), `strict` (only with it, and with spare bits that are zero) or `stop-before-partial` (a last chunk without its padding is left out). It throws a `SyntaxError` for what is not base64. |
+| `bytes.toBase64({ alphabet, omitPadding })` | A `Uint8Array` as base64. |
+
+```js
+// The body of an HTTP request, as JSON.
+const order = JSON.parse(new TextDecoder().decode(Uint8Array.fromBase64(event.body)));
+// Bytes as the response.
+return { statusCode: 200, headers: { "content-type": "image/png" }, body: png.toBase64(), isBase64Encoded: true };
+```
+
+`internal/runtime/bind_encoding.go` binds them, and `internal/runtime/types/cs.d.ts` declares them as TypeScript's `lib.dom.d.ts` does, so an editor checks them with or without the DOM library. `Buffer`, `URL` and the other Node and Web globals are still absent (see [What is blocked](#what-is-blocked)).
 
 ## Capability enforcement
 
@@ -363,13 +415,13 @@ The networking surface is exactly `cs.http.fetch`. The global `fetch` is not bou
 
 `Promise` and `async`/`await` *are* supported — goja implements the ES2017 surface and the runner's `awaitValue` helper drives the microtask queue to completion before reading the resolved value. The constraint is that every Promise must resolve synchronously *with respect to the host*: a Promise that depends on a `setTimeout` callback to settle will hang because there is no event loop to deliver the callback, and the runner will report `"pending promise is not supported"`. Promises returned from host calls (`cs.http.fetch`, `cs.kv.*`, `cs.codeq.publish`) are driven by Go and settle correctly.
 
-The `globalThis` surface is minimal: the ECMAScript built-ins (`Object`, `Array`, `Map`, `Set`, `Date`, `Math`, `JSON`, `Error`, `Promise`, `RegExp`, `Symbol`, `Proxy`, `Reflect`, `BigInt`, the typed-array constructors) and the `cs` host object. There is no `console`: log through `cs.log`. Anything else is a reference error.
+The `globalThis` surface is minimal: the ECMAScript built-ins (`Object`, `Array`, `Map`, `Set`, `Date`, `Math`, `JSON`, `Error`, `Promise`, `RegExp`, `Symbol`, `Proxy`, `Reflect`, `BigInt`, the typed-array constructors), the `cs` host object, `CsError`, and the [helpers of base64 and UTF-8](#base64-and-utf-8): `atob`, `btoa`, `TextEncoder`, `TextDecoder`, and `Uint8Array.fromBase64` and `toBase64`. There is no `console`: log through `cs.log`. Anything else is a reference error.
 
 `Date` is supported but yields the host's wall clock — which is fine in an HTTP, schedule, or Cadence-activity trigger, and forbidden in a workflow handler. `Math.random` is supported but is *not* a CSPRNG; functions that need cryptographic randomness in an activity-side handler should call out to a `cs.http.fetch`-mediated downstream that owns the entropy source, or read a seeded value from `cs.env.get`. Workflows must not call `Math.random` at all — the linter rejects it at publish time.
 
 `crypto.subtle` is *not* bound. The Go-side `crypto/*` packages are not exposed to goja, and goja does not implement the WebCrypto API. Authors who need HMAC or AEAD for an outbound API signature should pre-compute the signature in a previous step (e.g., a Cadence activity whose only job is to mint a signature) and pass the result through `cs.env.get`, or use a downstream API that accepts a bearer token instead of a signed envelope.
 
-The Web and Node helpers are not bound either: `TextEncoder`, `TextDecoder`, `URL`, `URLSearchParams`, `atob`, `btoa`, `Buffer`, `queueMicrotask`, `Blob`, `File`, `FormData`, and `Response`/`Request`/`Headers` (the Fetch API DOM types) are all undefined. A handler that needs base64 or UTF-8 byte handling brings its own code for it. `cs.http.fetch` returns a plain object rather than a `Response`, intentionally, so handlers do not develop a dependency on a browser-shaped surface that the runtime would have to keep emulating across goja versions.
+The other Web and Node helpers are not bound: `URL`, `URLSearchParams`, `Buffer`, `queueMicrotask`, `Blob`, `File`, `FormData`, and `Response`/`Request`/`Headers` (the Fetch API DOM types) are all undefined. Of the Web, cs-js has only the helpers of base64 and UTF-8 above. `cs.http.fetch` returns a plain object rather than a `Response`, with the methods of a `Response` that read the body (`text()`, `json()`, `bytes()`, `arrayBuffer()`) and nothing else of it, so handlers do not develop a dependency on a browser-shaped surface that the runtime would have to keep emulating across goja versions.
 
 ## ES module support
 
@@ -511,7 +563,8 @@ A complete HTTP handler that reads a counter from KV, calls an outbound API to c
 export default async function handle(event, ctx) {
   cs.log.info({ activation: ctx.activation_id, path: event.path });
 
-  const body = JSON.parse(event.body || "{}");
+  // The gateway sends the body in base64.
+  const body = event.body ? JSON.parse(new TextDecoder().decode(Uint8Array.fromBase64(event.body))) : {};
   if (!body.accountId) {
     return { statusCode: 400, body: JSON.stringify({ error: "missing accountId" }) };
   }
@@ -529,8 +582,8 @@ export default async function handle(event, ctx) {
     timeoutMs: 1500,
   });
 
-  if (resp.status >= 400) {
-    cs.log.error({ status: resp.status, accountId: body.accountId });
+  if (!resp.ok) {
+    cs.log.error("the charge failed", { status: resp.status, accountId: body.accountId });
     return { statusCode: 502, body: JSON.stringify({ error: "downstream failed" }) };
   }
 
@@ -578,7 +631,7 @@ A cs-js activation can fail in the ways below, and each surfaces differently in 
 
 **Returned malformed result.** A handler that returns a value that is not JSON-serialisable, or an object with a numeric `statusCode` that breaks the [response rule](Reference-Host-Contract#response) — a `statusCode` outside `100..599` or not an integer, a `body` that is not a string, a header whose value is not a string or whose name is empty — surfaces as status `error`, type `ValidationError`, code `CS_RUNTIME_EXCEPTION`. The handler ran to completion; only the return value is rejected.
 
-**Capability denial.** Any `cs.*` call that fails its capability check raises a typed `cserrors.CSError` whose message starts with its code. `runtime.Classify` reads the code from the error itself, never from a message: a denial by the tenant's egress policy fails the function with type `EgressDenied`, code `CS_EGRESS_DENIED`, and an import outside the bundle with type `ImportError`, code `CS_IMPORT_NOT_FOUND`, also when an `async` handler let the error through or caught it and threw it again. Any other denial, such as a host not in `http.allowHosts`, is an `Exception` whose message starts with `CS_RUNTIME_CAPABILITY_DENIED`. To the JS author the denial is just a thrown exception with a recognisable message; a string or an `Error` the function throws itself, whatever it says, is an `Exception`. See [Error Codes](Reference-Error-Codes) for the full code list.
+**Capability denial.** Any `cs.*` call that fails its capability check raises a typed `cserrors.CSError`, which the function gets as a `CsError` whose `code` is the code and whose message starts with it (see [Failing with a code](#failing-with-a-code)). `runtime.Classify` reads the code from the error itself, never from a message: a denial by the tenant's egress policy fails the function with type `EgressDenied`, code `CS_EGRESS_DENIED`, and an import outside the bundle with type `ImportError`, code `CS_IMPORT_NOT_FOUND`, also when an `async` handler let the error through or caught it and threw it again. Any other denial, such as a host not in `http.allowHosts`, is an `Exception` whose message starts with `CS_RUNTIME_CAPABILITY_DENIED`. To the JS author the denial is a thrown `CsError` with a recognisable `code`; a string or an `Error` the function throws itself, whatever it says, is an `Exception`. See [Error Codes](Reference-Error-Codes) for the full code list.
 
 **Wall-clock timeout.** When the deadline fires `rt.Interrupt(runtime.ErrDeadlineExceeded)` causes goja to abandon the script at the next bytecode boundary. The runner finds that error in what goja returns, or finds that the invocation's own context ended, and reports status `timeout`, type `Timeout`, code `CS_RUNTIME_TIMEOUT`; the message starts with `runtime timeout`. Logs accumulated up to the timeout are preserved (the collector is independent of the runtime), so an activation that timed out mid-loop still surfaces every `cs.log.*` line written before the deadline. A function process that has not answered one second after the deadline is ended by the invoker, with the same outcome.
 
@@ -592,11 +645,11 @@ A cs-js activation can fail in the ways below, and each surfaces differently in 
 
 **The process ended.** When the function's process ends without an answer for any other reason, the activation has status `error`, type `RuntimeCrashed` and the message `the process that ran the function ended unexpectedly`. What the process printed goes to the operator's log, not to the caller.
 
-A runtime crash — a Go panic that escapes the runner — is caught and turned into a failed invocation with status `error` and type `RuntimePanic`; the invoker and the other functions it runs go on. In a function process the process reports it and is then ended. In v0.1 this is the contract for "should never happen"; the runner's own code paths are panic-free by construction (every `panic(rt.NewGoError(...))` inside a host hook is caught by goja's call boundary and converted into a JS exception, never an OS-level crash).
+A runtime crash — a Go panic that escapes the runner — is caught and turned into a failed invocation with status `error` and type `RuntimePanic`; the invoker and the other functions it runs go on. In a function process the process reports it and is then ended. In v0.1 this is the contract for "should never happen"; the runner's own code paths are panic-free by construction (every error a host hook throws, the `CsError` of `throw` in `bind_error.go`, is caught by goja's call boundary and converted into a JS exception, never an OS-level crash).
 
 The HTTP gateway answers a failed function `504 CS_RUNTIME_TIMEOUT` for a timeout, `500 CS_RUNTIME_MEMORY_LIMIT` for a memory failure and `500 CS_RUNTIME_EXCEPTION` for every other failure; the error type is in the activation. See [Error Codes](Reference-Error-Codes#runtime-http-200-500-or-504-depending-on-path).
 
-**A failure the function chose.** The error of an invocation also carries `code` and `retryable` when the function failed with a code of its own and said whether running the work again may succeed (`runtime.FunctionError`, see [the host contract](Reference-Host-Contract#failures-a-function-chooses)). The status is `error` and the type `Exception`, as for any throw. The JavaScript surface to throw one comes with a later version of cs-js.
+**A failure the function chose.** The error of an invocation also carries `code` and `retryable` when the function failed with a code of its own and said whether running the work again may succeed: it threw a `CsError` (see [Failing with a code](#failing-with-a-code)), which the runtime hands over as a `runtime.FunctionError` (see [the host contract](Reference-Host-Contract#failures-a-function-chooses)). The status is `error` and the type `Exception`, as for any throw.
 
 Retries are a separate concern from error classification. Sous retries only queued work — an API call in async mode, a tick of a schedule, a message of a subscription — and only when the operator's retry policy allows more than one attempt and lists the failure, or the function called its failure retryable; a failure it called not retryable is never repeated. The policy names a failure by the code the function chose, by its error type (`Timeout`, `Exception`, `MemoryLimitExceeded`, `CPULimitExceeded`, `StackOverflow`, `RuntimeCrashed`, ...) or by the code of its status (`CS_RUNTIME_TIMEOUT`, `CS_RUNTIME_EXCEPTION`). The default list names timeouts, not exceptions. Each attempt is an activation of its own. Callers that wait — HTTP, a synchronous API call, a Cadence activity — are never retried by Sous; Cadence applies the activity's own retry policy. See [Retries and dead letters](Managing-Functions-Retries).
 
@@ -663,29 +716,14 @@ The same KV-and-publish pattern, this time fronted by a Cadence Activity tasklis
 `function.js`:
 
 ```js
-// goja has no atob: a few lines decode base64 into a string of bytes.
-function decodeBase64(s) {
-  const abc = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-  let bits = 0, n = 0, out = "";
-  for (const ch of s.replace(/=+$/, "")) {
-    bits = (bits << 6) | abc.indexOf(ch);
-    n += 6;
-    if (n >= 8) {
-      n -= 8;
-      out += String.fromCharCode((bits >> n) & 0xff);
-    }
-  }
-  return out;
-}
-
 export default async function handle(event, ctx) {
   if (ctx.trigger.type !== "cadence") {
     return { statusCode: 400, body: JSON.stringify({ error: "wrong trigger" }) };
   }
 
   // The poller does not decode the Activity input: event.input.raw_base64
-  // holds the bytes Cadence delivered, here a JSON object in ASCII.
-  const { accountId, amount } = JSON.parse(decodeBase64(event.input.raw_base64));
+  // holds the bytes Cadence delivered, here a JSON object.
+  const { accountId, amount } = JSON.parse(new TextDecoder().decode(Uint8Array.fromBase64(event.input.raw_base64)));
   cs.log.info({ activity: event.cadence.activityType, accountId });
 
   const lockKey = `ctr:lock:${accountId}`;
@@ -746,6 +784,8 @@ A handful of failure modes recur in practice. The pattern is always the same: th
 
 **`CS_IMPORT_NOT_FOUND: import "x" not declared in manifest.imports`** — A `function.js` did `import x from "x"` but the manifest's `imports` block has no `"x"` entry. Fix: add the import to the manifest (and re-upload the draft so the control plane freezes the dep into `deps/`). The author cannot bypass this with a runtime require — there is no runtime require to bypass.
 
+**`CS_VALIDATION_FAILED: invalid error code`** — The handler made a `CsError` with a code it cannot take: one that starts with `CS_`, which are the platform's, or one that is not a letter followed by up to 63 letters, digits, `_`, `.` or `-`. A `retryable` that is not `true` or `false` fails the same way. Fix: choose a code of the function's own, such as `ORDER_MISSING`.
+
 **`pending promise is not supported`** — The handler returned a Promise that had not yet settled when control returned to Go. The most common cause is a `setTimeout` or `setInterval` callback the handler depended on; neither is bound by the runtime. Less common: a chain of `.then`s that resolved on a microtask the runner did not drain. Fix: `await` every host call, and remove every `setTimeout`/`setInterval` reference.
 
 **`runtime timeout`** — The deadline fired. The handler may have run a tight CPU loop, may have stalled on a downstream that exceeded `http.timeoutMs`, or may have legitimately needed more time than `limits.timeoutMs` allows. Logs collected before the timeout are preserved. Fix: raise the manifest timeout (up to 900 s), or split the work across multiple invocations (a scheduled sweep, a Cadence workflow), or shrink the downstream `timeoutMs` so the failure path is faster than the deadline.
@@ -754,7 +794,7 @@ A handful of failure modes recur in practice. The pattern is always the same: th
 
 **`SyntaxError: Unexpected token ...`** — goja could not parse the source. The most common cause is a TypeScript-only construct (`interface`, `as const`, type annotations on parameters) that survived because the publisher forgot to compile to JS. Fix: cs-js is a JavaScript runtime; TypeScript is not supported in v0.1. Authors who want types should write their `function.js` with JSDoc annotations, or compile TypeScript to plain JS before upload (the control plane will not run a compiler on the publisher's behalf).
 
-**`ReferenceError: <name> is not defined`** — A global the handler relied on is not bound by the runtime. Common offenders: `process`, `Buffer`, `__dirname`, `__filename`, `require`, `globalThis.fetch`. Fix: use the `cs.*` host surface instead. `Buffer` in particular is a Node-only API, and `atob`/`btoa` are not bound either; `cs.http.fetch` returns base64-encoded bodies, so a handler that needs to manipulate bytes decodes the base64 into a `Uint8Array` with code of its own.
+**`ReferenceError: <name> is not defined`** — A global the handler relied on is not bound by the runtime. Common offenders: `process`, `Buffer`, `__dirname`, `__filename`, `require`, `globalThis.fetch`. Fix: use the `cs.*` host surface instead. `Buffer` in particular is a Node-only API: a handler that needs to manipulate bytes uses `Uint8Array.fromBase64`, `toBase64`, `TextEncoder` and `TextDecoder` (see [Base64 and UTF-8](#base64-and-utf-8)), and the `text()`, `json()` and `bytes()` of what `cs.http.fetch` answers.
 
 **`the invocation was canceled: its caller stopped waiting`** — The caller went away before the handler returned, and the runner interrupted the handler. The activation has status `error` and type `Canceled`. Nothing is wrong with the function; a client that must get the answer of a run it started should send an `Idempotency-Key` and ask again with the same key.
 

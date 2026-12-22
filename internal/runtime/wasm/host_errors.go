@@ -10,6 +10,7 @@ import (
 	"github.com/tetratelabs/wazero/api"
 
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
+	rt "github.com/osvaldoandrade/sous/internal/runtime"
 )
 
 // lastFailure is the failure of a host call as cs_last_error hands it to
@@ -39,18 +40,9 @@ func failureOf(err error, fallback cserrors.Code) lastFailure {
 }
 
 // retryable says whether a host call that failed with code may succeed when
-// it is made again, as errors.hostCalls of the contract says of each code.
-// A code it does not list is not retryable.
-func retryable(code cserrors.Code) bool {
-	switch code {
-	case cserrors.CSStorageReadFailed, cserrors.CSStorageWriteFailed, cserrors.CSStorageUnavailable, cserrors.CSStorageCASFailed,
-		cserrors.CSCodeQPublishFailed, cserrors.CSCodeQUnavailable, cserrors.CSHTTPFetchFailed, cserrors.CSCadenceHBFailed,
-		cserrors.CSRuntimeTimeout, cserrors.CSConcurrencyLimit, cserrors.CSTenantInflightLim, cserrors.CSInvokerUnavailable, cserrors.CSSecretUnavailable:
-		return true
-	default:
-		return false
-	}
-}
+// it is made again, as errors.hostCalls of the contract says of each code
+// (runtime.HostCallRetryable).
+func retryable(code cserrors.Code) bool { return rt.HostCallRetryable(code) }
 
 // statusOfCode is the status of a host call that failed with code: a
 // refusal of the manifest or of the egress policy, an argument the host

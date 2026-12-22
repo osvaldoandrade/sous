@@ -197,7 +197,7 @@ func flattenHeaders(header http.Header) map[string]string {
 }
 ```
 
-The body is always base64-encoded. The gateway treats the request body as opaque bytes — it does not attempt to detect UTF-8 or apply a content-type-specific decoding step. The encoded string is handed on verbatim, and `isBase64Encoded` is set to `true` to signal the encoding to the function. Functions that need raw bytes call `base64.decode` on the body; functions that need a UTF-8 string apply both steps. This is the same shape AWS API Gateway uses for v2 payloads, by design, so functions migrated from other platforms behave predictably.
+The body is always base64-encoded. The gateway treats the request body as opaque bytes — it does not attempt to detect UTF-8 or apply a content-type-specific decoding step. The encoded string is handed on verbatim, and `isBase64Encoded` is set to `true` to signal the encoding to the function. Functions that need raw bytes decode the base64 of the body, `Uint8Array.fromBase64(event.body)` in cs-js; functions that need a UTF-8 string apply both steps, `new TextDecoder().decode(...)` of those bytes (see [Base64 and UTF-8](Creating-Functions-JavaScript#base64-and-utf-8)). This is the same shape AWS API Gateway uses for v2 payloads, by design, so functions migrated from other platforms behave predictably.
 
 The body has a size cap that the handler checks before the encoding step:
 
