@@ -192,7 +192,7 @@ func triggerOf(name string) (domain.Trigger, error) {
 func invokeResult(id string, out runtime.ExecutionOutput) api.InvokeResult {
 	res := api.InvokeResult{ActivationID: id, DurationMS: out.DurationMS, Status: out.Status}
 	if e := out.Error; e != nil {
-		res.Error = &api.InvocationError{Type: e.Type, Message: e.Message, Stack: e.Stack}
+		res.Error = &api.InvocationError{Type: e.Type, Message: e.Message, Stack: e.Stack, Code: e.Code, Retryable: e.Retryable}
 	}
 	if r := out.Result; r != nil {
 		res.Result = &api.FunctionResponse{StatusCode: r.StatusCode, Headers: r.Headers, Body: r.Body, IsBase64Encoded: r.IsBase64Encoded}

@@ -1286,6 +1286,10 @@ export interface components {
             type?: string;
             message?: string;
             stack?: string;
+            /** @description The code the function chose for its failure, such as CARD_DECLINED, when it chose one. A failure the platform detected has none. */
+            code?: string;
+            /** @description Whether the function said its work may succeed when it runs again. Absent when it said nothing. Queued work that the function called not retryable is not run again. */
+            retryable?: boolean;
         };
         /** @description A function run. api.Activation. */
         Activation: {

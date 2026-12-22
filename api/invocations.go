@@ -56,4 +56,11 @@ type InvocationError struct {
 	Type    string `json:"type,omitempty"`
 	Message string `json:"message,omitempty"`
 	Stack   string `json:"stack,omitempty"`
+	// Code is the code the function chose for its failure, such as
+	// CARD_DECLINED, when it chose one. A failure the platform detected has
+	// none.
+	Code string `json:"code,omitempty"`
+	// Retryable says whether the function said its work may succeed when it
+	// runs again; nil when it said nothing.
+	Retryable *bool `json:"retryable,omitempty"`
 }

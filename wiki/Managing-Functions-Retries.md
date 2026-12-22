@@ -74,10 +74,24 @@ A function that returns a response
 with a `5xx` `statusCode` succeeded as far as the platform is
 concerned, and is not retried.
 
-A failed attempt is repeated when it has a name on `retryable_errors`
-and attempts are left. A failure has two names, and either one
-matches:
+A function may say itself whether its failure is worth repeating: a
+failure it chose carries a `code` of its own and `retryable` (see
+[the host contract](Reference-Host-Contract#errors)). The word of the
+function comes first:
 
+- `retryable: false` is never repeated, whatever `retryable_errors`
+  says;
+- `retryable: true` is repeated while attempts are left, whether or not
+  `retryable_errors` names it;
+- without `retryable`, the policy decides by the names of the failure,
+  as below.
+
+A failed attempt without a word of the function is repeated when it
+has a name on `retryable_errors` and attempts are left. A failure has
+up to three names, and any one matches:
+
+- the code the function chose, such as `UPSTREAM_DOWN`, when it chose
+  one;
 - the error type the runtime reported, such as `Timeout`,
   `Exception`, `MemoryLimitExceeded`, `CPULimitExceeded`,
   `StackOverflow` or `RuntimeCrashed` (see
@@ -161,8 +175,9 @@ are counted by their records.
 
 ## When no attempt is left
 
-Work has failed for good when its last allowed attempt failed, or when
-an attempt failed with a failure that is not on `retryable_errors`.
+Work has failed for good when its last allowed attempt failed, when
+an attempt failed with a failure that is not on `retryable_errors`, or
+when the function called its failure not retryable.
 With the default policy that is the first failed run. Two things
 happen then.
 
@@ -195,6 +210,8 @@ delivered again. The body has the schema `cs.dlq.invoke.v1`:
 `original_payload` is the invocation as it was queued. `attempts` is
 the history: one entry per failed attempt, with the activation where
 its result and its log are, when it began, its duration and its error.
+`error_code` and `last_error_code` are the code the function chose for
+its failure when it chose one, and its error type otherwise.
 `first_seen_at_ms` is when the first attempt began, and
 `last_seen_at_ms` when the envelope was written.
 

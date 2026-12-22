@@ -21,6 +21,36 @@ The runtimes that get their answer as bytes differ in one point. cs-wasm sends b
 
 A response larger than `max_result_bytes` of the invoker (256 KiB by default), encoded as JSON, keeps its status and headers and loses the end of its body, and the activation is marked truncated.
 
+## Errors
+
+A failed invocation records an `InvocationError`, which its caller gets too: `type`, `message`, `stack`, and, for a failure the function chose, `code` and `retryable`. The type says what happened, and is set where the platform detects it, never from the text of an error: a function that throws `Error("timeout")` fails with `Exception`.
+
+| Type | Status | When |
+| --- | --- | --- |
+| `Exception` | `error` | The function threw, failed with an error of its own, or its cs-python interpreter exited with an error. |
+| `Timeout` | `timeout` | The function did not finish by its deadline. |
+| `Canceled` | `error` | The caller stopped waiting and the function was stopped. |
+| `MemoryLimitExceeded` | `error` | The function held more memory than its `memory_mb`. |
+| `CPULimitExceeded` | `error` | The process of the function used up its processor time. |
+| `StackOverflow` | `error` | A cs-js function nested more than 10,000 calls, or the stack of a function process was full. |
+| `RuntimeCrashed` | `error` | The process of the function ended without an answer for another reason. |
+| `RuntimePanic` | `error` | The runtime itself failed while it ran the function. |
+| `ValidationError` | `error` | The answer breaks the [response rule](#response). |
+| `ResponseDecodeError` | `error` | cs-python: the last line of standard output is not JSON. |
+| `ImportError` | `error` | cs-js: the function imported what its bundle does not have. |
+| `EgressDenied` | `error` | A request the tenant's egress policy refused ended the function. |
+| `CapabilityDenied` | `error` | cs-python: a refusal of the audit hook ended the function. |
+| `ForbiddenImport` | `error` | cs-wasm: the module imports a function that is not a host call. |
+| `ActivityCanceled` | `error` | The function ended on the cancellation of its Cadence activity that a heartbeat reported. |
+
+### Failures a function chooses
+
+A function may fail on purpose with a code of its own and say whether running the work again may succeed: `{"code": "CARD_DECLINED", "message": "the card was declined", "retryable": false}`. In Go this is `runtime.FunctionError`, which a runtime hands over in that shape. The invocation fails as an `Exception` whose error carries `code` and `retryable`. A code is a letter followed by up to 63 letters, digits, `_`, `.` or `-` (`domain.ValidateFunctionErrorCode`); codes that start with `CS_` are the platform's, and a function cannot choose one.
+
+Queued work — an async API call, a tick of a schedule, a message of a subscription — honours `retryable`: `false` never runs again, `true` runs again while the retry policy has attempts left, and without it the policy decides by the names of the failure, the code the function chose among them (see [Retries](Managing-Functions-Retries#what-counts-as-a-failure)). Where a caller waits, repeating stays the caller's decision.
+
+The surface each runtime gives a function to fail this way comes with a later version of each runtime; the platform already records, returns and honours what such a failure says.
+
 ## The contract
 
 Source: `spec/cs.host.v1.json`.
@@ -148,6 +178,54 @@ Source: `spec/cs.host.v1.json`.
         "error": "ValidationError"
       }
     ]
+  },
+  "errors": {
+    "description": "How an invocation fails. Its record and its caller get an InvocationError: the type of the failure, what it says and, for a failure the function chose, the code it chose and whether running the work again may succeed. The type is set where the platform detects what happened, never from the text of an error.",
+    "invocation": {
+      "type": "object",
+      "properties": {
+        "type": { "type": "string", "description": "One of types below." },
+        "message": { "type": "string", "description": "What the function or the platform said, cut to max_error_bytes, with the values of the version's secrets replaced by [redacted]." },
+        "stack": { "type": "string" },
+        "code": { "type": "string", "description": "The code of a failure the function chose. A failure the platform detected has none." },
+        "retryable": { "type": "boolean", "description": "Whether the function said its work may succeed when it runs again. Absent when it said nothing." }
+      }
+    },
+    "types": {
+      "Exception": { "status": "error", "description": "The function threw, failed with an error of its own, or its cs-python interpreter exited with an error." },
+      "Timeout": { "status": "timeout", "description": "The function did not finish by its deadline. A request of the function that ran out of a shorter timeout of its own is not one." },
+      "Canceled": { "status": "error", "description": "The caller stopped waiting and the function was stopped." },
+      "MemoryLimitExceeded": { "status": "error", "description": "The function held more memory than its memory_mb." },
+      "CPULimitExceeded": { "status": "error", "description": "The process of the function used up its processor time." },
+      "StackOverflow": { "status": "error", "description": "A cs-js function nested more than 10000 calls, or the stack of a function process was full." },
+      "RuntimeCrashed": { "status": "error", "description": "The process of the function ended without an answer for another reason." },
+      "RuntimePanic": { "status": "error", "description": "The runtime itself failed while it ran the function." },
+      "ValidationError": { "status": "error", "description": "The answer of the function breaks the response rule." },
+      "ResponseDecodeError": { "status": "error", "description": "cs-python: the last line of standard output is not JSON." },
+      "ImportError": { "status": "error", "description": "cs-js: the function imported what its bundle does not have." },
+      "EgressDenied": { "status": "error", "description": "A request the tenant's egress policy refused ended the function." },
+      "CapabilityDenied": { "status": "error", "description": "cs-python: a refusal of the audit hook ended the function." },
+      "ForbiddenImport": { "status": "error", "description": "cs-wasm: the module imports a function that is not a host call." },
+      "ActivityCanceled": { "status": "error", "description": "The function ended on the cancellation of its Cadence activity that a heartbeat reported." }
+    },
+    "functionError": {
+      "description": "A failure the function chose: a code of its own, what it says, and whether running the work again may succeed (runtime.FunctionError). It fails the invocation as an Exception whose InvocationError carries code and retryable. A runtime hands one over in this shape.",
+      "schema": {
+        "type": "object",
+        "required": ["code", "message"],
+        "properties": {
+          "code": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,63}$",
+            "not": { "pattern": "^[Cc][Ss]_" },
+            "description": "Codes that start with CS_ are the platform's."
+          },
+          "message": { "type": "string" },
+          "retryable": { "type": "boolean" }
+        }
+      },
+      "retry": "Queued work (an async API call, a tick of a schedule, a message of a subscription) honours retryable: false never runs again; true runs again while the retry policy has attempts left; without it the policy decides by the names of the failure, the code among them. Where a caller waits, repeating stays the caller's decision."
+    }
   }
 }
 ```
