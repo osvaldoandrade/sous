@@ -83,16 +83,36 @@ func readDone(payload []byte) (*runtime.ExecutionOutput, error) {
 }
 
 // reply answers a call of the function with what the platform made of it.
+//
+// A call that failed because the invocation ended, its caller gone or its
+// deadline past, gets no answer: the process is told to stop, or is ended,
+// and the function sees the end of its own invocation, as it does inside the
+// invoker, rather than a failure of the call that the cancellation of the
+// call, such as that of a function it called, would otherwise race with.
 func (p *Pool) reply(ctx context.Context, w *process, req domain.InvocationRequest, payload []byte) error {
 	var call callMessage
 	if err := json.Unmarshal(payload, &call); err != nil {
 		return err
 	}
-	raw, err := json.Marshal(p.answer(ctx, req, call))
+	answer := p.answer(ctx, req, call)
+	if answer.Failed && ended(ctx) {
+		return nil
+	}
+	raw, err := json.Marshal(answer)
 	if err != nil {
 		return err
 	}
 	return w.send(frameReply, raw)
+}
+
+// ended reports whether the invocation that ctx bounds has ended.
+func ended(ctx context.Context) bool {
+	select {
+	case <-ctx.Done():
+		return true
+	default:
+		return false
+	}
 }
 
 // answer does for the function what it asked of the platform. The tenant, and
@@ -134,6 +154,8 @@ func (p *Pool) do(ctx context.Context, req domain.InvocationRequest, call callMe
 		return "", p.cfg.CodeQ.Publish(ctx, tenant, call.Topic, call.Payload)
 	case opCadenceHeartbeat:
 		return p.heartbeat(ctx, req, call.Payload)
+	case opInvoke:
+		return p.invoke(ctx, req, call.Call)
 	default:
 		return "", fmt.Errorf("unknown call %q", call.Op)
 	}
@@ -154,6 +176,24 @@ func (p *Pool) heartbeat(ctx context.Context, req domain.InvocationRequest, deta
 		return "", err
 	}
 	return cancelRequested, nil
+}
+
+// invoke runs the function that the function of req calls, for req, and
+// answers its outcome as JSON. ctx ends with the invocation, so the called
+// function stops when its caller does.
+func (p *Pool) invoke(ctx context.Context, req domain.InvocationRequest, call *domain.FunctionCall) (string, error) {
+	if call == nil {
+		return "", cserrors.New(cserrors.CSValidationFailed, "cs.invoke: the call names no function")
+	}
+	if p.cfg.Invoker == nil {
+		return "", cserrors.New(cserrors.CSInvokerUnavailable, "cs.invoke: this invoker does not run the calls of functions")
+	}
+	result, err := p.cfg.Invoker.InvokeFunction(ctx, req, *call)
+	if err != nil {
+		return "", err
+	}
+	raw, err := json.Marshal(result)
+	return string(raw), err
 }
 
 // failedReply says that the call id failed with err.

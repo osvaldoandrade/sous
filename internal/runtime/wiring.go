@@ -39,6 +39,9 @@ type Wiring struct {
 	// (cs_invoker_pool.isolation.python). False runs it as the user of the
 	// program. Other systems have no such namespaces and ignore it.
 	IsolatePython bool
+	// Invoker runs the functions that functions call (cs.invoke). Nil makes
+	// such a call fail with CS_INVOKER_UNAVAILABLE.
+	Invoker FunctionInvoker
 }
 
 // WithDefaults returns w with every field left empty set to its default.

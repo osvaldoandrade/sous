@@ -181,6 +181,20 @@ test("deploy publishes the manifest's capabilities, in the control plane's shape
   assert.deepEqual((server.requests[5]?.json() as { config: { capabilities: unknown } }).config.capabilities, own);
 });
 
+test("deploy publishes the functions the manifest may call, and leaves invoke out when it lists none", async (t) => {
+  const server = await serve(t, controlPlane(true));
+  const sous = clientOf(server);
+  const manifest = (invoke: unknown): string => JSON.stringify({ name: "hello", capabilities: { kv: { prefixes: ["ctr:"], ops: ["get"] }, invoke } });
+  const published = (n: number): Record<string, unknown> =>
+    (server.requests[n]?.json() as { config: { capabilities: Record<string, unknown> } }).config.capabilities;
+  await sous.functions.deploy({ files: { "manifest.json": manifest({ functions: ["notify", "billing/charge"] }), "function.js": "x" } });
+  assert.deepEqual(published(2)["invoke"], { functions: ["notify", "billing/charge"] });
+  await sous.functions.deploy({ files: { "manifest.json": manifest({ functions: [] }), "function.js": "x" } });
+  assert.equal("invoke" in published(5), false);
+  await sous.functions.deploy({ files: { "manifest.json": manifest(undefined), "function.js": "x" } });
+  assert.equal("invoke" in published(8), false);
+});
+
 // What the control plane does with a signed publish, written apart from the
 // SDK: the configuration of the request with the manifest's defaults
 // (internal/app/publish), its canonical form, the payload of the wiki, and

@@ -115,11 +115,11 @@ These fields are stable: the invoker will add new fields over time, but the v0.1
 
 `deadline_ms` is a Unix-millisecond timestamp: the moment the invocation was accepted plus the timeout of the function version. When a caller waits (HTTP, a synchronous API call, a Cadence activity), the gateway, the control plane or the Cadence poller sets it when it takes the call, so time spent waiting in line for the function's `maxConcurrency` counts against it. For queued work (an async API call, a tick, a subscription message) the invoker sets it when the function starts, so the function gets its whole timeout however long the message waited. A handler that wants to budget its own work can compute `remaining = ctx.deadline_ms - Date.now()` and bail out when `remaining` falls below a safety margin. (Note: `Date.now()` is forbidden in workflow handlers, and there is no deterministic clock helper for them yet; see [Determinism for workflow handlers](#determinism-for-workflow-handlers).)
 
-`principal.sub` is the subject the function is invoked as: the caller's subject for an HTTP or API invocation, `sp:cs-scheduler` for a tick of a schedule, `subscription:<binding>` for a message of a subscription, and `sp:cs-cadence-poller` for a Cadence trigger. `principal.roles` is the list of roles attached to that subject; for HTTP and API invocations it is the scopes and roles of the caller's verified Tikti access token (see [Tikti IAM](Enabled-Services-Tikti-IAM)), for the other triggers it is a fixed set (`role:worker` and `sp:cs-scheduler` for schedules, `role:subscription` for subscriptions, `role:cadence` and `sp:cs-cadence-poller` for Cadence). The function's `VersionAuthz` configuration already gates which roles can invoke through which trigger; the values exposed to user code are informational and let a handler do finer-grained checks (e.g., "only role:admin can pass `force: true`").
+`principal.sub` is the subject the function is invoked as: the caller's subject for an HTTP or API invocation, `sp:cs-scheduler` for a tick of a schedule, `subscription:<binding>` for a message of a subscription, `sp:cs-cadence-poller` for a Cadence trigger, and `function:<namespace>/<function>`, with no roles, for a function that another called with [`cs.invoke`](#csinvoke). `principal.roles` is the list of roles attached to that subject; for HTTP and API invocations it is the scopes and roles of the caller's verified Tikti access token (see [Tikti IAM](Enabled-Services-Tikti-IAM)), for the other triggers it is a fixed set (`role:worker` and `sp:cs-scheduler` for schedules, `role:subscription` for subscriptions, `role:cadence` and `sp:cs-cadence-poller` for Cadence). The function's `VersionAuthz` configuration already gates which roles can invoke through which trigger; the values exposed to user code are informational and let a handler do finer-grained checks (e.g., "only role:admin can pass `force: true`").
 
 `ref` carries the alias the gateway resolved (when invoked through `/v1/web/.../<alias>`) and the concrete version the alias pointed at. Functions that want to log "this is version 17 running under alias prod" can include both. `function` and `namespace` are the canonical identifiers; `tenant` is the resolved tenant id, either a lowercase name such as `acme-dev` or of the form `t_<lowercase-id>` (`tenantPattern` in `internal/domain/names.go`); under `cs fn test` it is `local`.
 
-`trigger.type` is one of `"http"`, `"api"`, `"schedule"`, `"subscription"`, or `"cadence"`. The values are stable and authors should pattern-match on them rather than infer from the shape of `event`. A defensive handler that wants to refuse non-HTTP invocations starts with `if (ctx.trigger.type !== "http") return { statusCode: 405 }`.
+`trigger.type` is one of `"http"`, `"api"`, `"schedule"`, `"subscription"`, `"cadence"`, or `"invoke"` for a function that another called with [`cs.invoke`](#csinvoke). The values are stable and authors should pattern-match on them rather than infer from the shape of `event`. A defensive handler that wants to refuse non-HTTP invocations starts with `if (ctx.trigger.type !== "http") return { statusCode: 405 }`.
 
 `trigger.source` is an object that says where the invocation came from. Its keys depend on the trigger:
 
@@ -130,12 +130,13 @@ These fields are stable: the invoker will add new fields over time, but the v0.1
 | `schedule` | `schedule_name`, `tick_id` |
 | `subscription` | `binding`, `topic`, `envelope_id` (the id of the message on codeQ), `delivery` (how often codeQ has handed the message out, starting at 1) |
 | `cadence` | `domain`, `tasklist`, `workflowId`, `runId`, `activityId`, `activityType`, `workflowType`, `attempt` (`0` for the first) |
+| `invoke` | `parent_activation_id` (the activation of the calling function), `root_activation_id` (the first activation of the chain of calls), `depth` (how many calls of `cs.invoke` lead to this one from there, `1` for a function an HTTP request's function called) |
 
 Queued work (an async API call, a tick of a schedule, a message of a subscription) also carries `attempt`, the number of the attempt starting at 1, and from the second attempt on `retry_of`, the activation id of the first attempt. A handler can use `ctx.trigger.source.attempt` to tell a first run from a retry. The retry policy itself is not passed to the function.
 
-Layered on top of the data fields, the runner binds a single global `cs` object whose properties are capability namespaces. Each namespace is created unconditionally — the property exists even when the manifest grants no operations — and each method on the namespace performs its own permission check before reaching the underlying provider. The six namespaces below are exhaustively those installed by `bindLog`, `bindKV`, `bindCodeQ`, `bindHTTP`, `bindCadence`, and `bindEnv` (`internal/runtime/bind_*.go`).
+Layered on top of the data fields, the runner binds a single global `cs` object whose properties are capability namespaces, and one function, `cs.invoke`. Each namespace is created unconditionally — the property exists even when the manifest grants no operations — and each method on the namespace performs its own permission check before reaching the underlying provider. The six namespaces and the function below are exhaustively those installed by `bindLog`, `bindKV`, `bindCodeQ`, `bindHTTP`, `bindCadence`, `bindEnv` and `bindInvoke` (`internal/runtime/bind_*.go`).
 
-Each `cs.*` method is a thin adapter over the host of the invocation, `runtime.Host` (`internal/runtime/host*.go`), which every runtime shares: it checks the call against the manifest, confines it to the tenant, takes the secrets out of the log and fails with a typed error whose code the [host contract](Reference-Host-Contract#host-calls) lists. The runner builds one host per invocation in `executeJS` (`runner.go`) and binds it in `bindSurface`: a fresh `csObj := rt.NewObject()`, then `bindLog`, `bindKV`, `bindCodeQ`, `bindHTTP`, `bindCadence` and `bindEnv` with the host, and finally `rt.Set("cs", csObj)`. Every binding is per-activation: the closures captured by each `cs.*` method are fresh on each `Execute` call, so a misbehaving handler cannot mutate the capability surface seen by a sibling activation. The cost is a handful of pointer assignments per call, which the cold-start phase absorbs without measurable impact.
+Each `cs.*` method is a thin adapter over the host of the invocation, `runtime.Host` (`internal/runtime/host*.go`), which every runtime shares: it checks the call against the manifest, confines it to the tenant, takes the secrets out of the log and fails with a typed error whose code the [host contract](Reference-Host-Contract#host-calls) lists. The runner builds one host per invocation in `executeJS` (`runner.go`) and binds it in `bindSurface`: a fresh `csObj := rt.NewObject()`, then `bindLog`, `bindKV`, `bindCodeQ`, `bindHTTP`, `bindCadence`, `bindEnv` and `bindInvoke` with the host, and finally `rt.Set("cs", csObj)`. Every binding is per-activation: the closures captured by each `cs.*` method are fresh on each `Execute` call, so a misbehaving handler cannot mutate the capability surface seen by a sibling activation. The cost is a handful of pointer assignments per call, which the cold-start phase absorbs without measurable impact.
 
 ### cs.log
 
@@ -252,6 +253,35 @@ cs.cadence.scheduleActivity(type, input);         // always throws: workflows on
 
 `scheduleActivity` always throws `CS_RUNTIME_CAPABILITY_DENIED` here: scheduling is for workflows, which run in the workflow executor (`internal/cadence/workflow`) with their own API, `cs.workflow`, where `cs.cadence.scheduleActivity` is another name of `cs.workflow.scheduleActivity`. See [Programming Model: Workflows](Programming-Model-Workflows).
 
+### cs.invoke
+
+Call another function of the tenant and wait for its answer.
+
+```js
+const res = cs.invoke("billing/charge@prod", { amount: 7 }, { timeoutMs: 2000 });
+res.statusCode;    // 200, or whatever status the function answered
+res.json();        // its body decoded from JSON, null when it answered nothing
+res.text();        // its body as text
+res.activationId;  // the activation that ran it
+```
+
+The ref is `function`, `namespace/function`, and `@alias` or `@version` after it: `notify`, `notify@3`, `billing/charge@prod`. A function without a namespace is one of the caller's namespace; one without an alias or a version runs the latest version. The function must be listed in the manifest's `capabilities.invoke.functions`, by name or as `namespace/function`; any other call throws `CS_RUNTIME_CAPABILITY_DENIED`:
+
+```json
+{
+  "capabilities": {
+    "kv": { "prefixes": [], "ops": [] },
+    "codeq": { "publishTopics": [] },
+    "http": { "allowHosts": [], "timeoutMs": 1000 },
+    "invoke": { "functions": ["notify", "billing/charge"] }
+  }
+}
+```
+
+The called function runs as an activation of its own, with its own manifest, limits and secrets, as a child of the caller's in the tree of activations. It sees the trigger `invoke` and the caller as its principal (`function:<namespace>/<function>`, no roles); its own `authz` does not apply. It runs until the earliest of the caller's deadline, its own timeout and `timeoutMs`, and stops when the caller stops. The result is what it answered under the [response rule](Reference-Host-Contract#response): a function that returns `{ ok: true }` answers `statusCode` 200 and the body `{"ok":true}`, which `json()` gives back; an answer with status 500 is a result too. `json()` and `text()` are not fields of the result, so a function may return it as its own response: `return cs.invoke("render@prod", event)` answers what `render` answered.
+
+A called function that failed throws `CS_INVOKE_FAILED`, with its activation in the message; one that ran out of time throws `CS_RUNTIME_TIMEOUT`. A failure the called function chose keeps its code and its word on retrying: a caller that lets it through fails with that code. A chain of calls goes at most `cs_invoker_pool.limits.invoke_depth` deep (8 by default) and the call past it throws `CS_INVOKE_DEPTH_EXCEEDED`, so functions that call each other end. The caller keeps its place in the invoker while the called function runs, so a call that finds no room throws `CS_CONCURRENCY_LIMIT` or `CS_TENANT_INFLIGHT_LIMIT` at once instead of waiting; a function that calls itself needs a `maxConcurrency` above 1. The whole contract is in [Calling another function](Reference-Host-Contract#calling-another-function).
+
 ## Capability enforcement
 
 Capabilities are declared in the function manifest at publish time and bound to the published version forever. The shape is constrained by the JSON Schema in `spec/cs.function.script.v1.json` and the strongly-typed validator in `internal/domain/manifest.go`:
@@ -268,7 +298,7 @@ Capabilities are declared in the function manifest at publish time and bound to 
 
 The control plane validates this block at publish time, rejects unknown ops, and persists it as part of the `VersionRecord`. At runtime the invoker re-parses the manifest and threads it into `Runner.Execute`, which validates the structural shape a second time (defense in depth: a corrupted stored bundle cannot widen the privilege surface) before binding the per-call host hooks. The double-validate is intentional and is documented in [Concepts Capabilities and Isolation](Programming-Model-Functions#two-privilege-layers-roles-and-capabilities).
 
-The semantics are default-deny. A capability namespace that is absent from the manifest binds the host hook with an empty allow-list, so the very first call from user code panics. The five denial codes are:
+The semantics are default-deny. A capability namespace that is absent from the manifest binds the host hook with an empty allow-list, so the very first call from user code panics. The denials are:
 
 | Surface          | Code                       | When                                                                      |
 | ---------------- | -------------------------- | ------------------------------------------------------------------------- |
@@ -277,6 +307,7 @@ The semantics are default-deny. A capability namespace that is absent from the m
 | `cs.http.fetch`  | `CS_RUNTIME_CAPABILITY_DENIED`    | Host not in `http.allowHosts`, or host resolves to a private IP.          |
 | `cs.http.fetch`  | `CS_EGRESS_DENIED`         | Host blocked by the tenant-level EgressPolicy (operator-controlled).      |
 | `cs.cadence.*`   | `CS_RUNTIME_CAPABILITY_DENIED`    | `heartbeat` outside a cadence trigger, or `scheduleActivity` in activity. |
+| `cs.invoke`      | `CS_RUNTIME_CAPABILITY_DENIED`    | Function not in `invoke.functions`, or the manifest has no `invoke`.      |
 
 Each denial is raised through `cserrors.New(code, message)` and surfaces in goja as a JavaScript `Error` whose `message` carries the code prefix. The runner's error classification block (in `Runner.Execute`) maps the prefix back onto `ExecutionOutput.ResolvedCode`, which the invoker carries in the `InvocationResult.error` envelope — see [Error Codes](Reference-Error-Codes) for the full mapping. Authors who want to handle a denial in user code rather than fail the activation can wrap the call in `try` / `catch`:
 

@@ -26,6 +26,9 @@ type Services struct {
 	DenyPrivate bool
 	// MaxLogBytes is how much a function may log.
 	MaxLogBytes int
+	// Invoker runs the functions that functions call (cs.invoke). Nil makes
+	// such a call fail.
+	Invoker FunctionInvoker
 }
 
 // Host is the platform as one invocation of a function sees it: each host

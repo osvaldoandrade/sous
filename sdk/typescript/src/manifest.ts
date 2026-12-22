@@ -19,6 +19,9 @@ export interface ManifestCapabilities {
   kv?: { prefixes?: string[] | null; ops?: string[] | null };
   codeq?: { publishTopics?: string[] | null };
   http?: { allowHosts?: string[] | null; timeoutMs?: number };
+  /** The functions of the tenant the function may call with cs.invoke: a
+   * function of its own namespace, or namespace/function. */
+  invoke?: { functions?: string[] | null };
 }
 
 /** A dependency of the function: a URL the control plane fetches, or a file of the bundle. */

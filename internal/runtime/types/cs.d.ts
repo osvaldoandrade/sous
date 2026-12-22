@@ -7,7 +7,8 @@
 
 /** What started an invocation. */
 interface CsTrigger {
-  /** "api", "http", "schedule", "subscription" or "cadence". */
+  /** "api", "http", "schedule", "subscription", "cadence", or "invoke" for a
+   * function that another called with cs.invoke. */
   type: string;
   /** Details of the trigger, such as the schedule and its tick, the topic
    * of a subscription, or the attempt of work that is retried. */
@@ -25,7 +26,9 @@ interface CsContext {
   /** The alias or version the caller named. */
   ref: { alias: string; version: number };
   trigger: CsTrigger;
-  /** Who invoked the function. */
+  /** Who invoked the function. A function that another called with
+   * cs.invoke is invoked as that function: sub "function:<namespace>/<name>",
+   * no roles. */
   principal: { sub: string; roles: string[] };
 }
 
@@ -38,6 +41,25 @@ interface CsResponse {
 }
 
 /**
+ * What a function called with cs.invoke answered, under the response rule:
+ * its status, headers and body, and the activation that ran it. json() and
+ * text() are not fields: the object encodes, and answers, as a CsResponse.
+ */
+interface CsInvokeResult {
+  activationId: string;
+  statusCode: number;
+  headers: Record<string, string>;
+  /** base64 when isBase64Encoded. */
+  body: string;
+  isBase64Encoded: boolean;
+  /** The body decoded from JSON; null when there is none. Throws
+   * CS_VALIDATION_FAILED when it is not JSON. */
+  json(): unknown;
+  /** The body as text, decoded from base64 when it is. */
+  text(): string;
+}
+
+/**
  * The default export of function.js. An object it returns whose statusCode
  * is a number is read as a CsResponse (other fields are dropped, and `body`
  * must be a string); undefined and null answer 200 with no body; any other
@@ -47,6 +69,20 @@ interface CsResponse {
 type CsHandler = (event: any, ctx: CsContext) => unknown | Promise<unknown>;
 
 declare namespace cs {
+  /**
+   * Calls a function of the tenant and waits for its answer. ref is
+   * "function", "namespace/function", and "@alias" or "@version" after it
+   * (the latest version without); the function must be one of the
+   * manifest's capabilities.invoke.functions, or the call throws
+   * CS_RUNTIME_CAPABILITY_DENIED. It runs as an activation of its own, a
+   * child of this one, until the earlier of this function's deadline, its
+   * own timeout and timeoutMs. Throws CS_INVOKE_FAILED when it failed, with
+   * its code when it chose one, CS_RUNTIME_TIMEOUT when it ran out of time,
+   * CS_NOT_FOUND, CS_INVOKE_DEPTH_EXCEEDED, and CS_CONCURRENCY_LIMIT or
+   * CS_TENANT_INFLIGHT_LIMIT when there is no room for it now.
+   */
+  function invoke(ref: string, event?: unknown, options?: { timeoutMs?: number }): CsInvokeResult;
+
   /** Lines of the activation's log, read with `cs fn logs`: "[level] value",
    * a string as it is and any other value as JSON. */
   namespace log {

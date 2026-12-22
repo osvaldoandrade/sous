@@ -74,7 +74,7 @@ The ABI deliberately uses i32 (not i64) for pointers and lengths. wazero support
 
 ## Host imports
 
-The guest may import functions only from the wasm module named `env`. Any other module name — `wasi_snapshot_preview1`, `wasi`, `cs`, the empty string — fails the instantiation check in `validateImports`. Within `env`, the allowlist is the six `cs_*` host functions described below. Imported memories, tables, or globals are also rejected.
+The guest may import functions only from the wasm module named `env`. Any other module name — `wasi_snapshot_preview1`, `wasi`, `cs`, the empty string — fails the instantiation check in `validateImports`. Within `env`, the allowlist is the seven `cs_*` host functions described below. Imported memories, tables, or globals are also rejected.
 
 | Import (in `env`)    | Signature                                                   | Returns                 |
 | -------------------- | ----------------------------------------------------------- | ----------------------- |
@@ -84,6 +84,7 @@ The guest may import functions only from the wasm module named `env`. Any other 
 | `cs_kv_del`          | `(key_ptr: i32, key_len: i32)`                              | `i32 status`            |
 | `cs_codeq_publish`   | `(topic_ptr, topic_len, payload_ptr, payload_len: i32)`     | `i32 status`            |
 | `cs_http_fetch`      | `(req_ptr: i32, req_len: i32)`                              | `i64 packed (ptr, len)` |
+| `cs_invoke`          | `(req_ptr: i32, req_len: i32)`                              | `i64 packed (ptr, len)` |
 
 Conventions:
 
@@ -150,6 +151,22 @@ The host parses the URL, checks the hostname against `manifest.capabilities.http
 ```
 
 The return is the packed `(ptr, len)` of the JSON-encoded envelope inside a fresh guest allocation. A return of `0` indicates either a denied host, a malformed request, or a transport failure; the guest should treat `0` as a generic failure.
+
+### Calling another function
+
+`cs_invoke(req_ptr, req_len)` calls another function of the tenant and waits for its answer, as `cs.invoke` does in cs-js. The request is a JSON document:
+
+```json
+{ "ref": "billing/charge@prod", "event": { "amount": 7 }, "timeoutMs": 2000 }
+```
+
+`ref` is `function`, `namespace/function`, and `@alias` or `@version` after it; the function must be listed in the manifest's `capabilities.invoke.functions`. `event` is any JSON value and `timeoutMs`, optional, shortens the called function's timeout. The answer is what the function answered under the response rule, with the activation that ran it:
+
+```json
+{ "activationId": "...", "statusCode": 200, "headers": { "content-type": "application/json" }, "body": "{\"total\":42}", "isBase64Encoded": false }
+```
+
+The return is the packed `(ptr, len)` of that JSON in a fresh guest allocation, so a module may return it from `handle` as its own response. A return of `0` means the call was refused or failed: a function the manifest does not list, a ref that names nothing, a function that failed or ran out of time, a chain of calls past the depth limit, or no room for the call now. How the called function runs, and the limits of the call, are in [Calling another function](Reference-Host-Contract#calling-another-function).
 
 ## Capability enforcement
 

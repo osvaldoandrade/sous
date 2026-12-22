@@ -149,6 +149,15 @@ const (
 	// succeed. A function that does not catch it fails with
 	// CS_RUNTIME_EXCEPTION.
 	CSHTTPFetchFailed Code = "CS_HTTP_FETCH_FAILED"
+	// CSInvokeFailed is what a call of another function (cs.invoke) fails
+	// with when that function failed. It carries the code and the word on
+	// retrying of a failure the called function chose. A function that does
+	// not catch it fails with CS_RUNTIME_EXCEPTION.
+	CSInvokeFailed Code = "CS_INVOKE_FAILED"
+	// CSInvokeDepthExceeded refuses a call of another function (cs.invoke)
+	// that would go deeper than cs_invoker_pool.limits.invoke_depth from
+	// the first function of the chain. The function was not run.
+	CSInvokeDepthExceeded Code = "CS_INVOKE_DEPTH_EXCEEDED"
 	// E5.02 signed-bundle errors. See wiki/Operators-Security.md "Signing".
 
 	CSSignatureMissing     Code = "CS_SIGNATURE_MISSING"

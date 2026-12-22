@@ -278,6 +278,7 @@ cs_invoker_pool:
     max_result_bytes: 262144
     max_error_bytes: 65536
     max_log_bytes: 1048576
+    invoke_depth: 8
   retry:
     max_attempts: 1
     base_ms: 500
@@ -304,6 +305,7 @@ cs_invoker_pool:
 - `cache.bundles_max`, `cache.bytes_max` — bounds of the invoker's bundle cache: how many bundles it keeps and how many bytes they may be together. Bundles are cached by their SHA-256, so an entry never goes stale; when a bound is passed, the bundle used longest ago is dropped. A bundle is verified against its digest when it is read from storage. A missing or zero value for either turns the cache off, and every invocation reads its bundle from the database.
 - `limits.max_result_bytes` — maximum size of the result a function returns, encoded as JSON as it is stored. The end of a longer body is cut until the result fits, and the answer carries `X-CS-Truncated`. Default `262144` (256 KiB), at most `524288`.
 - `limits.max_error_bytes` — maximum size of the error payload. Above the cap the error is truncated and `X-CS-Truncated: error` is stamped on the response. Default `65536` (64 KiB).
+- `limits.invoke_depth` — how many calls of `cs.invoke` deep a chain of functions may go from its first function: a function that an HTTP request, a schedule or any other trigger started is at depth 0, the function it calls at depth 1, and so on. The call that would go deeper fails with `CS_INVOKE_DEPTH_EXCEEDED` and runs nothing, so that functions that call each other, A to B to A, end. Default `8`; a missing value or `0` means the default; a value below `0` or above `32` fails the load of the file. See [Calling another function](Reference-Host-Contract#calling-another-function).
 - `limits.max_log_bytes` — cumulative per-activation log byte cap. What exceeds it is dropped, and the log ends with the line `{"truncated": true, "reason": "log_limit_exceeded", "limit_bytes": N}`. Default `1048576` (1 MiB), at most `3145728`.
 - `retry.max_attempts` — how often, at most, the work nobody waits for runs: API calls in `async` mode, ticks of schedules and messages of subscriptions. `1`, the default, disables retry; the most is `10`, and a value outside `0` to `10` fails the load of the file. Callers that wait (HTTP, synchronous API calls, Cadence activities) are never retried by Sous.
 - `retry.base_ms` — the wait after the first failed attempt, in milliseconds. It doubles with each further attempt. Default `500`.

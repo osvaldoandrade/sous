@@ -86,6 +86,10 @@ type Config struct {
 	// Cadence records the heartbeats of the activities functions run
 	// (cs.cadence.heartbeat). Nil makes a heartbeat fail.
 	Cadence runtime.CadenceProvider
+	// Invoker runs the functions that functions call (cs.invoke), for the
+	// invocation the process runs. Nil makes such a call fail with
+	// CS_INVOKER_UNAVAILABLE.
+	Invoker runtime.FunctionInvoker
 
 	MaxResultBytes int
 	MaxErrorBytes  int

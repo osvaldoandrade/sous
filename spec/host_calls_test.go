@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/osvaldoandrade/sous/internal/cli/localrun"
+	"github.com/osvaldoandrade/sous/internal/config"
 	"github.com/osvaldoandrade/sous/internal/domain"
 	"github.com/osvaldoandrade/sous/internal/runtime"
 	"github.com/osvaldoandrade/sous/internal/runtime/egress"
@@ -71,8 +72,8 @@ func offeredNames(t *testing.T, calls map[string]hostCall, runtimeKey string) []
 	return names
 }
 
-// declaredJSFunctions reads the functions cs.d.ts declares in namespace cs,
-// as "cs.kv.get".
+// declaredJSFunctions reads the functions cs.d.ts declares in namespace cs
+// and in the namespaces in it, as "cs.invoke" and "cs.kv.get".
 func declaredJSFunctions() []string {
 	namespaceRe := regexp.MustCompile(`^\s*(?:declare\s+)?namespace\s+(\w+)\s*\{`)
 	functionRe := regexp.MustCompile(`^\s*function\s+(\w+)\s*\(`)
@@ -90,8 +91,8 @@ func declaredJSFunctions() []string {
 			stack = stack[:len(stack)-1]
 			continue
 		}
-		if m := functionRe.FindStringSubmatch(line); m != nil && len(stack) == 2 && stack[0] == "cs" {
-			out = append(out, "cs."+stack[1]+"."+m[1])
+		if m := functionRe.FindStringSubmatch(line); m != nil && len(stack) > 0 && stack[0] == "cs" {
+			out = append(out, strings.Join(append(stack[:len(stack):len(stack)], m[1]), "."))
 		}
 	}
 	slices.Sort(out)
@@ -219,6 +220,9 @@ func TestTheLimitsOfTheHostCallsAreTheCodes(t *testing.T) {
 		"kv maxPrefixes":                  {kvLimits["maxPrefixes"].(float64), prefixes},
 		"kv maxInteger":                   {kvLimits["maxInteger"].(float64), domain.MaxKVInteger},
 		"kv.incr maxInteger":              {calls["kv.incr"].Limits["maxInteger"], domain.MaxKVInteger},
+		"invoke maxEventBytes":            {calls["invoke"].Limits["maxEventBytes"], runtime.MaxInvokeEventBytes},
+		"invoke defaultMaxDepth":          {calls["invoke"].Limits["defaultMaxDepth"], config.DefaultInvokeDepth},
+		"invoke maxDepth":                 {calls["invoke"].Limits["maxDepth"], config.MaxInvokeDepth},
 	} {
 		if pair[0] != pair[1] {
 			t.Errorf("%s: the contract says %v, the code %v", what, pair[0], pair[1])
@@ -253,7 +257,7 @@ func TestTheCtxIsContextDoc(t *testing.T) {
 		}
 	}
 	slices.Sort(produced)
-	local := slices.Sorted(slices.Values([]string{localrun.TriggerAPI, localrun.TriggerHTTP, localrun.TriggerSchedule, localrun.TriggerSubscription, localrun.TriggerCadence}))
+	local := slices.Sorted(slices.Values(localrun.Triggers()))
 	if !slices.Equal(produced, local) {
 		t.Errorf("the contract has the triggers %v, cs fn test %v", produced, local)
 	}

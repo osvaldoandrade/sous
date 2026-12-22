@@ -140,7 +140,19 @@ var variants = map[string]func(m map[string]any){
 	"import with md5": func(m map[string]any) {
 		m["imports"] = map[string]any{"zod": map[string]any{"path": "z.js", "integrity": "md5-abc"}}
 	},
-	"import of empty name":    func(m map[string]any) { m["imports"] = map[string]any{" ": map[string]any{"path": "z.js"}} },
+	"import of empty name": func(m map[string]any) { m["imports"] = map[string]any{" ": map[string]any{"path": "z.js"}} },
+	"invoke": func(m map[string]any) {
+		caps(m)["invoke"] = map[string]any{"functions": []any{"notify", "billing/charge"}}
+	},
+	"invoke nothing":           func(m map[string]any) { caps(m)["invoke"] = map[string]any{"functions": []any{}} },
+	"invoke without functions": func(m map[string]any) { caps(m)["invoke"] = map[string]any{} },
+	"invoke functions null":    func(m map[string]any) { caps(m)["invoke"] = map[string]any{"functions": nil} },
+	"invoke an alias":          func(m map[string]any) { caps(m)["invoke"] = map[string]any{"functions": []any{"notify@prod"}} },
+	"invoke a bad name":        func(m map[string]any) { caps(m)["invoke"] = map[string]any{"functions": []any{"No"}} },
+	"invoke a bad namespace": func(m map[string]any) {
+		caps(m)["invoke"] = map[string]any{"functions": []any{"Billing/charge"}}
+	},
+	"invoke 65 functions":     func(m map[string]any) { caps(m)["invoke"] = map[string]any{"functions": repeat("fn", 65)} },
 	"workflow":                func(m map[string]any) { m["cadence"] = map[string]any{"kind": "workflow"} },
 	"cadence without kind":    func(m map[string]any) { m["cadence"] = map[string]any{} },
 	"capabilities not object": func(m map[string]any) { m["capabilities"] = "all" },

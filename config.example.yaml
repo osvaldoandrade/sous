@@ -206,10 +206,14 @@ cs_invoker_pool:
   cache:
     bundles_max: 1000
     bytes_max: 536870912
+  # invoke_depth is how many calls of cs.invoke deep a chain of functions may
+  # go from its first function; the call that would go deeper fails with
+  # CS_INVOKE_DEPTH_EXCEEDED, so that functions that call each other end.
   limits:
     max_result_bytes: 262144
     max_error_bytes: 65536
     max_log_bytes: 1048576
+    invoke_depth: 8
   # Retries of the work nobody waits for: API calls in async mode, ticks of
   # schedules and messages of subscriptions. A failed attempt returns the
   # message to codeQ, which delivers it again after the wait; every attempt

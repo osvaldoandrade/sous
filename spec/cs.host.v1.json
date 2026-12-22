@@ -47,13 +47,13 @@
         "type": "object",
         "description": "What started the invocation: one of the types of triggers, and its source, without the retry policy.",
         "properties": {
-          "type": { "enum": ["api", "http", "schedule", "subscription", "cadence"] },
+          "type": { "enum": ["api", "http", "schedule", "subscription", "cadence", "invoke"] },
           "source": { "type": "object" }
         }
       },
       "principal": {
         "type": "object",
-        "description": "Who the function is invoked as.",
+        "description": "Who the function is invoked as. A function that another called with cs.invoke is invoked as that function: sub function:<namespace>/<function>, and no roles.",
         "properties": {
           "sub": { "type": "string" },
           "roles": { "type": "array", "items": { "type": "string" } }
@@ -82,6 +82,11 @@
       "from": "A message of a codeQ topic that a subscription binds the function to (internal/roles/invoker/subscriptions.go).",
       "event": "The message decoded from JSON, or a string when it is not JSON.",
       "source": ["binding", "topic", "envelope_id", "delivery", "attempt", "retry_of"]
+    },
+    "invoke": {
+      "from": "A call of cs.invoke by another function of the tenant, which waits for the answer (internal/app/invocation/nested.go).",
+      "event": "The event of the call, as JSON; null when the call has none.",
+      "source": ["parent_activation_id", "root_activation_id", "depth"]
     },
     "cadence": {
       "from": "A task of a Cadence activity that a worker binding takes (internal/roles/poller/activity.go).",
@@ -261,7 +266,17 @@
         "CS_CODEQ_NOT_CONNECTED": { "retryable": false, "description": "The tenant has no codeQ credential, or it was refused." },
         "CS_HTTP_FETCH_FAILED": { "retryable": true, "description": "The request could not be completed: the host could not be resolved or reached, the connection or TLS failed, too many redirects, or the request ran out of its timeout." },
         "CS_CADENCE_HEARTBEAT_FAILED": { "retryable": true, "description": "Cadence could not be told." },
-        "CS_CADENCE_CANCELED": { "retryable": false, "description": "The workflow asked to cancel the activity. A function that does not catch it ends as ActivityCanceled." }
+        "CS_CADENCE_CANCELED": { "retryable": false, "description": "The workflow asked to cancel the activity. A function that does not catch it ends as ActivityCanceled." },
+        "CS_NOT_FOUND": { "retryable": false, "description": "The function, the alias or the version a call names does not exist, or the function was deleted." },
+        "CS_INVOKE_FAILED": { "retryable": false, "description": "The function a call ran failed. The error names it and its activation, and carries the code and the word on retrying of a failure it chose, so that a function that does not catch it fails the same way." },
+        "CS_INVOKE_DEPTH_EXCEEDED": { "retryable": false, "description": "The call would go deeper than cs_invoker_pool.limits.invoke_depth calls from the first function of the chain. Nothing ran." },
+        "CS_RUNTIME_TIMEOUT": { "retryable": true, "description": "The function a call ran did not finish by its deadline." },
+        "CS_CONCURRENCY_LIMIT": { "retryable": true, "description": "The invoker, or the function, runs as many invocations as it may: a call does not wait for room, so that functions that wait for each other cannot hold every place. Nothing ran." },
+        "CS_TENANT_INFLIGHT_LIMIT": { "retryable": true, "description": "The tenant runs its share of the invoker. Nothing ran." },
+        "CS_INVOKER_UNAVAILABLE": { "retryable": true, "description": "The function could not be given to an invoker or a process, or the runtime reaches no invoker." },
+        "CS_SIGNATURE_INVALID": { "retryable": false, "description": "The signature of the version a call names no longer verifies. Nothing ran." },
+        "CS_SECRET_NOT_FOUND": { "retryable": false, "description": "A secret of the version a call names does not exist. Nothing ran." },
+        "CS_SECRET_UNAVAILABLE": { "retryable": true, "description": "The secrets of the version a call names could not be read. Nothing ran." }
       }
     }
   },
@@ -431,6 +446,23 @@
         "cs-wasm@1": { "offered": false }
       }
     },
+    "invoke": {
+      "description": "Calls a function of the tenant that capabilities.invoke lists, any alias or version of it, and waits for its answer. The function runs as an activation of its own, under its own manifest and secrets, a child of the caller's in the tree of activations, with the trigger invoke; it is invoked as the caller (ctx.principal), and its authz does not apply: the caller's manifest decides. It runs until the earliest of the caller's deadline, its own timeout and the timeoutMs of the call, and stops when the caller stops. A chain of calls goes at most cs_invoker_pool.limits.invoke_depth calls deep from its first function, so that functions that call each other end. While the function runs the caller keeps its place in the invoker: a call that finds no room fails at once instead of waiting for one.",
+      "capability": { "manifest": "capabilities.invoke" },
+      "args": [
+        { "name": "ref", "type": "string", "description": "[namespace/]function[@alias|@version]: a function of the caller's namespace, or of another namespace of the tenant, and an alias or a version of it. Neither is the latest version." },
+        { "name": "event", "optional": true, "description": "Any JSON value; null when left out." },
+        { "name": "options", "optional": true, "description": "{timeoutMs}: a shorter timeout than the function's own." }
+      ],
+      "result": "What the function answered, under the response rule, and the activation that ran it: {activationId, statusCode, headers, body, isBase64Encoded}. An answer with any status, 500 among them, is a result; only a failure of the function is an error. cs-js adds json(), the body decoded from JSON or null when there is none, and text(), the body as text, decoded from base64 when it is; neither is a field the result is encoded with, so a function may answer it as its own response.",
+      "errors": ["CS_RUNTIME_CAPABILITY_DENIED", "CS_VALIDATION_FAILED", "CS_NOT_FOUND", "CS_INVOKE_FAILED", "CS_INVOKE_DEPTH_EXCEEDED", "CS_RUNTIME_TIMEOUT", "CS_CONCURRENCY_LIMIT", "CS_TENANT_INFLIGHT_LIMIT", "CS_INVOKER_UNAVAILABLE", "CS_STORAGE_READ_FAILED", "CS_STORAGE_UNAVAILABLE", "CS_SIGNATURE_INVALID", "CS_SECRET_NOT_FOUND", "CS_SECRET_UNAVAILABLE"],
+      "limits": { "maxEventBytes": 6291456, "defaultMaxDepth": 8, "maxDepth": 32 },
+      "runtimes": {
+        "cs-js@1": { "offered": true, "names": ["cs.invoke"], "description": "cs.invoke(ref, event, { timeoutMs })" },
+        "cs-python@1": { "offered": false },
+        "cs-wasm@1": { "offered": true, "names": ["cs_invoke"], "description": "Takes {ref, event, timeoutMs} as JSON and answers the result as JSON, or 0 when the call is refused or fails." }
+      }
+    },
     "cadence.scheduleActivity": {
       "description": "Workflows only: they run in an executor of their own, with cs.workflow. In a function the call always fails.",
       "args": [],
@@ -442,8 +474,5 @@
         "cs-wasm@1": { "offered": false }
       }
     }
-  },
-  "reserved": {
-    "invoke": "Calls another function of the same tenant, with a capability the manifest declares. A later version of this contract adds it, under this name, in every runtime."
   }
 }

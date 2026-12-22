@@ -16,14 +16,23 @@ import (
 type envContextKey struct{}
 
 // WithEnv returns a derived context that carries env for the duration of
-// a single activation. Passing a nil or empty map leaves ctx untouched so
-// the runtime fast-paths to "no secrets configured" without an extra
-// allocation. Callers should never reuse the returned context across
-// activations: the embedded map is read-only by convention but mutating
-// the caller's copy after the call would still race the runtime read.
+// a single activation, in place of any env ctx carried: an activation that
+// runs under the context of another, as a function that another called with
+// cs.invoke does inside the invoker, sees its own secrets and never the
+// other's. Passing a nil or empty map to a context without secrets leaves it
+// untouched, so the runtime fast-paths to "no secrets configured" without an
+// extra allocation. Callers should never reuse the returned context across
+// activations: the embedded map is read-only by convention but mutating the
+// caller's copy after the call would still race the runtime read.
 func WithEnv(ctx context.Context, env map[string]string) context.Context {
-	if ctx == nil || len(env) == 0 {
+	if ctx == nil {
 		return ctx
+	}
+	if len(env) == 0 {
+		if EnvFromContext(ctx) == nil {
+			return ctx
+		}
+		return context.WithValue(ctx, envContextKey{}, map[string]string(nil))
 	}
 	// Shallow-copy so a misbehaving caller cannot mutate the env after
 	// the runtime started reading from it.

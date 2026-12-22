@@ -84,7 +84,10 @@ type Alias struct {
 
 // WithManifestDefaults returns c with the limits and the capabilities it
 // leaves out taken from m: the configuration a version is published, stored
-// and signed with.
+// and signed with. The capabilities of a manifest have invoke only when the
+// manifest lists functions under it, so that the configuration of one that
+// lists none has the form it had before functions could call functions, and
+// the signatures made then still verify.
 func (c VersionConfig) WithManifestDefaults(m Manifest) VersionConfig {
 	if c.TimeoutMS == 0 {
 		c.TimeoutMS = m.Limits.TimeoutMS
@@ -100,6 +103,9 @@ func (c VersionConfig) WithManifestDefaults(m Manifest) VersionConfig {
 			"kv":    map[string]any{"prefixes": m.Capabilities.KV.Prefixes, "ops": m.Capabilities.KV.Ops},
 			"codeq": map[string]any{"publish_topics": m.Capabilities.CodeQ.PublishTopics},
 			"http":  map[string]any{"allow_hosts": m.Capabilities.HTTP.AllowHosts, "timeout_ms": m.Capabilities.HTTP.TimeoutMS},
+		}
+		if invoke := m.Capabilities.Invoke; invoke != nil && len(invoke.Functions) > 0 {
+			c.Capabilities["invoke"] = map[string]any{"functions": invoke.Functions}
 		}
 	}
 	return c

@@ -44,7 +44,8 @@ func function(t *testing.T, manifest string, files map[string][]byte) fundir.Fun
 
 const jsManifest = `{"schema":"cs.function.script.v1","runtime":"cs-js","entry":"function.js","handler":"default",
 "limits":{"timeoutMs":%d,"memoryMb":64,"maxConcurrency":1},
-"capabilities":{"kv":{"prefixes":["k:"],"ops":["get","set","del"]},"codeq":{"publishTopics":["jobs.*"]},"http":{"allowHosts":["api.example.com"],"timeoutMs":1000}}}`
+"capabilities":{"kv":{"prefixes":["k:"],"ops":["get","set","del"]},"codeq":{"publishTopics":["jobs.*"]},"http":{"allowHosts":["api.example.com"],"timeoutMs":1000},
+"invoke":{"functions":["notify"]}}}`
 
 func js(t *testing.T, code string) fundir.Function {
 	t.Helper()
@@ -107,7 +108,9 @@ func TestOfflineServicesFailClearly(t *testing.T) {
 		{`await cs.kv.del("k:1")`, "cs.kv.del is not available"},
 		{`await cs.codeq.publish("jobs.x", {})`, "cs.codeq.publish is not available"},
 		{`await cs.http.fetch("https://api.example.com/x")`, "cs.http.fetch is not available"},
+		{`await cs.invoke("notify@prod", {})`, "cs.invoke is not available"},
 		{`await cs.kv.get("other")`, "prefix"},
+		{`await cs.invoke("other")`, "capabilities.invoke"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.call, func(t *testing.T) {
@@ -115,7 +118,7 @@ func TestOfflineServicesFailClearly(t *testing.T) {
 			if res.Invocation.Status != "error" || res.Invocation.Error == nil || !strings.Contains(res.Invocation.Error.Message, tt.want) {
 				t.Fatalf("got %+v", res.Invocation.Error)
 			}
-			if tt.want != "prefix" && !strings.Contains(res.Invocation.Error.Message, "cs fn deploy and cs invoke") {
+			if !strings.HasSuffix(tt.call, `("other")`) && !strings.Contains(res.Invocation.Error.Message, "cs fn deploy and cs invoke") {
 				t.Fatalf("the error does not say what to do: %q", res.Invocation.Error.Message)
 			}
 		})

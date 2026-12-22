@@ -619,7 +619,7 @@ cs fn test . --data '{"name":"ada"}' --trigger http --env GREETING=hi
 | `--data <string>` |  | The event, in JSON. |
 | `--env <stringArray>` |  | Variable of the function as NAME=VALUE; repeat for more. |
 | `--event <string>` |  | File with the event, in JSON; - reads standard input. |
-| `--trigger <string>` | `api` | Trigger the run comes from: api, http, schedule, subscription, cadence. |
+| `--trigger <string>` | `api` | Trigger the run comes from: api, http, schedule, subscription, cadence, invoke. |
 
 ## cs fn versions
 
