@@ -96,6 +96,46 @@ func TestEveryTemplateRuns(t *testing.T) {
 	}
 }
 
+// The templates of cs-js read the bodies they are given with the helpers of
+// the runtime, and fail with a code of their own with CsError.
+func TestTheJSTemplatesUseTheHelpersAndCsError(t *testing.T) {
+	cases := []struct {
+		name, template, trigger string
+		event                   map[string]any
+		status, body, code      string
+	}{
+		{"a request with JSON", "http-handler", TriggerHTTP, map[string]any{"isBase64Encoded": true, "body": "eyJpZCI6ICLDqTQyIn0="}, "success", `{"ok":true,"input":{"id":"é42"}}`, ""},
+		{"a request without JSON", "http-handler", TriggerHTTP, map[string]any{"isBase64Encoded": true, "body": "bm90IGpzb24="}, "success", `{"error":"the body is not JSON"}`, ""},
+		{"a call of the API", "http-handler", TriggerAPI, map[string]any{"id": 7}, "success", `{"ok":true,"input":{"id":7}}`, ""},
+		{"a tick", "http-handler", TriggerSchedule, map[string]any{}, "error", "", "WRONG_TRIGGER"},
+		{"an activity input", "cadence-activity", TriggerAPI, map[string]any{"input": map[string]any{"raw_base64": "eyJvcmRlcklkIjoiby00MiJ9"}}, "success", `{"ok":true,"result":{"orderId":"o-42"}}`, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			files, err := templates.Render(domain.RuntimeCSJS, tc.template, templates.Variables{Name: "fn"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			manifest := string(files["manifest.json"])
+			delete(files, "manifest.json")
+			res := run(t, function(t, manifest, files), Input{Event: tc.event, Trigger: tc.trigger})
+			inv := res.Invocation
+			if inv.Status != tc.status {
+				t.Fatalf("got %+v %+v, logs %q", inv, inv.Error, res.Logs)
+			}
+			if tc.code != "" {
+				if inv.Error == nil || inv.Error.Code != tc.code || inv.Error.Retryable == nil || *inv.Error.Retryable {
+					t.Fatalf("the error is %+v", inv.Error)
+				}
+				return
+			}
+			if inv.Result == nil || inv.Result.Body != tc.body {
+				t.Fatalf("got %+v, want the body %s", inv.Result, tc.body)
+			}
+		})
+	}
+}
+
 // Offline, every service of the platform fails with an error that says why,
 // after the checks of the manifest.
 func TestOfflineServicesFailClearly(t *testing.T) {
