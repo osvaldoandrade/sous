@@ -9,27 +9,18 @@ function ndjson(res: ServerResponse, ...values: unknown[]): void {
   res.end(values.map((v) => `${JSON.stringify(v)}\n`).join(""));
 }
 
-test("listPage reads a page of the log as JSON, each line with its offset", async (t) => {
-  const server = await serve(t, (_req, res) =>
-    sendJson(res, 200, { chunks: ["[info] c", "[info] d"], cursor: "4", next_cursor: "4", truncated: false }),
-  );
-  const page = await clientOf(server).logs.listPage("a1", { cursor: "2", limit: 2 });
-  assert.deepEqual(page, {
-    items: [
-      { offset: 2, line: "[info] c" },
-      { offset: 3, line: "[info] d" },
-    ],
-    next_cursor: "4",
-    truncated: false,
-  });
+test("listPage returns the JSON page of the operation", async (t) => {
+  const page = { chunks: ["[info] c", "[info] d"], cursor: "4", next_cursor: "4", truncated: false };
+  const server = await serve(t, (_req, res) => sendJson(res, 200, page));
+  assert.deepEqual(await clientOf(server).logs.listPage("a1", { cursor: "2", limit: 2 }), page);
   assert.equal(server.requests[0]?.url, "/v1/tenants/acme/activations/a1/logs?limit=2&cursor=2");
 });
 
-test("list reads the log page after page until next_cursor is empty", async (t) => {
+test("list reads the NDJSON pages of the log to its end, each line with its offset", async (t) => {
   const server = await serve(t, (req, res) =>
     req.query.get("cursor") === "2"
-      ? sendJson(res, 200, { chunks: ["c"], cursor: "3", next_cursor: "", truncated: true })
-      : sendJson(res, 200, { chunks: ["a", "b"], cursor: "2", next_cursor: "2", truncated: false }),
+      ? ndjson(res, { offset: 2, line: "c" }, { eof: true, next_cursor: "3", truncated: false })
+      : ndjson(res, { offset: 0, line: "a" }, { offset: 1, line: "b" }, { eof: false, next_cursor: "2", truncated: false }),
   );
   const lines = await collect(clientOf(server).logs.list("a1", { limit: 2 }));
   assert.deepEqual(lines, [
@@ -37,6 +28,16 @@ test("list reads the log page after page until next_cursor is empty", async (t) 
     { offset: 1, line: "b" },
     { offset: 2, line: "c" },
   ]);
+  assert.deepEqual(
+    server.requests.map((r) => r.url),
+    ["/v1/tenants/acme/activations/a1/logs?format=ndjson&limit=2", "/v1/tenants/acme/activations/a1/logs?format=ndjson&cursor=2&limit=2"],
+  );
+});
+
+test("list does not wait for an activation that runs: an empty page ends it", async (t) => {
+  const server = await serve(t, (_req, res) => ndjson(res, { eof: false, next_cursor: "0", truncated: false }));
+  assert.deepEqual(await collect(clientOf(server).logs.list("a1")), []);
+  assert.equal(server.requests.length, 1);
 });
 
 test("follow streams a complete log as NDJSON and ends at its trailer", async (t) => {

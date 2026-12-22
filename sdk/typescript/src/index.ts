@@ -36,7 +36,7 @@ export type { DraftArchive, DraftContent, DraftFiles, FunctionsService, GetFunct
 export type { HealthService } from "./services/health.js";
 export type { InfoService } from "./services/info.js";
 export type { HttpInvokeOptions, InvocationsService, InvokeRequest } from "./services/invocations.js";
-export type { LogPage, LogsService } from "./services/logs.js";
+export type { LogReadOptions, LogsService } from "./services/logs.js";
 export type { NamespacesService } from "./services/namespaces.js";
 export type { SchedulesService } from "./services/schedules.js";
 export type { SigningKeysService } from "./services/signing-keys.js";
