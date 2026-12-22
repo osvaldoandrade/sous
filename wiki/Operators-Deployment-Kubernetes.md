@@ -47,7 +47,7 @@ Resource sizing for the gateway should account for the requests in flight. Each 
 
 The invoker runs at 10 replicas by default and is the workhorse of the data plane. It is the only Deployment that runs user code, so its sizing dominates capacity planning. The default port is 8082. Besides `/healthz`, `/readyz`, and `/metrics` it serves `POST /internal/v1/invoke`, where the other Deployments send the invocations whose callers wait. The endpoint accepts only tokens of the installation's own codeQ key, and the invoker does not serve external traffic. The invoker also consumes the queued work from codeQ: asynchronous API calls, the ticks of schedules, and the messages of subscriptions.
 
-The invoker's HPA targets 70% CPU utilization with min replicas equal to `.Values.replicas.invokerPool` (10) and max replicas of 50. CPU-only autoscaling is a reasonable v0.1 default for CPU-bound workloads. For I/O-bound functions the invoker's own metrics are the better signal: `cs_invoker_inflight` and `cs_invoker_refused_total` for the calls whose callers wait, and `cs_invoker_queue_lag_ms` for the work on `cs.invoke`. The chart leaves these metrics unwired; operators add them via an HPA strategic merge patch once the metrics pipeline is in place.
+The invoker's HPA targets 70% CPU utilization with min replicas equal to `.Values.replicas.invokerPool` (10) and max replicas of 50. CPU-only autoscaling is a reasonable v0.1 default for CPU-bound workloads. For I/O-bound functions the invoker's own metrics are the better signal: `cs_invoker_inflight` and `cs_invoker_refused_total` for the calls whose callers wait, and `cs_invoker_queue_lag_seconds` for the work on `cs.invoke`. The chart leaves these metrics unwired; operators add them via an HPA strategic merge patch once the metrics pipeline is in place.
 
 Resource sizing for the invoker is workload-dependent. Each replica runs `cs_invoker_pool.workers.threads` consumers of `cs.invoke` (32 in the chart's values) and holds a place for at most `cs_invoker_pool.workers.max_inflight` invocations at once (2048 in the chart's values). A caller that waits is refused with `429` when a replica has no place left, so the sum over the replicas is the room the installation has for synchronous calls. The limits are per replica: `max_inflight`, the tenant's share (64 by default, `CS_INVOKER_TENANT_INFLIGHT`), and a version's `max_concurrency`. For cs-js workloads, a reasonable starting point is 1 CPU request, 1Gi memory request, 4 CPU limit, 4Gi memory limit per replica. A cs-wasm function's process may take up to 256 MB for the runtime besides the function's `memory_mb`, so cs-wasm workloads want larger memory limits. There is no sizing for cs-python workloads on the shipped image, because it cannot run them (see below).
 
@@ -55,9 +55,42 @@ The chart's values run functions in processes of their own (`cs_invoker_pool.iso
 
 A function process raises its `oom_score_adj` to 500, so that the kernel ends it before the invoker when the container runs out of memory. Where the value it inherited is already higher it keeps that, since a process without privileges cannot lower it. The kubelet sets that value by the pod's quality-of-service class: 1000 for BestEffort pods, and above 500 for Burstable pods whose memory request is less than half of the node's memory. In such pods the function processes and the invoker have the same value, and the kernel chooses between them by memory alone. In a Guaranteed pod (requests equal to limits) the function processes are chosen first.
 
-The image has no `python3`, so cs-python functions do not run in it as shipped: they fail with error type `RuntimeUnavailable` (`python3 not on PATH`). Running them needs an invoker image built with `python3` on its `PATH`; each running cs-python function then adds a Python interpreter, a process of its own, to the memory of the replica. The invoker runs each interpreter in Linux namespaces of its own, so the pod's seccomp and AppArmor profiles, and the node's kernel, must let it create user, mount, PID, network, IPC and UTS namespaces and mount in them; where they do not, cs-python functions fail with `IsolationUnavailable` (see [Security](Operators-Security#the-runtimes)).
+The image has no `python3`, so cs-python functions do not run in it as shipped: they fail with error type `RuntimeUnavailable` (`python3 not on PATH`), and the invoker says so at start, at level info. Running them needs an invoker image built with `python3` on its `PATH`; each running cs-python function then adds a Python interpreter, a process of its own, to the memory of the replica. The invoker runs each interpreter in Linux namespaces of its own, which the pod has to allow: see [cs-python and its namespaces](#cs-python-and-its-namespaces).
 
 Every invoker replica runs a consumer for every enabled subscription (internal/roles/invoker/subscriptions.go). With more than one replica, the messages of an `ordered` subscription are therefore taken by more than one consumer; operators who rely on the order of an `ordered` subscription should run a single invoker replica.
+
+### cs-python and its namespaces
+
+With `cs_invoker_pool.isolation.python: namespaces`, the default, the invoker runs each cs-python interpreter in user, mount, PID, network, IPC and UTS namespaces of its own and mounts its view of the system in them (see [Security](Operators-Security#the-runtimes)). The node and the pod must let an unprivileged process do that:
+
+- **The kernel** has user namespaces (`user.max_user_namespaces` above 0, as it is on current distributions). Nodes whose AppArmor lets only the programs its profiles name create user namespaces, as Ubuntu 24.04 does (`kernel.apparmor_restrict_unprivileged_userns=1`), need that sysctl at 0, or a profile of the invoker's own that allows them (below).
+- **seccomp.** The pod's seccomp profile must allow `clone` and `unshare` with the namespace flags, and `mount`, `umount2` and `pivot_root`. Kubernetes runs a container without a seccomp profile unless the pod, or the kubelet's `seccompDefault`, asks for `RuntimeDefault`; whether the runtime's default profile allows these calls depends on the runtime and its version (Docker's does).
+- **AppArmor.** On nodes that run AppArmor, the container runtime confines every container with its default profile (`cri-containerd.apparmor.d` or `docker-default`), which refuses `mount`. This is the usual reason cs-python is not isolated on Kubernetes.
+
+The invoker tries this once as it starts, with an interpreter that runs nothing, and says what it found. Where the namespaces are refused it logs one error, at level `error`, that begins `cs-python: the interpreters cannot be isolated on this invoker` and says what was refused (under AppArmor's default profile, `making the mounts private: permission denied`) and what to change; its `/readyz` ends with a line that begins `cs-python: isolation unavailable`; and `cs_python_isolation_available` is 0. The pod stays Ready, because its cs-js and cs-wasm functions run, while its cs-python functions fail with `IsolationUnavailable` until the pod is changed and restarted. Where they are allowed, `/readyz` ends with `cs-python: isolated in Linux namespaces` and the gauge is 1. To check a pod (the image has no shell or `curl`):
+
+```sh
+kubectl -n code-sous-system logs deploy/cs-invoker-pool | grep cs-python
+kubectl -n code-sous-system port-forward deploy/cs-invoker-pool 8082:8082 &
+curl -s http://127.0.0.1:8082/readyz
+```
+
+The chart's `appArmorProfile.invokerPool`, empty by default, gives the invoker's container another AppArmor profile; the other Deployments keep the runtime's:
+
+| Value | Effect |
+| --- | --- |
+| `""` | The runtime's default profile, which refuses the mounts. |
+| `Unconfined` | No AppArmor confinement for the invoker's container. The namespaces, the process of each function, its limits and the checks of the host still apply, but AppArmor no longer confines the container where functions run. The Pod Security Standards `baseline` and `restricted` refuse it. |
+| `Localhost/<name>` | A profile of your own, loaded on every node that may run the invoker, typically the runtime's default with the rules for `mount`, `umount`, `pivot_root` and, where the node restricts them, `userns` added. `baseline` and `restricted` accept it. |
+| `RuntimeDefault` | The runtime's default profile, named. |
+
+On Kubernetes 1.30 and later the chart sets the container's `securityContext.appArmorProfile`; on earlier versions it sets the pod annotation `container.apparmor.security.beta.kubernetes.io/cs-invoker-pool`, which those versions read. `helm install` and `helm upgrade` take the version from the cluster; `helm template` takes it from `--kube-version`. A value other than these fails the render.
+
+```sh
+helm upgrade --install code-sous deploy/helm/code-sous --set appArmorProfile.invokerPool=Unconfined
+```
+
+`Unconfined` and the profiles above were not run on a cluster: the start check and the error were tested in Docker containers whose seccomp profile refuses `mount` the way AppArmor's default profile does, and the chart was rendered for Kubernetes 1.28 to 1.32. An installation that runs only code it trusts can set `cs_invoker_pool.isolation.python: none` instead and leave the profiles as they are; the invoker then warns at start, and warns that every interpreter runs as root when the container runs as root, which the shipped image (`nonroot`) does not.
 
 ### Schedules: no Deployment
 
@@ -153,7 +186,7 @@ Image pull credentials are injected via `imagePullSecrets` on the Deployment's s
 Every role serves `/healthz` (liveness) and `/readyz` (readiness) on its own listener. The chart configures both probes via HTTP GET against the container's port. The probes share the same path conventions across roles:
 
 - `/healthz` returns 200 OK if the process is alive. It does not check dependencies.
-- `/readyz` returns 200 OK if the process can serve traffic — specifically, if CefasDB and codeQ both accept the installation's credentials. The check also needs Tikti, which issues the access tokens.
+- `/readyz` returns 200 OK if the process can serve traffic — specifically, if CefasDB and codeQ both accept the installation's credentials. The check also needs Tikti, which issues the access tokens. The invoker's body ends with a line on how its cs-python interpreters run (`cs-python: isolated in Linux namespaces`, `cs-python: isolation unavailable, ...`, `cs-python: not isolated (...)`), which does not change its readiness: see [cs-python and its namespaces](#cs-python-and-its-namespaces).
 
 Probe timing is left at Kubernetes defaults (initial delay 0, period 10s, timeout 1s, failure threshold 3, success threshold 1 for readiness). Operators tuning for faster failover should reduce the period and failure threshold; operators tuning for slower-starting workloads should increase the initial delay.
 
@@ -170,7 +203,7 @@ Both dependencies should live in their own namespace (e.g., `cefasdb-system`, `c
 
 ## Observability
 
-Every pod exposes Prometheus metrics at `/metrics` on its port. The chart does not ship a ServiceMonitor or PodMonitor — operators using the kube-prometheus stack layer those separately, one per Deployment, each targeting that Deployment's one port. A process serves the same set of measurements on every port it listens on, so scraping one port per pod is the rule; in this chart every pod has one role and one port. The metric prefix is `cs_` (e.g., `cs_invocations_total`, `cs_invoker_refused_total`, `cs_invoker_queue_lag_ms`, `cs_schedule_ticks_total`). [Observability](Operators-Observability) lists the series and their labels.
+Every pod exposes Prometheus metrics at `/metrics` on its port. The chart does not ship a ServiceMonitor or PodMonitor — operators using the kube-prometheus stack layer those separately, one per Deployment, each targeting that Deployment's one port. A process serves the same set of measurements on every port it listens on, so scraping one port per pod is the rule; in this chart every pod has one role and one port. The metric prefix is `cs_` (e.g., `cs_invocations_total`, `cs_invoker_refused_total`, `cs_invoker_queue_lag_seconds`, `cs_schedule_ticks_total`). [Observability](Operators-Observability) lists the series and their labels.
 
 Structured logs are emitted to stdout in JSON form by every pod. Kubernetes' default log collection (kubectl logs, fluentd/fluent-bit sidecars, cloud-provider log aggregators) captures these without further configuration.
 
@@ -187,6 +220,7 @@ After `helm install` (or `helm upgrade`) succeeds, the operator should verify:
 5. `cs-http-gateway` responds to an invoke request for a published function. A `503 CS_INVOKER_UNAVAILABLE` here means that the gateway cannot reach the invoker at `cs_invoker_pool.url`, or that the invoker refuses its token.
 6. A schedule can be created. A `503 CS_CODEQ_UNAVAILABLE` whose message names `codeq:admin` means that the codeQ key lacks that scope.
 7. `cs_schedule_ticks_total` on an invoker pod grows once the schedule's first slot has passed.
+8. On an invoker image with `python3`, `/readyz` of an invoker pod ends with `cs-python: isolated in Linux namespaces`, and `cs_python_isolation_available` is 1 (see [cs-python and its namespaces](#cs-python-and-its-namespaces)).
 
 The fastest end-to-end check is to publish a small function via `cs-control` and invoke it via `cs-http-gateway`; that single test exercises Tikti, CefasDB reads and writes, the call from the gateway to the invoker, and the invoker's full execution path. An invocation with `"mode":"async"` adds the codeQ publish and consume.
 

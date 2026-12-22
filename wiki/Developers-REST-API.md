@@ -858,7 +858,7 @@ caller is answered, so it never shows the status `running`. When the version's
 `Idempotency-Key` is answered first and recorded afterwards, in a batch with
 other activations: **a read of its activation right after the answer may
 answer `404 CS_NOT_FOUND`, and the lists and the logs may not show it yet**,
-for up to the lag of the invoker's queue (`cs_invoker_activation_lag_ms`,
+for up to the lag of the invoker's queue (`cs_invoker_activation_lag_seconds`,
 usually a few milliseconds). Calls with an `Idempotency-Key`, Cadence
 activities and queued work are recorded before the answer whatever the
 version says. An async API call

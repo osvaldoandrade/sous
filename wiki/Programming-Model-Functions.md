@@ -439,7 +439,7 @@ A version's `durability` says when the activation of a call whose caller waits i
 - **`sync`** (the default) writes the activation, its log and its entries in the lists of activations in one durable write, and answers the caller after it. A read of the activation right after the answer finds it.
 - **`async`** answers the caller as soon as the function returned, and writes the activation afterwards. The invoker holds the activations of such calls in a bounded queue and writes them in batches, many activations in one write of CefasDB, which makes them durable at once: the write that a `sync` call waits for, about 7 ms on the reference machine, is taken out of the answer and shared.
 
-The cost of `async` is consistency for readers: **a read of the activation right after the answer may not find it**. `GET /v1/tenants/{tenant}/activations/{id}`, its logs and the lists of activations answer `404` (or leave it out) until the invoker has written it, usually a few milliseconds after the answer and at most for the lag of the queue, which `cs_invoker_activation_lag_ms` shows (see [Observability](Operators-Observability)). A client that needs to read the activation right away keeps `sync`.
+The cost of `async` is consistency for readers: **a read of the activation right after the answer may not find it**. `GET /v1/tenants/{tenant}/activations/{id}`, its logs and the lists of activations answer `404` (or leave it out) until the invoker has written it, usually a few milliseconds after the answer and at most for the lag of the queue, which `cs_invoker_activation_lag_seconds` shows (see [Observability](Operators-Observability)). A client that needs to read the activation right away keeps `sync`.
 
 What stays `sync` whatever the version says:
 

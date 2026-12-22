@@ -291,6 +291,26 @@ With `cs_invoker_pool.isolation.mode: process` the function processes run in the
 
 **Escalation.** If `on_demand` stays high after `spare` was raised, compare the settings the pods actually run with against the intended ones.
 
+## 14. cs-python functions fail with IsolationUnavailable
+
+**Symptoms.** cs-python activations fail with error type `IsolationUnavailable` and their code does not run, while cs-js and cs-wasm functions on the same invokers succeed. `cs_python_isolation_available` is 0 on the invokers that run them, and their `/readyz`, still `200`, ends with a line that begins `cs-python: isolation unavailable`.
+
+**Triage.**
+
+1. Read the start log of an invoker for its line about cs-python: `kubectl -n code-sous-system logs deploy/cs-invoker-pool | grep cs-python`. At level `error` it says what the system refused, after `Why:`.
+2. Compare the reason with the causes below.
+3. Check which nodes the failing pods run on: `min by (instance) (cs_python_isolation_available)`. Nodes of one kind, or of one OS image, point to the node's policy.
+
+**Likely causes.**
+
+- **`making the mounts private: permission denied`.** AppArmor's default container profile refuses the mounts, as on most Kubernetes nodes that run AppArmor. Remediation: give the invoker's container another profile, `Unconfined` or a profile of your own (the chart's `appArmorProfile.invokerPool`; see [cs-python and its namespaces](Operators-Deployment-Kubernetes#cs-python-and-its-namespaces)).
+- **`starting the sandbox: fork/exec /proc/self/exe: operation not permitted`.** The kernel or the seccomp profile refuses the namespaces themselves: user namespaces off (`user.max_user_namespaces=0`), restricted to the programs AppArmor names (`kernel.apparmor_restrict_unprivileged_userns=1`, as on Ubuntu 24.04), or a seccomp profile without `clone` and `unshare` of namespaces. Remediation: allow them on the node, or in the pod's seccomp profile.
+- **Another reason.** The sandbox could not be built for something else the message names, such as a missing directory or a full temporary file system. Remediation: as the message says.
+
+**Remediation.** Change the pod or the node, then restart the invokers: an invoker tries the isolation once, as it starts. An installation that runs only code it trusts may set `cs_invoker_pool.isolation.python: none` instead.
+
+**Escalation.** If the start log of the restarted invoker says `cs-python: each interpreter runs in Linux namespaces of its own` and functions still fail with `IsolationUnavailable`, the policy of the node changed after the start, or a function process runs under another policy than the invoker: compare the pod's security context and the node.
+
 ## Cross-references
 
 - [Operators Observability](Operators-Observability) — the alert definitions and the metric inventory consumed by these runbooks.

@@ -22,6 +22,23 @@ service:
 
 resources: {}
 
+# The AppArmor profile of the invoker's container, on nodes that run AppArmor.
+# cs-python runs each interpreter in Linux namespaces of its own and mounts in
+# them (cs_invoker_pool.isolation.python: namespaces), which the default
+# AppArmor profile of the container runtime refuses. The invoker then says so
+# as it starts, in its log, its /readyz and cs_python_isolation_available, and
+# cs-python functions fail with IsolationUnavailable; cs-js and cs-wasm
+# functions are not affected. Empty, the default, keeps the runtime's profile.
+# Unconfined lifts AppArmor from the container; Localhost/<name> applies a
+# profile of your own, loaded on every node, that allows the namespaces and
+# the mounts; RuntimeDefault names the runtime's. On Kubernetes 1.30 and later
+# the chart sets the container's securityContext.appArmorProfile, before that
+# the annotation container.apparmor.security.beta.kubernetes.io/<container>
+# (helm template takes the version from --kube-version). See the wiki page
+# Operators-Deployment-Kubernetes.
+appArmorProfile:
+  invokerPool: ""
+
 # How long Kubernetes waits for a pod that was told to stop before it kills
 # it. Keep it above config's server.shutdown_grace_ms, which is how long the
 # server lets requests in flight finish.

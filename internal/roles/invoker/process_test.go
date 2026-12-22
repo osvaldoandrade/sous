@@ -27,6 +27,7 @@ import (
 	secretsmemory "github.com/osvaldoandrade/sous/internal/plugins/secrets/memory"
 	"github.com/osvaldoandrade/sous/internal/roles"
 	"github.com/osvaldoandrade/sous/internal/runtime"
+	"github.com/osvaldoandrade/sous/internal/runtime/python"
 	"github.com/osvaldoandrade/sous/internal/testutil"
 	"github.com/osvaldoandrade/sous/internal/testutil/wasmmod"
 	"github.com/osvaldoandrade/sous/internal/worker"
@@ -35,6 +36,9 @@ import (
 // The test binary is also the program an invoker starts for each function,
 // when a test runs functions in processes of their own.
 func TestMain(m *testing.M) {
+	// It also builds the sandbox of a cs-python interpreter that an
+	// invoker that isolates them starts, as cs-server does.
+	python.RunIfSandbox()
 	worker.RunIfChild(testRuntimes)
 	os.Exit(m.Run())
 }

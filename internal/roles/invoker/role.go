@@ -21,9 +21,13 @@ const serverIdleTimeout = 60 * time.Second
 // for, and the consumers of the work that nobody waits for.
 func (e *Executor) Run(ctx context.Context) error {
 	defer e.Close()
+	e.startPython(ctx)
 	mux := http.NewServeMux()
 	mux.Handle("/metrics", e.metrics.Handler())
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok")) })
+	// The readiness depends on the storage and the queue alone: an invoker
+	// whose cs-python interpreters cannot be isolated still runs cs-js and
+	// cs-wasm functions. Its last line says how cs-python runs.
 	mux.HandleFunc("/readyz", func(w http.ResponseWriter, r *http.Request) {
 		err := e.store.Ping(r.Context())
 		if err == nil {
@@ -31,10 +35,10 @@ func (e *Executor) Run(ctx context.Context) error {
 		}
 		if err != nil {
 			w.WriteHeader(http.StatusServiceUnavailable)
-			_, _ = w.Write([]byte(err.Error()))
+			_, _ = w.Write([]byte(err.Error() + "\n" + e.pythonReadiness() + "\n"))
 			return
 		}
-		_, _ = w.Write([]byte("ready"))
+		_, _ = w.Write([]byte("ready\n" + e.pythonReadiness() + "\n"))
 	})
 	mux.Handle(invoke.Path, e.tracing.Middleware("invoker")(invoke.Handler(e, e.installation.Verify)))
 	server := &http.Server{

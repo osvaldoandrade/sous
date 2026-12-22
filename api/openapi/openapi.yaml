@@ -2946,7 +2946,7 @@ components:
             /v1/tenants/{tenant}/activations/{id}, its logs and the lists of
             activations may not find it until it is written, usually a few
             milliseconds after the answer and at most for the lag that
-            cs_invoker_activation_lag_ms shows. When the invoker cannot hold
+            cs_invoker_activation_lag_seconds shows. When the invoker cannot hold
             the activation it is written before the answer, as with sync.
             Calls with an Idempotency-Key, Cadence activities and queued work
             are written before the answer whatever this says, so that a
