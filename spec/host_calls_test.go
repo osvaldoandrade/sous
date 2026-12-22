@@ -126,7 +126,7 @@ func declaredFields(t *testing.T, source []byte, opening string) []string {
 // names it gives, and no other: cs-js the functions cs.d.ts declares (which
 // the tests of internal/runtime/types hold to what the runtime gives),
 // cs-python the builtins cs_python.pyi declares, cs-wasm the imports it
-// allows.
+// allows, which are also the imports of its error model.
 func TestEachRuntimeOffersTheHostCallsOfTheContract(t *testing.T) {
 	calls := hostCalls(t)
 	if got, want := offeredNames(t, calls, "cs-js@1"), declaredJSFunctions(); !slices.Equal(got, want) {
@@ -141,8 +141,10 @@ func TestEachRuntimeOffersTheHostCallsOfTheContract(t *testing.T) {
 		t.Errorf("cs-python: the contract names %v, cs_python.pyi declares %v", got, builtins)
 	}
 	imports := slices.Sorted(slices.Values(wasm.Imports()))
-	if got := offeredNames(t, calls, "cs-wasm@1"); !slices.Equal(got, imports) {
-		t.Errorf("cs-wasm: the contract names %v, the runtime allows the imports %v", got, imports)
+	_, doc := loadHostContract(t)
+	named := append(offeredNames(t, calls, "cs-wasm@1"), slices.Collect(maps.Keys(section(t, doc, "runtimes", "cs-wasm@1", "errorImports")))...)
+	if slices.Sort(named); !slices.Equal(named, imports) {
+		t.Errorf("cs-wasm: the contract names %v, the runtime allows the imports %v", named, imports)
 	}
 }
 
@@ -235,7 +237,7 @@ func TestTheStatusesOfCsWasmAreItsABIs(t *testing.T) {
 	_, doc := loadHostContract(t)
 	statuses := section(t, doc, "runtimes", "cs-wasm@1", "statuses")
 	var want []string
-	for _, s := range []int32{wasm.StatusOK, wasm.StatusErrInvalidArg, wasm.StatusErrCapDenied, wasm.StatusErrHostFailure} {
+	for _, s := range wasm.Statuses() {
 		want = append(want, strconv.Itoa(int(s)))
 	}
 	if got := slices.Sorted(maps.Keys(statuses)); !slices.Equal(got, slices.Sorted(slices.Values(want))) {

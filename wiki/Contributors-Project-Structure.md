@@ -182,6 +182,8 @@ Its tests, with `internal/openapitest`, check every schema against its Go type, 
 `spec/spec_test.go` validates the manifests of `examples/` and of the `cs fn init` scaffolds against it, checks that it and `Manifest.Validate` accept and refuse the same variants of them, and that it has every field of `domain.Manifest`.
 See [Schemas](Reference-Schemas) for the rendered view.
 
+`spec/wasm/cs_host.h` is the C header of the host ABI of cs-wasm: the imports of `env` with their types, the exports a module provides, the statuses and the constants. The tests of `internal/runtime/wasm` compare it with the host module of the runtime and compile the C function of [Creating Functions: WebAssembly](Creating-Functions-WebAssembly) against it.
+
 ## `deploy/` — deployment artifacts
 
 `deploy/` collects everything an operator needs to run Sous in a real environment.
