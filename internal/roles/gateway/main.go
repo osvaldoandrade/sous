@@ -25,6 +25,7 @@ import (
 	"github.com/osvaldoandrade/sous/internal/observability"
 	"github.com/osvaldoandrade/sous/internal/plugins/messaging"
 	"github.com/osvaldoandrade/sous/internal/plugins/persistence"
+	"github.com/osvaldoandrade/sous/internal/ratelimit"
 	"github.com/osvaldoandrade/sous/internal/roles"
 )
 
@@ -86,7 +87,7 @@ func (s *server) router(authnProvider authz.Provider) http.Handler {
 	r.Group(func(pr chi.Router) {
 		pr.Use(authz.AuthnMiddleware(authnProvider))
 		pr.Use(ownTenantMiddleware)
-		pr.Use(rateLimitMiddleware(newRateLimiter(rateLimitConfigFromLimits(limits.FromConfig(&s.cfg)))))
+		pr.Use(rateLimitMiddleware(ratelimit.ForInvocations(limits.FromConfig(&s.cfg))))
 		pr.HandleFunc("/v1/web/{tenant}/{namespace}/{function}/{ref}", s.invokeHTTP)
 		pr.HandleFunc("/v1/web/{tenant}/{namespace}/{function}/{ref}/*", s.invokeHTTP)
 	})

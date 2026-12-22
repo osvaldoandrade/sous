@@ -24,13 +24,16 @@ const (
 	DefaultDraftTTLSeconds   = 86400            // 24 h
 	DefaultActTTLSeconds     = 604800           // 7 d
 	DefaultTenantRPS         = 200
-	DefaultFunctionRPS       = 20
 	DefaultTenantMaxInflight = 64
+	// DefaultFunctionRPS is no rate per function: a function may take the
+	// whole rate of its tenant unless function_rps sets one.
+	DefaultFunctionRPS = 0
 )
 
 // Limits is the consolidated, typed view of every platform limit and quota
-// knob. All fields are positive integers; defaults are applied by FromConfig
-// when the corresponding config value is zero or negative.
+// knob. All fields but FunctionRPS are positive integers; defaults are
+// applied by FromConfig when the corresponding config value is zero or
+// negative.
 type Limits struct {
 	// Size limits (bytes).
 	MaxBundleBytes int
@@ -46,14 +49,17 @@ type Limits struct {
 	ActivationTTLSeconds int
 
 	// Quotas.
-	TenantRPS         int
+	TenantRPS int
+	// FunctionRPS is the request rate of one function of a tenant, on top of
+	// TenantRPS; 0 is no rate per function.
 	FunctionRPS       int
 	TenantMaxInflight int
 }
 
 // FromConfig projects a *config.Config into a Limits value, applying spec
 // defaults for any unset field. It never returns an error: zero/negative
-// inputs are treated as "use the documented default".
+// inputs are treated as "use the documented default", which for FunctionRPS
+// is no rate per function.
 func FromConfig(cfg *config.Config) Limits {
 	return Limits{
 		MaxBundleBytes:       positiveOr(cfg.CSControl.Limits.MaxBundleBytes, DefaultMaxBundleBytes),
@@ -66,7 +72,7 @@ func FromConfig(cfg *config.Config) Limits {
 		DraftTTLSeconds:      positiveOr(cfg.CSControl.Limits.DraftTTLSeconds, DefaultDraftTTLSeconds),
 		ActivationTTLSeconds: positiveOr(cfg.CSControl.Limits.ActTTLSeconds, DefaultActTTLSeconds),
 		TenantRPS:            positiveOr(cfg.CSHTTPGateway.RateLimits.TenantRPS, DefaultTenantRPS),
-		FunctionRPS:          positiveOr(cfg.CSHTTPGateway.RateLimits.FunctionRPS, DefaultFunctionRPS),
+		FunctionRPS:          max(cfg.CSHTTPGateway.RateLimits.FunctionRPS, DefaultFunctionRPS),
 		TenantMaxInflight:    positiveOr(cfg.CSInvokerPool.Workers.MaxInflight, DefaultTenantMaxInflight),
 	}
 }

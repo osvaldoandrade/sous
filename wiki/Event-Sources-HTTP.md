@@ -136,28 +136,24 @@ The bucket is a textbook token-bucket: `TenantRPS` tokens replenish per second u
 cs_http_gateway:
   rate_limits:
     tenant_rps: 200
-    function_rps: 20
+    function_rps: 0
 ```
 
 When the bucket has tokens, the request proceeds. When it is empty, the gateway returns `CS_RATE_LIMITED` with HTTP 429 and a `Retry-After` header expressed in whole seconds, computed from the time until the next token would replenish:
 
 ```go
-ok, retry := limiter.allow(tenant)
-if !ok {
-    seconds := int(math.Ceil(retry.Seconds()))
-    if seconds < 1 {
-        seconds = 1
-    }
-    w.Header().Set("Retry-After", strconv.Itoa(seconds))
-    cserrors.WriteHTTP(w, cserrors.New(cserrors.CSRateLimited, "tenant rate limit exceeded"), ...)
+if ok, refusal := limiter.Allow(tenant, namespace, function); !ok {
+    w.Header().Set("Retry-After", strconv.Itoa(ratelimit.RetryAfterSeconds(refusal.RetryAfter)))
+    httpx.WriteHTTP(w, cserrors.New(cserrors.CSRateLimited, refusal.Error()), requestID)
+    return
 }
 ```
 
-The limiter holds one bucket per tenant in a `map[string]*bucketEntry`. An opportunistic janitor evicts entries whose `lastSeen` is older than the 10-minute eviction TTL so the map size stays bounded in long-running gateways without contention. Requests that do not carry a tenant in their URL — the health, ready, and metrics endpoints — bypass the limiter entirely.
+`refusal.Error()` is `tenant rate limit exceeded` or `function rate limit exceeded`, and `Retry-After` is at least 1. The limiter holds one bucket per tenant, and one per function when `function_rps` is set, in a `sync.Map`; a request moves its bucket with a compare-and-swap, so no lock is shared between them. A sweep that a request starts in the background forgets the buckets that have been full for 10 minutes, so the map stays bounded in long-running gateways without contention. Requests that do not carry a tenant in their URL — the health, ready, and metrics endpoints — bypass the limiter entirely.
 
-Rejections are counted in a per-tenant `rejects` map for tests and observability. The 429 status is the gateway's only backpressure signal to the client; the gateway never queues or delays a request internally, so the round-trip cost of a rejected call is bounded by the middleware path.
+Rejections are counted per bucket for tests and observability. The 429 status is the gateway's only backpressure signal to the client; the gateway never queues or delays a request internally, so the round-trip cost of a rejected call is bounded by the middleware path.
 
-The same `rate_limits` block carries `function_rps` (`20` in the example). The gateway reads the value but enforces no per-function rate. What bounds a single function is the `max_concurrency` of its version, and what bounds a tenant beyond its request rate is the tenant's share of the invoker. The invoker enforces both, by lining up or refusing invocations as described under "Sync vs async modes" below and in [Capacity and Limits](Operators-Capacity-and-Limits). The gateway's own job is the tenant-scope token bucket.
+The same `rate_limits` block carries `function_rps`, the rate of one function of a tenant, `0` in the example and by default, which sets none. Above `0`, each function, named by its tenant, namespace and name, has a token bucket of `function_rps` tokens of its own on top of its tenant's. A request takes its tenant's token first, then its function's; one its function's bucket refuses gets `429 CS_RATE_LIMITED` with the message `function rate limit exceeded` and a `Retry-After` of its own, and gives the tenant's token back, so that a busy function does not use up the rate of the other functions of its tenant. Beyond the rates, what bounds a single function is the `max_concurrency` of its version, and what bounds a tenant is its share of the invoker. The invoker enforces both, by lining up or refusing invocations as described under "Sync vs async modes" below and in [Capacity and Limits](Operators-Capacity-and-Limits).
 
 The rate limiter survives gateway replica turnover. Each replica owns an independent bucket, which means a tenant's effective RPS is `tenant_rps × replicas`. That is the intended behaviour: scaling out gateway replicas is also how a tenant's headroom scales. A tenant that needs a hard global cap independent of replica count uses a coordinator on the codeQ side (a subscription with a max-concurrency limit) rather than relying on the gateway. The gateway's bucket is a fairness device, not a billing meter.
 
@@ -465,12 +461,12 @@ cs_http_gateway:
     max_query_bytes: 16384      # 16 KiB query string cap
   rate_limits:
     tenant_rps: 200             # steady-state replenishment per tenant
-    function_rps: 20            # read, not enforced
+    function_rps: 0             # per function, on top; 0 sets none
 ```
 
 `plugins.authn.tikti` names the Tikti whose tokens the gateway accepts. `plugins.persistence.cefasdb.addr` is the database the gateway reads version metadata from and keeps idempotency records in. `cs_invoker_pool.url` is where a gateway process without the `invoker` role reaches the invoker. `plugins.messaging.codeq` must be configured although the gateway publishes nothing: a token of the installation's codeQ API key is what the processes of an installation show each other. The gateway's readiness check does not include codeQ. The full reference lives in [Configuration Reference](Operators-Configuration-Reference).
 
-A tenant that wants tighter caps than the gateway defaults uses the per-version `Config.TimeoutMS` to constrain wall time, and the per-version `authz.invoke_http_roles` to constrain who can invoke. The gateway-wide limits (`max_body_bytes`, `max_header_bytes`, `tenant_rps`) are deployment-level dials, not per-tenant overrides. The second limit a tenant meets is its share of the invoker: 64 invocations at once by default, set for all tenants with the environment variable `CS_INVOKER_TENANT_INFLIGHT`.
+A tenant that wants tighter caps than the gateway defaults uses the per-version `Config.TimeoutMS` to constrain wall time, and the per-version `authz.invoke_http_roles` to constrain who can invoke. The gateway-wide limits (`max_body_bytes`, `max_header_bytes`, `tenant_rps`, `function_rps`) are deployment-level dials, not per-tenant overrides. The second limit a tenant meets is its share of the invoker: 64 invocations at once by default, set for all tenants with the environment variable `CS_INVOKER_TENANT_INFLIGHT`.
 
 ## Agent-to-agent invocation
 

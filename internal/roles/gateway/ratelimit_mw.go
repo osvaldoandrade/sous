@@ -7,59 +7,27 @@ import (
 
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/httpx"
-	"github.com/osvaldoandrade/sous/internal/limits"
 	"github.com/osvaldoandrade/sous/internal/observability"
 	"github.com/osvaldoandrade/sous/internal/ratelimit"
 )
 
-// rateLimitConfig captures the per-tenant token-bucket parameters. RPS is the
-// steady-state replenishment rate and Burst is the maximum bucket capacity.
-// Zero or negative values fall back to the documented defaults in
-// internal/limits.
-type rateLimitConfig struct {
-	TenantRPS   float64
-	TenantBurst int
-}
-
-// rateLimitConfigFromLimits projects a limits.Limits value into the
-// middleware configuration. Burst defaults to TenantRPS when no explicit
-// burst is documented (matches the contract in wiki/Operators-Capacity-and-Limits.md).
-func rateLimitConfigFromLimits(l limits.Limits) rateLimitConfig {
-	rps := float64(l.TenantRPS)
-	if rps <= 0 {
-		rps = float64(limits.DefaultTenantRPS)
-	}
-	burst := l.TenantRPS
-	if burst <= 0 {
-		burst = limits.DefaultTenantRPS
-	}
-	return rateLimitConfig{TenantRPS: rps, TenantBurst: burst}
-}
-
-// rateLimiter is the per-tenant rate limiter of the gateway.
-type rateLimiter = ratelimit.Limiter
-
-// newRateLimiter constructs the rate limiter of cfg.
-func newRateLimiter(cfg rateLimitConfig, opts ...ratelimit.Option) *rateLimiter {
-	return ratelimit.New(cfg.TenantRPS, cfg.TenantBurst, opts...)
-}
-
-// rateLimitMiddleware enforces a per-tenant token bucket on all requests
-// whose path matches the gateway invoke prefix. Requests that do not embed a
-// tenant (health/metrics/etc.) are passed through unchanged.
-func rateLimitMiddleware(limiter *rateLimiter) func(http.Handler) http.Handler {
+// rateLimitMiddleware limits the requests whose path is an invoke route: those
+// of each tenant to its rate, and those of each function to the rate of a
+// function, when the installation sets one (ratelimit.Invocations). A request
+// over a rate is answered 429 CS_RATE_LIMITED with a Retry-After. Requests
+// that name no tenant (health, metrics and the like) pass unchanged.
+func rateLimitMiddleware(limiter *ratelimit.Invocations) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			tenant := tenantFromInvokePath(r.URL.Path)
-			if tenant == "" {
+			target := invokeTargetOf(r.URL.Path)
+			if target.tenant == "" {
 				next.ServeHTTP(w, r)
 				return
 			}
-			ok, retry := limiter.Allow(tenant)
-			if !ok {
-				w.Header().Set("Retry-After", strconv.Itoa(ratelimit.RetryAfterSeconds(retry)))
+			if ok, refusal := limiter.Allow(target.tenant, target.namespace, target.function); !ok {
+				w.Header().Set("Retry-After", strconv.Itoa(ratelimit.RetryAfterSeconds(refusal.RetryAfter)))
 				httpx.WriteHTTP(w,
-					cserrors.New(cserrors.CSRateLimited, "tenant rate limit exceeded"),
+					cserrors.New(cserrors.CSRateLimited, refusal.Error()),
 					observability.RequestIDFromContext(r.Context()))
 				return
 			}
@@ -68,18 +36,28 @@ func rateLimitMiddleware(limiter *rateLimiter) func(http.Handler) http.Handler {
 	}
 }
 
-// tenantFromInvokePath extracts {tenant} from a /v1/web/{tenant}/... URL.
-// Returns "" when the path is not an invoke route so health endpoints and
-// other middleware-irrelevant paths bypass quota accounting.
-func tenantFromInvokePath(path string) string {
+// invokeTarget is what a /v1/web/{tenant}/{namespace}/{function}/... path
+// names.
+type invokeTarget struct {
+	tenant, namespace, function string
+}
+
+// invokeTargetOf reads the tenant, namespace and function of a
+// /v1/web/{tenant}/{namespace}/{function}/... path. A path that is not an
+// invoke route names no tenant, so that health endpoints and the like are not
+// counted; the parts a shorter path leaves out are empty.
+func invokeTargetOf(path string) invokeTarget {
 	const prefix = "/v1/web/"
-	if !strings.HasPrefix(path, prefix) {
+	rest, ok := strings.CutPrefix(path, prefix)
+	if !ok {
+		return invokeTarget{}
+	}
+	parts := strings.SplitN(rest, "/", 4)
+	part := func(i int) string {
+		if i < len(parts) {
+			return strings.TrimSpace(parts[i])
+		}
 		return ""
 	}
-	rest := strings.TrimPrefix(path, prefix)
-	slash := strings.IndexByte(rest, '/')
-	if slash < 0 {
-		return strings.TrimSpace(rest)
-	}
-	return strings.TrimSpace(rest[:slash])
+	return invokeTarget{tenant: part(0), namespace: part(1), function: part(2)}
 }

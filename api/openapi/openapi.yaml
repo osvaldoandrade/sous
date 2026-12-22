@@ -820,8 +820,10 @@ paths:
         Location: GET it, with ?wait= to hold until it finished. A mode other
         than sync or async is 400 CS_VALIDATION_FAILED. A tenant over its
         request rate (the per-tenant token bucket of the gateway, of
-        cs_http_gateway.rate_limits.tenant_rps, 429 CS_RATE_LIMITED), or a
-        function or invoker at its concurrency limit, is 429 with Retry-After.
+        cs_http_gateway.rate_limits.tenant_rps, 429 CS_RATE_LIMITED), a
+        function over its own (of function_rps, when the installation sets
+        it), or a function or invoker at its concurrency limit, is 429 with
+        Retry-After.
         A function that is deleted, or whose alias or version does not exist,
         is 404 CS_NOT_FOUND, and nothing runs or is queued.
       security:
@@ -1943,7 +1945,8 @@ paths:
       an event with version "2.0", routeKey "$default", rawPath,
       rawQueryString, headers (lowercase, without Authorization),
       requestContext.http.method and .path, and the body in base64 with
-      isBase64Encoded true. Each tenant has a request rate limit (429
+      isBase64Encoded true. Each tenant has a request rate limit, and each
+      function one of its own when the installation sets it (429
       CS_RATE_LIMITED). A request with an Idempotency-Key runs the function
       once: the same request again gets the stored answer, marked with
       X-CS-Idempotency-Replay, and another request with the same key is 409

@@ -75,8 +75,11 @@ are in [Reference: Error Codes](Reference-Error-Codes).
 
 Rate limits apply at two layers. The HTTP gateway enforces a per-tenant
 token-bucket on the invoke path (`/v1/web/...`) with the rate and burst
-sourced from `cs_http_gateway.rate_limits.tenant_rps`; exceeding the bucket
-returns `429 CS_RATE_LIMITED` with a `Retry-After` header in whole seconds.
+sourced from `cs_http_gateway.rate_limits.tenant_rps`, and, when
+`cs_http_gateway.rate_limits.function_rps` is above 0, a per-function one on
+top; exceeding a bucket returns `429 CS_RATE_LIMITED` with a `Retry-After`
+header in whole seconds, and a message that says which rate it was
+(`tenant rate limit exceeded` or `function rate limit exceeded`).
 Apart from the rate, an invocation whose caller waits is refused at once when
 the invoker has no room for it: `429 CS_TENANT_INFLIGHT_LIMIT` or
 `429 CS_CONCURRENCY_LIMIT`, both with `Retry-After: 1` (sections 1.7 and 2.1).
@@ -843,7 +846,8 @@ call. See [Retries and dead letters](Managing-Functions-Retries).
 Calls to this route, sync or async, count against the tenant's request rate
 with the per-tenant token bucket the gateway applies (section 2), and the same
 setting: `cs_http_gateway.rate_limits.tenant_rps` requests per second, in
-bursts of as many. The control plane keeps buckets of its own, per process. A
+bursts of as many, and the per-function bucket of `function_rps` when it is
+above 0. The control plane keeps buckets of its own, per process. A
 call over the rate is `429 CS_RATE_LIMITED` with `Retry-After` in whole
 seconds, and nothing runs or is queued; only the callers of the tenant in the
 path count against it. The other routes of the control plane are not limited.
@@ -1917,6 +1921,7 @@ Limit checks (defaults from `internal/limits`):
 | Headers size         | `cs_http_gateway.limits.max_header_bytes` (default 64 KiB) | `CS_VALIDATION_FAILED`     |
 | Body size            | `cs_http_gateway.limits.max_body_bytes` (default 6 MiB)   | `CS_BODY_TOO_LARGE`        |
 | Per-tenant RPS       | `cs_http_gateway.rate_limits.tenant_rps`                  | `CS_RATE_LIMITED` + `Retry-After` header |
+| Per-function RPS     | `cs_http_gateway.rate_limits.function_rps` (default 0, none) | `CS_RATE_LIMITED` + `Retry-After` header |
 
 The gateway resolves the version (`ResolveVersion(ref)`), reads the
 version metadata to obtain the timeout and authz roles, and builds an
