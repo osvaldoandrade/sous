@@ -108,6 +108,12 @@ string_enum! {
         /// `CS_HTTP_FETCH_FAILED`: a request of a function could not be
         /// completed. 500.
         HttpFetchFailed = "CS_HTTP_FETCH_FAILED",
+        /// `CS_INVOKE_FAILED`: a function that another one called with
+        /// `cs.invoke` failed. 500.
+        InvokeFailed = "CS_INVOKE_FAILED",
+        /// `CS_INVOKE_DEPTH_EXCEEDED`: a call of `cs.invoke` would go deeper
+        /// than the invoker allows. 500.
+        InvokeDepthExceeded = "CS_INVOKE_DEPTH_EXCEEDED",
         /// `CS_SIGNATURE_MISSING`. 400.
         SignatureMissing = "CS_SIGNATURE_MISSING",
         /// `CS_SIGNATURE_INVALID`. 400.

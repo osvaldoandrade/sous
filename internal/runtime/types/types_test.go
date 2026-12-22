@@ -41,8 +41,8 @@ func request() domain.InvocationRequest {
 	}
 }
 
-// declaredFunctions reads the functions cs.d.ts declares in namespace cs,
-// as "kv.get".
+// declaredFunctions reads the functions cs.d.ts declares in namespace cs
+// and in the namespaces in it, as "invoke" and "kv.get".
 func declaredFunctions(t *testing.T) []string {
 	t.Helper()
 	namespaceRe := regexp.MustCompile(`^\s*(?:declare\s+)?namespace\s+(\w+)\s*\{`)
@@ -61,8 +61,8 @@ func declaredFunctions(t *testing.T) []string {
 			stack = stack[:len(stack)-1]
 			continue
 		}
-		if m := functionRe.FindStringSubmatch(line); m != nil && len(stack) == 2 && stack[0] == "cs" {
-			out = append(out, stack[1]+"."+m[1])
+		if m := functionRe.FindStringSubmatch(line); m != nil && len(stack) > 0 && stack[0] == "cs" {
+			out = append(out, strings.Join(append(stack[1:len(stack):len(stack)], m[1]), "."))
 		}
 	}
 	sort.Strings(out)
@@ -100,6 +100,7 @@ func TestCsDTSDeclaresWhatCsJSGives(t *testing.T) {
 	code := `export default async function (event, ctx) {
   const fns = [];
   for (const ns of Object.keys(cs)) {
+    if (typeof cs[ns] === "function") { fns.push(ns); continue; }
     for (const fn of Object.keys(cs[ns])) {
       if (typeof cs[ns][fn] === "function") fns.push(ns + "." + fn);
     }
@@ -131,7 +132,7 @@ func TestCsDTSDeclaresWhatCsJSGives(t *testing.T) {
 
 func TestDeclaredFunctionsAreFound(t *testing.T) {
 	got := declaredFunctions(t)
-	for _, want := range []string{"kv.get", "codeq.publish", "http.fetch", "log.info", "env.list"} {
+	for _, want := range []string{"kv.get", "codeq.publish", "http.fetch", "log.info", "env.list", "invoke"} {
 		if sort.SearchStrings(got, want) == len(got) || got[sort.SearchStrings(got, want)] != want {
 			t.Errorf("%s is not among %v", want, got)
 		}

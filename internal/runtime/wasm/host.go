@@ -54,13 +54,14 @@ const (
 	exportKVDel        = "cs_kv_del"
 	exportCodeQPublish = "cs_codeq_publish"
 	exportLogWrite     = "cs_log_write"
+	exportInvoke       = "cs_invoke"
 )
 
 // Imports are the host calls a module may import from the module env, by
 // name: the names of the cs-wasm runtime in the host contract
 // (spec/cs.host.v1.json).
 func Imports() []string {
-	return []string{exportLogWrite, exportKVGet, exportKVSet, exportKVDel, exportCodeQPublish, exportHTTPFetch}
+	return []string{exportLogWrite, exportKVGet, exportKVSet, exportKVDel, exportCodeQPublish, exportHTTPFetch, exportInvoke}
 }
 
 // registerHostModule installs every cs_* host function under the
@@ -127,6 +128,14 @@ func registerHostModule(ctx context.Context, runtime wazero.Runtime, bridge *hos
 		WithParameterNames("level", "msg_ptr", "msg_len").
 		WithResultNames("status").
 		Export(exportLogWrite)
+
+	builder.NewFunctionBuilder().
+		WithGoModuleFunction(api.GoModuleFunc(bridge.invoke), []api.ValueType{
+			api.ValueTypeI32, api.ValueTypeI32,
+		}, []api.ValueType{api.ValueTypeI64}).
+		WithParameterNames("req_ptr", "req_len").
+		WithResultNames("packed_response").
+		Export(exportInvoke)
 
 	_, err := builder.Instantiate(ctx)
 	return err

@@ -34,6 +34,9 @@ type Wiring struct {
 	// AllowPrivateHosts lets functions reach private addresses. Only tests
 	// that serve on loopback set it.
 	AllowPrivateHosts bool
+	// Invoker runs the functions that functions call (cs.invoke). Nil makes
+	// such a call fail with CS_INVOKER_UNAVAILABLE.
+	Invoker FunctionInvoker
 }
 
 // WithDefaults returns w with every field left empty set to its default.

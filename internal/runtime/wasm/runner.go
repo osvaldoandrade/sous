@@ -35,6 +35,8 @@ type Runner struct {
 	maxErrorBytes       int
 	maxLogBytes         int
 	allowPrivateIPCheck bool
+	// invoker runs the functions that modules call. Nil runs none.
+	invoker rt.FunctionInvoker
 }
 
 // NewRunner returns a Runner configured with the same provider
@@ -59,6 +61,7 @@ func New(w rt.Wiring) *Runner {
 		maxErrorBytes:       w.MaxErrorBytes,
 		maxLogBytes:         w.MaxLogBytes,
 		allowPrivateIPCheck: !w.AllowPrivateHosts,
+		invoker:             w.Invoker,
 	}
 	if r.httpClient == nil {
 		r.httpClient = egress.NewHTTPClient(func() bool { return r.allowPrivateIPCheck })
@@ -127,6 +130,7 @@ func (r *Runner) services() rt.Services {
 		HTTP:        r.httpClient,
 		DenyPrivate: r.allowPrivateIPCheck,
 		MaxLogBytes: r.maxLogBytes,
+		Invoker:     r.invoker,
 	}
 }
 
