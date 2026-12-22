@@ -18,17 +18,18 @@ func codeOf(err error) cserrors.Code {
 	return ""
 }
 
-// A version has one line of max_concurrency places, whatever it is asked
-// with later, and no other version shares it.
+// A version has one line of max_concurrency places while it is in use,
+// whatever it is asked with meanwhile, and no other version shares it.
 func TestOneLinePerVersion(t *testing.T) {
 	g := NewGate(1, nil)
 	req := domain.InvocationRequest{Tenant: "t", Namespace: "n", Ref: domain.Ref{Function: "f", Version: 1}}
-	if g.line(req, 2) != g.line(req, 5) {
+	first := g.join(req, 2)
+	if again := g.join(req, 5); again != first || cap(again.places) != 2 {
 		t.Fatal("one version got two lines")
 	}
 	other := req
 	other.Ref.Version = 2
-	if g.line(req, 2) == g.line(other, 2) {
+	if g.join(other, 2) == first {
 		t.Fatal("two versions share a line")
 	}
 }
