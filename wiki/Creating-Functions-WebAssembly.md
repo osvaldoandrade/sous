@@ -8,7 +8,7 @@ The guest module runs in a Go process: by default a function process of its own,
 
 ## Guest ABI
 
-The runtime expects a small, declarative export surface. Every contract below is enforced by `internal/runtime/wasm/runner.go`; missing exports either fail the activation (when required) or take a documented default (when optional).
+The runtime expects a small, declarative export surface. Every contract below is enforced by `internal/runtime/wasm/runner.go`; missing exports either fail the activation (when required) or take a documented default (when optional). `spec/wasm/cs_host.h` declares the whole ABI in C — the imports with their types, the exports a module provides, the statuses and the constants — and the tests of `internal/runtime/wasm` keep it in step with the runtime, so a guest in C includes it and a guest in another language transcribes it.
 
 Required exports:
 
@@ -74,7 +74,7 @@ The ABI deliberately uses i32 (not i64) for pointers and lengths. wazero support
 
 ## Host imports
 
-The guest may import functions only from the wasm module named `env`. Any other module name — `wasi_snapshot_preview1`, `wasi`, `cs`, the empty string — fails the instantiation check in `validateImports`. Within `env`, the allowlist is the `cs_*` host functions described below (`wasm.Imports`). Imported memories, tables, or globals are also rejected.
+The guest may import functions only from the wasm module named `env`. Any other module name — `wasi_snapshot_preview1`, `wasi`, `cs`, the empty string — fails the instantiation check in `validateImports`. Within `env`, the allowlist is the `cs_*` host functions described below (`wasm.Imports`), which `spec/wasm/cs_host.h` declares. Imported memories, tables, or globals are also rejected.
 
 | Import (in `env`)    | Signature                                                   | Returns                                          |
 | -------------------- | ----------------------------------------------------------- | ------------------------------------------------ |
@@ -137,7 +137,7 @@ A module keeps working with the imports it was built against: cs-wasm adds impor
 
 ### Logging
 
-`cs_log_write(level, msg_ptr, msg_len)` writes a single line to the activation's log buffer. The level encoding is numeric so the ABI stays language-neutral: `0` is info, `1` is warn, `2` is error, any other value is treated as info. The host prepends the level token (e.g. `[info]`) and persists the line into the activation record. The log buffer is bounded by `maxLogBytes`; once the cap is reached, further writes are silently truncated and `ExecutionOutput.Truncated` is set.
+`cs_log_write(level, msg_ptr, msg_len)` writes a single line to the activation's log buffer. The level encoding is numeric so the ABI stays language-neutral: `0` is info, `1` is warn, `2` is error (`CS_LOG_INFO`, `CS_LOG_WARN`, `CS_LOG_ERROR`), any other value is treated as info. The host prepends the level token (e.g. `[info]`) and persists the line into the activation record. The log buffer is bounded by `maxLogBytes`; once the cap is reached, further writes are silently truncated and `ExecutionOutput.Truncated` is set.
 
 The host does not interpret the message bytes — they are treated as opaque UTF-8 and recorded verbatim as the message of the line `[level] message`, with one exception: every value of the version's secrets is replaced by `[redacted]` in the log lines and in the error, by the host of the invocation (`runtime.Host`) and again by the invoker before the activation is recorded. In a function process each line reaches the invoker as it is written, so the lines of a module that was ended at a limit are kept. Guests that want structured logging are expected to emit JSON themselves, the same way cs-js guests would call `cs.log.info(JSON.stringify({event:"hit",count:1}))`. The activation log line format is the one of every runtime (see the [host contract](Reference-Host-Contract#host-calls)): `cs.log.info("reading counter")` in cs-js and `cs_log_write(0, "reading counter")` here both write `[info] reading counter`, so downstream log consumers (the activation viewer, audit pipelines) need not branch on the runtime identifier.
 
@@ -153,7 +153,7 @@ The host does not interpret the message bytes — they are treated as opaque UTF
 
 `cs_kv_incr(key_ptr, key_len, by, ttl_seconds, sum)` adds `by`, an `i64`, to the integer under the key, `0` when it has none, stores the sum as a JSON integer and writes it at `sum` as a little-endian `i64`, atomically: of increments at once, each counts. A module passes `by` itself, `1` to count; `0` reads a counter, and a negative `by` subtracts. `ttl_seconds`, when positive, is how long a key it creates lives; a key that has a value keeps its expiry, so a counter with a lifetime counts in a fixed window. A value that is not a JSON integer, or a number beyond 2^53-1 either way, fails with `-1` (`CS_VALIDATION_FAILED`); a key that kept changing until the storage gave up fails with `-3` (`CS_STORAGE_CAS_FAILED`, retryable). The op is `incr`.
 
-`cs_kv_set_if(key_ptr, key_len, val_ptr, val_len, condition, expected_ptr, expected_len, ttl_seconds)` stores the value only where the condition holds, atomically, and returns `0` when it wrote and `1` when the condition did not hold. `condition` `0` writes where the key has no value, which with a `ttl_seconds` is a lock that expires, and does not read the expected bytes; `1` writes where the key holds a value equal to the expected bytes, compared as JSON (the order of the keys of an object, the spaces and the way a number is written do not matter), which is a compare-and-swap. Any other condition fails with `-1`. The op is `setIf`.
+`cs_kv_set_if(key_ptr, key_len, val_ptr, val_len, condition, expected_ptr, expected_len, ttl_seconds)` stores the value only where the condition holds, atomically, and returns `0` when it wrote and `1` when the condition did not hold. `condition` `0` (`CS_KV_IF_ABSENT`) writes where the key has no value, which with a `ttl_seconds` is a lock that expires, and does not read the expected bytes; `1` (`CS_KV_IF_EQUALS`) writes where the key holds a value equal to the expected bytes, compared as JSON (the order of the keys of an object, the spaces and the way a number is written do not matter), which is a compare-and-swap. Any other condition fails with `-1`. The op is `setIf`.
 
 The value bytes the host stores are exactly what the guest wrote — there is no implicit JSON encoding, no UTF-8 validation, no length-prefix wrapping. A guest that wants to round-trip structured data is expected to serialise on write and deserialise on read. Most guests serialise as JSON because the cs-js runtime's `cs.kv` API does the same, and parity fixtures expect JSON bytes on the wire; non-JSON encodings are accepted but cannot be inspected by tooling that assumes JSON.
 
@@ -338,14 +338,14 @@ tinygo build -target wasm -no-debug -opt=z -o module.wasm ./...
 
 TinyGo's `wasm` target produces a `wasm32-unknown-unknown` binary that imports nothing from WASI — exactly what `cs-wasm` accepts. The `wasi` target imports `fd_write` and a handful of other WASI symbols and **will fail** to instantiate against the cs-wasm runtime. Use `tinygo build -target wasm`, not `tinygo build -target wasi`.
 
-TinyGo guests declare host imports via `//export` directives and `//go:wasmimport` (Go 1.21+):
+TinyGo guests declare host imports via `//export` directives and `//go:wasmimport` (Go 1.21+), with the types of `spec/wasm/cs_host.h`; a buffer descriptor is a `[2]uint32` the guest passes the address of:
 
 ```go
 //go:wasmimport env cs_log_write
-func csLogWrite(level int32, msgPtr *byte, msgLen int32) int32
+func csLogWrite(level int32, msgPtr *byte, msgLen uint32) int32
 
-//go:wasmimport env cs_kv_get
-func csKVGet(keyPtr *byte, keyLen int32) int64
+//go:wasmimport env cs_kv_get2
+func csKVGet2(keyPtr *byte, keyLen uint32, out unsafe.Pointer) int32
 
 //export handle
 func handle(reqPtr *byte, reqLen int32) int64 {
@@ -363,7 +363,44 @@ Use Clang directly with the `wasm32` triple:
 clang --target=wasm32 -O3 -nostdlib -Wl,--no-entry -Wl,--export-all -o module.wasm src/handler.c
 ```
 
-C guests need to implement `cs_alloc` and `cs_free` against `malloc`/`free` from a freestanding allocator (e.g. `walloc` or `dlmalloc` ported to wasm32).
+C guests include `spec/wasm/cs_host.h`, which declares every import with the attributes that make Clang import it from `env`, and the exports with the attributes that export them by name, and implement `cs_alloc` and `cs_free` against `malloc`/`free` from a freestanding allocator (e.g. `walloc` or `dlmalloc` ported to wasm32), or a bump allocator over a static array:
+
+```c
+#include "cs_host.h"
+
+static uint8_t heap[1 << 16];
+static uint32_t next;
+
+uint8_t *cs_alloc(uint32_t size) {
+	if (size > sizeof heap - next) {
+		return 0;
+	}
+	uint8_t *room = heap + next;
+	next += (size + 7) & ~7u;
+	return room;
+}
+
+void cs_free(uint8_t *ptr, uint32_t size) { (void)ptr; (void)size; }
+
+static const uint8_t key[] = "ctr:hits";
+static const uint8_t down[] = "{\"code\":\"STORE_DOWN\",\"message\":\"the counter cannot be read\",\"retryable\":true}";
+
+uint64_t handle(const uint8_t *request, uint32_t request_len) {
+	(void)request;
+	(void)request_len;
+	int64_t hits = 0;
+	if (cs_kv_incr(key, sizeof key - 1, 1, 0, &hits) < 0) {
+		cs_fail(down, sizeof down - 1); /* does not return */
+	}
+	cs_buf value = {0, 0};
+	if (cs_kv_get2(key, sizeof key - 1, &value) == CS_OK) {
+		cs_log_write(CS_LOG_INFO, cs_buf_ptr(value), value.len);
+	}
+	return cs_pack(cs_buf_ptr(value), value.len); /* the counter, as JSON */
+}
+```
+
+`TestACGuestCompilesAgainstTheHeader` in `internal/runtime/wasm` compiles the C of this page, as C and as C++, against the header.
 
 ## Manifest
 
@@ -396,7 +433,7 @@ Field notes:
 
 ## Worked example: Rust handler with KV access
 
-A complete Rust function that reads a KV value, logs it, and returns a JSON response. The function declares the `ctr:` prefix and the `get` op in its manifest.
+A complete Rust function that reads a KV value, logs it, and returns a JSON response; when the value cannot be read, it fails with a code of its own. The function declares the `ctr:` prefix and the `get` op in its manifest. The types of the imports are those of `spec/wasm/cs_host.h`.
 
 `Cargo.toml`:
 
@@ -420,54 +457,64 @@ strip       = true
 ```rust
 use std::alloc::{alloc, dealloc, Layout};
 
+/// The bytes the host answers (cs_buf): where they are and how many.
+#[repr(C)]
+struct CsBuf {
+    ptr: u32,
+    len: u32,
+}
+
+const CS_OK: i32 = 0;
+const CS_NONE: i32 = 1;
+
+#[link(wasm_import_module = "env")]
 extern "C" {
-    fn cs_log_write(level: i32, msg_ptr: *const u8, msg_len: i32) -> i32;
-    fn cs_kv_get(key_ptr: *const u8, key_len: i32) -> i64;
+    fn cs_log_write(level: i32, msg_ptr: *const u8, msg_len: u32) -> i32;
+    fn cs_kv_get2(key_ptr: *const u8, key_len: u32, out: *mut CsBuf) -> i32;
+    fn cs_fail(failure_ptr: *const u8, failure_len: u32) -> !;
 }
 
 #[no_mangle]
-pub extern "C" fn cs_alloc(size: i32) -> *mut u8 {
+pub extern "C" fn cs_alloc(size: u32) -> *mut u8 {
     let layout = Layout::from_size_align(size as usize, 1).unwrap();
     unsafe { alloc(layout) }
 }
 
 #[no_mangle]
-pub extern "C" fn cs_free(ptr: *mut u8, size: i32) {
+pub extern "C" fn cs_free(ptr: *mut u8, size: u32) {
     let layout = Layout::from_size_align(size as usize, 1).unwrap();
     unsafe { dealloc(ptr, layout) }
 }
 
-fn unpack(packed: i64) -> (i32, i32) {
-    let ptr = (packed >> 32) as i32;
-    let len = (packed & 0xFFFFFFFF) as i32;
-    (ptr, len)
-}
-
-fn pack(ptr: i32, len: i32) -> i64 {
-    ((ptr as i64) << 32) | ((len as i64) & 0xFFFFFFFF)
+fn pack(ptr: *const u8, len: u32) -> u64 {
+    ((ptr as u32 as u64) << 32) | len as u64
 }
 
 #[no_mangle]
-pub extern "C" fn handle(_req_ptr: *const u8, _req_len: i32) -> i64 {
+pub extern "C" fn handle(_req_ptr: *const u8, _req_len: u32) -> u64 {
     let key = b"ctr:hits";
     let msg = b"reading counter";
-    unsafe { cs_log_write(0, msg.as_ptr(), msg.len() as i32) };
+    unsafe { cs_log_write(0, msg.as_ptr(), msg.len() as u32) };
 
-    let packed = unsafe { cs_kv_get(key.as_ptr(), key.len() as i32) };
-    let value = if packed == 0 {
-        "0".to_string()
-    } else {
-        let (ptr, len) = unpack(packed);
-        let bytes = unsafe { std::slice::from_raw_parts(ptr as *const u8, len as usize) };
-        String::from_utf8_lossy(bytes).into_owned()
+    let mut out = CsBuf { ptr: 0, len: 0 };
+    let value = match unsafe { cs_kv_get2(key.as_ptr(), key.len() as u32, &mut out) } {
+        CS_OK => {
+            let bytes = unsafe { std::slice::from_raw_parts(out.ptr as *const u8, out.len as usize) };
+            String::from_utf8_lossy(bytes).into_owned()
+        }
+        CS_NONE => "0".to_string(),
+        _ => {
+            // A refusal or a failure of the storage: cs_last_error says which.
+            let failure = br#"{"code":"COUNTER_UNREADABLE","message":"the counter cannot be read","retryable":true}"#;
+            unsafe { cs_fail(failure.as_ptr(), failure.len() as u32) }
+        }
     };
 
     let body = format!(r#"{{"statusCode":200,"body":"hits={}"}}"#, value);
     let bytes = body.into_bytes();
-    let len = bytes.len() as i32;
-    let buf = cs_alloc(len);
-    unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), buf, len as usize) };
-    pack(buf as i32, len)
+    let buf = cs_alloc(bytes.len() as u32);
+    unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), buf, bytes.len()) };
+    pack(buf, bytes.len() as u32)
 }
 ```
 
@@ -504,7 +551,7 @@ cs publish counter-reader . --alias prod --invoke-http-roles cs:function:invoke:
 cs invoke counter-reader@prod
 ```
 
-`cs fn test` runs the module through the same `wasm.Runner` the invoker uses, under the deadline of the manifest's `limits.timeoutMs` (3 seconds without one), as tenant `local` and namespace `local`. It has none of the services of the platform: its `cs_kv_*`, `cs_codeq_publish` and `cs_http_fetch` calls fail, so `cs_kv_get` reports a failure here and the run says that the store is not available. After the publish, the activation log of an invocation will contain `[info] reading counter` and the response body will be `hits=<value>`.
+`cs fn test` runs the module through the same `wasm.Runner` the invoker uses, under the deadline of the manifest's `limits.timeoutMs` (3 seconds without one), as tenant `local` and namespace `local`. It has none of the services of the platform: its `cs_kv_*`, `cs_codeq_publish` and `cs_http_fetch2` calls fail with `-3`, and `cs_last_error` says that the call is not available, so this function fails here with its code `COUNTER_UNREADABLE`. After the publish, the activation log of an invocation will contain `[info] reading counter` and the response body will be `hits=<value>`.
 
 ### AssemblyScript variant
 
@@ -513,39 +560,39 @@ The same handler in AssemblyScript. The boilerplate is shorter because AssemblyS
 `assembly/index.ts`:
 
 ```ts
-// Host imports
+// Host imports, with the types of spec/wasm/cs_host.h
 @external("env", "cs_log_write")
-declare function cs_log_write(level: i32, msg_ptr: usize, msg_len: i32): i32;
+declare function cs_log_write(level: i32, msg_ptr: usize, msg_len: u32): i32;
 
-@external("env", "cs_kv_get")
-declare function cs_kv_get(key_ptr: usize, key_len: i32): i64;
+@external("env", "cs_kv_get2")
+declare function cs_kv_get2(key_ptr: usize, key_len: u32, out: usize): i32;
 
 // Re-export the AssemblyScript allocator as cs_alloc / cs_free.
-export function cs_alloc(size: i32): usize {
+export function cs_alloc(size: u32): usize {
   return __new(size, idof<ArrayBuffer>());
 }
 
-export function cs_free(ptr: usize, _size: i32): void {
+export function cs_free(ptr: usize, _size: u32): void {
   __unpin(changetype<ArrayBuffer>(ptr));
 }
 
-function writeString(s: string): i64 {
+function writeString(s: string): u64 {
   const buf = String.UTF8.encode(s);
   const ptr = changetype<usize>(buf);
   const len = buf.byteLength;
-  return ((<i64>ptr) << 32) | (<i64>len);
+  return ((<u64>ptr) << 32) | (<u64>len);
 }
 
-export function handle(_req_ptr: usize, _req_len: i32): i64 {
+// The buffer descriptor the host fills in: the address of the bytes, then their length.
+const out = memory.data(8);
+
+export function handle(_req_ptr: usize, _req_len: u32): u64 {
   const key = String.UTF8.encode("ctr:hits");
   const msg = String.UTF8.encode("reading counter");
   cs_log_write(0, changetype<usize>(msg), msg.byteLength);
-  const packed = cs_kv_get(changetype<usize>(key), key.byteLength);
   let value = "0";
-  if (packed != 0) {
-    const ptr = <usize>(packed >>> 32);
-    const len = <i32>(packed & 0xFFFFFFFF);
-    value = String.UTF8.decodeUnsafe(ptr, len);
+  if (cs_kv_get2(changetype<usize>(key), key.byteLength, out) == 0) {
+    value = String.UTF8.decodeUnsafe(load<u32>(out), load<u32>(out, 4));
   }
   return writeString(`{"statusCode":200,"body":"hits=${value}"}`);
 }

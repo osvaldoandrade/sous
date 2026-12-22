@@ -10,7 +10,7 @@ import (
 )
 
 // logWrite implements cs.log.{info,warn,error}: the message, as text, is a
-// line of the host's log. Level is encoded as 0=info / 1=warn / 2=error to
+// line of the host's log. Level is LevelInfo, LevelWarn or LevelError, to
 // keep the ABI numeric. Anything else is treated as info.
 func (b *hostBridge) logWrite(_ context.Context, mod api.Module, stack []uint64) {
 	level := levelName(api.DecodeI32(stack[0]))
@@ -28,9 +28,9 @@ func (b *hostBridge) logWrite(_ context.Context, mod api.Module, stack []uint64)
 
 func levelName(level int32) string {
 	switch level {
-	case 1:
+	case LevelWarn:
 		return rt.LogWarn
-	case 2:
+	case LevelError:
 		return rt.LogError
 	default:
 		return rt.LogInfo

@@ -2,7 +2,8 @@
 // publisher-provided WebAssembly module in a sandboxed wazero runtime
 // and exposes a tightly scoped host ABI that mirrors the cs.* surface
 // available to cs-js functions. spec/wasm/cs_host.h declares the whole ABI
-// in C, and the tests of this package keep the two in step.
+// in C, with the helpers cs_pack, cs_packed_ptr, cs_packed_len and
+// cs_buf_ptr, and the tests of this package keep the two in step.
 //
 // # Host ABI overview
 //
@@ -82,6 +83,13 @@ const (
 	StatusErrHostFailure int32 = -3
 )
 
+// The levels of cs_log_write. Any other level is LevelInfo.
+const (
+	LevelInfo  int32 = 0
+	LevelWarn  int32 = 1
+	LevelError int32 = 2
+)
+
 // The conditions of cs_kv_set_if.
 const (
 	// CondAbsent writes only where the key has no value.
@@ -90,6 +98,18 @@ const (
 	// JSON, to the expected one.
 	CondEquals int32 = 1
 )
+
+// namedConstants are the constants of the ABI besides the statuses, by the
+// names spec/wasm/cs_host.h gives them.
+func namedConstants() map[string]int32 {
+	return map[string]int32{
+		"CS_LOG_INFO":     LevelInfo,
+		"CS_LOG_WARN":     LevelWarn,
+		"CS_LOG_ERROR":    LevelError,
+		"CS_KV_IF_ABSENT": CondAbsent,
+		"CS_KV_IF_EQUALS": CondEquals,
+	}
+}
 
 // Statuses are the statuses of the ABI by the names spec/wasm/cs_host.h
 // gives them.
