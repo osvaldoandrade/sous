@@ -171,12 +171,28 @@ The coverage tests list them as exclusions, by name.
 ## Deploy
 
 `Functions.Deploy` reads a function directory and publishes it:
-1. It reads `manifest.json`, and refuses a runtime other than `cs-js`, `cs-python` and `cs-wasm`.
+1. It reads `manifest.json`: its runtime, limits, capabilities and imports. It refuses a runtime other than `cs-js`, `cs-python` and `cs-wasm`.
 2. It creates the function when it is missing.
 3. It uploads a draft of `manifest.json`, the entry file of the runtime (`function.js`, `function.py` or `module.wasm`) and the files that the manifest's imports name by `path`. None may be outside the directory.
-4. It publishes the draft, with the manifest's limits for the ones the options leave at 0 and only the values that are set, and points the alias of the options at the new version.
+4. It publishes the draft and points the alias of the options at the new version.
 
-Deploy takes an optional signing callback. It is called after the upload with the draft and the configuration of the publish, and returns the `X-CS-Signature` header. `Versions.Publish` takes that header as a call option: `client.Signature(h)` in Go.
+The publish sends the whole configuration the version is stored with, every field explicit: the configuration of the options, with the server's defaults filled in.
+- A `timeout_ms`, `memory_mb` or `max_concurrency` left at 0 takes `limits.timeoutMs`, `limits.memoryMb` or `limits.maxConcurrency` of the manifest.
+- Capabilities left out take the manifest's, as `{"kv": {"prefixes", "ops"}, "codeq": {"publish_topics"}, "http": {"allow_hosts", "timeout_ms"}}`.
+
+## Signing
+
+A signature covers the bundle and the configuration the version is stored with: see [the configuration digest](../wiki/Managing-Functions-Signing-and-SBOM.md#the-configuration-digest).
+
+Deploy takes an optional signing callback, called after the upload with the tenant, the namespace, the function, the draft and exactly the configuration the publish sends. The callback returns the `X-CS-Signature` header. `Versions.Publish` takes that header as a call option: `client.Signature(h)` in Go.
+
+When the manifest declares imports, the publish adds them to the bundle, so the bundle's sha256 is not the draft's, and no client can know it before the publish. Deploy refuses to sign such a function, before it sends anything.
+
+Each SDK ships two helpers for the callback, spelled in each language's case:
+- `SigningPayload(kid, req)` returns the bytes to sign. It writes the canonical form of the configuration (RFC 8785, every member present, absent lists and objects as `[]` and `{}`), hashes it with SHA-256, and lays out the payload as the wiki describes.
+- `Ed25519Signer(kid, key)` returns a signing callback. The key is the 64-byte private key that `SigningKeys.Rotate` returns, or its 32-byte seed.
+
+Each SDK's tests pin the wiki's example: its canonical bytes, its digest, its payload and its header.
 
 ## Versions
 
