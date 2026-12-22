@@ -255,9 +255,9 @@ func TestDashboardsReadMetricsThatExist(t *testing.T) {
 	m.FunctionProcess("kept")
 	m.FunctionStopped("memory")
 	m.Cache("code", func() (uint64, uint64) { return 1, 1 })
-	_, inv := NewStages(m).Begin(context.Background(), domain.InvocationRequest{})
+	_, inv := NewStages(m, nil).Begin(context.Background(), domain.InvocationRequest{})
 	inv.Add(StageExecute, time.Millisecond)
-	inv.End()
+	inv.End(nil)
 	m.Middleware("control")(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil))
 	exposed := map[string]bool{}
 	for _, line := range strings.Split(scrape(t, m), "\n") {

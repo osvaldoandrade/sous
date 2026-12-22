@@ -14,7 +14,7 @@ import (
 // reach are not.
 func TestTheStagesOfAnInvocationAreTimed(t *testing.T) {
 	m := NewMetrics()
-	stages := NewStages(m)
+	stages := NewStages(m, nil)
 	ctx, inv := stages.Begin(context.Background(), domain.InvocationRequest{Tenant: "acme-dev"})
 	for range 2 {
 		_, end := inv.Stage(ctx, StageAdmission)
@@ -23,7 +23,7 @@ func TestTheStagesOfAnInvocationAreTimed(t *testing.T) {
 	inv.Add(StageHandOver, 300*time.Microsecond)
 	inv.Add(StageCompile, 2*time.Millisecond)
 	inv.Add(StageCompile, 2*time.Millisecond)
-	inv.End()
+	inv.End(nil)
 	exposition := scrape(t, m)
 	wantLines(t, exposition,
 		`cs_invocation_stage_seconds_count{stage="admission"} 1`,
@@ -38,9 +38,9 @@ func TestTheStagesOfAnInvocationAreTimed(t *testing.T) {
 	}
 
 	// Without metrics, nothing is timed, and nothing fails.
-	_, none := NewStages(nil).Begin(ctx, domain.InvocationRequest{})
+	_, none := NewStages(nil, nil).Begin(ctx, domain.InvocationRequest{})
 	_, end := none.Stage(ctx, StageResolve)
 	end(nil)
 	none.Add(StageExecute, time.Second)
-	none.End()
+	none.End(nil)
 }

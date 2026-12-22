@@ -120,6 +120,15 @@ server:
   # per function, which grows with the functions of the installation.
   metrics:
     function_labels: false
+  # Traces of the invocations, with OpenTelemetry, exported over OTLP/gRPC to
+  # endpoint (host:port of a collector; insecure: true for one without TLS).
+  # Empty traces nothing: the processes then neither read nor send the W3C
+  # trace context. sample_ratio is the share of the traces that begin here
+  # that are kept (default 1); a trace a caller began is kept as it says.
+  tracing:
+    endpoint: ""
+    # insecure: false
+    # sample_ratio: 1
   invocation_reads:
     cache_entries: 10000
     cache_ttl_ms: 1000

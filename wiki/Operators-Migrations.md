@@ -23,6 +23,8 @@ The histograms of durations are in seconds, with buckets down to a quarter of a 
 
 A query of a bucket changes its bound with the unit: `le="3000"` becomes `le="3"`.
 
+New series: `cs_invocation_stage_seconds{stage}`, `cs_cache_hits_total{cache}` and `cs_cache_misses_total{cache}`. New settings: `server.metrics.function_labels` and `server.tracing`, off by default; with tracing on, the envelopes of the platform's codeQ messages carry an optional `trace` field, which consumers of an earlier version ignore.
+
 `cs_invocations_total` and `cs_invocation_duration_seconds` no longer carry `namespace` and `function` unless `server.metrics.function_labels: true` says so: their series grew with the functions of the installation (see [Cardinality](Operators-Observability#cardinality)). A query that groups or filters by `function` needs the setting. The rules in `deploy/observability/alerts.rules.yaml` and `slo.yaml`, and both dashboards (version 2.0.0), read the new names; load them again. Recording rules or alerts of your own that read the old names find no series after the upgrade.
 
 ## Every list pages with a cursor

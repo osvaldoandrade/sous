@@ -79,6 +79,9 @@ type Executor struct {
 	// stages measure where the time of each invocation goes. Nil measures
 	// nothing.
 	stages *observability.Stages
+	// tracing carries the trace context of an invocation into the process
+	// of its function. Nil carries none.
+	tracing *observability.Tracing
 	// defaultRetryPolicy applies to the invocations that nobody waits for.
 	// It comes from cs_invoker_pool.retry.
 	defaultRetryPolicy domain.RetryPolicy
@@ -108,7 +111,8 @@ func New(deps roles.Deps) (*Executor, error) {
 		egressPolicies:     deps.EgressPolicies,
 		retryMetrics:       &retryMetrics{},
 		metrics:            deps.Metrics,
-		stages:             observability.NewStages(deps.Metrics),
+		stages:             observability.NewStages(deps.Metrics, deps.Tracing),
+		tracing:            deps.Tracing,
 		defaultRetryPolicy: defaultRetryPolicyFromConfig(cfg),
 		watchers:           &activations.Hub{},
 		recorder:           deps.Recorder,
@@ -191,9 +195,9 @@ func (e *Executor) execute(ctx context.Context, req domain.InvocationRequest) (d
 // it names is resolved, its activation begins, what the function needs is
 // prepared, the function runs, and the outcome is recorded. The time of
 // each step is a stage of the invocation (observability.Stages).
-func (e *Executor) executeAlone(ctx context.Context, req domain.InvocationRequest) (domain.InvocationResult, bool, error) {
+func (e *Executor) executeAlone(ctx context.Context, req domain.InvocationRequest) (_ domain.InvocationResult, _ bool, err error) {
 	ctx, inv := e.stages.Begin(ctx, req)
-	defer inv.End()
+	defer func() { inv.End(err) }()
 	if err := invocation.Validate(req); err != nil {
 		return domain.InvocationResult{}, false, err
 	}
@@ -236,6 +240,12 @@ func (e *Executor) runAdmitted(ctx context.Context, inv *observability.Invocatio
 	if err != nil {
 		return domain.InvocationResult{}, false, err
 	}
+	// A process that was ended did not say which runtime it ran. The bundle
+	// does.
+	if out.Runtime == "" {
+		out.Runtime = runtimeOfBundle(j.code.Bundle)
+	}
+	inv.Outcome(out.Runtime, out.Status)
 	// max_concurrency limits how many copies of the function run. The next
 	// one need not wait until the outcome of this one is written.
 	leave()

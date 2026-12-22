@@ -1,6 +1,6 @@
 # Operators: Observability
 
-Sous exposes three operational signals: structured JSON logs that every process writes to stdout, Prometheus metrics scraped from the `/metrics` endpoint of each process, and the links between activations that call each other, together with the W3C trace context the gateway records. Together they form the observability contract operators rely on to keep the platform inside its SLOs and to investigate incidents.
+Sous exposes four operational signals: structured JSON logs that every process writes to stdout, Prometheus metrics scraped from the `/metrics` endpoint of each process, the links between activations that call each other, and, when `server.tracing` names a receiver, OpenTelemetry traces of the requests and invocations, whose W3C trace context goes from process to process of the installation. Together they form the observability contract operators rely on to keep the platform inside its SLOs and to investigate incidents.
 
 The signals share two cross-cutting identifiers that operators chase from end to end: `request_id` correlates every record produced for a single external request, and `activation_id` correlates every record produced for a single function execution. The gateway stamps `request_id` on entry; the invoker stamps `activation_id` when it allocates an activation record. Both identifiers ride along through log entries and audit events.
 
@@ -314,20 +314,54 @@ Every persisted activation record carries the `sampling_decision` field (`always
 
 ## Tracing
 
-Sous does not export spans. The gateway accepts a `traceparent` header and records it in `InvocationRequest.trigger.source.traceparent`, which the activation record keeps and the function sees as `ctx.trigger.source.traceparent`, so an activation can be matched with the trace of its caller.
+Sous traces requests and invocations with OpenTelemetry when `server.tracing.endpoint` names an OTLP/gRPC receiver, an OpenTelemetry Collector as a rule, and exports the spans there in batches. Tracing is off by default: without an endpoint a process exports nothing, and neither reads nor sends the W3C trace context.
+
+### Setup
+
+```yaml
+server:
+  tracing:
+    endpoint: otel-collector.observability:4317   # host:port, no scheme
+    insecure: true                                 # plaintext, to a collector beside the process
+    sample_ratio: 0.1                              # of the traces that begin in Sous
+```
+
+- `sample_ratio` is the share of the traces that begin in a process that are kept, from 0 to 1 (default 1). A trace that began with a caller, whose request carries a `traceparent`, is kept when the caller kept it and dropped when it did not, whatever the ratio.
+- Every process of the installation reads its own configuration: give the same block to the processes of every role, or the trace stops at the first process that does not trace.
+- The spans name the process as `service.name=cs-server`, with `service.version`, `deployment.environment.name` (the configuration's `environment`), `cs.cluster` (`cluster_name`) and `cs.roles` (the roles of the process).
+- A receiver that is down does not keep the server from starting or answering: the spans it could not take are dropped. As a process stops, it has 5 seconds to send the spans it still holds.
+
+### What a trace holds
+
+- **A request** to the control plane, the gateway or the internal endpoint of an invoker is a span of kind server, named by its method and the route it matched (`POST /v1/web/{tenant}/{namespace}/{function}/{ref}`), not by its path. It continues the trace of the request's `traceparent` header when there is one.
+- **An invocation** is a span `cs.invocation`, a child of the request or of the message that asked for it, with the attributes `cs.tenant`, `cs.namespace`, `cs.function`, `cs.ref`, `cs.activation_id`, `cs.request_id`, `cs.trigger`, and, once the function ran, `cs.runtime` and `cs.status`.
+- **Its stages** are its children, one span each, named `cs.admission`, `cs.resolve`, `cs.code`, `cs.prepare`, `cs.handover`, `cs.compile`, `cs.execute` and `cs.record`, as in [Stages of an invocation](#stages-of-an-invocation). In a process of its own, `cs.compile` and `cs.execute` are children of `cs.handover`. The runtime does not say when it compiled: the span of `cs.compile` is drawn where the runtime began, before `cs.execute`.
+- **The reads of CefasDB** that resolving it took are children of its stages: `cs.read.function`, `cs.read.alias`, `cs.read.version`, `cs.read.bundle`, `cs.read.signature` (the signing key) and `cs.read.activation`. What a cache answered is no read and no span.
+
+### Where the trace context goes
+
+The W3C trace context (`traceparent`, `tracestate`) goes only to the processes of the installation:
+
+- from a process with the `control` or `gateway` role to an invoker in another process (`cs_invoker_pool.url`), on the internal request;
+- into the process of a function (`isolation.mode: process`), with the invocation;
+- onto the messages the platform queues for itself on codeQ, in the `trace` field of the envelope: the asynchronous calls of the API on `cs.invoke`, so that the invocation continues the trace of the call that queued it, with each of its retries, and the dead letters. The messages of a tenant's own topics, which others may read, carry none, and the invocations of a subscription begin traces of their own;
+- from `cs.http.fetch` of a function to the installation's own gateway, the hosts named in `cs_invoker_pool.parent_activation_hosts`, beside `X-CS-Parent-Activation`, in place of what the function set. No other host gets it from the platform; a `traceparent` the function sets itself for another host is left as it set it.
+
+The gateway also keeps the request's `traceparent` header in `InvocationRequest.trigger.source.traceparent`, which the activation record keeps and the function sees as `ctx.trigger.source.traceparent`, whether the process traces or not.
+
+### Activation trees
 
 The runtime egress shim (`cs.http.fetch`) adds `X-CS-Parent-Activation: <current_activation_id>` to the calls that go to the installation's own gateway, the hosts named in `cs_invoker_pool.parent_activation_hosts`, so a downstream Sous function automatically becomes a child node. No other host gets the header, and with no hosts set no call carries it. The invoker stamps `parent_activation_id` and `root_activation_id` onto every `ActivationRecord`; `GET /v1/tenants/{tenant}/activations/{id}/tree` returns a bounded BFS of the call graph rooted at `id`, capped at `max_depth = 10` levels and `max_nodes = 1000` nodes. Operators reconstructing an agent's decision tree from an incident bookmark this endpoint. The same tree lists the retries of queued work: each attempt after the first is an activation of its own and a child of the first attempt.
 
-The W3C trace context is opaque to Sous beyond that; there is no OTLP exporter in the server.
 
 ## Cross-references
 
 - [Operators Runbooks](Operators-Runbooks) — the alert-to-action wiring that consumes the signals on this page.
-- [Operators Configuration Reference](Operators-Configuration-Reference) — YAML knobs that shape the signals (`cs_invoker_pool.limits.max_log_bytes`, sampling cap defaults, port bindings).
+- [Operators Configuration Reference](Operators-Configuration-Reference) — YAML knobs that shape the signals (`server.metrics`, `server.tracing`, `cs_invoker_pool.limits.max_log_bytes`, sampling cap defaults, port bindings).
 - [Operators Capacity and Limits](Operators-Capacity-and-Limits) — how the refusal, queue-lag and inflight metrics relate to the throughput model.
 - [ledgerDB Audit](Enabled-Services-ledgerDB-Audit) — the audit stream that complements service logs.
 - `deploy/observability/slo.yaml` — declarative source of truth for the SLOs.
 - `deploy/observability/alerts.rules.yaml` — Prometheus rule file.
 - `deploy/observability/control-plane.json`, `deploy/observability/execution.json` — Grafana dashboards.
 - `deploy/observability/README.md` — import procedures and scrape configuration.
-- `internal/observability/` — metric, log, and sampling implementations.
+- `internal/observability/` — metric, stage, tracing, log, and sampling implementations; `internal/observability/otlp` builds the exporter of the spans.

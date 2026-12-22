@@ -405,7 +405,7 @@ The gateway serves `/metrics` on its listener. A process serves the same set of 
 
 Every response carries an `X-Request-Id` header: the value of the request's own `X-Request-Id` header, or an id the gateway generated. Error envelopes repeat it as `request_id`. The gateway writes no log line per request. It logs a warning (`"service":"cs-http-gateway"`) when the answer to a request with an `Idempotency-Key` could not be stored.
 
-The gateway stores the request's `traceparent` header in `trigger.source.traceparent`, where it can be correlated with the traces of the caller. Sous does not export spans of its own. Calls from one function to another are linked through the parent activation (see "Agent-to-agent invocation" below).
+The gateway stores the request's `traceparent` header in `trigger.source.traceparent`, where it can be correlated with the traces of the caller. With `server.tracing` set, the request is also a span that continues the caller's trace, and the invocation a span within it (see [Tracing](Operators-Observability#tracing)); without it, Sous does not export spans of its own. Calls from one function to another are linked through the parent activation (see "Agent-to-agent invocation" below).
 
 ## Operational notes
 

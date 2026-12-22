@@ -131,7 +131,7 @@ func TestTheStagesOfAnInvocationAreMeasured(t *testing.T) {
 		if apart {
 			b.inProcesses()
 		}
-		b.exec.stages = observability.NewStages(b.exec.metrics)
+		b.exec.stages = observability.NewStages(b.exec.metrics, nil)
 		b.publish("hello", counting("ctr:hello", 0), 1, 1000)
 		for range 2 {
 			if _, err := b.exec.Invoke(t.Context(), waiting("hello", 5*time.Second)); err != nil {

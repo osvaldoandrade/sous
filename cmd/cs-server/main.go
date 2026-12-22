@@ -85,6 +85,13 @@ func run(configPath, rolesFlag string) error {
 	}()
 
 	deps := roles.Deps{Config: cfg, Metrics: newMetrics(cfg), Runtimes: newRuntimes}
+	tracing, endTracing, err := newTracing(ctx, cfg, wanted)
+	if err != nil {
+		return err
+	}
+	// The last spans are sent once the roles stopped.
+	defer endTracing()
+	deps.Tracing = tracing
 	if deps.Store, err = newPersistence(cfg); err != nil {
 		return err
 	}
@@ -94,7 +101,7 @@ func run(configPath, rolesFlag string) error {
 		return err
 	}
 	defer closeOnExit("the secrets provider", deps.Secrets)
-	if deps.Broker, err = newMessaging(cfg, deps.Secrets); err != nil {
+	if deps.Broker, err = newMessaging(cfg, deps.Secrets, carryTrace(tracing)...); err != nil {
 		return err
 	}
 	defer closeOnExit("the queue", deps.Broker)
@@ -128,7 +135,7 @@ func run(configPath, rolesFlag string) error {
 		}
 		deps.Invoker = executor
 	} else {
-		if deps.Invoker, err = remoteInvoker(cfg, deps.Installation); err != nil {
+		if deps.Invoker, err = remoteInvoker(cfg, deps.Installation, tracing); err != nil {
 			return err
 		}
 	}
@@ -207,11 +214,11 @@ func parseRoles(flag string) ([]string, error) {
 }
 
 // remoteInvoker reaches the invoker role of another process.
-func remoteInvoker(cfg config.Config, installation *invoke.Installation) (invoke.Invoker, error) {
+func remoteInvoker(cfg config.Config, installation *invoke.Installation, tracing *observability.Tracing) (invoke.Invoker, error) {
 	url := strings.TrimSpace(cfg.CSInvokerPool.URL)
 	if url == "" {
 		return nil, errors.New("this process does not have the invoker role, so it needs cs_invoker_pool.url: the address of the processes that have it")
 	}
 	// One connection per invocation in flight.
-	return &invoke.Remote{URL: url, Client: tikti.NewHTTPClient(256), Token: installation.Token}, nil
+	return &invoke.Remote{URL: url, Client: tikti.NewHTTPClient(256), Token: installation.Token, Tracing: tracing}, nil
 }

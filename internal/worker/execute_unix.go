@@ -76,6 +76,7 @@ func (p *Pool) runMessage(job Job) runMessage {
 		CodeCacheBytes:    p.cfg.CodeCacheBytes,
 		AllowPrivateHosts: p.cfg.AllowPrivateHosts,
 		ParentHosts:       p.cfg.ParentActivationHosts,
+		Trace:             job.Trace,
 	}
 }
 

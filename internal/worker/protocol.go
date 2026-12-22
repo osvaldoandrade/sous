@@ -97,6 +97,9 @@ type runMessage struct {
 	// BundleFollows says the bundle comes in the next frame. A process that
 	// ran the function before has it already.
 	BundleFollows bool `json:"bundle_follows,omitempty"`
+	// Trace is the W3C trace context of the invocation, for the requests
+	// of the function to the parent hosts.
+	Trace map[string]string `json:"trace,omitempty"`
 }
 
 // callMessage is something the function asks of the platform. The tenant is

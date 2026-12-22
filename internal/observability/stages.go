@@ -2,9 +2,13 @@ package observability
 
 import (
 	"context"
+	"strconv"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/osvaldoandrade/sous/internal/domain"
 )
@@ -43,7 +47,7 @@ const (
 )
 
 // stages are the stages in their order.
-var stages = []string{StageAdmission, StageResolve, StageCode, StagePrepare, StageHandOver, StageCompile, StageExecute, StageRecord}
+var stages = [...]string{StageAdmission, StageResolve, StageCode, StagePrepare, StageHandOver, StageCompile, StageExecute, StageRecord}
 
 // newStageHistogram is cs_invocation_stage_seconds.
 func newStageHistogram() *prometheus.HistogramVec {
@@ -55,49 +59,100 @@ func newStageHistogram() *prometheus.HistogramVec {
 }
 
 // Stages measure where the time of the invocations of a process goes, stage
-// by stage (cs_invocation_stage_seconds). A nil *Stages measures nothing.
+// by stage: in cs_invocation_stage_seconds and, when the process traces, in
+// a span for each invocation (cs.invocation) with a span for each of its
+// stages (cs.admission, cs.resolve, and so on). A nil *Stages measures
+// nothing.
 type Stages struct {
 	metrics *Metrics
+	tracing *Tracing
 }
 
-// NewStages returns the stages of the invocations of a process, measured
-// in metrics.
-func NewStages(metrics *Metrics) *Stages {
-	if metrics == nil {
+// NewStages returns the stages of the invocations of a process, measured in
+// metrics and traced with tracing. Without either it measures nothing.
+func NewStages(metrics *Metrics, tracing *Tracing) *Stages {
+	if metrics == nil && tracing == nil {
 		return nil
 	}
-	return &Stages{metrics: metrics}
+	return &Stages{metrics: metrics, tracing: tracing}
 }
 
 // Invocation follows one invocation through its stages. A stage it enters
-// more than once, as admission, counts once, with all its time. A nil
-// *Invocation measures nothing.
+// more than once, as admission, counts once in the histogram, with all its
+// time, and has a span each time. A nil *Invocation measures nothing.
 type Invocation struct {
 	stages *Stages
-	took   [8]time.Duration
-	seen   [8]bool
+	span   trace.Span
+	took   [len(stages)]time.Duration
+	seen   [len(stages)]bool
 }
 
-// Begin starts following the invocation req.
-func (s *Stages) Begin(ctx context.Context, _ domain.InvocationRequest) (context.Context, *Invocation) {
+// Begin starts following the invocation req. The returned context carries
+// its span, of which the spans of its stages, and whatever the function
+// calls of the installation, are children.
+func (s *Stages) Begin(ctx context.Context, req domain.InvocationRequest) (context.Context, *Invocation) {
 	if s == nil {
 		return ctx, nil
 	}
-	return ctx, &Invocation{stages: s}
+	ctx, span := s.tracing.Start(ctx, "cs.invocation", trace.WithAttributes(
+		attribute.String("cs.tenant", req.Tenant),
+		attribute.String("cs.namespace", req.Namespace),
+		attribute.String("cs.function", req.Ref.Function),
+		attribute.String("cs.ref", refOf(req.Ref)),
+		attribute.String("cs.activation_id", req.ActivationID),
+		attribute.String("cs.request_id", req.RequestID),
+		attribute.String("cs.trigger", req.Trigger.Type),
+	))
+	return ctx, &Invocation{stages: s, span: span}
 }
 
-// Stage starts stage. The returned function ends it, with the error the
-// stage failed with, if any.
+// refOf names what an invocation asked for: an alias, or a version.
+func refOf(ref domain.Ref) string {
+	if ref.Alias != "" {
+		return ref.Alias
+	}
+	return strconv.FormatInt(ref.Version, 10)
+}
+
+// Stage starts stage: its time, and its span, a child of the one ctx
+// carries. The returned function ends it, with the error the stage failed
+// with, if any.
 func (i *Invocation) Stage(ctx context.Context, stage string) (context.Context, func(error)) {
 	if i == nil {
 		return ctx, func(error) {}
 	}
 	began := time.Now()
-	return ctx, func(error) { i.Add(stage, time.Since(began)) }
+	ctx, span := i.stages.tracing.Start(ctx, "cs."+stage)
+	return ctx, func(err error) {
+		i.Add(stage, time.Since(began))
+		endSpan(span, err)
+	}
 }
 
-// Add adds took to the time of stage: time measured elsewhere, as the
-// runtime measures what it compiled.
+// Span starts the span of stage alone, for a stage whose time is counted
+// apart (Add), as the hand-over, which is the time of a run in a process
+// that its runtime did not spend.
+func (i *Invocation) Span(ctx context.Context, stage string) (context.Context, func(error)) {
+	if i == nil {
+		return ctx, func(error) {}
+	}
+	ctx, span := i.stages.tracing.Start(ctx, "cs."+stage)
+	return ctx, func(err error) { endSpan(span, err) }
+}
+
+// Spent adds stage, measured elsewhere, as the runtime measures what it
+// compiled: it began at start and took took. Its span is a child of the one
+// ctx carries.
+func (i *Invocation) Spent(ctx context.Context, stage string, start time.Time, took time.Duration) {
+	if i == nil || took < 0 {
+		return
+	}
+	i.Add(stage, took)
+	_, span := i.stages.tracing.Start(ctx, "cs."+stage, trace.WithTimestamp(start))
+	span.End(trace.WithTimestamp(start.Add(took)))
+}
+
+// Add adds took to the time of stage, with no span.
 func (i *Invocation) Add(stage string, took time.Duration) {
 	if i == nil || took < 0 {
 		return
@@ -111,8 +166,21 @@ func (i *Invocation) Add(stage string, took time.Duration) {
 	}
 }
 
-// End ends the invocation. Its stages go to the histogram.
-func (i *Invocation) End() {
+// Outcome says how the function ended: the runtime that ran it and its
+// status.
+func (i *Invocation) Outcome(runtime, status string) {
+	if i == nil {
+		return
+	}
+	i.span.SetAttributes(attribute.String("cs.runtime", runtime), attribute.String("cs.status", status))
+	if status != "success" {
+		i.span.SetStatus(codes.Error, status)
+	}
+}
+
+// End ends the invocation, which failed with err before it had an outcome
+// when err is not nil. Its stages go to the histogram, and its span ends.
+func (i *Invocation) End(err error) {
 	if i == nil {
 		return
 	}
@@ -121,4 +189,5 @@ func (i *Invocation) End() {
 			i.stages.metrics.stage(stage, i.took[n])
 		}
 	}
+	endSpan(i.span, err)
 }

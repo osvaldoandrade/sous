@@ -43,7 +43,7 @@ func BenchmarkWarmCallStages(b *testing.B) {
 				b.Fatal(err)
 			}
 			executor.metrics = observability.NewMetrics()
-			executor.stages = observability.NewStages(executor.metrics)
+			executor.stages = observability.NewStages(executor.metrics, nil)
 			b.ReportAllocs()
 			for b.Loop() {
 				if err := w.call(ctx); err != nil {

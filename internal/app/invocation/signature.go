@@ -44,7 +44,7 @@ func (r *Resolver) verify(ctx context.Context, t Target) error {
 // verifyWithKey reads the key a signature names and checks the signature of
 // payload with it.
 func (r *Resolver) verifyWithKey(ctx context.Context, tenant string, sig *domain.BundleSignature, payload []byte) error {
-	key, err := signing.LoadTenantKey(ctx, budgetedKeys{store: r.store, budget: r.budget}, tenant, sig.KID, cserrors.CSSignatureInvalid)
+	key, err := signing.LoadTenantKey(ctx, budgetedKeys{resolver: r}, tenant, sig.KID, cserrors.CSSignatureInvalid)
 	if err != nil {
 		return err
 	}
@@ -59,14 +59,12 @@ func (r *Resolver) verifyWithKey(ctx context.Context, tenant string, sig *domain
 	return nil
 }
 
-// budgetedKeys reads the keys of tenants within a budget.
-type budgetedKeys struct {
-	store  KeyReader
-	budget ReadBudget
-}
+// budgetedKeys reads the keys of tenants within the budget of a resolver,
+// each read in a span of its own.
+type budgetedKeys struct{ resolver *Resolver }
 
 func (k budgetedKeys) GetSigningKeyByKID(ctx context.Context, tenant, kid string) (domain.SigningKey, error) {
-	return readWithin(ctx, k.budget, func(ctx context.Context) (domain.SigningKey, error) {
-		return k.store.GetSigningKeyByKID(ctx, tenant, kid)
+	return traced(ctx, k.resolver, StepSignature, func(ctx context.Context) (domain.SigningKey, error) {
+		return k.resolver.store.GetSigningKeyByKID(ctx, tenant, kid)
 	})
 }

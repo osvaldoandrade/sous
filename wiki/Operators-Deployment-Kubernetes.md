@@ -174,7 +174,7 @@ Every pod exposes Prometheus metrics at `/metrics` on its port. The chart does n
 
 Structured logs are emitted to stdout in JSON form by every pod. Kubernetes' default log collection (kubectl logs, fluentd/fluent-bit sidecars, cloud-provider log aggregators) captures these without further configuration.
 
-Sous does not export distributed traces. The gateway copies a request's W3C `traceparent` header into the trigger of the activation, where it can be correlated with the traces of the caller.
+Sous exports distributed traces over OTLP/gRPC when `server.tracing.endpoint` names a receiver, such as an OpenTelemetry Collector in the cluster; the chart sets none, so tracing is off until the configuration names one. See [Tracing](Operators-Observability#tracing). Either way, the gateway copies a request's W3C `traceparent` header into the trigger of the activation, where it can be correlated with the traces of the caller.
 
 ## Verifying a deployment
 

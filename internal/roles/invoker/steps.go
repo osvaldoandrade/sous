@@ -81,10 +81,12 @@ func (e *Executor) finished(ctx context.Context, req domain.InvocationRequest) (
 		finished bool
 		existing domain.Activation
 	)
+	ctx, read := e.tracing.Span(ctx, "cs.read.activation")
 	err = e.reading.Budget.Read(ctx, func(ctx context.Context) (err error) {
 		finished, existing, err = e.store.IsActivationTerminal(ctx, req.Tenant, req.ActivationID)
 		return err
 	})
+	read(err)
 	if err != nil || !finished {
 		return domain.InvocationResult{}, false, err
 	}
@@ -194,11 +196,6 @@ func (e *Executor) record(ctx context.Context, j *job, out runtime.ExecutionOutp
 	// What the function logged, or failed with, does not give its secrets
 	// away to whoever may read its activations.
 	redactSecrets(&out, j.env)
-	// A process that was ended did not say which runtime it ran. The bundle
-	// does.
-	if out.Runtime == "" {
-		out.Runtime = runtimeOfBundle(j.code.Bundle)
-	}
 	e.metrics.Invocation(j.req.Tenant, j.req.Namespace, j.req.Ref.Function, j.req.Trigger.Type, out.Runtime, out.Status, ranFor(out))
 	if j.code.Cold {
 		e.metrics.ColdStart(out.Runtime)

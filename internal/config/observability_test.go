@@ -47,3 +47,47 @@ func TestFunctionLabelsAreAskedFor(t *testing.T) {
 		})
 	}
 }
+
+// server.tracing traces nothing without an endpoint; with one, it samples
+// every trace that begins in the process unless sample_ratio says less.
+func TestTracingIsOffUnlessAnEndpointIsNamed(t *testing.T) {
+	half := 0.5
+	for name, tc := range map[string]struct {
+		block   string
+		want    TracingSettings
+		invalid string
+	}{
+		"left out": {block: "\n"},
+		"an endpoint": {
+			block: "\n  tracing:\n    endpoint: otel-collector:4317\n",
+			want:  TracingSettings{Endpoint: "otel-collector:4317", SampleRatio: 1},
+		},
+		"plaintext, half of the traces": {
+			block: "\n  tracing:\n    endpoint: localhost:4317\n    insecure: true\n    sample_ratio: 0.5\n",
+			want:  TracingSettings{Endpoint: "localhost:4317", Insecure: true, SampleRatio: half},
+		},
+		"none of the traces that begin here": {
+			block: "\n  tracing:\n    endpoint: localhost:4317\n    sample_ratio: 0\n",
+			want:  TracingSettings{Endpoint: "localhost:4317"},
+		},
+		"a ratio over 1":            {block: "\n  tracing:\n    endpoint: localhost:4317\n    sample_ratio: 1.5\n", invalid: "server.tracing.sample_ratio"},
+		"a negative ratio":          {block: "\n  tracing:\n    endpoint: localhost:4317\n    sample_ratio: -0.1\n", invalid: "server.tracing.sample_ratio"},
+		"an endpoint with a scheme": {block: "\n  tracing:\n    endpoint: http://localhost:4317\n", invalid: "server.tracing.endpoint"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg, err := loadReplaced(t, "\n  tracing:\n    endpoint: \"\"\n", tc.block)
+			if tc.invalid != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.invalid) {
+					t.Fatalf("Load = %v, want an error about %s", err, tc.invalid)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := cfg.Tracing(); got != tc.want {
+				t.Fatalf("Tracing() = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}

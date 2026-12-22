@@ -158,6 +158,7 @@ func (c *child) execute(ctx context.Context, run runMessage, bundle []byte) (out
 
 	ctx = observability.WithParent(ctx, run.Request.ActivationID)
 	ctx = observability.WithParentHosts(ctx, run.ParentHosts)
+	ctx = observability.ContinueTrace(ctx, run.Trace)
 	ctx = runtime.WithEnv(ctx, run.Env)
 	if run.Egress != nil {
 		matcher, err := egress.Compile(*run.Egress)

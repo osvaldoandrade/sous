@@ -15,6 +15,9 @@ import (
 func keepReading(deps *roles.Deps) {
 	settings := deps.Config.InvocationReading()
 	deps.Reading.Budget = invocation.ReadBudget{Attempt: settings.Attempt, Attempts: settings.Attempts}
+	if deps.Tracing != nil {
+		deps.Reading.Trace = deps.Tracing
+	}
 	if settings.CacheEntries <= 0 {
 		return
 	}
