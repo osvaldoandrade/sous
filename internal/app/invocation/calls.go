@@ -141,7 +141,7 @@ func (c *Calls) Request(call Call) domain.InvocationRequest {
 		Event:        call.Event,
 		Keyed:        call.ActivationID != "",
 	}
-	req.NewActivation = call.ActivationID == "" && req.CallerWaits()
+	req.NewActivation = !req.Keyed && req.CallerWaits()
 	return req
 }
 

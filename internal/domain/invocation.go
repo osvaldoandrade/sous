@@ -49,7 +49,8 @@ type InvocationRequest struct {
 	// NewActivation says that ActivationID was made for this request a
 	// moment ago, for a caller that waits, and so names no activation on
 	// record. It never travels: a request read from a queue or from another
-	// process does not have it, and its activation is looked for.
+	// process does not have it, and its activation is looked for. A Keyed
+	// request is never new.
 	NewActivation bool `json:"-"`
 	// CadenceTaskToken is the token of the Cadence activity the invocation
 	// runs, by which the invoker records the function's heartbeats. Empty
