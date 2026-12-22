@@ -156,9 +156,14 @@ type WebResponse struct {
 // function could not run, or failed without an answer (CS_RUNTIME_EXCEPTION,
 // CS_RUNTIME_MEMORY_LIMIT), or ran out of time (CS_RUNTIME_TIMEOUT).
 //
-// A request with an Idempotency-Key runs the function once, and the client
-// may repeat it when the gateway refused it for lack of room (429 or 503).
-// Without one, a POST or PATCH is never repeated.
+// A request with an Idempotency-Key runs the function once, so the client
+// may repeat it, whatever its method. Without a key only a GET or a HEAD is
+// repeated: the function behind the other methods may not be idempotent. A
+// request is repeated after a network failure that left it without an
+// answer, and after the gateway's own 429 or 503, in the error envelope; a
+// status of the function is its answer, and never repeated. The answer to a
+// HEAD has no body to tell the two apart, so a HEAD is repeated after a
+// network failure alone.
 func (s *InvocationsService) HTTP(ctx context.Context, req WebRequest, opts ...CallOption) (*WebResponse, error) {
 	if s.c.tenant == "" {
 		return nil, ErrNoTenant

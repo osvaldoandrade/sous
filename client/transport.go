@@ -100,7 +100,7 @@ func (t *transport) do(ctx context.Context, c *call, opts []CallOption) (*answer
 		target += "?" + query.Encode()
 	}
 
-	retry := !c.once && repeatable(c.method, o.idempotencyKey)
+	retry := !c.once && repeatable(c.method, o.idempotencyKey, c.web)
 	attempts := t.retry.attempts()
 	tokens := t.tokens
 	if c.public {

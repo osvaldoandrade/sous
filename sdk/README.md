@@ -24,7 +24,7 @@ One client holds the following options. Each language spells them its own way: `
 |---|---|---|
 | `BaseURL` | the control plane (`cs_control.http.addr`) | none, required |
 | `GatewayURL` | the HTTP gateway, for `Invocations.HTTP` | `BaseURL` |
-| `Tenant` | the tenant of every call | none, required |
+| `Tenant` | the tenant of every call that names one | none: empty until `WithTenant` |
 | `Namespace` | the namespace of namespaced calls | `default` |
 | `TokenSource` | where the bearer token comes from | none: calls go without a token |
 | HTTP client | an injected HTTP client (`*http.Client`, `fetch`, `reqwest::Client`) | a client of the SDK's own, never a process-wide default |
@@ -34,6 +34,8 @@ One client holds the following options. Each language spells them its own way: `
 These calls return a copy of the client that differs in one field only:
 - `WithNamespace(ns)`, `withNamespace(ns)`, `with_namespace(ns)`;
 - `WithTenant(t)`, `withTenant(t)`, `with_tenant(t)`.
+
+A client may start without a tenant, such as a login that learns the tenant from `Auth.Whoami`. Until `WithTenant` gives it one, every call that names the tenant fails with a "no tenant" error before it is sent (`client.ErrNoTenant` in Go). `Health`, `Info` and `Auth` need no tenant.
 
 Every call takes a context or a cancellation signal: `context.Context`, `AbortSignal`, or a future that can be dropped.
 
@@ -46,6 +48,8 @@ A `TokenSource` gives the bearer token of a call. Each SDK ships two:
 - **API key**: a Tikti API key of the tenant, exchanged through `client_credentials` at the token URL. The token URL comes from `GET /v1/auth/provider` (`token_url`), or is passed explicitly. The token is cached and renewed shortly before it expires.
 
 A call answered with 401 asks the source for a new token once, then retries the call once. Credentials files and profiles belong to the CLI, not to the SDKs.
+
+`Health.Live`, `Health.Ready`, `Info.Get` and `Auth.Provider` send no token, and do not ask the source for one: they answer while the identity provider is down.
 
 ## Errors
 
@@ -67,14 +71,19 @@ A function that ran and failed is not an API error. `Invocations.Sync` returns t
 ## Retries
 
 A call is retried only when repeating it cannot do the work twice:
-- `GET`, `PUT` and `DELETE`;
-- a `POST` that carries an `Idempotency-Key`.
+- any call that carries an `Idempotency-Key`, whatever its method;
+- a `GET`, `PUT` or `DELETE` of the control plane;
+- a `GET` or `HEAD` through the gateway (`Invocations.HTTP`). Its `PUT`, `PATCH`, `DELETE` and `POST` are retried only with a key, because the function behind them may not be idempotent.
+
+`SigningKeys.Rotate` is never retried, even with a key: the server ignores the key of a rotation, so a repeated call would rotate twice.
 
 The call options take a key: `client.IdempotencyKey(k)` in Go, `{ idempotencyKey }` in TypeScript, `.idempotency_key(k)` in Rust.
 
 A call is retried on:
 - a network failure before any answer;
 - 429 and 503, waiting for `Retry-After` when the answer has one, otherwise for an exponential backoff with jitter.
+
+Through the gateway, only the gateway's own 429 and 503 count: an answer in the error envelope. Any other answer is the function's, whatever its status, and is returned as it is.
 
 It is never retried on 500 or 504: 504 means the function itself ran out of time.
 
@@ -88,6 +97,10 @@ Every list route pages with `?limit=&cursor=` and answers `{items, next_cursor}`
 |---|---|---|---|
 | every item, page after page | `List(ctx, opts) iter.Seq2[T, error]` | `list(opts): AsyncIterable<T>` | `list(opts) -> impl Stream<Item = Result<T>>` |
 | one page | `ListPage(ctx, opts) (api.List[T], error)` | `listPage(opts): Promise<List<T>>` | `list_page(opts) -> Result<List<T>>` |
+
+`ListPage` returns the answer of its operation. The log of an activation pages by line offsets instead, so its methods differ:
+- `Logs.ListPage` returns the operation's JSON answer, `ActivationLogs`: `chunks`, `next_cursor` and `truncated`;
+- `Logs.List` and `Logs.Follow` yield `LogEntry` items, each with its `offset` and `line`, from the NDJSON form of the log. `List` ends at the end of the log, and `Follow` also waits while the activation runs.
 
 ## Services and methods
 
@@ -124,7 +137,7 @@ Each SDK has a test that reads `api/openapi/openapi.json` and fails when an oper
 | `Activations` | `List`, `ListPage` | `listActivations` |
 | | `Get` | `getActivation` |
 | | `Tree` | `getActivationTree` |
-| `Logs` | `List`, `ListPage` | `getActivationLogs` |
+| `Logs` | `List`, `ListPage` | `getActivationLogs`: `ListPage` returns `ActivationLogs`, `List` yields `LogEntry` |
 | | `Follow` | `getActivationLogs` as ndjson, followed until the activation is terminal |
 | `Schedules` | `Create` | `createSchedule` |
 | | `List`, `ListPage` | `listSchedules` |
@@ -154,6 +167,16 @@ Three operations have no method, because they are not part of the client API:
 - `getOpenAPIJSON` and `getOpenAPIYAML`: the document these SDKs are built from.
 
 The coverage tests list them as exclusions, by name.
+
+## Deploy
+
+`Functions.Deploy` reads a function directory and publishes it:
+1. It reads `manifest.json`, and refuses a runtime other than `cs-js`, `cs-python` and `cs-wasm`.
+2. It creates the function when it is missing.
+3. It uploads a draft of `manifest.json`, the entry file of the runtime (`function.js`, `function.py` or `module.wasm`) and the files that the manifest's imports name by `path`. None may be outside the directory.
+4. It publishes the draft, with the manifest's limits for the ones the options leave at 0 and only the values that are set, and points the alias of the options at the new version.
+
+Deploy takes an optional signing callback. It is called after the upload with the draft and the configuration of the publish, and returns the `X-CS-Signature` header. `Versions.Publish` takes that header as a call option: `client.Signature(h)` in Go.
 
 ## Versions
 

@@ -43,12 +43,14 @@
 //
 // # Retries
 //
-// A call is repeated only when repeating it cannot do the work twice: a GET,
-// PUT or DELETE, or a call with an IdempotencyKey. It is repeated after a
-// network failure without an answer and after 429 or 503, which say that
-// nothing ran, waiting for the Retry-After of the answer or for an
-// exponential backoff with jitter; never after 500 or 504. RetryPolicy sets
-// the number of attempts, 3 by default.
+// A call is repeated only when repeating it cannot do the work twice: a call
+// with an IdempotencyKey, a GET, PUT or DELETE of the control plane, or a
+// GET or HEAD through the gateway, whose other methods reach a function that
+// may not be idempotent. It is repeated after a network failure without an
+// answer and after 429 or 503, which say that nothing ran (through the
+// gateway, only the gateway's own), waiting for the Retry-After of the
+// answer or for an exponential backoff with jitter; never after 500 or 504.
+// RetryPolicy sets the number of attempts, 3 by default.
 //
 // # Lists
 //
@@ -61,6 +63,10 @@
 //		}
 //		fmt.Println(fn.Name)
 //	}
+//
+// The log of an activation pages by line offsets: Logs.ListPage returns a
+// page as the operation answers it, an api.ActivationLogs, and Logs.List and
+// Logs.Follow yield its lines as api.LogEntry, each with its offset.
 //
 // # Dependencies
 //
