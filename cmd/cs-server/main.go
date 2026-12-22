@@ -84,7 +84,7 @@ func run(configPath, rolesFlag string) error {
 		stop()
 	}()
 
-	deps := roles.Deps{Config: cfg, Metrics: observability.NewMetrics(), Runtimes: newRuntimes}
+	deps := roles.Deps{Config: cfg, Metrics: newMetrics(cfg), Runtimes: newRuntimes}
 	if deps.Store, err = newPersistence(cfg); err != nil {
 		return err
 	}
@@ -166,6 +166,16 @@ func run(configPath, rolesFlag string) error {
 	}
 	running.Wait()
 	return failed
+}
+
+// newMetrics builds the measurements the process serves at /metrics, with
+// the labels server.metrics asks for.
+func newMetrics(cfg config.Config) *observability.Metrics {
+	var opts []observability.MetricsOption
+	if cfg.Server.Metrics.FunctionLabels {
+		opts = append(opts, observability.WithFunctionLabels())
+	}
+	return observability.NewMetrics(opts...)
 }
 
 // closeOnExit closes a service the process opened, as the process ends. A

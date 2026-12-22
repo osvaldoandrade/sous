@@ -114,6 +114,12 @@ server:
   # A read gets attempts attempts of attempt_timeout_ms each before the
   # invocation fails with 503 CS_STORAGE_UNAVAILABLE; the control plane
   # keeps the bounds of plugins.persistence.cefasdb.
+  # What the metrics at /metrics carry. cs_invocations_total and
+  # cs_invocation_duration_seconds are by tenant, trigger, runtime and
+  # outcome; function_labels adds the namespace and the function, one series
+  # per function, which grows with the functions of the installation.
+  metrics:
+    function_labels: false
   invocation_reads:
     cache_entries: 10000
     cache_ttl_ms: 1000

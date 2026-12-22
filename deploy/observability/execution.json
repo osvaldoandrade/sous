@@ -696,7 +696,7 @@
         "type": "prometheus",
         "uid": "${datasource}"
       },
-      "description": "Top-N functions by invocation rate (capped at 20 to bound cardinality).",
+      "description": "Top-N functions by invocation rate (capped at 20 to bound cardinality). Needs server.metrics.function_labels: true; without it the series carry no function, and the table shows one row per tenant.",
       "fieldConfig": {
         "defaults": {
           "color": {

@@ -47,12 +47,34 @@ func TestInvocationsAreCountedByTheirOutcome(t *testing.T) {
 	m.Invocation("acme-dev", "default", "pay", "http", "cs-js", "success", 40*time.Millisecond)
 	m.Invocation("acme-dev", "default", "pay", "http", "cs-js", "success", 4*time.Second)
 	m.Invocation("acme-dev", "default", "pay", "schedule", "cs-js", "error", time.Millisecond)
+	m.Invocation("acme-dev", "shop", "ship", "http", "cs-js", "success", time.Millisecond)
+	exposition := scrape(t, m)
+	wantLines(t, exposition,
+		`cs_invocations_total{runtime="cs-js",status="success",tenant="acme-dev",trigger="http"} 3`,
+		`cs_invocations_total{runtime="cs-js",status="error",tenant="acme-dev",trigger="schedule"} 1`,
+		// The latency objective reads the bucket at 3 s.
+		`cs_invocation_duration_seconds_bucket{tenant="acme-dev",trigger="http",le="3"} 2`,
+		`cs_invocation_duration_seconds_bucket{tenant="acme-dev",trigger="http",le="+Inf"} 3`,
+	)
+	// The functions of an installation, which grow without bound, do not
+	// multiply the series unless the installation asks for it.
+	if strings.Contains(exposition, `function="`) || strings.Contains(exposition, `namespace="`) {
+		t.Fatalf("the series carry the functions:\n%s", grep(exposition, "cs_invocation"))
+	}
+}
+
+// An installation that asks for it counts and times the invocations of each
+// function apart.
+func TestInvocationsMayBeCountedByFunction(t *testing.T) {
+	m := NewMetrics(WithFunctionLabels())
+	m.Invocation("acme-dev", "default", "pay", "http", "cs-js", "success", 40*time.Millisecond)
+	m.Invocation("acme-dev", "default", "pay", "http", "cs-js", "success", 4*time.Second)
+	m.Invocation("acme-dev", "shop", "ship", "http", "cs-js", "error", time.Millisecond)
 	wantLines(t, scrape(t, m),
 		`cs_invocations_total{function="pay",namespace="default",runtime="cs-js",status="success",tenant="acme-dev",trigger="http"} 2`,
-		`cs_invocations_total{function="pay",namespace="default",runtime="cs-js",status="error",tenant="acme-dev",trigger="schedule"} 1`,
-		// The latency objective reads the bucket at 3 s.
-		`cs_invocation_duration_seconds_bucket{tenant="acme-dev",trigger="http",le="3"} 1`,
-		`cs_invocation_duration_seconds_bucket{tenant="acme-dev",trigger="http",le="+Inf"} 2`,
+		`cs_invocations_total{function="ship",namespace="shop",runtime="cs-js",status="error",tenant="acme-dev",trigger="http"} 1`,
+		`cs_invocation_duration_seconds_bucket{function="pay",namespace="default",tenant="acme-dev",trigger="http",le="3"} 1`,
+		`cs_invocation_duration_seconds_count{function="ship",namespace="shop",tenant="acme-dev",trigger="http"} 1`,
 	)
 }
 

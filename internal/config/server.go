@@ -14,6 +14,8 @@ type Server struct {
 	ShutdownGraceMS int `yaml:"shutdown_grace_ms"`
 	// InvocationReads is how the roles read what an invocation names.
 	InvocationReads InvocationReads `yaml:"invocation_reads"`
+	// Metrics is what the metrics of the process carry.
+	Metrics Metrics `yaml:"metrics"`
 }
 
 // HTTPServer is the HTTP listener of a role. A timeout left out, or zero,

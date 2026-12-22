@@ -37,6 +37,8 @@ environment: prod
 ```yaml
 server:
   shutdown_grace_ms: 10000
+  metrics:
+    function_labels: false
   invocation_reads:
     cache_entries: 10000
     cache_ttl_ms: 1000
@@ -45,6 +47,7 @@ server:
 ```
 
 - `shutdown_grace_ms` — how long the requests in flight get to finish when the process is told to stop, for every role of the process; the server takes no new requests meanwhile and closes those still open when it runs out. A synchronous invocation may run for its version's whole `timeout_ms` (up to 15 minutes), so an installation that serves long synchronous functions sets this to the longest of them, and keeps Kubernetes' `terminationGracePeriodSeconds` above it (the Helm chart sets 30000 and 40). After the roles stopped, a process with the invoker role takes up to 5 seconds more to write the activations it holds for functions with `durability: async`, which the grace period must also cover. Default `10000`. A negative value fails the load of the file.
+- `metrics.function_labels` — when `true`, `cs_invocations_total` and `cs_invocation_duration_seconds` carry the `namespace` and the `function` of each invocation besides its `tenant`, one series per function, which grows with the functions of the installation without bound. Default `false`: the series are by tenant, trigger, runtime and outcome. See [Cardinality](Operators-Observability#cardinality).
 - `invocation_reads` — how the roles of a process read what an invocation names from CefasDB: the function, the version its alias points at, the record of the version, the signing key of a signed version and the egress policy of the tenant. The bundle is cached apart, by `cs_invoker_pool.cache`.
   - `cache_entries` — how many records of each kind the process keeps in memory for the invocations that follow, from 0 to 1000000. Default `10000`; `0` keeps none, and every invocation reads them all.
   - `cache_ttl_ms` — how long a record that can change is trusted after it was read: that a function is live, where an alias points, a signature that verified, the egress policy of a tenant. A version never changes and is kept until it is pushed out. A change made through the process itself (a delete, an alias set or deleted, a publish that moves an alias, an egress policy put, a key rotated or revoked) is seen by its invocations at once; one made through another process within this time, which bounds how long a function deleted elsewhere may still run here. At most 60000; left out or `0`, `1000`.

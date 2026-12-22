@@ -54,8 +54,9 @@ func TestTheInvokerMeasuresWhatItDoes(t *testing.T) {
 
 	got := scrape()
 	for _, line := range []string{
-		`cs_invocations_total{function="hello",namespace="default",runtime="cs-js",status="success",tenant="acme-dev",trigger="http"} 2`,
-		`cs_invocations_total{function="broken",namespace="default",runtime="cs-js",status="error",tenant="acme-dev",trigger="api"} 3`,
+		// Two of hello and two of slow: the series are not by function.
+		`cs_invocations_total{runtime="cs-js",status="success",tenant="acme-dev",trigger="http"} 4`,
+		`cs_invocations_total{runtime="cs-js",status="error",tenant="acme-dev",trigger="api"} 3`,
 		`cs_invocation_duration_seconds_count{tenant="acme-dev",trigger="http"} 4`,
 		// One read of each bundle: three functions.
 		`cs_invoker_cold_starts_total{runtime="cs-js"} 3`,

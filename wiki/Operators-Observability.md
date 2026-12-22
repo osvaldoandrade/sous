@@ -90,8 +90,8 @@ The control plane and the HTTP gateway count the requests they answer:
 
 The invoker counts the function runs and its own state:
 
-- `cs_invocations_total{tenant,namespace,function,trigger,runtime,status}` — counter of function runs that reached an outcome. `trigger` is the trigger type (`http`, `api`, `schedule`, `subscription`, `cadence`), `runtime` the runtime that ran the function, and `status` one of `success`, `error`, `timeout`. For a function whose process ended without an answer, the invoker reads the runtime from the manifest of the bundle; `runtime="unknown"` appears only for a bundle whose manifest cannot be read. Every attempt of retried work counts as a run of its own. Drives the data-plane availability SLO.
-- `cs_invocation_duration_seconds{tenant,trigger}` — histogram of how long function runs took in their runtime, in seconds, in the buckets of [Durations](#durations). Drives the data-plane latency SLO and the per-trigger latency panels.
+- `cs_invocations_total{tenant,trigger,runtime,status}` — counter of function runs that reached an outcome. With `server.metrics.function_labels: true` it also carries `namespace` and `function` (see [Cardinality](#cardinality)). `trigger` is the trigger type (`http`, `api`, `schedule`, `subscription`, `cadence`), `runtime` the runtime that ran the function, and `status` one of `success`, `error`, `timeout`. For a function whose process ended without an answer, the invoker reads the runtime from the manifest of the bundle; `runtime="unknown"` appears only for a bundle whose manifest cannot be read. Every attempt of retried work counts as a run of its own. Drives the data-plane availability SLO.
+- `cs_invocation_duration_seconds{tenant,trigger}` — histogram of how long function runs took in their runtime, in seconds, in the buckets of [Durations](#durations); with `server.metrics.function_labels: true`, `{tenant,namespace,function,trigger}`. Drives the data-plane latency SLO and the per-trigger latency panels.
 - `cs_invoker_inflight{tenant}` — gauge of the invocations the invoker holds a place for right now. Watch this against `cs_invoker_pool.workers.max_inflight` and the tenant's share (64 by default).
 - `cs_invoker_refused_total{reason}` — counter of invocations with a caller waiting that the invoker refused for lack of room. `reason` is `invoker` (the process is at `max_inflight`), `tenant` (the tenant is at its share) or `function` (the caller's deadline came while it waited for the function's `max_concurrency`). Each is a `429` to a caller. A non-zero rate indicates load-shedding.
 - `cs_invoker_queue_lag_ms{topic}` — gauge of how long the message last taken from a queue had waited there, in milliseconds. It is reported for the invoke topic (`cs.invoke`), at the first delivery of a message. Sustained growth means that queued work arrives faster than it is run.
@@ -125,9 +125,14 @@ The metrics of the former scheduler process are gone, because Sous has no schedu
 
 The Cadence poller has no series of its own. A process with the `cadence` role serves the same set as any other; the activities it hands to the invoker are counted there, in `cs_invocations_total{trigger="cadence"}`.
 
-### Cardinality budget
+### Cardinality
 
-Tenant and function labels appear on `cs_invocations_total`; operators that run many tenants pre-aggregate this series at scrape time through a Prometheus `metric_relabel_configs` rule or pair the dashboards with a sufficiently sized Prometheus. The request series intentionally omit tenant labels: a request is named by the route pattern it matched, not by its path.
+Every label of a series multiplies its series by the values the label takes, and a histogram has a series per bucket on top. The labels of Sous are bounded by the installation's configuration, with two exceptions that grow with what tenants do: the tenant, and, when asked for, the function.
+
+- **By default** `cs_invocations_total` is by `tenant`, `trigger`, `runtime` and `status`, and `cs_invocation_duration_seconds` by `tenant` and `trigger`. The series grow with the tenants, not with their functions: a tenant that publishes a thousand functions adds no series. The availability and latency objectives, their alerts, and every panel of the dashboards but one read these labels.
+- **`server.metrics.function_labels: true`** adds `namespace` and `function` to both: one counter per function and outcome, and 26 series of the histogram per function and trigger. An installation with few functions, or a Prometheus sized for them, turns it on to see the errors and the latency of each function; the "Top-N functions" panel of the execution dashboard and the per-function queries of the runbooks need it. Without it, the failures of a function are found through its activations: `GET /v1/tenants/{tenant}/activations?function=&status=error`.
+
+An installation with many tenants keeps `function_labels` off and may still drop or aggregate the tenant at scrape time with a Prometheus `metric_relabel_configs` rule. The request series omit the tenant: a request is named by the route pattern it matched, not by its path.
 
 ## Service Level Objectives
 
