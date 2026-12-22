@@ -5,12 +5,12 @@ Scheduled job that a schedule invokes on a fixed interval.
 Bind the function to a schedule:
 
 ```
-cs schedule create {{.Name}}_30s --every 30 --fn {{.Name}}@prod
+cs schedule create {{.Name}}_30s --every 30 --function {{.Name}}@prod
 ```
 
 `cs.timer` ticks deliver the schedule payload to the handler. `ctx.trigger.type`
-will be `"schedule"` in production and `"api"` when running locally with
-`cs fn test`.
+is `"schedule"`; `cs fn test . --trigger schedule` runs it so locally, up to
+its first call to `cs.kv`, which a local run does not have.
 
 ## Event shape
 

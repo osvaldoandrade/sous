@@ -118,7 +118,7 @@ cs-server hands it to the two places that run functions:
 - the invoker role, through `roles.Deps.Runtimes`. `invoker.New` calls it once, with the invoker's store, publisher and configured limits, and wires the cs-js runner with the result;
 - a function's process, through `worker.RunIfChild(newRuntimes)`. The process calls it once, for its first invocation, with the invoker on the other end of its pipes as store and publisher and one HTTP client for all its runtimes, and runs every later invocation on what it built (`internal/worker/runtimes_unix.go`).
 
-`cs fn test` builds its own registry the same way, over an in-memory store and a publisher that sends nothing (`localRunner` in `cmd/cs-cli/main.go`).
+`cs fn test` builds its own registry the same way, with `runtimes` in `cmd/cs-cli/main.go`, which `internal/cli/localrun` calls with a wiring whose store, publisher and HTTP client fail every call: a local run has none of the services of the platform.
 
 A program or test that wires no registry (a nil `Assembler`, or `runtime.NewRunner`) runs cs-js functions only; a function of another runtime fails with `CS_RUNTIME_UNSUPPORTED`.
 
@@ -272,7 +272,7 @@ A new in-tree adapter is ready for review when every box below is ticked.
 - Wall-time and memory caps wired to the same knobs the reference adapters use.
 - Result, error, and log truncation that honour `maxResultBytes`, `maxErrorBytes`, `maxLogBytes` and set `ExecutionOutput.Truncated`.
 - A unit test next to `runner.go` covering at least the happy path, the capability-denied path, the timeout path, and the bundle-error path.
-- The adapter added to `newRuntimes` in `cmd/cs-server/runtimes.go`, which wires it for the invoker and for the function processes, and to `localRunner` in `cmd/cs-cli/main.go` for `cs fn test`.
+- The adapter added to `newRuntimes` in `cmd/cs-server/runtimes.go`, which wires it for the invoker and for the function processes, and to `runtimes` in `cmd/cs-cli/main.go` for `cs fn test`.
 - A green run of `make test-parity` with the new adapter active in the matrix.
 - A roadmap task issue under E3 (or its successor epic) tracking the work, with the standard `E{epic}.{task}: {summary}` commit prefix on every PR.
 

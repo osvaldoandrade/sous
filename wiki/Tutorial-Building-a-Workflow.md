@@ -105,8 +105,8 @@ EOF
 cat > bind_resources/event.json <<EOF
 {"input": {"raw_base64": "$(printf '{"reservationId":"res-tenant-42-0f3a9c1e"}' | base64)", "codec": "json", "content_type": "application/json"}}
 EOF
-./bin/cs fn test --path reserve_capacity --event reserve_capacity/event.json
-./bin/cs fn test --path bind_resources --event bind_resources/event.json
+./bin/cs fn test reserve_capacity --event reserve_capacity/event.json
+./bin/cs fn test bind_resources --event bind_resources/event.json
 ```
 
 Each run prints the result, with the handler's JSON in `body`, and exits `0`.
@@ -115,8 +115,7 @@ Each run prints the result, with the handler's JSON in `body`, and exits `0`.
 
 ```bash
 ./bin/cs fn create reserve_capacity
-./bin/cs fn draft upload reserve_capacity --path reserve_capacity
-./bin/cs fn publish reserve_capacity --draft <draft-id> --alias prod \
+./bin/cs publish reserve_capacity reserve_capacity --alias prod \
   --invoke-cadence-roles role:cadence
 ```
 
@@ -172,12 +171,11 @@ async function activity(activityType, input) {
 
 ```bash
 ./bin/cs fn create provision_workflow
-./bin/cs fn draft upload provision_workflow --path provision_workflow
-./bin/cs fn publish provision_workflow --draft <draft-id> --alias prod \
+./bin/cs publish provision_workflow provision_workflow --alias prod \
   --invoke-cadence-roles role:cadence
 ```
 
-The publish fails with `422 CS_WORKFLOW_NON_DETERMINISTIC`, and the CLI exits `2` and prints the body, whose `violations` name the file, line, column and pattern, with a remedy: `cs.workflow.now()` reads the time in a way every replay agrees on. Remove the line (or use `cs.workflow.now()`), upload a new draft and publish again. The workflow's version names `role:cadence` too: the poller resolves workflows as it resolves activities.
+The publish fails with `422 CS_WORKFLOW_NON_DETERMINISTIC`, and the CLI exits `1` and prints the violations, one `field` line each, which name the file, line, column and pattern, with a remedy: `cs.workflow.now()` reads the time in a way every replay agrees on. Remove the line (or use `cs.workflow.now()`), upload a new draft and publish again. The workflow's version names `role:cadence` too: the poller resolves workflows as it resolves activities.
 
 `cs fn test` cannot run a workflow: it runs a function the way the invoker does, where `cs.workflow` does not exist.
 
@@ -185,7 +183,7 @@ The publish fails with `422 CS_WORKFLOW_NON_DETERMINISTIC`, and the CLI exits `2
 
 One task list, `provision`, carries both the decision tasks of the workflow and the activity tasks of its activities, since `scheduleActivity` without a `taskList` option schedules on the workflow's own. It takes two bindings.
 
-`workflow-binding.json` takes the decision tasks and maps the workflow type `provision` to the workflow:
+The workflow binding takes the decision tasks and maps the workflow type `provision` to the workflow:
 
 ```json
 {
@@ -200,7 +198,7 @@ One task list, `provision`, carries both the decision tasks of the workflow and 
 }
 ```
 
-`activity-binding.json` takes the activity tasks and maps each activity type to its function:
+The activity binding takes the activity tasks and maps each activity type to its function:
 
 ```json
 {
@@ -216,13 +214,19 @@ One task list, `provision`, carries both the decision tasks of the workflow and 
 }
 ```
 
+`cs worker create` sends each of them:
+
 ```bash
-./bin/cs http invoke /v1/tenants/acme-dev/namespaces/default/cadence/workers -d @workflow-binding.json
-./bin/cs http invoke /v1/tenants/acme-dev/namespaces/default/cadence/workers -d @activity-binding.json
-./bin/cs http invoke /v1/tenants/acme-dev/namespaces/default/cadence/workers -X GET
+./bin/cs worker create provision-workflows --kind workflow \
+  --domain sous-test --tasklist provision --worker-id sous-provision-workflows \
+  --activity provision=provision_workflow@prod
+./bin/cs worker create provision-activities \
+  --domain sous-test --tasklist provision --worker-id sous-provision-activities \
+  --activity reserve_capacity=reserve_capacity@prod --activity bind_resources=bind_resources@prod --pollers 2
+./bin/cs worker list
 ```
 
-Each create answers `201` with the stored binding; the list shows both. Within `refresh_seconds` the poller opens one long poll for decision tasks and two for activity tasks. Two activity bindings on one task list would take each other's tasks, which is why one binding maps both types. See [REST API](Developers-REST-API#110-cadence-worker-bindings) for reading, changing (`PUT`, with `"enabled": false` to pause) and deleting bindings.
+Each create prints the stored binding; the list shows both. Within `refresh_seconds` the poller opens one long poll for decision tasks and two for activity tasks. Two activity bindings on one task list would take each other's tasks, which is why one binding maps both types. `cs worker update` changes a binding (with `--disabled` to pause it) and `cs worker delete` removes it; see [REST API](Developers-REST-API#110-cadence-worker-bindings) for the requests.
 
 ## 7. Run the workflow
 
@@ -290,7 +294,7 @@ Each attempt of an activity is an activation of its function. The reservation ID
 ```bash
 curl -H "Authorization: Bearer $(./bin/cs auth token)" \
   "http://localhost:8080/v1/tenants/acme-dev/activations/$ACTIVATION_ID"
-./bin/cs fn logs --activation $ACTIVATION_ID
+./bin/cs logs $ACTIVATION_ID
 ```
 
 The record carries `trigger.type` `"cadence"` and, in `trigger.source`, the `domain`, `tasklist`, `workflowId`, `runId`, `activityId`, `activityType`, `workflowType` and `attempt` of the task. That is how an activation is tied to its run in Cadence. The workflow's own decision tasks are not activations; the history in Cadence is their record.
@@ -334,8 +338,8 @@ Whether a failed activity is attempted again is up to the workflow: a `retryPoli
 ## 10. Clean up
 
 ```bash
-./bin/cs http invoke /v1/tenants/acme-dev/namespaces/default/cadence/workers/provision-workflows -X DELETE
-./bin/cs http invoke /v1/tenants/acme-dev/namespaces/default/cadence/workers/provision-activities -X DELETE
+./bin/cs worker delete provision-workflows
+./bin/cs worker delete provision-activities
 make cadence-down
 ```
 

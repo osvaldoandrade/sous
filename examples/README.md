@@ -18,7 +18,7 @@ The JavaScript examples check their calls in an editor with
 
 ```bash
 make build
-bin/cs fn test --path examples/hello --event examples/hello/event.json
+bin/cs fn test examples/hello --event examples/hello/event.json
 ```
 
 `cs fn test` runs the function without the platform. Its `cs.kv` lasts as
@@ -31,10 +31,9 @@ With the platform running and the CLI logged in (`make quickstart`, or see
 
 ```bash
 bin/cs fn create counter
-bin/cs fn draft upload counter --path examples/counter            # prints the draft_id
-bin/cs fn publish counter --draft <draft_id> --alias prod \
+bin/cs publish counter examples/counter --alias prod \
   --invoke-http-roles cs:function:invoke:api,cs:function:invoke:http
-bin/cs fn invoke counter@prod --event examples/counter/event.json
+bin/cs invoke counter@prod --event examples/counter/event.json
 ```
 
 `--invoke-http-roles` names who may invoke the version, through the API

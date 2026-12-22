@@ -66,7 +66,7 @@ A client that `tikti-bootstrap` created serves this exchange, but it does not ac
 
 ## API keys for the CLI
 
-`cs auth login` logs in with a Tikti API key of the tenant and exchanges it for access tokens; [Developers CLI](Developers-CLI#cs-auth-login) describes the command. This section is the Tikti side of that login, as of Tikti v0.2.146, the release pinned in `hack/stack/versions.env`. The local stack makes the two calls shown below against that release, and `make test-stack` logs in with the resulting key. Tikti must run with `iam.apiKeys.enabled: true`.
+`cs auth login` logs in with a Tikti API key of the tenant and exchanges it for access tokens; [Developers CLI](Developers-CLI#logging-in) describes the command. This section is the Tikti side of that login, as of Tikti v0.2.146, the release pinned in `hack/stack/versions.env`. The local stack makes the two calls shown below against that release, and `make test-stack` logs in with the resulting key. Tikti must run with `iam.apiKeys.enabled: true`.
 
 Tikti issues an API key only for a client of the tenant that is active and lists `client_credentials` in `allowedGrantTypes`, and the scopes of a key cannot exceed the `defaultScopes` of that client. The `sous` client of the tenant is therefore created through Tikti's admin API as a `SERVICE` client with two grants, `client_credentials` for API keys and `token_exchange` for the tokens of users, and with the Sous actions as `defaultScopes`:
 

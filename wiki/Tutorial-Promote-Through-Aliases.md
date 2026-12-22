@@ -6,9 +6,9 @@ The page expands on the abbreviated reference at [Managing Functions: Versioning
 
 ## What "promotion" means in SOUS
 
-In a SOUS tenant, every version is immutable. Once `cs fn publish` records version 1, the bytes that produced it, the manifest that gated it, and the role allowlist that authorised it can never change. Publishing v2 produces a second, equally immutable record at version 2. Neither record contains a notion of "current" or "live"; the platform does not have a concept of an active version.
+In a SOUS tenant, every version is immutable. Once `cs publish` records version 1, the bytes that produced it, the manifest that gated it, and the role allowlist that authorised it can never change. Publishing v2 produces a second, equally immutable record at version 2. Neither record contains a notion of "current" or "live"; the platform does not have a concept of an active version.
 
-What the platform does have is the alias. An alias is a `(tenant, namespace, function, label) → version` pointer, where the label is any string the tenant chooses (`prod`, `staging`, `canary`, `eu-rollout`) and the version is one of the published numbers. Aliases are mutable: a single `cs fn alias set` call rewrites the pointer atomically, and that one write is what "promotion" actually is.
+What the platform does have is the alias. An alias is a `(tenant, namespace, function, label) → version` pointer, where the label is any string the tenant chooses (`prod`, `staging`, `canary`, `eu-rollout`) and the version is one of the published numbers. Aliases are mutable: a single `cs alias set` call rewrites the pointer atomically, and that one write is what "promotion" actually is.
 
 Two consequences follow from this model and they shape everything else in this tutorial. First, promotion and rollback are symmetric operations: pointing `prod` at v2 is the same kind of write as pointing it back at v1, with the same atomicity and the same audit envelope. Second, the version itself is never "promoted" — there is no record on v1 that says "was prod from T0 to T1, then prod from T2 onwards." The promotion history lives in the audit stream, not on the version, which keeps version metadata small and the audit stream the canonical source of truth.
 
@@ -45,33 +45,25 @@ export default async function handle(event, ctx) {
 In a real workload v2 would be a behavioural change rather than a cosmetic one, but the wire-distinguishable response is what makes the canary phase verifiable below. The reader should run `cs fn test` against the edited bundle before continuing, for the reasons described in the first tutorial:
 
 ```bash
-./bin/cs fn test --path reconcile --event event.json
+./bin/cs fn test reconcile --event event.json
 ```
 
 A green local test does not authorise a publish on its own — runtime parity does not imply behavioural correctness — but it does guarantee that the bytes about to be uploaded will at least load in the cluster's runtime.
 
 ## 2. Upload and publish v2
 
-The publish loop is identical to the one used for v1; the platform does not distinguish between "first publish" and "subsequent publish" semantically. Upload a fresh draft from the edited working directory:
+The publish loop is identical to the one used for v1; the platform does not distinguish between "first publish" and "subsequent publish" semantically. Upload a fresh draft from the edited working directory, and publish it as v2:
 
 ```bash
-./bin/cs fn draft upload --path reconcile reconcile
-```
-
-The control plane responds with a new draft ID. Because the function bytes changed, the SHA-256 differs from v1. The audit stream records a `function.draft.upload` event with the SHA and size, which becomes useful when reconstructing what was published when.
-
-Publish the draft as v2:
-
-```bash
-./bin/cs fn publish \
-  --draft drf_... \
+./bin/cs publish reconcile reconcile \
   --timeout-ms 3000 \
   --memory-mb 64 \
   --invoke-http-roles cs:function:invoke:http \
   --invoke-schedule-roles role:worker \
-  --invoke-cadence-roles role:cadence \
-  reconcile
+  --invoke-cadence-roles role:cadence
 ```
+
+The control plane answers the upload with a new draft ID. Because the function bytes changed, the SHA-256 differs from v1. The audit stream records a `function.draft.upload` event with the SHA and size, which becomes useful when reconstructing what was published when.
 
 The server assigns the next monotonic version number for `(acme-dev, default, reconcile)`, which is 2. It emits a `function.publish` audit event whose resource names the version (`fn://acme-dev/default/reconcile@v2`) and whose detail carries the SHA, the draft ID and the alias the publish set, if any. After this call the platform has two viable versions of `reconcile` in storage, and exactly one alias (`prod`, pointing at v1) on the routing surface.
 
@@ -82,7 +74,7 @@ A critical observation: nothing about publishing v2 changed the behaviour of any
 The convention this tutorial follows is to canary new versions on a separate alias before touching production traffic. The platform makes no rule about this — an alias is whatever the tenant decides — but the pattern is the simplest way to exercise v2 with real auth, real routing, and real activations, without the blast radius of touching `prod`.
 
 ```bash
-./bin/cs fn alias set --version 2 reconcile staging
+./bin/cs alias set reconcile staging 2
 ```
 
 The control plane writes the alias pointer to CefasDB and emits a `function.alias.set` audit event. Its resource names the namespace, the function and the alias (`fn://acme-dev/default/reconcile/alias/staging`), and its detail carries the `version` — the same envelope shape that will record the eventual promotion to `prod`, which means a single audit query against the stream returns the full alias history without joining tables.
@@ -126,11 +118,11 @@ In a real rollout the reader would replace these two curl calls with whatever th
 
 ## 5. Read activations to compare the two versions
 
-The gateway returns only what the function returned. `cs fn invoke` also reports the `activation_id`, so run each alias once through it:
+The gateway returns only what the function returned. `cs invoke` also reports the `activation_id`, so run each alias once through it:
 
 ```bash
-./bin/cs fn invoke reconcile@staging
-./bin/cs fn invoke reconcile@prod
+./bin/cs invoke reconcile@staging
+./bin/cs invoke reconcile@prod
 ```
 
 Then fetch both records:
@@ -142,7 +134,7 @@ curl -H "Authorization: Bearer $(./bin/cs auth token)" \
   http://localhost:8080/v1/tenants/acme-dev/activations/$PROD_ACT
 ```
 
-The activation record includes the version that handled the request (`resolved_version`), the duration, the status and the result body; the structured log lines are read with `cs fn logs --activation <id>`. The reader should see `resolved_version: 2` and `resolved_version: 1` on the two records respectively, confirming end-to-end that the alias indirection is doing what the documentation claims.
+The activation record includes the version that handled the request (`resolved_version`), the duration, the status and the result body; the structured log lines are read with `cs logs <id>`. The reader should see `resolved_version: 2` and `resolved_version: 1` on the two records respectively, confirming end-to-end that the alias indirection is doing what the documentation claims.
 
 This step is the one that catches the most subtle promotion bugs in practice. A function whose response body looks identical on `staging` and `prod` is almost always a sign that the alias write did not land — most commonly because the version flag was wrong on the `alias set` call, occasionally because the reader was looking at a stale activation. Reading the activation before promoting is cheap; reading it after promoting is too late.
 
@@ -151,7 +143,7 @@ This step is the one that catches the most subtle promotion bugs in practice. A 
 With v2 validated on `staging`, the promotion is a single command:
 
 ```bash
-./bin/cs fn alias set --version 2 reconcile prod
+./bin/cs alias set reconcile prod 2
 ```
 
 The control plane rewrites the `prod` alias pointer to version 2, atomically with respect to in-flight resolves. Any request that arrives at the gateway after this write resolves to v2; any request that the gateway started resolving before this write completes against v1. There is no inconsistent middle state where some callers see v1 and others see v2 within the resolution of a single request — the alias pointer is a single record, written in one step.
@@ -201,7 +193,7 @@ The reader who wants to see the promotion plus the publish in context can leave 
 If v2 turns out to be wrong — a regression caught in production, a metric that drifted, an alert that fired — the rollback is a single command:
 
 ```bash
-./bin/cs fn alias set --version 1 reconcile prod
+./bin/cs alias set reconcile prod 1
 ```
 
 The control plane rewrites the `prod` alias pointer back to version 1. The traffic shape returns to the pre-promotion state, atomically, in the same way that the forward promotion was atomic. A third `function.alias.set` audit event records the rollback.
@@ -231,11 +223,10 @@ sequenceDiagram
   participant KV as CefasDB
   participant LDG as audit sink
 
-  U->>CLI: fn draft upload reconcile
+  U->>CLI: publish reconcile (v2)
   CLI->>CTRL: PUT draft
   CTRL->>KV: write draft
   CTRL->>LDG: function.draft.upload
-  U->>CLI: fn publish reconcile (v2)
   CLI->>CTRL: POST publish
   CTRL->>KV: write bundle and SBOM, then version record
   CTRL->>LDG: function.publish
@@ -265,7 +256,7 @@ Some tenants never use `staging` and instead canary by routing a fraction of `pr
 
 ## What the reader has just internalised
 
-The promotion loop reduces to one primitive (`cs fn alias set`) used three times: once to canary, once to promote, optionally once to roll back. The atomicity comes from a single write per alias change. The audit comes from a single `function.alias.set` event per write. The safety comes from versions being immutable, so rollback is bit-exact rather than approximate.
+The promotion loop reduces to one primitive (`cs alias set`) used three times: once to canary, once to promote, optionally once to roll back. The atomicity comes from a single write per alias change. The audit comes from a single `function.alias.set` event per write. The safety comes from versions being immutable, so rollback is bit-exact rather than approximate.
 
 This shape is the one the rest of the platform builds on. Scheduled invocations target an alias; Cadence WorkerBindings target an alias; codeQ subscriptions target an alias. Promoting any one of those workloads is the same sequence the reader just walked. Once the alias loop is muscle memory the rest of the platform's release surface is essentially the same loop in a different costume.
 

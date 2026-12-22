@@ -6,7 +6,7 @@ Bind the function to an activity via a WorkerBinding (see
 `https://github.com/osvaldoandrade/sous/wiki/Event-Sources-Cadence-Activities`):
 
 ```
-cs cadence worker create {{.Name}}-worker \
+cs worker create {{.Name}}-worker \
   --domain payments --tasklist payments-activities \
   --worker-id cs-payments-01 \
   --activity SousInvokeActivity={{.Name}}@prod

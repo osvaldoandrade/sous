@@ -41,9 +41,9 @@ The claims are documented in [IAM with Tikti](Enabled-Services-Tikti-IAM), but t
 
 ### The CLI surface
 
-`cs auth login` exchanges a Tikti API key of the tenant for an access token, asks the control plane whether it accepts that token, and then stores the session: the API URL, the tenant, the token and the key. The session is the file `auth.json` under the user's configuration directory, `$XDG_CONFIG_HOME/code-sous/` on Linux. Every subsequent `cs` invocation builds its request URL from the stored tenant and attaches the stored token as a `Bearer` header. A token of an API key lasts ten minutes; the CLI replaces one that is about to expire before it sends a request.
+`cs auth login` exchanges a Tikti API key of the tenant for an access token, asks the control plane whether it accepts that token, and then stores the profile: the API URL and the tenant in `config.json`, the token and the key in `credentials.json`, both under the user's configuration directory, `$XDG_CONFIG_HOME/sous/` on Linux. Every subsequent `cs` invocation builds its request URL from the stored tenant and attaches the stored token as a `Bearer` header. A token of an API key lasts ten minutes; the CLI replaces one that is about to expire before it sends a request.
 
-The CLI does not verify the token. The control plane does, and the tenant the CLI stores is the one the control plane read from the token. The CLI implementation is in `cmd/cs-cli/auth.go` and `cmd/cs-cli/main.go`.
+The CLI does not verify the token. The control plane does, and the tenant the CLI stores is the one the control plane read from the token. The CLI is in `internal/cli`, a shell over the Go SDK in `client`, and keeps its profiles with `internal/cli/profile`.
 
 ### The REST surface
 
@@ -75,7 +75,7 @@ The lifecycle a developer walks every time they ship a change is the same: draft
 
 ### Drafts are temporary
 
-A **draft** is a temporary upload pinned to a function name. The CLI command `cs fn draft upload <name> --path .` reads `manifest.json` and the entry file of the runtime the manifest names (`function.js`, `function.py` or `module.wasm`) from the current directory, base64-encodes the two files, and PUTs them to `/v1/tenants/{tenant}/namespaces/{namespace}/functions/{name}/draft`.
+A **draft** is a temporary upload pinned to a function name. `cs publish <name> .` first reads `manifest.json` and the entry file of the runtime the manifest names (`function.js`, `function.py` or `module.wasm`) from the current directory, base64-encodes the files, and PUTs them to `/v1/tenants/{tenant}/namespaces/{namespace}/functions/{name}/draft`.
 
 The control plane computes a canonical bundle hash, stores the draft, and returns a draft identifier of the shape `drf_...`. The manifest is validated when the draft is published.
 
@@ -83,13 +83,13 @@ Another upload against the same function creates another draft with its own iden
 
 ### Versions are immutable
 
-A **version** is an immutable artifact produced by promoting a draft. `cs fn publish <name> --draft <id> --timeout-ms 3000 --memory-mb 64 --invoke-http-roles cs:function:invoke:http` materialises a version record with the timeout, memory, and role allowlists embedded.
+A **version** is an immutable artifact produced by promoting a draft. `cs publish <name> .` --timeout-ms 3000 --memory-mb 64 --invoke-http-roles cs:function:invoke:http` materialises a version record with the timeout, memory, and role allowlists embedded.
 
 Once the version exists, its content is frozen; any change requires a new version, which produces a new monotonically increasing version number. Reading the function returns the latest published version and the aliases.
 
 ### Aliases are mutable pointers
 
-An **alias** is a mutable pointer from a name like `prod` to a version number. `cs fn alias set <name> prod --version 17` points `prod` at version 17.
+An **alias** is a mutable pointer from a name like `prod` to a version number. `cs alias set <name> prod 17` points `prod` at version 17.
 
 Traffic that targeted `reconcile@prod` immediately resolves to version 17 from that point forward. Aliases are the platform's promotion primitive: rollouts, rollbacks, and canary patterns are all expressed by moving aliases, not by re-uploading code.
 
@@ -99,10 +99,10 @@ The state machine that governs these transitions is described under [Functions: 
 
 Because aliases are first-class resources rather than mutable copies of a version, promotion has a precise shape. A developer who wants to ship version 18 to production typically does it in two PUTs:
 
-1. `cs fn alias set <name> staging --version 18` makes the new code reachable through any trigger pinned to the `staging` alias.
-2. After verification, `cs fn alias set <name> prod --version 18` cuts production traffic over.
+1. `cs alias set <name> staging 18` makes the new code reachable through any trigger pinned to the `staging` alias.
+2. After verification, `cs alias set <name> prod 18` cuts production traffic over.
 
-Rollback is the inverse PUT — `cs fn alias set <name> prod --version 17` — and is instantaneous in the sense that the gateway resolves alias-to-version on every invocation, by reading the alias record.
+Rollback is the inverse PUT — `cs alias set <name> prod 17` — and is instantaneous in the sense that the gateway resolves alias-to-version on every invocation, by reading the alias record.
 
 Schedule and Cadence triggers can be pinned to either an alias or a specific version. A schedule pinned to an alias follows promotions automatically; a schedule pinned to a version is locked. See [Schedule](Event-Sources-Schedule) and [Cadence Activities](Event-Sources-Cadence-Activities) for the trade-offs.
 
@@ -118,7 +118,7 @@ The activation record records the trigger source (the request path). It does not
 
 ### CLI invoke
 
-`cs fn invoke <function>@<alias>` posts to `/v1/tenants/{tenant}/namespaces/{namespace}/functions/{name}:invoke` on the control plane. The control plane enforces `cs:function:invoke:api`, resolves the alias, and checks `authz.invoke_http_roles[]` on the version. In sync mode, the default, it hands the request straight to an invoker and answers with the outcome. With `--mode async` it puts the request on the `cs.invoke` queue and answers `202` with the activation ID; an invoker takes it from there.
+`cs invoke <function>@<alias>` posts to `/v1/tenants/{tenant}/namespaces/{namespace}/functions/{name}:invoke` on the control plane. The control plane enforces `cs:function:invoke:api`, resolves the alias, and checks `authz.invoke_http_roles[]` on the version. In sync mode, the default, it hands the request straight to an invoker and answers with the outcome. With `--mode async` it puts the request on the `cs.invoke` queue and answers `202` with the activation ID; an invoker takes it from there.
 
 The function sees the CLI principal verbatim in `ctx.principal`, including the `sub` and `roles[]` from the token of the CLI's session. After a login with an API key the `sub` is `apikey:<key id>`. The activation record keeps the trigger, not the principal.
 
@@ -128,7 +128,7 @@ When a schedule fires, codeQ puts a tick on the installation's queue, and the in
 
 The activation records the schedule and the tick (`schedule_name`, `tick_id`) as the trigger source, not the human who created the schedule. Who configured the trigger is in the audit stream (`schedule.create`); what fired it is on the activation.
 
-In all three cases the activation record — read by its id through the `/v1/tenants/{tenant}/activations/{id}` endpoint, with its log through `cs fn logs --activation <id>` — captures the same fields, so an operator chasing a bug does not need to know which surface produced the request to read its outcome. The activation model is documented in detail under [Functions: the activation](Programming-Model-Functions#the-activation-the-durable-record).
+In all three cases the activation record — read by its id through the `/v1/tenants/{tenant}/activations/{id}` endpoint, with its log through `cs logs <id>` — captures the same fields, so an operator chasing a bug does not need to know which surface produced the request to read its outcome. The activation model is documented in detail under [Functions: the activation](Programming-Model-Functions#the-activation-the-durable-record).
 
 ## The lifecycle of a Sous user
 
@@ -142,7 +142,7 @@ The new user receives two values: the control-plane URL and the API key. There i
 
 ### Day one: configuring the CLI
 
-The user runs `cs auth login --api-url <url>` and enters the key at the prompt, or names a file that holds it with `--credential-file <file>`. The CLI asks the control plane where Tikti is, exchanges the key for an access token, asks the control plane whether it accepts the token, and writes `auth.json` under the platform's standard config directory. From that point forward, every CLI invocation uses the stored session without further prompting, and the CLI renews the token when it is about to expire.
+The user runs `cs auth login --api-url <url>` and enters the key at the prompt, or names a file that holds it with `--credential-file <file>`. The CLI asks the control plane where Tikti is, exchanges the key for an access token, asks the control plane whether it accepts the token, and writes the profile under the platform's standard config directory. From that point forward, every CLI invocation uses the stored profile without further prompting, and the CLI renews the token when it is about to expire.
 
 `cs auth whoami` is the quickest way to confirm the login: it prints the subject, the tenant and the actions that the control plane reads from the token.
 
@@ -154,13 +154,13 @@ Before publishing anything, the user decides which namespace the new function be
 
 The user scaffolds a function with `cs fn init <name>`, edits `function.js` and `manifest.json`, and iterates locally with `cs fn test`. Each loop is offline; no server is involved.
 
-When the function behaves, the user uploads it with `cs fn draft upload`, promotes the draft with `cs fn publish`, and points an alias at the new version with `cs fn alias set`.
+When the function behaves, the user uploads it and publishes the draft with `cs publish`, and points an alias at the new version with `cs alias set`.
 
 ### Day two: invoking the function
 
-The user can invoke the function through any trigger surface the version's allowlists permit. The most direct is HTTP: a `curl` against `/v1/web/{tenant}/{namespace}/{function}/{alias}` answers with the function's response. The gateway does not return the activation ID; `cs fn invoke <name>@<alias>` does.
+The user can invoke the function through any trigger surface the version's allowlists permit. The most direct is HTTP: a `curl` against `/v1/web/{tenant}/{namespace}/{function}/{alias}` answers with the function's response. The gateway does not return the activation ID; `cs invoke <name>@<alias>` does.
 
-`cs fn logs --activation <id>` prints the activation's logs; `GET /v1/tenants/{tenant}/activations/{id}` returns its status, result and error.
+`cs logs <id>` prints the activation's logs; `GET /v1/tenants/{tenant}/activations/{id}` returns its status, result and error.
 
 ### Day three: promoting through aliases
 
@@ -172,7 +172,7 @@ Both promotions are single PUTs on the alias resource. Rollback is the inverse P
 
 The activation record is the unit of audit and the unit of debugging. Every invocation produces one, and every trigger family populates the same fields.
 
-A user who needs to investigate a failed invocation reads the activation by ID. The ID comes from the caller (`cs fn invoke` prints it), from the activation tree of a parent activation, or from the list of the finished activations of the function, newest first (`GET /v1/tenants/{tenant}/activations?namespace=<ns>&function=<name>&status=error`), and the recent traffic of a function shows in the metrics (`cs_invocations_total` by function, trigger and status). Reading an activation is documented in [Functions: the activation](Programming-Model-Functions#the-activation-the-durable-record).
+A user who needs to investigate a failed invocation reads the activation by ID. The ID comes from the caller (`cs invoke` prints it), from the activation tree of a parent activation, or from the list of the finished activations of the function, newest first (`GET /v1/tenants/{tenant}/activations?namespace=<ns>&function=<name>&status=error`), and the recent traffic of a function shows in the metrics (`cs_invocations_total` by function, trigger and status). Reading an activation is documented in [Functions: the activation](Programming-Model-Functions#the-activation-the-durable-record).
 
 ## Where to go next
 

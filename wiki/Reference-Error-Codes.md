@@ -33,7 +33,7 @@ Validation codes come from the manifest and payload validators. They indicate th
 | Code | HTTP | Description | Recovery |
 |------|------|-------------|----------|
 | `CS_VALIDATION_FAILED` | 400 | Generic validation failure: a body that is not JSON, a field the request does not have or of the wrong type, a value out of range, an `Idempotency-Key` of the wrong form. The `details` of the envelope name the field at fault when there is one. | Fix the payload per the schema in [Reference-Schemas](Reference-Schemas). |
-| `CS_VALIDATION_MANIFEST_INVALID` | 400 | `manifest.json` violates `cs.function.script.v1`. | Fix `manifest.json` and upload the draft again with `cs fn draft upload`. |
+| `CS_VALIDATION_MANIFEST_INVALID` | 400 | `manifest.json` violates `cs.function.script.v1`. | Fix `manifest.json` and publish again with `cs publish`, which uploads a new draft. |
 | `CS_VALIDATION_BUNDLE_TOO_LARGE` | 400 | Defined, but nothing returns it. A bundle over the cap is refused with `CS_BUNDLE_TOO_LARGE` (413). | None. |
 | `CS_VALIDATION_NAME_INVALID` | 400 | A tenant/namespace/function/alias identifier does not match its pattern; `details` names it. | Use the patterns documented in [Reference-Schemas](Reference-Schemas). |
 | `CS_VALIDATION_UNSUPPORTED_CODEC` | 400 | The `input_codec` or `output_codec` of a worker binding names a codec the poller does not have; see [Cadence activities](Event-Sources-Cadence-Activities#codecs). | Use `json`, `msgpack` or `raw`. |

@@ -1,5 +1,5 @@
-HTTP handler. Try it with `cs fn test --path . --event event.json`, invoke a
-published version with `cs fn invoke <name>@<alias> --event event.json`, or
+HTTP handler. Try it with `cs fn test . --event event.json`, invoke a
+published version with `cs invoke <name>@<alias> --event event.json`, or
 call it through the HTTP gateway:
 
 ```bash
@@ -9,7 +9,7 @@ curl -X POST -H "Authorization: Bearer $(cs auth token)" -d '{"id":"o_1"}' \
 
 ## Event shape
 
-With `cs fn invoke` or `cs fn test`, `event` is the JSON you pass with
+With `cs invoke` or `cs fn test`, `event` is the JSON you pass with
 `--event`. Through the gateway, it is the HTTP request: `rawPath`,
 `rawQueryString`, `headers`, `requestContext.http.method`, and `body`, which
 is always base64 encoded (`isBase64Encoded: true`). See

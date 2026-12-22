@@ -527,11 +527,10 @@ The function model is designed so that a developer can iterate locally with the 
 
 The CLI (see [CLI](Developers-CLI)) drives the cycle end to end:
 
-1. **Scaffold.** `cs fn init <function>` writes a starter `function.js` and `manifest.json` into a fresh directory. The starter manifest of each template grants a small, named surface (the default `http-handler` grants KV under `ctr:`, codeQ publish on `jobs.*` and HTTP to `api.example.com`); the author narrows or widens it before publishing. A `cs-python` or `cs-wasm` function is written by hand, with its own entry file.
-2. **Iterate locally.** `cs fn test --event payload.json` invokes the local runtime against the working bundle. The local runtime is the same code the invoker uses (`internal/runtime/runner.go`, and the Python and WebAssembly runners next to it) so the local result is the cluster result, modulo the side-effect surface: `cs.kv` lasts only as long as the command, and `cs.codeq.publish` sends nothing.
-3. **Upload as draft.** `cs fn draft upload <function>` uploads `manifest.json` and the runtime's entry file to the control plane as a draft and prints the draft ID.
-4. **Publish.** `cs fn publish <function> --draft <id>` consumes the draft, runs all the publish-path validations, and allocates a version. The CLI prints the version integer that resulted.
-5. **Promote.** `cs fn alias set <function> prod --version <n>` retargets an alias to the new version. Production traffic flips on the next request.
+1. **Scaffold.** `cs fn init <function>` writes a starter `function.js` and `manifest.json` into a fresh directory. The starter manifest of each template grants a small, named surface (the default `http-handler` grants KV under `ctr:`, codeQ publish on `jobs.*` and HTTP to `api.example.com`); the author narrows or widens it before publishing. `--runtime python` writes a `function.py`, and `--runtime wasm` a manifest for the `module.wasm` the author builds.
+2. **Iterate locally.** `cs fn test <dir> --event payload.json` invokes the local runtime against the working bundle. The local runtime is the same code the invoker uses (`internal/runtime/runner.go`, and the Python and WebAssembly runners next to it) so the local result is the cluster result, modulo the side-effect surface: `cs.kv`, `cs.codeq` and `cs.http` are not there, and say so.
+3. **Upload as draft and publish.** `cs publish <function> <dir>` uploads `manifest.json` and the runtime's entry file to the control plane as a draft, then publishes the draft: the control plane runs all the publish-path validations and allocates a version. The CLI prints the version integer that resulted.
+4. **Promote.** `cs alias set <function> prod <n>` retargets an alias to the new version. Production traffic flips on the next request.
 
 Each step has a single responsibility and a single failure mode.
 

@@ -70,21 +70,21 @@ for port in 8080 8081 8082; do curl -s "http://localhost:$port/readyz"; echo; do
 
 ## 5. Authenticate the CLI
 
-The CLI keeps its session on disk, in the file `auth.json` under the user's configuration directory: `$HOME/.config/code-sous/` on Linux, `$HOME/Library/Application Support/code-sous/` on macOS. A fresh checkout has no such file, so the first command is:
+The CLI keeps its login on disk, as a profile in the directory `sous` of the user's configuration directory: `$HOME/.config/sous/` on Linux, `$HOME/Library/Application Support/sous/` on macOS. A fresh checkout has no profile, so the first command is:
 
 ```bash
 ./bin/cs auth login --credential-file .stack/run/sous-acme-dev.credential
 ```
 
-The file holds an API key of the tenant `acme-dev`, which `make stack-up` created in the local Tikti. The CLI asks the control plane, at the default `http://localhost:8080`, where Tikti is; exchanges the key there for an access token; asks the control plane whether it accepts that token; and only then stores the session, which holds the key. A token of the key lasts ten minutes and the CLI replaces it before it expires, so the reader logs in once.
+The file holds an API key of the tenant `acme-dev`, which `make stack-up` created in the local Tikti. The CLI asks the control plane, at the default `http://localhost:8080`, where Tikti is; exchanges the key there for an access token; asks the control plane whether it accepts that token; and only then stores the profile, whose credential holds the key. A token of the key lasts ten minutes and the CLI replaces it before it expires, so the reader logs in once.
 
 There is no tenant to pass: the tenant comes from the key. It is the logical owner of every artifact this tutorial will create. Function names, namespaces, schedules, and aliases all hang off a tenant ID, which means the same function name can exist independently across tenants without colliding.
 
-A successful login prints who the CLI is logged in as and where it saved the session:
+A successful login prints who the CLI is logged in as and where it saved the profile:
 
 ```
-logged in to http://localhost:8080 as apikey:ak_... (tenant acme-dev)
-saved the session to /home/me/.config/code-sous/auth.json
+logged in to http://localhost:8080 as apikey:ak_... (tenant acme-dev), profile default
+saved the profile to /home/me/.config/sous/config.json and its credential to /home/me/.config/sous/credentials.json
 ```
 
 The reader can confirm with:
@@ -125,7 +125,7 @@ The reader should treat manifest edits as a deliberate act, not a copy-paste. A 
 ## 7. Run an offline test
 
 ```bash
-./bin/cs fn test --path reconcile --event event.json
+./bin/cs fn test reconcile --event event.json
 ```
 
 `cs fn test` is the most important command in the local loop. It executes the function inside the same cs-js runtime that the cluster invoker uses — the exact same goja-based adapter, the exact same capability gates, the exact same JSON event encoding. The contract is identical because the runtime is the same code path: `cs fn test` calls into `internal/runtime` directly. The same holds for a `cs-python` or `cs-wasm` function: `cs fn test` picks the runner from the manifest's `runtime`.
@@ -138,7 +138,7 @@ cat > event.json <<'JSON'
 JSON
 ```
 
-The CLI loads `function.js` and `manifest.json` from the directory in `--path`, constructs a synthetic `ctx` with `trigger.type === "api"`, and calls the default export. Stdout shows the outcome as JSON: the status, the function's return value under `Result`, and the structured log lines under `Logs`. The function's `cs.kv` lasts only as long as the command, and `cs.codeq.publish` sends nothing.
+The CLI loads `function.js` and `manifest.json` from the directory it is given, constructs a synthetic `ctx` with `trigger.type === "api"`, and calls the default export. Stdout shows the outcome as `cs invoke` prints it: the status, and the status code, headers and body the function returned; the log lines go to standard error. A call to `cs.kv`, `cs.codeq` or `cs.http` fails: the run has none of the services of the platform.
 
 This step deserves the slow read. Running the function locally before publish catches the entire class of bugs that would otherwise show up as a failed activation in the cluster: missing imports, syntax errors that pass `node` but not goja, capability requests the manifest forgot to declare. Each round trip through publish-and-invoke costs seconds; each round trip through `cs fn test` costs milliseconds. The discipline that produces reliable functions is the one that fails locally first.
 
@@ -156,30 +156,22 @@ A function exists in two phases: a draft is an opaque bundle of bytes on the con
 
 ```bash
 ./bin/cs fn create reconcile
-./bin/cs fn draft upload --path reconcile reconcile
-```
-
-Flags may go before or after the function name; both orders work. The CLI reads `function.js` and `manifest.json` and posts the bundle to the control plane. The server computes the SHA-256 of the bundle, stores the draft in CefasDB, and returns a draft ID. Every upload gets a new ID, which is valid for 24 hours by default.
-
-```bash
-./bin/cs fn publish \
-  --draft drf_... \
+./bin/cs publish reconcile reconcile \
   --timeout-ms 3000 \
   --memory-mb 64 \
   --invoke-http-roles cs:function:invoke:http \
   --invoke-schedule-roles role:worker \
-  --invoke-cadence-roles role:cadence \
-  reconcile
+  --invoke-cadence-roles role:cadence
 ```
 
-The publish call materializes a version from a draft. The `--timeout-ms` and `--memory-mb` flags pin the runtime budget at version-create time; once published they cannot be edited (a stronger guarantee than the manifest itself, which is part of the bundle and could in principle change between drafts). The three `--invoke-*-roles` flags name the Tikti roles allowed to invoke this version through each trigger surface. In this tutorial the reader is the only caller, and the HTTP allowlist names an action that the tokens of the reader's API key carry. On a real tenant the role allowlist is the platform's authorization gate: a function with `--invoke-http-roles role:app` cannot be reached by a caller carrying only `role:scheduled`, even if the gateway can otherwise resolve the alias.
+`cs publish` takes both steps. It reads `function.js` and `manifest.json` and uploads them to the control plane as a draft: the server computes the SHA-256 of the bundle, stores the draft in CefasDB, and returns a draft ID, valid for 24 hours by default. Then it publishes the draft, which materializes a version from it. The `--timeout-ms` and `--memory-mb` flags pin the runtime budget at version-create time; once published they cannot be edited (a stronger guarantee than the manifest itself, which is part of the bundle and could in principle change between drafts). The three `--invoke-*-roles` flags name the Tikti roles allowed to invoke this version through each trigger surface. In this tutorial the reader is the only caller, and the HTTP allowlist names an action that the tokens of the reader's API key carry. On a real tenant the role allowlist is the platform's authorization gate: a function with `--invoke-http-roles role:app` cannot be reached by a caller carrying only `role:scheduled`, even if the gateway can otherwise resolve the alias.
 
 The server stores the version record, emits a `function.publish` audit event to the configured audit sink ([ledgerDB Audit](Enabled-Services-ledgerDB-Audit) describes the envelope), and returns the version number. A signature is not needed here: the local configuration leaves `plugins.signing.required` at `false`, and the CLI sends none. Versions are monotonic per `(tenant, namespace, function)` and are immutable forever; that immutability is what makes alias-based promotion safe, as the next tutorial explores.
 
 ## 9. Wire an alias and invoke
 
 ```bash
-./bin/cs fn alias set --version 1 reconcile prod
+./bin/cs alias set reconcile prod 1
 ```
 
 An alias is a named pointer from a string label (`prod`, `staging`, `canary`, whatever the tenant chooses) to a version number, scoped to a single function. The gateway also accepts a version number in place of the alias, but routing the public surface through aliases is what enables atomic promotion and one-step rollback.
@@ -206,10 +198,10 @@ The reader has not been asked to think about any of that, which is the design in
 
 ## 10. Read the activation
 
-Every invocation, regardless of trigger, produces an activation record. The activation is the platform's source of truth for "did this run, what did it return, what did it log, how long did it take". The gateway returns only what the function returned; `cs fn invoke` also prints the `activation_id`:
+Every invocation, regardless of trigger, produces an activation record. The activation is the platform's source of truth for "did this run, what did it return, what did it log, how long did it take". The gateway returns only what the function returned; `cs invoke` also prints the `activation_id`:
 
 ```bash
-./bin/cs fn invoke --event event.json reconcile@prod
+./bin/cs invoke --event event.json reconcile@prod
 ```
 
 With that ID in `ACTIVATION_ID`, read the record:
@@ -219,7 +211,7 @@ curl -H "Authorization: Bearer $(./bin/cs auth token)" \
   http://localhost:8080/v1/tenants/acme-dev/activations/$ACTIVATION_ID
 ```
 
-The response includes the status (`success`, `error` or `timeout`), the duration in milliseconds, and either the function's return value or the error envelope. The record is there as soon as the answer is: the invoker writes it before it answers a caller that waits. The `cs fn logs --activation <id>` command prints the log lines of the same activation, with the convenience of `--follow` and a tail-friendly format; see the CLI reference for the full surface.
+The response includes the status (`success`, `error` or `timeout`), the duration in milliseconds, and either the function's return value or the error envelope. The record is there as soon as the answer is: the invoker writes it before it answers a caller that waits. The `cs logs <id>` command prints the log lines of the same activation, with the convenience of `--follow` and a tail-friendly format; see the CLI reference for the full surface.
 
 Activations expire after `cs_control.limits.activation_ttl_seconds` (7 days by default), and their results and logs are size-capped to bound the storage they use. The audit stream records changes to the control plane, not activations, so a function whose outcomes must be kept longer writes them somewhere durable itself, for example by publishing them to a codeQ topic that a consumer stores.
 

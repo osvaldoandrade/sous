@@ -147,9 +147,8 @@ To learn how a retried invocation ended, read its tree and then the
 last child:
 
 ```bash
-cs fn invoke reconcile@prod --mode async
-curl -s -H "Authorization: Bearer $(cs auth token)" \
-  "$CONTROL_URL/v1/tenants/$TENANT/activations/$ACTIVATION_ID/tree"
+cs invoke reconcile@prod --async
+cs activation tree $ACTIVATION_ID
 ```
 
 `CONTROL_URL`, `TENANT` and `ACTIVATION_ID` stand for the address of

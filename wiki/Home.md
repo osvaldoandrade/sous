@@ -38,7 +38,7 @@ every function runs in a process of its own, held to its memory and CPU
 limits. Parity between the runtimes is
 enforced by a shared test harness so that handler semantics, error
 mapping, and capability enforcement do not drift across languages. The
-text-first stance is also why publish is cheap: a `cs fn publish` is a
+text-first stance is also why publish is cheap: a `cs publish` is a
 diff over a small set of files, not a multi-minute image rebuild.
 
 Sous runs as one server binary, `cs-server`, whose roles (`control`,
