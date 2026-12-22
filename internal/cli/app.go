@@ -157,7 +157,7 @@ func (c *cli) root() *cobra.Command {
 	})
 	flags := root.PersistentFlags()
 	flags.StringVarP(&c.outputName, "output", "o", string(output.Text), "Output format: text, json, yaml or table")
-	flags.StringVar(&c.profileFlag, "profile", "", "Profile to use (default: $"+EnvProfile+", or "+profile.DefaultName+")")
+	flags.StringVar(&c.profileFlag, "profile", "", "Profile to use (default: $"+EnvProfile+", the one of cs profile use, or "+profile.DefaultName+")")
 	flags.StringVarP(&c.namespace, "namespace", "n", "", "Namespace of the command (default: $"+EnvNamespace+", the profile's, or default)")
 	_ = root.RegisterFlagCompletionFunc("output", func(*cobra.Command, []string, string) ([]string, cobra.ShellCompDirective) {
 		names := make([]string, 0, len(output.Formats()))
@@ -169,6 +169,7 @@ func (c *cli) root() *cobra.Command {
 
 	root.AddCommand(
 		c.authCommand(),
+		c.profileCommand(),
 		c.fnCommand(),
 		c.publishCommand(),
 		c.aliasCommand(),

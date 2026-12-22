@@ -21,17 +21,20 @@ func explain(err error) error {
 	if errors.As(err, &known) {
 		return err
 	}
-	if apiErr, ok := client.AsAPIError(err); ok {
-		return failure.FromAnswer(answerOf(apiErr))
-	}
-	switch {
-	case errors.Is(err, client.ErrAPIKeyRefused):
+	// A key that Tikti refused when a 401 asked for a new token says more
+	// than the 401.
+	if errors.Is(err, client.ErrAPIKeyRefused) {
 		return &failure.Error{
 			Kind:    failure.Refused,
 			Message: "Tikti refused the API key",
 			Hint:    "the key may be mistyped, expired or revoked, or belong to another Tikti; get a valid one and run cs auth login",
 			Err:     err,
 		}
+	}
+	if apiErr, ok := client.AsAPIError(err); ok {
+		return failure.FromAnswer(answerOf(apiErr))
+	}
+	switch {
 	case errors.Is(err, client.ErrNoTenant):
 		return failure.Wrap(err, "no tenant", "log in with cs auth login, or set "+EnvTenant)
 	case errors.Is(err, client.ErrInvalidArgument):

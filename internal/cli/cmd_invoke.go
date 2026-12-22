@@ -65,7 +65,7 @@ func (c *cli) publish(ctx context.Context, function, dir string, p publishFlags)
 	if err != nil {
 		return err
 	}
-	s, err := c.session()
+	s, err := c.session(ctx)
 	if err != nil {
 		return err
 	}
@@ -122,7 +122,7 @@ func (c *cli) aliasCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			s, err := c.session()
+			s, err := c.session(cmd.Context())
 			if err != nil {
 				return err
 			}
@@ -138,7 +138,7 @@ func (c *cli) aliasCommand() *cobra.Command {
 		Short: "Show the version an alias points at",
 		Args:  positional("<function>", "<alias>"),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			s, err := c.session()
+			s, err := c.session(cmd.Context())
 			if err != nil {
 				return err
 			}
@@ -154,7 +154,7 @@ func (c *cli) aliasCommand() *cobra.Command {
 		Short: "List the aliases of a function",
 		Args:  positional("<function>"),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			s, err := c.session()
+			s, err := c.session(cmd.Context())
 			if err != nil {
 				return err
 			}
@@ -170,7 +170,7 @@ func (c *cli) aliasCommand() *cobra.Command {
 		Short: "Delete an alias",
 		Args:  positional("<function>", "<alias>"),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			s, err := c.session()
+			s, err := c.session(cmd.Context())
 			if err != nil {
 				return err
 			}
@@ -227,7 +227,7 @@ func (c *cli) invoke(ctx context.Context, target string, o invokeOptions) error 
 	if err != nil {
 		return err
 	}
-	s, err := c.session()
+	s, err := c.session(ctx)
 	if err != nil {
 		return err
 	}
@@ -373,7 +373,7 @@ func (c *cli) web(ctx context.Context, target string, o httpOptions) error {
 		}
 		req.Header.Add(strings.TrimSpace(name), strings.TrimSpace(value))
 	}
-	s, err := c.session()
+	s, err := c.session(ctx)
 	if err != nil {
 		return err
 	}

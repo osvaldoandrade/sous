@@ -11,6 +11,7 @@ The commands follow the services of the SDK one to one:
 | Command | Does | SDK service |
 | --- | --- | --- |
 | `cs auth login`, `whoami`, `token`, `logout` | Log in with a Tikti API key, show the session, print a token, log out. | `Auth` |
+| `cs profile list`, `show`, `use`, `delete` | List the profiles, show one, choose the one in use, delete one. | none: local |
 | `cs fn init`, `cs fn test` | Write a new function from a template; run it on this machine. | none: local |
 | `cs fn create`, `get`, `list`, `delete` | Manage the functions of the namespace. | `Functions` |
 | `cs fn deploy` | Create the function of a directory if needed, upload it and publish it. | `Functions.Deploy` |
@@ -57,12 +58,16 @@ cs logs <activation-id>
 
 ## Profiles
 
-`cs auth login` stores a profile: where its requests go, and how it proves who it is. Several profiles live side by side, one per installation or tenant; `--profile <name>` or `CS_PROFILE` picks one, and `default` is used without either.
+`cs auth login` stores a profile: where its requests go, and how it proves who it is. Several profiles live side by side, one per installation or tenant. A command uses the first of: the profile of `--profile <name>`, that of `CS_PROFILE`, the one `cs profile use` chose, and `default`.
 
 ```bash
 cs auth login --profile prod --api-url https://sous.example.com --credential-file ~/keys/acme-prod
 cs fn list --profile prod
 CS_PROFILE=prod cs invoke reconcile@prod
+cs profile use prod        # prod from now on, without --profile
+cs profile list            # the profile in use is marked *
+cs profile show            # where it goes and what credential it has, never the credential
+cs profile delete staging  # the profile and its credential
 ```
 
 The files are in the directory `sous` of the user's configuration directory, which Go's `os.UserConfigDir` gives:
@@ -73,24 +78,24 @@ The files are in the directory `sous` of the user's configuration directory, whi
 | macOS | `$HOME/Library/Application Support/sous` |
 | Windows | `%AppData%\sous` |
 
-- `config.json` keeps, for each profile, `api_url`, `gateway_url`, `tenant`, `namespace` and `token_url`. It holds no secret.
+- `config.json` keeps, for each profile, `api_url`, `gateway_url`, `tenant`, `namespace` and `token_url`, and the profile in use, `current_profile`. It holds no secret.
 - `credentials.json` keeps, for each profile, `api_key`, `token` and `token_expires_at`. It is readable by the user alone (mode `0600`), and so is the directory (`0700`).
 
 Both files are replaced in one step: `cs` writes a new file next to the old one and renames it, so a command that runs at the same time reads either. The key is stored in clear text and protected by the mode of the file only; `cs auth logout` removes the credential of the profile and keeps its URLs for the next login.
 
 The single session file of earlier versions of `cs`, `code-sous/auth.json`, becomes the profile `default` the first time `cs` reads its profiles, and is then removed, so that the key is kept in one place. `cs` says so on standard error.
 
-Each field of what a command targets comes from the first of: its flag, its variable, the profile, its default.
+Each field of what a command targets comes from the first of: its flag, its variable, the profile, its default. The credential comes from the first of `CS_CREDENTIAL`, `CS_TOKEN` and the profile: a credential of the environment overrides the profile's for every command and is never written, so that `cs` runs on variables alone. Without a tenant from `CS_TENANT` or a profile, `cs` asks the control plane for the tenant of the token.
 
 | Variable | Overrides |
 | --- | --- |
-| `CS_PROFILE` | the profile, when `--profile` is not given |
+| `CS_PROFILE` | the profile, when `--profile` is not given; else the one `cs profile use` chose, or `default` |
 | `CS_API_URL` | the URL of the control plane |
 | `CS_GATEWAY_URL` | the URL of the HTTP gateway, which is the control plane's when no one gives it |
 | `CS_TENANT` | the tenant |
 | `CS_NAMESPACE` | the namespace, when `--namespace` (`-n`) is not given; `default` when nothing gives it |
-| `CS_CREDENTIAL` | the API key of `cs auth login`, when `--credential-file` is not given |
-| `CS_TOKEN` | the access token of `cs auth login`, when neither flag nor `CS_CREDENTIAL` gives a credential |
+| `CS_CREDENTIAL` | the credential of every command: an API key, exchanged for tokens in memory. `cs auth login` stores it when `--credential-file` is not given |
+| `CS_TOKEN` | the credential of every command when `CS_CREDENTIAL` is not set: an access token, used as it is. `cs auth login` stores it when neither flag nor `CS_CREDENTIAL` gives a credential |
 
 ## Logging in
 
@@ -225,7 +230,12 @@ cs doctor -o json
 ## Tips for scripting
 
 - Use `-o json` and `jq` rather than parsing text, and branch on the exit status: repeat on `2`, fix the request on `1`, read the log on `3`.
-- For a job in CI, give it a configuration directory of its own and the key in `CS_CREDENTIAL`, so that the key never appears in argv and the files go away with the job: `XDG_CONFIG_HOME=$PWD/.cs cs auth login --api-url https://sous.example.com`. On macOS the directory follows `HOME`.
+- In CI, run `cs` on variables alone: the URL of the control plane in `CS_API_URL` and the key in `CS_CREDENTIAL`, from the secrets of the job. `cs` exchanges the key in memory, learns the tenant from the token, and writes no file; the key never appears in argv. `CS_TOKEN` does the same with an access token issued elsewhere:
+
+  ```bash
+  export CS_API_URL=https://sous.example.com CS_CREDENTIAL="$SOUS_API_KEY"
+  cs fn deploy ./reconcile --alias prod --invoke-http-roles cs:function:invoke:api
+  ```
 - Name the target of each command with `--profile`, or with `CS_API_URL`, `CS_TENANT` and `CS_NAMESPACE` over a profile, rather than logging in again.
 - To call a route of the REST API yourself, take the token of the profile: `curl -H "Authorization: Bearer $(cs auth token)" ...`.
 

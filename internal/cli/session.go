@@ -17,31 +17,81 @@ import (
 const authTimeout = 15 * time.Second
 
 // session is a client of the SDK for the target of a command, with the
-// tokens of its profile.
+// tokens of its credential.
 type session struct {
 	*client.Client
 	target target
-	tokens *profile.Tokens
+	tokens client.TokenRefresher
 }
 
-// session returns the client of a command that needs a login.
-func (c *cli) session() (*session, error) {
+// session returns the client of a command that needs a login. Without a
+// tenant, which a variable or the profile gives, it asks the control plane
+// for the tenant of the token.
+func (c *cli) session(ctx context.Context) (*session, error) {
 	t, err := c.loggedIn()
 	if err != nil {
 		return nil, err
 	}
-	tokens := c.profiles().Tokens(t.Name, t.Profile, t.Credential, profile.Renewal{
-		Exchange: c.exchange,
-		Now:      c.app.Now,
-		Warn: func(err error) {
-			_, _ = fmt.Fprintln(c.app.Stderr, "warning: could not store the renewed token:", err)
-		},
-	})
+	tokens, err := c.tokens(t)
+	if err != nil {
+		return nil, err
+	}
+	if t.Profile.Tenant == "" {
+		anonymous, err := c.newClient(t.Profile, "", tokens)
+		if err != nil {
+			return nil, err
+		}
+		ctx, cancel := context.WithTimeout(ctx, authTimeout)
+		defer cancel()
+		who, err := anonymous.Auth.Whoami(ctx)
+		if err != nil {
+			return nil, err
+		}
+		t.Profile.Tenant = who.Tenant
+	}
 	cl, err := c.newClient(t.Profile, t.Profile.Tenant, tokens)
 	if err != nil {
 		return nil, err
 	}
 	return &session{Client: cl, target: t, tokens: tokens}, nil
+}
+
+// tokens returns the tokens of the credential of t. Those of a profile are
+// renewed with its API key and stored; those of CS_CREDENTIAL are kept in
+// memory, and CS_TOKEN is used as it is.
+func (c *cli) tokens(t target) (client.TokenRefresher, error) {
+	switch t.CredentialFrom {
+	case EnvCredential:
+		opts := client.APIKeyOptions{HTTPClient: c.app.HTTPClient, UserAgent: "cs/" + c.app.Version.Version, TokenURL: t.Profile.TokenURL}
+		if opts.TokenURL == "" {
+			opts.BaseURL = t.Profile.APIURL
+		}
+		source, err := client.NewAPIKeySource(t.Credential.APIKey, opts)
+		if err != nil {
+			return nil, failure.Wrap(err, EnvCredential+" cannot be used", "")
+		}
+		return source, nil
+	case EnvToken:
+		return envToken(t.Credential.Token), nil
+	default:
+		return c.profiles().Tokens(t.Name, t.Profile, t.Credential, profile.Renewal{
+			Exchange: c.exchange,
+			Now:      c.app.Now,
+			Warn: func(err error) {
+				_, _ = fmt.Fprintln(c.app.Stderr, "warning: could not store the renewed token:", err)
+			},
+		}), nil
+	}
+}
+
+// envToken is the token of CS_TOKEN, which nothing renews.
+type envToken string
+
+func (t envToken) Token(context.Context) (string, error) { return string(t), nil }
+
+// Refresh fails: a token of the environment is the one there is.
+func (t envToken) Refresh(context.Context, string) (string, error) {
+	return "", failure.Usage("Sous refused the token of "+EnvToken, "set "+EnvToken+" to a token Sous accepts, or an API key in "+EnvCredential)
 }
 
 // newClient returns a client of the SDK for p, of tenant, whose calls carry

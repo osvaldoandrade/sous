@@ -104,7 +104,7 @@ func TestLoggedIn(t *testing.T) {
 				}
 				return
 			}
-			if err == nil || err.Error() != tt.want || failure.ExitCode(err) != failure.ExitUsage || failure.Of(err).Hint != "log in with cs auth login" {
+			if err == nil || err.Error() != tt.want || failure.ExitCode(err) != failure.ExitUsage || failure.Of(err).Hint != loginHint {
 				t.Fatalf("got %v, want %q", err, tt.want)
 			}
 		})
@@ -207,5 +207,44 @@ func TestTimeValue(t *testing.T) {
 	}
 	if err := v.Set("yesterday"); err == nil {
 		t.Error("yesterday is a time")
+	}
+}
+
+// The credential comes from CS_CREDENTIAL, then CS_TOKEN, then the profile;
+// the profile from --profile, CS_PROFILE, the one in use, then default.
+func TestTargetCredentialAndProfileInUse(t *testing.T) {
+	jwtToken := jwt("u", time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC))
+	tests := []struct {
+		name     string
+		env      map[string]string
+		flag     string
+		wantName string
+		wantCred profile.Credential
+		wantFrom string
+	}{
+		{"the profile in use", nil, "", "prod", profile.Credential{Token: "prod-token"}, ""},
+		{"the flag wins over the profile in use", nil, profile.DefaultName, profile.DefaultName, profile.Credential{Token: "dev-token"}, ""},
+		{"CS_PROFILE wins over the profile in use", map[string]string{EnvProfile: profile.DefaultName}, "", profile.DefaultName, profile.Credential{Token: "dev-token"}, ""},
+		{"CS_TOKEN", map[string]string{EnvToken: jwtToken}, "", "prod", profile.Credential{Token: jwtToken, TokenExpiresAt: 1798761600}, EnvToken},
+		{"CS_CREDENTIAL wins over CS_TOKEN", map[string]string{EnvToken: "t", EnvCredential: " tk_1 "}, "", "prod", profile.Credential{APIKey: "tk_1"}, EnvCredential},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h := newHarness(t)
+			for k, v := range tt.env {
+				h.env[k] = v
+			}
+			c := &cli{app: h.app(nil, nil).withDefaults(), profileFlag: tt.flag}
+			store := c.profiles()
+			_ = store.Save(profile.DefaultName, profile.Profile{APIURL: "http://dev", Tenant: "acme"}, profile.Credential{Token: "dev-token"})
+			_ = store.Save("prod", profile.Profile{APIURL: "http://prod", Tenant: "acme"}, profile.Credential{Token: "prod-token"})
+			if err := store.Use("prod"); err != nil {
+				t.Fatal(err)
+			}
+			got, err := c.target()
+			if err != nil || got.Name != tt.wantName || got.Credential != tt.wantCred || got.CredentialFrom != tt.wantFrom {
+				t.Fatalf("got %+v %v", got, err)
+			}
+		})
 	}
 }

@@ -61,7 +61,7 @@ func (c *cli) authWhoamiCommand() *cobra.Command {
 		Short: "Show who the session is, for which tenant and with which roles",
 		Args:  positional(),
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			s, err := c.session()
+			s, err := c.session(cmd.Context())
 			if err != nil {
 				return err
 			}
@@ -71,20 +71,34 @@ func (c *cli) authWhoamiCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			login := "access token"
-			switch cred := s.target.Credential; {
-			case cred.APIKey != "":
-				login = "API key, the token is renewed when it expires"
-			case cred.TokenExpiresAt > 0:
-				login = "access token, expires at " + time.Unix(cred.TokenExpiresAt, 0).UTC().Format(time.RFC3339)
+			name := s.target.Name
+			if !s.target.Saved {
+				name = ""
 			}
 			return output.One(c.printer, identity{
-				Profile: s.target.Name, Subject: who.Sub, Tenant: who.Tenant, APIURL: s.target.Profile.APIURL,
-				Namespace: s.target.Profile.Namespace, Login: login, Roles: who.Roles,
+				Profile: name, Subject: who.Sub, Tenant: who.Tenant, APIURL: s.target.Profile.APIURL,
+				Namespace: s.target.Profile.Namespace, Login: describeLogin(s.target), Roles: who.Roles,
 			}, identityView())
 		},
 	}
 	return calls(cmd, "getWhoami")
+}
+
+// describeLogin says how the target proves who it is, and where its
+// credential comes from.
+func describeLogin(t target) string {
+	cred := t.Credential
+	login := "access token"
+	switch {
+	case cred.APIKey != "":
+		login = "API key, the token is renewed when it expires"
+	case cred.TokenExpiresAt > 0:
+		login = "access token, expires at " + time.Unix(cred.TokenExpiresAt, 0).UTC().Format(time.RFC3339)
+	}
+	if t.CredentialFrom != "" {
+		login += ", from " + t.CredentialFrom + ", not stored"
+	}
+	return login
 }
 
 // identity is what cs auth whoami prints.
@@ -125,7 +139,7 @@ func (c *cli) authTokenCommand() *cobra.Command {
 		Example: `  curl -H "Authorization: Bearer $(cs auth token)" http://localhost:8080/v1/auth/whoami`,
 		Args:    positional(),
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			s, err := c.session()
+			s, err := c.session(cmd.Context())
 			if err != nil {
 				return err
 			}

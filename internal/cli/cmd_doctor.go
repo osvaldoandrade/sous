@@ -95,8 +95,16 @@ func (c *cli) checkServer(ctx context.Context) []check {
 		e := failure.Of(err)
 		return []check{failed("profile", failure.Local, e.Message, e.Hint)}
 	}
-	checks := []check{passed("profile", "profile "+t.Name+": tenant "+t.Profile.Tenant+" at "+t.Profile.APIURL)}
-	s, err := c.session()
+	where := "profile " + t.Name
+	if !t.Saved {
+		where = "no profile"
+	}
+	detail := where + ": " + describeLogin(t) + ", at " + t.Profile.APIURL
+	if t.Profile.Tenant != "" {
+		detail += ", tenant " + t.Profile.Tenant
+	}
+	checks := []check{passed("profile", detail)}
+	s, err := c.session(ctx)
 	if err != nil {
 		e := failure.Of(err)
 		return append(checks, failed("control-plane", e.Kind, e.Message, e.Hint))
@@ -138,20 +146,29 @@ func (c *cli) checkServer(ctx context.Context) []check {
 // checkTikti checks the Tikti that renews the token of the profile: it
 // exchanges the API key for a new token, which is stored as a renewal is.
 func (c *cli) checkTikti(ctx context.Context, s *session) check {
-	cred := s.target.Credential
-	if cred.APIKey == "" {
+	if s.target.Credential.APIKey == "" {
 		return check{
-			Name: "tikti", Status: checkWarn, Detail: "the profile logged in with a token, which is not renewed",
+			Name: "tikti", Status: checkWarn, Detail: "the credential is an access token, which is not renewed",
 			Hint: "log in with an API key to keep the session alive",
 		}
 	}
 	ctx, cancel := context.WithTimeout(ctx, doctorTimeout)
 	defer cancel()
-	if _, err := s.tokens.Refresh(ctx, cred.Token); err != nil {
+	current, err := s.tokens.Token(ctx)
+	if err == nil {
+		_, err = s.tokens.Refresh(ctx, current)
+	}
+	if err != nil {
 		e := failure.Of(explain(err))
 		return failed("tikti", e.Kind, e.Error(), e.Hint)
 	}
-	return passed("tikti", "renewed the token at "+origin(s.target.Profile.TokenURL))
+	at := s.target.Profile.TokenURL
+	if at == "" {
+		at = "the Tikti the control plane names"
+	} else {
+		at = origin(at)
+	}
+	return passed("tikti", "renewed the token at "+at)
 }
 
 func (c *cli) checkPython() check {

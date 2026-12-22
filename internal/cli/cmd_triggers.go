@@ -104,7 +104,7 @@ func (c *cli) scheduleCommand() *cobra.Command {
 
 // withSession runs do with the session of the command.
 func (c *cli) withSession(ctx context.Context, do func(context.Context, *session) error) error {
-	s, err := c.session()
+	s, err := c.session(ctx)
 	if err != nil {
 		return err
 	}

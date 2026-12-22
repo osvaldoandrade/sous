@@ -55,8 +55,11 @@ type Credential struct {
 // logged in.
 func (c Credential) Empty() bool { return c.APIKey == "" && c.Token == "" }
 
-// Config is config.json: the profiles by name.
+// Config is config.json: the profiles by name, and the one used when no
+// flag or variable names one.
 type Config struct {
+	// Current is the profile of cs profile use, or empty for DefaultName.
+	Current  string             `json:"current_profile,omitempty"`
 	Profiles map[string]Profile `json:"profiles"`
 }
 
@@ -106,18 +109,73 @@ func (s *Store) Get(name string) (Profile, Credential, bool, error) {
 	return p, creds.Profiles[name], true, nil
 }
 
-// Names returns the names of the profiles, sorted.
-func (s *Store) Names() ([]string, error) {
+// Load returns what the two files hold, and the names of the profiles,
+// sorted.
+func (s *Store) Load() (Config, Credentials, []string, error) {
 	cfg, err := s.readConfig()
 	if err != nil {
-		return nil, err
+		return cfg, Credentials{}, nil, err
+	}
+	creds, err := s.readCredentials()
+	if err != nil {
+		return cfg, creds, nil, err
 	}
 	names := make([]string, 0, len(cfg.Profiles))
 	for name := range cfg.Profiles {
 		names = append(names, name)
 	}
 	sort.Strings(names)
-	return names, nil
+	return cfg, creds, names, nil
+}
+
+// Current returns the profile used when no flag or variable names one: the
+// one of Use, or DefaultName.
+func (s *Store) Current() (string, error) {
+	cfg, err := s.readConfig()
+	if err != nil || cfg.Current == "" {
+		return DefaultName, err
+	}
+	return cfg.Current, nil
+}
+
+// ErrNoProfile is the cause of the error of a profile that does not exist.
+var ErrNoProfile = errors.New("no such profile")
+
+// Use makes name the profile used when no flag or variable names one.
+func (s *Store) Use(name string) error {
+	cfg, err := s.readConfig()
+	if err != nil {
+		return err
+	}
+	if _, ok := cfg.Profiles[name]; !ok {
+		return fmt.Errorf("%w: %s", ErrNoProfile, name)
+	}
+	cfg.Current = name
+	if name == DefaultName {
+		cfg.Current = ""
+	}
+	return s.write(s.ConfigPath(), cfg)
+}
+
+// Delete removes the profile name and its credential: the credential
+// first, so that no secret outlives its profile. The profile used without a
+// flag goes back to DefaultName when it was name.
+func (s *Store) Delete(name string) error {
+	cfg, err := s.readConfig()
+	if err != nil {
+		return err
+	}
+	if _, ok := cfg.Profiles[name]; !ok {
+		return fmt.Errorf("%w: %s", ErrNoProfile, name)
+	}
+	if _, err := s.Logout(name); err != nil {
+		return err
+	}
+	delete(cfg.Profiles, name)
+	if cfg.Current == name {
+		cfg.Current = ""
+	}
+	return s.write(s.ConfigPath(), cfg)
 }
 
 // Save stores the profile name with its credential, as a login does: the

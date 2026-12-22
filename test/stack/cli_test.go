@@ -530,3 +530,61 @@ func containsName[T any](items []T, name string, nameOf func(T) string) bool {
 	}
 	return false
 }
+
+// In CI, cs runs on variables alone, with an API key it exchanges in memory,
+// and writes no file; the profile in use is the one cs profile use chose.
+func TestCLIRunsOnVariablesAlone(t *testing.T) {
+	in := install(t)
+	ctx := context.Background()
+	keyValue := stackEnv(t, "SOUS_STACK_LOGIN_CREDENTIAL")
+	c := newCLI(t, in)
+	c.env = []string{"CS_API_URL=" + in.control, "CS_CREDENTIAL=" + keyValue}
+	var who struct {
+		Tenant string `json:"tenant"`
+	}
+	c.json(&who, "auth", "whoami")
+	if who.Tenant != in.tenant {
+		t.Fatalf("whoami printed the tenant %q", who.Tenant)
+	}
+	var namespaces []api.Namespace
+	c.json(&namespaces, "namespace", "list")
+	fromSDK := []api.Namespace{}
+	for ns, err := range newSDK(t, in, keyValue).Namespaces.List(ctx, client.ListOptions{}) {
+		if err != nil {
+			t.Fatal(err)
+		}
+		fromSDK = append(fromSDK, ns)
+	}
+	same(t, "the namespaces", namespaces, fromSDK)
+	var written []string
+	_ = filepath.WalkDir(c.home, func(path string, d os.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			written = append(written, path)
+		}
+		return nil
+	})
+	if len(written) != 0 {
+		t.Fatalf("cs wrote %v", written)
+	}
+
+	// Two profiles, and the one in use.
+	c.env = nil
+	key := c.file("keys/sous", keyValue)
+	c.ok("auth", "login", "--api-url", in.control, "--credential-file", key)
+	c.ok("auth", "login", "--profile", "other", "--api-url", in.control, "--credential-file", key, "-n", "elsewhere")
+	c.ok("profile", "use", "other")
+	var shown struct {
+		Name      string `json:"name"`
+		Namespace string `json:"namespace"`
+		Current   bool   `json:"current"`
+	}
+	c.json(&shown, "profile", "show")
+	if shown.Name != "other" || shown.Namespace != "elsewhere" || !shown.Current {
+		t.Fatalf("cs profile show printed %+v", shown)
+	}
+	c.ok("profile", "delete", "other")
+	c.json(&shown, "profile", "show")
+	if shown.Name != "default" {
+		t.Fatalf("after the delete of the profile in use, cs profile show printed %+v", shown)
+	}
+}

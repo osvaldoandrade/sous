@@ -73,7 +73,7 @@ func (c *cli) fnCreateCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			s, err := c.session()
+			s, err := c.session(cmd.Context())
 			if err != nil {
 				return err
 			}
@@ -97,7 +97,7 @@ func (c *cli) fnGetCommand() *cobra.Command {
 		Short: "Show a function, its aliases and its latest version",
 		Args:  positional("<name>"),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			s, err := c.session()
+			s, err := c.session(cmd.Context())
 			if err != nil {
 				return err
 			}
@@ -117,7 +117,7 @@ func (c *cli) fnListCommand() *cobra.Command {
 		Short: "List the functions of the namespace",
 		Args:  positional(),
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			s, err := c.session()
+			s, err := c.session(cmd.Context())
 			if err != nil {
 				return err
 			}
@@ -149,7 +149,7 @@ func (c *cli) fnDeleteCommand() *cobra.Command {
 		Short: "Delete a function, its versions, aliases and triggers",
 		Args:  positional("<name>"),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			s, err := c.session()
+			s, err := c.session(cmd.Context())
 			if err != nil {
 				return err
 			}
@@ -280,7 +280,7 @@ func (c *cli) deploy(ctx context.Context, dir, name string, p publishFlags) erro
 			return sign.sign(req, fn.Manifest)
 		}
 	}
-	s, err := c.session()
+	s, err := c.session(ctx)
 	if err != nil {
 		return err
 	}
@@ -300,7 +300,7 @@ func (c *cli) fnVersionsCommand() *cobra.Command {
 		Short: "List the versions of a function, or show one",
 		Args:  positional("<name>", "[<version>]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			s, err := c.session()
+			s, err := c.session(cmd.Context())
 			if err != nil {
 				return err
 			}
@@ -335,7 +335,7 @@ func (c *cli) fnSBOMCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			s, err := c.session()
+			s, err := c.session(cmd.Context())
 			if err != nil {
 				return err
 			}
@@ -372,7 +372,7 @@ func (c *cli) fnRollbackCommand() *cobra.Command {
 		Example: "  cs fn rollback hello --alias prod\n  cs fn rollback hello --alias prod --to 3",
 		Args:    positional("<name>"),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			s, err := c.session()
+			s, err := c.session(cmd.Context())
 			if err != nil {
 				return err
 			}

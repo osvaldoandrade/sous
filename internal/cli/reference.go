@@ -21,22 +21,25 @@ func Reference(w io.Writer, a App) error {
 		"[CLI](Developers-CLI) tells how to use them. Each command is a call, or a few, of the Go SDK " +
 		"(package `client`), and the page names the operations of the [REST API](Developers-REST-API) each one sends.\n\n")
 	pre.WriteString("## Profiles\n\n")
-	fmt.Fprintf(&pre, "`cs auth login` stores a profile, `%s` unless `--profile` or `$%s` names another, in the directory `%s` "+
+	fmt.Fprintf(&pre, "`cs auth login` stores a profile, `%s` unless `--profile`, `$%s` or `cs profile use` names another, in the directory `%s` "+
 		"of the user's configuration directory (`os.UserConfigDir`). `%s` keeps where the profile sends its requests: "+
 		"`api_url`, `gateway_url`, `tenant`, `namespace` and `token_url`. `%s`, readable by the user alone, keeps how "+
 		"it proves who it is: `api_key`, `token` and `token_expires_at`. Both files are replaced in one step. "+
 		"The session of earlier versions of `cs`, `code-sous/auth.json`, becomes the profile `%s` the first time.\n\n",
 		profile.DefaultName, EnvProfile, profile.DirName, profile.ConfigFile, profile.CredentialsFile, profile.DefaultName)
-	pre.WriteString("Each field of a command's target comes from the first of: its flag, its variable, the profile, its default.\n\n")
+	pre.WriteString("Each field of a command's target comes from the first of: its flag, its variable, the profile, its default. " +
+		"The credential comes from `$" + EnvCredential + "`, then `$" + EnvToken + "`, then the profile: a credential of the environment " +
+		"overrides the profile's and is never stored, so that `cs` runs on variables alone, with no file. Without a tenant, " +
+		"`cs` asks the control plane for the tenant of the token.\n\n")
 	pre.WriteString("| Variable | Overrides |\n| --- | --- |\n")
 	for _, v := range [][2]string{
-		{EnvProfile, "the profile, when `--profile` is not given"},
+		{EnvProfile, "the profile, when `--profile` is not given; else the one of `cs profile use`, or `default`"},
 		{EnvAPIURL, "the URL of the control plane"},
 		{EnvGatewayURL, "the URL of the HTTP gateway"},
 		{EnvTenant, "the tenant"},
 		{EnvNamespace, "the namespace, when `--namespace` is not given"},
-		{EnvCredential, "the API key of `cs auth login`, when no flag gives one"},
-		{EnvToken, "the access token of `cs auth login`, when no flag and no `$" + EnvCredential + "` give a credential"},
+		{EnvCredential, "the credential: an API key, exchanged for tokens in memory; `cs auth login` stores it when no flag gives one"},
+		{EnvToken, "the credential, when `$" + EnvCredential + "` is not set: an access token, used as it is; `cs auth login` stores it when no flag and no `$" + EnvCredential + "` give a credential"},
 	} {
 		fmt.Fprintf(&pre, "| `%s` | %s |\n", v[0], v[1])
 	}

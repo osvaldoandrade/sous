@@ -149,7 +149,7 @@ func (c *cli) signingKeyCommand() *cobra.Command {
 		Example: "  cs signing-key rotate --out acme.key",
 		Args:    positional(),
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			s, err := c.session()
+			s, err := c.session(cmd.Context())
 			if err != nil {
 				return err
 			}

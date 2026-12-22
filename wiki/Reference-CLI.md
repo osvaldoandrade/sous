@@ -6,19 +6,19 @@ This page lists every command of `cs`, the command line of Sous, as `cs <command
 
 ## Profiles
 
-`cs auth login` stores a profile, `default` unless `--profile` or `$CS_PROFILE` names another, in the directory `sous` of the user's configuration directory (`os.UserConfigDir`). `config.json` keeps where the profile sends its requests: `api_url`, `gateway_url`, `tenant`, `namespace` and `token_url`. `credentials.json`, readable by the user alone, keeps how it proves who it is: `api_key`, `token` and `token_expires_at`. Both files are replaced in one step. The session of earlier versions of `cs`, `code-sous/auth.json`, becomes the profile `default` the first time.
+`cs auth login` stores a profile, `default` unless `--profile`, `$CS_PROFILE` or `cs profile use` names another, in the directory `sous` of the user's configuration directory (`os.UserConfigDir`). `config.json` keeps where the profile sends its requests: `api_url`, `gateway_url`, `tenant`, `namespace` and `token_url`. `credentials.json`, readable by the user alone, keeps how it proves who it is: `api_key`, `token` and `token_expires_at`. Both files are replaced in one step. The session of earlier versions of `cs`, `code-sous/auth.json`, becomes the profile `default` the first time.
 
-Each field of a command's target comes from the first of: its flag, its variable, the profile, its default.
+Each field of a command's target comes from the first of: its flag, its variable, the profile, its default. The credential comes from `$CS_CREDENTIAL`, then `$CS_TOKEN`, then the profile: a credential of the environment overrides the profile's and is never stored, so that `cs` runs on variables alone, with no file. Without a tenant, `cs` asks the control plane for the tenant of the token.
 
 | Variable | Overrides |
 | --- | --- |
-| `CS_PROFILE` | the profile, when `--profile` is not given |
+| `CS_PROFILE` | the profile, when `--profile` is not given; else the one of `cs profile use`, or `default` |
 | `CS_API_URL` | the URL of the control plane |
 | `CS_GATEWAY_URL` | the URL of the HTTP gateway |
 | `CS_TENANT` | the tenant |
 | `CS_NAMESPACE` | the namespace, when `--namespace` is not given |
-| `CS_CREDENTIAL` | the API key of `cs auth login`, when no flag gives one |
-| `CS_TOKEN` | the access token of `cs auth login`, when no flag and no `$CS_CREDENTIAL` give a credential |
+| `CS_CREDENTIAL` | the credential: an API key, exchanged for tokens in memory; `cs auth login` stores it when no flag gives one |
+| `CS_TOKEN` | the credential, when `$CS_CREDENTIAL` is not set: an access token, used as it is; `cs auth login` stores it when no flag and no `$CS_CREDENTIAL` give a credential |
 
 ## Output
 
@@ -41,7 +41,7 @@ Every command takes these flags.
 | --- | --- | --- |
 | `-n`, `--namespace <string>` |  | Namespace of the command (default: $CS_NAMESPACE, the profile's, or default). |
 | `-o`, `--output <string>` | `text` | Output format: text, json, yaml or table. |
-| `--profile <string>` |  | Profile to use (default: $CS_PROFILE, or default). |
+| `--profile <string>` |  | Profile to use (default: $CS_PROFILE, the one of cs profile use, or default). |
 
 ## cs activation
 
@@ -739,6 +739,49 @@ cs namespace list
 ```
 
 Calls `listNamespaces`.
+
+## cs profile
+
+List, show, choose and delete the profiles of cs.
+
+| Command | Does |
+| --- | --- |
+| [`cs profile delete`](#cs-profile-delete) | Delete a profile and its credential. |
+| [`cs profile list`](#cs-profile-list) | List the profiles; the one a command uses without --profile is marked *. |
+| [`cs profile show`](#cs-profile-show) | Show a profile, the one in use by default, without its credential. |
+| [`cs profile use`](#cs-profile-use) | Use a profile for the commands that name none with --profile or CS_PROFILE. |
+
+## cs profile delete
+
+Delete a profile and its credential.
+
+```text
+cs profile delete <name>
+```
+
+## cs profile list
+
+List the profiles; the one a command uses without --profile is marked *.
+
+```text
+cs profile list
+```
+
+## cs profile show
+
+Show a profile, the one in use by default, without its credential.
+
+```text
+cs profile show [<name>]
+```
+
+## cs profile use
+
+Use a profile for the commands that name none with --profile or CS_PROFILE.
+
+```text
+cs profile use <name>
+```
 
 ## cs publish
 

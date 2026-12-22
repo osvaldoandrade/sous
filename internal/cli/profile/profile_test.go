@@ -55,7 +55,7 @@ func TestSaveAndGet(t *testing.T) {
 	if err != nil || !ok || gotP != p || gotC != c {
 		t.Fatalf("got %+v %+v %v %v", gotP, gotC, ok, err)
 	}
-	if names, err := s.Names(); err != nil || !reflect.DeepEqual(names, []string{DefaultName, "prod"}) {
+	if _, creds, names, err := s.Load(); err != nil || !reflect.DeepEqual(names, []string{DefaultName, "prod"}) || creds.Profiles["prod"] != c {
 		t.Fatalf("names %v %v", names, err)
 	}
 
@@ -218,5 +218,62 @@ func TestMigrateDoesNothingOnceThereAreProfiles(t *testing.T) {
 	}
 	if m, err := newStore(t).Migrate(); m.From != "" || err != nil {
 		t.Fatalf("nothing to migrate: %+v %v", m, err)
+	}
+}
+
+func TestUseAndCurrent(t *testing.T) {
+	s := newStore(t)
+	if got, err := s.Current(); got != DefaultName || err != nil {
+		t.Fatalf("before any profile: %q %v", got, err)
+	}
+	_ = s.Save("prod", Profile{APIURL: "http://p", Tenant: "p"}, Credential{Token: "t"})
+	if err := s.Use("staging"); !errors.Is(err, ErrNoProfile) {
+		t.Fatalf("a profile that does not exist: %v", err)
+	}
+	if err := s.Use("prod"); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.Current(); got != "prod" {
+		t.Fatalf("current %q", got)
+	}
+	config := readJSON(t, s.ConfigPath())
+	if config["current_profile"] != "prod" {
+		t.Fatalf("config.json: %v", config)
+	}
+	_ = s.Save(DefaultName, Profile{APIURL: "http://d", Tenant: "d"}, Credential{Token: "t"})
+	if err := s.Use(DefaultName); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.Current(); got != DefaultName {
+		t.Fatalf("current %q", got)
+	}
+	if _, ok := readJSON(t, s.ConfigPath())["current_profile"]; ok {
+		t.Fatal("the default profile is written as current")
+	}
+}
+
+func TestDelete(t *testing.T) {
+	s := newStore(t)
+	_ = s.Save("prod", Profile{APIURL: "http://p", Tenant: "p"}, Credential{APIKey: "k", Token: "t"})
+	_ = s.Save("dev", Profile{APIURL: "http://d", Tenant: "d"}, Credential{Token: "t2"})
+	_ = s.Use("prod")
+	if err := s.Delete("prod"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, ok, _ := s.Get("prod"); ok {
+		t.Fatal("the profile is still there")
+	}
+	raw, _ := os.ReadFile(s.CredentialsPath())
+	if strings.Contains(string(raw), `"k"`) {
+		t.Fatalf("its key is still there: %s", raw)
+	}
+	if got, _ := s.Current(); got != DefaultName {
+		t.Fatalf("current %q after the delete of the current profile", got)
+	}
+	if _, c, ok, _ := s.Get("dev"); !ok || c.Token != "t2" {
+		t.Fatal("the delete took another profile")
+	}
+	if err := s.Delete("prod"); !errors.Is(err, ErrNoProfile) {
+		t.Fatalf("a second delete: %v", err)
 	}
 }

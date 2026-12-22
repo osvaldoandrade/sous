@@ -25,7 +25,7 @@ func (c *cli) activationCommand() *cobra.Command {
 		Short: "Show an activation: a run of a function, with its outcome",
 		Args:  positional("<activation>"),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			s, err := c.session()
+			s, err := c.session(cmd.Context())
 			if err != nil {
 				return err
 			}
@@ -45,7 +45,7 @@ func (c *cli) activationCommand() *cobra.Command {
 			"  cs activation list --all-namespaces --limit 20",
 		Args: positional(),
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			s, err := c.session()
+			s, err := c.session(cmd.Context())
 			if err != nil {
 				return err
 			}
@@ -73,7 +73,7 @@ func (c *cli) activationCommand() *cobra.Command {
 		Short: "Show the activations that the code of an activation triggered, as a tree",
 		Args:  positional("<activation>"),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			s, err := c.session()
+			s, err := c.session(cmd.Context())
 			if err != nil {
 				return err
 			}
@@ -114,7 +114,7 @@ func (c *cli) logsCommand() *cobra.Command {
 }
 
 func (c *cli) logs(ctx context.Context, activation string, follow bool) error {
-	s, err := c.session()
+	s, err := c.session(ctx)
 	if err != nil {
 		return err
 	}
