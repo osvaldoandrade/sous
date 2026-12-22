@@ -118,6 +118,10 @@ type Manifest struct {
 	// as in a manifest without the section, keeps every one. A publish that
 	// names none in its configuration takes this one.
 	Sampling *ManifestSampling `json:"sampling,omitempty"`
+	// Logs is when the lines the function logs are written: LogsEnd, the
+	// default when empty, or LogsLive. A publish that names none in its
+	// configuration takes this one.
+	Logs string `json:"logs,omitempty"`
 }
 
 // Validate reports the first rule of the manifest schema that m breaks.
@@ -138,6 +142,9 @@ func (m Manifest) Validate() error {
 		if err := m.Sampling.Policy().Check(); err != nil {
 			return err
 		}
+	}
+	if !IsLogsMode(m.Logs) {
+		return fmt.Errorf("logs must be %s or %s", LogsEnd, LogsLive)
 	}
 	if strings.TrimSpace(m.Entry) == "" {
 		return fmt.Errorf("entry is required")

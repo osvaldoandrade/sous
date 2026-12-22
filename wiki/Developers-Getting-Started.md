@@ -277,7 +277,7 @@ A small number of failure modes are common during the first walkthrough.
 - **The publish call returns `CS_VALIDATION_MANIFEST_INVALID`.** The manifest is validated at publish and the rules are strict; the message identifies the offending field (for example `timeoutMs out of range`). The reference is in [Schemas](Reference-Schemas).
 - **The `curl` returns `404 CS_NOT_FOUND`.** The function, the alias or the version it points at does not exist. Confirm the alias with `cs alias list reconcile`.
 - **The `curl` returns `403 CS_AUTHZ_ROLE_MISSING`.** The principal's roles do not intersect `authz.invoke_http_roles[]`. Republish with the correct `--invoke-http-roles` flag, or re-issue the token with the missing role.
-- **`cs logs` exits immediately with no output.** The activation has not ended yet, so its log is not stored yet, or it logged nothing; `--follow` waits for it to end. The CLI flag set is described in [Developers CLI](Developers-CLI).
+- **`cs logs` exits immediately with no output.** The activation has not ended yet, so its log is not stored yet, or it logged nothing; `--follow` waits for it to end. A function whose manifest says `"logs": "live"` has its lines shown while it runs (see [Live logs](Programming-Model-Functions#live-logs)). The CLI flag set is described in [Developers CLI](Developers-CLI).
 
 The platform's full error model, including the meaning of every `CS_*` code, lives under [Error Model](Reference-Error-Codes).
 

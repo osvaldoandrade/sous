@@ -63,6 +63,9 @@ func TestFakePersistence_DefaultBehavior(t *testing.T) {
 	if err := f.RecordActivations(ctx, []domain.FinishedActivation{{Activation: domain.Activation{ActivationID: "act"}}}); err != nil {
 		t.Fatalf("RecordActivations default returned error: %v", err)
 	}
+	if err := f.AppendLiveLog(ctx, domain.LiveLogPart{Tenant: "t", ActivationID: "act", Lines: []string{"line"}}); err != nil {
+		t.Fatalf("AppendLiveLog default returned error: %v", err)
+	}
 	v, err := f.ResolveVersion(ctx, "t", "n", "fn", "", 9)
 	if err != nil || v != 9 {
 		t.Fatalf("ResolveVersion(version) got (%d, %v), want (9, nil)", v, err)

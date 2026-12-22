@@ -186,6 +186,11 @@ var variants = map[string]func(m map[string]any){
 	"sampling in capitals":     func(m map[string]any) { m["sampling"] = map[string]any{"mode": "HEAD", "headPerMinute": 5} },
 	"sampling unknown mode":    func(m map[string]any) { m["sampling"] = map[string]any{"mode": "sometimes"} },
 	"sampling not object":      func(m map[string]any) { m["sampling"] = "tail" },
+	"logs at the end":          func(m map[string]any) { m["logs"] = "end" },
+	"live logs":                func(m map[string]any) { m["logs"] = "live" },
+	"empty logs":               func(m map[string]any) { m["logs"] = "" },
+	"logs in capitals":         func(m map[string]any) { m["logs"] = "LIVE" },
+	"unknown logs":             func(m map[string]any) { m["logs"] = "stream" },
 }
 
 func limits(m map[string]any) map[string]any { return m["limits"].(map[string]any) }

@@ -174,12 +174,16 @@ Source: `spec/cs.function.script.v1.json`.
         },
         { "required": ["mode"], "properties": { "mode": { "const": "probabilistic" }, "probability": { "minimum": 0, "maximum": 1 } } }
       ]
+    },
+    "logs": {
+      "enum": ["", "end", "live"],
+      "description": "When the lines the function logs are written. end, the default when absent or empty, writes the log whole with the final state of the activation, so it reads as empty while the function runs. live also writes the lines while the function runs, every 64 lines or half a second, so that a reader that follows the log sees them as they come; the log is written whole at the end all the same, and is kept whenever the activation is recorded. A publish whose configuration names no logs takes these."
     }
   }
 }
 ```
 
-The schema has every field of the Go struct that backs the manifest, `Manifest` in `internal/domain/manifest.go`, including the optional `runtimeVersion` (an adapter pin such as `cs-js@1` or `python3.12`), `capabilities.invoke` (the functions of the tenant the function may call, see [Calling another function](Programming-Model-Functions#calling-another-function)), `imports` (the dependencies frozen into the bundle), `cadence` (whose `kind` `workflow` turns on the determinism check), `durability` (when the activation of a call whose caller waits is written; see [Functions](Programming-Model-Functions#durability-of-activations)) and `sampling` (which activations are kept in full; see [Observability](Operators-Observability#activation-sampling)), plus `name`, which the scaffolds of `cs fn init` write and the control plane does not read. Fields the control plane does not know are ignored, so the schema allows them. `spec/spec_test.go` validates the manifests of `examples/` and of the scaffolds against the schema, and checks that the schema and `Manifest.Validate` accept and refuse the same variants of them.
+The schema has every field of the Go struct that backs the manifest, `Manifest` in `internal/domain/manifest.go`, including the optional `runtimeVersion` (an adapter pin such as `cs-js@1` or `python3.12`), `capabilities.invoke` (the functions of the tenant the function may call, see [Calling another function](Programming-Model-Functions#calling-another-function)), `imports` (the dependencies frozen into the bundle), `cadence` (whose `kind` `workflow` turns on the determinism check), `durability` (when the activation of a call whose caller waits is written; see [Functions](Programming-Model-Functions#durability-of-activations)), `logs` (whether the lines of the log are also written while the function runs; see [Functions](Programming-Model-Functions#live-logs)) and `sampling` (which activations are kept in full; see [Observability](Operators-Observability#activation-sampling)), plus `name`, which the scaffolds of `cs fn init` write and the control plane does not read. Fields the control plane does not know are ignored, so the schema allows them. `spec/spec_test.go` validates the manifests of `examples/` and of the scaffolds against the schema, and checks that the schema and `Manifest.Validate` accept and refuse the same variants of them.
 
 ## 2. InvocationRequest
 

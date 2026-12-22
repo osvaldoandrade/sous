@@ -105,6 +105,7 @@ The manifest has two more optional fields:
 
 - `durability` — `sync` (the default) or `async`: when the activation of a call whose caller waits is written. See [Durability of activations](#durability-of-activations).
 - `sampling` — which activations are kept in full, such as `{"mode": "tail", "tailOnError": true, "tailOnSlowMs": 250}`. See [Sampling of activations](#sampling-of-activations).
+- `logs` — `end` (the default) or `live`: whether the lines the function logs are also written while it runs, for a reader that follows them. See [Live logs](#live-logs).
 
 The `cs-js` and `cs-wasm` runtimes treat user code as untrusted.
 
@@ -462,6 +463,27 @@ The caller is answered whatever the policy keeps. What is kept in full whatever 
 - work from a queue whose retry policy allows more than one attempt, whose attempts are counted by their records.
 
 The modes, and what each keeps of an activation, are described in [Observability](Operators-Observability#activation-sampling).
+
+### Live logs
+
+A version's `logs` says when the lines its function logs are written. It is `logs` in the manifest, or `config.logs` of the publish, which wins; a version that names it nowhere has `end`, and the version keeps what it was published with. A signature covers it when it is `live`, so the configurations of the default keep the canonical form they had and their signatures still verify.
+
+- **`end`** (the default) writes the log whole with the final state of the activation. Until the function returns, the log reads as empty.
+- **`live`** also writes the lines while the function runs, so that `cs logs --follow` and the `Follow` of the SDKs show them as they come.
+
+With `live`, the invoker hands each line the function logs, in any runtime, inside the invoker or from the process of the function, to a writer of its own, which never makes the function wait. The writer stores a part once **64 lines** wait or **half a second** after the first of them came, whichever is first, one write at a time and at least 100 ms apart. Half a second is what a person who follows a log takes for live: with the reads of a follower, held until there is a line and polled every half second at most, a line shows within about a second. 64 lines write a burst at once, in parts no larger than a quarter of a row of the storage. The gap bounds a function that logs without pause to about ten writes a second, whose parts grow instead.
+
+The rules of the log hold for the lines written live:
+
+- **Format and secrets.** A line is `[level] message`, with the values of the version's secrets taken out, as in the log stored at the end.
+- **Limit.** The lines stop where the runtime cut the log at `cs_invoker_pool.limits.max_log_bytes`. The truncation marker comes at the end of the log, when it is stored whole.
+- **The same log.** When the activation ends, the log is stored whole with its record, with the same lines at the same offsets. A reader that followed it reads on from its cursor without a line twice; the lines written live and not read stay until they expire with the activation.
+- **Sampling.** A live log is written when the activation is recorded at all, and then it is kept whatever the sampling says of the log: lines a reader may have read are not taken back. An activation that the sampling does not record writes nothing.
+- **Durability.** With `durability: async`, the lines are written while the function runs as with `sync`; the whole log comes with the record, after the answer.
+- **Runs.** Each run of an activation writes its live log under a name of its own. A second delivery of queued work whose first run was lost starts the log over: readers see the lines of the run that wrote last, and once the activation ends, the log of the run that ended it.
+- **Failures.** A write that fails fails nothing: the function goes on, `cs_invoker_live_log_write_failures_total` counts it (see [Observability](Operators-Observability)), its lines go out again with the next part, and the whole log is stored at the end all the same.
+
+A call whose caller waits is on record only once it ended, so its live log can be read before its activation can; `Follow` goes on while the activation is not found once it read lines of it. Writing a log live costs a few writes of the storage per activation and about 8% on a warm call that logs three lines, measured by `BenchmarkLogWriting`; the default, `end`, costs what it cost before.
 
 ## Resource budgets
 

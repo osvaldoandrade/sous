@@ -56,7 +56,7 @@ func versionOf(v domain.Version) api.Version {
 func versionConfigOf(c domain.VersionConfig) api.VersionConfig {
 	return api.VersionConfig{
 		TimeoutMS: c.TimeoutMS, MemoryMB: c.MemoryMB, MaxConcurrency: c.MaxConcurrency,
-		Env: c.Env, Capabilities: c.Capabilities, Secrets: c.Secrets, Durability: c.Durability,
+		Env: c.Env, Capabilities: c.Capabilities, Secrets: c.Secrets, Durability: c.Durability, Logs: c.Logs,
 		Sampling: samplingOf(c.Sampling),
 		Authz: api.VersionAuthz{
 			InvokeHTTPRoles:     c.Authz.InvokeHTTPRoles,
@@ -70,7 +70,7 @@ func versionConfigOf(c domain.VersionConfig) api.VersionConfig {
 func versionConfigToDomain(c api.VersionConfig) domain.VersionConfig {
 	return domain.VersionConfig{
 		TimeoutMS: c.TimeoutMS, MemoryMB: c.MemoryMB, MaxConcurrency: c.MaxConcurrency,
-		Env: c.Env, Capabilities: c.Capabilities, Secrets: c.Secrets, Durability: c.Durability,
+		Env: c.Env, Capabilities: c.Capabilities, Secrets: c.Secrets, Durability: c.Durability, Logs: c.Logs,
 		Sampling: samplingToDomain(c.Sampling),
 		Authz: domain.VersionAuthz{
 			InvokeHTTPRoles:     c.Authz.InvokeHTTPRoles,

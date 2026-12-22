@@ -157,7 +157,7 @@ async fn follow_waits_for_the_activation_and_ends_at_eof() {
         .await;
     Mock::given(method("GET"))
         .and(path(ACTIVATION))
-        .and(query_param("wait", "60"))
+        .and(query_param_is_missing("wait"))
         .respond_with(ResponseTemplate::new(200).set_body_json(activation("act-1", "running")))
         .up_to_n_times(1)
         .with_priority(1)
@@ -180,8 +180,138 @@ async fn follow_waits_for_the_activation_and_ends_at_eof() {
     assert_eq!(
         paths(&server).await,
         [LOGS, ACTIVATION, LOGS, ACTIVATION, LOGS],
-        "log, wait (running), log, wait (success), log"
+        "log, activation (running), log, activation (success), log"
     );
+    // The reads of the log are held while the activation runs, and the last
+    // one, once it ended, is not; the reads of the activation are not held.
+    let waits: Vec<Option<String>> = server
+        .received_requests()
+        .await
+        .unwrap_or_default()
+        .iter()
+        .map(|r| {
+            r.url
+                .query_pairs()
+                .find(|(k, _)| k == "wait")
+                .map(|(_, v)| v.into_owned())
+        })
+        .collect();
+    assert_eq!(
+        waits,
+        [Some("60".into()), None, Some("60".into()), None, None]
+    );
+}
+
+#[tokio::test]
+async fn follow_reads_a_live_log_as_it_is_written() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path(LOGS))
+        .and(query_param_is_missing("cursor"))
+        .and(query_param("wait", "60"))
+        .respond_with(ndjson(&[(0, "a")], false, "1"))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(LOGS))
+        .and(query_param("cursor", "1"))
+        .and(query_param("wait", "60"))
+        .respond_with(ndjson(&[], false, "1"))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(LOGS))
+        .and(query_param("cursor", "1"))
+        .and(query_param("wait", "60"))
+        .respond_with(ndjson(&[(1, "b")], false, "2"))
+        .with_priority(2)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(LOGS))
+        .and(query_param("cursor", "2"))
+        .respond_with(ndjson(&[], true, "2"))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(ACTIVATION))
+        .respond_with(ResponseTemplate::new(200).set_body_json(activation("act-1", "running")))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let entries: Vec<LogEntry> = client(&server)
+        .logs()
+        .follow("act-1", LogOptions::default())
+        .try_collect()
+        .await
+        .expect("log");
+    assert_eq!(lines(&entries), [(0, "a"), (1, "b")]);
+    assert_eq!(paths(&server).await, [LOGS, LOGS, ACTIVATION, LOGS, LOGS]);
+}
+
+#[tokio::test]
+async fn follow_goes_on_with_a_live_log_of_an_activation_not_yet_on_record() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path(LOGS))
+        .and(query_param_is_missing("cursor"))
+        .respond_with(ndjson(&[(0, "a")], false, "1"))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(LOGS))
+        .and(query_param("cursor", "1"))
+        .respond_with(ndjson(&[], false, "1"))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(LOGS))
+        .and(query_param("cursor", "1"))
+        .respond_with(ndjson(&[(1, "b")], true, "2"))
+        .with_priority(2)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(ACTIVATION))
+        .respond_with(
+            ResponseTemplate::new(404).set_body_json(envelope("CS_NOT_FOUND", "activation")),
+        )
+        .mount(&server)
+        .await;
+    let entries: Vec<LogEntry> = client(&server)
+        .logs()
+        .follow("act-1", LogOptions::default())
+        .try_collect()
+        .await
+        .expect("log");
+    assert_eq!(lines(&entries), [(0, "a"), (1, "b")]);
+}
+
+#[tokio::test]
+async fn following_an_activation_that_is_nowhere_is_an_error() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path(LOGS))
+        .respond_with(ndjson(&[], false, "0"))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(ACTIVATION))
+        .respond_with(
+            ResponseTemplate::new(404).set_body_json(envelope("CS_NOT_FOUND", "activation")),
+        )
+        .mount(&server)
+        .await;
+    let result: Result<Vec<LogEntry>, Error> = client(&server)
+        .logs()
+        .follow("act-1", LogOptions::default())
+        .try_collect()
+        .await;
+    assert_eq!(result.expect_err("404").status(), Some(404));
 }
 
 #[tokio::test]

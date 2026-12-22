@@ -21,12 +21,13 @@ import (
 var ErrNotCanonicalizable = errors.New("signing: the configuration has no canonical form")
 
 // canonicalConfig is the configuration a signature covers. Every member but
-// durability and sampling is always present: a list or an object the
-// configuration leaves out is empty. Durability is present when it is async;
-// the default, sync, has no member, so that a configuration of the default
-// has the form it had before versions had a durability, and the signatures
-// made then verify. Sampling is present when the configuration has a policy,
-// with every member of the policy, for the same reason.
+// durability, logs and sampling is always present: a list or an object the
+// configuration leaves out is empty. Durability is present when it is async,
+// and logs when they are live; a default, sync or end, has no member, so that
+// a configuration of the defaults has the form it had before versions had
+// either, and the signatures made then verify. Sampling is present when the
+// configuration has a policy, with every member of the policy, for the same
+// reason.
 // TestConfigDigestCoversEveryField fails when api.VersionConfig gains a field
 // this type does not have.
 type canonicalConfig struct {
@@ -34,6 +35,7 @@ type canonicalConfig struct {
 	Capabilities   map[string]any     `json:"capabilities"`
 	Durability     string             `json:"durability,omitempty"`
 	Env            map[string]string  `json:"env"`
+	Logs           string             `json:"logs,omitempty"`
 	MaxConcurrency int                `json:"max_concurrency"`
 	MemoryMB       int                `json:"memory_mb"`
 	Sampling       *canonicalSampling `json:"sampling,omitempty"`
@@ -63,15 +65,16 @@ type canonicalAuthz struct {
 //	{"authz": {"invoke_cadence_roles": [...], "invoke_http_roles": [...],
 //	           "invoke_schedule_roles": [...]},
 //	 "capabilities": {...}, "durability": "async", "env": {...},
-//	 "max_concurrency": n, "memory_mb": n,
+//	 "logs": "live", "max_concurrency": n, "memory_mb": n,
 //	 "sampling": {"head_per_minute": n, "mode": "...", "probability": n,
 //	              "tail_on_error": b, "tail_on_slow_ms": n},
 //	 "secrets": [...], "timeout_ms": n}
 //
 // with every member present (a list or object that cfg leaves out, or sets to
-// null, is empty) but durability, which is there when it is async only, and
-// sampling, which is there when cfg has a policy, with all its members,
-// serialized with the JSON Canonicalization Scheme of RFC
+// null, is empty) but durability, which is there when it is async only, logs,
+// which are there when they are live only, and sampling, which is there when
+// cfg has a policy, with all its members, serialized with the JSON
+// Canonicalization Scheme of RFC
 // 8785: no whitespace, members sorted by their names in UTF-16 code units,
 // strings escaped as ECMAScript's JSON.stringify does and numbers written as
 // ECMAScript writes a double. Capabilities are taken as they are, nulls
@@ -96,6 +99,7 @@ func CanonicalConfigJSON(cfg domain.VersionConfig) ([]byte, error) {
 		Capabilities:   cfg.Capabilities,
 		Durability:     canonicalDurability(cfg.Durability),
 		Env:            cfg.Env,
+		Logs:           canonicalLogs(cfg.Logs),
 		MaxConcurrency: cfg.MaxConcurrency,
 		MemoryMB:       cfg.MemoryMB,
 		Sampling:       canonicalSamplingOf(cfg.Sampling),
@@ -143,6 +147,15 @@ func canonicalSamplingOf(p *domain.SamplingPolicy) *canonicalSampling {
 		HeadPerMinute: p.HeadPerMinute, Mode: p.Mode, Probability: p.Probability,
 		TailOnError: p.TailOnError, TailOnSlowMs: p.TailOnSlowMs,
 	}
+}
+
+// canonicalLogs are the logs as the canonical form has them: live, or
+// nothing for the default, named or not.
+func canonicalLogs(logs string) string {
+	if logs == domain.LogsEnd {
+		return ""
+	}
+	return logs
 }
 
 func nonNil(list []string) []string {

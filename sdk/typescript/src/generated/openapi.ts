@@ -510,7 +510,7 @@ export interface paths {
         };
         /**
          * Read the log of an activation
-         * @description Requires the action cs:activation:read. A page of log lines from cursor on. The answer is JSON by default; format=ndjson or an Accept header with application/x-ndjson answers NDJSON, a LogEntry per line of the log followed by a LogTrailer, and format=sse or text/event-stream answers Server-Sent Events, an event "log" whose data is a LogEntry for each line of the log, then an event "trailer" whose data is a LogTrailer. The format parameter wins over Accept. The log is stored whole when its activation finished; before that it reads as an empty page. The eof of the trailer is true only when the log is complete and the page reaches its end: a client that follows the log asks again from next_cursor until then. The JSON answer has no eof.
+         * @description Requires the action cs:activation:read. A page of log lines from cursor on. The answer is JSON by default; format=ndjson or an Accept header with application/x-ndjson answers NDJSON, a LogEntry per line of the log followed by a LogTrailer, and format=sse or text/event-stream answers Server-Sent Events, an event "log" whose data is a LogEntry for each line of the log, then an event "trailer" whose data is a LogTrailer. The format parameter wins over Accept. The log is stored whole when its activation finished; before that it reads as the lines written while the function runs, when the version's logs are live, and as an empty page otherwise. Both have the same lines at the same offsets. The eof of the trailer is true only when the log is complete and the page reaches its end: a client that follows the log asks again from next_cursor until then, with wait so that the answer is held until there is a line. The JSON answer has no eof.
          */
         get: operations["getActivationLogs"];
         put?: never;
@@ -1150,7 +1150,7 @@ export interface components {
             /** @description An alias to point at the new version. */
             alias?: string;
         };
-        /** @description How a version runs. In a publish request, limits left at 0 take the values of the manifest, and missing durability and sampling the manifest's. The capabilities are always the manifest's. */
+        /** @description How a version runs. In a publish request, limits left at 0 take the values of the manifest, and missing durability, logs and sampling the manifest's. The capabilities are always the manifest's. */
         VersionConfig: {
             /** @description 0, or 1 to 900000. */
             timeout_ms?: number;
@@ -1171,6 +1171,11 @@ export interface components {
              * @enum {string}
              */
             durability?: "sync" | "async";
+            /**
+             * @description When the lines a function logs are written. end, the default and what a version without the member has, writes the log whole with the final state of the activation, so GET /v1/tenants/{tenant}/activations/{id}/logs reads an empty log until the function returns. live also writes the lines while the function runs, every 64 lines or half a second, whichever comes first, so that a reader that follows the log (wait on the logs operation) sees them within about a second; the log is written whole at the end all the same, with the same lines at the same offsets. A live log is kept whenever the activation is recorded, whatever its sampling says of the log. In a publish request, left out takes the logs of the manifest. A signature covers them when they are live.
+             * @enum {string}
+             */
+            logs?: "end" | "live";
             /** @description Which activations of the version are kept in full, when their trigger carries no policy of its own. A version without it keeps every activation. A policy that its mode refuses (head without head_per_minute above 0, tail without tail_on_error or tail_on_slow_ms above 0, a probability outside [0, 1], an unknown mode) is 400 CS_VALIDATION_FAILED naming config.sampling. The record of an activation that is read back as its outcome is kept in full whatever the policy says: a call with an Idempotency-Key, a Cadence activity, an asynchronous API call, and queued work whose retry policy allows more than one attempt. In a publish request, left out takes the sampling of the manifest. A signature covers it when it is set. */
             sampling?: components["schemas"]["SamplingPolicy"];
         };
@@ -2717,6 +2722,8 @@ export interface operations {
                 limit?: number;
                 /** @description ndjson or sse streams the log; anything else answers JSON. */
                 format?: "ndjson" | "sse";
+                /** @description How long to hold the answer while the page from cursor holds no line and the log is not complete: a duration such as 30s or 1m, or a number of seconds. It is cut to 60s. The answer comes as soon as a line is there or the log is complete, and else at the end of the wait, with no line and eof false. Anything else is 400 CS_VALIDATION_FAILED. */
+                wait?: string;
             };
             header?: never;
             path: {
@@ -2742,6 +2749,7 @@ export interface operations {
                     "text/event-stream": string;
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             500: components["responses"]["InternalError"];

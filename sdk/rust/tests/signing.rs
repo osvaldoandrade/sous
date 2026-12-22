@@ -17,7 +17,7 @@ use sous_client::Error;
 use sous_client::services::DeployOptions;
 use sous_client::signing::{Ed25519Signer, SignRequest, signature_header, signing_payload};
 use sous_client::types::{
-    Durability, ErrorCode, RotatedSigningKey, SamplingPolicy, VersionAuthz, VersionConfig,
+    Durability, ErrorCode, Logs, RotatedSigningKey, SamplingPolicy, VersionAuthz, VersionConfig,
 };
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
@@ -77,6 +77,9 @@ fn server_defaults(mut config: VersionConfig, manifest: &Value) -> VersionConfig
             tail_on_slow_ms: sampling["tailOnSlowMs"].as_i64(),
             probability: sampling["probability"].as_f64(),
         });
+    }
+    if config.logs.is_none() {
+        config.logs = manifest["logs"].as_str().map(Logs::from);
     }
     config
 }
@@ -293,6 +296,39 @@ async fn a_signed_deploy_covers_the_sampling_of_the_options_or_of_the_manifest()
             .await
             .expect("a signature the server accepts");
         assert_eq!(deployed.config.sampling, want, "given {given:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_signed_deploy_covers_the_logs_of_the_options_or_of_the_manifest() {
+    let live_manifest = MANIFEST.replace(
+        r#""handler": "default","#,
+        r#""handler": "default", "logs": "live","#,
+    );
+    let cases = [
+        (live_manifest.as_str(), None, Some(Logs::Live)),
+        (MANIFEST, Some(Logs::Live), Some(Logs::Live)),
+        (live_manifest.as_str(), Some(Logs::End), Some(Logs::End)),
+        (MANIFEST, None, None),
+    ];
+    for (manifest, given, want) in cases {
+        let signer = Ed25519Signer::new(KID, &[1u8; 32]).expect("signer");
+        let server = verifying_server(signer.public_key()).await;
+        let dir = Dir::with_manifest(manifest);
+        let options = DeployOptions {
+            config: VersionConfig {
+                logs: given.clone(),
+                ..roles_only()
+            },
+            ..DeployOptions::default()
+        }
+        .with_ed25519(signer);
+        let deployed = client(&server)
+            .functions()
+            .deploy(&dir.0, options)
+            .await
+            .expect("a signature the server accepts");
+        assert_eq!(deployed.config.logs, want, "given {given:?}");
     }
 }
 

@@ -19,6 +19,7 @@ import (
 
 	"github.com/osvaldoandrade/sous/internal/app/activations"
 	"github.com/osvaldoandrade/sous/internal/app/invocation"
+	"github.com/osvaldoandrade/sous/internal/app/invocation/livelog"
 	"github.com/osvaldoandrade/sous/internal/config"
 	"github.com/osvaldoandrade/sous/internal/domain"
 	"github.com/osvaldoandrade/sous/internal/invoke"
@@ -65,6 +66,10 @@ type Executor struct {
 	// recorder makes the activations durable (roles.Deps.Recorder); nil
 	// writes each one to the store before the invocation is answered.
 	recorder invocation.Recorder
+	// liveLogs are the settings of the writers of the logs that are live
+	// (domain.LogsLive): the log limit and the metrics, and else the
+	// defaults of package livelog.
+	liveLogs livelog.Options
 
 	// flights holds the activations this process is running, so that the
 	// same invocation arriving twice at once runs once.
@@ -125,6 +130,7 @@ func New(deps roles.Deps) (*Executor, error) {
 		watchers:           &activations.Hub{},
 		recorder:           deps.Recorder,
 		platform:           currentPlatform(),
+		liveLogs:           livelog.Options{MaxBytes: cfg.CSInvokerPool.Limits.MaxLogBytes, Metrics: deps.Metrics},
 	}
 	e.exposeCounts()
 	functionKV := runtimeKV{store: deps.Store}
@@ -249,7 +255,12 @@ func (e *Executor) runAdmitted(ctx context.Context, inv *observability.Invocatio
 	if done || err != nil {
 		return stored, false, err
 	}
-	out, err := e.run(e.functionContext(ctx, j), inv, j.code.Bundle, j.req, j.target.Version, j.env, j.egress)
+	// A function whose log is live has its lines written while it runs;
+	// the writer stops with the function, before the record, which holds
+	// the whole log.
+	live := e.startLiveLog(ctx, j)
+	out, err := e.run(e.functionContext(ctx, j), inv, j.code.Bundle, j.req, j.target.Version, j.env, j.egress, liveSink(live, j.env))
+	live.Close()
 	if err != nil {
 		return domain.InvocationResult{}, false, err
 	}

@@ -246,8 +246,8 @@ pub struct LogOptions {
     pub cursor: Option<String>,
     /// The number of lines of a page, 1 to 500; 100 when `None`.
     pub limit: Option<u32>,
-    /// For [`Logs::follow`](crate::services::Logs::follow): how long each
-    /// wait for the activation holds, at most 60 seconds, which is the
-    /// default.
+    /// For [`Logs::follow`](crate::services::Logs::follow): how long the
+    /// server holds each read of the log while there is no line, at most 60
+    /// seconds, which is the default.
     pub wait: Option<std::time::Duration>,
 }

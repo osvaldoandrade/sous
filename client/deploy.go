@@ -94,6 +94,7 @@ type DeployResult struct {
 type manifest struct {
 	Runtime    string `json:"runtime"`
 	Durability string `json:"durability"`
+	Logs       string `json:"logs"`
 	Limits     struct {
 		TimeoutMS      int `json:"timeoutMs"`
 		MemoryMB       int `json:"memoryMb"`
@@ -144,6 +145,9 @@ func (m manifest) configFor(cfg api.VersionConfig) api.VersionConfig {
 			Mode: s.Mode, HeadPerMinute: s.HeadPerMinute, TailOnError: s.TailOnError,
 			TailOnSlowMs: s.TailOnSlowMs, Probability: s.Probability,
 		}
+	}
+	if cfg.Logs == "" {
+		cfg.Logs = m.Logs
 	}
 	if cfg.TimeoutMS == 0 {
 		cfg.TimeoutMS = m.Limits.TimeoutMS

@@ -483,6 +483,41 @@ func TestDeploySignsTheSampling(t *testing.T) {
 	}
 }
 
+// A signature covers live logs, which the publish takes from the manifest
+// when the options name none: what Deploy signs is what the server verifies,
+// wherever the logs come from.
+func TestDeploySignsTheLogs(t *testing.T) {
+	pair := signing.Generate()
+	manifest := func(logs string) string {
+		return `{"runtime":"cs-js","limits":{"timeoutMs":3000,"memoryMb":64},` + logs +
+			`"capabilities":{"kv":{"prefixes":["ctr:"]},"http":{"allowHosts":["api.example.com"],"timeoutMs":1500}}}`
+	}
+	for _, tc := range []struct {
+		name, manifest, given, want string
+	}{
+		{"named nowhere", manifest(""), "", ""},
+		{"named by the manifest", manifest(`"logs":"live",`), "", api.LogsLive},
+		{"named by the options", manifest(""), api.LogsLive, api.LogsLive},
+		{"the options have the say", manifest(`"logs":"live",`), api.LogsEnd, api.LogsEnd},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &controlPlane{functions: map[string]api.Function{}, publicKey: pair.Public}
+			h := newHarness(t, p.answer)
+			files := map[string]string{"manifest.json": tc.manifest, "function.js": "export default () => ({statusCode: 200})"}
+			_, err := h.c.Functions.Deploy(context.Background(), functionDir(t, "reconcile", files), DeployOptions{
+				Config: api.VersionConfig{Logs: tc.given},
+				Sign:   Ed25519Signer("kid_test", pair.Private),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := p.published[0].Config.Logs; got != tc.want {
+				t.Fatalf("published the logs %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 // The publish adds the imports to the bundle, so no client can sign it
 // before: Deploy refuses before it sends anything.
 func TestDeployRefusesToSignImports(t *testing.T) {

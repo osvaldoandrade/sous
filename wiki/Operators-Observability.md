@@ -100,6 +100,8 @@ The invoker counts the function runs and its own state:
 - `cs_invoker_activation_batches_total` and `cs_invoker_activation_batch_records_total` — counters of those writes and of the activations they wrote. Their ratio is the size of a batch: 1 under light load, up to 64 as the load grows.
 - `cs_invoker_activation_sync_fallbacks_total{reason}` — counter of activations of functions with `durability: async` that were written before their callers were answered, because the queue was full (`full`) or the invoker was stopping (`closed`). A steady rate of `full` means the writer is behind; the callers then wait for their write, as with `sync`.
 - `cs_invoker_activation_write_failures_total` — counter of activations whose callers were answered that were not written after their attempts (three for a batch, then one for each activation of it, unless the storage was unavailable), or that were still held when the invoker stopped and could not be written within 5 seconds. Each is also in the log, by tenant and activation ID. It should stay at zero; see [Durability of activations](Programming-Model-Functions#durability-of-activations).
+- `cs_invoker_live_log_writes_total` and `cs_invoker_live_log_lines_total` — counters of the parts of live logs written while their functions ran (`logs: live`) and of the lines they held. Their ratio is the size of a part: up to 64, more for a function that logs faster than the storage writes.
+- `cs_invoker_live_log_write_failures_total` — counter of writes of parts of live logs that failed. The function is not affected: the lines go out again with the next part, and the whole log is stored with the activation. A steady rate means readers that follow a log see its lines late, at the end; see [Live logs](Programming-Model-Functions#live-logs).
 - `cs_invoker_cache_items` — gauge of bundles the invoker keeps in its cache.
 - `cs_invoker_cache_bytes` — gauge of the bytes of those bundles. Watch against `cs_invoker_pool.cache.bytes_max`.
 - `cs_invoker_cold_starts_total{runtime}` — counter of runs that had to read the function's bundle from storage first because it was not in the cache.
@@ -330,6 +332,8 @@ The fields are `mode` (`always`, the default, `head`, `tail` or `probabilistic`)
 A policy that breaks a rule fails the publish: `400 CS_VALIDATION_MANIFEST_INVALID` in the manifest, `400 CS_VALIDATION_FAILED` naming `config.sampling` in the configuration. A policy that reaches the invoker and does not normalize, as a trigger's could, falls back to `always`, so that a broken policy never silently drops production traffic. A signature covers the policy of a version when it has one ([Signing and SBOM](Managing-Functions-Signing-and-SBOM)).
 
 Every persisted activation record carries the `sampling_decision` field (`always`, `head`, `tail`, `probabilistic`, `skipped`) so operators can audit the choice through the activation read API.
+
+A function whose log is live (`logs: live`) has its lines written while it runs, before the sampling knows the outcome. Its log is kept whenever its activation is recorded, a skeleton of tail sampling included, whatever the sampling says of the log: lines a reader may have read are not taken back. An activation that the sampling does not record, as a head sampler past its cap drops it, writes nothing live. See [Live logs](Programming-Model-Functions#live-logs).
 
 ## Tracing
 

@@ -145,6 +145,10 @@ type Job struct {
 	// tracestate), which the requests of the function to the installation's
 	// gateway carry; nil when the invocation is not traced.
 	Trace map[string]string
+	// Log, when set, is handed each line the function logs as the invoker
+	// takes it from the process, while the function runs: the lines of the
+	// outcome, in their order. It must not wait.
+	Log func(line string)
 }
 
 // Pool runs invocations in processes of their own.

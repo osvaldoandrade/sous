@@ -50,8 +50,8 @@ func (e *configError) Error() string { return e.text }
 func (e *configError) Unwrap() error { return e.cause }
 
 // ValidateConfig reports the first limit the configuration a publisher sent
-// breaks. A zero limit, or no durability or sampling, is valid: the manifest
-// fills it. A sampling policy must pass domain.SamplingPolicy.Check, which
+// breaks. A zero limit, or no durability, logs or sampling, is valid: the
+// manifest fills it. A sampling policy must pass domain.SamplingPolicy.Check, which
 // asks Normalize.
 // Secret references resolve inside the publishing tenant's subtree: secrets
 // refuses one that tries to leave it here rather than at the first
@@ -73,6 +73,9 @@ func ValidateConfig(cfg domain.VersionConfig, secrets SecretRefs) error {
 		if err := cfg.Sampling.Check(); err != nil {
 			return &configError{field: "sampling", text: err.Error(), cause: err}
 		}
+	}
+	if !domain.IsLogsMode(cfg.Logs) {
+		return &configError{field: "logs", text: fmt.Sprintf("logs must be %s or %s", domain.LogsEnd, domain.LogsLive)}
 	}
 	for _, raw := range cfg.Secrets {
 		if err := secrets.CheckSecretRef(raw); err != nil {

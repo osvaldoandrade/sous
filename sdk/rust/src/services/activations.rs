@@ -6,13 +6,14 @@ use futures::stream::{self, BoxStream, Stream, StreamExt};
 use reqwest::Method;
 use serde::Deserialize;
 
-use super::invocations::MAX_WAIT;
+use super::invocations::{MAX_WAIT, wait_param};
 use super::paginate;
 use crate::client::{Call, Client, sleep};
 use crate::error::{Error, Result};
 use crate::path::PathBuilder;
 use crate::types::{
-    Activation, ActivationListOptions, ActivationLogs, ActivationTree, List, LogEntry, LogOptions,
+    Activation, ActivationListOptions, ActivationLogs, ActivationTree, ErrorCode, List, LogEntry,
+    LogOptions,
 };
 
 /// The activations of the tenant.
@@ -107,6 +108,13 @@ const DEFAULT_LIMIT: u32 = 100;
 /// page without `eof` is taken as its end.
 const MAX_REREADS: u32 = 3;
 
+/// A read of a log that the server answered sooner than this did not hold
+/// it, and the next is made only after a pause, from `FIRST_PAUSE` doubling
+/// up to `LONGEST_PAUSE`.
+const HELD_AT_LEAST: Duration = Duration::from_secs(1);
+const FIRST_PAUSE: Duration = Duration::from_millis(100);
+const LONGEST_PAUSE: Duration = Duration::from_secs(2);
+
 impl Logs {
     pub(crate) fn new(client: Client) -> Self {
         Logs { client }
@@ -144,9 +152,14 @@ impl Logs {
     }
 
     /// `getActivationLogs` as NDJSON, followed: every line of the log, waiting
-    /// for the activation while it is queued or running. It ends at the
-    /// trailer that says `eof`, or, once the activation is final, at the end
-    /// of its log.
+    /// for more while the activation is queued or running. Each read asks the
+    /// server to hold its answer until there is a line (`wait`), so that the
+    /// lines of a function whose log is live come as they are written; after
+    /// a page without one, the activation is read to learn whether it ended.
+    /// It ends at the trailer that says `eof`, or, once the activation is
+    /// final, at the end of its log. A follower that read lines goes on while
+    /// the activation is not on record yet, as a call whose caller waits is
+    /// not until it ends.
     ///
     /// ```no_run
     /// # async fn run(client: sous_client::Client, id: &str) -> sous_client::Result<()> {
@@ -213,7 +226,7 @@ enum Phase {
     Fetch,
     /// Read the page.
     Read(Lines),
-    /// Wait for the activation to end.
+    /// Read the activation, to learn whether it ended.
     Wait,
     /// Read the page again after a pause.
     Pause(Duration),
@@ -234,14 +247,22 @@ struct LogStream {
     last_offset: Option<i64>,
     terminal: bool,
     rereads: u32,
+    /// Whether lines of the log were read, or the stream started past some.
+    read: bool,
+    /// When the last read of the log began, and the pause before the next
+    /// one if the server did not hold it.
+    fetched: Instant,
+    pause: Duration,
 }
 
 impl LogStream {
     fn new(client: Client, activation_id: &str, options: LogOptions, follow: bool) -> Self {
+        let cursor = options.cursor.filter(|c| !c.is_empty());
         LogStream {
             logs: Logs::new(client),
             activation_id: activation_id.to_owned(),
-            cursor: options.cursor.filter(|c| !c.is_empty()),
+            read: cursor.is_some(),
+            cursor,
             limit: options.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, 500),
             each: options
                 .wait
@@ -253,6 +274,8 @@ impl LogStream {
             last_offset: None,
             terminal: false,
             rereads: 0,
+            fetched: Instant::now(),
+            pause: FIRST_PAUSE,
         }
     }
 
@@ -267,6 +290,8 @@ impl LogStream {
             match &mut self.phase {
                 Phase::Done => return Ok(None),
                 Phase::Fetch => {
+                    let hold = (self.follow && !self.terminal).then(|| wait_param(self.each));
+                    self.fetched = Instant::now();
                     let answer = self
                         .logs
                         .client
@@ -276,6 +301,7 @@ impl LogStream {
                             self.logs.path(&self.activation_id),
                         )
                         .query("format", "ndjson")
+                        .query_opt("wait", hold.as_deref())
                         .query_opt("cursor", self.cursor.as_deref())
                         .query("limit", self.limit.to_string())
                         .accept(Some("application/x-ndjson"))
@@ -307,6 +333,7 @@ impl LogStream {
                     match line.eof {
                         None => {
                             self.entries += 1;
+                            self.read = true;
                             self.last_offset = line.offset;
                             return Ok(Some(LogEntry {
                                 offset: line.offset.unwrap_or_default(),
@@ -317,23 +344,23 @@ impl LogStream {
                     }
                 }
                 Phase::Wait => {
-                    let started = Instant::now();
-                    let activation = self
+                    match self
                         .logs
                         .client
                         .activations()
                         .get(&self.activation_id)
-                        .wait(self.each)
-                        .await?;
-                    if activation.status.is_terminal() {
-                        self.terminal = true;
-                    } else {
-                        sleep(
-                            self.each
-                                .min(Duration::from_secs(1))
-                                .saturating_sub(started.elapsed()),
-                        )
-                        .await;
+                        .await
+                    {
+                        Ok(activation) => self.terminal = activation.status.is_terminal(),
+                        // A call whose caller waits is on record only once
+                        // it ended; the live log of one that runs is there
+                        // before.
+                        Err(err) if self.read && err.code() == Some(&ErrorCode::NotFound) => {}
+                        Err(err) => return Err(err),
+                    }
+                    if !self.terminal && self.fetched.elapsed() < HELD_AT_LEAST {
+                        sleep(self.pause).await;
+                        self.pause = (self.pause * 2).min(LONGEST_PAUSE);
                     }
                     self.phase = Phase::Fetch;
                 }
@@ -354,12 +381,18 @@ impl LogStream {
             (None, Some(last)) => self.cursor = Some((last + 1).to_string()),
             (None, None) => {}
         }
+        if self.entries > 0 {
+            self.pause = FIRST_PAUSE;
+        }
         self.phase = if eof {
             Phase::Done
         } else if self.entries >= self.limit {
             Phase::Fetch
         } else if !self.follow {
             Phase::Done
+        } else if !self.terminal && self.entries > 0 {
+            // Lines of a live log came: there may be more already.
+            Phase::Fetch
         } else if !self.terminal {
             Phase::Wait
         } else {

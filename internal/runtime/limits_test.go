@@ -113,6 +113,20 @@ func TestLogLinesReachTheSinkAsTheyAreWritten(t *testing.T) {
 	}
 }
 
+// A function that another runs inside the same process does not hand its
+// lines to the sink of its caller: a nil sink takes away the one the context
+// carries.
+func TestANilSinkTakesAwayTheSinkOfTheCaller(t *testing.T) {
+	caller := WithLogSink(t.Context(), func(string) {})
+	if LogSink(WithLogSink(caller, nil)) != nil {
+		t.Fatal("the callee hands its lines to the sink of its caller")
+	}
+	plain := t.Context()
+	if WithLogSink(plain, nil) != plain {
+		t.Fatal("a nil sink on a context without one made a new context")
+	}
+}
+
 // A secret is taken out of a log line and an error before they are cut to
 // their limits, so that the cut leaves no part of it behind.
 func TestSecretsAreTakenOutBeforeTheCut(t *testing.T) {

@@ -66,6 +66,12 @@ export interface FunctionManifest {
    * publishes this one, as a policy of the configuration.
    */
   sampling?: ManifestSampling;
+  /**
+   * When the lines the function logs are written: end (the default) with the
+   * final state of the activation, live also while it runs. A deploy whose
+   * configuration names none publishes this one.
+   */
+  logs?: string;
   [field: string]: unknown;
 }
 

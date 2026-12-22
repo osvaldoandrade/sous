@@ -70,6 +70,30 @@ func TestPublishTakesTheDurabilityOfTheManifest(t *testing.T) {
 	}
 }
 
+// A version takes the way its log is written from its manifest unless the
+// publish names one.
+func TestPublishTakesTheLogsOfTheManifest(t *testing.T) {
+	liveLogs := strings.Replace(validManifest, `"handler":"default",`, `"handler":"default","logs":"live",`, 1)
+	for name, tt := range map[string]struct {
+		manifest, asked, want string
+	}{
+		"named nowhere":           {validManifest, "", ""},
+		"named by the manifest":   {liveLogs, "", domain.LogsLive},
+		"named by the publish":    {validManifest, domain.LogsLive, domain.LogsLive},
+		"the publish has the say": {liveLogs, domain.LogsEnd, domain.LogsEnd},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t, draftOf(t, tt.manifest, code), resolver{})
+			if _, err := h.svc.Publish(context.Background(), live(t), Request{DraftID: "drf_1", Config: domain.VersionConfig{Logs: tt.asked}}); err != nil {
+				t.Fatal(err)
+			}
+			if got := h.store.published[0].Version.Config.Logs; got != tt.want {
+				t.Fatalf("stored logs = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
 // The manifest fills what the request leaves out, and the signature covers
 // the configuration the version is stored with.
 func TestPublishSignsTheConfigurationTheManifestCompletes(t *testing.T) {
@@ -215,6 +239,8 @@ func TestValidateConfig(t *testing.T) {
 		{TimeoutMS: 900000, MemoryMB: 4096, MaxConcurrency: 100, Secrets: []string{"K=a/b"}},
 		{Durability: domain.DurabilitySync},
 		{Durability: domain.DurabilityAsync},
+		{Logs: domain.LogsEnd},
+		{Logs: domain.LogsLive},
 	} {
 		if err := ValidateConfig(cfg, secretRefs{}); err != nil {
 			t.Errorf("ValidateConfig(%+v) = %v", cfg, err)
@@ -226,6 +252,7 @@ func TestValidateConfig(t *testing.T) {
 		"max_concurrency out of range":                  {MaxConcurrency: 101},
 		"secrets: secret reference has an invalid path": {Secrets: []string{"K=../x"}},
 		"durability must be sync or async":              {Durability: "later"},
+		"logs must be end or live":                      {Logs: "stream"},
 	} {
 		if err := ValidateConfig(cfg, secretRefs{}); err == nil || err.Error() != want {
 			t.Errorf("ValidateConfig(%+v) = %v, want %q", cfg, err, want)

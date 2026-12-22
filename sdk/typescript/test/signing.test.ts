@@ -67,6 +67,14 @@ test("the sampling is in the canonical form when there is a policy, with every m
   assert.ok(canonicalConfigJson({ ...example, sampling: { mode: "probabilistic", probability: 0.05 } }).includes('"probability":0.05,'));
 });
 
+test("the logs are in the canonical form when they are live, and the default leaves the form as it was", async () => {
+  assert.equal(canonicalConfigJson({ ...example, logs: "end" }), canonical);
+  const live = canonicalConfigJson({ ...example, logs: "live" });
+  assert.ok(live.includes(',"logs":"live","max_concurrency":'), live);
+  // internal/signing pins the same digest.
+  assert.equal(hex(await sha256(new TextEncoder().encode(live))), "830a13812e7a651fbf312ac254b51dc358a1af7610fb17e030430d6ea0ebe761");
+});
+
 test("the signer takes the 64-byte key that rotate returns, or its seed, as bytes or base64", async () => {
   const der = Buffer.concat([Buffer.from("302e020100300506032b657004220420", "hex"), Buffer.from(seed)]);
   const publicKey = createPublicKey(createPrivateKey({ key: der, format: "der", type: "pkcs8" })).export({ format: "der", type: "spki" }).subarray(-32);

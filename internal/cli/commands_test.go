@@ -44,6 +44,14 @@ func TestEveryCommandSendsItsRequest(t *testing.T) {
 			"GET", nsPath + "/functions/hello", 200,
 			`{"function":` + fn + `,"aliases":[` + alias + `],"latest_version":{"version":3,"sha256":"x","config":{},"published_at_ms":1}}`,
 		}, "", "prod=3"},
+		{"fn get of one whose log is written at the end", []string{"fn", "get", "hello"}, route{
+			"GET", nsPath + "/functions/hello", 200,
+			`{"function":` + fn + `,"aliases":[],"latest_version":{"version":3,"sha256":"x","config":{},"published_at_ms":1}}`,
+		}, "", "logs:           end"},
+		{"fn get of one whose log is live", []string{"fn", "get", "hello"}, route{
+			"GET", nsPath + "/functions/hello", 200,
+			`{"function":` + fn + `,"aliases":[],"latest_version":{"version":3,"sha256":"x","config":{"logs":"live"},"published_at_ms":1}}`,
+		}, "", "logs:           live"},
 		{"fn list", []string{"fn", "list"}, route{"GET", nsPath + "/functions", 200, `{"items":[` + fn + `],"next_cursor":""}`}, "", "hello"},
 		{"fn delete", []string{"fn", "delete", "hello"}, route{"DELETE", nsPath + "/functions/hello", 204, ""}, "", "function hello"},
 		{"fn versions", []string{"fn", "versions", "hello"}, route{
@@ -78,6 +86,10 @@ func TestEveryCommandSendsItsRequest(t *testing.T) {
 			"GET", nsPath + "/functions/hello", 200,
 			`{"function":` + fn + `,"aliases":[],"latest_version":{"version":7,"sha256":"x","config":{"sampling":{"mode":"probabilistic","probability":0.05}},"published_at_ms":1}}`,
 		}, "", "probabilistic 0.05"},
+		{"fn versions of one whose log is live", []string{"fn", "versions", "hello", "5"}, route{
+			"GET", nsPath + "/functions/hello/versions/5", 200,
+			`{"version":5,"sha256":"abe","config":{"logs":"live"},"published_at_ms":1}`,
+		}, "", "logs:       live"},
 		{"fn sbom", []string{"fn", "sbom", "hello", "3"}, route{"GET", nsPath + "/functions/hello/versions/3/sbom", 200, `{"bomFormat":"CycloneDX"}`}, "", `{"bomFormat":"CycloneDX"}`},
 		{"a name is one segment", []string{"fn", "get", "a/b?c"}, route{"GET", nsPath + "/functions/a%2Fb%3Fc", 200, `{"function":` + fn + `}`}, "", "hello"},
 		{"another namespace", []string{"fn", "list", "-n", "payments"}, route{"GET", tenantPath + "/namespaces/payments/functions", 200, `{"items":[],"next_cursor":""}`}, "", ""},

@@ -102,9 +102,12 @@ type logSinkKey struct{}
 // WithLogSink has the runtimes hand over each log line as the function
 // writes it, besides returning them all at the end. A process that may be
 // ended at any moment uses it, so that what the function logged until then
-// is not lost with the process.
+// is not lost with the process, and so does the invoker for a function whose
+// log is written while it runs. A nil sink takes away the one ctx carries: a
+// function that another runs in the same process does not hand its lines to
+// its caller's. On a context without one it returns ctx itself.
 func WithLogSink(ctx context.Context, sink func(line string)) context.Context {
-	if sink == nil {
+	if sink == nil && LogSink(ctx) == nil {
 		return ctx
 	}
 	return context.WithValue(ctx, logSinkKey{}, sink)

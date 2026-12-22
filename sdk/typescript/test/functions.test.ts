@@ -230,6 +230,7 @@ function signingControlPlane(publicKey: KeyObject): Handler {
               tail_on_slow_ms: sampling["tailOnSlowMs"],
               probability: sampling["probability"],
             };
+      config["logs"] ||= manifest["logs"];
       config["capabilities"] ??= {
         kv: { prefixes: caps.kv?.prefixes ?? null, ops: caps.kv?.ops ?? null },
         codeq: { publish_topics: caps.codeq?.publishTopics ?? null },
@@ -248,6 +249,8 @@ function signingControlPlane(publicKey: KeyObject): Handler {
         // And the sampling, with every member, when there is a policy.
         ...(config["sampling"] === undefined ? {} : { sampling: canonicalSampling(config["sampling"] as Record<string, unknown>) }),
         env: config["env"] ?? {},
+        // and the logs only when they are live.
+        ...(config["logs"] === "live" ? { logs: "live" } : {}),
         max_concurrency: config["max_concurrency"],
         memory_mb: config["memory_mb"],
         secrets: config["secrets"] ?? [],
@@ -358,6 +361,27 @@ test("a signed deploy covers the sampling, from the options or else from the man
     assert.equal(result.version.version, 7);
     const sent = server.requests.at(-1)?.json() as { config: { sampling?: unknown } };
     assert.deepEqual(sent.config.sampling, published, manifest);
+  }
+});
+
+test("a signed deploy covers the logs, from the options or else from the manifest", async (t) => {
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  const seed = privateKey.export({ format: "der", type: "pkcs8" }).subarray(-32);
+  const server = await serve(t, signingControlPlane(publicKey));
+  const sous = clientOf(server);
+  const sign = ed25519Signer("kid_0123456789ab", seed);
+  const cases: Array<[string, VersionConfig["logs"], unknown]> = [
+    ['{"name":"hello","logs":"live"}', undefined, "live"],
+    ['{"name":"hello"}', "live", "live"],
+    ['{"name":"hello","logs":"live"}', "end", "end"],
+    ['{"name":"hello"}', undefined, undefined],
+  ];
+  for (const [manifest, logs, published] of cases) {
+    const config: VersionConfig = logs === undefined ? {} : { logs };
+    const result = await sous.functions.deploy({ files: { "manifest.json": manifest, "function.js": "x" } }, { config, sign });
+    assert.equal(result.version.version, 7);
+    const sent = server.requests.at(-1)?.json() as { config: { logs?: unknown } };
+    assert.equal(sent.config.logs, published, manifest);
   }
 });
 

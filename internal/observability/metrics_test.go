@@ -159,6 +159,20 @@ func TestTheWriterOfActivationsIsMeasured(t *testing.T) {
 	)
 }
 
+// The writes of the logs that are live say how many parts and lines were
+// written, and how many writes failed.
+func TestTheWritesOfLiveLogsAreMeasured(t *testing.T) {
+	m := NewMetrics()
+	m.LiveLogWritten(64)
+	m.LiveLogWritten(3)
+	m.LiveLogFailed(5)
+	wantLines(t, scrape(t, m),
+		`cs_invoker_live_log_writes_total 2`,
+		`cs_invoker_live_log_lines_total 67`,
+		`cs_invoker_live_log_write_failures_total 1`,
+	)
+}
+
 // The caches of a process say, by name, how often they found what they were
 // asked for, as they count it.
 func TestCachesAreMeasuredByName(t *testing.T) {
@@ -227,6 +241,8 @@ func TestNoMetricsIsNotAnError(t *testing.T) {
 	m.ActivationsWritten(1, time.Millisecond)
 	m.ActivationFallback("full")
 	m.ActivationsFailed(1)
+	m.LiveLogWritten(1)
+	m.LiveLogFailed(1)
 	m.Observe("x", "x", true, func() float64 { return 1 })
 	m.Cache("code", func() (uint64, uint64) { return 1, 1 })
 	called := false

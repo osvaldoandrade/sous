@@ -44,6 +44,7 @@ func runSuite(t *testing.T, open func(t *testing.T) *Store) {
 		"activations recorded together":               testRecordActivations,
 		"logs":                                        testLogs,
 		"a log says where it ends":                    testLogEnds,
+		"a log is read while it is written":           testLiveLogs,
 		"children of an activation":                   testChildren,
 		"bindings are listed by exact namespace":      testBindings,
 		"a topic has one subscription":                testTopicClaims,

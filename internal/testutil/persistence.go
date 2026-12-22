@@ -42,6 +42,7 @@ type FakePersistence struct {
 	BeginScheduleRunFn            func(context.Context, string, string, string, string, time.Duration) (bool, error)
 	EndScheduleRunFn              func(context.Context, string, string, string, string) error
 	SaveActivationLogsFn          func(context.Context, domain.Activation, []string, time.Duration) error
+	AppendLiveLogFn               func(context.Context, domain.LiveLogPart) error
 	ListLogsFn                    func(context.Context, string, string, int64, int64) (persistence.LogPage, error)
 	AppendActivationChildFn       func(context.Context, string, string, string, time.Duration) error
 	GetActivationChildrenFn       func(context.Context, string, string) ([]string, error)
