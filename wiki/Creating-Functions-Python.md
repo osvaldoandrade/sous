@@ -41,7 +41,7 @@ The diagram is the activation lifecycle as a single picture: a request arrives a
 
 A Python function bundle ships two UTF-8 files at the root of the canonical tar: `manifest.json` and `function.py`. The entry file name is fixed by `entryFile = "function.py"` in `internal/runtime/python/runner.go`. The control plane only checks that the manifest's `entry` field is present and well formed; it does not compare it with the runtime, and the adapter loads `function.py` whatever `entry` says. `cs fn create <name> --runtime cs-python` writes `function.py` as the entry.
 
-The handler is `handler(event, ctx)`, a function at the top level of `function.py`. The runtime loads `function.py` once, as the module `function`, and calls `handler` with the event and the [ctx](#the-ctx) of the request; what it returns is the answer:
+The handler is `handler(event, ctx)`, a function at the top level of `function.py`, or the function `@cs.handler` marks. The runtime loads `function.py` once, as the module `function`, and calls the handler with the event and the [ctx](#the-ctx) of the request; what it returns is the answer:
 
 ```python
 import cs
@@ -56,7 +56,18 @@ def handler(event, ctx):
     }
 ```
 
-No decorator is needed, and none exists: the manifest's `handler` is `"default"`, and for cs-python that is the function named `handler`, as for cs-js it is the default export. The handler is an ordinary function: `async def handler` fails with an `Exception` that says so, because the runtime runs no event loop. Code at the top level of `function.py` runs when it loads, before the request comes; it may make host calls and print. `__name__` is `"function"` there, so a block under `if __name__ == "__main__":` does not run, which lets a file call its handler itself when it is run by hand.
+The manifest's `handler` is `"default"`, and for cs-python that is the function named `handler`, as for cs-js it is the default export. A handler of another name is marked with the decorator `cs.handler`, which returns the function as it is:
+
+```python
+import cs
+
+
+@cs.handler
+def respond(event, ctx):
+    return {"statusCode": 200, "body": "hello " + event["name"]}
+```
+
+The function `@cs.handler` marks is the handler, whatever its name, also when `function.py` has a function named `handler` besides. `function.py` marks one function at most: one that marks two, or has neither a marked function nor one named `handler`, fails to load with an `Exception` whose message starts with `INVALID_HANDLER` and says which. The handler is an ordinary function: `async def handler` fails with an `Exception` that says so, because the runtime runs no event loop. Code at the top level of `function.py` runs when it loads, before the request comes; it may make host calls and print. `__name__` is `"function"` there, so a block under `if __name__ == "__main__":` does not run, which lets a file call its handler itself when it is run by hand.
 
 What the handler returns becomes the response by the rule every runtime keeps (`runtime.ResponseOf`, the `response` of the [host contract](Reference-Host-Contract#response)). The value goes to the runner as JSON over the bridge, so nothing the function prints changes it:
 
@@ -172,7 +183,7 @@ The Python runtime is selected by the `runtime` field in `manifest.json`. The sh
 }
 ```
 
-The `entry` field should be `function.py`; nothing enforces it, but the adapter looks for that filename in the extracted bundle and returns `BundleError: bundle missing function.py` if it is absent. The `handler` field is `"default"`, as for every runtime: for cs-python it names the function `handler` of `function.py`.
+The `entry` field should be `function.py`; nothing enforces it, but the adapter looks for that filename in the extracted bundle and returns `BundleError: bundle missing function.py` if it is absent. The `handler` field is `"default"`, as for every runtime: for cs-python it names the function `handler` of `function.py`, or the function `@cs.handler` marks.
 
 The `limits` block carries the same three fields as every other runtime — `timeoutMs`, `memoryMb`, `maxConcurrency`. The Python adapter enforces `timeoutMs` directly through `context.WithTimeout`; `memoryMb` (as the version's `memory_mb`) is a limit on the size of the interpreter's data on Linux and is not enforced on other systems (see [Process isolation](#process-isolation)); and `maxConcurrency` is enforced by the invoker the same way it is for cs-js: invocations beyond the limit wait in line. See [Capacity and Limits](Operators-Capacity-and-Limits) for the full table.
 
@@ -183,7 +194,7 @@ The `capabilities` block is enforced on every host call, on the Go side of the b
 | `schema` | `"cs.function.script.v1"` | `"cs.function.script.v1"` | Same schema document. |
 | `runtime` | `"cs-js"` | `"cs-python"` | Selects the registered adapter. |
 | `entry` | `"function.js"` | `"function.py"` | Filename pinned per runtime. |
-| `handler` | `"default"` | `"default"` | The default export; the function `handler`. |
+| `handler` | `"default"` | `"default"` | The default export; the function `handler`, or the one `@cs.handler` marks. |
 | `limits.timeoutMs` | enforced | enforced | Same enforcement (SIGKILL on deadline). |
 | `limits.memoryMb` | enforced in a function process | enforced on Linux (`RLIMIT_DATA`) | cs-js has no limit with `isolation.mode: none`; cs-python has none outside Linux. |
 | `limits.maxConcurrency` | enforced | enforced | A semaphore in the invoker, runtime-independent. |

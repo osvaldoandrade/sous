@@ -2,7 +2,7 @@
 
 Types for functions written for cs-python, the Python runtime of [Sous](https://github.com/osvaldoandrade/sous).
 
-A cs-python function is `function.py` with a top-level `handler(event, ctx)`. The runtime installs the module `cs` before `function.py` loads. Through `cs`, the function reaches the platform: the log, the key-value store, codeQ, HTTP, its secrets, Cadence and other functions.
+A cs-python function is `function.py` with a top-level `handler(event, ctx)`, or a function of another name that `@cs.handler` marks. The runtime installs the module `cs` before `function.py` loads. Through `cs`, the function reaches the platform: the log, the key-value store, codeQ, HTTP, its secrets, Cadence and other functions.
 
 This distribution only gives `import cs` its types, for mypy, pyright and editors. It is stub-only ([PEP 561](https://peps.python.org/pep-0561/)), so it installs `cs-stubs` and no module `cs`. Only the runtime has a `cs` module, and the function never ships this package.
 
