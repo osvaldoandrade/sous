@@ -40,6 +40,10 @@ type InvokerPool struct {
 		// DefaultIsolationKeep; zero keeps none, so that every
 		// invocation runs in a process nothing ran in before.
 		Keep *int `yaml:"keep"`
+		// Python is how each cs-python interpreter is closed off:
+		// PythonIsolationNamespaces, the default of a configuration
+		// file, or PythonIsolationNone.
+		Python string `yaml:"python"`
 	} `yaml:"isolation"`
 	Cache struct {
 		BundlesMax int `yaml:"bundles_max"`
@@ -73,6 +77,21 @@ const (
 	// hand-over to a process and has no memory limit for cs-js: for
 	// installations that run only code they trust.
 	IsolationNone = "none"
+)
+
+// How each cs-python interpreter is closed off
+// (cs_invoker_pool.isolation.python).
+const (
+	// PythonIsolationNamespaces runs each interpreter, on Linux, in
+	// namespaces of its own: it sees its scratch directory, its own
+	// processes and no network, and runs as an unprivileged user. Where the
+	// system cannot create them the function fails rather than run
+	// unisolated. Other systems have no such namespaces.
+	PythonIsolationNamespaces = "namespaces"
+	// PythonIsolationNone runs each interpreter as the user of the server,
+	// with its view of the files, processes and network of the host: for
+	// installations that run only code they trust.
+	PythonIsolationNone = "none"
 )
 
 // DefaultIsolationSpare is how many processes an invoker keeps ready when
@@ -115,6 +134,11 @@ func (p InvokerPool) validate() error {
 	case "", IsolationProcess, IsolationNone:
 	default:
 		return fmt.Errorf("cs_invoker_pool.isolation.mode must be %q or %q (got %q)", IsolationProcess, IsolationNone, mode)
+	}
+	switch python := p.Isolation.Python; python {
+	case "", PythonIsolationNamespaces, PythonIsolationNone:
+	default:
+		return fmt.Errorf("cs_invoker_pool.isolation.python must be %q or %q (got %q)", PythonIsolationNamespaces, PythonIsolationNone, python)
 	}
 	if spare := p.Isolation.Spare; spare > MaxIsolationSpare {
 		return fmt.Errorf("cs_invoker_pool.isolation.spare must be at most %d (got %d)", MaxIsolationSpare, spare)

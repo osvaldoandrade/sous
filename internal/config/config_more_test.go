@@ -180,17 +180,18 @@ func TestInvokerSettingsAreChecked(t *testing.T) {
 		change func(*Config)
 		want   string
 	}{
-		"more attempts than the queue delivers": {func(c *Config) { c.CSInvokerPool.Retry.MaxAttempts = MaxRetryAttempts + 1 }, "cs_invoker_pool.retry.max_attempts"},
-		"a negative number of attempts":         {func(c *Config) { c.CSInvokerPool.Retry.MaxAttempts = -1 }, "cs_invoker_pool.retry.max_attempts"},
-		"an invoker address without a scheme":   {func(c *Config) { c.CSInvokerPool.URL = "cs-invoker-pool:8082" }, "cs_invoker_pool.url"},
-		"an invoker address that is not HTTP":   {func(c *Config) { c.CSInvokerPool.URL = "grpc://cs-invoker-pool:8082" }, "cs_invoker_pool.url"},
-		"an isolation mode that does not exist": {func(c *Config) { c.CSInvokerPool.Isolation.Mode = "container" }, "cs_invoker_pool.isolation.mode"},
-		"more spare processes than is sane":     {func(c *Config) { c.CSInvokerPool.Isolation.Spare = MaxIsolationSpare + 1 }, "cs_invoker_pool.isolation.spare"},
-		"more kept processes than is sane":      {func(c *Config) { n := MaxIsolationKeep + 1; c.CSInvokerPool.Isolation.Keep = &n }, "cs_invoker_pool.isolation.keep"},
-		"a negative number of kept processes":   {func(c *Config) { n := -1; c.CSInvokerPool.Isolation.Keep = &n }, "cs_invoker_pool.isolation.keep"},
-		"a gateway host given as a URL":         {func(c *Config) { c.CSInvokerPool.ParentActivationHosts = []string{"https://gw.example.com"} }, "cs_invoker_pool.parent_activation_hosts"},
-		"a gateway host with a port":            {func(c *Config) { c.CSInvokerPool.ParentActivationHosts = []string{"gw.example.com:443"} }, "cs_invoker_pool.parent_activation_hosts"},
-		"an empty gateway host":                 {func(c *Config) { c.CSInvokerPool.ParentActivationHosts = []string{""} }, "cs_invoker_pool.parent_activation_hosts"},
+		"more attempts than the queue delivers":  {func(c *Config) { c.CSInvokerPool.Retry.MaxAttempts = MaxRetryAttempts + 1 }, "cs_invoker_pool.retry.max_attempts"},
+		"a negative number of attempts":          {func(c *Config) { c.CSInvokerPool.Retry.MaxAttempts = -1 }, "cs_invoker_pool.retry.max_attempts"},
+		"an invoker address without a scheme":    {func(c *Config) { c.CSInvokerPool.URL = "cs-invoker-pool:8082" }, "cs_invoker_pool.url"},
+		"an invoker address that is not HTTP":    {func(c *Config) { c.CSInvokerPool.URL = "grpc://cs-invoker-pool:8082" }, "cs_invoker_pool.url"},
+		"an isolation mode that does not exist":  {func(c *Config) { c.CSInvokerPool.Isolation.Mode = "container" }, "cs_invoker_pool.isolation.mode"},
+		"more spare processes than is sane":      {func(c *Config) { c.CSInvokerPool.Isolation.Spare = MaxIsolationSpare + 1 }, "cs_invoker_pool.isolation.spare"},
+		"more kept processes than is sane":       {func(c *Config) { n := MaxIsolationKeep + 1; c.CSInvokerPool.Isolation.Keep = &n }, "cs_invoker_pool.isolation.keep"},
+		"a negative number of kept processes":    {func(c *Config) { n := -1; c.CSInvokerPool.Isolation.Keep = &n }, "cs_invoker_pool.isolation.keep"},
+		"a python isolation that does not exist": {func(c *Config) { c.CSInvokerPool.Isolation.Python = "chroot" }, "cs_invoker_pool.isolation.python"},
+		"a gateway host given as a URL":          {func(c *Config) { c.CSInvokerPool.ParentActivationHosts = []string{"https://gw.example.com"} }, "cs_invoker_pool.parent_activation_hosts"},
+		"a gateway host with a port":             {func(c *Config) { c.CSInvokerPool.ParentActivationHosts = []string{"gw.example.com:443"} }, "cs_invoker_pool.parent_activation_hosts"},
+		"an empty gateway host":                  {func(c *Config) { c.CSInvokerPool.ParentActivationHosts = []string{""} }, "cs_invoker_pool.parent_activation_hosts"},
 	} {
 		cfg := validConfigForTests()
 		tc.change(&cfg)
@@ -209,6 +210,12 @@ func TestInvokerSettingsAreChecked(t *testing.T) {
 		cfg.CSInvokerPool.Isolation.Mode = mode
 		if err := cfg.Validate(); err != nil {
 			t.Fatalf("a valid invoker configuration with isolation %q was refused: %v", mode, err)
+		}
+	}
+	for _, python := range []string{"", PythonIsolationNamespaces, PythonIsolationNone} {
+		cfg.CSInvokerPool.Isolation.Python = python
+		if err := cfg.Validate(); err != nil {
+			t.Fatalf("a valid invoker configuration with python isolation %q was refused: %v", python, err)
 		}
 	}
 }

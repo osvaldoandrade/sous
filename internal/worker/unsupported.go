@@ -41,6 +41,7 @@ type Config struct {
 	MaxErrorBytes         int
 	MaxLogBytes           int
 	AllowPrivateHosts     bool
+	IsolatePython         bool
 	ParentActivationHosts []string
 	Logger                *observability.Logger
 	Started               func(how string)

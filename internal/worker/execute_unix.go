@@ -74,6 +74,7 @@ func (p *Pool) runMessage(job Job) runMessage {
 		MaxErrorBytes:     p.cfg.MaxErrorBytes,
 		MaxLogBytes:       p.cfg.MaxLogBytes,
 		AllowPrivateHosts: p.cfg.AllowPrivateHosts,
+		IsolatePython:     p.cfg.IsolatePython,
 		ParentHosts:       p.cfg.ParentActivationHosts,
 	}
 }

@@ -92,6 +92,9 @@ type Config struct {
 	MaxLogBytes    int
 	// AllowPrivateHosts lets functions reach private addresses. For tests.
 	AllowPrivateHosts bool
+	// IsolatePython runs each cs-python interpreter in namespaces of its
+	// own (runtime.Wiring.IsolatePython).
+	IsolatePython bool
 	// ParentActivationHosts are the hosts that the requests of functions
 	// may carry X-CS-Parent-Activation to: those of the installation's
 	// gateway (see observability.WithParentHosts).

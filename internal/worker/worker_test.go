@@ -28,6 +28,7 @@ import (
 	"github.com/osvaldoandrade/sous/internal/observability"
 	"github.com/osvaldoandrade/sous/internal/runtime"
 	"github.com/osvaldoandrade/sous/internal/runtime/egress"
+	"github.com/osvaldoandrade/sous/internal/runtime/python"
 	"github.com/osvaldoandrade/sous/internal/testutil/wasmmod"
 )
 
@@ -37,6 +38,9 @@ import (
 const testChild = "SOUS_TEST_CHILD"
 
 func TestMain(m *testing.M) {
+	// A function's process starts the test binary again to build the
+	// sandbox of a cs-python interpreter, as it starts cs-server.
+	python.RunIfSandbox()
 	switch os.Getenv(testChild) {
 	case "mute":
 		// Never says it is ready.
