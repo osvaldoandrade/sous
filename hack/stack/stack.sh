@@ -86,6 +86,12 @@ SOUS_GRANTS='["client_credentials","token_exchange"]'
 # keeps a bucket per tenant, so the 429 it causes reaches no other scenario.
 READER_SCOPES='["cs:function:read"]'
 THROTTLED_TENANT="throttled-dev"
+# "admin" is a key of a third tenant, for the scenarios that change what
+# belongs to a tenant as a whole: its egress policy and its signing keys. Its
+# client and key have every scope of the dev tenant and the two it lacks, to
+# rotate and revoke signing keys.
+ADMIN_TENANT="admin-dev"
+ADMIN_SCOPES="[\"${SCOPES//,/\",\"}\",\"cs:tenant:signing-key:rotate\",\"cs:tenant:signing-key:revoke\"]"
 # The request rate per tenant of the Sous the suite runs against
 # (cs_http_gateway.rate_limits.tenant_rps, which the control plane applies to
 # :invoke too): crossed in a few calls by the rate-limit scenario, and far
@@ -287,13 +293,14 @@ identities() {
   api_key "$TENANT" "$EMAIL" "$AUDIENCE" "$SOUS_SCOPES" "sous-$TENANT.credential" "$SOUS_GRANTS"
 }
 
-# conformance_identities creates the keys of the principals "reader" and
-# "throttled" of the SDK conformance suite. It runs after identities, which
+# conformance_identities creates the keys of the principals "reader",
+# "throttled" and "admin" of the SDK conformance suite. It runs after identities, which
 # creates the "sous" client of $TENANT with every scope, the cap of the reader's
 # key. The Compose stack does not run the suite and goes without them.
 conformance_identities() {
   api_key "$TENANT" "$EMAIL" "$AUDIENCE" "$SOUS_SCOPES" "sous-$TENANT-reader.credential" "$SOUS_GRANTS" "$READER_SCOPES"
   api_key "$THROTTLED_TENANT" throttled@example.com "$AUDIENCE" "$SOUS_SCOPES" "sous-$THROTTLED_TENANT.credential" "$SOUS_GRANTS"
+  api_key "$ADMIN_TENANT" admin@example.com "$AUDIENCE" "$ADMIN_SCOPES" "sous-$ADMIN_TENANT.credential" "$SOUS_GRANTS"
 }
 
 up() {
@@ -420,11 +427,15 @@ print_env() {
   # 'up' has run with this version of the script; the stack tests go without.
   echo "SOUS_STACK_CONFORMANCE_CONFIG=$(conformance_config)"
   echo "SOUS_STACK_THROTTLED_TENANT=$THROTTLED_TENANT"
+  echo "SOUS_STACK_ADMIN_TENANT=$ADMIN_TENANT"
   if [ -s "$RUN/sous-$TENANT-reader.credential" ]; then
     echo "SOUS_STACK_READER_CREDENTIAL=$(cat "$RUN/sous-$TENANT-reader.credential")"
   fi
   if [ -s "$RUN/sous-$THROTTLED_TENANT.credential" ]; then
     echo "SOUS_STACK_THROTTLED_CREDENTIAL=$(cat "$RUN/sous-$THROTTLED_TENANT.credential")"
+  fi
+  if [ -s "$RUN/sous-$ADMIN_TENANT.credential" ]; then
+    echo "SOUS_STACK_ADMIN_CREDENTIAL=$(cat "$RUN/sous-$ADMIN_TENANT.credential")"
   fi
 }
 
