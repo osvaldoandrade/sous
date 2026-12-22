@@ -39,6 +39,8 @@ the file that `hack/stack/stack.sh env` names as
 `SOUS_STACK_CONFORMANCE_CONFIG`: the configuration of the stack tests, with
 `cs_http_gateway.rate_limits.tenant_rps` at 20. The control plane applies that
 rate to `:invoke` for each tenant, with a bucket of its own for each tenant.
+The scenario `error-rate-limited` crosses it in a few calls, as a tenant that
+no other scenario uses. The other scenarios stay far below it.
 
 Runners of different SDKs may use one Sous at the same time. A runner runs its
 scenarios one after the other.
@@ -311,7 +313,8 @@ A matcher has one or more of these members, and matches when all of them do:
   (in Go, a `RetryAfter` above 0), `absent` when it must not.
 
 Retries are the SDK's own and happen inside the call: an error expectation
-sees the error the SDK returned after them.
+sees the error the SDK returned after them. `error-rate-limited` relies on
+this: a `POST` without `Idempotency-Key` is not retried, so the 429 reaches it.
 
 ### Lists
 

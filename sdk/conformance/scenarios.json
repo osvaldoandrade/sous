@@ -447,6 +447,408 @@
       ]
     },
     {
+      "name": "error-conflict-function",
+      "description": "Creating a function again with the same request returns the one that exists; creating it under the same name with another runtime is 409 CS_ALREADY_EXISTS.",
+      "vars": {
+        "fn": "conf-${run}-twice"
+      },
+      "steps": [
+        {
+          "name": "create the function",
+          "call": "functions.create",
+          "args": {
+            "body": {
+              "name": "${fn}"
+            }
+          },
+          "expect": {
+            "result": {
+              "name": "${fn}",
+              "runtime": "cs-js"
+            }
+          }
+        },
+        {
+          "name": "the same request again returns it",
+          "call": "functions.create",
+          "args": {
+            "body": {
+              "name": "${fn}"
+            }
+          },
+          "expect": {
+            "result": {
+              "name": "${fn}",
+              "runtime": "cs-js"
+            }
+          }
+        },
+        {
+          "name": "the same name with another runtime is taken",
+          "call": "functions.create",
+          "args": {
+            "body": {
+              "entry": "function.py",
+              "name": "${fn}",
+              "runtime": "cs-python"
+            }
+          },
+          "expect": {
+            "error": {
+              "status": 409,
+              "code": "CS_ALREADY_EXISTS"
+            }
+          }
+        }
+      ],
+      "cleanup": [
+        {
+          "call": "functions.delete",
+          "args": {
+            "function": "${fn}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "error-conflict-subscription",
+      "description": "A subscription name that a subscription of the namespace already has is 409 CS_ALREADY_EXISTS, even for another topic, and the subscription that holds it does not change.",
+      "vars": {
+        "fn": "conf-${run}-subscriber",
+        "sub": "conf-${run}-sub"
+      },
+      "steps": [
+        {
+          "name": "create the function it runs",
+          "call": "functions.create",
+          "args": {
+            "body": {
+              "name": "${fn}"
+            }
+          }
+        },
+        {
+          "name": "subscribe it to a topic",
+          "call": "subscriptions.create",
+          "args": {
+            "body": {
+              "mode": "unordered",
+              "name": "${sub}",
+              "ref": {
+                "alias": "live",
+                "function": "${fn}"
+              },
+              "topic": "conformance.${run}.first"
+            }
+          },
+          "expect": {
+            "result": {
+              "enabled": true,
+              "mode": "unordered",
+              "name": "${sub}",
+              "namespace": "default",
+              "ref": {
+                "alias": "live",
+                "function": "${fn}"
+              },
+              "tenant": "${env.tenant}",
+              "topic": "conformance.${run}.first"
+            }
+          }
+        },
+        {
+          "name": "the name is taken, whatever the topic",
+          "call": "subscriptions.create",
+          "args": {
+            "body": {
+              "mode": "unordered",
+              "name": "${sub}",
+              "ref": {
+                "alias": "live",
+                "function": "${fn}"
+              },
+              "topic": "conformance.${run}.second"
+            }
+          },
+          "expect": {
+            "error": {
+              "status": 409,
+              "code": "CS_ALREADY_EXISTS"
+            }
+          }
+        },
+        {
+          "name": "the subscription keeps its topic",
+          "call": "subscriptions.get",
+          "args": {
+            "name": "${sub}"
+          },
+          "expect": {
+            "result": {
+              "name": "${sub}",
+              "topic": "conformance.${run}.first"
+            }
+          }
+        }
+      ],
+      "cleanup": [
+        {
+          "call": "subscriptions.delete",
+          "args": {
+            "name": "${sub}"
+          }
+        },
+        {
+          "call": "functions.delete",
+          "args": {
+            "function": "${fn}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "error-forbidden",
+      "description": "The reader principal holds a key of the tenant with one scope, cs:function:read. It reads a function, and anything else it tries is 403 CS_AUTHZ_DENIED. A call for another tenant than the token's is 403 CS_AUTHZ_RESOURCE_MISMATCH, whatever the scopes.",
+      "vars": {
+        "fn": "conf-${run}-guarded"
+      },
+      "steps": [
+        {
+          "name": "the default principal creates a function",
+          "call": "functions.create",
+          "args": {
+            "body": {
+              "name": "${fn}"
+            }
+          }
+        },
+        {
+          "name": "the reader's token has the scope to read, and not to create",
+          "call": "auth.whoami",
+          "as": "reader",
+          "expect": {
+            "result": {
+              "roles": {
+                "$contains": "cs:function:read",
+                "$not": {
+                  "$contains": "cs:function:create"
+                }
+              },
+              "tenant": "${env.tenant}"
+            }
+          }
+        },
+        {
+          "name": "the reader reads the function",
+          "call": "functions.get",
+          "as": "reader",
+          "args": {
+            "function": "${fn}"
+          },
+          "expect": {
+            "result": {
+              "function": {
+                "name": "${fn}"
+              }
+            }
+          }
+        },
+        {
+          "name": "the reader may not create one",
+          "call": "functions.create",
+          "as": "reader",
+          "args": {
+            "body": {
+              "name": "conf-${run}-other"
+            }
+          },
+          "expect": {
+            "error": {
+              "status": 403,
+              "code": "CS_AUTHZ_DENIED"
+            }
+          }
+        },
+        {
+          "name": "nor delete one",
+          "call": "functions.delete",
+          "as": "reader",
+          "args": {
+            "function": "${fn}"
+          },
+          "expect": {
+            "error": {
+              "status": 403,
+              "code": "CS_AUTHZ_DENIED"
+            }
+          }
+        },
+        {
+          "name": "no token reaches another tenant",
+          "call": "functions.get",
+          "tenant": "${env.other_tenant}",
+          "args": {
+            "function": "${fn}"
+          },
+          "expect": {
+            "error": {
+              "status": 403,
+              "code": "CS_AUTHZ_RESOURCE_MISMATCH"
+            }
+          }
+        }
+      ],
+      "cleanup": [
+        {
+          "call": "functions.delete",
+          "args": {
+            "function": "${fn}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "error-not-found",
+      "description": "A record that the call names and that does not exist is 404 CS_NOT_FOUND, which the SDK returns as its API error, without Retry-After and without trying again.",
+      "vars": {
+        "fn": "conf-${run}-missing"
+      },
+      "steps": [
+        {
+          "name": "a function that does not exist",
+          "call": "functions.get",
+          "args": {
+            "function": "${fn}"
+          },
+          "expect": {
+            "error": {
+              "status": 404,
+              "code": "CS_NOT_FOUND",
+              "retry_after": "absent"
+            }
+          }
+        },
+        {
+          "name": "an alias of a function that does not exist",
+          "call": "aliases.get",
+          "args": {
+            "alias": "live",
+            "function": "${fn}"
+          },
+          "expect": {
+            "error": {
+              "status": 404,
+              "code": "CS_NOT_FOUND"
+            }
+          }
+        },
+        {
+          "name": "an activation that never existed",
+          "call": "activations.get",
+          "args": {
+            "activation_id": "00000000-0000-4000-8000-000000000000"
+          },
+          "expect": {
+            "error": {
+              "status": 404,
+              "code": "CS_NOT_FOUND"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "error-rate-limited",
+      "description": "The control plane limits the rate of :invoke for each tenant. Called again and again as the throttled principal, whose tenant no other scenario uses, invocations.sync ends with 429 CS_RATE_LIMITED and a Retry-After. The SDK does not retry a POST that has no Idempotency-Key, so the 429 reaches the caller. The function does not exist: each call within the rate is 404 and runs nothing, and counts against the rate all the same.",
+      "vars": {
+        "fn": "conf-${run}-absent"
+      },
+      "steps": [
+        {
+          "name": "invoke until the tenant is over its rate",
+          "call": "invocations.sync",
+          "as": "throttled",
+          "args": {
+            "body": {
+              "event": {},
+              "ref": {
+                "alias": "live"
+              }
+            },
+            "function": "${fn}"
+          },
+          "eventually": {
+            "timeout_ms": 30000,
+            "interval_ms": 0
+          },
+          "expect": {
+            "error": {
+              "status": 429,
+              "code": "CS_RATE_LIMITED",
+              "retry_after": "present"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "error-too-large",
+      "description": "A draft whose files hold one byte more than the server's bundle limit, which info.get tells, is 413 CS_BUNDLE_TOO_LARGE. The body itself stays within the limit of a JSON upload, so the server reads it whole and answers.",
+      "vars": {
+        "fn": "conf-${run}-large"
+      },
+      "steps": [
+        {
+          "name": "read the bundle limit",
+          "call": "info.get",
+          "save": {
+            "max_bundle": "limits.max_bundle_bytes"
+          }
+        },
+        {
+          "name": "create the function",
+          "call": "functions.create",
+          "args": {
+            "body": {
+              "name": "${fn}"
+            }
+          }
+        },
+        {
+          "name": "upload a draft one byte over the limit",
+          "call": "functions.uploadDraft",
+          "args": {
+            "body": {
+              "files": {
+                "function.js": {
+                  "$base64_fill": {
+                    "bytes": "${max_bundle}",
+                    "plus": 1
+                  }
+                }
+              }
+            },
+            "function": "${fn}"
+          },
+          "timeout_ms": 120000,
+          "expect": {
+            "error": {
+              "status": 413,
+              "code": "CS_BUNDLE_TOO_LARGE"
+            }
+          }
+        }
+      ],
+      "cleanup": [
+        {
+          "call": "functions.delete",
+          "args": {
+            "function": "${fn}"
+          }
+        }
+      ]
+    },
+    {
       "name": "invoke-async-wait",
       "description": "An asynchronous invocation is answered at once with a queued activation, which invocations.wait follows until it has ended. The log of queued work is stored with its final state or right after it, so the step that reads it tries again for a while.",
       "vars": {
