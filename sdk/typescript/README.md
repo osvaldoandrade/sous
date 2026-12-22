@@ -207,7 +207,7 @@ console.log(response.status, await response.json());
 
 ## Logs
 
-The log of an activation pages by line offsets. `logs.listPage` returns one page as the operation answers it, `ActivationLogs`: `chunks`, `next_cursor`, empty after the last page, and `truncated`. `logs.list` and `logs.follow` read the NDJSON form of the log and yield `LogEntry` items, each with its `offset` and `line`, as they arrive. `list` ends at the end of the log there is now. `follow` also waits while the activation runs, then reads the log to its end: the server stores a log whole once the function returned.
+The log of an activation pages by line offsets. `logs.listPage` returns one page as the operation answers it, `ActivationLogs`: `chunks`, `next_cursor`, empty after the last page, and `truncated`. `logs.list` and `logs.follow` read the NDJSON form of the log and yield `LogEntry` items, each with its `offset` and `line`, as they arrive. `list` ends at the end of the log there is now. `follow` also waits while the activation runs, each read held by the server until there is a line, and reads the log to its end: the server stores a log whole once the function returned, and the lines of a function whose log is live (`"logs": "live"`) as they are written.
 
 ```ts
 for await (const entry of sous.logs.follow(activation_id)) {

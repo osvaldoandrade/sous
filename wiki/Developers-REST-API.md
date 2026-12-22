@@ -1024,11 +1024,27 @@ with a `LogTrailer`, `{"eof": ..., "next_cursor": "...", "truncated": ...}`.
 which it is once the activation finished, and the page reaches its last line.
 A page of a log that goes on, and any page of an activation that is still
 `queued` or `running`, has `"eof": false`; a client that follows the log asks
-again with `cursor` set to `next_cursor` until it reads `"eof": true`. To
-follow an activation from its start, wait for it first
-(`GET .../activations/{activation_id}?wait=60s`, section 1.8.1) and then
-read the log page by page. The JSON envelope keeps its paging as it is and
-has no `eof`.
+again with `cursor` set to `next_cursor` until it reads `"eof": true`. The
+JSON envelope keeps its paging as it is and has no `eof`.
+
+While the activation runs, the log reads as the lines written so far when the
+version's `logs` is `live` (see
+[Live logs](Programming-Model-Functions#live-logs)), and as empty otherwise.
+Once it finished, the log stored whole has the same lines at the same
+offsets, so a client that follows it reads on from its cursor.
+
+`wait` holds the answer while the page from `cursor` has no line and the log
+is not complete: a duration such as `30s` or `1m`, or a number of seconds,
+cut to `60s`, as for an activation (section 1.8.1). The answer comes as soon
+as a line is there or the log is complete, and else at the end of the wait,
+with no line and `"eof": false`. A wait that is not a duration is
+`400 CS_VALIDATION_FAILED`. A client follows a log with `wait`, and after a
+page without a line reads the activation to learn whether it ended; this is
+what `cs logs --follow` and the `Follow` of the SDKs do.
+
+```
+GET /v1/tenants/{tenant}/activations/{activation_id}/logs?format=ndjson&cursor=12&wait=30s
+```
 
 When the cumulative log bytes for the activation reach
 `cs_invoker_pool.limits.max_log_bytes` (default 1 MiB), the response sets

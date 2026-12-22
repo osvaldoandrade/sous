@@ -707,7 +707,7 @@ Print the log of an activation.
 cs logs <activation> [flags]
 ```
 
-Print the log of an activation, every page of it. With --follow, wait for the lines of an activation that has not ended yet, and stop when it ends or at Ctrl-C. With -o json each line is a JSON object {offset, line} of its own.
+Print the log of an activation, every page of it. With --follow, wait for the lines of an activation that has not ended yet, which come as they are written when its function's log is live, and stop when it ends or at Ctrl-C. With -o json each line is a JSON object {offset, line} of its own.
 
 Examples:
 
