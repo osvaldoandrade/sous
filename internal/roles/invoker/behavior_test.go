@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -206,7 +207,10 @@ func TestRuntimeAdaptersKeepTheTenant(t *testing.T) {
 }
 
 // The role serves its health, its metrics and the internal endpoint, which
-// refuses whoever shows no token of the installation.
+// refuses whoever shows no token of the installation. It is ready when it
+// reaches the storage: the calls whose callers wait come to it through its
+// Service and do not touch the queue, so an outage of the queue, which its
+// consumers wait out on their own, does not take it out of the Service.
 func TestTheRoleServesItsEndpoints(t *testing.T) {
 	cfg := config.Config{}
 	cfg.Plugins.Messaging.CodeQ.Credential = "key"
@@ -219,9 +223,12 @@ func TestTheRoleServesItsEndpoints(t *testing.T) {
 	addr := listener.Listener.Addr().String()
 	listener.Close()
 
-	ready := errors.New("the queue is down")
-	broker := &testutil.FakeMessaging{PingFn: func(context.Context) error { return ready }}
-	e := newTestInvoker(&testutil.FakePersistence{}, broker)
+	var storage atomic.Pointer[error]
+	down := errors.New("the storage is down")
+	storage.Store(&down)
+	store := &testutil.FakePersistence{PingFn: func(context.Context) error { return *storage.Load() }}
+	broker := &testutil.FakeMessaging{PingFn: func(context.Context) error { return errors.New("the queue is down") }}
+	e := newTestInvoker(store, broker)
 	e.cfg.CSInvokerPool.HTTP.Addr = addr
 	e.cfg.CSInvokerPool.Workers.Threads = 1
 	e.installation = installation
@@ -251,12 +258,13 @@ func TestTheRoleServesItsEndpoints(t *testing.T) {
 	if status, body := get("/healthz"); status != http.StatusOK || body != "ok" {
 		t.Fatalf("/healthz = %d %q", status, body)
 	}
-	if status, body := get("/readyz"); status != http.StatusServiceUnavailable || !strings.Contains(body, "the queue is down") {
-		t.Fatalf("/readyz with the queue down = %d %q", status, body)
+	if status, body := get("/readyz"); status != http.StatusServiceUnavailable || !strings.Contains(body, "the storage is down") {
+		t.Fatalf("/readyz with the storage down = %d %q", status, body)
 	}
-	ready = nil
-	if status, _ := get("/readyz"); status != http.StatusOK {
-		t.Fatalf("/readyz = %d", status)
+	var up error
+	storage.Store(&up)
+	if status, body := get("/readyz"); status != http.StatusOK {
+		t.Fatalf("/readyz with the queue down = %d %q", status, body)
 	}
 	if status, _ := get("/metrics"); status != http.StatusOK {
 		t.Fatalf("/metrics = %d", status)

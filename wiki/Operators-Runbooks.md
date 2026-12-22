@@ -17,13 +17,12 @@ For non-incident procedures — credential rotation, scheduled key rolls, backup
 3. Read the error code of a failing answer. The body is `{"error":{"code":...,"message":...}}`, and the code names the cause.
 4. Check that the invoker is up and reachable: `/readyz` of the `cs-invoker-pool` pods, and the endpoints of its Service.
 5. Check CefasDB: `/readyz` of any pod, and the latency of its disk.
-6. Check codeQ: `/readyz` of any pod. A synchronous call does not use codeQ, but a pod is not ready while codeQ does not answer.
+6. Check codeQ: `/readyz` of a `cs-control` pod. A synchronous call does not use codeQ, and the gateway and the invoker stay ready while codeQ does not answer.
 
 **Likely causes, ordered by frequency.**
 
 - **No invoker reachable: `503 CS_INVOKER_UNAVAILABLE`.** The gateway hands every call to an invoker at `cs_invoker_pool.url` and answers this at once when none answers. The `cs-invoker-pool` pods are down or not ready, the address is wrong, a NetworkPolicy cuts port 8082, or the invoker refuses the gateway's token because the two Deployments do not hold the same codeQ key (the message then starts with `the invoker refused this process`). Remediation: restore the invoker Deployment; make every Deployment read the same config and the same `cs-codeq` Secret.
 - **CefasDB slow or unavailable.** The gateway resolves functions in CefasDB, and the invoker loads bundles and records activations there. When it is down, the gateway answers `503 CS_STORAGE_UNAVAILABLE`. A function that ran but whose activation could not be written is answered with the storage error too, not with the function's answer. Remediation: see runbook 7.
-- **codeQ unavailable.** Every pod reports not ready, Kubernetes takes it out of its Service, and callers get the load balancer's `503`. Remediation: see runbook 8.
 - **No function process for the call: `503 CS_INVOKER_UNAVAILABLE`** with the message `the invoker could not give the invocation to a process`. The invoker could not start a function process, or three processes in a row did not take the invocation; when it cannot start processes, its log repeats `cannot start a process for functions` with the reason. The function did not run. Remediation: see runbooks 9 and 13.
 - **Tenant-specific runtime regression.** A recently published version throws, times out or passes its memory limit, and the gateway answers `500 CS_RUNTIME_EXCEPTION`, `504 CS_RUNTIME_TIMEOUT` or `500 CS_RUNTIME_MEMORY_LIMIT` for it. The breakdown by `function` on `cs_invocations_total{status!="success"}` isolates the offender. Remediation: instruct the tenant to roll back through `PUT .../aliases/prod`; alias updates are atomic. See runbook 12 for functions that end at their limits.
 
@@ -164,11 +163,11 @@ This applies to workflow bindings (`"kind": "workflow"`; see [Cadence workflows]
 
 ## 8. codeQ unavailable
 
-**Symptoms.** `/readyz` of every pod fails with `CS_CODEQ_UNAVAILABLE`. Asynchronous `:invoke` calls and the creation and deletion of schedules fail with a `CS_CODEQ_*` error. `cs_schedule_ticks_total` stops growing, and no queued work reaches the invoker. In Kubernetes the pods are taken out of their Services while they are not ready, so HTTP callers get the load balancer's `503` although a synchronous call does not use codeQ.
+**Symptoms.** `/readyz` of the `cs-control` and `cs-cadence-poller` pods fails with `CS_CODEQ_UNAVAILABLE`. Asynchronous `:invoke` calls and the creation and deletion of schedules fail with a `CS_CODEQ_*` error. `cs_schedule_ticks_total` stops growing, and no queued work reaches the invoker. The gateway and the invoker stay ready, because a synchronous call does not use codeQ: HTTP callers are served as before. Kubernetes takes the control plane out of its Service while it is not ready.
 
 **Triage.**
 
-1. Read the error of `/readyz` on any pod. `CS_CODEQ_UNAVAILABLE` points to codeQ, `CS_CODEQ_NOT_CONNECTED` to the installation's credential, and `CS_IDENTITY_UNAVAILABLE` to Tikti.
+1. Read the error of `/readyz` on a `cs-control` pod. `CS_CODEQ_UNAVAILABLE` points to codeQ, `CS_CODEQ_NOT_CONNECTED` to the installation's credential, and `CS_IDENTITY_UNAVAILABLE` to Tikti.
 2. Check the codeQ pod state, its logs and its disk.
 3. From inside the cluster: `curl -fsS <plugins.messaging.codeq.base_url>/metrics`.
 
@@ -178,7 +177,7 @@ This applies to workflow bindings (`"kind": "workflow"`; see [Cadence workflows]
 - **Credential expired or rotated.** The Secret behind `CS_CODEQ_CREDENTIAL` still holds a key that Tikti no longer accepts. Remediation: store the current key and restart the deployments (see [codeQ credential rotation](Operators-Administrative-Operations#codeq-credential-rotation)).
 - **Tikti down.** Sous cannot obtain access tokens for codeQ once the current ones expire. Remediation: restore Tikti.
 
-**Remediation.** Once codeQ recovers, the Sous pods reconnect without a restart, become ready again, and the queued work drains at the rate the invoker's consumers take it. Asynchronous API calls that could not be published during the outage were refused, not buffered: their callers repeat them. codeQ does not make up for the schedule slots it missed one by one; it fires one tick per schedule and resumes. The control plane's reconciliation restores, within a minute, the schedule rules that codeQ may have lost.
+**Remediation.** Once codeQ recovers, the Sous pods reconnect without a restart, the control plane becomes ready again, and the queued work drains at the rate the invoker's consumers take it. Asynchronous API calls that could not be published during the outage were refused, not buffered: their callers repeat them. codeQ does not make up for the schedule slots it missed one by one; it fires one tick per schedule and resumes. The control plane's reconciliation restores, within a minute, the schedule rules that codeQ may have lost.
 
 **Escalation.** If codeQ data loss is suspected, engage the codeQ on-call to recover its volume.
 

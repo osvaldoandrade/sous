@@ -153,7 +153,7 @@ Image pull credentials are injected via `imagePullSecrets` on the Deployment's s
 Every role serves `/healthz` (liveness) and `/readyz` (readiness) on its own listener. The chart configures both probes via HTTP GET against the container's port. The probes share the same path conventions across roles:
 
 - `/healthz` returns 200 OK if the process is alive. It does not check dependencies.
-- `/readyz` returns 200 OK if the process can serve traffic — specifically, if CefasDB and codeQ both accept the installation's credentials. The check also needs Tikti, which issues the access tokens.
+- `/readyz` returns 200 OK if the process can serve traffic. On the gateway and the invoker that means CefasDB accepts the installation's credential: the calls whose callers wait do not use codeQ, so an outage of codeQ does not take these pods out of their Services. The control plane and the Cadence poller also need codeQ to accept the installation's credential, since they manage the schedules and queue the work that nobody waits for. The check also needs Tikti, which issues the access tokens.
 
 Probe timing is left at Kubernetes defaults (initial delay 0, period 10s, timeout 1s, failure threshold 3, success threshold 1 for readiness). Operators tuning for faster failover should reduce the period and failure threshold; operators tuning for slower-starting workloads should increase the initial delay.
 
