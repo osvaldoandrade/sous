@@ -151,3 +151,26 @@ func TestAModuleRunsWhateverTheCacheKeeps(t *testing.T) {
 		t.Fatalf("a cache without room has %+v", stats)
 	}
 }
+
+// Run as the runtimes of a program run it, an invocation of a module says
+// how long it spent having the module compiled, and whether the cache held
+// it.
+func TestTheOutcomeSaysHowLongTheModuleTookToCompile(t *testing.T) {
+	w := rt.Wiring{Code: rt.NewCodeCache(rt.DefaultCodeCacheBytes)}
+	runner := rt.New(w, rt.NewRegistry(append(rt.Placeholders(), New(w))...))
+	raw := buildWasmBundle(t, buildEchoModule(t), defaultManifest())
+	for i, found := range []bool{false, true} {
+		out := runner.Execute(t.Context(), raw, invocation(5*time.Second))
+		if out.Status != "success" {
+			t.Fatalf("run %d = %s %+v", i, out.Status, out.Error)
+		}
+		timing := out.Timing
+		hits, misses := 0, 1
+		if found {
+			hits, misses = 1, 0
+		}
+		if timing.CodeHits != hits || timing.CodeMisses != misses || timing.Compile <= 0 || timing.Ran < timing.Compile {
+			t.Fatalf("run %d took %+v", i, timing)
+		}
+	}
+}
