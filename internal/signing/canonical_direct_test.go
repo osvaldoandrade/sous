@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"math"
+	"reflect"
 	"testing"
 
 	"github.com/osvaldoandrade/sous/internal/domain"
@@ -64,6 +65,14 @@ func TestTheCanonicalFormIsTheSameWithoutJSON(t *testing.T) {
 			Authz:   domain.VersionAuthz{InvokeCadenceRoles: []string{"r"}, InvokeScheduleRoles: []string{"", "s"}},
 		}, true},
 		{"names past U+E000", domain.VersionConfig{Capabilities: map[string]any{"\U0001f600": 1, "！": 2, "": 3, "z": 4}}, true},
+		{"live logs", domain.VersionConfig{Logs: domain.LogsLive}, true},
+		{"logs at the end", domain.VersionConfig{Logs: domain.LogsEnd}, true},
+		{"other logs", domain.VersionConfig{Logs: "stream"}, true},
+		{"a sampling", domain.VersionConfig{Sampling: &domain.SamplingPolicy{Mode: domain.SamplingModeTail, TailOnError: true, TailOnSlowMs: 250}}, true},
+		{"an empty sampling", domain.VersionConfig{Sampling: &domain.SamplingPolicy{}}, true},
+		{"a sampling by probability", domain.VersionConfig{Sampling: &domain.SamplingPolicy{Mode: domain.SamplingModeProbabilistic, Probability: 0.05, HeadPerMinute: -3}}, true},
+		{"a sampling of invalid UTF-8", domain.VersionConfig{Sampling: &domain.SamplingPolicy{Mode: "h\xffad"}}, false},
+		{"a sampling of no number", domain.VersionConfig{Sampling: &domain.SamplingPolicy{Probability: math.Inf(1)}}, false},
 		{"invalid UTF-8 in a value", domain.VersionConfig{Env: map[string]string{"K": "a\xffb"}}, false},
 		{"invalid UTF-8 in a name", domain.VersionConfig{Env: map[string]string{"a\xff": "1", "a\xfe": "2"}}, false},
 		{"invalid UTF-8 in a capability", domain.VersionConfig{Capabilities: map[string]any{"k": []any{"\xc3"}}}, false},
@@ -88,7 +97,7 @@ func FuzzTheCanonicalFormIsTheSameWithoutJSON(f *testing.F) {
 	f.Add("MODE", "prod", "ops", "get", "€<&>", 2500.0, int64(5000), true, "async")
 	f.Add("\U0001f600", "דּ", "\r", "\x00", "\xff", math.Copysign(0, -1), int64(-1), false, "")
 	f.Add("", "", "", "", "", 1e21, int64(math.MaxInt64), true, "sync")
-	f.Fuzz(func(t *testing.T, name, value, key, element, role string, number float64, integer int64, flag bool, durability string) {
+	f.Fuzz(func(t *testing.T, name, value, key, element, role string, number float64, integer int64, flag bool, mode string) {
 		cfg := domain.VersionConfig{
 			TimeoutMS: int(integer), MemoryMB: int(integer >> 3), MaxConcurrency: int(integer % 1000),
 			Env: map[string]string{name: value, value: name},
@@ -98,10 +107,37 @@ func FuzzTheCanonicalFormIsTheSameWithoutJSON(f *testing.F) {
 			},
 			Authz:      domain.VersionAuthz{InvokeHTTPRoles: []string{role, element}},
 			Secrets:    []string{value},
-			Durability: durability,
+			Durability: mode,
+			Logs:       mode,
+		}
+		// No sampling, or one of what the fuzzer gives.
+		if integer%3 != 0 {
+			cfg.Sampling = &domain.SamplingPolicy{Mode: mode, HeadPerMinute: int(integer), TailOnError: flag, TailOnSlowMs: int(-integer), Probability: number}
 		}
 		checkDirect(t, cfg)
 	})
+}
+
+// The canonical form made without JSON has every member of a configuration
+// that has every field, as the one made through JSON does. A field added to
+// domain.VersionConfig fails this test until it is set here, so that
+// appendConfigDirect learns it too.
+func TestTheCanonicalFormWithoutJSONKnowsEveryField(t *testing.T) {
+	cfg := goldenConfig()
+	cfg.Durability = domain.DurabilityAsync
+	cfg.Logs = domain.LogsLive
+	cfg.Sampling = &domain.SamplingPolicy{Mode: domain.SamplingModeHead, HeadPerMinute: 10, TailOnError: true, TailOnSlowMs: 5, Probability: 0.5}
+	cfg.Authz.InvokeCadenceRoles = []string{"c"}
+	cfg.Authz.InvokeScheduleRoles = []string{"s"}
+	fields := reflect.ValueOf(cfg)
+	for i := range fields.NumField() {
+		if fields.Field(i).IsZero() {
+			t.Fatalf("the configuration leaves %s out: set it here, and in appendConfigDirect", fields.Type().Field(i).Name)
+		}
+	}
+	if !checkDirect(t, cfg) {
+		t.Fatal("a configuration of JSON values went through JSON")
+	}
 }
 
 // BenchmarkConfigDigest measures the digest of the configuration of a

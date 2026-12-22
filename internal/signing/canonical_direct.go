@@ -44,16 +44,51 @@ func appendConfigDirect(dst []byte, cfg domain.VersionConfig) (_ []byte, ok bool
 	if dst, ok = appendEnv(dst, cfg.Env); !ok {
 		return nil, false
 	}
+	if logs := canonicalLogs(cfg.Logs); logs != "" {
+		dst = append(dst, `,"logs":`...)
+		if dst, ok = appendString(dst, logs); !ok {
+			return nil, false
+		}
+	}
 	dst = append(dst, `,"max_concurrency":`...)
 	dst = appendCanonicalNumber(dst, float64(cfg.MaxConcurrency))
 	dst = append(dst, `,"memory_mb":`...)
 	dst = appendCanonicalNumber(dst, float64(cfg.MemoryMB))
+	if p := cfg.Sampling; p != nil {
+		if dst, ok = appendSampling(dst, p); !ok {
+			return nil, false
+		}
+	}
 	dst = append(dst, `,"secrets":`...)
 	if dst, ok = appendStrings(dst, cfg.Secrets); !ok {
 		return nil, false
 	}
 	dst = append(dst, `,"timeout_ms":`...)
 	dst = appendCanonicalNumber(dst, float64(cfg.TimeoutMS))
+	return append(dst, '}'), true
+}
+
+// appendSampling appends the member sampling, with every member of the
+// policy, as canonicalSamplingOf has it.
+func appendSampling(dst []byte, p *domain.SamplingPolicy) (_ []byte, ok bool) {
+	if math.IsInf(p.Probability, 0) || math.IsNaN(p.Probability) {
+		return nil, false
+	}
+	dst = append(dst, `,"sampling":{"head_per_minute":`...)
+	dst = appendCanonicalNumber(dst, float64(p.HeadPerMinute))
+	dst = append(dst, `,"mode":`...)
+	if dst, ok = appendString(dst, p.Mode); !ok {
+		return nil, false
+	}
+	dst = append(dst, `,"probability":`...)
+	dst = appendCanonicalNumber(dst, p.Probability)
+	if p.TailOnError {
+		dst = append(dst, `,"tail_on_error":true`...)
+	} else {
+		dst = append(dst, `,"tail_on_error":false`...)
+	}
+	dst = append(dst, `,"tail_on_slow_ms":`...)
+	dst = appendCanonicalNumber(dst, float64(p.TailOnSlowMs))
 	return append(dst, '}'), true
 }
 
