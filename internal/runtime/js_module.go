@@ -19,17 +19,18 @@ var (
 var errNoHandler = errors.New("default handler not found")
 
 // loadHandler runs function.js in rt and returns its default handler.
+// programs compiles function.js and the modules it imports once for their
+// content, and rt runs what it compiled.
 //
 // importMap and files come from the bundle and let bare-specifier imports
 // resolve against the frozen deps/ subtree (E5.01) instead of failing to
 // parse; both are zero values for bundles without imports, in which case the
 // runtime behaves exactly like the v0.1 single-file path.
-func loadHandler(rt *goja.Runtime, code []byte, importMap bundle.FrozenImportMap, files map[string][]byte) (goja.Callable, error) {
-	if err := bindImports(rt, importMap, files); err != nil {
+func loadHandler(rt *goja.Runtime, programs jsPrograms, code []byte, importMap bundle.FrozenImportMap, files map[string][]byte) (goja.Callable, error) {
+	if err := bindImports(rt, programs, importMap, files); err != nil {
 		return nil, err
 	}
-	compiled := transformESModule(rewriteImportStatements(string(code)))
-	if _, err := rt.RunString(compiled); err != nil {
+	if _, err := programs.function(code).run(rt); err != nil {
 		return nil, err
 	}
 	h := rt.Get("__cs_default")
