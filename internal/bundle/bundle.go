@@ -153,7 +153,7 @@ func ExtractTar(data []byte) (map[string][]byte, error) {
 		if !validFilePath(hdr.Name) {
 			return nil, fmt.Errorf("invalid file path %q", hdr.Name)
 		}
-		content, err := io.ReadAll(tr)
+		content, err := ReadFile(tr, hdr, len(data))
 		if err != nil {
 			return nil, err
 		}
@@ -167,4 +167,20 @@ func ExtractTar(data []byte) (map[string][]byte, error) {
 		return nil, fmt.Errorf("bundle missing %s", entry)
 	}
 	return out, nil
+}
+
+// ReadFile reads the content of the file of tr whose header is hdr, from an
+// archive of archiveBytes. A file that fits in the archive, as every file
+// but a sparse one does, is read into one buffer of its size; any other is
+// read as it comes, so that a header cannot make the reader set aside more
+// than the archive holds. The content is the caller's.
+func ReadFile(tr *tar.Reader, hdr *tar.Header, archiveBytes int) ([]byte, error) {
+	if hdr.Size < 0 || hdr.Size > int64(archiveBytes) {
+		return io.ReadAll(tr)
+	}
+	content := make([]byte, hdr.Size)
+	if _, err := io.ReadFull(tr, content); err != nil {
+		return nil, err
+	}
+	return content, nil
 }
