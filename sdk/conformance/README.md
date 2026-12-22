@@ -478,6 +478,7 @@ functions:
 | `hello` | Answers `{"message":"hello, <event.name>"}` and logs `greeting <event.name>`. |
 | `logger` | Logs `line 1 of 3`, `line 2 of 3` and `line 3 of 3`, and answers `logged 3 lines`. |
 | `answer-v1`, `answer-v2` | Answer `v1` and `v2`: two versions of one function for an alias to move between. |
+| `echo` | Answers a request through the gateway with its method, path, query and `x-greeting` header in the headers `x-echo-*`, and its body as the body: 201 for a `POST`, 404 for a path that ends in `/missing`, 200 otherwise. |
 
 A fixture is the directory that `functions.deploy` reads, and the files of
 `$fixture_files`. The scenarios name it under its own name; the function it
@@ -496,7 +497,11 @@ becomes is named by the step.
 - a fixture is not a function that the server would publish, or no scenario
   uses it;
 - an expected error has another status than the one
-  [Reference: Error Codes](../../wiki/Reference-Error-Codes.md) gives its code.
+  [Reference: Error Codes](../../wiki/Reference-Error-Codes.md) gives its code;
+- an operation of the OpenAPI document that the SDKs have is reached by no
+  scenario, or a method of the suite is called by none. A step of
+  `invocations.http` reaches the operation of its method, with or without
+  `Path` as it has a `subpath` or not.
 
-`go test -v -run TestCoverage ./sdk/conformance` reports which operations of the
-OpenAPI document the scenarios reach, through the methods they call.
+`go test -v -run TestCoverage ./sdk/conformance` reports which steps reach
+which operation.

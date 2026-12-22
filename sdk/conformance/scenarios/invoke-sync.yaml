@@ -56,6 +56,13 @@ steps:
     expect:
       list:
         contains: [{activation_id: "${act}", status: success}]
+  - name: and so does a page of it
+    call: activations.listPage
+    args:
+      query: {namespace: default, function: "${fn}", limit: 500}
+    expect:
+      list:
+        contains: [{activation_id: "${act}"}]
   - name: a call with an Idempotency-Key
     call: invocations.sync
     args: &keyed

@@ -404,8 +404,9 @@ func TestErrorsHaveTheStatusOfTheirCode(t *testing.T) {
 	}
 }
 
-// The report of what the scenarios cover: the operations of the OpenAPI
-// document that the methods they call reach, as sdk/README.md maps them.
+// The scenarios reach every operation that the SDKs have, through the
+// methods they call as sdk/README.md maps them, and call every method of the
+// suite. The test reports which steps reach which operation.
 func TestCoverage(t *testing.T) {
 	var doc struct {
 		Paths map[string]map[string]json.RawMessage `json:"paths"`
@@ -435,6 +436,8 @@ func TestCoverage(t *testing.T) {
 		}
 		return false
 	}
+	// by holds, for each operation, the methods whose steps reach it.
+	by := map[string][]string{}
 	called := map[string]bool{}
 	for _, sc := range loadYAML(t).Scenarios {
 		for _, step := range slices.Concat(sc.Steps, sc.Cleanup) {
@@ -442,42 +445,53 @@ func TestCoverage(t *testing.T) {
 				t.Errorf("%s calls %s, which no SDK has", sc.Name, step.Call)
 			}
 			called[step.Call] = true
-		}
-	}
-	var covered, uncovered, outside []string
-	for _, op := range operations {
-		var by []string
-		inSDK := false
-		for method := range sdk {
-			if reaches(method, op) {
-				inSDK = true
-				if called[method] {
-					by = append(by, method)
+			for _, op := range operations {
+				if reaches(step.Call, op) && (step.Call != "invocations.http" || webOperation(t, step) == op) {
+					if !slices.Contains(by[op], step.Call) {
+						by[op] = append(by[op], step.Call)
+					}
 				}
 			}
 		}
-		slices.Sort(by)
-		switch {
-		case !inSDK:
+	}
+	var covered, outside []string
+	for _, op := range operations {
+		if !slices.ContainsFunc(conformance.MethodNames(), func(m string) bool { return reaches(m, op) }) {
 			outside = append(outside, op)
-		case len(by) > 0:
-			covered = append(covered, fmt.Sprintf("%s (%s)", op, strings.Join(by, ", ")))
-		default:
-			uncovered = append(uncovered, op)
+			continue
+		}
+		if len(by[op]) == 0 {
+			t.Errorf("no scenario reaches %s", op)
+			continue
+		}
+		slices.Sort(by[op])
+		covered = append(covered, fmt.Sprintf("%s (%s)", op, strings.Join(by[op], ", ")))
+	}
+	for _, m := range conformance.MethodNames() {
+		if !called[m] {
+			t.Errorf("no scenario calls %s", m)
 		}
 	}
-	var helpers []string
-	for method := range called {
-		if len(sdk[method]) == 0 || !slices.ContainsFunc(operations, func(op string) bool { return reaches(method, op) }) {
-			helpers = append(helpers, method)
-		}
-	}
-	slices.Sort(helpers)
-	t.Logf("the scenarios cover %d of the %d operations the SDKs have", len(covered), len(covered)+len(uncovered))
-	t.Logf("covered:\n  %s", strings.Join(covered, "\n  "))
-	t.Logf("not covered:\n  %s", strings.Join(uncovered, "\n  "))
-	t.Logf("helpers called, which are no operation of their own: %s", strings.Join(helpers, ", "))
+	t.Logf("the scenarios reach the %d operations the SDKs have:\n  %s", len(covered), strings.Join(covered, "\n  "))
 	t.Logf("operations no SDK has: %s", strings.Join(outside, ", "))
+}
+
+// webOperation is the operation of the gateway that a step of
+// invocations.http reaches: invokeWeb, Path when it has a subpath, and its
+// method.
+func webOperation(t *testing.T, step conformance.Step) string {
+	t.Helper()
+	method, _ := step.Args["method"].(string)
+	if method == "" || strings.Contains(method, "${") {
+		t.Errorf("a step of invocations.http names no method of its own: %v", step.Args)
+		return ""
+	}
+	op := "invokeWeb"
+	if _, ok := step.Args["subpath"]; ok {
+		op += "Path"
+	}
+	lower := strings.ToLower(method)
+	return op + strings.ToUpper(lower[:1]) + lower[1:]
 }
 
 func TestLowerCamel(t *testing.T) {

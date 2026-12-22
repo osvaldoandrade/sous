@@ -1,0 +1,61 @@
+# yaml-language-server: $schema=../scenario.schema.json
+name: signing-keys
+description: >-
+  The signing keys of a tenant, as the admin principal, whose tenant nothing
+  else uses. A rotation makes a key and gives its private half once; the
+  active key is the new one and holds no private half; a revoked key stays the
+  active key, revoked, and revoking it again keeps the time of the first
+  revocation; the next rotation makes another key. A key the tenant never had
+  is 404.
+steps:
+  - name: rotate
+    call: signingKeys.rotate
+    as: admin
+    expect:
+      result:
+        kid: {$type: string, $not: ""}
+        algorithm: ed25519
+        public_key: {$type: string, $not: ""}
+        private_key: {$type: string, $not: ""}
+        created_at_ms: {$type: integer, $gte: 1}
+    save: {kid: kid}
+  - name: the active key is the new one, without its private half
+    call: signingKeys.active
+    as: admin
+    expect:
+      result: {kid: "${kid}", algorithm: ed25519, public_key: {$type: string}, private_key: null, revoked_at_ms: null}
+  - name: revoke it
+    call: signingKeys.revoke
+    as: admin
+    args: {kid: "${kid}"}
+    expect:
+      result: {kid: "${kid}", revoked_at_ms: {$type: integer, $gte: 1}}
+    save: {revoked: revoked_at_ms}
+  - name: it stays the active key, revoked
+    call: signingKeys.active
+    as: admin
+    expect:
+      result: {kid: "${kid}", revoked_at_ms: "${revoked}"}
+  - name: revoking it again keeps the first revocation
+    call: signingKeys.revoke
+    as: admin
+    args: {kid: "${kid}"}
+    expect:
+      result: {kid: "${kid}", revoked_at_ms: "${revoked}"}
+  - name: a key the tenant never had
+    call: signingKeys.revoke
+    as: admin
+    args: {kid: "kid-conf-${run}"}
+    expect:
+      error: {status: 404, code: CS_NOT_FOUND}
+  - name: the next rotation makes another key
+    call: signingKeys.rotate
+    as: admin
+    expect:
+      result: {kid: {$type: string, $not: "${kid}"}, private_key: {$type: string}}
+    save: {next: kid}
+  - name: which is the active key, not revoked
+    call: signingKeys.active
+    as: admin
+    expect:
+      result: {kid: "${next}", revoked_at_ms: null}

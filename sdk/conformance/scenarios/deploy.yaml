@@ -47,6 +47,21 @@ steps:
       list:
         count: 2
         contains: [{version: 1}, {version: 2}]
+  - name: the versions a page at a time, oldest first
+    call: versions.listPage
+    args: {function: "${fn}", query: {limit: 1}}
+    expect:
+      result:
+        items: [{version: 1}]
+        next_cursor: {$type: string, $not: ""}
+    save: {rest: next_cursor}
+  - name: the last page
+    call: versions.listPage
+    args: {function: "${fn}", query: {limit: 1, cursor: "${rest}"}}
+    expect:
+      result:
+        items: [{version: 2}]
+        next_cursor: ""
 cleanup:
   - call: functions.delete
     args: {function: "${fn}"}

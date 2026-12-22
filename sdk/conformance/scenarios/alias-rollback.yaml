@@ -52,6 +52,13 @@ steps:
       list:
         count: 1
         contains: [{alias: live, version: 1}]
+  - name: the same, as one page
+    call: aliases.listPage
+    args: {function: "${fn}", query: {limit: 10}}
+    expect:
+      result:
+        items: [{alias: live, version: 1}]
+        next_cursor: ""
   - name: and version 2 is still its latest
     call: functions.get
     args: {function: "${fn}"}
