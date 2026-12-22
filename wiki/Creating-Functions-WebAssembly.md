@@ -91,13 +91,14 @@ The guest may import functions only from the wasm module named `env`. Any other 
 | `cs_last_error`      | `(out: i32)`                                                | `i32 status`; the last failure at `out`          |
 | `cs_invoke`          | `(req_ptr: i32, req_len: i32, out: i32)`                    | `i32 status`; the answer of the function at `out` |
 | `cs_fail`            | `(failure_ptr: i32, failure_len: i32)`                      | does not return                                  |
+| `cs_fail_last`       | `()`                                                        | does not return                                  |
 | `cs_kv_get`          | `(key_ptr: i32, key_len: i32)`                              | `i64 packed (ptr, len)`, of the first ABI        |
 | `cs_http_fetch`      | `(req_ptr: i32, req_len: i32)`                              | `i64 packed (ptr, len)`, of the first ABI        |
 
 Conventions:
 
 - Pointers and lengths are `i32` values measured in bytes. Strings are UTF-8.
-- Every call but `cs_fail`, which does not return, and the two of the first ABI returns an `i32` status: `0` when it succeeded, `1` when it succeeded with nothing to answer, a negative value when it failed. `cs_last_error` says why the last call that failed did.
+- Every call but `cs_fail` and `cs_fail_last`, which do not return, and the two of the first ABI returns an `i32` status: `0` when it succeeded, `1` when it succeeded with nothing to answer, a negative value when it failed. `cs_last_error` says why the last call that failed did.
 - A call that answers bytes takes one more argument, `out`: the address of a buffer descriptor, 8 bytes that hold two little-endian `u32`, the address of the bytes and their length (`cs_buf`). The host checks `out` before the call does anything: `0`, or 8 bytes beyond the memory of the module, fail the call with `-1`, and nothing happens. On status `0` the host has called the guest's `cs_alloc(len)`, copied the bytes there and written their address and length at `out`; an answer of no bytes is `{0, 0}`, without a call to `cs_alloc`. On any other status the descriptor is `{0, 0}`. The bytes belong to the guest, which frees them with its own allocator.
 - When `cs_alloc` answers `0`, or room beyond the memory of the module, the call fails with `-1`; when `cs_alloc` traps, the invocation ends, as on any trap of the module.
 - `cs_kv_get` and `cs_http_fetch` are the calls of the first ABI: they answer bytes as an `i64` that packs `(ptr << 32) | len`, and `0` means "no payload" — there was nothing to return, the call was refused or it failed; `cs_last_error` says which. `cs_kv_get` and `cs_http_fetch` stay for the modules built against them (see [Versions of the ABI](#versions-of-the-abi)); new modules use `cs_kv_get2` and `cs_http_fetch2`.
@@ -131,6 +132,8 @@ A failure that carries the failure a function chose — a function `cs_invoke` c
 ```
 
 The invocation fails as an `Exception` whose error carries `code`, `message` and `retryable`, as a failure a function chooses does in every runtime: queued work honours `retryable` (see [Retries](Managing-Functions-Retries#what-counts-as-a-failure)), and the message has the version's secrets replaced by `[redacted]`. `retryable` may be left out, which leaves the decision to the retry policy. A code is a letter followed by up to 63 letters, digits, `_`, `.` or `-`, and codes that start with `CS_` are the platform's. A failure `cs_fail` cannot take — a code of the platform, no code, bytes that are not JSON or that are out of the memory of the module — ends the invocation all the same, as an `Exception` with no code whose message starts with `CS_VALIDATION_FAILED` and says why. Everything else the module answers keeps the [response rule](#guest-abi): a JSON object with an `error` field is an answer like any other, not a failure. Declare `cs_fail` as a function that does not return (`__attribute__((noreturn))` in C, `-> !` in Rust).
+
+`cs_fail_last()` fails the invocation with the last failure of a host call, the one `cs_last_error` answers, as an error the module did not handle: as a cs-js function fails that lets a `CsError` of the platform through, and a cs-python function that lets `cs.HostError` through. The invocation has the type and the code that error resolves to — `EgressDenied` and `CS_EGRESS_DENIED` for a refusal of the egress policy, an `Exception` resolved to `CS_RUNTIME_EXCEPTION` otherwise — its text, `CODE: what happened`, as the message, and no code of the function, unless the error is that of a function `cs_invoke` called that failed on purpose: then it has that function's code and word on retrying. It does not return. Before any call failed, it ends the invocation with `CS_VALIDATION_FAILED`. It is the way a module lets an error of the platform through, which `cs_fail` does not take; a module built before it, which does not import it, sees nothing change.
 
 ### Versions of the ABI
 
@@ -217,7 +220,7 @@ On status `0` that JSON is in a fresh guest allocation, described at `out`. It i
   "functionError": { "code": "CARD_DECLINED", "message": "the card was declined", "retryable": false } }
 ```
 
-`functionError` has the shape `cs_fail` takes, so a module that does not handle the failure fails the same way by passing it to `cs_fail`, as a cs-js function that does not catch the error does. How the called function runs, and the limits of the call, are in [Calling another function](Reference-Host-Contract#calling-another-function).
+A module that does not handle the failure fails with it through `cs_fail_last`, with the called function's code and word on retrying, as a cs-js function that does not catch the error does; `functionError` has the shape `cs_fail` takes, for a module that fails with the called function's failure as its own. How the called function runs, and the limits of the call, are in [Calling another function](Reference-Host-Contract#calling-another-function).
 
 ## Capability enforcement
 
@@ -326,7 +329,7 @@ A function in Rust need not write the ABI by hand. The crate [`sous-function`](h
 | `http::fetch` | `cs_http_fetch2` |
 | `env::{get, list}` | `cs_env_get`, `cs_env_list` |
 | `invoke` | `cs_invoke` |
-| `fail`, `last_error` | `cs_fail`, `cs_last_error` |
+| `fail`, `last_error` | `cs_fail`, `cs_fail_last`, `cs_last_error` |
 
 ```rust
 use serde_json::{Value, json};
@@ -352,7 +355,7 @@ The handler takes the event as any type serde decodes. Use `serde_json::Value` f
 What a handler returns as an error decides how the invocation ends:
 
 - A `CsError` with a code of the function's own fails the invocation through `cs_fail`, with that code and its word on retrying.
-- An error of a host call that the handler lets through, as `?` does, has a code of the platform, which `cs_fail` does not take. The crate writes `[error] CODE: message` to the log and traps. The invocation fails as an `Exception` without a code, as an error the function does not catch does in cs-js and cs-python. Its message is the trap, not the error, and an error that sets a type of its own, such as `EgressDenied`, stays an `Exception`.
+- An error of a host call that the handler lets through, as `?` does, ends the invocation through `cs_fail_last`, as an error the function does not catch does in cs-js and cs-python: the type it sets, such as `EgressDenied`, the code it resolves to, its text as the message, nothing in the log, and, for a function `invoke` called that failed on purpose, that function's code and word on retrying. The crate does so for the error of the last host call that failed, which is the one `?` lets through right after the call. An older error of a host call, when a later call failed too, and an error made with a code of the platform, which `cs_fail` does not take, go to the log as `[error] CODE: message` before the module traps: an `Exception` without a code.
 - A panic goes to the log the same way before the trap.
 
 The crate builds and tests on a workstation. On a target other than `wasm32`, stand-ins of the same signatures replace the imports: every host call fails with `CS_INTERNAL`, the log goes to standard error, and `fail` panics. `cargo test` of a function therefore runs its own logic, and `cs fn test` runs the module itself. All the unsafe code of the crate is in its module `abi`. `TestTheRustCrateDeclaresTheHeader` (`internal/runtime/wasm`) holds the crate to `cs_host.h`: the names and types of the imports and of their stand-ins, the exports `cs_alloc`, `cs_free` and `handle`, and the constants.

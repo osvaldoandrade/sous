@@ -1,5 +1,6 @@
 //! Failures: the function's own, and those of the host calls.
 
+use std::cell::Cell;
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
@@ -17,14 +18,23 @@ use crate::abi;
 /// A host call that fails answers one too, with the code of the platform,
 /// such as [`code::CS_RUNTIME_CAPABILITY_DENIED`], and `retryable` as the
 /// host contract says of the code. A handler that returns it, as `?` does,
-/// ends the invocation as an error it did not handle: an Exception without
-/// a code of its own, with the error in the log.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// ends the invocation as an error it did not handle, through
+/// `cs_fail_last`, as a cs-js function does that lets the error through: the
+/// type it sets, such as EgressDenied, and, for a function
+/// [`invoke`](crate::invoke) called that failed on purpose, that function's
+/// code and word on retrying. Only the error of the last host call that
+/// failed can end it so; an older one, or one made with a code of the
+/// platform, goes to the log, and the module traps: an Exception without a
+/// code.
+#[derive(Debug, Clone)]
 pub struct CsError {
     code: String,
     message: String,
     retryable: Option<bool>,
     function_error: Option<Box<CsError>>,
+    /// Which failure of a host call this is, counted in the invocation,
+    /// when it is the error of one (`last_error`).
+    host_failure: Option<u64>,
 }
 
 impl CsError {
@@ -35,6 +45,7 @@ impl CsError {
             message: message.into(),
             retryable: None,
             function_error: None,
+            host_failure: None,
         }
     }
 
@@ -75,6 +86,12 @@ impl CsError {
         self.code.starts_with("CS_")
     }
 
+    /// Whether this is the error of the last host call that failed, the
+    /// failure `cs_fail_last` fails the invocation with.
+    pub(crate) fn is_last_host_failure(&self) -> bool {
+        self.host_failure.is_some() && self.host_failure == HOST_FAILURES.with(Cell::get)
+    }
+
     /// The failure as `cs_fail` takes it.
     pub(crate) fn to_failure(&self) -> Vec<u8> {
         serde_json::to_vec(&Failure {
@@ -85,6 +102,19 @@ impl CsError {
         .unwrap_or_default()
     }
 }
+
+/// Two errors are equal when they say the same: which failure of a host
+/// call one is does not count.
+impl PartialEq for CsError {
+    fn eq(&self, other: &Self) -> bool {
+        self.code == other.code
+            && self.message == other.message
+            && self.retryable == other.retryable
+            && self.function_error == other.function_error
+    }
+}
+
+impl Eq for CsError {}
 
 impl fmt::Display for CsError {
     /// `CODE: message`, as the other runtimes write it.
@@ -136,16 +166,31 @@ impl From<HostFailure> for CsError {
                     message: e.message,
                     retryable: e.retryable,
                     function_error: None,
+                    host_failure: None,
                 })
             }),
+            host_failure: None,
         }
     }
+}
+
+thread_local! {
+    /// How many host calls of the crate failed: the number of the last
+    /// failure. A module runs on one thread; tests, on several.
+    static HOST_FAILURES: Cell<Option<u64>> = const { Cell::new(None) };
 }
 
 /// The last failure of a host call in this invocation, or `None` when none
 /// failed. The calls of the crate answer it themselves; this is for code
 /// that calls the ABI some other way.
 pub fn last_error() -> Option<CsError> {
+    let mut error = read_last_error()?;
+    error.host_failure = HOST_FAILURES.with(Cell::get);
+    Some(error)
+}
+
+/// What `cs_last_error` answers, as an error.
+fn read_last_error() -> Option<CsError> {
     let bytes = abi::last_error().ok()??;
     serde_json::from_slice::<HostFailure>(&bytes)
         .ok()
@@ -153,9 +198,16 @@ pub fn last_error() -> Option<CsError> {
 }
 
 /// The failure of a host call that answered status: what `cs_last_error`
-/// says, or what the status says when it says nothing.
+/// says, or what the status says when it says nothing. It is now the last
+/// failure: an error of a call that failed before is not.
 pub(crate) fn from_status(status: i32) -> CsError {
-    if let Some(error) = last_error() {
+    if let Some(mut error) = read_last_error() {
+        let number = HOST_FAILURES.with(|n| {
+            let next = n.get().map_or(1, |last| last + 1);
+            n.set(Some(next));
+            next
+        });
+        error.host_failure = Some(number);
         return error;
     }
     let (code, message) = match status {
@@ -178,8 +230,8 @@ pub(crate) fn check<T>(answer: Result<T, i32>) -> Result<T, CsError> {
 pub const INVALID_EVENT: &str = "INVALID_EVENT";
 
 /// Fails the invocation with error, and does not return: the same as a
-/// handler that returns it. A code of the platform ends the invocation as
-/// an error the function did not handle.
+/// handler that returns it. The error of the last host call that failed
+/// ends the invocation as an error the function did not handle.
 pub fn fail(error: &CsError) -> ! {
     crate::private::end(error)
 }

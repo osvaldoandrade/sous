@@ -64,13 +64,16 @@ where
 }
 
 /// Ends the invocation with error. A code of the function fails it with
-/// that code (cs_fail). A code of the platform, an error of a host call the
-/// function did not handle, cannot be handed to cs_fail, which takes the
-/// function's own codes: it goes to the log, and the module traps, which
-/// fails the invocation as an Exception without a code, as an error a
-/// function does not catch does in the other runtimes.
+/// that code (cs_fail). The error of the last host call that failed, which
+/// the function did not handle, fails it as that error (cs_fail_last), as
+/// in the other runtimes. Any other code of the platform, which cs_fail
+/// does not take, goes to the log, and the module traps: an Exception
+/// without a code.
 pub fn end(error: &CsError) -> ! {
     if error.is_platform() {
+        if error.is_last_host_failure() {
+            abi::fail_last()
+        }
         log::error(&error.to_string());
         abi::trap()
     }
@@ -159,18 +162,41 @@ mod tests {
     }
 
     #[test]
-    fn an_error_of_the_platform_traps_after_the_log() {
+    fn the_error_of_the_last_failed_host_call_goes_to_cs_fail_last() {
         let logs = crate::testing::install();
-        let refused = CsError::new(code::CS_RUNTIME_CAPABILITY_DENIED, "kv prefix not allowed")
-            .with_retryable(false);
-        let panic = std::panic::catch_unwind(|| end(&refused)).expect_err("a trap does not return");
+        let refused = crate::kv::get("forbidden:key").expect_err("the key is refused");
+        assert_eq!(refused.code(), code::CS_RUNTIME_CAPABILITY_DENIED);
+        let panic =
+            std::panic::catch_unwind(|| end(&refused)).expect_err("cs_fail_last does not return");
         assert_eq!(
-            panic.downcast_ref::<&str>(),
-            Some(&"the function ended the invocation")
+            panic.downcast_ref::<String>().map(String::as_str),
+            Some(
+                r#"cs_fail_last: {"code":"CS_RUNTIME_CAPABILITY_DENIED","message":"kv prefix not allowed","retryable":false}"#
+            )
         );
+        assert!(logs.lines().is_empty(), "the log has {:?}", logs.lines());
+    }
+
+    #[test]
+    fn an_error_of_the_platform_that_is_not_the_last_failure_traps_after_the_log() {
+        let logs = crate::testing::install();
+        let older = crate::kv::get("forbidden:key").expect_err("the key is refused");
+        let _later = crate::kv::get("forbidden:other").expect_err("the key is refused");
+        let made = CsError::new(code::CS_RUNTIME_CAPABILITY_DENIED, "kv prefix not allowed");
+        for error in [older, made] {
+            let panic =
+                std::panic::catch_unwind(|| end(&error)).expect_err("a trap does not return");
+            assert_eq!(
+                panic.downcast_ref::<&str>(),
+                Some(&"the function ended the invocation")
+            );
+        }
         assert_eq!(
             logs.lines(),
-            ["[error] CS_RUNTIME_CAPABILITY_DENIED: kv prefix not allowed"]
+            [
+                "[error] CS_RUNTIME_CAPABILITY_DENIED: kv prefix not allowed",
+                "[error] CS_RUNTIME_CAPABILITY_DENIED: kv prefix not allowed"
+            ]
         );
     }
 }

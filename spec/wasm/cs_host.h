@@ -12,12 +12,13 @@
  *
  *  - Pointers and lengths are 32 bits. Bytes pass as a pointer and a
  *    length; text is UTF-8 and JSON is UTF-8 text.
- *  - Every import returns a status, but cs_fail, which does not return, and
- *    cs_kv_get and cs_http_fetch of the first ABI: CS_OK or CS_NONE when the
- *    call succeeded, a negative CS_ERR_ when it failed. cs_last_error then
- *    answers why, as {"code": "...", "message": "...", "retryable": false},
- *    with "functionError" when a function cs_invoke called failed with a
- *    code it chose.
+ *  - Every import returns a status, but cs_fail and cs_fail_last, which do
+ *    not return, and cs_kv_get and cs_http_fetch of the first ABI: CS_OK or
+ *    CS_NONE when the call succeeded, a negative CS_ERR_ when it failed.
+ *    cs_last_error then answers why, as
+ *    {"code": "...", "message": "...", "retryable": false}, with
+ *    "functionError" when a function cs_invoke called failed with a code it
+ *    chose; cs_fail_last fails the invocation with it.
  *  - A call that answers bytes takes out, a cs_buf it fills in. The host
  *    checks out first: NULL, or a cs_buf beyond the memory, fails the call
  *    with CS_ERR_INVALID_ARG before it does anything. On CS_OK the host has
@@ -116,8 +117,11 @@ CS_IMPORT(cs_env_list) int32_t cs_env_list(cs_buf *out);
 /* Errors: the last failure of a host call as JSON {code, message, retryable, functionError} in out, or CS_NONE.
  * functionError, only for a function cs_invoke called that failed with a code it chose, is that failure as cs_fail takes it. */
 CS_IMPORT(cs_last_error) int32_t cs_last_error(cs_buf *out);
-/* Fails the invocation with {"code", "message", "retryable"} as JSON. It does not return. */
+/* Fails the invocation with {"code", "message", "retryable"} as JSON, a failure of the function's own. It does not return. */
 CS_IMPORT(cs_fail) CS_NORETURN void cs_fail(const uint8_t *failure, uint32_t failure_len);
+/* Fails the invocation with the last failure of a host call, the one cs_last_error answers, as an error the function did
+ * not handle: as a cs-js function fails that lets the error of a host call through. It does not return. */
+CS_IMPORT(cs_fail_last) CS_NORETURN void cs_fail_last(void);
 
 /* Functions: calls a function of capabilities.invoke with {ref, event, timeoutMs} as JSON and answers in out
  * {activationId, statusCode, headers, body, isBase64Encoded}, an HTTP response the module may answer as its own.

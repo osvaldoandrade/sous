@@ -5,7 +5,7 @@
 //!
 //! There is no platform here: every call fails with `CS_INTERNAL`, which
 //! `cs_last_error` answers, the log goes to standard error, and `cs_fail`
-//! panics with the failure. The tests of the crate put a [`Host`] of their
+//! and `cs_fail_last` panic with the failure. The tests of the crate put a [`Host`] of their
 //! own in its place.
 //!
 //! # Safety
@@ -267,6 +267,15 @@ pub(crate) unsafe fn cs_last_error(out: *mut CsBuf) -> i32 {
     let last = LAST_ERROR.with(|e| e.borrow().clone());
     // SAFETY: as the import.
     unsafe { maybe(out, Ok(last.map(String::into_bytes))) }
+}
+
+pub(crate) unsafe fn cs_fail_last() -> ! {
+    let last = LAST_ERROR.with(|e| e.borrow().clone());
+    panic!(
+        "cs_fail_last: {}",
+        last.as_deref()
+            .unwrap_or("no host call failed in this invocation")
+    )
 }
 
 pub(crate) unsafe fn cs_fail(failure: *const u8, failure_len: u32) -> ! {

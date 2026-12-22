@@ -43,8 +43,10 @@ type hostBridge struct {
 	allocFn api.Function
 
 	// last is the last failure of a host call, which cs_last_error
-	// answers; nil while none failed.
-	last *lastFailure
+	// answers, and lastErr the error it is of, which cs_fail_last fails
+	// with; nil while none failed.
+	last    *lastFailure
+	lastErr error
 }
 
 // hostName is the wasm module name the guest imports from. We always

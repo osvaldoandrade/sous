@@ -78,7 +78,7 @@ func (b *hostBridge) failed(err error) int32 {
 	f := failureOf(err)
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.last = &f
+	b.last, b.lastErr = &f, err
 	return statusOfCode(f.Code)
 }
 
