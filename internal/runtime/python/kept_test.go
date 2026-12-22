@@ -1,6 +1,7 @@
 package python
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	goruntime "runtime"
@@ -253,7 +254,7 @@ func TestAKeptInterpreterIsReplacedWhenItMayBeBroken(t *testing.T) {
 		{"exit", "error", rt.ErrorTypeException, false},
 		{"sleep", "timeout", rt.ErrorTypeTimeout, false},
 	} {
-		t.Run(cmpOr(tc.mode, "answer"), func(t *testing.T) {
+		t.Run(cmp.Or(tc.mode, "answer"), func(t *testing.T) {
 			r := keptRunner(t, newDoubles(t), 0)
 			bundle := buildPyBundle(t, defaultManifest(), counting)
 			// The same deadline, so that the second invocation finds the
@@ -277,13 +278,6 @@ func TestAKeptInterpreterIsReplacedWhenItMayBeBroken(t *testing.T) {
 			}
 		})
 	}
-}
-
-func cmpOr(s, otherwise string) string {
-	if s == "" {
-		return otherwise
-	}
-	return s
 }
 
 // A kept interpreter is replaced before its processor time runs short of the
