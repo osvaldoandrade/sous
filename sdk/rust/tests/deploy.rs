@@ -1,0 +1,389 @@
+//! `deploy` reads a function directory and creates, uploads, publishes and
+//! sets the alias, as `cs` does; `upload_draft` takes files or an archive.
+
+mod common;
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use common::*;
+use serde_json::{Value, json};
+use sous_client::services::{DeployOptions, DraftUpload};
+use sous_client::types::{VersionAuthz, VersionConfig};
+use sous_client::{Bytes, Error};
+use wiremock::matchers::{body_json, header, method, path};
+use wiremock::{Mock, MockServer, Request, ResponseTemplate};
+
+const FUNCTIONS: &str = "/v1/tenants/acme/namespaces/default/functions";
+const HELLO: &str = "/v1/tenants/acme/namespaces/default/functions/hello";
+
+/// A directory of its own under the system's temporary directory.
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(files: &[(&str, &[u8])]) -> TempDir {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "sous-client-deploy-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::SeqCst)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        for (name, bytes) in files {
+            let file = dir.join(name);
+            std::fs::create_dir_all(file.parent().expect("parent")).expect("mkdir");
+            std::fs::write(file, bytes).expect("write");
+        }
+        TempDir(dir)
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+const MANIFEST: &str = r#"{
+  "name": "hello",
+  "schema": "cs.function.script.v1",
+  "runtime": "cs-js",
+  "entry": "function.js",
+  "handler": "default",
+  "limits": { "timeoutMs": 3000, "memoryMb": 64, "maxConcurrency": 0 },
+  "capabilities": { "kv": { "prefixes": [], "ops": [] }, "codeq": { "publishTopics": [] }, "http": { "allowHosts": [], "timeoutMs": 1500 } },
+  "imports": { "greet": { "path": "./lib/greet.js" }, "zod": { "url": "https://mirror.example/zod.js" } }
+}"#;
+
+const CODE: &[u8] = b"export default async () => ({ statusCode: 200, body: 'hi' });\n";
+const LIB: &[u8] = b"export const greet = (n) => `hi ${n}`;\n";
+
+fn decoded(files: &Value, name: &str) -> Vec<u8> {
+    STANDARD
+        .decode(
+            files[name]
+                .as_str()
+                .unwrap_or_else(|| panic!("no {name} in {files}")),
+        )
+        .expect("base64")
+}
+
+async fn publish_and_alias(server: &MockServer, config: Value) {
+    Mock::given(method("PUT"))
+        .and(path(format!("{HELLO}/draft")))
+        .and(header("content-type", "application/json"))
+        .respond_with(|request: &Request| {
+            let body: Value = serde_json::from_slice(&request.body).expect("json");
+            let files = &body["files"];
+            assert_eq!(files.as_object().map(|f| f.len()), Some(3), "{files}");
+            assert_eq!(decoded(files, "manifest.json"), MANIFEST.as_bytes());
+            assert_eq!(decoded(files, "function.js"), CODE);
+            assert_eq!(decoded(files, "lib/greet.js"), LIB);
+            ResponseTemplate::new(200).set_body_json(json!({
+                "draft_id": "drf_1", "sha256": "ab", "size_bytes": 99, "expires_at_ms": 5
+            }))
+        })
+        .expect(1)
+        .mount(server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(format!("{HELLO}/versions")))
+        .and(body_json(json!({"draft_id": "drf_1", "config": config})))
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({
+            "version": 7, "sha256": "cd", "published_at_ms": 6
+        })))
+        .expect(1)
+        .mount(server)
+        .await;
+    Mock::given(method("PUT"))
+        .and(path(format!("{HELLO}/aliases/prod")))
+        .and(body_json(json!({"version": 7})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "alias": "prod", "version": 7, "updated_at_ms": 8
+        })))
+        .expect(1)
+        .mount(server)
+        .await;
+}
+
+fn function_dir() -> TempDir {
+    TempDir::new(&[
+        ("manifest.json", MANIFEST.as_bytes()),
+        ("function.js", CODE),
+        ("lib/greet.js", LIB),
+        ("README.md", b"not part of the bundle"),
+    ])
+}
+
+#[tokio::test]
+async fn deploy_creates_a_missing_function_then_uploads_publishes_and_sets_the_alias() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path(HELLO))
+        .respond_with(
+            ResponseTemplate::new(404)
+                .set_body_json(envelope("CS_NOT_FOUND", "function not found")),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(FUNCTIONS))
+        .and(body_json(json!({
+            "name": "hello", "runtime": "cs-js", "entry": "function.js", "handler": "default"
+        })))
+        .respond_with(ResponseTemplate::new(201).set_body_json(function("hello")))
+        .expect(1)
+        .mount(&server)
+        .await;
+    // Only the limits the manifest sets: maxConcurrency is 0.
+    publish_and_alias(&server, json!({"timeout_ms": 3000, "memory_mb": 64})).await;
+
+    let dir = function_dir();
+    let deployed = client(&server)
+        .functions()
+        .deploy(dir.path(), DeployOptions::with_alias("prod"))
+        .await
+        .expect("deployed");
+    assert!(deployed.created);
+    assert_eq!(deployed.function.name, "hello");
+    assert_eq!(deployed.draft.draft_id, "drf_1");
+    assert_eq!(deployed.version.version, 7);
+    assert_eq!(deployed.alias.map(|a| a.version), Some(7));
+    let order: Vec<String> = server
+        .received_requests()
+        .await
+        .unwrap_or_default()
+        .iter()
+        .map(|r| format!("{} {}", r.method, r.url.path()))
+        .collect();
+    assert_eq!(
+        order,
+        [
+            format!("GET {HELLO}"),
+            format!("POST {FUNCTIONS}"),
+            format!("PUT {HELLO}/draft"),
+            format!("POST {HELLO}/versions"),
+            format!("PUT {HELLO}/aliases/prod"),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn deploy_keeps_a_function_that_exists_and_the_config_of_the_options() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path(HELLO))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "function": function("hello"), "aliases": [], "latest_version": null
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(FUNCTIONS))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .mount(&server)
+        .await;
+    publish_and_alias(
+        &server,
+        json!({"timeout_ms": 9000, "memory_mb": 64, "authz": {"invoke_http_roles": ["role:app"]}}),
+    )
+    .await;
+
+    let dir = function_dir();
+    let options = DeployOptions {
+        alias: Some("prod".into()),
+        config: VersionConfig {
+            timeout_ms: Some(9000),
+            authz: Some(VersionAuthz {
+                invoke_http_roles: Some(vec!["role:app".into()]),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let deployed = client(&server)
+        .functions()
+        .deploy(dir.path(), options)
+        .await
+        .expect("deployed");
+    assert!(!deployed.created);
+}
+
+#[tokio::test]
+async fn deploy_reports_a_directory_it_cannot_use() {
+    let server = MockServer::start().await;
+    let client = client(&server);
+
+    let empty = TempDir::new(&[("notes.txt", b"x")]);
+    let err = client
+        .functions()
+        .deploy(empty.path(), DeployOptions::default())
+        .await
+        .expect_err("no manifest");
+    assert!(
+        matches!(&err, Error::Io { path, .. } if path.ends_with("manifest.json")),
+        "{err:?}"
+    );
+
+    let broken = TempDir::new(&[("manifest.json", b"{not json")]);
+    let err = client
+        .functions()
+        .deploy(broken.path(), DeployOptions::default())
+        .await
+        .expect_err("bad manifest");
+    assert!(matches!(err, Error::Manifest { .. }), "{err:?}");
+
+    let python = TempDir::new(&[("manifest.json", br#"{"name":"py","runtime":"cs-python"}"#)]);
+    let err = client
+        .functions()
+        .deploy(python.path(), DeployOptions::default())
+        .await
+        .expect_err("no function.py");
+    assert!(
+        matches!(&err, Error::Io { path, .. } if path.ends_with("function.py")),
+        "{err:?}"
+    );
+
+    let escaping = TempDir::new(&[
+        (
+            "manifest.json",
+            br#"{"name":"esc","imports":{"x":{"path":"../outside.js"}}}"#,
+        ),
+        ("function.js", b"x"),
+    ]);
+    let err = client
+        .functions()
+        .deploy(escaping.path(), DeployOptions::default())
+        .await
+        .expect_err("an import outside the function");
+    assert!(matches!(err, Error::Manifest { .. }), "{err:?}");
+    assert_eq!(count(&server).await, 0);
+}
+
+#[tokio::test]
+async fn upload_draft_takes_the_files_or_an_archive() {
+    let server = MockServer::start().await;
+    Mock::given(method("PUT"))
+        .and(path(format!("{HELLO}/draft")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "draft_id": "drf_2", "sha256": "ef", "size_bytes": 3, "expires_at_ms": 9
+        })))
+        .mount(&server)
+        .await;
+    let client = client(&server);
+    let gzip = Bytes::from_static(&[0x1f, 0x8b, 0x08, 0x00]);
+    client
+        .functions()
+        .upload_draft("hello", DraftUpload::Gzip(gzip.clone()))
+        .await
+        .expect("gzip");
+    client
+        .functions()
+        .upload_draft("hello", DraftUpload::Tar(Bytes::from_static(b"tar")))
+        .await
+        .expect("tar");
+    client
+        .functions()
+        .upload_draft(
+            "hello",
+            sous_client::types::UploadDraftRequest::from_files([("function.js", "x")]),
+        )
+        .await
+        .expect("files");
+    let requests = server.received_requests().await.unwrap_or_default();
+    let kinds: Vec<_> = requests
+        .iter()
+        .map(|r| {
+            r.headers
+                .get("content-type")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or_default()
+                .to_owned()
+        })
+        .collect();
+    assert_eq!(
+        kinds,
+        ["application/gzip", "application/x-tar", "application/json"]
+    );
+    assert_eq!(requests[0].body, gzip.to_vec());
+    assert_eq!(requests[2].body, br#"{"files":{"function.js":"eA=="}}"#);
+}
+
+#[tokio::test]
+async fn deploy_signs_the_publish_with_the_callback() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path(HELLO))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "function": function("hello"), "aliases": [], "latest_version": null
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("PUT"))
+        .and(path(format!("{HELLO}/draft")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "draft_id": "drf_9", "sha256": "beef", "size_bytes": 1, "expires_at_ms": 2
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(format!("{HELLO}/versions")))
+        .and(header("x-cs-signature", "k1:beef-3000"))
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({
+            "version": 8, "sha256": "beef", "published_at_ms": 3
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let dir = function_dir();
+    let options = DeployOptions::default().with_signer(|draft, config| async move {
+        Ok(format!(
+            "k1:{}-{}",
+            draft.sha256,
+            config.timeout_ms.unwrap_or_default()
+        ))
+    });
+    let deployed = client(&server)
+        .functions()
+        .deploy(dir.path(), options)
+        .await
+        .expect("signed");
+    assert_eq!(deployed.version.version, 8);
+    assert!(deployed.alias.is_none());
+
+    // A callback that fails stops the deploy before the publish.
+    let options = DeployOptions::default()
+        .with_signer(|_, _| async { Err(Error::token("no signing key at hand")) });
+    let err = client(&server)
+        .functions()
+        .deploy(dir.path(), options)
+        .await
+        .expect_err("not signed");
+    assert!(matches!(err, Error::Token(_)), "{err:?}");
+}
+
+#[tokio::test]
+async fn deploy_refuses_a_runtime_it_does_not_know() {
+    let server = MockServer::start().await;
+    let dir = TempDir::new(&[
+        ("manifest.json", br#"{"name":"rb","runtime":"cs-ruby"}"#),
+        ("function.js", b"x"),
+    ]);
+    let err = client(&server)
+        .functions()
+        .deploy(dir.path(), DeployOptions::default())
+        .await
+        .expect_err("cs-ruby");
+    assert!(matches!(err, Error::Manifest { .. }), "{err:?}");
+    assert_eq!(count(&server).await, 0);
+}

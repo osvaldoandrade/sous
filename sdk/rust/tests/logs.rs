@@ -1,0 +1,256 @@
+//! The log of an activation: a page as JSON, every line as NDJSON, and a log
+//! followed until it ends.
+
+mod common;
+
+use std::time::{Duration, Instant};
+
+use common::*;
+use futures::TryStreamExt;
+use serde_json::json;
+use sous_client::Error;
+use sous_client::types::{LogEntry, LogOptions};
+use wiremock::matchers::{method, path, query_param, query_param_is_missing};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+const LOGS: &str = "/v1/tenants/acme/activations/act-1/logs";
+const ACTIVATION: &str = "/v1/tenants/acme/activations/act-1";
+
+fn ndjson(entries: &[(i64, &str)], eof: bool, next: &str) -> ResponseTemplate {
+    let mut body = String::new();
+    for (offset, line) in entries {
+        body.push_str(&json!({"offset": offset, "line": line}).to_string());
+        body.push('\n');
+    }
+    body.push_str(&json!({"eof": eof, "next_cursor": next, "truncated": false}).to_string());
+    body.push('\n');
+    ResponseTemplate::new(200).set_body_raw(body, "application/x-ndjson")
+}
+
+fn lines(entries: &[LogEntry]) -> Vec<(i64, &str)> {
+    entries
+        .iter()
+        .map(|e| (e.offset, e.line.as_str()))
+        .collect()
+}
+
+#[tokio::test]
+async fn list_page_reads_the_json_page() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path(LOGS))
+        .and(query_param("cursor", "2"))
+        .and(query_param("limit", "2"))
+        .and(query_param_is_missing("format"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "chunks": ["[info] c", "[info] d"], "cursor": "4", "next_cursor": "4", "truncated": false
+        })))
+        .mount(&server)
+        .await;
+    let page = client(&server)
+        .logs()
+        .list_page(
+            "act-1",
+            &LogOptions {
+                cursor: Some("2".into()),
+                limit: Some(2),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("page");
+    assert_eq!(page.chunks, ["[info] c", "[info] d"]);
+    assert_eq!(page.next_cursor, "4");
+}
+
+#[tokio::test]
+async fn list_reads_the_pages_of_the_stored_log_as_ndjson() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path(LOGS))
+        .and(query_param("format", "ndjson"))
+        .and(query_param_is_missing("cursor"))
+        .respond_with(ndjson(
+            &[(0, "[info] a"), (1, "[error] b\n    at f")],
+            false,
+            "2",
+        ))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(LOGS))
+        .and(query_param("format", "ndjson"))
+        .and(query_param("cursor", "2"))
+        .respond_with(ndjson(&[(2, "[info] c")], true, "3"))
+        .mount(&server)
+        .await;
+    let entries: Vec<LogEntry> = client(&server)
+        .logs()
+        .list(
+            "act-1",
+            LogOptions {
+                limit: Some(2),
+                ..Default::default()
+            },
+        )
+        .try_collect()
+        .await
+        .expect("log");
+    assert_eq!(
+        lines(&entries),
+        [(0, "[info] a"), (1, "[error] b\n    at f"), (2, "[info] c")]
+    );
+    let requests = server.received_requests().await.unwrap_or_default();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(
+        requests[0].headers.get("accept").map(|v| v.as_bytes()),
+        Some(&b"application/x-ndjson"[..])
+    );
+}
+
+#[tokio::test]
+async fn list_ends_at_a_page_that_is_not_full() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path(LOGS))
+        .respond_with(ndjson(&[], false, "0"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let entries: Vec<LogEntry> = client(&server)
+        .logs()
+        .list("act-1", LogOptions::default())
+        .try_collect()
+        .await
+        .expect("an empty log");
+    assert!(entries.is_empty());
+}
+
+#[tokio::test]
+async fn follow_waits_for_the_activation_and_ends_at_eof() {
+    let server = MockServer::start().await;
+    // While the activation runs its log reads empty.
+    Mock::given(method("GET"))
+        .and(path(LOGS))
+        .and(query_param_is_missing("cursor"))
+        .respond_with(ndjson(&[], false, "0"))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(LOGS))
+        .and(query_param("cursor", "0"))
+        .respond_with(ndjson(&[], false, "0"))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(LOGS))
+        .and(query_param("cursor", "0"))
+        .respond_with(ndjson(
+            &[(0, "[info] started"), (1, "[info] done")],
+            true,
+            "2",
+        ))
+        .with_priority(2)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(ACTIVATION))
+        .and(query_param("wait", "60"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(activation("act-1", "running")))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(ACTIVATION))
+        .respond_with(ResponseTemplate::new(200).set_body_json(activation("act-1", "success")))
+        .with_priority(2)
+        .mount(&server)
+        .await;
+
+    let entries: Vec<LogEntry> = client(&server)
+        .logs()
+        .follow("act-1", LogOptions::default())
+        .try_collect()
+        .await
+        .expect("log");
+    assert_eq!(lines(&entries), [(0, "[info] started"), (1, "[info] done")]);
+    assert_eq!(
+        paths(&server).await,
+        [LOGS, ACTIVATION, LOGS, ACTIVATION, LOGS],
+        "log, wait (running), log, wait (success), log"
+    );
+}
+
+#[tokio::test]
+async fn follow_ends_at_a_final_activation_whose_log_never_says_eof() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path(LOGS))
+        .and(query_param_is_missing("cursor"))
+        .respond_with(ndjson(&[(0, "[info] only")], false, "1"))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(LOGS))
+        .and(query_param("cursor", "1"))
+        .respond_with(ndjson(&[], false, "1"))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(ACTIVATION))
+        .respond_with(ResponseTemplate::new(200).set_body_json(activation("act-1", "error")))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let started = Instant::now();
+    let entries: Vec<LogEntry> = client(&server)
+        .logs()
+        .follow("act-1", LogOptions::default())
+        .try_collect()
+        .await
+        .expect("log");
+    assert_eq!(lines(&entries), [(0, "[info] only")]);
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
+#[tokio::test]
+async fn a_page_without_its_trailer_is_an_error() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path(LOGS))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_raw("{\"offset\":0,\"line\":\"x\"}\n", "application/x-ndjson"),
+        )
+        .mount(&server)
+        .await;
+    let result: Result<Vec<LogEntry>, Error> = client(&server)
+        .logs()
+        .follow("act-1", LogOptions::default())
+        .try_collect()
+        .await;
+    assert!(matches!(result, Err(Error::Protocol { .. })), "{result:?}");
+}
+
+#[tokio::test]
+async fn an_error_of_the_server_ends_the_stream() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(403).set_body_json(envelope("CS_AUTHZ_DENIED", "no")))
+        .mount(&server)
+        .await;
+    let result: Result<Vec<LogEntry>, Error> = client(&server)
+        .logs()
+        .follow("act-1", LogOptions::default())
+        .try_collect()
+        .await;
+    assert_eq!(result.expect_err("403").status(), Some(403));
+}

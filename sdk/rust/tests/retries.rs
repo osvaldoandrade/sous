@@ -1,0 +1,356 @@
+//! A call is repeated only when repeating it cannot do the work twice, and
+//! only after a network failure, 429 or 503.
+
+mod common;
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+use common::*;
+use futures::future::BoxFuture;
+use serde_json::json;
+use sous_client::types::ErrorCode;
+use sous_client::{Client, Error, RetryPolicy, TokenSource};
+use wiremock::matchers::{any, header, method};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+fn ok_status() -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_json(json!({"status": "ok"}))
+}
+
+fn alias() -> ResponseTemplate {
+    ResponseTemplate::new(200)
+        .set_body_json(json!({"alias": "prod", "version": 2, "updated_at_ms": 1}))
+}
+
+async fn answers(server: &MockServer, verb: &str, statuses: &[u16], then: ResponseTemplate) {
+    for status in statuses {
+        Mock::given(method(verb))
+            .respond_with(
+                ResponseTemplate::new(*status)
+                    .set_body_json(envelope("CS_RATE_LIMITED", "slow down")),
+            )
+            .up_to_n_times(1)
+            .with_priority(1)
+            .mount(server)
+            .await;
+    }
+    Mock::given(method(verb))
+        .respond_with(then)
+        .with_priority(2)
+        .mount(server)
+        .await;
+}
+
+#[tokio::test]
+async fn a_get_is_repeated_after_503_and_429() {
+    let server = MockServer::start().await;
+    answers(&server, "GET", &[503, 429], ok_status()).await;
+    let status = client(&server)
+        .health()
+        .live()
+        .await
+        .expect("third attempt");
+    assert_eq!(status.status, "ok");
+    assert_eq!(count(&server).await, 3);
+}
+
+#[tokio::test]
+async fn retry_after_is_waited_for() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(
+            ResponseTemplate::new(429)
+                .insert_header("retry-after", "1")
+                .set_body_json(envelope("CS_RATE_LIMITED", "slow down")),
+        )
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .respond_with(ok_status())
+        .with_priority(2)
+        .mount(&server)
+        .await;
+
+    let started = Instant::now();
+    client(&server)
+        .health()
+        .live()
+        .await
+        .expect("second attempt");
+    assert!(
+        started.elapsed() >= Duration::from_secs(1),
+        "{:?}",
+        started.elapsed()
+    );
+    assert_eq!(count(&server).await, 2);
+}
+
+#[tokio::test]
+async fn a_retry_after_longer_than_the_policy_waits_for_is_returned() {
+    let server = MockServer::start().await;
+    Mock::given(any())
+        .respond_with(
+            ResponseTemplate::new(503)
+                .insert_header("retry-after", "120")
+                .set_body_json(envelope("CS_STORAGE_UNAVAILABLE", "down")),
+        )
+        .mount(&server)
+        .await;
+    let started = Instant::now();
+    let err = client(&server).health().ready().await.expect_err("503");
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert_eq!(err.retry_after(), Some(Duration::from_secs(120)));
+    assert_eq!(err.code(), Some(&ErrorCode::StorageUnavailable));
+    assert_eq!(count(&server).await, 1);
+}
+
+#[tokio::test]
+async fn put_and_delete_are_repeated() {
+    let server = MockServer::start().await;
+    answers(&server, "PUT", &[503], alias()).await;
+    answers(&server, "DELETE", &[429], ResponseTemplate::new(204)).await;
+    let client = client(&server);
+    client.aliases().set("hello", "prod", 2).await.expect("set");
+    client
+        .aliases()
+        .delete("hello", "prod")
+        .await
+        .expect("deleted");
+    assert_eq!(count(&server).await, 4);
+}
+
+#[tokio::test]
+async fn a_post_without_an_idempotency_key_is_not_repeated() {
+    let server = MockServer::start().await;
+    answers(&server, "POST", &[503], ResponseTemplate::new(200)).await;
+    let err = client(&server)
+        .subscriptions()
+        .enable("orders")
+        .await
+        .expect_err("503");
+    assert_eq!(err.status(), Some(503));
+    assert_eq!(count(&server).await, 1);
+}
+
+#[tokio::test]
+async fn a_post_with_an_idempotency_key_is_repeated_with_the_same_key() {
+    let server = MockServer::start().await;
+    answers(
+        &server,
+        "POST",
+        &[429, 503],
+        ResponseTemplate::new(201).set_body_json(function("hello")),
+    )
+    .await;
+    let function = client(&server)
+        .functions()
+        .create(&sous_client::types::CreateFunctionRequest::new("hello"))
+        .idempotency_key("create-hello-1")
+        .await
+        .expect("third attempt");
+    assert_eq!(function.name, "hello");
+    let requests = server.received_requests().await.unwrap_or_default();
+    assert_eq!(requests.len(), 3);
+    for request in requests {
+        assert_eq!(
+            request.headers.get("idempotency-key").map(|v| v.as_bytes()),
+            Some(&b"create-hello-1"[..])
+        );
+        assert_eq!(request.body, br#"{"name":"hello"}"#);
+    }
+}
+
+#[tokio::test]
+async fn the_rotation_of_a_signing_key_is_never_repeated() {
+    let server = MockServer::start().await;
+    answers(&server, "POST", &[503], ResponseTemplate::new(200)).await;
+    let err = client(&server)
+        .signing_keys()
+        .rotate()
+        .idempotency_key("rotate-key-1")
+        .await
+        .expect_err("503");
+    assert_eq!(err.status(), Some(503));
+    assert_eq!(count(&server).await, 1);
+}
+
+#[tokio::test]
+async fn a_call_is_never_repeated_after_500_or_504() {
+    for status in [500, 504] {
+        let server = MockServer::start().await;
+        answers(&server, "GET", &[status], ok_status()).await;
+        let err = client(&server).health().live().await.expect_err("no retry");
+        assert_eq!(err.status(), Some(status));
+        assert_eq!(count(&server).await, 1, "{status}");
+    }
+}
+
+#[tokio::test]
+async fn three_attempts_in_all_by_default_and_one_turns_retries_off() {
+    let server = MockServer::start().await;
+    Mock::given(any())
+        .respond_with(
+            ResponseTemplate::new(503).set_body_json(envelope("CS_CODEQ_UNAVAILABLE", "down")),
+        )
+        .mount(&server)
+        .await;
+    let err = client(&server).health().live().await.expect_err("503");
+    assert_eq!(err.code(), Some(&ErrorCode::CodeQUnavailable));
+    assert_eq!(count(&server).await, 3);
+
+    server.reset().await;
+    Mock::given(any())
+        .respond_with(ResponseTemplate::new(503))
+        .mount(&server)
+        .await;
+    let client = builder(&server)
+        .retry(RetryPolicy::none())
+        .build()
+        .expect("client");
+    client.health().live().await.expect_err("503");
+    assert_eq!(count(&server).await, 1);
+}
+
+#[tokio::test]
+async fn a_network_failure_before_any_answer_is_repeated_for_a_get() {
+    let (url, accepted) = flaky_server(2).await;
+    let client = Client::builder()
+        .base_url(url)
+        .tenant("acme")
+        .retry(fast_retries())
+        .build()
+        .expect("client");
+    let status = client.health().live().await.expect("third connection");
+    assert_eq!(status.status, "ok");
+    assert_eq!(accepted.load(Ordering::SeqCst), 3);
+}
+
+#[tokio::test]
+async fn a_network_failure_is_repeated_for_a_post_only_with_a_key() {
+    let (url, accepted) = flaky_server(1).await;
+    let client = Client::builder()
+        .base_url(url)
+        .tenant("acme")
+        .retry(fast_retries())
+        .build()
+        .expect("client");
+    let err = client
+        .subscriptions()
+        .disable("orders")
+        .await
+        .expect_err("dropped");
+    assert!(matches!(err, Error::Http(_)), "{err:?}");
+    assert_eq!(accepted.load(Ordering::SeqCst), 1);
+
+    let (url, accepted) = flaky_server(1).await;
+    let client = Client::builder()
+        .base_url(url)
+        .tenant("acme")
+        .retry(fast_retries())
+        .build()
+        .expect("client");
+    // The answer is no subscription, so it fails to decode: what counts is
+    // that the call was repeated.
+    let err = client
+        .subscriptions()
+        .disable("orders")
+        .idempotency_key("disable-orders-1")
+        .await
+        .expect_err("not a subscription");
+    assert!(matches!(err, Error::Decode { .. }), "{err:?}");
+    assert_eq!(accepted.load(Ordering::SeqCst), 2);
+}
+
+/// A token source whose first token is refused, and that counts renewals.
+#[derive(Default)]
+struct Rotating {
+    renewals: AtomicUsize,
+}
+
+impl TokenSource for Rotating {
+    fn token(&self) -> BoxFuture<'_, sous_client::Result<String>> {
+        Box::pin(async { Ok("old".to_owned()) })
+    }
+
+    fn renew<'a>(
+        &'a self,
+        rejected: &'a str,
+    ) -> BoxFuture<'a, sous_client::Result<Option<String>>> {
+        Box::pin(async move {
+            assert_eq!(rejected, "old");
+            self.renewals.fetch_add(1, Ordering::SeqCst);
+            Ok(Some("new".to_owned()))
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_401_renews_the_token_once_and_repeats_the_call_once() {
+    let server = MockServer::start().await;
+    Mock::given(header("authorization", "Bearer old"))
+        .respond_with(
+            ResponseTemplate::new(401).set_body_json(envelope("CS_AUTHN_EXPIRED_TOKEN", "expired")),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(header("authorization", "Bearer new"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "sub": "u1", "tenant": "acme", "roles": ["admin"], "expires_at": 9
+        })))
+        .mount(&server)
+        .await;
+
+    let source = Arc::new(Rotating::default());
+    let client = Client::builder()
+        .base_url(server.uri())
+        .tenant("acme")
+        .token_source(source.clone())
+        .build()
+        .expect("client");
+    // A POST without a key is repeated too: a 401 did nothing.
+    let me = client.auth().whoami().await.expect("renewed");
+    assert_eq!(me.sub, "u1");
+    let _ = client.subscriptions().enable("orders").await;
+    assert_eq!(source.renewals.load(Ordering::SeqCst), 2);
+    assert_eq!(count(&server).await, 4);
+}
+
+#[tokio::test]
+async fn a_second_401_is_the_error() {
+    let server = MockServer::start().await;
+    Mock::given(any())
+        .respond_with(
+            ResponseTemplate::new(401).set_body_json(envelope("CS_AUTHN_INVALID_TOKEN", "no")),
+        )
+        .mount(&server)
+        .await;
+    let source = Arc::new(Rotating::default());
+    let client = Client::builder()
+        .base_url(server.uri())
+        .tenant("acme")
+        .token_source(source.clone())
+        .build()
+        .expect("client");
+    let err = client.auth().whoami().await.expect_err("401");
+    assert_eq!(err.code(), Some(&ErrorCode::AuthnInvalidToken));
+    assert_eq!(source.renewals.load(Ordering::SeqCst), 1);
+    assert_eq!(count(&server).await, 2);
+}
+
+#[tokio::test]
+async fn a_static_token_cannot_be_renewed() {
+    let server = MockServer::start().await;
+    Mock::given(any())
+        .respond_with(
+            ResponseTemplate::new(401).set_body_json(envelope("CS_AUTHN_EXPIRED_TOKEN", "expired")),
+        )
+        .mount(&server)
+        .await;
+    let err = client(&server).auth().whoami().await.expect_err("401");
+    assert_eq!(err.status(), Some(401));
+    assert_eq!(count(&server).await, 1);
+}
