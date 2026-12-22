@@ -6,7 +6,8 @@ name: release
 #
 # It publishes the cs CLI and the cs-server binaries with their SBOMs and
 # checksums, the server image on ghcr.io (named by its digest in the release
-# notes), and the npm package of the CLI when NPM_TOKEN is set. Only the
+# notes), the npm package of the CLI when NPM_TOKEN is set, and the Rust SDK
+# on crates.io when CARGO_REGISTRY_TOKEN is set. Only the
 # newest release moves the image's latest tag and npm's latest: a tag with a
 # suffix, such as v1.2.3-rc.1, is a prerelease, and a fix released for an
 # older line (v1.1.5 after v1.2.0) is not the latest.
@@ -212,3 +213,35 @@ jobs:
       - name: Skip (no NPM_TOKEN)
         if: env.NPM_TOKEN == ''
         run: echo "NPM_TOKEN is not set; the npm package is not published."
+
+  # The Rust SDK, sdk/rust, on crates.io as sous-client, under the version of
+  # the tag. crates.io takes a version once; a prerelease tag makes a
+  # prerelease version, which `cargo add` does not pick by default.
+  crates-io:
+    needs: publish
+    runs-on: ubuntu-latest
+    env:
+      # `secrets` cannot be read in `if:`; the environment can.
+      CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+    defaults:
+      run:
+        working-directory: sdk/rust
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install stable Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - name: Set the crate version from the tag
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          sed -i "0,/^version = \".*\"$/s//version = \"$version\"/" Cargo.toml
+          grep -m 1 '^version = ' Cargo.toml
+      - name: Publish
+        if: env.CARGO_REGISTRY_TOKEN != ''
+        # The version written above leaves the checkout dirty; the
+        # dependencies stay those of Cargo.lock.
+        run: cargo publish --allow-dirty
+      - name: Skip (no CARGO_REGISTRY_TOKEN)
+        if: env.CARGO_REGISTRY_TOKEN == ''
+        run: echo "CARGO_REGISTRY_TOKEN is not set; the crate is not published."
