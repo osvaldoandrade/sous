@@ -55,7 +55,7 @@ test("follow streams a complete log as NDJSON and ends at its trailer", async (t
     { offset: 1, line: "[error] Error: boom\n    at handler (function.js:3:9)" },
   ]);
   assert.equal(server.requests.length, 1);
-  assert.equal(server.requests[0]?.url, "/v1/tenants/acme/activations/a1/logs?format=ndjson");
+  assert.equal(server.requests[0]?.url, "/v1/tenants/acme/activations/a1/logs?format=ndjson&wait=60s");
   assert.equal(server.requests[0]?.headers.accept, "application/x-ndjson");
 });
 
@@ -93,10 +93,62 @@ test("follow waits for a running activation, then reads its log to the end", asy
   assert.deepEqual(
     server.requests.map((r) => r.url),
     [
-      "/v1/tenants/acme/activations/a1/logs?format=ndjson",
-      "/v1/tenants/acme/activations/a1?wait=60s",
+      "/v1/tenants/acme/activations/a1/logs?format=ndjson&wait=60s",
+      "/v1/tenants/acme/activations/a1",
       "/v1/tenants/acme/activations/a1/logs?format=ndjson&cursor=0",
     ],
+  );
+});
+
+test("follow reads a live log as it is written, each read held until there is a line", async (t) => {
+  let empty = 0;
+  const server = await serve(t, (req, res) => {
+    if (req.path.endsWith("/a1")) {
+      sendJson(res, 200, activation("a1", "running"));
+    } else if (req.query.get("cursor") === "2") {
+      ndjson(res, { eof: true, next_cursor: "2", truncated: false });
+    } else if (req.query.get("cursor") === "1" && empty++ > 0) {
+      ndjson(res, { offset: 1, line: "b" }, { eof: false, next_cursor: "2", truncated: false });
+    } else if (req.query.get("cursor") === "1") {
+      ndjson(res, { eof: false, next_cursor: "1", truncated: false });
+    } else {
+      ndjson(res, { offset: 0, line: "a" }, { eof: false, next_cursor: "1", truncated: false });
+    }
+  });
+  const entries = await collect(clientOf(server).logs.follow("a1"));
+  assert.deepEqual(entries, [
+    { offset: 0, line: "a" },
+    { offset: 1, line: "b" },
+  ]);
+  assert.deepEqual(
+    server.requests.map((r) => r.url),
+    [
+      "/v1/tenants/acme/activations/a1/logs?format=ndjson&wait=60s",
+      "/v1/tenants/acme/activations/a1/logs?format=ndjson&wait=60s&cursor=1",
+      "/v1/tenants/acme/activations/a1",
+      "/v1/tenants/acme/activations/a1/logs?format=ndjson&wait=60s&cursor=1",
+      "/v1/tenants/acme/activations/a1/logs?format=ndjson&wait=60s&cursor=2",
+    ],
+  );
+});
+
+test("follow goes on with the live log of an activation not on record yet, once it read lines of it", async (t) => {
+  let empty = 0;
+  const server = await serve(t, (req, res) => {
+    if (!req.path.endsWith("/logs")) {
+      sendError(res, 404, "CS_NOT_FOUND", "activation not found");
+    } else if (req.query.get("cursor") === "1" && empty++ > 0) {
+      ndjson(res, { offset: 1, line: "b" }, { eof: true, next_cursor: "2", truncated: false });
+    } else if (req.query.get("cursor") === "1") {
+      ndjson(res, { eof: false, next_cursor: "1", truncated: false });
+    } else {
+      ndjson(res, { offset: 0, line: "a" }, { eof: false, next_cursor: "1", truncated: false });
+    }
+  });
+  const entries = await collect(clientOf(server).logs.follow("a1"));
+  assert.deepEqual(
+    entries.map((e) => e.line),
+    ["a", "b"],
   );
 });
 
