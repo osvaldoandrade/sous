@@ -16,3 +16,10 @@ https://github.com/osvaldoandrade/sous/wiki/Creating-Functions-Python.
 within the capabilities of `manifest.json`. What the function prints is a
 line of its log. A call that fails raises `cs.HostError`; raise
 `cs.CsError(code, message, retryable=...)` to fail with a code of your own.
+
+## Types
+
+`cs.pyi`, next to `function.py`, declares the module `cs` for an editor or
+a type checker. The distribution `sous-function` ships the same stubs:
+`pip install sous-function` in the environment of the editor, and `cs.pyi`
+may go.

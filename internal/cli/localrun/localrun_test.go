@@ -31,7 +31,11 @@ func function(t *testing.T, manifest string, files map[string][]byte) fundir.Fun
 	dir := t.TempDir()
 	files["manifest.json"] = []byte(manifest)
 	for name, data := range files {
-		if err := os.WriteFile(filepath.Join(dir, name), data, 0o644); err != nil {
+		path := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, data, 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}

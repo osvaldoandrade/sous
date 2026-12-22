@@ -49,3 +49,12 @@ remains usable.
 
 Return a JSON envelope. Non-success statuses are reported back to Cadence as
 an activity failure with retry semantics governed by the workflow.
+
+## Types
+
+`cs.d.ts`, next to `function.js`, declares what the runtime gives the
+function: the event of each trigger, `ctx`, `CsError`, the helpers and
+`cs`. The npm package `@osvaldoandrade/sous-function` ships the same
+declarations: `npm install --save-dev @osvaldoandrade/sous-function`, then
+`/// <reference types="@osvaldoandrade/sous-function" />` in place of the
+reference to `cs.d.ts`, or the package in the `types` of a `jsconfig.json`.

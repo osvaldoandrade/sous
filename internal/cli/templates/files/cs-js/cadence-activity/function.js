@@ -1,5 +1,7 @@
 // @ts-check
 /// <reference path="./cs.d.ts" />
+// cs.d.ts declares what the runtime gives the function; the npm package
+// @osvaldoandrade/sous-function ships it too (see README.md).
 // Cadence activity handler. The Cadence poller delivers the
 // activity payload as `event` and sets ctx.trigger.type === "cadence".
 // See https://github.com/osvaldoandrade/sous/wiki/Event-Sources-Cadence-Activities for the WorkerBinding contract.
