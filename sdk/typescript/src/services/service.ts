@@ -1,8 +1,10 @@
+import { NoTenantError } from "../errors.js";
 import type { Transport } from "../transport.js";
 
 /** What the services of one client share: how to send, and where. */
 export interface ServiceContext {
   readonly transport: Transport;
+  /** The tenant, or "" for a client that has none yet. */
   readonly tenant: string;
   readonly namespace: string;
 }
@@ -19,7 +21,11 @@ export abstract class Service {
     return this.context.transport;
   }
 
+  /** The tenant of the client. A call that names it fails, unsent, while there is none. */
   protected get tenant(): string {
+    if (this.context.tenant === "") {
+      throw new NoTenantError();
+    }
     return this.context.tenant;
   }
 

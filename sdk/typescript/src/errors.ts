@@ -71,6 +71,18 @@ export class SousNetworkError extends SousError {
   }
 }
 
+/**
+ * A call that names the tenant, made by a client that has none. Nothing was
+ * sent: `withTenant` gives the client its tenant.
+ */
+export class NoTenantError extends SousError {
+  override name = "NoTenantError";
+
+  constructor() {
+    super("the client has no tenant: withTenant gives it one");
+  }
+}
+
 /** Tikti did not exchange an API key for an access token. */
 export class TokenExchangeError extends SousError {
   override name = "TokenExchangeError";

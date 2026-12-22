@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { SousClient, VERSION } from "../src/index.js";
-import { clientOf, sendJson, serve } from "./helpers.js";
+import { NoTenantError, SousClient, VERSION } from "../src/index.js";
+import { clientOf, collect, sendJson, serve } from "./helpers.js";
 
 const whoami = { sub: "svc", tenant: "acme", roles: [], expires_at: 0 };
 
@@ -60,10 +60,34 @@ test("the namespace is default unless given", () => {
   assert.equal(new SousClient({ baseUrl: "http://localhost:8080", tenant: "acme" }).namespace, "default");
 });
 
-test("a client needs an http base URL and a tenant", () => {
+test("a client needs an http base URL", () => {
   assert.throws(() => new SousClient({ baseUrl: "localhost:8080", tenant: "acme" }), TypeError);
   assert.throws(() => new SousClient({ baseUrl: "http://h/?x=1", tenant: "acme" }), TypeError);
-  assert.throws(() => new SousClient({ baseUrl: "http://h", tenant: "" }), TypeError);
   assert.throws(() => new SousClient({ baseUrl: "http://h", tenant: "acme", namespace: "" }), TypeError);
   assert.throws(() => new SousClient({ baseUrl: "http://h", gatewayUrl: "nope", tenant: "acme" }), TypeError);
+  assert.throws(() => new SousClient({ baseUrl: "http://h" }).withTenant(""), TypeError);
+});
+
+test("a client without a tenant refuses, unsent, the calls that name one until withTenant", async (t) => {
+  const server = await serve(t, (req, res) =>
+    req.path === "/v1/auth/whoami"
+      ? sendJson(res, 200, whoami)
+      : req.path === "/healthz"
+        ? sendJson(res, 200, { status: "ok" })
+        : sendJson(res, 200, { items: [], next_cursor: "" }),
+  );
+  const login = clientOf(server, { tenant: undefined });
+  assert.equal(login.tenant, "");
+  await login.health.live();
+  const who = await login.auth.whoami();
+  await assert.rejects(login.functions.listPage(), NoTenantError);
+  await assert.rejects(login.functions.get("hello"), NoTenantError);
+  await assert.rejects(collect(login.functions.list()), NoTenantError);
+  await assert.rejects(login.invocations.http("hello", "prod"), NoTenantError);
+  assert.deepEqual(
+    server.requests.map((r) => r.path),
+    ["/healthz", "/v1/auth/whoami"],
+  );
+  await login.withTenant(who.tenant).functions.listPage();
+  assert.equal(server.requests[2]?.path, "/v1/tenants/acme/namespaces/default/functions");
 });
