@@ -119,16 +119,13 @@ func New(deps roles.Deps) (*Executor, error) {
 // the functions with what wiring gives them.
 func (e *Executor) newWorkers(wiring runtime.Wiring) (*worker.Pool, error) {
 	isolation, caps := e.cfg.CSInvokerPool.Isolation, e.cfg.CSInvokerPool.Limits
-	spare := isolation.Spare
-	if spare < 1 {
-		spare = config.DefaultIsolationSpare
-	}
+	spareMin, spare := e.cfg.CSInvokerPool.Spares()
 	keep := config.DefaultIsolationKeep
 	if isolation.Keep != nil {
 		keep = *isolation.Keep
 	}
 	return worker.New(worker.Config{
-		Spare: spare, Keep: keep, KV: wiring.KV, CodeQ: wiring.CodeQ, Cadence: wiring.Cadence,
+		Spare: spare, SpareMin: spareMin, Keep: keep, KV: wiring.KV, CodeQ: wiring.CodeQ, Cadence: wiring.Cadence,
 		MaxResultBytes: caps.MaxResultBytes, MaxErrorBytes: caps.MaxErrorBytes, MaxLogBytes: caps.MaxLogBytes,
 		ParentActivationHosts: e.cfg.CSInvokerPool.ParentActivationHosts, Logger: e.logger,
 		Started: e.metrics.FunctionProcess,

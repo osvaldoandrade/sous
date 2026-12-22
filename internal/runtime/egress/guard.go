@@ -19,6 +19,22 @@ var ErrBlockedAddress = errors.New("egress: destination address is not allowed")
 // MaxRedirects bounds how many redirects a single fetch may follow.
 const MaxRedirects = 5
 
+// The idle connections the client of functions keeps (see NewHTTPClient).
+const (
+	// MaxIdleConnsPerHost is how many connections to one host wait for
+	// the next request. Without it, net/http keeps two, and a function that
+	// sends more requests than that to one host at a time opens new
+	// connections, with their TLS handshakes, for the rest every time.
+	MaxIdleConnsPerHost = 16
+	// MaxIdleConns bounds the idle connections to all hosts together.
+	MaxIdleConns = 64
+	// IdleConnTimeout is how long an idle connection is kept: less than
+	// the minute after which load balancers commonly close one, so that the
+	// client closes it first and a request does not go out on a connection
+	// the server is closing.
+	IdleConnTimeout = 30 * time.Second
+)
+
 // MaxResponseBodyBytes bounds how much of a response body the host reads
 // on behalf of a function. A larger body fails the fetch instead of being
 // buffered into the invoker's memory.
@@ -112,6 +128,12 @@ func DialControl(_ string, address string, _ syscall.RawConn) error {
 // in its context, from the function's http.timeoutMs and its own deadline
 // (see runtime.FetchTimeout).
 //
+// A runtime builds the client once and sends every request of its functions
+// through it, so that a connection serves the requests after the one that
+// opened it. It keeps up to MaxIdleConnsPerHost idle connections to a host,
+// for a function that sends several requests to one API at a time, and
+// MaxIdleConns in all.
+//
 // guardEnabled is consulted on each connection; nil means always enabled.
 // Tests that target a loopback server return false from it.
 func NewHTTPClient(guardEnabled func() bool) *http.Client {
@@ -129,8 +151,9 @@ func NewHTTPClient(guardEnabled func() bool) *http.Client {
 		Transport: &http.Transport{
 			DialContext:           dialer.DialContext,
 			ForceAttemptHTTP2:     true,
-			MaxIdleConns:          64,
-			IdleConnTimeout:       90 * time.Second,
+			MaxIdleConns:          MaxIdleConns,
+			MaxIdleConnsPerHost:   MaxIdleConnsPerHost,
+			IdleConnTimeout:       IdleConnTimeout,
 			TLSHandshakeTimeout:   10 * time.Second,
 			ExpectContinueTimeout: time.Second,
 		},

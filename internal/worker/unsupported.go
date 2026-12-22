@@ -32,6 +32,7 @@ func IsChild() bool { return false }
 type Config struct {
 	Command               []string
 	Spare                 int
+	SpareMin              int
 	Keep                  int
 	KeptIdle              time.Duration
 	MaxUses               int

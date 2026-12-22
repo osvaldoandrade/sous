@@ -67,9 +67,14 @@ type Config struct {
 	// Command starts a process that calls RunIfChild. Empty means this
 	// program.
 	Command []string
-	// Spare is how many fresh processes are kept ready for invocations of
-	// functions that have none of their own waiting.
+	// Spare is how many fresh processes are kept ready, at most, for
+	// invocations of functions that have none of their own waiting. The
+	// pool keeps as many as invocations took fresh processes in the busiest
+	// second of the last KeptIdle, between SpareMin and Spare.
 	Spare int
+	// SpareMin is how many fresh processes are kept ready however few were
+	// taken lately. It is at most Spare.
+	SpareMin int
 	// Keep is how many processes that ran a function are kept, in all, for
 	// the next invocation of the same version of that function. Zero keeps
 	// none: every invocation then runs in a process nothing ran in before.
@@ -130,7 +135,9 @@ type Pool struct {
 	spares  chan *process
 	kick    chan struct{}
 	// starting bounds how many processes are being started at once.
-	starting  chan struct{}
+	starting chan struct{}
+	// sizer says how many spare processes to keep ready.
+	sizer     *spareSizer
 	closed    chan struct{}
 	closeOnce sync.Once
 	helpers   sync.WaitGroup
@@ -168,6 +175,7 @@ func New(cfg Config) (*Pool, error) {
 	if p.cfg.MaxUses <= 0 {
 		p.cfg.MaxUses = DefaultMaxUses
 	}
+	p.sizer = newSpareSizer(cfg.SpareMin, cfg.Spare, p.cfg.KeptIdle)
 	// The first one is started here, so that a program that cannot be
 	// started as a function's process fails now and not at the first
 	// invocation.
@@ -239,7 +247,8 @@ func (p *Pool) keep(function string, w *process) {
 	}
 }
 
-// retire ends the kept processes that nothing came for.
+// retire ends the kept processes that nothing came for, and the spare ones
+// beyond those the pool wants ready now.
 func (p *Pool) retire() {
 	defer p.helpers.Done()
 	ticker := time.NewTicker(max(p.cfg.KeptIdle/4, 10*time.Millisecond))
@@ -252,6 +261,20 @@ func (p *Pool) retire() {
 		}
 		for _, w := range p.kept.retire(time.Now().Add(-p.cfg.KeptIdle), gone) {
 			w.stop()
+		}
+		p.trimSpares()
+	}
+}
+
+// trimSpares ends spare processes until no more wait than the pool wants
+// ready.
+func (p *Pool) trimSpares() {
+	for len(p.spares) > p.sizer.want(time.Now()) {
+		select {
+		case w := <-p.spares:
+			w.stop()
+		default:
+			return
 		}
 	}
 }
@@ -272,7 +295,7 @@ func (p *Pool) offer(w *process) bool {
 	}
 }
 
-// fill keeps the spare processes at their number.
+// fill starts spare processes until as many wait as the pool wants ready.
 func (p *Pool) fill() {
 	defer p.helpers.Done()
 	for {
@@ -281,7 +304,7 @@ func (p *Pool) fill() {
 			return
 		case <-p.kick:
 		}
-		for len(p.spares) < cap(p.spares) {
+		for len(p.spares) < p.sizer.want(time.Now()) {
 			select {
 			case <-p.closed:
 				return
@@ -322,6 +345,9 @@ func (p *Pool) take(ctx context.Context, function string) (w *process, how strin
 	if w := p.takeKept(function); w != nil {
 		return w, StartKept, nil
 	}
+	// The invocation needs a fresh process: the spares follow how many did
+	// lately.
+	p.sizer.took(time.Now())
 	for {
 		select {
 		case w := <-p.spares:
