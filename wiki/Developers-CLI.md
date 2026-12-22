@@ -15,7 +15,7 @@ The commands follow the services of the SDK one to one:
 | `cs fn init`, `cs fn test` | Write a new function from a template; run it on this machine. | none: local |
 | `cs fn create`, `get`, `list`, `delete` | Manage the functions of the namespace. | `Functions` |
 | `cs fn deploy` | Create the function of a directory if needed, upload it and publish it. | `Functions.Deploy` |
-| `cs publish` | Upload the code of a function and publish it as its next version, signed with `--sign-key`. | `Functions.UploadDraft`, `Versions.Publish` |
+| `cs publish` | Upload the code of a function that exists and publish it as its next version, signed with `--sign-key`. | `Functions.Get`, `Functions.Deploy` |
 | `cs fn versions`, `cs fn sbom`, `cs fn rollback` | List and read versions, print an SBOM, point an alias back. | `Versions`, `Aliases` |
 | `cs alias set`, `get`, `list`, `delete` | Point the aliases of a function at its versions. | `Aliases` |
 | `cs invoke` | Run a function, synchronously or with `--async --wait`. | `Invocations` |
@@ -188,7 +188,7 @@ The templates are in [`internal/cli/templates/files`](https://github.com/osvaldo
 
 ## Publishing and signing
 
-`cs fn deploy [<dir>]` reads the manifest of a directory, creates the function when it does not exist, uploads a draft of its files and publishes it. `cs publish <function> [<dir>]` uploads and publishes a function that exists. Both send `manifest.json`, the entry file of the runtime and the files the manifest's imports name by path, none of them outside the directory, and both take the configuration of the version:
+`cs fn deploy [<dir>]` reads the manifest of a directory, creates the function when it does not exist, uploads a draft of its files and publishes it. `cs publish <function> [<dir>]` uploads and publishes a function that exists, and refuses a name that no function has, so that a typo makes no new function. Both are `Functions.Deploy` of the SDK. Both send `manifest.json`, the entry file of the runtime and the files the manifest's imports name by path, none of them outside the directory, and both take the configuration of the version:
 
 - `--alias` to point an alias at the new version;
 - `--invoke-http-roles`, `--invoke-schedule-roles` and `--invoke-cadence-roles`: who may run the version, by trigger. Without roles nobody may;
@@ -196,7 +196,7 @@ The templates are in [`internal/cli/templates/files`](https://github.com/osvaldo
 - `--env NAME=VALUE` and `--secret NAME=provider/path`;
 - `--sign-key <file>`, which signs the publish.
 
-An installation with `plugins.signing.required` refuses a publish without a signature ([Signing and SBOM](Managing-Functions-Signing-and-SBOM)). `cs signing-key rotate --out <file>` makes a key pair for the tenant and writes it to a new file readable by the user alone; the private key is in that answer only. `--sign-key <file>` then signs each publish with it: the digest of the uploaded bundle, the function, and the configuration the version is stored with. A function whose manifest declares imports cannot be signed by `cs`, because the publish freezes them into the bundle.
+An installation with `plugins.signing.required` refuses a publish without a signature ([Signing and SBOM](Managing-Functions-Signing-and-SBOM)). `cs signing-key rotate --out <file>` makes a key pair for the tenant and writes it to a new file readable by the user alone; the private key is in that answer only. `--sign-key <file>` then signs each publish with it, through the SDK (`client.Ed25519Signer`): the digest of the uploaded bundle, the function, and the configuration the version is stored with, which the SDK sends whole, the manifest's limits and capabilities filled in. A function whose manifest declares imports cannot be signed before its publish, which freezes them into the bundle: such a signed publish is refused before anything is sent, with exit `1` and `the publish cannot be signed`.
 
 ```bash
 cs signing-key rotate --out ~/.sous/acme.key

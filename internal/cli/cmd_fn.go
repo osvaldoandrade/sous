@@ -13,7 +13,6 @@ import (
 	"github.com/osvaldoandrade/sous/client"
 	"github.com/osvaldoandrade/sous/internal/bundle"
 	"github.com/osvaldoandrade/sous/internal/cli/failure"
-	"github.com/osvaldoandrade/sous/internal/cli/fundir"
 	"github.com/osvaldoandrade/sous/internal/cli/output"
 )
 
@@ -206,12 +205,20 @@ func (p publishFlags) config() (api.VersionConfig, error) {
 	}, nil
 }
 
-// signer is the signer of --sign-key, or nil without one.
-func (p publishFlags) signer() (*signer, error) {
-	if p.signKey == "" {
-		return nil, nil
+// options are the options of a deploy of the function name that the flags
+// give: the alias, the configuration and the signer of --sign-key.
+func (p publishFlags) options(name string) (client.DeployOptions, error) {
+	config, err := p.config()
+	if err != nil {
+		return client.DeployOptions{}, err
 	}
-	return loadSigner(p.signKey)
+	opts := client.DeployOptions{Name: name, Alias: p.alias, Config: config}
+	if p.signKey != "" {
+		if opts.Sign, err = loadSigner(p.signKey); err != nil {
+			return opts, err
+		}
+	}
+	return opts, nil
 }
 
 func (c *cli) fnDeployCommand() *cobra.Command {
@@ -262,23 +269,9 @@ func deployedView() output.View[deployed] {
 }
 
 func (c *cli) deploy(ctx context.Context, dir, name string, p publishFlags) error {
-	config, err := p.config()
+	opts, err := p.options(name)
 	if err != nil {
 		return err
-	}
-	sign, err := p.signer()
-	if err != nil {
-		return err
-	}
-	opts := client.DeployOptions{Name: name, Alias: p.alias, Config: config}
-	if sign != nil {
-		fn, err := fundir.Read(dir)
-		if err != nil {
-			return err
-		}
-		opts.Sign = func(_ context.Context, req client.SignRequest) (string, error) {
-			return sign.sign(req, fn.Manifest)
-		}
 	}
 	s, err := c.session(ctx)
 	if err != nil {

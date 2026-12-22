@@ -35,6 +35,9 @@ func explain(err error) error {
 		return failure.FromAnswer(answerOf(apiErr))
 	}
 	switch {
+	case errors.Is(err, client.ErrNotSignable):
+		return failure.Wrap(err, "the publish cannot be signed",
+			"sign with a key file of cs signing-key rotate --out, and a manifest without imports, which the publish adds to the bundle; or publish it unsigned")
 	case errors.Is(err, client.ErrNoTenant):
 		return failure.Wrap(err, "no tenant", "log in with cs auth login, or set "+EnvTenant)
 	case errors.Is(err, client.ErrInvalidArgument):

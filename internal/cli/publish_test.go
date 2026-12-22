@@ -77,6 +77,7 @@ func TestPublishUploadsAndPublishesSigned(t *testing.T) {
 	fake := newFakeAPI(t)
 	h := newHarness(t)
 	h.login(fake)
+	fake.on("GET", nsPath+"/functions/hello", 200, `{"function":{"name":"hello","runtime":"cs-js"}}`)
 	fake.on("PUT", nsPath+"/functions/hello/draft", 200, `{"draft_id":"d1","sha256":"`+sha+`","size_bytes":10,"expires_at_ms":1}`)
 	fake.on("POST", nsPath+"/functions/hello/versions", 201, `{"version":4,"sha256":"`+sha+`","published_at_ms":1}`)
 	key, public := keyPair(t)
@@ -96,8 +97,12 @@ func TestPublishUploadsAndPublishesSigned(t *testing.T) {
 		t.Fatal(err)
 	}
 	if body.DraftID != "d1" || body.Alias != "prod" || body.Config.MemoryMB != 128 || body.Config.TimeoutMS != 3000 || body.Config.Env["MODE"] != "prod" ||
-		len(body.Config.Authz.InvokeHTTPRoles) != 2 || req.Header.Get("Idempotency-Key") == "" {
+		len(body.Config.Authz.InvokeHTTPRoles) != 2 || body.Config.Capabilities == nil || req.Header.Get("Idempotency-Key") == "" {
 		t.Fatalf("published %+v", body)
+	}
+	// The function exists, so the publish made none.
+	if len(fake.requests("POST", nsPath+"/functions")) != 0 {
+		t.Fatal("cs publish created the function")
 	}
 	verify(t, req.Header.Get("X-CS-Signature"), sha, "hello", req.Body, public)
 }
@@ -129,10 +134,25 @@ func TestDeploy(t *testing.T) {
 	}
 }
 
+// A publish makes a version of a function that is there.
+func TestPublishOfAFunctionThatIsNotThere(t *testing.T) {
+	fake := newFakeAPI(t)
+	h := newHarness(t)
+	h.login(fake)
+	r := h.run("publish", "helo", helloDir(t))
+	if r.code != failure.ExitUsage || !strings.Contains(r.stderr, `error: no function "helo" in namespace default`) || !strings.Contains(r.stderr, "cs fn deploy") {
+		t.Fatalf("exit %d: %q", r.code, r.stderr)
+	}
+	if len(fake.requests("POST", nsPath+"/functions"))+len(fake.requests("PUT", nsPath+"/functions/helo/draft")) != 0 {
+		t.Fatal("cs publish sent the function")
+	}
+}
+
 func TestSigningRefusesWhatItCannotSign(t *testing.T) {
 	h := newHarness(t)
 	fake := newFakeAPI(t)
 	h.login(fake)
+	fake.on("GET", nsPath+"/functions/hello", 200, `{"function":{"name":"hello","runtime":"cs-js"}}`)
 	notAKey := filepath.Join(t.TempDir(), "k")
 	writeFile(t, notAKey, `{"kid":"x"}`)
 	if r := h.run("publish", "hello", helloDir(t), "--sign-key", notAKey); r.code != 1 || !strings.Contains(r.stderr, "is not a signing key") {
@@ -142,8 +162,22 @@ func TestSigningRefusesWhatItCannotSign(t *testing.T) {
 	dir := helloDir(t)
 	writeFile(t, filepath.Join(dir, "manifest.json"), strings.Replace(helloManifest, `"handler":"default",`, `"handler":"default","imports":{"lib":{"path":"function.js"}},`, 1))
 	fake.on("PUT", nsPath+"/functions/hello/draft", 200, `{"draft_id":"d1","sha256":"`+sha+`"}`)
-	if r := h.run("publish", "hello", dir, "--sign-key", key); r.code != 1 || !strings.Contains(r.stderr, "cs cannot sign a function whose manifest declares imports") {
-		t.Fatalf("exit %d: %q", r.code, r.stderr)
+	for _, args := range [][]string{{"publish", "hello", dir}, {"fn", "deploy", dir, "--name", "hello"}} {
+		r := h.run(append(args, "--sign-key", key)...)
+		if r.code != failure.ExitUsage || !strings.Contains(r.stderr, "error: the publish cannot be signed") || !strings.Contains(r.stderr, "declares imports") {
+			t.Fatalf("cs %s: exit %d: %q", strings.Join(args, " "), r.code, r.stderr)
+		}
+	}
+	// Nothing was sent: not the draft, not the version.
+	if len(fake.requests("PUT", nsPath+"/functions/hello/draft"))+len(fake.requests("POST", nsPath+"/functions/hello/versions")) != 0 {
+		t.Fatal("sent what it could not sign")
+	}
+	// A key file whose key has a size of no Ed25519 key.
+	badSize := filepath.Join(t.TempDir(), "k")
+	writeFile(t, badSize, `{"kid":"kid_0123456789ab","private_key":"`+base64.StdEncoding.EncodeToString([]byte("short"))+`"}`)
+	fake.on("POST", nsPath+"/functions/hello/versions", 201, `{"version":2}`)
+	if r := h.run("publish", "hello", helloDir(t), "--sign-key", badSize); r.code != failure.ExitUsage || !strings.Contains(r.stderr, "error: the publish cannot be signed") {
+		t.Fatalf("a key of the wrong size: exit %d: %q", r.code, r.stderr)
 	}
 	if len(fake.requests("POST", nsPath+"/functions/hello/versions")) != 0 {
 		t.Fatal("published what it could not sign")

@@ -5,6 +5,7 @@ package stack
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -586,5 +587,68 @@ func TestCLIRunsOnVariablesAlone(t *testing.T) {
 	c.json(&shown, "profile", "show")
 	if shown.Name != "default" {
 		t.Fatalf("after the delete of the profile in use, cs profile show printed %+v", shown)
+	}
+}
+
+// A publish that cs signs with --sign-key reaches the control plane as one
+// that the SDK signs: with a key that is not the tenant's, both are refused
+// alike. The stack grants no rotation of signing keys, so no key of the
+// tenant can sign here. A signed publish of a manifest with imports is
+// refused by both before anything is sent.
+func TestCLISignsAsTheSDKDoes(t *testing.T) {
+	in := install(t)
+	c := newCLI(t, in)
+	ctx := context.Background()
+	keyValue := stackEnv(t, "SOUS_STACK_LOGIN_CREDENTIAL")
+	sdk := newSDK(t, in, keyValue)
+	c.ok("auth", "login", "--api-url", in.control, "--credential-file", c.file("keys/sous", keyValue))
+	public, private, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kid := "kid_000000000000"
+	raw, _ := json.Marshal(api.RotatedSigningKey{KID: kid, Algorithm: "ed25519", PublicKey: public, PrivateKey: private})
+	key := c.file("keys/acme.key", string(raw))
+
+	suffix := fmt.Sprint(time.Now().UnixNano())
+	name := "signed_" + suffix
+	dir := filepath.Join(c.home, name)
+	c.ok("fn", "init", dir)
+	c.file(name+"/function.js", source(1))
+	r := c.run("fn", "deploy", dir, "--sign-key", key, "-o", "json")
+	var report struct {
+		Error struct {
+			Code api.ErrorCode `json:"code"`
+		} `json:"error"`
+	}
+	if r.code != 1 || json.Unmarshal([]byte(r.stderr), &report) != nil {
+		t.Fatalf("a publish signed with a key that is not the tenant's: exit %d: %s", r.code, r.stderr)
+	}
+	if code := report.Error.Code; code != api.CodeSignatureKeyNotFound && code != api.CodeSignatureInvalid {
+		t.Fatalf("the signed publish was refused with %s", code)
+	}
+	_, err = sdk.Functions.Deploy(ctx, dir, client.DeployOptions{Name: name, Sign: client.Ed25519Signer(kid, private)})
+	if got := client.ErrorCodeOf(err); got != report.Error.Code {
+		t.Fatalf("the CLI was refused with %s, the SDK with %s (%v)", report.Error.Code, got, err)
+	}
+
+	// A manifest with imports.
+	withImports := "imports_" + suffix
+	importsDir := filepath.Join(c.home, withImports)
+	c.ok("fn", "init", importsDir)
+	manifest, err := os.ReadFile(filepath.Join(importsDir, "manifest.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.file(withImports+"/lib.js", "export const x = 1;")
+	c.file(withImports+"/manifest.json", strings.Replace(string(manifest), `"handler": "default",`, `"handler": "default", "imports": {"lib": {"path": "lib.js"}},`, 1))
+	if r := c.run("fn", "deploy", importsDir, "--sign-key", key); r.code != 1 || !strings.Contains(r.stderr, "the publish cannot be signed") {
+		t.Fatalf("a signed deploy of a manifest with imports: exit %d: %s", r.code, r.stderr)
+	}
+	if _, err := sdk.Functions.Deploy(ctx, importsDir, client.DeployOptions{Sign: client.Ed25519Signer(kid, private)}); !errors.Is(err, client.ErrNotSignable) {
+		t.Fatalf("the SDK: %v", err)
+	}
+	if _, err := sdk.Functions.Get(ctx, withImports); !client.IsNotFound(err) {
+		t.Fatalf("a deploy that could not be signed created the function: %v", err)
 	}
 }

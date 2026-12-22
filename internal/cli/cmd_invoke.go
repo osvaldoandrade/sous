@@ -16,7 +16,6 @@ import (
 	"github.com/osvaldoandrade/sous/api"
 	"github.com/osvaldoandrade/sous/client"
 	"github.com/osvaldoandrade/sous/internal/cli/failure"
-	"github.com/osvaldoandrade/sous/internal/cli/fundir"
 	"github.com/osvaldoandrade/sous/internal/cli/output"
 )
 
@@ -34,9 +33,10 @@ func (c *cli) publishCommand() *cobra.Command {
 		Use:   "publish <function> [<dir>]",
 		Short: "Upload the code of a function and publish it as its next version",
 		Long: "Upload the function in a directory, the current one by default, as a draft of a\n" +
-			"function that exists, and publish the draft as its next version. With --sign-key\n" +
-			"the publish carries the signature of the version, which an installation with\n" +
-			"plugins.signing.required needs; cs signing-key rotate --out writes the key.",
+			"function that exists, and publish the draft as its next version, as cs fn deploy\n" +
+			"does but for a function that is not there. With --sign-key the publish carries\n" +
+			"the signature of the version, which an installation with plugins.signing.required\n" +
+			"needs; cs signing-key rotate --out writes the key.",
 		Example: "  cs publish hello examples/hello --alias prod --invoke-http-roles cs:function:invoke:api\n" +
 			"  cs publish hello . --sign-key acme.key",
 		Args: positional("<function>", "[<dir>]"),
@@ -49,19 +49,11 @@ func (c *cli) publishCommand() *cobra.Command {
 		},
 	}
 	p.add(cmd.Flags())
-	return calls(cmd, "uploadDraft", "publishVersion")
+	return calls(cmd, "getFunction", "uploadDraft", "publishVersion")
 }
 
 func (c *cli) publish(ctx context.Context, function, dir string, p publishFlags) error {
-	config, err := p.config()
-	if err != nil {
-		return err
-	}
-	sign, err := p.signer()
-	if err != nil {
-		return err
-	}
-	fn, err := fundir.Read(dir)
+	opts, err := p.options(function)
 	if err != nil {
 		return err
 	}
@@ -69,30 +61,20 @@ func (c *cli) publish(ctx context.Context, function, dir string, p publishFlags)
 	if err != nil {
 		return err
 	}
-	draft, err := s.Functions.UploadDraft(ctx, function, client.Draft{Files: fn.Files})
-	if err != nil {
-		return err
-	}
-	// Limits left out take the manifest's, as Deploy does: they are part of
-	// what a signature covers.
-	config.TimeoutMS = firstNonZero(config.TimeoutMS, fn.Manifest.Limits.TimeoutMS)
-	config.MemoryMB = firstNonZero(config.MemoryMB, fn.Manifest.Limits.MemoryMB)
-	config.MaxConcurrency = firstNonZero(config.MaxConcurrency, fn.Manifest.Limits.MaxConcurrency)
-	opts := []client.CallOption{client.IdempotencyKey(client.NewIdempotencyKey())}
-	if sign != nil {
-		header, err := sign.sign(client.SignRequest{
-			Tenant: s.Tenant(), Namespace: s.Namespace(), Function: function, Draft: draft, Config: config,
-		}, fn.Manifest)
-		if err != nil {
-			return err
+	// A publish makes a version of a function that is there; a name typed
+	// wrong does not make a new function, as a deploy would.
+	if _, err := s.Functions.Get(ctx, function); err != nil {
+		if client.IsNotFound(err) {
+			return failure.Usage("no function "+quote(function)+" in namespace "+s.Namespace(),
+				"create it with cs fn create "+function+", or deploy the directory with cs fn deploy")
 		}
-		opts = append(opts, client.Signature(header))
+		return err
 	}
-	version, err := s.Versions.Publish(ctx, function, api.PublishVersionRequest{DraftID: draft.DraftID, Config: config, Alias: p.alias}, opts...)
+	res, err := s.Functions.Deploy(ctx, dir, opts)
 	if err != nil {
 		return err
 	}
-	return output.One(c.printer, published{Function: function, DraftID: draft.DraftID, VersionPublished: version, Alias: p.alias},
+	return output.One(c.printer, published{Function: function, DraftID: res.Draft.DraftID, VersionPublished: res.Version, Alias: res.Alias},
 		output.View[published]{Columns: []column[published]{
 			{Name: "function", Value: func(p published) string { return p.Function }},
 			{Name: "version", Value: func(p published) string { return num(p.Version) }},
@@ -100,15 +82,6 @@ func (c *cli) publish(ctx context.Context, function, dir string, p publishFlags)
 			{Name: "sha256", Value: func(p published) string { return p.SHA256 }},
 			{Name: "published", Value: func(p published) string { return output.Millis(p.PublishedAtMS) }},
 		}})
-}
-
-func firstNonZero(values ...int) int {
-	for _, v := range values {
-		if v != 0 {
-			return v
-		}
-	}
-	return 0
 }
 
 func (c *cli) aliasCommand() *cobra.Command {

@@ -791,7 +791,7 @@ Upload the code of a function and publish it as its next version.
 cs publish <function> [<dir>] [flags]
 ```
 
-Upload the function in a directory, the current one by default, as a draft of a function that exists, and publish the draft as its next version. With --sign-key the publish carries the signature of the version, which an installation with plugins.signing.required needs; cs signing-key rotate --out writes the key.
+Upload the function in a directory, the current one by default, as a draft of a function that exists, and publish the draft as its next version, as cs fn deploy does but for a function that is not there. With --sign-key the publish carries the signature of the version, which an installation with plugins.signing.required needs; cs signing-key rotate --out writes the key.
 
 Examples:
 
@@ -813,7 +813,7 @@ cs publish hello . --sign-key acme.key
 | `--sign-key <string>` |  | Sign the publish with this key file, which cs signing-key rotate --out writes. |
 | `--timeout-ms <int>` |  | Timeout in milliseconds (default: limits.timeoutMs of the manifest). |
 
-Calls `uploadDraft`, `publishVersion`.
+Calls `getFunction`, `uploadDraft`, `publishVersion`.
 
 ## cs schedule
 
