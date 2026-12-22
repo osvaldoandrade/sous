@@ -202,3 +202,47 @@ def handler(event, ctx):
 		})
 	}
 }
+
+// A function process keeps the interpreter of a cs-python function for the
+// next invocation of the same version, on the real stack: the module counts
+// its invocations in a global, which the next invocation finds, while a new
+// version starts from a fresh import, and so does every invocation in the
+// invoker, which keeps no interpreter.
+func TestAPythonFunctionKeepsItsInterpreterOnTheStack(t *testing.T) {
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skipf("cs-server runs cs-python functions with the python3 on its PATH: %v", err)
+	}
+	source := `runs = 0
+def handler(event, ctx):
+    global runs
+    runs += 1
+    return {"statusCode": 200, "body": str(runs)}
+`
+	for mode, tc := range map[string]struct {
+		setups []setup
+		kept   bool
+	}{"a process per function": {nil, true}, "in the invoker": {[]setup{inPlace}, false}} {
+		t.Run(mode, func(t *testing.T) {
+			in := install(t, tc.setups...)
+			name := fmt.Sprintf("pykept_%d", time.Now().UnixNano())
+			in.api(http.StatusCreated, http.MethodPost, "/namespaces/default/functions", map[string]any{"name": name, "runtime": "cs-python", "entry": "function.py"}, nil)
+			in.publishPython(name, source, "prod")
+			most := 0
+			for range 5 {
+				var runs int
+				if _, err := fmt.Sscan(in.invoke(name, map[string]any{}), &runs); err != nil {
+					t.Fatal(err)
+				}
+				most = max(most, runs)
+			}
+			if kept := most > 1; kept != tc.kept {
+				t.Fatalf("five invocations one after another counted up to %d", most)
+			}
+			// A new version is another function to its interpreter.
+			in.publishPython(name, source, "prod")
+			if got := in.invoke(name, map[string]any{}); got != "1" {
+				t.Fatalf("the first invocation of the new version counted %s", got)
+			}
+		})
+	}
+}
