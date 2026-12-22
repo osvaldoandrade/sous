@@ -23,8 +23,17 @@ export {
 export type { RetryPolicy } from "./retry.js";
 export type { PageOptions, RequestOptions, WriteOptions } from "./options.js";
 export type { HeaderMap, QueryValue, RequestBody } from "./transport.js";
-export type { DeployOptions, DeployResult, FunctionSource } from "./deploy.js";
-export { entryFile, manifestFile, parseManifest, runtimeOf, type FunctionManifest, type ManifestLimits } from "./manifest.js";
+export type { DeployOptions, DeployResult, DeploySigner, FunctionSource } from "./deploy.js";
+export {
+  entryFile,
+  importPaths,
+  manifestFile,
+  parseManifest,
+  runtimeOf,
+  type FunctionManifest,
+  type ManifestImport,
+  type ManifestLimits,
+} from "./manifest.js";
 export { VERSION } from "./version.js";
 
 export type { ActivationFilter, ActivationsService, GetActivationOptions } from "./services/activations.js";

@@ -11,6 +11,14 @@ export interface ManifestLimits {
   maxConcurrency?: number;
 }
 
+/** A dependency of the function: a URL the control plane fetches, or a file of the bundle. */
+export interface ManifestImport {
+  url?: string;
+  /** A file of the function's directory, by its clean relative path. */
+  path?: string;
+  integrity?: string;
+}
+
 /** What a deploy reads of manifest.json; the control plane reads the rest at publish. */
 export interface FunctionManifest {
   /** The name of the function, which `cs fn init` writes. */
@@ -21,6 +29,7 @@ export interface FunctionManifest {
   entry?: string;
   handler?: string;
   limits?: ManifestLimits;
+  imports?: Record<string, ManifestImport>;
   [field: string]: unknown;
 }
 
@@ -43,6 +52,38 @@ export function entryFile(runtime: string): string {
     throw new SousError(`the manifest names an unknown runtime ${JSON.stringify(runtime)}: use one of ${Object.keys(entryFiles).join(", ")}`);
   }
   return file;
+}
+
+/**
+ * The files that the imports of the manifest name by path, sorted, once
+ * each. A path must be a clean path inside the function's directory, as the
+ * control plane takes the files of a bundle: `lib/zod.js`, not `./lib/zod.js`
+ * or `../shared/zod.js`.
+ */
+export function importPaths(manifest: FunctionManifest): string[] {
+  const paths = new Set<string>();
+  const imports = manifest.imports;
+  if (typeof imports !== "object" || imports === null) {
+    return [];
+  }
+  for (const [spec, declared] of Object.entries(imports)) {
+    const file = typeof declared === "object" && declared !== null ? declared.path : undefined;
+    if (typeof file !== "string" || file.trim() === "") {
+      continue;
+    }
+    if (!isCleanRelativePath(file)) {
+      throw new SousError(`the import ${JSON.stringify(spec)} names ${JSON.stringify(file)}, which is not a clean path inside the function's directory`);
+    }
+    paths.add(file);
+  }
+  return [...paths].sort();
+}
+
+function isCleanRelativePath(file: string): boolean {
+  if (file.startsWith("/") || file.includes("\\")) {
+    return false;
+  }
+  return file.split("/").every((part) => part !== "" && part !== "." && part !== "..");
 }
 
 /** Reads manifest.json. */

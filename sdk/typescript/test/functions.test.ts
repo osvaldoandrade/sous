@@ -121,3 +121,40 @@ test("deploy needs a manifest, a name and a runtime it knows", async (t) => {
   await assert.rejects(sous.functions.deploy({ files: { "manifest.json": '{"runtime":"cs-cobol"}' } }, { name: "hello" }), /unknown runtime/);
   assert.equal(server.requests.length, 0);
 });
+
+test("deploy signs the version with the draft and the configuration it publishes", async (t) => {
+  const server = await serve(t, controlPlane(true));
+  const seen: unknown[] = [];
+  await clientOf(server).functions.deploy(
+    { files: { "manifest.json": '{"name":"hello","limits":{"memoryMb":64}}', "function.js": "x" } },
+    {
+      sign: (draft, config) => {
+        seen.push(draft, config);
+        return `kid_1:${draft.draft_id}`;
+      },
+    },
+  );
+  assert.deepEqual(seen, [drafted, { memory_mb: 64 }]);
+  assert.equal(server.requests[2]?.headers["x-cs-signature"], "kid_1:drf_1");
+});
+
+test("a limit at 0 is the manifest's, or left out", async (t) => {
+  const server = await serve(t, controlPlane(true));
+  await clientOf(server).functions.deploy(
+    { files: { "manifest.json": '{"name":"hello","limits":{"timeoutMs":3000}}', "function.js": "x" } },
+    { config: { timeout_ms: 0, memory_mb: 0 } },
+  );
+  assert.deepEqual(server.requests[2]?.json(), { draft_id: "drf_1", config: { timeout_ms: 3000 } });
+});
+
+test("deploy uploads the files that imports name by path, and needs them", async (t) => {
+  const server = await serve(t, controlPlane(true));
+  const manifest = JSON.stringify({ name: "hello", imports: { zod: { path: "lib/zod.js" }, remote: { url: "https://mirror/x.js" } } });
+  const sous = clientOf(server);
+  await assert.rejects(sous.functions.deploy({ files: { "manifest.json": manifest, "function.js": "x" } }), /lib\/zod\.js/);
+  assert.equal(server.requests.length, 0);
+  await sous.functions.deploy({ files: { "manifest.json": manifest, "function.js": "x", "lib/zod.js": "z" } });
+  assert.deepEqual(Object.keys(draftFiles(server.requests[1])).sort(), ["function.js", "lib/zod.js", "manifest.json"]);
+  const outside = JSON.stringify({ name: "hello", imports: { up: { path: "../shared/x.js" } } });
+  await assert.rejects(sous.functions.deploy({ files: { "manifest.json": outside, "function.js": "x" } }), /not a clean path/);
+});

@@ -1,5 +1,5 @@
 import { SousApiError, SousError } from "./errors.js";
-import { entryFile, manifestFile, parseManifest, runtimeOf, type FunctionManifest } from "./manifest.js";
+import { entryFile, importPaths, manifestFile, parseManifest, runtimeOf, type FunctionManifest } from "./manifest.js";
 import type { Alias, DraftUploaded, FunctionRecord, VersionConfig, VersionPublished } from "./models.js";
 import type { RequestOptions } from "./options.js";
 import type { AliasesService } from "./services/aliases.js";
@@ -8,9 +8,20 @@ import type { VersionsService } from "./services/versions.js";
 
 /** The files of a function to deploy. */
 export interface FunctionSource {
-  /** The files of the bundle by their paths in it, manifest.json among them: bytes, or text in UTF-8. */
+  /**
+   * The files of the bundle by their paths in it, bytes or text in UTF-8:
+   * manifest.json, the entry file of its runtime, and the files its imports
+   * name by path.
+   */
   files: Readonly<Record<string, Uint8Array | string>>;
 }
+
+/**
+ * Signs a version: called after the upload with the draft and the
+ * configuration of the publish, it returns the X-CS-Signature header,
+ * `<kid>:<signature>`.
+ */
+export type DeploySigner = (draft: DraftUploaded, config: VersionConfig) => string | Promise<string>;
 
 /** The options of a deploy. */
 export interface DeployOptions extends RequestOptions {
@@ -20,11 +31,12 @@ export interface DeployOptions extends RequestOptions {
   alias?: string | undefined;
   /**
    * The configuration of the version, such as `authz.invoke_http_roles`.
-   * A limit it leaves out is the manifest's, when the manifest sets it.
+   * A limit it leaves out, or at 0, is the manifest's, when the manifest
+   * sets it.
    */
   config?: VersionConfig | undefined;
-  /** The X-CS-Signature of the publish, `<kid>:<signature>`. */
-  signature?: string | undefined;
+  /** Signs the version, for an installation that requires signatures. */
+  sign?: DeploySigner | undefined;
 }
 
 /** What a deploy did. */
@@ -45,7 +57,10 @@ interface Services {
   aliases: AliasesService;
 }
 
-/** The steps of `cs fn create`, `cs fn draft upload`, `cs fn publish` and `cs fn alias set`. */
+/**
+ * The steps of `cs fn create`, `cs fn draft upload`, `cs fn publish` and
+ * `cs fn alias set`, as the Deploy section of sdk/README.md lists them.
+ */
 export async function deployFunction(services: Services, source: FunctionSource, options: DeployOptions): Promise<DeployResult> {
   const { signal } = options;
   const manifestContent = source.files[manifestFile];
@@ -59,6 +74,11 @@ export async function deployFunction(services: Services, source: FunctionSource,
   }
   const runtime = runtimeOf(manifest);
   const entry = entryFile(runtime);
+  for (const file of [entry, ...importPaths(manifest)]) {
+    if (source.files[file] === undefined) {
+      throw new SousError(`the files of the function must hold ${file}, which its manifest needs`);
+    }
+  }
 
   let record: FunctionRecord;
   let created = false;
@@ -74,10 +94,11 @@ export async function deployFunction(services: Services, source: FunctionSource,
 
   const draft = await services.functions.uploadDraft(name, { files: source.files }, { signal });
   const config = publishConfig(manifest, options.config);
+  const signature = options.sign === undefined ? undefined : await options.sign(draft, config);
   const version = await services.versions.publish(
     name,
-    config === undefined ? { draft_id: draft.draft_id } : { draft_id: draft.draft_id, config },
-    { signal, signature: options.signature },
+    Object.keys(config).length === 0 ? { draft_id: draft.draft_id } : { draft_id: draft.draft_id, config },
+    { signal, signature },
   );
   const alias =
     options.alias === undefined ? undefined : await services.aliases.set(name, options.alias, version.version, { signal });
@@ -86,21 +107,26 @@ export async function deployFunction(services: Services, source: FunctionSource,
 
 /**
  * The configuration of the publish: the one given, with each limit it
- * leaves out taken from the manifest when the manifest sets it.
+ * leaves out or at 0 taken from the manifest when the manifest sets it, and
+ * left out otherwise, so that only the values that are set are sent.
  */
-function publishConfig(manifest: FunctionManifest, given: VersionConfig | undefined): VersionConfig | undefined {
+function publishConfig(manifest: FunctionManifest, given: VersionConfig | undefined): VersionConfig {
   const config: VersionConfig = { ...given };
   const limits = manifest.limits ?? {};
-  if (config.timeout_ms === undefined && isSet(limits.timeoutMs)) {
-    config.timeout_ms = limits.timeoutMs;
-  }
-  if (config.memory_mb === undefined && isSet(limits.memoryMb)) {
-    config.memory_mb = limits.memoryMb;
-  }
-  if (config.max_concurrency === undefined && isSet(limits.maxConcurrency)) {
-    config.max_concurrency = limits.maxConcurrency;
-  }
-  return Object.keys(config).length === 0 ? undefined : config;
+  const fill = (key: "timeout_ms" | "memory_mb" | "max_concurrency", fromManifest: unknown): void => {
+    if (isSet(config[key])) {
+      return;
+    }
+    if (isSet(fromManifest)) {
+      config[key] = fromManifest;
+    } else {
+      delete config[key];
+    }
+  };
+  fill("timeout_ms", limits.timeoutMs);
+  fill("memory_mb", limits.memoryMb);
+  fill("max_concurrency", limits.maxConcurrency);
+  return config;
 }
 
 function isSet(limit: unknown): limit is number {

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { SousError } from "../src/index.js";
 import { deploy, readApiKeyFile, readFunctionDirectory } from "../src/node/index.js";
@@ -12,6 +12,7 @@ async function directory(t: TestContext, files: Record<string, string>): Promise
   const dir = await mkdtemp(join(tmpdir(), "sous-sdk-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   for (const [name, content] of Object.entries(files)) {
+    await mkdir(dirname(join(dir, name)), { recursive: true });
     await writeFile(join(dir, name), content);
   }
   return dir;
@@ -73,4 +74,27 @@ test("readApiKeyFile reads the key without the white space around it", async (t)
   assert.equal(await readApiKeyFile(join(dir, "key")), "tikti-key-1");
   await assert.rejects(readApiKeyFile(join(dir, "blank")), SousError);
   await assert.rejects(readApiKeyFile(join(dir, "missing")), { code: "ENOENT" });
+});
+
+test("the files that imports name by path are read, and none may be outside the directory", async (t) => {
+  const imports = { zod: { path: "lib/zod.js" }, remote: { url: "https://mirror.example/x.js" } };
+  const dir = await directory(t, {
+    "manifest.json": JSON.stringify({ name: "hello", imports }),
+    "function.js": "import z from 'zod';",
+    "lib/zod.js": "export default 1;",
+  });
+  const source = await readFunctionDirectory(dir);
+  assert.deepEqual(Object.keys(source.files).sort(), ["function.js", "lib/zod.js", "manifest.json"]);
+
+  const missing = await directory(t, { "manifest.json": JSON.stringify({ imports }), "function.js": "x" });
+  await assert.rejects(readFunctionDirectory(missing), /no lib\/zod\.js in/);
+
+  const climbing = await directory(t, { "manifest.json": JSON.stringify({ imports: { up: { path: "../x.js" } } }), "function.js": "x" });
+  await assert.rejects(readFunctionDirectory(climbing), /not a clean path/);
+
+  const outside = await directory(t, { "secret.js": "s" });
+  const linked = await directory(t, { "manifest.json": JSON.stringify({ imports: { s: { path: "lib/secret.js" } } }), "function.js": "x" });
+  await mkdir(join(linked, "lib"), { recursive: true });
+  await symlink(join(outside, "secret.js"), join(linked, "lib", "secret.js"));
+  await assert.rejects(readFunctionDirectory(linked), /is outside/);
 });
