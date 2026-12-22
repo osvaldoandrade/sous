@@ -178,3 +178,18 @@ func TestARequestSaysWhenItsActivationIsNew(t *testing.T) {
 		}
 	}
 }
+
+// Calls read as the reading they were given says: what they resolved once is
+// kept for the calls that follow.
+func TestCallsReadAsTheyAreTold(t *testing.T) {
+	store := newMemStore("code")
+	calls := NewCalls(store, &invoked{}, &queueOf{store: store}, func() string { return "id" }, WithReading(Reading{Caches: keeping()}))
+	for range 2 {
+		if _, err := calls.Resolve(context.Background(), "acme", "shop", domain.Ref{Function: "pay", Alias: "prod"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if want := map[string]int{"GetFunction": 1, "ResolveVersion": 1, "GetVersion": 1}; !maps.Equal(store.reads, want) {
+		t.Fatalf("two calls read %v, want %v", store.reads, want)
+	}
+}
