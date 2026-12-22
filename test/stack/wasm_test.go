@@ -19,10 +19,11 @@ import (
 )
 
 // wasmManifest grants a WebAssembly function every op on the keys under
-// e2e:.
+// e2e:, and calls of wasm-read and wasm-fail.
 const wasmManifest = `{"schema":"cs.function.script.v1","runtime":"cs-wasm","entry":"module.wasm","handler":"default",
  "limits":{"timeoutMs":5000,"memoryMb":64,"maxConcurrency":8},
- "capabilities":{"kv":{"prefixes":["e2e:"],"ops":["get","set","del","incr","setIf"]},"codeq":{"publishTopics":[]},"http":{"allowHosts":[],"timeoutMs":1000}}}`
+ "capabilities":{"kv":{"prefixes":["e2e:"],"ops":["get","set","del","incr","setIf"]},"codeq":{"publishTopics":[]},"http":{"allowHosts":[],"timeoutMs":1000},
+  "invoke":{"functions":["wasm-read","wasm-fail"]}}}`
 
 // publishWasm publishes module as name under the alias prod.
 func (in *installation) publishWasm(name string, module []byte) {
@@ -49,6 +50,8 @@ func wasmImports() []wasmmod.Import {
 		{Name: "cs_kv_incr", Params: []wasmmod.ValueType{i32, i32, i64, i32, i32}, Results: []wasmmod.ValueType{i32}},
 		{Name: "cs_kv_get2", Params: []wasmmod.ValueType{i32, i32, i32}, Results: []wasmmod.ValueType{i32}},
 		{Name: "cs_fail", Params: []wasmmod.ValueType{i32, i32}},
+		{Name: "cs_invoke", Params: []wasmmod.ValueType{i32, i32, i32}, Results: []wasmmod.ValueType{i32}},
+		{Name: "cs_last_error", Params: []wasmmod.ValueType{i32}, Results: []wasmmod.ValueType{i32}},
 	}
 }
 
@@ -69,13 +72,40 @@ func counting(key string) []byte {
 // reading is a module that answers the value of key, read with cs_kv_get2.
 func reading(key string) []byte {
 	const out = 1024
-	load := []byte{0x28, 0x02, 0x00, 0xad} // i32.load; i64.extend_i32_u
 	return wasmmod.Module{Imports: wasmImports(), Data: []byte(key), Handle: slices.Concat(
 		wasmmod.I32Const(0), wasmmod.I32Const(int32(len(key))), wasmmod.I32Const(out),
-		wasmmod.Call(1), trapUnlessZero,
-		// (ptr << 32) | len, from the buffer descriptor at out.
+		wasmmod.Call(1), trapUnlessZero, answerBuffer(out),
+	)}.Build()
+}
+
+// answerBuffer is the body that answers the bytes the buffer descriptor at
+// out describes: (ptr << 32) | len.
+func answerBuffer(out int32) []byte {
+	load := []byte{0x28, 0x02, 0x00, 0xad} // i32.load; i64.extend_i32_u
+	return slices.Concat(
 		wasmmod.I32Const(out), load, wasmmod.I64Const(32), []byte{0x86}, // i64.shl
 		wasmmod.I32Const(out+4), load, []byte{0x84}, // i64.or
+	)
+}
+
+// calling is a module that calls a function with cs_invoke and answers what
+// it answered.
+func calling(request string) []byte {
+	const out = 1024
+	return wasmmod.Module{Imports: wasmImports(), Data: []byte(request), Handle: slices.Concat(
+		wasmmod.I32Const(0), wasmmod.I32Const(int32(len(request))), wasmmod.I32Const(out),
+		wasmmod.Call(3), trapUnlessZero, answerBuffer(out),
+	)}.Build()
+}
+
+// explaining is a module that calls a function with cs_invoke and answers
+// what cs_last_error says of the call, which must fail.
+func explaining(request string) []byte {
+	const out, last = 1024, 1032
+	return wasmmod.Module{Imports: wasmImports(), Data: []byte(request), Handle: slices.Concat(
+		wasmmod.I32Const(0), wasmmod.I32Const(int32(len(request))), wasmmod.I32Const(out),
+		wasmmod.Call(3), []byte{0x45}, trapUnlessZero, // i32.eqz: trap when the call succeeded
+		wasmmod.I32Const(last), wasmmod.Call(4), trapUnlessZero, answerBuffer(last),
 	)}.Build()
 }
 
@@ -118,16 +148,25 @@ func (in *installation) invokeStatus(name string) (string, error) {
 }
 
 // A WebAssembly function uses the host on the real stack, in a function
-// process of its own: its increments of one counter at once, through
-// cs_kv_incr, all count in CefasDB; cs_kv_get2 reads the counter back; and a
-// failure it chose with cs_fail reaches the caller of the API with its code
-// and its word on retrying.
+// process of its own and in the invoker: its increments of one counter at
+// once, through cs_kv_incr, all count in CefasDB; cs_kv_get2 reads the
+// counter back; a failure it chose with cs_fail reaches the caller of the
+// API with its code and its word on retrying; and with cs_invoke it calls
+// another function, whose answer it gets through its buffer, and whose
+// failure cs_last_error explains with the failure that function chose.
 func TestAWebAssemblyFunctionUsesTheHostOnTheRealStack(t *testing.T) {
-	in := install(t)
+	for mode, setups := range map[string][]setup{"a process per function": nil, "in the invoker": {inPlace}} {
+		t.Run(mode, func(t *testing.T) { useTheHost(t, install(t, setups...)) })
+	}
+}
+
+func useTheHost(t *testing.T, in *installation) {
 	counter := fmt.Sprintf("e2e:wasm-%d", time.Now().UnixNano())
 	in.publishWasm("wasm-count", counting(counter))
 	in.publishWasm("wasm-read", reading(counter))
 	in.publishWasm("wasm-fail", failing(`{"code":"WASM_DECLINED","message":"declined by the module","retryable":false}`))
+	in.publishWasm("wasm-call", calling(`{"ref":"wasm-read@prod"}`))
+	in.publishWasm("wasm-call-fail", explaining(`{"ref":"wasm-fail@prod"}`))
 
 	const calls = 24
 	var wg sync.WaitGroup
@@ -156,5 +195,26 @@ func TestAWebAssemblyFunctionUsesTheHostOnTheRealStack(t *testing.T) {
 	if failed.Status != "error" || failed.Error.Type != "Exception" || failed.Error.Code != "WASM_DECLINED" || failed.Error.Message != "declined by the module" ||
 		failed.Error.Retryable == nil || *failed.Error.Retryable {
 		t.Errorf("wasm-fail answered %+v", failed)
+	}
+
+	if got := in.invoke("wasm-call", map[string]any{}); got != strconv.Itoa(calls) {
+		t.Errorf("wasm-call answered %q, what wasm-read answers is %d", got, calls)
+	}
+	var last struct {
+		Code          string `json:"code"`
+		Retryable     *bool  `json:"retryable"`
+		FunctionError *struct {
+			Code      string `json:"code"`
+			Message   string `json:"message"`
+			Retryable *bool  `json:"retryable"`
+		} `json:"functionError"`
+	}
+	explained := in.invoke("wasm-call-fail", map[string]any{})
+	if err := json.Unmarshal([]byte(explained), &last); err != nil {
+		t.Fatalf("wasm-call-fail answered %q: %v", explained, err)
+	}
+	if chosen := last.FunctionError; last.Code != "CS_INVOKE_FAILED" || last.Retryable == nil || *last.Retryable ||
+		chosen == nil || chosen.Code != "WASM_DECLINED" || chosen.Message != "declined by the module" || chosen.Retryable == nil || *chosen.Retryable {
+		t.Errorf("cs_last_error of the failed call is %s", explained)
 	}
 }
