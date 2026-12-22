@@ -1,9 +1,10 @@
 // Types of the cs-js runtime of Sous: the handler, its event and context,
 // and the global `cs` object. `cs fn init` writes this file next to a new
 // function; with `// @ts-check` at the top of function.js, an editor checks
-// the calls. The source is internal/runtime/types/cs.d.ts, and a test there
-// fails when the runtime gives a function something this file does not
-// declare, or the other way round.
+// the calls. The npm package @osvaldoandrade/sous-function ships the same
+// file. The source is internal/runtime/types/cs.d.ts, and a test there fails
+// when the runtime gives a function something this file does not declare,
+// or the other way round.
 
 /** The keys of ctx.trigger.source of a call of the API. A call queued with
  * mode "async" also has attempt, the number of the attempt from 1, and from
