@@ -24,27 +24,18 @@ the export, runs the request through it, and treats the returned object as a
 FunctionResponse envelope. The handler branches on `event.requestContext.http.method`,
 keys KV under `profile:<sub>` (declared in the manifest's `kv.prefixes`), and
 returns a JSON body with the canonical `content-type` header. No external
-libraries are imported; every primitive used here is provided by `cs-js` or
-written out in the file. The gateway always hands the request body over in
-base64 (`isBase64Encoded: true`), and the `goja` runtime has no `atob`, so
-the handler carries a small decoder.
+libraries are imported; every primitive used here is provided by `cs-js`.
+The gateway always hands the request body over in base64
+(`isBase64Encoded: true`), which the handler decodes with
+`Uint8Array.fromBase64` and `TextDecoder`, the helpers cs-js has under the
+names other JavaScript runtimes give them.
 
 ```javascript
 // function.js
-const B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
 
-// The gateway sends the body in base64, and goja has no atob.
+// The gateway sends the body in base64: its text, as UTF-8.
 function decodeBase64(text) {
-  let bits = 0, value = 0, bytes = ""
-  for (const c of text.replace(/=+$/, "")) {
-    value = (value << 6) | B64.indexOf(c)
-    bits += 6
-    if (bits >= 8) {
-      bits -= 8
-      bytes += String.fromCharCode((value >> bits) & 0xff)
-    }
-  }
-  return decodeURIComponent(escape(bytes)) // UTF-8 bytes to text
+  return new TextDecoder().decode(Uint8Array.fromBase64(text))
 }
 
 export default async function handle(event, ctx) {

@@ -4,7 +4,7 @@ The host contract says what a function gets from the platform, the same in every
 
 The contract is versioned by runtime: a runtime keeps to the version its key in `runtimes` names, `cs-js@1`, `cs-python@1` and `cs-wasm@1`. A change that would break a function written against a version is a new version of the runtime.
 
-Every runtime adapts one Go implementation of the host calls, `runtime.Host` (`internal/runtime/host*.go`): one per invocation, which checks each call against the manifest, confines it to the tenant of the invocation, takes the secrets of the version out of the log and of the error, and fails with a typed error. cs-js binds its methods to the global `cs`; cs-wasm to the `cs_*` imports.
+Every runtime adapts one Go implementation of the host calls, `runtime.Host` (`internal/runtime/host*.go`): one per invocation, which checks each call against the manifest, confines it to the tenant of the invocation, takes the secrets of the version out of the log and of the error, and fails with a typed error. cs-js binds its methods to the global `cs`; cs-wasm to the `cs_*` imports. Besides the host calls, the contract names what else a runtime gives a function: the class it fails with a code of its own with, and [helpers](#helpers) that run in the function.
 
 ## The ctx
 
@@ -67,7 +67,13 @@ A function may fail on purpose with a code of its own and say whether running th
 
 Queued work — an async API call, a tick of a schedule, a message of a subscription — honours `retryable`: `false` never runs again, `true` runs again while the retry policy has attempts left, and without it the policy decides by the names of the failure, the code the function chose among them (see [Retries](Managing-Functions-Retries#what-counts-as-a-failure)). Where a caller waits, repeating stays the caller's decision.
 
-The surface each runtime gives a function to fail this way comes with a later version of each runtime; the platform already records, returns and honours what such a failure says.
+cs-js gives a function the class `CsError`, a global that is also `cs.CsError`:
+
+```js
+throw new CsError("ORDER_MISSING", "no such order", { retryable: false })
+```
+
+A `CsError` is an `Error` whose `name` is `CsError`, with the fields `code` and `retryable`, which cannot be changed once it is made; `retryable` is absent when it is not given, and `cause` is kept as an `Error` keeps it. It may be thrown from a function or an async one, and a subclass of it fails the same way. A code the schema refuses, or a `retryable` that is not a boolean, makes the constructor throw a `CsError` of the platform, `CS_VALIDATION_FAILED`. cs-python and cs-wasm offer the same failure in a later version; the platform already records, returns and honours what such a failure says.
 
 ## Host calls
 
@@ -88,7 +94,9 @@ The surface each runtime gives a function to fail this way comes with a later ve
 
 "Not yet" marks a call a later version of the runtime adds; the contract says so with `"offered": false`, and the tests fail when a runtime offers a call the contract does not name for it. The name `invoke` is reserved for a call that runs another function of the same tenant.
 
-`log` writes the line `[level] message` in every runtime: a string is the message as it is, any other value is the message as JSON, so `cs.log.info("reading counter")` in cs-js and `cs_log_write(0, "reading counter")` in cs-wasm both write `[info] reading counter`. The values of the version's secrets are replaced by `[redacted]`, and the log is cut at `max_log_bytes` (1 MiB by default).
+`log` writes the line `[level] message` in every runtime: a string is the message as it is, any other value is the message as JSON, so `cs.log.info("reading counter")` in cs-js and `cs_log_write(0, "reading counter")` in cs-wasm both write `[info] reading counter`. The values of the version's secrets are replaced by `[redacted]`, and the log is cut at `max_log_bytes` (1 MiB by default). In cs-js a call takes several values, which it writes on one line joined by a space, each by the same rule: `cs.log.info("order", 42, { ok: true })` writes `[info] order 42 {"ok":true}`. An `Error`, wherever it is in a value, is written as `{name, message, stack}` with its own fields, such as the `code` and `retryable` of a `CsError`, and its `cause`.
+
+In cs-js `http.fetch` takes a body as a string, as bytes (an `ArrayBuffer`, a typed array or a `DataView`) or as any other value, sent as JSON with `content-type: application/json` unless the headers name a content-type. Its answer also has `ok`, and the methods `text()`, `json()`, `bytes()` and `arrayBuffer()`, which read the body as the `Response` of the Fetch API does and return at once. The checks and the limits of the request are those of every runtime.
 
 A host call fails with a typed error: a code of the platform and whether making the call again may succeed.
 
@@ -104,8 +112,9 @@ A host call fails with a typed error: a code of the platform and whether making 
 | `CS_HTTP_FETCH_FAILED` | yes | The request could not be completed: the host could not be resolved or reached, the connection or TLS failed, too many redirects, or the request ran out of its timeout. |
 | `CS_CADENCE_HEARTBEAT_FAILED` | yes | Cadence could not be told. |
 | `CS_CADENCE_CANCELED` | no | The workflow asked to cancel the activity. |
+| `CS_INTERNAL` | yes | The call failed with an error the platform gave no code to, as every error without a code of its own is in the platform. |
 
-How the function gets the error depends on the runtime. cs-js throws an `Error` whose message is `CODE: what happened`; a function that does not catch it fails with it. cs-wasm returns a status from the calls that only read its memory — `0` for success, `-1` for an argument the host cannot take, `-2` for a refusal (`CS_RUNTIME_CAPABILITY_DENIED`, `CS_EGRESS_DENIED`), `-3` for any other failure — and `0` from the calls that answer bytes; `cs_kv_get` ends the invocation when the storage fails, so that a missing key is never taken for a failure.
+How the function gets the error depends on the runtime. cs-js throws a `CsError` whose `code` is the code above, `retryable` what the table says of it, and message `CODE: what happened`, so that a function tells failures apart by their code: `catch (e) { if (e.code === "CS_STORAGE_CAS_FAILED") ... }`. A function that does not catch it, or throws it again, fails as the error would: an `Exception` without a code of its own, or the type the error sets, such as `ActivityCanceled`. cs-wasm returns a status from the calls that only read its memory — `0` for success, `-1` for an argument the host cannot take, `-2` for a refusal (`CS_RUNTIME_CAPABILITY_DENIED`, `CS_EGRESS_DENIED`), `-3` for any other failure — and `0` from the calls that answer bytes; `cs_kv_get` ends the invocation when the storage fails, so that a missing key is never taken for a failure.
 
 ## Keys and values
 
@@ -117,6 +126,18 @@ How the function gets the error depends on the runtime. cs-js throws an `Error` 
 - `kv.setIf(key, value, condition)` stores the value only where the key has no value (`{ifAbsent: true}`) or only where it holds a value equal to an expected one (`{equals: expected}`), and returns whether it did. Values are compared as JSON: the order of the keys of an object, the spaces and the way a number is written do not matter. With `ifAbsent` and a `ttlSeconds` it is a lock that expires; with `equals` it is a compare-and-swap.
 
 In CefasDB both read the key and write it on the condition that it did not change in between, and try again when it did: CefasDB v0.9.4 keeps a conditional put of one row under contention, and nothing else that would do. After a bounded number of tries the call fails with `CS_STORAGE_CAS_FAILED`, and calling again may succeed.
+
+## Helpers
+
+A runtime also gives a function code that runs in the function, reaches nothing of the platform and needs no capability. Each helper has the name and the behaviour other runtimes of its language give it, so that a function that uses one runs there unchanged. They are what the bodies of HTTP need: the event of the `http` trigger and the input of a Cadence activity hold their bytes in base64, `http.fetch` answers its body in base64, and a response with `isBase64Encoded` carries base64.
+
+| Helper | cs-js | cs-python | cs-wasm |
+| --- | --- | --- | --- |
+| base64 and a string of bytes | `atob`, `btoa` | the standard library | the module's own |
+| UTF-8 | `TextEncoder`, `TextDecoder` (UTF-8 alone) | the standard library | the module's own |
+| base64 and bytes | `Uint8Array.fromBase64`, `Uint8Array.prototype.toBase64` | the standard library | the module's own |
+
+In cs-js `atob`, `btoa`, `TextEncoder` and `TextDecoder` are the globals of the Web, with the behaviour of the WHATWG standards; `Uint8Array.fromBase64` and `toBase64` are the base64 of ECMAScript (the arraybuffer-base64 proposal), with their options: `alphabet` (`base64` or `base64url`), `lastChunkHandling` (`loose`, `strict` or `stop-before-partial`) and `omitPadding`. The body of an HTTP request as JSON is `JSON.parse(new TextDecoder().decode(Uint8Array.fromBase64(event.body)))`, and bytes answered are `{ statusCode: 200, body: bytes.toBase64(), isBase64Encoded: true }`.
 
 ## The contract
 
