@@ -1,0 +1,51 @@
+# yaml-language-server: $schema=../scenario.schema.json
+name: invoke-async-wait
+description: >-
+  An asynchronous invocation is answered at once with a queued activation,
+  which invocations.wait follows until it has ended. The log of queued work is
+  stored with its final state or right after it, so the step that reads it
+  tries again for a while.
+vars:
+  fn: "conf-${run}-async"
+steps:
+  - name: deploy the function
+    call: functions.deploy
+    args:
+      fixture: hello
+      function: "${fn}"
+      alias: live
+      config: {authz: {invoke_http_roles: ["cs:function:invoke:api"]}}
+  - name: queue an invocation
+    call: invocations.async
+    args:
+      function: "${fn}"
+      body: {ref: {alias: live}, event: {name: later}}
+    expect:
+      result: {activation_id: {$type: string, $not: ""}, status: queued}
+    save: {act: activation_id}
+  - name: wait until it has ended
+    call: invocations.wait
+    args: {activation_id: "${act}"}
+    expect:
+      result:
+        activation_id: "${act}"
+        function: "${fn}"
+        trigger: {type: api}
+        status: success
+        result: {statusCode: 200, body: '{"message":"hello, later"}'}
+  - name: its record says the same
+    call: activations.get
+    args: {activation_id: "${act}"}
+    expect:
+      result: {activation_id: "${act}", status: success}
+  - name: its log
+    call: logs.list
+    args: {activation_id: "${act}"}
+    eventually: {timeout_ms: 10000, interval_ms: 250}
+    expect:
+      list:
+        count: 1
+        contains: [{$contains: greeting later}]
+cleanup:
+  - call: functions.delete
+    args: {function: "${fn}"}

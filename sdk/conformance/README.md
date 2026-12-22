@@ -1,0 +1,413 @@
+# SDK conformance suite
+
+The Sous SDKs in Go, TypeScript and Rust must behave alike: the same call gives
+the same result, the same error and the same retries. This suite holds that in
+scenarios that do not depend on a language. Each SDK has a runner: a small
+interpreter of the format below and a table from each method of the format to
+a call of the SDK. Every runner runs every scenario against the real local
+stack (Tikti, CefasDB and codeQ, from `make stack-up`) and a Sous that runs on
+it.
+
+[`sdk/README.md`](../README.md) is the design of the SDKs. This file is the
+specification of the suite, precise enough to write a runner from.
+
+## Files
+
+| Path | What it is |
+|---|---|
+| `scenarios/*.yaml` | The scenarios, one per file. This is what people edit. |
+| `scenarios.json` | Every scenario in one JSON document, generated. The runners read this file, so they need no YAML parser. |
+| `scenario.schema.json` | The JSON Schema of a scenario file. Its `$defs/suite` describes `scenarios.json`. |
+| `fixtures/<name>/` | Function directories, each a `manifest.json` and the entry file it names. |
+| `*.go` | The format as Go types, the methods of the suite and the rules of a scenario. |
+| `conformance_test.go` | The checks of the suite, which need no SDK and no stack. |
+
+After a change to a scenario, write `scenarios.json` again:
+
+```bash
+go test ./sdk/conformance -run TestTheJSONIsTheYAML -update
+```
+
+`go test ./sdk/conformance` fails while `scenarios.json` and the YAML differ.
+
+## What a runner is given
+
+### The Sous under test
+
+The scenarios run against one Sous on the local stack. Its configuration is
+the file that `hack/stack/stack.sh env` names as
+`SOUS_STACK_CONFORMANCE_CONFIG`: the configuration of the stack tests, with
+`cs_http_gateway.rate_limits.tenant_rps` at 20. The control plane applies that
+rate to `:invoke` for each tenant, with a bucket of its own for each tenant.
+The scenario `error-rate-limited` crosses it in a few calls, as a tenant that
+no other scenario uses. The other scenarios stay far below it.
+
+Runners of different SDKs may use one Sous at the same time. A runner runs its
+scenarios one after the other.
+
+### Environment
+
+A runner reads these variables. It fails, and does not skip, when one it needs
+is missing: a suite that did not run proves nothing.
+
+| Variable | Meaning |
+|---|---|
+| `SOUS_CONFORMANCE_BASE_URL` | The control plane of the Sous under test: the client's `BaseURL`. |
+| `SOUS_CONFORMANCE_GATEWAY_URL` | Its gateway: the client's `GatewayURL`. Optional. |
+| `SOUS_STACK_TENANT` | The tenant of the principals `default` and `reader`, and `${env.tenant}`. |
+| `SOUS_STACK_LOGIN_CREDENTIAL` | The API key of `default`. |
+| `SOUS_STACK_READER_CREDENTIAL` | The API key of `reader`. |
+| `SOUS_STACK_OTHER_TENANT` | `${env.other_tenant}`: a tenant that no principal belongs to. |
+| `SOUS_STACK_THROTTLED_TENANT` | The tenant of `throttled`, and `${env.throttled_tenant}`. |
+| `SOUS_STACK_THROTTLED_CREDENTIAL` | The API key of `throttled`. |
+
+All but the first two come from `hack/stack/stack.sh env`.
+
+### Principals and clients
+
+A step acts as one of three principals. Each is a Tikti API key of a tenant,
+which `make stack-up` creates:
+
+| Principal | Tenant | Scopes |
+|---|---|---|
+| `default` | `SOUS_STACK_TENANT` | Every scope of the stack's dev tenant. |
+| `reader` | `SOUS_STACK_TENANT` | `cs:function:read` alone. |
+| `throttled` | `SOUS_STACK_THROTTLED_TENANT` | Every scope of the stack's dev tenant. |
+
+For each principal, the runner builds one client of its SDK:
+- `BaseURL` and `GatewayURL` from the environment;
+- `Tenant` the principal's, `Namespace` the SDK's default, `default`;
+- the token source of an API key, with the token URL that `GET /v1/auth/provider`
+  gives;
+- the default retry policy.
+
+The token source of an API key is what `auth.whoami` proves: the suite has no
+other login.
+
+A step with `tenant` calls with the copy of the client that `WithTenant` gives
+(`withTenant`, `with_tenant`). A step with `namespace`, or in a scenario with
+`namespace`, calls with the copy that `WithNamespace` gives.
+
+## A scenario file
+
+```yaml
+# yaml-language-server: $schema=../scenario.schema.json
+name: invoke-sync
+description: >-
+  A synchronous invocation answers with what the function returned...
+vars:
+  fn: "conf-${run}-sync"
+steps:
+  - name: invoke it through its alias and wait for the answer
+    call: invocations.sync
+    args:
+      function: "${fn}"
+      body: {ref: {alias: live}, event: {name: conformance}}
+    expect:
+      result: {status: success, result: {statusCode: 200}}
+    save: {act: activation_id}
+cleanup:
+  - call: functions.delete
+    args: {function: "${fn}"}
+```
+
+| Member | Required | Meaning |
+|---|---|---|
+| `name` | yes | The name of the file without `.yaml`: lower-case words joined by `-`. |
+| `description` | yes | What the scenario proves. |
+| `namespace` | no | A template: the namespace of every step that names none. |
+| `vars` | no | Variables computed once, before the first step. Each value is a template that may refer to `${run}` and `${env.*}` only. |
+| `steps` | yes | The steps, at least one, run in order. The first that fails ends them. |
+| `cleanup` | no | Steps that run after the others, whatever happened (see [Cleanup](#cleanup)). |
+
+`scenarios.json` is `{"format": "sous-conformance/v1", "scenarios": [...]}`,
+with the scenarios in the order of their names. A runner refuses another
+`format`.
+
+## A step
+
+| Member | Required | Meaning |
+|---|---|---|
+| `name` | no | What the step does, for reports. |
+| `call` | yes | The method, from the [table of methods](#methods). |
+| `as` | no | The principal: `default`, `reader` or `throttled`. `default` when absent. |
+| `tenant` | no | A template: call for this tenant instead of the principal's. |
+| `namespace` | no | A template: call in this namespace. It wins over the scenario's. |
+| `args` | no | The arguments of the method, by name. |
+| `timeout_ms` | no | How long one attempt may take, after which the runner cancels it. 60000 when absent. |
+| `eventually` | no | `{timeout_ms, interval_ms}`: try again while the outcome does not meet the expectation (see [Eventually](#eventually)). |
+| `expect` | no | What the call must give (see [Expectations](#expectations)). Success, with no further check, when absent. |
+| `save` | no | `{variable: path}`: values of the result for later steps (see [Saving](#saving)). |
+
+## Methods
+
+A method is named `service.method`, the service and the method of
+[`sdk/README.md`](../README.md#services-and-methods) in lower camel case:
+`Functions.ListPage` is `functions.listPage`, `Versions.SBOM` is
+`versions.sbom`. The table lists the methods the scenarios may call. A runner
+maps each to a call of its SDK.
+
+An argument whose name ends in `?` is optional. The result is what the call
+returns, as the JSON of the wire: the members and values that the API sends,
+with their names on the wire (`snake_case`, as package `api` and the OpenAPI
+document name them). A runner turns what its SDK returns into that JSON. A
+result of `none` is `null`.
+
+| Method | Arguments | Query | Result |
+|---|---|---|---|
+| `health.live` | | | `api.Status` |
+| `health.ready` | | | `api.Status` |
+| `info.get` | | | `api.Info` |
+| `auth.provider` | | | `api.LoginInfo` |
+| `auth.whoami` | | | `api.Whoami` |
+| `namespaces.list` | `query?` | `limit` | array of `api.Namespace` |
+| `functions.create` | `body`, `idempotency_key?` | | `api.Function` |
+| `functions.list` | `query?` | `limit` | array of `api.Function` |
+| `functions.listPage` | `query?` | `limit`, `cursor` | `api.List[api.Function]` |
+| `functions.get` | `function` | | `api.FunctionDetail` |
+| `functions.delete` | `function` | | none |
+| `functions.uploadDraft` | `function`, `body`, `idempotency_key?` | | `api.DraftUploaded` |
+| `functions.deploy` | `fixture`, `function`, `alias?`, `config?` | | `api.VersionPublished` |
+| `versions.publish` | `function`, `body`, `idempotency_key?` | | `api.VersionPublished` |
+| `versions.list` | `function`, `query?` | `limit` | array of `api.Version` |
+| `versions.get` | `function`, `version` | | `api.Version` |
+| `aliases.set` | `function`, `alias`, `body`, `idempotency_key?` | | `api.Alias` |
+| `aliases.get` | `function`, `alias` | | `api.Alias` |
+| `aliases.list` | `function`, `query?` | `limit` | array of `api.Alias` |
+| `aliases.delete` | `function`, `alias` | | none |
+| `invocations.sync` | `function`, `body`, `idempotency_key?` | | `api.InvokeResult` |
+| `invocations.async` | `function`, `body`, `idempotency_key?` | | `api.InvokeQueued` |
+| `invocations.wait` | `activation_id` | | `api.Activation` |
+| `activations.get` | `activation_id` | | `api.Activation` |
+| `activations.list` | `query?` | `namespace`, `function`, `status`, `since`, `until`, `limit` | array of `api.Activation` |
+| `activations.tree` | `activation_id` | | `api.ActivationTree` |
+| `logs.list` | `activation_id`, `query?` | `limit` | array of strings |
+| `logs.listPage` | `activation_id`, `query?` | `limit`, `cursor` | `api.ActivationLogs` |
+| `logs.follow` | `activation_id` | | array of `api.LogEntry` |
+| `subscriptions.create` | `body`, `idempotency_key?` | | `api.Subscription` |
+| `subscriptions.get` | `name` | | `api.Subscription` |
+| `subscriptions.delete` | `name` | | none |
+
+The arguments:
+
+| Argument | Value | Meaning |
+|---|---|---|
+| `function` | string | The name of the function: `{name}` in the path. |
+| `alias` | string | The alias: `{alias}` in the path. |
+| `version` | integer | The version: `{version}` in the path. |
+| `name` | string | The name of the subscription: `{name}` in the path. |
+| `activation_id` | string | The activation: `{activation_id}` in the path. |
+| `body` | object | The body of the request, as its JSON on the wire: `api.CreateFunctionRequest`, `api.UploadDraftRequest`, `api.PublishVersionRequest`, `api.SetAliasRequest`, `api.InvokeAPIRequest` or `api.CreateSubscriptionRequest`. A runner gives it to its SDK in whatever form the method takes. |
+| `query` | object | Query parameters by their names on the wire, strings or numbers. For a method that returns every item (`functions.list`, `logs.list`...), `limit` is the size of the pages the SDK reads. |
+| `idempotency_key` | string | The call option that sends `Idempotency-Key`: `client.IdempotencyKey(k)`, `{ idempotencyKey }`, `.idempotency_key(k)`. |
+| `fixture` | string | `functions.deploy`: the directory `fixtures/<fixture>` of the suite. |
+| `config` | object | `functions.deploy`: the `config` of the publish, as `api.VersionConfig` on the wire. |
+
+What some methods do besides their operation:
+- `invocations.sync` and `invocations.async` set the mode themselves: their
+  `body` is an `api.InvokeAPIRequest` without `mode`.
+- `invocations.wait` reads the activation with `?wait=` until it has ended,
+  and returns it.
+- `logs.list` returns the lines of the log in order, as strings, from every
+  page: the `chunks` of the JSON pages, or the `line` of each entry when the
+  SDK reads entries.
+- `logs.follow` returns the entries it read, in order, once the SDK's follow
+  has ended: when the activation has ended and its log has been read to the
+  end.
+- `functions.deploy` deploys the fixture as the function `function` of the
+  client's namespace: it creates the function when it is missing, uploads the
+  draft, publishes it with `config`, and points `alias` at the new version. It
+  returns what the publish answered.
+- A method that returns every item reads page after page until a page has no
+  `next_cursor`, and returns the items of all of them.
+
+## Values
+
+### Variables and templates
+
+A template is a string in which `${name}` stands for the value of a variable.
+Every string of `args`, `expect`, `tenant`, `namespace` and `vars` is a
+template. The variables are:
+
+| Variable | Value |
+|---|---|
+| `run` | 8 characters from `a-z0-9`, random, new for each run of a scenario. Names built from it are the scenario's own, whatever else runs: `conf-${run}-sync`. |
+| `env.tenant`, `env.other_tenant`, `env.throttled_tenant` | From the environment, as above. |
+| A name of `vars` | Its value, computed before the first step. |
+| A name of a `save` | The value saved by an earlier step. |
+
+Names of `vars` and `save` match `^[a-z][a-z0-9_]*$` and are not `run`.
+
+A template that is one `${name}` and nothing else takes the value of the
+variable with its JSON type: `"${max_bundle}"` is the number saved, not a
+string. In any other template, each `${name}` is replaced by the text of the
+value: a string as it is, a number in decimal without a fraction when it is
+whole, a boolean as `true` or `false`. A value that is an object, an array or
+`null` cannot be part of a longer template. A `${` always starts a reference:
+the format has no escape.
+
+### Generators
+
+In `args`, an object with one member whose name starts with `$` is a
+generator. The runner replaces it with the value it makes:
+
+| Generator | Makes |
+|---|---|
+| `{"$base64_fill": {"bytes": n, "plus": m}}` | A string: the standard base64 (RFC 4648, with padding) of `n + m` bytes, each the letter `a`. `n` is an integer or one `${variable}`; `m` is an integer, 0 when absent. |
+| `{"$fixture_files": "<fixture>"}` | An object: `manifest.json` of the fixture, and the file its `entry` names, each in standard base64 by its name. It is the `files` of an `api.UploadDraftRequest`. |
+
+## Expectations
+
+A step's call has one of three outcomes:
+- **a result**: the method returned, and the runner has turned what it returned
+  into the JSON of the wire;
+- **an API error**: the SDK's typed error of an answer outside 2xx (Go
+  `*client.APIError`, TypeScript `SousApiError`, Rust `Error::Api`), with its
+  HTTP status, its `CS_*` code and its `Retry-After`;
+- **a failure**: anything else, such as a network error, an attempt that took
+  longer than `timeout_ms`, or an answer the SDK could not read.
+
+`expect` holds either `error`, or `result` and `list`, or nothing:
+
+| `expect` | The step passes when |
+|---|---|
+| absent | the outcome is a result. |
+| `result` and `list` | the outcome is a result that matches `result` and meets `list`. |
+| `error` | the outcome is an API error with its members. |
+
+A failure never passes.
+
+### Matching a result
+
+The result matches `result` as a subset:
+- an object matches when the result is an object and each member of the
+  expected object matches the member of the same name, members the
+  expectation does not name being free;
+- an array matches an array of the same length, item by item;
+- a string, a boolean or `null` matches an equal value, and a number a number
+  of the same value (`1` and `1.0` are equal);
+- an object whose members all start with `$` is a matcher, below.
+
+A member the result does not have matches `null`, `""`, `0`, `false`, `[]` and
+`{}`, and nothing else: an SDK, like package `api`, may leave out a member that
+is empty.
+
+A matcher has one or more of these members, and matches when all of them do:
+
+| Matcher | Matches |
+|---|---|
+| `{"$type": t}` | A value of type `t`: `string`, `number`, `integer` (a number without a fraction), `boolean`, `object`, `array` or `null`. A missing member is `null`. |
+| `{"$contains": x}` | A string that holds the string `x`, or an array that has an item that matches `x`. |
+| `{"$not": x}` | A value that does not match `x`. |
+| `{"$len": n}` | An array of `n` items. |
+| `{"$gte": n}`, `{"$lte": n}` | A number at least, or at most, `n`. |
+
+`$contains`, `$len`, `$gte` and `$lte` do not match a missing member.
+
+### Errors
+
+`error` is `{status, code, retry_after}`:
+- `status`, required: the HTTP status of the answer;
+- `code`: the `CS_*` code of its envelope;
+- `retry_after`: `present` when the SDK's error must carry a `Retry-After`
+  (in Go, a `RetryAfter` above 0), `absent` when it must not.
+
+Retries are the SDK's own and happen inside the call: an error expectation
+sees the error the SDK returned after them. `error-rate-limited` relies on
+this: a `POST` without `Idempotency-Key` is not retried, so the 429 reaches it.
+
+### Lists
+
+`list` checks the items of a result: the result itself when it is an array,
+its `items` when it is a page (`api.List[T]`).
+
+| Member | The list passes when it |
+|---|---|
+| `count` | has that many items. |
+| `min_count` | has at least that many items. |
+| `contains` | has, for each value, an item that matches it. |
+| `excludes` | has, for each value, no item that matches it. |
+
+### Saving
+
+`save` maps a variable to a path into the result: names of members and
+indexes of arrays, separated by dots, such as `activation_id`,
+`limits.max_bundle_bytes` or `items.0.name`. A step saves once it has passed.
+A path that leads nowhere fails the step.
+
+### Eventually
+
+What the system does a moment after a call, such as storing the log of queued
+work, is checked with `eventually: {timeout_ms, interval_ms}`. The runner
+makes the call again, `interval_ms` after the end of the attempt before, while
+the outcome does not meet the expectation and less than `timeout_ms` has passed
+since the first attempt started. The step passes at the first attempt whose
+outcome meets it, and otherwise fails with the outcome of the last. The
+templates and generators of the step are evaluated once, before the first
+attempt.
+
+### Cleanup
+
+The runner runs every step of `cleanup` after the steps, whether they passed or
+not. A cleanup step has no `expect`, `save` or `eventually`; it passes on a
+result and on an API error with status 404, since what it deletes may be gone
+already. A cleanup step that refers to a variable that no step saved is
+skipped. When the steps passed, a cleanup step that fails fails the scenario;
+when they did not, the runner only reports it.
+
+## Running a scenario
+
+```
+run := 8 random characters from a-z0-9
+vars := {run, env.*} + each var of the scenario, evaluated
+for each step:
+    client := the principal's (as), WithTenant(tenant), WithNamespace(namespace or the scenario's)
+    args := the step's args, with templates evaluated and generators made
+    expect := the step's expect, with templates evaluated
+    first := now
+    loop:
+        outcome := call the method with args, cancelled after timeout_ms
+        if outcome meets expect: break
+        if eventually is unset or now - first >= eventually.timeout_ms: fail the step
+        wait eventually.interval_ms
+    save each path of the result into vars
+run the cleanup
+```
+
+A runner reports each scenario as passed or failed. A failure names the
+scenario, the step (its number, `name` and `call`), what the step expected and
+the outcome: the result as JSON, or the error's status, code and `Retry-After`.
+
+## Fixtures
+
+Each directory of `fixtures/` is a function as a developer keeps it: its
+`manifest.json` and the entry file the manifest names. They are cs-js
+functions:
+
+| Fixture | Does |
+|---|---|
+| `hello` | Answers `{"message":"hello, <event.name>"}` and logs `greeting <event.name>`. |
+| `logger` | Logs `line 1 of 3`, `line 2 of 3` and `line 3 of 3`, and answers `logged 3 lines`. |
+| `answer-v1`, `answer-v2` | Answer `v1` and `v2`: two versions of one function for an alias to move between. |
+
+A fixture is the directory that `functions.deploy` reads, and the files of
+`$fixture_files`. The scenarios name it under its own name; the function it
+becomes is named by the step.
+
+## The checks of the suite
+
+`go test ./sdk/conformance` needs no SDK and no stack. It fails when:
+- a scenario does not follow the format: an unknown member, method, argument,
+  principal, matcher or generator, a variable used before it is set, an
+  expectation the method cannot meet;
+- `scenarios.json` is not the YAML;
+- a method of the suite is not a method of `sdk/README.md`, or this file lists
+  the methods otherwise than the Go table does;
+- `scenario.schema.json` does not have the members of the Go types;
+- a fixture is not a function that the server would publish, or no scenario
+  uses it;
+- an expected error has another status than the one
+  [Reference: Error Codes](../../wiki/Reference-Error-Codes.md) gives its code.
+
+`go test -v -run TestCoverage ./sdk/conformance` reports which operations of the
+OpenAPI document the scenarios reach, through the methods they call.

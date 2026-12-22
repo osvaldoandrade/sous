@@ -12,7 +12,7 @@ The contract is the v1 API:
 - [`api/openapi/openapi.yaml`](../api/openapi/openapi.yaml);
 - in Go, the types of package [`api`](../api).
 
-The `cs` CLI is a thin shell over the Go SDK. The scenarios in `sdk/conformance` run against the real stack with every SDK, so the three behave alike.
+The `cs` CLI is a thin shell over the Go SDK. The scenarios in [`sdk/conformance`](conformance) run against the real stack with every SDK, so the three behave alike.
 
 This file is the design every SDK follows. A change to it changes all three.
 

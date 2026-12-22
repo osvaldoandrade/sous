@@ -1,0 +1,77 @@
+# yaml-language-server: $schema=../scenario.schema.json
+name: invoke-sync
+description: >-
+  A synchronous invocation answers with what the function returned, and its
+  activation is on record as soon as the call returns: by its ID, as the root
+  of its tree, and in the list of the function's activations. The same call
+  repeated under one Idempotency-Key is answered with the first activation.
+vars:
+  fn: "conf-${run}-sync"
+  key: "conf-${run}-once"
+steps:
+  - name: deploy the function
+    call: functions.deploy
+    args:
+      fixture: hello
+      function: "${fn}"
+      alias: live
+      config: {authz: {invoke_http_roles: ["cs:function:invoke:api"]}}
+  - name: invoke it through its alias and wait for the answer
+    call: invocations.sync
+    args:
+      function: "${fn}"
+      body: {ref: {alias: live}, event: {name: conformance}}
+    expect:
+      result:
+        activation_id: {$type: string, $not: ""}
+        status: success
+        result: {statusCode: 200, body: '{"message":"hello, conformance"}'}
+        error: null
+    save: {act: activation_id}
+  - name: its activation
+    call: activations.get
+    args: {activation_id: "${act}"}
+    expect:
+      result:
+        activation_id: "${act}"
+        tenant: "${env.tenant}"
+        namespace: default
+        function: "${fn}"
+        trigger: {type: api}
+        status: success
+        resolved_version: 1
+        result: {statusCode: 200, body: '{"message":"hello, conformance"}'}
+  - name: its tree, of one activation
+    call: activations.tree
+    args: {activation_id: "${act}"}
+    expect:
+      result:
+        activation_id: "${act}"
+        tree: {activation_id: "${act}", function: "${fn}", status: success}
+        truncated: false
+  - name: the list of the function's activations has it
+    call: activations.list
+    args:
+      query: {namespace: default, function: "${fn}"}
+    expect:
+      list:
+        contains: [{activation_id: "${act}", status: success}]
+  - name: a call with an Idempotency-Key
+    call: invocations.sync
+    args: &keyed
+      function: "${fn}"
+      body: {ref: {alias: live}, event: {name: once}}
+      idempotency_key: "${key}"
+    expect:
+      result:
+        status: success
+        result: {body: '{"message":"hello, once"}'}
+    save: {keyed: activation_id}
+  - name: the same call under the same key gets the same activation
+    call: invocations.sync
+    args: *keyed
+    expect:
+      result: {activation_id: "${keyed}", status: success}
+cleanup:
+  - call: functions.delete
+    args: {function: "${fn}"}

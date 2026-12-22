@@ -1,0 +1,24 @@
+# yaml-language-server: $schema=../scenario.schema.json
+name: error-not-found
+description: >-
+  A record that the call names and that does not exist is 404 CS_NOT_FOUND,
+  which the SDK returns as its API error, without Retry-After and without
+  trying again.
+vars:
+  fn: "conf-${run}-missing"
+steps:
+  - name: a function that does not exist
+    call: functions.get
+    args: {function: "${fn}"}
+    expect:
+      error: {status: 404, code: CS_NOT_FOUND, retry_after: absent}
+  - name: an alias of a function that does not exist
+    call: aliases.get
+    args: {function: "${fn}", alias: live}
+    expect:
+      error: {status: 404, code: CS_NOT_FOUND}
+  - name: an activation that never existed
+    call: activations.get
+    args: {activation_id: "00000000-0000-4000-8000-000000000000"}
+    expect:
+      error: {status: 404, code: CS_NOT_FOUND}
