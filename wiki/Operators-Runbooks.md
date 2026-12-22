@@ -282,7 +282,7 @@ With `cs_invoker_pool.isolation.mode: process` the function processes run in the
 
 **Likely causes.**
 
-- **Bursts of functions without a kept process.** More invocations at once find no kept process than there are spare ones. Remediation: raise `cs_invoker_pool.isolation.spare` (at most 256), if the memory of the replica allows.
+- **Bursts of functions without a kept process.** More invocations at once find no kept process than there are spare ones. The spares follow the busiest second of the last minute up to `spare`, so a burst after a quiet minute finds only `spare_min` ready. Remediation: raise `cs_invoker_pool.isolation.spare` (at most 256), and `spare_min` when the bursts come after quiet minutes, if the memory of the replica allows.
 - **Too few kept processes.** More versions run than `isolation.keep` holds, so a kept process is ended before its function comes again, and its next invocation needs a spare or a new process. Remediation: raise `isolation.keep` (at most 4096), if the memory allows. A function invoked less than once a minute finds no kept process in any case.
 - **`keep: 0`.** Every invocation needs a fresh process by design; `on_demand` under load is expected. Remediation: none, or allow kept processes.
 - **The invoker cannot start processes.** The log line of step 2 repeats with the reason, and calls fail with `503 CS_INVOKER_UNAVAILABLE` once no process is ready. Remediation: give the container the memory and processes it needs; see runbook 9.

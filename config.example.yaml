@@ -180,16 +180,18 @@ cs_invoker_pool:
   #             (see the wiki page Operators-Capacity-and-Limits), and with
   #             no memory limit for cs-js functions. For installations that
   #             run only code they trust.
-  # spare is how many fresh processes wait ready for functions that have
-  # none of their own. An invocation that finds none starts one, which
-  # takes a few milliseconds more
-  # (cs_invoker_function_processes_total{start="on_demand"}).
+  # spare is how many fresh processes wait ready, at the most, for functions
+  # that have none of their own: as many as invocations took in the busiest
+  # second of the last minute, and never fewer than spare_min. An
+  # invocation that finds none starts one, which takes a few milliseconds
+  # more (cs_invoker_function_processes_total{start="on_demand"}).
   # keep is how many processes that ran a function are kept, for a minute,
   # for its next invocation. With keep: 0 every invocation runs in a
   # process nothing ran in before, at the cost of starting one each time.
   isolation:
     mode: process
     spare: 4
+    spare_min: 1
     keep: 32
   cache:
     bundles_max: 1000

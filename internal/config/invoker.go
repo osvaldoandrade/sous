@@ -32,9 +32,15 @@ type InvokerPool struct {
 		// Mode is IsolationProcess, the default of a configuration
 		// file, or IsolationNone.
 		Mode string `yaml:"mode"`
-		// Spare is how many fresh processes are kept ready. Below 1
-		// means DefaultIsolationSpare.
+		// Spare is how many fresh processes are kept ready at the most.
+		// The invoker keeps as many as invocations took fresh processes
+		// in the busiest second of the last minute, from SpareMin to
+		// Spare. Below 1 means DefaultIsolationSpare.
 		Spare int `yaml:"spare"`
+		// SpareMin is how many fresh processes are kept ready however
+		// few were taken lately, from 0 to Spare. Nil means
+		// DefaultIsolationSpareMin, or Spare when that is less.
+		SpareMin *int `yaml:"spare_min"`
 		// Keep is how many processes that ran a function are kept for
 		// the next invocation of the same version of it. Nil means
 		// DefaultIsolationKeep; zero keeps none, so that every
@@ -79,6 +85,10 @@ const (
 // the configuration does not say.
 const DefaultIsolationSpare = 4
 
+// DefaultIsolationSpareMin is how many processes an invoker keeps ready
+// however few were taken lately, when the configuration does not say.
+const DefaultIsolationSpareMin = 1
+
 // DefaultIsolationKeep is how many processes an invoker keeps for functions
 // that ran, when the configuration does not say.
 const DefaultIsolationKeep = 32
@@ -119,6 +129,9 @@ func (p InvokerPool) validate() error {
 	if spare := p.Isolation.Spare; spare > MaxIsolationSpare {
 		return fmt.Errorf("cs_invoker_pool.isolation.spare must be at most %d (got %d)", MaxIsolationSpare, spare)
 	}
+	if least, most := p.Spares(); p.Isolation.SpareMin != nil && (least < 0 || least > most) {
+		return fmt.Errorf("cs_invoker_pool.isolation.spare_min must be between 0 and spare, %d (got %d)", most, least)
+	}
 	if keep := p.Isolation.Keep; keep != nil && (*keep < 0 || *keep > MaxIsolationKeep) {
 		return fmt.Errorf("cs_invoker_pool.isolation.keep must be between 0 and %d (got %d)", MaxIsolationKeep, *keep)
 	}
@@ -133,6 +146,21 @@ func (p InvokerPool) validate() error {
 		}
 	}
 	return nil
+}
+
+// Spares returns how many fresh processes the invoker keeps ready at the
+// least and at the most (cs_invoker_pool.isolation.spare_min and spare), with
+// the defaults of what the configuration leaves out.
+func (p InvokerPool) Spares() (least, most int) {
+	most = p.Isolation.Spare
+	if most < 1 {
+		most = DefaultIsolationSpare
+	}
+	least = min(DefaultIsolationSpareMin, most)
+	if p.Isolation.SpareMin != nil {
+		least = *p.Isolation.SpareMin
+	}
+	return least, most
 }
 
 // isHostName reports whether s is a bare host name or IP address: what a URL
