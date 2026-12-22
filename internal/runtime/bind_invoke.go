@@ -2,6 +2,8 @@ package runtime
 
 import (
 	"context"
+	"maps"
+	"slices"
 
 	"github.com/dop251/goja"
 
@@ -16,7 +18,7 @@ var errInvokeRef = cserrors.New(cserrors.CSValidationFailed, "cs.invoke takes th
 // It answers what the called function answered, as an object whose json()
 // and text() read the body; neither is a field the object is encoded with,
 // so that a function may log it, or answer it as its own response.
-func bindInvoke(ctx context.Context, rt *goja.Runtime, csObj *goja.Object, h *Host) error {
+func bindInvoke(ctx context.Context, rt *goja.Runtime, csObj *goja.Object, h *Host, jsj *jsJSON) error {
 	return csObj.Set("invoke", func(call goja.FunctionCall) goja.Value {
 		ref, ok := call.Argument(0).Export().(string)
 		if !ok {
@@ -30,7 +32,7 @@ func bindInvoke(ctx context.Context, rt *goja.Runtime, csObj *goja.Object, h *Ho
 		if err != nil {
 			throw(rt, err)
 		}
-		obj, err := invokeAnswer(rt, resp)
+		obj, err := invokeAnswer(rt, jsj, resp)
 		if err != nil {
 			throw(rt, err)
 		}
@@ -38,32 +40,44 @@ func bindInvoke(ctx context.Context, rt *goja.Runtime, csObj *goja.Object, h *Ho
 	})
 }
 
-// invokeAnswer is resp as a cs-js function gets it.
-func invokeAnswer(rt *goja.Runtime, resp InvokeResponse) (*goja.Object, error) {
+// invokeAnswer is resp as a cs-js function gets it: its fields in one order,
+// its headers sorted, and a json() whose objects keep the order of the body.
+func invokeAnswer(rt *goja.Runtime, jsj *jsJSON, resp InvokeResponse) (*goja.Object, error) {
 	headers := rt.NewObject()
-	for k, v := range resp.Headers {
-		if err := headers.Set(k, v); err != nil {
+	for _, k := range slices.Sorted(maps.Keys(resp.Headers)) {
+		if err := headers.Set(k, resp.Headers[k]); err != nil {
 			return nil, err
 		}
 	}
 	obj := rt.NewObject()
-	for name, value := range map[string]any{
-		"activationId": resp.ActivationID, "statusCode": resp.StatusCode, "headers": headers,
-		"body": resp.Body, "isBase64Encoded": resp.IsBase64Encoded,
+	for _, field := range []struct {
+		name  string
+		value any
+	}{
+		{"activationId", resp.ActivationID},
+		{"statusCode", resp.StatusCode},
+		{"headers", headers},
+		{"body", resp.Body},
+		{"isBase64Encoded", resp.IsBase64Encoded},
 	} {
-		if err := obj.Set(name, value); err != nil {
+		if err := obj.Set(field.name, field.value); err != nil {
 			return nil, err
 		}
 	}
-	methods := map[string]func(goja.FunctionCall) goja.Value{
-		"text": func(goja.FunctionCall) goja.Value {
+	methods := []struct {
+		name string
+		fn   func(goja.FunctionCall) goja.Value
+	}{
+		{"text", func(goja.FunctionCall) goja.Value {
 			text, err := resp.Text()
 			if err != nil {
 				throw(rt, err)
 			}
 			return rt.ToValue(text)
-		},
-		"json": func(goja.FunctionCall) goja.Value {
+		}},
+		{"json", func(goja.FunctionCall) goja.Value {
+			// JSON() says whether the body is JSON, and fails as the host
+			// would; the runtime reads it again, in the order of its keys.
 			value, err := resp.JSON()
 			if err != nil {
 				throw(rt, err)
@@ -71,11 +85,19 @@ func invokeAnswer(rt *goja.Runtime, resp InvokeResponse) (*goja.Object, error) {
 			if value == nil {
 				return goja.Null()
 			}
-			return rt.ToValue(value)
-		},
+			text, err := resp.Text()
+			if err != nil {
+				throw(rt, err)
+			}
+			decoded, err := jsj.text(text)
+			if err != nil {
+				panic(err)
+			}
+			return decoded
+		}},
 	}
-	for name, method := range methods {
-		if err := obj.DefineDataProperty(name, rt.ToValue(method), goja.FLAG_TRUE, goja.FLAG_TRUE, goja.FLAG_FALSE); err != nil {
+	for _, method := range methods {
+		if err := obj.DefineDataProperty(method.name, rt.ToValue(method.fn), goja.FLAG_TRUE, goja.FLAG_TRUE, goja.FLAG_FALSE); err != nil {
 			return nil, err
 		}
 	}

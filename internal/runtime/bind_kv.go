@@ -2,7 +2,6 @@ package runtime
 
 import (
 	"context"
-	"encoding/json"
 	"math"
 
 	"github.com/dop251/goja"
@@ -15,7 +14,7 @@ import (
 // tenant of the invocation and checks each call against the manifest. A
 // value is stored as JSON and read back decoded; a stored value that is not
 // JSON, as a cs-wasm module may store, reads as a string.
-func bindKV(ctx context.Context, rt *goja.Runtime, csObj *goja.Object, h *Host) error {
+func bindKV(ctx context.Context, rt *goja.Runtime, csObj *goja.Object, h *Host, jsj *jsJSON) error {
 	kvObj := rt.NewObject()
 	err := setMethods(kvObj, map[string]func(goja.FunctionCall) goja.Value{
 		"get": func(call goja.FunctionCall) goja.Value {
@@ -26,9 +25,9 @@ func bindKV(ctx context.Context, rt *goja.Runtime, csObj *goja.Object, h *Host) 
 			if !found {
 				return goja.Null()
 			}
-			var decoded any
-			if json.Unmarshal([]byte(value), &decoded) == nil {
-				return rt.ToValue(decoded)
+			// An object keeps the order of keys it was stored with.
+			if decoded, err := jsj.text(value); err == nil {
+				return decoded
 			}
 			return rt.ToValue(value)
 		},

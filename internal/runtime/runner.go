@@ -97,6 +97,8 @@ type jsCall struct {
 	files     map[string][]byte
 	importMap bundle.FrozenImportMap
 	host      *Host
+	// json makes the values of the function out of JSON.
+	json *jsJSON
 }
 
 // services are what the hosts of the runner serve the calls of functions
@@ -164,10 +166,6 @@ func (r *Runner) executeJS(ctx context.Context, call *jsCall, start time.Time) E
 	// with before either is cut to its limit: a cut could leave part of a
 	// secret behind, which nothing would recognize afterwards.
 	call.host = NewHost(ctx, r.services(), call.manifest.Capabilities, call.request)
-
-	// From here on the memory the process takes is the function's.
-	memoryMB := MemoryLimitMB(ctx, call.manifest)
-	ArmMemoryGuard(ctx, int64(memoryMB)<<20)
 
 	res, execErr := r.runJS(runCtx, call)
 	out := ExecutionOutput{Status: "error"}
@@ -238,14 +236,32 @@ func (r *Runner) runJS(ctx context.Context, call *jsCall) (res *domain.FunctionR
 // runs function.js and calls its default handler with the event and the
 // ctx of the invocation.
 func (r *Runner) callHandler(ctx context.Context, rt *goja.Runtime, call *jsCall) (*domain.FunctionResponse, error) {
+	jsj, err := newJSJSON(rt)
+	if err != nil {
+		return nil, err
+	}
+	call.json = jsj
 	if err := r.bindSurface(ctx, rt, call); err != nil {
 		return nil, err
 	}
+	// The event and the ctx are objects of the function's own, whose keys
+	// come in one order (jsJSON).
+	event, err := jsj.value(call.request.Event)
+	if err != nil {
+		return nil, err
+	}
+	ctxDoc, err := jsj.value(ContextDoc(call.request))
+	if err != nil {
+		return nil, err
+	}
+	// From here on the memory the process takes is the function's: what
+	// the platform built for it so far, the event among them, is not.
+	ArmMemoryGuard(ctx, int64(MemoryLimitMB(ctx, call.manifest))<<20)
 	handler, err := loadHandler(rt, call.files["function.js"], call.importMap, call.files)
 	if err != nil {
 		return nil, err
 	}
-	val, err := handler(goja.Undefined(), rt.ToValue(call.request.Event), rt.ToValue(ContextDoc(call.request)))
+	val, err := handler(goja.Undefined(), event, ctxDoc)
 	if err != nil {
 		return nil, err
 	}
@@ -265,14 +281,14 @@ func (r *Runner) bindSurface(ctx context.Context, rt *goja.Runtime, call *jsCall
 		func() error { return bindErrors(rt, csObj) },
 		func() error { return bindEncoding(rt) },
 		func() error { return bindLog(rt, csObj, h) },
-		func() error { return bindKV(ctx, rt, csObj, h) },
+		func() error { return bindKV(ctx, rt, csObj, h, call.json) },
 		func() error { return bindCodeQ(ctx, rt, csObj, h) },
 		func() error { return bindHTTP(ctx, rt, csObj, h) },
 		func() error { return bindCadence(ctx, rt, csObj, h) },
 		func() error { return bindEnv(rt, csObj, h) },
-		func() error { return bindInvoke(ctx, rt, csObj, h) },
+		func() error { return bindInvoke(ctx, rt, csObj, h, call.json) },
 		func() error { return rt.Set("cs", csObj) },
-		func() error { return rt.Set("exports", map[string]any{}) },
+		func() error { return rt.Set("exports", rt.NewObject()) },
 	}
 	for _, bind := range binds {
 		if err := bind(); err != nil {
