@@ -13,6 +13,7 @@ import (
 
 	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
+	"github.com/osvaldoandrade/sous/internal/observability"
 	"github.com/osvaldoandrade/sous/internal/runtime"
 	"github.com/osvaldoandrade/sous/internal/runtime/egress"
 	"github.com/osvaldoandrade/sous/internal/worker"
@@ -25,30 +26,62 @@ const maxTimeoutMS = 900_000
 
 // run executes the function: in a process of its own, or inside the invoker
 // when the installation is set up so. An error means the function did not
-// run.
-func (e *Executor) run(ctx context.Context, bundleBytes []byte, req domain.InvocationRequest, meta domain.Version, env map[string]string, policy *egress.Policy) (runtime.ExecutionOutput, error) {
+// run. Where its time went are stages of inv (timeRun).
+func (e *Executor) run(ctx context.Context, inv *observability.Invocation, bundleBytes []byte, req domain.InvocationRequest, meta domain.Version, env map[string]string, policy *egress.Policy) (out runtime.ExecutionOutput, err error) {
 	version := meta.Config
+	began := time.Now()
 	if e.workers != nil {
 		deadline := time.UnixMilli(req.DeadlineMS)
 		if req.DeadlineMS <= 0 {
 			deadline = e.clock().Add(time.Duration(cmp.Or(version.TimeoutMS, maxTimeoutMS)) * time.Millisecond)
 		}
+		ctx, handedOver := inv.Span(ctx, observability.StageHandOver)
 		out, err := e.workers.Execute(ctx, worker.Job{
 			// A process runs one version of one function of one tenant,
 			// and nothing else as long as it lives.
 			Function: strings.Join([]string{req.Tenant, req.Namespace, req.Ref.Function, strconv.FormatInt(req.Ref.Version, 10), meta.SHA256}, "\x00"),
 			Bundle:   bundleBytes, Request: req, Env: env, Egress: policy,
 			MemoryMB: version.MemoryMB, Deadline: deadline,
+			Trace: e.tracing.Carry(ctx),
 		})
+		handedOver(err)
 		if err != nil {
 			return out, cserrors.Wrap(cserrors.CSInvokerUnavailable, "the invoker could not give the invocation to a process", err)
 		}
+		timeRun(ctx, inv, out.Timing, began, time.Since(began), true)
 		return out, nil
 	}
-	ctx = runtime.WithEnv(ctx, env)
-	ctx = runtime.WithEgressMatcher(ctx, compileEgress(policy))
-	ctx = runtime.WithLimits(ctx, runtime.Limits{MemoryMB: version.MemoryMB})
-	return e.safeExecute(ctx, bundleBytes, req), nil
+	fnCtx := runtime.WithEnv(ctx, env)
+	fnCtx = runtime.WithEgressMatcher(fnCtx, compileEgress(policy))
+	fnCtx = runtime.WithLimits(fnCtx, runtime.Limits{MemoryMB: version.MemoryMB})
+	out = e.safeExecute(fnCtx, bundleBytes, req)
+	timeRun(ctx, inv, out.Timing, began, time.Since(began), false)
+	return out, nil
+}
+
+// timeRun adds the stages of a run that began at began and took took, as
+// its runtime reports them: compile, when the runtime compiles code, and
+// execute, with spans that are children of the one ctx carries; and, for a
+// run in a process of its own (apart), the rest as the hand-over. A run
+// whose runtime reported nothing, as a process that was ended, is all
+// execute. The span of compile is drawn where the runtime began, before
+// execute: the runtime does not say when it compiled.
+func timeRun(ctx context.Context, inv *observability.Invocation, t runtime.Timing, began time.Time, took time.Duration, apart bool) {
+	if t.Ran <= 0 {
+		inv.Spent(ctx, observability.StageExecute, began, took)
+		return
+	}
+	start := t.Started
+	if start.IsZero() {
+		start = began
+	}
+	if t.CodeHits+t.CodeMisses > 0 {
+		inv.Spent(ctx, observability.StageCompile, start, t.Compile)
+	}
+	inv.Spent(ctx, observability.StageExecute, start.Add(t.Compile), t.Ran-t.Compile)
+	if apart {
+		inv.Add(observability.StageHandOver, max(took-t.Ran, 0))
+	}
 }
 
 // safeExecute runs the function and turns a panic of the runtime into a

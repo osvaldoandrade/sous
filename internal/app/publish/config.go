@@ -50,9 +50,10 @@ func (e *configError) Error() string { return e.text }
 func (e *configError) Unwrap() error { return e.cause }
 
 // ValidateConfig reports the first limit the configuration a publisher sent
-// breaks. A zero limit is valid: the manifest fills it. Secret references
-// resolve inside the publishing tenant's subtree: secrets refuses one that
-// tries to leave it here rather than at the first invocation.
+// breaks. A zero limit, or no durability, is valid: the manifest fills it.
+// Secret references resolve inside the publishing tenant's subtree: secrets
+// refuses one that tries to leave it here rather than at the first
+// invocation.
 func ValidateConfig(cfg domain.VersionConfig, secrets SecretRefs) error {
 	if cfg.TimeoutMS != 0 && (cfg.TimeoutMS < 1 || cfg.TimeoutMS > MaxTimeoutMS) {
 		return &configError{field: "timeout_ms", text: "timeout_ms out of range"}
@@ -62,6 +63,9 @@ func ValidateConfig(cfg domain.VersionConfig, secrets SecretRefs) error {
 	}
 	if cfg.MaxConcurrency != 0 && (cfg.MaxConcurrency < 1 || cfg.MaxConcurrency > MaxConcurrency) {
 		return &configError{field: "max_concurrency", text: "max_concurrency out of range"}
+	}
+	if !domain.IsDurability(cfg.Durability) {
+		return &configError{field: "durability", text: fmt.Sprintf("durability must be %s or %s", domain.DurabilitySync, domain.DurabilityAsync)}
 	}
 	for _, raw := range cfg.Secrets {
 		if err := secrets.CheckSecretRef(raw); err != nil {

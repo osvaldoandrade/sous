@@ -145,11 +145,21 @@ func (s *Store) samePublication(ctx context.Context, key rowKey, pub persistence
 	return nil
 }
 
-// GetVersion reads a version of a function.
+// GetVersion reads a version of a function. A version never changes once
+// written: it is read from any replica, and from the leader of its row only
+// when that replica does not have it yet.
 func (s *Store) GetVersion(ctx context.Context, tenant, namespace, function string, version int64) (domain.Version, error) {
+	key := functionPartition(tenant, namespace, function).row(versionRow, number(version))
 	var rec domain.Version
-	_, err := s.getJSON(ctx, "version", functionPartition(tenant, namespace, function).row(versionRow, number(version)), &rec)
-	return rec, err
+	r, found, err := s.db.getAt(ctx, key, eventual)
+	if err != nil || !found {
+		_, err = s.getJSON(ctx, "version", key, &rec)
+		return rec, err
+	}
+	if err := json.Unmarshal(r.doc, &rec); err != nil {
+		return domain.Version{}, cserrors.Wrap(cserrors.CSStorageReadFailed, "failed to decode version", err)
+	}
+	return rec, nil
 }
 
 // GetLatestVersion starts at the pointer and looks past it. A newer version may

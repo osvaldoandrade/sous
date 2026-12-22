@@ -3,6 +3,8 @@
 package worker
 
 import (
+	"cmp"
+
 	"github.com/osvaldoandrade/sous/internal/runtime"
 	"github.com/osvaldoandrade/sous/internal/runtime/egress"
 )
@@ -13,6 +15,7 @@ type runtimeSettings struct {
 	maxResultBytes    int
 	maxErrorBytes     int
 	maxLogBytes       int
+	codeCacheBytes    int64
 	allowPrivateHosts bool
 }
 
@@ -21,6 +24,7 @@ func settingsOf(run runMessage) runtimeSettings {
 		maxResultBytes:    run.MaxResultBytes,
 		maxErrorBytes:     run.MaxErrorBytes,
 		maxLogBytes:       run.MaxLogBytes,
+		codeCacheBytes:    run.CodeCacheBytes,
 		allowPrivateHosts: run.AllowPrivateHosts,
 	}
 }
@@ -36,10 +40,12 @@ type builtRuntimes struct {
 
 // runner returns the cs-js runner of the process, wired with the registry of
 // its other runtimes. The first invocation builds them, over one HTTP
-// transport through which all of them send the requests of functions; every
-// later invocation runs on what it built, since a Pool sends the same
-// settings each time. Settings that differ, which no Pool sends, would build
-// them anew. Invocations come one at a time, so nothing else touches them.
+// transport through which all of them send the requests of functions and
+// one cache in which all of them keep the code they compiled; every later
+// invocation runs on what it built, and on the code it compiled, since a
+// Pool sends the same settings each time. Settings that differ, which no
+// Pool sends, would build them anew. Invocations come one at a time, so
+// nothing else touches them.
 func (c *child) runner(run runMessage) *runtime.Runner {
 	settings := settingsOf(run)
 	if c.runtimes == nil || c.runtimes.settings != settings {
@@ -49,7 +55,8 @@ func (c *child) runner(run runMessage) *runtime.Runner {
 }
 
 // buildRuntimes wires the runtimes of the process: what functions keep and
-// publish goes to the invoker, and their requests leave through one client.
+// publish goes to the invoker, their requests leave through one client, and
+// their compiled code stays in one cache.
 func (c *child) buildRuntimes(settings runtimeSettings) *runtime.Runner {
 	guard := !settings.allowPrivateHosts
 	wiring := runtime.Wiring{
@@ -61,6 +68,7 @@ func (c *child) buildRuntimes(settings runtimeSettings) *runtime.Runner {
 		MaxLogBytes:       settings.maxLogBytes,
 		HTTPClient:        egress.NewHTTPClient(func() bool { return guard }),
 		AllowPrivateHosts: settings.allowPrivateHosts,
+		Code:              runtime.NewCodeCache(cmp.Or(settings.codeCacheBytes, runtime.DefaultCodeCacheBytes)),
 	}
 	return runtime.New(wiring, c.assemble.Build(wiring))
 }

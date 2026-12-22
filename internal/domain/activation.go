@@ -1,5 +1,7 @@
 package domain
 
+import "time"
+
 // Activation is the record of one invocation: what ran, why, how it ended,
 // and where it sits in the tree of invocations that functions started.
 type Activation struct {
@@ -33,4 +35,14 @@ type Activation struct {
 	// pre-E7.02 records and for triggers using the default always-on
 	// policy. Values are one of the SamplingDecision* constants.
 	SamplingDecision string `json:"sampling_decision,omitempty"`
+}
+
+// FinishedActivation is an activation that reached its final state and was
+// not recorded when it started, with the log to keep with it and how long
+// both are kept.
+type FinishedActivation struct {
+	Activation Activation
+	// Logs is the log of the activation; nil keeps an empty one.
+	Logs []string
+	TTL  time.Duration
 }

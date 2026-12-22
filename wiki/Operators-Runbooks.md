@@ -254,7 +254,7 @@ With `cs_invoker_pool.isolation.mode: process` the function processes run in the
 **Triage.**
 
 1. Break the stopped processes down by `reason`: `memory`, `cpu`, `stack`, `crash`, `timeout`, `canceled`. A memory failure that the runtime reports itself (a cs-wasm module refused memory, a Python `MemoryError`) is not in this counter; it shows only as the activation's error type.
-2. Find the functions: `sum by (tenant, function) (rate(cs_invocations_total{status="error"}[5m]))`, then read the error type and message of a few activations with `GET /v1/tenants/{tenant}/activations/{id}`.
+2. Find the functions: `sum by (tenant, function) (rate(cs_invocations_total{status="error"}[5m]))` when the installation sets `server.metrics.function_labels: true`, or else `sum by (tenant) (...)` and the failed activations of each tenant (`GET /v1/tenants/{tenant}/activations?status=error`). Read the error type and message of a few activations with `GET /v1/tenants/{tenant}/activations/{id}`.
 3. For `crash`, read the invoker's log for `the process of a function ended unexpectedly`. The line names the tenant and the activation, the way the process ended, and what it printed.
 4. Compare the memory of the invoker's container with its limit.
 
@@ -282,7 +282,7 @@ With `cs_invoker_pool.isolation.mode: process` the function processes run in the
 
 **Likely causes.**
 
-- **Bursts of functions without a kept process.** More invocations at once find no kept process than there are spare ones. Remediation: raise `cs_invoker_pool.isolation.spare` (at most 256), if the memory of the replica allows.
+- **Bursts of functions without a kept process.** More invocations at once find no kept process than there are spare ones. The spares follow the busiest second of the last minute up to `spare`, so a burst after a quiet minute finds only `spare_min` ready. Remediation: raise `cs_invoker_pool.isolation.spare` (at most 256), and `spare_min` when the bursts come after quiet minutes, if the memory of the replica allows.
 - **Too few kept processes.** More versions run than `isolation.keep` holds, so a kept process is ended before its function comes again, and its next invocation needs a spare or a new process. Remediation: raise `isolation.keep` (at most 4096), if the memory allows. A function invoked less than once a minute finds no kept process in any case.
 - **`keep: 0`.** Every invocation needs a fresh process by design; `on_demand` under load is expected. Remediation: none, or allow kept processes.
 - **The invoker cannot start processes.** The log line of step 2 repeats with the reason, and calls fail with `503 CS_INVOKER_UNAVAILABLE` once no process is ready. Remediation: give the container the memory and processes it needs; see runbook 9.

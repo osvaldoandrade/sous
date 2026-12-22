@@ -88,12 +88,18 @@ type runMessage struct {
 	// AllowPrivateHosts lets the function reach private addresses. Tests
 	// that serve on loopback set it.
 	AllowPrivateHosts bool `json:"allow_private_hosts,omitempty"`
+	// CodeCacheBytes bounds the memory the process keeps the compiled code
+	// of its function in. Zero means runtime.DefaultCodeCacheBytes.
+	CodeCacheBytes int64 `json:"code_cache_bytes,omitempty"`
 	// ParentHosts are the hosts that the function's requests may carry
 	// X-CS-Parent-Activation to.
 	ParentHosts []string `json:"parent_hosts,omitempty"`
 	// BundleFollows says the bundle comes in the next frame. A process that
 	// ran the function before has it already.
 	BundleFollows bool `json:"bundle_follows,omitempty"`
+	// Trace is the W3C trace context of the invocation, for the requests
+	// of the function to the parent hosts.
+	Trace map[string]string `json:"trace,omitempty"`
 }
 
 // callMessage is something the function asks of the platform. The tenant is

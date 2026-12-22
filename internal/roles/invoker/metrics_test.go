@@ -54,12 +54,19 @@ func TestTheInvokerMeasuresWhatItDoes(t *testing.T) {
 
 	got := scrape()
 	for _, line := range []string{
-		`cs_invocations_total{function="hello",namespace="default",runtime="cs-js",status="success",tenant="acme-dev",trigger="http"} 2`,
-		`cs_invocations_total{function="broken",namespace="default",runtime="cs-js",status="error",tenant="acme-dev",trigger="api"} 3`,
-		`cs_invocation_duration_ms_count{tenant="acme-dev",trigger="http"} 4`,
+		// Two of hello and two of slow: the series are not by function.
+		`cs_invocations_total{runtime="cs-js",status="success",tenant="acme-dev",trigger="http"} 4`,
+		`cs_invocations_total{runtime="cs-js",status="error",tenant="acme-dev",trigger="api"} 3`,
+		`cs_invocation_duration_seconds_count{tenant="acme-dev",trigger="http"} 4`,
 		// One read of each bundle: three functions.
 		`cs_invoker_cold_starts_total{runtime="cs-js"} 3`,
 		`cs_invoker_cache_items 3`,
+		// The bundles and the compiled code of three functions, each read
+		// and compiled once and found again by the five runs after.
+		`cs_cache_misses_total{cache="bundle"} 3`,
+		`cs_cache_hits_total{cache="bundle"} 5`,
+		`cs_cache_misses_total{cache="code"} 3`,
+		`cs_cache_hits_total{cache="code"} 5`,
 		`cs_invoker_refused_total{reason="tenant"} 1`,
 		`cs_invoke_retry_total 2`,
 		`cs_invoke_retry_success_total 0`,
@@ -112,5 +119,34 @@ func TestTicksAndQueueLagAreMeasured(t *testing.T) {
 	lag := regexpLag.FindStringSubmatch(got)
 	if lag == nil || len(lag[1]) != 4 || lag[1][0] != '2' {
 		t.Fatalf("the lag of a message that waited two seconds is %v", lag)
+	}
+}
+
+// Where the time of an invocation goes shows stage by stage. Inside the
+// invoker nothing is handed over; in a process of its own, the hand-over is
+// timed too.
+func TestTheStagesOfAnInvocationAreMeasured(t *testing.T) {
+	for _, apart := range []bool{false, true} {
+		b, scrape := measured(t, nil)
+		if apart {
+			b.inProcesses()
+		}
+		b.exec.stages = observability.NewStages(b.exec.metrics, nil)
+		b.publish("hello", counting("ctr:hello", 0), 1, 1000)
+		for range 2 {
+			if _, err := b.exec.Invoke(t.Context(), waiting("hello", 5*time.Second)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		got := scrape()
+		for _, stage := range []string{"admission", "resolve", "code", "prepare", "compile", "execute", "record"} {
+			if line := `cs_invocation_stage_seconds_count{stage="` + stage + `"} 2`; !hasLine(got, line) {
+				t.Errorf("in a process of its own %v: the metrics have no line %s", apart, line)
+			}
+		}
+		handedOver := strings.Contains(got, `cs_invocation_stage_seconds_count{stage="handover"} 2`)
+		if handedOver != apart {
+			t.Errorf("in a process of its own %v: the hand-over was timed %v", apart, handedOver)
+		}
 	}
 }

@@ -14,7 +14,7 @@ import (
 
 // GetBundle reads the bundle of a function stored under its digest.
 func (s *Store) GetBundle(ctx context.Context, tenant, namespace, function, sha string) ([]byte, error) {
-	bundle, found, err := s.getContent(ctx, functionPartition(tenant, namespace, function), bundleRow, sha)
+	bundle, found, err := s.getSettledContent(ctx, functionPartition(tenant, namespace, function), bundleRow, sha)
 	if err != nil {
 		return nil, readFailure("version bundle", err)
 	}
@@ -77,12 +77,32 @@ func (s *Store) getContent(ctx context.Context, p partition, name ...string) ([]
 	if err != nil || len(rows) == 0 {
 		return nil, false, err
 	}
+	return joinParts(rows, name[0])
+}
+
+// getSettledContent is getContent for content that never changes once
+// stored, such as what a digest names: it is read from any replica, and from
+// the leader of the rows when that replica lacks a part of it.
+func (s *Store) getSettledContent(ctx context.Context, p partition, name ...string) ([]byte, bool, error) {
+	low, high := p.under(name...)
+	rows, err := s.db.listAt(ctx, p, low, high, 0, eventual)
+	if err == nil && (len(rows) == 0 || rows[0].attrs[attrChunks] != strconv.Itoa(len(rows))) {
+		rows, err = s.db.list(ctx, p, low, high, 0)
+	}
+	if err != nil || len(rows) == 0 {
+		return nil, false, err
+	}
+	return joinParts(rows, name[0])
+}
+
+// joinParts returns the content of the rows of what, which must be all its parts.
+func joinParts(rows []row, what string) ([]byte, bool, error) {
 	var content []byte
 	for _, r := range rows {
 		content = append(content, r.doc...)
 	}
 	if want := rows[0].attrs[attrChunks]; want != strconv.Itoa(len(rows)) {
-		return nil, false, cserrors.New(cserrors.CSStorageReadFailed, fmt.Sprintf("%d of %s parts of %s are stored", len(rows), want, name[0]))
+		return nil, false, cserrors.New(cserrors.CSStorageReadFailed, fmt.Sprintf("%d of %s parts of %s are stored", len(rows), want, what))
 	}
 	return content, true, nil
 }

@@ -46,6 +46,14 @@ test("the wiki's example: its canonical bytes, digest, payload and header", asyn
   assert.equal(await ed25519Signer(kid, seed)(request), header);
 });
 
+test("the durability is in the canonical form when it is async, and the default leaves the form as it was", async () => {
+  assert.equal(canonicalConfigJson({ ...example, durability: "sync" }), canonical);
+  const async = canonicalConfigJson({ ...example, durability: "async" });
+  assert.ok(async.includes(',"durability":"async","env":'), async);
+  // internal/signing pins the same digest.
+  assert.equal(hex(await sha256(new TextEncoder().encode(async))), "e10af0b9b9e23cce1629a17bda3c1af587b5bf055a4655d7b71ab43238075b95");
+});
+
 test("the signer takes the 64-byte key that rotate returns, or its seed, as bytes or base64", async () => {
   const der = Buffer.concat([Buffer.from("302e020100300506032b657004220420", "hex"), Buffer.from(seed)]);
   const publicKey = createPublicKey(createPrivateKey({ key: der, format: "der", type: "pkcs8" })).export({ format: "der", type: "spki" }).subarray(-32);

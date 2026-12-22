@@ -15,8 +15,8 @@
       }
     ]
   },
-  "cs_dashboard_version": "1.2.0",
-  "description": "code-sous execution-plane reference dashboard (cs_dashboard_version=1.2.0). Per-tenant invocation rate / latency / errors split by trigger type (http, schedule, cadence, codeq), invoker inflight, queue lag, cold starts, runtime cache occupancy, a per-function top-N table, and how functions got their processes and why processes stopped. Queries operate against metrics documented in wiki/Operators-Observability.md.",
+  "cs_dashboard_version": "2.1.0",
+  "description": "code-sous execution-plane reference dashboard (cs_dashboard_version=2.1.0). Per-tenant invocation rate / latency / errors split by trigger type (http, schedule, cadence, codeq), invoker inflight, queue lag, cold starts, runtime cache occupancy, a per-function top-N table, and how functions got their processes and why processes stopped. Queries operate against metrics documented in wiki/Operators-Observability.md.",
   "editable": true,
   "fiscalYearStartMonth": 0,
   "graphTooltip": 0,
@@ -197,7 +197,7 @@
               }
             ]
           },
-          "unit": "ms"
+          "unit": "s"
         },
         "overrides": []
       },
@@ -227,7 +227,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "histogram_quantile(0.50, sum by (le, trigger) (rate(cs_invocation_duration_ms_bucket{tenant=~\"$tenant\"}[5m])))",
+          "expr": "histogram_quantile(0.50, sum by (le, trigger) (rate(cs_invocation_duration_seconds_bucket{tenant=~\"$tenant\"}[5m])))",
           "legendFormat": "p50 {{trigger}}",
           "range": true,
           "refId": "A"
@@ -238,7 +238,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "histogram_quantile(0.95, sum by (le, trigger) (rate(cs_invocation_duration_ms_bucket{tenant=~\"$tenant\"}[5m])))",
+          "expr": "histogram_quantile(0.95, sum by (le, trigger) (rate(cs_invocation_duration_seconds_bucket{tenant=~\"$tenant\"}[5m])))",
           "legendFormat": "p95 {{trigger}}",
           "range": true,
           "refId": "B"
@@ -249,7 +249,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "histogram_quantile(0.99, sum by (le, trigger) (rate(cs_invocation_duration_ms_bucket{tenant=~\"$tenant\"}[5m])))",
+          "expr": "histogram_quantile(0.99, sum by (le, trigger) (rate(cs_invocation_duration_seconds_bucket{tenant=~\"$tenant\"}[5m])))",
           "legendFormat": "p99 {{trigger}}",
           "range": true,
           "refId": "C"
@@ -696,7 +696,7 @@
         "type": "prometheus",
         "uid": "${datasource}"
       },
-      "description": "Top-N functions by invocation rate (capped at 20 to bound cardinality).",
+      "description": "Top-N functions by invocation rate (capped at 20 to bound cardinality). Needs server.metrics.function_labels: true; without it the series carry no function, and the table shows one row per tenant.",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -969,6 +969,148 @@
         }
       ],
       "title": "Functions stopped by reason",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "description": "Mean time of each stage of an invocation in the invoker: admission, resolve, code, prepare, handover (only with isolation.mode: process), compile, execute, record. cs_invocation_stage_seconds_sum over cs_invocation_stage_seconds_count.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 10,
+            "lineWidth": 2,
+            "pointSize": 5,
+            "showPoints": "never",
+            "spanNulls": false
+          },
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 58
+      },
+      "id": 14,
+      "options": {
+        "legend": {
+          "calcs": [
+            "mean",
+            "max"
+          ],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "sum by (stage) (rate(cs_invocation_stage_seconds_sum[5m])) / clamp_min(sum by (stage) (rate(cs_invocation_stage_seconds_count[5m])), 1e-9)",
+          "legendFormat": "{{stage}}",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "title": "Invocation stages, mean",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "description": "Share of the lookups of each cache that found what they looked for: function, alias, version, signature, egress, bundle and code. cs_cache_hits_total and cs_cache_misses_total.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 10,
+            "lineWidth": 2,
+            "pointSize": 5,
+            "showPoints": "never",
+            "spanNulls": false
+          },
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "unit": "percentunit"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 58
+      },
+      "id": 15,
+      "options": {
+        "legend": {
+          "calcs": [
+            "mean",
+            "max"
+          ],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "sum by (cache) (rate(cs_cache_hits_total[5m])) / clamp_min(sum by (cache) (rate(cs_cache_hits_total[5m])) + sum by (cache) (rate(cs_cache_misses_total[5m])), 1e-9)",
+          "legendFormat": "{{cache}}",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "title": "Cache hit ratio by cache",
       "type": "timeseries"
     }
   ],

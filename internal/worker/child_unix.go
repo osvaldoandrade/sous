@@ -51,7 +51,8 @@ type child struct {
 	mu      sync.Mutex
 	nextID  uint64
 	pending map[uint64]chan replyMessage
-	// cancel stops the invocation now running.
+	// cancel stops the invocation taken last. listen sets it when it takes
+	// the invocation, before anything that follows on the pipe.
 	cancel context.CancelCauseFunc
 
 	// jobs carries the invocations, one at a time.
@@ -73,6 +74,10 @@ type child struct {
 type job struct {
 	run    runMessage
 	bundle []byte
+	// ctx ends when the caller of the invocation went away, and stop ends
+	// it once the invocation is over.
+	ctx  context.Context
+	stop context.CancelCauseFunc
 }
 
 func runChild(runtimes runtime.Assembler) int {
@@ -105,18 +110,7 @@ func runChild(runtimes runtime.Assembler) int {
 	for {
 		select {
 		case next := <-c.jobs:
-			ctx, cancel := context.WithCancelCause(context.Background())
-			c.mu.Lock()
-			c.cancel = cancel
-			c.mu.Unlock()
-			c.streamed.Store(0)
-			output := c.execute(ctx, next.run, next.bundle)
-			c.guard.disarm()
-			cancel(nil)
-			if c.streamed.Load() > 0 {
-				output.Logs = nil
-			}
-			if err := c.sendJSON(frameDone, doneMessage{Output: output}); err != nil {
+			if err := c.serve(next); err != nil {
 				return 1
 			}
 			idle.Reset(idleBeforeRelease)
@@ -126,6 +120,24 @@ func runChild(runtimes runtime.Assembler) int {
 			debug.FreeOSMemory()
 		}
 	}
+}
+
+// serve runs one invocation and sends its outcome to the invoker. Once the
+// caller has its answer, the process collects what the invocation left
+// behind when the next one should not start with it (memoryGuard.settle).
+func (c *child) serve(next job) error {
+	c.streamed.Store(0)
+	output := c.execute(next.ctx, next.run, next.bundle)
+	c.guard.disarm()
+	next.stop(nil)
+	if c.streamed.Load() > 0 {
+		output.Logs = nil
+	}
+	if err := c.sendJSON(frameDone, doneMessage{Output: output}); err != nil {
+		return err
+	}
+	c.guard.settle()
+	return nil
 }
 
 func (c *child) execute(ctx context.Context, run runMessage, bundle []byte) (out runtime.ExecutionOutput) {
@@ -146,6 +158,7 @@ func (c *child) execute(ctx context.Context, run runMessage, bundle []byte) (out
 
 	ctx = observability.WithParent(ctx, run.Request.ActivationID)
 	ctx = observability.WithParentHosts(ctx, run.ParentHosts)
+	ctx = observability.ContinueTrace(ctx, run.Trace)
 	ctx = runtime.WithEnv(ctx, run.Env)
 	if run.Egress != nil {
 		matcher, err := egress.Compile(*run.Egress)
@@ -192,7 +205,7 @@ func (c *child) listen() {
 				fmt.Fprintln(os.Stderr, "worker: an invocation without a bundle")
 				os.Exit(1)
 			}
-			c.jobs <- job{run: run, bundle: bundle}
+			c.jobs <- c.take(run, bundle)
 		case frameReply:
 			var reply replyMessage
 			if json.Unmarshal(payload, &reply) != nil {
@@ -214,6 +227,19 @@ func (c *child) listen() {
 			}
 		}
 	}
+}
+
+// take makes the job of an invocation that listen read, with the context the
+// function runs in. The context is in place before listen reads the next
+// frame: the invoker may tell the process that the caller went away right
+// after it handed the invocation over, before the loop that runs jobs has
+// taken this one, and that word must reach this invocation and no other.
+func (c *child) take(run runMessage, bundle []byte) job {
+	ctx, stop := context.WithCancelCause(context.Background())
+	c.mu.Lock()
+	c.cancel = stop
+	c.mu.Unlock()
+	return job{run: run, bundle: bundle, ctx: ctx, stop: stop}
 }
 
 // leave ends the process because the invoker is gone or has no more use for

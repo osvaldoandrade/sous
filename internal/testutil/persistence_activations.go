@@ -53,6 +53,20 @@ func (f *FakePersistence) RecordActivation(ctx context.Context, rec domain.Activ
 	return nil
 }
 
+// RecordActivations calls RecordActivationsFn; without it, it records each
+// activation with RecordActivation and stops at the first that fails.
+func (f *FakePersistence) RecordActivations(ctx context.Context, recs []domain.FinishedActivation) error {
+	if f.RecordActivationsFn != nil {
+		return f.RecordActivationsFn(ctx, recs)
+	}
+	for _, r := range recs {
+		if err := f.RecordActivation(ctx, r.Activation, r.Logs, r.TTL); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // SaveActivationLogs calls SaveActivationLogsFn; without it, it succeeds.
 func (f *FakePersistence) SaveActivationLogs(ctx context.Context, rec domain.Activation, logs []string, ttl time.Duration) error {
 	if f.SaveActivationLogsFn != nil {

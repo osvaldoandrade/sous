@@ -31,13 +31,13 @@ type job struct {
 	egress *egress.Policy
 }
 
-// resolver reads what invocations name from the store, and keeps the
-// bundles it read.
+// resolver reads what invocations name from the store, as the reading of the
+// process says, and keeps the bundles it read.
 func (e *Executor) resolver() *invocation.Resolver {
 	if e.bundles == nil {
-		return invocation.NewResolver(e.store, nil)
+		return invocation.NewReadingResolver(e.store, nil, e.reading)
 	}
-	return invocation.NewResolver(e.store, e.bundles)
+	return invocation.NewReadingResolver(e.store, e.bundles, e.reading)
 }
 
 // recordTo returns the recorder of the activations.
@@ -68,9 +68,25 @@ func (e *Executor) admit(ctx context.Context, req domain.InvocationRequest) (rel
 }
 
 // finished answers an invocation whose activation already finished with
-// what was stored. done is false when it has yet to run.
+// what was stored. done is false when it has yet to run. The activation that
+// a caller who waits was given a moment ago is not looked for: nothing can
+// have recorded it. Every other one may be on record: the retry of a call
+// with an Idempotency-Key, work that a queue delivers again, a Cadence
+// activity.
 func (e *Executor) finished(ctx context.Context, req domain.InvocationRequest) (result domain.InvocationResult, done bool, err error) {
-	finished, existing, err := e.store.IsActivationTerminal(ctx, req.Tenant, req.ActivationID)
+	if req.NewActivation && req.CallerWaits() {
+		return domain.InvocationResult{}, false, nil
+	}
+	var (
+		finished bool
+		existing domain.Activation
+	)
+	ctx, read := e.tracing.Span(ctx, "cs.read.activation")
+	err = e.reading.Budget.Read(ctx, func(ctx context.Context) (err error) {
+		finished, existing, err = e.store.IsActivationTerminal(ctx, req.Tenant, req.ActivationID)
+		return err
+	})
+	read(err)
 	if err != nil || !finished {
 		return domain.InvocationResult{}, false, err
 	}
@@ -78,19 +94,28 @@ func (e *Executor) finished(ctx context.Context, req domain.InvocationRequest) (
 }
 
 // resolve finds the live function, the version and the checked code that
-// the invocation runs.
-func (e *Executor) resolve(ctx context.Context, req domain.InvocationRequest) (*job, error) {
+// the invocation runs, in the stages resolve and code. An invocation whose
+// activation finished already is answered with what was stored: done.
+func (e *Executor) resolve(ctx context.Context, inv *observability.Invocation, req domain.InvocationRequest) (j *job, stored domain.InvocationResult, done bool, err error) {
+	resolveCtx, resolved := inv.Stage(ctx, observability.StageResolve)
 	resolver := e.resolver()
-	target, err := resolver.Resolve(ctx, req)
-	if err != nil {
-		return nil, err
+	var target invocation.Target
+	stored, done, err = e.finished(resolveCtx, req)
+	if !done && err == nil {
+		target, err = resolver.Resolve(resolveCtx, req)
+	}
+	resolved(err)
+	if done || err != nil {
+		return nil, stored, done, err
 	}
 	req.Ref.Version = target.Version.Version
-	code, err := resolver.Code(ctx, target)
+	codeCtx, checked := inv.Stage(ctx, observability.StageCode)
+	code, err := resolver.Code(codeCtx, target)
+	checked(err)
 	if err != nil {
-		return nil, err
+		return nil, domain.InvocationResult{}, false, err
 	}
-	return &job{req: req, waits: req.CallerWaits(), target: target, code: code, ttl: e.activationTTL()}, nil
+	return &job{req: req, waits: req.CallerWaits(), target: target, code: code, ttl: e.activationTTL()}, domain.InvocationResult{}, false, nil
 }
 
 // enterVersion takes a max_concurrency place of the version. Work from a
@@ -145,36 +170,37 @@ func (e *Executor) begin(ctx context.Context, j *job) (stored domain.InvocationR
 
 // prepare gives the function what it runs with: its secrets, resolved after
 // the bundle was verified and before user code runs, and the tenant's egress
-// policy. The returned context carries the activation, which cs.http.fetch
-// passes to the gateway's hosts as X-CS-Parent-Activation, and to no other
-// host.
-func (e *Executor) prepare(ctx context.Context, j *job) (context.Context, error) {
-	execCtx := observability.WithParentHosts(observability.WithParent(ctx, j.activation.ActivationID), e.cfg.CSInvokerPool.ParentActivationHosts)
-	env, err := e.resolveSecrets(execCtx, j.req, j.target.Version.Config.Secrets)
+// policy.
+func (e *Executor) prepare(ctx context.Context, j *job) error {
+	env, err := e.resolveSecrets(ctx, j.req, j.target.Version.Config.Secrets)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	j.env = env
 	j.egress = e.loadEgressPolicy(ctx, j.req.Tenant)
-	return execCtx, nil
+	return nil
+}
+
+// functionContext is the context the function runs in. It carries the
+// activation, which cs.http.fetch passes to the gateway's hosts as
+// X-CS-Parent-Activation, and to no other host.
+func (e *Executor) functionContext(ctx context.Context, j *job) context.Context {
+	return observability.WithParentHosts(observability.WithParent(ctx, j.activation.ActivationID), e.cfg.CSInvokerPool.ParentActivationHosts)
 }
 
 // record measures the run, keeps what its sampling keeps, and answers the
 // caller once the record is durable, so that what it was told can be read
-// back.
+// back; or, when the record may be written later (invocation.Deferrable),
+// once the recorder holds it.
 func (e *Executor) record(ctx context.Context, j *job, out runtime.ExecutionOutput) (domain.InvocationResult, error) {
 	// What the function logged, or failed with, does not give its secrets
 	// away to whoever may read its activations.
 	redactSecrets(&out, j.env)
-	// A process that was ended did not say which runtime it ran. The bundle
-	// does.
-	if out.Runtime == "" {
-		out.Runtime = runtimeOfBundle(j.code.Bundle)
-	}
-	e.metrics.Invocation(j.req.Tenant, j.req.Namespace, j.req.Ref.Function, j.req.Trigger.Type, out.Runtime, out.Status, time.Duration(out.DurationMS)*time.Millisecond)
+	e.metrics.Invocation(j.req.Tenant, j.req.Namespace, j.req.Ref.Function, j.req.Trigger.Type, out.Runtime, out.Status, ranFor(out))
 	if j.code.Cold {
 		e.metrics.ColdStart(out.Runtime)
 	}
+	e.code.count(out.Timing)
 	if out.Truncated && e.logger != nil {
 		e.logger.Warn(ctx, "activation truncated tenant="+j.req.Tenant+" activation_id="+j.req.ActivationID+" code="+string(cserrors.CSResultTooLarge))
 	}
@@ -182,13 +208,25 @@ func (e *Executor) record(ctx context.Context, j *job, out runtime.ExecutionOutp
 	keep := j.sampling.keep(output)
 	if j.recorded {
 		terminal, logs := invocation.Finished(j.activation, output, keep, e.clock().UnixMilli())
-		rec := invocation.Record{Activation: terminal, Logs: logs, TTL: j.ttl, Started: !j.waits}
+		rec := invocation.Record{
+			Activation: terminal, Logs: logs, TTL: j.ttl, Started: !j.waits,
+			Deferred: invocation.Deferrable(j.req, j.target.Version.Config),
+		}
 		if err := e.recordTo().Finish(ctx, rec); err != nil {
 			return domain.InvocationResult{}, err
 		}
 		e.finishedActivation(j.req.Tenant, j.req.ActivationID)
 	}
 	return invocation.Answer(j.req, output), nil
+}
+
+// ranFor is how long the function ran in its runtime: as the runtime measured
+// it, or, from a process that was ended, as the invoker did.
+func ranFor(out runtime.ExecutionOutput) time.Duration {
+	if out.Timing.Ran > 0 {
+		return out.Timing.Ran
+	}
+	return time.Duration(out.DurationMS) * time.Millisecond
 }
 
 // outputOf is what the invoker received from a runtime.

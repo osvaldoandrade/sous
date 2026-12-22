@@ -62,6 +62,10 @@ type Server struct {
 	calls  map[string]int
 	reject bool
 	tokens int
+	// reads counts the reads by the consistency they asked for.
+	reads map[cefaspb.Consistency]int
+	// lagging makes the reads that may lag behind find nothing.
+	lagging bool
 }
 
 const token = "token-of-the-installation"
@@ -75,7 +79,7 @@ func Start(t testing.TB) *Server {
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
-	s := &Server{addr: listener.Addr().String(), tables: map[string]*table{}, calls: map[string]int{}}
+	s := &Server{addr: listener.Addr().String(), tables: map[string]*table{}, calls: map[string]int{}, reads: map[cefaspb.Consistency]int{}}
 	server := grpc.NewServer(grpc.UnaryInterceptor(s.unary), grpc.StreamInterceptor(s.stream))
 	cefaspb.RegisterCefasServer(server, s)
 	go func() { _ = server.Serve(listener) }()
@@ -117,6 +121,29 @@ func (s *Server) Calls(method string) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.calls[method]
+}
+
+// Reads returns how many reads, GetItem and Query, asked for consistency.
+func (s *Server) Reads(consistency cefaspb.Consistency) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.reads[consistency]
+}
+
+// Lag makes the reads that may lag behind, of consistency EVENTUAL, find
+// nothing while lagging is set, as a replica that has not caught up with the
+// writes yet.
+func (s *Server) Lag(lagging bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.lagging = lagging
+}
+
+// behind counts a read and reports whether it finds nothing, as one from a
+// replica that lags behind. The caller holds the lock.
+func (s *Server) behind(consistency cefaspb.Consistency) bool {
+	s.reads[consistency]++
+	return s.lagging && consistency == cefaspb.Consistency_CONSISTENCY_EVENTUAL
 }
 
 // RejectTokens makes the stand-in refuse every token, as CefasDB does when it
@@ -239,6 +266,9 @@ func (s *Server) GetItem(_ context.Context, req *cefaspb.GetItemRequest) (*cefas
 	if err != nil {
 		return nil, err
 	}
+	if s.behind(req.GetConsistency()) {
+		return &cefaspb.GetItemResponse{}, nil
+	}
 	item, ok := t.rows[t.key(req.GetKey())]
 	return &cefaspb.GetItemResponse{Found: ok, Item: item}, nil
 }
@@ -285,6 +315,9 @@ func (s *Server) query(req *cefaspb.QueryRequest) ([]attributes, error) {
 	t, err := s.table(req.GetTable())
 	if err != nil {
 		return nil, err
+	}
+	if s.behind(req.GetConsistency()) {
+		return nil, nil
 	}
 	partition := hash(req.GetPkValue().GetS())
 	low, high := partition+req.GetSkLow().GetS(), partition+req.GetSkHigh().GetS()

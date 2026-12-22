@@ -123,12 +123,16 @@ Source: `spec/cs.function.script.v1.json`.
           "description": "workflow for a Cadence workflow, whose code is checked for calls that break replay; activity, the default, otherwise."
         }
       }
+    },
+    "durability": {
+      "enum": ["", "sync", "async"],
+      "description": "When the activation of a call whose caller waits is written. sync, the default when absent or empty, writes it before the call is answered. async writes it after, with others in one write, so a read right after the answer may not find it yet. Calls with an Idempotency-Key, Cadence activities and queued work are written before the answer either way. A publish whose configuration names no durability takes this one."
     }
   }
 }
 ```
 
-The schema has every field of the Go struct that backs the manifest, `Manifest` in `internal/domain/manifest.go`, including the optional `runtimeVersion` (an adapter pin such as `cs-js@1` or `python3.12`), `imports` (the dependencies frozen into the bundle) and `cadence` (whose `kind` `workflow` turns on the determinism check), plus `name`, which the scaffolds of `cs fn init` write and the control plane does not read. Fields the control plane does not know are ignored, so the schema allows them. `spec/spec_test.go` validates the manifests of `examples/` and of the scaffolds against the schema, and checks that the schema and `Manifest.Validate` accept and refuse the same variants of them.
+The schema has every field of the Go struct that backs the manifest, `Manifest` in `internal/domain/manifest.go`, including the optional `runtimeVersion` (an adapter pin such as `cs-js@1` or `python3.12`), `imports` (the dependencies frozen into the bundle), `cadence` (whose `kind` `workflow` turns on the determinism check) and `durability` (when the activation of a call whose caller waits is written; see [Functions](Programming-Model-Functions#durability-of-activations)), plus `name`, which the scaffolds of `cs fn init` write and the control plane does not read. Fields the control plane does not know are ignored, so the schema allows them. `spec/spec_test.go` validates the manifests of `examples/` and of the scaffolds against the schema, and checks that the schema and `Manifest.Validate` accept and refuse the same variants of them.
 
 ## 2. InvocationRequest
 
@@ -190,7 +194,11 @@ Source: `InvocationRequest` in `internal/domain/invocation.go` (no separate JSON
       "additionalProperties": false
     },
     "deadline_ms": { "type": "integer", "minimum": 1 },
-    "event": {}
+    "event": {},
+    "keyed": {
+      "type": "boolean",
+      "description": "The caller named the activation, as a call with an Idempotency-Key does, and may call again under that name: the activation is recorded before the answer whatever the durability of the function."
+    }
   },
   "additionalProperties": false
 }

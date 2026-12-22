@@ -23,6 +23,10 @@ type Envelope struct {
 	Tenant string          `json:"tenant"`
 	Type   string          `json:"type"`
 	Body   json.RawMessage `json:"body"`
+	// Trace is the W3C trace context (traceparent, tracestate) of what
+	// queued the message, on the queues of the platform when it traces, so
+	// that its consumer continues the trace.
+	Trace map[string]string `json:"trace,omitempty"`
 }
 
 // Delivery is a message handed to a consumer.

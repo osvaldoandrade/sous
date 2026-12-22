@@ -157,7 +157,7 @@ Every role serves `/healthz` (liveness) and `/readyz` (readiness) on its own lis
 
 Probe timing is left at Kubernetes defaults (initial delay 0, period 10s, timeout 1s, failure threshold 3, success threshold 1 for readiness). Operators tuning for faster failover should reduce the period and failure threshold; operators tuning for slower-starting workloads should increase the initial delay.
 
-When a pod is told to stop, the server stops accepting requests and lets the requests in flight finish for up to `server.shutdown_grace_ms` (10 seconds by default, 30 in the chart's values); its queue consumers take no new messages and finish the one in hand. The chart sets `terminationGracePeriodSeconds` to 40, above that grace; raise both together when synchronous functions run longer, since a function's `timeout_ms` may reach 15 minutes. A function taken from the queue that is still running when the pod is killed is delivered again once its lease runs out, and runs again on another replica.
+When a pod is told to stop, the server stops accepting requests and lets the requests in flight finish for up to `server.shutdown_grace_ms` (10 seconds by default, 30 in the chart's values); its queue consumers take no new messages and finish the one in hand. The invoker then writes, for up to 5 seconds, the activations it holds of functions whose durability is `async`. The chart sets `terminationGracePeriodSeconds` to 40, above that grace and those 5 seconds; raise both together when synchronous functions run longer, since a function's `timeout_ms` may reach 15 minutes. A function taken from the queue that is still running when the pod is killed is delivered again once its lease runs out, and runs again on another replica.
 
 ## CefasDB and codeQ provisioning
 
@@ -174,7 +174,7 @@ Every pod exposes Prometheus metrics at `/metrics` on its port. The chart does n
 
 Structured logs are emitted to stdout in JSON form by every pod. Kubernetes' default log collection (kubectl logs, fluentd/fluent-bit sidecars, cloud-provider log aggregators) captures these without further configuration.
 
-Sous does not export distributed traces. The gateway copies a request's W3C `traceparent` header into the trigger of the activation, where it can be correlated with the traces of the caller.
+Sous exports distributed traces over OTLP/gRPC when `server.tracing.endpoint` names a receiver, such as an OpenTelemetry Collector in the cluster; the chart sets none, so tracing is off until the configuration names one. See [Tracing](Operators-Observability#tracing). Either way, the gateway copies a request's W3C `traceparent` header into the trigger of the activation, where it can be correlated with the traces of the caller.
 
 ## Verifying a deployment
 

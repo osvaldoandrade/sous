@@ -29,7 +29,8 @@ type Version struct {
 }
 
 // VersionConfig is how a version runs. In a publish request, limits left at
-// 0 take the values of the manifest, and missing capabilities the manifest's.
+// 0 take the values of the manifest, and missing capabilities and durability
+// the manifest's.
 type VersionConfig struct {
 	TimeoutMS      int               `json:"timeout_ms"`
 	MemoryMB       int               `json:"memory_mb"`
@@ -42,7 +43,25 @@ type VersionConfig struct {
 	// Secrets are references to secrets: NAME, NAME=provider/path or
 	// NAME=provider/path#json-field:key.
 	Secrets []string `json:"secrets,omitempty"`
+	// Durability is when the activation of a call whose caller waits is
+	// written: DurabilitySync, also when empty, or DurabilityAsync.
+	Durability string `json:"durability,omitempty"`
 }
+
+// The values of VersionConfig.Durability.
+const (
+	// DurabilitySync writes the activation of a call whose caller waits
+	// before the call is answered: a read right after the answer finds it.
+	// It is the default.
+	DurabilitySync = "sync"
+	// DurabilityAsync writes it after the answer, with the activations of
+	// other calls in one write. A read of the activation right after the
+	// answer may not find it until the invoker wrote it, usually a few
+	// milliseconds later. Calls with an Idempotency-Key, Cadence activities
+	// and queued work are written before the answer whatever the version
+	// says.
+	DurabilityAsync = "async"
+)
 
 // VersionAuthz are the roles that may run a version, by the way it is run.
 type VersionAuthz struct {

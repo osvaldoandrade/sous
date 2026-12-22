@@ -146,7 +146,7 @@ With v2 validated on `staging`, the promotion is a single command:
 ./bin/cs alias set reconcile prod 2
 ```
 
-The control plane rewrites the `prod` alias pointer to version 2, atomically with respect to in-flight resolves. Any request that arrives at the gateway after this write resolves to v2; any request that the gateway started resolving before this write completes against v1. There is no inconsistent middle state where some callers see v1 and others see v2 within the resolution of a single request — the alias pointer is a single record, written in one step.
+The control plane rewrites the `prod` alias pointer to version 2, atomically with respect to in-flight resolves. Any request that arrives at the gateway of the process that made this write resolves to v2; any request that the gateway started resolving before this write completes against v1. The gateway of another `cs-server` process may have read the alias a moment before, and resolves it to v1 until it reads it again, for up to `server.invocation_reads.cache_ttl_ms` (1 s by default). There is no inconsistent middle state where some callers see v1 and others see v2 within the resolution of a single request — the alias pointer is a single record, written in one step.
 
 A second `function.alias.set` event lands in the audit stream. It is identical in shape to the one from step 3, but its resource ends in `/alias/prod` and its detail is `version: 2`. The two records together — step 3's `staging → 2` and step 6's `prod → 2` — are the full audit trail of this promotion. If the tenant's compliance regime later asks "when did v2 reach production traffic," the answer is the timestamp on the step-6 event.
 

@@ -84,16 +84,24 @@ func run(configPath, rolesFlag string) error {
 		stop()
 	}()
 
-	deps := roles.Deps{Config: cfg, Metrics: observability.NewMetrics(), Runtimes: newRuntimes}
+	deps := roles.Deps{Config: cfg, Metrics: newMetrics(cfg), Runtimes: newRuntimes}
+	tracing, endTracing, err := newTracing(ctx, cfg, wanted)
+	if err != nil {
+		return err
+	}
+	// The last spans are sent once the roles stopped.
+	defer endTracing()
+	deps.Tracing = tracing
 	if deps.Store, err = newPersistence(cfg); err != nil {
 		return err
 	}
 	defer closeOnExit("the storage", deps.Store)
+	keepReading(&deps)
 	if deps.Secrets, err = newSecrets(cfg); err != nil {
 		return err
 	}
 	defer closeOnExit("the secrets provider", deps.Secrets)
-	if deps.Broker, err = newMessaging(cfg, deps.Secrets); err != nil {
+	if deps.Broker, err = newMessaging(cfg, deps.Secrets, carryTrace(tracing)...); err != nil {
 		return err
 	}
 	defer closeOnExit("the queue", deps.Broker)
@@ -117,12 +125,17 @@ func run(configPath, rolesFlag string) error {
 	// this process, or reach one in another process.
 	var executor *invoker.Executor
 	if slices.Contains(wanted, roles.Invoker) {
+		// The activations the recorder holds are written once the roles
+		// stopped, and before the storage closes.
+		recorder := newRecorder(deps)
+		defer drainOnExit(ctx, recorder, drainTimeout)
+		deps.Recorder = recorder
 		if executor, err = invoker.New(deps); err != nil {
 			return err
 		}
 		deps.Invoker = executor
 	} else {
-		if deps.Invoker, err = remoteInvoker(cfg, deps.Installation); err != nil {
+		if deps.Invoker, err = remoteInvoker(cfg, deps.Installation, tracing); err != nil {
 			return err
 		}
 	}
@@ -162,6 +175,16 @@ func run(configPath, rolesFlag string) error {
 	return failed
 }
 
+// newMetrics builds the measurements the process serves at /metrics, with
+// the labels server.metrics asks for.
+func newMetrics(cfg config.Config) *observability.Metrics {
+	var opts []observability.MetricsOption
+	if cfg.Server.Metrics.FunctionLabels {
+		opts = append(opts, observability.WithFunctionLabels())
+	}
+	return observability.NewMetrics(opts...)
+}
+
 // closeOnExit closes a service the process opened, as the process ends. A
 // close that fails is reported, and the process ends all the same.
 func closeOnExit(what string, service interface{ Close() error }) {
@@ -191,11 +214,11 @@ func parseRoles(flag string) ([]string, error) {
 }
 
 // remoteInvoker reaches the invoker role of another process.
-func remoteInvoker(cfg config.Config, installation *invoke.Installation) (invoke.Invoker, error) {
+func remoteInvoker(cfg config.Config, installation *invoke.Installation, tracing *observability.Tracing) (invoke.Invoker, error) {
 	url := strings.TrimSpace(cfg.CSInvokerPool.URL)
 	if url == "" {
 		return nil, errors.New("this process does not have the invoker role, so it needs cs_invoker_pool.url: the address of the processes that have it")
 	}
 	// One connection per invocation in flight.
-	return &invoke.Remote{URL: url, Client: tikti.NewHTTPClient(256), Token: installation.Token}, nil
+	return &invoke.Remote{URL: url, Client: tikti.NewHTTPClient(256), Token: installation.Token, Tracing: tracing}, nil
 }

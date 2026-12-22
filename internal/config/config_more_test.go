@@ -173,6 +173,29 @@ func TestLoadErrors(t *testing.T) {
 	}
 }
 
+// The spare processes an invoker keeps ready are bounded by spare and
+// spare_min, with the defaults of what the configuration leaves out.
+func TestTheBoundsOfTheSpareProcesses(t *testing.T) {
+	zero, two, eight := 0, 2, 8
+	for name, tc := range map[string]struct {
+		spare       int
+		spareMin    *int
+		least, most int
+	}{
+		"neither set":               {0, nil, DefaultIsolationSpareMin, DefaultIsolationSpare},
+		"a most below the least":    {1, nil, 1, 1},
+		"none ready when idle":      {8, &zero, 0, 8},
+		"both set":                  {8, &two, 2, 8},
+		"as many ready as the most": {8, &eight, 8, 8},
+	} {
+		var p InvokerPool
+		p.Isolation.Spare, p.Isolation.SpareMin = tc.spare, tc.spareMin
+		if least, most := p.Spares(); least != tc.least || most != tc.most {
+			t.Errorf("%s: between %d and %d, want %d and %d", name, least, most, tc.least, tc.most)
+		}
+	}
+}
+
 // What tells the roles of the server how to work together is checked when
 // the configuration is loaded.
 func TestInvokerSettingsAreChecked(t *testing.T) {
@@ -187,10 +210,14 @@ func TestInvokerSettingsAreChecked(t *testing.T) {
 		"an isolation mode that does not exist": {func(c *Config) { c.CSInvokerPool.Isolation.Mode = "container" }, "cs_invoker_pool.isolation.mode"},
 		"more spare processes than is sane":     {func(c *Config) { c.CSInvokerPool.Isolation.Spare = MaxIsolationSpare + 1 }, "cs_invoker_pool.isolation.spare"},
 		"more kept processes than is sane":      {func(c *Config) { n := MaxIsolationKeep + 1; c.CSInvokerPool.Isolation.Keep = &n }, "cs_invoker_pool.isolation.keep"},
+		"fewer spare processes than none":       {func(c *Config) { n := -1; c.CSInvokerPool.Isolation.SpareMin = &n }, "cs_invoker_pool.isolation.spare_min"},
+		"a least above the most spares":         {func(c *Config) { n := 3; c.CSInvokerPool.Isolation.Spare, c.CSInvokerPool.Isolation.SpareMin = 2, &n }, "cs_invoker_pool.isolation.spare_min"},
+		"a least above the default most":        {func(c *Config) { n := DefaultIsolationSpare + 1; c.CSInvokerPool.Isolation.SpareMin = &n }, "cs_invoker_pool.isolation.spare_min"},
 		"a negative number of kept processes":   {func(c *Config) { n := -1; c.CSInvokerPool.Isolation.Keep = &n }, "cs_invoker_pool.isolation.keep"},
 		"a gateway host given as a URL":         {func(c *Config) { c.CSInvokerPool.ParentActivationHosts = []string{"https://gw.example.com"} }, "cs_invoker_pool.parent_activation_hosts"},
 		"a gateway host with a port":            {func(c *Config) { c.CSInvokerPool.ParentActivationHosts = []string{"gw.example.com:443"} }, "cs_invoker_pool.parent_activation_hosts"},
 		"an empty gateway host":                 {func(c *Config) { c.CSInvokerPool.ParentActivationHosts = []string{""} }, "cs_invoker_pool.parent_activation_hosts"},
+		"a code cache of negative size":         {func(c *Config) { c.CSInvokerPool.Cache.CodeBytesMax = -1 }, "cs_invoker_pool.cache.code_bytes_max"},
 	} {
 		cfg := validConfigForTests()
 		tc.change(&cfg)
@@ -202,6 +229,7 @@ func TestInvokerSettingsAreChecked(t *testing.T) {
 	cfg.CSInvokerPool.Retry.MaxAttempts = MaxRetryAttempts
 	cfg.CSInvokerPool.URL = " http://cs-invoker-pool:8082 "
 	cfg.CSInvokerPool.Isolation.Spare = MaxIsolationSpare
+	cfg.CSInvokerPool.Isolation.SpareMin = &cfg.CSInvokerPool.Isolation.Spare
 	none := 0
 	cfg.CSInvokerPool.Isolation.Keep = &none
 	cfg.CSInvokerPool.ParentActivationHosts = []string{"gw.example.com", "203.0.113.7", "::1"}

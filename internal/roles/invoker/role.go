@@ -10,6 +10,12 @@ import (
 	"github.com/osvaldoandrade/sous/internal/roles"
 )
 
+// serverIdleTimeout is how long the invoker's server keeps a connection that
+// has nothing to do. The clients that reach it close theirs sooner (see
+// tikti.IdleConnTimeout), so that no invocation goes out on a connection the
+// server is closing.
+const serverIdleTimeout = 60 * time.Second
+
 // Run serves the invoker role until ctx ends: the endpoint where the other
 // processes of the installation send the invocations their callers wait
 // for, and the consumers of the work that nobody waits for.
@@ -30,12 +36,12 @@ func (e *Executor) Run(ctx context.Context) error {
 		}
 		_, _ = w.Write([]byte("ready"))
 	})
-	mux.Handle(invoke.Path, invoke.Handler(e, e.installation.Verify))
+	mux.Handle(invoke.Path, e.tracing.Middleware("invoker")(invoke.Handler(e, e.installation.Verify)))
 	server := &http.Server{
 		Addr:              e.cfg.CSInvokerPool.HTTP.Addr,
 		Handler:           mux,
 		ReadHeaderTimeout: 10 * time.Second,
-		IdleTimeout:       60 * time.Second,
+		IdleTimeout:       serverIdleTimeout,
 	}
 
 	var consumers sync.WaitGroup

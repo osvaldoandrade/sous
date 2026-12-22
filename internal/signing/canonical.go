@@ -20,13 +20,17 @@ import (
 // no canonical form, such as one with a number JSON cannot hold.
 var ErrNotCanonicalizable = errors.New("signing: the configuration has no canonical form")
 
-// canonicalConfig is the configuration a signature covers. Every member is
-// always present: a list or an object the configuration leaves out is empty.
+// canonicalConfig is the configuration a signature covers. Every member but
+// durability is always present: a list or an object the configuration leaves
+// out is empty. Durability is present when it is async; the default, sync,
+// has no member, so that a configuration of the default has the form it had
+// before versions had a durability, and the signatures made then verify.
 // TestConfigDigestCoversEveryField fails when api.VersionConfig gains a field
 // this type does not have.
 type canonicalConfig struct {
 	Authz          canonicalAuthz    `json:"authz"`
 	Capabilities   map[string]any    `json:"capabilities"`
+	Durability     string            `json:"durability,omitempty"`
 	Env            map[string]string `json:"env"`
 	MaxConcurrency int               `json:"max_concurrency"`
 	MemoryMB       int               `json:"memory_mb"`
@@ -45,11 +49,12 @@ type canonicalAuthz struct {
 //
 //	{"authz": {"invoke_cadence_roles": [...], "invoke_http_roles": [...],
 //	           "invoke_schedule_roles": [...]},
-//	 "capabilities": {...}, "env": {...}, "max_concurrency": n,
-//	 "memory_mb": n, "secrets": [...], "timeout_ms": n}
+//	 "capabilities": {...}, "durability": "async", "env": {...},
+//	 "max_concurrency": n, "memory_mb": n, "secrets": [...], "timeout_ms": n}
 //
 // with every member present (a list or object that cfg leaves out, or sets to
-// null, is empty), serialized with the JSON Canonicalization Scheme of RFC
+// null, is empty) but durability, which is there when it is async only,
+// serialized with the JSON Canonicalization Scheme of RFC
 // 8785: no whitespace, members sorted by their names in UTF-16 code units,
 // strings escaped as ECMAScript's JSON.stringify does and numbers written as
 // ECMAScript writes a double. Capabilities are taken as they are, nulls
@@ -72,6 +77,7 @@ func CanonicalConfigJSON(cfg domain.VersionConfig) ([]byte, error) {
 			InvokeScheduleRoles: nonNil(cfg.Authz.InvokeScheduleRoles),
 		},
 		Capabilities:   cfg.Capabilities,
+		Durability:     canonicalDurability(cfg.Durability),
 		Env:            cfg.Env,
 		MaxConcurrency: cfg.MaxConcurrency,
 		MemoryMB:       cfg.MemoryMB,
@@ -98,6 +104,15 @@ func CanonicalConfigJSON(cfg domain.VersionConfig) ([]byte, error) {
 		return nil, fmt.Errorf("%w: %w", ErrNotCanonicalizable, err)
 	}
 	return appendCanonicalJSON(nil, tree)
+}
+
+// canonicalDurability is the durability as the canonical form has it: async,
+// or nothing for the default, named or not.
+func canonicalDurability(durability string) string {
+	if durability == domain.DurabilitySync {
+		return ""
+	}
+	return durability
 }
 
 func nonNil(list []string) []string {

@@ -31,6 +31,13 @@ const (
 	callAttempts = 4
 	minBackoff   = 50 * time.Millisecond
 	maxBackoff   = time.Second
+
+	// strong reads see every write that was answered: CefasDB answers them
+	// from the leader of the row. eventual reads may be answered by a
+	// replica that lags behind, which suits rows that never change once
+	// written: such a replica has them as they are, or not yet.
+	strong   = cefaspb.Consistency_CONSISTENCY_STRONG
+	eventual = cefaspb.Consistency_CONSISTENCY_EVENTUAL
 )
 
 // client speaks the part of CefasDB's gRPC API that held its guarantees when
@@ -91,7 +98,7 @@ func (c *client) put(ctx context.Context, r row, cond condition) (bool, error) {
 	if !repeated {
 		return false, nil
 	}
-	stored, found, err := c.getRaw(ctx, r.key)
+	stored, found, err := c.getRaw(ctx, r.key, strong)
 	if err != nil {
 		return false, err
 	}
@@ -101,7 +108,12 @@ func (c *client) put(ctx context.Context, r row, cond condition) (bool, error) {
 // get reads a row. Expired rows do not exist, whether or not CefasDB has
 // already removed them.
 func (c *client) get(ctx context.Context, key rowKey) (row, bool, error) {
-	item, found, err := c.getRaw(ctx, key)
+	return c.getAt(ctx, key, strong)
+}
+
+// getAt is get with the consistency of the read.
+func (c *client) getAt(ctx context.Context, key rowKey, consistency cefaspb.Consistency) (row, bool, error) {
+	item, found, err := c.getRaw(ctx, key, consistency)
 	if err != nil || !found {
 		return row{}, false, err
 	}
@@ -113,11 +125,11 @@ func (c *client) get(ctx context.Context, key rowKey) (row, bool, error) {
 }
 
 // getRaw reads the attributes stored under key, expired or not.
-func (c *client) getRaw(ctx context.Context, key rowKey) (map[string]*cefaspb.AttributeValue, bool, error) {
+func (c *client) getRaw(ctx context.Context, key rowKey, consistency cefaspb.Consistency) (map[string]*cefaspb.AttributeValue, bool, error) {
 	var resp *cefaspb.GetItemResponse
 	_, err := c.call(ctx, func(ctx context.Context) (err error) {
 		resp, err = c.rpc.GetItem(ctx, &cefaspb.GetItemRequest{
-			Table: c.table(key.table), Key: keyItem(key), Consistency: cefaspb.Consistency_CONSISTENCY_STRONG,
+			Table: c.table(key.table), Key: keyItem(key), Consistency: consistency,
 		})
 		return err
 	})
@@ -130,9 +142,14 @@ func (c *client) getRaw(ctx context.Context, key rowKey) (map[string]*cefaspb.At
 // list returns the rows of a partition with low <= sort key < high, in the
 // order of their sort keys. A limit of 0 means all.
 func (c *client) list(ctx context.Context, p partition, low, high string, limit int) ([]row, error) {
+	return c.listAt(ctx, p, low, high, limit, strong)
+}
+
+// listAt is list with the consistency of the read.
+func (c *client) listAt(ctx context.Context, p partition, low, high string, limit int, consistency cefaspb.Consistency) ([]row, error) {
 	var rows []row
 	_, err := c.call(ctx, func(ctx context.Context) (err error) {
-		rows, err = c.query(ctx, p, low, high, limit)
+		rows, err = c.query(ctx, p, low, high, limit, consistency)
 		return err
 	})
 	if err != nil {
@@ -143,13 +160,13 @@ func (c *client) list(ctx context.Context, p partition, low, high string, limit 
 
 // query is one attempt of list. A limited query counts expired rows too, so
 // it continues after the last row until enough live ones are found.
-func (c *client) query(ctx context.Context, p partition, low, high string, limit int) ([]row, error) {
+func (c *client) query(ctx context.Context, p partition, low, high string, limit int, consistency cefaspb.Consistency) ([]row, error) {
 	var rows []row
 	from := low
 	for {
 		stream, err := c.rpc.Query(ctx, &cefaspb.QueryRequest{
 			Table: c.table(p.table), PkValue: str(p.name), SkLow: str(from), SkHigh: str(high),
-			Limit: queryLimit(limit), Consistency: cefaspb.Consistency_CONSISTENCY_STRONG,
+			Limit: queryLimit(limit), Consistency: consistency,
 		})
 		if err != nil {
 			return nil, err
@@ -208,27 +225,75 @@ func (c *client) removeAll(ctx context.Context, keys []rowKey) error {
 // putAll stores rows of one table without conditions, in order. Rows that fit
 // one batch appear together.
 func (c *client) putAll(ctx context.Context, rows []row) error {
-	if len(rows) == 0 {
-		return nil
-	}
-	writeID := uuid.NewString()
-	ops := make([]*cefaspb.BatchWriteOp, 0, len(rows))
-	size := 0
-	for _, r := range rows {
-		item, err := encode(r, writeID)
-		if err != nil {
-			return err
-		}
-		if len(ops) == maxBatchOps || size > 0 && size+r.size() > maxBatchBytes {
-			if err := c.batch(ctx, rows[0].key.table, ops); err != nil {
+	return c.putGroups(ctx, rows)
+}
+
+// putGroups stores groups of rows of one table without conditions, in order
+// and in as few batches as they fit. A group that fits one batch is never
+// split between two, so its rows appear together; a larger one is split as
+// it must be.
+func (c *client) putGroups(ctx context.Context, groups ...[]row) error {
+	b := pending{writeID: uuid.NewString()}
+	for _, group := range groups {
+		if ops, size := len(group), rowsSize(group); ops <= maxBatchOps && size <= maxBatchBytes && !b.fits(ops, size) {
+			if err := c.flush(ctx, &b); err != nil {
 				return err
 			}
-			ops, size = ops[:0:0], 0
 		}
-		ops = append(ops, &cefaspb.BatchWriteOp{Kind: cefaspb.BatchWriteOp_KIND_PUT, Item: item})
-		size += r.size()
+		for _, r := range group {
+			item, err := encode(r, b.writeID)
+			if err != nil {
+				return err
+			}
+			if !b.fits(1, r.size()) {
+				if err := c.flush(ctx, &b); err != nil {
+					return err
+				}
+			}
+			b.add(r, item)
+		}
 	}
-	return c.batch(ctx, rows[0].key.table, ops)
+	return c.flush(ctx, &b)
+}
+
+// pending is a batch of puts that is being filled.
+type pending struct {
+	writeID string
+	table   int
+	ops     []*cefaspb.BatchWriteOp
+	size    int
+}
+
+// fits reports whether ops more rows of size bytes fit the batch. An empty
+// batch takes one row of any size that CefasDB stores.
+func (b *pending) fits(ops, size int) bool {
+	return len(b.ops)+ops <= maxBatchOps && (len(b.ops) == 0 || b.size+size <= maxBatchBytes)
+}
+
+// add puts r, encoded as item, into the batch.
+func (b *pending) add(r row, item map[string]*cefaspb.AttributeValue) {
+	b.table = r.key.table
+	b.ops = append(b.ops, &cefaspb.BatchWriteOp{Kind: cefaspb.BatchWriteOp_KIND_PUT, Item: item})
+	b.size += r.size()
+}
+
+// flush sends the batch, if it holds anything, and empties it.
+func (c *client) flush(ctx context.Context, b *pending) error {
+	if len(b.ops) == 0 {
+		return nil
+	}
+	err := c.batch(ctx, b.table, b.ops)
+	b.ops, b.size = nil, 0
+	return err
+}
+
+// rowsSize is the estimated size of rows in a message to CefasDB.
+func rowsSize(rows []row) int {
+	n := 0
+	for _, r := range rows {
+		n += r.size()
+	}
+	return n
 }
 
 // batch sends one unconditional batch of writes to a table.

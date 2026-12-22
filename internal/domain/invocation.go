@@ -46,10 +46,21 @@ type InvocationRequest struct {
 	Principal    Principal `json:"principal"`
 	DeadlineMS   int64     `json:"deadline_ms"`
 	Event        any       `json:"event"`
+	// NewActivation says that ActivationID was made for this request a
+	// moment ago, for a caller that waits, and so names no activation on
+	// record. It never travels: a request read from a queue or from another
+	// process does not have it, and its activation is looked for. A Keyed
+	// request is never new.
+	NewActivation bool `json:"-"`
 	// CadenceTaskToken is the token of the Cadence activity the invocation
 	// runs, by which the invoker records the function's heartbeats. Empty
 	// for any other trigger. The function does not see it.
 	CadenceTaskToken []byte `json:"cadence_task_token,omitempty"`
+	// Keyed says that the caller named the activation, as a call with an
+	// Idempotency-Key does, and may make the call again under that name: the
+	// invoker answers a repeat with the stored outcome, so the record must
+	// be written before the first answer.
+	Keyed bool `json:"keyed,omitempty"`
 }
 
 // The values of InvokeAPIRequest.Mode, also recorded in the trigger source.

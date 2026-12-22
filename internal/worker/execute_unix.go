@@ -73,8 +73,10 @@ func (p *Pool) runMessage(job Job) runMessage {
 		MaxResultBytes:    p.cfg.MaxResultBytes,
 		MaxErrorBytes:     p.cfg.MaxErrorBytes,
 		MaxLogBytes:       p.cfg.MaxLogBytes,
+		CodeCacheBytes:    p.cfg.CodeCacheBytes,
 		AllowPrivateHosts: p.cfg.AllowPrivateHosts,
 		ParentHosts:       p.cfg.ParentActivationHosts,
+		Trace:             job.Trace,
 	}
 }
 

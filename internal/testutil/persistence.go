@@ -37,6 +37,7 @@ type FakePersistence struct {
 	GetActivationFn               func(context.Context, string, string) (domain.Activation, error)
 	IsActivationTerminalFn        func(context.Context, string, string) (bool, domain.Activation, error)
 	RecordActivationFn            func(context.Context, domain.Activation, []string, time.Duration) error
+	RecordActivationsFn           func(context.Context, []domain.FinishedActivation) error
 	GetScheduleFn                 func(context.Context, string, string, string) (domain.Schedule, error)
 	BeginScheduleRunFn            func(context.Context, string, string, string, string, time.Duration) (bool, error)
 	EndScheduleRunFn              func(context.Context, string, string, string, string) error

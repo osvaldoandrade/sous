@@ -32,14 +32,17 @@ func IsChild() bool { return false }
 type Config struct {
 	Command               []string
 	Spare                 int
+	SpareMin              int
 	Keep                  int
 	KeptIdle              time.Duration
 	MaxUses               int
 	KV                    runtime.KVProvider
 	CodeQ                 runtime.CodeQProvider
+	Cadence               runtime.CadenceProvider
 	MaxResultBytes        int
 	MaxErrorBytes         int
 	MaxLogBytes           int
+	CodeCacheBytes        int64
 	AllowPrivateHosts     bool
 	ParentActivationHosts []string
 	Logger                *observability.Logger
@@ -56,6 +59,7 @@ type Job struct {
 	Egress   *egress.Policy
 	MemoryMB int
 	Deadline time.Time
+	Trace    map[string]string
 }
 
 // Pool cannot be had on this system.

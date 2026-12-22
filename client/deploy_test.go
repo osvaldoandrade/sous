@@ -59,25 +59,9 @@ func (p *controlPlane) verify(name string, r request, req api.PublishVersionRequ
 }
 
 // serverDefaults fills cfg in with the manifest as the publish of the server
-// does (withManifestDefaults of internal/app/publish).
+// does.
 func serverDefaults(cfg domain.VersionConfig, m domain.Manifest) domain.VersionConfig {
-	if cfg.TimeoutMS == 0 {
-		cfg.TimeoutMS = m.Limits.TimeoutMS
-	}
-	if cfg.MemoryMB == 0 {
-		cfg.MemoryMB = m.Limits.MemoryMB
-	}
-	if cfg.MaxConcurrency == 0 {
-		cfg.MaxConcurrency = m.Limits.MaxConcurrency
-	}
-	if cfg.Capabilities == nil {
-		cfg.Capabilities = map[string]any{
-			"kv":    map[string]any{"prefixes": m.Capabilities.KV.Prefixes, "ops": m.Capabilities.KV.Ops},
-			"codeq": map[string]any{"publish_topics": m.Capabilities.CodeQ.PublishTopics},
-			"http":  map[string]any{"allow_hosts": m.Capabilities.HTTP.AllowHosts, "timeout_ms": m.Capabilities.HTTP.TimeoutMS},
-		}
-	}
-	return cfg
+	return cfg.WithManifestDefaults(m)
 }
 
 func (p *controlPlane) answer(w http.ResponseWriter, r request) {
@@ -383,6 +367,41 @@ func TestDeploySignsWhatTheServerVerifies(t *testing.T) {
 	})
 	if ErrorCodeOf(err) != api.CodeSignatureInvalid {
 		t.Fatalf("a signature of another key: %v", err)
+	}
+}
+
+// A signature covers a durability of async, which the publish takes from the
+// manifest when the options name none: what Deploy signs is what the server
+// verifies, wherever the durability comes from.
+func TestDeploySignsTheDurability(t *testing.T) {
+	pair := signing.Generate()
+	manifest := func(durability string) string {
+		return `{"runtime":"cs-js","limits":{"timeoutMs":3000,"memoryMb":64},` + durability +
+			`"capabilities":{"kv":{"prefixes":["ctr:"]},"http":{"allowHosts":["api.example.com"],"timeoutMs":1500}}}`
+	}
+	for _, tc := range []struct {
+		name, manifest, given, want string
+	}{
+		{"named nowhere", manifest(""), "", ""},
+		{"named by the manifest", manifest(`"durability":"async",`), "", api.DurabilityAsync},
+		{"named by the options", manifest(""), api.DurabilityAsync, api.DurabilityAsync},
+		{"the options have the say", manifest(`"durability":"async",`), api.DurabilitySync, api.DurabilitySync},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &controlPlane{functions: map[string]api.Function{}, publicKey: pair.Public}
+			h := newHarness(t, p.answer)
+			files := map[string]string{"manifest.json": tc.manifest, "function.js": "export default () => ({statusCode: 200})"}
+			_, err := h.c.Functions.Deploy(context.Background(), functionDir(t, "reconcile", files), DeployOptions{
+				Config: api.VersionConfig{Durability: tc.given},
+				Sign:   Ed25519Signer("kid_test", pair.Private),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := p.published[0].Config.Durability; got != tc.want {
+				t.Fatalf("published the durability %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 

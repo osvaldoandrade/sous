@@ -24,9 +24,10 @@ const entryFile = "module.wasm"
 // Runner is the cs-wasm execution adapter. Each call to Execute spins
 // up a fresh wazero runtime, instantiates the publisher's module
 // against the cs.* host module, calls the exported handler, and
-// tears the runtime down again. The Runner itself is reusable across
-// invocations and safe for concurrent use because no per-invocation
-// state lives on it.
+// tears the runtime down again. The module is compiled once and kept
+// compiled for the next calls (see modules). The Runner itself is
+// reusable across invocations and safe for concurrent use because no
+// per-invocation state lives on it.
 type Runner struct {
 	kv                  rt.KVProvider
 	codeq               rt.CodeQProvider
@@ -35,6 +36,8 @@ type Runner struct {
 	maxErrorBytes       int
 	maxLogBytes         int
 	allowPrivateIPCheck bool
+	// modules compiles the modules of functions once.
+	modules *modules
 }
 
 // NewRunner returns a Runner configured with the same provider
@@ -59,6 +62,7 @@ func New(w rt.Wiring) *Runner {
 		maxErrorBytes:       w.MaxErrorBytes,
 		maxLogBytes:         w.MaxLogBytes,
 		allowPrivateIPCheck: !w.AllowPrivateHosts,
+		modules:             newModules(w.Code),
 	}
 	if r.httpClient == nil {
 		r.httpClient = egress.NewHTTPClient(func() bool { return r.allowPrivateIPCheck })

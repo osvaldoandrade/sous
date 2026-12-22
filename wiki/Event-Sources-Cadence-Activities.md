@@ -210,7 +210,7 @@ The poller serves `/healthz`, `/readyz` and `/metrics` on port 8084, which is fi
 No metric is specific to the poller. Activities show in the series of the invoker, with the trigger `cadence`:
 
 - `cs_invocations_total{trigger="cadence",status}` counts the runs that reached an outcome (`success`, `error`, `timeout`).
-- `cs_invocation_duration_ms{trigger="cadence"}` is how long they took.
+- `cs_invocation_duration_seconds{trigger="cadence"}` is how long they took.
 - `cs_invoker_refused_total{reason}` counts the invocations with a caller waiting that the invoker refused for lack of room, activities among them.
 
 The poller logs with `service="cs-cadence-poller"` and writes nothing for an activity that completed. The warnings:

@@ -30,65 +30,104 @@ type Metrics struct {
 	scheduleTicks      *prometheus.CounterVec
 	processes          *prometheus.CounterVec
 	stopped            *prometheus.CounterVec
+	activations        *activationWrites
+	caches             *cacheLookups
+	stages             *prometheus.HistogramVec
+	// byFunction says that the invocation series carry the namespace and
+	// the function (WithFunctionLabels).
+	byFunction bool
 }
 
-// durationBuckets are milliseconds. 3000 is the bound of the latency
-// objective, and 900000 the longest a function may run.
-var durationBuckets = []float64{1, 2, 5, 10, 25, 50, 100, 250, 500, 1000, 3000, 10_000, 30_000, 60_000, 300_000, 900_000}
+// MetricsOption changes what a set of measurements carries.
+type MetricsOption func(*Metrics)
+
+// WithFunctionLabels has cs_invocations_total and
+// cs_invocation_duration_seconds carry the namespace and the function of
+// each invocation besides its tenant (server.metrics.function_labels). The
+// series then grow with the functions of the installation, without bound:
+// by default they do not carry them.
+func WithFunctionLabels() MetricsOption {
+	return func(m *Metrics) { m.byFunction = true }
+}
+
+// durationBuckets are the bounds, in seconds, of the histograms of
+// durations: dense from a quarter of a millisecond to 25 ms, where a warm
+// invocation and the stages of one fall, then a tail to 900 s, the longest a
+// function may run. 3 is the bound of the latency objective.
+var durationBuckets = []float64{
+	0.00025, 0.0005, 0.00075, 0.001, 0.0015, 0.002, 0.003, 0.004, 0.005, 0.0075,
+	0.01, 0.015, 0.02, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 3, 10, 30, 60, 300, 900,
+}
 
 // NewMetrics returns a set of measurements with a registry of its own.
-func NewMetrics() *Metrics {
-	m := &Metrics{
-		registry: prometheus.NewRegistry(),
-		invocations: prometheus.NewCounterVec(prometheus.CounterOpts{
+func NewMetrics(opts ...MetricsOption) *Metrics {
+	m := &Metrics{registry: prometheus.NewRegistry()}
+	for _, opt := range opts {
+		opt(m)
+	}
+	m.invocations, m.invocationDuration = invocationSeries(m.byFunction)
+	m.apiRequests = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "cs_api_requests_total",
+		Help: "HTTP requests answered by the control plane and the gateway.",
+	}, []string{"service", "route", "method", "status"})
+	m.apiDuration = prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "cs_api_request_duration_seconds",
+		Help:    "How long HTTP requests took, in seconds.",
+		Buckets: durationBuckets,
+	}, []string{"service", "route"})
+	m.inflight = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "cs_invoker_inflight",
+		Help: "Invocations the invoker holds a place for right now.",
+	}, []string{"tenant"})
+	m.refused = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "cs_invoker_refused_total",
+		Help: "Invocations with a caller waiting that the invoker refused for lack of room.",
+	}, []string{"reason"})
+	m.queueLag = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "cs_invoker_queue_lag_ms",
+		Help: "How long the message last taken from a queue had waited there, in milliseconds.",
+	}, []string{"topic"})
+	m.coldStarts = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "cs_invoker_cold_starts_total",
+		Help: "Runs that had to read the function's bundle from storage first.",
+	}, []string{"runtime"})
+	m.scheduleTicks = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "cs_schedule_ticks_total",
+		Help: "Ticks of schedules taken from the queue, by what became of them.",
+	}, []string{"outcome"})
+	m.processes = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "cs_invoker_function_processes_total",
+		Help: "Invocations by how they came by their process: kept from an earlier run of the function, a spare one that was ready, or one started on demand.",
+	}, []string{"start"})
+	m.stopped = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "cs_invoker_functions_stopped_total",
+		Help: "Invocations whose process ended without an answer, by reason: timeout, canceled, memory, cpu, stack or crash.",
+	}, []string{"reason"})
+	m.registry.MustRegister(m.invocations, m.invocationDuration, m.apiRequests, m.apiDuration, m.inflight, m.refused, m.queueLag, m.coldStarts, m.scheduleTicks, m.processes, m.stopped)
+	m.activations = newActivationWrites()
+	m.registry.MustRegister(m.activations.collectors()...)
+	m.caches = newCacheLookups()
+	m.stages = newStageHistogram()
+	m.registry.MustRegister(m.caches, m.stages)
+	return m
+}
+
+// invocationSeries returns the counter and the histogram of the
+// invocations, which carry the namespace and the function when byFunction.
+func invocationSeries(byFunction bool) (*prometheus.CounterVec, *prometheus.HistogramVec) {
+	counted, timed := []string{"tenant", "trigger", "runtime", "status"}, []string{"tenant", "trigger"}
+	if byFunction {
+		counted = []string{"tenant", "namespace", "function", "trigger", "runtime", "status"}
+		timed = []string{"tenant", "namespace", "function", "trigger"}
+	}
+	return prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "cs_invocations_total",
 			Help: "Function runs that reached an outcome, by that outcome.",
-		}, []string{"tenant", "namespace", "function", "trigger", "runtime", "status"}),
-		invocationDuration: prometheus.NewHistogramVec(prometheus.HistogramOpts{
-			Name:    "cs_invocation_duration_ms",
-			Help:    "How long function runs took, in milliseconds.",
+		}, counted), prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Name:    "cs_invocation_duration_seconds",
+			Help:    "How long function runs took in their runtime, in seconds.",
 			Buckets: durationBuckets,
-		}, []string{"tenant", "trigger"}),
-		apiRequests: prometheus.NewCounterVec(prometheus.CounterOpts{
-			Name: "cs_api_requests_total",
-			Help: "HTTP requests answered by the control plane and the gateway.",
-		}, []string{"service", "route", "method", "status"}),
-		apiDuration: prometheus.NewHistogramVec(prometheus.HistogramOpts{
-			Name:    "cs_api_request_duration_ms",
-			Help:    "How long HTTP requests took, in milliseconds.",
-			Buckets: durationBuckets,
-		}, []string{"service", "route"}),
-		inflight: prometheus.NewGaugeVec(prometheus.GaugeOpts{
-			Name: "cs_invoker_inflight",
-			Help: "Invocations the invoker holds a place for right now.",
-		}, []string{"tenant"}),
-		refused: prometheus.NewCounterVec(prometheus.CounterOpts{
-			Name: "cs_invoker_refused_total",
-			Help: "Invocations with a caller waiting that the invoker refused for lack of room.",
-		}, []string{"reason"}),
-		queueLag: prometheus.NewGaugeVec(prometheus.GaugeOpts{
-			Name: "cs_invoker_queue_lag_ms",
-			Help: "How long the message last taken from a queue had waited there, in milliseconds.",
-		}, []string{"topic"}),
-		coldStarts: prometheus.NewCounterVec(prometheus.CounterOpts{
-			Name: "cs_invoker_cold_starts_total",
-			Help: "Runs that had to read the function's bundle from storage first.",
-		}, []string{"runtime"}),
-		scheduleTicks: prometheus.NewCounterVec(prometheus.CounterOpts{
-			Name: "cs_schedule_ticks_total",
-			Help: "Ticks of schedules taken from the queue, by what became of them.",
-		}, []string{"outcome"}),
-		processes: prometheus.NewCounterVec(prometheus.CounterOpts{
-			Name: "cs_invoker_function_processes_total",
-			Help: "Invocations by how they came by their process: kept from an earlier run of the function, a spare one that was ready, or one started on demand.",
-		}, []string{"start"}),
-		stopped: prometheus.NewCounterVec(prometheus.CounterOpts{
-			Name: "cs_invoker_functions_stopped_total",
-			Help: "Invocations whose process ended without an answer, by reason: timeout, canceled, memory, cpu, stack or crash.",
-		}, []string{"reason"}),
-	}
-	m.registry.MustRegister(m.invocations, m.invocationDuration, m.apiRequests, m.apiDuration, m.inflight, m.refused, m.queueLag, m.coldStarts, m.scheduleTicks, m.processes, m.stopped)
-	return m
+		}, timed)
 }
 
 // Handler serves the measurements in the format Prometheus reads.
@@ -99,13 +138,27 @@ func (m *Metrics) Handler() http.Handler {
 	return promhttp.HandlerFor(m.registry, promhttp.HandlerOpts{})
 }
 
-// Invocation counts a function run that reached an outcome.
+// Invocation counts a function run that reached an outcome, and how long it
+// ran. The namespace and the function are kept only by a set made with
+// WithFunctionLabels.
 func (m *Metrics) Invocation(tenant, namespace, function, trigger, runtime, status string, took time.Duration) {
 	if m == nil {
 		return
 	}
-	m.invocations.WithLabelValues(tenant, namespace, function, trigger, runtime, status).Inc()
-	m.invocationDuration.WithLabelValues(tenant, trigger).Observe(float64(took.Milliseconds()))
+	if m.byFunction {
+		m.invocations.WithLabelValues(tenant, namespace, function, trigger, runtime, status).Inc()
+		m.invocationDuration.WithLabelValues(tenant, namespace, function, trigger).Observe(took.Seconds())
+		return
+	}
+	m.invocations.WithLabelValues(tenant, trigger, runtime, status).Inc()
+	m.invocationDuration.WithLabelValues(tenant, trigger).Observe(took.Seconds())
+}
+
+// stage records how long a stage of an invocation took (see Stages).
+func (m *Metrics) stage(stage string, took time.Duration) {
+	if m != nil {
+		m.stages.WithLabelValues(stage).Observe(took.Seconds())
+	}
 }
 
 // Admitted counts an invocation in while it holds a place in the invoker. The
@@ -198,7 +251,7 @@ func (m *Metrics) Middleware(service string) func(http.Handler) http.Handler {
 					route = routing.RoutePattern()
 				}
 				m.apiRequests.WithLabelValues(service, route, r.Method, strconv.Itoa(recorder.status)).Inc()
-				m.apiDuration.WithLabelValues(service, route).Observe(float64(time.Since(started).Milliseconds()))
+				m.apiDuration.WithLabelValues(service, route).Observe(time.Since(started).Seconds())
 			}()
 			next.ServeHTTP(recorder, r)
 		})

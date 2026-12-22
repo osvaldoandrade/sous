@@ -65,6 +65,7 @@ func (p *Provider) publish(ctx context.Context, o owner, topic, id, tenant, typ 
 	maxAttempts := 0 // a tenant's queue follows codeQ's own setting
 	if o.platform {
 		maxAttempts = platformDeliveries * attemptsPerDelivery
+		envelope.Trace = p.carry(ctx)
 	}
 	err = p.retry(ctx, func() error { return p.client.create(ctx, o, id, topic, envelope, maxAttempts) })
 	if err != nil {
