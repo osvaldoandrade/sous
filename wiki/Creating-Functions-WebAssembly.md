@@ -13,7 +13,7 @@ The runtime expects a small, declarative export surface. Every contract below is
 Required exports:
 
 - `memory` — the guest's linear memory, exported by the WebAssembly module. The host reads and writes through it; there is no shared host-side buffer.
-- `cs_alloc(size: i32) -> i32` — a guest-side allocator the host calls whenever it needs to hand bytes back to the guest. The host calls `cs_alloc` before staging the request payload and before producing any output buffer from a host import (`cs_kv_get`, `cs_http_fetch`).
+- `cs_alloc(size: i32) -> i32` — a guest-side allocator the host calls whenever it needs to hand bytes back to the guest. The host calls `cs_alloc` before staging the request payload and before producing any output buffer from a host import (`cs_kv_get2`, `cs_http_fetch2`, `cs_last_error` and the others that answer bytes).
 - `handle(req_ptr: i32, req_len: i32) -> i64` — the entry point. The host writes the JSON-encoded request into linear memory, then calls `handle` with the offset and length. The function returns an `i64` that packs `(ptr << 32) | len` for a response buffer inside guest memory.
 
 Optional exports:
@@ -54,7 +54,7 @@ When `handle` is absent and only `_start` is exported, the runtime synthesises a
 
 `cs-wasm` operates on linear memory only. There is no shared memory, no `memory.atomic.*` family, and no thread-creation surface; the guest is single-threaded by construction. The host's interaction with guest memory is mediated through a single `api.Memory` handle, and every byte that crosses the boundary is copied: the host does not retain references to guest memory across boundary transitions, which is important because `memory.grow` can invalidate the underlying buffer.
 
-Allocations are guest-side. The host owns no heap inside guest memory. When the host needs to hand bytes to the guest — the initial request, or a value returned from `cs_kv_get`, or an envelope returned from `cs_http_fetch` — it calls the guest's exported `cs_alloc(size)` and writes the bytes into the returned pointer. This keeps the ABI symmetric and the host stateless with respect to guest memory: the guest controls its own allocator (typically the language's default allocator: Rust's `alloc::alloc`, AssemblyScript's `__new`, TinyGo's runtime allocator).
+Allocations are guest-side. The host owns no heap inside guest memory. When the host needs to hand bytes to the guest — the initial request, or a value returned from `cs_kv_get2`, or an envelope returned from `cs_http_fetch2` — it calls the guest's exported `cs_alloc(size)` and writes the bytes into the returned pointer. This keeps the ABI symmetric and the host stateless with respect to guest memory: the guest controls its own allocator (typically the language's default allocator: Rust's `alloc::alloc`, AssemblyScript's `__new`, TinyGo's runtime allocator).
 
 The maximum payload size that can cross the boundary in either direction is `math.MaxUint32` (4 GiB) because the ABI uses i32 pointers and lengths. In practice, the runtime caps the result via `maxResultBytes` (default 256 KiB; the end of the body is cut until the response, encoded as JSON, fits), error bytes via `maxErrorBytes` (default 64 KiB), and log bytes via `maxLogBytes` (default 1 MiB).
 
@@ -74,32 +74,51 @@ The ABI deliberately uses i32 (not i64) for pointers and lengths. wazero support
 
 ## Host imports
 
-The guest may import functions only from the wasm module named `env`. Any other module name — `wasi_snapshot_preview1`, `wasi`, `cs`, the empty string — fails the instantiation check in `validateImports`. Within `env`, the allowlist is the six `cs_*` host functions described below. Imported memories, tables, or globals are also rejected.
+The guest may import functions only from the wasm module named `env`. Any other module name — `wasi_snapshot_preview1`, `wasi`, `cs`, the empty string — fails the instantiation check in `validateImports`. Within `env`, the allowlist is the `cs_*` host functions described below (`wasm.Imports`). Imported memories, tables, or globals are also rejected.
 
-| Import (in `env`)    | Signature                                                   | Returns                 |
-| -------------------- | ----------------------------------------------------------- | ----------------------- |
-| `cs_log_write`       | `(level: i32, msg_ptr: i32, msg_len: i32)`                  | `i32 status`            |
-| `cs_kv_get`          | `(key_ptr: i32, key_len: i32)`                              | `i64 packed (ptr, len)` |
-| `cs_kv_set`          | `(key_ptr, key_len, val_ptr, val_len, ttl_seconds: i32)`    | `i32 status`            |
-| `cs_kv_del`          | `(key_ptr: i32, key_len: i32)`                              | `i32 status`            |
-| `cs_codeq_publish`   | `(topic_ptr, topic_len, payload_ptr, payload_len: i32)`     | `i32 status`            |
-| `cs_http_fetch`      | `(req_ptr: i32, req_len: i32)`                              | `i64 packed (ptr, len)` |
+| Import (in `env`)    | Signature                                                   | Returns                                          |
+| -------------------- | ----------------------------------------------------------- | ------------------------------------------------ |
+| `cs_log_write`       | `(level: i32, msg_ptr: i32, msg_len: i32)`                  | `i32 status`                                     |
+| `cs_kv_get2`         | `(key_ptr: i32, key_len: i32, out: i32)`                    | `i32 status`; the value at `out`                 |
+| `cs_kv_set`          | `(key_ptr, key_len, val_ptr, val_len, ttl_seconds: i32)`    | `i32 status`                                     |
+| `cs_kv_del`          | `(key_ptr: i32, key_len: i32)`                              | `i32 status`                                     |
+| `cs_codeq_publish`   | `(topic_ptr, topic_len, payload_ptr, payload_len: i32)`     | `i32 status`                                     |
+| `cs_http_fetch2`     | `(req_ptr: i32, req_len: i32, out: i32)`                    | `i32 status`; the response at `out`              |
+| `cs_last_error`      | `(out: i32)`                                                | `i32 status`; the last failure at `out`          |
+| `cs_kv_get`          | `(key_ptr: i32, key_len: i32)`                              | `i64 packed (ptr, len)`, of the first ABI        |
+| `cs_http_fetch`      | `(req_ptr: i32, req_len: i32)`                              | `i64 packed (ptr, len)`, of the first ABI        |
 
 Conventions:
 
 - Pointers and lengths are `i32` values measured in bytes. Strings are UTF-8.
-- Input-only calls (the host reads from guest memory) return an `i32` status: `0` for OK, negative values for typed errors.
-- Output-bearing calls return an `i64` that packs `(ptr << 32) | len`. A return of `0` means "no payload" — either there was nothing to return, or the call was denied silently. Output-bearing calls invoke `cs_alloc` to acquire the destination buffer before copying.
+- Every call returns an `i32` status: `0` when it succeeded, `1` when it succeeded with nothing to answer, a negative value when it failed. `cs_last_error` says why the last call that failed did.
+- A call that answers bytes takes one more argument, `out`: the address of a buffer descriptor, 8 bytes that hold two little-endian `u32`, the address of the bytes and their length (`cs_buf`). The host checks `out` before the call does anything: `0`, or 8 bytes beyond the memory of the module, fail the call with `-1`, and nothing happens. On status `0` the host has called the guest's `cs_alloc(len)`, copied the bytes there and written their address and length at `out`; an answer of no bytes is `{0, 0}`, without a call to `cs_alloc`. On any other status the descriptor is `{0, 0}`. The bytes belong to the guest, which frees them with its own allocator.
+- When `cs_alloc` answers `0`, or room beyond the memory of the module, the call fails with `-1`; when `cs_alloc` traps, the invocation ends, as on any trap of the module.
+- `cs_kv_get` and `cs_http_fetch` are the calls of the first ABI: they answer bytes as an `i64` that packs `(ptr << 32) | len`, and `0` means "no payload" — there was nothing to return, the call was refused or it failed; `cs_last_error` says which. They stay for the modules built against them (see [Versions of the ABI](#versions-of-the-abi)); new modules use `cs_kv_get2` and `cs_http_fetch2`.
 
-The status codes are defined in `internal/runtime/wasm/abi.go`:
+The status codes are defined in `internal/runtime/wasm/abi.go` (`wasm.Statuses` lists them by the names below):
 
-| Value | Constant               | Meaning                                              |
-| ----- | ---------------------- | ---------------------------------------------------- |
-|  0    | `StatusOK`             | Operation completed.                                 |
-| -1    | `StatusErrInvalidArg`  | Bad pointer, bad length, or malformed JSON envelope. |
-| -2    | `StatusErrCapDenied`   | Capability gate refused the call.                    |
-| -3    | `StatusErrHostFailure` | Provider error (KV unreachable, HTTP failed).        |
-| -4    | `StatusErrNotFound`    | Reserved for future use.                             |
+| Value | Constant               | Name                  | Meaning                                              |
+| ----- | ---------------------- | --------------------- | ---------------------------------------------------- |
+|  0    | `StatusOK`             | `CS_OK`               | The call succeeded.                                  |
+|  1    | `StatusNone`           | `CS_NONE`             | The call succeeded with nothing to answer: the key has no value, or no call failed yet. |
+| -1    | `StatusErrInvalidArg`  | `CS_ERR_INVALID_ARG`  | Bytes out of the memory of the module, a result the module has no room for, or `CS_VALIDATION_FAILED`. |
+| -2    | `StatusErrCapDenied`   | `CS_ERR_CAP_DENIED`   | Refused: `CS_RUNTIME_CAPABILITY_DENIED` or `CS_EGRESS_DENIED`. |
+| -3    | `StatusErrHostFailure` | `CS_ERR_HOST_FAILURE` | Anything else, such as a failure of the storage, of codeQ or of a request. |
+
+### Errors
+
+`cs_last_error(out)` answers the last failure of a host call in this invocation, as JSON in the error model of the [host contract](Reference-Host-Contract#host-calls): the code of the platform, what happened, and whether making the call again may succeed.
+
+```json
+{ "code": "CS_STORAGE_UNAVAILABLE", "message": "CefasDB is not ready", "retryable": true }
+```
+
+It returns `1` and `{0, 0}` when no call failed yet. A call that succeeds leaves the last failure as it was, as `errno` does, so a guest reads it right after the call whose status was negative. A failure that the service behind a call reports without a code of the platform has the code of the failure of that call: `CS_STORAGE_READ_FAILED` for `cs_kv_get2`, `CS_STORAGE_WRITE_FAILED` for `cs_kv_set` and `cs_kv_del`, `CS_CODEQ_PUBLISH_FAILED` for `cs_codeq_publish`, `CS_HTTP_FETCH_FAILED` for `cs_http_fetch2`. An argument the host cannot take is `CS_VALIDATION_FAILED`. `cs_last_error` itself does not change the last failure, even when it fails.
+
+### Versions of the ABI
+
+A module keeps working with the imports it was built against: cs-wasm adds imports and does not change those it has, so the runtime stays `cs-wasm@1` of the host contract. A WebAssembly module names each import it needs with its type, and wazero refuses a module whose import has another type than the host's; changing the type of `cs_kv_get` would have made every module that imports it fail to instantiate. So `cs_kv_get` and `cs_http_fetch` keep their packed answer, `0` for nothing, a refusal and a failure alike, and `cs_kv_get` still ends the invocation when the storage fails. The calls with a status are new imports beside them, `cs_kv_get2` and `cs_http_fetch2`; a module built against the first ABI never imports them, and nothing it sees changes, except that `cs_last_error`, which it does not import either, could tell it why a call failed.
 
 ### Logging
 
@@ -109,7 +128,9 @@ The host does not interpret the message bytes — they are treated as opaque UTF
 
 ### KV access
 
-`cs_kv_get(key_ptr, key_len)` reads the key from guest memory, consults the manifest's KV allowlist, and — on success — writes the JSON-encoded value back into a fresh guest allocation. The return is the packed `(ptr, len)` of that allocation, or `0` when the key is absent or the call was denied. The guest cannot tell these apart through the return value; the StatusErrCapDenied surface is reserved for set/del. When the database cannot be read, the invocation ends with an error. In cs-js, a denied or failed `cs.kv.get` throws instead.
+`cs_kv_get2(key_ptr, key_len, out)` reads the key from guest memory, consults the manifest's KV allowlist, and — on success — writes the stored bytes into a fresh guest allocation, described at `out`. It returns `0` with the value, `1` when the key has no value, `-2` when the manifest does not grant the read, and `-3` when the storage cannot be read; the invocation goes on, and `cs_last_error` says what failed (`CS_STORAGE_UNAVAILABLE`, `CS_STORAGE_READ_FAILED`, retryable). In cs-js, a denied or failed `cs.kv.get` throws instead.
+
+`cs_kv_get(key_ptr, key_len)`, of the first ABI, returns the packed `(ptr, len)` of the value, or `0` when the key is absent or the call was denied; the guest tells these apart only through `cs_last_error`. When the database cannot be read, the invocation ends with an error, so that a guest of the first ABI never takes a failed read for a missing key.
 
 `cs_kv_set(key_ptr, key_len, val_ptr, val_len, ttl_seconds)` stores `value` under `key` with an optional TTL. A TTL of `0` means "no expiry". The return is an `i32` status. The host validates the op against `manifest.capabilities.kv.ops` and the key against the prefix allowlist before it stores the value in [CefasDB](Enabled-Services-CefasDB). A value can have up to 3.5 MiB. There are no transactions: a get followed by a set is not atomic.
 
@@ -125,7 +146,7 @@ The TTL is in seconds, not milliseconds, to match the cs-js `ttlSeconds` field. 
 
 ### HTTP fetch
 
-`cs_http_fetch(req_ptr, req_len)` reads a JSON document with the shape:
+`cs_http_fetch2(req_ptr, req_len, out)` reads a JSON document with the shape:
 
 ```json
 {
@@ -149,7 +170,7 @@ The host parses the URL, checks the hostname against `manifest.capabilities.http
 }
 ```
 
-The return is the packed `(ptr, len)` of the JSON-encoded envelope inside a fresh guest allocation. A return of `0` indicates either a denied host, a malformed request, or a transport failure; the guest should treat `0` as a generic failure.
+On status `0` the JSON-encoded envelope is in a fresh guest allocation, described at `out`. A request that is not JSON fails with `-1`, a host the manifest or the egress policy refuses with `-2`, and a request that cannot be completed with `-3` (`CS_HTTP_FETCH_FAILED`, retryable). `cs_http_fetch(req_ptr, req_len)`, of the first ABI, takes the same request and returns the packed `(ptr, len)` of the envelope, or `0` for any failure.
 
 ## Capability enforcement
 
@@ -161,9 +182,9 @@ The bridge enforces:
 - codeQ: `manifest.capabilities.codeq.publishTopics` lists the allowed topics. A trailing `*` makes the entry a prefix match.
 - HTTP: `manifest.capabilities.http.allowHosts` lists the allowed hostnames (case-insensitive exact match). Private/loopback addresses are blocked by default.
 
-Denials never panic into the guest. The bridge returns the documented status code (`StatusErrCapDenied` for input-only calls, `0` for output-bearing calls) and the host records the denial in the activation log. The guest is expected to inspect the return value and decide whether to fail open or fail closed.
+Denials never panic into the guest. The bridge returns `StatusErrCapDenied` (`0` from `cs_kv_get` and `cs_http_fetch` of the first ABI) and keeps the denial for `cs_last_error`. The guest is expected to inspect the return value and decide whether to fail open or fail closed.
 
-The two-stage check matters in practice. Imagine a guest module that imports `cs_http_fetch` but is published with a manifest that does not declare any `http.allowHosts`. The module instantiates successfully — the import resolves because the host module exports `cs_http_fetch` — but the first call to `cs_http_fetch` returns `0` because the empty allowlist matches nothing. This shape lets functions declare optional behaviour: the guest can probe whether HTTP is available at run time without crashing. The same pattern applies to `cs_kv_get`; a guest that imports it but receives `0` on every call learns that the manifest withheld the capability.
+The two-stage check matters in practice. Imagine a guest module that imports `cs_http_fetch2` but is published with a manifest that does not declare any `http.allowHosts`. The module instantiates successfully — the import resolves because the host module exports `cs_http_fetch2` — but the first call to `cs_http_fetch2` returns `-2` because the empty allowlist matches nothing. This shape lets functions declare optional behaviour: the guest can probe whether HTTP is available at run time without crashing. The same pattern applies to `cs_kv_get2`; a guest that imports it but receives `-2` on every call learns that the manifest withheld the capability.
 
 The contrast with imports outside `env` is intentional. Those failures are catastrophic — the module never runs — because they almost always indicate a build-time mistake (the publisher accidentally targeted `wasm32-wasi` instead of `wasm32-unknown-unknown`, or the toolchain injected a host import nobody asked for). Failing fast at validate time gives the publisher a precise error code (`CS_RUNTIME_CAPABILITY_DENIED`) with the name of the offending import, so the fix is obvious. A typical `validateImports` failure looks like:
 
@@ -527,8 +548,9 @@ sequenceDiagram
   I->>G: cs_alloc(req_len)
   I->>G: write request JSON
   I->>G: handle(req_ptr, req_len)
-  G->>H: cs_kv_get / cs_http_fetch / cs_log_write
-  H-->>G: packed (ptr,len) or status
+  G->>H: cs_kv_get2 / cs_http_fetch2 / cs_log_write
+  H->>G: cs_alloc(len), the bytes and their cs_buf at out
+  H-->>G: status
   G-->>I: i64 (resp_ptr, resp_len)
   I->>G: cs_free(resp_ptr, resp_len)
   I->>W: runtime.Close
@@ -564,7 +586,7 @@ A short field guide for the most common failure modes.
 
 **KV writes silently disappear** — The guest receives `StatusOK` but the value is gone on the next invocation. Two common causes: `ttl_seconds` was set to a small positive value (the entry expired between calls), or the guest is writing to a key whose prefix is not declared in the manifest. Inspect the activation log for `kv prefix not allowed`; a denied `set` returns `StatusErrCapDenied`, not `StatusOK`.
 
-**HTTP fetch returns 0 for an allowlisted host** — The hostname resolves to an RFC1918 address. This is the private-IP guard of the cluster, which nothing disables; under `cs fn test` every fetch fails, since a local run has no network. Route the request through a proxy on a public address.
+**HTTP fetch fails for an allowlisted host** — `cs_http_fetch2` returns `-2` (`cs_http_fetch` returns `0`) and `cs_last_error` says `private ip denied`: the hostname resolves to an RFC1918 address. This is the private-IP guard of the cluster, which nothing disables; under `cs fn test` every fetch fails, since a local run has no network. Route the request through a proxy on a public address.
 
 **Response decoded as a 200 with raw body** — The guest returned bytes that are not JSON. This is the documented fallback: such bytes are the `body` of a `200 OK`. JSON without a numeric `statusCode` is a `200` too, with the JSON as its body. To return a specific status, emit a full envelope: `{"statusCode":418,"headers":{},"body":"teapot"}`.
 

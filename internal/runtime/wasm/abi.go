@@ -1,25 +1,37 @@
 // Package wasm implements the cs-wasm runtime adapter. It executes a
 // publisher-provided WebAssembly module in a sandboxed wazero runtime
 // and exposes a tightly scoped host ABI that mirrors the cs.* surface
-// available to cs-js functions.
+// available to cs-js functions. spec/wasm/cs_host.h declares the whole ABI
+// in C, and the tests of this package keep the two in step.
 //
 // # Host ABI overview
 //
 // Every host call passes data across the wasm/host boundary as bytes
 // resident in the guest's linear memory. Strings and JSON values use
-// UTF-8 encoding. Two conventions cover everything:
+// UTF-8 encoding. The conventions:
 //
-//  1. Input-only calls (the host reads from guest memory) take a pair
-//     of u32 arguments: (ptr, len). The host reads len bytes starting
-//     at ptr and returns an i32 status code: 0 == ok, negative == one
-//     of the StatusErr* constants below. Host errors never panic into
+//  1. An argument that is bytes is a pair of u32 arguments, (ptr, len):
+//     the host reads len bytes starting at ptr. A call returns an i32
+//     status: StatusOK, StatusNone when it succeeded with nothing to
+//     answer, or one of the negative StatusErr* constants below. A call
+//     that fails keeps its failure for cs_last_error, which answers it as
+//     the error model of the host contract. Host errors never panic into
 //     the guest; the guest must inspect the status code.
 //
-//  2. Calls that produce an output buffer return an i64 that packs a
-//     (ptr, len) pair: the high 32 bits are the pointer, the low 32
-//     bits are the length. A return value of 0 means "no payload"
-//     (the call still succeeded or denied silently). When cs_kv_get
-//     cannot reach the storage, the invocation ends with an error.
+//  2. A call that answers bytes takes one more argument, the address of a
+//     buffer descriptor (cs_buf: two little-endian u32, the address of the
+//     bytes and their length), checked before the call does anything. On
+//     StatusOK the host has asked the guest's cs_alloc for room, copied
+//     the bytes there and written the descriptor; the bytes are the
+//     guest's to free. On any other status the descriptor is {0, 0}.
+//
+//  3. cs_kv_get and cs_http_fetch, imports of the first version of the
+//     ABI, answer bytes as an i64 that packs a (ptr, len) pair instead:
+//     the high 32 bits are the pointer, the low 32 bits are the length,
+//     and 0 means nothing, a refusal or a failure. They stay as they are
+//     for the modules built against them; cs_kv_get2 and cs_http_fetch2
+//     are the same calls with a status. When cs_kv_get cannot reach the
+//     storage, the invocation ends with an error.
 //
 // The guest module must export the following symbols so the host can
 // hand it bytes for input and read bytes back out:
@@ -29,16 +41,16 @@
 //   - cs_free(ptr: u32, size: u32)    // optional, called when set
 //   - handle(req_ptr: u32, req_len: u32) -> u64  // entry point
 //
-// The optional cs_free hook lets the guest reclaim memory after the
-// host has consumed an output buffer; modules without it leak the
-// pointer for the duration of the invocation (which is fine because
-// the whole runtime is torn down after Execute returns).
+// The optional cs_free hook lets the guest reclaim the response buffer
+// after the host has consumed it; modules without it leak the pointer
+// for the duration of the invocation (which is fine because the whole
+// runtime is torn down after Execute returns).
 //
 // # Status codes
 //
 // Negative i32 values surface typed runtime errors back to the guest.
-// They mirror the cserrors codes used by the cs-js runtime so the
-// host can translate them into the same HTTP responses on the way out.
+// They classify the cserrors codes a call fails with, which cs_last_error
+// answers in full, as cs-js throws them.
 package wasm
 
 import (
@@ -49,16 +61,38 @@ import (
 	"github.com/tetratelabs/wazero/api"
 )
 
-// Status codes returned by input-only host calls. Positive values are
-// reserved for future use; the guest should treat anything < 0 as a
-// terminal error from the host.
+// The statuses a host call returns. A negative status is a failure, which
+// cs_last_error answers in full.
 const (
-	StatusOK             int32 = 0
-	StatusErrInvalidArg  int32 = -1
-	StatusErrCapDenied   int32 = -2
+	// StatusOK: the call succeeded.
+	StatusOK int32 = 0
+	// StatusNone: the call succeeded with nothing to answer: the key has no
+	// value, the version has no such secret, the condition of cs_kv_set_if
+	// did not hold and nothing was written, or no call failed yet.
+	StatusNone int32 = 1
+	// StatusErrInvalidArg: an argument the host cannot take: bytes out of
+	// the memory of the module, a result the module has no room for, or
+	// CS_VALIDATION_FAILED.
+	StatusErrInvalidArg int32 = -1
+	// StatusErrCapDenied: the call was refused: CS_RUNTIME_CAPABILITY_DENIED
+	// or CS_EGRESS_DENIED.
+	StatusErrCapDenied int32 = -2
+	// StatusErrHostFailure: anything else the call failed with, such as a
+	// failure of the storage or of codeQ.
 	StatusErrHostFailure int32 = -3
-	StatusErrNotFound    int32 = -4
 )
+
+// Statuses are the statuses of the ABI by the names spec/wasm/cs_host.h
+// gives them.
+func Statuses() map[string]int32 {
+	return map[string]int32{
+		"CS_OK":               StatusOK,
+		"CS_NONE":             StatusNone,
+		"CS_ERR_INVALID_ARG":  StatusErrInvalidArg,
+		"CS_ERR_CAP_DENIED":   StatusErrCapDenied,
+		"CS_ERR_HOST_FAILURE": StatusErrHostFailure,
+	}
+}
 
 // PackPtrLen packs a (ptr, len) pair into a single i64 the way the
 // guest <-> host ABI expects: high 32 bits are the pointer, low 32

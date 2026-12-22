@@ -74,13 +74,13 @@ The surface each runtime gives a function to fail this way comes with a later ve
 | Call | cs-js | cs-python | cs-wasm | Fails with |
 | --- | --- | --- | --- | --- |
 | `log` | `cs.log.info`, `cs.log.warn`, `cs.log.error` | `cs_log` | `cs_log_write` | — |
-| `kv.get` | `cs.kv.get` | not yet | `cs_kv_get` | `CS_RUNTIME_CAPABILITY_DENIED`, `CS_STORAGE_READ_FAILED`, `CS_STORAGE_UNAVAILABLE` |
+| `kv.get` | `cs.kv.get` | not yet | `cs_kv_get2`, `cs_kv_get` | `CS_RUNTIME_CAPABILITY_DENIED`, `CS_STORAGE_READ_FAILED`, `CS_STORAGE_UNAVAILABLE` |
 | `kv.set` | `cs.kv.set` | not yet | `cs_kv_set` | `CS_RUNTIME_CAPABILITY_DENIED`, `CS_STORAGE_WRITE_FAILED`, `CS_STORAGE_UNAVAILABLE` |
 | `kv.del` | `cs.kv.del` | not yet | `cs_kv_del` | `CS_RUNTIME_CAPABILITY_DENIED`, `CS_STORAGE_WRITE_FAILED`, `CS_STORAGE_UNAVAILABLE` |
 | `kv.incr` | `cs.kv.incr` | not yet | not yet | `CS_RUNTIME_CAPABILITY_DENIED`, `CS_VALIDATION_FAILED`, `CS_STORAGE_CAS_FAILED`, and the failures of the storage |
 | `kv.setIf` | `cs.kv.setIf` | not yet | not yet | `CS_RUNTIME_CAPABILITY_DENIED`, `CS_VALIDATION_FAILED`, `CS_STORAGE_CAS_FAILED`, and the failures of the storage |
 | `codeq.publish` | `cs.codeq.publish` | not yet | `cs_codeq_publish` | `CS_RUNTIME_CAPABILITY_DENIED`, `CS_CODEQ_PUBLISH_FAILED`, `CS_CODEQ_UNAVAILABLE`, `CS_CODEQ_NOT_CONNECTED` |
-| `http.fetch` | `cs.http.fetch` | not yet | `cs_http_fetch` | `CS_RUNTIME_CAPABILITY_DENIED`, `CS_EGRESS_DENIED`, `CS_VALIDATION_FAILED`, `CS_HTTP_FETCH_FAILED` |
+| `http.fetch` | `cs.http.fetch` | not yet | `cs_http_fetch2`, `cs_http_fetch` | `CS_RUNTIME_CAPABILITY_DENIED`, `CS_EGRESS_DENIED`, `CS_VALIDATION_FAILED`, `CS_HTTP_FETCH_FAILED` |
 | `env.get` | `cs.env.get` | not yet | not yet | — |
 | `env.list` | `cs.env.list` | not yet | not yet | — |
 | `cadence.heartbeat` | `cs.cadence.heartbeat` | not yet | not yet | `CS_RUNTIME_CAPABILITY_DENIED`, `CS_CADENCE_HEARTBEAT_FAILED`, `CS_CADENCE_CANCELED` |
@@ -105,7 +105,7 @@ A host call fails with a typed error: a code of the platform and whether making 
 | `CS_CADENCE_HEARTBEAT_FAILED` | yes | Cadence could not be told. |
 | `CS_CADENCE_CANCELED` | no | The workflow asked to cancel the activity. |
 
-How the function gets the error depends on the runtime. cs-js throws an `Error` whose message is `CODE: what happened`; a function that does not catch it fails with it. cs-wasm returns a status from the calls that only read its memory — `0` for success, `-1` for an argument the host cannot take, `-2` for a refusal (`CS_RUNTIME_CAPABILITY_DENIED`, `CS_EGRESS_DENIED`), `-3` for any other failure — and `0` from the calls that answer bytes; `cs_kv_get` ends the invocation when the storage fails, so that a missing key is never taken for a failure.
+How the function gets the error depends on the runtime. cs-js throws an `Error` whose message is `CODE: what happened`; a function that does not catch it fails with it. cs-wasm returns a status from every call — `0` for success, `1` for a success with nothing to answer (a key without a value), `-1` for an argument the host cannot take, `-2` for a refusal (`CS_RUNTIME_CAPABILITY_DENIED`, `CS_EGRESS_DENIED`), `-3` for any other failure — and `cs_last_error` answers the last failure as `{"code", "message", "retryable"}`. The calls that answer bytes write them through a buffer descriptor the module passes. `cs_kv_get` and `cs_http_fetch`, of the first ABI, still answer bytes packed in an `i64`, and `0` when there is nothing or the call failed; `cs_kv_get` ends the invocation when the storage fails, so that a missing key is never taken for a failure. A module keeps the imports it was built against: cs-wasm adds imports and does not change them.
 
 ## Keys and values
 
@@ -141,13 +141,18 @@ Source: `spec/cs.host.v1.json`.
     "cs-wasm@1": {
       "runtime": "cs-wasm",
       "description": "A WebAssembly module in wazero. Its export handle(ptr, len) gets {\"event\", \"ctx\"} as JSON in its memory and returns its answer packed as (ptr << 32) | len; the host calls are imports of the module env.",
-      "hostCallErrors": "A call that only reads the memory of the module returns an i32 status, one of statuses. A call that answers bytes returns them packed as (ptr << 32) | len, or 0 when there is nothing, the call was refused or it failed; cs_kv_get ends the invocation instead when the storage fails, so that a missing key is never taken for a failure.",
+      "hostCallErrors": "Every call returns an i32 status, one of statuses: 0 or 1 when it succeeded, negative when it failed. A call that answers bytes takes the address of a buffer descriptor (cs_buf: two little-endian u32, the address of the bytes and their length), which it checks before it does anything; on 0 it asked the module's cs_alloc for room, copied the bytes there and wrote the descriptor, and on any other status the descriptor is {0, 0}. The bytes are the module's to free. cs_last_error answers the last failure of a call in the invocation as JSON, in the error model of errors.hostCalls. cs_kv_get and cs_http_fetch, of the first ABI, answer bytes packed as (ptr << 32) | len instead, or 0 when there is nothing, the call was refused or it failed, and cs_last_error says which; cs_kv_get ends the invocation when the storage fails, so that a missing key is never taken for a failure.",
       "statuses": {
         "0": "The call succeeded.",
-        "-1": "An argument the host cannot take: memory out of bounds, or CS_VALIDATION_FAILED.",
+        "1": "The call succeeded with nothing to answer: the key has no value, the version has no such secret, the condition of cs_kv_set_if did not hold and nothing was written, or no call failed yet.",
+        "-1": "An argument the host cannot take: memory out of bounds, a result the module has no room for, or CS_VALIDATION_FAILED.",
         "-2": "The call was refused: CS_RUNTIME_CAPABILITY_DENIED or CS_EGRESS_DENIED.",
         "-3": "Anything else the call failed with, such as a failure of the storage or of codeQ."
-      }
+      },
+      "errorImports": {
+        "cs_last_error": "cs_last_error(out) answers the last failure of a host call in this invocation as JSON {code, message, retryable}, or 1 when none failed. A call that succeeds leaves it as it was, and cs_last_error itself does not change it. A failure without a code of the platform has the code of the failure of its call, such as CS_STORAGE_READ_FAILED for a read of a key."
+      },
+      "versioning": "Imports are added to cs-wasm@1 and never changed, so that a module keeps working with the imports it was built against: cs_kv_get and cs_http_fetch keep their packed answer beside cs_kv_get2 and cs_http_fetch2, the same calls with a status."
     }
   },
   "ctx": {
@@ -424,7 +429,7 @@ Source: `spec/cs.host.v1.json`.
       "runtimes": {
         "cs-js@1": { "offered": true, "names": ["cs.kv.get"] },
         "cs-python@1": { "offered": false },
-        "cs-wasm@1": { "offered": true, "names": ["cs_kv_get"], "description": "Returns the stored bytes packed, or 0 when the key has none or the call is refused." }
+        "cs-wasm@1": { "offered": true, "names": ["cs_kv_get2", "cs_kv_get"], "description": "cs_kv_get2(key_ptr, key_len, out) answers the stored bytes, or 1 when the key has none. cs_kv_get(key_ptr, key_len), of the first ABI, returns them packed, or 0 when the key has none or the call is refused." }
       }
     },
     "kv.set": {
@@ -516,7 +521,7 @@ Source: `spec/cs.host.v1.json`.
       "runtimes": {
         "cs-js@1": { "offered": true, "names": ["cs.http.fetch"] },
         "cs-python@1": { "offered": false },
-        "cs-wasm@1": { "offered": true, "names": ["cs_http_fetch"], "description": "Takes {url, method, headers, body, isBase64Encoded, timeoutMs} as JSON and answers the result as JSON, or 0 when the request is refused or fails." }
+        "cs-wasm@1": { "offered": true, "names": ["cs_http_fetch2", "cs_http_fetch"], "description": "cs_http_fetch2(req_ptr, req_len, out) takes {url, method, headers, body, isBase64Encoded, timeoutMs} as JSON and answers the result as JSON. cs_http_fetch(req_ptr, req_len), of the first ABI, returns it packed, or 0 when the request is refused or fails." }
       }
     },
     "env.get": {

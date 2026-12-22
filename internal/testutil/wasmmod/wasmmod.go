@@ -27,6 +27,9 @@ type Module struct {
 	Data []byte
 	// Handle is the body of handle(ptr, len i32) i64, without its end.
 	Handle []byte
+	// Alloc is the body of cs_alloc(size i32) i32, without its end; nil
+	// hands out blocks from AllocBase on.
+	Alloc []byte
 }
 
 // ValueType is the type of a parameter or a result of a function.
@@ -142,17 +145,20 @@ func (m Module) Build() []byte {
 	// Globals: the next block cs_alloc hands out, a mutable i32.
 	section(&out, 0x06, append(append([]byte{0x01, 0x7f, 0x01}, I32Const(AllocBase)...), 0x0b))
 	// Exports.
-	alloc, handle := len(m.Imports), len(m.Imports)+1
 	var exports bytes.Buffer
 	exports.WriteByte(0x03)
 	export(&exports, "memory", 0x02, 0)
-	export(&exports, "cs_alloc", 0x00, alloc)
-	export(&exports, "handle", 0x00, handle)
+	export(&exports, "cs_alloc", 0x00, len(m.Imports))
+	export(&exports, "handle", 0x00, len(m.Imports)+1)
 	section(&out, 0x07, exports.Bytes())
 	// Code.
 	var code bytes.Buffer
 	code.WriteByte(0x02)
-	function(&code, bumpAlloc)
+	alloc := m.Alloc
+	if alloc == nil {
+		alloc = BumpAlloc()
+	}
+	function(&code, alloc)
 	function(&code, m.Handle)
 	section(&out, 0x0a, code.Bytes())
 	// Data: one segment at address 0.
@@ -169,19 +175,36 @@ func (m Module) Build() []byte {
 	return out.Bytes()
 }
 
-// bumpAlloc is the body of cs_alloc(size): it returns the next block and
-// moves the next one past size bytes, rounded up to 8.
-var bumpAlloc = []byte{
-	0x23, 0x00, // global.get 0: the block it returns
-	0x23, 0x00, // global.get 0
-	0x20, 0x00, // local.get 0: size
-	0x6a,       // i32.add
-	0x41, 0x07, // i32.const 7
-	0x6a,       // i32.add
-	0x41, 0x78, // i32.const -8
-	0x71,       // i32.and
-	0x24, 0x00, // global.set 0
+// BumpAlloc is the body of the cs_alloc(size) of a module that has no other:
+// it returns the next block and moves the next one past size bytes, rounded
+// up to 8.
+func BumpAlloc() []byte {
+	return []byte{
+		0x23, 0x00, // global.get 0: the block it returns
+		0x23, 0x00, // global.get 0
+		0x20, 0x00, // local.get 0: size
+		0x6a,       // i32.add
+		0x41, 0x07, // i32.const 7
+		0x6a,       // i32.add
+		0x41, 0x78, // i32.const -8
+		0x71,       // i32.and
+		0x24, 0x00, // global.set 0
+	}
 }
+
+// Above is the start of a body of cs_alloc that does then, instructions that
+// leave nothing on the stack or return, for a block of more than size
+// bytes.
+func Above(size int32, then ...byte) []byte {
+	body := []byte{0x20, 0x00} // local.get 0
+	body = append(body, I32Const(size)...)
+	body = append(body, 0x4b, 0x04, 0x40) // i32.gt_u; if
+	body = append(body, then...)
+	return append(body, 0x0b) // end
+}
+
+// Return is the instruction that ends a function with what is on the stack.
+var Return = []byte{0x0f}
 
 // LE64 reads the little-endian i64 at addr of a module's memory, as Keep
 // stores it.
