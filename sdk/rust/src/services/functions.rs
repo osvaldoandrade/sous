@@ -1,9 +1,12 @@
 use std::collections::BTreeMap;
-use std::future::IntoFuture;
+use std::fmt;
+use std::future::{Future, IntoFuture};
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 
 use bytes::Bytes;
 use futures::Stream;
+use futures::future::BoxFuture;
 use reqwest::Method;
 use serde::Deserialize;
 
@@ -144,17 +147,25 @@ impl Functions {
         }
     }
 
-    /// Deploys the function in directory `dir`, as `cs` does: it reads
-    /// `manifest.json` and the entry file of the manifest's runtime, creates
-    /// the function when it does not exist, uploads the files as a draft,
-    /// publishes the draft, and points the alias of the options at the new
-    /// version.
+    /// Deploys the function in directory `dir`, as `cs` does:
+    ///
+    /// 1. It reads `manifest.json`, and refuses a runtime other than `cs-js`
+    ///    (also when none is named), `cs-python` and `cs-wasm`.
+    /// 2. It creates the function when it does not exist.
+    /// 3. It uploads a draft of `manifest.json`, the entry file of the runtime
+    ///    (`function.js`, `function.py` or `module.wasm`) and the files that
+    ///    the manifest's imports name by `path`, none of which may be outside
+    ///    the directory.
+    /// 4. It publishes the draft, signed by the options'
+    ///    [signer](DeployOptions::with_signer) when they have one, and points
+    ///    the alias of the options at the new version.
     ///
     /// The configuration of the version is the one of the options, with the
     /// limits of the manifest (`timeoutMs`, `memoryMb`, `maxConcurrency`) that
-    /// are set filling those the options leave out. The alias is set with
-    /// `setAlias` after the publish, rather than by the publish itself, so
-    /// that it moves also when the publish answers with a version made before.
+    /// are set filling those the options leave at `None` or 0. The alias is
+    /// set with `setAlias` after the publish, rather than by the publish
+    /// itself, so that it moves also when the publish answers with a version
+    /// made before.
     ///
     /// The files are read with `std::fs`, which blocks the task while it reads
     /// a manifest and an entry file; these are small, and the calls that
@@ -198,25 +209,19 @@ impl Functions {
             .upload_draft(name, UploadDraftRequest::from_files(bundle.files))
             .await?;
 
-        let mut config = options.config;
-        let limits = bundle.limits;
-        config.timeout_ms = config.timeout_ms.or(limits.timeout_ms.filter(|v| *v > 0));
-        config.memory_mb = config.memory_mb.or(limits.memory_mb.filter(|v| *v > 0));
-        config.max_concurrency = config
-            .max_concurrency
-            .or(limits.max_concurrency.filter(|v| *v > 0));
-        let version = self
-            .client
-            .versions()
-            .publish(
-                name,
-                &PublishVersionRequest {
-                    draft_id: draft.draft_id.clone(),
-                    config: Some(config),
-                    alias: None,
-                },
-            )
-            .await?;
+        let config = merge_limits(options.config, bundle.limits);
+        let mut publish = self.client.versions().publish(
+            name,
+            &PublishVersionRequest {
+                draft_id: draft.draft_id.clone(),
+                config: Some(config.clone()),
+                alias: None,
+            },
+        );
+        if let Some(sign) = &options.sign {
+            publish = publish.signature(sign.0(draft.clone(), config).await?);
+        }
+        let version = publish.await?;
 
         let alias = match options.alias.as_deref().filter(|a| !a.is_empty()) {
             Some(alias) => Some(
@@ -238,17 +243,48 @@ impl Functions {
     }
 }
 
+/// The configuration of a publish: that of the options, with the limits of
+/// the manifest that are set for those the options leave at `None` or 0.
+fn merge_limits(mut config: VersionConfig, limits: ManifestLimits) -> VersionConfig {
+    let pick = |given: Option<i64>, manifest: Option<i64>| {
+        given
+            .filter(|v| *v > 0)
+            .or(manifest.filter(|v| *v > 0))
+            .or(given)
+    };
+    config.timeout_ms = pick(config.timeout_ms, limits.timeout_ms);
+    config.memory_mb = pick(config.memory_mb, limits.memory_mb);
+    config.max_concurrency = pick(config.max_concurrency, limits.max_concurrency);
+    config
+}
+
+/// The signing callback of a deploy: see [`DeployOptions::with_signer`].
+type SignFn =
+    dyn Fn(DraftUploaded, VersionConfig) -> BoxFuture<'static, Result<String>> + Send + Sync;
+
+/// A signing callback, shared by the copies of the options.
+#[derive(Clone)]
+pub struct Signer(Arc<SignFn>);
+
+impl fmt::Debug for Signer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Signer(..)")
+    }
+}
+
 /// How [`Functions::deploy`] deploys a function.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default)]
 pub struct DeployOptions {
     /// The name of the function. By default, the `name` of the manifest, or
     /// else the name of the directory.
     pub name: Option<String>,
     /// The alias to point at the new version. None when `None`.
     pub alias: Option<String>,
-    /// The configuration of the version. Limits left `None` take the
+    /// The configuration of the version. Limits left `None` or 0 take the
     /// manifest's that are set; the server fills in the rest.
     pub config: VersionConfig,
+    /// The signing callback, set with [`with_signer`](DeployOptions::with_signer).
+    pub sign: Option<Signer>,
 }
 
 impl DeployOptions {
@@ -258,6 +294,30 @@ impl DeployOptions {
             alias: Some(alias.into()),
             ..Default::default()
         }
+    }
+
+    /// Signs the publish: `sign` is called after the upload with the draft
+    /// and the configuration of the publish, and returns the `X-CS-Signature`
+    /// header, `<kid>:<signature>`, which the publish sends. An error of the
+    /// callback stops the deploy before the publish.
+    ///
+    /// ```no_run
+    /// # fn sign_bundle(sha256: &str, timeout_ms: Option<i64>) -> String { String::new() }
+    /// use sous_client::services::DeployOptions;
+    ///
+    /// let options = DeployOptions::with_alias("prod").with_signer(|draft, config| async move {
+    ///     Ok(sign_bundle(&draft.sha256, config.timeout_ms))
+    /// });
+    /// ```
+    pub fn with_signer<F, Fut>(mut self, sign: F) -> Self
+    where
+        F: Fn(DraftUploaded, VersionConfig) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<String>> + Send + 'static,
+    {
+        self.sign = Some(Signer(Arc::new(move |draft, config| {
+            Box::pin(sign(draft, config))
+        })));
+        self
     }
 }
 
@@ -315,6 +375,9 @@ struct Bundle {
     files: BTreeMap<String, Vec<u8>>,
 }
 
+/// The runtimes a manifest may name.
+const RUNTIMES: &[&str] = &["cs-js", "cs-python", "cs-wasm"];
+
 /// The file a bundle of the runtime runs, as the server's bundles name it.
 fn entry_file(runtime: &str) -> &'static str {
     match runtime {
@@ -346,6 +409,12 @@ impl Bundle {
             .clone()
             .filter(|r| !r.is_empty())
             .unwrap_or_else(|| "cs-js".to_owned());
+        if !RUNTIMES.contains(&runtime.as_str()) {
+            return Err(Error::Manifest {
+                path: manifest_path,
+                reason: format!("the runtime {runtime:?} is none of {}", RUNTIMES.join(", ")),
+            });
+        }
         let entry = entry_file(&runtime).to_owned();
 
         let mut files = BTreeMap::new();
@@ -435,6 +504,24 @@ mod tests {
         assert_eq!(bundle_path("../secret"), None);
         assert_eq!(bundle_path("/etc/passwd"), None);
         assert_eq!(bundle_path("lib/../../x"), None);
+    }
+
+    #[test]
+    fn the_limits_of_the_manifest_fill_those_left_out() {
+        let limits = ManifestLimits {
+            timeout_ms: Some(3000),
+            memory_mb: Some(64),
+            max_concurrency: Some(0),
+        };
+        let config = VersionConfig {
+            timeout_ms: Some(9000),
+            memory_mb: Some(0),
+            ..Default::default()
+        };
+        let merged = merge_limits(config, limits);
+        assert_eq!(merged.timeout_ms, Some(9000));
+        assert_eq!(merged.memory_mb, Some(64));
+        assert_eq!(merged.max_concurrency, None);
     }
 
     #[test]

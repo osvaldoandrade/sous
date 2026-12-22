@@ -10,7 +10,7 @@
 //! # A client
 //!
 //! A [`Client`] is built once and shared; it is cheap to clone and
-//! `Send + Sync`. It needs the control plane's URL and the tenant, and usually
+//! `Send + Sync`. It needs the control plane's URL, and usually a tenant and
 //! a token source:
 //!
 //! ```no_run
@@ -35,7 +35,8 @@
 //! them; [`ClientBuilder::token`] sends a fixed token. A call answered 401 asks
 //! the source for a new token once, and repeats the call once.
 //! [`Client::with_namespace`] and [`Client::with_tenant`] return a copy for
-//! another namespace or tenant.
+//! another namespace or tenant. A client without a tenant refuses the calls
+//! that name one with [`Error::NoTenant`], until it is given one.
 //!
 //! # Calls
 //!
@@ -98,9 +99,10 @@
 //! # Retries
 //!
 //! A call is repeated only when repeating it cannot do the work twice — a
-//! `GET`, `PUT` or `DELETE`, or a call with an `Idempotency-Key` — after a
-//! network failure, or after 429 or 503, as the [`RetryPolicy`] says. It is
-//! never repeated after 500 or 504.
+//! call with an `Idempotency-Key`, a `GET`, `PUT` or `DELETE` of the control
+//! plane, or a `GET` or `HEAD` through the gateway — after a network failure,
+//! or after 429 or 503, as the [`RetryPolicy`] says. It is never repeated
+//! after 500 or 504.
 //!
 //! # Lists
 //!

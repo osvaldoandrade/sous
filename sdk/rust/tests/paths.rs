@@ -118,14 +118,14 @@ async fn a_gateway_path_keeps_its_slashes_and_escapes_the_rest() {
     let server = server().await;
     let client = client(&server);
 
-    let answer = client
+    let err = client
         .invocations()
         .http(Method::GET, "he/llo", "prod")
         .path("/a b/c?d/#e/")
         .query("q", "1 2")
         .await
-        .expect("the function's answer");
-    assert_eq!(answer.status, 404);
+        .expect_err("the gateway's 404");
+    assert!(err.is_not_found());
     let requests = server.received_requests().await.unwrap_or_default();
     assert_eq!(requests.len(), 1);
     assert_eq!(

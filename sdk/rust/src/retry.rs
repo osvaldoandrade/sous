@@ -7,11 +7,21 @@ use std::time::Duration;
 
 /// How many times a call is tried, and how long to wait between tries.
 ///
-/// A call is repeated only when repeating it cannot do the work twice: a
-/// `GET`, `PUT` or `DELETE`, or a call of another method that carries an
-/// `Idempotency-Key` (see [`Call::idempotency_key`](crate::Call::idempotency_key)).
+/// A call is repeated only when repeating it cannot do the work twice:
+///
+/// - any call that carries an `Idempotency-Key`, whatever its method (see
+///   [`Call::idempotency_key`](crate::Call::idempotency_key));
+/// - a `GET`, `PUT` or `DELETE` of the control plane;
+/// - a `GET` or `HEAD` through the gateway
+///   ([`Invocations::http`](crate::services::Invocations::http)), whose other
+///   methods may reach a function that is not idempotent.
+///
+/// [`SigningKeys::rotate`](crate::services::SigningKeys::rotate) is never
+/// repeated: the server ignores its key, so a repeat would rotate twice.
+///
 /// It is repeated after a network failure that got no answer, and after an
-/// answer 429 or 503, waiting for the answer's `Retry-After` when it has one
+/// answer 429 or 503 (through the gateway, only the gateway's own, in the
+/// error envelope), waiting for the answer's `Retry-After` when it has one
 /// and otherwise for an exponential backoff with jitter. It is never repeated
 /// after 500 or 504: 504 means that the function itself ran out of time.
 ///

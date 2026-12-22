@@ -22,7 +22,7 @@ mod triggers;
 mod versions;
 
 pub use activations::{Activations, Logs};
-pub use functions::{DeployOptions, Deployment, DraftUpload, Functions};
+pub use functions::{DeployOptions, Deployment, DraftUpload, Functions, Signer};
 pub use invocations::{Invocations, Wait, WebRequest, WebResponse};
 pub use triggers::{Schedules, Subscriptions, Workers};
 pub use versions::{Aliases, Versions};

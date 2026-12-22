@@ -1023,6 +1023,7 @@ dependencies = [
  "base64 0.22.1",
  "bytes",
  "futures",
+ "http",
  "percent-encoding",
  "reqwest",
  "schemars",

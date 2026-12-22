@@ -17,6 +17,7 @@ include = ["src/**/*.rs", "Cargo.toml", "README.md"]
 base64 = "0.22"
 bytes = "1"
 futures = { version = "0.3", default-features = false, features = ["std"] }
+http = "1"
 percent-encoding = "2"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream"] }
 serde = { version = "1", features = ["derive"] }

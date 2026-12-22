@@ -123,8 +123,15 @@ impl Invocations {
     /// `/v1/web/{tenant}/{namespace}/{function}/{ref}`, and below it with
     /// [`path`](WebRequest::path).
     ///
-    /// The answer is the function's, whatever its status; see
-    /// [`WebResponse::error_for_status`].
+    /// The answer of the function is a [`WebResponse`], whatever its status;
+    /// [`WebResponse::error_for_status`] turns a status outside 2xx into an
+    /// error. The gateway's own errors, which come in the error envelope of
+    /// the API (a token refused, a rate limit, a function that does not
+    /// exist), are [`Error::Api`](crate::Error::Api).
+    ///
+    /// Without an `Idempotency-Key`, only a GET or HEAD is repeated, and only
+    /// after the gateway's own 429 or 503: the function behind the other
+    /// methods may not be idempotent.
     ///
     /// ```no_run
     /// # async fn run(client: sous_client::Client) -> sous_client::Result<()> {
@@ -319,7 +326,8 @@ impl WebRequest {
     /// Sends an `Idempotency-Key`: the gateway runs the function once for the
     /// same request with the key and answers repeats with the stored answer
     /// (see [`WebResponse::is_replay`]). A request with a key is repeated by
-    /// the retry policy whatever its method.
+    /// the retry policy whatever its method; without one, only a GET or HEAD
+    /// is.
     pub fn idempotency_key(mut self, key: impl Into<String>) -> Self {
         self.idempotency_key = Some(key.into());
         self
@@ -328,6 +336,9 @@ impl WebRequest {
     fn request(self) -> Result<(Client, Request)> {
         if let Some(err) = self.error {
             return Err(err);
+        }
+        if self.client.tenant().is_empty() {
+            return Err(Error::NoTenant);
         }
         let path = PathBuilder::new()
             .lit("v1/web")
@@ -343,6 +354,7 @@ impl WebRequest {
             url,
         );
         request.accept = None;
+        request.gateway = true;
         for (key, value) in &self.query {
             request.query(key, value);
         }
@@ -381,6 +393,9 @@ impl IntoFuture for WebRequest {
             let status = answer.status().as_u16();
             let headers = answer.headers().clone();
             let body = answer.bytes().await?;
+            if !(200..300).contains(&status) && crate::error::is_envelope(&body) {
+                return Err(Error::from_answer(status, &headers, &body));
+            }
             Ok(WebResponse {
                 status,
                 headers,
@@ -431,9 +446,8 @@ impl WebResponse {
     }
 
     /// The answer when its status is in 2xx, or else the
-    /// [`Error::Api`](crate::Error::Api) it is: the gateway's error envelope,
-    /// or `CS_INTERNAL` with the start of the body for a function's own
-    /// answer.
+    /// [`Error::Api`](crate::Error::Api) it is: `CS_INTERNAL` with the start of
+    /// the body, unless the function answered in the error envelope.
     pub fn error_for_status(self) -> Result<Self> {
         if self.is_success() {
             Ok(self)

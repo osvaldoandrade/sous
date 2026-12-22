@@ -87,6 +87,11 @@ pub enum Error {
         source: serde_json::Error,
     },
 
+    /// The call names the tenant, and the client has none: give it one with
+    /// [`Client::with_tenant`](crate::Client::with_tenant). Nothing was sent.
+    #[error("the client has no tenant: give it one with with_tenant")]
+    NoTenant,
+
     /// The token source could not give a token.
     #[error("could not get an access token: {0}")]
     Token(#[source] Box<dyn std::error::Error + Send + Sync>),
@@ -255,6 +260,20 @@ fn message_of(status: u16, body: &[u8]) -> String {
         return format!("{status} {reason}").trim_end().to_owned();
     }
     text.to_owned()
+}
+
+/// Whether a body is an error envelope of the API: an object `error` with a
+/// `code`.
+pub(crate) fn is_envelope(body: &[u8]) -> bool {
+    #[derive(Deserialize)]
+    struct Envelope {
+        error: Code,
+    }
+    #[derive(Deserialize)]
+    struct Code {
+        code: String,
+    }
+    serde_json::from_slice::<Envelope>(body).is_ok_and(|e| !e.error.code.is_empty())
 }
 
 /// The `Retry-After` of an answer, in whole seconds as the API sends it.

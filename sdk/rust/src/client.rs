@@ -113,7 +113,8 @@ impl Client {
         }
     }
 
-    /// The tenant of every call.
+    /// The tenant of every call that names one; empty for a client without a
+    /// tenant, whose calls that name one fail with [`Error::NoTenant`].
     pub fn tenant(&self) -> &str {
         &self.tenant
     }
@@ -138,8 +139,12 @@ impl Client {
         PathBuilder::new()
     }
 
-    /// `/v1/tenants/{tenant}`.
+    /// `/v1/tenants/{tenant}`, or [`Error::NoTenant`] for a client without a
+    /// tenant.
     pub(crate) fn tenant_path(&self) -> PathBuilder {
+        if self.tenant.is_empty() {
+            return PathBuilder::failed(Error::NoTenant);
+        }
         PathBuilder::new()
             .lit("v1/tenants")
             .param("tenant", &self.tenant)
@@ -256,12 +261,24 @@ impl Client {
                     {
                         let wait = crate::error::retry_after(answer.headers())
                             .unwrap_or_else(|| policy.backoff(attempt));
+                        // Through the gateway only its own error counts: any
+                        // other answer is the function's, returned as it is.
+                        let answer = if request.gateway {
+                            let (answer, envelope) = buffer(answer).await?;
+                            if !envelope {
+                                return Ok(answer);
+                            }
+                            answer
+                        } else {
+                            answer
+                        };
                         if policy.honours(wait) {
                             drop(answer);
                             sleep(wait).await;
                             attempt += 1;
                             continue;
                         }
+                        return Ok(answer);
                     }
                     return Ok(answer);
                 }
@@ -315,6 +332,21 @@ impl Client {
     }
 }
 
+/// Reads the body of an answer, and returns the answer again with whether
+/// its body is an error envelope of the API.
+async fn buffer(answer: reqwest::Response) -> Result<(reqwest::Response, bool)> {
+    let status = answer.status();
+    let version = answer.version();
+    let headers = answer.headers().clone();
+    let body = answer.bytes().await?;
+    let envelope = crate::error::is_envelope(&body);
+    let mut rebuilt = http::Response::new(body);
+    *rebuilt.status_mut() = status;
+    *rebuilt.version_mut() = version;
+    *rebuilt.headers_mut() = headers;
+    Ok((reqwest::Response::from(rebuilt), envelope))
+}
+
 /// Whether a failure of `reqwest` got no answer from the server, so that the
 /// request may be repeated.
 fn no_answer(err: &reqwest::Error) -> bool {
@@ -348,6 +380,8 @@ pub(crate) struct Request {
     /// Whether the server honours an `Idempotency-Key` on this call: not on
     /// the rotation of a signing key, whose answer it never stores.
     pub(crate) honours_key: bool,
+    /// Whether the request goes through the gateway to a function.
+    pub(crate) gateway: bool,
 }
 
 impl Request {
@@ -362,14 +396,27 @@ impl Request {
             idempotency_key: None,
             authenticated: true,
             honours_key: true,
+            gateway: false,
         }
     }
 
-    /// Whether repeating the request cannot do its work twice: a GET, PUT or
-    /// DELETE, or a request with an `Idempotency-Key` the server honours.
+    /// Whether repeating the request cannot do its work twice: a request with
+    /// an `Idempotency-Key` the server honours, a GET, PUT or DELETE of the
+    /// control plane, or a GET or HEAD through the gateway, since the function
+    /// behind the other methods may not be idempotent. The rotation of a
+    /// signing key is never repeated.
     fn repeatable(&self) -> bool {
-        matches!(self.method, Method::GET | Method::PUT | Method::DELETE)
-            || (self.idempotency_key.is_some() && self.honours_key)
+        if !self.honours_key {
+            return false;
+        }
+        if self.idempotency_key.is_some() {
+            return true;
+        }
+        if self.gateway {
+            matches!(self.method, Method::GET | Method::HEAD)
+        } else {
+            matches!(self.method, Method::GET | Method::PUT | Method::DELETE)
+        }
     }
 
     pub(crate) fn json_body<B: Serialize + ?Sized>(&mut self, body: &B) -> Result<()> {
@@ -587,13 +634,13 @@ fn decode_bytes(_: &'static str, body: Bytes) -> Result<Bytes> {
 
 /// Builds a [`Client`].
 ///
-/// A base URL and a tenant are required; everything else has a default:
+/// A base URL is required; everything else has a default:
 ///
 /// | Option | Default |
 /// |---|---|
 /// | [`base_url`](ClientBuilder::base_url) | none, required |
 /// | [`gateway_url`](ClientBuilder::gateway_url) | the base URL |
-/// | [`tenant`](ClientBuilder::tenant) | none, required |
+/// | [`tenant`](ClientBuilder::tenant) | none: empty until [`Client::with_tenant`] |
 /// | [`namespace`](ClientBuilder::namespace) | `default` |
 /// | [`token_source`](ClientBuilder::token_source) | none: calls go without a token |
 /// | [`http_client`](ClientBuilder::http_client) | a client of the crate's own |
@@ -645,7 +692,12 @@ impl ClientBuilder {
         self
     }
 
-    /// The tenant of every call. Required.
+    /// The tenant of every call that names one. A client may start without
+    /// one, to learn it from [`Auth::whoami`](crate::services::Auth::whoami)
+    /// and take it with [`Client::with_tenant`]; until then the calls that
+    /// name the tenant fail with [`Error::NoTenant`] before they are sent.
+    /// The health checks, [`info`](Client::info) and [`auth`](Client::auth)
+    /// need none.
     pub fn tenant(mut self, tenant: impl Into<String>) -> Self {
         self.tenant = Some(tenant.into());
         self
@@ -702,8 +754,8 @@ impl ClientBuilder {
 
     /// The client.
     ///
-    /// It fails with [`Error::InvalidArgument`] without a base URL or a
-    /// tenant, or with a URL that is not http or https.
+    /// It fails with [`Error::InvalidArgument`] without a base URL, or with a
+    /// URL that is not http or https.
     pub fn build(self) -> Result<Client> {
         let base = self.base_url.ok_or_else(|| {
             Error::InvalidArgument("the base URL of the control plane is required".into())
@@ -713,10 +765,7 @@ impl ClientBuilder {
             Some(url) => http_url("gateway_url", url)?,
             None => base_url.clone(),
         };
-        let tenant = self
-            .tenant
-            .filter(|t| !t.trim().is_empty())
-            .ok_or_else(|| Error::InvalidArgument("the tenant is required".into()))?;
+        let tenant = self.tenant.unwrap_or_default();
         let namespace = self
             .namespace
             .unwrap_or_else(|| DEFAULT_NAMESPACE.to_owned());

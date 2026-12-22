@@ -41,6 +41,11 @@ impl PathBuilder {
         }
     }
 
+    /// A path that fails with `err` when it is built.
+    pub(crate) fn failed(err: Error) -> Self {
+        PathBuilder { path: Err(err) }
+    }
+
     /// Appends segments written as they are, such as `v1/tenants`.
     pub(crate) fn lit(mut self, segments: &str) -> Self {
         if let Ok(path) = &mut self.path {
