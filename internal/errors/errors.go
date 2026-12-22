@@ -142,6 +142,13 @@ const (
 	// from the activation log. Carries HTTP 403 (Forbidden)
 	// semantics. See wiki/Operators-Security.md "Network egress".
 	CSEgressDenied Code = "CS_EGRESS_DENIED"
+	// CSHTTPFetchFailed is what a request of a function (cs.http.fetch)
+	// fails with when it could not be completed: the host could not be
+	// resolved or reached, the connection or TLS failed, too many
+	// redirects, or the request ran out of its timeout. Repeating it may
+	// succeed. A function that does not catch it fails with
+	// CS_RUNTIME_EXCEPTION.
+	CSHTTPFetchFailed Code = "CS_HTTP_FETCH_FAILED"
 	// E5.02 signed-bundle errors. See wiki/Operators-Security.md "Signing".
 
 	CSSignatureMissing     Code = "CS_SIGNATURE_MISSING"

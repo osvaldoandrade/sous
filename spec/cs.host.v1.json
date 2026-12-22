@@ -5,15 +5,92 @@
   "runtimes": {
     "cs-js@1": {
       "runtime": "cs-js",
-      "description": "JavaScript in goja. The handler is the default export of function.js, called as handler(event, ctx); the host calls are the functions of the global cs."
+      "description": "JavaScript in goja. The handler is the default export of function.js, called as handler(event, ctx); the host calls are the functions of the global cs.",
+      "hostCallErrors": "A host call that fails throws a JavaScript Error that holds the typed error of the host; its message is \"CODE: what happened\". A function that does not catch it fails as the error would: an Exception, or the type the error sets, such as ActivityCanceled."
     },
     "cs-python@1": {
       "runtime": "cs-python",
-      "description": "Python 3 in a process of its own. function.py reads {\"event\", \"ctx\"} as JSON on standard input and prints its answer as JSON on the last line of standard output; what it writes to standard error is its log. The host calls are builtins."
+      "description": "Python 3 in a process of its own. function.py reads {\"event\", \"ctx\"} as JSON on standard input and prints its answer as JSON on the last line of standard output; what it writes to standard error is its log. The host calls are builtins.",
+      "hostCallErrors": "cs_log does not fail."
     },
     "cs-wasm@1": {
       "runtime": "cs-wasm",
-      "description": "A WebAssembly module in wazero. Its export handle(ptr, len) gets {\"event\", \"ctx\"} as JSON in its memory and returns its answer packed as (ptr << 32) | len; the host calls are imports of the module env."
+      "description": "A WebAssembly module in wazero. Its export handle(ptr, len) gets {\"event\", \"ctx\"} as JSON in its memory and returns its answer packed as (ptr << 32) | len; the host calls are imports of the module env.",
+      "hostCallErrors": "A call that only reads the memory of the module returns an i32 status, one of statuses. A call that answers bytes returns them packed as (ptr << 32) | len, or 0 when there is nothing, the call was refused or it failed; cs_kv_get ends the invocation instead when the storage fails, so that a missing key is never taken for a failure.",
+      "statuses": {
+        "0": "The call succeeded.",
+        "-1": "An argument the host cannot take: memory out of bounds, or CS_VALIDATION_FAILED.",
+        "-2": "The call was refused: CS_RUNTIME_CAPABILITY_DENIED or CS_EGRESS_DENIED.",
+        "-3": "Anything else the call failed with, such as a failure of the storage or of codeQ."
+      }
+    }
+  },
+  "ctx": {
+    "description": "The second argument of the handler, the same document in every runtime (runtime.ContextDoc). New fields may be added; none of these goes away within a version.",
+    "type": "object",
+    "required": ["activation_id", "deadline_ms", "tenant", "namespace", "function", "ref", "trigger", "principal"],
+    "properties": {
+      "activation_id": { "type": "string", "description": "The activation of this run, where its result and its log are recorded." },
+      "deadline_ms": { "type": "integer", "description": "When the invocation must end, in Unix milliseconds." },
+      "tenant": { "type": "string" },
+      "namespace": { "type": "string" },
+      "function": { "type": "string" },
+      "ref": {
+        "type": "object",
+        "description": "The alias or version the invocation named, and the version it runs.",
+        "properties": {
+          "alias": { "type": "string" },
+          "version": { "type": "integer" }
+        }
+      },
+      "trigger": {
+        "type": "object",
+        "description": "What started the invocation: one of the types of triggers, and its source, without the retry policy.",
+        "properties": {
+          "type": { "enum": ["api", "http", "schedule", "subscription", "cadence"] },
+          "source": { "type": "object" }
+        }
+      },
+      "principal": {
+        "type": "object",
+        "description": "Who the function is invoked as.",
+        "properties": {
+          "sub": { "type": "string" },
+          "roles": { "type": "array", "items": { "type": "string" } }
+        }
+      }
+    }
+  },
+  "triggers": {
+    "description": "The event of each type of trigger, and the keys of ctx.trigger.source. Queued work (an async API call, a tick, a message of a subscription) also carries attempt, the number of the attempt from 1, and from the second attempt on retry_of, the activation of the first.",
+    "api": {
+      "from": "POST .../functions/{name}:invoke on the control plane (internal/roles/control/invoke.go).",
+      "event": "The event field of the request body, any JSON value.",
+      "source": ["path", "mode"]
+    },
+    "http": {
+      "from": "A request to /v1/web/... on the HTTP gateway (internal/roles/gateway/invoke.go).",
+      "event": "The request in the shape of an HTTP API payload, version 2.0: {version: \"2.0\", routeKey: \"$default\", rawPath, rawQueryString, headers, requestContext: {http: {method, path}}, body, isBase64Encoded: true}. The body is always base64; headers leave out Authorization.",
+      "source": ["path", "traceparent", "parent_activation_id"]
+    },
+    "schedule": {
+      "from": "A tick of a schedule, run by the invoker (internal/roles/invoker/schedules.go).",
+      "event": "The payload of the schedule, unchanged on every tick.",
+      "source": ["schedule_name", "tick_id", "attempt", "retry_of"]
+    },
+    "subscription": {
+      "from": "A message of a codeQ topic that a subscription binds the function to (internal/roles/invoker/subscriptions.go).",
+      "event": "The message decoded from JSON, or a string when it is not JSON.",
+      "source": ["binding", "topic", "envelope_id", "delivery", "attempt", "retry_of"]
+    },
+    "cadence": {
+      "from": "A task of a Cadence activity that a worker binding takes (internal/roles/poller/activity.go).",
+      "event": "{type: \"cadence.activity\", cadence: {domain, tasklist, workflowId, runId, activityId, activityType, workflowType, attempt}, input: {raw_base64, codec, content_type}}. The input is not decoded: raw_base64 holds the bytes Cadence delivered.",
+      "source": ["domain", "tasklist", "workflowId", "runId", "activityId", "activityType", "workflowType", "attempt"]
+    },
+    "codeq": {
+      "produced": false,
+      "description": "No trigger has this type: a message of a codeQ topic reaches a function as subscription, and a queued API call keeps api. The name is reserved."
     }
   },
   "response": {
@@ -167,6 +244,169 @@
         }
       },
       "retry": "Queued work (an async API call, a tick of a schedule, a message of a subscription) honours retryable: false never runs again; true runs again while the retry policy has attempts left; without it the policy decides by the names of the failure, the code among them. Where a caller waits, repeating stays the caller's decision."
+    },
+    "hostCalls": {
+      "description": "A host call fails with a typed error: one of these codes of the platform, what happened, and whether making the call again may succeed. The runtimes hand it to the function as each says in runtimes.",
+      "codes": {
+        "CS_RUNTIME_CAPABILITY_DENIED": { "retryable": false, "description": "The manifest does not grant the call: the op or the prefix of a key, a topic, a host or a scheme. Also the platform's own topics, private addresses, a response body over the limit, and a heartbeat outside a Cadence activity." },
+        "CS_EGRESS_DENIED": { "retryable": false, "description": "The tenant's egress policy refuses the host." },
+        "CS_VALIDATION_FAILED": { "retryable": false, "description": "An argument the call cannot take." },
+        "CS_STORAGE_READ_FAILED": { "retryable": true, "description": "The storage of keys could not be read." },
+        "CS_STORAGE_WRITE_FAILED": { "retryable": true, "description": "The storage of keys could not be written, or the value is too large." },
+        "CS_STORAGE_UNAVAILABLE": { "retryable": true, "description": "The storage of keys cannot be reached." },
+        "CS_CODEQ_PUBLISH_FAILED": { "retryable": true, "description": "codeQ did not take the message." },
+        "CS_CODEQ_UNAVAILABLE": { "retryable": true, "description": "codeQ cannot be reached." },
+        "CS_CODEQ_NOT_CONNECTED": { "retryable": false, "description": "The tenant has no codeQ credential, or it was refused." },
+        "CS_HTTP_FETCH_FAILED": { "retryable": true, "description": "The request could not be completed: the host could not be resolved or reached, the connection or TLS failed, too many redirects, or the request ran out of its timeout." },
+        "CS_CADENCE_HEARTBEAT_FAILED": { "retryable": true, "description": "Cadence could not be told." },
+        "CS_CADENCE_CANCELED": { "retryable": false, "description": "The workflow asked to cancel the activity. A function that does not catch it ends as ActivityCanceled." }
+      }
     }
+  },
+  "kv": {
+    "description": "The key-value store of the tenant, which all its functions share. A key is text that starts with one of capabilities.kv.prefixes of the manifest; each call needs its op in capabilities.kv.ops. Values are JSON text: cs-js stores a value as JSON and reads it back decoded; cs-wasm stores the bytes the module gives, which should be JSON, and reads back what is stored. A missing or expired key has no value.",
+    "ttl": "ttlSeconds, a whole number of seconds; 0 or less keeps the value until it is deleted.",
+    "limits": {
+      "maxValueBytes": 3670016,
+      "maxPrefixes": 64
+    }
+  },
+  "calls": {
+    "log": {
+      "description": "Writes a line of the activation's log: [level] message, where the message is a string as it is and any other value as JSON. The values of the version's secrets are replaced by [redacted]. A line past the limit is cut, and later lines are left out.",
+      "args": [
+        { "name": "level", "type": "string", "description": "info, warn or error; any other level is info." },
+        { "name": "value", "description": "What to log." }
+      ],
+      "result": "Nothing.",
+      "errors": [],
+      "limits": { "maxLogBytes": 1048576 },
+      "runtimes": {
+        "cs-js@1": { "offered": true, "names": ["cs.log.info", "cs.log.warn", "cs.log.error"] },
+        "cs-python@1": { "offered": true, "names": ["cs_log"], "description": "cs_log(level, message) takes a string message and writes the line to standard error." },
+        "cs-wasm@1": { "offered": true, "names": ["cs_log_write"], "description": "cs_log_write(level, ptr, len): level 0 is info, 1 warn, 2 error, any other info; the message is the bytes as text." }
+      }
+    },
+    "kv.get": {
+      "description": "The value of a key, or none.",
+      "capability": { "kvOp": "get" },
+      "args": [{ "name": "key", "type": "string" }],
+      "result": "The value: decoded from JSON in cs-js, or the stored text when it is not JSON; null when the key has none.",
+      "errors": ["CS_RUNTIME_CAPABILITY_DENIED", "CS_STORAGE_READ_FAILED", "CS_STORAGE_UNAVAILABLE"],
+      "runtimes": {
+        "cs-js@1": { "offered": true, "names": ["cs.kv.get"] },
+        "cs-python@1": { "offered": false },
+        "cs-wasm@1": { "offered": true, "names": ["cs_kv_get"], "description": "Returns the stored bytes packed, or 0 when the key has none or the call is refused." }
+      }
+    },
+    "kv.set": {
+      "description": "Stores a value under a key, for ttlSeconds or until it is deleted. The last write wins: a read followed by a write is not atomic; kv.incr and kv.setIf are.",
+      "capability": { "kvOp": "set" },
+      "args": [
+        { "name": "key", "type": "string" },
+        { "name": "value", "description": "Any JSON value." },
+        { "name": "ttlSeconds", "type": "integer", "optional": true }
+      ],
+      "result": "Nothing.",
+      "errors": ["CS_RUNTIME_CAPABILITY_DENIED", "CS_STORAGE_WRITE_FAILED", "CS_STORAGE_UNAVAILABLE"],
+      "runtimes": {
+        "cs-js@1": { "offered": true, "names": ["cs.kv.set"], "description": "cs.kv.set(key, value, { ttlSeconds })" },
+        "cs-python@1": { "offered": false },
+        "cs-wasm@1": { "offered": true, "names": ["cs_kv_set"] }
+      }
+    },
+    "kv.del": {
+      "description": "Removes a key. A key without a value is no failure.",
+      "capability": { "kvOp": "del" },
+      "args": [{ "name": "key", "type": "string" }],
+      "result": "Nothing.",
+      "errors": ["CS_RUNTIME_CAPABILITY_DENIED", "CS_STORAGE_WRITE_FAILED", "CS_STORAGE_UNAVAILABLE"],
+      "runtimes": {
+        "cs-js@1": { "offered": true, "names": ["cs.kv.del"] },
+        "cs-python@1": { "offered": false },
+        "cs-wasm@1": { "offered": true, "names": ["cs_kv_del"] }
+      }
+    },
+    "codeq.publish": {
+      "description": "Publishes a message on a codeQ topic of the tenant, with the tenant's codeQ credential. The topic must be one of capabilities.codeq.publishTopics, or match one that ends in *; topics that start with cs. are the platform's and always refused.",
+      "capability": { "manifest": "capabilities.codeq.publishTopics" },
+      "args": [
+        { "name": "topic", "type": "string" },
+        { "name": "payload", "description": "Any JSON value. cs-wasm sends bytes that are not JSON as a string." }
+      ],
+      "result": "Nothing, once codeQ took the message.",
+      "errors": ["CS_RUNTIME_CAPABILITY_DENIED", "CS_CODEQ_PUBLISH_FAILED", "CS_CODEQ_UNAVAILABLE", "CS_CODEQ_NOT_CONNECTED"],
+      "runtimes": {
+        "cs-js@1": { "offered": true, "names": ["cs.codeq.publish"] },
+        "cs-python@1": { "offered": false },
+        "cs-wasm@1": { "offered": true, "names": ["cs_codeq_publish"] }
+      }
+    },
+    "http.fetch": {
+      "description": "Makes an HTTP request. The host must be in capabilities.http.allowHosts and allowed by the tenant's egress policy, and must not be a private address, checked before the request, at every redirect and when the connection is dialed. Only http and https. The request carries X-CS-Parent-Activation to the installation's gateway alone.",
+      "capability": { "manifest": "capabilities.http" },
+      "args": [
+        { "name": "url", "type": "string" },
+        { "name": "options", "optional": true, "description": "{method, headers, body, timeoutMs}: method GET by default, headers an object of strings, body a string, timeoutMs a shorter timeout than the manifest's. cs-wasm also takes isBase64Encoded for a body in base64." }
+      ],
+      "result": "{status, headers, body, isBase64Encoded: true}: headers by their names in lower case, the body always in base64.",
+      "errors": ["CS_RUNTIME_CAPABILITY_DENIED", "CS_EGRESS_DENIED", "CS_VALIDATION_FAILED", "CS_HTTP_FETCH_FAILED"],
+      "limits": { "maxTimeoutMs": 30000, "maxResponseBodyBytes": 16777216, "maxRedirects": 5 },
+      "runtimes": {
+        "cs-js@1": { "offered": true, "names": ["cs.http.fetch"] },
+        "cs-python@1": { "offered": false },
+        "cs-wasm@1": { "offered": true, "names": ["cs_http_fetch"], "description": "Takes {url, method, headers, body, isBase64Encoded, timeoutMs} as JSON and answers the result as JSON, or 0 when the request is refused or fails." }
+      }
+    },
+    "env.get": {
+      "description": "A secret the version's configuration names (config.secrets), fetched from the secret provider when the invocation starts.",
+      "capability": { "manifest": "config.secrets of the version" },
+      "args": [{ "name": "name", "type": "string" }],
+      "result": "The value, or null for a name the version does not have.",
+      "errors": [],
+      "runtimes": {
+        "cs-js@1": { "offered": true, "names": ["cs.env.get"] },
+        "cs-python@1": { "offered": false },
+        "cs-wasm@1": { "offered": false }
+      }
+    },
+    "env.list": {
+      "description": "The names of the secrets, sorted, without their values.",
+      "capability": { "manifest": "config.secrets of the version" },
+      "args": [],
+      "result": "An array of names.",
+      "errors": [],
+      "runtimes": {
+        "cs-js@1": { "offered": true, "names": ["cs.env.list"] },
+        "cs-python@1": { "offered": false },
+        "cs-wasm@1": { "offered": false }
+      }
+    },
+    "cadence.heartbeat": {
+      "description": "Records details, as JSON, as the progress of the Cadence activity the invocation runs. The invoker sends at most cs_cadence_poller.heartbeat.max_per_second heartbeats of an activity a second; a call that comes sooner returns at once.",
+      "capability": { "trigger": "cadence" },
+      "args": [{ "name": "details", "optional": true, "description": "Any JSON value." }],
+      "result": "Nothing.",
+      "errors": ["CS_RUNTIME_CAPABILITY_DENIED", "CS_CADENCE_HEARTBEAT_FAILED", "CS_CADENCE_CANCELED"],
+      "runtimes": {
+        "cs-js@1": { "offered": true, "names": ["cs.cadence.heartbeat"] },
+        "cs-python@1": { "offered": false },
+        "cs-wasm@1": { "offered": false }
+      }
+    },
+    "cadence.scheduleActivity": {
+      "description": "Workflows only: they run in an executor of their own, with cs.workflow. In a function the call always fails.",
+      "args": [],
+      "result": "Never returns.",
+      "errors": ["CS_RUNTIME_CAPABILITY_DENIED"],
+      "runtimes": {
+        "cs-js@1": { "offered": true, "names": ["cs.cadence.scheduleActivity"] },
+        "cs-python@1": { "offered": false },
+        "cs-wasm@1": { "offered": false }
+      }
+    }
+  },
+  "reserved": {
+    "invoke": "Calls another function of the same tenant, with a capability the manifest declares. A later version of this contract adds it, under this name, in every runtime."
   }
 }

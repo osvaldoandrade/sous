@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 
 	"github.com/tetratelabs/wazero"
@@ -215,20 +216,13 @@ func decodeResponse(raw []byte) (*domain.FunctionResponse, error) {
 // fd_write / path_open / sock_* / proc_* will fail here. That keeps
 // the security model declarative (allowlist, not deny-rules).
 func validateImports(compiled wazero.CompiledModule) error {
-	allowedHost := map[string]bool{
-		exportHTTPFetch:    true,
-		exportKVGet:        true,
-		exportKVSet:        true,
-		exportKVDel:        true,
-		exportCodeQPublish: true,
-		exportLogWrite:     true,
-	}
+	allowedHost := Imports()
 	for _, imp := range compiled.ImportedFunctions() {
 		module, name, _ := imp.Import()
 		if module != hostName {
 			return fmt.Errorf("%w: import %q from module %q is not allowed", errForbiddenImport, name, module)
 		}
-		if !allowedHost[name] {
+		if !slices.Contains(allowedHost, name) {
 			return fmt.Errorf("%w: host function %q is not allowed", errForbiddenImport, name)
 		}
 	}

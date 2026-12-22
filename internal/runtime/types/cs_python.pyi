@@ -16,7 +16,7 @@ class Ref(TypedDict):
     version: int
 
 class Trigger(TypedDict):
-    # "api", "http", "schedule", "cadence", "codeq" or "subscription".
+    # "api", "http", "schedule", "subscription" or "cadence".
     type: str
     source: dict[str, Any]
 

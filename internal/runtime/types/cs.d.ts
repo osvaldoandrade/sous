@@ -7,7 +7,7 @@
 
 /** What started an invocation. */
 interface CsTrigger {
-  /** "api", "http", "schedule", "cadence", "codeq" or "subscription". */
+  /** "api", "http", "schedule", "subscription" or "cadence". */
   type: string;
   /** Details of the trigger, such as the schedule and its tick, the topic
    * of a subscription, or the attempt of work that is retried. */
@@ -47,7 +47,8 @@ interface CsResponse {
 type CsHandler = (event: any, ctx: CsContext) => unknown | Promise<unknown>;
 
 declare namespace cs {
-  /** Lines of the activation's log, read with `cs fn logs`. */
+  /** Lines of the activation's log, read with `cs fn logs`: "[level] value",
+   * a string as it is and any other value as JSON. */
   namespace log {
     function info(value: unknown): void;
     function warn(value: unknown): void;

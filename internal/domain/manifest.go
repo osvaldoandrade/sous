@@ -3,6 +3,7 @@ package domain
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -12,6 +13,17 @@ type ManifestLimits struct {
 	MemoryMB       int `json:"memoryMb"`
 	MaxConcurrency int `json:"maxConcurrency"`
 }
+
+// The operations on keys a manifest may grant (ManifestKVCaps.Ops), each
+// the name of its host call: kv.get, kv.set and kv.del.
+const (
+	KVOpGet = "get"
+	KVOpSet = "set"
+	KVOpDel = "del"
+)
+
+// KVOps are the operations on keys a manifest may grant.
+var KVOps = []string{KVOpGet, KVOpSet, KVOpDel}
 
 // ManifestKVCaps are the keys of cs.kv a function may use, by prefix, and the
 // operations it may do on them.
@@ -135,13 +147,11 @@ func (m Manifest) Validate() error {
 			return fmt.Errorf("kv prefix length out of range")
 		}
 	}
-	if len(m.Capabilities.KV.Ops) > 3 {
+	if len(m.Capabilities.KV.Ops) > len(KVOps) {
 		return fmt.Errorf("kv ops exceed limit")
 	}
 	for _, op := range m.Capabilities.KV.Ops {
-		switch op {
-		case "get", "set", "del":
-		default:
+		if !slices.Contains(KVOps, op) {
 			return fmt.Errorf("kv op not allowed")
 		}
 	}

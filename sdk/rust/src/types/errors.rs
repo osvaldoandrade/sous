@@ -105,6 +105,9 @@ string_enum! {
         SecretUnavailable = "CS_SECRET_UNAVAILABLE",
         /// `CS_EGRESS_DENIED`. 403.
         EgressDenied = "CS_EGRESS_DENIED",
+        /// `CS_HTTP_FETCH_FAILED`: a request of a function could not be
+        /// completed. 500.
+        HttpFetchFailed = "CS_HTTP_FETCH_FAILED",
         /// `CS_SIGNATURE_MISSING`. 400.
         SignatureMissing = "CS_SIGNATURE_MISSING",
         /// `CS_SIGNATURE_INVALID`. 400.

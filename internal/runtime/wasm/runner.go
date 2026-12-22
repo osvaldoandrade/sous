@@ -92,7 +92,10 @@ func (r *Runner) Execute(ctx context.Context, bundleBytes []byte, request domain
 	}
 	runCtx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
-	bridge := r.newBridge(ctx, runCtx, manifest, request)
+	host := rt.NewHost(ctx, r.services(), manifest.Capabilities, request)
+	bridge := &hostBridge{host: host}
+	// What the module asks of the platform is bounded by runCtx.
+	bridge.SetContext(runCtx)
 
 	// The memory of the module is limited exactly, by what it is given to
 	// grow into. The guard of the process, when there is one, covers what
@@ -104,10 +107,10 @@ func (r *Runner) Execute(ctx context.Context, bundleBytes []byte, request domain
 	res, execErr := r.runWasm(runCtx, moduleBytes, request, bridge, memory)
 
 	out := rt.ExecutionOutput{Status: "error"}
-	out.Logs, out.Truncated = bridge.logger.snapshot()
+	out.Logs, out.Truncated = host.Logs()
 	if execErr != nil {
 		failure := classify(ctx, runCtx, execErr, memory, memoryMB)
-		out.SetFailure(failure, failure.Error(), r.maxErrorBytes)
+		out.SetFailure(failure, host.Redact(failure.Error()), r.maxErrorBytes)
 	} else {
 		out.SetResult(res, r.maxResultBytes)
 	}
@@ -115,22 +118,16 @@ func (r *Runner) Execute(ctx context.Context, bundleBytes []byte, request domain
 	return out
 }
 
-// newBridge is the state of one invocation that the host functions share.
-// What the module asks of the platform is bounded by runCtx; what it logs
-// also goes to the sink on ctx.
-func (r *Runner) newBridge(ctx, runCtx context.Context, manifest domain.Manifest, request domain.InvocationRequest) *hostBridge {
-	bridge := &hostBridge{
-		caps:      manifest.Capabilities,
-		tenant:    request.Tenant,
-		kv:        rt.ScopeKV(r.kv, request.Tenant),
-		codeq:     r.codeq,
-		http:      r.httpClient,
-		denyLocal: r.allowPrivateIPCheck,
-		logger:    newLogBuffer(r.maxLogBytes),
+// services are what the hosts of the runner serve the calls of modules
+// from. A module sends no heartbeats.
+func (r *Runner) services() rt.Services {
+	return rt.Services{
+		KV:          r.kv,
+		CodeQ:       r.codeq,
+		HTTP:        r.httpClient,
+		DenyPrivate: r.allowPrivateIPCheck,
+		MaxLogBytes: r.maxLogBytes,
 	}
-	bridge.logger.sink = rt.LogSink(ctx)
-	bridge.SetContext(runCtx)
-	return bridge
 }
 
 // classify says how a module that failed with err is reported. runCtx is
