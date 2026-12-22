@@ -2,9 +2,11 @@
 name: schedules
 description: >-
   The life of two schedules in a namespace of their own: created on codeQ,
-  read, listed and paged, deleted, and not found after. The same create under
-  one Idempotency-Key gets the stored answer, and another create under it is
-  409. The schedules tick once a day, so none ticks while the scenario runs.
+  read, listed and paged, deleted, and not found after. A name that is taken
+  is 409, and the schedule that holds it stays as it was. The same create
+  under one Idempotency-Key gets the stored answer, and another create under
+  it is 409. The schedules tick once a day, so none ticks while the scenario
+  runs.
 namespace: "conf-${run}"
 vars:
   fn: "conf-${run}-ticked"
@@ -60,7 +62,17 @@ steps:
         every_seconds: 86400
         overlap_policy: skip
         ref: {function: "${fn}", alias: live}
-  - name: read the first
+  - name: a name that is taken is 409
+    call: schedules.create
+    args:
+      body:
+        name: daily-a
+        every_seconds: 3600
+        overlap_policy: skip
+        ref: {function: "${fn}", alias: live}
+    expect:
+      error: {status: 409, code: CS_ALREADY_EXISTS}
+  - name: the first stays as it was
     call: schedules.get
     args: {name: daily-a}
     expect:
