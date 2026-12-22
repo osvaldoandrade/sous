@@ -130,7 +130,7 @@ plugins:
 - `memory` — reads from the seed map below. Suitable for local development and integration tests. Tenants in production are expected to switch to `vault`.
 - `vault` — speaks HashiCorp Vault KV v2 over plain HTTP through the standard library, with no Vault SDK dependency.
 
-`memory.seed` is a flat `<tenant>/<path>` → `<value>` map. A `VersionConfig.Secrets` entry like `"STRIPE_KEY=payments/stripe_key"` of a function of tenant `acme` looks up `seed["acme/payments/stripe_key"]` and exposes the result to user code as `cs.env.get("STRIPE_KEY")` (cs-js only; cs-python and cs-wasm functions do not receive secrets). The entry `<tenant>/codeq/credential` connects the tenant's codeQ queues.
+`memory.seed` is a flat `<tenant>/<path>` → `<value>` map. A `VersionConfig.Secrets` entry like `"STRIPE_KEY=payments/stripe_key"` of a function of tenant `acme` looks up `seed["acme/payments/stripe_key"]` and exposes the result to user code as `cs.env.get("STRIPE_KEY")` in cs-js and `cs_env_get` in cs-wasm (cs-python functions do not receive secrets). The entry `<tenant>/codeq/credential` connects the tenant's codeQ queues.
 
 Vault-specific settings:
 

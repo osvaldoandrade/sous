@@ -84,6 +84,8 @@ The guest may import functions only from the wasm module named `env`. Any other 
 | `cs_kv_del`          | `(key_ptr: i32, key_len: i32)`                              | `i32 status`                                     |
 | `cs_codeq_publish`   | `(topic_ptr, topic_len, payload_ptr, payload_len: i32)`     | `i32 status`                                     |
 | `cs_http_fetch2`     | `(req_ptr: i32, req_len: i32, out: i32)`                    | `i32 status`; the response at `out`              |
+| `cs_env_get`         | `(name_ptr: i32, name_len: i32, out: i32)`                  | `i32 status`; the secret at `out`                |
+| `cs_env_list`        | `(out: i32)`                                                | `i32 status`; the names at `out`                 |
 | `cs_last_error`      | `(out: i32)`                                                | `i32 status`; the last failure at `out`          |
 | `cs_kv_get`          | `(key_ptr: i32, key_len: i32)`                              | `i64 packed (ptr, len)`, of the first ABI        |
 | `cs_http_fetch`      | `(req_ptr: i32, req_len: i32)`                              | `i64 packed (ptr, len)`, of the first ABI        |
@@ -101,7 +103,7 @@ The status codes are defined in `internal/runtime/wasm/abi.go` (`wasm.Statuses` 
 | Value | Constant               | Name                  | Meaning                                              |
 | ----- | ---------------------- | --------------------- | ---------------------------------------------------- |
 |  0    | `StatusOK`             | `CS_OK`               | The call succeeded.                                  |
-|  1    | `StatusNone`           | `CS_NONE`             | The call succeeded with nothing to answer: the key has no value, or no call failed yet. |
+|  1    | `StatusNone`           | `CS_NONE`             | The call succeeded with nothing to answer: the key has no value, the version has no such secret, or no call failed yet. |
 | -1    | `StatusErrInvalidArg`  | `CS_ERR_INVALID_ARG`  | Bytes out of the memory of the module, a result the module has no room for, or `CS_VALIDATION_FAILED`. |
 | -2    | `StatusErrCapDenied`   | `CS_ERR_CAP_DENIED`   | Refused: `CS_RUNTIME_CAPABILITY_DENIED` or `CS_EGRESS_DENIED`. |
 | -3    | `StatusErrHostFailure` | `CS_ERR_HOST_FAILURE` | Anything else, such as a failure of the storage, of codeQ or of a request. |
@@ -143,6 +145,10 @@ The TTL is in seconds, not milliseconds, to match the cs-js `ttlSeconds` field. 
 ### codeQ publish
 
 `cs_codeq_publish(topic_ptr, topic_len, payload_ptr, payload_len)` publishes a message to a [codeQ](Enabled-Services-codeQ) topic. The host first checks the topic against `manifest.capabilities.codeq.publishTopics` (with `*` wildcard suffix supported), then tries to decode the payload bytes as JSON. If the bytes are valid JSON the decoded value is forwarded as-is; otherwise the bytes are forwarded as a string, which lets guests written without a native JSON encoder still publish a readable message. The return is an `i32` status.
+
+### Secrets
+
+`cs_env_get(name_ptr, name_len, out)` answers the value of a secret the version's configuration names (`config.secrets`), which the invoker fetched from the secret provider when the invocation started: status `0` with the value at `out` (`{0, 0}` for an empty value), or `1` for a name the version does not have, so that a module tells a missing secret from an empty one, as `cs.env.get` in cs-js does with `null`. `cs_env_list(out)` answers the names of the secrets, sorted, as a JSON array such as `["API_KEY","TOKEN"]`, without their values. Neither needs a capability of the manifest. A value a module logs, or puts in the message of a failure, is replaced by `[redacted]`, as in every runtime.
 
 ### HTTP fetch
 

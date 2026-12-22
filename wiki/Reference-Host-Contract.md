@@ -81,8 +81,8 @@ The surface each runtime gives a function to fail this way comes with a later ve
 | `kv.setIf` | `cs.kv.setIf` | not yet | not yet | `CS_RUNTIME_CAPABILITY_DENIED`, `CS_VALIDATION_FAILED`, `CS_STORAGE_CAS_FAILED`, and the failures of the storage |
 | `codeq.publish` | `cs.codeq.publish` | not yet | `cs_codeq_publish` | `CS_RUNTIME_CAPABILITY_DENIED`, `CS_CODEQ_PUBLISH_FAILED`, `CS_CODEQ_UNAVAILABLE`, `CS_CODEQ_NOT_CONNECTED` |
 | `http.fetch` | `cs.http.fetch` | not yet | `cs_http_fetch2`, `cs_http_fetch` | `CS_RUNTIME_CAPABILITY_DENIED`, `CS_EGRESS_DENIED`, `CS_VALIDATION_FAILED`, `CS_HTTP_FETCH_FAILED` |
-| `env.get` | `cs.env.get` | not yet | not yet | — |
-| `env.list` | `cs.env.list` | not yet | not yet | — |
+| `env.get` | `cs.env.get` | not yet | `cs_env_get` | — |
+| `env.list` | `cs.env.list` | not yet | `cs_env_list` | — |
 | `cadence.heartbeat` | `cs.cadence.heartbeat` | not yet | not yet | `CS_RUNTIME_CAPABILITY_DENIED`, `CS_CADENCE_HEARTBEAT_FAILED`, `CS_CADENCE_CANCELED` |
 | `cadence.scheduleActivity` | `cs.cadence.scheduleActivity` | — | — | always `CS_RUNTIME_CAPABILITY_DENIED`: workflows only |
 
@@ -533,7 +533,7 @@ Source: `spec/cs.host.v1.json`.
       "runtimes": {
         "cs-js@1": { "offered": true, "names": ["cs.env.get"] },
         "cs-python@1": { "offered": false },
-        "cs-wasm@1": { "offered": false }
+        "cs-wasm@1": { "offered": true, "names": ["cs_env_get"], "description": "cs_env_get(name_ptr, name_len, out) answers the value, or 1 for a name the version does not have." }
       }
     },
     "env.list": {
@@ -545,7 +545,7 @@ Source: `spec/cs.host.v1.json`.
       "runtimes": {
         "cs-js@1": { "offered": true, "names": ["cs.env.list"] },
         "cs-python@1": { "offered": false },
-        "cs-wasm@1": { "offered": false }
+        "cs-wasm@1": { "offered": true, "names": ["cs_env_list"], "description": "cs_env_list(out) answers the names as a JSON array." }
       }
     },
     "cadence.heartbeat": {

@@ -408,7 +408,7 @@
       "runtimes": {
         "cs-js@1": { "offered": true, "names": ["cs.env.get"] },
         "cs-python@1": { "offered": false },
-        "cs-wasm@1": { "offered": false }
+        "cs-wasm@1": { "offered": true, "names": ["cs_env_get"], "description": "cs_env_get(name_ptr, name_len, out) answers the value, or 1 for a name the version does not have." }
       }
     },
     "env.list": {
@@ -420,7 +420,7 @@
       "runtimes": {
         "cs-js@1": { "offered": true, "names": ["cs.env.list"] },
         "cs-python@1": { "offered": false },
-        "cs-wasm@1": { "offered": false }
+        "cs-wasm@1": { "offered": true, "names": ["cs_env_list"], "description": "cs_env_list(out) answers the names as a JSON array." }
       }
     },
     "cadence.heartbeat": {
