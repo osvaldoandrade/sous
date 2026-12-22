@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"fmt"
 	"strings"
 
 	"github.com/osvaldoandrade/sous/internal/domain"
@@ -46,4 +47,49 @@ func TopicAllowed(allowed []string, topic string) bool {
 		}
 	}
 	return false
+}
+
+// PublishCheck returns the check every runtime applies to the topic of a
+// cs.codeq.publish call against the manifest's topics: the platform's own
+// topics are refused before the list is read, so that no wildcard opens
+// them, and then the topic must be one the list allows. A refusal is a
+// capability denial.
+func PublishCheck(topics []string) func(topic string) error {
+	allowed := append([]string(nil), topics...)
+	return func(topic string) error {
+		if IsReservedTopic(topic) {
+			return cserrors.New(cserrors.CSRuntimeCapDenied, "codeq topic is reserved for the platform")
+		}
+		if !TopicAllowed(allowed, topic) {
+			return cserrors.New(cserrors.CSRuntimeCapDenied, "codeq topic not allowed")
+		}
+		return nil
+	}
+}
+
+// InvokeCheck returns the check every runtime applies to the function a
+// cs.invoke call names, in namespace, against the manifest's
+// capabilities.invoke, for a caller in callerNamespace. A refusal is a
+// capability denial.
+func InvokeCheck(caps *domain.ManifestInvokeCaps, callerNamespace string) func(namespace, function string) error {
+	return func(namespace, function string) error {
+		if !caps.Allows(callerNamespace, namespace, function) {
+			return cserrors.New(cserrors.CSRuntimeCapDenied,
+				fmt.Sprintf("cs.invoke: %s/%s is not one of the functions of capabilities.invoke", namespace, function))
+		}
+		return nil
+	}
+}
+
+// HeartbeatCheck is the check every runtime applies to a heartbeat of the
+// invocation req: only a Cadence activity sends one, by the token of its
+// task.
+func HeartbeatCheck(req domain.InvocationRequest) error {
+	if req.Trigger.Type != "cadence" {
+		return cserrors.New(cserrors.CSRuntimeCapDenied, "cadence heartbeat only for cadence trigger")
+	}
+	if len(req.CadenceTaskToken) == 0 {
+		return cserrors.New(cserrors.CSCadenceHBFailed, "cadence heartbeat: the invocation has no task token")
+	}
+	return nil
 }
