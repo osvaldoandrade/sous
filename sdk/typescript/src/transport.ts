@@ -112,7 +112,13 @@ export class Transport {
       }
       if (retryable && retryableStatus(response.status) && attempt < retry.maxAttempts && (await ownAnswer(response))) {
         const wait = parseRetryAfter(response.headers.get("retry-after")) ?? backoff(retry, attempt);
+        // A wait longer than the policy allows is the caller's to decide on:
+        // the answer goes back with its Retry-After.
+        if (wait > retry.maxBackoffMs) {
+          return response;
+        }
         await discard(response);
+        // The signal ends the wait at once.
         await sleep(wait, signal);
         attempt++;
         token = undefined;

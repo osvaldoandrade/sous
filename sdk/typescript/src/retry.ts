@@ -12,7 +12,12 @@ export interface RetryPolicy {
   maxAttempts?: number;
   /** The first wait of the exponential backoff, in milliseconds. Default 200. */
   initialBackoffMs?: number;
-  /** The longest wait of the exponential backoff, in milliseconds. Default 5000. */
+  /**
+   * The longest wait between two attempts, in milliseconds. Default 30000,
+   * as in the Go SDK. An answer whose Retry-After asks for a longer wait is
+   * returned to the caller, its error with its retryAfter, instead of being
+   * waited for.
+   */
   maxBackoffMs?: number;
 }
 
@@ -22,7 +27,7 @@ export type ResolvedRetryPolicy = Readonly<Required<RetryPolicy>>;
 export const defaultRetryPolicy: ResolvedRetryPolicy = Object.freeze({
   maxAttempts: 3,
   initialBackoffMs: 200,
-  maxBackoffMs: 5000,
+  maxBackoffMs: 30_000,
 });
 
 export function resolveRetryPolicy(policy: RetryPolicy | undefined): ResolvedRetryPolicy {

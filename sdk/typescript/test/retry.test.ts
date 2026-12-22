@@ -96,16 +96,36 @@ test("Retry-After is waited for before the next attempt", async (t) => {
     inTurn((res) => sendError(res, 429, "CS_TENANT_INFLIGHT_LIMIT", "full", { headers: { "retry-after": "1" } })),
   );
   const started = Date.now();
-  await clientOf(server).functions.get("hello");
+  await clientOf(server, { retry: { initialBackoffMs: 1, maxBackoffMs: 2000 } }).functions.get("hello");
   assert.ok(Date.now() - started >= 950, `retried after ${Date.now() - started} ms`);
   assert.equal(server.requests.length, 2);
 });
 
-test("a signal ends the wait for Retry-After", async (t) => {
+test("a Retry-After longer than maxBackoffMs is not waited for: the error carries it", async (t) => {
+  const server = await serve(t, (_req, res) => sendError(res, 429, "CS_RATE_LIMITED", "slow down", { headers: { "retry-after": "2" } }));
+  const started = Date.now();
+  await assert.rejects(clientOf(server, { retry: { initialBackoffMs: 1, maxBackoffMs: 1000 } }).functions.get("hello"), {
+    status: 429,
+    retryAfter: 2000,
+  });
+  assert.ok(Date.now() - started < 900, `answered after ${Date.now() - started} ms`);
+  assert.equal(server.requests.length, 1);
+});
+
+test("the longest wait is 30 s by default, as in the Go SDK", async (t) => {
+  assert.equal(resolveRetryPolicy(undefined).maxBackoffMs, 30_000);
+  const server = await serve(t, (_req, res) => sendError(res, 503, "CS_INVOKER_UNAVAILABLE", "no", { headers: { "retry-after": "31" } }));
+  const sous = new SousClient({ baseUrl: server.url, tenant: "acme" });
+  await assert.rejects(sous.functions.get("hello"), { status: 503, retryAfter: 31_000 });
+  assert.equal(server.requests.length, 1);
+});
+
+test("a signal ends the wait for Retry-After at once", async (t) => {
   const server = await serve(t, (_req, res) => sendError(res, 503, "CS_INVOKER_UNAVAILABLE", "no", { headers: { "retry-after": "30" } }));
   const started = Date.now();
-  await assert.rejects(clientOf(server).functions.get("hello", { signal: AbortSignal.timeout(50) }), { name: "TimeoutError" });
-  assert.ok(Date.now() - started < 5000);
+  const sous = clientOf(server, { retry: { initialBackoffMs: 1, maxBackoffMs: 60_000 } });
+  await assert.rejects(sous.functions.get("hello", { signal: AbortSignal.timeout(50) }), { name: "TimeoutError" });
+  assert.ok(Date.now() - started < 1000, `stopped after ${Date.now() - started} ms`);
   assert.equal(server.requests.length, 1);
 });
 
