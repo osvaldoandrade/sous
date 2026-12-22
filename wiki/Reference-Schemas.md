@@ -143,12 +143,16 @@ Source: `spec/cs.function.script.v1.json`.
     "durability": {
       "enum": ["", "sync", "async"],
       "description": "When the activation of a call whose caller waits is written. sync, the default when absent or empty, writes it before the call is answered. async writes it after, with others in one write, so a read right after the answer may not find it yet. Calls with an Idempotency-Key, Cadence activities and queued work are written before the answer either way. A publish whose configuration names no durability takes this one."
+    },
+    "logs": {
+      "enum": ["", "end", "live"],
+      "description": "When the lines the function logs are written. end, the default when absent or empty, writes the log whole with the final state of the activation, so it reads as empty while the function runs. live also writes the lines while the function runs, every 64 lines or half a second, so that a reader that follows the log sees them as they come; the log is written whole at the end all the same, and is kept whenever the activation is recorded. A publish whose configuration names no logs takes these."
     }
   }
 }
 ```
 
-The schema has every field of the Go struct that backs the manifest, `Manifest` in `internal/domain/manifest.go`, including the optional `runtimeVersion` (an adapter pin such as `cs-js@1` or `python3.12`), `capabilities.invoke` (the functions of the tenant the function may call, see [Calling another function](Programming-Model-Functions#calling-another-function)), `imports` (the dependencies frozen into the bundle), `cadence` (whose `kind` `workflow` turns on the determinism check) and `durability` (when the activation of a call whose caller waits is written; see [Functions](Programming-Model-Functions#durability-of-activations)), plus `name`, which the scaffolds of `cs fn init` write and the control plane does not read. Fields the control plane does not know are ignored, so the schema allows them. `spec/spec_test.go` validates the manifests of `examples/` and of the scaffolds against the schema, and checks that the schema and `Manifest.Validate` accept and refuse the same variants of them.
+The schema has every field of the Go struct that backs the manifest, `Manifest` in `internal/domain/manifest.go`, including the optional `runtimeVersion` (an adapter pin such as `cs-js@1` or `python3.12`), `capabilities.invoke` (the functions of the tenant the function may call, see [Calling another function](Programming-Model-Functions#calling-another-function)), `imports` (the dependencies frozen into the bundle), `cadence` (whose `kind` `workflow` turns on the determinism check) `durability` (when the activation of a call whose caller waits is written; see [Functions](Programming-Model-Functions#durability-of-activations)) and `logs` (whether the lines of the log are also written while the function runs; see [Functions](Programming-Model-Functions#live-logs)), plus `name`, which the scaffolds of `cs fn init` write and the control plane does not read. Fields the control plane does not know are ignored, so the schema allows them. `spec/spec_test.go` validates the manifests of `examples/` and of the scaffolds against the schema, and checks that the schema and `Manifest.Validate` accept and refuse the same variants of them.
 
 ## 2. InvocationRequest
 

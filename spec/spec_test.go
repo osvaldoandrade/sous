@@ -161,6 +161,11 @@ var variants = map[string]func(m map[string]any){
 	"empty durability":        func(m map[string]any) { m["durability"] = "" },
 	"durability in capitals":  func(m map[string]any) { m["durability"] = "ASYNC" },
 	"unknown durability":      func(m map[string]any) { m["durability"] = "eventual" },
+	"logs at the end":         func(m map[string]any) { m["logs"] = "end" },
+	"live logs":               func(m map[string]any) { m["logs"] = "live" },
+	"empty logs":              func(m map[string]any) { m["logs"] = "" },
+	"logs in capitals":        func(m map[string]any) { m["logs"] = "LIVE" },
+	"unknown logs":            func(m map[string]any) { m["logs"] = "stream" },
 }
 
 func limits(m map[string]any) map[string]any { return m["limits"].(map[string]any) }

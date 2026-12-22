@@ -132,6 +132,10 @@
     "durability": {
       "enum": ["", "sync", "async"],
       "description": "When the activation of a call whose caller waits is written. sync, the default when absent or empty, writes it before the call is answered. async writes it after, with others in one write, so a read right after the answer may not find it yet. Calls with an Idempotency-Key, Cadence activities and queued work are written before the answer either way. A publish whose configuration names no durability takes this one."
+    },
+    "logs": {
+      "enum": ["", "end", "live"],
+      "description": "When the lines the function logs are written. end, the default when absent or empty, writes the log whole with the final state of the activation, so it reads as empty while the function runs. live also writes the lines while the function runs, every 64 lines or half a second, so that a reader that follows the log sees them as they come; the log is written whole at the end all the same, and is kept whenever the activation is recorded. A publish whose configuration names no logs takes these."
     }
   }
 }

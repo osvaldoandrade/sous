@@ -104,6 +104,7 @@ One capability family is optional, and a manifest without it grants nothing of i
 The manifest has one more optional field:
 
 - `durability` — `sync` (the default) or `async`: when the activation of a call whose caller waits is written. See [Durability of activations](#durability-of-activations).
+- `logs` — `end` (the default) or `live`: whether the lines the function logs are also written while it runs, for a reader that follows them. See [Live logs](#live-logs).
 
 The `cs-js` and `cs-wasm` runtimes treat user code as untrusted.
 
@@ -448,6 +449,13 @@ What stays `sync` whatever the version says:
 - work from a queue (an asynchronous invoke, a tick of a schedule, a message of a subscription): it is recorded when it starts, so that a second delivery finds it.
 
 The invoker also writes the activation before the answer when its queue is full (1024 activations or 32 MiB; `cs_invoker_activation_sync_fallbacks_total` counts these calls). When it stops, it writes what the queue holds once its roles stopped and before the process ends, for up to 5 seconds. A write that fails is tried again a few times, and an activation that still could not be written is logged and counted in `cs_invoker_activation_write_failures_total`. So with `async`, an invoker that is killed rather than stopped, or a storage that is down when the invoker writes, loses the activations of calls whose callers already had their answers.
+
+### Live logs
+
+A version's `logs` says when the lines its function logs are written. It is `logs` in the manifest, or `config.logs` of the publish, which wins; a version that names it nowhere has `end`, and the version keeps what it was published with. A signature covers it when it is `live`, so the configurations of the default keep the canonical form they had and their signatures still verify.
+
+- **`end`** (the default) writes the log whole with the final state of the activation. Until the function returns, the log reads as empty.
+- **`live`** also writes the lines while the function runs, so that `cs logs --follow` and the `Follow` of the SDKs show them as they come.
 
 ## Resource budgets
 

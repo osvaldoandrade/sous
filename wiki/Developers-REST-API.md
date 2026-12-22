@@ -512,7 +512,8 @@ Request body (`PublishVersionRequest`):
       "invoke_cadence_roles":  ["role:cadence"]
     },
     "secrets": ["DB_PASSWORD=vault/payments/db#json-field:value"],
-    "durability": "sync"
+    "durability": "sync",
+    "logs": "end"
   }
 }
 ```
@@ -525,7 +526,14 @@ the manifest's `durability`, `sync` when the manifest names none.
 caller waits is written, before the answer or after it (section 1.8,
 [Durability of activations](Programming-Model-Functions#durability-of-activations));
 any other value is `400 CS_VALIDATION_FAILED` naming `config.durability`. A
-version without the member in its `config` has `sync`. The legal ranges enforced by
+version without the member in its `config` has `sync`. In the same way an
+omitted `config.logs` takes the manifest's `logs`, `end` when the manifest
+names none. `logs` is `end` or `live`: whether the lines the function logs
+are written only with the final state of the activation, or also while it
+runs, for a reader that follows them (section 1.8.2,
+[Live logs](Programming-Model-Functions#live-logs)); any other value is
+`400 CS_VALIDATION_FAILED` naming `config.logs`, and a version without the
+member has `end`. The legal ranges enforced by
 `publish.ValidateConfig` (`internal/app/publish/config.go`):
 
 | Field             | Min | Max     |

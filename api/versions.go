@@ -29,8 +29,8 @@ type Version struct {
 }
 
 // VersionConfig is how a version runs. In a publish request, limits left at
-// 0 take the values of the manifest, and missing capabilities and durability
-// the manifest's.
+// 0 take the values of the manifest, and missing capabilities, durability and
+// logs the manifest's.
 type VersionConfig struct {
 	TimeoutMS      int               `json:"timeout_ms"`
 	MemoryMB       int               `json:"memory_mb"`
@@ -48,6 +48,9 @@ type VersionConfig struct {
 	// Durability is when the activation of a call whose caller waits is
 	// written: DurabilitySync, also when empty, or DurabilityAsync.
 	Durability string `json:"durability,omitempty"`
+	// Logs is when the lines a function logs are written: LogsEnd, also
+	// when empty, or LogsLive.
+	Logs string `json:"logs,omitempty"`
 }
 
 // The values of VersionConfig.Durability.
@@ -63,6 +66,20 @@ const (
 	// and queued work are written before the answer whatever the version
 	// says.
 	DurabilityAsync = "async"
+)
+
+// The values of VersionConfig.Logs.
+const (
+	// LogsEnd writes the log of an activation whole with its final state:
+	// until the function returns, the log reads as empty. It is the
+	// default.
+	LogsEnd = "end"
+	// LogsLive also writes the lines while the function runs, a few at a
+	// time, so that a reader that follows the log sees them within about a
+	// second of their writing. The log is written whole at the end all the
+	// same, and is kept whenever the activation is recorded, whatever its
+	// sampling says of the log.
+	LogsLive = "live"
 )
 
 // VersionAuthz are the roles that may run a version, by the way it is run.
