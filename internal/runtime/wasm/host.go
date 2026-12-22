@@ -15,13 +15,17 @@ import (
 // hostBridge is the per-invocation state shared by every host function
 // exported into the "env" module: the host of the invocation (rt.Host),
 // which checks each call against the manifest, confines it to the tenant
-// and keeps the log, the per-call deadline-bearing context, and the guest's
-// allocator. The host functions only move bytes across the ABI and turn
-// what the host answers into the status codes of the ABI.
+// and keeps the log, the per-call deadline-bearing context, the guest's
+// allocator and the last failure of a host call. The host functions only
+// move bytes across the ABI and turn what the host answers into the status
+// codes of the ABI.
 //
 // A fresh bridge is built for every Execute call; the lifecycle is
 // strictly request-scoped and the bridge is discarded with the
-// wazero.Runtime when Execute returns.
+// wazero.Runtime when Execute returns. Every host function is a method of
+// the bridge that reads nothing else of the invocation, so that a runtime
+// that outlives invocations can find the bridge of a call on the context
+// of the call instead.
 type hostBridge struct {
 	host *rt.Host
 
@@ -37,6 +41,10 @@ type hostBridge struct {
 	// lookup to the moment the first host call needs to return a
 	// payload to the guest.
 	allocFn api.Function
+
+	// last is the last failure of a host call, which cs_last_error
+	// answers; nil while none failed.
+	last *lastFailure
 }
 
 // hostName is the wasm module name the guest imports from. We always
@@ -60,7 +68,7 @@ const (
 // name: the names of the cs-wasm runtime in the host contract
 // (spec/cs.host.v1.json).
 func Imports() []string {
-	return []string{exportLogWrite, exportKVGet, exportKVSet, exportKVDel, exportCodeQPublish, exportHTTPFetch}
+	return append([]string{exportLogWrite, exportKVGet, exportKVSet, exportKVDel, exportCodeQPublish, exportHTTPFetch}, statusImports()...)
 }
 
 // registerHostModule installs every cs_* host function under the
@@ -75,6 +83,7 @@ func Imports() []string {
 // invariant from wiki/Operators-Security.md.
 func registerHostModule(ctx context.Context, runtime wazero.Runtime, bridge *hostBridge) error {
 	builder := runtime.NewHostModuleBuilder(hostName)
+	exportStatusImports(builder, bridge)
 
 	builder.NewFunctionBuilder().
 		WithGoModuleFunction(api.GoModuleFunc(bridge.kvGet), []api.ValueType{
@@ -196,23 +205,9 @@ func (b *hostBridge) alloc() api.Function {
 // status is a status code as a host function returns it to the guest.
 func status(s int32) uint64 { return api.EncodeI32(s) }
 
-// statusOf is the status of a host call that failed with err: a refusal of
-// the manifest or of the egress policy, an argument the host could not
-// take, or a failure of the platform behind the call.
-func statusOf(err error) int32 {
-	var coded *cserrors.CSError
-	if errors.As(err, &coded) {
-		switch coded.Code {
-		case cserrors.CSRuntimeCapDenied, cserrors.CSEgressDenied:
-			return StatusErrCapDenied
-		case cserrors.CSValidationFailed:
-			return StatusErrInvalidArg
-		default:
-		}
-	}
-	return StatusErrHostFailure
-}
-
 // denied reports whether err is a refusal of the manifest or of the egress
 // policy.
-func denied(err error) bool { return statusOf(err) == StatusErrCapDenied }
+func denied(err error) bool {
+	var coded *cserrors.CSError
+	return errors.As(err, &coded) && statusOfCode(coded.Code) == StatusErrCapDenied
+}

@@ -105,7 +105,7 @@ func New(deps roles.Deps) (*Executor, error) {
 		e.logger.Warn(context.Background(), warning)
 	}
 	wiring := runtime.Wiring{
-		KV: functionKV, CodeQ: functionPublisher, Cadence: deps.CadenceHeartbeats,
+		KV: functionKV, CodeQ: functionPublisher, Cadence: deps.CadenceHeartbeats, Invoker: e.functionCalls(),
 		MaxResultBytes: caps.MaxResultBytes, MaxErrorBytes: caps.MaxErrorBytes, MaxLogBytes: caps.MaxLogBytes,
 		IsolatePython: isolatePython,
 	}
@@ -133,7 +133,7 @@ func (e *Executor) newWorkers(wiring runtime.Wiring) (*worker.Pool, error) {
 		keep = *isolation.Keep
 	}
 	return worker.New(worker.Config{
-		Spare: spare, Keep: keep, KV: wiring.KV, CodeQ: wiring.CodeQ, Cadence: wiring.Cadence,
+		Spare: spare, Keep: keep, KV: wiring.KV, CodeQ: wiring.CodeQ, Cadence: wiring.Cadence, Invoker: wiring.Invoker,
 		MaxResultBytes: caps.MaxResultBytes, MaxErrorBytes: caps.MaxErrorBytes, MaxLogBytes: caps.MaxLogBytes,
 		IsolatePython:         wiring.IsolatePython,
 		ParentActivationHosts: e.cfg.CSInvokerPool.ParentActivationHosts, Logger: e.logger,

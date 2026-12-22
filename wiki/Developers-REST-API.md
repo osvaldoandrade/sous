@@ -1052,7 +1052,9 @@ can still see the shape of the partial tree.
 
 The attempts of retried work show up here as well: every attempt after the
 first is an activation of its own and a child of the first attempt, whose ID is
-the one an async caller was given.
+the one an async caller was given. So do the functions that a function called
+with `cs.invoke`: each is a child of the caller's activation, with
+`trigger_type` `invoke`.
 
 #### 1.8.4 List activations
 

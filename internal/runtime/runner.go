@@ -26,6 +26,8 @@ type Runner struct {
 	maxErrorBytes       int
 	maxLogBytes         int
 	allowPrivateIPCheck bool
+	// invoker runs the functions that functions call. Nil runs none.
+	invoker FunctionInvoker
 	// runtimes holds the Executors of the other runtimes. Nil holds none.
 	runtimes *Registry
 }
@@ -54,6 +56,7 @@ func New(w Wiring, runtimes *Registry) *Runner {
 		maxErrorBytes:       w.MaxErrorBytes,
 		maxLogBytes:         w.MaxLogBytes,
 		allowPrivateIPCheck: !w.AllowPrivateHosts,
+		invoker:             w.Invoker,
 		runtimes:            runtimes,
 	}
 	if r.httpClient == nil {
@@ -106,6 +109,7 @@ func (r *Runner) services() Services {
 		HTTP:        r.httpClient,
 		DenyPrivate: r.allowPrivateIPCheck,
 		MaxLogBytes: r.maxLogBytes,
+		Invoker:     r.invoker,
 	}
 }
 
@@ -253,17 +257,20 @@ func (r *Runner) callHandler(ctx context.Context, rt *goja.Runtime, call *jsCall
 }
 
 // bindSurface installs the global cs, the calls of the invocation's host,
-// and an empty exports object.
+// CsError and the helpers of encoding, and an empty exports object.
 func (r *Runner) bindSurface(ctx context.Context, rt *goja.Runtime, call *jsCall) error {
 	csObj := rt.NewObject()
 	h := call.host
 	binds := []func() error{
+		func() error { return bindErrors(rt, csObj) },
+		func() error { return bindEncoding(rt) },
 		func() error { return bindLog(rt, csObj, h) },
 		func() error { return bindKV(ctx, rt, csObj, h) },
 		func() error { return bindCodeQ(ctx, rt, csObj, h) },
 		func() error { return bindHTTP(ctx, rt, csObj, h) },
 		func() error { return bindCadence(ctx, rt, csObj, h) },
 		func() error { return bindEnv(rt, csObj, h) },
+		func() error { return bindInvoke(ctx, rt, csObj, h) },
 		func() error { return rt.Set("cs", csObj) },
 		func() error { return rt.Set("exports", map[string]any{}) },
 	}

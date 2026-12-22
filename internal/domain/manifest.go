@@ -52,6 +52,9 @@ type ManifestCapabilities struct {
 	KV    ManifestKVCaps    `json:"kv"`
 	CodeQ ManifestCodeQCaps `json:"codeq"`
 	HTTP  ManifestHTTPCaps  `json:"http"`
+	// Invoke lists the functions the function may call (cs.invoke). Nil, as
+	// in a manifest without the section, lets it call none.
+	Invoke *ManifestInvokeCaps `json:"invoke,omitempty"`
 }
 
 // ManifestImport declares a single JavaScript dependency that the publisher
@@ -184,6 +187,11 @@ func (m Manifest) Validate() error {
 	}
 	if m.Capabilities.HTTP.TimeoutMS < 1 || m.Capabilities.HTTP.TimeoutMS > 30000 {
 		return fmt.Errorf("http timeoutMs out of range")
+	}
+	if invoke := m.Capabilities.Invoke; invoke != nil {
+		if err := invoke.validate(); err != nil {
+			return err
+		}
 	}
 	// Imports validation. Optional; when present, each entry must declare
 	// exactly one source (url or path) and the specifier must be non-empty.

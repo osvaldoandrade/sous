@@ -14,7 +14,7 @@ The decision to keep the runner in-process for cs-js and cs-wasm is deliberate. 
 
 ## Without the platform
 
-What the runtime gives a function besides its code comes from the services of the platform: `cs.kv` from CefasDB, `cs.codeq` from codeQ, `cs.http` from the network, under the egress policy of the tenant. `cs fn test` has none of them, and does not pretend to: a call to `cs.kv`, `cs.codeq` or `cs.http` throws an error that names the call and says that it is not available without the platform. The checks of the manifest come first, as on the platform, so a call that the manifest does not allow still fails with `CS_RUNTIME_CAPABILITY_DENIED`, which is what the author needs to know first.
+What the runtime gives a function besides its code comes from the services of the platform: `cs.kv` from CefasDB, `cs.codeq` from codeQ, `cs.http` from the network, under the egress policy of the tenant, and `cs.invoke` from the invoker, which runs the other functions of the tenant. `cs fn test` has none of them, and does not pretend to: a call to `cs.kv`, `cs.codeq`, `cs.http` or `cs.invoke` throws an error that names the call and says that it is not available without the platform. The checks of the manifest come first, as on the platform, so a call that the manifest does not allow still fails with `CS_RUNTIME_CAPABILITY_DENIED`, which is what the author needs to know first.
 
 A handler whose path calls a service therefore fails locally at that call. Two ways keep such a handler testable: keep the logic that matters in functions that take values, and call the services at the edges; or run it on a dev stack with `cs fn deploy` and `cs invoke`.
 
@@ -74,7 +74,7 @@ cs fn test ./services/reconcile --data '{"order_id":"ord_01HZ"}'
 
 The CLI parses the event as JSON before the runner is invoked, so a malformed fixture is an error of the CLI, not a type panic inside the handler. A cs-js handler receives the event as its first argument; a cs-python handler receives it as its first argument too; a cs-wasm module finds it under `"event"` in the request document the host writes into its memory. The `--event` path is resolved against the current working directory, not the directory of the function.
 
-The request is that of an activation of tenant `local`, namespace `local`, function `local`, with the principal `cli` and the role `role:app`. `--trigger` sets `ctx.trigger.type` — `api` by default, or `http`, `schedule`, `subscription` or `cadence` — with the keys of `ctx.trigger.source` that the platform sets for that trigger, such as `schedule_name` and `tick_id` for a schedule. `--env NAME=VALUE`, repeated, gives the function its variables, which a cs-js function reads with `cs.env.get`.
+The request is that of an activation of tenant `local`, namespace `local`, function `local`, with the principal `cli` and the role `role:app`. `--trigger` sets `ctx.trigger.type` — `api` by default, or `http`, `schedule`, `subscription`, `cadence` or `invoke` — with the keys of `ctx.trigger.source` that the platform sets for that trigger, such as `schedule_name` and `tick_id` for a schedule, or `parent_activation_id`, `root_activation_id` and `depth` 1 for a function that another called with `cs.invoke`. `--env NAME=VALUE`, repeated, gives the function its variables, which a cs-js function reads with `cs.env.get`.
 
 ## Writing fixtures
 

@@ -115,7 +115,7 @@ The function's `event`:
 }
 ```
 
-`input.raw_base64` holds the bytes of the activity's input as Cadence holds them, in base64. The poller does not decode them. `codec` and `content_type` name the binding's `input_codec`. A workflow that passes a JSON value, as a Sous workflow does, gives JSON bytes. cs-js has no `atob`, so a function decodes the base64 itself; [Sample App: Cadence Activity](Sample-Apps-Cadence-Activity) has a helper.
+`input.raw_base64` holds the bytes of the activity's input as Cadence holds them, in base64. The poller does not decode them. `codec` and `content_type` name the binding's `input_codec`. A workflow that passes a JSON value, as a Sous workflow does, gives JSON bytes, which a cs-js function reads with the helpers of the runtime: `JSON.parse(new TextDecoder().decode(Uint8Array.fromBase64(event.input.raw_base64)))` (see [Base64 and UTF-8](Creating-Functions-JavaScript#base64-and-utf-8)).
 
 `ctx.trigger.type` is `"cadence"`, and `ctx.trigger.source` holds the same identifiers as `event.cadence`. `attempt` is `0` for the first attempt. The identifiers are stored on the activation record, so an activation can be tied to its workflow run.
 
@@ -246,7 +246,7 @@ A function that serves the activity type `Reconcile`, the binding above, and a S
 ```js
 // reconcile/function.js: the activity
 export default async function handle(event, ctx) {
-  const { orderId } = JSON.parse(fromBase64(event.input.raw_base64))  // fromBase64: see the sample app
+  const { orderId } = JSON.parse(new TextDecoder().decode(Uint8Array.fromBase64(event.input.raw_base64)))
   const receipt = await reconcile(orderId)
   return { statusCode: 200, body: JSON.stringify({ receipt }) }
 }

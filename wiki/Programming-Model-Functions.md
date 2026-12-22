@@ -98,6 +98,10 @@ Capability families the manifest must declare:
 - `codeq` — codeQ topics on which the function may publish.
 - `http` — outbound hosts the function may fetch from, plus a per-call timeout.
 
+One capability family is optional, and a manifest without it grants nothing of it:
+
+- `invoke` — `{"functions": [...]}`, the functions of the tenant the function may call: each the name of a function in the namespace the caller runs in, or `namespace/function`, at most 64. The configuration of a version names it as `capabilities.invoke` only when the manifest lists at least one function, so that a manifest without it keeps the configuration, and the signature, it had.
+
 The `cs-js` and `cs-wasm` runtimes treat user code as untrusted.
 
 There is no implicit filesystem, no implicit process spawn, no implicit network.
@@ -180,6 +184,8 @@ A function that does not list a KV prefix cannot read or write under it.
 A function that does not list a codeQ topic cannot publish to it.
 
 A function that does not list an outbound host cannot fetch from it.
+
+A function that does not list another function under `invoke` cannot call it.
 
 Capability checks run on the invoker, against the version's stored manifest, with no opportunity for user code to influence the decision.
 
@@ -301,6 +307,26 @@ The `trigger.source` block carries family-specific context (the HTTP path, the n
 The function reads the block as `ctx.trigger.source`, next to `ctx.trigger.type`.
 
 This is what makes the invoker a single component rather than three: it takes one shape of request from every producer.
+
+## Calling another function
+
+A function calls another function of its tenant with `cs.invoke(ref, event)` in cs-js, or the import `cs_invoke` in cs-wasm, and waits for its answer. The ref is `function` or `namespace/function`, with `@alias` or `@version` after it; without either the call runs the latest version. Nothing is callable unless the caller's manifest lists it:
+
+```json
+"invoke": { "functions": ["notify", "billing/charge"] }
+```
+
+The two privilege layers split here as everywhere. The caller's capability decides whether the call may be made; the called function's role allowlists (`authz`) do not apply, because no outside caller is asking. The called function runs under its own manifest, limits and secrets, never the caller's, so calling a function never widens what either can touch.
+
+The called function is an activation of its own: the trigger `invoke`, a `trigger.source` that names the caller's activation (`parent_activation_id`), the first activation of the chain (`root_activation_id`) and the depth of the call, and the calling function as its principal, `function:<namespace>/<function>` with no roles. A function that needs the end user's identity receives it in the event. The activation is a child of the caller's in the tree that `GET /v1/tenants/{tenant}/activations/{id}/tree` returns.
+
+Three rules keep calls from running away:
+
+- **Deadline.** The called function runs until the earliest of the caller's deadline, its own timeout and the timeout the call asks for, and stops when the caller stops.
+- **Depth.** A chain of calls goes at most `cs_invoker_pool.limits.invoke_depth` calls deep from its first function, 8 by default. The call past it fails with `CS_INVOKE_DEPTH_EXCEEDED`, so functions that call each other end.
+- **Room.** The caller holds its place in the invoker while it waits, so the call does not wait for a place of its own: without room it fails at once with `CS_CONCURRENCY_LIMIT` or `CS_TENANT_INFLIGHT_LIMIT`. A function that calls itself needs a `maxConcurrency` above 1.
+
+The answer is what the called function answered under the response rule; its failure fails the call with `CS_INVOKE_FAILED`, carrying the code it chose. The full contract, with every error, is in [Calling another function](Reference-Host-Contract#calling-another-function).
 
 ## Idempotency
 
@@ -472,6 +498,8 @@ The allowHosts list bounds the function's network surface; a function that shoul
 **Cadence activity.** A function that participates in a Cadence workflow declares `authz.invoke_cadence_roles` to admit the poller and uses any combination of the three capability families (KV, codeQ, HTTP) to do its work.
 
 The activity sees a normal invocation envelope; the durability lives in the workflow that scheduled it.
+
+**Composition.** A function with `invoke.functions` calls other functions of the tenant and builds its answer from theirs: a gateway function that checks a request and hands it to the function that does the work, or one that asks several functions and merges what they say. Each call is an activation of its own, a child of the caller's, so the tree of activations shows the whole request. A call that need not be waited for is better published on a codeQ topic that the other function subscribes to.
 
 **Mixed-trigger function.** A function may declare role allowlists for multiple trigger families (`invoke_http_roles`, `invoke_schedule_roles`, `invoke_cadence_roles`) on the same version.
 

@@ -145,7 +145,7 @@ export async function deployFunction(
  * manifest (internal/app/publish, withManifestDefaults). A limit left out or
  * at 0 takes the manifest's, and capabilities left out take the manifest's,
  * in the shape the control plane gives them, a list the manifest leaves out
- * null.
+ * null, and invoke only when the manifest lists functions under it.
  */
 export function deployConfig(manifest: FunctionManifest, given: VersionConfig | undefined): VersionConfig {
   const limits = manifest.limits ?? {};
@@ -181,9 +181,17 @@ function manifestCapabilities(manifest: FunctionManifest): Record<string, unknow
   const kv = part(declared["kv"]);
   const codeq = part(declared["codeq"]);
   const http = part(declared["http"]);
-  return {
+  const capabilities: Record<string, unknown> = {
     kv: { prefixes: list(kv["prefixes"]), ops: list(kv["ops"]) },
     codeq: { publish_topics: list(codeq["publishTopics"]) },
     http: { allow_hosts: list(http["allowHosts"]), timeout_ms: typeof http["timeoutMs"] === "number" ? http["timeoutMs"] : 0 },
   };
+  // invoke is there only when the manifest lists functions under it, as the
+  // control plane fills it in, so that a manifest without it keeps the
+  // configuration, and the signature, it had.
+  const functions = list(part(declared["invoke"])["functions"]);
+  if (functions !== null && functions.length > 0) {
+    capabilities["invoke"] = { functions };
+  }
+  return capabilities;
 }

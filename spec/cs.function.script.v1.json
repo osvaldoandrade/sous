@@ -79,6 +79,22 @@
             },
             "timeoutMs": { "type": "integer", "minimum": 1, "maximum": 30000 }
           }
+        },
+        "invoke": {
+          "type": "object",
+          "description": "The functions of the tenant the function may call with cs.invoke, any alias or version of them. Without it the function may call none.",
+          "required": ["functions"],
+          "properties": {
+            "functions": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^([a-z][a-z0-9_-]{2,63}/)?[a-z][a-z0-9_-]{2,63}$",
+                "description": "A function of the namespace the caller runs in, or namespace/function."
+              },
+              "maxItems": 64
+            }
+          }
         }
       }
     },

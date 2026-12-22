@@ -113,6 +113,8 @@ type callMessage struct {
 	Delta int64 `json:"delta,omitempty"`
 	// Cond is when kv.setIf writes.
 	Cond *domain.KVCondition `json:"cond,omitempty"`
+	// Call is the call of another function that cs.invoke makes.
+	Call *domain.FunctionCall `json:"call,omitempty"`
 }
 
 const (
@@ -130,6 +132,12 @@ const (
 	// invocation runs; Payload holds its details. The invoker takes the
 	// task's token from the invocation, not from the process.
 	opCadenceHeartbeat = "cadence.heartbeat"
+	// opInvoke runs Call, a function that the function calls, and answers
+	// its outcome, a domain.InvocationResult, as JSON. The invoker takes the
+	// caller, and its tenant, from the invocation it gave the process, not
+	// from the process; the called function ends with the invocation at the
+	// latest, and when its caller is canceled.
+	opInvoke = "invoke"
 )
 
 // cancelRequested is the value of the reply to a heartbeat whose activity the

@@ -53,6 +53,10 @@ type InvokerPool struct {
 		MaxResultBytes int `yaml:"max_result_bytes"`
 		MaxErrorBytes  int `yaml:"max_error_bytes"`
 		MaxLogBytes    int `yaml:"max_log_bytes"`
+		// InvokeDepth is how many calls of cs.invoke deep a chain of
+		// functions may go from its first function. Zero means
+		// DefaultInvokeDepth.
+		InvokeDepth int `yaml:"invoke_depth"`
 	} `yaml:"limits"`
 	// Retry holds the operator-wide default RetryPolicy applied to
 	// async invocations whose trigger envelope does not embed an
@@ -113,6 +117,24 @@ const (
 // MaxRetryAttempts is how often, at most, work that nobody waits for runs.
 const MaxRetryAttempts = 10
 
+// DefaultInvokeDepth is how many calls of cs.invoke deep a chain of functions
+// may go when the configuration does not say, and MaxInvokeDepth the most it
+// may say: deeper than the tree of activations is shown, a chain is more
+// likely functions that call each other without end.
+const (
+	DefaultInvokeDepth = 8
+	MaxInvokeDepth     = 32
+)
+
+// InvokeDepth is how many calls of cs.invoke deep a chain of functions may go
+// from its first function.
+func (p InvokerPool) InvokeDepth() int {
+	if p.Limits.InvokeDepth <= 0 {
+		return DefaultInvokeDepth
+	}
+	return p.Limits.InvokeDepth
+}
+
 // defaultIsolation is the isolation of a configuration file that names none:
 // a process for each function, wherever the system can do that.
 func defaultIsolation() string {
@@ -145,6 +167,9 @@ func (p InvokerPool) validate() error {
 	}
 	if keep := p.Isolation.Keep; keep != nil && (*keep < 0 || *keep > MaxIsolationKeep) {
 		return fmt.Errorf("cs_invoker_pool.isolation.keep must be between 0 and %d (got %d)", MaxIsolationKeep, *keep)
+	}
+	if depth := p.Limits.InvokeDepth; depth < 0 || depth > MaxInvokeDepth {
+		return fmt.Errorf("cs_invoker_pool.limits.invoke_depth must be between 1 and %d, or 0 for %d (got %d)", MaxInvokeDepth, DefaultInvokeDepth, depth)
 	}
 	if raw := strings.TrimSpace(p.URL); raw != "" {
 		if u, err := url.Parse(raw); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {

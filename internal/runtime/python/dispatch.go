@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"strings"
 
@@ -189,40 +188,16 @@ func logValue(values []json.RawMessage) any {
 	return strings.Join(parts, " ")
 }
 
-// callErrorOf is the typed error of a host call that failed with err: the
-// code the platform put on it, CS_INTERNAL when it put none, as cs-js says
-// of such an error; what happened, without the code; and whether making the
-// call again may succeed.
+// callErrorOf is the typed error of a host call that failed with err, as
+// every runtime gives it: the code of the platform (runtime.HostErrorCode),
+// what happened without the code, and whether making the call again may
+// succeed (runtime.HostCallRetryable).
 func callErrorOf(err error) *callError {
-	code := cserrors.CSInternal
-	var (
-		detected *rt.Error
-		coded    *cserrors.CSError
-	)
-	switch {
-	case errors.As(err, &coded):
-		code = coded.Code
-	case errors.As(err, &detected):
-		code = detected.Code
-	}
+	code := rt.HostErrorCode(err)
 	return &callError{
 		Code:      string(code),
 		Message:   strings.TrimPrefix(err.Error(), string(code)+": "),
-		Retryable: retryableCode(code),
-	}
-}
-
-// retryableCode says whether a host call that failed with code may succeed
-// when it is made again: the errors.hostCalls of spec/cs.host.v1.json. An
-// error without a code, CS_INTERNAL, may.
-func retryableCode(code cserrors.Code) bool {
-	switch code {
-	case cserrors.CSStorageReadFailed, cserrors.CSStorageWriteFailed, cserrors.CSStorageUnavailable, cserrors.CSStorageCASFailed,
-		cserrors.CSCodeQPublishFailed, cserrors.CSCodeQUnavailable, cserrors.CSHTTPFetchFailed, cserrors.CSCadenceHBFailed,
-		cserrors.CSInternal:
-		return true
-	default:
-		return false
+		Retryable: rt.HostCallRetryable(code),
 	}
 }
 

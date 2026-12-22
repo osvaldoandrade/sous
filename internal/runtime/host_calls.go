@@ -18,7 +18,7 @@ func (h *Host) KVGet(ctx context.Context, key string) (string, bool, error) {
 	}
 	value, err := h.kv.Get(ctx, key)
 	if err != nil {
-		return "", false, err
+		return "", false, callFailure(err, cserrors.CSStorageReadFailed, "cs.kv.get")
 	}
 	return value, value != "", nil
 }
@@ -29,7 +29,7 @@ func (h *Host) KVSet(ctx context.Context, key, value string, ttlSeconds int) err
 	if err := h.checkKV(domain.KVOpSet, key); err != nil {
 		return err
 	}
-	return h.kv.Set(ctx, key, value, ttlSeconds)
+	return callFailure(h.kv.Set(ctx, key, value, ttlSeconds), cserrors.CSStorageWriteFailed, "cs.kv.set")
 }
 
 // KVDel removes key. A key without a value is no failure.
@@ -37,7 +37,7 @@ func (h *Host) KVDel(ctx context.Context, key string) error {
 	if err := h.checkKV(domain.KVOpDel, key); err != nil {
 		return err
 	}
-	return h.kv.Del(ctx, key)
+	return callFailure(h.kv.Del(ctx, key), cserrors.CSStorageWriteFailed, "cs.kv.del")
 }
 
 // KVIncr adds delta to the integer under key, 0 when it has none, and returns
@@ -55,7 +55,8 @@ func (h *Host) KVIncr(ctx context.Context, key string, delta int64, ttlSeconds i
 	if _, err := domain.KVIncrement("", false, delta); err != nil {
 		return 0, err
 	}
-	return h.kv.Incr(ctx, key, delta, ttlSeconds)
+	sum, err := h.kv.Incr(ctx, key, delta, ttlSeconds)
+	return sum, callFailure(err, cserrors.CSStorageWriteFailed, "cs.kv.incr")
 }
 
 // KVSetIf stores value, JSON text, under key, for ttlSeconds when that is
@@ -69,7 +70,8 @@ func (h *Host) KVSetIf(ctx context.Context, key, value string, cond domain.KVCon
 	if err := cond.Validate(); err != nil {
 		return false, err
 	}
-	return h.kv.SetIf(ctx, key, value, cond, ttlSeconds)
+	written, err := h.kv.SetIf(ctx, key, value, cond, ttlSeconds)
+	return written, callFailure(err, cserrors.CSStorageWriteFailed, "cs.kv.setIf")
 }
 
 // Publish publishes payload on topic, a topic of the tenant of the
@@ -82,7 +84,7 @@ func (h *Host) Publish(ctx context.Context, topic string, payload any) error {
 	if !TopicAllowed(h.caps.CodeQ.PublishTopics, topic) {
 		return cserrors.New(cserrors.CSRuntimeCapDenied, "codeq topic not allowed")
 	}
-	return h.services.CodeQ.Publish(ctx, h.request.Tenant, topic, payload)
+	return callFailure(h.services.CodeQ.Publish(ctx, h.request.Tenant, topic, payload), cserrors.CSCodeQPublishFailed, "cs.codeq.publish")
 }
 
 // ErrorTypeActivityCanceled is the error type of a Cadence activity whose

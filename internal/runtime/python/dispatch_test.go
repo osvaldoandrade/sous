@@ -252,7 +252,7 @@ func TestTheErrorOfAHostCall(t *testing.T) {
 }
 
 // Whether a host call may succeed when it is made again is what the
-// contract says of its code.
+// contract says of its code, as the function gets it.
 func TestTheRetryableCodesAreTheContracts(t *testing.T) {
 	raw, err := os.ReadFile("../../../spec/cs.host.v1.json")
 	if err != nil {
@@ -274,7 +274,7 @@ func TestTheRetryableCodesAreTheContracts(t *testing.T) {
 		t.Fatal("the contract lists no codes of host calls")
 	}
 	for code, about := range contract.Errors.HostCalls.Codes {
-		if got := retryableCode(cserrors.Code(code)); got != about.Retryable {
+		if got := callErrorOf(cserrors.New(cserrors.Code(code), "x")).Retryable; got != about.Retryable {
 			t.Errorf("%s: retryable %v, the contract says %v", code, got, about.Retryable)
 		}
 	}

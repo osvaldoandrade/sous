@@ -8,12 +8,12 @@ The guest module runs in a Go process: by default a function process of its own,
 
 ## Guest ABI
 
-The runtime expects a small, declarative export surface. Every contract below is enforced by `internal/runtime/wasm/runner.go`; missing exports either fail the activation (when required) or take a documented default (when optional).
+The runtime expects a small, declarative export surface. Every contract below is enforced by `internal/runtime/wasm/runner.go`; missing exports either fail the activation (when required) or take a documented default (when optional). `spec/wasm/cs_host.h` declares the whole ABI in C — the imports with their types, the exports a module provides, the statuses and the constants — and the tests of `internal/runtime/wasm` keep it in step with the runtime, so a guest in C includes it and a guest in another language transcribes it.
 
 Required exports:
 
 - `memory` — the guest's linear memory, exported by the WebAssembly module. The host reads and writes through it; there is no shared host-side buffer.
-- `cs_alloc(size: i32) -> i32` — a guest-side allocator the host calls whenever it needs to hand bytes back to the guest. The host calls `cs_alloc` before staging the request payload and before producing any output buffer from a host import (`cs_kv_get`, `cs_http_fetch`).
+- `cs_alloc(size: i32) -> i32` — a guest-side allocator the host calls whenever it needs to hand bytes back to the guest. The host calls `cs_alloc` before staging the request payload and before producing any output buffer from a host import (`cs_kv_get2`, `cs_http_fetch2`, `cs_last_error` and the others that answer bytes).
 - `handle(req_ptr: i32, req_len: i32) -> i64` — the entry point. The host writes the JSON-encoded request into linear memory, then calls `handle` with the offset and length. The function returns an `i64` that packs `(ptr << 32) | len` for a response buffer inside guest memory.
 
 Optional exports:
@@ -54,7 +54,7 @@ When `handle` is absent and only `_start` is exported, the runtime synthesises a
 
 `cs-wasm` operates on linear memory only. There is no shared memory, no `memory.atomic.*` family, and no thread-creation surface; the guest is single-threaded by construction. The host's interaction with guest memory is mediated through a single `api.Memory` handle, and every byte that crosses the boundary is copied: the host does not retain references to guest memory across boundary transitions, which is important because `memory.grow` can invalidate the underlying buffer.
 
-Allocations are guest-side. The host owns no heap inside guest memory. When the host needs to hand bytes to the guest — the initial request, or a value returned from `cs_kv_get`, or an envelope returned from `cs_http_fetch` — it calls the guest's exported `cs_alloc(size)` and writes the bytes into the returned pointer. This keeps the ABI symmetric and the host stateless with respect to guest memory: the guest controls its own allocator (typically the language's default allocator: Rust's `alloc::alloc`, AssemblyScript's `__new`, TinyGo's runtime allocator).
+Allocations are guest-side. The host owns no heap inside guest memory. When the host needs to hand bytes to the guest — the initial request, or a value returned from `cs_kv_get2`, or an envelope returned from `cs_http_fetch2` — it calls the guest's exported `cs_alloc(size)` and writes the bytes into the returned pointer. This keeps the ABI symmetric and the host stateless with respect to guest memory: the guest controls its own allocator (typically the language's default allocator: Rust's `alloc::alloc`, AssemblyScript's `__new`, TinyGo's runtime allocator).
 
 The maximum payload size that can cross the boundary in either direction is `math.MaxUint32` (4 GiB) because the ABI uses i32 pointers and lengths. In practice, the runtime caps the result via `maxResultBytes` (default 256 KiB; the end of the body is cut until the response, encoded as JSON, fits), error bytes via `maxErrorBytes` (default 64 KiB), and log bytes via `maxLogBytes` (default 1 MiB).
 
@@ -74,46 +74,87 @@ The ABI deliberately uses i32 (not i64) for pointers and lengths. wazero support
 
 ## Host imports
 
-The guest may import functions only from the wasm module named `env`. Any other module name — `wasi_snapshot_preview1`, `wasi`, `cs`, the empty string — fails the instantiation check in `validateImports`. Within `env`, the allowlist is the six `cs_*` host functions described below. Imported memories, tables, or globals are also rejected.
+The guest may import functions only from the wasm module named `env`. Any other module name — `wasi_snapshot_preview1`, `wasi`, `cs`, the empty string — fails the instantiation check in `validateImports`. Within `env`, the allowlist is the `cs_*` host functions described below (`wasm.Imports`), which `spec/wasm/cs_host.h` declares. Imported memories, tables, or globals are also rejected.
 
-| Import (in `env`)    | Signature                                                   | Returns                 |
-| -------------------- | ----------------------------------------------------------- | ----------------------- |
-| `cs_log_write`       | `(level: i32, msg_ptr: i32, msg_len: i32)`                  | `i32 status`            |
-| `cs_kv_get`          | `(key_ptr: i32, key_len: i32)`                              | `i64 packed (ptr, len)` |
-| `cs_kv_set`          | `(key_ptr, key_len, val_ptr, val_len, ttl_seconds: i32)`    | `i32 status`            |
-| `cs_kv_del`          | `(key_ptr: i32, key_len: i32)`                              | `i32 status`            |
-| `cs_codeq_publish`   | `(topic_ptr, topic_len, payload_ptr, payload_len: i32)`     | `i32 status`            |
-| `cs_http_fetch`      | `(req_ptr: i32, req_len: i32)`                              | `i64 packed (ptr, len)` |
+| Import (in `env`)    | Signature                                                   | Returns                                          |
+| -------------------- | ----------------------------------------------------------- | ------------------------------------------------ |
+| `cs_log_write`       | `(level: i32, msg_ptr: i32, msg_len: i32)`                  | `i32 status`                                     |
+| `cs_kv_get2`         | `(key_ptr: i32, key_len: i32, out: i32)`                    | `i32 status`; the value at `out`                 |
+| `cs_kv_set`          | `(key_ptr, key_len, val_ptr, val_len, ttl_seconds: i32)`    | `i32 status`                                     |
+| `cs_kv_del`          | `(key_ptr: i32, key_len: i32)`                              | `i32 status`                                     |
+| `cs_kv_incr`         | `(key_ptr, key_len: i32, by: i64, ttl_seconds: i32, sum: i32)` | `i32 status`; the sum, an `i64`, at `sum`     |
+| `cs_kv_set_if`       | `(key_ptr, key_len, val_ptr, val_len, condition, expected_ptr, expected_len, ttl_seconds: i32)` | `i32 status` |
+| `cs_codeq_publish`   | `(topic_ptr, topic_len, payload_ptr, payload_len: i32)`     | `i32 status`                                     |
+| `cs_http_fetch2`     | `(req_ptr: i32, req_len: i32, out: i32)`                    | `i32 status`; the response at `out`              |
+| `cs_env_get`         | `(name_ptr: i32, name_len: i32, out: i32)`                  | `i32 status`; the secret at `out`                |
+| `cs_env_list`        | `(out: i32)`                                                | `i32 status`; the names at `out`                 |
+| `cs_last_error`      | `(out: i32)`                                                | `i32 status`; the last failure at `out`          |
+| `cs_invoke`          | `(req_ptr: i32, req_len: i32, out: i32)`                    | `i32 status`; the answer of the function at `out` |
+| `cs_fail`            | `(failure_ptr: i32, failure_len: i32)`                      | does not return                                  |
+| `cs_kv_get`          | `(key_ptr: i32, key_len: i32)`                              | `i64 packed (ptr, len)`, of the first ABI        |
+| `cs_http_fetch`      | `(req_ptr: i32, req_len: i32)`                              | `i64 packed (ptr, len)`, of the first ABI        |
 
 Conventions:
 
 - Pointers and lengths are `i32` values measured in bytes. Strings are UTF-8.
-- Input-only calls (the host reads from guest memory) return an `i32` status: `0` for OK, negative values for typed errors.
-- Output-bearing calls return an `i64` that packs `(ptr << 32) | len`. A return of `0` means "no payload" — either there was nothing to return, or the call was denied silently. Output-bearing calls invoke `cs_alloc` to acquire the destination buffer before copying.
+- Every call but `cs_fail`, which does not return, and the two of the first ABI returns an `i32` status: `0` when it succeeded, `1` when it succeeded with nothing to answer, a negative value when it failed. `cs_last_error` says why the last call that failed did.
+- A call that answers bytes takes one more argument, `out`: the address of a buffer descriptor, 8 bytes that hold two little-endian `u32`, the address of the bytes and their length (`cs_buf`). The host checks `out` before the call does anything: `0`, or 8 bytes beyond the memory of the module, fail the call with `-1`, and nothing happens. On status `0` the host has called the guest's `cs_alloc(len)`, copied the bytes there and written their address and length at `out`; an answer of no bytes is `{0, 0}`, without a call to `cs_alloc`. On any other status the descriptor is `{0, 0}`. The bytes belong to the guest, which frees them with its own allocator.
+- When `cs_alloc` answers `0`, or room beyond the memory of the module, the call fails with `-1`; when `cs_alloc` traps, the invocation ends, as on any trap of the module.
+- `cs_kv_get` and `cs_http_fetch` are the calls of the first ABI: they answer bytes as an `i64` that packs `(ptr << 32) | len`, and `0` means "no payload" — there was nothing to return, the call was refused or it failed; `cs_last_error` says which. `cs_kv_get` and `cs_http_fetch` stay for the modules built against them (see [Versions of the ABI](#versions-of-the-abi)); new modules use `cs_kv_get2` and `cs_http_fetch2`.
 
-The status codes are defined in `internal/runtime/wasm/abi.go`:
+The status codes are defined in `internal/runtime/wasm/abi.go` (`wasm.Statuses` lists them by the names below):
 
-| Value | Constant               | Meaning                                              |
-| ----- | ---------------------- | ---------------------------------------------------- |
-|  0    | `StatusOK`             | Operation completed.                                 |
-| -1    | `StatusErrInvalidArg`  | Bad pointer, bad length, or malformed JSON envelope. |
-| -2    | `StatusErrCapDenied`   | Capability gate refused the call.                    |
-| -3    | `StatusErrHostFailure` | Provider error (KV unreachable, HTTP failed).        |
-| -4    | `StatusErrNotFound`    | Reserved for future use.                             |
+| Value | Constant               | Name                  | Meaning                                              |
+| ----- | ---------------------- | --------------------- | ---------------------------------------------------- |
+|  0    | `StatusOK`             | `CS_OK`               | The call succeeded.                                  |
+|  1    | `StatusNone`           | `CS_NONE`             | The call succeeded with nothing to answer: the key has no value, the version has no such secret, the condition of `cs_kv_set_if` did not hold and nothing was written, or no call failed yet. |
+| -1    | `StatusErrInvalidArg`  | `CS_ERR_INVALID_ARG`  | Bytes out of the memory of the module, a result the module has no room for, or `CS_VALIDATION_FAILED`. |
+| -2    | `StatusErrCapDenied`   | `CS_ERR_CAP_DENIED`   | Refused: `CS_RUNTIME_CAPABILITY_DENIED` or `CS_EGRESS_DENIED`. |
+| -3    | `StatusErrHostFailure` | `CS_ERR_HOST_FAILURE` | Anything else, such as a failure of the storage, of codeQ or of a request. |
+
+### Errors
+
+`cs_last_error(out)` answers the last failure of a host call in this invocation, as JSON in the error model of the [host contract](Reference-Host-Contract#host-calls): the code of the platform, what happened, and whether making the call again may succeed.
+
+```json
+{ "code": "CS_STORAGE_UNAVAILABLE", "message": "CefasDB is not ready", "retryable": true }
+```
+
+A failure that carries the failure a function chose — a function `cs_invoke` called that failed on purpose — has it as `functionError`, with that function's own word on retrying (see [Calling another function](#calling-another-function)). It returns `1` and `{0, 0}` when no call failed yet. A call that succeeds leaves the last failure as it was, as `errno` does, so a guest reads it right after the call whose status was negative. The code is the one the host gives the failure in every runtime: a failure that the service behind a call reports without a code of the platform has the code of the failure of that call, as in cs-js — `CS_STORAGE_READ_FAILED` for `cs_kv_get2`, `CS_STORAGE_WRITE_FAILED` for `cs_kv_set`, `cs_kv_del`, `cs_kv_incr` and `cs_kv_set_if`, `CS_CODEQ_PUBLISH_FAILED` for `cs_codeq_publish`, `CS_HTTP_FETCH_FAILED` for `cs_http_fetch2`, `CS_INVOKER_UNAVAILABLE` for `cs_invoke` — and `CS_INTERNAL` is left for an error nothing gave a code to (see the [host contract](Reference-Host-Contract#host-calls)). An argument the host cannot take is `CS_VALIDATION_FAILED`. `cs_last_error` itself does not change the last failure, even when it fails.
+
+### Failing on purpose
+
+`cs_fail(failure_ptr, failure_len)` fails the invocation with a failure the module chose, given as JSON in the shape of the [host contract](Reference-Host-Contract#failures-a-function-chooses), and does not return: what the module would do after it never happens.
+
+```json
+{ "code": "CARD_DECLINED", "message": "the card was declined", "retryable": false }
+```
+
+The invocation fails as an `Exception` whose error carries `code`, `message` and `retryable`, as a failure a function chooses does in every runtime: queued work honours `retryable` (see [Retries](Managing-Functions-Retries#what-counts-as-a-failure)), and the message has the version's secrets replaced by `[redacted]`. `retryable` may be left out, which leaves the decision to the retry policy. A code is a letter followed by up to 63 letters, digits, `_`, `.` or `-`, and codes that start with `CS_` are the platform's. A failure `cs_fail` cannot take — a code of the platform, no code, bytes that are not JSON or that are out of the memory of the module — ends the invocation all the same, as an `Exception` with no code whose message starts with `CS_VALIDATION_FAILED` and says why. Everything else the module answers keeps the [response rule](#guest-abi): a JSON object with an `error` field is an answer like any other, not a failure. Declare `cs_fail` as a function that does not return (`__attribute__((noreturn))` in C, `-> !` in Rust).
+
+### Versions of the ABI
+
+A module keeps working with the imports it was built against: cs-wasm adds imports and does not change those it has, so the runtime stays `cs-wasm@1` of the host contract. A WebAssembly module names each import it needs with its type, and wazero refuses a module whose import has another type than the host's; changing the type of `cs_kv_get` would have made every module that imports it fail to instantiate. So `cs_kv_get` and `cs_http_fetch` keep their packed answer, `0` for nothing, a refusal and a failure alike, and `cs_kv_get` still ends the invocation when the storage fails. The calls with a status are new imports beside them, `cs_kv_get2` and `cs_http_fetch2`; a module built against the first ABI never imports them, and nothing it sees changes, except that `cs_last_error`, which it does not import either, could tell it why a call failed.
 
 ### Logging
 
-`cs_log_write(level, msg_ptr, msg_len)` writes a single line to the activation's log buffer. The level encoding is numeric so the ABI stays language-neutral: `0` is info, `1` is warn, `2` is error, any other value is treated as info. The host prepends the level token (e.g. `[info]`) and persists the line into the activation record. The log buffer is bounded by `maxLogBytes`; once the cap is reached, further writes are silently truncated and `ExecutionOutput.Truncated` is set.
+`cs_log_write(level, msg_ptr, msg_len)` writes a single line to the activation's log buffer. The level encoding is numeric so the ABI stays language-neutral: `0` is info, `1` is warn, `2` is error (`CS_LOG_INFO`, `CS_LOG_WARN`, `CS_LOG_ERROR`), any other value is treated as info. The host prepends the level token (e.g. `[info]`) and persists the line into the activation record. The log buffer is bounded by `maxLogBytes`; once the cap is reached, further writes are silently truncated and `ExecutionOutput.Truncated` is set.
 
 The host does not interpret the message bytes — they are treated as opaque UTF-8 and recorded verbatim as the message of the line `[level] message`, with one exception: every value of the version's secrets is replaced by `[redacted]` in the log lines and in the error, by the host of the invocation (`runtime.Host`) and again by the invoker before the activation is recorded. In a function process each line reaches the invoker as it is written, so the lines of a module that was ended at a limit are kept. Guests that want structured logging are expected to emit JSON themselves, the same way cs-js guests would call `cs.log.info(JSON.stringify({event:"hit",count:1}))`. The activation log line format is the one of every runtime (see the [host contract](Reference-Host-Contract#host-calls)): `cs.log.info("reading counter")` in cs-js and `cs_log_write(0, "reading counter")` here both write `[info] reading counter`, so downstream log consumers (the activation viewer, audit pipelines) need not branch on the runtime identifier.
 
 ### KV access
 
-`cs_kv_get(key_ptr, key_len)` reads the key from guest memory, consults the manifest's KV allowlist, and — on success — writes the JSON-encoded value back into a fresh guest allocation. The return is the packed `(ptr, len)` of that allocation, or `0` when the key is absent or the call was denied. The guest cannot tell these apart through the return value; the StatusErrCapDenied surface is reserved for set/del. When the database cannot be read, the invocation ends with an error. In cs-js, a denied or failed `cs.kv.get` throws instead.
+`cs_kv_get2(key_ptr, key_len, out)` reads the key from guest memory, consults the manifest's KV allowlist, and — on success — writes the stored bytes into a fresh guest allocation, described at `out`. It returns `0` with the value, `1` when the key has no value, `-2` when the manifest does not grant the read, and `-3` when the storage cannot be read; the invocation goes on, and `cs_last_error` says what failed (`CS_STORAGE_UNAVAILABLE`, `CS_STORAGE_READ_FAILED`, retryable). In cs-js, a denied or failed `cs.kv.get` throws instead.
 
-`cs_kv_set(key_ptr, key_len, val_ptr, val_len, ttl_seconds)` stores `value` under `key` with an optional TTL. A TTL of `0` means "no expiry". The return is an `i32` status. The host validates the op against `manifest.capabilities.kv.ops` and the key against the prefix allowlist before it stores the value in [CefasDB](Enabled-Services-CefasDB). A value can have up to 3.5 MiB. There are no transactions: a get followed by a set is not atomic.
+`cs_kv_get(key_ptr, key_len)`, of the first ABI, returns the packed `(ptr, len)` of the value, or `0` when the key is absent or the call was denied; the guest tells these apart only through `cs_last_error`. When the database cannot be read, the invocation ends with an error, so that a guest of the first ABI never takes a failed read for a missing key.
+
+`cs_kv_set(key_ptr, key_len, val_ptr, val_len, ttl_seconds)` stores `value` under `key` with an optional TTL. A TTL of `0` means "no expiry". The return is an `i32` status. The host validates the op against `manifest.capabilities.kv.ops` and the key against the prefix allowlist before it stores the value in [CefasDB](Enabled-Services-CefasDB). A value can have up to 3.5 MiB. There are no transactions: a get followed by a set is not atomic; the two calls below are.
 
 `cs_kv_del(key_ptr, key_len)` removes `key` if it exists. The return is an `i32` status.
+
+`cs_kv_incr(key_ptr, key_len, by, ttl_seconds, sum)` adds `by`, an `i64`, to the integer under the key, `0` when it has none, stores the sum as a JSON integer and writes it at `sum` as a little-endian `i64`, atomically: of increments at once, each counts. A module passes `by` itself, `1` to count; `0` reads a counter, and a negative `by` subtracts. `ttl_seconds`, when positive, is how long a key it creates lives; a key that has a value keeps its expiry, so a counter with a lifetime counts in a fixed window. A value that is not a JSON integer, or a number beyond 2^53-1 either way, fails with `-1` (`CS_VALIDATION_FAILED`); a key that kept changing until the storage gave up fails with `-3` (`CS_STORAGE_CAS_FAILED`, retryable). The op is `incr`.
+
+`cs_kv_set_if(key_ptr, key_len, val_ptr, val_len, condition, expected_ptr, expected_len, ttl_seconds)` stores the value only where the condition holds, atomically, and returns `0` when it wrote and `1` when the condition did not hold. `condition` `0` (`CS_KV_IF_ABSENT`) writes where the key has no value, which with a `ttl_seconds` is a lock that expires, and does not read the expected bytes; `1` (`CS_KV_IF_EQUALS`) writes where the key holds a value equal to the expected bytes, compared as JSON (the order of the keys of an object, the spaces and the way a number is written do not matter), which is a compare-and-swap. Any other condition fails with `-1`. The op is `setIf`.
 
 The value bytes the host stores are exactly what the guest wrote — there is no implicit JSON encoding, no UTF-8 validation, no length-prefix wrapping. A guest that wants to round-trip structured data is expected to serialise on write and deserialise on read. Most guests serialise as JSON because the cs-js runtime's `cs.kv` API does the same, and parity fixtures expect JSON bytes on the wire; non-JSON encodings are accepted but cannot be inspected by tooling that assumes JSON.
 
@@ -123,9 +164,13 @@ The TTL is in seconds, not milliseconds, to match the cs-js `ttlSeconds` field. 
 
 `cs_codeq_publish(topic_ptr, topic_len, payload_ptr, payload_len)` publishes a message to a [codeQ](Enabled-Services-codeQ) topic. The host first checks the topic against `manifest.capabilities.codeq.publishTopics` (with `*` wildcard suffix supported), then tries to decode the payload bytes as JSON. If the bytes are valid JSON the decoded value is forwarded as-is; otherwise the bytes are forwarded as a string, which lets guests written without a native JSON encoder still publish a readable message. The return is an `i32` status.
 
+### Secrets
+
+`cs_env_get(name_ptr, name_len, out)` answers the value of a secret the version's configuration names (`config.secrets`), which the invoker fetched from the secret provider when the invocation started: status `0` with the value at `out` (`{0, 0}` for an empty value), or `1` for a name the version does not have, so that a module tells a missing secret from an empty one, as `cs.env.get` in cs-js does with `null`. `cs_env_list(out)` answers the names of the secrets, sorted, as a JSON array such as `["API_KEY","TOKEN"]`, without their values. Neither needs a capability of the manifest. A value a module logs, or puts in the message of a failure, is replaced by `[redacted]`, as in every runtime.
+
 ### HTTP fetch
 
-`cs_http_fetch(req_ptr, req_len)` reads a JSON document with the shape:
+`cs_http_fetch2(req_ptr, req_len, out)` reads a JSON document with the shape:
 
 ```json
 {
@@ -149,7 +194,30 @@ The host parses the URL, checks the hostname against `manifest.capabilities.http
 }
 ```
 
-The return is the packed `(ptr, len)` of the JSON-encoded envelope inside a fresh guest allocation. A return of `0` indicates either a denied host, a malformed request, or a transport failure; the guest should treat `0` as a generic failure.
+On status `0` the JSON-encoded envelope is in a fresh guest allocation, described at `out`. A request that is not JSON fails with `-1`, a host the manifest or the egress policy refuses with `-2`, and a request that cannot be completed with `-3` (`CS_HTTP_FETCH_FAILED`, retryable). `cs_http_fetch(req_ptr, req_len)`, of the first ABI, takes the same request and returns the packed `(ptr, len)` of the envelope, or `0` for any failure.
+
+### Calling another function
+
+`cs_invoke(req_ptr, req_len, out)` calls another function of the tenant and waits for its answer, as `cs.invoke` does in cs-js. The request is a JSON document:
+
+```json
+{ "ref": "billing/charge@prod", "event": { "amount": 7 }, "timeoutMs": 2000 }
+```
+
+`ref` is `function`, `namespace/function`, and `@alias` or `@version` after it; the function must be listed in the manifest's `capabilities.invoke.functions`. `event` is any JSON value and `timeoutMs`, optional, shortens the called function's timeout. The answer is what the function answered under the response rule, with the activation that ran it:
+
+```json
+{ "activationId": "...", "statusCode": 200, "headers": { "content-type": "application/json" }, "body": "{\"total\":42}", "isBase64Encoded": false }
+```
+
+On status `0` that JSON is in a fresh guest allocation, described at `out`. It is an HTTP response by the response rule, so a module may answer it from `handle` as its own response: the answer of a function with any status, `500` among them, is a result. A call that is refused or fails returns a negative status and leaves `out` `{0, 0}`: `-2` for a function the manifest does not list, `-1` for a request that is not JSON or a ref that cannot be read, `-3` for a ref that names nothing (`CS_NOT_FOUND`), a function that failed (`CS_INVOKE_FAILED`) or ran out of time (`CS_RUNTIME_TIMEOUT`), a chain of calls past the depth limit, or no room for the call now. `cs_last_error` says which. When the called function failed with a code it chose, the last failure carries that failure as `functionError`, with that function's own word on retrying; `retryable` stays what the contract says of `CS_INVOKE_FAILED`, as in cs-js:
+
+```json
+{ "code": "CS_INVOKE_FAILED", "message": "cs.invoke: billing/charge@prod failed (activation ...): CARD_DECLINED: the card was declined", "retryable": false,
+  "functionError": { "code": "CARD_DECLINED", "message": "the card was declined", "retryable": false } }
+```
+
+`functionError` has the shape `cs_fail` takes, so a module that does not handle the failure fails the same way by passing it to `cs_fail`, as a cs-js function that does not catch the error does. How the called function runs, and the limits of the call, are in [Calling another function](Reference-Host-Contract#calling-another-function).
 
 ## Capability enforcement
 
@@ -157,13 +225,13 @@ The capability model is the same allowlist-first model the cs-js runtime uses, w
 
 The bridge enforces:
 
-- KV: `manifest.capabilities.kv.ops` lists the allowed operations (`get`, `set`, `del`; `incr` and `setIf` are not imports of cs-wasm yet); `manifest.capabilities.kv.prefixes` lists the allowed key prefixes. Both checks must pass.
+- KV: `manifest.capabilities.kv.ops` lists the allowed operations (`get`, `set`, `del`, `incr` and `setIf`, one for each import on keys); `manifest.capabilities.kv.prefixes` lists the allowed key prefixes. Both checks must pass.
 - codeQ: `manifest.capabilities.codeq.publishTopics` lists the allowed topics. A trailing `*` makes the entry a prefix match.
 - HTTP: `manifest.capabilities.http.allowHosts` lists the allowed hostnames (case-insensitive exact match). Private/loopback addresses are blocked by default.
 
-Denials never panic into the guest. The bridge returns the documented status code (`StatusErrCapDenied` for input-only calls, `0` for output-bearing calls) and the host records the denial in the activation log. The guest is expected to inspect the return value and decide whether to fail open or fail closed.
+Denials never panic into the guest. The bridge returns `StatusErrCapDenied` (`0` from `cs_kv_get` and `cs_http_fetch` of the first ABI) and keeps the denial for `cs_last_error`. The guest is expected to inspect the return value and decide whether to fail open or fail closed.
 
-The two-stage check matters in practice. Imagine a guest module that imports `cs_http_fetch` but is published with a manifest that does not declare any `http.allowHosts`. The module instantiates successfully — the import resolves because the host module exports `cs_http_fetch` — but the first call to `cs_http_fetch` returns `0` because the empty allowlist matches nothing. This shape lets functions declare optional behaviour: the guest can probe whether HTTP is available at run time without crashing. The same pattern applies to `cs_kv_get`; a guest that imports it but receives `0` on every call learns that the manifest withheld the capability.
+The two-stage check matters in practice. Imagine a guest module that imports `cs_http_fetch2` but is published with a manifest that does not declare any `http.allowHosts`. The module instantiates successfully — the import resolves because the host module exports `cs_http_fetch2` — but the first call to `cs_http_fetch2` returns `-2` because the empty allowlist matches nothing. This shape lets functions declare optional behaviour: the guest can probe whether HTTP is available at run time without crashing. The same pattern applies to `cs_kv_get2`; a guest that imports it but receives `-2` on every call learns that the manifest withheld the capability.
 
 The contrast with imports outside `env` is intentional. Those failures are catastrophic — the module never runs — because they almost always indicate a build-time mistake (the publisher accidentally targeted `wasm32-wasi` instead of `wasm32-unknown-unknown`, or the toolchain injected a host import nobody asked for). Failing fast at validate time gives the publisher a precise error code (`CS_RUNTIME_CAPABILITY_DENIED`) with the name of the offending import, so the fix is obvious. A typical `validateImports` failure looks like:
 
@@ -294,14 +362,14 @@ tinygo build -target wasm -no-debug -opt=z -o module.wasm ./...
 
 TinyGo's `wasm` target produces a `wasm32-unknown-unknown` binary that imports nothing from WASI — exactly what `cs-wasm` accepts. The `wasi` target imports `fd_write` and a handful of other WASI symbols and **will fail** to instantiate against the cs-wasm runtime. Use `tinygo build -target wasm`, not `tinygo build -target wasi`.
 
-TinyGo guests declare host imports via `//export` directives and `//go:wasmimport` (Go 1.21+):
+TinyGo guests declare host imports via `//export` directives and `//go:wasmimport` (Go 1.21+), with the types of `spec/wasm/cs_host.h`; a buffer descriptor is a `[2]uint32` the guest passes the address of:
 
 ```go
 //go:wasmimport env cs_log_write
-func csLogWrite(level int32, msgPtr *byte, msgLen int32) int32
+func csLogWrite(level int32, msgPtr *byte, msgLen uint32) int32
 
-//go:wasmimport env cs_kv_get
-func csKVGet(keyPtr *byte, keyLen int32) int64
+//go:wasmimport env cs_kv_get2
+func csKVGet2(keyPtr *byte, keyLen uint32, out unsafe.Pointer) int32
 
 //export handle
 func handle(reqPtr *byte, reqLen int32) int64 {
@@ -319,7 +387,44 @@ Use Clang directly with the `wasm32` triple:
 clang --target=wasm32 -O3 -nostdlib -Wl,--no-entry -Wl,--export-all -o module.wasm src/handler.c
 ```
 
-C guests need to implement `cs_alloc` and `cs_free` against `malloc`/`free` from a freestanding allocator (e.g. `walloc` or `dlmalloc` ported to wasm32).
+C guests include `spec/wasm/cs_host.h`, which declares every import with the attributes that make Clang import it from `env`, and the exports with the attributes that export them by name, and implement `cs_alloc` and `cs_free` against `malloc`/`free` from a freestanding allocator (e.g. `walloc` or `dlmalloc` ported to wasm32), or a bump allocator over a static array:
+
+```c
+#include "cs_host.h"
+
+static uint8_t heap[1 << 16];
+static uint32_t next;
+
+uint8_t *cs_alloc(uint32_t size) {
+	if (size > sizeof heap - next) {
+		return 0;
+	}
+	uint8_t *room = heap + next;
+	next += (size + 7) & ~7u;
+	return room;
+}
+
+void cs_free(uint8_t *ptr, uint32_t size) { (void)ptr; (void)size; }
+
+static const uint8_t key[] = "ctr:hits";
+static const uint8_t down[] = "{\"code\":\"STORE_DOWN\",\"message\":\"the counter cannot be read\",\"retryable\":true}";
+
+uint64_t handle(const uint8_t *request, uint32_t request_len) {
+	(void)request;
+	(void)request_len;
+	int64_t hits = 0;
+	if (cs_kv_incr(key, sizeof key - 1, 1, 0, &hits) < 0) {
+		cs_fail(down, sizeof down - 1); /* does not return */
+	}
+	cs_buf value = {0, 0};
+	if (cs_kv_get2(key, sizeof key - 1, &value) == CS_OK) {
+		cs_log_write(CS_LOG_INFO, cs_buf_ptr(value), value.len);
+	}
+	return cs_pack(cs_buf_ptr(value), value.len); /* the counter, as JSON */
+}
+```
+
+`TestACGuestCompilesAgainstTheHeader` in `internal/runtime/wasm` compiles the C of this page, as C and as C++, against the header.
 
 ## Manifest
 
@@ -352,7 +457,7 @@ Field notes:
 
 ## Worked example: Rust handler with KV access
 
-A complete Rust function that reads a KV value, logs it, and returns a JSON response. The function declares the `ctr:` prefix and the `get` op in its manifest.
+A complete Rust function that reads a KV value, logs it, and returns a JSON response; when the value cannot be read, it fails with a code of its own. The function declares the `ctr:` prefix and the `get` op in its manifest. The types of the imports are those of `spec/wasm/cs_host.h`.
 
 `Cargo.toml`:
 
@@ -376,54 +481,64 @@ strip       = true
 ```rust
 use std::alloc::{alloc, dealloc, Layout};
 
+/// The bytes the host answers (cs_buf): where they are and how many.
+#[repr(C)]
+struct CsBuf {
+    ptr: u32,
+    len: u32,
+}
+
+const CS_OK: i32 = 0;
+const CS_NONE: i32 = 1;
+
+#[link(wasm_import_module = "env")]
 extern "C" {
-    fn cs_log_write(level: i32, msg_ptr: *const u8, msg_len: i32) -> i32;
-    fn cs_kv_get(key_ptr: *const u8, key_len: i32) -> i64;
+    fn cs_log_write(level: i32, msg_ptr: *const u8, msg_len: u32) -> i32;
+    fn cs_kv_get2(key_ptr: *const u8, key_len: u32, out: *mut CsBuf) -> i32;
+    fn cs_fail(failure_ptr: *const u8, failure_len: u32) -> !;
 }
 
 #[no_mangle]
-pub extern "C" fn cs_alloc(size: i32) -> *mut u8 {
+pub extern "C" fn cs_alloc(size: u32) -> *mut u8 {
     let layout = Layout::from_size_align(size as usize, 1).unwrap();
     unsafe { alloc(layout) }
 }
 
 #[no_mangle]
-pub extern "C" fn cs_free(ptr: *mut u8, size: i32) {
+pub extern "C" fn cs_free(ptr: *mut u8, size: u32) {
     let layout = Layout::from_size_align(size as usize, 1).unwrap();
     unsafe { dealloc(ptr, layout) }
 }
 
-fn unpack(packed: i64) -> (i32, i32) {
-    let ptr = (packed >> 32) as i32;
-    let len = (packed & 0xFFFFFFFF) as i32;
-    (ptr, len)
-}
-
-fn pack(ptr: i32, len: i32) -> i64 {
-    ((ptr as i64) << 32) | ((len as i64) & 0xFFFFFFFF)
+fn pack(ptr: *const u8, len: u32) -> u64 {
+    ((ptr as u32 as u64) << 32) | len as u64
 }
 
 #[no_mangle]
-pub extern "C" fn handle(_req_ptr: *const u8, _req_len: i32) -> i64 {
+pub extern "C" fn handle(_req_ptr: *const u8, _req_len: u32) -> u64 {
     let key = b"ctr:hits";
     let msg = b"reading counter";
-    unsafe { cs_log_write(0, msg.as_ptr(), msg.len() as i32) };
+    unsafe { cs_log_write(0, msg.as_ptr(), msg.len() as u32) };
 
-    let packed = unsafe { cs_kv_get(key.as_ptr(), key.len() as i32) };
-    let value = if packed == 0 {
-        "0".to_string()
-    } else {
-        let (ptr, len) = unpack(packed);
-        let bytes = unsafe { std::slice::from_raw_parts(ptr as *const u8, len as usize) };
-        String::from_utf8_lossy(bytes).into_owned()
+    let mut out = CsBuf { ptr: 0, len: 0 };
+    let value = match unsafe { cs_kv_get2(key.as_ptr(), key.len() as u32, &mut out) } {
+        CS_OK => {
+            let bytes = unsafe { std::slice::from_raw_parts(out.ptr as *const u8, out.len as usize) };
+            String::from_utf8_lossy(bytes).into_owned()
+        }
+        CS_NONE => "0".to_string(),
+        _ => {
+            // A refusal or a failure of the storage: cs_last_error says which.
+            let failure = br#"{"code":"COUNTER_UNREADABLE","message":"the counter cannot be read","retryable":true}"#;
+            unsafe { cs_fail(failure.as_ptr(), failure.len() as u32) }
+        }
     };
 
     let body = format!(r#"{{"statusCode":200,"body":"hits={}"}}"#, value);
     let bytes = body.into_bytes();
-    let len = bytes.len() as i32;
-    let buf = cs_alloc(len);
-    unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), buf, len as usize) };
-    pack(buf as i32, len)
+    let buf = cs_alloc(bytes.len() as u32);
+    unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), buf, bytes.len()) };
+    pack(buf, bytes.len() as u32)
 }
 ```
 
@@ -460,7 +575,7 @@ cs publish counter-reader . --alias prod --invoke-http-roles cs:function:invoke:
 cs invoke counter-reader@prod
 ```
 
-`cs fn test` runs the module through the same `wasm.Runner` the invoker uses, under the deadline of the manifest's `limits.timeoutMs` (3 seconds without one), as tenant `local` and namespace `local`. It has none of the services of the platform: its `cs_kv_*`, `cs_codeq_publish` and `cs_http_fetch` calls fail, so `cs_kv_get` reports a failure here and the run says that the store is not available. After the publish, the activation log of an invocation will contain `[info] reading counter` and the response body will be `hits=<value>`.
+`cs fn test` runs the module through the same `wasm.Runner` the invoker uses, under the deadline of the manifest's `limits.timeoutMs` (3 seconds without one), as tenant `local` and namespace `local`. It has none of the services of the platform: its `cs_kv_*`, `cs_codeq_publish` and `cs_http_fetch2` calls fail with `-3`, and `cs_last_error` says that the call is not available, so this function fails here with its code `COUNTER_UNREADABLE`. After the publish, the activation log of an invocation will contain `[info] reading counter` and the response body will be `hits=<value>`.
 
 ### AssemblyScript variant
 
@@ -469,39 +584,39 @@ The same handler in AssemblyScript. The boilerplate is shorter because AssemblyS
 `assembly/index.ts`:
 
 ```ts
-// Host imports
+// Host imports, with the types of spec/wasm/cs_host.h
 @external("env", "cs_log_write")
-declare function cs_log_write(level: i32, msg_ptr: usize, msg_len: i32): i32;
+declare function cs_log_write(level: i32, msg_ptr: usize, msg_len: u32): i32;
 
-@external("env", "cs_kv_get")
-declare function cs_kv_get(key_ptr: usize, key_len: i32): i64;
+@external("env", "cs_kv_get2")
+declare function cs_kv_get2(key_ptr: usize, key_len: u32, out: usize): i32;
 
 // Re-export the AssemblyScript allocator as cs_alloc / cs_free.
-export function cs_alloc(size: i32): usize {
+export function cs_alloc(size: u32): usize {
   return __new(size, idof<ArrayBuffer>());
 }
 
-export function cs_free(ptr: usize, _size: i32): void {
+export function cs_free(ptr: usize, _size: u32): void {
   __unpin(changetype<ArrayBuffer>(ptr));
 }
 
-function writeString(s: string): i64 {
+function writeString(s: string): u64 {
   const buf = String.UTF8.encode(s);
   const ptr = changetype<usize>(buf);
   const len = buf.byteLength;
-  return ((<i64>ptr) << 32) | (<i64>len);
+  return ((<u64>ptr) << 32) | (<u64>len);
 }
 
-export function handle(_req_ptr: usize, _req_len: i32): i64 {
+// The buffer descriptor the host fills in: the address of the bytes, then their length.
+const out = memory.data(8);
+
+export function handle(_req_ptr: usize, _req_len: u32): u64 {
   const key = String.UTF8.encode("ctr:hits");
   const msg = String.UTF8.encode("reading counter");
   cs_log_write(0, changetype<usize>(msg), msg.byteLength);
-  const packed = cs_kv_get(changetype<usize>(key), key.byteLength);
   let value = "0";
-  if (packed != 0) {
-    const ptr = <usize>(packed >>> 32);
-    const len = <i32>(packed & 0xFFFFFFFF);
-    value = String.UTF8.decodeUnsafe(ptr, len);
+  if (cs_kv_get2(changetype<usize>(key), key.byteLength, out) == 0) {
+    value = String.UTF8.decodeUnsafe(load<u32>(out), load<u32>(out, 4));
   }
   return writeString(`{"statusCode":200,"body":"hits=${value}"}`);
 }
@@ -527,8 +642,9 @@ sequenceDiagram
   I->>G: cs_alloc(req_len)
   I->>G: write request JSON
   I->>G: handle(req_ptr, req_len)
-  G->>H: cs_kv_get / cs_http_fetch / cs_log_write
-  H-->>G: packed (ptr,len) or status
+  G->>H: cs_kv_get2 / cs_http_fetch2 / cs_log_write
+  H->>G: cs_alloc(len), the bytes and their cs_buf at out
+  H-->>G: status
   G-->>I: i64 (resp_ptr, resp_len)
   I->>G: cs_free(resp_ptr, resp_len)
   I->>W: runtime.Close
@@ -539,7 +655,7 @@ sequenceDiagram
 - **No WASI.** The runtime does not register `wasi_snapshot_preview1` or `wasi_unstable`. Guests built with `--target wasi` will not instantiate. Stdout, stderr, the filesystem, sockets, and process control are all unavailable; the only side-effect channel is the cs.* host module.
 - **No threads or shared memory.** The `threads` and `shared-memory` proposals are not enabled. `memory.atomic.*` instructions trap. Each activation runs on a single OS thread.
 - **WebAssembly 2.0 features only.** The runner uses wazero's default feature set (`api.CoreFeaturesV2`): bulk memory, multi-value, reference types, sign extension, non-trapping float-to-int conversion and 128-bit SIMD are available. Proposals outside it, such as threads, are not, and a module that uses them fails to compile.
-- **No async at the guest level.** The guest is synchronous from its own perspective: it calls `cs_http_fetch`, the host blocks until the underlying `http.Client.Do` returns, and then the host returns to the guest. Concurrency at the host level (multiple parallel activations, each in a function process of its own or inside the invoker) is opaque to any single guest.
+- **No async at the guest level.** The guest is synchronous from its own perspective: it calls `cs_http_fetch2`, the host blocks until the underlying `http.Client.Do` returns, and then the host returns to the guest. Concurrency at the host level (multiple parallel activations, each in a function process of its own or inside the invoker) is opaque to any single guest.
 - **No streaming responses.** The response is a single contiguous byte slice. There is no per-byte channel between the guest and the gateway.
 - **No imports outside `env`.** Tables, memories, globals, and functions imported from any other module — including `wasi_snapshot_preview1` — fail the validate step.
 - **`runtimeVersion: wasi-preview1` is reserved.** The string is accepted in the manifest for forward compatibility but the runtime currently rejects WASI imports. WASI Preview 2 (component model, `wasi-sockets`) will land as `cs-wasm@2` without breaking the v1 manifest contract.
@@ -564,7 +680,7 @@ A short field guide for the most common failure modes.
 
 **KV writes silently disappear** — The guest receives `StatusOK` but the value is gone on the next invocation. Two common causes: `ttl_seconds` was set to a small positive value (the entry expired between calls), or the guest is writing to a key whose prefix is not declared in the manifest. Inspect the activation log for `kv prefix not allowed`; a denied `set` returns `StatusErrCapDenied`, not `StatusOK`.
 
-**HTTP fetch returns 0 for an allowlisted host** — The hostname resolves to an RFC1918 address. This is the private-IP guard of the cluster, which nothing disables; under `cs fn test` every fetch fails, since a local run has no network. Route the request through a proxy on a public address.
+**HTTP fetch fails for an allowlisted host** — `cs_http_fetch2` returns `-2` (`cs_http_fetch` returns `0`) and `cs_last_error` says `private ip denied`: the hostname resolves to an RFC1918 address. This is the private-IP guard of the cluster, which nothing disables; under `cs fn test` every fetch fails, since a local run has no network. Route the request through a proxy on a public address.
 
 **Response decoded as a 200 with raw body** — The guest returned bytes that are not JSON. This is the documented fallback: such bytes are the `body` of a `200 OK`. JSON without a numeric `statusCode` is a `200` too, with the JSON as its body. To return a specific status, emit a full envelope: `{"statusCode":418,"headers":{},"body":"teapot"}`.
 

@@ -59,11 +59,11 @@ const (
 )
 
 // CallerWaits reports whether somebody waits for the result of the invocation
-// until its deadline: an HTTP client, a synchronous API call or a Cadence
-// activity.
+// until its deadline: an HTTP client, a synchronous API call, a Cadence
+// activity or a function that called this one (TriggerInvoke).
 func (r InvocationRequest) CallerWaits() bool {
 	switch r.Trigger.Type {
-	case "http", "cadence":
+	case "http", "cadence", TriggerInvoke:
 		return true
 	case "api":
 		mode, _ := r.Trigger.Source["mode"].(string)

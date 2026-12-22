@@ -19,14 +19,14 @@ func (b *hostBridge) codeqPublish(ctx context.Context, mod api.Module, stack []u
 	payloadLen := api.DecodeU32(stack[3])
 
 	mem := mod.Memory()
-	topic, err := ReadString(mem, topicPtr, topicLen)
+	topic, err := readArg(mem, "the topic", topicPtr, topicLen)
 	if err != nil {
-		stack[0] = status(StatusErrInvalidArg)
+		stack[0] = status(b.failed(err))
 		return
 	}
-	payload, err := ReadMemory(mem, payloadPtr, payloadLen)
+	payload, err := readArg(mem, "the payload", payloadPtr, payloadLen)
 	if err != nil {
-		stack[0] = status(StatusErrInvalidArg)
+		stack[0] = status(b.failed(err))
 		return
 	}
 
@@ -34,8 +34,8 @@ func (b *hostBridge) codeqPublish(ctx context.Context, mod api.Module, stack []u
 	if len(payload) > 0 && json.Unmarshal(payload, &decoded) != nil {
 		decoded = string(payload)
 	}
-	if err := b.host.Publish(b.withCallContext(ctx), topic, decoded); err != nil {
-		stack[0] = status(statusOf(err))
+	if err := b.host.Publish(b.withCallContext(ctx), string(topic), decoded); err != nil {
+		stack[0] = status(b.failed(err))
 		return
 	}
 	stack[0] = status(StatusOK)

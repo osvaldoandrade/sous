@@ -59,25 +59,9 @@ func (p *controlPlane) verify(name string, r request, req api.PublishVersionRequ
 }
 
 // serverDefaults fills cfg in with the manifest as the publish of the server
-// does (withManifestDefaults of internal/app/publish).
+// does.
 func serverDefaults(cfg domain.VersionConfig, m domain.Manifest) domain.VersionConfig {
-	if cfg.TimeoutMS == 0 {
-		cfg.TimeoutMS = m.Limits.TimeoutMS
-	}
-	if cfg.MemoryMB == 0 {
-		cfg.MemoryMB = m.Limits.MemoryMB
-	}
-	if cfg.MaxConcurrency == 0 {
-		cfg.MaxConcurrency = m.Limits.MaxConcurrency
-	}
-	if cfg.Capabilities == nil {
-		cfg.Capabilities = map[string]any{
-			"kv":    map[string]any{"prefixes": m.Capabilities.KV.Prefixes, "ops": m.Capabilities.KV.Ops},
-			"codeq": map[string]any{"publish_topics": m.Capabilities.CodeQ.PublishTopics},
-			"http":  map[string]any{"allow_hosts": m.Capabilities.HTTP.AllowHosts, "timeout_ms": m.Capabilities.HTTP.TimeoutMS},
-		}
-	}
-	return cfg
+	return cfg.WithManifestDefaults(m)
 }
 
 func (p *controlPlane) answer(w http.ResponseWriter, r request) {
@@ -383,6 +367,41 @@ func TestDeploySignsWhatTheServerVerifies(t *testing.T) {
 	})
 	if ErrorCodeOf(err) != api.CodeSignatureInvalid {
 		t.Fatalf("a signature of another key: %v", err)
+	}
+}
+
+// The functions a manifest lets its function call are in the capabilities
+// the publish takes from it, and so in what a signature covers: what Deploy
+// signs is what the server verifies, with them and without them.
+func TestDeploySignsTheFunctionsAManifestMayCall(t *testing.T) {
+	pair := signing.Generate()
+	manifest := func(invoke string) string {
+		return `{"runtime":"cs-js","limits":{"timeoutMs":3000,"memoryMb":64},` +
+			`"capabilities":{"kv":{"prefixes":["ctr:"]},"http":{"allowHosts":[],"timeoutMs":1500}` + invoke + `}}`
+	}
+	for _, tc := range []struct {
+		name, invoke string
+		want         any
+	}{
+		{"none", ``, nil},
+		{"an empty list", `,"invoke":{"functions":[]}`, nil},
+		{"two functions", `,"invoke":{"functions":["notify","billing/charge"]}`, map[string]any{"functions": []any{"notify", "billing/charge"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &controlPlane{functions: map[string]api.Function{}, publicKey: pair.Public}
+			h := newHarness(t, p.answer)
+			files := map[string]string{"manifest.json": manifest(tc.invoke), "function.js": "export default () => ({statusCode: 200})"}
+			_, err := h.c.Functions.Deploy(context.Background(), functionDir(t, "reconcile", files), DeployOptions{Sign: Ed25519Signer("kid_test", pair.Private)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var sent map[string]any
+			raw, _ := json.Marshal(p.published[0].Config.Capabilities)
+			_ = json.Unmarshal(raw, &sent)
+			if got := sent["invoke"]; !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("published capabilities.invoke %#v, want %#v", got, tc.want)
+			}
+		})
 	}
 }
 

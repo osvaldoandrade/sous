@@ -37,6 +37,8 @@ type Config struct {
 	MaxUses               int
 	KV                    runtime.KVProvider
 	CodeQ                 runtime.CodeQProvider
+	Cadence               runtime.CadenceProvider
+	Invoker               runtime.FunctionInvoker
 	MaxResultBytes        int
 	MaxErrorBytes         int
 	MaxLogBytes           int

@@ -7,26 +7,29 @@ import (
 	"github.com/tetratelabs/wazero/api"
 )
 
-// kvGet implements cs.kv.get. Reads the key from guest memory, asks the
-// host for it, and writes the stored value back into a fresh guest
-// allocation. Returns 0 when the key is missing or when the capability gate
-// denies the call; v0.1 guests are expected to treat 0 as "absent or
-// denied" and recover. A failure of the storage ends the invocation
-// instead: taken for a missing key, it could make the guest overwrite what
-// it failed to read.
+// kvGet implements cs.kv.get as the first version of the ABI does. Reads
+// the key from guest memory, asks the host for it, and writes the stored
+// value back into a fresh guest allocation. Returns 0 when the key is
+// missing or when the capability gate denies the call; such guests take 0
+// as "absent or denied" and recover, and cs_last_error tells them which. A
+// failure of the storage ends the invocation instead: taken for a missing
+// key, it could make the guest overwrite what it failed to read.
+// cs_kv_get2 returns the failure instead.
 func (b *hostBridge) kvGet(ctx context.Context, mod api.Module, stack []uint64) {
 	keyPtr := api.DecodeU32(stack[0])
 	keyLen := api.DecodeU32(stack[1])
 	stack[0] = 0
 
 	mem := mod.Memory()
-	key, err := ReadString(mem, keyPtr, keyLen)
+	key, err := readArg(mem, "the key", keyPtr, keyLen)
 	if err != nil {
+		b.failed(err)
 		return
 	}
 	callCtx := b.withCallContext(ctx)
-	value, found, err := b.host.KVGet(callCtx, key)
+	value, found, err := b.host.KVGet(callCtx, string(key))
 	if denied(err) {
+		b.failed(err)
 		return
 	}
 	if err != nil {
@@ -37,9 +40,42 @@ func (b *hostBridge) kvGet(ctx context.Context, mod api.Module, stack []uint64) 
 	}
 	packed, err := WriteToGuest(callCtx, b.alloc(), mem, []byte(value))
 	if err != nil {
+		endIfFailed(err)
+		b.failed(untaken(err))
 		return
 	}
 	stack[0] = packed
+}
+
+// kvGet2 implements cs.kv.get with a status: cs_kv_get2(key_ptr, key_len,
+// out). StatusOK writes the stored bytes to the buffer at out; StatusNone
+// says the key has no value. A failure of the storage is a status, as any
+// other failure.
+func (b *hostBridge) kvGet2(ctx context.Context, mod api.Module, stack []uint64) {
+	keyPtr, keyLen, out := api.DecodeU32(stack[0]), api.DecodeU32(stack[1]), api.DecodeU32(stack[2])
+	stack[0] = status(b.kvGet2Call(ctx, mod.Memory(), keyPtr, keyLen, out))
+}
+
+func (b *hostBridge) kvGet2Call(ctx context.Context, mem api.Memory, keyPtr, keyLen, out uint32) int32 {
+	if err := openResult(mem, out); err != nil {
+		return b.failed(err)
+	}
+	key, err := readArg(mem, "the key", keyPtr, keyLen)
+	if err != nil {
+		return b.failed(err)
+	}
+	callCtx := b.withCallContext(ctx)
+	value, found, err := b.host.KVGet(callCtx, string(key))
+	if err != nil {
+		return b.failed(err)
+	}
+	if !found {
+		return StatusNone
+	}
+	if err := b.give(callCtx, mem, out, []byte(value)); err != nil {
+		return b.failed(err)
+	}
+	return StatusOK
 }
 
 // kvSet implements cs.kv.set. Stores the value bytes, as the guest wrote
@@ -52,18 +88,18 @@ func (b *hostBridge) kvSet(ctx context.Context, mod api.Module, stack []uint64) 
 	ttl := api.DecodeI32(stack[4])
 
 	mem := mod.Memory()
-	key, err := ReadString(mem, keyPtr, keyLen)
+	key, err := readArg(mem, "the key", keyPtr, keyLen)
 	if err != nil {
-		stack[0] = status(StatusErrInvalidArg)
+		stack[0] = status(b.failed(err))
 		return
 	}
-	value, err := ReadString(mem, valPtr, valLen)
+	value, err := readArg(mem, "the value", valPtr, valLen)
 	if err != nil {
-		stack[0] = status(StatusErrInvalidArg)
+		stack[0] = status(b.failed(err))
 		return
 	}
-	if err := b.host.KVSet(b.withCallContext(ctx), key, value, int(ttl)); err != nil {
-		stack[0] = status(statusOf(err))
+	if err := b.host.KVSet(b.withCallContext(ctx), string(key), string(value), int(ttl)); err != nil {
+		stack[0] = status(b.failed(err))
 		return
 	}
 	stack[0] = status(StatusOK)
@@ -75,13 +111,13 @@ func (b *hostBridge) kvDel(ctx context.Context, mod api.Module, stack []uint64) 
 	keyLen := api.DecodeU32(stack[1])
 
 	mem := mod.Memory()
-	key, err := ReadString(mem, keyPtr, keyLen)
+	key, err := readArg(mem, "the key", keyPtr, keyLen)
 	if err != nil {
-		stack[0] = status(StatusErrInvalidArg)
+		stack[0] = status(b.failed(err))
 		return
 	}
-	if err := b.host.KVDel(b.withCallContext(ctx), key); err != nil {
-		stack[0] = status(statusOf(err))
+	if err := b.host.KVDel(b.withCallContext(ctx), string(key)); err != nil {
+		stack[0] = status(b.failed(err))
 		return
 	}
 	stack[0] = status(StatusOK)

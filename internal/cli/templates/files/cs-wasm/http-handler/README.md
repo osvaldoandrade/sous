@@ -14,6 +14,9 @@ AssemblyScript, C or Zig. WASI is not available. The module exports:
   empty 200;
 - optionally `cs_free(ptr: i32, size: i32)`.
 
-See https://github.com/osvaldoandrade/sous/wiki/Creating-Functions-WebAssembly
-for the host functions (`cs_log_write`, `cs_kv_get`, `cs_kv_set`, `cs_kv_del`,
-`cs_codeq_publish` and `cs_http_fetch`).
+`spec/wasm/cs_host.h` in the Sous repository declares the whole ABI in C:
+the host functions (`cs_log_write`, `cs_kv_get2`, `cs_kv_set`, `cs_kv_del`,
+`cs_kv_incr`, `cs_kv_set_if`, `cs_codeq_publish`, `cs_http_fetch2`,
+`cs_env_get`, `cs_env_list`, `cs_last_error`, `cs_fail`), their statuses and
+the exports. See
+https://github.com/osvaldoandrade/sous/wiki/Creating-Functions-WebAssembly.
