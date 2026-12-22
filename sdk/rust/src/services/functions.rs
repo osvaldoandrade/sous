@@ -17,7 +17,7 @@ use crate::error::{Error, Result};
 use crate::signing::SignRequest;
 use crate::types::{
     Alias, CreateFunctionRequest, DraftUploaded, Durability, Function, FunctionDetail, List,
-    ListOptions, PublishVersionRequest, UploadDraftRequest, VersionAuthz, VersionConfig,
+    ListOptions, Logs, PublishVersionRequest, UploadDraftRequest, VersionAuthz, VersionConfig,
     VersionPublished,
 };
 
@@ -274,8 +274,8 @@ impl Functions {
 /// that of the options, with what the server fills in from the manifest.
 /// A `timeout_ms`, `memory_mb` or `max_concurrency` left at `None` or 0
 /// takes the limit of the manifest, capabilities left out take the
-/// manifest's, in the shape the server stores them, and a durability left
-/// out the manifest's, if it names one.
+/// manifest's, in the shape the server stores them, and a durability or logs
+/// left out the manifest's, if it names them.
 fn full_config(mut config: VersionConfig, bundle: &Bundle) -> VersionConfig {
     let limits = bundle.limits;
     let pick = |given: Option<i64>, manifest: Option<i64>| {
@@ -289,6 +289,9 @@ fn full_config(mut config: VersionConfig, bundle: &Bundle) -> VersionConfig {
     }
     if config.durability.is_none() {
         config.durability = bundle.durability.clone();
+    }
+    if config.logs.is_none() {
+        config.logs = bundle.logs.clone();
     }
     config.env.get_or_insert_with(BTreeMap::new);
     config.secrets.get_or_insert_with(Vec::new);
@@ -463,6 +466,8 @@ struct Manifest {
     imports: Option<BTreeMap<String, ManifestImport>>,
     #[serde(default)]
     durability: Option<Durability>,
+    #[serde(default)]
+    logs: Option<Logs>,
 }
 
 #[derive(Clone, Copy, Default, Deserialize)]
@@ -490,6 +495,7 @@ struct Bundle {
     limits: ManifestLimits,
     capabilities: Option<Value>,
     durability: Option<Durability>,
+    logs: Option<Logs>,
     has_imports: bool,
     files: BTreeMap<String, Vec<u8>>,
 }
@@ -567,6 +573,7 @@ impl Bundle {
             limits: manifest.limits.unwrap_or_default(),
             capabilities: manifest.capabilities,
             durability: manifest.durability.filter(|d| !d.as_str().is_empty()),
+            logs: manifest.logs.filter(|l| !l.as_str().is_empty()),
             has_imports: manifest.imports.as_ref().is_some_and(|i| !i.is_empty()),
             files,
         })
@@ -638,6 +645,7 @@ mod tests {
             limits,
             capabilities,
             durability: None,
+            logs: None,
             has_imports: false,
             files: BTreeMap::new(),
         }

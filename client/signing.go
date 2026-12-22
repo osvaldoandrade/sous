@@ -104,8 +104,8 @@ func Ed25519Signer(kid string, key ed25519.PrivateKey) func(context.Context, Sig
 }
 
 // canonicalAuthz and canonicalVersionConfig are the configuration a signature
-// covers, with every member always present but durability, which is there
-// when it is not the default, sync.
+// covers, with every member always present but durability and logs, which
+// are there when they are not the defaults, sync and end.
 type canonicalAuthz struct {
 	InvokeCadenceRoles  []string `json:"invoke_cadence_roles"`
 	InvokeHTTPRoles     []string `json:"invoke_http_roles"`
@@ -117,6 +117,7 @@ type canonicalVersionConfig struct {
 	Capabilities   map[string]any    `json:"capabilities"`
 	Durability     string            `json:"durability,omitempty"`
 	Env            map[string]string `json:"env"`
+	Logs           string            `json:"logs,omitempty"`
 	MaxConcurrency int               `json:"max_concurrency"`
 	MemoryMB       int               `json:"memory_mb"`
 	Secrets        []string          `json:"secrets"`
@@ -125,7 +126,7 @@ type canonicalVersionConfig struct {
 
 // canonicalConfig returns the canonical form of cfg: every member present, a
 // list or an object it leaves out empty, the durability only when it is not
-// sync, serialized with the JSON
+// sync and the logs only when they are not end, serialized with the JSON
 // Canonicalization Scheme of RFC 8785. The capabilities are taken as they
 // are, nulls inside them included.
 func canonicalConfig(cfg api.VersionConfig) ([]byte, error) {
@@ -138,6 +139,7 @@ func canonicalConfig(cfg api.VersionConfig) ([]byte, error) {
 		Capabilities:   cfg.Capabilities,
 		Durability:     cfg.Durability,
 		Env:            cfg.Env,
+		Logs:           cfg.Logs,
 		MaxConcurrency: cfg.MaxConcurrency,
 		MemoryMB:       cfg.MemoryMB,
 		Secrets:        orEmpty(cfg.Secrets),
@@ -151,6 +153,9 @@ func canonicalConfig(cfg api.VersionConfig) ([]byte, error) {
 	}
 	if normalized.Durability == api.DurabilitySync {
 		normalized.Durability = ""
+	}
+	if normalized.Logs == api.LogsEnd {
+		normalized.Logs = ""
 	}
 	// Through JSON first, so that the capabilities of any Go type have the
 	// form the server reads them in.

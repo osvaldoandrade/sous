@@ -146,7 +146,7 @@ export async function deployFunction(
  * at 0 takes the manifest's, capabilities left out take the manifest's, in
  * the shape the control plane gives them, a list the manifest leaves out
  * null, invoke only when the manifest lists functions under it, and a
- * durability left out the manifest's, if it names one.
+ * durability or logs left out the manifest's, if it names them.
  */
 export function deployConfig(manifest: FunctionManifest, given: VersionConfig | undefined): VersionConfig {
   const limits = manifest.limits ?? {};
@@ -166,6 +166,7 @@ export function deployConfig(manifest: FunctionManifest, given: VersionConfig | 
     },
     secrets: given?.secrets ?? [],
     ...durabilityOf(manifest, given),
+    ...logsOf(manifest, given),
   };
 }
 
@@ -176,6 +177,15 @@ function durabilityOf(manifest: FunctionManifest, given: VersionConfig | undefin
   }
   const named = manifest.durability;
   return named === "sync" || named === "async" ? { durability: named } : {};
+}
+
+/** The logs a deploy publishes: the ones given, or else the manifest's. */
+function logsOf(manifest: FunctionManifest, given: VersionConfig | undefined): Pick<VersionConfig, "logs"> {
+  if (given?.logs !== undefined) {
+    return { logs: given.logs };
+  }
+  const named = manifest.logs;
+  return named === "end" || named === "live" ? { logs: named } : {};
 }
 
 function firstSet(given: number | undefined, fromManifest: unknown): number {

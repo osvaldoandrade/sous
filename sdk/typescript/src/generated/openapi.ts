@@ -1150,7 +1150,7 @@ export interface components {
             /** @description An alias to point at the new version. */
             alias?: string;
         };
-        /** @description How a version runs. In a publish request, limits left at 0 take the values of the manifest, and missing capabilities and durability the manifest's. */
+        /** @description How a version runs. In a publish request, limits left at 0 take the values of the manifest, and missing capabilities, durability and logs the manifest's. */
         VersionConfig: {
             /** @description 0, or 1 to 900000. */
             timeout_ms?: number;
@@ -1171,6 +1171,11 @@ export interface components {
              * @enum {string}
              */
             durability?: "sync" | "async";
+            /**
+             * @description When the lines a function logs are written. end, the default and what a version without the member has, writes the log whole with the final state of the activation, so GET /v1/tenants/{tenant}/activations/{id}/logs reads an empty log until the function returns. live also writes the lines while the function runs, every 64 lines or half a second, whichever comes first, so that a reader that follows the log (wait on the logs operation) sees them within about a second; the log is written whole at the end all the same, with the same lines at the same offsets. A live log is kept whenever the activation is recorded, whatever its sampling says of the log. In a publish request, left out takes the logs of the manifest. A signature covers them when they are live.
+             * @enum {string}
+             */
+            logs?: "end" | "live";
         };
         /** @description The roles that may run a version, by trigger. */
         VersionAuthz: {

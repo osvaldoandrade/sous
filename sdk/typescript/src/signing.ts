@@ -22,8 +22,9 @@ const payloadMagic = "cs.bundle.signature.v2\u0000";
 /**
  * The canonical form of a configuration that the signature covers: every
  * member present, a list or an object it leaves out or sets to null empty,
- * and the durability only when it is not the default, sync, serialized with
- * the JSON Canonicalization Scheme of RFC 8785.
+ * the durability only when it is not the default, sync, and the logs only
+ * when they are not the default, end, serialized with the JSON
+ * Canonicalization Scheme of RFC 8785.
  */
 export function canonicalConfigJson(config: VersionConfig): string {
   const authz = config.authz ?? {};
@@ -37,6 +38,7 @@ export function canonicalConfigJson(config: VersionConfig): string {
     capabilities: config.capabilities ?? {},
     ...(config.durability !== undefined && config.durability !== "sync" ? { durability: config.durability } : {}),
     env: config.env ?? {},
+    ...(config.logs !== undefined && config.logs !== "end" ? { logs: config.logs } : {}),
     max_concurrency: config.max_concurrency ?? 0,
     memory_mb: config.memory_mb ?? 0,
     secrets: config.secrets ?? [],

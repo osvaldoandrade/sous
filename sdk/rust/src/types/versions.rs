@@ -52,6 +52,12 @@ pub struct VersionConfig {
     /// yet. A publish that leaves it out takes the manifest's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub durability: Option<Durability>,
+    /// When the lines a function logs are written: `end` (the default, also
+    /// when `None`) with the final state of the activation, or `live`, also
+    /// while the function runs, for a reader that follows the log. A publish
+    /// that leaves it out takes the manifest's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub logs: Option<Logs>,
 }
 
 string_enum! {
@@ -65,6 +71,19 @@ string_enum! {
         /// Calls with an Idempotency-Key, Cadence activities and queued work
         /// are written before the answer whatever the version says.
         Async = "async",
+    }
+}
+
+string_enum! {
+    /// When the lines a function logs are written.
+    pub enum Logs {
+        /// With the final state of the activation: until the function
+        /// returns, the log reads as empty. The default.
+        End = "end",
+        /// Also while the function runs, a few lines at a time, so that a
+        /// reader that follows the log sees them as they come. The log is
+        /// written whole at the end all the same.
+        Live = "live",
     }
 }
 

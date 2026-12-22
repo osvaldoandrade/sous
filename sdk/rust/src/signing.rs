@@ -19,8 +19,9 @@
 //!
 //! The canonical configuration is the JSON object of every member of
 //! [`VersionConfig`], with a list or an object it leaves out written as `[]`
-//! or `{}` and the durability there only when it is not the default, `sync`,
-//! serialized with the JSON Canonicalization Scheme of RFC 8785.
+//! or `{}`, the durability there only when it is not the default, `sync`, and
+//! the logs only when they are not the default, `end`, serialized with the
+//! JSON Canonicalization Scheme of RFC 8785.
 //!
 //! With the feature `ed25519`, `Ed25519Signer` signs with a key of
 //! [`SigningKeys::rotate`](crate::services::SigningKeys::rotate).
@@ -33,7 +34,7 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::error::{Error, Result};
-use crate::types::{Durability, VersionConfig};
+use crate::types::{Durability, Logs, VersionConfig};
 
 /// The magic that starts every payload of this layout.
 const MAGIC: &[u8] = b"cs.bundle.signature.v2\0";
@@ -106,8 +107,8 @@ fn sha256_from_hex(text: &str) -> Result<[u8; 32]> {
 }
 
 /// The canonical form of a configuration: every member present, a list or
-/// an object it leaves out empty, the durability only when it is not `sync`,
-/// serialized by RFC 8785.
+/// an object it leaves out empty, the durability only when it is not `sync`
+/// and the logs only when they are not `end`, serialized by RFC 8785.
 pub fn canonical_config(config: &VersionConfig) -> Vec<u8> {
     let list = |l: Option<&Vec<String>>| Value::from(l.cloned().unwrap_or_default());
     let authz = config.authz.as_ref();
@@ -128,6 +129,12 @@ pub fn canonical_config(config: &VersionConfig) -> Vec<u8> {
         None | Some(Durability::Sync) => {}
         Some(durability) => {
             tree["durability"] = Value::from(durability.as_str());
+        }
+    }
+    match &config.logs {
+        None | Some(Logs::End) => {}
+        Some(logs) => {
+            tree["logs"] = Value::from(logs.as_str());
         }
     }
     let mut out = Vec::new();
@@ -377,6 +384,8 @@ mod tests {
             // The default durability, named, leaves the canonical form as
             // it was before versions had one.
             durability: Some(Durability::Sync),
+            // So do the default logs.
+            logs: Some(Logs::End),
         }
     }
 
@@ -456,6 +465,24 @@ mod tests {
         assert_eq!(
             hex(&config_digest(&config)),
             "e10af0b9b9e23cce1629a17bda3c1af587b5bf055a4655d7b71ab43238075b95"
+        );
+    }
+
+    #[test]
+    fn the_logs_are_in_the_canonical_form_when_they_are_live() {
+        let config = VersionConfig {
+            logs: Some(Logs::Live),
+            ..wiki_config()
+        };
+        let canonical = String::from_utf8(canonical_config(&config)).expect("utf-8");
+        assert!(
+            canonical.contains(r#","logs":"live","max_concurrency":"#),
+            "{canonical}"
+        );
+        // internal/signing pins the same digest.
+        assert_eq!(
+            hex(&config_digest(&config)),
+            "830a13812e7a651fbf312ac254b51dc358a1af7610fb17e030430d6ea0ebe761"
         );
     }
 
