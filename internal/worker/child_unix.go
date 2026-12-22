@@ -122,7 +122,9 @@ func runChild(runtimes runtime.Assembler) int {
 	}
 }
 
-// serve runs one invocation and sends its outcome to the invoker.
+// serve runs one invocation and sends its outcome to the invoker. Once the
+// caller has its answer, the process collects what the invocation left
+// behind when the next one should not start with it (memoryGuard.settle).
 func (c *child) serve(next job) error {
 	c.streamed.Store(0)
 	output := c.execute(next.ctx, next.run, next.bundle)
@@ -131,7 +133,11 @@ func (c *child) serve(next job) error {
 	if c.streamed.Load() > 0 {
 		output.Logs = nil
 	}
-	return c.sendJSON(frameDone, doneMessage{Output: output})
+	if err := c.sendJSON(frameDone, doneMessage{Output: output}); err != nil {
+		return err
+	}
+	c.guard.settle()
+	return nil
 }
 
 func (c *child) execute(ctx context.Context, run runMessage, bundle []byte) (out runtime.ExecutionOutput) {
