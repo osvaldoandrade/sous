@@ -329,6 +329,23 @@ func (q remoteCodeQ) Publish(ctx context.Context, _, topic string, payload any) 
 	return err
 }
 
+// remoteInvoker runs the functions that the function calls through the
+// invoker, which knows the invocation it gave this process: the caller
+// argument is not sent.
+type remoteInvoker struct{ c *child }
+
+func (i remoteInvoker) InvokeFunction(ctx context.Context, _ domain.InvocationRequest, call domain.FunctionCall) (domain.InvocationResult, error) {
+	reply, err := i.c.call(ctx, callMessage{Op: opInvoke, Call: &call})
+	if err != nil {
+		return domain.InvocationResult{}, err
+	}
+	var result domain.InvocationResult
+	if err := json.Unmarshal([]byte(reply.Value), &result); err != nil {
+		return domain.InvocationResult{}, fmt.Errorf("cs.invoke: the invoker answered %q: %w", reply.Value, err)
+	}
+	return result, nil
+}
+
 // remoteCadence records heartbeats through the invoker, which knows the task
 // of the invocation it gave this process: the token argument is not sent.
 type remoteCadence struct{ c *child }

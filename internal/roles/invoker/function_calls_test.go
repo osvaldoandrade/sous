@@ -13,11 +13,13 @@ import (
 	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/invoke"
+	"github.com/osvaldoandrade/sous/internal/observability"
 	"github.com/osvaldoandrade/sous/internal/plugins/persistence"
 	secretsmemory "github.com/osvaldoandrade/sous/internal/plugins/secrets/memory"
 	"github.com/osvaldoandrade/sous/internal/roles"
 	"github.com/osvaldoandrade/sous/internal/runtime"
 	"github.com/osvaldoandrade/sous/internal/testutil"
+	"github.com/osvaldoandrade/sous/internal/worker"
 )
 
 // calling makes the bench's runtimes run the calls of cs.invoke through its
@@ -93,11 +95,34 @@ func readEchoed(t *testing.T, result domain.InvocationResult) echoed {
 	return got
 }
 
-// callsInBothModes runs test with functions inside the invoker.
+// callingInProcesses makes the bench run every invocation in a process of
+// its own, whose calls of cs.invoke the executor serves, as New wires them.
+func (b *bench) callingInProcesses() {
+	b.t.Helper()
+	b.exec.metrics = observability.NewMetrics()
+	pool, err := worker.New(worker.Config{
+		Spare: 2, Keep: 8, KV: runtimeKV{store: b.store}, CodeQ: runtimePublisher{broker: b.broker}, Invoker: b.exec.functionCalls(),
+		MaxResultBytes: 256 * 1024, MaxErrorBytes: 64 * 1024, MaxLogBytes: 1024 * 1024,
+		Logger: b.exec.logger, Started: b.exec.metrics.FunctionProcess, Stopped: b.exec.metrics.FunctionStopped,
+	})
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	b.t.Cleanup(pool.Close)
+	b.exec.workers = pool
+}
+
+// callsInBothModes runs test with functions inside the invoker and with a
+// process for each.
 func callsInBothModes(t *testing.T, change func(*config.Config), test func(t *testing.T, b *bench)) {
 	t.Run("in the invoker", func(t *testing.T) {
 		b := newBench(t, change)
 		b.calling()
+		test(t, b)
+	})
+	t.Run("a process per function", func(t *testing.T) {
+		b := newBench(t, change)
+		b.callingInProcesses()
 		test(t, b)
 	})
 }
