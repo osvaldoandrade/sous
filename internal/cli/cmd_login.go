@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/url"
@@ -33,22 +34,33 @@ type loginResult struct {
 	Renews         bool   `json:"renews"`
 	TokenExpiresAt int64  `json:"token_expires_at,omitempty"`
 	ConfigFile     string `json:"config_file"`
-	CredentialFile string `json:"credentials_file"`
+	// CredentialStore is file or keychain: CredentialFile is credentials.json
+	// of the one, Keychain the item of the other.
+	CredentialStore string `json:"credential_store"`
+	CredentialFile  string `json:"credentials_file,omitempty"`
+	Keychain        string `json:"keychain,omitempty"`
 }
 
 // login gets an access token, asks the control plane whether it accepts the
 // token, and only then stores the profile.
 func (c *cli) login(cmd *cobra.Command, o loginOptions) error {
+	kept, err := profile.ParseCredentialStore(o.credentialStore)
+	if err != nil {
+		return failure.Usagef("--credential-store must be file or keychain, got %q", o.credentialStore)
+	}
 	ctx, cancel := context.WithTimeout(cmd.Context(), authTimeout)
 	defer cancel()
 	name := c.profileName()
 	store := c.profiles()
-	saved, _, _, err := store.Get(name)
+	saved, _, err := store.Profile(name)
 	if err != nil {
 		return failure.Wrap(err, "could not read the profiles of cs", "fix or remove the file")
 	}
 	// The profile keeps what the login was given, and what it had.
 	p := saved
+	if kept != "" {
+		p.CredentialStore = kept
+	}
 	p.APIURL = first(trimURL(o.apiURL), trimURL(c.env(EnvAPIURL)), trimURL(saved.APIURL), defaultAPIURL)
 	p.GatewayURL = first(trimURL(o.gatewayURL), trimURL(c.env(EnvGatewayURL)), trimURL(saved.GatewayURL))
 	p.Namespace = first(c.namespace, saved.Namespace)
@@ -106,14 +118,39 @@ func (c *cli) login(cmd *cobra.Command, o loginOptions) error {
 	if cred.TokenExpiresAt == 0 {
 		cred.TokenExpiresAt = who.ExpiresAt
 	}
-	if err := store.Save(name, p, cred); err != nil {
-		return failure.Wrap(err, "could not store profile "+name, "")
+	// A keychain may ask the user to unlock it: the save is not bound by
+	// the time of the requests.
+	if err := c.save(cmd.Context(), name, p, cred); err != nil {
+		return err
 	}
-	return output.One(c.printer, loginResult{
+	result := loginResult{
 		Profile: name, APIURL: p.APIURL, Subject: who.Sub, Tenant: who.Tenant, Namespace: first(p.Namespace, defaultNamespace),
 		Renews: cred.APIKey != "", TokenExpiresAt: cred.TokenExpiresAt,
-		ConfigFile: store.ConfigPath(), CredentialFile: store.CredentialsPath(),
-	}, loginView())
+		ConfigFile: store.ConfigPath(), CredentialStore: string(p.KeptIn()),
+	}
+	result.CredentialFile, result.Keychain = locations(store, name, p)
+	return output.One(c.printer, result, loginView())
+}
+
+// save stores the profile of a login with its credential. A credential left
+// in the store the profile moved from is a warning: the login succeeded. A
+// keychain that cannot keep the credential fails the login, which stores
+// nothing: cs never writes a secret to a file the user did not choose.
+func (c *cli) save(ctx context.Context, name string, p profile.Profile, cred profile.Credential) error {
+	store := c.profiles()
+	err := store.Save(ctx, name, p, cred)
+	var leftover *profile.LeftoverError
+	switch {
+	case err == nil:
+		return nil
+	case errors.As(err, &leftover):
+		_, _ = fmt.Fprintln(c.app.Stderr, "warning: "+leftover.Error())
+		return nil
+	case p.KeptIn() == profile.KeychainStore:
+		return failure.Wrap(err, "could not keep the credential of profile "+name+" in "+store.Location(name, p),
+			"log in with --credential-store file to keep it in "+store.CredentialsPath()+", which only you can read")
+	}
+	return failure.Wrap(err, "could not store profile "+name, "")
 }
 
 func loginView() output.View[loginResult] {
@@ -131,7 +168,7 @@ func loginView() output.View[loginResult] {
 			if !l.Renews && l.TokenExpiresAt > 0 {
 				fmt.Fprintf(&b, "the token expires at %s; log in again after that\n", time.Unix(l.TokenExpiresAt, 0).UTC().Format(time.RFC3339))
 			}
-			fmt.Fprintf(&b, "saved the profile to %s and its credential to %s\n", l.ConfigFile, l.CredentialFile)
+			fmt.Fprintf(&b, "saved the profile to %s and its credential to %s\n", l.ConfigFile, first(l.Keychain, l.CredentialFile))
 			_, err := io.WriteString(w, b.String())
 			return err
 		},

@@ -90,7 +90,7 @@ const doctorTimeout = 5 * time.Second
 // checkServer checks the profile, then what it reaches: the control plane,
 // alive and ready, the session it accepts, and the Tikti that renews it.
 func (c *cli) checkServer(ctx context.Context) []check {
-	t, err := c.loggedIn()
+	t, err := c.loggedIn(ctx)
 	if err != nil {
 		e := failure.Of(err)
 		return []check{failed("profile", failure.Local, e.Message, e.Hint)}

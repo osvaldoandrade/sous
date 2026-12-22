@@ -28,7 +28,7 @@ type session struct {
 // tenant, which a variable or the profile gives, it asks the control plane
 // for the tenant of the token.
 func (c *cli) session(ctx context.Context) (*session, error) {
-	t, err := c.loggedIn()
+	t, err := c.loggedIn(ctx)
 	if err != nil {
 		return nil, err
 	}

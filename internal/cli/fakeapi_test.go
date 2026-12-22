@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -159,7 +160,7 @@ func (h *harness) login(f *fakeAPI) string {
 	h.t.Helper()
 	token := jwt("apikey:1", h.now.Add(time.Hour))
 	store := profile.NewStore(h.config)
-	err := store.Save(profile.DefaultName,
+	err := store.Save(context.Background(), profile.DefaultName,
 		profile.Profile{APIURL: f.srv.URL, Tenant: "acme", TokenURL: f.srv.URL + "/v1/oauth2/token"},
 		profile.Credential{APIKey: "tk_good", Token: token, TokenExpiresAt: h.now.Add(time.Hour).Unix()})
 	if err != nil {

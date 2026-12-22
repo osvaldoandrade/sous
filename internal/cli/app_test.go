@@ -13,6 +13,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/osvaldoandrade/sous/internal/cli/failure"
+	"github.com/osvaldoandrade/sous/internal/cli/profile"
 	"github.com/osvaldoandrade/sous/internal/runtime"
 	"github.com/osvaldoandrade/sous/internal/runtime/python"
 	"github.com/osvaldoandrade/sous/internal/runtime/wasm"
@@ -28,6 +29,9 @@ type harness struct {
 	config string
 	now    time.Time
 	path   map[string]string
+	// keychain is the keychain of the profiles that ask for one; nil for
+	// none.
+	keychain profile.Keychain
 }
 
 func newHarness(t *testing.T) *harness {
@@ -57,6 +61,7 @@ func (h *harness) app(stdout, stderr *bytes.Buffer) App {
 			}
 			return "", os.ErrNotExist
 		},
+		Keychain: h.keychain,
 	}
 }
 

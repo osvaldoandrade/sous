@@ -1,6 +1,7 @@
 package profile
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io/fs"
@@ -39,23 +40,24 @@ func readJSON(t *testing.T, path string) map[string]any {
 }
 
 func TestSaveAndGet(t *testing.T) {
+	ctx := context.Background()
 	s := newStore(t)
-	if _, _, ok, err := s.Get(DefaultName); ok || err != nil {
+	if _, _, ok, err := s.Get(ctx, DefaultName); ok || err != nil {
 		t.Fatalf("a profile before any login: %v %v", ok, err)
 	}
 	p := Profile{APIURL: "https://sous.example.com", GatewayURL: "https://web.example.com", Tenant: "acme", Namespace: "pay", TokenURL: "https://tikti.example.com/v1/oauth2/token"}
 	c := Credential{APIKey: "tk_1", Token: "t1", TokenExpiresAt: 100}
-	if err := s.Save("prod", p, c); err != nil {
+	if err := s.Save(ctx, "prod", p, c); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Save(DefaultName, Profile{APIURL: "http://localhost:8080", Tenant: "dev"}, Credential{Token: "t0"}); err != nil {
+	if err := s.Save(ctx, DefaultName, Profile{APIURL: "http://localhost:8080", Tenant: "dev"}, Credential{Token: "t0"}); err != nil {
 		t.Fatal(err)
 	}
-	gotP, gotC, ok, err := s.Get("prod")
+	gotP, gotC, ok, err := s.Get(ctx, "prod")
 	if err != nil || !ok || gotP != p || gotC != c {
 		t.Fatalf("got %+v %+v %v %v", gotP, gotC, ok, err)
 	}
-	if _, creds, names, err := s.Load(); err != nil || !reflect.DeepEqual(names, []string{DefaultName, "prod"}) || creds.Profiles["prod"] != c {
+	if _, creds, names, err := s.Load(ctx); err != nil || !reflect.DeepEqual(names, []string{DefaultName, "prod"}) || creds.Profiles["prod"] != c {
 		t.Fatalf("names %v %v", names, err)
 	}
 
@@ -85,39 +87,42 @@ func TestSaveAndGet(t *testing.T) {
 }
 
 func TestSaveCredentialKeepsTheOtherProfiles(t *testing.T) {
+	ctx := context.Background()
 	s := newStore(t)
-	_ = s.Save("a", Profile{APIURL: "http://a", Tenant: "a"}, Credential{Token: "ta"})
-	_ = s.Save("b", Profile{APIURL: "http://b", Tenant: "b"}, Credential{Token: "tb"})
-	if err := s.SaveCredential("a", Credential{Token: "ta2", TokenExpiresAt: 5}); err != nil {
+	_ = s.Save(ctx, "a", Profile{APIURL: "http://a", Tenant: "a"}, Credential{Token: "ta"})
+	_ = s.Save(ctx, "b", Profile{APIURL: "http://b", Tenant: "b"}, Credential{Token: "tb"})
+	if err := s.SaveCredential(ctx, "a", Credential{Token: "ta2", TokenExpiresAt: 5}); err != nil {
 		t.Fatal(err)
 	}
-	_, a, _, _ := s.Get("a")
-	_, b, _, _ := s.Get("b")
+	_, a, _, _ := s.Get(ctx, "a")
+	_, b, _, _ := s.Get(ctx, "b")
 	if a.Token != "ta2" || a.TokenExpiresAt != 5 || b.Token != "tb" {
 		t.Fatalf("a %+v b %+v", a, b)
 	}
 }
 
 func TestLogoutKeepsWhereTheProfileGoes(t *testing.T) {
+	ctx := context.Background()
 	s := newStore(t)
 	p := Profile{APIURL: "http://a", Tenant: "a"}
-	_ = s.Save("a", p, Credential{APIKey: "k", Token: "t"})
-	if removed, err := s.Logout("a"); !removed || err != nil {
+	_ = s.Save(ctx, "a", p, Credential{APIKey: "k", Token: "t"})
+	if removed, err := s.Logout(ctx, "a"); !removed || err != nil {
 		t.Fatalf("logout: %v %v", removed, err)
 	}
-	gotP, gotC, ok, err := s.Get("a")
+	gotP, gotC, ok, err := s.Get(ctx, "a")
 	if !ok || err != nil || gotP != p || !gotC.Empty() {
 		t.Fatalf("after logout: %+v %+v %v %v", gotP, gotC, ok, err)
 	}
-	if removed, err := s.Logout("a"); removed || err != nil {
+	if removed, err := s.Logout(ctx, "a"); removed || err != nil {
 		t.Fatalf("a second logout: %v %v", removed, err)
 	}
-	if removed, err := s.Logout("nobody"); removed || err != nil {
+	if removed, err := s.Logout(ctx, "nobody"); removed || err != nil {
 		t.Fatalf("the logout of an unknown profile: %v %v", removed, err)
 	}
 }
 
 func TestFilesThatCannotBeRead(t *testing.T) {
+	ctx := context.Background()
 	s := newStore(t)
 	if err := os.MkdirAll(s.Dir(), 0o700); err != nil {
 		t.Fatal(err)
@@ -125,17 +130,17 @@ func TestFilesThatCannotBeRead(t *testing.T) {
 	if err := os.WriteFile(s.ConfigPath(), []byte("{not json"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_, _, _, err := s.Get(DefaultName)
+	_, _, _, err := s.Get(ctx, DefaultName)
 	var invalid *InvalidFileError
 	if !errors.As(err, &invalid) || invalid.Path != s.ConfigPath() || !strings.Contains(err.Error(), "config.json is not valid JSON") {
 		t.Fatalf("got %v", err)
 	}
 
 	none := NewStore("")
-	if _, _, _, err := none.Get(DefaultName); !errors.Is(err, ErrNoConfigDir) {
+	if _, _, _, err := none.Get(ctx, DefaultName); !errors.Is(err, ErrNoConfigDir) {
 		t.Fatalf("a store without a directory: %v", err)
 	}
-	if err := none.Save(DefaultName, Profile{}, Credential{}); !errors.Is(err, ErrNoConfigDir) {
+	if err := none.Save(ctx, DefaultName, Profile{}, Credential{}); !errors.Is(err, ErrNoConfigDir) {
 		t.Fatalf("a store without a directory: %v", err)
 	}
 }
@@ -151,6 +156,7 @@ func writeLegacy(t *testing.T, s *Store, content string) {
 }
 
 func TestMigrateTurnsTheOldSessionIntoTheDefaultProfile(t *testing.T) {
+	ctx := context.Background()
 	s := newStore(t)
 	writeLegacy(t, s, `{"api_url":"http://localhost:8080","tenant":"acme-dev","token":"tok","token_expires_at":1797559819,
 		"token_url":"http://127.0.0.1:18081/v1/oauth2/token","credential":"tk_abc"}`)
@@ -158,7 +164,7 @@ func TestMigrateTurnsTheOldSessionIntoTheDefaultProfile(t *testing.T) {
 	if err != nil || m.From != s.LegacyPath() || m.Profile != DefaultName {
 		t.Fatalf("got %+v %v", m, err)
 	}
-	p, c, ok, err := s.Get(DefaultName)
+	p, c, ok, err := s.Get(ctx, DefaultName)
 	wantP := Profile{APIURL: "http://localhost:8080", Tenant: "acme-dev", TokenURL: "http://127.0.0.1:18081/v1/oauth2/token"}
 	wantC := Credential{APIKey: "tk_abc", Token: "tok", TokenExpiresAt: 1797559819}
 	if err != nil || !ok || p != wantP || c != wantC {
@@ -201,13 +207,14 @@ func TestMigrateLeavesWhatItCannotUse(t *testing.T) {
 }
 
 func TestMigrateDoesNothingOnceThereAreProfiles(t *testing.T) {
+	ctx := context.Background()
 	s := newStore(t)
-	_ = s.Save("prod", Profile{APIURL: "http://p", Tenant: "p"}, Credential{Token: "t"})
+	_ = s.Save(ctx, "prod", Profile{APIURL: "http://p", Tenant: "p"}, Credential{Token: "t"})
 	writeLegacy(t, s, `{"api_url":"http://old","tenant":"old","token":"t"}`)
 	if m, err := s.Migrate(); m.From != "" || err != nil {
 		t.Fatalf("got %+v %v", m, err)
 	}
-	if _, _, ok, _ := s.Get(DefaultName); ok {
+	if _, _, ok, _ := s.Get(ctx, DefaultName); ok {
 		t.Fatal("the old session overwrote the profiles")
 	}
 	if _, err := os.Stat(s.LegacyPath()); err != nil {
@@ -222,11 +229,12 @@ func TestMigrateDoesNothingOnceThereAreProfiles(t *testing.T) {
 }
 
 func TestUseAndCurrent(t *testing.T) {
+	ctx := context.Background()
 	s := newStore(t)
 	if got, err := s.Current(); got != DefaultName || err != nil {
 		t.Fatalf("before any profile: %q %v", got, err)
 	}
-	_ = s.Save("prod", Profile{APIURL: "http://p", Tenant: "p"}, Credential{Token: "t"})
+	_ = s.Save(ctx, "prod", Profile{APIURL: "http://p", Tenant: "p"}, Credential{Token: "t"})
 	if err := s.Use("staging"); !errors.Is(err, ErrNoProfile) {
 		t.Fatalf("a profile that does not exist: %v", err)
 	}
@@ -240,7 +248,7 @@ func TestUseAndCurrent(t *testing.T) {
 	if config["current_profile"] != "prod" {
 		t.Fatalf("config.json: %v", config)
 	}
-	_ = s.Save(DefaultName, Profile{APIURL: "http://d", Tenant: "d"}, Credential{Token: "t"})
+	_ = s.Save(ctx, DefaultName, Profile{APIURL: "http://d", Tenant: "d"}, Credential{Token: "t"})
 	if err := s.Use(DefaultName); err != nil {
 		t.Fatal(err)
 	}
@@ -253,14 +261,15 @@ func TestUseAndCurrent(t *testing.T) {
 }
 
 func TestDelete(t *testing.T) {
+	ctx := context.Background()
 	s := newStore(t)
-	_ = s.Save("prod", Profile{APIURL: "http://p", Tenant: "p"}, Credential{APIKey: "k", Token: "t"})
-	_ = s.Save("dev", Profile{APIURL: "http://d", Tenant: "d"}, Credential{Token: "t2"})
+	_ = s.Save(ctx, "prod", Profile{APIURL: "http://p", Tenant: "p"}, Credential{APIKey: "k", Token: "t"})
+	_ = s.Save(ctx, "dev", Profile{APIURL: "http://d", Tenant: "d"}, Credential{Token: "t2"})
 	_ = s.Use("prod")
-	if err := s.Delete("prod"); err != nil {
+	if err := s.Delete(ctx, "prod"); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, ok, _ := s.Get("prod"); ok {
+	if _, _, ok, _ := s.Get(ctx, "prod"); ok {
 		t.Fatal("the profile is still there")
 	}
 	raw, _ := os.ReadFile(s.CredentialsPath())
@@ -270,10 +279,10 @@ func TestDelete(t *testing.T) {
 	if got, _ := s.Current(); got != DefaultName {
 		t.Fatalf("current %q after the delete of the current profile", got)
 	}
-	if _, c, ok, _ := s.Get("dev"); !ok || c.Token != "t2" {
+	if _, c, ok, _ := s.Get(ctx, "dev"); !ok || c.Token != "t2" {
 		t.Fatal("the delete took another profile")
 	}
-	if err := s.Delete("prod"); !errors.Is(err, ErrNoProfile) {
+	if err := s.Delete(ctx, "prod"); !errors.Is(err, ErrNoProfile) {
 		t.Fatalf("a second delete: %v", err)
 	}
 }

@@ -23,6 +23,7 @@ type loginOptions struct {
 	apiURL, gatewayURL, tiktiURL string
 	credentialFile, token        string
 	tenant                       string
+	credentialStore              string
 }
 
 func (c *cli) authLoginCommand() *cobra.Command {
@@ -37,10 +38,15 @@ func (c *cli) authLoginCommand() *cobra.Command {
 			"the token, and only then stores the profile: its URLs, tenant and namespace in\n" +
 			"config.json, the key and the token in credentials.json, readable by the user\n" +
 			"alone. The token is renewed with the key before it expires.\n\n" +
+			"With --credential-store keychain, the key and the token go to the keychain of the\n" +
+			"system instead: the macOS keychain, through /usr/bin/security, or the Secret\n" +
+			"Service of Linux, through secret-tool. When that keychain cannot keep them, the\n" +
+			"login fails and stores nothing. The profile keeps its store for the next logins;\n" +
+			"a login that moves it removes the credential from the store it leaves.\n\n" +
 			"With --token, or $" + EnvToken + ", cs logs in with an access token issued elsewhere,\n" +
 			"which ends when the token expires.",
 		Example: "  cs auth login --api-url http://localhost:8080 --credential-file key.txt\n" +
-			"  cs auth login --profile prod --api-url https://sous.example.com",
+			"  cs auth login --profile prod --api-url https://sous.example.com --credential-store keychain",
 		Args: positional(),
 		RunE: func(cmd *cobra.Command, _ []string) error { return c.login(cmd, o) },
 	}
@@ -51,7 +57,11 @@ func (c *cli) authLoginCommand() *cobra.Command {
 	f.StringVar(&o.credentialFile, "credential-file", "", "File with the Tikti API key (default: $"+EnvCredential+", or standard input)")
 	f.StringVar(&o.token, "token", "", "Log in with an access token issued elsewhere, instead of an API key")
 	f.StringVar(&o.tenant, "tenant", "", "Tenant the login must be for (default: the tenant of the key)")
+	f.StringVar(&o.credentialStore, "credential-store", "", "Where to keep the credential: file for credentials.json, keychain for the keychain of the system (default: the profile's, or file)")
 	cmd.MarkFlagsMutuallyExclusive("token", "credential-file")
+	_ = cmd.RegisterFlagCompletionFunc("credential-store", func(*cobra.Command, []string, string) ([]string, cobra.ShellCompDirective) {
+		return []string{string(profile.FileStore), string(profile.KeychainStore)}, cobra.ShellCompDirectiveNoFileComp
+	})
 	return calls(cmd, "getLoginInfo", "getWhoami")
 }
 
@@ -75,9 +85,13 @@ func (c *cli) authWhoamiCommand() *cobra.Command {
 			if !s.target.Saved {
 				name = ""
 			}
+			store := ""
+			if s.target.CredentialFrom == "" {
+				store = string(s.target.Profile.KeptIn())
+			}
 			return output.One(c.printer, identity{
 				Profile: name, Subject: who.Sub, Tenant: who.Tenant, APIURL: s.target.Profile.APIURL,
-				Namespace: s.target.Profile.Namespace, Login: describeLogin(s.target), Roles: who.Roles,
+				Namespace: s.target.Profile.Namespace, Login: describeLogin(s.target), CredentialStore: store, Roles: who.Roles,
 			}, identityView())
 		},
 	}
@@ -95,21 +109,27 @@ func describeLogin(t target) string {
 	case cred.TokenExpiresAt > 0:
 		login = "access token, expires at " + time.Unix(cred.TokenExpiresAt, 0).UTC().Format(time.RFC3339)
 	}
-	if t.CredentialFrom != "" {
+	switch {
+	case t.CredentialFrom != "":
 		login += ", from " + t.CredentialFrom + ", not stored"
+	case t.CredentialLocation != "":
+		login += ", kept in " + t.CredentialLocation
 	}
 	return login
 }
 
 // identity is what cs auth whoami prints.
 type identity struct {
-	Profile   string   `json:"profile"`
-	Subject   string   `json:"subject"`
-	Tenant    string   `json:"tenant"`
-	APIURL    string   `json:"api_url"`
-	Namespace string   `json:"namespace"`
-	Login     string   `json:"login"`
-	Roles     []string `json:"roles"`
+	Profile   string `json:"profile"`
+	Subject   string `json:"subject"`
+	Tenant    string `json:"tenant"`
+	APIURL    string `json:"api_url"`
+	Namespace string `json:"namespace"`
+	Login     string `json:"login"`
+	// CredentialStore is the store of the credential of the profile, file
+	// or keychain; empty for a credential of the environment.
+	CredentialStore string   `json:"credential_store,omitempty"`
+	Roles           []string `json:"roles"`
 }
 
 func identityView() output.View[identity] {
@@ -165,32 +185,44 @@ func (c *cli) authTokenCommand() *cobra.Command {
 type loggedOut struct {
 	Profile string `json:"profile"`
 	// Removed says that there was a credential to remove.
-	Removed bool   `json:"removed"`
-	File    string `json:"credentials_file"`
+	Removed         bool   `json:"removed"`
+	CredentialStore string `json:"credential_store"`
+	// File is credentials.json, and Keychain the item of the keychain, of
+	// the store of the profile.
+	File     string `json:"credentials_file,omitempty"`
+	Keychain string `json:"keychain,omitempty"`
 }
 
 func (c *cli) authLogoutCommand() *cobra.Command {
 	return &cobra.Command{
 		Use:   "logout",
 		Short: "Remove the credential of the profile; its URLs stay for the next login",
-		Args:  positional(),
-		RunE: func(*cobra.Command, []string) error {
+		Long: "Remove the credential of the profile, from credentials.json or from the keychain of\n" +
+			"the system, where the profile keeps it. Its URLs and its store stay for the next login.",
+		Args: positional(),
+		RunE: func(cmd *cobra.Command, _ []string) error {
 			store := c.profiles()
 			name := c.profileName()
-			removed, err := store.Logout(name)
+			p, _, err := store.Profile(name)
 			if err != nil {
-				return failure.Wrap(err, "could not remove the credential of profile "+name, "")
+				return failure.Wrap(err, "could not read the profiles of cs", "")
 			}
+			removed, err := store.Logout(cmd.Context(), name)
+			if err != nil {
+				return failure.Wrap(err, "could not remove the credential of profile "+name+" from "+store.Location(name, p), "")
+			}
+			out := loggedOut{Profile: name, Removed: removed, CredentialStore: string(p.KeptIn())}
+			out.File, out.Keychain = locations(store, name, p)
 			view := output.View[loggedOut]{Columns: []column[loggedOut]{
 				{Name: "profile", Value: func(l loggedOut) string { return l.Profile }},
 				{Name: "removed", Value: func(l loggedOut) string {
 					if l.Removed {
-						return "the credential, from " + l.File
+						return "the credential, from " + first(l.Keychain, l.File)
 					}
 					return "nothing: the profile was not logged in"
 				}},
 			}}
-			return output.One(c.printer, loggedOut{Profile: name, Removed: removed, File: store.CredentialsPath()}, view)
+			return output.One(c.printer, out, view)
 		},
 	}
 }

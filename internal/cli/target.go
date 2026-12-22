@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -22,12 +23,17 @@ type target struct {
 	// Name is the name of the profile.
 	Name string
 	// Profile is the profile with the overrides applied.
-	Profile    profile.Profile
+	Profile profile.Profile
+	// Credential is that of a variable, or the profile's once loggedIn has
+	// read it.
 	Credential profile.Credential
 	// CredentialFrom is the variable the credential comes from,
 	// EnvCredential or EnvToken, or empty for the credential of the
 	// profile. A credential of a variable is never stored.
 	CredentialFrom string
+	// CredentialLocation names where the profile keeps the credential that
+	// loggedIn read: the path of credentials.json, or its item of the keychain.
+	CredentialLocation string
 	// Saved says that the profile is in config.json.
 	Saved bool
 }
@@ -60,7 +66,7 @@ func (c *cli) profiles() *profile.Store {
 	if c.store != nil {
 		return c.store
 	}
-	c.store = profile.NewStore(c.app.ConfigDir)
+	c.store = profile.NewStore(c.app.ConfigDir, profile.WithKeychain(c.app.Keychain))
 	switch m, err := c.store.Migrate(); {
 	case err != nil:
 		_, _ = fmt.Fprintf(c.app.Stderr, "warning: the session of an earlier cs was not moved to a profile: %v\n", err)
@@ -72,16 +78,16 @@ func (c *cli) profiles() *profile.Store {
 
 // target resolves where the command goes. Each field comes from the first
 // of: a flag, the environment, the profile, the default. The credential
-// comes from CS_CREDENTIAL, then CS_TOKEN, then the profile. A process
-// without a configuration directory has no profiles, and runs on the
-// environment alone.
+// comes from CS_CREDENTIAL, then CS_TOKEN; that of the profile is read by
+// loggedIn, which needs it. A process without a configuration directory has
+// no profiles, and runs on the environment alone.
 func (c *cli) target() (target, error) {
 	t := target{Name: c.profileName()}
-	p, cred, ok, err := c.profiles().Get(t.Name)
+	p, ok, err := c.profiles().Profile(t.Name)
 	if err != nil && !errors.Is(err, profile.ErrNoConfigDir) {
 		return t, failure.Wrap(err, "could not read the profiles of cs", "fix or remove the file, then log in again with cs auth login")
 	}
-	t.Profile, t.Credential, t.Saved = p, cred, ok
+	t.Profile, t.Saved = p, ok
 	override := func(field *string, values ...string) {
 		for _, v := range values {
 			if v != "" {
@@ -106,11 +112,22 @@ func (c *cli) target() (target, error) {
 }
 
 // loggedIn returns the target of a command that needs a login: a control
-// plane and a credential. The tenant may be left to the token.
-func (c *cli) loggedIn() (target, error) {
+// plane and a credential, of the environment or else of the profile, from
+// the store the profile keeps it in. The tenant may be left to the token.
+func (c *cli) loggedIn(ctx context.Context) (target, error) {
 	t, err := c.target()
 	if err != nil {
 		return t, err
+	}
+	if t.CredentialFrom == "" && t.Saved {
+		t.CredentialLocation = c.profiles().Location(t.Name, t.Profile)
+		if t.Credential, err = c.profiles().Credential(ctx, t.Name, t.Profile); err != nil {
+			hint := "fix or remove the file, then log in again with cs auth login"
+			if t.Profile.KeptIn() == profile.KeychainStore {
+				hint = "unlock the keychain, or log in again with cs auth login --credential-store file"
+			}
+			return t, failure.Wrap(err, "could not read the credential of profile "+t.Name+" from "+t.CredentialLocation, hint)
+		}
 	}
 	if t.Profile.APIURL == "" || t.Credential.Empty() {
 		return t, failure.Usage(notLoggedIn(t.Name), loginHint)
