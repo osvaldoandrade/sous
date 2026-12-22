@@ -1,0 +1,30 @@
+# yaml-language-server: $schema=../scenario.schema.json
+name: error-conflict-function
+description: >-
+  Creating a function again with the same request returns the one that
+  exists; creating it under the same name with another runtime is
+  409 CS_ALREADY_EXISTS.
+vars:
+  fn: "conf-${run}-twice"
+steps:
+  - name: create the function
+    call: functions.create
+    args:
+      body: {name: "${fn}"}
+    expect:
+      result: {name: "${fn}", runtime: cs-js}
+  - name: the same request again returns it
+    call: functions.create
+    args:
+      body: {name: "${fn}"}
+    expect:
+      result: {name: "${fn}", runtime: cs-js}
+  - name: the same name with another runtime is taken
+    call: functions.create
+    args:
+      body: {name: "${fn}", runtime: cs-python, entry: function.py}
+    expect:
+      error: {status: 409, code: CS_ALREADY_EXISTS}
+cleanup:
+  - call: functions.delete
+    args: {function: "${fn}"}

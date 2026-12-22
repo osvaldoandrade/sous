@@ -1,0 +1,74 @@
+# yaml-language-server: $schema=../scenario.schema.json
+name: publish-by-steps
+description: >-
+  The calls that functions.deploy makes, one by one: create the function,
+  upload its files as a draft, publish the draft under an alias, and read the
+  version back, with the limits of the manifest where the publish left them
+  out.
+vars:
+  fn: "conf-${run}-steps"
+steps:
+  - name: create the function
+    call: functions.create
+    args:
+      body: {name: "${fn}"}
+    expect:
+      result:
+        tenant: "${env.tenant}"
+        namespace: default
+        name: "${fn}"
+        runtime: cs-js
+        entry: function.js
+        handler: default
+        created_at_ms: {$type: integer, $gte: 1}
+  - name: upload its files as a draft
+    call: functions.uploadDraft
+    args:
+      function: "${fn}"
+      body:
+        files: {$fixture_files: hello}
+    expect:
+      result:
+        draft_id: {$type: string, $contains: drf_}
+        sha256: {$type: string, $not: ""}
+        size_bytes: {$gte: 1}
+    save: {draft: draft_id, sha: sha256}
+  - name: publish the draft under an alias
+    call: versions.publish
+    args:
+      function: "${fn}"
+      body:
+        draft_id: "${draft}"
+        alias: live
+        config: {authz: {invoke_http_roles: ["cs:function:invoke:api"]}}
+    expect:
+      result: {version: 1, sha256: "${sha}"}
+  - name: the version has the code of the draft and the limits of the manifest
+    call: versions.get
+    args: {function: "${fn}", version: 1}
+    expect:
+      result:
+        version: 1
+        sha256: "${sha}"
+        config:
+          timeout_ms: 3000
+          memory_mb: 64
+          max_concurrency: 4
+          authz: {invoke_http_roles: ["cs:function:invoke:api"]}
+  - name: the alias points at it
+    call: aliases.get
+    args: {function: "${fn}", alias: live}
+    expect:
+      result: {alias: live, version: 1}
+  - name: the version runs, named by its number
+    call: invocations.sync
+    args:
+      function: "${fn}"
+      body: {ref: {version: 1}, event: {name: steps}}
+    expect:
+      result:
+        status: success
+        result: {statusCode: 200, body: '{"message":"hello, steps"}'}
+cleanup:
+  - call: functions.delete
+    args: {function: "${fn}"}

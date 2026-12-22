@@ -1,0 +1,52 @@
+# yaml-language-server: $schema=../scenario.schema.json
+name: deploy
+description: >-
+  functions.deploy reads a function directory and its manifest.json, creates
+  the function when it is missing, uploads the draft, publishes it and points
+  the alias at the new version. Deployed again, the function gets version 2
+  and the alias follows it.
+vars:
+  fn: "conf-${run}-deploy"
+steps:
+  - name: deploy a function that does not exist yet
+    call: functions.deploy
+    args: &deploy
+      fixture: hello
+      function: "${fn}"
+      alias: live
+      config: {authz: {invoke_http_roles: ["cs:function:invoke:api"]}}
+    expect:
+      result: {version: 1, sha256: {$type: string, $not: ""}}
+  - name: the function, its alias and its version
+    call: functions.get
+    args: {function: "${fn}"}
+    expect:
+      result:
+        function:
+          name: "${fn}"
+          runtime: cs-js
+          entry: function.js
+          handler: default
+          deleted_at_ms: null
+        aliases: [{alias: live, version: 1}]
+        latest_version: {version: 1}
+  - name: deploy the same directory again
+    call: functions.deploy
+    args: *deploy
+    expect:
+      result: {version: 2}
+  - name: the alias moved to the new version
+    call: aliases.get
+    args: {function: "${fn}", alias: live}
+    expect:
+      result: {alias: live, version: 2}
+  - name: both versions are kept
+    call: versions.list
+    args: {function: "${fn}"}
+    expect:
+      list:
+        count: 2
+        contains: [{version: 1}, {version: 2}]
+cleanup:
+  - call: functions.delete
+    args: {function: "${fn}"}

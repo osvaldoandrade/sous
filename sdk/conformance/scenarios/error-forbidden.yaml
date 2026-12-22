@@ -1,0 +1,49 @@
+# yaml-language-server: $schema=../scenario.schema.json
+name: error-forbidden
+description: >-
+  The reader principal holds a key of the tenant with one scope,
+  cs:function:read. It reads a function, and anything else it tries is
+  403 CS_AUTHZ_DENIED. A call for another tenant than the token's is
+  403 CS_AUTHZ_RESOURCE_MISMATCH, whatever the scopes.
+vars:
+  fn: "conf-${run}-guarded"
+steps:
+  - name: the default principal creates a function
+    call: functions.create
+    args:
+      body: {name: "${fn}"}
+  - name: the reader's token has the scope to read, and not to create
+    call: auth.whoami
+    as: reader
+    expect:
+      result:
+        tenant: "${env.tenant}"
+        roles: {$contains: "cs:function:read", $not: {$contains: "cs:function:create"}}
+  - name: the reader reads the function
+    call: functions.get
+    as: reader
+    args: {function: "${fn}"}
+    expect:
+      result: {function: {name: "${fn}"}}
+  - name: the reader may not create one
+    call: functions.create
+    as: reader
+    args:
+      body: {name: "conf-${run}-other"}
+    expect:
+      error: {status: 403, code: CS_AUTHZ_DENIED}
+  - name: nor delete one
+    call: functions.delete
+    as: reader
+    args: {function: "${fn}"}
+    expect:
+      error: {status: 403, code: CS_AUTHZ_DENIED}
+  - name: no token reaches another tenant
+    call: functions.get
+    tenant: "${env.other_tenant}"
+    args: {function: "${fn}"}
+    expect:
+      error: {status: 403, code: CS_AUTHZ_RESOURCE_MISMATCH}
+cleanup:
+  - call: functions.delete
+    args: {function: "${fn}"}

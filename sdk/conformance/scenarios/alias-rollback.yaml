@@ -1,0 +1,64 @@
+# yaml-language-server: $schema=../scenario.schema.json
+name: alias-rollback
+description: >-
+  Two versions behind one alias. The alias follows the newer one; set back to
+  version 1, it rolls the function back, and the next invocation through it
+  runs the code of version 1.
+vars:
+  fn: "conf-${run}-alias"
+steps:
+  - name: deploy the first code
+    call: functions.deploy
+    args:
+      fixture: answer-v1
+      function: "${fn}"
+      alias: live
+      config: &config {authz: {invoke_http_roles: ["cs:function:invoke:api"]}}
+    expect:
+      result: {version: 1}
+  - name: deploy the second
+    call: functions.deploy
+    args:
+      fixture: answer-v2
+      function: "${fn}"
+      alias: live
+      config: *config
+    expect:
+      result: {version: 2}
+  - name: the alias runs version 2
+    call: invocations.sync
+    args: &invoke
+      function: "${fn}"
+      body: {ref: {alias: live}, event: {}}
+    expect:
+      result: {status: success, result: {body: v2}}
+  - name: roll back to version 1
+    call: aliases.set
+    args:
+      function: "${fn}"
+      alias: live
+      body: {version: 1}
+    expect:
+      result: {alias: live, version: 1, updated_at_ms: {$type: integer, $gte: 1}}
+  - name: the alias runs version 1
+    call: invocations.sync
+    args: *invoke
+    expect:
+      result: {status: success, result: {body: v1}}
+  - name: the function has one alias, on version 1
+    call: aliases.list
+    args: {function: "${fn}"}
+    expect:
+      list:
+        count: 1
+        contains: [{alias: live, version: 1}]
+  - name: and version 2 is still its latest
+    call: functions.get
+    args: {function: "${fn}"}
+    expect:
+      result:
+        aliases: [{alias: live, version: 1}]
+        latest_version: {version: 2}
+cleanup:
+  - call: functions.delete
+    args: {function: "${fn}"}
