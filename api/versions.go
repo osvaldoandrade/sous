@@ -36,7 +36,9 @@ type VersionConfig struct {
 	MaxConcurrency int               `json:"max_concurrency"`
 	Env            map[string]string `json:"env"`
 	// Capabilities are the kv, codeq and http capabilities, in the shape of
-	// the manifest's.
+	// the manifest's, and invoke, {"functions": [...]}, the functions of the
+	// tenant the function may call with cs.invoke, when the manifest lists
+	// any. The runtime enforces those of the manifest in the bundle.
 	Capabilities map[string]any `json:"capabilities"`
 	Authz        VersionAuthz   `json:"authz"`
 	// Secrets are references to secrets: NAME, NAME=provider/path or

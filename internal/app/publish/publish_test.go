@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -62,6 +63,26 @@ func TestPublishSignsTheConfigurationTheManifestCompletes(t *testing.T) {
 	signed := h.sigs.verified[0]
 	if signed.Tenant != "t_abc123" || signed.Function != "fn1" || signed.SHA256 != h.store.draft.SHA256 || signed.Config.MemoryMB != 64 {
 		t.Fatalf("signed = %+v", signed)
+	}
+}
+
+// The functions a manifest lets its function call are in the configuration
+// it is stored and signed with; a manifest that lets it call none leaves the
+// member out, as before functions could call functions.
+func TestPublishStoresTheFunctionsAManifestMayCall(t *testing.T) {
+	calling := strings.Replace(validManifest, `"timeoutMs":1000}}}`, `"timeoutMs":1000},"invoke":{"functions":["notify","billing/charge"]}}}`, 1)
+	for manifest, want := range map[string]any{
+		validManifest: nil,
+		calling:       map[string]any{"functions": []string{"notify", "billing/charge"}},
+	} {
+		h := newHarness(t, draftOf(t, manifest, code), resolver{})
+		if _, err := h.svc.Publish(context.Background(), live(t), Request{DraftID: "drf_1"}); err != nil {
+			t.Fatal(err)
+		}
+		stored, signed := h.store.published[0].Version.Config, h.sigs.verified[0].Config
+		if got := stored.Capabilities["invoke"]; !reflect.DeepEqual(got, want) || !reflect.DeepEqual(signed.Capabilities["invoke"], want) {
+			t.Errorf("stored capabilities.invoke %#v, signed %#v, want %#v", got, signed.Capabilities["invoke"], want)
+		}
 	}
 }
 

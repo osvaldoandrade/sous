@@ -297,7 +297,9 @@ fn full_config(mut config: VersionConfig, bundle: &Bundle) -> VersionConfig {
 /// The capabilities of a manifest as the server stores them: `{"kv":
 /// {"prefixes", "ops"}, "codeq": {"publish_topics"}, "http": {"allow_hosts",
 /// "timeout_ms"}}`. A list the manifest leaves out is `null` and a timeout
-/// 0, as the server reads them.
+/// 0, as the server reads them. `"invoke": {"functions"}` is there only when
+/// the manifest lists functions under it, so that a manifest without it
+/// keeps the configuration, and the signature, it had.
 fn manifest_capabilities(capabilities: Option<&Value>) -> Map<String, Value> {
     let field = |group: &str, name: &str| {
         capabilities
@@ -312,10 +314,19 @@ fn manifest_capabilities(capabilities: Option<&Value>) -> Map<String, Value> {
         "codeq": {"publish_topics": list("codeq", "publishTopics")},
         "http": {"allow_hosts": list("http", "allowHosts"), "timeout_ms": timeout},
     });
-    match shaped {
+    let mut map = match shaped {
         Value::Object(map) => map,
         _ => Map::new(),
+    };
+    if let Some(functions) =
+        field("invoke", "functions").filter(|f| f.as_array().is_some_and(|list| !list.is_empty()))
+    {
+        map.insert(
+            "invoke".into(),
+            serde_json::json!({ "functions": functions }),
+        );
     }
+    map
 }
 
 /// The signing callback of a deploy: see [`DeployOptions::with_signer`].
@@ -673,6 +684,29 @@ mod tests {
                 "http": {"allow_hosts": null, "timeout_ms": 0}
             })
         );
+    }
+
+    #[test]
+    fn the_functions_a_manifest_may_call_are_there_only_when_listed() {
+        let with = |invoke: Value| {
+            let capabilities =
+                serde_json::json!({"kv": {"prefixes": [], "ops": []}, "invoke": invoke});
+            let full = full_config(
+                VersionConfig::default(),
+                &bundle(ManifestLimits::default(), Some(capabilities)),
+            );
+            full.capabilities
+                .expect("capabilities")
+                .get("invoke")
+                .cloned()
+        };
+        assert_eq!(
+            with(serde_json::json!({"functions": ["notify", "billing/charge"]})),
+            Some(serde_json::json!({"functions": ["notify", "billing/charge"]}))
+        );
+        assert_eq!(with(serde_json::json!({"functions": []})), None);
+        assert_eq!(with(serde_json::json!({})), None);
+        assert_eq!(with(Value::Null), None);
     }
 
     #[test]

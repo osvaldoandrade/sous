@@ -98,6 +98,10 @@ Capability families the manifest must declare:
 - `codeq` — codeQ topics on which the function may publish.
 - `http` — outbound hosts the function may fetch from, plus a per-call timeout.
 
+One capability family is optional, and a manifest without it grants nothing of it:
+
+- `invoke` — `{"functions": [...]}`, the functions of the tenant the function may call: each the name of a function in the namespace the caller runs in, or `namespace/function`, at most 64. The configuration of a version names it as `capabilities.invoke` only when the manifest lists at least one function, so that a manifest without it keeps the configuration, and the signature, it had.
+
 The `cs-js` and `cs-wasm` runtimes treat user code as untrusted.
 
 There is no implicit filesystem, no implicit process spawn, no implicit network.

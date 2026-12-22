@@ -34,7 +34,8 @@ pub struct VersionConfig {
     /// The environment of the function.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub env: Option<BTreeMap<String, String>>,
-    /// The kv, codeq and http capabilities, in the shape of the manifest's.
+    /// The kv, codeq and http capabilities, in the shape of the manifest's,
+    /// and invoke, the functions the function may call, when it lists any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capabilities: Option<serde_json::Map<String, serde_json::Value>>,
     /// The roles that may run the version, by trigger.

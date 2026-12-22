@@ -2917,7 +2917,12 @@ components:
           additionalProperties: {type: string}
         capabilities:
           type: [object, 'null']
-          description: The kv, codeq and http capabilities, in the shape of the manifest's.
+          description: >-
+            The kv, codeq and http capabilities, in the shape of the
+            manifest's, and invoke, {"functions": [...]}, the functions of the
+            tenant the function may call with cs.invoke, when the manifest
+            lists any. The runtime enforces those of the manifest in the
+            bundle.
         authz: {$ref: '#/components/schemas/VersionAuthz'}
         secrets:
           type: array

@@ -1161,7 +1161,7 @@ export interface components {
             env?: {
                 [key: string]: string;
             } | null;
-            /** @description The kv, codeq and http capabilities, in the shape of the manifest's. */
+            /** @description The kv, codeq and http capabilities, in the shape of the manifest's, and invoke, {"functions": [...]}, the functions of the tenant the function may call with cs.invoke, when the manifest lists any. The runtime enforces those of the manifest in the bundle. */
             capabilities?: Record<string, unknown> | null;
             authz?: components["schemas"]["VersionAuthz"];
             /** @description Secret references: NAME, NAME=provider/path or NAME=provider/path#json-field:key. A path may not leave the tenant. */

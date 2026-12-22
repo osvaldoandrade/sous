@@ -107,6 +107,9 @@ type manifest struct {
 			AllowHosts []string `json:"allowHosts"`
 			TimeoutMS  int      `json:"timeoutMs"`
 		} `json:"http"`
+		Invoke struct {
+			Functions []string `json:"functions"`
+		} `json:"invoke"`
 	} `json:"capabilities"`
 	Imports map[string]struct {
 		Path string `json:"path"`
@@ -117,7 +120,8 @@ type manifest struct {
 // fills them in before it stores and verifies a configuration: limits left at
 // 0 take the manifest's, and capabilities left nil the manifest's, in the
 // shape of the configuration. A list the manifest leaves out is null in it,
-// as on the server.
+// as on the server, and invoke is there only when the manifest lists
+// functions under it.
 func (m manifest) configFor(cfg api.VersionConfig) api.VersionConfig {
 	if cfg.TimeoutMS == 0 {
 		cfg.TimeoutMS = m.Limits.TimeoutMS
@@ -134,6 +138,9 @@ func (m manifest) configFor(cfg api.VersionConfig) api.VersionConfig {
 			"kv":    map[string]any{"prefixes": caps.KV.Prefixes, "ops": caps.KV.Ops},
 			"codeq": map[string]any{"publish_topics": caps.CodeQ.PublishTopics},
 			"http":  map[string]any{"allow_hosts": caps.HTTP.AllowHosts, "timeout_ms": caps.HTTP.TimeoutMS},
+		}
+		if len(caps.Invoke.Functions) > 0 {
+			cfg.Capabilities["invoke"] = map[string]any{"functions": caps.Invoke.Functions}
 		}
 	}
 	return cfg
