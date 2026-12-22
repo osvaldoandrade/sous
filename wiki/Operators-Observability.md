@@ -130,7 +130,7 @@ The invoker times where the time of each invocation goes, in stages that do not 
 | `execute` | The rest of the time of the runtime: running the function. A process that was ended without an answer counts all its time here. |
 | `record` | Making the outcome durable: writing the activation (`durability: sync`, queued work), or handing it to the writer of the activations (`durability: async`). |
 
-The mean of a stage is `rate(cs_invocation_stage_seconds_sum[5m]) / rate(cs_invocation_stage_seconds_count[5m])`. On a warm synchronous call of a small cs-js function, with a store that answers at once, the stages take about 1 µs (`admission`), 0.4 µs (`resolve`), 9 µs (`code`), 0.6 µs (`prepare`), 0.3 µs (`compile`), 35–40 µs (`execute`) and 1.5 µs (`record`) each, and about 60 µs of `handover` in a process kept for the function (`BenchmarkWarmCallStages` in `internal/roles/invoker`). On the real stack, `record` is the durable write of CefasDB, about 6 ms, unless the function has `durability: async`.
+The mean of a stage is `rate(cs_invocation_stage_seconds_sum[5m]) / rate(cs_invocation_stage_seconds_count[5m])`. On a warm synchronous call of a small cs-js function, with a store that answers at once, the stages take about 1–2 µs (`admission`), 0.5 µs (`resolve`), 7.5–8 µs (`code`), 0.5 µs (`prepare`), 0.2–0.3 µs (`compile`), 30 µs (`execute`) and 1.2–1.5 µs (`record`) each, and about 45 µs of `handover` in a process kept for the function (`BenchmarkWarmCallStages` in `internal/roles/invoker`). On the real stack, `record` is the durable write of CefasDB, about 6 ms, unless the function has `durability: async`.
 
 ### Caches
 
@@ -345,7 +345,7 @@ The W3C trace context (`traceparent`, `tracestate`) goes only to the processes o
 - from a process with the `control` or `gateway` role to an invoker in another process (`cs_invoker_pool.url`), on the internal request;
 - into the process of a function (`isolation.mode: process`), with the invocation;
 - onto the messages the platform queues for itself on codeQ, in the `trace` field of the envelope: the asynchronous calls of the API on `cs.invoke`, so that the invocation continues the trace of the call that queued it, with each of its retries, and the dead letters. The messages of a tenant's own topics, which others may read, carry none, and the invocations of a subscription begin traces of their own;
-- from `cs.http.fetch` of a function to the installation's own gateway, the hosts named in `cs_invoker_pool.parent_activation_hosts`, beside `X-CS-Parent-Activation`, in place of what the function set. No other host gets it from the platform; a `traceparent` the function sets itself for another host is left as it set it.
+- from `cs.http.fetch` of a function to the installation's own gateway, the hosts named in `cs_invoker_pool.parent_activation_hosts`, beside `X-CS-Parent-Activation`, in place of what the function set. No other host gets it from the platform, also when the gateway redirects the request elsewhere; a `traceparent` the function sets itself for another host is left as it set it.
 
 The gateway also keeps the request's `traceparent` header in `InvocationRequest.trigger.source.traceparent`, which the activation record keeps and the function sees as `ctx.trigger.source.traceparent`, whether the process traces or not.
 

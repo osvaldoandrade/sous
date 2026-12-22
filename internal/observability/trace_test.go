@@ -132,6 +132,17 @@ func TestTheTraceGoesToTheGatewayAlone(t *testing.T) {
 		{name: "to another host, the function's own", ctx: inFunction, url: "https://api.example.com/x", preset: callerTrace, want: callerTrace[:35]},
 		{name: "not traced", ctx: WithParentHosts(WithParent(context.Background(), "act-1"), []string{"gateway.example.com"}), url: "https://gateway.example.com/x"},
 	}
+	// A redirect from the gateway to another host carries the headers of
+	// the request to the gateway: what the platform set there goes no
+	// further.
+	toGateway := httptest.NewRequest(http.MethodPost, "https://gateway.example.com/x", nil)
+	InjectParentHeader(inFunction, toGateway)
+	redirected := httptest.NewRequest(http.MethodPost, "https://elsewhere.example.com/y", nil)
+	redirected.Header = toGateway.Header.Clone()
+	InjectParentHeader(inFunction, redirected)
+	if got := redirected.Header.Get("traceparent"); got != "" {
+		t.Fatalf("a redirect from the gateway to another host carried traceparent %q", got)
+	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			req := httptest.NewRequest(http.MethodPost, tc.url, nil)
@@ -139,6 +150,9 @@ func TestTheTraceGoesToTheGatewayAlone(t *testing.T) {
 				req.Header.Set("traceparent", tc.preset)
 			}
 			InjectParentHeader(tc.ctx, req)
+			if tc.want == "" && req.Header.Get("tracestate") != "" {
+				t.Fatalf("tracestate = %q", req.Header.Get("tracestate"))
+			}
 			got := req.Header.Get("traceparent")
 			if len(got) > 35 {
 				got = got[:35]

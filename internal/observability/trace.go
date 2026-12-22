@@ -131,6 +131,21 @@ func injectTrace(ctx context.Context, header http.Header) {
 	}
 }
 
+// dropTrace removes from header the trace context of ctx, which the platform
+// set for the gateway and a redirect carried on; a trace context the
+// function set itself stays.
+func dropTrace(ctx context.Context, header http.Header) {
+	if !trace.SpanContextFromContext(ctx).IsValid() {
+		return
+	}
+	ours := propagation.HeaderCarrier{}
+	w3c.Inject(ctx, ours)
+	if header.Get("traceparent") == ours.Get("traceparent") {
+		header.Del("traceparent")
+		header.Del("tracestate")
+	}
+}
+
 // Middleware traces the requests a role serves: it continues the trace of
 // the caller, when the request carries one, in a span of the server named
 // by the method and the route the request matched, not by its path. Without
