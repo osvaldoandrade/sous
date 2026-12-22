@@ -111,12 +111,12 @@ func (s *server) healthz(w http.ResponseWriter, _ *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, api.Status{Status: api.StatusOK})
 }
 
+// readyz says whether the gateway can serve calls: whether it reaches the
+// storage, which every call reads. The queue is not asked: every call of the
+// gateway has a caller that waits and goes straight to an invoker, so an
+// outage of the queue must not take the gateway out of the load balancer.
 func (s *server) readyz(w http.ResponseWriter, r *http.Request) {
-	err := s.store.Ping(r.Context())
-	if err == nil {
-		err = s.broker.Ping(r.Context())
-	}
-	if err != nil {
+	if err := s.store.Ping(r.Context()); err != nil {
 		httpx.WriteHTTP(w, err, requestID(r))
 		return
 	}
