@@ -64,6 +64,10 @@
 //		fmt.Println(fn.Name)
 //	}
 //
+// The log of an activation pages by line offsets: Logs.ListPage returns a
+// page as the operation answers it, an api.ActivationLogs, and Logs.List and
+// Logs.Follow yield its lines as api.LogEntry, each with its offset.
+//
 // # Dependencies
 //
 // The package depends on the standard library and package api alone.

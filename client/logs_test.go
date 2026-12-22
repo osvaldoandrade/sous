@@ -230,8 +230,66 @@ func TestListOfARunningActivationIsEmpty(t *testing.T) {
 	if err != nil || len(lines) != 0 || len(s.logReads) != 1 {
 		t.Fatalf("lines %q, error %v, %d reads", lines, err, len(s.logReads))
 	}
-	page, err := h.c.Logs.ListPage(context.Background(), "act-1", ListOptions{})
-	if err != nil || page.NextCursor != "" || page.Items == nil {
-		t.Fatalf("page %+v, %v", page, err)
+}
+
+func TestListGoesOnAfterAPageWithoutACursor(t *testing.T) {
+	s := &logServer{pages: []string{
+		stream(entry(0, "a"), `{"eof":false,"next_cursor":"","truncated":false}`),
+		stream(entry(1, "b"), trailer(true, 2)),
+	}}
+	h := newHarness(t, s.answer)
+	lines, err := collect(t, h.c.Logs.List(context.Background(), "act-1", ListOptions{}))
+	if err != nil || !reflect.DeepEqual(lines, []string{"0:a", "1:b"}) || !reflect.DeepEqual(s.logReads, []string{"", "1"}) {
+		t.Fatalf("lines %q, cursors %q, error %v", lines, s.logReads, err)
+	}
+}
+
+// A server that answers the cursor it was given would be read forever.
+func TestListStopsAtALogCursorThatDoesNotMove(t *testing.T) {
+	s := &logServer{pages: []string{stream(entry(3, "a"), trailer(false, 3))}}
+	h := newHarness(t, s.answer)
+	lines, err := collect(t, h.c.Logs.List(context.Background(), "act-1", ListOptions{Cursor: "3"}))
+	if err != nil || !reflect.DeepEqual(lines, []string{"3:a"}) || len(s.logReads) != 1 {
+		t.Fatalf("lines %q, %d reads, error %v", lines, len(s.logReads), err)
+	}
+}
+
+// ListPage reads the JSON answer of the operation, the truncation of the log
+// included.
+func TestListPageReturnsTheAnswerOfTheOperation(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		body string
+		want api.ActivationLogs
+	}{
+		{
+			"a page", `{"chunks":["a","b"],"cursor":"2","next_cursor":"2","truncated":false}`,
+			api.ActivationLogs{Chunks: []string{"a", "b"}, Cursor: "2", NextCursor: "2"},
+		},
+		{
+			"the last page of a cut log", `{"chunks":["{\"truncated\": true}"],"cursor":"9","next_cursor":"","truncated":true}`,
+			api.ActivationLogs{Chunks: []string{`{"truncated": true}`}, Cursor: "9", Truncated: true},
+		},
+		{
+			"the empty page of a running activation", `{"chunks":null,"cursor":"0","next_cursor":"","truncated":false}`,
+			api.ActivationLogs{Chunks: []string{}, Cursor: "0"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t, func(w http.ResponseWriter, r request) {
+				if r.Query.Has("format") || r.Header.Get("Accept") != contentTypeJSON {
+					t.Errorf("query %v, Accept %q", r.Query, r.Header.Get("Accept"))
+				}
+				_, _ = w.Write([]byte(tc.body))
+			})
+			got, err := h.c.Logs.ListPage(context.Background(), "act-1", ListOptions{})
+			if err != nil || !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("%+v, %v, want %+v", got, err, tc.want)
+			}
+		})
+	}
+	h := newHarness(t, nil)
+	if got, err := h.c.WithTenant("").Logs.ListPage(context.Background(), "act-1", ListOptions{}); !errors.Is(err, ErrNoTenant) || got.Chunks == nil {
+		t.Fatalf("%+v, %v", got, err)
 	}
 }

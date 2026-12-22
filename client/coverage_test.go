@@ -236,7 +236,7 @@ func TestEveryOperationHasAMethod(t *testing.T) {
 				t.Fatalf("the document has no operation %s", cv.op)
 			}
 			h := newHarness(t, func(w http.ResponseWriter, r request) {
-				if strings.HasSuffix(r.Path, "/logs") {
+				if strings.HasSuffix(r.Path, "/logs") && r.Query.Get("format") == "ndjson" {
 					_, _ = w.Write([]byte(`{"eof":true,"next_cursor":"0","truncated":false}` + "\n"))
 					return
 				}

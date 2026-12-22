@@ -22,39 +22,73 @@ var errNoTrailer = errors.New("the log stream ended before its trailer")
 const followGraceReads = 3
 
 // LogsService reads and follows the logs of the activations of the client's
-// tenant. Its calls read the log as NDJSON, one api.LogEntry per line of the
-// log and an api.LogTrailer last.
+// tenant. ListPage reads a page of a log as the JSON answer of the
+// operation; List and Follow read it as NDJSON, an api.LogEntry per line of
+// the log and an api.LogTrailer last, and yield the entries.
 type LogsService struct{ c *Client }
 
-// logPage is a page of a log, as one request reads it.
+// logPage is a page of a log in NDJSON, as one request reads it.
 type logPage struct {
 	entries []api.LogEntry
 	trailer api.LogTrailer
 }
 
-// ListPage reads a page of the log of an activation from opts.Cursor, a line
-// offset, on. The log is there once the activation ended; until then a page
-// is empty. NextCursor is empty after the last line of the log, and on an
-// empty page.
-func (s *LogsService) ListPage(ctx context.Context, activationID string, opts ListOptions) (api.List[api.LogEntry], error) {
-	page, err := s.page(ctx, activationID, opts)
-	if err != nil {
-		return api.List[api.LogEntry]{Items: []api.LogEntry{}}, err
+// next returns the cursor of the page after p, which was read from cursor.
+func (p logPage) next(cursor string) string {
+	switch {
+	case p.trailer.NextCursor != "":
+		return p.trailer.NextCursor
+	case len(p.entries) > 0:
+		// A trailer without a cursor would read the page again.
+		return itoa64(p.entries[len(p.entries)-1].Offset + 1)
 	}
-	list := api.List[api.LogEntry]{Items: page.entries}
-	if !page.trailer.EOF && len(page.entries) > 0 {
-		list.NextCursor = page.trailer.NextCursor
-	}
-	return list, nil
+	return cursor
 }
 
-// List yields the lines of the log of an activation from opts.Cursor on, page
-// after page, to the end of the log. The log is there once the activation
-// ended: for one that has not, List yields nothing, and Follow waits.
+// ListPage reads a page of the log of an activation from opts.Cursor, a line
+// offset, on: the JSON answer of the operation, its lines in Chunks. The log
+// is there once the activation ended; until then a page is empty.
+// NextCursor is empty when the page holds fewer lines than its limit, and
+// Truncated says that the log reached its size limit and was cut.
+func (s *LogsService) ListPage(ctx context.Context, activationID string, opts ListOptions) (api.ActivationLogs, error) {
+	out := api.ActivationLogs{Chunks: []string{}}
+	path, err := s.c.tenantPath("/activations/%s/logs", activationID)
+	if err != nil {
+		return out, err
+	}
+	err = s.c.t.get(ctx, path, opts.values(nil), &out, nil)
+	if out.Chunks == nil {
+		out.Chunks = []string{}
+	}
+	return out, err
+}
+
+// List yields the lines of the log of an activation from opts.Cursor on, each
+// with its offset, page after page, to the end of the log. The log is there
+// once the activation ended: for one that has not, List yields nothing, and
+// Follow waits. An error is yielded last.
 func (s *LogsService) List(ctx context.Context, activationID string, opts ListOptions) iter.Seq2[api.LogEntry, error] {
-	return all(ctx, opts, func(ctx context.Context, o ListOptions) (api.List[api.LogEntry], error) {
-		return s.ListPage(ctx, activationID, o)
-	})
+	return func(yield func(api.LogEntry, error) bool) {
+		for {
+			page, err := s.page(ctx, activationID, opts)
+			if err != nil {
+				yield(api.LogEntry{}, err)
+				return
+			}
+			for _, entry := range page.entries {
+				if !yield(entry, nil) {
+					return
+				}
+			}
+			next := page.next(opts.Cursor)
+			// An empty page is the end of what there is to read now; a cursor
+			// that does not move would read the same page forever.
+			if page.trailer.EOF || len(page.entries) == 0 || next == opts.Cursor {
+				return
+			}
+			opts.Cursor = next
+		}
+	}
 }
 
 // Follow yields the lines of the log of an activation from opts.Cursor on,
@@ -78,13 +112,7 @@ func (s *LogsService) Follow(ctx context.Context, activationID string, opts List
 					return
 				}
 			}
-			switch {
-			case page.trailer.NextCursor != "":
-				opts.Cursor = page.trailer.NextCursor
-			case len(page.entries) > 0:
-				// A trailer without a cursor would read the page again.
-				opts.Cursor = itoa64(page.entries[len(page.entries)-1].Offset + 1)
-			}
+			opts.Cursor = page.next(opts.Cursor)
 			switch {
 			case page.trailer.EOF:
 				return

@@ -291,10 +291,9 @@ func TestTheServicesSendTheirCalls(t *testing.T) {
 			call: func(ctx context.Context, c *Client) (any, error) { return c.Activations.Tree(ctx, "act-1") },
 		},
 		{
-			name: "Logs.ListPage", method: "GET", path: "/v1/tenants/acme/activations/act-1/logs", query: "cursor=2&format=ndjson&limit=2",
-			header: map[string]string{"Accept": "application/x-ndjson"},
-			raw:    "{\"offset\":2,\"line\":\"[info] a\"}\n{\"offset\":3,\"line\":\"[error] b\\nc\"}\n{\"eof\":false,\"next_cursor\":\"4\",\"truncated\":false}\n",
-			want:   api.List[api.LogEntry]{Items: []api.LogEntry{{Offset: 2, Line: "[info] a"}, {Offset: 3, Line: "[error] b\nc"}}, NextCursor: "4"},
+			name: "Logs.ListPage", method: "GET", path: "/v1/tenants/acme/activations/act-1/logs", query: "cursor=2&limit=2",
+			header: map[string]string{"Accept": "application/json"},
+			want:   api.ActivationLogs{Chunks: []string{"[info] a", "[error] b\nc"}, Cursor: "4", NextCursor: "4", Truncated: true},
 			call: func(ctx context.Context, c *Client) (any, error) {
 				return c.Logs.ListPage(ctx, "act-1", ListOptions{Limit: 2, Cursor: "2"})
 			},
