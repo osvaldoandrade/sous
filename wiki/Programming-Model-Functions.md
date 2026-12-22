@@ -218,7 +218,7 @@ An audit of past behavior can replay against the exact manifest that was in forc
 The two layers run on different machines, against different inputs, at different moments in the request path:
 
 - **Role enforcement** happens at the trigger boundary, before the function runs. For HTTP, that is the gateway; for a schedule, that is the invoker, when it takes the tick from the queue; for Cadence, that is the poller. A caller that fails the role check never runs the function.
-- **Capability enforcement** happens at the runtime boundary, in the process that runs the function (a function process of its own by default, the invoker with `cs_invoker_pool.isolation.mode: none`), immediately before each host API call. A function that issues `cs.http.fetch` against an undeclared host never produces an outbound connection — the runtime rejects the call before any DNS resolution occurs.
+- **Capability enforcement** happens at the runtime boundary, in the process that runs the function (a function process of its own by default, the invoker with `cs_invoker_pool.isolation.mode: none`), immediately before each host API call; for a function in a process of its own, the invoker checks again each call that the process hands it (keys, codeQ, `cs.invoke`, heartbeats) against the manifest of the bundle it resolved. A function that issues `cs.http.fetch` against an undeclared host never produces an outbound connection — the runtime rejects the call before any DNS resolution occurs.
 
 This split keeps the trust boundary explicit.
 

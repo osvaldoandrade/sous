@@ -317,7 +317,8 @@ func wasmBundle(t *testing.T, memoryMB int, module []byte) []byte {
 func jobFor(tenant string, raw []byte, memoryMB int, timeout time.Duration) Job {
 	deadline := time.Now().Add(timeout)
 	return Job{
-		Bundle: raw,
+		Bundle:       raw,
+		Capabilities: capabilitiesOf(raw),
 		Request: domain.InvocationRequest{
 			ActivationID: "act-" + tenant, RequestID: "req-" + tenant, Tenant: tenant, Namespace: "default",
 			Ref:        domain.Ref{Function: "fn", Version: 1},
@@ -328,6 +329,30 @@ func jobFor(tenant string, raw []byte, memoryMB int, timeout time.Duration) Job 
 		},
 		MemoryMB: memoryMB,
 		Deadline: deadline,
+	}
+}
+
+// capabilitiesOf are the capabilities of the manifest of raw, a bundle, as
+// the invoker gives them to the pool; none when it has no manifest.
+func capabilitiesOf(raw []byte) domain.ManifestCapabilities {
+	reader := tar.NewReader(bytes.NewReader(raw))
+	for {
+		header, err := reader.Next()
+		if err != nil {
+			return domain.ManifestCapabilities{}
+		}
+		if header.Name != "manifest.json" {
+			continue
+		}
+		content, err := io.ReadAll(reader)
+		if err != nil {
+			return domain.ManifestCapabilities{}
+		}
+		manifest, err := domain.ParseManifest(content)
+		if err != nil {
+			return domain.ManifestCapabilities{}
+		}
+		return manifest.Capabilities
 	}
 }
 

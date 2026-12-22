@@ -78,11 +78,8 @@ func (h *Host) KVSetIf(ctx context.Context, key, value string, cond domain.KVCon
 // invocation that the manifest lists. The platform's own topics are refused
 // before the list is read, so that no wildcard opens them.
 func (h *Host) Publish(ctx context.Context, topic string, payload any) error {
-	if IsReservedTopic(topic) {
-		return cserrors.New(cserrors.CSRuntimeCapDenied, "codeq topic is reserved for the platform")
-	}
-	if !TopicAllowed(h.caps.CodeQ.PublishTopics, topic) {
-		return cserrors.New(cserrors.CSRuntimeCapDenied, "codeq topic not allowed")
+	if err := PublishCheck(h.caps.CodeQ.PublishTopics)(topic); err != nil {
+		return err
 	}
 	return callFailure(h.services.CodeQ.Publish(ctx, h.request.Tenant, topic, payload), cserrors.CSCodeQPublishFailed, "cs.codeq.publish")
 }
@@ -107,11 +104,8 @@ var errActivityCanceled = &Error{
 // activity's cancellation, so that a function that does not catch it ends
 // as canceled.
 func (h *Host) Heartbeat(ctx context.Context, details any) error {
-	if h.request.Trigger.Type != "cadence" {
-		return cserrors.New(cserrors.CSRuntimeCapDenied, "cadence heartbeat only for cadence trigger")
-	}
-	if len(h.request.CadenceTaskToken) == 0 {
-		return cserrors.New(cserrors.CSCadenceHBFailed, "cadence heartbeat: the invocation has no task token")
+	if err := HeartbeatCheck(h.request); err != nil {
+		return err
 	}
 	if h.services.Cadence == nil {
 		return cserrors.New(cserrors.CSCadenceHBFailed, "cadence heartbeat: this invoker does not reach Cadence (cs_cadence_poller.cadence.addr)")
