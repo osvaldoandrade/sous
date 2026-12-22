@@ -5,7 +5,8 @@
 #   hack/stack/stack.sh up      build (first run), start and bootstrap
 #   hack/stack/stack.sh token   print a Tikti access token of the dev user
 #   hack/stack/stack.sh config  write a Sous configuration for this stack
-#   hack/stack/stack.sh env     print the variables the stack tests read
+#   hack/stack/stack.sh env     print the variables the stack tests and the SDK
+#                               conformance runners read
 #   hack/stack/stack.sh down    stop everything
 #   hack/stack/stack.sh reset   stop everything and delete what it stored
 #
@@ -78,6 +79,18 @@ SCOPES="$SCOPES,cs:cadence:worker:create,cs:cadence:worker:read,cs:cadence:worke
 # sign-in for one, and `cs auth login` exchanges an API key for one.
 SOUS_SCOPES="[\"${SCOPES//,/\",\"}\"]"
 SOUS_GRANTS='["client_credentials","token_exchange"]'
+# The SDK conformance suite (sdk/conformance) acts as two more principals.
+# "reader" is a key of $TENANT that may only read functions, so that the SDKs
+# meet a 403 for a scope the token lacks. "throttled" is a key of a tenant of
+# its own, whose :invoke rate the suite's rate-limit scenario uses up: Sous
+# keeps a bucket per tenant, so the 429 it causes reaches no other scenario.
+READER_SCOPES='["cs:function:read"]'
+THROTTLED_TENANT="throttled-dev"
+# The request rate per tenant of the Sous the suite runs against
+# (cs_http_gateway.rate_limits.tenant_rps, which the control plane applies to
+# :invoke too): crossed in a few calls by the rate-limit scenario, and far
+# above what the other scenarios send. The stack tests keep the default.
+CONFORMANCE_TENANT_RPS=20
 CODEQ_SCOPES='["codeq:claim","codeq:heartbeat","codeq:nack","codeq:abandon","codeq:result"]'
 # Sous also keeps the schedules of its tenants on its own queues, which codeQ
 # leaves to administrators of the tenant that owns them.
@@ -153,9 +166,11 @@ access_token() { cached "access-$1-$3.token" exchange "$@"; } # access_token <te
 # api_key creates a Tikti API key of a tenant: a service client named after the
 # audience of its tokens, which accepts the grants given (client_credentials
 # when none is), and a key for it. The client is created here and not by
-# tikti-bootstrap, whose clients do not accept API keys.
-api_key() { # api_key <tenant> <email> <audience> <scopes> <file> [grants]
-  local file="$RUN/$5" grants="${6:-[\"client_credentials\"]}"
+# tikti-bootstrap, whose clients do not accept API keys. The key has the
+# scopes of the client, or the fewer key-scopes given: Tikti caps the scopes of
+# a key at those of its client, which it keeps as it was first created.
+api_key() { # api_key <tenant> <email> <audience> <scopes> <file> [grants] [key-scopes]
+  local file="$RUN/$5" grants="${6:-[\"client_credentials\"]}" key_scopes="${7:-$4}"
   [ -s "$file" ] && return
   bootstrap "$1" "$2" tikti "code-admin:identity:write,$SCOPES"
   local admin base="$TIKTI_URL/v1/admin/tenants/$1"
@@ -167,7 +182,7 @@ api_key() { # api_key <tenant> <email> <audience> <scopes> <file> [grants]
   [ "$code" = 201 ] || [ "$code" = 409 ] || die "could not create the $3 client of $1 (HTTP $code)"
   local answer; answer="$(mktemp "$RUN/key.XXXXXX")"
   code="$(curl -sS -o "$answer" -w '%{http_code}' -X POST "$base/api-keys" "${auth[@]}" \
-    -d "{\"name\":\"sous\",\"audience\":\"$3\",\"scopes\":$4,\"ttlDays\":365}")"
+    -d "{\"name\":\"sous\",\"audience\":\"$3\",\"scopes\":$key_scopes,\"ttlDays\":365}")"
   if [ "$code" != 201 ]; then
     rm -f "$answer"
     # Tikti has no way to change a client, so one that an older version of
@@ -272,6 +287,15 @@ identities() {
   api_key "$TENANT" "$EMAIL" "$AUDIENCE" "$SOUS_SCOPES" "sous-$TENANT.credential" "$SOUS_GRANTS"
 }
 
+# conformance_identities creates the keys of the principals "reader" and
+# "throttled" of the SDK conformance suite. It runs after identities, which
+# creates the "sous" client of $TENANT with every scope, the cap of the reader's
+# key. The Compose stack does not run the suite and goes without them.
+conformance_identities() {
+  api_key "$TENANT" "$EMAIL" "$AUDIENCE" "$SOUS_SCOPES" "sous-$TENANT-reader.credential" "$SOUS_GRANTS" "$READER_SCOPES"
+  api_key "$THROTTLED_TENANT" throttled@example.com "$AUDIENCE" "$SOUS_SCOPES" "sous-$THROTTLED_TENANT.credential" "$SOUS_GRANTS"
+}
+
 up() {
   need redis-server "Tikti stores its state in Redis"; need openssl "to create local secrets"
   need curl "to check readiness"; need python3 "to read JSON answers"
@@ -282,6 +306,7 @@ up() {
   start_redis
   start_tikti
   identities
+  conformance_identities
   start_cefasdb
   start_codeq
   echo "stack: Tikti $TIKTI_REF ready at $TIKTI_URL (tenant $TENANT, user $EMAIL, audience $AUDIENCE)"
@@ -295,10 +320,22 @@ up() {
 # driver, which is what connects their queues.
 config() {
   running
-  (umask 077; python3 - "$ROOT/config.example.yaml" "$RUN" "$ISSUER" "$TIKTI_URL" "$CEFASDB_ADDR" "$CODEQ_URL" "$TENANT" "$OTHER_TENANT" <<'PY' > "$RUN/sous.yaml"
+  write_config sous.yaml ""
+}
+
+# conformance_config writes the configuration of the Sous that the SDK
+# conformance suite runs against: that of config, with the request rate per
+# tenant at CONFORMANCE_TENANT_RPS.
+conformance_config() {
+  running
+  write_config sous-conformance.yaml "$CONFORMANCE_TENANT_RPS"
+}
+
+write_config() { # write_config <file> <tenant-rps, or empty for the example's>: prints the path
+  (umask 077; python3 - "$ROOT/config.example.yaml" "$RUN" "$ISSUER" "$TIKTI_URL" "$CEFASDB_ADDR" "$CODEQ_URL" "$2" "$TENANT" "$OTHER_TENANT" <<'PY' > "$RUN/$1"
 import sys
-example, run, issuer, tikti, cefasdb, codeq = sys.argv[1:7]
-tenants = sys.argv[7:]
+example, run, issuer, tikti, cefasdb, codeq, tenant_rps = sys.argv[1:8]
+tenants = sys.argv[8:]
 text = open(example).read()
 
 def swap(old, new):
@@ -318,10 +355,12 @@ swap("      addr: 127.0.0.1:18083\n", "      addr: %s\n%s" % (cefasdb, token))
 swap("      base_url: http://127.0.0.1:18082\n", "      base_url: %s\n%s" % (codeq, token))
 seed = "".join('\n        %s/codeq/credential: "%s"' % (t, open("%s/codeq-%s.credential" % (run, t)).read().strip()) for t in tenants)
 swap("      seed: {}\n", "      seed:" + seed + "\n")
+if tenant_rps:
+    swap("    tenant_rps: 200\n", "    tenant_rps: %s\n" % tenant_rps)
 sys.stdout.write(text)
 PY
   )
-  echo "$RUN/sous.yaml"
+  echo "$RUN/$1"
 }
 
 running() {
@@ -377,6 +416,16 @@ print_env() {
   echo "SOUS_STACK_PLATFORM_CREDENTIAL=$(cat "$RUN/codeq-$PLATFORM_TENANT.credential")"
   echo "SOUS_STACK_TENANT_CREDENTIAL=$(cat "$RUN/codeq-$TENANT.credential")"
   echo "SOUS_STACK_OTHER_CREDENTIAL=$(cat "$RUN/codeq-$OTHER_TENANT.credential")"
+  # What the runners of the SDK conformance suite read. Its keys exist once
+  # 'up' has run with this version of the script; the stack tests go without.
+  echo "SOUS_STACK_CONFORMANCE_CONFIG=$(conformance_config)"
+  echo "SOUS_STACK_THROTTLED_TENANT=$THROTTLED_TENANT"
+  if [ -s "$RUN/sous-$TENANT-reader.credential" ]; then
+    echo "SOUS_STACK_READER_CREDENTIAL=$(cat "$RUN/sous-$TENANT-reader.credential")"
+  fi
+  if [ -s "$RUN/sous-$THROTTLED_TENANT.credential" ]; then
+    echo "SOUS_STACK_THROTTLED_CREDENTIAL=$(cat "$RUN/sous-$THROTTLED_TENANT.credential")"
+  fi
 }
 
 down() {
