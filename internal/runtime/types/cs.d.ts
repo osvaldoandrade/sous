@@ -46,7 +46,44 @@ interface CsResponse {
  */
 type CsHandler = (event: any, ctx: CsContext) => unknown | Promise<unknown>;
 
+/** The options of a CsError. */
+interface CsErrorOptions {
+  /** Whether running the work again may succeed. Queued work never runs
+   * again after false, and runs again after true while its retry policy has
+   * attempts left; left out, the policy decides. */
+  retryable?: boolean;
+  /** What led to the error, as for Error. */
+  cause?: unknown;
+}
+
+/**
+ * A failure with a code. A function throws one to fail with a code of its
+ * own: `throw new CsError("ORDER_MISSING", "no such order", { retryable:
+ * false })` fails the invocation as an Exception whose error carries the code
+ * and retryable. A code is a letter and up to 63 letters, digits, "_", "." or
+ * "-"; codes that start with CS_ are the platform's, and the constructor
+ * throws CS_VALIDATION_FAILED for one, as for a retryable that is not a
+ * boolean.
+ *
+ * A host call that fails throws a CsError too, with the code of the platform
+ * (CS_...), retryable as the host contract says of the code, and the message
+ * "CODE: what happened".
+ */
+declare class CsError extends Error {
+  constructor(code: string, message?: string, options?: CsErrorOptions);
+  /** The code the function chose, or the platform's for a host call. */
+  readonly code: string;
+  /** Whether running the work again may succeed; absent when not said. */
+  readonly retryable?: boolean;
+}
+
+/** The class CsError. */
+type CsErrorConstructor = typeof CsError;
+
 declare namespace cs {
+  /** The global CsError. */
+  const CsError: CsErrorConstructor;
+
   /** Lines of the activation's log, read with `cs fn logs`: "[level] value",
    * a string as it is and any other value as JSON. */
   namespace log {

@@ -5,10 +5,13 @@ import (
 	"os/exec"
 	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/dop251/goja"
 
 	"github.com/osvaldoandrade/sous/internal/bundle"
 	"github.com/osvaldoandrade/sous/internal/domain"
@@ -126,6 +129,99 @@ func TestCsDTSDeclaresWhatCsJSGives(t *testing.T) {
 	}
 	if want := declaredFields(t, JavaScript, "interface CsContext {"); !reflect.DeepEqual(got.Ctx, want) {
 		t.Errorf("ctx has %v, CsContext declares %v", got.Ctx, want)
+	}
+}
+
+// declaredGlobals reads the globals cs.d.ts declares, and the methods it
+// adds to Uint8Array, as "Uint8Array.fromBase64" and
+// "Uint8Array.prototype.toBase64", and cs.CsError.
+func declaredGlobals(t *testing.T) []string {
+	t.Helper()
+	var out []string
+	for _, m := range regexp.MustCompile(`(?m)^declare (?:class|function|var|const|let|namespace) (\w+)`).FindAllStringSubmatch(string(JavaScript), -1) {
+		out = append(out, m[1])
+	}
+	for name, opening := range map[string]string{"Uint8Array.prototype.": "interface Uint8Array<", "Uint8Array.": "interface Uint8ArrayConstructor {"} {
+		if !strings.Contains(string(JavaScript), opening) {
+			continue
+		}
+		for _, member := range declaredMembers(t, opening) {
+			out = append(out, name+member)
+		}
+	}
+	if regexp.MustCompile(`(?m)^  const CsError: `).Match(JavaScript) {
+		out = append(out, "cs.CsError")
+	}
+	sort.Strings(out)
+	return out
+}
+
+// declaredMembers reads the names of the fields and methods of the
+// interface that opening starts.
+func declaredMembers(t *testing.T, opening string) []string {
+	t.Helper()
+	i := strings.Index(string(JavaScript), opening)
+	if i < 0 {
+		t.Fatalf("no %q", opening)
+	}
+	member := regexp.MustCompile(`^  (?:readonly )?(\w+)\??[:(]`)
+	var out []string
+	for _, line := range strings.Split(string(JavaScript[i:]), "\n")[1:] {
+		if strings.TrimSpace(line) == "}" {
+			break
+		}
+		if m := member.FindStringSubmatch(line); m != nil {
+			out = append(out, m[1])
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// A cs-js function has exactly the globals ECMAScript gives goja and those
+// cs.d.ts declares: cs, CsError and the helpers, and the methods cs.d.ts adds
+// to Uint8Array.
+func TestCsDTSDeclaresTheGlobalsCsJSAdds(t *testing.T) {
+	builtins, err := goja.New().RunString(`Object.getOwnPropertyNames(globalThis)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	known := map[string]bool{}
+	for _, name := range builtins.Export().([]any) {
+		known[name.(string)] = true
+	}
+	code := `export default async function () {
+  const methods = []
+  if (typeof Uint8Array.fromBase64 === "function") methods.push("Uint8Array.fromBase64")
+  if (typeof Uint8Array.prototype.toBase64 === "function") methods.push("Uint8Array.prototype.toBase64")
+  if (typeof cs.CsError === "function" && cs.CsError === CsError) methods.push("cs.CsError")
+  return { statusCode: 200, body: JSON.stringify({ globals: Object.getOwnPropertyNames(globalThis), methods }) }
+}`
+	b, _, _, err := bundle.BuildCanonical(map[string][]byte{"function.js": []byte(code), "manifest.json": manifest("cs-js", "function.js")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := runtime.NewRunner(runtime.NewMemoryKV(), runtime.NopCodeQ{}, 256*1024, 64*1024, 1024*1024).Execute(t.Context(), b, request())
+	if out.Status != "success" {
+		t.Fatalf("%s: %+v", out.Status, out.Error)
+	}
+	var got struct {
+		Globals []string `json:"globals"`
+		Methods []string `json:"methods"`
+	}
+	if err := json.Unmarshal([]byte(out.Result.Body), &got); err != nil {
+		t.Fatal(err)
+	}
+	added := got.Methods
+	for _, name := range got.Globals {
+		// exports and __cs_* are how the runtime loads the module.
+		if !known[name] && name != "exports" && !strings.HasPrefix(name, "__cs_") {
+			added = append(added, name)
+		}
+	}
+	sort.Strings(added)
+	if want := declaredGlobals(t); !slices.Equal(added, want) {
+		t.Errorf("the runtime adds %v, cs.d.ts declares %v", added, want)
 	}
 }
 

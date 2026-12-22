@@ -21,13 +21,6 @@ func bindLog(rt *goja.Runtime, csObj *goja.Object, h *Host) error {
 	return csObj.Set("log", logObj)
 }
 
-// throw fails the host call of a cs-js function with err, which the
-// function may catch. The error stays a Go error inside the JavaScript one,
-// so that one the function lets through is classified as it is (Classify).
-func throw(rt *goja.Runtime, err error) {
-	panic(rt.NewGoError(err))
-}
-
 // setMethods sets each function of methods on obj under its name.
 func setMethods(obj *goja.Object, methods map[string]func(goja.FunctionCall) goja.Value) error {
 	for name, fn := range methods {

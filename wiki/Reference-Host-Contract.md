@@ -131,7 +131,7 @@ Source: `spec/cs.host.v1.json`.
     "cs-js@1": {
       "runtime": "cs-js",
       "description": "JavaScript in goja. The handler is the default export of function.js, called as handler(event, ctx); the host calls are the functions of the global cs.",
-      "hostCallErrors": "A host call that fails throws a JavaScript Error that holds the typed error of the host; its message is \"CODE: what happened\". A function that does not catch it fails as the error would: an Exception, or the type the error sets, such as ActivityCanceled."
+      "hostCallErrors": "A host call that fails throws a CsError (errors.functionError.runtimes): its code is the code of the platform, CS_INTERNAL for an error that carries none; retryable is what errors.hostCalls says of the code; its message is \"CODE: what happened\". A function that does not catch it, or throws it again, fails as the error would: an Exception without a code of its own, or the type the error sets, such as ActivityCanceled."
     },
     "cs-python@1": {
       "runtime": "cs-python",
@@ -368,7 +368,16 @@ Source: `spec/cs.host.v1.json`.
           "retryable": { "type": "boolean" }
         }
       },
-      "retry": "Queued work (an async API call, a tick of a schedule, a message of a subscription) honours retryable: false never runs again; true runs again while the retry policy has attempts left; without it the policy decides by the names of the failure, the code among them. Where a caller waits, repeating stays the caller's decision."
+      "retry": "Queued work (an async API call, a tick of a schedule, a message of a subscription) honours retryable: false never runs again; true runs again while the retry policy has attempts left; without it the policy decides by the names of the failure, the code among them. Where a caller waits, repeating stays the caller's decision.",
+      "runtimes": {
+        "cs-js@1": {
+          "offered": true,
+          "names": ["CsError", "cs.CsError"],
+          "description": "throw new CsError(code, message, { retryable, cause }), from a function or an async one. A CsError is an Error whose name is CsError, with the own fields code and retryable, which cannot be changed once it is made; retryable is absent when it is not given. The constructor throws a CsError of the platform, CS_VALIDATION_FAILED, for a code the schema refuses or a retryable that is not a boolean. A subclass of CsError fails the same way."
+        },
+        "cs-python@1": { "offered": false },
+        "cs-wasm@1": { "offered": false }
+      }
     },
     "hostCalls": {
       "description": "A host call fails with a typed error: one of these codes of the platform, what happened, and whether making the call again may succeed. The runtimes hand it to the function as each says in runtimes.",
@@ -385,7 +394,8 @@ Source: `spec/cs.host.v1.json`.
         "CS_CODEQ_NOT_CONNECTED": { "retryable": false, "description": "The tenant has no codeQ credential, or it was refused." },
         "CS_HTTP_FETCH_FAILED": { "retryable": true, "description": "The request could not be completed: the host could not be resolved or reached, the connection or TLS failed, too many redirects, or the request ran out of its timeout." },
         "CS_CADENCE_HEARTBEAT_FAILED": { "retryable": true, "description": "Cadence could not be told." },
-        "CS_CADENCE_CANCELED": { "retryable": false, "description": "The workflow asked to cancel the activity. A function that does not catch it ends as ActivityCanceled." }
+        "CS_CADENCE_CANCELED": { "retryable": false, "description": "The workflow asked to cancel the activity. A function that does not catch it ends as ActivityCanceled." },
+        "CS_INTERNAL": { "retryable": true, "description": "The call failed with an error the platform gave no code to, as every error without a code of its own is in the platform." }
       }
     }
   },
