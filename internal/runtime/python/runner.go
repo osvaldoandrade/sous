@@ -46,7 +46,6 @@ package python
 import (
 	"context"
 	"math"
-	"os"
 	"os/exec"
 	"time"
 
@@ -148,18 +147,14 @@ func (r *Runner) Execute(ctx context.Context, bundleBytes []byte, request domain
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	// Per-activation tempdir. We do NOT rely on a single shared scratch
-	// space: every activation gets a fresh directory rooted at
-	// os.TempDir() so two concurrent activations cannot see each
-	// other's bytes. The dir is removed in defer; failures to remove
-	// are silently swallowed because the activation has already
-	// returned a result by that point.
-	dir, err := os.MkdirTemp("", "cs-py-")
+	// Every activation gets a scratch directory of its own, removed when
+	// it ends, and the interpreter runs where its place says.
+	where, err := newSharedPlace()
 	if err != nil {
 		return rt.Failed("TempDirError", err.Error(), cserrors.CSRuntimeException, start)
 	}
-	defer func() { _ = os.RemoveAll(dir) }()
-	if err := writeScratch(dir, files); err != nil {
+	defer where.remove()
+	if err := writeScratch(where.scratch(), files); err != nil {
 		return rt.Failed("TempDirError", err.Error(), cserrors.CSRuntimeException, start)
 	}
 	reqJSON, err := rt.EncodeRequest(request)
@@ -173,10 +168,10 @@ func (r *Runner) Execute(ctx context.Context, bundleBytes []byte, request domain
 		stdout:     &boundedBuffer{max: stdoutLimit(r.maxResultBytes)},
 		stderr:     &boundedBuffer{max: r.maxLogBytes},
 	}
-	run.cmd = interpreter(runCtx, python3, dir, reqJSON, run)
+	run.cmd = interpreter(runCtx, python3, where.workDir(), reqJSON, run)
 	// The interpreter ends with the process that started it, even if it left
-	// that process's group (see diesWithParent).
-	execErr := runTiedToParent(run.cmd)
+	// that process's group.
+	execErr := where.run(run.cmd)
 	durationMS := time.Since(start).Milliseconds()
 
 	out := rt.ExecutionOutput{
