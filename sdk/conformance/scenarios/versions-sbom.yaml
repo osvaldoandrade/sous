@@ -1,0 +1,35 @@
+# yaml-language-server: $schema=../scenario.schema.json
+name: versions-sbom
+description: >-
+  The SBOM of a version: the CycloneDX 1.5 document its publish stored, which
+  names the version, gives the digest of its bundle and lists every file of
+  the draft.
+vars:
+  fn: "conf-${run}-sbom"
+steps:
+  - name: deploy the function
+    call: functions.deploy
+    args:
+      fixture: hello
+      function: "${fn}"
+      alias: live
+      config: {authz: {invoke_http_roles: ["cs:function:invoke:api"]}}
+    save: {sha: sha256}
+  - name: the SBOM of version 1
+    call: versions.sbom
+    args: {function: "${fn}", version: 1}
+    expect:
+      result:
+        bomFormat: CycloneDX
+        specVersion: "1.5"
+        metadata:
+          component: {type: application, name: "${env.tenant}/default/${fn}", version: "1"}
+          properties: [{name: "cs:bundle.sha256", value: "${sha}"}]
+        components: {$contains: {type: file, name: function.js}}
+  - name: the SBOM of a version the function does not have
+    call: versions.sbom
+    args: {function: "${fn}", version: 2}
+    expect:
+      error: {status: 404, code: CS_NOT_FOUND}
+cleanup:
+  - {call: functions.delete, args: {function: "${fn}"}}

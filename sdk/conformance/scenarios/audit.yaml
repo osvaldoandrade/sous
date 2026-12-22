@@ -1,0 +1,36 @@
+# yaml-language-server: $schema=../scenario.schema.json
+name: audit
+description: >-
+  The audit history of the tenant holds what the scenario did, the create and
+  the delete of its function, once the events are stored; the steps that read
+  it try again for a while.
+vars:
+  fn: "conf-${run}-audited"
+steps:
+  - name: create a function
+    call: functions.create
+    args:
+      body: {name: "${fn}"}
+    save: {since: created_at_ms}
+  - name: the history has its create
+    call: audit.list
+    args: {query: {since: "${since}", action: function.create}}
+    eventually: {timeout_ms: 10000, interval_ms: 250}
+    expect:
+      list:
+        contains:
+          - {action: function.create, tenant: "${env.tenant}", outcome: success, resource: {$contains: "/${fn}"}}
+  - name: delete the function
+    call: functions.delete
+    args: {function: "${fn}"}
+  - name: a page of the history since the create has both
+    call: audit.listPage
+    args: {query: {since: "${since}", limit: 500}}
+    eventually: {timeout_ms: 10000, interval_ms: 250}
+    expect:
+      list:
+        contains:
+          - {action: function.create, resource: {$contains: "/${fn}"}}
+          - {action: function.delete, resource: {$contains: "/${fn}"}}
+cleanup:
+  - {call: functions.delete, args: {function: "${fn}"}}

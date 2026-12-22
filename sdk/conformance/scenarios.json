@@ -132,6 +132,27 @@
           }
         },
         {
+          "name": "the same, as one page",
+          "call": "aliases.listPage",
+          "args": {
+            "function": "${fn}",
+            "query": {
+              "limit": 10
+            }
+          },
+          "expect": {
+            "result": {
+              "items": [
+                {
+                  "alias": "live",
+                  "version": 1
+                }
+              ],
+              "next_cursor": ""
+            }
+          }
+        },
+        {
           "name": "and version 2 is still its latest",
           "call": "functions.get",
           "args": {
@@ -148,6 +169,102 @@
               "latest_version": {
                 "version": 2
               }
+            }
+          }
+        }
+      ],
+      "cleanup": [
+        {
+          "call": "functions.delete",
+          "args": {
+            "function": "${fn}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "audit",
+      "description": "The audit history of the tenant holds what the scenario did, the create and the delete of its function, once the events are stored; the steps that read it try again for a while.",
+      "vars": {
+        "fn": "conf-${run}-audited"
+      },
+      "steps": [
+        {
+          "name": "create a function",
+          "call": "functions.create",
+          "args": {
+            "body": {
+              "name": "${fn}"
+            }
+          },
+          "save": {
+            "since": "created_at_ms"
+          }
+        },
+        {
+          "name": "the history has its create",
+          "call": "audit.list",
+          "args": {
+            "query": {
+              "action": "function.create",
+              "since": "${since}"
+            }
+          },
+          "eventually": {
+            "timeout_ms": 10000,
+            "interval_ms": 250
+          },
+          "expect": {
+            "list": {
+              "contains": [
+                {
+                  "action": "function.create",
+                  "outcome": "success",
+                  "resource": {
+                    "$contains": "/${fn}"
+                  },
+                  "tenant": "${env.tenant}"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "delete the function",
+          "call": "functions.delete",
+          "args": {
+            "function": "${fn}"
+          }
+        },
+        {
+          "name": "a page of the history since the create has both",
+          "call": "audit.listPage",
+          "args": {
+            "query": {
+              "limit": 500,
+              "since": "${since}"
+            }
+          },
+          "eventually": {
+            "timeout_ms": 10000,
+            "interval_ms": 250
+          },
+          "expect": {
+            "list": {
+              "contains": [
+                {
+                  "action": "function.create",
+                  "resource": {
+                    "$contains": "/${fn}"
+                  }
+                },
+                {
+                  "action": "function.delete",
+                  "resource": {
+                    "$contains": "/${fn}"
+                  }
+                }
+              ]
             }
           }
         }
@@ -435,6 +552,53 @@
               ]
             }
           }
+        },
+        {
+          "name": "the versions a page at a time, oldest first",
+          "call": "versions.listPage",
+          "args": {
+            "function": "${fn}",
+            "query": {
+              "limit": 1
+            }
+          },
+          "expect": {
+            "result": {
+              "items": [
+                {
+                  "version": 1
+                }
+              ],
+              "next_cursor": {
+                "$not": "",
+                "$type": "string"
+              }
+            }
+          },
+          "save": {
+            "rest": "next_cursor"
+          }
+        },
+        {
+          "name": "the last page",
+          "call": "versions.listPage",
+          "args": {
+            "function": "${fn}",
+            "query": {
+              "cursor": "${rest}",
+              "limit": 1
+            }
+          },
+          "expect": {
+            "result": {
+              "items": [
+                {
+                  "version": 2
+                }
+              ],
+              "next_cursor": ""
+            }
+          }
         }
       ],
       "cleanup": [
@@ -442,6 +606,95 @@
           "call": "functions.delete",
           "args": {
             "function": "${fn}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "egress",
+      "description": "The egress policy of a tenant, as the admin principal, whose tenant nothing else uses: read, replaced, and read back; the cleanup puts back the policy it read.",
+      "vars": {
+        "host": "api-${run}.example.com"
+      },
+      "steps": [
+        {
+          "name": "the policy as it is",
+          "call": "egress.get",
+          "as": "admin",
+          "expect": {
+            "result": {
+              "configured": {
+                "$type": "boolean"
+              },
+              "default_deny": {
+                "$type": "boolean"
+              }
+            }
+          },
+          "save": {
+            "before": "."
+          }
+        },
+        {
+          "name": "replace it",
+          "call": "egress.put",
+          "as": "admin",
+          "args": {
+            "body": {
+              "allowed_hosts": [
+                "${host}",
+                "*.conformance.example"
+              ],
+              "default_deny": true,
+              "denied_hosts": [
+                "blocked.conformance.example"
+              ]
+            }
+          },
+          "expect": {
+            "result": {
+              "allowed_hosts": {
+                "$contains": "${host}",
+                "$len": 2
+              },
+              "configured": true,
+              "default_deny": true,
+              "denied_hosts": [
+                "blocked.conformance.example"
+              ],
+              "updated_at_ms": {
+                "$gte": 1,
+                "$type": "integer"
+              }
+            }
+          }
+        },
+        {
+          "name": "read it back",
+          "call": "egress.get",
+          "as": "admin",
+          "expect": {
+            "result": {
+              "allowed_hosts": {
+                "$contains": "${host}",
+                "$len": 2
+              },
+              "configured": true,
+              "default_deny": true,
+              "denied_hosts": [
+                "blocked.conformance.example"
+              ]
+            }
+          }
+        }
+      ],
+      "cleanup": [
+        {
+          "name": "put back the policy as it was",
+          "call": "egress.put",
+          "as": "admin",
+          "args": {
+            "body": "${before}"
           }
         }
       ]
@@ -964,6 +1217,277 @@
       ]
     },
     {
+      "name": "invoke-http",
+      "description": "Requests through the HTTP gateway, with every method, with and without a path below the function: the function sees the method, the path, the query, the headers and the body, and its answer comes back with its status, its headers and its body, whatever the status. An error of the gateway itself is an API error.",
+      "vars": {
+        "base": "/v1/web/${env.tenant}/default/conf-${run}-echo",
+        "fn": "conf-${run}-echo"
+      },
+      "steps": [
+        {
+          "name": "deploy a function that echoes the request",
+          "call": "functions.deploy",
+          "args": {
+            "alias": "live",
+            "config": {
+              "authz": {
+                "invoke_http_roles": [
+                  "cs:function:invoke:http"
+                ]
+              }
+            },
+            "fixture": "echo",
+            "function": "${fn}"
+          }
+        },
+        {
+          "name": "GET below the function, with a query and a header",
+          "call": "invocations.http",
+          "args": {
+            "function": "${fn}",
+            "headers": {
+              "x-greeting": "hello"
+            },
+            "method": "GET",
+            "query": {
+              "q": "x"
+            },
+            "ref": "live",
+            "subpath": "items/42"
+          },
+          "expect": {
+            "result": {
+              "body": "",
+              "headers": {
+                "content-type": "text/plain",
+                "x-echo-greeting": "hello",
+                "x-echo-method": "GET",
+                "x-echo-path": "${base}/live/items/42",
+                "x-echo-query": "q=x"
+              },
+              "status": 200
+            }
+          }
+        },
+        {
+          "name": "GET the function itself, by its version",
+          "call": "invocations.http",
+          "args": {
+            "function": "${fn}",
+            "method": "GET",
+            "ref": "1"
+          },
+          "expect": {
+            "result": {
+              "headers": {
+                "x-echo-method": "GET",
+                "x-echo-path": "${base}/1"
+              },
+              "status": 200
+            }
+          }
+        },
+        {
+          "name": "POST a body below the function",
+          "call": "invocations.http",
+          "args": {
+            "body": "ping",
+            "function": "${fn}",
+            "method": "POST",
+            "ref": "live",
+            "subpath": "orders"
+          },
+          "expect": {
+            "result": {
+              "body": "ping",
+              "headers": {
+                "x-echo-method": "POST",
+                "x-echo-path": "${base}/live/orders"
+              },
+              "status": 201
+            }
+          }
+        },
+        {
+          "name": "POST a body to the function itself",
+          "call": "invocations.http",
+          "args": {
+            "body": "pong",
+            "function": "${fn}",
+            "method": "POST",
+            "ref": "live"
+          },
+          "expect": {
+            "result": {
+              "body": "pong",
+              "headers": {
+                "x-echo-path": "${base}/live"
+              },
+              "status": 201
+            }
+          }
+        },
+        {
+          "name": "PUT below the function",
+          "call": "invocations.http",
+          "args": {
+            "body": "put",
+            "function": "${fn}",
+            "method": "PUT",
+            "ref": "live",
+            "subpath": "items/42"
+          },
+          "expect": {
+            "result": {
+              "body": "put",
+              "headers": {
+                "x-echo-method": "PUT",
+                "x-echo-path": "${base}/live/items/42"
+              },
+              "status": 200
+            }
+          }
+        },
+        {
+          "name": "PUT to the function itself",
+          "call": "invocations.http",
+          "args": {
+            "body": "put",
+            "function": "${fn}",
+            "method": "PUT",
+            "ref": "live"
+          },
+          "expect": {
+            "result": {
+              "body": "put",
+              "headers": {
+                "x-echo-method": "PUT",
+                "x-echo-path": "${base}/live"
+              },
+              "status": 200
+            }
+          }
+        },
+        {
+          "name": "PATCH below the function",
+          "call": "invocations.http",
+          "args": {
+            "body": "patch",
+            "function": "${fn}",
+            "method": "PATCH",
+            "ref": "live",
+            "subpath": "items/42"
+          },
+          "expect": {
+            "result": {
+              "body": "patch",
+              "headers": {
+                "x-echo-method": "PATCH",
+                "x-echo-path": "${base}/live/items/42"
+              },
+              "status": 200
+            }
+          }
+        },
+        {
+          "name": "PATCH the function itself",
+          "call": "invocations.http",
+          "args": {
+            "body": "patch",
+            "function": "${fn}",
+            "method": "PATCH",
+            "ref": "live"
+          },
+          "expect": {
+            "result": {
+              "body": "patch",
+              "headers": {
+                "x-echo-method": "PATCH",
+                "x-echo-path": "${base}/live"
+              },
+              "status": 200
+            }
+          }
+        },
+        {
+          "name": "DELETE below the function",
+          "call": "invocations.http",
+          "args": {
+            "function": "${fn}",
+            "method": "DELETE",
+            "ref": "live",
+            "subpath": "items/42"
+          },
+          "expect": {
+            "result": {
+              "headers": {
+                "x-echo-method": "DELETE",
+                "x-echo-path": "${base}/live/items/42"
+              },
+              "status": 200
+            }
+          }
+        },
+        {
+          "name": "DELETE the function itself",
+          "call": "invocations.http",
+          "args": {
+            "function": "${fn}",
+            "method": "DELETE",
+            "ref": "live"
+          },
+          "expect": {
+            "result": {
+              "headers": {
+                "x-echo-method": "DELETE",
+                "x-echo-path": "${base}/live"
+              },
+              "status": 200
+            }
+          }
+        },
+        {
+          "name": "the function's own 404 is a result",
+          "call": "invocations.http",
+          "args": {
+            "function": "${fn}",
+            "method": "GET",
+            "ref": "live",
+            "subpath": "missing"
+          },
+          "expect": {
+            "result": {
+              "body": "not here",
+              "status": 404
+            }
+          }
+        },
+        {
+          "name": "an alias the function does not have is the gateway's own 404",
+          "call": "invocations.http",
+          "args": {
+            "function": "${fn}",
+            "method": "GET",
+            "ref": "nowhere"
+          },
+          "expect": {
+            "error": {
+              "status": 404,
+              "code": "CS_NOT_FOUND"
+            }
+          }
+        }
+      ],
+      "cleanup": [
+        {
+          "call": "functions.delete",
+          "args": {
+            "function": "${fn}"
+          }
+        }
+      ]
+    },
+    {
       "name": "invoke-sync",
       "description": "A synchronous invocation answers with what the function returned, and its activation is on record as soon as the call returns: by its ID, as the root of its tree, and in the list of the function's activations. The same call repeated under one Idempotency-Key is answered with the first activation.",
       "vars": {
@@ -1076,6 +1600,26 @@
                 {
                   "activation_id": "${act}",
                   "status": "success"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "and so does a page of it",
+          "call": "activations.listPage",
+          "args": {
+            "query": {
+              "function": "${fn}",
+              "limit": 500,
+              "namespace": "default"
+            }
+          },
+          "expect": {
+            "list": {
+              "contains": [
+                {
+                  "activation_id": "${act}"
                 }
               ]
             }
@@ -1505,6 +2049,25 @@
               ]
             }
           }
+        },
+        {
+          "name": "a page of one namespace",
+          "call": "namespaces.listPage",
+          "args": {
+            "query": {
+              "limit": 1
+            }
+          },
+          "expect": {
+            "result": {
+              "items": {
+                "$len": 1
+              },
+              "next_cursor": {
+                "$type": "string"
+              }
+            }
+          }
         }
       ],
       "cleanup": [
@@ -1698,6 +2261,292 @@
       ]
     },
     {
+      "name": "schedules",
+      "description": "The life of two schedules in a namespace of their own: created on codeQ, read, listed and paged, deleted, and not found after. A name that is taken is 409, and the schedule that holds it stays as it was. The same create under one Idempotency-Key gets the stored answer, and another create under it is 409. The schedules tick once a day, so none ticks while the scenario runs.",
+      "namespace": "conf-${run}",
+      "vars": {
+        "fn": "conf-${run}-ticked",
+        "key": "conf-${run}-schedule"
+      },
+      "steps": [
+        {
+          "name": "create the function the schedules run",
+          "call": "functions.create",
+          "args": {
+            "body": {
+              "name": "${fn}"
+            }
+          }
+        },
+        {
+          "name": "create a schedule under an Idempotency-Key",
+          "call": "schedules.create",
+          "args": {
+            "body": {
+              "every_seconds": 86400,
+              "name": "daily-a",
+              "overlap_policy": "skip",
+              "payload": {
+                "from": "conformance"
+              },
+              "ref": {
+                "alias": "live",
+                "function": "${fn}"
+              }
+            },
+            "idempotency_key": "${key}"
+          },
+          "expect": {
+            "result": {
+              "created_at_ms": {
+                "$gte": 1,
+                "$type": "integer"
+              },
+              "enabled": true,
+              "every_seconds": 86400,
+              "name": "daily-a",
+              "namespace": "conf-${run}",
+              "overlap_policy": "skip",
+              "payload": {
+                "from": "conformance"
+              },
+              "ref": {
+                "alias": "live",
+                "function": "${fn}"
+              },
+              "tenant": "${env.tenant}"
+            }
+          },
+          "save": {
+            "created": "created_at_ms"
+          }
+        },
+        {
+          "name": "the same request under the key gets the stored answer",
+          "call": "schedules.create",
+          "args": {
+            "body": {
+              "every_seconds": 86400,
+              "name": "daily-a",
+              "overlap_policy": "skip",
+              "payload": {
+                "from": "conformance"
+              },
+              "ref": {
+                "alias": "live",
+                "function": "${fn}"
+              }
+            },
+            "idempotency_key": "${key}"
+          },
+          "expect": {
+            "result": {
+              "created_at_ms": "${created}",
+              "name": "daily-a"
+            }
+          }
+        },
+        {
+          "name": "another request under the key is 409",
+          "call": "schedules.create",
+          "args": {
+            "body": {
+              "every_seconds": 86400,
+              "name": "daily-z",
+              "overlap_policy": "skip",
+              "ref": {
+                "alias": "live",
+                "function": "${fn}"
+              }
+            },
+            "idempotency_key": "${key}"
+          },
+          "expect": {
+            "error": {
+              "status": 409,
+              "code": "CS_IDEMPOTENCY_CONFLICT"
+            }
+          }
+        },
+        {
+          "name": "create a second schedule",
+          "call": "schedules.create",
+          "args": {
+            "body": {
+              "every_seconds": 86400,
+              "name": "daily-b",
+              "overlap_policy": "skip",
+              "ref": {
+                "alias": "live",
+                "function": "${fn}"
+              }
+            }
+          }
+        },
+        {
+          "name": "a name that is taken is 409",
+          "call": "schedules.create",
+          "args": {
+            "body": {
+              "every_seconds": 3600,
+              "name": "daily-a",
+              "overlap_policy": "skip",
+              "ref": {
+                "alias": "live",
+                "function": "${fn}"
+              }
+            }
+          },
+          "expect": {
+            "error": {
+              "status": 409,
+              "code": "CS_ALREADY_EXISTS"
+            }
+          }
+        },
+        {
+          "name": "the first stays as it was",
+          "call": "schedules.get",
+          "args": {
+            "name": "daily-a"
+          },
+          "expect": {
+            "result": {
+              "enabled": true,
+              "every_seconds": 86400,
+              "name": "daily-a",
+              "payload": {
+                "from": "conformance"
+              }
+            }
+          }
+        },
+        {
+          "name": "every schedule of the namespace, by name",
+          "call": "schedules.list",
+          "expect": {
+            "result": [
+              {
+                "name": "daily-a"
+              },
+              {
+                "name": "daily-b"
+              }
+            ]
+          }
+        },
+        {
+          "name": "the first page of one",
+          "call": "schedules.listPage",
+          "args": {
+            "query": {
+              "limit": 1
+            }
+          },
+          "expect": {
+            "result": {
+              "items": [
+                {
+                  "name": "daily-a"
+                }
+              ],
+              "next_cursor": {
+                "$not": "",
+                "$type": "string"
+              }
+            }
+          },
+          "save": {
+            "rest": "next_cursor"
+          }
+        },
+        {
+          "name": "the last page",
+          "call": "schedules.listPage",
+          "args": {
+            "query": {
+              "cursor": "${rest}",
+              "limit": 1
+            }
+          },
+          "expect": {
+            "result": {
+              "items": [
+                {
+                  "name": "daily-b"
+                }
+              ],
+              "next_cursor": ""
+            }
+          }
+        },
+        {
+          "name": "delete the first",
+          "call": "schedules.delete",
+          "args": {
+            "name": "daily-a"
+          }
+        },
+        {
+          "name": "it is gone",
+          "call": "schedules.get",
+          "args": {
+            "name": "daily-a"
+          },
+          "expect": {
+            "error": {
+              "status": 404,
+              "code": "CS_NOT_FOUND"
+            }
+          }
+        },
+        {
+          "name": "deleting it again is 404",
+          "call": "schedules.delete",
+          "args": {
+            "name": "daily-a"
+          },
+          "expect": {
+            "error": {
+              "status": 404,
+              "code": "CS_NOT_FOUND"
+            }
+          }
+        },
+        {
+          "name": "the namespace keeps the second",
+          "call": "schedules.list",
+          "expect": {
+            "result": [
+              {
+                "name": "daily-b"
+              }
+            ]
+          }
+        }
+      ],
+      "cleanup": [
+        {
+          "call": "schedules.delete",
+          "args": {
+            "name": "daily-a"
+          }
+        },
+        {
+          "call": "schedules.delete",
+          "args": {
+            "name": "daily-b"
+          }
+        },
+        {
+          "call": "functions.delete",
+          "args": {
+            "function": "${fn}"
+          }
+        }
+      ]
+    },
+    {
       "name": "server-info",
       "description": "What a client reads before it has a token: whether the server is alive and ready, the version of the API it speaks with its limits and features, and where a token comes from.",
       "steps": [
@@ -1758,6 +2607,761 @@
                 "$type": "string"
               }
             }
+          }
+        }
+      ]
+    },
+    {
+      "name": "signing-keys",
+      "description": "The signing keys of a tenant, as the admin principal, whose tenant nothing else uses. A rotation makes a key and gives its private half once; the active key is the new one and holds no private half; a revoked key stays the active key, revoked, and revoking it again keeps the time of the first revocation; the next rotation makes another key. A key the tenant never had is 404.",
+      "steps": [
+        {
+          "name": "rotate",
+          "call": "signingKeys.rotate",
+          "as": "admin",
+          "expect": {
+            "result": {
+              "algorithm": "ed25519",
+              "created_at_ms": {
+                "$gte": 1,
+                "$type": "integer"
+              },
+              "kid": {
+                "$not": "",
+                "$type": "string"
+              },
+              "private_key": {
+                "$not": "",
+                "$type": "string"
+              },
+              "public_key": {
+                "$not": "",
+                "$type": "string"
+              }
+            }
+          },
+          "save": {
+            "kid": "kid"
+          }
+        },
+        {
+          "name": "the active key is the new one, without its private half",
+          "call": "signingKeys.active",
+          "as": "admin",
+          "expect": {
+            "result": {
+              "algorithm": "ed25519",
+              "kid": "${kid}",
+              "private_key": null,
+              "public_key": {
+                "$type": "string"
+              },
+              "revoked_at_ms": null
+            }
+          }
+        },
+        {
+          "name": "revoke it",
+          "call": "signingKeys.revoke",
+          "as": "admin",
+          "args": {
+            "kid": "${kid}"
+          },
+          "expect": {
+            "result": {
+              "kid": "${kid}",
+              "revoked_at_ms": {
+                "$gte": 1,
+                "$type": "integer"
+              }
+            }
+          },
+          "save": {
+            "revoked": "revoked_at_ms"
+          }
+        },
+        {
+          "name": "it stays the active key, revoked",
+          "call": "signingKeys.active",
+          "as": "admin",
+          "expect": {
+            "result": {
+              "kid": "${kid}",
+              "revoked_at_ms": "${revoked}"
+            }
+          }
+        },
+        {
+          "name": "revoking it again keeps the first revocation",
+          "call": "signingKeys.revoke",
+          "as": "admin",
+          "args": {
+            "kid": "${kid}"
+          },
+          "expect": {
+            "result": {
+              "kid": "${kid}",
+              "revoked_at_ms": "${revoked}"
+            }
+          }
+        },
+        {
+          "name": "a key the tenant never had",
+          "call": "signingKeys.revoke",
+          "as": "admin",
+          "args": {
+            "kid": "kid-conf-${run}"
+          },
+          "expect": {
+            "error": {
+              "status": 404,
+              "code": "CS_NOT_FOUND"
+            }
+          }
+        },
+        {
+          "name": "the next rotation makes another key",
+          "call": "signingKeys.rotate",
+          "as": "admin",
+          "expect": {
+            "result": {
+              "kid": {
+                "$not": "${kid}",
+                "$type": "string"
+              },
+              "private_key": {
+                "$type": "string"
+              }
+            }
+          },
+          "save": {
+            "next": "kid"
+          }
+        },
+        {
+          "name": "which is the active key, not revoked",
+          "call": "signingKeys.active",
+          "as": "admin",
+          "expect": {
+            "result": {
+              "kid": "${next}",
+              "revoked_at_ms": null
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "subscriptions-lifecycle",
+      "description": "Two subscriptions in a namespace of their own: listed and paged, one moved to another topic and made ordered, the other refused that topic with 409 while the first holds it, and the first disabled and enabled again.",
+      "namespace": "conf-${run}",
+      "vars": {
+        "first": "conformance.${run}.first",
+        "fn": "conf-${run}-subscriber",
+        "second": "conformance.${run}.second",
+        "third": "conformance.${run}.third"
+      },
+      "steps": [
+        {
+          "name": "create the function they run",
+          "call": "functions.create",
+          "args": {
+            "body": {
+              "name": "${fn}"
+            }
+          }
+        },
+        {
+          "name": "subscribe it to a topic",
+          "call": "subscriptions.create",
+          "args": {
+            "body": {
+              "mode": "unordered",
+              "name": "sub-a",
+              "ref": {
+                "alias": "live",
+                "function": "${fn}"
+              },
+              "topic": "${first}"
+            }
+          },
+          "expect": {
+            "result": {
+              "enabled": true,
+              "mode": "unordered",
+              "name": "sub-a",
+              "topic": "${first}"
+            }
+          }
+        },
+        {
+          "name": "and to another",
+          "call": "subscriptions.create",
+          "args": {
+            "body": {
+              "mode": "unordered",
+              "name": "sub-b",
+              "ref": {
+                "alias": "live",
+                "function": "${fn}"
+              },
+              "topic": "${second}"
+            }
+          }
+        },
+        {
+          "name": "every subscription of the namespace, by name",
+          "call": "subscriptions.list",
+          "expect": {
+            "result": [
+              {
+                "name": "sub-a",
+                "topic": "${first}"
+              },
+              {
+                "name": "sub-b",
+                "topic": "${second}"
+              }
+            ]
+          }
+        },
+        {
+          "name": "the first page of one",
+          "call": "subscriptions.listPage",
+          "args": {
+            "query": {
+              "limit": 1
+            }
+          },
+          "expect": {
+            "result": {
+              "items": [
+                {
+                  "name": "sub-a"
+                }
+              ],
+              "next_cursor": {
+                "$not": "",
+                "$type": "string"
+              }
+            }
+          },
+          "save": {
+            "rest": "next_cursor"
+          }
+        },
+        {
+          "name": "the last page",
+          "call": "subscriptions.listPage",
+          "args": {
+            "query": {
+              "cursor": "${rest}",
+              "limit": 1
+            }
+          },
+          "expect": {
+            "result": {
+              "items": [
+                {
+                  "name": "sub-b"
+                }
+              ],
+              "next_cursor": ""
+            }
+          }
+        },
+        {
+          "name": "move the first to a third topic, in order",
+          "call": "subscriptions.update",
+          "args": {
+            "body": {
+              "mode": "ordered",
+              "ref": {
+                "alias": "live",
+                "function": "${fn}"
+              },
+              "topic": "${third}"
+            },
+            "name": "sub-a"
+          },
+          "expect": {
+            "result": {
+              "enabled": true,
+              "max_concurrency": 1,
+              "mode": "ordered",
+              "name": "sub-a",
+              "topic": "${third}"
+            }
+          }
+        },
+        {
+          "name": "the second may not take the topic the first holds",
+          "call": "subscriptions.update",
+          "args": {
+            "body": {
+              "mode": "unordered",
+              "ref": {
+                "alias": "live",
+                "function": "${fn}"
+              },
+              "topic": "${third}"
+            },
+            "name": "sub-b"
+          },
+          "expect": {
+            "error": {
+              "status": 409,
+              "code": "CS_IDEMPOTENCY_CONFLICT"
+            }
+          }
+        },
+        {
+          "name": "disable the first",
+          "call": "subscriptions.disable",
+          "args": {
+            "name": "sub-a"
+          },
+          "expect": {
+            "result": {
+              "enabled": false,
+              "name": "sub-a",
+              "topic": "${third}"
+            }
+          }
+        },
+        {
+          "name": "it stays disabled",
+          "call": "subscriptions.get",
+          "args": {
+            "name": "sub-a"
+          },
+          "expect": {
+            "result": {
+              "enabled": false,
+              "name": "sub-a"
+            }
+          }
+        },
+        {
+          "name": "enable it again, which claims its topic again",
+          "call": "subscriptions.enable",
+          "args": {
+            "name": "sub-a"
+          },
+          "expect": {
+            "result": {
+              "enabled": true,
+              "name": "sub-a",
+              "topic": "${third}"
+            }
+          }
+        },
+        {
+          "name": "the second kept its topic",
+          "call": "subscriptions.get",
+          "args": {
+            "name": "sub-b"
+          },
+          "expect": {
+            "result": {
+              "enabled": true,
+              "name": "sub-b",
+              "topic": "${second}"
+            }
+          }
+        }
+      ],
+      "cleanup": [
+        {
+          "call": "subscriptions.delete",
+          "args": {
+            "name": "sub-a"
+          }
+        },
+        {
+          "call": "subscriptions.delete",
+          "args": {
+            "name": "sub-b"
+          }
+        },
+        {
+          "call": "functions.delete",
+          "args": {
+            "function": "${fn}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "versions-sbom",
+      "description": "The SBOM of a version: the CycloneDX 1.5 document its publish stored, which names the version, gives the digest of its bundle and lists every file of the draft.",
+      "vars": {
+        "fn": "conf-${run}-sbom"
+      },
+      "steps": [
+        {
+          "name": "deploy the function",
+          "call": "functions.deploy",
+          "args": {
+            "alias": "live",
+            "config": {
+              "authz": {
+                "invoke_http_roles": [
+                  "cs:function:invoke:api"
+                ]
+              }
+            },
+            "fixture": "hello",
+            "function": "${fn}"
+          },
+          "save": {
+            "sha": "sha256"
+          }
+        },
+        {
+          "name": "the SBOM of version 1",
+          "call": "versions.sbom",
+          "args": {
+            "function": "${fn}",
+            "version": 1
+          },
+          "expect": {
+            "result": {
+              "bomFormat": "CycloneDX",
+              "components": {
+                "$contains": {
+                  "name": "function.js",
+                  "type": "file"
+                }
+              },
+              "metadata": {
+                "component": {
+                  "name": "${env.tenant}/default/${fn}",
+                  "type": "application",
+                  "version": "1"
+                },
+                "properties": [
+                  {
+                    "name": "cs:bundle.sha256",
+                    "value": "${sha}"
+                  }
+                ]
+              },
+              "specVersion": "1.5"
+            }
+          }
+        },
+        {
+          "name": "the SBOM of a version the function does not have",
+          "call": "versions.sbom",
+          "args": {
+            "function": "${fn}",
+            "version": 2
+          },
+          "expect": {
+            "error": {
+              "status": 404,
+              "code": "CS_NOT_FOUND"
+            }
+          }
+        }
+      ],
+      "cleanup": [
+        {
+          "call": "functions.delete",
+          "args": {
+            "function": "${fn}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "workers",
+      "description": "The life of two Cadence worker bindings in a namespace of their own, which the control plane keeps whether Cadence runs or not: created, refused under a taken name with 409, read, listed and paged, updated, deleted, and not found after. The bindings are disabled, so no poller reaches for Cadence.",
+      "namespace": "conf-${run}",
+      "vars": {
+        "domain": "conformance-${run}",
+        "fn": "conf-${run}-activity"
+      },
+      "steps": [
+        {
+          "name": "create the function the bindings run",
+          "call": "functions.create",
+          "args": {
+            "body": {
+              "name": "${fn}"
+            }
+          }
+        },
+        {
+          "name": "bind a task list",
+          "call": "workers.create",
+          "args": {
+            "body": {
+              "activity_map": {
+                "Greet": {
+                  "alias": "live",
+                  "function": "${fn}"
+                }
+              },
+              "domain": "${domain}",
+              "enabled": false,
+              "input_codec": "json",
+              "limits": {
+                "max_inflight_tasks": 4
+              },
+              "name": "bind-a",
+              "output_codec": "json",
+              "pollers": {
+                "activity": 1
+              },
+              "tasklist": "tasks",
+              "worker_id": "conf-${run}"
+            }
+          },
+          "expect": {
+            "result": {
+              "activity_map": {
+                "Greet": {
+                  "alias": "live",
+                  "function": "${fn}"
+                }
+              },
+              "domain": "${domain}",
+              "enabled": false,
+              "input_codec": "json",
+              "kind": "activity",
+              "limits": {
+                "max_inflight_tasks": 4
+              },
+              "name": "bind-a",
+              "namespace": "conf-${run}",
+              "output_codec": "json",
+              "pollers": {
+                "activity": 1
+              },
+              "tasklist": "tasks",
+              "tenant": "${env.tenant}",
+              "worker_id": "conf-${run}"
+            }
+          }
+        },
+        {
+          "name": "the name is taken",
+          "call": "workers.create",
+          "args": {
+            "body": {
+              "activity_map": {
+                "Greet": {
+                  "alias": "live",
+                  "function": "${fn}"
+                }
+              },
+              "domain": "${domain}",
+              "enabled": false,
+              "input_codec": "json",
+              "limits": {
+                "max_inflight_tasks": 4
+              },
+              "name": "bind-a",
+              "output_codec": "json",
+              "pollers": {
+                "activity": 1
+              },
+              "tasklist": "tasks",
+              "worker_id": "conf-${run}"
+            }
+          },
+          "expect": {
+            "error": {
+              "status": 409,
+              "code": "CS_ALREADY_EXISTS"
+            }
+          }
+        },
+        {
+          "name": "bind a second task list",
+          "call": "workers.create",
+          "args": {
+            "body": {
+              "activity_map": {
+                "Greet": {
+                  "alias": "live",
+                  "function": "${fn}"
+                }
+              },
+              "domain": "${domain}",
+              "enabled": false,
+              "name": "bind-b",
+              "tasklist": "other-tasks",
+              "worker_id": "conf-${run}"
+            }
+          }
+        },
+        {
+          "name": "change the task list and the pollers of the first",
+          "call": "workers.update",
+          "args": {
+            "body": {
+              "activity_map": {
+                "Greet": {
+                  "alias": "live",
+                  "function": "${fn}"
+                }
+              },
+              "domain": "${domain}",
+              "enabled": false,
+              "limits": {
+                "max_inflight_tasks": 4
+              },
+              "name": "bind-a",
+              "pollers": {
+                "activity": 2
+              },
+              "tasklist": "tasks-2",
+              "worker_id": "conf-${run}"
+            },
+            "name": "bind-a"
+          },
+          "expect": {
+            "result": {
+              "enabled": false,
+              "name": "bind-a",
+              "pollers": {
+                "activity": 2
+              },
+              "tasklist": "tasks-2"
+            }
+          }
+        },
+        {
+          "name": "read it back",
+          "call": "workers.get",
+          "args": {
+            "name": "bind-a"
+          },
+          "expect": {
+            "result": {
+              "domain": "${domain}",
+              "name": "bind-a",
+              "pollers": {
+                "activity": 2
+              },
+              "tasklist": "tasks-2"
+            }
+          }
+        },
+        {
+          "name": "every binding of the namespace, by name",
+          "call": "workers.list",
+          "expect": {
+            "result": [
+              {
+                "name": "bind-a"
+              },
+              {
+                "name": "bind-b",
+                "tasklist": "other-tasks"
+              }
+            ]
+          }
+        },
+        {
+          "name": "the first page of one",
+          "call": "workers.listPage",
+          "args": {
+            "query": {
+              "limit": 1
+            }
+          },
+          "expect": {
+            "result": {
+              "items": [
+                {
+                  "name": "bind-a"
+                }
+              ],
+              "next_cursor": {
+                "$not": "",
+                "$type": "string"
+              }
+            }
+          },
+          "save": {
+            "rest": "next_cursor"
+          }
+        },
+        {
+          "name": "the last page",
+          "call": "workers.listPage",
+          "args": {
+            "query": {
+              "cursor": "${rest}",
+              "limit": 1
+            }
+          },
+          "expect": {
+            "result": {
+              "items": [
+                {
+                  "name": "bind-b"
+                }
+              ],
+              "next_cursor": ""
+            }
+          }
+        },
+        {
+          "name": "delete the first",
+          "call": "workers.delete",
+          "args": {
+            "name": "bind-a"
+          }
+        },
+        {
+          "name": "it is gone",
+          "call": "workers.get",
+          "args": {
+            "name": "bind-a"
+          },
+          "expect": {
+            "error": {
+              "status": 404,
+              "code": "CS_NOT_FOUND"
+            }
+          }
+        },
+        {
+          "name": "deleting it again is 404",
+          "call": "workers.delete",
+          "args": {
+            "name": "bind-a"
+          },
+          "expect": {
+            "error": {
+              "status": 404,
+              "code": "CS_NOT_FOUND"
+            }
+          }
+        }
+      ],
+      "cleanup": [
+        {
+          "call": "workers.delete",
+          "args": {
+            "name": "bind-a"
+          }
+        },
+        {
+          "call": "workers.delete",
+          "args": {
+            "name": "bind-b"
+          }
+        },
+        {
+          "call": "functions.delete",
+          "args": {
+            "function": "${fn}"
           }
         }
       ]
