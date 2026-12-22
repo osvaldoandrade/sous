@@ -101,7 +101,7 @@ func New(deps roles.Deps) (*Executor, error) {
 	functionPublisher := newRuntimePublisher(deps.Broker, cfg)
 	caps := cfg.CSInvokerPool.Limits
 	wiring := runtime.Wiring{
-		KV: functionKV, CodeQ: functionPublisher, Cadence: deps.CadenceHeartbeats,
+		KV: functionKV, CodeQ: functionPublisher, Cadence: deps.CadenceHeartbeats, Invoker: e.functionCalls(),
 		MaxResultBytes: caps.MaxResultBytes, MaxErrorBytes: caps.MaxErrorBytes, MaxLogBytes: caps.MaxLogBytes,
 	}
 	e.runner = runtime.New(wiring, deps.Runtimes.Build(wiring))
