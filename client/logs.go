@@ -9,6 +9,7 @@ import (
 	"iter"
 	"net/http"
 	"net/url"
+	"time"
 
 	"github.com/osvaldoandrade/sous/api"
 )
@@ -47,7 +48,9 @@ func (p logPage) next(cursor string) string {
 
 // ListPage reads a page of the log of an activation from opts.Cursor, a line
 // offset, on: the JSON answer of the operation, its lines in Chunks. The log
-// is there once the activation ended; until then a page is empty.
+// is there once the activation ended; until then a page holds the lines
+// written while the function runs, when its log is live, and is empty
+// otherwise.
 // NextCursor is empty when the page holds fewer lines than its limit, and
 // Truncated says that the log reached its size limit and was cut.
 func (s *LogsService) ListPage(ctx context.Context, activationID string, opts ListOptions) (api.ActivationLogs, error) {
@@ -64,13 +67,14 @@ func (s *LogsService) ListPage(ctx context.Context, activationID string, opts Li
 }
 
 // List yields the lines of the log of an activation from opts.Cursor on, each
-// with its offset, page after page, to the end of the log. The log is there
-// once the activation ended: for one that has not, List yields nothing, and
-// Follow waits. An error is yielded last.
+// with its offset, page after page, to the end of what is stored. The log is
+// there once the activation ended: for one that has not, List yields the
+// lines written so far of a live log and nothing of another, and Follow
+// waits. An error is yielded last.
 func (s *LogsService) List(ctx context.Context, activationID string, opts ListOptions) iter.Seq2[api.LogEntry, error] {
 	return func(yield func(api.LogEntry, error) bool) {
 		for {
-			page, err := s.page(ctx, activationID, opts)
+			page, err := s.page(ctx, activationID, opts, 0)
 			if err != nil {
 				yield(api.LogEntry{}, err)
 				return
@@ -93,21 +97,29 @@ func (s *LogsService) List(ctx context.Context, activationID string, opts ListOp
 
 // Follow yields the lines of the log of an activation from opts.Cursor on,
 // and waits for more while the activation runs, until the log ends: its
-// trailer says eof, or the activation ended and its log holds no more. An
-// error is yielded last, the error of ctx included when it ends first.
+// trailer says eof, or the activation ended and its log holds no more. Each
+// read of the log asks the server to hold its answer until there is a line
+// (?wait=), so that the lines of a function whose log is live come as they
+// are written; after a page without one, the activation is read to learn
+// whether it ended. An error is yielded last, the error of ctx included when
+// it ends first.
 func (s *LogsService) Follow(ctx context.Context, activationID string, opts ListOptions) iter.Seq2[api.LogEntry, error] {
 	return func(yield func(api.LogEntry, error) bool) {
 		fail := func(err error) { yield(api.LogEntry{}, err) }
-		ended := false
-		emptyAfterEnd := 0
-		pause := minPollPause
+		f := follower{s: s, activationID: activationID, read: opts.Cursor != "", pause: minPollPause}
 		for {
-			page, err := s.page(ctx, activationID, opts)
+			started := s.c.t.now()
+			hold := time.Duration(0)
+			if !f.ended {
+				hold = s.c.hold(ctx)
+			}
+			page, err := s.page(ctx, activationID, opts, hold)
 			if err != nil {
 				fail(err)
 				return
 			}
 			for _, entry := range page.entries {
+				f.read = true
 				if !yield(entry, nil) {
 					return
 				}
@@ -117,36 +129,91 @@ func (s *LogsService) Follow(ctx context.Context, activationID string, opts List
 			case page.trailer.EOF:
 				return
 			case len(page.entries) > 0:
-				continue
-			case ended:
-				emptyAfterEnd++
-				if emptyAfterEnd > followGraceReads {
-					return
-				}
-				if err := s.c.t.sleep(ctx, pause); err != nil {
-					fail(fmt.Errorf("sous: follow the log of %s: %w", activationID, err))
-					return
-				}
-				pause = min(2*pause, maxPollPause)
+				f.pause = minPollPause
 				continue
 			}
-			activation, err := s.c.Activations.wait(ctx, activationID, s.c.hold(ctx), nil)
-			if err != nil {
+			if err := f.afterEmptyPage(ctx, started); err != nil {
 				fail(err)
 				return
 			}
-			ended = final(activation.Status)
+			if f.done {
+				return
+			}
 		}
 	}
 }
 
-// page reads a page of a log as NDJSON.
-func (s *LogsService) page(ctx context.Context, activationID string, opts ListOptions) (logPage, error) {
+// follower is where a Follow stands between two reads of a log.
+type follower struct {
+	s            *LogsService
+	activationID string
+	// read says that the follower has read lines of the log, or started
+	// past some.
+	read bool
+	// ended says that the activation has its final state; emptyAfterEnd
+	// counts the empty pages read since.
+	ended         bool
+	emptyAfterEnd int
+	// pause is the next wait before a read that the server would answer at
+	// once; done says that the log will hold no more.
+	pause time.Duration
+	done  bool
+}
+
+// afterEmptyPage decides what follows a page without a line, of a log that
+// is not whole, read from started on. While the activation runs, the server
+// held the read until its wait was over, and the activation is read to learn
+// whether it ended. A server that answered at once is not asked again at
+// once. Once the activation ended, its log is stored with its end or right
+// after it: a few more empty pages, at growing pauses, end the follow.
+func (f *follower) afterEmptyPage(ctx context.Context, started time.Time) error {
+	c := f.s.c
+	if f.ended {
+		f.emptyAfterEnd++
+		if f.emptyAfterEnd > followGraceReads {
+			f.done = true
+			return nil
+		}
+		return f.wait(ctx)
+	}
+	activation, err := c.Activations.wait(ctx, f.activationID, 0, nil)
+	switch {
+	case err == nil:
+		f.ended = final(activation.Status)
+	case ErrorCodeOf(err) == api.CodeNotFound && f.read:
+		// A call whose caller waits is on record only once it ended; the
+		// live log of one that runs is there before.
+	default:
+		return err
+	}
+	if f.ended || c.t.now().Sub(started) >= minHold {
+		return nil
+	}
+	return f.wait(ctx)
+}
+
+// wait pauses before the next read, and doubles the pause up to its bound.
+func (f *follower) wait(ctx context.Context) error {
+	if err := f.s.c.t.sleep(ctx, f.pause); err != nil {
+		return fmt.Errorf("sous: follow the log of %s: %w", f.activationID, err)
+	}
+	f.pause = min(2*f.pause, maxPollPause)
+	return nil
+}
+
+// page reads a page of a log as NDJSON, asking the server to hold the read
+// for up to hold while there is no line; zero asks for the page at once.
+func (s *LogsService) page(ctx context.Context, activationID string, opts ListOptions, hold time.Duration) (logPage, error) {
 	path, err := s.c.tenantPath("/activations/%s/logs", activationID)
 	if err != nil {
 		return logPage{}, err
 	}
-	c := &call{method: http.MethodGet, path: path, query: opts.values(url.Values{"format": {"ndjson"}}), accept: contentTypeNDJSON}
+	query := url.Values{"format": {"ndjson"}}
+	if hold > 0 {
+		query = waitQuery(hold)
+		query.Set("format", "ndjson")
+	}
+	c := &call{method: http.MethodGet, path: path, query: opts.values(query), accept: contentTypeNDJSON}
 	a, err := s.c.t.do(ctx, c, nil)
 	if err != nil {
 		return logPage{}, err

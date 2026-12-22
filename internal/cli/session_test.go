@@ -237,9 +237,14 @@ func TestLogs(t *testing.T) {
 	if q := fake.requests("GET", logs)[0].Query; !strings.Contains(q, "format=ndjson") {
 		t.Fatalf("query %q", q)
 	}
-	// Followed, the log ends with its trailer.
+	// Followed, the log ends with its trailer, and each read asks the
+	// server to hold it until there is a line, as the lines of a live log
+	// come while the function runs.
 	if out := h.ok("logs", "a1", "--follow"); !strings.Contains(out, "[info] one") {
 		t.Fatalf("follow %q", out)
+	}
+	if reads := fake.requests("GET", logs); !strings.Contains(reads[len(reads)-1].Query, "wait=") {
+		t.Fatalf("the follow read the log with %q", reads[len(reads)-1].Query)
 	}
 }
 
