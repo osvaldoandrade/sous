@@ -27,6 +27,14 @@ tokio = { version = "1", default-features = false, features = ["time"] }
 url = "2"
 
 [dev-dependencies]
+regex = "1"
 schemars = "1"
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread"] }
 wiremock = "0.6"
+
+# The runner of the conformance scenarios of sdk/conformance, against a Sous
+# on the local stack: cargo run --example conformance. `cargo test` runs the
+# tests of its interpreter.
+[[example]]
+name = "conformance"
+test = true

@@ -1025,6 +1025,7 @@ dependencies = [
  "futures",
  "http",
  "percent-encoding",
+ "regex",
  "reqwest",
  "schemars",
  "serde",

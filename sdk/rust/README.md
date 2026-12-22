@@ -229,6 +229,18 @@ The directory is read with `std::fs`: a manifest and an entry file are small, an
 - A path parameter that is empty, `.` or `..` is refused with `Error::InvalidArgument` before any request: URL parsers resolve such a segment, escaped or not, so it would reach another route. Every other name is escaped as one segment, `/`, `?`, `#` and `%` included.
 - The types of answers are `#[non_exhaustive]` and ignore unknown fields, so a newer server can add fields; an enumeration keeps a value it does not know in `Other`. An `ActivationStatus` it does not know counts as final.
 
+## Conformance
+
+The example `conformance` runs the scenarios of [`sdk/conformance`](https://github.com/osvaldoandrade/sous/tree/main/sdk/conformance), which every Sous SDK runs, against a Sous on the local stack. It reads `scenarios.json` and the fixtures of that directory, builds a client with an API key for each principal of the suite, and prints `PASS <name>` or `FAIL <name>: <reason>` for each scenario. It exits non-zero when a scenario fails, and when a variable it needs is missing.
+
+```bash
+env $(hack/stack/stack.sh env | xargs) \
+  SOUS_CONFORMANCE_BASE_URL=http://127.0.0.1:8080 SOUS_CONFORMANCE_GATEWAY_URL=http://127.0.0.1:8081 \
+  cargo run --locked --manifest-path sdk/rust/Cargo.toml --example conformance
+```
+
+`SOUS_CONFORMANCE_RUN`, a regular expression, runs only the scenarios whose names it matches. `cargo test` runs the tests of the runner's interpreter, against a mock server.
+
 ## Development
 
 ```bash
