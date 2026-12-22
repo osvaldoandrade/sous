@@ -111,13 +111,15 @@ type Call struct {
 	Deadline time.Time
 }
 
-// Request returns the invocation of a call, with a new request ID.
+// Request returns the invocation of a call, with a new request ID. The
+// activation of a call that waits and names none is new: the invoker does
+// not look for it on record.
 func (c *Calls) Request(call Call) domain.InvocationRequest {
 	activationID := call.ActivationID
 	if activationID == "" {
 		activationID = c.newID()
 	}
-	return domain.InvocationRequest{
+	req := domain.InvocationRequest{
 		ActivationID: activationID,
 		RequestID:    "req_" + strings.ReplaceAll(c.newID(), "-", ""),
 		Tenant:       call.Target.Tenant,
@@ -128,6 +130,8 @@ func (c *Calls) Request(call Call) domain.InvocationRequest {
 		DeadlineMS:   call.Deadline.UnixMilli(),
 		Event:        call.Event,
 	}
+	req.NewActivation = call.ActivationID == "" && req.CallerWaits()
+	return req
 }
 
 // Run runs the invocation of a caller that waits, of the target it resolved.

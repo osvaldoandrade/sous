@@ -68,8 +68,15 @@ func (e *Executor) admit(ctx context.Context, req domain.InvocationRequest) (rel
 }
 
 // finished answers an invocation whose activation already finished with
-// what was stored. done is false when it has yet to run.
+// what was stored. done is false when it has yet to run. The activation that
+// a caller who waits was given a moment ago is not looked for: nothing can
+// have recorded it. Every other one may be on record: the retry of a call
+// with an Idempotency-Key, work that a queue delivers again, a Cadence
+// activity.
 func (e *Executor) finished(ctx context.Context, req domain.InvocationRequest) (result domain.InvocationResult, done bool, err error) {
+	if req.NewActivation && req.CallerWaits() {
+		return domain.InvocationResult{}, false, nil
+	}
 	finished, existing, err := e.store.IsActivationTerminal(ctx, req.Tenant, req.ActivationID)
 	if err != nil || !finished {
 		return domain.InvocationResult{}, false, err

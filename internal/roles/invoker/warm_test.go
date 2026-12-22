@@ -121,7 +121,7 @@ func (w *warmCall) call(ctx context.Context) error {
 // method.
 var warmBudget = map[string]int{
 	"GetFunction": 1, "ResolveVersion": 1, "GetVersion": 1, "GetSigningKeyByKID": 1,
-	"IsActivationTerminal": 1, "GetEgressPolicy": 1, "RecordActivation": 1,
+	"GetEgressPolicy": 1, "RecordActivation": 1,
 }
 
 // A synchronous call to a function that was called a moment ago goes to the

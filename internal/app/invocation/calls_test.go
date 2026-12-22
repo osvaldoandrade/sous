@@ -2,6 +2,7 @@ package invocation
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"maps"
 	"testing"
@@ -144,5 +145,36 @@ func TestTheStorageRoundTripsOfAnAsynchronousCall(t *testing.T) {
 	want := map[string]int{"ResolveVersion": 1, "GetVersion": 1, "GetFunction": 1, "StartActivation": 1}
 	if got := store.Calls(); !maps.Equal(got, want) {
 		t.Fatalf("the call went to the storage %v, want %v", got, want)
+	}
+}
+
+// The activation of a call that waits and names none is made for it: the
+// request says so, and nothing that goes on a queue or through another
+// process carries that. An activation the caller named, by an
+// Idempotency-Key, may be on record already.
+func TestARequestSaysWhenItsActivationIsNew(t *testing.T) {
+	calls := NewCalls(newMemStore("code"), &invoked{}, &queueOf{}, func() string { return "id-1" })
+	waits := domain.Trigger{Type: "http", Source: map[string]any{}}
+	queued := domain.Trigger{Type: "api", Source: map[string]any{"mode": domain.InvokeModeAsync}}
+	for name, tc := range map[string]struct {
+		call Call
+		want bool
+	}{
+		"a call that waits":                     {Call{Trigger: waits}, true},
+		"a call that waits with its activation": {Call{Trigger: waits, ActivationID: "keyed"}, false},
+		"a call that is queued":                 {Call{Trigger: queued}, false},
+	} {
+		req := calls.Request(tc.call)
+		if req.NewActivation != tc.want {
+			t.Errorf("%s: NewActivation = %v, want %v", name, req.NewActivation, tc.want)
+		}
+		raw, err := json.Marshal(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var sent domain.InvocationRequest
+		if err := json.Unmarshal(raw, &sent); err != nil || sent.NewActivation {
+			t.Errorf("%s: the request as another process reads it: %+v, %v", name, sent, err)
+		}
 	}
 }
