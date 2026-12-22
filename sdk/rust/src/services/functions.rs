@@ -9,13 +9,15 @@ use futures::Stream;
 use futures::future::BoxFuture;
 use reqwest::Method;
 use serde::Deserialize;
+use serde_json::{Map, Value};
 
 use super::paginate;
 use crate::client::{Call, Client};
 use crate::error::{Error, Result};
+use crate::signing::SignRequest;
 use crate::types::{
     Alias, CreateFunctionRequest, DraftUploaded, Function, FunctionDetail, List, ListOptions,
-    PublishVersionRequest, UploadDraftRequest, VersionConfig, VersionPublished,
+    PublishVersionRequest, UploadDraftRequest, VersionAuthz, VersionConfig, VersionPublished,
 };
 
 /// The functions of the namespace.
@@ -190,6 +192,16 @@ impl Functions {
     ) -> Result<Deployment> {
         let bundle = Bundle::read(dir.as_ref(), options.name.as_deref())?;
         let name = bundle.name.as_str();
+        if options.sign.is_some() && bundle.has_imports {
+            return Err(Error::Manifest {
+                path: bundle.manifest_path.clone(),
+                reason: "it declares imports, which the publish adds to the bundle: the sha256 \
+                         of the published bundle is not the draft's, and cannot be signed before \
+                         the publish"
+                    .into(),
+            });
+        }
+        let config = full_config(options.config, &bundle);
 
         let (function, created) = match self.get(name).await {
             Ok(detail) => (detail.function, false),
@@ -209,7 +221,6 @@ impl Functions {
             .upload_draft(name, UploadDraftRequest::from_files(bundle.files))
             .await?;
 
-        let config = merge_limits(options.config, bundle.limits);
         let mut publish = self.client.versions().publish(
             name,
             &PublishVersionRequest {
@@ -219,7 +230,21 @@ impl Functions {
             },
         );
         if let Some(sign) = &options.sign {
-            publish = publish.signature(sign.0(draft.clone(), config).await?);
+            let request = SignRequest::new(
+                &draft.sha256,
+                self.client.tenant(),
+                self.client.namespace(),
+                name,
+                config.clone(),
+            )
+            .map_err(|_| Error::Protocol {
+                operation: "uploadDraft",
+                reason: format!(
+                    "the sha256 of the draft, {:?}, is not 64 hex digits",
+                    draft.sha256
+                ),
+            })?;
+            publish = publish.signature(sign.0(draft.clone(), request).await?);
         }
         let version = publish.await?;
 
@@ -237,30 +262,65 @@ impl Functions {
             function,
             created,
             draft,
+            config,
             version,
             alias,
         })
     }
 }
 
-/// The configuration of a publish: that of the options, with the limits of
-/// the manifest that are set for those the options leave at `None` or 0.
-fn merge_limits(mut config: VersionConfig, limits: ManifestLimits) -> VersionConfig {
+/// The whole configuration a version is stored with, every field explicit:
+/// that of the options, with what the server fills in from the manifest.
+/// A `timeout_ms`, `memory_mb` or `max_concurrency` left at `None` or 0
+/// takes the limit of the manifest, and capabilities left out take the
+/// manifest's, in the shape the server stores them.
+fn full_config(mut config: VersionConfig, bundle: &Bundle) -> VersionConfig {
+    let limits = bundle.limits;
     let pick = |given: Option<i64>, manifest: Option<i64>| {
-        given
-            .filter(|v| *v > 0)
-            .or(manifest.filter(|v| *v > 0))
-            .or(given)
+        Some(given.filter(|v| *v != 0).or(manifest).unwrap_or(0))
     };
     config.timeout_ms = pick(config.timeout_ms, limits.timeout_ms);
     config.memory_mb = pick(config.memory_mb, limits.memory_mb);
     config.max_concurrency = pick(config.max_concurrency, limits.max_concurrency);
+    if config.capabilities.is_none() {
+        config.capabilities = Some(manifest_capabilities(bundle.capabilities.as_ref()));
+    }
+    config.env.get_or_insert_with(BTreeMap::new);
+    config.secrets.get_or_insert_with(Vec::new);
+    let authz = config.authz.get_or_insert_with(VersionAuthz::default);
+    authz.invoke_http_roles.get_or_insert_with(Vec::new);
+    authz.invoke_schedule_roles.get_or_insert_with(Vec::new);
+    authz.invoke_cadence_roles.get_or_insert_with(Vec::new);
     config
+}
+
+/// The capabilities of a manifest as the server stores them: `{"kv":
+/// {"prefixes", "ops"}, "codeq": {"publish_topics"}, "http": {"allow_hosts",
+/// "timeout_ms"}}`. A list the manifest leaves out is `null` and a timeout
+/// 0, as the server reads them.
+fn manifest_capabilities(capabilities: Option<&Value>) -> Map<String, Value> {
+    let field = |group: &str, name: &str| {
+        capabilities
+            .and_then(|c| c.get(group))
+            .and_then(|g| g.get(name))
+            .cloned()
+    };
+    let list = |group: &str, name: &str| field(group, name).unwrap_or(Value::Null);
+    let timeout = field("http", "timeoutMs").unwrap_or_else(|| Value::from(0));
+    let shaped = serde_json::json!({
+        "kv": {"prefixes": list("kv", "prefixes"), "ops": list("kv", "ops")},
+        "codeq": {"publish_topics": list("codeq", "publishTopics")},
+        "http": {"allow_hosts": list("http", "allowHosts"), "timeout_ms": timeout},
+    });
+    match shaped {
+        Value::Object(map) => map,
+        _ => Map::new(),
+    }
 }
 
 /// The signing callback of a deploy: see [`DeployOptions::with_signer`].
 type SignFn =
-    dyn Fn(DraftUploaded, VersionConfig) -> BoxFuture<'static, Result<String>> + Send + Sync;
+    dyn Fn(DraftUploaded, SignRequest) -> BoxFuture<'static, Result<String>> + Send + Sync;
 
 /// A signing callback, shared by the copies of the options.
 #[derive(Clone)]
@@ -280,8 +340,9 @@ pub struct DeployOptions {
     pub name: Option<String>,
     /// The alias to point at the new version. None when `None`.
     pub alias: Option<String>,
-    /// The configuration of the version. Limits left `None` or 0 take the
-    /// manifest's that are set; the server fills in the rest.
+    /// The configuration of the version. A limit left at `None` or 0 takes the
+    /// manifest's, and capabilities left out take the manifest's; the deploy
+    /// sends the whole of it.
     pub config: VersionConfig,
     /// The signing callback, set with [`with_signer`](DeployOptions::with_signer).
     pub sign: Option<Signer>,
@@ -297,27 +358,59 @@ impl DeployOptions {
     }
 
     /// Signs the publish: `sign` is called after the upload with the draft
-    /// and the configuration of the publish, and returns the `X-CS-Signature`
-    /// header, `<kid>:<signature>`, which the publish sends. An error of the
-    /// callback stops the deploy before the publish.
+    /// and a [`SignRequest`] of the tenant, the namespace, the function, the
+    /// sha256 of the draft and exactly the configuration the publish sends.
+    /// It returns the `X-CS-Signature` header, `<kid>:<signature>`, of the
+    /// payload [`signing_payload`](crate::signing::signing_payload) writes.
+    /// An error of the callback stops the deploy before the publish.
+    ///
+    /// A function whose manifest declares imports cannot be signed: the
+    /// publish adds them to the bundle, so its sha256 is not the draft's. The
+    /// deploy of one with a signer fails with [`Error::Manifest`] before it
+    /// sends anything.
     ///
     /// ```no_run
-    /// # fn sign_bundle(sha256: &str, timeout_ms: Option<i64>) -> String { String::new() }
+    /// # fn sign(payload: &[u8]) -> Vec<u8> { Vec::new() }
     /// use sous_client::services::DeployOptions;
+    /// use sous_client::signing::{signature_header, signing_payload};
     ///
-    /// let options = DeployOptions::with_alias("prod").with_signer(|draft, config| async move {
-    ///     Ok(sign_bundle(&draft.sha256, config.timeout_ms))
+    /// let options = DeployOptions::with_alias("prod").with_signer(|_draft, request| async move {
+    ///     let payload = signing_payload("kid_0123456789ab", &request);
+    ///     Ok(signature_header("kid_0123456789ab", &sign(&payload)))
     /// });
     /// ```
     pub fn with_signer<F, Fut>(mut self, sign: F) -> Self
     where
-        F: Fn(DraftUploaded, VersionConfig) -> Fut + Send + Sync + 'static,
+        F: Fn(DraftUploaded, SignRequest) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<String>> + Send + 'static,
     {
-        self.sign = Some(Signer(Arc::new(move |draft, config| {
-            Box::pin(sign(draft, config))
+        self.sign = Some(Signer(Arc::new(move |draft, request| {
+            Box::pin(sign(draft, request))
         })));
         self
+    }
+
+    /// Signs the publish with an Ed25519 key of the tenant, such as the one
+    /// [`SigningKeys::rotate`](crate::services::SigningKeys::rotate) made.
+    ///
+    /// ```no_run
+    /// # async fn run(client: sous_client::Client) -> sous_client::Result<()> {
+    /// use sous_client::services::DeployOptions;
+    /// use sous_client::signing::Ed25519Signer;
+    ///
+    /// let key = client.signing_keys().rotate().await?;
+    /// let options = DeployOptions::with_alias("prod").with_ed25519(Ed25519Signer::from_rotated(&key)?);
+    /// client.functions().deploy("functions/hello", options).await?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[cfg(feature = "ed25519")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "ed25519")))]
+    pub fn with_ed25519(self, signer: crate::signing::Ed25519Signer) -> Self {
+        self.with_signer(move |_draft, request| {
+            let header = signer.sign(&request);
+            async move { Ok(header) }
+        })
     }
 }
 
@@ -331,6 +424,8 @@ pub struct Deployment {
     pub created: bool,
     /// The draft of the files.
     pub draft: DraftUploaded,
+    /// The configuration the publish sent, whole.
+    pub config: VersionConfig,
     /// The version the draft became.
     pub version: VersionPublished,
     /// The alias, when the options named one.
@@ -346,6 +441,8 @@ struct Manifest {
     runtime: Option<String>,
     #[serde(default)]
     limits: Option<ManifestLimits>,
+    #[serde(default)]
+    capabilities: Option<Value>,
     #[serde(default)]
     imports: Option<BTreeMap<String, ManifestImport>>,
 }
@@ -371,7 +468,10 @@ struct Bundle {
     name: String,
     runtime: String,
     entry: String,
+    manifest_path: PathBuf,
     limits: ManifestLimits,
+    capabilities: Option<Value>,
+    has_imports: bool,
     files: BTreeMap<String, Vec<u8>>,
 }
 
@@ -444,7 +544,10 @@ impl Bundle {
             name,
             runtime,
             entry,
+            manifest_path,
             limits: manifest.limits.unwrap_or_default(),
+            capabilities: manifest.capabilities,
+            has_imports: manifest.imports.as_ref().is_some_and(|i| !i.is_empty()),
             files,
         })
     }
@@ -506,22 +609,70 @@ mod tests {
         assert_eq!(bundle_path("lib/../../x"), None);
     }
 
+    fn bundle(limits: ManifestLimits, capabilities: Option<Value>) -> Bundle {
+        Bundle {
+            name: "f".into(),
+            runtime: "cs-js".into(),
+            entry: "function.js".into(),
+            manifest_path: PathBuf::from("manifest.json"),
+            limits,
+            capabilities,
+            has_imports: false,
+            files: BTreeMap::new(),
+        }
+    }
+
     #[test]
-    fn the_limits_of_the_manifest_fill_those_left_out() {
+    fn the_manifest_fills_what_the_options_leave_out() {
         let limits = ManifestLimits {
             timeout_ms: Some(3000),
             memory_mb: Some(64),
-            max_concurrency: Some(0),
+            max_concurrency: None,
         };
+        let capabilities = serde_json::json!({
+            "kv": {"prefixes": ["ctr:"], "ops": ["get"]},
+            "codeq": {"publishTopics": ["jobs.*"]},
+            "http": {"allowHosts": [], "timeoutMs": 1500}
+        });
         let config = VersionConfig {
             timeout_ms: Some(9000),
             memory_mb: Some(0),
             ..Default::default()
         };
-        let merged = merge_limits(config, limits);
-        assert_eq!(merged.timeout_ms, Some(9000));
-        assert_eq!(merged.memory_mb, Some(64));
-        assert_eq!(merged.max_concurrency, None);
+        let full = full_config(config, &bundle(limits, Some(capabilities)));
+        assert_eq!(
+            serde_json::to_value(&full).expect("json"),
+            serde_json::json!({
+                "timeout_ms": 9000, "memory_mb": 64, "max_concurrency": 0,
+                "env": {}, "secrets": [],
+                "authz": {"invoke_http_roles": [], "invoke_schedule_roles": [], "invoke_cadence_roles": []},
+                "capabilities": {
+                    "kv": {"prefixes": ["ctr:"], "ops": ["get"]},
+                    "codeq": {"publish_topics": ["jobs.*"]},
+                    "http": {"allow_hosts": [], "timeout_ms": 1500}
+                }
+            })
+        );
+        // Capabilities the options give are kept as they are, empty or not.
+        let given = VersionConfig {
+            capabilities: Some(Map::new()),
+            ..Default::default()
+        };
+        let full = full_config(given, &bundle(ManifestLimits::default(), None));
+        assert_eq!(full.capabilities, Some(Map::new()));
+        // A manifest without capabilities gives what the server reads of it.
+        let full = full_config(
+            VersionConfig::default(),
+            &bundle(ManifestLimits::default(), None),
+        );
+        assert_eq!(
+            Value::Object(full.capabilities.expect("capabilities")),
+            serde_json::json!({
+                "kv": {"prefixes": null, "ops": null},
+                "codeq": {"publish_topics": null},
+                "http": {"allow_hosts": null, "timeout_ms": 0}
+            })
+        );
     }
 
     #[test]

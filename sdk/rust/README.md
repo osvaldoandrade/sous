@@ -13,6 +13,12 @@ The crate is released with Sous, under the version of its tag.
 
 The crate is edition 2024 and needs Rust 1.85 or later (`rust-version`). Its calls run on Tokio, as `reqwest` does. TLS is rustls; no OpenSSL is needed.
 
+The feature `ed25519` adds `signing::Ed25519Signer`, which signs publishes with a key of the tenant (see [Signing](#signing)); without it, the crate signs nothing and does not depend on an Ed25519 implementation:
+
+```bash
+cargo add sous-client --features ed25519
+```
+
 ## A client
 
 ```rust,no_run
@@ -203,9 +209,9 @@ while let Some(entry) = lines.try_next().await? {
 1. It reads `manifest.json`, and refuses a runtime other than `cs-js`, `cs-python` and `cs-wasm`.
 2. It creates the function when it does not exist.
 3. It uploads a draft of `manifest.json`, the entry file of the runtime (`function.js`, `function.py` or `module.wasm`) and the files that the manifest's imports name by `path`, none of which may be outside the directory.
-4. It publishes the draft under the options' configuration, with the manifest's limits that are set for those the options leave at `None` or 0, and points the alias of the options at the new version with `setAlias`.
+4. It publishes the draft and points the alias of the options at the new version with `setAlias`.
 
-`DeployOptions::with_signer` takes a signing callback, called after the upload with the draft and the configuration of the publish; it returns the `X-CS-Signature` header the publish sends. `versions().publish(..).signature(h)` sends the header on a publish of one's own.
+The publish sends the whole configuration the version is stored with, every field explicit: the configuration of the options, with what the server would fill in from the manifest. A `timeout_ms`, `memory_mb` or `max_concurrency` left at `None` or 0 takes `limits.timeoutMs`, `limits.memoryMb` or `limits.maxConcurrency`, and capabilities left out take the manifest's, as `{"kv": {"prefixes", "ops"}, "codeq": {"publish_topics"}, "http": {"allow_hosts", "timeout_ms"}}`. `Deployment::config` is what was sent.
 
 ```rust,no_run
 # async fn run(client: sous_client::Client) -> sous_client::Result<()> {
@@ -221,6 +227,28 @@ println!("{} v{}", deployed.function.name, deployed.version.version);
 ```
 
 The directory is read with `std::fs`: a manifest and an entry file are small, and the calls that follow take far longer than reading them. `upload_draft` takes the files as JSON (`UploadDraftRequest::from_files`) or an archive (`DraftUpload::Gzip`, `DraftUpload::Tar`).
+
+### Signing
+
+When the installation requires signatures, a publish carries `X-CS-Signature`: the Ed25519 signature of a payload that covers the key, the bundle's sha256, the tenant, the namespace, the function and the digest of the configuration the version is stored with ([the configuration digest](https://github.com/osvaldoandrade/sous/blob/main/wiki/Managing-Functions-Signing-and-SBOM.md#the-configuration-digest)).
+
+`DeployOptions::with_signer` takes a signing callback, called after the upload with the draft and a `SignRequest`: the sha256 of the draft, the tenant, the namespace, the function and exactly the configuration the publish sends. It returns the header. With the feature `ed25519`, `DeployOptions::with_ed25519` signs with an `Ed25519Signer`, which takes the 64-byte `private_key` that `signing_keys().rotate()` answers, or its 32-byte seed:
+
+```rust,ignore
+use sous_client::services::DeployOptions;
+use sous_client::signing::Ed25519Signer;
+
+let key = client.signing_keys().rotate().await?; // keep key.private_key: it is never shown again
+let signer = Ed25519Signer::from_rotated(&key)?;
+client
+    .functions()
+    .deploy("functions/hello", DeployOptions::with_alias("prod").with_ed25519(signer))
+    .await?;
+```
+
+A manifest that declares imports cannot be signed by a client: the publish adds them to the bundle, so the published bundle's sha256 is not the draft's, and no client can know it before the publish. A deploy with a signer refuses such a function with `Error::Manifest` before it sends anything.
+
+Module `signing` holds what a signer of one's own needs: `canonical_config` (RFC 8785, every member present, absent lists and objects as `[]` and `{}`), `config_digest`, `signing_payload(kid, &request)` (the layout of the wiki) and `signature_header(kid, signature)`. `versions().publish(..).signature(h)` sends a header on a publish of one's own. The tests pin the example of the wiki: its canonical bytes, its digest, its payload and its header.
 
 ## Choices of this crate
 
@@ -245,9 +273,9 @@ env $(hack/stack/stack.sh env | xargs) \
 
 ```bash
 cargo fmt --check
-cargo clippy --all-targets -- -D warnings
-cargo test
-cargo doc --no-deps
+cargo clippy --all-targets --all-features -- -D warnings
+cargo test --all-features
+cargo doc --no-deps --all-features
 ```
 
 The tests run against a mock server. CI also builds the crate with the Rust of `rust-version`. A release tag publishes the crate to crates.io under the tag's version.

@@ -71,6 +71,19 @@
 //! # }
 //! ```
 //!
+//! # Signing
+//!
+//! A publish of an installation that requires signatures carries
+//! `X-CS-Signature`. [`DeployOptions::with_signer`](services::DeployOptions::with_signer)
+//! signs a deploy: its callback gets a [`signing::SignRequest`] with exactly
+//! the configuration the publish sends, which the deploy fills in from the
+//! manifest as the server would, and returns the header that
+//! [`signing::signing_payload`] and [`signing::signature_header`] write. With
+//! the feature `ed25519`, `signing::Ed25519Signer` signs with the key that
+//! [`SigningKeys::rotate`](services::SigningKeys::rotate) answers. A manifest
+//! that declares imports cannot be signed before its publish, which adds them
+//! to the bundle; a signed deploy refuses it before it sends anything.
+//!
 //! # Errors
 //!
 //! Every answer outside 2xx is [`Error::Api`], with the fields of the error

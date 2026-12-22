@@ -5,12 +5,14 @@ mod common;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use common::*;
 use serde_json::{Value, json};
 use sous_client::services::{DeployOptions, DraftUpload};
+use sous_client::signing::SignRequest;
 use sous_client::types::{VersionAuthz, VersionConfig};
 use sous_client::{Bytes, Error};
 use wiremock::matchers::{body_json, header, method, path};
@@ -61,8 +63,34 @@ const MANIFEST: &str = r#"{
   "imports": { "greet": { "path": "./lib/greet.js" }, "zod": { "url": "https://mirror.example/zod.js" } }
 }"#;
 
+/// A manifest without imports, which a deploy can sign.
+const PLAIN_MANIFEST: &str = r#"{
+  "name": "hello",
+  "schema": "cs.function.script.v1",
+  "runtime": "cs-js",
+  "entry": "function.js",
+  "handler": "default",
+  "limits": { "timeoutMs": 3000, "memoryMb": 64, "maxConcurrency": 4 },
+  "capabilities": { "kv": { "prefixes": ["ctr:"], "ops": ["get"] }, "codeq": { "publishTopics": [] }, "http": { "allowHosts": [], "timeoutMs": 1500 } }
+}"#;
+
 const CODE: &[u8] = b"export default async () => ({ statusCode: 200, body: 'hi' });\n";
 const LIB: &[u8] = b"export const greet = (n) => `hi ${n}`;\n";
+
+/// The configuration a deploy of `MANIFEST` sends: its limits and
+/// capabilities, with a timeout and the roles that may run it over HTTP.
+fn full_config(timeout_ms: i64, http_roles: Value) -> Value {
+    json!({
+        "timeout_ms": timeout_ms, "memory_mb": 64, "max_concurrency": 0,
+        "env": {}, "secrets": [],
+        "authz": {"invoke_http_roles": http_roles, "invoke_schedule_roles": [], "invoke_cadence_roles": []},
+        "capabilities": {
+            "kv": {"prefixes": [], "ops": []},
+            "codeq": {"publish_topics": []},
+            "http": {"allow_hosts": [], "timeout_ms": 1500}
+        }
+    })
+}
 
 fn decoded(files: &Value, name: &str) -> Vec<u8> {
     STANDARD
@@ -143,7 +171,9 @@ async fn deploy_creates_a_missing_function_then_uploads_publishes_and_sets_the_a
         .mount(&server)
         .await;
     // Only the limits the manifest sets: maxConcurrency is 0.
-    publish_and_alias(&server, json!({"timeout_ms": 3000, "memory_mb": 64})).await;
+    // The whole configuration, every field explicit: the manifest's limits,
+    // maxConcurrency 0 included, and its capabilities.
+    publish_and_alias(&server, full_config(3000, json!([]))).await;
 
     let dir = function_dir();
     let deployed = client(&server)
@@ -191,11 +221,7 @@ async fn deploy_keeps_a_function_that_exists_and_the_config_of_the_options() {
         .expect(0)
         .mount(&server)
         .await;
-    publish_and_alias(
-        &server,
-        json!({"timeout_ms": 9000, "memory_mb": 64, "authz": {"invoke_http_roles": ["role:app"]}}),
-    )
-    .await;
+    publish_and_alias(&server, full_config(9000, json!(["role:app"]))).await;
 
     let dir = function_dir();
     let options = DeployOptions {
@@ -319,7 +345,7 @@ async fn upload_draft_takes_the_files_or_an_archive() {
 }
 
 #[tokio::test]
-async fn deploy_signs_the_publish_with_the_callback() {
+async fn deploy_signs_exactly_the_configuration_it_sends() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path(HELLO))
@@ -328,30 +354,51 @@ async fn deploy_signs_the_publish_with_the_callback() {
         })))
         .mount(&server)
         .await;
+    let sha = "ab".repeat(32);
     Mock::given(method("PUT"))
         .and(path(format!("{HELLO}/draft")))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "draft_id": "drf_9", "sha256": "beef", "size_bytes": 1, "expires_at_ms": 2
+            "draft_id": "drf_9", "sha256": sha, "size_bytes": 1, "expires_at_ms": 2
         })))
         .mount(&server)
         .await;
+    let signed: Arc<Mutex<Option<SignRequest>>> = Arc::default();
+    let seen = signed.clone();
     Mock::given(method("POST"))
         .and(path(format!("{HELLO}/versions")))
-        .and(header("x-cs-signature", "k1:beef-3000"))
-        .respond_with(ResponseTemplate::new(201).set_body_json(json!({
-            "version": 8, "sha256": "beef", "published_at_ms": 3
-        })))
+        .respond_with(move |request: &Request| {
+            // The header is the signature of the request the callback got,
+            // whose configuration is the one of the body.
+            let body: Value = serde_json::from_slice(&request.body).expect("json");
+            let config: VersionConfig =
+                serde_json::from_value(body["config"].clone()).expect("config");
+            let header = request
+                .headers
+                .get("x-cs-signature")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or_default()
+                .to_owned();
+            let request = seen.lock().expect("lock").clone().expect("signed");
+            assert_eq!(request.config, config);
+            assert_eq!(header, format!("k1:{}", request.function));
+            ResponseTemplate::new(201).set_body_json(json!({
+                "version": 8, "sha256": "ab", "published_at_ms": 3
+            }))
+        })
         .expect(1)
         .mount(&server)
         .await;
 
-    let dir = function_dir();
-    let options = DeployOptions::default().with_signer(|draft, config| async move {
-        Ok(format!(
-            "k1:{}-{}",
-            draft.sha256,
-            config.timeout_ms.unwrap_or_default()
-        ))
+    let dir = TempDir::new(&[
+        ("manifest.json", PLAIN_MANIFEST.as_bytes()),
+        ("function.js", CODE),
+    ]);
+    let keep = signed.clone();
+    let options = DeployOptions::default().with_signer(move |draft, request| {
+        assert_eq!(draft.draft_id, "drf_9");
+        let header = format!("k1:{}", request.function);
+        *keep.lock().expect("lock") = Some(request);
+        async move { Ok(header) }
     });
     let deployed = client(&server)
         .functions()
@@ -359,7 +406,16 @@ async fn deploy_signs_the_publish_with_the_callback() {
         .await
         .expect("signed");
     assert_eq!(deployed.version.version, 8);
-    assert!(deployed.alias.is_none());
+    let request = signed.lock().expect("lock").clone().expect("signed");
+    assert_eq!(request.bundle_sha256, [0xab; 32]);
+    assert_eq!(
+        (request.tenant.as_str(), request.namespace.as_str()),
+        ("acme", "default")
+    );
+    assert_eq!(request.function, "hello");
+    assert_eq!(request.config, deployed.config);
+    assert_eq!(request.config.timeout_ms, Some(3000));
+    assert!(request.config.capabilities.is_some());
 
     // A callback that fails stops the deploy before the publish.
     let options = DeployOptions::default()
@@ -370,6 +426,23 @@ async fn deploy_signs_the_publish_with_the_callback() {
         .await
         .expect_err("not signed");
     assert!(matches!(err, Error::Token(_)), "{err:?}");
+}
+
+#[tokio::test]
+async fn deploy_refuses_to_sign_a_function_with_imports_before_it_sends_anything() {
+    let server = MockServer::start().await;
+    let dir = function_dir();
+    let options = DeployOptions::default().with_signer(|_, _| async { Ok("k1:x".to_owned()) });
+    let err = client(&server)
+        .functions()
+        .deploy(dir.path(), options)
+        .await
+        .expect_err("imports cannot be signed");
+    match &err {
+        Error::Manifest { reason, .. } => assert!(reason.contains("imports"), "{reason}"),
+        other => panic!("not a manifest error: {other:?}"),
+    }
+    assert_eq!(count(&server).await, 0);
 }
 
 #[tokio::test]
