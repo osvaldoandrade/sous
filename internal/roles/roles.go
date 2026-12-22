@@ -43,6 +43,10 @@ type Deps struct {
 	Invoker invoke.Invoker
 	// Metrics are served by every role at /metrics. Nil measures nothing.
 	Metrics *observability.Metrics
+	// Tracing traces the requests and invocations of the roles and carries
+	// their trace context between the processes of the installation
+	// (server.tracing). Nil traces nothing.
+	Tracing *observability.Tracing
 	// Installation is the identity the processes of this installation show
 	// and recognize each other by. The invoker role needs it.
 	Installation *invoke.Installation

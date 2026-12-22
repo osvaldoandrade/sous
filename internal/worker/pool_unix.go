@@ -130,6 +130,10 @@ type Job struct {
 	MemoryMB int
 	// Deadline is when the function must have answered.
 	Deadline time.Time
+	// Trace is the W3C trace context of the invocation (traceparent,
+	// tracestate), which the requests of the function to the installation's
+	// gateway carry; nil when the invocation is not traced.
+	Trace map[string]string
 }
 
 // Pool runs invocations in processes of their own.

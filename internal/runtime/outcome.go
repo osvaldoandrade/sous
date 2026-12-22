@@ -20,6 +20,9 @@ type ExecutionOutput struct {
 	// Runtime names the runtime that ran the function, once the manifest
 	// was read.
 	Runtime string
+	// Timing says where the time went in the runtime. A process that was
+	// ended without an answer says nothing of it.
+	Timing Timing
 }
 
 // Failed is the outcome of an invocation that failed before its function

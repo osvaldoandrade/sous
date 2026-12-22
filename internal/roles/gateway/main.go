@@ -35,7 +35,10 @@ type server struct {
 	invoker   invoke.Invoker
 	idemStore idempotency.Store
 	metrics   *observability.Metrics
-	logger    *observability.Logger
+	// tracing continues the trace of a caller in the span of its request.
+	// Nil traces nothing.
+	tracing *observability.Tracing
+	logger  *observability.Logger
 	// reading is how the gateway reads what an invocation names.
 	reading invocation.Reading
 }
@@ -44,7 +47,7 @@ type server struct {
 func Run(ctx context.Context, deps roles.Deps) error {
 	s := &server{
 		cfg: deps.Config, store: deps.Store, broker: deps.Broker, invoker: deps.Invoker, idemStore: deps.Store.Idempotency(),
-		metrics: deps.Metrics, logger: observability.NewLogger("cs-http-gateway"), reading: deps.Reading,
+		metrics: deps.Metrics, tracing: deps.Tracing, logger: observability.NewLogger("cs-http-gateway"), reading: deps.Reading,
 	}
 	return roles.Serve(ctx, s.httpServer(s.router(deps.AuthN)), s.cfg.ShutdownGrace())
 }
@@ -71,6 +74,7 @@ func (s *server) router(authnProvider authz.Provider) http.Handler {
 	r.Use(observability.RequestIDMiddleware)
 	r.Use(httpx.Recover(requestID))
 	r.Use(s.metrics.Middleware("gateway"))
+	r.Use(s.tracing.Middleware("gateway"))
 	httpx.AnswerUnrouted(r, requestID)
 
 	r.Get("/healthz", s.healthz)

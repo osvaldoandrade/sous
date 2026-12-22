@@ -200,7 +200,9 @@ Two things show them.
 The metrics of `cs-server` (`GET /metrics`) count every tick by what
 became of it, `cs_schedule_ticks_total{outcome="ran"|"skipped"|"retry"|"failed"}`,
 and every run by its outcome,
-`cs_invocations_total{function="reconcile",trigger="schedule",status=...}`.
+`cs_invocations_total{trigger="schedule",status=...}`, by function too
+(`{function="reconcile",...}`) when the installation sets
+`server.metrics.function_labels: true`.
 A schedule whose ticks are all `skipped` is usually missing the
 `--invoke-schedule-roles` allowlist.
 

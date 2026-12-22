@@ -36,7 +36,7 @@ func (e *Executor) Run(ctx context.Context) error {
 		}
 		_, _ = w.Write([]byte("ready"))
 	})
-	mux.Handle(invoke.Path, invoke.Handler(e, e.installation.Verify))
+	mux.Handle(invoke.Path, e.tracing.Middleware("invoker")(invoke.Handler(e, e.installation.Verify)))
 	server := &http.Server{
 		Addr:              e.cfg.CSInvokerPool.HTTP.Addr,
 		Handler:           mux,

@@ -44,6 +44,26 @@ func (c *Invocations) Caches() invocation.Caches {
 	return invocation.Caches{Functions: c.functions, Aliases: c.aliases, Versions: c.versions, Signatures: c.signatures}
 }
 
+// Named is a cache of a process, named for what it keeps, with the count of
+// its lookups.
+type Named struct {
+	Name string
+	// Read returns how many loads found a value and how many read one.
+	Read func() (hits, misses uint64)
+}
+
+// Lookups returns the caches of the process, by name: function, alias,
+// version, signature and egress.
+func (c *Invocations) Lookups() []Named {
+	return []Named{
+		{"function", c.functions.Lookups},
+		{"alias", c.aliases.Lookups},
+		{"version", c.versions.Lookups},
+		{"signature", c.signatures.Lookups},
+		{"egress", c.egress.Lookups},
+	}
+}
+
 // EgressPolicies returns the cache of the egress policies of the tenants, as
 // the invoker applies them.
 func (c *Invocations) EgressPolicies() invocation.Cache[string, *egress.Policy] {

@@ -114,6 +114,21 @@ server:
   # A read gets attempts attempts of attempt_timeout_ms each before the
   # invocation fails with 503 CS_STORAGE_UNAVAILABLE; the control plane
   # keeps the bounds of plugins.persistence.cefasdb.
+  # What the metrics at /metrics carry. cs_invocations_total and
+  # cs_invocation_duration_seconds are by tenant, trigger, runtime and
+  # outcome; function_labels adds the namespace and the function, one series
+  # per function, which grows with the functions of the installation.
+  metrics:
+    function_labels: false
+  # Traces of the invocations, with OpenTelemetry, exported over OTLP/gRPC to
+  # endpoint (host:port of a collector; insecure: true for one without TLS).
+  # Empty traces nothing: the processes then neither read nor send the W3C
+  # trace context. sample_ratio is the share of the traces that begin here
+  # that are kept (default 1); a trace a caller began is kept as it says.
+  tracing:
+    endpoint: ""
+    # insecure: false
+    # sample_ratio: 1
   invocation_reads:
     cache_entries: 10000
     cache_ttl_ms: 1000

@@ -50,16 +50,23 @@ func (m *modules) newRuntime(ctx context.Context) wazero.Runtime {
 // compile returns the module of moduleBytes compiled in runtime, the runtime
 // of an invocation, and keeps it compiled for the invocations that follow.
 // The caller closes what compile returns when the invocation ends.
+//
+// The time it takes is the invocation's compilation (rt.Compiling), found in
+// the cache when the cache holds the module.
 func (m *modules) compile(ctx context.Context, runtime wazero.Runtime, moduleBytes []byte) (wazero.CompiledModule, error) {
+	done := rt.Compiling(ctx)
 	compiled, err := runtime.CompileModule(ctx, moduleBytes)
 	if err != nil {
+		done(false)
 		return nil, err
 	}
 	digest := sha256.Sum256(moduleBytes)
 	key := m.prefix + string(digest[:])
-	if _, ok := m.cache.Get(key); !ok {
+	_, found := m.cache.Get(key)
+	if !found {
 		m.keep(ctx, runtime, key, moduleBytes)
 	}
+	done(found)
 	return compiled, nil
 }
 

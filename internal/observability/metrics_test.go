@@ -1,6 +1,7 @@
 package observability
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +14,8 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+
+	"github.com/osvaldoandrade/sous/internal/domain"
 )
 
 func scrape(t *testing.T, m *Metrics) string {
@@ -47,13 +50,61 @@ func TestInvocationsAreCountedByTheirOutcome(t *testing.T) {
 	m.Invocation("acme-dev", "default", "pay", "http", "cs-js", "success", 40*time.Millisecond)
 	m.Invocation("acme-dev", "default", "pay", "http", "cs-js", "success", 4*time.Second)
 	m.Invocation("acme-dev", "default", "pay", "schedule", "cs-js", "error", time.Millisecond)
+	m.Invocation("acme-dev", "shop", "ship", "http", "cs-js", "success", time.Millisecond)
+	exposition := scrape(t, m)
+	wantLines(t, exposition,
+		`cs_invocations_total{runtime="cs-js",status="success",tenant="acme-dev",trigger="http"} 3`,
+		`cs_invocations_total{runtime="cs-js",status="error",tenant="acme-dev",trigger="schedule"} 1`,
+		// The latency objective reads the bucket at 3 s.
+		`cs_invocation_duration_seconds_bucket{tenant="acme-dev",trigger="http",le="3"} 2`,
+		`cs_invocation_duration_seconds_bucket{tenant="acme-dev",trigger="http",le="+Inf"} 3`,
+	)
+	// The functions of an installation, which grow without bound, do not
+	// multiply the series unless the installation asks for it.
+	if strings.Contains(exposition, `function="`) || strings.Contains(exposition, `namespace="`) {
+		t.Fatalf("the series carry the functions:\n%s", grep(exposition, "cs_invocation"))
+	}
+}
+
+// An installation that asks for it counts and times the invocations of each
+// function apart.
+func TestInvocationsMayBeCountedByFunction(t *testing.T) {
+	m := NewMetrics(WithFunctionLabels())
+	m.Invocation("acme-dev", "default", "pay", "http", "cs-js", "success", 40*time.Millisecond)
+	m.Invocation("acme-dev", "default", "pay", "http", "cs-js", "success", 4*time.Second)
+	m.Invocation("acme-dev", "shop", "ship", "http", "cs-js", "error", time.Millisecond)
 	wantLines(t, scrape(t, m),
 		`cs_invocations_total{function="pay",namespace="default",runtime="cs-js",status="success",tenant="acme-dev",trigger="http"} 2`,
-		`cs_invocations_total{function="pay",namespace="default",runtime="cs-js",status="error",tenant="acme-dev",trigger="schedule"} 1`,
-		// The latency objective reads the bucket at 3000 ms.
-		`cs_invocation_duration_ms_bucket{tenant="acme-dev",trigger="http",le="3000"} 1`,
-		`cs_invocation_duration_ms_bucket{tenant="acme-dev",trigger="http",le="+Inf"} 2`,
+		`cs_invocations_total{function="ship",namespace="shop",runtime="cs-js",status="error",tenant="acme-dev",trigger="http"} 1`,
+		`cs_invocation_duration_seconds_bucket{function="pay",namespace="default",tenant="acme-dev",trigger="http",le="3"} 1`,
+		`cs_invocation_duration_seconds_count{function="ship",namespace="shop",tenant="acme-dev",trigger="http"} 1`,
 	)
+}
+
+// Durations are in seconds, in buckets fine enough for what takes less than
+// a millisecond, and up to the longest a function may run.
+func TestDurationsAreInSecondsDownToAQuarterOfAMillisecond(t *testing.T) {
+	m := NewMetrics()
+	m.Invocation("acme-dev", "default", "pay", "http", "cs-js", "success", 300*time.Microsecond)
+	m.Invocation("acme-dev", "default", "pay", "http", "cs-js", "success", 15*time.Minute)
+	exposition := scrape(t, m)
+	wantLines(t, exposition,
+		`cs_invocation_duration_seconds_bucket{tenant="acme-dev",trigger="http",le="0.00025"} 0`,
+		`cs_invocation_duration_seconds_bucket{tenant="acme-dev",trigger="http",le="0.0005"} 1`,
+		`cs_invocation_duration_seconds_bucket{tenant="acme-dev",trigger="http",le="900"} 2`,
+		`cs_invocation_duration_seconds_sum{tenant="acme-dev",trigger="http"} 900.0003`,
+	)
+	want := []string{
+		"0.00025", "0.0005", "0.00075", "0.001", "0.0015", "0.002", "0.003", "0.004", "0.005", "0.0075",
+		"0.01", "0.015", "0.02", "0.025", "0.05", "0.1", "0.25", "0.5", "1", "3", "10", "30", "60", "300", "900", "+Inf",
+	}
+	var got []string
+	for _, match := range regexp.MustCompile(`cs_invocation_duration_seconds_bucket\{tenant="acme-dev",trigger="http",le="([^"]+)"\}`).FindAllStringSubmatch(exposition, -1) {
+		got = append(got, match[1])
+	}
+	if strings.Join(got, " ") != strings.Join(want, " ") {
+		t.Fatalf("the buckets are\n%s\nwant\n%s", strings.Join(got, " "), strings.Join(want, " "))
+	}
 }
 
 func TestInvokerLevelsAndCounts(t *testing.T) {
@@ -108,6 +159,23 @@ func TestTheWriterOfActivationsIsMeasured(t *testing.T) {
 	)
 }
 
+// The caches of a process say, by name, how often they found what they were
+// asked for, as they count it.
+func TestCachesAreMeasuredByName(t *testing.T) {
+	m := NewMetrics()
+	hits := uint64(3)
+	m.Cache("version", func() (uint64, uint64) { return hits, 1 })
+	m.Cache("code", func() (uint64, uint64) { return 0, 2 })
+	wantLines(t, scrape(t, m),
+		`cs_cache_hits_total{cache="version"} 3`,
+		`cs_cache_misses_total{cache="version"} 1`,
+		`cs_cache_hits_total{cache="code"} 0`,
+		`cs_cache_misses_total{cache="code"} 2`,
+	)
+	hits = 5
+	wantLines(t, scrape(t, m), `cs_cache_hits_total{cache="version"} 5`)
+}
+
 // Requests are named by the route they matched, so that tenants and function
 // names do not multiply the series.
 func TestRequestsAreCountedByRouteNotByPath(t *testing.T) {
@@ -139,7 +207,7 @@ func TestRequestsAreCountedByRouteNotByPath(t *testing.T) {
 		`cs_api_requests_total{method="GET",route="/v1/tenants/{tenant}/activations/{id}",service="control",status="200"} 1`,
 		`cs_api_requests_total{method="GET",route="/boom",service="control",status="500"} 1`,
 		`cs_api_requests_total{method="GET",route="unmatched",service="control",status="404"} 1`,
-		`cs_api_request_duration_ms_count{route="/v1/tenants/{tenant}/namespaces/{namespace}/functions/{name}/versions",service="control"} 2`,
+		`cs_api_request_duration_seconds_count{route="/v1/tenants/{tenant}/namespaces/{namespace}/functions/{name}/versions",service="control"} 2`,
 	)
 	if strings.Contains(exposition, "acme-dev") || strings.Contains(exposition, "xxxx") {
 		t.Fatal("a tenant or a path that matched nothing became a label")
@@ -160,6 +228,7 @@ func TestNoMetricsIsNotAnError(t *testing.T) {
 	m.ActivationFallback("full")
 	m.ActivationsFailed(1)
 	m.Observe("x", "x", true, func() float64 { return 1 })
+	m.Cache("code", func() (uint64, uint64) { return 1, 1 })
 	called := false
 	handler := m.Middleware("gateway")(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { called = true }))
 	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil))
@@ -185,6 +254,10 @@ func TestDashboardsReadMetricsThatExist(t *testing.T) {
 	m.ScheduleTick("ran")
 	m.FunctionProcess("kept")
 	m.FunctionStopped("memory")
+	m.Cache("code", func() (uint64, uint64) { return 1, 1 })
+	_, inv := NewStages(m, nil).Begin(context.Background(), domain.InvocationRequest{})
+	inv.Add(StageExecute, time.Millisecond)
+	inv.End(nil)
 	m.Middleware("control")(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil))
 	exposed := map[string]bool{}
 	for _, line := range strings.Split(scrape(t, m), "\n") {

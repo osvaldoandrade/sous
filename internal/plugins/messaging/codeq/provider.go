@@ -54,6 +54,9 @@ const (
 type Provider struct {
 	client *client
 	logger *observability.Logger
+	// trace carries the trace context onto the messages of the platform's
+	// queues, and continues it in their consumers. Nil carries none.
+	trace Tracer
 
 	invokeTopic    string
 	dlqInvokeTopic string
@@ -68,9 +71,24 @@ type Provider struct {
 
 var _ messaging.Provider = (*Provider)(nil)
 
+// Tracer carries the W3C trace context of what queues a message onto the
+// message, and continues it where the message is consumed.
+type Tracer interface {
+	Carry(ctx context.Context) map[string]string
+	Continue(ctx context.Context, headers map[string]string) context.Context
+}
+
+// Option changes how the provider works.
+type Option func(*Provider)
+
+// WithTracer has the messages of the installation's queues carry the trace
+// context of what queued them, and their consumers continue it. The
+// messages of a tenant's queues, which others may read, carry none.
+func WithTracer(t Tracer) Option { return func(p *Provider) { p.trace = t } }
+
 // NewFromConfig builds the provider. It does not contact codeQ: the services
 // report themselves ready only once Ping succeeds.
-func NewFromConfig(cfg config.Config, tenantSecrets secrets.Provider) (messaging.Provider, error) {
+func NewFromConfig(cfg config.Config, tenantSecrets secrets.Provider, opts ...Option) (messaging.Provider, error) {
 	settings := cfg.Plugins.Messaging.CodeQ
 	baseURL := normalizeBaseURL(settings.BaseURL)
 	if baseURL == "" {
@@ -90,7 +108,7 @@ func NewFromConfig(cfg config.Config, tenantSecrets secrets.Provider) (messaging
 	if tenantSecrets == nil {
 		return nil, errors.New("plugins.secrets: the codeq driver reads the credentials of tenants from a secrets provider, and none is configured")
 	}
-	return &Provider{
+	p := &Provider{
 		client:         newClient(baseURL, tokenURL, credential, tenantSecrets),
 		logger:         observability.NewLogger("codeq"),
 		invokeTopic:    settings.Topics.Invoke,
@@ -98,7 +116,29 @@ func NewFromConfig(cfg config.Config, tenantSecrets secrets.Provider) (messaging
 		scheduleTopic:  cmp.Or(settings.Topics.Schedule, "cs.schedule"),
 		lease:          defaultLease,
 		failures:       map[string]string{},
-	}, nil
+	}
+	for _, opt := range opts {
+		opt(p)
+	}
+	return p, nil
+}
+
+// carry returns the trace context of ctx for a message of the
+// installation's queues.
+func (p *Provider) carry(ctx context.Context) map[string]string {
+	if p.trace == nil {
+		return nil
+	}
+	return p.trace.Carry(ctx)
+}
+
+// continueTrace returns ctx continuing the trace a message of the
+// installation's queues carries.
+func (p *Provider) continueTrace(ctx context.Context, env messaging.Envelope) context.Context {
+	if p.trace == nil || len(env.Trace) == 0 {
+		return ctx
+	}
+	return p.trace.Continue(ctx, env.Trace)
 }
 
 // Close releases nothing: the provider holds no connection of its own.

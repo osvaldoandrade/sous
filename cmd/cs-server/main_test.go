@@ -39,7 +39,7 @@ func TestParseRoles(t *testing.T) {
 // ones that do are, and needs the installation's credential to reach them.
 func TestWithoutTheInvokerRoleTheAddressOfOneIsRequired(t *testing.T) {
 	cfg := config.Config{}
-	if _, err := remoteInvoker(cfg, nil); err == nil || !strings.Contains(err.Error(), "cs_invoker_pool.url") {
+	if _, err := remoteInvoker(cfg, nil, nil); err == nil || !strings.Contains(err.Error(), "cs_invoker_pool.url") {
 		t.Fatalf("remoteInvoker without an address = %v", err)
 	}
 	cfg.CSInvokerPool.URL = "http://invoker:8082"
@@ -52,7 +52,7 @@ func TestWithoutTheInvokerRoleTheAddressOfOneIsRequired(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if inv, err := remoteInvoker(cfg, installation); err != nil || inv == nil {
+	if inv, err := remoteInvoker(cfg, installation, nil); err != nil || inv == nil {
 		t.Fatalf("remoteInvoker = %v, %v", inv, err)
 	}
 }

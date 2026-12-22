@@ -152,6 +152,7 @@ type Resolver struct {
 	cache  BundleCache
 	caches Caches
 	budget ReadBudget
+	trace  Tracer
 }
 
 // NewResolver returns a resolver over store. cache keeps the bundles it
@@ -168,7 +169,11 @@ func NewReadingResolver(store Store, cache BundleCache, reading Reading) *Resolv
 	if cache == nil {
 		cache = noCache{}
 	}
-	return &Resolver{store: store, cache: cache, caches: reading.Caches, budget: reading.Budget}
+	trace := reading.Trace
+	if trace == nil {
+		trace = noTrace{}
+	}
+	return &Resolver{store: store, cache: cache, caches: reading.Caches, budget: reading.Budget, trace: trace}
 }
 
 // Live fails with domain.NotFound("function") unless the function exists and
@@ -183,7 +188,7 @@ func (r *Resolver) Live(ctx context.Context, tenant, namespace, function string)
 // function returns the record of a live function.
 func (r *Resolver) function(ctx context.Context, key FunctionKey) (domain.Function, error) {
 	rec, err := Load(ctx, r.caches.Functions, key, func(ctx context.Context) (domain.Function, error) {
-		rec, err := readWithin(ctx, r.budget, func(ctx context.Context) (domain.Function, error) {
+		rec, err := traced(ctx, r, StepFunction, func(ctx context.Context) (domain.Function, error) {
 			return r.store.GetFunction(ctx, key.Tenant, key.Namespace, key.Function)
 		})
 		if err == nil && rec.DeletedAtMS != nil {
@@ -229,7 +234,7 @@ func (r *Resolver) version(ctx context.Context, fn FunctionKey, created int64, r
 		return Target{}, failed(StepAlias, err)
 	}
 	rec, err := Load(ctx, r.caches.Versions, VersionKey{FunctionKey: fn, Created: created, Version: number}, func(ctx context.Context) (domain.Version, error) {
-		rec, err := readWithin(ctx, r.budget, func(ctx context.Context) (domain.Version, error) {
+		rec, err := traced(ctx, r, StepVersion, func(ctx context.Context) (domain.Version, error) {
 			return r.store.GetVersion(ctx, fn.Tenant, fn.Namespace, fn.Function, number)
 		})
 		rec.Version = number
@@ -245,7 +250,7 @@ func (r *Resolver) version(ctx context.Context, fn FunctionKey, created int64, r
 // points at.
 func (r *Resolver) number(ctx context.Context, fn FunctionKey, created int64, ref domain.Ref) (int64, error) {
 	read := func(ctx context.Context) (int64, error) {
-		return readWithin(ctx, r.budget, func(ctx context.Context) (int64, error) {
+		return traced(ctx, r, StepAlias, func(ctx context.Context) (int64, error) {
 			return r.store.ResolveVersion(ctx, fn.Tenant, fn.Namespace, fn.Function, ref.Alias, ref.Version)
 		})
 	}
@@ -291,7 +296,9 @@ func (r *Resolver) bundle(ctx context.Context, t Target) (raw []byte, cold bool,
 	if cached, ok := r.cache.Get(sha); ok {
 		return cached, false, nil
 	}
-	raw, err = r.store.GetBundle(ctx, t.Tenant, t.Namespace, t.Function, sha)
+	readCtx, read := r.trace.Span(ctx, readSpan(StepBundle))
+	raw, err = r.store.GetBundle(readCtx, t.Tenant, t.Namespace, t.Function, sha)
+	read(err)
 	if err != nil {
 		return nil, true, err
 	}

@@ -110,6 +110,14 @@ type jsCall struct {
 // wrong runtime never runs the function silently.
 func (r *Runner) Execute(ctx context.Context, bundleBytes []byte, request domain.InvocationRequest) (out ExecutionOutput) {
 	start := time.Now()
+	// Whichever runtime runs the function, the outcome says where the time
+	// went (see Timing).
+	timing := &Timing{Started: start}
+	ctx = timed(ctx, timing)
+	defer func() {
+		timing.Ran = time.Since(start)
+		out.Timing = *timing
+	}()
 	files, err := bundle.ExtractTar(bundleBytes)
 	if err != nil {
 		return Failed("BundleError", err.Error(), cserrors.CSValidationManifest, start)
@@ -229,7 +237,7 @@ func (r *Runner) callHandler(ctx context.Context, rt *goja.Runtime, call *jsCall
 	if err := r.bindSurface(ctx, rt, call); err != nil {
 		return nil, err
 	}
-	handler, err := loadHandler(rt, r.programs, call.files["function.js"], call.importMap, call.files)
+	handler, err := loadHandler(rt, r.programs.timed(timingOf(ctx)), call.files["function.js"], call.importMap, call.files)
 	if err != nil {
 		return nil, err
 	}

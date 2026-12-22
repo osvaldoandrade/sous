@@ -3,6 +3,7 @@ package cache
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -161,5 +162,51 @@ func TestACacheServesManyAtOnce(t *testing.T) {
 	wg.Wait()
 	if c.Len() > 16 {
 		t.Fatalf("%d kept, at most 16", c.Len())
+	}
+}
+
+// A cache counts the loads that found a value it trusted, and those that
+// read: a value it did not have, one it no longer trusted, a read that
+// failed. A cache that keeps nothing, or none at all, counts nothing.
+func TestACacheCountsWhatItFound(t *testing.T) {
+	now := &clock{now: time.Unix(1000, 0)}
+	c := New[int, int](Options{Entries: 2, TTL: time.Second, Now: now.Now})
+	r := reads{}
+	ctx := context.Background()
+	for _, key := range []int{1, 1, 2, 1} {
+		if _, err := c.Load(ctx, key, r.of(key)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now.advance(2 * time.Second)
+	if _, err := c.Load(ctx, 1, r.of(1)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Load(ctx, 3, func(context.Context) (int, error) { return 0, errors.New("down") }); err == nil {
+		t.Fatal("a failed read did not fail")
+	}
+	if hits, misses := c.Lookups(); hits != 2 || misses != 4 {
+		t.Fatalf("the cache found %d and read %d, want 2 and 4", hits, misses)
+	}
+	for _, none := range []*Cache[int, int]{New[int, int](Options{}), nil} {
+		_, _ = none.Load(ctx, 1, r.of(1))
+		if hits, misses := none.Lookups(); hits != 0 || misses != 0 {
+			t.Fatalf("a cache that keeps nothing counted %d and %d", hits, misses)
+		}
+	}
+}
+
+// The caches of a process are named for what they keep.
+func TestTheCachesOfAProcessAreNamed(t *testing.T) {
+	c := NewInvocations(10, time.Second, nil)
+	var names []string
+	for _, cache := range c.Lookups() {
+		names = append(names, cache.Name)
+		if hits, misses := cache.Read(); hits != 0 || misses != 0 {
+			t.Fatalf("the cache %s counted %d and %d before any load", cache.Name, hits, misses)
+		}
+	}
+	if got := strings.Join(names, ","); got != "function,alias,version,signature,egress" {
+		t.Fatalf("the caches are %s", got)
 	}
 }

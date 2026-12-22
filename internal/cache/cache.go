@@ -9,6 +9,7 @@ import (
 	"container/list"
 	"context"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -35,6 +36,9 @@ type Cache[K comparable, V any] struct {
 	entries map[K]*list.Element
 	// order holds the entries, the one used last at the front.
 	order *list.List
+	// hits and misses count the loads that found a value and those that
+	// read one (see Lookups).
+	hits, misses atomic.Uint64
 }
 
 type entry[K comparable, V any] struct {
@@ -59,8 +63,10 @@ func (c *Cache[K, V]) Load(ctx context.Context, key K, read func(context.Context
 	}
 	value, found, forgets := c.get(key)
 	if found {
+		c.hits.Add(1)
 		return value, nil
 	}
+	c.misses.Add(1)
 	began := c.opts.Now()
 	value, err := read(ctx)
 	if err != nil {
@@ -124,6 +130,16 @@ func (c *Cache[K, V]) Forget(match func(K) bool) {
 			delete(c.entries, key)
 		}
 	}
+}
+
+// Lookups returns how many loads found a value the cache trusted, and how
+// many read one: a value it did not have or no longer trusted, whether the
+// read succeeded or not. A cache that keeps nothing counts nothing.
+func (c *Cache[K, V]) Lookups() (hits, misses uint64) {
+	if c == nil {
+		return 0, 0
+	}
+	return c.hits.Load(), c.misses.Load()
 }
 
 // Len returns how many values the cache keeps.

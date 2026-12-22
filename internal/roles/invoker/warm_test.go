@@ -23,8 +23,9 @@ import (
 // version, which is signed, for a tenant with an egress policy of its own.
 // The store counts every call made to it, and each takes roundTrip.
 type warmCall struct {
-	calls *invocation.Calls
-	store *testutil.CountingPersistence
+	calls    *invocation.Calls
+	store    *testutil.CountingPersistence
+	executor *Executor
 }
 
 func newWarmCall(tb testing.TB, roundTrip time.Duration) *warmCall {
@@ -105,7 +106,7 @@ func newWarmCall(tb testing.TB, roundTrip time.Duration) *warmCall {
 	e.reading = reading
 	e.egressPolicies = caches.EgressPolicies()
 	calls := invocation.NewCalls(process, e, &testutil.FakeMessaging{}, uuid.NewString, invocation.WithReading(reading))
-	return &warmCall{calls: calls, store: store}
+	return &warmCall{calls: calls, store: store, executor: e}
 }
 
 // call makes the call once.

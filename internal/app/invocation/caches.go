@@ -74,9 +74,12 @@ func (c Caches) keepsVersions() bool {
 }
 
 // Reading is how invocations read the storage: the caches that keep what
-// they read for the invocations that follow, and the budget of each read.
-// The zero value keeps nothing and gives each read the time of its caller.
+// they read for the invocations that follow, the budget of each read, and
+// who follows the reads (Trace). The zero value keeps nothing, gives each
+// read the time of its caller and marks nothing.
 type Reading struct {
 	Caches Caches
 	Budget ReadBudget
+	// Trace marks each read of the storage; nil marks none.
+	Trace Tracer
 }

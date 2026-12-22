@@ -59,6 +59,7 @@ type Job struct {
 	Egress   *egress.Policy
 	MemoryMB int
 	Deadline time.Time
+	Trace    map[string]string
 }
 
 // Pool cannot be had on this system.

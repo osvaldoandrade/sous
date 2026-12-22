@@ -35,6 +35,9 @@ type server struct {
 	logger   *observability.Logger
 	recorder *audit.Recorder
 	metrics  *observability.Metrics
+	// tracing continues the trace of a caller in the span of its request.
+	// Nil traces nothing.
+	tracing *observability.Tracing
 	// runtimes are the runtimes the installation runs functions on.
 	runtimes []string
 	// reading is how the invocations of the control plane read what they
@@ -63,7 +66,7 @@ func Run(ctx context.Context, deps roles.Deps) error {
 		time.Duration(cfg.CSControl.Limits.ActTTLSeconds)*time.Second,
 		cfg.Plugins.Audit.HistoryLimit,
 	)
-	s := &server{cfg: cfg, store: deps.Store, broker: deps.Broker, invoker: deps.Invoker, logger: logger, recorder: recorder, metrics: deps.Metrics, runtimes: wiredRuntimes(deps.Runtimes), reading: deps.Reading}
+	s := &server{cfg: cfg, store: deps.Store, broker: deps.Broker, invoker: deps.Invoker, logger: logger, recorder: recorder, metrics: deps.Metrics, tracing: deps.Tracing, runtimes: wiredRuntimes(deps.Runtimes), reading: deps.Reading}
 	go s.reconcileSchedules(ctx, scheduleReconcileInterval)
 	logger.Info(ctx, "cs-control starting on "+cfg.CSControl.HTTP.Addr)
 	timeouts := cfg.ControlTimeouts()
@@ -81,6 +84,7 @@ func (s *server) router(authnProvider authz.Provider) http.Handler {
 	r.Use(observability.RequestIDMiddleware)
 	r.Use(httpx.Recover(requestID))
 	r.Use(s.metrics.Middleware("control"))
+	r.Use(s.tracing.Middleware("control"))
 	httpx.AnswerUnrouted(r, requestID)
 
 	r.Get("/healthz", s.healthz)

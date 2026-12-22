@@ -12,7 +12,18 @@ import (
 // for each content, and keeps them in a CodeCache. A goja program is
 // immutable and bound to no runtime: every invocation runs it in a goja
 // runtime of its own, so that none reaches the state of another.
-type jsPrograms struct{ cache *CodeCache }
+type jsPrograms struct {
+	cache *CodeCache
+	// timing, when not nil, is what an invocation spends on its code.
+	timing *Timing
+}
+
+// timed returns the programs as one invocation uses them: what it spends
+// on its code goes to t.
+func (p jsPrograms) timed(t *Timing) jsPrograms {
+	p.timing = t
+	return p
+}
 
 // jsCompiledBytesPerByte is about how much memory a goja program takes for
 // each byte of the source it was compiled from: a little over 7, measured on
@@ -46,9 +57,15 @@ func (c jsCode) run(rt *goja.Runtime) (goja.Value, error) {
 // function returns function.js compiled, its imports and its default export
 // rewritten for the runtime (see loadHandler).
 func (p jsPrograms) function(code []byte) jsCode {
-	return p.compiled(codeKey(jsFunctionKey, code, ""), func() string {
-		return transformESModule(rewriteImportStatements(string(code)))
-	})
+	done := p.timing.compiling()
+	key := codeKey(jsFunctionKey, code, "")
+	if cached, ok := p.cache.Get(key); ok {
+		done(true)
+		return cached.(jsCode)
+	}
+	compiled := p.compile(key, transformESModule(rewriteImportStatements(string(code))))
+	done(false)
+	return compiled
 }
 
 // module returns a module of the import map compiled, its imports and
@@ -57,23 +74,17 @@ func (p jsPrograms) function(code []byte) jsCode {
 // bytes and the integrity they were checked against, so that code is found
 // in the cache only for the bytes and the integrity it was checked for.
 func (p jsPrograms) module(code []byte, integrity string) (jsCode, error) {
+	done := p.timing.compiling()
 	key := codeKey(jsModuleKey, code, integrity)
 	if cached, ok := p.cache.Get(key); ok {
+		done(true)
 		return cached.(jsCode), nil
 	}
+	defer done(false)
 	if err := bundle.VerifyImportBytes(integrity, code); err != nil {
 		return jsCode{}, err
 	}
 	return p.compile(key, rewriteImportStatements(rewriteExportStatements(string(code)))), nil
-}
-
-// compiled returns the code kept under key, or compiles what source returns
-// and keeps it there.
-func (p jsPrograms) compiled(key string, source func() string) jsCode {
-	if cached, ok := p.cache.Get(key); ok {
-		return cached.(jsCode)
-	}
-	return p.compile(key, source())
 }
 
 // compile compiles source as goja runs a script, and keeps the program under
