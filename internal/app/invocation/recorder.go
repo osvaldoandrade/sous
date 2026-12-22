@@ -34,7 +34,8 @@ type Record struct {
 // log. An invocation is answered once Finish returned, so what Finish
 // accepted must be readable once it is durable; an implementation that
 // writes after Finish returned, in batches, must say so to its callers and
-// drain what it holds when it is closed.
+// drain what it holds when it is closed. Package deferred has one, for the
+// records that Deferrable lets wait.
 type Recorder interface {
 	Start(ctx context.Context, rec domain.Activation, ttl time.Duration) (bool, error)
 	Finish(ctx context.Context, rec Record) error

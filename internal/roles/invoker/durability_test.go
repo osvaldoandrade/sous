@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/osvaldoandrade/sous/internal/app/invocation"
+	"github.com/osvaldoandrade/sous/internal/app/invocation/deferred"
 	"github.com/osvaldoandrade/sous/internal/config"
 	"github.com/osvaldoandrade/sous/internal/domain"
 	"github.com/osvaldoandrade/sous/internal/invoke"
@@ -107,5 +108,62 @@ func TestTheExecutorRecordsThroughTheRecorderOfTheProcess(t *testing.T) {
 	defer e.Close()
 	if e.recordTo() != invocation.Recorder(recorder) {
 		t.Fatalf("the executor records through %T", e.recordTo())
+	}
+}
+
+// With the recorder of the process, the calls of a function whose durability
+// is async are answered before their activations are written, and the
+// activations are written afterwards, many in one write, with their logs;
+// a call with an Idempotency-Key is on record when it is answered.
+func TestAnAsyncFunctionIsAnsweredBeforeItsActivationIsWritten(t *testing.T) {
+	b := newBench(t, nil)
+	recorder := deferred.New(b.store, deferred.Options{})
+	b.exec.recorder = recorder
+	b.publishFor(testTenant, "later", counting("ctr:later", 0), domain.VersionConfig{TimeoutMS: 1000, MaxConcurrency: 8, Durability: domain.DurabilityAsync})
+
+	// As many callers as the bench gives its tenant room for, eight calls
+	// each.
+	var wg sync.WaitGroup
+	ids := make(chan string, 32)
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 8 {
+				req := waiting("later", 5*time.Second)
+				result, err := b.exec.Invoke(context.Background(), req)
+				if err != nil || result.Status != "success" {
+					t.Errorf("Invoke = %+v, %v", result, err)
+					return
+				}
+				ids <- req.ActivationID
+			}
+		}()
+	}
+	wg.Wait()
+	close(ids)
+	if b.store.records.Load() != 0 {
+		t.Fatalf("%d activations were written one by one before their answers", b.store.records.Load())
+	}
+	if err := recorder.Close(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for id := range ids {
+		rec, err := b.store.GetActivation(context.Background(), testTenant, id)
+		if err != nil || rec.Status != "success" {
+			t.Fatalf("activation %s = %+v, %v", id, rec, err)
+		}
+		if page, err := b.store.ListLogs(context.Background(), testTenant, id, 0, 10); err != nil || !page.End || len(page.Lines) != 1 {
+			t.Fatalf("the log of %s = %+v, %v", id, page, err)
+		}
+	}
+
+	keyed := waiting("later", time.Second)
+	keyed.Keyed = true
+	if _, err := b.exec.Invoke(context.Background(), keyed); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.store.GetActivation(context.Background(), testTenant, keyed.ActivationID); err != nil {
+		t.Fatalf("the activation of a call with an Idempotency-Key, at its answer: %v", err)
 	}
 }
