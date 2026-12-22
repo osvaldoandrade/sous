@@ -31,13 +31,13 @@ type job struct {
 	egress *egress.Policy
 }
 
-// resolver reads what invocations name from the store, and keeps the
-// bundles it read.
+// resolver reads what invocations name from the store, as the reading of the
+// process says, and keeps the bundles it read.
 func (e *Executor) resolver() *invocation.Resolver {
 	if e.bundles == nil {
-		return invocation.NewResolver(e.store, nil)
+		return invocation.NewReadingResolver(e.store, nil, e.reading)
 	}
-	return invocation.NewResolver(e.store, e.bundles)
+	return invocation.NewReadingResolver(e.store, e.bundles, e.reading)
 }
 
 // recordTo returns the recorder of the activations.
@@ -68,9 +68,23 @@ func (e *Executor) admit(ctx context.Context, req domain.InvocationRequest) (rel
 }
 
 // finished answers an invocation whose activation already finished with
-// what was stored. done is false when it has yet to run.
+// what was stored. done is false when it has yet to run. The activation that
+// a caller who waits was given a moment ago is not looked for: nothing can
+// have recorded it. Every other one may be on record: the retry of a call
+// with an Idempotency-Key, work that a queue delivers again, a Cadence
+// activity.
 func (e *Executor) finished(ctx context.Context, req domain.InvocationRequest) (result domain.InvocationResult, done bool, err error) {
-	finished, existing, err := e.store.IsActivationTerminal(ctx, req.Tenant, req.ActivationID)
+	if req.NewActivation && req.CallerWaits() {
+		return domain.InvocationResult{}, false, nil
+	}
+	var (
+		finished bool
+		existing domain.Activation
+	)
+	err = e.reading.Budget.Read(ctx, func(ctx context.Context) (err error) {
+		finished, existing, err = e.store.IsActivationTerminal(ctx, req.Tenant, req.ActivationID)
+		return err
+	})
 	if err != nil || !finished {
 		return domain.InvocationResult{}, false, err
 	}

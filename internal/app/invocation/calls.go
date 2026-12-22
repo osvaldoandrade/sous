@@ -41,6 +41,7 @@ type CallStore interface {
 // that of one that does not wait is queued.
 type Calls struct {
 	resolver    *Resolver
+	reading     Reading
 	activations ActivationStarter
 	records     ActivationReader
 	invoker     Invoker
@@ -60,13 +61,19 @@ func WithClock(now func() time.Time) CallOption { return func(c *Calls) { c.now 
 // before it runs. Without it the record does not expire.
 func WithActivationTTL(ttl time.Duration) CallOption { return func(c *Calls) { c.ttl = ttl } }
 
+// WithReading makes Calls resolve what callers name as reading says: what
+// they keep of what they read, and how long a read may take. Without it they
+// read everything each time, in the time of the caller.
+func WithReading(reading Reading) CallOption { return func(c *Calls) { c.reading = reading } }
+
 // NewCalls returns the calls over store, run by invoker or queued on queue.
 // newID returns a new unique identifier.
 func NewCalls(store CallStore, invoker Invoker, queue Queue, newID func() string, opts ...CallOption) *Calls {
-	c := &Calls{resolver: NewResolver(store, nil), activations: store, records: store, invoker: invoker, queue: queue, newID: newID, now: time.Now}
+	c := &Calls{activations: store, records: store, invoker: invoker, queue: queue, newID: newID, now: time.Now}
 	for _, opt := range opts {
 		opt(c)
 	}
+	c.resolver = NewReadingResolver(store, nil, c.reading)
 	return c
 }
 
@@ -92,8 +99,9 @@ func ParseMode(raw string) (string, error) {
 }
 
 // Resolve finds the version that ref names, and its configuration, which
-// says who may invoke it and for how long it runs. It does not check that
-// the function is live: the invoker does, or Enqueue.
+// says who may invoke it and for how long it runs. The invoker checks that
+// the function is live, or Enqueue; Calls that keep versions check it here
+// as well (Resolver.Version).
 func (c *Calls) Resolve(ctx context.Context, tenant, namespace string, ref domain.Ref) (Target, error) {
 	return c.resolver.Version(ctx, tenant, namespace, ref)
 }
@@ -111,13 +119,15 @@ type Call struct {
 	Deadline time.Time
 }
 
-// Request returns the invocation of a call, with a new request ID.
+// Request returns the invocation of a call, with a new request ID. The
+// activation of a call that waits and names none is new: the invoker does
+// not look for it on record.
 func (c *Calls) Request(call Call) domain.InvocationRequest {
 	activationID := call.ActivationID
 	if activationID == "" {
 		activationID = c.newID()
 	}
-	return domain.InvocationRequest{
+	req := domain.InvocationRequest{
 		ActivationID: activationID,
 		RequestID:    "req_" + strings.ReplaceAll(c.newID(), "-", ""),
 		Tenant:       call.Target.Tenant,
@@ -128,6 +138,8 @@ func (c *Calls) Request(call Call) domain.InvocationRequest {
 		DeadlineMS:   call.Deadline.UnixMilli(),
 		Event:        call.Event,
 	}
+	req.NewActivation = call.ActivationID == "" && req.CallerWaits()
+	return req
 }
 
 // Run runs the invocation of a caller that waits, of the target it resolved.

@@ -321,7 +321,10 @@ Stops the function on every path and frees its name. Required action:
    Cadence poller, which runs workflows, check that the function exists and
    is not deleted before they resolve its version. A caller that waits gets
    `404 CS_NOT_FOUND`; queued work for it fails for good instead of returning
-   to the queue.
+   to the queue. This holds at once in the process that answered the delete.
+   Another `cs-server` process may have read the function as live a moment
+   before, and runs it until it reads it again, for up to
+   `server.invocation_reads.cache_ttl_ms` (1 s by default).
 2. What triggers it is removed: its schedules, with their rules on codeQ, its
    subscriptions, and its activities in worker bindings. A worker binding left
    without activities is deleted; one that maps other activities keeps them.

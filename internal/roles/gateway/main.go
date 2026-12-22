@@ -36,20 +36,22 @@ type server struct {
 	idemStore idempotency.Store
 	metrics   *observability.Metrics
 	logger    *observability.Logger
+	// reading is how the gateway reads what an invocation names.
+	reading invocation.Reading
 }
 
 // Run serves the HTTP gateway role until ctx ends.
 func Run(ctx context.Context, deps roles.Deps) error {
 	s := &server{
 		cfg: deps.Config, store: deps.Store, broker: deps.Broker, invoker: deps.Invoker, idemStore: deps.Store.Idempotency(),
-		metrics: deps.Metrics, logger: observability.NewLogger("cs-http-gateway"),
+		metrics: deps.Metrics, logger: observability.NewLogger("cs-http-gateway"), reading: deps.Reading,
 	}
 	return roles.Serve(ctx, s.httpServer(s.router(deps.AuthN)), s.cfg.ShutdownGrace())
 }
 
 // calls is the invocation use case of the gateway.
 func (s *server) calls() *invocation.Calls {
-	return invocation.NewCalls(s.store, s.invoker, s.broker, uuid.NewString)
+	return invocation.NewCalls(s.store, s.invoker, s.broker, uuid.NewString, invocation.WithReading(s.reading))
 }
 
 // httpServer is the gateway's listener, with the configured timeouts.

@@ -89,6 +89,7 @@ func run(configPath, rolesFlag string) error {
 		return err
 	}
 	defer closeOnExit("the storage", deps.Store)
+	keepReading(&deps)
 	if deps.Secrets, err = newSecrets(cfg); err != nil {
 		return err
 	}

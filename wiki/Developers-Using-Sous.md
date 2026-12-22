@@ -91,7 +91,7 @@ Once the version exists, its content is frozen; any change requires a new versio
 
 An **alias** is a mutable pointer from a name like `prod` to a version number. `cs alias set <name> prod 17` points `prod` at version 17.
 
-Traffic that targeted `reconcile@prod` immediately resolves to version 17 from that point forward. Aliases are the platform's promotion primitive: rollouts, rollbacks, and canary patterns are all expressed by moving aliases, not by re-uploading code.
+Traffic that targeted `reconcile@prod` resolves to version 17 from that point forward: at once in the `cs-server` process that moved the alias, and within `server.invocation_reads.cache_ttl_ms` (1 s by default) in the others. Aliases are the platform's promotion primitive: rollouts, rollbacks, and canary patterns are all expressed by moving aliases, not by re-uploading code.
 
 The state machine that governs these transitions is described under [Functions: draft, version, alias](Programming-Model-Functions#lifecycle-draft-version-alias), and the schema of `VersionConfig` (timeouts, memory, capabilities, allowlists) is enumerated under [Schemas](Reference-Schemas).
 

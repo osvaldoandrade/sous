@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/osvaldoandrade/sous/internal/app/invocation"
 	"github.com/osvaldoandrade/sous/internal/authz"
 	"github.com/osvaldoandrade/sous/internal/cadence"
 	"github.com/osvaldoandrade/sous/internal/config"
@@ -19,6 +20,7 @@ import (
 	"github.com/osvaldoandrade/sous/internal/plugins/persistence"
 	"github.com/osvaldoandrade/sous/internal/plugins/secrets"
 	"github.com/osvaldoandrade/sous/internal/runtime"
+	"github.com/osvaldoandrade/sous/internal/runtime/egress"
 )
 
 // The names of the roles, as the --roles flag takes them.
@@ -55,6 +57,15 @@ type Deps struct {
 	// cs_cadence_poller.heartbeat.max_per_second allows. Nil when there is
 	// no Cadence: a heartbeat then fails.
 	CadenceHeartbeats runtime.CadenceProvider
+	// Reading is how the roles read what an invocation names: the caches
+	// that the roles of the process share, and the budget of each read
+	// (server.invocation_reads). A change made through Store makes the
+	// caches forget what it touches. The zero value keeps nothing and gives
+	// each read the time of its caller.
+	Reading invocation.Reading
+	// EgressPolicies keeps the egress policy of each tenant, as the invoker
+	// applies it. Nil keeps none.
+	EgressPolicies invocation.Cache[string, *egress.Policy]
 }
 
 // Serve runs an HTTP server until ctx ends, then lets requests in flight

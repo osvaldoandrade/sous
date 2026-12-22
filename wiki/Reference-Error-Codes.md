@@ -95,7 +95,7 @@ These codes surface failures of the database, [CefasDB](Enabled-Services-CefasDB
 
 | Code | HTTP | Description | Recovery |
 |------|------|-------------|----------|
-| `CS_STORAGE_UNAVAILABLE` | 503 | CefasDB is unreachable or refused the credential of the installation. | Retry; `/readyz` and the service log name the cause. |
+| `CS_STORAGE_UNAVAILABLE` | 503 | CefasDB is unreachable or refused the credential of the installation, or did not answer a read of an invocation within `server.invocation_reads` (two attempts of 300 ms by default). | Retry; `/readyz` and the service log name the cause. |
 | `CS_STORAGE_WRITE_FAILED` | 500 | CefasDB refused a write, for example because the record is too large. | The service log has the reason. Repeating the same request will not help. |
 | `CS_STORAGE_READ_FAILED` | 500 | A record could not be read or decoded. | The service log names the record. |
 | `CS_STORAGE_CAS_FAILED` | 500 | Two executions of one activation ended, and the other one was recorded. | None; the invocation is answered with the recorded result. |

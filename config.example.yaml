@@ -103,6 +103,22 @@ server:
   # (up to 15 minutes): set this to the longest one served here, and keep the
   # pod's terminationGracePeriodSeconds above it in Kubernetes.
   shutdown_grace_ms: 10000
+  # What the roles read from CefasDB to run a function: the function, the
+  # version its alias points at, the version, the signing key of a signed
+  # version and the egress policy of the tenant. Each process keeps what it
+  # read in memory, up to cache_entries records of each kind (0 keeps none).
+  # A version never changes and is kept until it is pushed out. What can
+  # change is trusted for cache_ttl_ms: a change made through this process
+  # (a delete, an alias moved, a policy put, a key rotated or revoked) is
+  # seen at once, and one made through another process within that time.
+  # A read gets attempts attempts of attempt_timeout_ms each before the
+  # invocation fails with 503 CS_STORAGE_UNAVAILABLE; the control plane
+  # keeps the bounds of plugins.persistence.cefasdb.
+  invocation_reads:
+    cache_entries: 10000
+    cache_ttl_ms: 1000
+    attempt_timeout_ms: 300
+    attempts: 2
 
 cs_control:
   http:

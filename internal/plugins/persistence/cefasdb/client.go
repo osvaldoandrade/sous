@@ -31,6 +31,13 @@ const (
 	callAttempts = 4
 	minBackoff   = 50 * time.Millisecond
 	maxBackoff   = time.Second
+
+	// strong reads see every write that was answered: CefasDB answers them
+	// from the leader of the row. eventual reads may be answered by a
+	// replica that lags behind, which suits rows that never change once
+	// written: such a replica has them as they are, or not yet.
+	strong   = cefaspb.Consistency_CONSISTENCY_STRONG
+	eventual = cefaspb.Consistency_CONSISTENCY_EVENTUAL
 )
 
 // client speaks the part of CefasDB's gRPC API that held its guarantees when
@@ -91,7 +98,7 @@ func (c *client) put(ctx context.Context, r row, cond condition) (bool, error) {
 	if !repeated {
 		return false, nil
 	}
-	stored, found, err := c.getRaw(ctx, r.key)
+	stored, found, err := c.getRaw(ctx, r.key, strong)
 	if err != nil {
 		return false, err
 	}
@@ -101,7 +108,12 @@ func (c *client) put(ctx context.Context, r row, cond condition) (bool, error) {
 // get reads a row. Expired rows do not exist, whether or not CefasDB has
 // already removed them.
 func (c *client) get(ctx context.Context, key rowKey) (row, bool, error) {
-	item, found, err := c.getRaw(ctx, key)
+	return c.getAt(ctx, key, strong)
+}
+
+// getAt is get with the consistency of the read.
+func (c *client) getAt(ctx context.Context, key rowKey, consistency cefaspb.Consistency) (row, bool, error) {
+	item, found, err := c.getRaw(ctx, key, consistency)
 	if err != nil || !found {
 		return row{}, false, err
 	}
@@ -113,11 +125,11 @@ func (c *client) get(ctx context.Context, key rowKey) (row, bool, error) {
 }
 
 // getRaw reads the attributes stored under key, expired or not.
-func (c *client) getRaw(ctx context.Context, key rowKey) (map[string]*cefaspb.AttributeValue, bool, error) {
+func (c *client) getRaw(ctx context.Context, key rowKey, consistency cefaspb.Consistency) (map[string]*cefaspb.AttributeValue, bool, error) {
 	var resp *cefaspb.GetItemResponse
 	_, err := c.call(ctx, func(ctx context.Context) (err error) {
 		resp, err = c.rpc.GetItem(ctx, &cefaspb.GetItemRequest{
-			Table: c.table(key.table), Key: keyItem(key), Consistency: cefaspb.Consistency_CONSISTENCY_STRONG,
+			Table: c.table(key.table), Key: keyItem(key), Consistency: consistency,
 		})
 		return err
 	})
@@ -130,9 +142,14 @@ func (c *client) getRaw(ctx context.Context, key rowKey) (map[string]*cefaspb.At
 // list returns the rows of a partition with low <= sort key < high, in the
 // order of their sort keys. A limit of 0 means all.
 func (c *client) list(ctx context.Context, p partition, low, high string, limit int) ([]row, error) {
+	return c.listAt(ctx, p, low, high, limit, strong)
+}
+
+// listAt is list with the consistency of the read.
+func (c *client) listAt(ctx context.Context, p partition, low, high string, limit int, consistency cefaspb.Consistency) ([]row, error) {
 	var rows []row
 	_, err := c.call(ctx, func(ctx context.Context) (err error) {
-		rows, err = c.query(ctx, p, low, high, limit)
+		rows, err = c.query(ctx, p, low, high, limit, consistency)
 		return err
 	})
 	if err != nil {
@@ -143,13 +160,13 @@ func (c *client) list(ctx context.Context, p partition, low, high string, limit 
 
 // query is one attempt of list. A limited query counts expired rows too, so
 // it continues after the last row until enough live ones are found.
-func (c *client) query(ctx context.Context, p partition, low, high string, limit int) ([]row, error) {
+func (c *client) query(ctx context.Context, p partition, low, high string, limit int, consistency cefaspb.Consistency) ([]row, error) {
 	var rows []row
 	from := low
 	for {
 		stream, err := c.rpc.Query(ctx, &cefaspb.QueryRequest{
 			Table: c.table(p.table), PkValue: str(p.name), SkLow: str(from), SkHigh: str(high),
-			Limit: queryLimit(limit), Consistency: cefaspb.Consistency_CONSISTENCY_STRONG,
+			Limit: queryLimit(limit), Consistency: consistency,
 		})
 		if err != nil {
 			return nil, err

@@ -104,6 +104,10 @@ type Target struct {
 	Function  string
 	Alias     string
 	Version   domain.Version
+
+	// created is the CreatedAtMS of the function the version was found
+	// for, by a resolver that keeps versions; 0 for one that keeps none.
+	created int64
 }
 
 // Ref is the reference to the target with its version number, the one an
@@ -137,60 +141,135 @@ type Code struct {
 // Resolver finds what an invocation runs: the function, which must exist and
 // not be deleted, the version an alias or number names, the record of that
 // version, and its code.
+//
+// A resolver may keep what it read in caches (Reading), for the invocations
+// that follow. It keeps the aliases and versions of a function for the
+// function as it was created, so that it finds the function first: one
+// deleted and created again under the same name runs nothing of the one
+// before, whatever a cache still holds of that one.
 type Resolver struct {
-	store Store
-	cache BundleCache
+	store  Store
+	cache  BundleCache
+	caches Caches
+	budget ReadBudget
 }
 
 // NewResolver returns a resolver over store. cache keeps the bundles it
 // read; nil keeps none.
 func NewResolver(store Store, cache BundleCache) *Resolver {
+	return NewReadingResolver(store, cache, Reading{})
+}
+
+// NewReadingResolver is NewResolver that reads the rest as reading says:
+// what it keeps, and how long each read of the records may take. The read of
+// a bundle, which may be large and is kept by its digest, takes the time of
+// its caller.
+func NewReadingResolver(store Store, cache BundleCache, reading Reading) *Resolver {
 	if cache == nil {
 		cache = noCache{}
 	}
-	return &Resolver{store: store, cache: cache}
+	return &Resolver{store: store, cache: cache, caches: reading.Caches, budget: reading.Budget}
 }
 
 // Live fails with domain.NotFound("function") unless the function exists and
 // is not deleted. A deleted function runs nowhere, whatever of its aliases
-// and versions its delete has not removed yet. It reads one record.
+// and versions its delete has not removed yet. It reads one record, or none
+// while the cache keeps the function.
 func (r *Resolver) Live(ctx context.Context, tenant, namespace, function string) error {
-	rec, err := r.store.GetFunction(ctx, tenant, namespace, function)
+	_, err := r.function(ctx, FunctionKey{Tenant: tenant, Namespace: namespace, Function: function})
+	return err
+}
+
+// function returns the record of a live function.
+func (r *Resolver) function(ctx context.Context, key FunctionKey) (domain.Function, error) {
+	rec, err := Load(ctx, r.caches.Functions, key, func(ctx context.Context) (domain.Function, error) {
+		rec, err := readWithin(ctx, r.budget, func(ctx context.Context) (domain.Function, error) {
+			return r.store.GetFunction(ctx, key.Tenant, key.Namespace, key.Function)
+		})
+		if err == nil && rec.DeletedAtMS != nil {
+			err = domain.NotFound("function")
+		}
+		return rec, err
+	})
 	if err != nil {
-		return failed(StepFunction, err)
+		return domain.Function{}, failed(StepFunction, err)
 	}
-	if rec.DeletedAtMS != nil {
-		return failed(StepFunction, domain.NotFound("function"))
+	return rec, nil
+}
+
+// created returns what tells the function apart from one created before or
+// after it under the same name, for a resolver that keeps versions, and 0
+// for one that keeps none.
+func (r *Resolver) created(rec domain.Function) int64 {
+	if !r.caches.keepsVersions() {
+		return 0
 	}
-	return nil
+	return rec.CreatedAtMS
 }
 
 // Version resolves ref to the version it names and reads the record of that
-// version. It does not check that the function is live.
+// version. A resolver that keeps no versions does not check that the
+// function is live; one that keeps them finds the function first, from its
+// cache as a rule, and fails for one that is not live.
 func (r *Resolver) Version(ctx context.Context, tenant, namespace string, ref domain.Ref) (Target, error) {
-	number, err := r.store.ResolveVersion(ctx, tenant, namespace, ref.Function, ref.Alias, ref.Version)
+	key := FunctionKey{Tenant: tenant, Namespace: namespace, Function: ref.Function}
+	var rec domain.Function
+	if r.caches.keepsVersions() {
+		var err error
+		if rec, err = r.function(ctx, key); err != nil {
+			return Target{}, err
+		}
+	}
+	return r.version(ctx, key, r.created(rec), ref)
+}
+
+func (r *Resolver) version(ctx context.Context, fn FunctionKey, created int64, ref domain.Ref) (Target, error) {
+	number, err := r.number(ctx, fn, created, ref)
 	if err != nil {
 		return Target{}, failed(StepAlias, err)
 	}
-	rec, err := r.store.GetVersion(ctx, tenant, namespace, ref.Function, number)
+	rec, err := Load(ctx, r.caches.Versions, VersionKey{FunctionKey: fn, Created: created, Version: number}, func(ctx context.Context) (domain.Version, error) {
+		rec, err := readWithin(ctx, r.budget, func(ctx context.Context) (domain.Version, error) {
+			return r.store.GetVersion(ctx, fn.Tenant, fn.Namespace, fn.Function, number)
+		})
+		rec.Version = number
+		return rec, err
+	})
 	if err != nil {
 		return Target{}, failed(StepVersion, err)
 	}
-	rec.Version = number
-	return Target{Tenant: tenant, Namespace: namespace, Function: ref.Function, Alias: ref.Alias, Version: rec}, nil
+	return Target{Tenant: fn.Tenant, Namespace: fn.Namespace, Function: fn.Function, Alias: ref.Alias, Version: rec, created: created}, nil
+}
+
+// number returns the version ref names: its number, or the one its alias
+// points at.
+func (r *Resolver) number(ctx context.Context, fn FunctionKey, created int64, ref domain.Ref) (int64, error) {
+	read := func(ctx context.Context) (int64, error) {
+		return readWithin(ctx, r.budget, func(ctx context.Context) (int64, error) {
+			return r.store.ResolveVersion(ctx, fn.Tenant, fn.Namespace, fn.Function, ref.Alias, ref.Version)
+		})
+	}
+	if ref.Version > 0 || ref.Alias == "" {
+		return read(ctx)
+	}
+	return Load(ctx, r.caches.Aliases, AliasKey{FunctionKey: fn, Created: created, Alias: ref.Alias}, read)
 }
 
 // Resolve checks that the function of an invocation is live and resolves
 // what it names. A target that the caller resolved already and passed in ctx
-// (WithTarget) is not read again: a version never changes.
+// (WithTarget) is not read again, as long as it was found for the function
+// that is live: a version never changes.
 func (r *Resolver) Resolve(ctx context.Context, req domain.InvocationRequest) (Target, error) {
-	if err := r.Live(ctx, req.Tenant, req.Namespace, req.Ref.Function); err != nil {
+	fn := FunctionKey{Tenant: req.Tenant, Namespace: req.Namespace, Function: req.Ref.Function}
+	rec, err := r.function(ctx, fn)
+	if err != nil {
 		return Target{}, err
 	}
-	if known, ok := targetFrom(ctx); ok && known.names(req) {
+	created := r.created(rec)
+	if known, ok := targetFrom(ctx); ok && known.names(req) && known.created == created {
 		return known, nil
 	}
-	return r.Version(ctx, req.Tenant, req.Namespace, req.Ref)
+	return r.version(ctx, fn, created, req.Ref)
 }
 
 // Code reads the bundle of a target, or takes it from the cache, and checks
@@ -201,7 +280,7 @@ func (r *Resolver) Code(ctx context.Context, t Target) (Code, error) {
 	if err != nil {
 		return Code{}, failed(StepBundle, err)
 	}
-	if err := verifySignature(ctx, r.store, t); err != nil {
+	if err := r.verify(ctx, t); err != nil {
 		return Code{}, failed(StepSignature, err)
 	}
 	return Code{Bundle: raw, Cold: cold}, nil
