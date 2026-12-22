@@ -216,7 +216,11 @@ pub(crate) fn from_status(status: i32) -> CsError {
             "the host could not take an argument",
         ),
         abi::CS_ERR_CAP_DENIED => (code::CS_RUNTIME_CAPABILITY_DENIED, "the call was refused"),
-        _ => (code::CS_INTERNAL, "the call failed"),
+        abi::CS_ERR_HOST_FAILURE => (code::CS_INTERNAL, "the call failed"),
+        _ => (
+            code::CS_INTERNAL,
+            "the call failed with a status of no meaning",
+        ),
     };
     CsError::new(code, format!("{message} (status {status})"))
 }
