@@ -253,32 +253,35 @@ impl Client {
                             }
                         }
                     }
+                    // The answer to a HEAD through the gateway has no body,
+                    // so its 429 or 503 may be the function's: it is not
+                    // repeated.
+                    let head_through_gateway = request.gateway && request.method == Method::HEAD;
                     if matches!(
                         status,
                         StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE
                     ) && repeatable
+                        && !head_through_gateway
                         && attempt < policy.max_attempts()
                     {
-                        let wait = crate::error::retry_after(answer.headers())
-                            .unwrap_or_else(|| policy.backoff(attempt));
+                        let Some(wait) =
+                            policy.wait_after(crate::error::retry_after(answer.headers()), attempt)
+                        else {
+                            return Ok(answer);
+                        };
                         // Through the gateway only its own error counts: any
                         // other answer is the function's, returned as it is.
-                        let answer = if request.gateway {
+                        if request.gateway {
                             let (answer, envelope) = buffer(answer).await?;
                             if !envelope {
                                 return Ok(answer);
                             }
-                            answer
                         } else {
-                            answer
-                        };
-                        if policy.honours(wait) {
                             drop(answer);
-                            sleep(wait).await;
-                            attempt += 1;
-                            continue;
                         }
-                        return Ok(answer);
+                        sleep(wait).await;
+                        attempt += 1;
+                        continue;
                     }
                     return Ok(answer);
                 }

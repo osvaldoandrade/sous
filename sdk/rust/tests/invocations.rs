@@ -315,3 +315,39 @@ async fn sbom_answers_the_bytes_of_the_document() {
         .expect("sbom");
     assert_eq!(&sbom[..], &document[..]);
 }
+
+#[tokio::test]
+async fn through_the_gateway_a_head_is_not_repeated_after_429_or_503() {
+    for status in [429, 503] {
+        for key in [None, Some("head-call-0001")] {
+            let gateway = gateway_answering(status, true).await;
+            let mut request = client(&gateway)
+                .invocations()
+                .http(Method::HEAD, "hello", "prod");
+            if let Some(key) = key {
+                request = request.idempotency_key(key);
+            }
+            let answer = request.await.expect("the answer as it is");
+            assert_eq!(answer.status, status);
+            assert_eq!(count(&gateway).await, 1, "{status} {key:?}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn through_the_gateway_a_head_is_repeated_after_a_network_failure() {
+    let (url, accepted) = flaky_server(1).await;
+    let client = Client::builder()
+        .base_url(url)
+        .tenant("acme")
+        .retry(fast_retries())
+        .build()
+        .expect("client");
+    let answer = client
+        .invocations()
+        .http(Method::HEAD, "hello", "prod")
+        .await
+        .expect("second connection");
+    assert_eq!(answer.status, 200);
+    assert_eq!(accepted.load(std::sync::atomic::Ordering::SeqCst), 2);
+}

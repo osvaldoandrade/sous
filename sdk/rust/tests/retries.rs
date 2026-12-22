@@ -75,12 +75,13 @@ async fn retry_after_is_waited_for() {
         .mount(&server)
         .await;
 
+    // A maximum backoff of 30 s, the default, takes a Retry-After of 1 s.
+    let client = builder(&server)
+        .retry(RetryPolicy::default())
+        .build()
+        .expect("client");
     let started = Instant::now();
-    client(&server)
-        .health()
-        .live()
-        .await
-        .expect("second attempt");
+    client.health().live().await.expect("second attempt");
     assert!(
         started.elapsed() >= Duration::from_secs(1),
         "{:?}",
@@ -90,21 +91,61 @@ async fn retry_after_is_waited_for() {
 }
 
 #[tokio::test]
-async fn a_retry_after_longer_than_the_policy_waits_for_is_returned() {
+async fn a_retry_after_longer_than_the_maximum_backoff_is_returned_at_once() {
     let server = MockServer::start().await;
     Mock::given(any())
         .respond_with(
             ResponseTemplate::new(503)
-                .insert_header("retry-after", "120")
+                .insert_header("retry-after", "31")
                 .set_body_json(envelope("CS_STORAGE_UNAVAILABLE", "down")),
         )
         .mount(&server)
         .await;
+    // The default policy: a maximum backoff of 30 s.
+    let client = Client::builder()
+        .base_url(server.uri())
+        .tenant("acme")
+        .build()
+        .expect("client");
     let started = Instant::now();
-    let err = client(&server).health().ready().await.expect_err("503");
-    assert!(started.elapsed() < Duration::from_secs(5));
-    assert_eq!(err.retry_after(), Some(Duration::from_secs(120)));
+    let err = client.health().ready().await.expect_err("503");
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        started.elapsed()
+    );
+    assert_eq!(err.retry_after(), Some(Duration::from_secs(31)));
     assert_eq!(err.code(), Some(&ErrorCode::StorageUnavailable));
+    assert_eq!(count(&server).await, 1);
+}
+
+#[tokio::test]
+async fn dropping_a_call_ends_its_wait_at_once() {
+    let server = MockServer::start().await;
+    Mock::given(any())
+        .respond_with(
+            ResponseTemplate::new(429)
+                .insert_header("retry-after", "20")
+                .set_body_json(envelope("CS_RATE_LIMITED", "slow down")),
+        )
+        .mount(&server)
+        .await;
+    // The default policy waits 20 s, within its 30 s; the deadline of the
+    // caller comes first.
+    let client = Client::builder()
+        .base_url(server.uri())
+        .tenant("acme")
+        .build()
+        .expect("client");
+    let started = Instant::now();
+    let outcome = tokio::time::timeout(Duration::from_millis(300), client.health().live()).await;
+    assert!(outcome.is_err(), "the deadline ends the call");
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        started.elapsed()
+    );
+    tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(count(&server).await, 1);
 }
 

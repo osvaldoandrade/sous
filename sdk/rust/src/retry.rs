@@ -20,10 +20,18 @@ use std::time::Duration;
 /// repeated: the server ignores its key, so a repeat would rotate twice.
 ///
 /// It is repeated after a network failure that got no answer, and after an
-/// answer 429 or 503 (through the gateway, only the gateway's own, in the
-/// error envelope), waiting for the answer's `Retry-After` when it has one
-/// and otherwise for an exponential backoff with jitter. It is never repeated
+/// answer 429 or 503, waiting for the answer's `Retry-After` when it has one
+/// and otherwise for an exponential backoff with jitter. Through the gateway
+/// only the gateway's own 429 and 503 count, those in the error envelope; the
+/// answer to a `HEAD` has no body to tell them from the function's, so a
+/// `HEAD` is repeated after a network failure only. A call is never repeated
 /// after 500 or 504: 504 means that the function itself ran out of time.
+///
+/// A `Retry-After` is waited for whole. One that asks for more than the
+/// maximum backoff, 30 s by default, is not: the call is not repeated, and its
+/// [`Error::Api`](crate::Error::Api) goes back at once with its `retry_after`,
+/// for the caller to decide. Dropping the future of a call ends its wait at
+/// once.
 ///
 /// The default is 3 attempts in all; [`RetryPolicy::none`] is 1, which turns
 /// retries off.
@@ -32,7 +40,6 @@ pub struct RetryPolicy {
     max_attempts: u32,
     initial_backoff: Duration,
     max_backoff: Duration,
-    max_retry_after: Duration,
 }
 
 impl Default for RetryPolicy {
@@ -40,8 +47,7 @@ impl Default for RetryPolicy {
         RetryPolicy {
             max_attempts: 3,
             initial_backoff: Duration::from_millis(200),
-            max_backoff: Duration::from_secs(5),
-            max_retry_after: Duration::from_secs(60),
+            max_backoff: Duration::from_secs(30),
         }
     }
 }
@@ -63,19 +69,11 @@ impl RetryPolicy {
 
     /// The backoff before the second attempt, doubled for each attempt after
     /// it up to `max`. Each wait is drawn between half of it and all of it.
-    /// 200 ms and 5 s by default.
+    /// A `Retry-After` longer than `max` is not waited for. 200 ms and 30 s by
+    /// default.
     pub fn with_backoff(mut self, initial: Duration, max: Duration) -> Self {
         self.initial_backoff = initial;
         self.max_backoff = max.max(initial);
-        self
-    }
-
-    /// The longest `Retry-After` that is waited for. A server that asks for a
-    /// longer wait gets the error back at once, with its
-    /// [`retry_after`](crate::Error::retry_after), instead of a call that
-    /// hangs. 60 s by default.
-    pub fn with_max_retry_after(mut self, max: Duration) -> Self {
-        self.max_retry_after = max;
         self
     }
 
@@ -96,9 +94,20 @@ impl RetryPolicy {
         half + jitter(full - half)
     }
 
-    /// Whether a wait the server asked for is one to wait for.
-    pub(crate) fn honours(&self, retry_after: Duration) -> bool {
-        retry_after <= self.max_retry_after
+    /// The wait before attempt `attempt + 1`, after an answer 429 or 503:
+    /// its whole `Retry-After`, or the backoff when it has none. `None` when
+    /// `Retry-After` asks for more than the maximum backoff: the call is not
+    /// repeated, and its error, with its `retry_after`, goes back at once.
+    pub(crate) fn wait_after(
+        &self,
+        retry_after: Option<Duration>,
+        attempt: u32,
+    ) -> Option<Duration> {
+        match retry_after {
+            Some(wait) if wait > self.max_backoff => None,
+            Some(wait) => Some(wait),
+            None => Some(self.backoff(attempt)),
+        }
     }
 }
 
@@ -142,9 +151,28 @@ mod tests {
     }
 
     #[test]
-    fn a_long_retry_after_is_not_waited_for() {
-        let policy = RetryPolicy::default().with_max_retry_after(Duration::from_secs(5));
-        assert!(policy.honours(Duration::from_secs(5)));
-        assert!(!policy.honours(Duration::from_secs(6)));
+    fn retry_after_is_waited_for_whole_up_to_the_maximum_backoff() {
+        let policy = RetryPolicy::default();
+        assert_eq!(policy.wait_after(Some(Duration::from_secs(120)), 1), None);
+        assert_eq!(
+            policy.wait_after(Some(Duration::from_secs(30)), 1),
+            Some(Duration::from_secs(30))
+        );
+        assert_eq!(
+            policy.wait_after(Some(Duration::from_secs(2)), 1),
+            Some(Duration::from_secs(2))
+        );
+        let short = policy.with_backoff(Duration::from_millis(10), Duration::from_millis(50));
+        assert_eq!(short.wait_after(Some(Duration::from_secs(1)), 2), None);
+        assert!(
+            short
+                .wait_after(None, 1)
+                .is_some_and(|d| d <= Duration::from_millis(10))
+        );
+        assert!(
+            short
+                .wait_after(None, 9)
+                .is_some_and(|d| d <= Duration::from_millis(50))
+        );
     }
 }

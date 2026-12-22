@@ -107,9 +107,9 @@ A call is repeated only when repeating it cannot do the work twice:
 
 `signing_keys().rotate()` is never repeated, even with a key: the server ignores the key of a rotation, so a repeat would rotate twice.
 
-A call is repeated after a network failure that got no answer, and after 429 or 503, waiting for `Retry-After` when the answer has one and otherwise for an exponential backoff with jitter. Through the gateway only the gateway's own 429 and 503 count, those in the error envelope; any other answer is the function's. Nothing is repeated after 500 or 504. The default is 3 attempts in all; `RetryPolicy::none()` turns retries off.
+A call is repeated after a network failure that got no answer, and after 429 or 503, waiting for `Retry-After` when the answer has one and otherwise for an exponential backoff with jitter. Through the gateway only the gateway's own 429 and 503 count, those in the error envelope; any other answer is the function's. The answer to a `HEAD` has no body to tell the two apart, so a `HEAD` through the gateway is repeated after a network failure only. Nothing is repeated after 500 or 504. The default is 3 attempts in all; `RetryPolicy::none()` turns retries off.
 
-A `Retry-After` longer than the policy's `max_retry_after` (60 s by default) is not waited for: the error comes back at once, with its `retry_after`.
+A `Retry-After` is waited for whole. One that asks for more than the policy's maximum backoff, 30 s by default, is not: the call is not repeated, and its `Error::Api` comes back at once with its `retry_after`, for the caller to decide. Dropping the call, or a `tokio::time::timeout` around it, ends a wait at once.
 
 ## Lists
 
