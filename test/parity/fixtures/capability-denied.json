@@ -1,6 +1,6 @@
 {
   "name": "capability-denied",
-  "description": "Calls a KV key outside the manifest's allow-prefix and does not handle the refusal: the invocation fails. cs-wasm has no function here: a module cannot fail with an error of the platform, since cs_fail takes the function's own codes; capability-refused holds the three runtimes to the same refusal.",
+  "description": "Calls a KV key outside the manifest's allow-prefix and does not handle the refusal: the invocation fails as an error of the platform the function let through, of the same type and code in every runtime. The module of cs-wasm fails with the refusal through cs_fail_last.",
   "manifest": {
     "schema": "cs.function.script.v1",
     "runtime": "cs-js",
@@ -19,12 +19,16 @@
     }
   },
   "filesFrom": {
-    "cs-python": {"function.py": "capability-denied/function.py"}
+    "cs-python": {"function.py": "capability-denied/function.py"},
+    "cs-wasm": {"module.wasm": "capability-denied/module.wasm"}
   },
   "trigger": {"type": "api", "source": {}},
   "event": {},
   "expected": {
     "status": "error",
-    "errorSubstrings": ["kv prefix not allowed"]
+    "resolvedCode": "CS_RUNTIME_EXCEPTION",
+    "errorType": "Exception",
+    "errorSubstrings": ["CS_RUNTIME_CAPABILITY_DENIED", "kv prefix not allowed"],
+    "logs": []
   }
 }
