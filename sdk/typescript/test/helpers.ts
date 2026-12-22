@@ -125,6 +125,42 @@ export const fns = "/v1/tenants/acme/namespaces/default/functions";
 /** The answer to a draft upload. */
 export const drafted = { draft_id: "drf_1", sha256: "9f", size_bytes: 10, expires_at_ms: 1 };
 
+/** A control plane for a deploy of hello, which it knows when exists is true. */
+export function controlPlane(exists: boolean, runtime = "cs-js"): Handler {
+  return (req, res) => {
+    const route = `${req.method} ${req.path}`;
+    switch (route) {
+      case `GET ${fns}/hello`:
+        if (exists) {
+          sendJson(res, 200, { function: functionRecord("hello", runtime), aliases: [], latest_version: null });
+        } else {
+          sendError(res, 404, "CS_NOT_FOUND", "function not found");
+        }
+        return;
+      case `POST ${fns}`:
+        sendJson(res, 201, functionRecord("hello", runtime));
+        return;
+      case `PUT ${fns}/hello/draft`:
+        sendJson(res, 200, drafted);
+        return;
+      case `POST ${fns}/hello/versions`:
+        sendJson(res, 201, { version: 4, sha256: "9f", published_at_ms: 2 });
+        return;
+      case `PUT ${fns}/hello/aliases/prod`:
+        sendJson(res, 200, { alias: "prod", version: 4, updated_at_ms: 3 });
+        return;
+      default:
+        sendError(res, 404, "CS_NOT_FOUND", `no route ${route}`);
+    }
+  };
+}
+
+/** The files of a draft sent as JSON, decoded, as latin1 text. */
+export function draftFiles(received: Received | undefined): Record<string, string> {
+  const body = received?.json() as { files: Record<string, string> };
+  return Object.fromEntries(Object.entries(body.files).map(([name, b64]) => [name, Buffer.from(b64, "base64").toString("latin1")]));
+}
+
 /** Collects the items of an async iterable. */
 export async function collect<T>(items: AsyncIterable<T>): Promise<T[]> {
   const out: T[] = [];

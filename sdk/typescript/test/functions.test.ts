@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { clientOf, drafted, fns, functionRecord, sendJson, serve } from "./helpers.js";
+import { SousError } from "../src/index.js";
+import { clientOf, controlPlane, drafted, draftFiles, fns, functionRecord, sendJson, serve } from "./helpers.js";
 
 test("uploadDraft sends the files as JSON, each in base64", async (t) => {
   const server = await serve(t, (_req, res) => sendJson(res, 200, drafted));
@@ -60,4 +61,63 @@ test("get asks for a deleted function only when told to", async (t) => {
     server.requests.map((r) => r.query.toString()),
     ["", "include_deleted=true"],
   );
+});
+
+test("deploy creates a missing function, uploads the draft, publishes with the manifest's limits and sets the alias", async (t) => {
+  const server = await serve(t, controlPlane(false));
+  const manifest = JSON.stringify({ name: "hello", runtime: "cs-js", limits: { timeoutMs: 3000, memoryMb: 64, maxConcurrency: 0 } });
+  const result = await clientOf(server).functions.deploy(
+    { files: { "manifest.json": manifest, "function.js": "export default () => 'hi'" } },
+    { alias: "prod", config: { authz: { invoke_http_roles: ["role:app"] } } },
+  );
+  assert.deepEqual(
+    server.requests.map((r) => `${r.method} ${r.path}`),
+    [`GET ${fns}/hello`, `POST ${fns}`, `PUT ${fns}/hello/draft`, `POST ${fns}/hello/versions`, `PUT ${fns}/hello/aliases/prod`],
+  );
+  assert.deepEqual(server.requests[1]?.json(), { name: "hello", runtime: "cs-js", entry: "function.js", handler: "default" });
+  assert.deepEqual(draftFiles(server.requests[2]), { "manifest.json": manifest, "function.js": "export default () => 'hi'" });
+  assert.deepEqual(server.requests[3]?.json(), {
+    draft_id: "drf_1",
+    config: { authz: { invoke_http_roles: ["role:app"] }, timeout_ms: 3000, memory_mb: 64 },
+  });
+  assert.deepEqual(server.requests[4]?.json(), { version: 4 });
+  assert.equal(result.created, true);
+  assert.equal(result.function.name, "hello");
+  assert.deepEqual(result.version, { version: 4, sha256: "9f", published_at_ms: 2 });
+  assert.equal(result.alias?.alias, "prod");
+});
+
+test("deploy of a function that exists creates nothing, and moves no alias without one", async (t) => {
+  const server = await serve(t, controlPlane(true));
+  const result = await clientOf(server).functions.deploy(
+    { files: { "manifest.json": '{"runtime":"cs-js"}', "function.js": "x" } },
+    { name: "hello" },
+  );
+  assert.deepEqual(
+    server.requests.map((r) => `${r.method} ${r.path}`),
+    [`GET ${fns}/hello`, `PUT ${fns}/hello/draft`, `POST ${fns}/hello/versions`],
+  );
+  // A manifest without limits leaves the configuration to the control plane.
+  assert.deepEqual(server.requests[2]?.json(), { draft_id: "drf_1" });
+  assert.equal(result.created, false);
+  assert.equal(result.alias, undefined);
+});
+
+test("a limit given to deploy wins over the manifest's", async (t) => {
+  const server = await serve(t, controlPlane(true));
+  await clientOf(server).functions.deploy(
+    { files: { "manifest.json": '{"name":"hello","limits":{"timeoutMs":3000}}', "function.js": "x" } },
+    { config: { timeout_ms: 500 } },
+  );
+  assert.deepEqual(server.requests[2]?.json(), { draft_id: "drf_1", config: { timeout_ms: 500 } });
+});
+
+test("deploy needs a manifest, a name and a runtime it knows", async (t) => {
+  const server = await serve(t, controlPlane(true));
+  const sous = clientOf(server);
+  await assert.rejects(sous.functions.deploy({ files: { "function.js": "x" } }), SousError);
+  await assert.rejects(sous.functions.deploy({ files: { "manifest.json": "{}", "function.js": "x" } }), TypeError);
+  await assert.rejects(sous.functions.deploy({ files: { "manifest.json": "[1]" } }, { name: "hello" }), SousError);
+  await assert.rejects(sous.functions.deploy({ files: { "manifest.json": '{"runtime":"cs-cobol"}' } }, { name: "hello" }), /unknown runtime/);
+  assert.equal(server.requests.length, 0);
 });

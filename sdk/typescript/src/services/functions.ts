@@ -1,9 +1,12 @@
 import { bytesOf, toBase64 } from "../bytes.js";
+import { deployFunction, type DeployOptions, type DeployResult, type FunctionSource } from "../deploy.js";
 import type { CreateFunctionRequest, DraftUploaded, FunctionDetail, FunctionRecord, List } from "../models.js";
 import type { PageOptions, RequestOptions, WriteOptions } from "../options.js";
 import { eachItem, pageQuery } from "../pages.js";
 import { path } from "../paths.js";
-import { Service } from "./service.js";
+import { AliasesService } from "./aliases.js";
+import { Service, type ServiceContext } from "./service.js";
+import { VersionsService } from "./versions.js";
 
 /** The options of a read of a function. */
 export interface GetFunctionOptions extends RequestOptions {
@@ -30,6 +33,15 @@ export type DraftContent = DraftFiles | DraftArchive;
 
 /** The functions of the namespace. */
 export class FunctionsService extends Service {
+  readonly #versions: VersionsService;
+  readonly #aliases: AliasesService;
+
+  constructor(context: ServiceContext) {
+    super(context);
+    this.#versions = new VersionsService(context);
+    this.#aliases = new AliasesService(context);
+  }
+
   /**
    * Creates a function (createFunction). The same request again answers the
    * function that exists; one with another runtime, entry or handler is
@@ -106,5 +118,17 @@ export class FunctionsService extends Service {
       idempotencyKey: options.idempotencyKey,
       signal: options.signal,
     });
+  }
+
+  /**
+   * Publishes a function from its files, as `cs fn publish` does after
+   * `cs fn create` and `cs fn draft upload`: creates the function when it is
+   * missing, uploads the draft, publishes it with the limits the manifest
+   * sets, then points the alias at the new version. The files must hold
+   * manifest.json. `deploy` of `@osvaldoandrade/sous/node` reads them from a
+   * directory.
+   */
+  async deploy(source: FunctionSource, options: DeployOptions = {}): Promise<DeployResult> {
+    return deployFunction({ functions: this, versions: this.#versions, aliases: this.#aliases }, source, options);
   }
 }
