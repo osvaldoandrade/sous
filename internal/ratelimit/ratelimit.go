@@ -1,94 +1,114 @@
 // Package ratelimit limits the request rate of each tenant with a token
 // bucket of its own. The gateway applies it to its invoke routes and the
 // control plane to its :invoke route, each with buckets of its own process.
+//
+// No lock is shared between tenants: a tenant's bucket is one number that a
+// request moves with compare-and-swap, the buckets are in a sync.Map, and the
+// sweep that forgets idle tenants retires one bucket at a time while requests
+// go on.
 package ratelimit
 
 import (
 	"math"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/osvaldoandrade/sous/internal/limits"
 )
 
-// tokenBucket is a minimal time-based token bucket: a single mutex guards
-// two scalar fields, so the steady-state path allocates nothing.
-type tokenBucket struct {
-	mu         sync.Mutex
-	tokens     float64 // current balance, in tokens; capped at burst
-	lastRefill time.Time
-	rps        float64 // refill rate (tokens per second)
-	burst      float64 // bucket capacity
+// retired marks a bucket that a sweep took out of use. A request that finds
+// it looks the tenant up again.
+const retired = math.MinInt64
+
+// rate is the token bucket every tenant has: burst tokens at most, and one
+// more every interval.
+type rate struct {
+	// interval is the time one token takes to come back, in nanoseconds.
+	interval int64
+	// capacity is the time the whole bucket takes to fill up from empty,
+	// in nanoseconds: burst intervals.
+	capacity int64
+	// refills is false for a rate of zero or less: the bucket never fills
+	// up again.
+	refills bool
 }
 
-func newTokenBucket(rps float64, burst int, now time.Time) *tokenBucket {
-	b := float64(burst)
-	if b < 1 {
-		b = 1
+func newRate(rps float64, burst int) rate {
+	tokens := max(1, int64(burst))
+	// The longest interval with which a bucket, which runs at most capacity
+	// and one interval ahead of the clock, cannot pass the largest time.
+	longest := float64(math.MaxInt64/4) / float64(tokens+1)
+	interval := longest
+	if rps > 0 {
+		interval = min(float64(time.Second)/rps, longest)
 	}
-	return &tokenBucket{
-		tokens:     b,
-		lastRefill: now,
-		rps:        rps,
-		burst:      b,
+	step := max(1, int64(interval))
+	return rate{interval: step, capacity: tokens * step, refills: rps > 0}
+}
+
+// bucket is the token bucket of one tenant.
+type bucket struct {
+	// full is when the bucket holds all its tokens again, in nanoseconds of
+	// the limiter's clock. Until then it lacks a token for every interval
+	// left; from then on it is full. A request takes a token by moving full
+	// one interval later. It is retired once a sweep took the bucket out of
+	// use.
+	full atomic.Int64
+	// rejects counts the requests the bucket refused.
+	rejects atomic.Uint64
+}
+
+// take takes a token of b at now, or says how long until there is one. live
+// is false when a sweep retired b: nothing was taken from it.
+func (r rate) take(b *bucket, now int64) (allowed bool, wait time.Duration, live bool) {
+	for {
+		full := b.full.Load()
+		if full == retired {
+			return false, 0, false
+		}
+		next := max(full, now) + r.interval
+		if missing := next - now - r.capacity; missing > 0 {
+			return false, r.retryAfter(missing), true
+		}
+		if b.full.CompareAndSwap(full, next) {
+			return true, 0, true
+		}
 	}
 }
 
-// allow attempts to consume one token. It returns (true, 0) when permitted
-// and (false, retryAfter) when the bucket is empty, where retryAfter is the
-// time until the next token will be available.
-func (b *tokenBucket) allow(now time.Time) (bool, time.Duration) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	elapsed := now.Sub(b.lastRefill).Seconds()
-	if elapsed < 0 {
-		elapsed = 0
+// retryAfter is when a request refused for want of a token may come back:
+// once the time missing for it passed, rounded up to the millisecond. A
+// bucket that never fills up again asks for a second.
+func (r rate) retryAfter(missing int64) time.Duration {
+	if !r.refills {
+		return time.Second
 	}
-	b.tokens += elapsed * b.rps
-	if b.tokens > b.burst {
-		b.tokens = b.burst
-	}
-	b.lastRefill = now
-	if b.tokens >= 1 {
-		b.tokens--
-		return true, 0
-	}
-	// Tokens missing: 1 - tokens, at rate b.rps tokens/sec.
-	missing := 1 - b.tokens
-	if b.rps <= 0 {
-		// Pathological config; surface a one-second retry rather than
-		// dividing by zero.
-		return false, time.Second
-	}
-	retry := time.Duration(math.Ceil(missing/b.rps*1000)) * time.Millisecond
-	if retry < time.Millisecond {
-		retry = time.Millisecond
-	}
-	return false, retry
+	return max(time.Millisecond, (time.Duration(missing) + time.Millisecond - 1).Truncate(time.Millisecond))
 }
 
-// bucketEntry tracks a bucket together with its last-used timestamp for LRU
-// eviction.
-type bucketEntry struct {
-	bucket   *tokenBucket
-	lastSeen time.Time
+// retire takes b out of use when it has been full since before cutoff. A
+// bucket that is full holds nothing a new one would not: retiring it loses
+// no state.
+func (b *bucket) retire(cutoff int64) bool {
+	full := b.full.Load()
+	return full != retired && full < cutoff && b.full.CompareAndSwap(full, retired)
 }
 
 // Limiter is the per-tenant rate limiter: a token bucket per tenant, RPS
-// tokens a second up to Burst, in a map that a janitor keeps bounded by
-// evicting the buckets of tenants idle for longer than evictAfter.
+// tokens a second up to Burst. The bucket of a tenant whose bucket has been
+// full for evictAfter, because it made no request, is forgotten; the next
+// request of that tenant starts a full one, as it would have found it.
 type Limiter struct {
-	rps        float64
-	burst      int
+	rate       rate
 	now        func() time.Time
 	evictAfter time.Duration
 
-	mu      sync.Mutex
-	tenants map[string]*bucketEntry
-
-	// rejects counts the requests this limiter refused, by tenant. It is a
-	// best-effort, in-process counter.
-	rejects map[string]uint64
+	// buckets holds the *bucket of every tenant by its name.
+	buckets sync.Map
+	// nextSweep is when, in nanoseconds of the clock, a request next
+	// starts a sweep.
+	nextSweep atomic.Int64
 }
 
 // Option changes a Limiter.
@@ -105,16 +125,14 @@ func WithEvictAfter(d time.Duration) Option { return func(l *Limiter) { l.evictA
 // with bursts of up to burst.
 func New(rps float64, burst int, opts ...Option) *Limiter {
 	l := &Limiter{
-		rps:        rps,
-		burst:      burst,
+		rate:       newRate(rps, burst),
 		now:        time.Now,
 		evictAfter: 10 * time.Minute,
-		tenants:    make(map[string]*bucketEntry),
-		rejects:    make(map[string]uint64),
 	}
 	for _, opt := range opts {
 		opt(l)
 	}
+	l.nextSweep.Store(l.now().UnixNano() + l.sweepEvery())
 	return l
 }
 
@@ -132,43 +150,74 @@ func ForTenants(l limits.Limits, opts ...Option) *Limiter {
 // Allow reports whether a request of tenant may go on, and when it may not,
 // how long until it would.
 func (l *Limiter) Allow(tenant string) (allowed bool, retryAfter time.Duration) {
-	now := l.now()
-	l.mu.Lock()
-	entry, ok := l.tenants[tenant]
-	if !ok {
-		entry = &bucketEntry{bucket: newTokenBucket(l.rps, l.burst, now)}
-		l.tenants[tenant] = entry
+	now := l.now().UnixNano()
+	l.sweepIfDue(now)
+	for {
+		b := l.bucket(tenant, now)
+		allowed, wait, live := l.rate.take(b, now)
+		if live {
+			if !allowed {
+				b.rejects.Add(1)
+			}
+			return allowed, wait
+		}
+		// A sweep retired the bucket after it was looked up. It leaves
+		// the map, if the sweep has not taken it out yet, for a new one.
+		l.buckets.CompareAndDelete(tenant, b)
 	}
-	entry.lastSeen = now
-	bucket := entry.bucket
-	// Opportunistic janitor: every call may evict a single stale entry to
-	// keep map size bounded without holding the mutex across allow().
-	l.evictOneLocked(now)
-	l.mu.Unlock()
-
-	ok, retry := bucket.allow(now)
-	if !ok {
-		l.mu.Lock()
-		l.rejects[tenant]++
-		l.mu.Unlock()
-	}
-	return ok, retry
 }
 
-func (l *Limiter) evictOneLocked(now time.Time) {
-	for key, entry := range l.tenants {
-		if now.Sub(entry.lastSeen) > l.evictAfter {
-			delete(l.tenants, key)
-			return
+// bucket returns the bucket of tenant, and makes a full one when it has none.
+func (l *Limiter) bucket(tenant string, now int64) *bucket {
+	if found, ok := l.buckets.Load(tenant); ok {
+		b, _ := found.(*bucket)
+		return b
+	}
+	fresh := &bucket{}
+	fresh.full.Store(now)
+	found, _ := l.buckets.LoadOrStore(tenant, fresh)
+	b, _ := found.(*bucket)
+	return b
+}
+
+// sweepEvery is how often a sweep runs: twice in the time a bucket is kept
+// idle, so that none is kept much longer.
+func (l *Limiter) sweepEvery() int64 {
+	return max(int64(time.Millisecond), int64(l.evictAfter/2))
+}
+
+// sweepIfDue starts a sweep when one is due. Of the requests that find it
+// due, one starts it, beside itself: no request waits for a sweep.
+func (l *Limiter) sweepIfDue(now int64) {
+	due := l.nextSweep.Load()
+	if now < due || !l.nextSweep.CompareAndSwap(due, now+l.sweepEvery()) {
+		return
+	}
+	go l.sweep(now)
+}
+
+// sweep forgets the buckets that have been full for evictAfter. It retires
+// one bucket at a time: requests of every tenant go on meanwhile, and one
+// that finds its bucket retired makes another.
+func (l *Limiter) sweep(now int64) {
+	cutoff := now - int64(l.evictAfter)
+	l.buckets.Range(func(tenant, found any) bool {
+		if b, _ := found.(*bucket); b != nil && b.retire(cutoff) {
+			l.buckets.CompareAndDelete(tenant, b)
+		}
+		return true
+	})
+}
+
+// Rejected returns how many requests of tenant this limiter refused since it
+// last made a bucket for the tenant.
+func (l *Limiter) Rejected(tenant string) uint64 {
+	if found, ok := l.buckets.Load(tenant); ok {
+		if b, _ := found.(*bucket); b != nil {
+			return b.rejects.Load()
 		}
 	}
-}
-
-// Rejected returns how many requests of tenant this limiter refused.
-func (l *Limiter) Rejected(tenant string) uint64 {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.rejects[tenant]
+	return 0
 }
 
 // RetryAfterSeconds is the value of the header Retry-After for a request that
