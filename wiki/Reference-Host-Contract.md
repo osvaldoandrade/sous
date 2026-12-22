@@ -77,8 +77,8 @@ The surface each runtime gives a function to fail this way comes with a later ve
 | `kv.get` | `cs.kv.get` | not yet | `cs_kv_get2`, `cs_kv_get` | `CS_RUNTIME_CAPABILITY_DENIED`, `CS_STORAGE_READ_FAILED`, `CS_STORAGE_UNAVAILABLE` |
 | `kv.set` | `cs.kv.set` | not yet | `cs_kv_set` | `CS_RUNTIME_CAPABILITY_DENIED`, `CS_STORAGE_WRITE_FAILED`, `CS_STORAGE_UNAVAILABLE` |
 | `kv.del` | `cs.kv.del` | not yet | `cs_kv_del` | `CS_RUNTIME_CAPABILITY_DENIED`, `CS_STORAGE_WRITE_FAILED`, `CS_STORAGE_UNAVAILABLE` |
-| `kv.incr` | `cs.kv.incr` | not yet | not yet | `CS_RUNTIME_CAPABILITY_DENIED`, `CS_VALIDATION_FAILED`, `CS_STORAGE_CAS_FAILED`, and the failures of the storage |
-| `kv.setIf` | `cs.kv.setIf` | not yet | not yet | `CS_RUNTIME_CAPABILITY_DENIED`, `CS_VALIDATION_FAILED`, `CS_STORAGE_CAS_FAILED`, and the failures of the storage |
+| `kv.incr` | `cs.kv.incr` | not yet | `cs_kv_incr` | `CS_RUNTIME_CAPABILITY_DENIED`, `CS_VALIDATION_FAILED`, `CS_STORAGE_CAS_FAILED`, and the failures of the storage |
+| `kv.setIf` | `cs.kv.setIf` | not yet | `cs_kv_set_if` | `CS_RUNTIME_CAPABILITY_DENIED`, `CS_VALIDATION_FAILED`, `CS_STORAGE_CAS_FAILED`, and the failures of the storage |
 | `codeq.publish` | `cs.codeq.publish` | not yet | `cs_codeq_publish` | `CS_RUNTIME_CAPABILITY_DENIED`, `CS_CODEQ_PUBLISH_FAILED`, `CS_CODEQ_UNAVAILABLE`, `CS_CODEQ_NOT_CONNECTED` |
 | `http.fetch` | `cs.http.fetch` | not yet | `cs_http_fetch2`, `cs_http_fetch` | `CS_RUNTIME_CAPABILITY_DENIED`, `CS_EGRESS_DENIED`, `CS_VALIDATION_FAILED`, `CS_HTTP_FETCH_FAILED` |
 | `env.get` | `cs.env.get` | not yet | `cs_env_get` | — |
@@ -474,7 +474,7 @@ Source: `spec/cs.host.v1.json`.
       "runtimes": {
         "cs-js@1": { "offered": true, "names": ["cs.kv.incr"], "description": "cs.kv.incr(key, by, { ttlSeconds })" },
         "cs-python@1": { "offered": false },
-        "cs-wasm@1": { "offered": false }
+        "cs-wasm@1": { "offered": true, "names": ["cs_kv_incr"], "description": "cs_kv_incr(key_ptr, key_len, by, ttl_seconds, sum): by is an i64, which the module passes, 1 included; the sum is written at sum as a little-endian i64." }
       }
     },
     "kv.setIf": {
@@ -490,7 +490,7 @@ Source: `spec/cs.host.v1.json`.
       "runtimes": {
         "cs-js@1": { "offered": true, "names": ["cs.kv.setIf"], "description": "cs.kv.setIf(key, value, { ifAbsent: true, ttlSeconds }) or cs.kv.setIf(key, value, { equals: expected, ttlSeconds })" },
         "cs-python@1": { "offered": false },
-        "cs-wasm@1": { "offered": false }
+        "cs-wasm@1": { "offered": true, "names": ["cs_kv_set_if"], "description": "cs_kv_set_if(key_ptr, key_len, val_ptr, val_len, condition, expected_ptr, expected_len, ttl_seconds): condition 0 writes where the key has no value, 1 where it holds the expected bytes, compared as JSON. It returns 0 when it wrote and 1 when the condition did not hold." }
       }
     },
     "codeq.publish": {

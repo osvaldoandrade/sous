@@ -349,7 +349,7 @@
       "runtimes": {
         "cs-js@1": { "offered": true, "names": ["cs.kv.incr"], "description": "cs.kv.incr(key, by, { ttlSeconds })" },
         "cs-python@1": { "offered": false },
-        "cs-wasm@1": { "offered": false }
+        "cs-wasm@1": { "offered": true, "names": ["cs_kv_incr"], "description": "cs_kv_incr(key_ptr, key_len, by, ttl_seconds, sum): by is an i64, which the module passes, 1 included; the sum is written at sum as a little-endian i64." }
       }
     },
     "kv.setIf": {
@@ -365,7 +365,7 @@
       "runtimes": {
         "cs-js@1": { "offered": true, "names": ["cs.kv.setIf"], "description": "cs.kv.setIf(key, value, { ifAbsent: true, ttlSeconds }) or cs.kv.setIf(key, value, { equals: expected, ttlSeconds })" },
         "cs-python@1": { "offered": false },
-        "cs-wasm@1": { "offered": false }
+        "cs-wasm@1": { "offered": true, "names": ["cs_kv_set_if"], "description": "cs_kv_set_if(key_ptr, key_len, val_ptr, val_len, condition, expected_ptr, expected_len, ttl_seconds): condition 0 writes where the key has no value, 1 where it holds the expected bytes, compared as JSON. It returns 0 when it wrote and 1 when the condition did not hold." }
       }
     },
     "codeq.publish": {

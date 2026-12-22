@@ -82,6 +82,15 @@ const (
 	StatusErrHostFailure int32 = -3
 )
 
+// The conditions of cs_kv_set_if.
+const (
+	// CondAbsent writes only where the key has no value.
+	CondAbsent int32 = 0
+	// CondEquals writes only where the key holds a value equal, compared as
+	// JSON, to the expected one.
+	CondEquals int32 = 1
+)
+
 // Statuses are the statuses of the ABI by the names spec/wasm/cs_host.h
 // gives them.
 func Statuses() map[string]int32 {

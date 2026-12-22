@@ -82,6 +82,8 @@ The guest may import functions only from the wasm module named `env`. Any other 
 | `cs_kv_get2`         | `(key_ptr: i32, key_len: i32, out: i32)`                    | `i32 status`; the value at `out`                 |
 | `cs_kv_set`          | `(key_ptr, key_len, val_ptr, val_len, ttl_seconds: i32)`    | `i32 status`                                     |
 | `cs_kv_del`          | `(key_ptr: i32, key_len: i32)`                              | `i32 status`                                     |
+| `cs_kv_incr`         | `(key_ptr, key_len: i32, by: i64, ttl_seconds: i32, sum: i32)` | `i32 status`; the sum, an `i64`, at `sum`     |
+| `cs_kv_set_if`       | `(key_ptr, key_len, val_ptr, val_len, condition, expected_ptr, expected_len, ttl_seconds: i32)` | `i32 status` |
 | `cs_codeq_publish`   | `(topic_ptr, topic_len, payload_ptr, payload_len: i32)`     | `i32 status`                                     |
 | `cs_http_fetch2`     | `(req_ptr: i32, req_len: i32, out: i32)`                    | `i32 status`; the response at `out`              |
 | `cs_env_get`         | `(name_ptr: i32, name_len: i32, out: i32)`                  | `i32 status`; the secret at `out`                |
@@ -103,7 +105,7 @@ The status codes are defined in `internal/runtime/wasm/abi.go` (`wasm.Statuses` 
 | Value | Constant               | Name                  | Meaning                                              |
 | ----- | ---------------------- | --------------------- | ---------------------------------------------------- |
 |  0    | `StatusOK`             | `CS_OK`               | The call succeeded.                                  |
-|  1    | `StatusNone`           | `CS_NONE`             | The call succeeded with nothing to answer: the key has no value, the version has no such secret, or no call failed yet. |
+|  1    | `StatusNone`           | `CS_NONE`             | The call succeeded with nothing to answer: the key has no value, the version has no such secret, the condition of `cs_kv_set_if` did not hold and nothing was written, or no call failed yet. |
 | -1    | `StatusErrInvalidArg`  | `CS_ERR_INVALID_ARG`  | Bytes out of the memory of the module, a result the module has no room for, or `CS_VALIDATION_FAILED`. |
 | -2    | `StatusErrCapDenied`   | `CS_ERR_CAP_DENIED`   | Refused: `CS_RUNTIME_CAPABILITY_DENIED` or `CS_EGRESS_DENIED`. |
 | -3    | `StatusErrHostFailure` | `CS_ERR_HOST_FAILURE` | Anything else, such as a failure of the storage, of codeQ or of a request. |
@@ -134,9 +136,13 @@ The host does not interpret the message bytes — they are treated as opaque UTF
 
 `cs_kv_get(key_ptr, key_len)`, of the first ABI, returns the packed `(ptr, len)` of the value, or `0` when the key is absent or the call was denied; the guest tells these apart only through `cs_last_error`. When the database cannot be read, the invocation ends with an error, so that a guest of the first ABI never takes a failed read for a missing key.
 
-`cs_kv_set(key_ptr, key_len, val_ptr, val_len, ttl_seconds)` stores `value` under `key` with an optional TTL. A TTL of `0` means "no expiry". The return is an `i32` status. The host validates the op against `manifest.capabilities.kv.ops` and the key against the prefix allowlist before it stores the value in [CefasDB](Enabled-Services-CefasDB). A value can have up to 3.5 MiB. There are no transactions: a get followed by a set is not atomic.
+`cs_kv_set(key_ptr, key_len, val_ptr, val_len, ttl_seconds)` stores `value` under `key` with an optional TTL. A TTL of `0` means "no expiry". The return is an `i32` status. The host validates the op against `manifest.capabilities.kv.ops` and the key against the prefix allowlist before it stores the value in [CefasDB](Enabled-Services-CefasDB). A value can have up to 3.5 MiB. There are no transactions: a get followed by a set is not atomic; the two calls below are.
 
 `cs_kv_del(key_ptr, key_len)` removes `key` if it exists. The return is an `i32` status.
+
+`cs_kv_incr(key_ptr, key_len, by, ttl_seconds, sum)` adds `by`, an `i64`, to the integer under the key, `0` when it has none, stores the sum as a JSON integer and writes it at `sum` as a little-endian `i64`, atomically: of increments at once, each counts. A module passes `by` itself, `1` to count; `0` reads a counter, and a negative `by` subtracts. `ttl_seconds`, when positive, is how long a key it creates lives; a key that has a value keeps its expiry, so a counter with a lifetime counts in a fixed window. A value that is not a JSON integer, or a number beyond 2^53-1 either way, fails with `-1` (`CS_VALIDATION_FAILED`); a key that kept changing until the storage gave up fails with `-3` (`CS_STORAGE_CAS_FAILED`, retryable). The op is `incr`.
+
+`cs_kv_set_if(key_ptr, key_len, val_ptr, val_len, condition, expected_ptr, expected_len, ttl_seconds)` stores the value only where the condition holds, atomically, and returns `0` when it wrote and `1` when the condition did not hold. `condition` `0` writes where the key has no value, which with a `ttl_seconds` is a lock that expires, and does not read the expected bytes; `1` writes where the key holds a value equal to the expected bytes, compared as JSON (the order of the keys of an object, the spaces and the way a number is written do not matter), which is a compare-and-swap. Any other condition fails with `-1`. The op is `setIf`.
 
 The value bytes the host stores are exactly what the guest wrote — there is no implicit JSON encoding, no UTF-8 validation, no length-prefix wrapping. A guest that wants to round-trip structured data is expected to serialise on write and deserialise on read. Most guests serialise as JSON because the cs-js runtime's `cs.kv` API does the same, and parity fixtures expect JSON bytes on the wire; non-JSON encodings are accepted but cannot be inspected by tooling that assumes JSON.
 
@@ -184,7 +190,7 @@ The capability model is the same allowlist-first model the cs-js runtime uses, w
 
 The bridge enforces:
 
-- KV: `manifest.capabilities.kv.ops` lists the allowed operations (`get`, `set`, `del`; `incr` and `setIf` are not imports of cs-wasm yet); `manifest.capabilities.kv.prefixes` lists the allowed key prefixes. Both checks must pass.
+- KV: `manifest.capabilities.kv.ops` lists the allowed operations (`get`, `set`, `del`, `incr` and `setIf`, one for each import on keys); `manifest.capabilities.kv.prefixes` lists the allowed key prefixes. Both checks must pass.
 - codeQ: `manifest.capabilities.codeq.publishTopics` lists the allowed topics. A trailing `*` makes the entry a prefix match.
 - HTTP: `manifest.capabilities.http.allowHosts` lists the allowed hostnames (case-insensitive exact match). Private/loopback addresses are blocked by default.
 

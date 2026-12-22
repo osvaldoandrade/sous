@@ -14,17 +14,19 @@ const (
 	exportLastError  = "cs_last_error"
 	exportEnvGet     = "cs_env_get"
 	exportEnvList    = "cs_env_list"
+	exportKVIncr     = "cs_kv_incr"
+	exportKVSetIf    = "cs_kv_set_if"
 )
 
 // statusImports are the names of the imports exportStatusImports installs.
 func statusImports() []string {
-	return []string{exportKVGet2, exportHTTPFetch2, exportLastError, exportEnvGet, exportEnvList}
+	return []string{exportKVGet2, exportHTTPFetch2, exportLastError, exportEnvGet, exportEnvList, exportKVIncr, exportKVSetIf}
 }
 
 // exportStatusImports installs in builder the imports of statusImports,
 // served by bridge.
 func exportStatusImports(builder wazero.HostModuleBuilder, bridge *hostBridge) {
-	i32 := api.ValueTypeI32
+	i32, i64 := api.ValueTypeI32, api.ValueTypeI64
 
 	builder.NewFunctionBuilder().
 		WithGoModuleFunction(api.GoModuleFunc(bridge.kvGet2), []api.ValueType{i32, i32, i32}, []api.ValueType{i32}).
@@ -55,4 +57,16 @@ func exportStatusImports(builder wazero.HostModuleBuilder, bridge *hostBridge) {
 		WithParameterNames("out").
 		WithResultNames("status").
 		Export(exportEnvList)
+
+	builder.NewFunctionBuilder().
+		WithGoModuleFunction(api.GoModuleFunc(bridge.kvIncr), []api.ValueType{i32, i32, i64, i32, i32}, []api.ValueType{i32}).
+		WithParameterNames("key_ptr", "key_len", "by", "ttl_seconds", "sum").
+		WithResultNames("status").
+		Export(exportKVIncr)
+
+	builder.NewFunctionBuilder().
+		WithGoModuleFunction(api.GoModuleFunc(bridge.kvSetIf), []api.ValueType{i32, i32, i32, i32, i32, i32, i32, i32}, []api.ValueType{i32}).
+		WithParameterNames("key_ptr", "key_len", "val_ptr", "val_len", "condition", "expected_ptr", "expected_len", "ttl_seconds").
+		WithResultNames("status").
+		Export(exportKVSetIf)
 }
