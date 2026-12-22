@@ -16,7 +16,7 @@ The decision to keep the runner in-process for cs-js and cs-wasm is deliberate. 
 
 What the runtime gives a function besides its code comes from the services of the platform: `cs.kv` from CefasDB, `cs.codeq` from codeQ, `cs.http` from the network, under the egress policy of the tenant. `cs fn test` has none of them, and does not pretend to: a call to `cs.kv`, `cs.codeq` or `cs.http` throws an error that names the call and says that it is not available without the platform. The checks of the manifest come first, as on the platform, so a call that the manifest does not allow still fails with `CS_RUNTIME_CAPABILITY_DENIED`, which is what the author needs to know first.
 
-A handler whose path calls a service therefore fails locally at that call. Two ways keep such a handler testable: keep the logic that matters in functions that take values, and call the services at the edges; or run it on a dev stack with `cs fn deploy` and `cs invoke`. `--stack <config>`, to give the run the services of a local stack, is not available in this version of `cs`.
+A handler whose path calls a service therefore fails locally at that call. Two ways keep such a handler testable: keep the logic that matters in functions that take values, and call the services at the edges; or run it on a dev stack with `cs fn deploy` and `cs invoke`.
 
 ## Project layout
 

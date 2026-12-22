@@ -23,7 +23,7 @@ const (
 	maxCredentialBytes = 4 << 10
 )
 
-// loggedIn is what cs auth login prints.
+// loginResult is what cs auth login prints.
 type loginResult struct {
 	Profile        string `json:"profile"`
 	APIURL         string `json:"api_url"`

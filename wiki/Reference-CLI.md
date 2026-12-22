@@ -605,7 +605,7 @@ cs fn test [<dir>] [flags]
 
 Run the function in a directory, the current one by default, on the runtime its manifest names, with the limits and the capability checks of the platform, and print its outcome as cs invoke prints it; its log goes to standard error.
 
-Without the platform, a call of the function to cs.kv, cs.codeq or cs.http fails with an error that says so. With --stack they reach the services of a local stack. A cs-python function needs a python3 on the PATH.
+Without the platform, a call of the function to cs.kv, cs.codeq or cs.http fails with an error that says so: such a function is tested on a stack, with cs fn deploy and cs invoke. A cs-python function needs a python3 on the PATH.
 
 Examples:
 
@@ -619,7 +619,6 @@ cs fn test . --data '{"name":"ada"}' --trigger http --env GREETING=hi
 | `--data <string>` |  | The event, in JSON. |
 | `--env <stringArray>` |  | Variable of the function as NAME=VALUE; repeat for more. |
 | `--event <string>` |  | File with the event, in JSON; - reads standard input. |
-| `--stack <string>` |  | Configuration of a local stack (hack/stack/stack.sh config) whose services the function uses. |
 | `--trigger <string>` | `api` | Trigger the run comes from: api, http, schedule, subscription, cadence. |
 
 ## cs fn versions

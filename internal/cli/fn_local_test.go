@@ -148,7 +148,7 @@ func TestFnTestOfAFunctionThatFails(t *testing.T) {
 	}
 	// Offline, the services of the platform fail and say so.
 	r = h.run("fn", "test", writeJS(t, `await cs.kv.get("k:1"); return {statusCode: 200}`))
-	if r.code != failure.ExitFunction || !strings.Contains(r.stderr, "cs.kv.get is not available") || !strings.Contains(r.stderr, "pass --stack") {
+	if r.code != failure.ExitFunction || !strings.Contains(r.stderr, "cs.kv.get is not available") || !strings.Contains(r.stderr, "cs fn deploy and cs invoke") {
 		t.Fatalf("exit %d: %q", r.code, r.stderr)
 	}
 }

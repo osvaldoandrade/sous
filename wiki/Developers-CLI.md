@@ -155,7 +155,7 @@ cs fn test reconcile --data '{"id":"o_1"}' --trigger schedule --env MODE=test -o
 - `--trigger` sets `ctx.trigger.type`, `api` by default, with the keys of `ctx.trigger.source` the platform sets for that trigger.
 - `--env NAME=VALUE` gives the function its variables (`cs.env`).
 
-The run has none of the services of the platform. A call to `cs.kv`, `cs.codeq` or `cs.http` fails with an error that says it is not available and how to get it, after the checks of the manifest, so that a capability the manifest lacks still fails as it would on the platform. `--stack <config>` is to give the run the services of a local stack; it is not available in this version of `cs`.
+The run has none of the services of the platform. A call to `cs.kv`, `cs.codeq` or `cs.http` fails with an error that says it is not available and how to get it, after the checks of the manifest, so that a capability the manifest lacks still fails as it would on the platform. A function that calls them is tested on a stack, with `cs fn deploy` and `cs invoke`.
 
 ## Templates: cs fn init
 

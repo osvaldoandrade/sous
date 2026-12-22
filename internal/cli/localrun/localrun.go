@@ -78,7 +78,7 @@ func Offline(assemble runtime.Assembler, now func() time.Time) *Runner {
 
 // ErrOffline is the cause of a call of a function to a service of the
 // platform in an offline run.
-var ErrOffline = errors.New("cs fn test runs the function without the services of the platform; pass --stack to use those of a local stack")
+var ErrOffline = errors.New("cs fn test runs the function without the services of the platform; run it on a stack with cs fn deploy and cs invoke")
 
 // OfflineWiring is the wiring of an offline run.
 func OfflineWiring() runtime.Wiring {

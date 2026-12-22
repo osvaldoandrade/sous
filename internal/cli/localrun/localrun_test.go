@@ -115,7 +115,7 @@ func TestOfflineServicesFailClearly(t *testing.T) {
 			if res.Invocation.Status != "error" || res.Invocation.Error == nil || !strings.Contains(res.Invocation.Error.Message, tt.want) {
 				t.Fatalf("got %+v", res.Invocation.Error)
 			}
-			if tt.want != "prefix" && !strings.Contains(res.Invocation.Error.Message, "pass --stack") {
+			if tt.want != "prefix" && !strings.Contains(res.Invocation.Error.Message, "cs fn deploy and cs invoke") {
 				t.Fatalf("the error does not say what to do: %q", res.Invocation.Error.Message)
 			}
 		})
