@@ -247,7 +247,7 @@ console.log(result.created, result.version.version);
 
 The name of the function is the `name` of the manifest, or the `name` option. Without `invoke_http_roles`, nobody may invoke the version through the API or the gateway.
 
-The publish sends the whole configuration the version is stored with, every field explicit: `config`, with the defaults the control plane fills in from the manifest. A `timeout_ms`, `memory_mb` or `max_concurrency` left out or at 0 takes the manifest's limit, and capabilities left out take the manifest's, as `{"kv": {"prefixes", "ops"}, "codeq": {"publish_topics"}, "http": {"allow_hosts", "timeout_ms"}}`.
+The publish sends the whole configuration the version is stored with, every field explicit: `config`, with the defaults the control plane fills in from the manifest. A `timeout_ms`, `memory_mb` or `max_concurrency` left out or at 0 takes the manifest's limit, and capabilities left out take the manifest's, as `{"kv": {"prefixes", "ops"}, "codeq": {"publish_topics"}, "http": {"allow_hosts", "timeout_ms"}}`. The server refuses other capabilities with `400 CS_VALIDATION_FAILED` for `config.capabilities`: the runtimes apply the manifest's and no others, so leave them out.
 
 `sous.functions.deploy({ files })` does the same with files already read, on any runtime.
 

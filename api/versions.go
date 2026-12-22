@@ -29,17 +29,20 @@ type Version struct {
 }
 
 // VersionConfig is how a version runs. In a publish request, limits left at
-// 0 take the values of the manifest, and missing capabilities and durability
-// the manifest's.
+// 0 take the values of the manifest, and missing durability the manifest's.
+// The capabilities are always the manifest's.
 type VersionConfig struct {
 	TimeoutMS      int               `json:"timeout_ms"`
 	MemoryMB       int               `json:"memory_mb"`
 	MaxConcurrency int               `json:"max_concurrency"`
 	Env            map[string]string `json:"env"`
-	// Capabilities are the kv, codeq and http capabilities, in the shape of
-	// the manifest's, and invoke, {"functions": [...]}, the functions of the
-	// tenant the function may call with cs.invoke, when the manifest lists
-	// any. The runtime enforces those of the manifest in the bundle.
+	// Capabilities are those of the manifest in the bundle, which the
+	// runtime enforces: kv, codeq and http in the shape of the manifest's,
+	// and invoke, {"functions": [...]}, the functions of the tenant the
+	// function may call with cs.invoke, when the manifest lists any. A
+	// publish request may leave them out and gets the manifest's; one that
+	// names others is refused with CS_VALIDATION_FAILED for
+	// config.capabilities.
 	Capabilities map[string]any `json:"capabilities"`
 	Authz        VersionAuthz   `json:"authz"`
 	// Secrets are references to secrets: NAME, NAME=provider/path or

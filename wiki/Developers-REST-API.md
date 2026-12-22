@@ -485,7 +485,7 @@ consumed draft is kept: `cs_control.limits.draft_ttl_seconds` after the
 publish. Nothing changes then: no version is stored, no event is audited and
 the alias does not move again. If the version already exists with other code
 or configuration, or the repeated request asks for another configuration than
-the version has (the limits and capabilities it leaves out are the
+the version has (the limits it leaves out, and the capabilities, are the
 manifest's), the answer is `409 CS_IDEMPOTENCY_CONFLICT`. The number of an
 abandoned publish is never used, so versions can have gaps.
 
@@ -521,9 +521,15 @@ Request body (`PublishVersionRequest`):
 ```
 
 Omitted `config.timeout_ms`, `memory_mb`, and `max_concurrency` inherit
-from the manifest `limits` block. Omitted `config.capabilities` inherits
-from the manifest `capabilities` block, and an omitted `config.durability`
-the manifest's `durability`, `sync` when the manifest names none.
+from the manifest `limits` block, and an omitted `config.durability` the
+manifest's `durability`, `sync` when the manifest names none.
+`config.capabilities` is always the manifest `capabilities` block, in the
+shape above (`invoke` only when the manifest lists functions under it): the
+runtimes apply the capabilities of the manifest in the bundle and no others.
+A request may leave it out, or repeat it; one whose `config.capabilities` is
+any other value, `{}` included, is `400 CS_VALIDATION_FAILED` naming
+`config.capabilities`, and nothing is stored. The version is stored and
+signed with the manifest's.
 `durability` is `sync` or `async`: when the activation of a call whose
 caller waits is written, before the answer or after it (section 1.8,
 [Durability of activations](Programming-Model-Functions#durability-of-activations));
@@ -545,8 +551,8 @@ of the tenant's active signing key and the base64-encoded Ed25519
 signature of the payload
 `signing.VersionPayload(kid, sha, tenant, namespace, function, config)`,
 which covers the bundle and the configuration the version is stored with (the `config` of the request,
-with the manifest's limits and capabilities for the fields it leaves
-out). When `plugins.signing.required` is `true`, the header is
+with the manifest's limits for the fields it leaves out and the
+manifest's capabilities). When `plugins.signing.required` is `true`, the header is
 mandatory; when it is `false` (the default in `config.example.yaml`),
 the header is optional but, if supplied, must verify. The signed sha is
 the one the response returns: that of the bundle after the declared

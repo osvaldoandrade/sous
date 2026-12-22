@@ -47,7 +47,9 @@ export interface DeployOptions extends RequestOptions {
   /**
    * The configuration of the version, such as `authz.invoke_http_roles`.
    * A limit it leaves out, or at 0, is the manifest's, and so are
-   * capabilities it leaves out.
+   * capabilities it leaves out. The control plane refuses capabilities other
+   * than the manifest's, which are the ones the runtimes apply: leave them
+   * out.
    */
   config?: VersionConfig | undefined;
   /**

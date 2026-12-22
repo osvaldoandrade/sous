@@ -163,10 +163,17 @@ configuration the version is stored with (`signing.ConfigDigest`).
 That is the `config` of the publish request with the manifest's
 defaults filled in: a `timeout_ms`, `memory_mb` or `max_concurrency`
 left at `0` takes `limits.timeoutMs`, `limits.memoryMb` or
-`limits.maxConcurrency` of the manifest, `capabilities` left out
-takes the manifest's capabilities as the object
+`limits.maxConcurrency` of the manifest, `capabilities` are always
+the manifest's capabilities as the object
 `{"kv": {"prefixes": [...], "ops": [...]}, "codeq": {"publish_topics": [...]}, "http": {"allow_hosts": [...], "timeout_ms": n}}`,
-and a `durability` left out takes the `durability` of the manifest.
+with `"invoke": {"functions": [...]}` when the manifest lists functions
+under it, and a `durability` left out takes the `durability` of the
+manifest. A request may leave `capabilities` out or repeat the
+manifest's; any other value is refused with `400 CS_VALIDATION_FAILED`
+before the signature is checked. Since the canonical form does not
+depend on the Go or JSON types of numbers and lists, a request that
+repeats the manifest's capabilities and one that leaves them out are
+stored, and verified, with the same digest.
 It is the `config` that reading the version returns afterwards. The
 simplest way to sign is to send every field: the version is then
 stored with the configuration as sent.

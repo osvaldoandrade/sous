@@ -40,6 +40,8 @@ type DeployOptions struct {
 	// Config is the configuration of the version. Deploy fills in what the
 	// server would: limits left at 0 take the manifest's, and capabilities
 	// left nil the manifest's. It sends the result, every field explicit.
+	// The server refuses capabilities other than the manifest's, which are
+	// the ones the runtimes apply, with CS_VALIDATION_FAILED: leave them nil.
 	// Its Authz names the roles that may run the version: with none, nobody
 	// can.
 	Config api.VersionConfig

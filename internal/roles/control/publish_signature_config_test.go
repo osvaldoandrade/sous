@@ -16,7 +16,8 @@ import (
 )
 
 // signedConfig is a complete configuration: the control plane stores it as
-// it is sent, without taking anything from the manifest.
+// it is sent, without taking anything from the manifest. Its capabilities
+// are those of the manifest, as a request names them.
 func signedConfig() domain.VersionConfig {
 	return domain.VersionConfig{
 		TimeoutMS:      1000,
@@ -24,8 +25,9 @@ func signedConfig() domain.VersionConfig {
 		MaxConcurrency: 2,
 		Env:            map[string]string{"MODE": "prod"},
 		Capabilities: map[string]any{
-			"kv":   map[string]any{"prefixes": []any{"ctr:"}, "ops": []any{"get"}},
-			"http": map[string]any{"allow_hosts": []any{"example.com"}, "timeout_ms": 1000},
+			"kv":    map[string]any{"prefixes": []any{"ctr:"}, "ops": []any{"get", "set", "del"}},
+			"codeq": map[string]any{"publish_topics": []any{"jobs.*"}},
+			"http":  map[string]any{"allow_hosts": []any{"example.com"}, "timeout_ms": 1000},
 		},
 		Authz:   domain.VersionAuthz{InvokeHTTPRoles: []string{"role:app"}},
 		Secrets: []string{"DB_URL"},
@@ -76,10 +78,6 @@ func TestPublishSignatureCoversTheConfiguration(t *testing.T) {
 		}},
 		{"schedule roles", func(c *domain.VersionConfig) { c.Authz.InvokeScheduleRoles = []string{"role:worker"} }},
 		{"cadence roles", func(c *domain.VersionConfig) { c.Authz.InvokeCadenceRoles = []string{"role:cadence"} }},
-		{"capabilities", func(c *domain.VersionConfig) {
-			c.Capabilities["http"] = map[string]any{"allow_hosts": []any{"example.com", "other.example"}, "timeout_ms": 1000}
-		}},
-		{"capabilities from the manifest", func(c *domain.VersionConfig) { c.Capabilities = nil }},
 		{"secrets", func(c *domain.VersionConfig) { c.Secrets = append(c.Secrets, "API_KEY") }},
 	}
 	for _, tt := range tests {
@@ -103,19 +101,58 @@ func TestPublishSignatureCoversTheConfiguration(t *testing.T) {
 		})
 	}
 
-	t.Run("the signed configuration", func(t *testing.T) {
+	// The capabilities are the manifest's: a publish that leaves them out
+	// is stored and signed as one that names them.
+	for name, change := range map[string]func(*domain.VersionConfig){
+		"the signed configuration":          func(*domain.VersionConfig) {},
+		"capabilities left to the manifest": func(c *domain.VersionConfig) { c.Capabilities = nil },
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := fx.newStore(fx.draft)
+			var stored domain.Version
+			store.PublishVersionFn = func(_ context.Context, pub persistence.Publication) error {
+				stored = pub.Version
+				return nil
+			}
+			s := newControlServer(store, &testutil.FakeMessaging{})
+			cfg := signedConfig()
+			change(&cfg)
+			if w := publishWith(t, s, tenant, namespace, function, header, cfg); w.Code != http.StatusCreated {
+				t.Fatalf("the signed publish answered %d: %s", w.Code, w.Body.String())
+			}
+			if stored.Signature == nil || stored.Signature.KID != fx.keyRec.KID {
+				t.Fatalf("stored signature %+v", stored.Signature)
+			}
+		})
+	}
+
+	// Capabilities that are not the manifest's are refused for that field,
+	// before the signature is looked at.
+	t.Run("other capabilities", func(t *testing.T) {
 		store := fx.newStore(fx.draft)
-		var stored domain.Version
-		store.PublishVersionFn = func(_ context.Context, pub persistence.Publication) error {
-			stored = pub.Version
+		published := false
+		store.PublishVersionFn = func(context.Context, persistence.Publication) error {
+			published = true
 			return nil
 		}
 		s := newControlServer(store, &testutil.FakeMessaging{})
-		if w := publishWith(t, s, tenant, namespace, function, header, signedConfig()); w.Code != http.StatusCreated {
-			t.Fatalf("the signed publish answered %d: %s", w.Code, w.Body.String())
+		cfg := signedConfig()
+		cfg.Capabilities["http"] = map[string]any{"allow_hosts": []any{"example.com", "other.example"}, "timeout_ms": 1000}
+		w := publishWith(t, s, tenant, namespace, function, header, cfg)
+		if w.Code != http.StatusBadRequest || published {
+			t.Fatalf("a publish with other capabilities answered %d (published=%v): %s", w.Code, published, w.Body.String())
 		}
-		if stored.Signature == nil || stored.Signature.KID != fx.keyRec.KID {
-			t.Fatalf("stored signature %+v", stored.Signature)
+		var env struct {
+			Error struct {
+				Code    cserrors.Code `json:"code"`
+				Details []struct {
+					Field string `json:"field"`
+				} `json:"details"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &env); err != nil || env.Error.Code != cserrors.CSValidationFailed ||
+			len(env.Error.Details) != 1 || env.Error.Details[0].Field != "config.capabilities" {
+			t.Fatalf("the refusal %s, want CS_VALIDATION_FAILED for config.capabilities", w.Body.String())
 		}
 	})
 }

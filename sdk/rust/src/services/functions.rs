@@ -358,7 +358,8 @@ pub struct DeployOptions {
     pub alias: Option<String>,
     /// The configuration of the version. A limit left at `None` or 0 takes the
     /// manifest's, and capabilities left out take the manifest's; the deploy
-    /// sends the whole of it.
+    /// sends the whole of it. The server refuses capabilities other than the
+    /// manifest's, which are the ones the runtimes apply: leave them out.
     pub config: VersionConfig,
     /// The signing callback, set with [`with_signer`](DeployOptions::with_signer).
     pub sign: Option<Signer>,

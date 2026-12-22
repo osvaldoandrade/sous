@@ -1150,7 +1150,7 @@ export interface components {
             /** @description An alias to point at the new version. */
             alias?: string;
         };
-        /** @description How a version runs. In a publish request, limits left at 0 take the values of the manifest, and missing capabilities and durability the manifest's. */
+        /** @description How a version runs. In a publish request, limits left at 0 take the values of the manifest, and missing durability the manifest's. The capabilities are always the manifest's. */
         VersionConfig: {
             /** @description 0, or 1 to 900000. */
             timeout_ms?: number;
@@ -1161,7 +1161,7 @@ export interface components {
             env?: {
                 [key: string]: string;
             } | null;
-            /** @description The kv, codeq and http capabilities, in the shape of the manifest's, and invoke, {"functions": [...]}, the functions of the tenant the function may call with cs.invoke, when the manifest lists any. The runtime enforces those of the manifest in the bundle. */
+            /** @description The capabilities of the manifest in the bundle, the ones the runtime enforces: kv {"prefixes", "ops"}, codeq {"publish_topics"}, http {"allow_hosts", "timeout_ms"}, and invoke {"functions"}, the functions of the tenant the function may call with cs.invoke, only when the manifest lists any. A publish request may leave them out, and the version gets the manifest's; one that names others is 400 CS_VALIDATION_FAILED with a detail for config.capabilities. A version stores and signs the manifest's. */
             capabilities?: Record<string, unknown> | null;
             authz?: components["schemas"]["VersionAuthz"];
             /** @description Secret references: NAME, NAME=provider/path or NAME=provider/path#json-field:key. A path may not leave the tenant. */
