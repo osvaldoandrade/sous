@@ -21,7 +21,7 @@ func TestAFunctionCannotTakeMoreMemoryThanItMay(t *testing.T) {
 		t.Skip("only Linux lets a process limit its own memory")
 	}
 	manifest := defaultManifest() // 64 MB
-	r := NewRunner(nil, nil, 0, 0, 0)
+	r := testRunner(0, 0, 0)
 
 	hungry := `
 import sys
@@ -75,7 +75,7 @@ print(json.dumps({"statusCode": 200, "headers": {}, "body": body}))
 // function cannot lift them.
 func TestTheLimitsOfTheInterpreterCannotBeLifted(t *testing.T) {
 	skipIfNoPython3(t)
-	r := NewRunner(nil, nil, 0, 0, 0)
+	r := testRunner(0, 0, 0)
 	reads := `
 import json, resource
 cpu = resource.getrlimit(resource.RLIMIT_CPU)
@@ -105,7 +105,7 @@ resource.setrlimit(resource.RLIMIT_CPU, (resource.RLIM_INFINITY, resource.RLIM_I
 // its deadline, and the system ends it.
 func TestAFunctionIsEndedAtItsProcessorTime(t *testing.T) {
 	skipIfNoPython3(t)
-	r := NewRunner(nil, nil, 0, 0, 0)
+	r := testRunner(0, 0, 0)
 	// hashlib releases the interpreter's lock while it works, so four
 	// threads use four processors.
 	burns := `
@@ -141,7 +141,7 @@ threading.Event().wait()
 // larger than its memory.
 func TestAFunctionCannotReachAroundItsLimits(t *testing.T) {
 	skipIfNoPython3(t)
-	r := NewRunner(nil, nil, 0, 0, 0)
+	r := testRunner(0, 0, 0)
 	// The signals are 0, which only asks whether a process is there: should
 	// the refusal ever go, the test fails without taking down whoever runs
 	// it.

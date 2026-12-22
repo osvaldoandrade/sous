@@ -92,7 +92,7 @@ event = req["event"]
 res = {"statusCode": 200, "headers": {"x-cs-runtime": "cs-python"}, "body": "hello " + event["name"]}
 print(json.dumps(res))
 `
-	r := NewRunner(nil, nil, 0, 0, 0)
+	r := testRunner(0, 0, 0)
 	out := r.Execute(context.Background(), buildPyBundle(t, defaultManifest(), src), defaultInvocation(2*time.Second))
 	if out.Status != "success" {
 		t.Fatalf("status = %q, want success; err=%+v logs=%v", out.Status, out.Error, out.Logs)
@@ -117,7 +117,7 @@ print("{}")
 `
 	manifest := defaultManifest()
 	manifest.Limits.TimeoutMS = 250
-	r := NewRunner(nil, nil, 0, 0, 0)
+	r := testRunner(0, 0, 0)
 	start := time.Now()
 	out := r.Execute(context.Background(), buildPyBundle(t, manifest, src), defaultInvocation(250*time.Millisecond))
 	elapsed := time.Since(start)
@@ -143,7 +143,7 @@ func TestRunnerNonZeroExitSurfacesError(t *testing.T) {
 	src := `
 raise RuntimeError("kaboom from user code")
 `
-	r := NewRunner(nil, nil, 0, 0, 0)
+	r := testRunner(0, 0, 0)
 	out := r.Execute(context.Background(), buildPyBundle(t, defaultManifest(), src), defaultInvocation(2*time.Second))
 	if out.Status != "error" {
 		t.Fatalf("status = %q, want error", out.Status)
@@ -167,7 +167,7 @@ import subprocess
 subprocess.Popen(["/bin/echo", "hi"])
 print("{}")
 `
-	r := NewRunner(nil, nil, 0, 0, 0)
+	r := testRunner(0, 0, 0)
 	out := r.Execute(context.Background(), buildPyBundle(t, defaultManifest(), src), defaultInvocation(2*time.Second))
 	if out.Status != "error" {
 		t.Fatalf("status = %q, want error; logs=%v", out.Status, out.Logs)
@@ -192,7 +192,7 @@ cs_log("info", "starting up")
 cs_log("warn", "halfway through")
 print(json.dumps({"statusCode": 200, "body": "done"}))
 `
-	r := NewRunner(nil, nil, 0, 0, 0)
+	r := testRunner(0, 0, 0)
 	out := r.Execute(context.Background(), buildPyBundle(t, defaultManifest(), src), defaultInvocation(2*time.Second))
 	if out.Status != "success" {
 		t.Fatalf("status = %q, want success; err=%+v", out.Status, out.Error)
@@ -231,7 +231,7 @@ func TestRunnerBundleMissingFunctionPy(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildCanonical: %v", err)
 	}
-	r := NewRunner(nil, nil, 0, 0, 0)
+	r := testRunner(0, 0, 0)
 	out := r.Execute(context.Background(), tarBytes, defaultInvocation(2*time.Second))
 	if out.Status != "error" {
 		t.Fatalf("status = %q, want error", out.Status)
@@ -265,7 +265,7 @@ func TestRunnerRegisteredInARegistry(t *testing.T) {
 // path produces a typed error rather than a panic. We override the
 // resolved path to a name guaranteed not to exist.
 func TestRunnerLooksUpPython3FromPath(t *testing.T) {
-	r := NewRunner(nil, nil, 0, 0, 0)
+	r := testRunner(0, 0, 0)
 	r.python3Path = "/definitely/not/here/python3-fake-binary-cs"
 	src := `print("{}")`
 	out := r.Execute(context.Background(), buildPyBundle(t, defaultManifest(), src), defaultInvocation(2*time.Second))
@@ -286,7 +286,7 @@ func TestParseResponseAcceptsBareValue(t *testing.T) {
 import json
 print(json.dumps({"hello": "there"}))
 `
-	r := NewRunner(nil, nil, 0, 0, 0)
+	r := testRunner(0, 0, 0)
 	out := r.Execute(context.Background(), buildPyBundle(t, defaultManifest(), src), defaultInvocation(2*time.Second))
 	if out.Status != "success" {
 		t.Fatalf("status = %q, want success; err=%+v", out.Status, out.Error)

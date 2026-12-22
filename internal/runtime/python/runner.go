@@ -29,9 +29,10 @@
 //	private-IP block) is intentionally deferred to the embedded-CPython
 //	adapter, where in-process host bridges replace the stdout pipe.
 //
-//	Operators who need stronger isolation should run cs-invoker-pool
-//	under a seccomp profile or a per-activation container until the
-//	follow-up adapter lands.
+//	On Linux the interpreter of an invoker runs, by default, in
+//	namespaces of its own (Wiring.IsolatePython): it sees its scratch
+//	directory and its own processes, has no network, and runs as an
+//	unprivileged user. See sandbox_linux.go.
 //
 // Wire format
 //
@@ -85,6 +86,9 @@ type Runner struct {
 	// invocation (giving the operator the option to swap the binary on
 	// the running pod without restarting cs-invoker-pool).
 	python3Path string
+	// isolate runs each interpreter in namespaces of its own, where the
+	// system has them (Wiring.IsolatePython).
+	isolate bool
 }
 
 // NewRunner returns a Runner wired with the same provider surface as
@@ -101,7 +105,8 @@ func NewRunner(kv rt.KVProvider, codeq rt.CodeQProvider, maxResultBytes, maxErro
 
 // New returns the cs-python runtime wired as w says. The interpreter makes
 // no requests through the platform, so w.HTTPClient and
-// w.AllowPrivateHosts do not apply to it.
+// w.AllowPrivateHosts do not apply to it. With w.IsolatePython, the program
+// must call RunIfSandbox first thing in main.
 func New(w rt.Wiring) *Runner {
 	w = w.WithDefaults()
 	return &Runner{
@@ -110,6 +115,7 @@ func New(w rt.Wiring) *Runner {
 		maxResultBytes: w.MaxResultBytes,
 		maxErrorBytes:  w.MaxErrorBytes,
 		maxLogBytes:    w.MaxLogBytes,
+		isolate:        w.IsolatePython,
 	}
 }
 
@@ -149,7 +155,7 @@ func (r *Runner) Execute(ctx context.Context, bundleBytes []byte, request domain
 
 	// Every activation gets a scratch directory of its own, removed when
 	// it ends, and the interpreter runs where its place says.
-	where, err := newSharedPlace()
+	where, err := openPlace(r.isolate)
 	if err != nil {
 		return rt.Failed("TempDirError", err.Error(), cserrors.CSRuntimeException, start)
 	}

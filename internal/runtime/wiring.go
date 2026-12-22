@@ -34,6 +34,11 @@ type Wiring struct {
 	// AllowPrivateHosts lets functions reach private addresses. Only tests
 	// that serve on loopback set it.
 	AllowPrivateHosts bool
+	// IsolatePython runs each cs-python interpreter in Linux namespaces of
+	// its own, and fails the function when the system cannot create them
+	// (cs_invoker_pool.isolation.python). False runs it as the user of the
+	// program. Other systems have no such namespaces and ignore it.
+	IsolatePython bool
 }
 
 // WithDefaults returns w with every field left empty set to its default.
