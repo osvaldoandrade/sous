@@ -287,7 +287,7 @@ The tests use the test runner of Node and need no network.
 
 ## Conformance
 
-`npm run conformance` runs the scenarios of the [conformance suite](../conformance/README.md) with this SDK, against a Sous on the local stack, one after the other. It reads `SOUS_CONFORMANCE_BASE_URL`, `SOUS_CONFORMANCE_GATEWAY_URL` (optional) and the `SOUS_STACK_*` variables that `hack/stack/stack.sh env` gives, and fails when one it needs is missing. `SOUS_CONFORMANCE_RUN`, a regular expression, picks scenarios by name.
+`npm run conformance` runs the scenarios of the [conformance suite](../conformance/README.md) with this SDK, against a Sous on the local stack, one after the other. It reads `SOUS_CONFORMANCE_BASE_URL`, `SOUS_CONFORMANCE_GATEWAY_URL` and the `SOUS_STACK_*` variables that `hack/stack/stack.sh env` gives, and fails when one is missing. `SOUS_CONFORMANCE_RUN`, a regular expression, picks scenarios by name.
 
 ```bash
 npm --prefix sdk/typescript ci

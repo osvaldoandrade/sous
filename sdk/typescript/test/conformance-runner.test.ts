@@ -21,8 +21,13 @@ function contextOf(server: TestServer, gateway?: TestServer): RunContext {
       retry: { initialBackoffMs: 1, maxBackoffMs: 2 },
     });
   return {
-    clients: { default: client("acme", "default-token"), reader: client("acme", "reader-token"), throttled: client("slow", "throttled-token") },
-    env: { tenant: "acme", other_tenant: "globex", throttled_tenant: "slow" },
+    clients: {
+      default: client("acme", "default-token"),
+      reader: client("acme", "reader-token"),
+      throttled: client("slow", "throttled-token"),
+      admin: client("admin-dev", "admin-token"),
+    },
+    env: { tenant: "acme", other_tenant: "globex", throttled_tenant: "slow", admin_tenant: "admin-dev" },
     fixturesDir,
     runToken: () => "abc12345",
   };
@@ -70,6 +75,7 @@ test("a step acts as its principal, for its tenant, in its namespace or the scen
         { call: "functions.listPage" },
         { call: "functions.listPage", as: "reader", tenant: "${env.other_tenant}" },
         { call: "functions.listPage", as: "throttled", namespace: "own" },
+        { call: "functions.listPage", as: "admin", tenant: "${env.admin_tenant}" },
       ],
     }),
     contextOf(server),
@@ -81,6 +87,7 @@ test("a step acts as its principal, for its tenant, in its namespace or the scen
       "Bearer default-token /v1/tenants/acme/namespaces/ns-abc12345/functions",
       "Bearer reader-token /v1/tenants/globex/namespaces/ns-abc12345/functions",
       "Bearer throttled-token /v1/tenants/slow/namespaces/own/functions",
+      "Bearer admin-token /v1/tenants/admin-dev/namespaces/ns-abc12345/functions",
     ],
   );
 });

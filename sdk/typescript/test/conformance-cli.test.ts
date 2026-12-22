@@ -11,6 +11,7 @@ const suite = {
   scenarios: [
     { name: "alive", description: "the server is alive", steps: [{ call: "health.live", expect: { result: { status: "ok" } } }] },
     { name: "who", description: "the key logs in", steps: [{ call: "auth.whoami", expect: { result: { tenant: "${env.tenant}", sub: "key-default" } } }] },
+    { name: "who-admin", description: "the admin key logs in", steps: [{ call: "auth.whoami", as: "admin", expect: { result: { sub: "key-admin" } } }] },
     { name: "wrong", description: "an expectation the server does not meet", steps: [{ name: "speaks v2", call: "info.get", expect: { result: { api_version: "v2" } } }] },
   ],
 };
@@ -53,12 +54,15 @@ async function suiteFile(t: TestContext): Promise<string> {
 function environment(server: TestServer): Record<string, string> {
   return {
     SOUS_CONFORMANCE_BASE_URL: server.url,
+    SOUS_CONFORMANCE_GATEWAY_URL: server.url,
     SOUS_STACK_TENANT: "acme",
     SOUS_STACK_LOGIN_CREDENTIAL: "default",
     SOUS_STACK_READER_CREDENTIAL: "reader",
     SOUS_STACK_OTHER_TENANT: "globex",
     SOUS_STACK_THROTTLED_TENANT: "slow",
     SOUS_STACK_THROTTLED_CREDENTIAL: "throttled",
+    SOUS_STACK_ADMIN_TENANT: "admin-dev",
+    SOUS_STACK_ADMIN_CREDENTIAL: "admin",
   };
 }
 
@@ -79,10 +83,11 @@ test("the runner writes PASS or FAIL for each scenario, and fails when one fails
   const server = await stack(t);
   const { code, lines } = await run(environment(server), await suiteFile(t));
   assert.equal(code, 1);
-  assert.equal(lines.length, 3);
+  assert.equal(lines.length, 4);
   assert.equal(lines[0], "PASS alive");
   assert.equal(lines[1], "PASS who");
-  assert.match(lines[2] ?? "", /^FAIL wrong: step 1 \(speaks v2, info\.get\): expected a result that matches \{"api_version":"v2"\}; got the result /);
+  assert.equal(lines[2], "PASS who-admin");
+  assert.match(lines[3] ?? "", /^FAIL wrong: step 1 \(speaks v2, info\.get\): expected a result that matches \{"api_version":"v2"\}; got the result /);
   // The API key of the default principal was exchanged at the token URL the provider named.
   assert.ok(server.requests.some((r) => r.path === "/token"));
 });
@@ -98,10 +103,10 @@ test("a run that cannot start fails: a variable missing, a filter that is wrong 
   const server = await stack(t);
   const path = await suiteFile(t);
   const env = environment(server);
-  const { SOUS_STACK_READER_CREDENTIAL: _reader, ...withoutReader } = env;
-  const missing = await run(withoutReader, path);
+  const { SOUS_STACK_READER_CREDENTIAL: _reader, SOUS_CONFORMANCE_GATEWAY_URL: _gateway, ...without } = env;
+  const missing = await run(without, path);
   assert.equal(missing.code, 2);
-  assert.match(missing.warnings[0] ?? "", /needs SOUS_STACK_READER_CREDENTIAL/);
+  assert.match(missing.warnings[0] ?? "", /needs SOUS_CONFORMANCE_GATEWAY_URL, SOUS_STACK_READER_CREDENTIAL/);
   assert.equal((await run({ ...env, SOUS_CONFORMANCE_RUN: "(" }, path)).code, 2);
   assert.equal((await run({ ...env, SOUS_CONFORMANCE_RUN: "^nothing$" }, path)).code, 2);
   assert.equal((await run(env, `${path}.missing`)).code, 2);

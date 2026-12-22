@@ -18,11 +18,11 @@ export interface JsonObject {
 }
 
 /** The identities a step may act as. */
-export const principals = ["default", "reader", "throttled"] as const;
+export const principals = ["default", "reader", "throttled", "admin"] as const;
 export type Principal = (typeof principals)[number];
 
 /** The values a runner gives the scenarios as `${env.<key>}`. */
-export const envKeys = ["tenant", "other_tenant", "throttled_tenant"] as const;
+export const envKeys = ["tenant", "other_tenant", "throttled_tenant", "admin_tenant"] as const;
 export type EnvKey = (typeof envKeys)[number];
 
 export interface Suite {

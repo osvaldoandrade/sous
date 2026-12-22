@@ -22,15 +22,18 @@ export interface RunOptions {
   readonly runToken?: () => string;
 }
 
-// The variables a run needs; the gateway's is optional.
+// The variables a run needs.
 const required = [
   "SOUS_CONFORMANCE_BASE_URL",
+  "SOUS_CONFORMANCE_GATEWAY_URL",
   "SOUS_STACK_TENANT",
   "SOUS_STACK_LOGIN_CREDENTIAL",
   "SOUS_STACK_READER_CREDENTIAL",
   "SOUS_STACK_OTHER_TENANT",
   "SOUS_STACK_THROTTLED_TENANT",
   "SOUS_STACK_THROTTLED_CREDENTIAL",
+  "SOUS_STACK_ADMIN_TENANT",
+  "SOUS_STACK_ADMIN_CREDENTIAL",
 ] as const;
 
 /**
@@ -69,7 +72,7 @@ export async function runConformance(options: RunOptions): Promise<number> {
   }
 
   const baseUrl = value(env, "SOUS_CONFORMANCE_BASE_URL");
-  const gatewayUrl = (env["SOUS_CONFORMANCE_GATEWAY_URL"] ?? "").trim() || undefined;
+  const gatewayUrl = value(env, "SOUS_CONFORMANCE_GATEWAY_URL");
   const client = (tenantVariable: string, credentialVariable: string): SousClient =>
     new SousClient({
       baseUrl,
@@ -83,6 +86,7 @@ export async function runConformance(options: RunOptions): Promise<number> {
       default: client("SOUS_STACK_TENANT", "SOUS_STACK_LOGIN_CREDENTIAL"),
       reader: client("SOUS_STACK_TENANT", "SOUS_STACK_READER_CREDENTIAL"),
       throttled: client("SOUS_STACK_THROTTLED_TENANT", "SOUS_STACK_THROTTLED_CREDENTIAL"),
+      admin: client("SOUS_STACK_ADMIN_TENANT", "SOUS_STACK_ADMIN_CREDENTIAL"),
     };
   } catch (error) {
     options.warn(`cannot make the clients: ${error instanceof Error ? error.message : String(error)}`);
@@ -92,6 +96,7 @@ export async function runConformance(options: RunOptions): Promise<number> {
     tenant: value(env, "SOUS_STACK_TENANT"),
     other_tenant: value(env, "SOUS_STACK_OTHER_TENANT"),
     throttled_tenant: value(env, "SOUS_STACK_THROTTLED_TENANT"),
+    admin_tenant: value(env, "SOUS_STACK_ADMIN_TENANT"),
   };
 
   let failed = 0;
