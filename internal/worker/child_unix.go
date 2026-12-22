@@ -110,14 +110,7 @@ func runChild(runtimes runtime.Assembler) int {
 	for {
 		select {
 		case next := <-c.jobs:
-			c.streamed.Store(0)
-			output := c.execute(next.ctx, next.run, next.bundle)
-			c.guard.disarm()
-			next.stop(nil)
-			if c.streamed.Load() > 0 {
-				output.Logs = nil
-			}
-			if err := c.sendJSON(frameDone, doneMessage{Output: output}); err != nil {
+			if err := c.serve(next); err != nil {
 				return 1
 			}
 			idle.Reset(idleBeforeRelease)
@@ -127,6 +120,18 @@ func runChild(runtimes runtime.Assembler) int {
 			debug.FreeOSMemory()
 		}
 	}
+}
+
+// serve runs one invocation and sends its outcome to the invoker.
+func (c *child) serve(next job) error {
+	c.streamed.Store(0)
+	output := c.execute(next.ctx, next.run, next.bundle)
+	c.guard.disarm()
+	next.stop(nil)
+	if c.streamed.Load() > 0 {
+		output.Logs = nil
+	}
+	return c.sendJSON(frameDone, doneMessage{Output: output})
 }
 
 func (c *child) execute(ctx context.Context, run runMessage, bundle []byte) (out runtime.ExecutionOutput) {
