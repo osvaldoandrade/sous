@@ -408,25 +408,7 @@ func TestErrorsHaveTheStatusOfTheirCode(t *testing.T) {
 // methods they call as sdk/README.md maps them, and call every method of the
 // suite. The test reports which steps reach which operation.
 func TestCoverage(t *testing.T) {
-	var doc struct {
-		Paths map[string]map[string]json.RawMessage `json:"paths"`
-	}
-	if err := json.Unmarshal(openapi.JSON(), &doc); err != nil {
-		t.Fatal(err)
-	}
-	var operations []string
-	for _, item := range doc.Paths {
-		for _, raw := range item {
-			// A path item holds its parameters besides its operations.
-			var op struct {
-				OperationID string `json:"operationId"`
-			}
-			if json.Unmarshal(raw, &op) == nil && op.OperationID != "" {
-				operations = append(operations, op.OperationID)
-			}
-		}
-	}
-	slices.Sort(operations)
+	operations := operationIDs(t)
 	sdk := sdkMethods(t)
 	reaches := func(method, op string) bool {
 		for _, o := range sdk[method] {
@@ -474,6 +456,87 @@ func TestCoverage(t *testing.T) {
 	}
 	t.Logf("the scenarios reach the %d operations the SDKs have:\n  %s", len(covered), strings.Join(covered, "\n  "))
 	t.Logf("operations no SDK has: %s", strings.Join(outside, ", "))
+}
+
+// operationIDs returns the operations of the OpenAPI document, sorted.
+func operationIDs(t *testing.T) []string {
+	t.Helper()
+	var doc struct {
+		Paths map[string]map[string]json.RawMessage `json:"paths"`
+	}
+	if err := json.Unmarshal(openapi.JSON(), &doc); err != nil {
+		t.Fatal(err)
+	}
+	var operations []string
+	for _, item := range doc.Paths {
+		for _, raw := range item {
+			// A path item holds its parameters besides its operations.
+			var op struct {
+				OperationID string `json:"operationId"`
+			}
+			if json.Unmarshal(raw, &op) == nil && op.OperationID != "" {
+				operations = append(operations, op.OperationID)
+			}
+		}
+	}
+	slices.Sort(operations)
+	return operations
+}
+
+// The table of the wiki page of clients that says which scenarios hold the
+// SDKs to which operations names every operation the SDKs have and every
+// scenario, and nothing that is neither.
+func TestTheWikiTableOfCompatibilityIsTrue(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "wiki", "Developers-Clients.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, section, ok := strings.Cut(string(raw), "\n## Compatibility with API v1\n")
+	if !ok {
+		t.Fatal("the page has no section Compatibility with API v1")
+	}
+	section, _, _ = strings.Cut(section, "\n## ")
+	operations := operationIDs(t)
+	sdk := sdkMethods(t)
+	scenarios := map[string]bool{}
+	for _, sc := range loadYAML(t).Scenarios {
+		scenarios[sc.Name] = false
+	}
+	named := map[string]bool{}
+	for _, line := range strings.Split(section, "\n") {
+		cells := strings.Split(strings.Trim(line, "|"), "|")
+		if !strings.HasPrefix(line, "|") || len(cells) != 3 || strings.Contains(cells[0], "---") || strings.TrimSpace(cells[0]) == "Service" {
+			continue
+		}
+		for _, op := range tokens(cells[1]) {
+			if slices.Contains(operations, op) {
+				named[op] = true
+			} else if op != "Deploy" && op != "?wait=" {
+				t.Errorf("the wiki names %s, which is no operation of the OpenAPI document", op)
+			}
+		}
+		for _, name := range tokens(cells[2]) {
+			if _, ok := scenarios[name]; !ok {
+				t.Errorf("the wiki names the scenario %s, which the suite does not have", name)
+			}
+			scenarios[name] = true
+		}
+	}
+	for _, op := range operations {
+		inSDK := slices.ContainsFunc(conformance.MethodNames(), func(m string) bool {
+			return slices.ContainsFunc(sdk[m], func(o string) bool {
+				return o == op || strings.HasSuffix(o, "*") && strings.HasPrefix(op, strings.TrimSuffix(o, "*"))
+			})
+		})
+		if inSDK && !named[op] {
+			t.Errorf("the wiki does not name %s, an operation the SDKs have", op)
+		}
+	}
+	for name, seen := range scenarios {
+		if !seen {
+			t.Errorf("the wiki does not name the scenario %s", name)
+		}
+	}
 }
 
 // webOperation is the operation of the gateway that a step of
