@@ -277,6 +277,12 @@ func TestUploadDraftRefusals(t *testing.T) {
 		"not base64":     {map[string]string{"function.js": "@@@"}, cserrors.CSValidationFailed},
 		"a path outside": {map[string]string{"../x.js": "eA=="}, cserrors.CSValidationFailed},
 		"too large":      {bundleFiles(strings.Repeat("x", 2<<20)), cserrors.CSBundleTooLarge},
+		// The size is told before what the files hold, as an archive
+		// upload tells it while it reads.
+		"too large and no manifest": {
+			map[string]string{"function.js": base64.StdEncoding.EncodeToString([]byte(strings.Repeat("x", 1<<20+1)))},
+			cserrors.CSBundleTooLarge,
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			store := newFakeStore()

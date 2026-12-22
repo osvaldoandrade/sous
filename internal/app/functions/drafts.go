@@ -34,6 +34,16 @@ func (s *Service) UploadDraft(ctx context.Context, fn Live, files map[string]str
 	if err != nil {
 		return DraftReceipt{}, cserrors.Wrap(cserrors.CSValidationFailed, "files must be base64", err)
 	}
+	// Files larger than the cap are refused before what they hold is
+	// checked, as an archive upload refuses them while it reads. The bundle
+	// is larger than its files, so it is checked again once built.
+	contents := 0
+	for _, b := range decoded {
+		contents += len(b)
+	}
+	if contents > s.opts.MaxBundleBytes {
+		return DraftReceipt{}, cserrors.New(cserrors.CSBundleTooLarge, "bundle too large")
+	}
 	_, sha, size, err := bundle.BuildCanonical(decoded)
 	if err != nil {
 		return DraftReceipt{}, cserrors.Wrap(cserrors.CSValidationFailed, err.Error(), err)
