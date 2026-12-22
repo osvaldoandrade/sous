@@ -10,7 +10,7 @@ The commands follow the services of the SDK one to one:
 
 | Command | Does | SDK service |
 | --- | --- | --- |
-| `cs auth login`, `whoami`, `token`, `logout` | Log in with a Tikti API key, show the session, print a token, log out. | `Auth` |
+| `cs auth login`, `whoami`, `token`, `logout` | Log in with a Tikti API key, show the session and where its credential is kept, print a token, log out. | `Auth` |
 | `cs profile list`, `show`, `use`, `delete` | List the profiles, show one, choose the one in use, delete one. | none: local |
 | `cs fn init`, `cs fn test` | Write a new function from a template; run it on this machine. | none: local |
 | `cs fn create`, `get`, `list`, `delete` | Manage the functions of the namespace. | `Functions` |
@@ -66,7 +66,7 @@ cs fn list --profile prod
 CS_PROFILE=prod cs invoke reconcile@prod
 cs profile use prod        # prod from now on, without --profile
 cs profile list            # the profile in use is marked *
-cs profile show            # where it goes and what credential it has, never the credential
+cs profile show            # where it goes, what credential it has and where, never the credential
 cs profile delete staging  # the profile and its credential
 ```
 
@@ -78,10 +78,37 @@ The files are in the directory `sous` of the user's configuration directory, whi
 | macOS | `$HOME/Library/Application Support/sous` |
 | Windows | `%AppData%\sous` |
 
-- `config.json` keeps, for each profile, `api_url`, `gateway_url`, `tenant`, `namespace` and `token_url`, and the profile in use, `current_profile`. It holds no secret.
-- `credentials.json` keeps, for each profile, `api_key`, `token` and `token_expires_at`. It is readable by the user alone (mode `0600`), and so is the directory (`0700`).
+- `config.json` keeps, for each profile, `api_url`, `gateway_url`, `tenant`, `namespace` and `token_url`, `credential_store` for a profile of the keychain, and the profile in use, `current_profile`. It holds no secret.
+- `credentials.json` keeps, for each profile of the file store, `api_key`, `token` and `token_expires_at`. It is readable by the user alone (mode `0600`), and so is the directory (`0700`).
 
-Both files are replaced in one step: `cs` writes a new file next to the old one and renames it, so a command that runs at the same time reads either. The key is stored in clear text and protected by the mode of the file only; `cs auth logout` removes the credential of the profile and keeps its URLs for the next login.
+Both files are replaced in one step: `cs` writes a new file next to the old one and renames it, so a command that runs at the same time reads either. In `credentials.json` the key is stored in clear text and protected by the mode of the file only; the keychain store below keeps it out of every file. `cs auth logout` removes the credential of the profile, from the store it is in, and keeps its URLs and its store for the next login.
+
+### The credential in the system keychain
+
+`cs auth login --credential-store keychain` keeps the key and the token of the profile in the keychain of the system instead of `credentials.json`. The store is a setting of the profile: later logins keep it, and `--credential-store file` takes the profile back to the file. `file` is the default, so a profile that never asks for the keychain, and CI, which runs on variables, work as before.
+
+```bash
+cs auth login --profile prod --api-url https://sous.example.com --credential-store keychain
+cs profile show prod       # credential_store: keychain, and the item of the keychain
+cs auth logout --profile prod
+```
+
+| Platform | Keychain | Program | Item |
+| --- | --- | --- | --- |
+| macOS | the login keychain | `/usr/bin/security` | generic password of service `sous`, account the name of the profile |
+| Linux | the Secret Service: GNOME Keyring, KWallet | `secret-tool` of libsecret (package `libsecret-tools` on Debian and Ubuntu) | attributes `service sous` and `account <profile>` |
+| Windows, others | none | | |
+
+The item holds the credential in JSON, as `credentials.json` would. A login that moves a profile to the keychain removes its credential from `credentials.json` once the keychain has kept it, and removes the file when no profile is left in it; a login that moves it back removes the item. Renewed tokens go to the keychain, and `cs auth logout` and `cs profile delete` remove the item. `cs auth whoami`, `cs doctor`, `cs profile list` and `cs profile show` say which store a profile uses.
+
+When the keychain cannot keep the credential, because the system has none, the program is not installed, no Secret Service runs (a server without a desktop session), or the keychain stays locked, the login fails, stores nothing, and says to use `--credential-store file`. `cs` never falls back to the file on its own: a secret goes only where the user chose.
+
+The credential never travels in the arguments of a process, which any user of the machine reads with `ps`:
+
+- On Linux, `secret-tool store` reads it from standard input, and `secret-tool lookup` prints it on standard output.
+- On macOS, `security add-generic-password` takes a password in `-w <password>`, an argument, or prompts for it on the terminal when `-w` ends the command; that prompt does not read standard input when there is a terminal, and keeps 128 bytes, too few for an access token. So `cs` runs `security -i`, which reads its commands from standard input, and writes the command there, with the credential in base64; `ps` shows `/usr/bin/security -i` alone. `security -i` cuts a line longer than about 4 KiB and runs the rest as another command, so `cs` refuses a credential whose line would be longer, about 3,000 bytes, and reads back every write, removing an item that does not hold what was written.
+
+The keychain keeps the credential encrypted at rest and out of backups of the configuration directory. It does not hide it from programs that run as the same user while the keychain is unlocked: an item that `security` creates can be read by `security` again without a prompt, and an unlocked Secret Service collection answers any program of the session.
 
 The single session file of earlier versions of `cs`, `code-sous/auth.json`, becomes the profile `default` the first time `cs` reads its profiles, and is then removed, so that the key is kept in one place. `cs` says so on standard error.
 
@@ -106,7 +133,7 @@ The login takes four steps, and stores the profile only when all of them succeed
 1. It asks the control plane where Tikti is, with `GET /v1/auth/provider`. `--tikti-url` replaces this step.
 2. It exchanges the key for an access token at Tikti (OAuth 2.0 `client_credentials`), with the API key source of the SDK.
 3. It asks the control plane how it reads that token, with `GET /v1/auth/whoami`. The tenant comes from the token; `--tenant` only checks it.
-4. It stores the profile.
+4. It stores the profile, with its credential in the store the profile uses: `credentials.json`, or the keychain of `--credential-store keychain`.
 
 A token of an API key lasts ten minutes. Before a call, `cs` replaces a token with less than a minute left, and stores the new one for the next command; a call that Sous answers with `401` gets a new token once and is sent again. The developer logs in once per key. The requests that carry the key follow no redirect, and `cs` warns when the key would travel over plain `http` to a host that is not this machine.
 

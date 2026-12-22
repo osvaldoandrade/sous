@@ -24,17 +24,22 @@ type profileEntry struct {
 	Namespace  string `json:"namespace"`
 	TokenURL   string `json:"token_url,omitempty"`
 	// Credential is api key, access token or none.
-	Credential     string `json:"credential"`
-	TokenExpiresAt int64  `json:"token_expires_at,omitempty"`
-	ConfigFile     string `json:"config_file,omitempty"`
+	Credential string `json:"credential"`
+	// CredentialStore is where the profile keeps it: file or keychain.
+	CredentialStore string `json:"credential_store"`
+	TokenExpiresAt  int64  `json:"token_expires_at,omitempty"`
+	ConfigFile      string `json:"config_file,omitempty"`
+	// CredentialFile is credentials.json, and Keychain the item of the
+	// keychain, of the store of the profile.
 	CredentialFile string `json:"credentials_file,omitempty"`
+	Keychain       string `json:"keychain,omitempty"`
 }
 
 func entryOf(name, current string, p profile.Profile, c profile.Credential) profileEntry {
 	e := profileEntry{
 		Name: name, Current: name == current, APIURL: p.APIURL, GatewayURL: p.GatewayURL,
 		Tenant: p.Tenant, Namespace: first(p.Namespace, defaultNamespace), TokenURL: p.TokenURL,
-		Credential: "none", TokenExpiresAt: c.TokenExpiresAt,
+		Credential: "none", CredentialStore: string(p.KeptIn()), TokenExpiresAt: c.TokenExpiresAt,
 	}
 	switch {
 	case c.APIKey != "":
@@ -57,6 +62,7 @@ func profileView() output.View[profileEntry] {
 		{Name: "tenant", Value: func(e profileEntry) string { return e.Tenant }},
 		{Name: "namespace", Value: func(e profileEntry) string { return e.Namespace }},
 		{Name: "credential", Value: func(e profileEntry) string { return e.Credential }},
+		{Name: "credential_store", Value: func(e profileEntry) string { return e.CredentialStore }},
 	}}
 }
 
@@ -73,6 +79,7 @@ func profileDetailView() output.View[profileEntry] {
 		}},
 		column[profileEntry]{Name: "config_file", Value: func(e profileEntry) string { return e.ConfigFile }},
 		column[profileEntry]{Name: "credentials_file", Value: func(e profileEntry) string { return e.CredentialFile }},
+		column[profileEntry]{Name: "keychain", Value: func(e profileEntry) string { return e.Keychain }},
 	)
 	return view
 }
@@ -82,9 +89,9 @@ func (c *cli) profileCommand() *cobra.Command {
 		Use:   "list",
 		Short: "List the profiles; the one a command uses without --profile is marked *",
 		Args:  positional(),
-		RunE: func(*cobra.Command, []string) error {
+		RunE: func(cmd *cobra.Command, _ []string) error {
 			store := c.profiles()
-			cfg, creds, names, err := store.Load()
+			cfg, creds, names, err := store.Load(cmd.Context())
 			if err != nil {
 				return failure.Wrap(err, "could not read the profiles of cs", "")
 			}
@@ -100,14 +107,14 @@ func (c *cli) profileCommand() *cobra.Command {
 		Use:   "show [<name>]",
 		Short: "Show a profile, the one in use by default, without its credential",
 		Args:  positional("[<name>]"),
-		RunE: func(_ *cobra.Command, args []string) error {
+		RunE: func(cmd *cobra.Command, args []string) error {
 			current := c.profileName()
 			name := current
 			if len(args) > 0 {
 				name = args[0]
 			}
 			store := c.profiles()
-			p, cred, ok, err := store.Get(name)
+			p, cred, ok, err := store.Get(cmd.Context(), name)
 			if err != nil {
 				return failure.Wrap(err, "could not read the profiles of cs", "")
 			}
@@ -115,7 +122,8 @@ func (c *cli) profileCommand() *cobra.Command {
 				return noProfile(name)
 			}
 			e := entryOf(name, current, p, cred)
-			e.ConfigFile, e.CredentialFile = store.ConfigPath(), store.CredentialsPath()
+			e.ConfigFile = store.ConfigPath()
+			e.CredentialFile, e.Keychain = locations(store, name, p)
 			return output.One(c.printer, e, profileDetailView())
 		},
 	}
@@ -132,10 +140,10 @@ func (c *cli) profileCommand() *cobra.Command {
 	}
 	del := &cobra.Command{
 		Use:   "delete <name>",
-		Short: "Delete a profile and its credential",
+		Short: "Delete a profile and its credential, from the file or the keychain",
 		Args:  positional("<name>"),
-		RunE: func(_ *cobra.Command, args []string) error {
-			if err := c.profiles().Delete(args[0]); err != nil {
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := c.profiles().Delete(cmd.Context(), args[0]); err != nil {
 				return profileError(args[0], err)
 			}
 			return output.One(c.printer, profileChange{Profile: args[0], Change: "deleted"}, profileChangeView())
@@ -155,6 +163,15 @@ func profileChangeView() output.View[profileChange] {
 		{Name: "profile", Value: func(p profileChange) string { return p.Profile }},
 		{Name: "change", Value: func(p profileChange) string { return p.Change }},
 	}}
+}
+
+// locations returns where the profile name, p, keeps its credential: the
+// path of credentials.json, or else its item of the keychain.
+func locations(store *profile.Store, name string, p profile.Profile) (file, keychain string) {
+	if p.KeptIn() == profile.KeychainStore {
+		return "", store.Location(name, p)
+	}
+	return store.Location(name, p), ""
 }
 
 func noProfile(name string) error {

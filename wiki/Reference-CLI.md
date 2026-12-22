@@ -6,7 +6,7 @@ This page lists every command of `cs`, the command line of Sous, as `cs <command
 
 ## Profiles
 
-`cs auth login` stores a profile, `default` unless `--profile`, `$CS_PROFILE` or `cs profile use` names another, in the directory `sous` of the user's configuration directory (`os.UserConfigDir`). `config.json` keeps where the profile sends its requests: `api_url`, `gateway_url`, `tenant`, `namespace` and `token_url`. `credentials.json`, readable by the user alone, keeps how it proves who it is: `api_key`, `token` and `token_expires_at`. Both files are replaced in one step. The session of earlier versions of `cs`, `code-sous/auth.json`, becomes the profile `default` the first time.
+`cs auth login` stores a profile, `default` unless `--profile`, `$CS_PROFILE` or `cs profile use` names another, in the directory `sous` of the user's configuration directory (`os.UserConfigDir`). `config.json` keeps where the profile sends its requests: `api_url`, `gateway_url`, `tenant`, `namespace` and `token_url`, and `credential_store` when it is `keychain`. `credentials.json`, readable by the user alone, keeps how it proves who it is: `api_key`, `token` and `token_expires_at`. A profile logged in with `--credential-store keychain` keeps them in the keychain of the system instead, the macOS keychain or the Secret Service of Linux, as the item of service `sous` whose account is the name of the profile. Both files are replaced in one step. The session of earlier versions of `cs`, `code-sous/auth.json`, becomes the profile `default` the first time.
 
 Each field of a command's target comes from the first of: its flag, its variable, the profile, its default. The credential comes from `$CS_CREDENTIAL`, then `$CS_TOKEN`, then the profile: a credential of the environment overrides the profile's and is never stored, so that `cs` runs on variables alone, with no file. Without a tenant, `cs` asks the control plane for the tenant of the token.
 
@@ -210,19 +210,22 @@ Log in with a Tikti API key of the tenant, and keep the session alive.
 
 The key is read from --credential-file, from $CS_CREDENTIAL, or from standard input, where a terminal is asked for it without echo. cs exchanges it for an access token at the Tikti the control plane names, asks the control plane whether it accepts the token, and only then stores the profile: its URLs, tenant and namespace in config.json, the key and the token in credentials.json, readable by the user alone. The token is renewed with the key before it expires.
 
+With --credential-store keychain, the key and the token go to the keychain of the system instead: the macOS keychain, through /usr/bin/security, or the Secret Service of Linux, through secret-tool. When that keychain cannot keep them, the login fails and stores nothing. The profile keeps its store for the next logins; a login that moves it removes the credential from the store it leaves.
+
 With --token, or $CS_TOKEN, cs logs in with an access token issued elsewhere, which ends when the token expires.
 
 Examples:
 
 ```bash
 cs auth login --api-url http://localhost:8080 --credential-file key.txt
-cs auth login --profile prod --api-url https://sous.example.com
+cs auth login --profile prod --api-url https://sous.example.com --credential-store keychain
 ```
 
 | Flag | Default | Meaning |
 | --- | --- | --- |
 | `--api-url <string>` |  | Control plane URL (default: the profile's, or http://localhost:8080). |
 | `--credential-file <string>` |  | File with the Tikti API key (default: $CS_CREDENTIAL, or standard input). |
+| `--credential-store <string>` |  | Where to keep the credential: file for credentials.json, keychain for the keychain of the system (default: the profile's, or file). |
 | `--gateway-url <string>` |  | HTTP gateway URL (default: the control plane's). |
 | `--tenant <string>` |  | Tenant the login must be for (default: the tenant of the key). |
 | `--tikti-url <string>` |  | Tikti URL (default: the one the control plane names). |
@@ -237,6 +240,8 @@ Remove the credential of the profile; its URLs stay for the next login.
 ```text
 cs auth logout
 ```
+
+Remove the credential of the profile, from credentials.json or from the keychain of the system, where the profile keeps it. Its URLs and its store stay for the next login.
 
 ## cs auth token
 
@@ -746,14 +751,14 @@ List, show, choose and delete the profiles of cs.
 
 | Command | Does |
 | --- | --- |
-| [`cs profile delete`](#cs-profile-delete) | Delete a profile and its credential. |
+| [`cs profile delete`](#cs-profile-delete) | Delete a profile and its credential, from the file or the keychain. |
 | [`cs profile list`](#cs-profile-list) | List the profiles; the one a command uses without --profile is marked *. |
 | [`cs profile show`](#cs-profile-show) | Show a profile, the one in use by default, without its credential. |
 | [`cs profile use`](#cs-profile-use) | Use a profile for the commands that name none with --profile or CS_PROFILE. |
 
 ## cs profile delete
 
-Delete a profile and its credential.
+Delete a profile and its credential, from the file or the keychain.
 
 ```text
 cs profile delete <name>

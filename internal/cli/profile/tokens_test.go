@@ -119,6 +119,7 @@ func TestARenewedTokenThatCannotBeStored(t *testing.T) {
 }
 
 func TestTokenExpiry(t *testing.T) {
+	ctx := context.Background()
 	jwt := func(claims string) string {
 		return "h." + base64.RawURLEncoding.EncodeToString([]byte(claims)) + ".s"
 	}
@@ -148,7 +149,7 @@ func TestTokenExpiry(t *testing.T) {
 	if _, err := tokens.Token(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if _, c, _, _ := s.Get("p"); c.TokenExpiresAt != 0 {
+	if _, c, _, _ := s.Get(ctx, "p"); c.TokenExpiresAt != 0 {
 		// The profile itself was never saved, only its credential.
 		t.Fatalf("got %+v", c)
 	}

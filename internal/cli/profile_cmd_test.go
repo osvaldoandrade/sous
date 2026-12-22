@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -16,12 +17,13 @@ import (
 // its own.
 func profilesOf(t *testing.T, h *harness) (dev, prod *fakeAPI) {
 	t.Helper()
+	ctx := context.Background()
 	dev, prod = newFakeAPI(t), newFakeAPI(t)
 	store := profile.NewStore(h.config)
-	if err := store.Save(profile.DefaultName, profile.Profile{APIURL: dev.srv.URL, Tenant: "acme"}, profile.Credential{Token: "dev-token"}); err != nil {
+	if err := store.Save(ctx, profile.DefaultName, profile.Profile{APIURL: dev.srv.URL, Tenant: "acme"}, profile.Credential{Token: "dev-token"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.Save("prod", profile.Profile{APIURL: prod.srv.URL, Tenant: "acme", Namespace: "pay", TokenURL: prod.srv.URL + "/token"},
+	if err := store.Save(ctx, "prod", profile.Profile{APIURL: prod.srv.URL, Tenant: "acme", Namespace: "pay", TokenURL: prod.srv.URL + "/token"},
 		profile.Credential{APIKey: "tk_secret", Token: "prod-token", TokenExpiresAt: h.now.Add(time.Hour).Unix()}); err != nil {
 		t.Fatal(err)
 	}
@@ -36,8 +38,8 @@ func TestProfileListAndShow(t *testing.T) {
 		t.Fatalf("got %+v %v", entries, err)
 	}
 	want := []profileEntry{
-		{Name: "default", Current: true, APIURL: dev.srv.URL, Tenant: "acme", Namespace: "default", Credential: "access token"},
-		{Name: "prod", APIURL: prod.srv.URL, Tenant: "acme", Namespace: "pay", TokenURL: prod.srv.URL + "/token", Credential: "api key", TokenExpiresAt: h.now.Add(time.Hour).Unix()},
+		{Name: "default", Current: true, APIURL: dev.srv.URL, Tenant: "acme", Namespace: "default", Credential: "access token", CredentialStore: "file"},
+		{Name: "prod", APIURL: prod.srv.URL, Tenant: "acme", Namespace: "pay", TokenURL: prod.srv.URL + "/token", Credential: "api key", CredentialStore: "file", TokenExpiresAt: h.now.Add(time.Hour).Unix()},
 	}
 	for i := range want {
 		if entries[i] != want[i] {

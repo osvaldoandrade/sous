@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +14,7 @@ import (
 // Each field of the target comes from the first of a flag, the environment
 // and the profile, else its default.
 func TestTarget(t *testing.T) {
+	ctx := context.Background()
 	saved := map[string]profile.Profile{
 		"default": {APIURL: "http://default", Tenant: "dev", TokenURL: "http://tikti/token"},
 		"prod":    {APIURL: "https://prod", GatewayURL: "https://web.prod", Tenant: "acme", Namespace: "payments"},
@@ -52,16 +54,14 @@ func TestTarget(t *testing.T) {
 			}
 			c := &cli{app: h.app(nil, nil).withDefaults(), profileFlag: tt.profileFlag, namespace: tt.namespace}
 			for name, p := range saved {
-				if err := c.profiles().Save(name, p, profile.Credential{Token: "tok-" + name}); err != nil {
+				if err := c.profiles().Save(ctx, name, p, profile.Credential{Token: "tok-" + name}); err != nil {
 					t.Fatal(err)
 				}
 			}
+			// The credential of the profile is for loggedIn to read.
 			got, err := c.target()
 			if err != nil {
 				t.Fatal(err)
-			}
-			if tt.want.Saved {
-				tt.want.Credential = profile.Credential{Token: "tok-" + tt.want.Name}
 			}
 			if got != tt.want {
 				t.Fatalf("got  %+v\nwant %+v", got, tt.want)
@@ -71,6 +71,7 @@ func TestTarget(t *testing.T) {
 }
 
 func TestLoggedIn(t *testing.T) {
+	ctx := context.Background()
 	tests := []struct {
 		name    string
 		profile string
@@ -93,11 +94,11 @@ func TestLoggedIn(t *testing.T) {
 			}
 			c := &cli{app: h.app(nil, nil).withDefaults(), profileFlag: tt.profile}
 			if tt.saved != nil {
-				if err := c.profiles().Save(c.profileName(), *tt.saved, tt.cred); err != nil {
+				if err := c.profiles().Save(ctx, c.profileName(), *tt.saved, tt.cred); err != nil {
 					t.Fatal(err)
 				}
 			}
-			_, err := c.loggedIn()
+			_, err := c.loggedIn(ctx)
 			if tt.want == "" {
 				if err != nil {
 					t.Fatal(err)
@@ -210,9 +211,11 @@ func TestTimeValue(t *testing.T) {
 	}
 }
 
-// The credential comes from CS_CREDENTIAL, then CS_TOKEN, then the profile;
-// the profile from --profile, CS_PROFILE, the one in use, then default.
+// The credential of a login comes from CS_CREDENTIAL, then CS_TOKEN, then
+// the profile; the profile from --profile, CS_PROFILE, the one in use, then
+// default.
 func TestTargetCredentialAndProfileInUse(t *testing.T) {
+	ctx := context.Background()
 	jwtToken := jwt("u", time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC))
 	tests := []struct {
 		name     string
@@ -236,12 +239,12 @@ func TestTargetCredentialAndProfileInUse(t *testing.T) {
 			}
 			c := &cli{app: h.app(nil, nil).withDefaults(), profileFlag: tt.flag}
 			store := c.profiles()
-			_ = store.Save(profile.DefaultName, profile.Profile{APIURL: "http://dev", Tenant: "acme"}, profile.Credential{Token: "dev-token"})
-			_ = store.Save("prod", profile.Profile{APIURL: "http://prod", Tenant: "acme"}, profile.Credential{Token: "prod-token"})
+			_ = store.Save(ctx, profile.DefaultName, profile.Profile{APIURL: "http://dev", Tenant: "acme"}, profile.Credential{Token: "dev-token"})
+			_ = store.Save(ctx, "prod", profile.Profile{APIURL: "http://prod", Tenant: "acme"}, profile.Credential{Token: "prod-token"})
 			if err := store.Use("prod"); err != nil {
 				t.Fatal(err)
 			}
-			got, err := c.target()
+			got, err := c.loggedIn(ctx)
 			if err != nil || got.Name != tt.wantName || got.Credential != tt.wantCred || got.CredentialFrom != tt.wantFrom {
 				t.Fatalf("got %+v %v", got, err)
 			}
