@@ -1,0 +1,53 @@
+# yaml-language-server: $schema=../scenario.schema.json
+name: pagination
+description: >-
+  Five functions in a namespace of their own, read two at a time. The pages
+  follow each other by next_cursor, in the order of the names, up to a page
+  without one; functions.list walks every page by itself. The namespace is
+  listed while it holds functions.
+namespace: "conf-${run}"
+steps:
+  - {call: functions.create, args: {body: {name: alpha}}}
+  - {call: functions.create, args: {body: {name: bravo}}}
+  - {call: functions.create, args: {body: {name: charlie}}}
+  - {call: functions.create, args: {body: {name: delta}}}
+  - {call: functions.create, args: {body: {name: echo}}}
+  - name: the first page
+    call: functions.listPage
+    args: {query: {limit: 2}}
+    expect:
+      result:
+        items: [{name: alpha}, {name: bravo}]
+        next_cursor: {$type: string, $not: ""}
+    save: {second: next_cursor}
+  - name: the second page
+    call: functions.listPage
+    args: {query: {limit: 2, cursor: "${second}"}}
+    expect:
+      result:
+        items: [{name: charlie}, {name: delta}]
+        next_cursor: {$type: string, $not: ""}
+    save: {third: next_cursor}
+  - name: the last page, which has no next one
+    call: functions.listPage
+    args: {query: {limit: 2, cursor: "${third}"}}
+    expect:
+      result:
+        items: [{name: echo, namespace: "conf-${run}"}]
+        next_cursor: ""
+  - name: every function, page after page
+    call: functions.list
+    args: {query: {limit: 2}}
+    expect:
+      result: [{name: alpha}, {name: bravo}, {name: charlie}, {name: delta}, {name: echo}]
+  - name: the namespace is listed
+    call: namespaces.list
+    expect:
+      list:
+        contains: [{name: "conf-${run}"}]
+cleanup:
+  - {call: functions.delete, args: {function: alpha}}
+  - {call: functions.delete, args: {function: bravo}}
+  - {call: functions.delete, args: {function: charlie}}
+  - {call: functions.delete, args: {function: delta}}
+  - {call: functions.delete, args: {function: echo}}

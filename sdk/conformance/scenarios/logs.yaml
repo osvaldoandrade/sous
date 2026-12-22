@@ -1,0 +1,63 @@
+# yaml-language-server: $schema=../scenario.schema.json
+name: logs
+description: >-
+  The log of an activation: every line at once, which logs.list reads page
+  after page; one page at a time, linked by next_cursor; and followed while
+  the activation runs, which logs.follow does until the activation has ended
+  and its log has been read to the end.
+vars:
+  fn: "conf-${run}-logs"
+steps:
+  - name: deploy a function that logs three lines
+    call: functions.deploy
+    args:
+      fixture: logger
+      function: "${fn}"
+      alias: live
+      config: {authz: {invoke_http_roles: ["cs:function:invoke:api"]}}
+  - name: run it
+    call: invocations.sync
+    args:
+      function: "${fn}"
+      body: {ref: {alias: live}, event: {}}
+    expect:
+      result: {status: success, result: {body: logged 3 lines}}
+    save: {act: activation_id}
+  - name: every line, in pages of two
+    call: logs.list
+    args: {activation_id: "${act}", query: {limit: 2}}
+    expect:
+      result: [{$contains: line 1 of 3}, {$contains: line 2 of 3}, {$contains: line 3 of 3}]
+  - name: the first page
+    call: logs.listPage
+    args: {activation_id: "${act}", query: {limit: 2}}
+    expect:
+      result:
+        chunks: [{$contains: line 1 of 3}, {$contains: line 2 of 3}]
+        next_cursor: {$type: string, $not: ""}
+        truncated: false
+    save: {rest: next_cursor}
+  - name: the last page, which has no next one
+    call: logs.listPage
+    args: {activation_id: "${act}", query: {limit: 2, cursor: "${rest}"}}
+    expect:
+      result:
+        chunks: [{$contains: line 3 of 3}]
+        next_cursor: ""
+  - name: run it without waiting
+    call: invocations.async
+    args:
+      function: "${fn}"
+      body: {ref: {alias: live}, event: {}}
+    save: {later: activation_id}
+  - name: follow its log from before it runs until it has ended
+    call: logs.follow
+    args: {activation_id: "${later}"}
+    expect:
+      result:
+        - {offset: 0, line: {$contains: line 1 of 3}}
+        - {offset: 1, line: {$contains: line 2 of 3}}
+        - {offset: 2, line: {$contains: line 3 of 3}}
+cleanup:
+  - call: functions.delete
+    args: {function: "${fn}"}
