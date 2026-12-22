@@ -81,8 +81,10 @@ func (e *Executor) runWhenRoom(ctx context.Context, req domain.InvocationRequest
 func (e *Executor) runWithRetries(ctx context.Context, req domain.InvocationRequest) (messaging.Outcome, error) {
 	policy := e.retryRules().PolicyOf(req)
 	if policy.MaxAttempts > 1 {
-		// The attempts are counted by their records, so each one is kept.
-		req.Trigger.Sampling = nil
+		// The attempts are counted by their records, so each one is kept,
+		// whatever the sampling of the trigger or of the version says: a
+		// trigger without a policy would take its version's.
+		req.Trigger.Sampling = &domain.SamplingPolicy{Mode: domain.SamplingModeAlways}
 	}
 	var history []domain.DLQAttemptRecord
 	for attempt := 1; ; attempt++ {

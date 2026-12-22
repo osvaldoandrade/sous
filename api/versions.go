@@ -29,8 +29,8 @@ type Version struct {
 }
 
 // VersionConfig is how a version runs. In a publish request, limits left at
-// 0 take the values of the manifest, and missing durability the manifest's.
-// The capabilities are always the manifest's.
+// 0 take the values of the manifest, and missing durability and sampling the
+// manifest's. The capabilities are always the manifest's.
 type VersionConfig struct {
 	TimeoutMS      int               `json:"timeout_ms"`
 	MemoryMB       int               `json:"memory_mb"`
@@ -51,6 +51,9 @@ type VersionConfig struct {
 	// Durability is when the activation of a call whose caller waits is
 	// written: DurabilitySync, also when empty, or DurabilityAsync.
 	Durability string `json:"durability,omitempty"`
+	// Sampling is which activations of the version are kept in full, when
+	// their trigger carries no policy of its own. Nil keeps every one.
+	Sampling *SamplingPolicy `json:"sampling,omitempty"`
 }
 
 // The values of VersionConfig.Durability.

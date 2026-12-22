@@ -1150,7 +1150,7 @@ export interface components {
             /** @description An alias to point at the new version. */
             alias?: string;
         };
-        /** @description How a version runs. In a publish request, limits left at 0 take the values of the manifest, and missing durability the manifest's. The capabilities are always the manifest's. */
+        /** @description How a version runs. In a publish request, limits left at 0 take the values of the manifest, and missing durability and sampling the manifest's. The capabilities are always the manifest's. */
         VersionConfig: {
             /** @description 0, or 1 to 900000. */
             timeout_ms?: number;
@@ -1171,6 +1171,8 @@ export interface components {
              * @enum {string}
              */
             durability?: "sync" | "async";
+            /** @description Which activations of the version are kept in full, when their trigger carries no policy of its own. A version without it keeps every activation. A policy that its mode refuses (head without head_per_minute above 0, tail without tail_on_error or tail_on_slow_ms above 0, a probability outside [0, 1], an unknown mode) is 400 CS_VALIDATION_FAILED naming config.sampling. The record of an activation that is read back as its outcome is kept in full whatever the policy says: a call with an Idempotency-Key, a Cadence activity, an asynchronous API call, and queued work whose retry policy allows more than one attempt. In a publish request, left out takes the sampling of the manifest. A signature covers it when it is set. */
+            sampling?: components["schemas"]["SamplingPolicy"];
         };
         /** @description The roles that may run a version, by trigger. */
         VersionAuthz: {
@@ -1343,13 +1345,17 @@ export interface components {
             source: Record<string, unknown>;
             sampling?: components["schemas"]["SamplingPolicy"];
         };
-        /** @description api.SamplingPolicy. */
+        /** @description Which activations are kept in full: those of a version, or of a trigger, whose policy wins over its version's. api.SamplingPolicy. */
         SamplingPolicy: {
-            /** @description always (also when empty), head, tail or probabilistic. */
+            /** @description always (also when empty) keeps every activation; head keeps the first head_per_minute activations of a function a minute and does not record the others; tail records every activation and keeps the result and the log of those that failed (tail_on_error) or ran at least tail_on_slow_ms; probabilistic keeps the share probability of them, chosen by their activation IDs, and does not record the others. */
             mode?: string;
+            /** @description For head, above 0. */
             head_per_minute?: number;
+            /** @description For tail. */
             tail_on_error?: boolean;
+            /** @description For tail, in milliseconds; 0 for no rule on the duration. */
             tail_on_slow_ms?: number;
+            /** @description For probabilistic. */
             probability?: number;
         };
         ActivationLogs: {

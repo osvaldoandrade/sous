@@ -36,6 +36,10 @@ type VersionConfig struct {
 	// written: DurabilitySync, also when empty, or DurabilityAsync. The
 	// signature of a version covers it when it is DurabilityAsync.
 	Durability string `json:"durability,omitempty"`
+	// Sampling is which activations of the version are kept in full, when
+	// their trigger carries no policy of its own: nil keeps every one. The
+	// signature of a version covers it when it is set.
+	Sampling *SamplingPolicy `json:"sampling,omitempty"`
 }
 
 // Function is a function of a namespace: its name, runtime, entry and
@@ -86,15 +90,18 @@ type Alias struct {
 	UpdatedAtMS int64  `json:"updated_at_ms"`
 }
 
-// WithManifestDefaults returns c with the limits, the capabilities and the
-// durability it leaves out taken from m: the configuration a version is
-// published, stored and signed with. The capabilities of a manifest have
-// invoke only when the manifest lists functions under it, so that the
-// configuration of one that lists none has the form it had before functions
-// could call functions, and the signatures made then still verify.
+// WithManifestDefaults returns c with the limits, the capabilities, the
+// durability and the sampling it leaves out taken from m: the configuration a
+// version is published, stored and signed with. The capabilities of a
+// manifest have invoke only when the manifest lists functions under it, so
+// that the configuration of one that lists none has the form it had before
+// functions could call functions, and the signatures made then still verify.
 func (c VersionConfig) WithManifestDefaults(m Manifest) VersionConfig {
 	if c.Durability == "" {
 		c.Durability = m.Durability
+	}
+	if c.Sampling == nil {
+		c.Sampling = m.Sampling.Policy()
 	}
 	if c.TimeoutMS == 0 {
 		c.TimeoutMS = m.Limits.TimeoutMS

@@ -4427,7 +4427,7 @@
       },
       "VersionConfig": {
         "type": "object",
-        "description": "How a version runs. In a publish request, limits left at 0 take the values of the manifest, and missing durability the manifest's. The capabilities are always the manifest's.",
+        "description": "How a version runs. In a publish request, limits left at 0 take the values of the manifest, and missing durability and sampling the manifest's. The capabilities are always the manifest's.",
         "additionalProperties": false,
         "properties": {
           "timeout_ms": {
@@ -4481,6 +4481,10 @@
               "async"
             ],
             "description": "When the activation of a call whose caller waits (a web call or a synchronous invoke) is written. sync, the default and what a version without the member has, writes it before the call is answered, so a read of the activation right after the answer finds it. async answers first and writes it afterwards, with the activations of other calls in one write: GET /v1/tenants/{tenant}/activations/{id}, its logs and the lists of activations may not find it until it is written, usually a few milliseconds after the answer and at most for the lag that cs_invoker_activation_lag_ms shows. When the invoker cannot hold the activation it is written before the answer, as with sync. Calls with an Idempotency-Key, Cadence activities and queued work are written before the answer whatever this says, so that a repeat finds the outcome of the first run. In a publish request, left out takes the durability of the manifest. A signature covers it when it is async."
+          },
+          "sampling": {
+            "$ref": "#/components/schemas/SamplingPolicy",
+            "description": "Which activations of the version are kept in full, when their trigger carries no policy of its own. A version without it keeps every activation. A policy that its mode refuses (head without head_per_minute above 0, tail without tail_on_error or tail_on_slow_ms above 0, a probability outside [0, 1], an unknown mode) is 400 CS_VALIDATION_FAILED naming config.sampling. The record of an activation that is read back as its outcome is kept in full whatever the policy says: a call with an Idempotency-Key, a Cadence activity, an asynchronous API call, and queued work whose retry policy allows more than one attempt. In a publish request, left out takes the sampling of the manifest. A signature covers it when it is set."
           }
         }
       },
@@ -4989,25 +4993,29 @@
       },
       "SamplingPolicy": {
         "type": "object",
-        "description": "api.SamplingPolicy.",
+        "description": "Which activations are kept in full: those of a version, or of a trigger, whose policy wins over its version's. api.SamplingPolicy.",
         "properties": {
           "mode": {
             "type": "string",
-            "description": "always (also when empty), head, tail or probabilistic."
+            "description": "always (also when empty) keeps every activation; head keeps the first head_per_minute activations of a function a minute and does not record the others; tail records every activation and keeps the result and the log of those that failed (tail_on_error) or ran at least tail_on_slow_ms; probabilistic keeps the share probability of them, chosen by their activation IDs, and does not record the others."
           },
           "head_per_minute": {
-            "type": "integer"
+            "type": "integer",
+            "description": "For head, above 0."
           },
           "tail_on_error": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "For tail."
           },
           "tail_on_slow_ms": {
-            "type": "integer"
+            "type": "integer",
+            "description": "For tail, in milliseconds; 0 for no rule on the duration."
           },
           "probability": {
             "type": "number",
             "minimum": 0,
-            "maximum": 1
+            "maximum": 1,
+            "description": "For probabilistic."
           }
         }
       },

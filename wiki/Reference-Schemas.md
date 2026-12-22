@@ -143,12 +143,43 @@ Source: `spec/cs.function.script.v1.json`.
     "durability": {
       "enum": ["", "sync", "async"],
       "description": "When the activation of a call whose caller waits is written. sync, the default when absent or empty, writes it before the call is answered. async writes it after, with others in one write, so a read right after the answer may not find it yet. Calls with an Idempotency-Key, Cadence activities and queued work are written before the answer either way. A publish whose configuration names no durability takes this one."
+    },
+    "sampling": {
+      "type": "object",
+      "description": "Which activations of the function are kept in full when their trigger carries no policy of its own. Absent keeps every one. The record of a call with an Idempotency-Key, of a Cadence activity, of an asynchronous API call and of queued work that may be retried is kept in full whatever it says. A publish whose configuration names no sampling takes this one.",
+      "properties": {
+        "mode": {
+          "enum": ["", "always", "head", "tail", "probabilistic"],
+          "description": "always, the default when absent or empty, keeps every activation; head keeps the first headPerMinute of a function a minute and does not record the others; tail records every one and keeps the result and the log of those that failed (tailOnError) or ran at least tailOnSlowMs; probabilistic keeps the share probability of them, chosen by their activation IDs."
+        },
+        "headPerMinute": { "type": "integer", "description": "For head, at least 1." },
+        "tailOnError": { "type": "boolean", "description": "For tail." },
+        "tailOnSlowMs": { "type": "integer", "description": "For tail, in milliseconds." },
+        "probability": { "type": "number", "description": "For probabilistic, from 0 to 1." }
+      },
+      "oneOf": [
+        { "properties": { "mode": { "enum": ["", "always"] } } },
+        { "required": ["mode", "headPerMinute"], "properties": { "mode": { "const": "head" }, "headPerMinute": { "minimum": 1 } } },
+        {
+          "required": ["mode"],
+          "properties": { "mode": { "const": "tail" } },
+          "oneOf": [
+            { "required": ["tailOnError"], "properties": { "tailOnError": { "const": true } } },
+            {
+              "required": ["tailOnSlowMs"],
+              "properties": { "tailOnSlowMs": { "minimum": 1 } },
+              "not": { "required": ["tailOnError"], "properties": { "tailOnError": { "const": true } } }
+            }
+          ]
+        },
+        { "required": ["mode"], "properties": { "mode": { "const": "probabilistic" }, "probability": { "minimum": 0, "maximum": 1 } } }
+      ]
     }
   }
 }
 ```
 
-The schema has every field of the Go struct that backs the manifest, `Manifest` in `internal/domain/manifest.go`, including the optional `runtimeVersion` (an adapter pin such as `cs-js@1` or `python3.12`), `capabilities.invoke` (the functions of the tenant the function may call, see [Calling another function](Programming-Model-Functions#calling-another-function)), `imports` (the dependencies frozen into the bundle), `cadence` (whose `kind` `workflow` turns on the determinism check) and `durability` (when the activation of a call whose caller waits is written; see [Functions](Programming-Model-Functions#durability-of-activations)), plus `name`, which the scaffolds of `cs fn init` write and the control plane does not read. Fields the control plane does not know are ignored, so the schema allows them. `spec/spec_test.go` validates the manifests of `examples/` and of the scaffolds against the schema, and checks that the schema and `Manifest.Validate` accept and refuse the same variants of them.
+The schema has every field of the Go struct that backs the manifest, `Manifest` in `internal/domain/manifest.go`, including the optional `runtimeVersion` (an adapter pin such as `cs-js@1` or `python3.12`), `capabilities.invoke` (the functions of the tenant the function may call, see [Calling another function](Programming-Model-Functions#calling-another-function)), `imports` (the dependencies frozen into the bundle), `cadence` (whose `kind` `workflow` turns on the determinism check), `durability` (when the activation of a call whose caller waits is written; see [Functions](Programming-Model-Functions#durability-of-activations)) and `sampling` (which activations are kept in full; see [Observability](Operators-Observability#activation-sampling)), plus `name`, which the scaffolds of `cs fn init` write and the control plane does not read. Fields the control plane does not know are ignored, so the schema allows them. `spec/spec_test.go` validates the manifests of `examples/` and of the scaffolds against the schema, and checks that the schema and `Manifest.Validate` accept and refuse the same variants of them.
 
 ## 2. InvocationRequest
 

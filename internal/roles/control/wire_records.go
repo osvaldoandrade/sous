@@ -22,14 +22,29 @@ func activationOf(a domain.Activation) api.Activation {
 
 // triggerOf is the wire form of what started an activation.
 func triggerOf(t domain.Trigger) api.Trigger {
-	out := api.Trigger{Type: t.Type, Source: t.Source}
-	if s := t.Sampling; s != nil {
-		out.Sampling = &api.SamplingPolicy{
-			Mode: s.Mode, HeadPerMinute: s.HeadPerMinute, TailOnError: s.TailOnError,
-			TailOnSlowMs: s.TailOnSlowMs, Probability: s.Probability,
-		}
+	return api.Trigger{Type: t.Type, Source: t.Source, Sampling: samplingOf(t.Sampling)}
+}
+
+// samplingOf is the wire form of a sampling policy, nil for none.
+func samplingOf(s *domain.SamplingPolicy) *api.SamplingPolicy {
+	if s == nil {
+		return nil
 	}
-	return out
+	return &api.SamplingPolicy{
+		Mode: s.Mode, HeadPerMinute: s.HeadPerMinute, TailOnError: s.TailOnError,
+		TailOnSlowMs: s.TailOnSlowMs, Probability: s.Probability,
+	}
+}
+
+// samplingToDomain is the sampling policy a request asks for, nil for none.
+func samplingToDomain(s *api.SamplingPolicy) *domain.SamplingPolicy {
+	if s == nil {
+		return nil
+	}
+	return &domain.SamplingPolicy{
+		Mode: s.Mode, HeadPerMinute: s.HeadPerMinute, TailOnError: s.TailOnError,
+		TailOnSlowMs: s.TailOnSlowMs, Probability: s.Probability,
+	}
 }
 
 // activationLogsOf is the JSON answer of a page of a log. Cursor, the

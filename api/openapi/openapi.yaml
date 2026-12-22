@@ -2899,8 +2899,8 @@ components:
       type: object
       description: >-
         How a version runs. In a publish request, limits left at 0 take the
-        values of the manifest, and missing durability the manifest's. The
-        capabilities are always the manifest's.
+        values of the manifest, and missing durability and sampling the
+        manifest's. The capabilities are always the manifest's.
       additionalProperties: false
       properties:
         timeout_ms:
@@ -2960,6 +2960,21 @@ components:
             repeat finds the outcome of the first run. In a publish request,
             left out takes the durability of the manifest. A signature covers
             it when it is async.
+        sampling:
+          $ref: '#/components/schemas/SamplingPolicy'
+          description: >-
+            Which activations of the version are kept in full, when their
+            trigger carries no policy of its own. A version without it keeps
+            every activation. A policy that its mode refuses (head without
+            head_per_minute above 0, tail without tail_on_error or
+            tail_on_slow_ms above 0, a probability outside [0, 1], an unknown
+            mode) is 400 CS_VALIDATION_FAILED naming config.sampling. The
+            record of an activation that is read back as its outcome is kept
+            in full whatever the policy says: a call with an Idempotency-Key,
+            a Cadence activity, an asynchronous API call, and queued work
+            whose retry policy allows more than one attempt. In a publish
+            request, left out takes the sampling of the manifest. A signature
+            covers it when it is set.
     VersionAuthz:
       type: object
       description: The roles that may run a version, by trigger.
@@ -3205,15 +3220,34 @@ components:
         sampling: {$ref: '#/components/schemas/SamplingPolicy'}
     SamplingPolicy:
       type: object
-      description: api.SamplingPolicy.
+      description: >-
+        Which activations are kept in full: those of a version, or of a
+        trigger, whose policy wins over its version's. api.SamplingPolicy.
       properties:
         mode:
           type: string
-          description: always (also when empty), head, tail or probabilistic.
-        head_per_minute: {type: integer}
-        tail_on_error: {type: boolean}
-        tail_on_slow_ms: {type: integer}
-        probability: {type: number, minimum: 0, maximum: 1}
+          description: >-
+            always (also when empty) keeps every activation; head keeps the
+            first head_per_minute activations of a function a minute and does
+            not record the others; tail records every activation and keeps
+            the result and the log of those that failed (tail_on_error) or
+            ran at least tail_on_slow_ms; probabilistic keeps the share
+            probability of them, chosen by their activation IDs, and does not
+            record the others.
+        head_per_minute:
+          type: integer
+          description: For head, above 0.
+        tail_on_error:
+          type: boolean
+          description: For tail.
+        tail_on_slow_ms:
+          type: integer
+          description: For tail, in milliseconds; 0 for no rule on the duration.
+        probability:
+          type: number
+          minimum: 0
+          maximum: 1
+          description: For probabilistic.
     ActivationLogs:
       type: object
       required: [chunks, cursor, next_cursor, truncated]
