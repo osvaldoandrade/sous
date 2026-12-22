@@ -37,6 +37,11 @@ const PRINCIPALS: &[Principal] = &[
         tenant: "SOUS_STACK_THROTTLED_TENANT",
         credential: "SOUS_STACK_THROTTLED_CREDENTIAL",
     },
+    Principal {
+        name: "admin",
+        tenant: "SOUS_STACK_ADMIN_TENANT",
+        credential: "SOUS_STACK_ADMIN_CREDENTIAL",
+    },
 ];
 
 /// The values `${env.<key>}` names, and the variables that hold them.
@@ -44,6 +49,7 @@ const ENV_KEYS: &[(&str, &str)] = &[
     ("tenant", "SOUS_STACK_TENANT"),
     ("other_tenant", "SOUS_STACK_OTHER_TENANT"),
     ("throttled_tenant", "SOUS_STACK_THROTTLED_TENANT"),
+    ("admin_tenant", "SOUS_STACK_ADMIN_TENANT"),
 ];
 
 /// What the runner needs to run scenarios: a client per principal, the
@@ -69,6 +75,7 @@ impl Context {
             }
         };
         let base_url = need("SOUS_CONFORMANCE_BASE_URL");
+        let gateway_url = need("SOUS_CONFORMANCE_GATEWAY_URL");
         let mut env = BTreeMap::new();
         for (key, var) in ENV_KEYS {
             env.insert((*key).to_owned(), need(var));
@@ -87,10 +94,6 @@ impl Context {
                 missing.join(", ")
             ));
         }
-        let gateway_url = get("SOUS_CONFORMANCE_GATEWAY_URL")
-            .map(|v| v.trim().to_owned())
-            .filter(|v| !v.is_empty())
-            .unwrap_or_else(|| base_url.clone());
 
         let mut principals = BTreeMap::new();
         for (principal, tenant, credential) in credentials {

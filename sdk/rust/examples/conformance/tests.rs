@@ -42,10 +42,12 @@ fn context(server: &MockServer) -> Context {
     principals.insert("default".to_owned(), client(server, "default", "acme"));
     principals.insert("reader".to_owned(), client(server, "reader", "acme"));
     principals.insert("throttled".to_owned(), client(server, "throttled", "slow"));
+    principals.insert("admin".to_owned(), client(server, "admin", "admin-dev"));
     let mut env = BTreeMap::new();
     env.insert("tenant".to_owned(), "acme".to_owned());
     env.insert("other_tenant".to_owned(), "globex".to_owned());
     env.insert("throttled_tenant".to_owned(), "slow".to_owned());
+    env.insert("admin_tenant".to_owned(), "admin-dev".to_owned());
     Context {
         principals,
         env,
@@ -267,6 +269,15 @@ async fn a_step_calls_as_its_principal_for_its_tenant_and_namespace() {
         .expect(1)
         .mount(&server)
         .await;
+    Mock::given(method("GET"))
+        .and(path("/v1/tenants/admin-dev/signing-keys/active"))
+        .and(header("authorization", "Bearer admin"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "kid": "k1", "algorithm": "ed25519", "public_key": "AAEC", "created_at_ms": 1
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
     let result = runner::run(
         &context(&server),
         &scenario(json!({
@@ -277,7 +288,9 @@ async fn a_step_calls_as_its_principal_for_its_tenant_and_namespace() {
                  "expect": {"error": {"status": 403, "code": "CS_AUTHZ_RESOURCE_MISMATCH", "retry_after": "absent"}}},
                 {"call": "functions.get", "as": "throttled", "namespace": "other",
                  "args": {"function": "f1"},
-                 "expect": {"error": {"status": 404}}}
+                 "expect": {"error": {"status": 404}}},
+                {"call": "signingKeys.active", "as": "admin",
+                 "expect": {"result": {"kid": "k1", "public_key": "AAEC", "private_key": null, "revoked_at_ms": null}}}
             ]
         })),
     )
@@ -691,33 +704,37 @@ fn the_environment_names_every_variable_that_is_missing() {
         .expect("missing variables");
     for name in [
         "SOUS_CONFORMANCE_BASE_URL",
+        "SOUS_CONFORMANCE_GATEWAY_URL",
         "SOUS_STACK_LOGIN_CREDENTIAL",
         "SOUS_STACK_READER_CREDENTIAL",
         "SOUS_STACK_OTHER_TENANT",
         "SOUS_STACK_THROTTLED_TENANT",
         "SOUS_STACK_THROTTLED_CREDENTIAL",
+        "SOUS_STACK_ADMIN_TENANT",
+        "SOUS_STACK_ADMIN_CREDENTIAL",
     ] {
         assert!(why.contains(name), "{why}");
     }
-    assert!(
-        !why.contains("SOUS_STACK_TENANT,") && !why.contains("GATEWAY"),
-        "{why}"
-    );
+    assert!(!why.contains("SOUS_STACK_TENANT,"), "{why}");
 
     let ctx = Context::from_env(|name| match name {
         "SOUS_CONFORMANCE_BASE_URL" => Some("http://127.0.0.1:8080".into()),
+        "SOUS_CONFORMANCE_GATEWAY_URL" => Some("http://127.0.0.1:8081".into()),
         "SOUS_STACK_TENANT" => Some("acme".into()),
         "SOUS_STACK_OTHER_TENANT" => Some("globex".into()),
         "SOUS_STACK_THROTTLED_TENANT" => Some("slow".into()),
+        "SOUS_STACK_ADMIN_TENANT" => Some("admin-dev".into()),
         n if n.ends_with("_CREDENTIAL") => Some("key".into()),
         _ => None,
     })
     .expect("context");
     assert_eq!(ctx.principals["throttled"].tenant(), "slow");
     assert_eq!(ctx.principals["reader"].tenant(), "acme");
+    assert_eq!(ctx.principals["admin"].tenant(), "admin-dev");
     assert_eq!(
         ctx.principals["default"].gateway_url().as_str(),
-        "http://127.0.0.1:8080/"
+        "http://127.0.0.1:8081/"
     );
     assert_eq!(ctx.env["other_tenant"], "globex");
+    assert_eq!(ctx.env["admin_tenant"], "admin-dev");
 }
