@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -242,9 +243,15 @@ func TestTheRuntimeOfABundle(t *testing.T) {
 	if got := runtimeOfBundle(raw); got != domain.RuntimeCSJS {
 		t.Fatalf("the runtime of a cs-js bundle = %q", got)
 	}
+	if got, want := capabilitiesOfBundle(raw), defaultInvokerManifest().Capabilities; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the capabilities of the bundle = %+v, its manifest has %+v", got, want)
+	}
 	for name, broken := range map[string][]byte{"nothing": nil, "not a bundle": []byte("not a tar archive at all, just some bytes"), "cut short": raw[:100]} {
 		if got := runtimeOfBundle(broken); got != "unknown" {
 			t.Fatalf("the runtime of %s = %q", name, got)
+		}
+		if got := capabilitiesOfBundle(broken); !reflect.DeepEqual(got, domain.ManifestCapabilities{}) {
+			t.Fatalf("the capabilities of %s = %+v, want none", name, got)
 		}
 	}
 }

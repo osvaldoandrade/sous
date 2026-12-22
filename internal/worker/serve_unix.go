@@ -45,7 +45,7 @@ func (p *Pool) serve(ctx context.Context, w *process, job Job) (end served) {
 		case frameLog:
 			end.log(payload, p.cfg.MaxLogBytes)
 		case frameCall:
-			if err := p.reply(ctx, w, job.Request, payload); err != nil {
+			if err := p.reply(ctx, w, job, payload); err != nil {
 				end.err = err
 				return end
 			}
@@ -89,12 +89,12 @@ func readDone(payload []byte) (*runtime.ExecutionOutput, error) {
 // and the function sees the end of its own invocation, as it does inside the
 // invoker, rather than a failure of the call that the cancellation of the
 // call, such as that of a function it called, would otherwise race with.
-func (p *Pool) reply(ctx context.Context, w *process, req domain.InvocationRequest, payload []byte) error {
+func (p *Pool) reply(ctx context.Context, w *process, job Job, payload []byte) error {
 	var call callMessage
 	if err := json.Unmarshal(payload, &call); err != nil {
 		return err
 	}
-	answer := p.answer(ctx, req, call)
+	answer := p.answer(ctx, job, call)
 	if answer.Failed && ended(ctx) {
 		return nil
 	}
@@ -115,16 +115,20 @@ func ended(ctx context.Context) bool {
 	}
 }
 
-// answer does for the function what it asked of the platform. The tenant, and
-// the task of a heartbeat, are the invocation's, whatever the process says.
-func (p *Pool) answer(ctx context.Context, req domain.InvocationRequest, call callMessage) (reply replyMessage) {
+// answer does for the function what it asked of the platform, when the
+// manifest of the function allows it (allowed). The tenant, and the task of
+// a heartbeat, are the invocation's, whatever the process says.
+func (p *Pool) answer(ctx context.Context, job Job, call callMessage) (reply replyMessage) {
 	defer func() {
 		if rec := recover(); rec != nil {
 			p.warn(ctx, fmt.Sprintf("serving %s for a function failed: %v", call.Op, rec))
 			reply = replyMessage{ID: call.ID, Failed: true, Error: "the platform failed to serve the call"}
 		}
 	}()
-	value, err := p.do(ctx, req, call)
+	if err := allowed(job, call); err != nil {
+		return failedReply(call.ID, err)
+	}
+	value, err := p.do(ctx, job.Request, call)
 	if err != nil {
 		return failedReply(call.ID, err)
 	}

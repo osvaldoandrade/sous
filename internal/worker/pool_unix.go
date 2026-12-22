@@ -124,8 +124,12 @@ type Job struct {
 	// Env holds the secrets of the version.
 	Env map[string]string
 	// Egress is the tenant's policy for outbound requests; nil for none.
-	Egress   *egress.Policy
-	MemoryMB int
+	Egress *egress.Policy
+	// Capabilities are what the function may ask of the platform, from the
+	// manifest of the bundle the invoker resolved. The invoker checks every
+	// call of the process against them, as the host in the process does.
+	Capabilities domain.ManifestCapabilities
+	MemoryMB     int
 	// Deadline is when the function must have answered.
 	Deadline time.Time
 }
