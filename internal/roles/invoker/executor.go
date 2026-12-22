@@ -26,6 +26,7 @@ import (
 	"github.com/osvaldoandrade/sous/internal/plugins/secrets"
 	"github.com/osvaldoandrade/sous/internal/roles"
 	"github.com/osvaldoandrade/sous/internal/runtime"
+	"github.com/osvaldoandrade/sous/internal/runtime/egress"
 	"github.com/osvaldoandrade/sous/internal/worker"
 )
 
@@ -47,6 +48,12 @@ type Executor struct {
 	samplers *samplerCache
 	clock    func() time.Time
 	bundles  *bundleCache
+	// reading is how the executor reads what an invocation names: the
+	// caches of the process and the budget of each read.
+	reading invocation.Reading
+	// egressPolicies keeps the egress policies of the tenants; nil keeps
+	// none.
+	egressPolicies invocation.Cache[string, *egress.Policy]
 	// secretsProvider resolves VersionConfig.Secrets references at
 	// activation start so the runtime can expose them via cs.env.get.
 	secretsProvider secrets.Provider
@@ -91,6 +98,8 @@ func New(deps roles.Deps) (*Executor, error) {
 		samplers:           newSamplerCache(),
 		clock:              time.Now,
 		bundles:            newBundleCache(cfg.CSInvokerPool.Cache.BundlesMax, cfg.CSInvokerPool.Cache.BytesMax),
+		reading:            deps.Reading,
+		egressPolicies:     deps.EgressPolicies,
 		retryMetrics:       &retryMetrics{},
 		metrics:            deps.Metrics,
 		defaultRetryPolicy: defaultRetryPolicyFromConfig(cfg),

@@ -31,13 +31,13 @@ type job struct {
 	egress *egress.Policy
 }
 
-// resolver reads what invocations name from the store, and keeps the
-// bundles it read.
+// resolver reads what invocations name from the store, as the reading of the
+// process says, and keeps the bundles it read.
 func (e *Executor) resolver() *invocation.Resolver {
 	if e.bundles == nil {
-		return invocation.NewResolver(e.store, nil)
+		return invocation.NewReadingResolver(e.store, nil, e.reading)
 	}
-	return invocation.NewResolver(e.store, e.bundles)
+	return invocation.NewReadingResolver(e.store, e.bundles, e.reading)
 }
 
 // recordTo returns the recorder of the activations.
@@ -77,7 +77,14 @@ func (e *Executor) finished(ctx context.Context, req domain.InvocationRequest) (
 	if req.NewActivation && req.CallerWaits() {
 		return domain.InvocationResult{}, false, nil
 	}
-	finished, existing, err := e.store.IsActivationTerminal(ctx, req.Tenant, req.ActivationID)
+	var (
+		finished bool
+		existing domain.Activation
+	)
+	err = e.reading.Budget.Read(ctx, func(ctx context.Context) (err error) {
+		finished, existing, err = e.store.IsActivationTerminal(ctx, req.Tenant, req.ActivationID)
+		return err
+	})
 	if err != nil || !finished {
 		return domain.InvocationResult{}, false, err
 	}

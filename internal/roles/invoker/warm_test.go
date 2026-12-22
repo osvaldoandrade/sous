@@ -11,6 +11,8 @@ import (
 
 	"github.com/osvaldoandrade/sous/internal/app/invocation"
 	"github.com/osvaldoandrade/sous/internal/bundle"
+	"github.com/osvaldoandrade/sous/internal/cache"
+	"github.com/osvaldoandrade/sous/internal/config"
 	"github.com/osvaldoandrade/sous/internal/domain"
 	"github.com/osvaldoandrade/sous/internal/signing"
 	"github.com/osvaldoandrade/sous/internal/testutil"
@@ -91,10 +93,19 @@ func newWarmCall(tb testing.TB, roundTrip time.Duration) *warmCall {
 		},
 	}
 	store := testutil.NewCountingPersistence(fake)
+	// The caches and the read budget of a process, as cs-server builds them
+	// from a configuration that does not change their defaults.
+	settings := config.Config{}.InvocationReading()
+	caches := cache.NewInvocations(settings.CacheEntries, settings.CacheTTL, nil)
+	reading := invocation.Reading{Caches: caches.Caches(), Budget: invocation.ReadBudget{Attempt: settings.Attempt, Attempts: settings.Attempts}}
+	process := caches.Store(store)
 	e := newTestInvoker(fake, &testutil.FakeMessaging{})
-	e.store = store
+	e.store = process
 	e.bundles = newBundleCache(4, 1<<20)
-	return &warmCall{calls: invocation.NewCalls(store, e, &testutil.FakeMessaging{}, uuid.NewString), store: store}
+	e.reading = reading
+	e.egressPolicies = caches.EgressPolicies()
+	calls := invocation.NewCalls(process, e, &testutil.FakeMessaging{}, uuid.NewString, invocation.WithReading(reading))
+	return &warmCall{calls: calls, store: store}
 }
 
 // call makes the call once.
@@ -118,11 +129,8 @@ func (w *warmCall) call(ctx context.Context) error {
 }
 
 // warmBudget is what a warm synchronous call may ask of the storage, by
-// method.
-var warmBudget = map[string]int{
-	"GetFunction": 1, "ResolveVersion": 1, "GetVersion": 1, "GetSigningKeyByKID": 1,
-	"GetEgressPolicy": 1, "RecordActivation": 1,
-}
+// method: the one write that records its activation.
+var warmBudget = map[string]int{"RecordActivation": 1}
 
 // A synchronous call to a function that was called a moment ago goes to the
 // storage no more often than warmBudget allows.

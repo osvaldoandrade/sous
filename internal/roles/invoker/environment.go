@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 
+	"github.com/osvaldoandrade/sous/internal/app/invocation"
 	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/plugins/secrets"
@@ -45,21 +46,40 @@ func denyAllEgress() *egress.Policy { return &egress.Policy{DefaultDeny: true} }
 
 // loadEgressPolicy returns the tenant's egress allowlist, nil when the tenant
 // has none, and a policy that denies everything when the tenant has one that
-// cannot be read or compiled. See wiki/Operators-Security.md "Network
-// egress".
+// cannot be read or compiled. The policy is compiled once and kept by the
+// cache of the process, which forgets it when this process puts another and
+// trusts it for its TTL otherwise; one that could not be read is not kept.
+// See wiki/Operators-Security.md "Network egress".
 func (e *Executor) loadEgressPolicy(ctx context.Context, tenant string) *egress.Policy {
 	if e == nil || e.store == nil || strings.TrimSpace(tenant) == "" {
 		return nil
 	}
-	apiPolicy, err := e.store.GetEgressPolicy(ctx, tenant)
+	policy, err := invocation.Load(ctx, e.egressPolicies, tenant, func(ctx context.Context) (*egress.Policy, error) {
+		return e.readEgressPolicy(ctx, tenant)
+	})
 	if err != nil {
-		if errors.Is(err, domain.ErrNotFound) {
-			return nil
-		}
 		if e.logger != nil {
 			e.logger.Warn(ctx, "egress policy unreadable, denying all egress tenant="+tenant+": "+err.Error())
 		}
 		return denyAllEgress()
+	}
+	return policy
+}
+
+// readEgressPolicy reads the tenant's egress allowlist from the store and
+// compiles it, as loadEgressPolicy returns it. It fails only when the policy
+// cannot be read.
+func (e *Executor) readEgressPolicy(ctx context.Context, tenant string) (*egress.Policy, error) {
+	var apiPolicy domain.EgressPolicy
+	err := e.reading.Budget.Read(ctx, func(ctx context.Context) (err error) {
+		apiPolicy, err = e.store.GetEgressPolicy(ctx, tenant)
+		return err
+	})
+	if errors.Is(err, domain.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
 	}
 	policy := egress.Policy{
 		AllowedHosts: apiPolicy.AllowedHosts,
@@ -71,9 +91,9 @@ func (e *Executor) loadEgressPolicy(ctx context.Context, tenant string) *egress.
 		if e.logger != nil {
 			e.logger.Warn(ctx, "egress policy invalid, denying all egress tenant="+tenant+": "+err.Error())
 		}
-		return denyAllEgress()
+		return denyAllEgress(), nil
 	}
-	return &policy
+	return &policy, nil
 }
 
 // compileEgress turns a policy into what the runtimes check hosts against.

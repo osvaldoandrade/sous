@@ -19,7 +19,7 @@ import (
 // invocations is the invocation use case of the control plane.
 func (s *server) invocations() *invocation.Calls {
 	ttl := time.Duration(s.cfg.CSControl.Limits.ActTTLSeconds) * time.Second
-	return invocation.NewCalls(s.store, s.invoker, s.broker, uuid.NewString, invocation.WithActivationTTL(ttl))
+	return invocation.NewCalls(s.store, s.invoker, s.broker, uuid.NewString, invocation.WithActivationTTL(ttl), invocation.WithReading(s.reading))
 }
 
 // invokeAPI serves POST .../functions/{name}:invoke. A call that waits runs

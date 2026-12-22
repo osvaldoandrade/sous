@@ -4,7 +4,7 @@ This page is the canonical FSM reference for the entities Sous persists. The tra
 
 ## 1. Function
 
-A function exists, is being deleted, or is gone. A delete first marks the function (`deleted_at_ms`), and from then on no path runs it; then it removes the schedules, subscriptions and worker-binding activities that trigger it, and last the function's aliases, versions, drafts and record. Once it is gone the name is free: `POST .../functions` creates a new function, without aliases or versions, whose version numbers go on from the old ones. A delete that stopped midway leaves the function marked; deleting again finishes it.
+A function exists, is being deleted, or is gone. A delete first marks the function (`deleted_at_ms`), and from then on no path runs it (in another `cs-server` process, within `server.invocation_reads.cache_ttl_ms`, 1 s by default, of the delete); then it removes the schedules, subscriptions and worker-binding activities that trigger it, and last the function's aliases, versions, drafts and record. Once it is gone the name is free: `POST .../functions` creates a new function, without aliases or versions, whose version numbers go on from the old ones. A delete that stopped midway leaves the function marked; deleting again finishes it.
 
 ```mermaid
 stateDiagram-v2
