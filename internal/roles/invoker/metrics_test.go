@@ -61,6 +61,12 @@ func TestTheInvokerMeasuresWhatItDoes(t *testing.T) {
 		// One read of each bundle: three functions.
 		`cs_invoker_cold_starts_total{runtime="cs-js"} 3`,
 		`cs_invoker_cache_items 3`,
+		// The bundles and the compiled code of three functions, each read
+		// and compiled once and found again by the five runs after.
+		`cs_cache_misses_total{cache="bundle"} 3`,
+		`cs_cache_hits_total{cache="bundle"} 5`,
+		`cs_cache_misses_total{cache="code"} 3`,
+		`cs_cache_hits_total{cache="code"} 5`,
 		`cs_invoker_refused_total{reason="tenant"} 1`,
 		`cs_invoke_retry_total 2`,
 		`cs_invoke_retry_success_total 0`,

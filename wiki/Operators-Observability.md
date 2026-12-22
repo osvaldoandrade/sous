@@ -113,6 +113,27 @@ The three retry counters have no labels. [Retries and dead letters](Managing-Fun
 
 The bundled dashboards do not chart the two counters of function processes yet. [Runbooks](Operators-Runbooks) has the queries for them, and [Capacity and Limits](Operators-Capacity-and-Limits#limits-of-a-running-function) describes the limits behind `cs_invoker_functions_stopped_total`.
 
+### Caches
+
+Each process counts the lookups of the caches it keeps for the invocations, by the name of the cache:
+
+- `cs_cache_hits_total{cache}` — counter of the lookups that found what they looked for.
+- `cs_cache_misses_total{cache}` — counter of the lookups that had to read it from CefasDB, or compile it.
+
+`cache` is one of a fixed set:
+
+| `cache` | What it keeps | Where |
+| --- | --- | --- |
+| `function` | That a function is live | Every role that resolves invocations (`server.invocation_reads`) |
+| `alias` | The version an alias points at | Same |
+| `version` | The record of a version | Same |
+| `signature` | A signature that verified | Same |
+| `egress` | The egress policy of a tenant | Same |
+| `bundle` | The bundle of a version, by digest (`cs_invoker_pool.cache`) | The invoker |
+| `code` | The code of a function compiled by cs-js or cs-wasm (`cs_invoker_pool.cache.code_bytes_max`) | The invoker, as the runtimes report it, also from the processes of functions |
+
+The hit ratio of a cache is `rate(cs_cache_hits_total[5m]) / (rate(cs_cache_hits_total[5m]) + rate(cs_cache_misses_total[5m]))`. With `server.invocation_reads.cache_entries: 0` the first five keep nothing and count nothing. A miss of `function` or `alias` is expected once per `cache_ttl_ms` for each function in use; a miss of `version`, `bundle` or `code` once for each version, unless the cache is too small for the versions in use. A cs-js function counts one lookup of `code` for `function.js` and one for each module it imports.
+
 ### Schedules
 
 The invoker counts the ticks of schedules it takes from the queue:

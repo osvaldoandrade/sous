@@ -156,6 +156,23 @@ func TestTheWriterOfActivationsIsMeasured(t *testing.T) {
 	)
 }
 
+// The caches of a process say, by name, how often they found what they were
+// asked for, as they count it.
+func TestCachesAreMeasuredByName(t *testing.T) {
+	m := NewMetrics()
+	hits := uint64(3)
+	m.Cache("version", func() (uint64, uint64) { return hits, 1 })
+	m.Cache("code", func() (uint64, uint64) { return 0, 2 })
+	wantLines(t, scrape(t, m),
+		`cs_cache_hits_total{cache="version"} 3`,
+		`cs_cache_misses_total{cache="version"} 1`,
+		`cs_cache_hits_total{cache="code"} 0`,
+		`cs_cache_misses_total{cache="code"} 2`,
+	)
+	hits = 5
+	wantLines(t, scrape(t, m), `cs_cache_hits_total{cache="version"} 5`)
+}
+
 // Requests are named by the route they matched, so that tenants and function
 // names do not multiply the series.
 func TestRequestsAreCountedByRouteNotByPath(t *testing.T) {
@@ -208,6 +225,7 @@ func TestNoMetricsIsNotAnError(t *testing.T) {
 	m.ActivationFallback("full")
 	m.ActivationsFailed(1)
 	m.Observe("x", "x", true, func() float64 { return 1 })
+	m.Cache("code", func() (uint64, uint64) { return 1, 1 })
 	called := false
 	handler := m.Middleware("gateway")(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { called = true }))
 	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil))

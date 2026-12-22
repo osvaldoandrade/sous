@@ -376,7 +376,7 @@ The cache holds compiled code only. Each call constructs a brand-new `goja.Runti
 
 This holds also when the invocation runs in a function process that ran the same version before. The invoker keeps such a process, for up to a minute, so that the next invocation does not wait for a process to start, and it skips sending the bundle again. The process is reused, with the code it compiled; the runtime is not. Nothing a function left in `globalThis` or in a module-level variable is there for the next invocation. An invocation that finds no kept process takes a spare one that the invoker started ahead of time, or starts one, which adds a few milliseconds.
 
-The invoker counts the runs that had to read their bundle from storage in `cs_invoker_cold_starts_total`, labelled by `runtime`, and exposes the size of the cache as `cs_invoker_cache_items` and `cs_invoker_cache_bytes`. The cache of compiled code has no metric yet, and there is no metric per phase: `cs_invocation_duration_seconds` measures the run as a whole. See [Observability](Operators-Observability) for the metric catalogue.
+The invoker counts the runs that had to read their bundle from storage in `cs_invoker_cold_starts_total`, labelled by `runtime`, and exposes the size of the cache as `cs_invoker_cache_items` and `cs_invoker_cache_bytes`. The cache of compiled code counts its lookups in `cs_cache_hits_total{cache="code"}` and `cs_cache_misses_total{cache="code"}`, one for `function.js` and one for each module it imports, whichever process ran the function. See [Observability](Operators-Observability) for the metric catalogue.
 
 ## Determinism for workflow handlers
 

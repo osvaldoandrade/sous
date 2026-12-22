@@ -190,6 +190,7 @@ func (e *Executor) record(ctx context.Context, j *job, out runtime.ExecutionOutp
 	if j.code.Cold {
 		e.metrics.ColdStart(out.Runtime)
 	}
+	e.code.count(out.Timing)
 	if out.Truncated && e.logger != nil {
 		e.logger.Warn(ctx, "activation truncated tenant="+j.req.Tenant+" activation_id="+j.req.ActivationID+" code="+string(cserrors.CSResultTooLarge))
 	}

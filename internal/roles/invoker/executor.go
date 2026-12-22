@@ -74,6 +74,8 @@ type Executor struct {
 
 	retryMetrics *retryMetrics
 	metrics      *observability.Metrics
+	// code counts the lookups of compiled code the runtimes report.
+	code codeLookups
 	// defaultRetryPolicy applies to the invocations that nobody waits for.
 	// It comes from cs_invoker_pool.retry.
 	defaultRetryPolicy domain.RetryPolicy

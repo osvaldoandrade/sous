@@ -25,6 +25,9 @@ type bundleCache struct {
 	bytes   int
 	entries map[string][]byte
 	order   []string // least recently used first
+	// hits and misses count the lookups that found a bundle and those that
+	// did not.
+	hits, misses uint64
 }
 
 var _ invocation.BundleCache = (*bundleCache)(nil)
@@ -39,9 +42,19 @@ func (c *bundleCache) Get(sha string) ([]byte, bool) {
 	defer c.mu.Unlock()
 	raw, ok := c.entries[sha]
 	if ok {
+		c.hits++
 		c.touch(sha)
+	} else {
+		c.misses++
 	}
 	return raw, ok
+}
+
+// lookups returns how many lookups found a bundle and how many did not.
+func (c *bundleCache) lookups() (hits, misses uint64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.hits, c.misses
 }
 
 // Put keeps a bundle, and lets go of the least recently used ones that no
