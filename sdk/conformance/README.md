@@ -19,8 +19,10 @@ specification of the suite, precise enough to write a runner from.
 | `scenarios.json` | Every scenario in one JSON document, generated. The runners read this file, so they need no YAML parser. |
 | `scenario.schema.json` | The JSON Schema of a scenario file. Its `$defs/suite` describes `scenarios.json`. |
 | `fixtures/<name>/` | Function directories, each a `manifest.json` and the entry file it names. |
-| `*.go` | The format as Go types, the methods of the suite and the rules of a scenario. |
+| `*.go` | The format as Go types, the methods of the suite, the rules of a scenario, and the interpreter that runs scenarios through a table of calls of an SDK. |
 | `conformance_test.go` | The checks of the suite, which need no SDK and no stack. |
+| `gosdk/` | The table of the Go runner: a call of package `client` for each method. |
+| `cmd/conformance/` | The Go runner, which runs the suite with the Go SDK. |
 
 After a change to a scenario, write `scenarios.json` again:
 
