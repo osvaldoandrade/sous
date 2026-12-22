@@ -144,14 +144,15 @@ with the scenarios in the order of their names. A runner refuses another
 A method is named `service.method`, the service and the method of
 [`sdk/README.md`](../README.md#services-and-methods) in lower camel case:
 `Functions.ListPage` is `functions.listPage`, `Versions.SBOM` is
-`versions.sbom`. The table lists the methods the scenarios may call. A runner
-maps each to a call of its SDK.
+`versions.sbom`. The table lists every method of the SDKs, and the scenarios
+call each one. A runner maps each to a call of its SDK.
 
-An argument whose name ends in `?` is optional. The result is what the call
-returns, as the JSON of the wire: the members and values that the API sends,
-with their names on the wire (`snake_case`, as package `api` and the OpenAPI
-document name them). A runner turns what its SDK returns into that JSON. A
-result of `none` is `null`.
+An argument whose name ends in `?` is optional. A query of `*` takes
+parameters of any name. The result is what the call returns, as the JSON of
+the wire: the members and values that the API sends, with their names on the
+wire (`snake_case`, as package `api` and the OpenAPI document name them). A
+runner turns what its SDK returns into that JSON. A result of `none` is
+`null`.
 
 | Method | Arguments | Query | Result |
 |---|---|---|---|
@@ -161,6 +162,7 @@ result of `none` is `null`.
 | `auth.provider` | | | `api.LoginInfo` |
 | `auth.whoami` | | | `api.Whoami` |
 | `namespaces.list` | `query?` | `limit` | array of `api.Namespace` |
+| `namespaces.listPage` | `query?` | `limit`, `cursor` | `api.List[api.Namespace]` |
 | `functions.create` | `body`, `idempotency_key?` | | `api.Function` |
 | `functions.list` | `query?` | `limit` | array of `api.Function` |
 | `functions.listPage` | `query?` | `limit`, `cursor` | `api.List[api.Function]` |
@@ -170,54 +172,102 @@ result of `none` is `null`.
 | `functions.deploy` | `fixture`, `function`, `alias?`, `config?` | | `api.VersionPublished` |
 | `versions.publish` | `function`, `body`, `idempotency_key?` | | `api.VersionPublished` |
 | `versions.list` | `function`, `query?` | `limit` | array of `api.Version` |
+| `versions.listPage` | `function`, `query?` | `limit`, `cursor` | `api.List[api.Version]` |
 | `versions.get` | `function`, `version` | | `api.Version` |
+| `versions.sbom` | `function`, `version` | | the CycloneDX document |
 | `aliases.set` | `function`, `alias`, `body`, `idempotency_key?` | | `api.Alias` |
 | `aliases.get` | `function`, `alias` | | `api.Alias` |
 | `aliases.list` | `function`, `query?` | `limit` | array of `api.Alias` |
+| `aliases.listPage` | `function`, `query?` | `limit`, `cursor` | `api.List[api.Alias]` |
 | `aliases.delete` | `function`, `alias` | | none |
 | `invocations.sync` | `function`, `body`, `idempotency_key?` | | `api.InvokeResult` |
 | `invocations.async` | `function`, `body`, `idempotency_key?` | | `api.InvokeQueued` |
 | `invocations.wait` | `activation_id` | | `api.Activation` |
-| `activations.get` | `activation_id` | | `api.Activation` |
+| `invocations.http` | `function`, `ref`, `method`, `subpath?`, `query?`, `headers?`, `body?`, `idempotency_key?` | `*` | `{status, headers, body}` |
 | `activations.list` | `query?` | `namespace`, `function`, `status`, `since`, `until`, `limit` | array of `api.Activation` |
+| `activations.listPage` | `query?` | `namespace`, `function`, `status`, `since`, `until`, `limit`, `cursor` | `api.List[api.Activation]` |
+| `activations.get` | `activation_id` | | `api.Activation` |
 | `activations.tree` | `activation_id` | | `api.ActivationTree` |
 | `logs.list` | `activation_id`, `query?` | `limit` | array of strings |
 | `logs.listPage` | `activation_id`, `query?` | `limit`, `cursor` | `api.ActivationLogs` |
 | `logs.follow` | `activation_id` | | array of `api.LogEntry` |
+| `schedules.create` | `body`, `idempotency_key?` | | `api.Schedule` |
+| `schedules.list` | `query?` | `limit` | array of `api.Schedule` |
+| `schedules.listPage` | `query?` | `limit`, `cursor` | `api.List[api.Schedule]` |
+| `schedules.get` | `name` | | `api.Schedule` |
+| `schedules.delete` | `name` | | none |
+| `workers.create` | `body`, `idempotency_key?` | | `api.WorkerBinding` |
+| `workers.list` | `query?` | `limit` | array of `api.WorkerBinding` |
+| `workers.listPage` | `query?` | `limit`, `cursor` | `api.List[api.WorkerBinding]` |
+| `workers.get` | `name` | | `api.WorkerBinding` |
+| `workers.update` | `name`, `body`, `idempotency_key?` | | `api.WorkerBinding` |
+| `workers.delete` | `name` | | none |
 | `subscriptions.create` | `body`, `idempotency_key?` | | `api.Subscription` |
+| `subscriptions.list` | `query?` | `limit` | array of `api.Subscription` |
+| `subscriptions.listPage` | `query?` | `limit`, `cursor` | `api.List[api.Subscription]` |
 | `subscriptions.get` | `name` | | `api.Subscription` |
+| `subscriptions.update` | `name`, `body`, `idempotency_key?` | | `api.Subscription` |
 | `subscriptions.delete` | `name` | | none |
+| `subscriptions.enable` | `name`, `idempotency_key?` | | `api.Subscription` |
+| `subscriptions.disable` | `name`, `idempotency_key?` | | `api.Subscription` |
+| `egress.get` | | | `api.AppliedEgressPolicy` |
+| `egress.put` | `body`, `idempotency_key?` | | `api.AppliedEgressPolicy` |
+| `audit.list` | `query?` | `since`, `actor`, `action`, `limit` | array of `api.AuditEvent` |
+| `audit.listPage` | `query?` | `since`, `actor`, `action`, `limit`, `cursor` | `api.List[api.AuditEvent]` |
+| `signingKeys.rotate` | | | `api.RotatedSigningKey` |
+| `signingKeys.active` | | | `api.SigningKey` |
+| `signingKeys.revoke` | `kid`, `idempotency_key?` | | `api.SigningKey` |
 
 The arguments:
 
 | Argument | Value | Meaning |
 |---|---|---|
-| `function` | string | The name of the function: `{name}` in the path. |
+| `function` | string | The name of the function: `{name}` in the path, `{function}` in the gateway's. |
 | `alias` | string | The alias: `{alias}` in the path. |
 | `version` | integer | The version: `{version}` in the path. |
-| `name` | string | The name of the subscription: `{name}` in the path. |
+| `name` | string | The name of the schedule, worker binding or subscription: `{name}` in the path. |
+| `kid` | string | The signing key: `{kid}` in the path. |
 | `activation_id` | string | The activation: `{activation_id}` in the path. |
-| `body` | object | The body of the request, as its JSON on the wire: `api.CreateFunctionRequest`, `api.UploadDraftRequest`, `api.PublishVersionRequest`, `api.SetAliasRequest`, `api.InvokeAPIRequest` or `api.CreateSubscriptionRequest`. A runner gives it to its SDK in whatever form the method takes. |
-| `query` | object | Query parameters by their names on the wire, strings or numbers. For a method that returns every item (`functions.list`, `logs.list`...), `limit` is the size of the pages the SDK reads. |
+| `body` | object | The body of the request, as its JSON on the wire: the request type of the operation in package `api`, such as `api.CreateFunctionRequest` or `api.EgressPolicy`. A runner gives it to its SDK in whatever form the method takes. `invocations.http` takes a string instead: the bytes of the body, as UTF-8. |
+| `query` | object | Query parameters by their names on the wire, strings or numbers. For a method that returns every item (`functions.list`, `logs.list`...), `limit` is the size of the pages the SDK reads. `since` and `until` are UNIX milliseconds. |
 | `idempotency_key` | string | The call option that sends `Idempotency-Key`: `client.IdempotencyKey(k)`, `{ idempotencyKey }`, `.idempotency_key(k)`. |
 | `fixture` | string | `functions.deploy`: the directory `fixtures/<fixture>` of the suite. |
 | `config` | object | `functions.deploy`: the `config` of the publish, as `api.VersionConfig` on the wire. |
+| `ref` | string | `invocations.http`: the alias or the version that `{ref}` names in the gateway's path. |
+| `method` | string | `invocations.http`: the HTTP method, such as `GET` or `POST`. |
+| `subpath` | string | `invocations.http`: what follows `{ref}` in the path, without its leading `/`. |
+| `headers` | object | `invocations.http`: request headers, each a string by its name. |
+
+An object argument may also be one `${variable}` that holds an object, such as
+a result a step saved whole.
 
 What some methods do besides their operation:
 - `invocations.sync` and `invocations.async` set the mode themselves: their
   `body` is an `api.InvokeAPIRequest` without `mode`.
 - `invocations.wait` reads the activation with `?wait=` until it has ended,
   and returns it.
+- `invocations.http` sends the request to the gateway, at
+  `{GatewayURL}/v1/web/{tenant}/{namespace}/{function}/{ref}`, followed by
+  `/{subpath}` when there is one. Its
+  result is `{"status": n, "headers": {...}, "body": "..."}`: the HTTP status;
+  the headers of the answer by their names in lower case, the values of a
+  header that comes more than once joined by `, `; and the body as UTF-8 text.
+  An answer outside 2xx is a result too, unless it is the gateway's own error
+  envelope, which is an API error.
 - `logs.list` returns the lines of the log in order, as strings, from every
-  page: the `chunks` of the JSON pages, or the `line` of each entry when the
-  SDK reads entries.
+  page. The SDKs yield `LogEntry` items; a runner gives each one's `line`.
+- `logs.listPage` returns the page as the operation answers it,
+  `api.ActivationLogs`: `{chunks, cursor, next_cursor, truncated}`.
 - `logs.follow` returns the entries it read, in order, once the SDK's follow
   has ended: when the activation has ended and its log has been read to the
   end.
 - `functions.deploy` deploys the fixture as the function `function` of the
-  client's namespace: it creates the function when it is missing, uploads the
-  draft, publishes it with `config`, and points `alias` at the new version. It
-  returns what the publish answered.
+  client's namespace, as [`sdk/README.md`](../README.md#deploy) says: it
+  creates the function when it is missing, uploads the draft, publishes it
+  with `config`, and points `alias` at the new version. It returns what the
+  publish answered, `api.VersionPublished`.
+- `versions.sbom` returns the SBOM of the version, the JSON document the
+  operation answers.
 - A method that returns every item reads page after page until a page has no
   `next_cursor`, and returns the items of all of them.
 
@@ -332,8 +382,8 @@ its `items` when it is a page (`api.List[T]`).
 
 `save` maps a variable to a path into the result: names of members and
 indexes of arrays, separated by dots, such as `activation_id`,
-`limits.max_bundle_bytes` or `items.0.name`. A step saves once it has passed.
-A path that leads nowhere fails the step.
+`limits.max_bundle_bytes` or `items.0.name`; or `.`, the whole result. A step
+saves once it has passed. A path that leads nowhere fails the step.
 
 ### Eventually
 

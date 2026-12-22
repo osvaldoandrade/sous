@@ -49,18 +49,22 @@
         "call": {
           "description": "The SDK method, service.method in lower camel case.",
           "enum": [
-            "activations.get", "activations.list", "activations.tree",
-            "aliases.delete", "aliases.get", "aliases.list", "aliases.set",
+            "activations.get", "activations.list", "activations.listPage", "activations.tree",
+            "aliases.delete", "aliases.get", "aliases.list", "aliases.listPage", "aliases.set",
+            "audit.list", "audit.listPage",
             "auth.provider", "auth.whoami",
-            "functions.create", "functions.delete", "functions.deploy", "functions.get", "functions.list",
-            "functions.listPage", "functions.uploadDraft",
+            "egress.get", "egress.put",
+            "functions.create", "functions.delete", "functions.deploy", "functions.get", "functions.list", "functions.listPage", "functions.uploadDraft",
             "health.live", "health.ready",
             "info.get",
-            "invocations.async", "invocations.sync", "invocations.wait",
+            "invocations.async", "invocations.http", "invocations.sync", "invocations.wait",
             "logs.follow", "logs.list", "logs.listPage",
-            "namespaces.list",
-            "subscriptions.create", "subscriptions.delete", "subscriptions.get",
-            "versions.get", "versions.list", "versions.publish"
+            "namespaces.list", "namespaces.listPage",
+            "schedules.create", "schedules.delete", "schedules.get", "schedules.list", "schedules.listPage",
+            "signingKeys.active", "signingKeys.revoke", "signingKeys.rotate",
+            "subscriptions.create", "subscriptions.delete", "subscriptions.disable", "subscriptions.enable", "subscriptions.get", "subscriptions.list", "subscriptions.listPage", "subscriptions.update",
+            "versions.get", "versions.list", "versions.listPage", "versions.publish", "versions.sbom",
+            "workers.create", "workers.delete", "workers.get", "workers.list", "workers.listPage", "workers.update"
           ]
         },
         "as": {
@@ -76,7 +80,7 @@
         "save": {
           "type": "object",
           "propertyNames": {"$ref": "#/$defs/varName"},
-          "additionalProperties": {"type": "string", "pattern": "^[A-Za-z0-9_]+(\\.[A-Za-z0-9_]+)*$"}
+          "additionalProperties": {"type": "string", "pattern": "^([A-Za-z0-9_]+(\\.[A-Za-z0-9_]+)*|\\.)$"}
         }
       }
     },
@@ -92,16 +96,27 @@
         "function": {"$ref": "#/$defs/template"},
         "alias": {"$ref": "#/$defs/template"},
         "name": {"$ref": "#/$defs/template"},
+        "kid": {"$ref": "#/$defs/template"},
         "activation_id": {"$ref": "#/$defs/template"},
         "idempotency_key": {"$ref": "#/$defs/template"},
         "fixture": {"type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"},
         "version": {"oneOf": [{"type": "integer", "minimum": 1}, {"$ref": "#/$defs/wholeReference"}]},
-        "body": {"$ref": "#/$defs/argObject"},
-        "config": {"$ref": "#/$defs/argObject"},
+        "ref": {"$ref": "#/$defs/template"},
+        "method": {"$ref": "#/$defs/template"},
+        "subpath": {"$ref": "#/$defs/template"},
+        "body": {
+          "description": "An object, or for invocations.http a string: the bytes of the body.",
+          "anyOf": [{"$ref": "#/$defs/argObject"}, {"$ref": "#/$defs/template"}]
+        },
+        "config": {"anyOf": [{"$ref": "#/$defs/argObject"}, {"$ref": "#/$defs/wholeReference"}]},
         "query": {
           "type": "object",
-          "propertyNames": {"pattern": "^[a-z_]+$"},
+          "propertyNames": {"pattern": "^[A-Za-z0-9_.-]+$"},
           "additionalProperties": {"type": ["string", "number"]}
+        },
+        "headers": {
+          "type": "object",
+          "additionalProperties": {"$ref": "#/$defs/template"}
         }
       }
     },

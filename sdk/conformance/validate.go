@@ -186,7 +186,7 @@ func (c *checker) args(where string, m Method, args map[string]any, bound map[st
 			c.add(where, "%s is not an argument of the method, whose arguments are %s", name, strings.Join(m.Args, ", "))
 			continue
 		}
-		switch argKinds[name] {
+		switch m.argKind(name) {
 		case kindString:
 			if _, ok := v.(string); !ok {
 				c.add(at, "must be a string")
@@ -196,9 +196,13 @@ func (c *checker) args(where string, m Method, args map[string]any, bound map[st
 				c.add(at, "must be an integer or one ${variable}")
 			}
 		case kindObject:
+			// One ${variable} may hold an object a step saved whole.
 			obj, ok := v.(map[string]any)
+			if wholeRef(v) {
+				break
+			}
 			if !ok || special(obj) {
-				c.add(at, "must be an object")
+				c.add(at, "must be an object or one ${variable}")
 				continue
 			}
 			c.members(at, name, m, obj)
@@ -219,18 +223,25 @@ func (c *checker) members(where, arg string, m Method, obj map[string]any) {
 	switch arg {
 	case "query":
 		allowed = m.Query
+	case "headers":
+		allowed = []string{AnyName}
 	default:
 		if m.Body != nil {
 			allowed = jsonFields(reflect.TypeOf(m.Body))
 		}
 	}
 	for _, k := range slices.Sorted(maps.Keys(obj)) {
-		if !slices.Contains(allowed, k) {
+		if !slices.Contains(allowed, k) && !slices.Contains(allowed, AnyName) {
 			c.add(where, "%s is not one of %s", k, strings.Join(allowed, ", "))
 		}
-		if arg == "query" {
+		switch arg {
+		case "query":
 			if _, ok := obj[k].(string); !ok && !number(obj[k]) {
 				c.add(where+"."+k, "a query parameter is a string or a number")
+			}
+		case "headers":
+			if _, ok := obj[k].(string); !ok {
+				c.add(where+"."+k, "a header is a string")
 			}
 		}
 	}
