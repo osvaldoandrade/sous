@@ -119,6 +119,33 @@ jobs:
         if: failure()
         run: docker compose --env-file hack/stack/versions.env -f deploy/compose/compose.yaml logs --tail 100
 
+  # The TypeScript SDK on the oldest Node it supports and on the current LTS.
+  sdk-ts:
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ["18", "lts/*"]
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: sdk/typescript
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+          cache-dependency-path: sdk/typescript/package-lock.json
+      - name: Install
+        run: npm ci
+      # The committed types are what api/openapi/openapi.yaml gives.
+      - name: Check the generated types
+        run: npm run check:generated
+      - name: Build
+        run: npm run build
+      - name: Test
+        run: npm test
+
   govulncheck:
     runs-on: ubuntu-latest
     steps:
