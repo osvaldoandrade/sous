@@ -68,6 +68,30 @@
 // page as the operation answers it, an api.ActivationLogs, and Logs.List and
 // Logs.Follow yield its lines as api.LogEntry, each with its offset.
 //
+// # Deploys and signatures
+//
+// Functions.Deploy publishes a function directory: it creates the function
+// when it is missing, uploads manifest.json, the entry file and the files
+// that imports name by path, and publishes the draft with the configuration
+// the version is stored with, the manifest's limits and capabilities filled
+// in as the server fills them in.
+//
+// An installation that requires signatures verifies the signature of a
+// publish over that configuration and the bundle's sha256. DeployOptions.Sign
+// is given exactly what the publish sends, and Ed25519Signer signs it with the
+// key that SigningKeys.Rotate returned:
+//
+//	rotated, err := c.SigningKeys.Rotate(ctx)
+//	// keep rotated.PrivateKey safe: it is in this answer only
+//	result, err := c.Functions.Deploy(ctx, "./reconcile", client.DeployOptions{
+//		Alias: "prod",
+//		Sign:  client.Ed25519Signer(rotated.KID, rotated.PrivateKey),
+//	})
+//
+// SigningPayload writes the bytes a signature signs, for a signer of its own.
+// The publish of a manifest that declares imports adds them to the bundle, so
+// its sha256 is not known before the publish: Deploy refuses to sign it.
+//
 // # Dependencies
 //
 // The package depends on the standard library and package api alone.

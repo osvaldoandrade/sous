@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -14,16 +15,69 @@ import (
 	"testing"
 
 	"github.com/osvaldoandrade/sous/api"
+	"github.com/osvaldoandrade/sous/internal/bundle"
+	"github.com/osvaldoandrade/sous/internal/domain"
+	"github.com/osvaldoandrade/sous/internal/signing"
 )
 
 // controlPlane is a fake control plane for Deploy: it keeps the functions it
-// created and answers the upload and the publish.
+// created and answers the upload and the publish. The digest of a draft is
+// the one of the server, and so is the verification of a signed publish.
 type controlPlane struct {
 	functions map[string]api.Function
 	published []api.PublishVersionRequest
 	uploaded  map[string][]byte
+	draftSHA  string
 	// failPublish answers the publish with this status when it is not 0.
 	failPublish int
+	// publicKey, when set, verifies the signature of a publish as the server
+	// does, against the configuration it stores the version with.
+	publicKey ed25519.PublicKey
+}
+
+// verify verifies the X-CS-Signature of a publish of function name with the
+// server's own code: the configuration of the request with the manifest's
+// defaults filled in, the payload of package signing, and Ed25519.
+func (p *controlPlane) verify(name string, r request, req api.PublishVersionRequest) error {
+	kid, sig, err := signing.ParseHeader(r.Header.Get("X-CS-Signature"))
+	if err != nil {
+		return err
+	}
+	var m domain.Manifest
+	if err := json.Unmarshal(p.uploaded["manifest.json"], &m); err != nil {
+		return err
+	}
+	cfg := serverDefaults(domainConfig(req.Config), m)
+	payload, err := signing.VersionPayload(kid, p.draftSHA, "acme", "payments", name, cfg)
+	if err != nil {
+		return err
+	}
+	if !signing.Verify(payload, sig, p.publicKey) {
+		return errors.New("the signature does not verify")
+	}
+	return nil
+}
+
+// serverDefaults fills cfg in with the manifest as the publish of the server
+// does (withManifestDefaults of internal/app/publish).
+func serverDefaults(cfg domain.VersionConfig, m domain.Manifest) domain.VersionConfig {
+	if cfg.TimeoutMS == 0 {
+		cfg.TimeoutMS = m.Limits.TimeoutMS
+	}
+	if cfg.MemoryMB == 0 {
+		cfg.MemoryMB = m.Limits.MemoryMB
+	}
+	if cfg.MaxConcurrency == 0 {
+		cfg.MaxConcurrency = m.Limits.MaxConcurrency
+	}
+	if cfg.Capabilities == nil {
+		cfg.Capabilities = map[string]any{
+			"kv":    map[string]any{"prefixes": m.Capabilities.KV.Prefixes, "ops": m.Capabilities.KV.Ops},
+			"codeq": map[string]any{"publish_topics": m.Capabilities.CodeQ.PublishTopics},
+			"http":  map[string]any{"allow_hosts": m.Capabilities.HTTP.AllowHosts, "timeout_ms": m.Capabilities.HTTP.TimeoutMS},
+		}
+	}
+	return cfg
 }
 
 func (p *controlPlane) answer(w http.ResponseWriter, r request) {
@@ -50,7 +104,13 @@ func (p *controlPlane) answer(w http.ResponseWriter, r request) {
 		for file, data := range req.Files {
 			p.uploaded[file], _ = base64.StdEncoding.DecodeString(data)
 		}
-		writeJSON(w, http.StatusOK, api.DraftUploaded{DraftID: "drf_1", SHA256: "abc", SizeBytes: 10})
+		_, sha, size, err := bundle.BuildCanonical(p.uploaded)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, string(api.CodeValidationFailed), err.Error())
+			return
+		}
+		p.draftSHA = sha
+		writeJSON(w, http.StatusOK, api.DraftUploaded{DraftID: "drf_1", SHA256: sha, SizeBytes: size})
 	case r.Method == http.MethodPost && rest == "versions":
 		if p.failPublish != 0 {
 			writeError(w, p.failPublish, string(api.CodeValidationManifestInvalid), "bad manifest")
@@ -58,6 +118,12 @@ func (p *controlPlane) answer(w http.ResponseWriter, r request) {
 		}
 		var req api.PublishVersionRequest
 		_ = json.Unmarshal(r.Body, &req)
+		if p.publicKey != nil {
+			if err := p.verify(name, r, req); err != nil {
+				writeError(w, http.StatusBadRequest, string(api.CodeSignatureInvalid), err.Error())
+				return
+			}
+		}
 		p.published = append(p.published, req)
 		writeJSON(w, http.StatusCreated, api.VersionPublished{Version: 7, SHA256: "abc", PublishedAtMS: 1})
 	default:
@@ -83,7 +149,22 @@ func functionDir(t *testing.T, name string, files map[string]string) string {
 }
 
 const jsManifest = `{"schema":"cs.function.script.v1","runtime":"cs-js","limits":{"timeoutMs":3000,"memoryMb":64,"maxConcurrency":2},
+"capabilities":{"kv":{"prefixes":["ctr:"],"ops":["get"]},"codeq":{"publishTopics":["jobs.*"]},"http":{"allowHosts":["api.example.com"],"timeoutMs":1500}},
 "imports":{"util":{"path":"lib/util.js"},"zod":{"url":"https://mirror.example.com/zod.js"}}}`
+
+// sameJSON reports whether a and b have the same JSON.
+func sameJSON(t *testing.T, a, b any) bool {
+	t.Helper()
+	ra, err := json.Marshal(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rb, err := json.Marshal(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return jsonEqual(t, ra, string(rb))
+}
 
 func TestDeployCreatesUploadsAndPublishes(t *testing.T) {
 	p := &controlPlane{functions: map[string]api.Function{}}
@@ -94,7 +175,6 @@ func TestDeployCreatesUploadsAndPublishes(t *testing.T) {
 		"lib/util.js":   "export const x = 1",
 		"README.md":     "not part of the bundle",
 	})
-	var signed SignRequest
 	result, err := h.c.Functions.Deploy(context.Background(), dir, DeployOptions{
 		Alias: "prod",
 		Config: api.VersionConfig{
@@ -102,40 +182,39 @@ func TestDeployCreatesUploadsAndPublishes(t *testing.T) {
 			Env:      map[string]string{"LOG_LEVEL": "debug"},
 			Authz:    api.VersionAuthz{InvokeHTTPRoles: []string{"role:app"}},
 		},
-		Sign: func(_ context.Context, req SignRequest) (string, error) {
-			signed = req
-			return "kid1:c2ln", nil
-		},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 
+	// The configuration is sent whole: the limits the options leave at 0 and
+	// the capabilities they leave out are the manifest's.
 	wantConfig := api.VersionConfig{
 		TimeoutMS: 3000, MemoryMB: 128, MaxConcurrency: 2,
 		Env: map[string]string{"LOG_LEVEL": "debug"}, Authz: api.VersionAuthz{InvokeHTTPRoles: []string{"role:app"}},
+		Capabilities: map[string]any{
+			"kv":    map[string]any{"prefixes": []string{"ctr:"}, "ops": []string{"get"}},
+			"codeq": map[string]any{"publish_topics": []string{"jobs.*"}},
+			"http":  map[string]any{"allow_hosts": []string{"api.example.com"}, "timeout_ms": 1500},
+		},
 	}
 	want := DeployResult{
 		Function: api.Function{Tenant: "acme", Namespace: "payments", Name: "reconcile", Runtime: "cs-js", Entry: "function.js", Handler: "default"},
 		Created:  true,
 		Files:    []string{"function.js", "lib/util.js", "manifest.json"},
-		Draft:    api.DraftUploaded{DraftID: "drf_1", SHA256: "abc", SizeBytes: 10},
+		Draft:    api.DraftUploaded{DraftID: "drf_1", SHA256: p.draftSHA, SizeBytes: result.Draft.SizeBytes},
 		Version:  api.VersionPublished{Version: 7, SHA256: "abc", PublishedAtMS: 1},
 		Alias:    "prod",
 	}
-	if !reflect.DeepEqual(result, want) {
+	if !reflect.DeepEqual(result, want) || len(p.draftSHA) != 64 {
 		t.Errorf("result %+v\nwant   %+v", result, want)
 	}
 	if string(p.uploaded["lib/util.js"]) != "export const x = 1" || string(p.uploaded["manifest.json"]) != jsManifest || len(p.uploaded) != 3 {
 		t.Errorf("uploaded %q", p.uploaded)
 	}
 	wantPublish := api.PublishVersionRequest{DraftID: "drf_1", Alias: "prod", Config: wantConfig}
-	if len(p.published) != 1 || !reflect.DeepEqual(p.published[0], wantPublish) {
+	if len(p.published) != 1 || !sameJSON(t, p.published[0], wantPublish) {
 		t.Errorf("published %+v\nwant      %+v", p.published, wantPublish)
-	}
-	wantSigned := SignRequest{Tenant: "acme", Namespace: "payments", Function: "reconcile", Draft: want.Draft, Config: wantConfig}
-	if !reflect.DeepEqual(signed, wantSigned) {
-		t.Errorf("signed %+v\nwant   %+v", signed, wantSigned)
 	}
 
 	var methods []string
@@ -144,8 +223,8 @@ func TestDeployCreatesUploadsAndPublishes(t *testing.T) {
 		if r.Method == http.MethodPost && len(r.Header.Get("Idempotency-Key")) != 32 {
 			t.Errorf("%s %s without an Idempotency-Key", r.Method, r.Path)
 		}
-		if strings.HasSuffix(r.Path, "/versions") && r.Header.Get("X-CS-Signature") != "kid1:c2ln" {
-			t.Errorf("the publish has no signature")
+		if r.Header.Get("X-CS-Signature") != "" {
+			t.Errorf("%s %s is signed", r.Method, r.Path)
 		}
 	}
 	wantMethods := []string{"GET /functions/reconcile", "POST /functions", "PUT /functions/reconcile/draft", "POST /functions/reconcile/versions"}
@@ -165,9 +244,13 @@ func TestDeployUsesAFunctionThatExists(t *testing.T) {
 	if result.Created || result.Function.Name != "hello" || result.Alias != "" {
 		t.Errorf("result %+v", result)
 	}
-	// Only the values that are set are sent: no limits, no alias.
-	if len(p.published) != 1 || !reflect.DeepEqual(p.published[0], api.PublishVersionRequest{DraftID: "drf_1"}) {
-		t.Errorf("published %+v", p.published)
+	// A manifest without limits or capabilities leaves them at 0 and null,
+	// as the server would; no alias is sent.
+	wantPublish := `{"draft_id":"drf_1","config":{"timeout_ms":0,"memory_mb":0,"max_concurrency":0,"env":null,
+		"capabilities":{"codeq":{"publish_topics":null},"http":{"allow_hosts":null,"timeout_ms":0},"kv":{"ops":null,"prefixes":null}},
+		"authz":{"invoke_http_roles":null,"invoke_schedule_roles":null,"invoke_cadence_roles":null}}}`
+	if raw, _ := json.Marshal(p.published); len(p.published) != 1 || !jsonEqual(t, raw, "["+wantPublish+"]") {
+		t.Errorf("published %s", raw)
 	}
 	if len(p.uploaded) != 2 || p.uploaded["function.py"] == nil {
 		t.Errorf("uploaded %q", p.uploaded)
@@ -243,6 +326,80 @@ func TestDeployReportsTheStepsItDid(t *testing.T) {
 	}
 	if !result.Created || result.Draft.DraftID != "drf_1" || result.Version.Version != 0 {
 		t.Errorf("result %+v", result)
+	}
+}
+
+// The signature covers the configuration the server stores the version with,
+// which the server rebuilds from the request and the manifest: the client
+// must sign exactly that, capabilities included.
+func TestDeploySignsWhatTheServerVerifies(t *testing.T) {
+	pair := signing.Generate()
+	files := map[string]string{
+		"manifest.json": `{"runtime":"cs-js","limits":{"timeoutMs":3000,"memoryMb":64},
+			"capabilities":{"kv":{"prefixes":["ctr:"]},"http":{"allowHosts":["api.example.com"],"timeoutMs":1500}}}`,
+		"function.js": "export default () => ({statusCode: 200})",
+	}
+	for _, tc := range []struct {
+		name   string
+		config api.VersionConfig
+	}{
+		{"the manifest's capabilities", api.VersionConfig{Authz: api.VersionAuthz{InvokeHTTPRoles: []string{"role:app"}}}},
+		{"capabilities of the options", api.VersionConfig{
+			MaxConcurrency: 3, Env: map[string]string{"MODE": "olá"},
+			Capabilities: map[string]any{"kv": map[string]any{"prefixes": []string{"x:"}, "ops": []string{"get"}}}, Secrets: []string{"DB=vault/db#url"},
+		}},
+		{"no capabilities at all", api.VersionConfig{Capabilities: map[string]any{}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &controlPlane{functions: map[string]api.Function{}, publicKey: pair.Public}
+			h := newHarness(t, p.answer)
+			var signed SignRequest
+			sign := Ed25519Signer("kid_test", pair.Private)
+			result, err := h.c.Functions.Deploy(context.Background(), functionDir(t, "reconcile", files), DeployOptions{
+				Config: tc.config,
+				Sign: func(ctx context.Context, req SignRequest) (string, error) {
+					signed = req
+					return sign(ctx, req)
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if signed.Tenant != "acme" || signed.Namespace != "payments" || signed.Function != "reconcile" || signed.Draft != result.Draft {
+				t.Errorf("signed %+v", signed)
+			}
+			if len(p.published) != 1 || !sameJSON(t, p.published[0].Config, signed.Config) {
+				t.Errorf("the publish sent %+v, and the signer signed %+v", p.published, signed.Config)
+			}
+		})
+	}
+
+	// The server refuses a signature of another key, so the check above is
+	// one.
+	p := &controlPlane{functions: map[string]api.Function{}, publicKey: pair.Public}
+	h := newHarness(t, p.answer)
+	_, err := h.c.Functions.Deploy(context.Background(), functionDir(t, "reconcile", files), DeployOptions{
+		Sign: Ed25519Signer("kid_test", signing.Generate().Private),
+	})
+	if ErrorCodeOf(err) != api.CodeSignatureInvalid {
+		t.Fatalf("a signature of another key: %v", err)
+	}
+}
+
+// The publish adds the imports to the bundle, so no client can sign it
+// before: Deploy refuses before it sends anything.
+func TestDeployRefusesToSignImports(t *testing.T) {
+	p := &controlPlane{functions: map[string]api.Function{}}
+	h := newHarness(t, p.answer)
+	dir := functionDir(t, "reconcile", map[string]string{
+		"manifest.json": `{"imports":{"util":{"path":"lib/util.js"}}}`, "function.js": "x", "lib/util.js": "y",
+	})
+	_, err := h.c.Functions.Deploy(context.Background(), dir, DeployOptions{Sign: Ed25519Signer("kid_test", wikiSeed())})
+	if !errors.Is(err, ErrNotSignable) || !strings.Contains(err.Error(), "imports") {
+		t.Fatalf("error %v", err)
+	}
+	if len(h.requests()) != 0 {
+		t.Errorf("%d requests were sent", len(h.requests()))
 	}
 }
 
