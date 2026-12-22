@@ -23,7 +23,7 @@ import (
 func fuzzedImports() []string {
 	return []string{
 		exportKVGet2, exportHTTPFetch2, exportEnvGet, exportEnvList, exportLastError,
-		exportKVIncr, exportKVSetIf, exportFail,
+		exportKVIncr, exportKVSetIf, exportFail, exportInvoke,
 	}
 }
 
@@ -52,6 +52,7 @@ func FuzzTheImportsTakeWhatAModulePasses(f *testing.F) {
 	f.Add(uint8(7), []byte(`{"code":"X","message":"m","retryable":true}`), uint32(0), uint32(43), uint32(0), uint32(0), uint32(0), uint32(0), uint32(0), uint32(0), int64(0))
 	f.Add(uint8(0), key, uint32(65534), uint32(5), uint32(65532), uint32(0), uint32(0), uint32(0), uint32(0), uint32(0), int64(0))
 	f.Add(uint8(6), key, uint32(0), uint32(5), uint32(70000), uint32(4000000000), uint32(1), uint32(65535), uint32(9), uint32(0), int64(0))
+	f.Add(uint8(8), []byte(`{"ref":"charge@prod","event":{"n":1}}`), uint32(0), uint32(37), uint32(64), uint32(0), uint32(0), uint32(0), uint32(0), uint32(0), int64(0))
 
 	ctx := context.Background()
 	runtime := wazero.NewRuntime(ctx)
@@ -112,7 +113,9 @@ func fuzzBridge(ctx context.Context) *hostBridge {
 	ctx = rt.WithEnv(ctx, map[string]string{"TOKEN": "s3cr3t", "EMPTY": ""})
 	caps := atomicManifest().Capabilities
 	caps.HTTP.AllowHosts = []string{"example.com"}
-	services := rt.Services{KV: kv, CodeQ: rt.NopCodeQ{}, HTTP: &http.Client{Transport: refusingTransport{}}, MaxLogBytes: rt.DefaultMaxLogBytes}
+	caps.Invoke = &domain.ManifestInvokeCaps{Functions: []string{"charge"}}
+	invoker := &callsInvoker{result: domain.InvocationResult{ActivationID: "act-callee", Status: "success", Result: &domain.FunctionResponse{StatusCode: 200, Body: "ok"}}}
+	services := rt.Services{KV: kv, CodeQ: rt.NopCodeQ{}, HTTP: &http.Client{Transport: refusingTransport{}}, Invoker: invoker, MaxLogBytes: rt.DefaultMaxLogBytes}
 	return &hostBridge{host: rt.NewHost(ctx, services, caps, invocation(0))}
 }
 
@@ -123,6 +126,7 @@ func callImport(ctx context.Context, b *hostBridge, name string, mod api.Module,
 	fn := map[string]func(context.Context, api.Module, []uint64){
 		exportKVGet2: b.kvGet2, exportHTTPFetch2: b.httpFetch2, exportEnvGet: b.envGet, exportEnvList: b.envList,
 		exportLastError: b.lastError, exportKVIncr: b.kvIncr, exportKVSetIf: b.kvSetIf, exportFail: b.fail,
+		exportInvoke: b.invoke,
 	}[name]
 	fn(ctx, mod, stack)
 	return api.DecodeI32(stack[0]), nil
@@ -154,7 +158,10 @@ func checkGuestFailure(t *testing.T, ended any) {
 func checkWrites(t *testing.T, name string, code int32, stack []uint64, before, after []byte) {
 	t.Helper()
 	var allowed [][2]uint64
-	out := map[string]uint64{exportKVGet2: stack[2], exportHTTPFetch2: stack[2], exportEnvGet: stack[2], exportEnvList: stack[0], exportLastError: stack[0], exportKVIncr: stack[4]}
+	out := map[string]uint64{
+		exportKVGet2: stack[2], exportHTTPFetch2: stack[2], exportEnvGet: stack[2], exportEnvList: stack[0], exportLastError: stack[0],
+		exportKVIncr: stack[4], exportInvoke: stack[2],
+	}
 	if at, ok := out[name]; ok {
 		allowed = append(allowed, [2]uint64{at, at + bufSize})
 		if code == StatusOK && name != exportKVIncr {

@@ -129,7 +129,7 @@ How the function gets the error depends on the runtime. cs-js throws a `CsError`
 
 ## Calling another function
 
-`invoke(ref, event, options)` calls a function of the tenant and waits for its answer. In cs-js it is `cs.invoke("billing/charge@prod", {amount: 7}, {timeoutMs: 2000})`; in cs-wasm `cs_invoke` takes `{"ref", "event", "timeoutMs"}` as JSON and answers JSON, or `0` when the call is refused or fails. cs-python does not have it yet.
+`invoke(ref, event, options)` calls a function of the tenant and waits for its answer. In cs-js it is `cs.invoke("billing/charge@prod", {amount: 7}, {timeoutMs: 2000})`; in cs-wasm `cs_invoke` takes `{"ref", "event", "timeoutMs"}` as JSON and answers JSON through a buffer descriptor, or a negative status when the call is refused or fails, and `cs_last_error` says why, with the failure the called function chose as `functionError`. cs-python does not have it yet.
 
 - **The ref** is `function`, `namespace/function`, and `@alias` or `@version` after it, such as `notify`, `notify@3` or `billing/charge@prod`. A function without a namespace is one of the caller's namespace; one without an alias or a version runs the latest version.
 - **The capability.** The function must be one of `capabilities.invoke.functions` of the caller's manifest, by its name in the caller's namespace or as `namespace/function`; any of its aliases and versions may be called. A function that is not listed is refused with `CS_RUNTIME_CAPABILITY_DENIED` before anything is read, and so is every call of a manifest without the section. The called function's `authz` does not apply: the caller's manifest decides.
@@ -187,7 +187,7 @@ Source: `spec/cs.host.v1.json`.
     "cs-wasm@1": {
       "runtime": "cs-wasm",
       "description": "A WebAssembly module in wazero. Its export handle(ptr, len) gets {\"event\", \"ctx\"} as JSON in its memory and returns its answer packed as (ptr << 32) | len; the host calls are imports of the module env. spec/wasm/cs_host.h declares the whole ABI in C: the imports, the exports a module provides, the statuses and the constants.",
-      "hostCallErrors": "Every call returns an i32 status, one of statuses: 0 or 1 when it succeeded, negative when it failed. A call that answers bytes takes the address of a buffer descriptor (cs_buf: two little-endian u32, the address of the bytes and their length), which it checks before it does anything; on 0 it asked the module's cs_alloc for room, copied the bytes there and wrote the descriptor, and on any other status the descriptor is {0, 0}. The bytes are the module's to free. cs_last_error answers the last failure of a call in the invocation as JSON, in the error model of errors.hostCalls. cs_invoke, and cs_kv_get and cs_http_fetch of the first ABI, answer bytes packed as (ptr << 32) | len instead, or 0 when there is nothing, the call was refused or it failed, and cs_last_error says which; cs_kv_get ends the invocation when the storage fails, so that a missing key is never taken for a failure.",
+      "hostCallErrors": "Every call returns an i32 status, one of statuses: 0 or 1 when it succeeded, negative when it failed. A call that answers bytes takes the address of a buffer descriptor (cs_buf: two little-endian u32, the address of the bytes and their length), which it checks before it does anything; on 0 it asked the module's cs_alloc for room, copied the bytes there and wrote the descriptor, and on any other status the descriptor is {0, 0}. The bytes are the module's to free. cs_last_error answers the last failure of a call in the invocation as JSON, in the error model of errors.hostCalls. cs_kv_get and cs_http_fetch, of the first ABI, answer bytes packed as (ptr << 32) | len instead, or 0 when there is nothing, the call was refused or it failed, and cs_last_error says which; cs_kv_get ends the invocation when the storage fails, so that a missing key is never taken for a failure.",
       "statuses": {
         "0": "The call succeeded.",
         "1": "The call succeeded with nothing to answer: the key has no value, the version has no such secret, the condition of cs_kv_set_if did not hold and nothing was written, or no call failed yet.",
@@ -196,7 +196,7 @@ Source: `spec/cs.host.v1.json`.
         "-3": "Anything else the call failed with, such as a failure of the storage or of codeQ."
       },
       "errorImports": {
-        "cs_last_error": "cs_last_error(out) answers the last failure of a host call in this invocation as JSON {code, message, retryable}, or 1 when none failed. A call that succeeds leaves it as it was, and cs_last_error itself does not change it. A failure without a code of the platform has the code of the failure of its call, such as CS_STORAGE_READ_FAILED for a read of a key.",
+        "cs_last_error": "cs_last_error(out) answers the last failure of a host call in this invocation as JSON {code, message, retryable}, or 1 when none failed. A failure that carries the failure a function chose, a function cs_invoke called that failed on purpose, has it as functionError, errors.functionError as cs_fail takes it, with that function's own word on retrying; retryable stays what errors.hostCalls says of the code, as in cs-js. A call that succeeds leaves it as it was, and cs_last_error itself does not change it. A failure without a code of the platform has the code of the failure of its call, such as CS_STORAGE_READ_FAILED for a read of a key.",
         "cs_fail": "cs_fail(ptr, len) fails the invocation with the failure the module chose, errors.functionError as JSON, and does not return. A failure it cannot take, such as a code of the platform or bytes that are not JSON, ends the invocation with CS_VALIDATION_FAILED instead."
       },
       "versioning": "Imports are added to cs-wasm@1 and never changed, so that a module keeps working with the imports it was built against: cs_kv_get and cs_http_fetch keep their packed answer beside cs_kv_get2 and cs_http_fetch2, the same calls with a status."
@@ -647,7 +647,7 @@ Source: `spec/cs.host.v1.json`.
       "runtimes": {
         "cs-js@1": { "offered": true, "names": ["cs.invoke"], "description": "cs.invoke(ref, event, { timeoutMs })" },
         "cs-python@1": { "offered": false },
-        "cs-wasm@1": { "offered": true, "names": ["cs_invoke"], "description": "Takes {ref, event, timeoutMs} as JSON and answers the result as JSON, or 0 when the call is refused or fails, and cs_last_error says why." }
+        "cs-wasm@1": { "offered": true, "names": ["cs_invoke"], "description": "cs_invoke(req_ptr, req_len, out) takes {ref, event, timeoutMs} as JSON and answers the result as JSON in out. A call that is refused or fails returns a negative status, and cs_last_error says why: a called function that failed is CS_INVOKE_FAILED, with the failure it chose, if it chose one, as functionError." }
       }
     },
     "cadence.scheduleActivity": {

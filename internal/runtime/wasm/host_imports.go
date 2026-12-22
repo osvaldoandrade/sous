@@ -17,11 +17,12 @@ const (
 	exportKVIncr     = "cs_kv_incr"
 	exportKVSetIf    = "cs_kv_set_if"
 	exportFail       = "cs_fail"
+	exportInvoke     = "cs_invoke"
 )
 
 // statusImports are the names of the imports exportStatusImports installs.
 func statusImports() []string {
-	return []string{exportKVGet2, exportHTTPFetch2, exportLastError, exportEnvGet, exportEnvList, exportKVIncr, exportKVSetIf, exportFail}
+	return []string{exportKVGet2, exportHTTPFetch2, exportLastError, exportEnvGet, exportEnvList, exportKVIncr, exportKVSetIf, exportFail, exportInvoke}
 }
 
 // exportStatusImports installs in builder the imports of statusImports,
@@ -75,4 +76,10 @@ func exportStatusImports(builder wazero.HostModuleBuilder, bridge *hostBridge) {
 		WithGoModuleFunction(api.GoModuleFunc(bridge.fail), []api.ValueType{i32, i32}, nil).
 		WithParameterNames("failure_ptr", "failure_len").
 		Export(exportFail)
+
+	builder.NewFunctionBuilder().
+		WithGoModuleFunction(api.GoModuleFunc(bridge.invoke), []api.ValueType{i32, i32, i32}, []api.ValueType{i32}).
+		WithParameterNames("req_ptr", "req_len", "out").
+		WithResultNames("status").
+		Export(exportInvoke)
 }
