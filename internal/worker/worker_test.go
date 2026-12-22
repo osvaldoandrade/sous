@@ -1163,28 +1163,54 @@ func TestTheInvokerBoundsTheLogOfAProcess(t *testing.T) {
 // the Python interpreter does not get the pipes. It gets its standard streams
 // and the two ends of its bridge to the process, 3 and 4, which the process
 // serves: a function that writes on them talks to the process, not to the
-// invoker.
+// invoker. No other descriptor it holds is a pipe or a socket; one that the
+// interpreter's own libraries open, a file, is no way to the invoker.
 func TestTheInterpreterDoesNotGetThePipes(t *testing.T) {
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skipf("python3 not on PATH: %v", err)
 	}
 	h := newHarness(t)
 	raw := pyBundle(t, 64, `
-import json, os, cs
+import json, os, stat, cs
 def handler(event, ctx):
     found = []
     for fd in range(3, 256):
         try:
-            os.fstat(fd)
-            found.append(fd)
+            mode = os.fstat(fd).st_mode
         except OSError:
-            pass
+            continue
+        kind = "pipe" if stat.S_ISFIFO(mode) else "socket" if stat.S_ISSOCK(mode) else "file" if stat.S_ISREG(mode) else "other"
+        try:
+            target = os.readlink("/proc/self/fd/%d" % fd)
+        except Exception:
+            target = ""
+        found.append({"fd": fd, "kind": kind, "target": target})
     cs.log.info("over the bridge")
     return {"statusCode": 200, "headers": {}, "body": json.dumps(found)}
 `)
 	out := h.run(t.Context(), t, jobFor("acme", raw, 64, 20*time.Second))
-	if out.Status != "success" || out.Result == nil || out.Result.Body != "[3, 4]" || len(out.Logs) != 1 || out.Logs[0] != "[info] over the bridge" {
-		t.Fatalf("descriptors open in the interpreter: %s %+v %+v %q", out.Status, out.Error, out.Result, out.Logs)
+	if out.Status != "success" || out.Result == nil || len(out.Logs) != 1 || out.Logs[0] != "[info] over the bridge" {
+		t.Fatalf("the interpreter = %s %+v %+v %q", out.Status, out.Error, out.Result, out.Logs)
+	}
+	var found []struct {
+		FD     int    `json:"fd"`
+		Kind   string `json:"kind"`
+		Target string `json:"target"`
+	}
+	if err := json.Unmarshal([]byte(out.Result.Body), &found); err != nil {
+		t.Fatalf("the body %q: %v", out.Result.Body, err)
+	}
+	bridge := 0
+	for _, d := range found {
+		switch {
+		case (d.FD == 3 || d.FD == 4) && d.Kind == "pipe":
+			bridge++
+		case d.Kind == "pipe" || d.Kind == "socket":
+			t.Errorf("the interpreter holds descriptor %d, a %s (%s), beyond its bridge: %s", d.FD, d.Kind, d.Target, out.Result.Body)
+		}
+	}
+	if bridge != 2 {
+		t.Errorf("the interpreter holds %d ends of its bridge at 3 and 4, want 2: %s", bridge, out.Result.Body)
 	}
 }
 
