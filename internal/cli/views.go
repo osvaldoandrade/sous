@@ -72,6 +72,13 @@ func functionDetailView() output.View[api.FunctionDetail] {
 			}
 			return list(out)
 		}},
+		// The sampling of the latest version.
+		{Name: "sampling", Value: func(d api.FunctionDetail) string {
+			if d.LatestVersion == nil {
+				return ""
+			}
+			return samplingText(d.LatestVersion.Config.Sampling)
+		}},
 	}}
 }
 
@@ -84,6 +91,7 @@ func versionView() output.View[api.Version] {
 		{Name: "memory mb", Value: func(v api.Version) string { return num(int64(v.Config.MemoryMB)) }},
 		// A version that names no durability has the default.
 		{Name: "durability", Value: func(v api.Version) string { return cmp.Or(v.Config.Durability, api.DurabilitySync) }},
+		{Name: "sampling", Value: func(v api.Version) string { return samplingText(v.Config.Sampling) }},
 		{Name: "signed by", Value: func(v api.Version) string {
 			if v.Signature == nil {
 				return ""
@@ -91,6 +99,35 @@ func versionView() output.View[api.Version] {
 			return v.Signature.KID
 		}},
 	}}
+}
+
+// samplingText says which activations a sampling policy keeps in full:
+// always, for none, head 10/min, tail errors,slow>=250ms or probabilistic
+// 0.05. The mode is read as the invoker reads it, in any case and with
+// spaces around it.
+func samplingText(p *api.SamplingPolicy) string {
+	if p == nil {
+		return api.SamplingAlways
+	}
+	switch mode := strings.ToLower(strings.TrimSpace(p.Mode)); mode {
+	case "", api.SamplingAlways:
+		return api.SamplingAlways
+	case api.SamplingHead:
+		return fmt.Sprintf("%s %d/min", mode, p.HeadPerMinute)
+	case api.SamplingTail:
+		var rules []string
+		if p.TailOnError {
+			rules = append(rules, "errors")
+		}
+		if p.TailOnSlowMs > 0 {
+			rules = append(rules, fmt.Sprintf("slow>=%dms", p.TailOnSlowMs))
+		}
+		return strings.TrimSpace(mode + " " + list(rules))
+	case api.SamplingProbabilistic:
+		return mode + " " + strconv.FormatFloat(p.Probability, 'g', -1, 64)
+	default:
+		return mode
+	}
 }
 
 func aliasView() output.View[api.Alias] {

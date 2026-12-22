@@ -62,6 +62,22 @@ func TestEveryCommandSendsItsRequest(t *testing.T) {
 			"GET", nsPath + "/functions/hello/versions/4", 200,
 			`{"version":4,"sha256":"abd","config":{"durability":"async"},"published_at_ms":1}`,
 		}, "", "async"},
+		{"fn versions of one that keeps every activation", []string{"fn", "versions", "hello", "3"}, route{
+			"GET", nsPath + "/functions/hello/versions/3", 200,
+			`{"version":3,"sha256":"abc","config":{},"published_at_ms":1}`,
+		}, "", "always"},
+		{"fn versions of one sampled at its tail", []string{"fn", "versions", "hello", "5"}, route{
+			"GET", nsPath + "/functions/hello/versions/5", 200,
+			`{"version":5,"sha256":"abe","config":{"sampling":{"mode":"tail","tail_on_error":true,"tail_on_slow_ms":250}},"published_at_ms":1}`,
+		}, "", "tail errors,slow>=250ms"},
+		{"fn versions sampled at their head", []string{"fn", "versions", "hello"}, route{
+			"GET", nsPath + "/functions/hello/versions", 200,
+			`{"items":[{"version":6,"sha256":"abf","config":{"sampling":{"mode":"head","head_per_minute":10}},"published_at_ms":1}],"next_cursor":""}`,
+		}, "", "head 10/min"},
+		{"fn get of one sampled by probability", []string{"fn", "get", "hello"}, route{
+			"GET", nsPath + "/functions/hello", 200,
+			`{"function":` + fn + `,"aliases":[],"latest_version":{"version":7,"sha256":"x","config":{"sampling":{"mode":"probabilistic","probability":0.05}},"published_at_ms":1}}`,
+		}, "", "probabilistic 0.05"},
 		{"fn sbom", []string{"fn", "sbom", "hello", "3"}, route{"GET", nsPath + "/functions/hello/versions/3/sbom", 200, `{"bomFormat":"CycloneDX"}`}, "", `{"bomFormat":"CycloneDX"}`},
 		{"a name is one segment", []string{"fn", "get", "a/b?c"}, route{"GET", nsPath + "/functions/a%2Fb%3Fc", 200, `{"function":` + fn + `}`}, "", "hello"},
 		{"another namespace", []string{"fn", "list", "-n", "payments"}, route{"GET", tenantPath + "/namespaces/payments/functions", 200, `{"items":[],"next_cursor":""}`}, "", ""},
