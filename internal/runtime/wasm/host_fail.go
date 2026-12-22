@@ -45,6 +45,26 @@ func decodeFailure(raw []byte) error {
 	return rt.NewFunctionError(chosen.Code, chosen.Message, chosen.Retryable)
 }
 
+// errNoFailure is what cs_fail_last fails with before any host call failed.
+var errNoFailure = cserrors.New(cserrors.CSValidationFailed, "cs_fail_last: no host call failed in this invocation")
+
+// failLast implements cs_fail_last(): the module fails with the last failure
+// of a host call in this invocation, the one cs_last_error answers, as a
+// cs-js function fails that lets the error of that call through: the type
+// and the code the error resolves to (runtime.Classify), its text as the
+// message, and, for a function cs_invoke called that failed on purpose,
+// that function's code and word on retrying. cs_fail_last never returns;
+// before any call failed it ends the invocation with a validation failure.
+func (b *hostBridge) failLast(_ context.Context, _ api.Module, _ []uint64) {
+	b.mu.RLock()
+	err := b.lastErr
+	b.mu.RUnlock()
+	if err == nil {
+		err = errNoFailure
+	}
+	panic(&guestFailure{err: err})
+}
+
 // endIfFailed lets a failure the module chose while the host called it, in
 // cs_alloc, end the invocation as cs_fail does anywhere else.
 func endIfFailed(err error) {

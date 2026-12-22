@@ -162,7 +162,7 @@ The fixtures under `test/parity/fixtures/` cover these scenarios:
 | `timeout` | a handler that runs past `manifest.limits.timeoutMs` ends with `status: "timeout"` and `CS_RUNTIME_TIMEOUT` |
 | `simple-echo` | the function returns the event with a deterministic header |
 | `kv-roundtrip` | a value written and read back through the KV host API |
-| `capability-denied` | a refusal the function does not handle fails the invocation with the message `kv prefix not allowed` |
+| `capability-denied` | a refusal the function does not handle fails the invocation as that error: an `Exception` resolved to `CS_RUNTIME_EXCEPTION`, without a code of the function, its message `CS_RUNTIME_CAPABILITY_DENIED: kv prefix not allowed`; the module of cs-wasm lets it through with `cs_fail_last` |
 
 The corpus grows as the platform grows. Host APIs that have no fixture yet — `cs.codeq.publish`, `cs.http.fetch`, `cs.invoke` — need one before the adapters can claim parity on them. Runtime error codes that have no fixture yet — `CS_RUNTIME_MEMORY_LIMIT`, `CS_EGRESS_DENIED`, `CS_RUNTIME_EXCEPTION` — need a fixture that exercises them. The corpus is the executable inventory of what the platform's runtime contract actually covers; gaps in the corpus are gaps in the contract.
 
@@ -182,10 +182,7 @@ A change that touches an adapter typically updates the per-adapter unit tests fi
 
 ## Coverage of the three runtimes
 
-Every fixture has a cs-js and a cs-python function. Three have no cs-wasm module, and their descriptions say why:
-
-- `simple-echo` and `kv-roundtrip` read the event. A module without a JSON decoder cannot do that.
-- `capability-denied` leaves the refusal unhandled. A module cannot fail with an error of the platform, because `cs_fail` takes the function's own codes, and a trap does not carry the refusal. `capability-refused` holds the three runtimes to the same refusal instead.
+Every fixture has a cs-js and a cs-python function. Two have no cs-wasm module, and their descriptions say why: `simple-echo` and `kv-roundtrip` read the event, which a module without a JSON decoder cannot do. `capability-denied` leaves a refusal unhandled in the three runtimes: its module fails with the refusal through `cs_fail_last`, as a cs-js or cs-python function fails that does not catch the error, and the outcomes agree in type, resolved code, code and `retryable`.
 
 The modules of cs-wasm are `test/parity/fixtures/<name>/module.wasm`, checked in, so that a fixture is data any runner of the matrix can load. No `wat2wasm` is needed to build them. Their source is Go, in `internal/runtime/parity/guests_test.go`, written with the instructions of `internal/testutil/wasmmod`, much as a `.wat` file would be. Each module calls the imports of `spec/wasm/cs_host.h` the way the cs-js and cs-python functions call `cs`, and answers what they answer. `TestTheWasmFixturesAreBuiltFromTheirSource` fails when a checked-in module is not what its source builds, or when a fixture names a module that has no source. `go test ./internal/runtime/parity -run TestTheWasmFixturesAreBuiltFromTheirSource -update` writes the modules again.
 

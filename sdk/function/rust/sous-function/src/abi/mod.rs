@@ -100,6 +100,7 @@ mod imports {
         pub(crate) fn cs_env_list(out: *mut CsBuf) -> i32;
         pub(crate) fn cs_last_error(out: *mut CsBuf) -> i32;
         pub(crate) fn cs_fail(failure: *const u8, failure_len: u32) -> !;
+        pub(crate) fn cs_fail_last() -> !;
         pub(crate) fn cs_invoke(request: *const u8, request_len: u32, out: *mut CsBuf) -> i32;
     }
 }
@@ -109,8 +110,8 @@ use imports::*;
 
 #[cfg(not(target_arch = "wasm32"))]
 use host::{
-    cs_codeq_publish, cs_env_get, cs_env_list, cs_fail, cs_http_fetch2, cs_invoke, cs_kv_del,
-    cs_kv_get2, cs_kv_incr, cs_kv_set, cs_kv_set_if, cs_last_error, cs_log_write,
+    cs_codeq_publish, cs_env_get, cs_env_list, cs_fail, cs_fail_last, cs_http_fetch2, cs_invoke,
+    cs_kv_del, cs_kv_get2, cs_kv_incr, cs_kv_set, cs_kv_set_if, cs_last_error, cs_log_write,
 };
 
 /// Room for size bytes, which the host fills: the request of `handle` and
@@ -282,6 +283,13 @@ pub(crate) fn invoke(request: &[u8]) -> Result<Option<Vec<u8>>, i32> {
 pub(crate) fn fail(failure: &[u8]) -> ! {
     // SAFETY: failure is readable; cs_fail does not return.
     unsafe { cs_fail(failure.as_ptr(), len32(failure)) }
+}
+
+/// Fails the invocation with the last failure of a host call, the one
+/// `cs_last_error` answers, as an error the function did not handle.
+pub(crate) fn fail_last() -> ! {
+    // SAFETY: cs_fail_last takes nothing and does not return.
+    unsafe { cs_fail_last() }
 }
 
 /// Ends the invocation as a module that trapped: an Exception without a

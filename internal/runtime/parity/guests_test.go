@@ -124,6 +124,12 @@ var guests = map[string]func() []byte{
 		g.call("cs_last_error", wasmmod.I32Const(buf)).expect(0, `{"step":2}`)
 		return g.answerBuffer(buf)
 	},
+	"capability-denied": func() []byte {
+		g := newGuest()
+		g.call("cs_kv_get2", g.text("forbidden:key"), wasmmod.I32Const(buf)).drop()
+		g.call("cs_fail_last")
+		return g.answer(`{"statusCode":200,"body":"ok"}`)
+	},
 	"timeout": func() []byte {
 		g := newGuest()
 		g.body = append(g.body, 0x03, 0x40, 0x0c, 0x00, 0x0b) // loop; br 0; end
@@ -153,6 +159,7 @@ var abi = func() map[string]wasmmod.Import {
 		"cs_env_list":   {Params: []wasmmod.ValueType{i32}, Results: status},
 		"cs_last_error": {Params: []wasmmod.ValueType{i32}, Results: status},
 		"cs_fail":       {Params: []wasmmod.ValueType{i32, i32}},
+		"cs_fail_last":  {},
 	}
 	for name, imp := range out {
 		imp.Name = name
