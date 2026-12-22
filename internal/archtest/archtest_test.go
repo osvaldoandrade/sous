@@ -162,8 +162,8 @@ func allowed(from, imp, to string, mine bool) string {
 	case under(from, "sdk"):
 		// The conformance suite holds the SDKs to the API as a client sees
 		// it, so it reaches nothing of the server.
-		if !isStdlib(imp) && (!mine || !under(to, "api", "client")) {
-			return "the conformance suite of the SDKs depends on the standard library, api and client alone"
+		if !isStdlib(imp) && (!mine || !under(to, "api", "client", "sdk")) {
+			return "the conformance suite of the SDKs depends on the standard library, api, client and itself alone"
 		}
 	}
 	if !mine {
@@ -237,6 +237,7 @@ func TestTheRulesRefuseWhatTheySay(t *testing.T) {
 		{"cmd/cs-cli", module + "internal/runtime/python"},
 		{"sdk/conformance", module + "api"},
 		{"sdk/conformance", module + "client"},
+		{"sdk/conformance/cmd/conformance", module + "sdk/conformance/gosdk"},
 	} {
 		to, mine := local(tc.imp)
 		if why := allowed(tc.from, tc.imp, to, mine); why != "" {
