@@ -110,8 +110,9 @@ func answerBuffer(addr int32) []byte {
 // A call of cs_invoke that is refused or fails returns a status, leaves its
 // buffer {0, 0} and its failure for cs_last_error, as every host call does.
 // A called function that failed with a code it chose makes the failure
-// CS_INVOKE_FAILED, which carries that failure as functionError, in the
-// shape cs_fail takes, and its word on retrying.
+// CS_INVOKE_FAILED, retryable as the contract says of the code, as in
+// cs-js, which carries that failure, with its own word on retrying, as
+// functionError, in the shape cs_fail takes.
 func TestAFailedCsInvokeSaysWhyThroughCsLastError(t *testing.T) {
 	yes, no := true, false
 	failedWith := func(e domain.InvocationError) *callsInvoker {
@@ -135,7 +136,7 @@ func TestAFailedCsInvokeSaysWhyThroughCsLastError(t *testing.T) {
 		{"a call the invoker refused", &callsInvoker{err: cserrors.New(cserrors.CSInvokeDepthExceeded, "too deep")}, charging(), `{"ref":"billing/charge@prod"}`, StatusErrHostFailure, cserrors.CSInvokeDepthExceeded, false, nil, 1},
 		{"a function that threw", failedWith(domain.InvocationError{Type: "Exception", Message: "boom"}), charging(), `{"ref":"billing/charge@prod"}`, StatusErrHostFailure, cserrors.CSInvokeFailed, false, nil, 1},
 		{"a function that failed with a code it chose", failedWith(domain.InvocationError{Type: "Exception", Message: declined.Message, Code: declined.Code, Retryable: &no}), charging(), `{"ref":"billing/charge@prod"}`, StatusErrHostFailure, cserrors.CSInvokeFailed, false, declined, 1},
-		{"a function that failed and may succeed again", failedWith(domain.InvocationError{Type: "Exception", Message: busy.Message, Code: busy.Code, Retryable: &yes}), charging(), `{"ref":"billing/charge@prod"}`, StatusErrHostFailure, cserrors.CSInvokeFailed, true, busy, 1},
+		{"a function that failed and may succeed again", failedWith(domain.InvocationError{Type: "Exception", Message: busy.Message, Code: busy.Code, Retryable: &yes}), charging(), `{"ref":"billing/charge@prod"}`, StatusErrHostFailure, cserrors.CSInvokeFailed, false, busy, 1},
 		{"no invoker", nil, charging(), `{"ref":"billing/charge@prod"}`, StatusErrHostFailure, cserrors.CSInvokerUnavailable, true, nil, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

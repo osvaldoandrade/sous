@@ -31,8 +31,9 @@ type lastFailure struct {
 // failureOf is err, what a host call failed with, in the error model of the
 // contract. A failure that carries no code of the platform, such as one of
 // a service that answered a plain error, takes fallback, the code of the
-// failure of that call. A failure that carries the failure a function
-// chose keeps it, and takes its word on retrying when it said one.
+// failure of that call. retryable is what the contract says of the code, as
+// cs-js says it; a failure that carries the failure a function chose keeps
+// it, with that function's own word on retrying.
 func failureOf(err error, fallback cserrors.Code) lastFailure {
 	f := lastFailure{Code: fallback, Message: err.Error()}
 	var coded *cserrors.CSError
@@ -46,9 +47,6 @@ func failureOf(err error, fallback cserrors.Code) lastFailure {
 	var chosen *rt.FunctionError
 	if errors.As(err, &chosen) {
 		f.FunctionError = &rt.FunctionError{Code: chosen.Code, Message: chosen.Message, Retryable: chosen.Retryable}
-		if chosen.Retryable != nil {
-			f.Retryable = *chosen.Retryable
-		}
 	}
 	return f
 }
