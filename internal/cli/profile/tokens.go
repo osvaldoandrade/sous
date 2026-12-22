@@ -63,11 +63,14 @@ func (t *Tokens) Token(ctx context.Context) (string, error) {
 	return t.renew(ctx)
 }
 
-// Renew replaces the token with a new one for the API key, as after an
-// answer 401 to a token that had not expired yet.
-func (t *Tokens) Renew(ctx context.Context) (string, error) {
+// Refresh returns a token other than refused, which Sous answered with 401:
+// the one another call already got, or a new one for the API key.
+func (t *Tokens) Refresh(ctx context.Context, refused string) (string, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if t.cred.Token != "" && t.cred.Token != refused && !t.expiring() {
+		return t.cred.Token, nil
+	}
 	if t.cred.APIKey == "" {
 		return "", failure.Usage("Sous refused the access token of profile "+t.name, "log in again with cs auth login")
 	}

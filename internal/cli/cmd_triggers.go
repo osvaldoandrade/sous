@@ -1,8 +1,16 @@
 package cli
 
 import (
+	"context"
+	"strings"
+
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
+
+	"github.com/osvaldoandrade/sous/api"
+	"github.com/osvaldoandrade/sous/client"
+	"github.com/osvaldoandrade/sous/internal/cli/failure"
+	"github.com/osvaldoandrade/sous/internal/cli/output"
 )
 
 // scheduleOptions are the flags of cs schedule create.
@@ -21,7 +29,27 @@ func (c *cli) scheduleCommand() *cobra.Command {
 		Example: "  cs schedule create reconcile --function reconcile@prod --every 30s\n" +
 			"  cs schedule create nightly --function report@prod --cron '0 3 * * *' --tz Europe/Lisbon",
 		Args: positional("<name>"),
-		RunE: pending,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			ref, err := parseRef(o.function)
+			if err != nil {
+				return err
+			}
+			payload, err := c.readJSON(o.payload, o.data, "payload")
+			if err != nil {
+				return err
+			}
+			req := api.CreateScheduleRequest{
+				Name: args[0], EverySeconds: o.every, OverlapPolicy: o.overlap, Ref: ref, Payload: payload,
+				Cron: o.cron, TZ: o.tz, JitterMs: int64(o.jitter) * 1000,
+			}
+			return c.withSession(cmd.Context(), func(ctx context.Context, s *session) error {
+				schedule, err := s.Schedules.Create(ctx, req, client.IdempotencyKey(client.NewIdempotencyKey()))
+				if err != nil {
+					return err
+				}
+				return output.One(c.printer, schedule, scheduleView())
+			})
+		},
 	}, "createSchedule")
 	f := create.Flags()
 	f.StringVar(&o.function, "function", "", "Function to run, as <function>@<alias|version>")
@@ -36,12 +64,51 @@ func (c *cli) scheduleCommand() *cobra.Command {
 	create.MarkFlagsMutuallyExclusive("every", "cron")
 	create.MarkFlagsOneRequired("every", "cron")
 
-	return newGroup("schedule", "Run functions at intervals or on cron rules",
-		create,
-		calls(&cobra.Command{Use: "list", Short: "List the schedules of the namespace", Args: positional(), RunE: pending}, "listSchedules"),
-		calls(&cobra.Command{Use: "get <name>", Short: "Show a schedule", Args: positional("<name>"), RunE: pending}, "getSchedule"),
-		calls(&cobra.Command{Use: "delete <name>", Short: "Delete a schedule", Args: positional("<name>"), RunE: pending}, "deleteSchedule"),
-	)
+	list := calls(&cobra.Command{
+		Use: "list", Short: "List the schedules of the namespace", Args: positional(),
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return c.withSession(cmd.Context(), func(ctx context.Context, s *session) error {
+				schedules, err := collect(s.Schedules.List(ctx, client.ListOptions{}))
+				if err != nil {
+					return err
+				}
+				return output.Many(c.printer, schedules, scheduleView())
+			})
+		},
+	}, "listSchedules")
+	get := calls(&cobra.Command{
+		Use: "get <name>", Short: "Show a schedule", Args: positional("<name>"),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return c.withSession(cmd.Context(), func(ctx context.Context, s *session) error {
+				schedule, err := s.Schedules.Get(ctx, args[0])
+				if err != nil {
+					return err
+				}
+				return output.One(c.printer, schedule, scheduleView())
+			})
+		},
+	}, "getSchedule")
+	del := calls(&cobra.Command{
+		Use: "delete <name>", Short: "Delete a schedule", Args: positional("<name>"),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return c.withSession(cmd.Context(), func(ctx context.Context, s *session) error {
+				if err := s.Schedules.Delete(ctx, args[0]); err != nil {
+					return err
+				}
+				return c.printDeleted("schedule", args[0])
+			})
+		},
+	}, "deleteSchedule")
+	return newGroup("schedule", "Run functions at intervals or on cron rules", create, list, get, del)
+}
+
+// withSession runs do with the session of the command.
+func (c *cli) withSession(ctx context.Context, do func(context.Context, *session) error) error {
+	s, err := c.session()
+	if err != nil {
+		return err
+	}
+	return do(ctx, s)
 }
 
 // subscriptionOptions are the flags of cs subscription create and update.
@@ -65,32 +132,99 @@ func (c *cli) subscriptionCommand() *cobra.Command {
 		Short:   "Run a function for each message on a codeQ topic",
 		Example: "  cs subscription create orders --topic orders.created --function fulfil@prod",
 		Args:    positional("<name>"),
-		RunE:    pending,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			ref, err := parseRef(create.function)
+			if err != nil {
+				return err
+			}
+			req := api.CreateSubscriptionRequest{
+				Name: args[0], Topic: create.topic, Filter: create.filter, Ref: ref, Mode: create.mode, MaxConcurrency: create.maxConcurrency,
+			}
+			return c.subscriptionDo(cmd.Context(), func(ctx context.Context, s *session) (api.Subscription, error) {
+				return s.Subscriptions.Create(ctx, req, client.IdempotencyKey(client.NewIdempotencyKey()))
+			})
+		},
 	}, "createSubscription")
 	create.add(createCmd.Flags())
 	updateCmd := calls(&cobra.Command{
 		Use:   "update <name>",
 		Short: "Replace what a subscription consumes and runs",
 		Args:  positional("<name>"),
-		RunE:  pending,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			ref, err := parseRef(update.function)
+			if err != nil {
+				return err
+			}
+			req := api.UpdateSubscriptionRequest{Topic: update.topic, Filter: update.filter, Ref: ref, Mode: update.mode, MaxConcurrency: update.maxConcurrency}
+			return c.subscriptionDo(cmd.Context(), func(ctx context.Context, s *session) (api.Subscription, error) {
+				return s.Subscriptions.Update(ctx, args[0], req)
+			})
+		},
 	}, "updateSubscription")
 	update.add(updateCmd.Flags())
 	for _, cmd := range []*cobra.Command{createCmd, updateCmd} {
 		_ = cmd.MarkFlagRequired("topic")
 		_ = cmd.MarkFlagRequired("function")
 	}
+	byName := func(use, short, operation string, do func(context.Context, *session, string) (api.Subscription, error)) *cobra.Command {
+		return calls(&cobra.Command{
+			Use: use + " <name>", Short: short, Args: positional("<name>"),
+			RunE: func(cmd *cobra.Command, args []string) error {
+				return c.subscriptionDo(cmd.Context(), func(ctx context.Context, s *session) (api.Subscription, error) {
+					return do(ctx, s, args[0])
+				})
+			},
+		}, operation)
+	}
+	list := calls(&cobra.Command{
+		Use: "list", Short: "List the subscriptions of the namespace", Args: positional(),
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return c.withSession(cmd.Context(), func(ctx context.Context, s *session) error {
+				subs, err := collect(s.Subscriptions.List(ctx, client.ListOptions{}))
+				if err != nil {
+					return err
+				}
+				return output.Many(c.printer, subs, subscriptionView())
+			})
+		},
+	}, "listSubscriptions")
+	del := calls(&cobra.Command{
+		Use: "delete <name>", Short: "Delete a subscription", Args: positional("<name>"),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return c.withSession(cmd.Context(), func(ctx context.Context, s *session) error {
+				if err := s.Subscriptions.Delete(ctx, args[0]); err != nil {
+					return err
+				}
+				return c.printDeleted("subscription", args[0])
+			})
+		},
+	}, "deleteSubscription")
 	return newGroup("subscription", "Run functions for the messages of codeQ topics (also cs codeq subscription)",
-		createCmd,
-		calls(&cobra.Command{Use: "list", Short: "List the subscriptions of the namespace", Args: positional(), RunE: pending}, "listSubscriptions"),
-		calls(&cobra.Command{Use: "get <name>", Short: "Show a subscription", Args: positional("<name>"), RunE: pending}, "getSubscription"),
-		updateCmd,
-		calls(&cobra.Command{Use: "delete <name>", Short: "Delete a subscription", Args: positional("<name>"), RunE: pending}, "deleteSubscription"),
-		calls(&cobra.Command{Use: "enable <name>", Short: "Run the function of a subscription again", Args: positional("<name>"), RunE: pending}, "enableSubscription"),
-		calls(&cobra.Command{
-			Use: "disable <name>", Short: "Stop running the function of a subscription; its messages wait on the topic",
-			Args: positional("<name>"), RunE: pending,
-		}, "disableSubscription"),
+		createCmd, list,
+		byName("get", "Show a subscription", "getSubscription", func(ctx context.Context, s *session, name string) (api.Subscription, error) {
+			return s.Subscriptions.Get(ctx, name)
+		}),
+		updateCmd, del,
+		byName("enable", "Run the function of a subscription again", "enableSubscription", func(ctx context.Context, s *session, name string) (api.Subscription, error) {
+			return s.Subscriptions.Enable(ctx, name)
+		}),
+		byName("disable", "Stop running the function of a subscription; its messages wait on the topic", "disableSubscription",
+			func(ctx context.Context, s *session, name string) (api.Subscription, error) {
+				return s.Subscriptions.Disable(ctx, name)
+			}),
 	)
+}
+
+// subscriptionDo runs do with the session of the command and prints the
+// subscription it returns.
+func (c *cli) subscriptionDo(ctx context.Context, do func(context.Context, *session) (api.Subscription, error)) error {
+	return c.withSession(ctx, func(ctx context.Context, s *session) error {
+		sub, err := do(ctx, s)
+		if err != nil {
+			return err
+		}
+		return output.One(c.printer, sub, subscriptionView())
+	})
 }
 
 // workerOptions are the flags of cs worker create and update.
@@ -116,6 +250,32 @@ func (o *workerOptions) add(f *pflag.FlagSet) {
 	f.BoolVar(&o.disabled, "disabled", false, "Keep the binding without polling for it")
 }
 
+// request is the binding the flags describe, named name.
+func (o workerOptions) request(name string) (api.CreateWorkerBindingRequest, error) {
+	req := api.CreateWorkerBindingRequest{
+		Name: name, Domain: o.domain, Tasklist: o.tasklist, WorkerID: o.workerID,
+		ActivityMap: map[string]api.FunctionRef{}, Kind: o.kind, InputCodec: o.inputCodec, OutputCodec: o.outputCodec,
+	}
+	req.Pollers.Activity = o.pollers
+	req.Limits.MaxInflightTasks = o.maxInflight
+	if o.disabled {
+		enabled := false
+		req.Enabled = &enabled
+	}
+	for _, a := range o.activities {
+		typ, target, ok := strings.Cut(a, "=")
+		if !ok || typ == "" {
+			return req, failure.Usagef("--activity %q: write <type>=<function>@<alias|version>", a)
+		}
+		ref, err := parseRef(target)
+		if err != nil {
+			return req, err
+		}
+		req.ActivityMap[typ] = ref
+	}
+	return req, nil
+}
+
 func (c *cli) workerCommand() *cobra.Command {
 	var create, update workerOptions
 	createCmd := calls(&cobra.Command{
@@ -124,14 +284,30 @@ func (c *cli) workerCommand() *cobra.Command {
 		Example: "  cs worker create payments --domain payments --tasklist payments-activities \\\n" +
 			"    --worker-id sous-1 --activity ChargeCard=charge@prod",
 		Args: positional("<name>"),
-		RunE: pending,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			req, err := create.request(args[0])
+			if err != nil {
+				return err
+			}
+			return c.workerDo(cmd.Context(), func(ctx context.Context, s *session) (api.WorkerBinding, error) {
+				return s.Workers.Create(ctx, req, client.IdempotencyKey(client.NewIdempotencyKey()))
+			})
+		},
 	}, "createWorkerBinding")
 	create.add(createCmd.Flags())
 	updateCmd := calls(&cobra.Command{
 		Use:   "update <name>",
 		Short: "Replace a worker binding",
 		Args:  positional("<name>"),
-		RunE:  pending,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			req, err := update.request(args[0])
+			if err != nil {
+				return err
+			}
+			return c.workerDo(cmd.Context(), func(ctx context.Context, s *session) (api.WorkerBinding, error) {
+				return s.Workers.Update(ctx, args[0], req)
+			})
+		},
 	}, "updateWorkerBinding")
 	update.add(updateCmd.Flags())
 	for _, cmd := range []*cobra.Command{createCmd, updateCmd} {
@@ -139,11 +315,48 @@ func (c *cli) workerCommand() *cobra.Command {
 			_ = cmd.MarkFlagRequired(name)
 		}
 	}
-	return newGroup("worker", "Run functions for Cadence task lists (also cs cadence worker)",
-		createCmd,
-		calls(&cobra.Command{Use: "list", Short: "List the worker bindings of the namespace", Args: positional(), RunE: pending}, "listWorkerBindings"),
-		calls(&cobra.Command{Use: "get <name>", Short: "Show a worker binding", Args: positional("<name>"), RunE: pending}, "getWorkerBinding"),
-		updateCmd,
-		calls(&cobra.Command{Use: "delete <name>", Short: "Delete a worker binding", Args: positional("<name>"), RunE: pending}, "deleteWorkerBinding"),
-	)
+	list := calls(&cobra.Command{
+		Use: "list", Short: "List the worker bindings of the namespace", Args: positional(),
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return c.withSession(cmd.Context(), func(ctx context.Context, s *session) error {
+				workers, err := collect(s.Workers.List(ctx, client.ListOptions{}))
+				if err != nil {
+					return err
+				}
+				return output.Many(c.printer, workers, workerView())
+			})
+		},
+	}, "listWorkerBindings")
+	get := calls(&cobra.Command{
+		Use: "get <name>", Short: "Show a worker binding", Args: positional("<name>"),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return c.workerDo(cmd.Context(), func(ctx context.Context, s *session) (api.WorkerBinding, error) {
+				return s.Workers.Get(ctx, args[0])
+			})
+		},
+	}, "getWorkerBinding")
+	del := calls(&cobra.Command{
+		Use: "delete <name>", Short: "Delete a worker binding", Args: positional("<name>"),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return c.withSession(cmd.Context(), func(ctx context.Context, s *session) error {
+				if err := s.Workers.Delete(ctx, args[0]); err != nil {
+					return err
+				}
+				return c.printDeleted("worker binding", args[0])
+			})
+		},
+	}, "deleteWorkerBinding")
+	return newGroup("worker", "Run functions for Cadence task lists (also cs cadence worker)", createCmd, list, get, updateCmd, del)
+}
+
+// workerDo runs do with the session of the command and prints the binding
+// it returns.
+func (c *cli) workerDo(ctx context.Context, do func(context.Context, *session) (api.WorkerBinding, error)) error {
+	return c.withSession(ctx, func(ctx context.Context, s *session) error {
+		w, err := do(ctx, s)
+		if err != nil {
+			return err
+		}
+		return output.One(c.printer, w, workerView())
+	})
 }

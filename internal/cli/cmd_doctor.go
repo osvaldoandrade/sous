@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -70,7 +71,8 @@ func (c *cli) doctorCommand() *cobra.Command {
 }
 
 func (c *cli) doctor(ctx context.Context) error {
-	checks := []check{c.checkProfile(), c.checkPython(), c.checkRuntime(ctx), c.checkConfigDir()}
+	checks := c.checkServer(ctx)
+	checks = append(checks, c.checkPython(), c.checkRuntime(ctx), c.checkConfigDir())
 	if err := output.Many(c.printer, checks, checkView()); err != nil {
 		return err
 	}
@@ -82,13 +84,74 @@ func (c *cli) doctor(ctx context.Context) error {
 	return nil
 }
 
-func (c *cli) checkProfile() check {
+// doctorTimeout bounds each request of cs doctor.
+const doctorTimeout = 5 * time.Second
+
+// checkServer checks the profile, then what it reaches: the control plane,
+// alive and ready, the session it accepts, and the Tikti that renews it.
+func (c *cli) checkServer(ctx context.Context) []check {
 	t, err := c.loggedIn()
 	if err != nil {
 		e := failure.Of(err)
-		return failed("profile", failure.Local, e.Message, e.Hint)
+		return []check{failed("profile", failure.Local, e.Message, e.Hint)}
 	}
-	return passed("profile", "profile "+t.Name+": tenant "+t.Profile.Tenant+" at "+t.Profile.APIURL)
+	checks := []check{passed("profile", "profile "+t.Name+": tenant "+t.Profile.Tenant+" at "+t.Profile.APIURL)}
+	s, err := c.session()
+	if err != nil {
+		e := failure.Of(err)
+		return append(checks, failed("control-plane", e.Kind, e.Message, e.Hint))
+	}
+	call := func(name string, do func(context.Context) (string, error)) check {
+		ctx, cancel := context.WithTimeout(ctx, doctorTimeout)
+		defer cancel()
+		detail, err := do(ctx)
+		if err != nil {
+			e := failure.Of(explain(err))
+			return failed(name, e.Kind, e.Error(), e.Hint)
+		}
+		return passed(name, detail)
+	}
+	checks = append(checks,
+		call("control-plane", func(ctx context.Context) (string, error) {
+			if _, err := s.Health.Live(ctx); err != nil {
+				return "", err
+			}
+			info, err := s.Info.Get(ctx)
+			if err != nil {
+				return "", err
+			}
+			return "Sous " + info.Version + " at " + s.BaseURL() + ", API " + info.APIVersion, nil
+		}),
+		call("ready", func(ctx context.Context) (string, error) {
+			status, err := s.Health.Ready(ctx)
+			return status.Status, err
+		}),
+		call("session", func(ctx context.Context) (string, error) {
+			who, err := s.Auth.Whoami(ctx)
+			return who.Sub + " of tenant " + who.Tenant, err
+		}),
+		c.checkTikti(ctx, s),
+	)
+	return checks
+}
+
+// checkTikti checks the Tikti that renews the token of the profile: it
+// exchanges the API key for a new token, which is stored as a renewal is.
+func (c *cli) checkTikti(ctx context.Context, s *session) check {
+	cred := s.target.Credential
+	if cred.APIKey == "" {
+		return check{
+			Name: "tikti", Status: checkWarn, Detail: "the profile logged in with a token, which is not renewed",
+			Hint: "log in with an API key to keep the session alive",
+		}
+	}
+	ctx, cancel := context.WithTimeout(ctx, doctorTimeout)
+	defer cancel()
+	if _, err := s.tokens.Refresh(ctx, cred.Token); err != nil {
+		e := failure.Of(explain(err))
+		return failed("tikti", e.Kind, e.Error(), e.Hint)
+	}
+	return passed("tikti", "renewed the token at "+origin(s.target.Profile.TokenURL))
 }
 
 func (c *cli) checkPython() check {

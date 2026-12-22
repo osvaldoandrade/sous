@@ -1,10 +1,16 @@
 package cli
 
 import (
+	"context"
+	"io"
+	"strings"
+	"time"
+
 	"github.com/spf13/cobra"
 
 	"github.com/osvaldoandrade/sous/internal/cli/failure"
 	"github.com/osvaldoandrade/sous/internal/cli/output"
+	"github.com/osvaldoandrade/sous/internal/cli/profile"
 )
 
 func (c *cli) authCommand() *cobra.Command {
@@ -49,20 +55,67 @@ func (c *cli) authLoginCommand() *cobra.Command {
 	return calls(cmd, "getLoginInfo", "getWhoami")
 }
 
-func (c *cli) login(cmd *cobra.Command, _ loginOptions) error {
-	return failure.NotImplemented(cmd.CommandPath())
-}
-
 func (c *cli) authWhoamiCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "whoami",
 		Short: "Show who the session is, for which tenant and with which roles",
 		Args:  positional(),
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return failure.NotImplemented(cmd.CommandPath())
+			s, err := c.session()
+			if err != nil {
+				return err
+			}
+			ctx, cancel := context.WithTimeout(cmd.Context(), authTimeout)
+			defer cancel()
+			who, err := s.Auth.Whoami(ctx)
+			if err != nil {
+				return err
+			}
+			login := "access token"
+			switch cred := s.target.Credential; {
+			case cred.APIKey != "":
+				login = "API key, the token is renewed when it expires"
+			case cred.TokenExpiresAt > 0:
+				login = "access token, expires at " + time.Unix(cred.TokenExpiresAt, 0).UTC().Format(time.RFC3339)
+			}
+			return output.One(c.printer, identity{
+				Profile: s.target.Name, Subject: who.Sub, Tenant: who.Tenant, APIURL: s.target.Profile.APIURL,
+				Namespace: s.target.Profile.Namespace, Login: login, Roles: who.Roles,
+			}, identityView())
 		},
 	}
 	return calls(cmd, "getWhoami")
+}
+
+// identity is what cs auth whoami prints.
+type identity struct {
+	Profile   string   `json:"profile"`
+	Subject   string   `json:"subject"`
+	Tenant    string   `json:"tenant"`
+	APIURL    string   `json:"api_url"`
+	Namespace string   `json:"namespace"`
+	Login     string   `json:"login"`
+	Roles     []string `json:"roles"`
+}
+
+func identityView() output.View[identity] {
+	return output.View[identity]{Columns: []column[identity]{
+		{Name: "profile", Value: func(i identity) string { return i.Profile }},
+		{Name: "subject", Value: func(i identity) string { return i.Subject }},
+		{Name: "tenant", Value: func(i identity) string { return i.Tenant }},
+		{Name: "api_url", Value: func(i identity) string { return i.APIURL }},
+		{Name: "namespace", Value: func(i identity) string { return i.Namespace }},
+		{Name: "login", Value: func(i identity) string { return i.Login }},
+		{Name: "roles", Value: func(i identity) string { return strings.Join(i.Roles, " ") }},
+	}}
+}
+
+// accessToken is what cs auth token prints.
+type accessToken struct {
+	Token string `json:"token"`
+	// ExpiresAt is when the token expires, in Unix seconds, or 0 when it
+	// does not say.
+	ExpiresAt int64 `json:"expires_at"`
 }
 
 func (c *cli) authTokenCommand() *cobra.Command {
@@ -72,7 +125,24 @@ func (c *cli) authTokenCommand() *cobra.Command {
 		Example: `  curl -H "Authorization: Bearer $(cs auth token)" http://localhost:8080/v1/auth/whoami`,
 		Args:    positional(),
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return failure.NotImplemented(cmd.CommandPath())
+			s, err := c.session()
+			if err != nil {
+				return err
+			}
+			token, err := s.tokens.Token(cmd.Context())
+			if err != nil {
+				return err
+			}
+			return output.One(c.printer, accessToken{Token: token, ExpiresAt: profile.TokenExpiry(token)}, output.View[accessToken]{
+				Columns: []column[accessToken]{
+					{Name: "token", Value: func(a accessToken) string { return a.Token }},
+					{Name: "expires", Value: func(a accessToken) string { return output.Millis(a.ExpiresAt * 1000) }},
+				},
+				Text: func(w io.Writer, a accessToken) error {
+					_, err := io.WriteString(w, a.Token+"\n")
+					return err
+				},
+			})
 		},
 	}
 }

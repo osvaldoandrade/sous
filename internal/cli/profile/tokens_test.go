@@ -76,21 +76,25 @@ func TestTokens(t *testing.T) {
 	}
 }
 
-func TestRenew(t *testing.T) {
+func TestRefresh(t *testing.T) {
 	now := time.Unix(1_000_000, 0)
 	ex := &exchanger{now: now}
 	clock := func() time.Time { return now }
 	s := newStore(t)
 	tokens := s.Tokens("p", Profile{TokenURL: "u"}, Credential{APIKey: "k", Token: "refused", TokenExpiresAt: now.Add(time.Hour).Unix()}, Renewal{Exchange: ex.exchange, Now: clock})
-	if got, err := tokens.Renew(context.Background()); err != nil || got != "tok1-u-k" {
+	if got, err := tokens.Refresh(context.Background(), "refused"); err != nil || got != "tok1-u-k" {
 		t.Fatalf("got %q %v", got, err)
 	}
+	// A token that another call already got is not refused.
+	if got, err := tokens.Refresh(context.Background(), "refused"); err != nil || got != "tok1-u-k" || ex.calls != 1 {
+		t.Fatalf("got %q %v after %d exchanges", got, err, ex.calls)
+	}
 	withoutKey := s.Tokens("p", Profile{}, Credential{Token: "refused"}, Renewal{Exchange: ex.exchange, Now: clock})
-	if _, err := withoutKey.Renew(context.Background()); err == nil || !strings.Contains(err.Error(), "Sous refused the access token of profile p") {
+	if _, err := withoutKey.Refresh(context.Background(), "refused"); err == nil || !strings.Contains(err.Error(), "Sous refused the access token of profile p") {
 		t.Fatalf("got %v", err)
 	}
 	ex.err = errors.New("tikti is down")
-	if _, err := tokens.Renew(context.Background()); !errors.Is(err, ex.err) {
+	if _, err := tokens.Refresh(context.Background(), "tok1-u-k"); !errors.Is(err, ex.err) {
 		t.Fatalf("got %v", err)
 	}
 }

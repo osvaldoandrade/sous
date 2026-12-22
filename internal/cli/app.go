@@ -41,8 +41,6 @@ const (
 	// token, when no flag gives one. They are the names of variables.
 	EnvCredential = "CS_CREDENTIAL" //nolint:gosec // G101: the name of a variable, not a credential
 	EnvToken      = "CS_TOKEN"
-	// EnvNoColor turns off the colours of cs logs.
-	EnvNoColor = "NO_COLOR"
 )
 
 // App is what cs takes from the process it runs in.
