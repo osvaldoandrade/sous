@@ -39,6 +39,8 @@ type modules struct {
 	// a program share: what one runner compiled is not in the runtime of
 	// another.
 	prefix string
+	// guest is the configuration of the instances of modules.
+	guest wazero.ModuleConfig
 
 	setUp   sync.Once
 	runtime wazero.Runtime
@@ -48,7 +50,7 @@ type modules struct {
 
 func newModules(cache *rt.CodeCache) *modules {
 	compilation := wazero.NewCompilationCache()
-	return &modules{cache: cache, compilation: compilation, prefix: fmt.Sprintf("cs-wasm/%p/", compilation)}
+	return &modules{cache: cache, compilation: compilation, prefix: fmt.Sprintf("cs-wasm/%p/", compilation), guest: guestConfig()}
 }
 
 // start returns the runtime of the runner, which the first call sets up.
