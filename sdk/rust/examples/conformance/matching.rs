@@ -118,8 +118,8 @@ pub fn meets(expect: Option<&Expect>, outcome: &Outcome) -> Result<(), String> {
         return Err("expected a result".into());
     };
     if let Some(expected) = &expect.result {
-        if !matches(expected, Some(result)) {
-            return Err(format!("the result does not match {expected}"));
+        if let Some(why) = mismatch(expected, Some(result), "result") {
+            return Err(why);
         }
     }
     if let Some(list) = &expect.list {
@@ -222,28 +222,46 @@ fn same_number(a: &serde_json::Number, b: &serde_json::Number) -> bool {
 /// Whether `actual`, a value of a result or `None` for a member it does not
 /// have, matches `expected` as a subset.
 pub fn matches(expected: &Value, actual: Option<&Value>) -> bool {
+    mismatch(expected, actual, "result").is_none()
+}
+
+fn show(value: Option<&Value>) -> String {
+    match value {
+        Some(value) => shorten(&value.to_string()),
+        None => "nothing".into(),
+    }
+}
+
+/// Where and how `actual` does not match `expected`, or `None` when it does.
+/// `at` is the path of `actual` in the result, for the report.
+pub fn mismatch(expected: &Value, actual: Option<&Value>, at: &str) -> Option<String> {
     if let Value::Object(map) = expected {
         if is_matcher(map) {
             return map
                 .iter()
-                .all(|(name, operand)| matcher(name, operand, actual));
+                .find(|(name, operand)| !matcher(name, operand, actual))
+                .map(|(name, operand)| {
+                    format!("{at}: want {{{name:?}: {operand}}}, got {}", show(actual))
+                });
         }
     }
     let Some(actual) = actual else {
-        return empty(expected);
+        return (!empty(expected)).then(|| format!("{at}: want {expected}, it is missing"));
     };
     match (expected, actual) {
-        (Value::Object(want), Value::Object(have)) => {
-            want.iter().all(|(k, v)| matches(v, have.get(k)))
-        }
-        (Value::Array(want), Value::Array(have)) => {
-            want.len() == have.len() && want.iter().zip(have).all(|(w, h)| matches(w, Some(h)))
-        }
-        (Value::Number(want), Value::Number(have)) => same_number(want, have),
-        (Value::String(want), Value::String(have)) => want == have,
-        (Value::Bool(want), Value::Bool(have)) => want == have,
-        (Value::Null, Value::Null) => true,
-        _ => false,
+        (Value::Object(want), Value::Object(have)) => want
+            .iter()
+            .find_map(|(k, v)| mismatch(v, have.get(k), &format!("{at}.{k}"))),
+        (Value::Array(want), Value::Array(have)) if want.len() == have.len() => want
+            .iter()
+            .zip(have)
+            .enumerate()
+            .find_map(|(i, (w, h))| mismatch(w, Some(h), &format!("{at}[{i}]"))),
+        (Value::Number(want), Value::Number(have)) if same_number(want, have) => None,
+        (Value::String(want), Value::String(have)) if want == have => None,
+        (Value::Bool(want), Value::Bool(have)) if want == have => None,
+        (Value::Null, Value::Null) => None,
+        _ => Some(format!("{at}: want {expected}, got {}", show(Some(actual)))),
     }
 }
 
@@ -350,6 +368,35 @@ mod tests {
         ] {
             assert!(!m(json!({"x": full}), json!({})), "{full}");
         }
+    }
+
+    #[test]
+    fn a_mismatch_says_where() {
+        let result = json!({"items": [{"name": "a"}], "status": "ok"});
+        assert_eq!(
+            mismatch(&json!({"status": "ready"}), Some(&result), "result"),
+            Some("result.status: want \"ready\", got \"ok\"".into())
+        );
+        assert_eq!(
+            mismatch(&json!({"items": [{"name": "b"}]}), Some(&result), "result"),
+            Some("result.items[0].name: want \"b\", got \"a\"".into())
+        );
+        assert_eq!(
+            mismatch(&json!({"next": "x"}), Some(&result), "result"),
+            Some("result.next: want \"x\", it is missing".into())
+        );
+        assert!(
+            mismatch(
+                &json!({"status": {"$type": "integer"}}),
+                Some(&result),
+                "result"
+            )
+            .is_some_and(|why| why.starts_with("result.status: want {\"$type\": \"integer\"}"))
+        );
+        assert_eq!(
+            mismatch(&json!({"status": "ok"}), Some(&result), "result"),
+            None
+        );
     }
 
     #[test]

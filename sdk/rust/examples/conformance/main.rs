@@ -3,8 +3,9 @@
 //! It runs the scenarios of `sdk/conformance/scenarios.json` against a Sous on
 //! the local stack, as `sdk/conformance/README.md` specifies, and prints a
 //! line per scenario: `PASS <name>`, or `FAIL <name>: <reason>`. It exits
-//! non-zero when a scenario fails, when no scenario matches the filter, and
-//! when a variable it needs is missing.
+//! with 1 when a scenario fails, and with 2 when it cannot run: a variable it
+//! needs is missing, `scenarios.json` is of another format, or the filter
+//! matches no scenario.
 //!
 //! ```bash
 //! env $(hack/stack/stack.sh env | xargs) \
@@ -73,7 +74,7 @@ async fn main() -> ExitCode {
     }
     if ran == 0 {
         eprintln!("conformance: no scenario matches SOUS_CONFORMANCE_RUN");
-        return ExitCode::FAILURE;
+        return ExitCode::from(2);
     }
     if failed > 0 {
         eprintln!("conformance: {failed} of {ran} scenarios failed");
