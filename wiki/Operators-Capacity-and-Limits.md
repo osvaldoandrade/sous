@@ -139,7 +139,7 @@ One durable write took 7.2 ms at the median and 10.7 ms at the 95th percentile i
 
 A function whose version says `durability: async` takes that write out of the answer: its calls without an `Idempotency-Key` are answered as soon as the function returned, and the invoker writes their activations afterwards, many in one write (see [Durability of activations](Programming-Model-Functions#durability-of-activations)). A read of such an activation right after the answer may not find it yet.
 
-These are measurements of one machine, not guarantees. `make bench-sync` repeats them against a running local stack (`make stack-up`): with functions in processes of their own, with functions inside the invoker, with the invoker in a process apart from the gateway, and with a function whose durability is `async`. It prints p50, p95 and p99; the variable `SOUS_BENCH_MAX_P95_MS` makes it fail when the p95 of one caller at a time, in the first of these layouts, is above a limit.
+These are measurements of one machine, not guarantees. `make bench-sync` repeats them against a running local stack (`make stack-up`): with functions in processes of their own, with functions inside the invoker, with the invoker in a process apart from the gateway, and with a function whose durability is `async`. It prints p50, p95 and p99; the variable `SOUS_BENCH_MAX_P95_MS` makes it fail when the p95 of one caller at a time, in the first of these layouts, is above a limit, and `SOUS_BENCH_MAX_ASYNC_P95_MS` the same for the function whose durability is `async`. `make bench-sync-record` writes the numbers of that function under `durability_async` in `test/stack/results/sync.json`.
 
 ## Queueing model
 
