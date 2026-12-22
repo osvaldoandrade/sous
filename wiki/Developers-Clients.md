@@ -155,88 +155,103 @@ if __name__ == "__main__":
 
 ## Go
 
-Go services typically already speak `net/http`; the call pattern is the same.
+Go programs use the Go SDK, package `client` (`github.com/osvaldoandrade/sous/client`), whose source is in [`client/`](https://github.com/osvaldoandrade/sous/tree/main/client). It depends on the standard library and package `api` alone, and follows the design that every SDK of Sous shares, [`sdk/README.md`](https://github.com/osvaldoandrade/sous/blob/main/sdk/README.md): the same options, tokens, errors, retries and lists, and a method for each operation of the OpenAPI document. Its godoc has the rest, with examples.
+
+```bash
+go get github.com/osvaldoandrade/sous/client
+```
+
+A client holds the control plane, the gateway, the tenant and the namespace of its calls, and where its token comes from. Its services group the calls by resource, and every call takes a context. The example below publishes the function in a directory, invokes it through the API and through the gateway, and reads the log of the activation.
 
 ```go
-package soushttp
+package main
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
-	"io"
+	"log"
 	"net/http"
+	"os"
 	"time"
+
+	"github.com/osvaldoandrade/sous/api"
+	"github.com/osvaldoandrade/sous/client"
 )
 
-type Client struct {
-	Control string
-	Gateway string
-	Token   string
-	HTTP    *http.Client
-}
-
-func New(control, gateway, token string) *Client {
-	return &Client{
-		Control: control,
-		Gateway: gateway,
-		Token:   token,
-		HTTP:    &http.Client{Timeout: 10 * time.Second},
+func main() {
+	// A Tikti API key of the tenant, exchanged for access tokens that are
+	// renewed before they expire. The control plane names the token URL.
+	tokens, err := client.NewAPIKeySource(os.Getenv("SOUS_API_KEY"), client.APIKeyOptions{
+		BaseURL: os.Getenv("SOUS_CONTROL_URL"),
+	})
+	if err != nil {
+		log.Fatal(err)
+	}
+	c, err := client.New(client.Options{
+		BaseURL:     os.Getenv("SOUS_CONTROL_URL"),
+		GatewayURL:  os.Getenv("SOUS_GATEWAY_URL"),
+		Tenant:      "t_abc123",
+		Namespace:   "payments",
+		TokenSource: tokens,
+	})
+	if err != nil {
+		log.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	if err := run(ctx, c); err != nil {
+		log.Fatal(err)
 	}
 }
 
-func (c *Client) do(ctx context.Context, method, url string, in, out any) error {
-	var body io.Reader
-	if in != nil {
-		raw, err := json.Marshal(in)
+func run(ctx context.Context, c *client.Client) error {
+	// Create the function when it is missing, upload ./reconcile (its
+	// manifest.json and entry file), publish it, and point prod at it.
+	deployed, err := c.Functions.Deploy(ctx, "./reconcile", client.DeployOptions{
+		Alias:  "prod",
+		Config: api.VersionConfig{Authz: api.VersionAuthz{InvokeHTTPRoles: []string{"role:app"}}},
+	})
+	if err != nil {
+		return err
+	}
+	fmt.Println("published version", deployed.Version.Version)
+
+	// Through the API: a function that ran and failed is no error.
+	result, err := c.Invocations.Sync(ctx, "reconcile", api.InvokeRef{Alias: "prod"}, map[string]any{"order_id": "o_42"})
+	if err != nil {
+		return err
+	}
+	fmt.Println(result.ActivationID, result.Status)
+
+	// Through the gateway: the answer is the function's, whatever its status.
+	resp, err := c.Invocations.HTTP(ctx, client.WebRequest{
+		Function: "reconcile", Ref: "prod", Method: http.MethodPost, Path: "orders/o_42",
+		Header: http.Header{"Content-Type": {"application/json"}},
+		Body:   []byte(`{"paid":true}`),
+	}, client.IdempotencyKey(client.NewIdempotencyKey()))
+	if err != nil {
+		return err
+	}
+	fmt.Println(resp.StatusCode, string(resp.Body))
+
+	for line, err := range c.Logs.List(ctx, result.ActivationID, client.ListOptions{}) {
 		if err != nil {
 			return err
 		}
-		body = bytes.NewReader(raw)
-	}
-	req, err := http.NewRequestWithContext(ctx, method, url, body)
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Authorization", "Bearer "+c.Token)
-	req.Header.Set("Content-Type", "application/json")
-
-	res, err := c.HTTP.Do(req)
-	if err != nil {
-		return err
-	}
-	defer res.Body.Close()
-
-	if res.StatusCode >= 500 {
-		raw, _ := io.ReadAll(res.Body)
-		return fmt.Errorf("sous infra error: %d %s", res.StatusCode, string(raw))
-	}
-	if out != nil {
-		return json.NewDecoder(res.Body).Decode(out)
+		fmt.Println(line.Line)
 	}
 	return nil
 }
-
-func (c *Client) Publish(ctx context.Context, tenant, ns, fn, draftID string) (map[string]any, error) {
-	url := fmt.Sprintf("%s/v1/tenants/%s/namespaces/%s/functions/%s/versions", c.Control, tenant, ns, fn)
-	in := map[string]any{
-		"draft_id": draftID,
-		"config": map[string]any{
-			"timeout_ms": 3000,
-			"memory_mb":  64,
-			"authz":      map[string]any{"invoke_http_roles": []string{"role:app"}},
-		},
-	}
-	out := map[string]any{}
-	if err := c.do(ctx, http.MethodPost, url, in, &out); err != nil {
-		return nil, err
-	}
-	return out, nil
-}
 ```
 
-The 5xx-versus-2xx distinction is load-bearing here; see "Result-failure vs internal-error" below.
+What the client does for its caller:
+
+- **Tokens.** `client.StaticToken` sends a token issued elsewhere. `client.NewAPIKeySource` exchanges a Tikti API key through `client_credentials` at the token URL, which it reads from `GET /v1/auth/provider` or is given, keeps the token, and renews it shortly before it expires; concurrent calls share one exchange. A call answered with `401` asks the source for a new token once, and is sent once more. A client may start without a tenant, call `c.Auth.Whoami`, and continue with `c.WithTenant(who.Tenant)`.
+- **Errors.** Every answer outside 2xx is a `*client.APIError` with the status, the `CS_*` code, the message, the request ID, `Retry-After` and the fields at fault, read from the error envelope. `client.IsNotFound`, `client.IsConflict` and `client.ErrorCodeOf` read it. An answer that is not an envelope, such as the HTML of a proxy, is an `APIError` with the code `CS_INTERNAL`. A network failure stays the error of `net/http`, wrapped. On the gateway an error envelope is the platform's, such as `500 CS_RUNTIME_EXCEPTION`, and any other answer is the function's.
+- **Retries.** A call is repeated only when repeating it cannot do its work twice: a `GET`, `PUT` or `DELETE`, or a call with `client.IdempotencyKey`. It is repeated after a network failure without an answer, and after `429` or `503`, waiting for `Retry-After` or for an exponential backoff with jitter; never after `500` or `504`. `client.RetryPolicy` sets the number of attempts, 3 by default, and 1 turns retries off. Make the key once per operation, before its first attempt.
+- **Lists.** Each list has `ListPage`, one page, and `List`, an `iter.Seq2` of every item, page after page.
+- **Waiting.** `c.Invocations.Async` queues a run and returns its activation; `c.Invocations.Wait` reads it with `?wait=` until it ends. `c.Logs.Follow` reads the log of a running activation as NDJSON and waits for more, until the log ends.
+- **Paths.** Every name is escaped as one segment of the path, so a name holding `/`, `?`, `#` or `..` cannot reach another route.
 
 ## The npm wrapper
 
