@@ -1,0 +1,121 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { SousApiError, StaticTokenSource } from "../src/index.js";
+import { activation, clientOf, sendError, sendJson, serve } from "./helpers.js";
+
+test("sync runs the function with mode sync and returns its result", async (t) => {
+  const result = { activation_id: "a1", status: "success", result: { statusCode: 200, body: "ok" }, duration_ms: 4, error: null };
+  const server = await serve(t, (_req, res) => sendJson(res, 200, result));
+  const answer = await clientOf(server).invocations.sync("hello", { ref: { alias: "prod" }, event: { x: 1 } }, { idempotencyKey: "run-hello-1" });
+  assert.deepEqual(answer, result);
+  const sent = server.requests[0];
+  assert.equal(sent?.method, "POST");
+  assert.equal(sent?.path, "/v1/tenants/acme/namespaces/default/functions/hello:invoke");
+  assert.equal(sent?.headers["content-type"], "application/json");
+  assert.equal(sent?.headers["idempotency-key"], "run-hello-1");
+  assert.deepEqual(sent?.json(), { ref: { alias: "prod" }, event: { x: 1 }, mode: "sync" });
+});
+
+test("async queues the run and answers the activation at once", async (t) => {
+  const server = await serve(t, (_req, res) =>
+    sendJson(res, 202, { activation_id: "a2", status: "queued" }, { location: "/v1/tenants/acme/activations/a2" }),
+  );
+  const queued = await clientOf(server).invocations.async("hello", { ref: { version: 3 } });
+  assert.deepEqual(queued, { activation_id: "a2", status: "queued" });
+  assert.deepEqual(server.requests[0]?.json(), { ref: { version: 3 }, mode: "async" });
+});
+
+test("wait asks again with ?wait= until the activation is final", async (t) => {
+  const states = ["queued", "running", "success"];
+  const server = await serve(t, (_req, res) => sendJson(res, 200, activation("a3", states[server.requests.length - 1] ?? "success")));
+  const done = await clientOf(server).invocations.wait("a3");
+  assert.equal(done.status, "success");
+  assert.equal(server.requests.length, 3);
+  for (const received of server.requests) {
+    assert.equal(received.url, "/v1/tenants/acme/activations/a3?wait=60s");
+  }
+});
+
+test("wait returns an activation that ended in error or timeout as it is", async (t) => {
+  const server = await serve(t, (_req, res) => sendJson(res, 200, activation("a4", "timeout")));
+  assert.equal((await clientOf(server).invocations.wait("a4")).status, "timeout");
+});
+
+test("the signal ends a wait", async (t) => {
+  const server = await serve(t, (_req, res) => sendJson(res, 200, activation("a5", "running")));
+  await assert.rejects(clientOf(server).invocations.wait("a5", { signal: AbortSignal.timeout(150) }), { name: "TimeoutError" });
+});
+
+test("http sends any method, subpath, query, header and body to the gateway", async (t) => {
+  const gateway = await serve(t, (_req, res) => {
+    res.writeHead(201, { "content-type": "text/plain", "x-cs-idempotency-replay": "1" });
+    res.end("created");
+  });
+  const control = await serve(t, (_req, res) => sendJson(res, 500, {}));
+  const sous = clientOf(control, { gatewayUrl: `${gateway.url}/`, tokenSource: new StaticTokenSource("tok") });
+  const response = await sous.invocations.http("hello", 7, {
+    method: "patch",
+    path: "users/42",
+    query: new URLSearchParams({ q: "x" }),
+    headers: { "content-type": "application/octet-stream", "x-trace": "t1" },
+    body: new Uint8Array([0, 1, 2, 255]),
+    idempotencyKey: "web-key-0001",
+  });
+  assert.equal(response.status, 201);
+  assert.equal(await response.text(), "created");
+  assert.equal(response.headers.get("x-cs-idempotency-replay"), "1");
+  assert.equal(control.requests.length, 0);
+  const sent = gateway.requests[0];
+  assert.equal(sent?.method, "PATCH");
+  assert.equal(sent?.url, "/v1/web/acme/default/hello/7/users/42?q=x");
+  assert.equal(sent?.headers.authorization, "Bearer tok");
+  assert.equal(sent?.headers["x-trace"], "t1");
+  assert.equal(sent?.headers["idempotency-key"], "web-key-0001");
+  assert.deepEqual([...(sent?.body ?? [])], [0, 1, 2, 255]);
+});
+
+test("http returns the answer of the function whatever its status", async (t) => {
+  const server = await serve(t, (_req, res) => sendJson(res, 404, { error: "no such user" }));
+  const response = await clientOf(server).invocations.http("hello", "prod", { path: "users/9" });
+  assert.equal(response.status, 404);
+  assert.deepEqual(await response.json(), { error: "no such user" });
+});
+
+test("http throws the errors of the gateway itself", async (t) => {
+  const server = await serve(t, (_req, res) => sendError(res, 403, "CS_AUTHZ_ROLE_MISSING", "the caller holds none of the roles"));
+  const error = await clientOf(server)
+    .invocations.http("hello", "prod")
+    .catch((e: unknown) => e);
+  assert.ok(error instanceof SousApiError);
+  assert.equal(error.status, 403);
+  assert.equal(error.code, "CS_AUTHZ_ROLE_MISSING");
+});
+
+test("http refuses a body on a GET or HEAD before sending anything", async (t) => {
+  const server = await serve(t, (_req, res) => sendJson(res, 200, {}));
+  const sous = clientOf(server);
+  await assert.rejects(sous.invocations.http("hello", "prod", { body: "x" }), TypeError);
+  await assert.rejects(sous.invocations.http("hello", "prod", { method: "head", body: "x" }), TypeError);
+  assert.equal(server.requests.length, 0);
+});
+
+test("http follows the retry rules: a GET is retried, a POST without a key is not", async (t) => {
+  let calls = 0;
+  const server = await serve(t, (_req, res) => {
+    calls++;
+    if (calls === 1) {
+      sendError(res, 429, "CS_RATE_LIMITED", "slow", { headers: { "retry-after": "0" } });
+      return;
+    }
+    if (calls === 3) {
+      sendError(res, 503, "CS_INVOKER_UNAVAILABLE", "no invoker");
+      return;
+    }
+    res.writeHead(200);
+    res.end("ok");
+  });
+  const sous = clientOf(server);
+  assert.equal((await sous.invocations.http("hello", "prod")).status, 200);
+  await assert.rejects(sous.invocations.http("hello", "prod", { method: "POST", body: "x" }), { status: 503 });
+  assert.equal(calls, 3);
+});
