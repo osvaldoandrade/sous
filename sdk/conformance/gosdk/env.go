@@ -12,6 +12,8 @@ const (
 	EnvBaseURL    = "SOUS_CONFORMANCE_BASE_URL"
 	EnvGatewayURL = "SOUS_CONFORMANCE_GATEWAY_URL"
 	EnvRun        = "SOUS_CONFORMANCE_RUN"
+	EnvSuite      = "SOUS_CONFORMANCE_SUITE"
+	EnvFixtures   = "SOUS_CONFORMANCE_FIXTURES"
 )
 
 // principals are the principals of the suite: the variables of their tenant

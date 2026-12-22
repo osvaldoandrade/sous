@@ -130,6 +130,17 @@ test-stack-long:
 	env $$(hack/stack/stack.sh env | xargs) SOUS_STACK_LONG=1 go test -tags stack -count=1 -timeout 30m -v \
 		-run 'TestALongFunctionRunsOnce|TestAScheduleTicksAcrossARestart' ./test/stack/
 
+# The conformance suite of the SDKs (sdk/conformance): a Sous of its own on the
+# running stack, with the configuration that stack.sh writes for the suite,
+# and the runner of each SDK against it, one after the other: Go, then
+# TypeScript, then Rust. CARGO is the cargo of the Rust runner, such as
+# CARGO="cargo +1.94.0"; SOUS_CONFORMANCE_RUNNERS chooses the runners and
+# SOUS_CONFORMANCE_RUN the scenarios.
+CARGO ?= cargo
+.PHONY: test-conformance
+test-conformance:
+	env $$(hack/stack/stack.sh env | xargs) CARGO="$(CARGO)" sdk/conformance/run.sh
+
 # Measures the latency of a synchronous invocation through the gateway on the
 # running stack and prints p50, p95 and p99. SOUS_BENCH_MAX_P95_MS makes it
 # fail above a limit.

@@ -23,6 +23,7 @@ specification of the suite, precise enough to write a runner from.
 | `conformance_test.go` | The checks of the suite, which need no SDK and no stack. |
 | `gosdk/` | The table of the Go runner: a call of package `client` for each method. |
 | `cmd/conformance/` | The Go runner, which runs the suite with the Go SDK. |
+| `run.sh` | What `make test-conformance` runs: the Sous under test and every runner against it. |
 
 After a change to a scenario, write `scenarios.json` again:
 
@@ -60,6 +61,8 @@ is missing: a suite that did not run proves nothing.
 | `SOUS_CONFORMANCE_BASE_URL` | The control plane of the Sous under test: the client's `BaseURL`. |
 | `SOUS_CONFORMANCE_GATEWAY_URL` | Its gateway: the client's `GatewayURL`. |
 | `SOUS_CONFORMANCE_RUN` | Optional: a regular expression. Only the scenarios whose names it matches run. |
+| `SOUS_CONFORMANCE_SUITE` | Optional: the absolute path of `scenarios.json`. Without it, `sdk/conformance/scenarios.json` of the repository. |
+| `SOUS_CONFORMANCE_FIXTURES` | Optional: the absolute path of the directory of the fixtures. Without it, `sdk/conformance/fixtures` of the repository. |
 | `SOUS_STACK_TENANT` | The tenant of the principals `default` and `reader`, and `${env.tenant}`. |
 | `SOUS_STACK_LOGIN_CREDENTIAL` | The API key of `default`. |
 | `SOUS_STACK_READER_CREDENTIAL` | The API key of `reader`. |
@@ -70,7 +73,8 @@ is missing: a suite that did not run proves nothing.
 | `SOUS_STACK_ADMIN_CREDENTIAL` | The API key of `admin`. |
 
 The `SOUS_STACK_*` variables come from `hack/stack/stack.sh env`; `make
-test-conformance` sets the others. `SOUS_CONFORMANCE_RUN` is a regular
+test-conformance` sets the others but `SOUS_CONFORMANCE_RUN`, which it passes
+on, and always sets the paths, since a runner of npm runs in `sdk/typescript`. `SOUS_CONFORMANCE_RUN` is a regular
 expression in the common syntax of RE2, JavaScript and the Rust `regex` crate,
 searched in the name, as `go test -run` does: `^error-` runs the error
 scenarios.
@@ -119,14 +123,24 @@ could not run: a missing variable, a `scenarios.json` of another format, or a
 
 ### Commands
 
-Each runner is run from the root of the repository, with the environment
-above:
+Each runner is started from the root of the repository, with the
+environment above:
 
 | SDK | Command |
 |---|---|
 | Go | `go run ./sdk/conformance/cmd/conformance` |
 | TypeScript | `npm --prefix sdk/typescript ci`, then `npm --prefix sdk/typescript run conformance` |
 | Rust | `cargo run --locked --manifest-path sdk/rust/Cargo.toml --example conformance` |
+
+`make test-conformance` runs them all, with `run.sh`, on the stack that `make
+stack-up` started. `SOUS_CONFORMANCE_RUNNERS` chooses the runners (`go
+typescript rust` when unset), and `CARGO` the cargo of the Rust runner:
+
+```bash
+make test-conformance
+SOUS_CONFORMANCE_RUNNERS=go SOUS_CONFORMANCE_RUN='^error-' make test-conformance
+make test-conformance CARGO="cargo +1.94.0"
+```
 
 
 ## A scenario file

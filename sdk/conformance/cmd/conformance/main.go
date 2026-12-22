@@ -35,8 +35,8 @@ func main() {
 func run(ctx context.Context, args []string, getenv func(string) string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("conformance", flag.ContinueOnError)
 	flags.SetOutput(stderr)
-	suitePath := flags.String("suite", filepath.Join("sdk", "conformance", "scenarios.json"), "the suite to run")
-	fixtures := flags.String("fixtures", filepath.Join("sdk", "conformance", "fixtures"), "the directory of the fixtures")
+	suitePath := flags.String("suite", or(getenv(gosdk.EnvSuite), filepath.Join("sdk", "conformance", "scenarios.json")), "the suite to run")
+	fixtures := flags.String("fixtures", or(getenv(gosdk.EnvFixtures), filepath.Join("sdk", "conformance", "fixtures")), "the directory of the fixtures")
 	verbose := flags.Bool("v", false, "write each step on standard error")
 	if err := flags.Parse(args); err != nil {
 		return 2
@@ -81,4 +81,12 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 		return 1
 	}
 	return 0
+}
+
+// or returns value, or fallback when value is empty.
+func or(value, fallback string) string {
+	if value = strings.TrimSpace(value); value != "" {
+		return value
+	}
+	return fallback
 }
