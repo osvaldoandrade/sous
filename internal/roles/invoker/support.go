@@ -90,6 +90,9 @@ func (c *bundleCache) size() (items, bytes int) {
 
 // touch moves sha to the end of the order. The caller holds the lock.
 func (c *bundleCache) touch(sha string) {
+	if last := len(c.order) - 1; last >= 0 && c.order[last] == sha {
+		return // used last already
+	}
 	for i, s := range c.order {
 		if s == sha {
 			c.order = append(append(c.order[:i:i], c.order[i+1:]...), sha)
