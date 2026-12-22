@@ -57,7 +57,7 @@ steps:
       name: sub-b
       body: {topic: "${third}", ref: {function: "${fn}", alias: live}, mode: unordered}
     expect:
-      error: {status: 409, code: CS_IDEMPOTENCY_CONFLICT}
+      error: {status: 409, code: CS_ALREADY_EXISTS}
   - name: disable the first
     call: subscriptions.disable
     args: {name: sub-a}
