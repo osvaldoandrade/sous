@@ -88,6 +88,9 @@ type runMessage struct {
 	// AllowPrivateHosts lets the function reach private addresses. Tests
 	// that serve on loopback set it.
 	AllowPrivateHosts bool `json:"allow_private_hosts,omitempty"`
+	// IsolatePython runs each cs-python interpreter in namespaces of its
+	// own.
+	IsolatePython bool `json:"isolate_python,omitempty"`
 	// ParentHosts are the hosts that the function's requests may carry
 	// X-CS-Parent-Activation to.
 	ParentHosts []string `json:"parent_hosts,omitempty"`

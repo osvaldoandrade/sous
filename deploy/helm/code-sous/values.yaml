@@ -107,10 +107,17 @@ config: |
     # with the memory_mb of its function, plus the spare and kept processes
     # (see the wiki page Operators-Capacity-and-Limits). mode: none runs
     # functions inside the invoker instead, without a memory limit for cs-js.
+    # python: namespaces runs each cs-python interpreter in Linux namespaces
+    # of its own (user, mount, PID, network, IPC, UTS), which the pod's
+    # seccomp and AppArmor profiles must let the server create; where they do
+    # not, cs-python functions fail with IsolationUnavailable. python: none
+    # runs the interpreters as the server's user, for code you trust; the
+    # server warns at start. The shipped image has no python3.
     isolation:
       mode: process
       spare: 4
       keep: 32
+      python: namespaces
     cache:
       bundles_max: 1000
       bytes_max: 536870912

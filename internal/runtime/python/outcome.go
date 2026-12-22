@@ -27,6 +27,13 @@ func (r *Runner) settle(runCtx context.Context, out *rt.ExecutionOutput, run *in
 		out.ResolvedCode = cserrors.CSRuntimeTimeout
 		return
 	}
+	// The interpreter did not start: this invoker cannot close it off.
+	if errors.Is(execErr, ErrIsolationUnavailable) {
+		out.Status = "error"
+		out.Error = &domain.InvocationError{Type: ErrorTypeIsolationUnavailable, Message: execErr.Error()}
+		out.ResolvedCode = cserrors.CSRuntimeException
+		return
+	}
 	if execErr != nil {
 		out.Status = "error"
 		out.Error, out.ResolvedCode = r.exitFailure(run, execErr)

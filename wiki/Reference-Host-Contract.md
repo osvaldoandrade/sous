@@ -50,6 +50,7 @@ A failed invocation records an `InvocationError`, which its caller gets too: `ty
 | `Canceled` | `error` | The caller stopped waiting and the function was stopped. |
 | `MemoryLimitExceeded` | `error` | The function held more memory than its `memory_mb`. |
 | `CPULimitExceeded` | `error` | The process of the function used up its processor time. |
+| `IsolationUnavailable` | `error` | The system refused the namespaces a cs-python interpreter runs in; the function did not run. |
 | `StackOverflow` | `error` | A cs-js function nested more than 10,000 calls, or the stack of a function process was full. |
 | `RuntimeCrashed` | `error` | The process of the function ended without an answer for another reason. |
 | `RuntimePanic` | `error` | The runtime itself failed while it ran the function. |
@@ -341,6 +342,7 @@ Source: `spec/cs.host.v1.json`.
       "Canceled": { "status": "error", "description": "The caller stopped waiting and the function was stopped." },
       "MemoryLimitExceeded": { "status": "error", "description": "The function held more memory than its memory_mb." },
       "CPULimitExceeded": { "status": "error", "description": "The process of the function used up its processor time." },
+      "IsolationUnavailable": { "status": "error", "description": "The system refused the namespaces a cs-python interpreter runs in; the function did not run." },
       "StackOverflow": { "status": "error", "description": "A cs-js function nested more than 10000 calls, or the stack of a function process was full." },
       "RuntimeCrashed": { "status": "error", "description": "The process of the function ended without an answer for another reason." },
       "RuntimePanic": { "status": "error", "description": "The runtime itself failed while it ran the function." },

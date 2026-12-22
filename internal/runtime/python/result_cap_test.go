@@ -31,7 +31,7 @@ func TestTheResultOfAPythonFunctionIsCutToItsCap(t *testing.T) {
 import json
 print(json.dumps({"statusCode": 201, "headers": {"x-kept": "yes"}, "body": "` + tc.char + `" * ` + tc.count + `}))
 `
-			r := NewRunner(nil, nil, maxResult, 0, 0)
+			r := testRunner(maxResult, 0, 0)
 			out := r.Execute(context.Background(), buildPyBundle(t, defaultManifest(), src), defaultInvocation(2*time.Second))
 			if out.Status != "success" || out.Result == nil {
 				t.Fatalf("outcome = %s %+v", out.Status, out.Error)

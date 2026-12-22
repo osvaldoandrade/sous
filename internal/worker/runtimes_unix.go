@@ -14,6 +14,7 @@ type runtimeSettings struct {
 	maxErrorBytes     int
 	maxLogBytes       int
 	allowPrivateHosts bool
+	isolatePython     bool
 }
 
 func settingsOf(run runMessage) runtimeSettings {
@@ -22,6 +23,7 @@ func settingsOf(run runMessage) runtimeSettings {
 		maxErrorBytes:     run.MaxErrorBytes,
 		maxLogBytes:       run.MaxLogBytes,
 		allowPrivateHosts: run.AllowPrivateHosts,
+		isolatePython:     run.IsolatePython,
 	}
 }
 
@@ -61,6 +63,7 @@ func (c *child) buildRuntimes(settings runtimeSettings) *runtime.Runner {
 		MaxLogBytes:       settings.maxLogBytes,
 		HTTPClient:        egress.NewHTTPClient(func() bool { return guard }),
 		AllowPrivateHosts: settings.allowPrivateHosts,
+		IsolatePython:     settings.isolatePython,
 	}
 	return runtime.New(wiring, c.assemble.Build(wiring))
 }

@@ -170,7 +170,7 @@ Egress goes through the bound `cs.http` helper that enforces the manifest allowl
 The cs-wasm adapter runs in wazero with a validated import list.
 The list admits only the ABI under `internal/runtime/wasm/abi.go`.
 
-The cs-python adapter runs CPython as a subprocess in a scratch directory with a curated environment (`childEnv` in `runner.go`) and an audit hook (`internal/runtime/python/host.go`).
+The cs-python adapter runs CPython as a subprocess in a scratch directory with a curated environment (`childEnv` in `interpreter.go`) and an audit hook (`internal/runtime/python/host.go`), and on Linux in namespaces of its own (`sandbox_linux.go`).
 The child does not inherit the parent's environment, and the hook refuses process spawning, sockets and native loading on a best-effort basis.
 It is not a sandbox: the interpreter can read every file the server's user can read, its credential files included (see [Security](Operators-Security#the-runtimes)). It does not meet the posture below.
 

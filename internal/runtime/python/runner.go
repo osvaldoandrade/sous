@@ -29,9 +29,10 @@
 //	private-IP block) is intentionally deferred to the embedded-CPython
 //	adapter, where in-process host bridges replace the stdout pipe.
 //
-//	Operators who need stronger isolation should run cs-invoker-pool
-//	under a seccomp profile or a per-activation container until the
-//	follow-up adapter lands.
+//	On Linux the interpreter of an invoker runs, by default, in
+//	namespaces of its own (Wiring.IsolatePython): it sees its scratch
+//	directory and its own processes, has no network, and runs as an
+//	unprivileged user. See sandbox_linux.go.
 //
 // Wire format
 //
@@ -46,7 +47,6 @@ package python
 import (
 	"context"
 	"math"
-	"os"
 	"os/exec"
 	"time"
 
@@ -86,6 +86,9 @@ type Runner struct {
 	// invocation (giving the operator the option to swap the binary on
 	// the running pod without restarting cs-invoker-pool).
 	python3Path string
+	// isolate runs each interpreter in namespaces of its own, where the
+	// system has them (Wiring.IsolatePython).
+	isolate bool
 }
 
 // NewRunner returns a Runner wired with the same provider surface as
@@ -102,7 +105,8 @@ func NewRunner(kv rt.KVProvider, codeq rt.CodeQProvider, maxResultBytes, maxErro
 
 // New returns the cs-python runtime wired as w says. The interpreter makes
 // no requests through the platform, so w.HTTPClient and
-// w.AllowPrivateHosts do not apply to it.
+// w.AllowPrivateHosts do not apply to it. With w.IsolatePython, the program
+// must call RunIfSandbox first thing in main.
 func New(w rt.Wiring) *Runner {
 	w = w.WithDefaults()
 	return &Runner{
@@ -111,6 +115,7 @@ func New(w rt.Wiring) *Runner {
 		maxResultBytes: w.MaxResultBytes,
 		maxErrorBytes:  w.MaxErrorBytes,
 		maxLogBytes:    w.MaxLogBytes,
+		isolate:        w.IsolatePython,
 	}
 }
 
@@ -148,18 +153,14 @@ func (r *Runner) Execute(ctx context.Context, bundleBytes []byte, request domain
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	// Per-activation tempdir. We do NOT rely on a single shared scratch
-	// space: every activation gets a fresh directory rooted at
-	// os.TempDir() so two concurrent activations cannot see each
-	// other's bytes. The dir is removed in defer; failures to remove
-	// are silently swallowed because the activation has already
-	// returned a result by that point.
-	dir, err := os.MkdirTemp("", "cs-py-")
+	// Every activation gets a scratch directory of its own, removed when
+	// it ends, and the interpreter runs where its place says.
+	where, err := openPlace(r.isolate)
 	if err != nil {
 		return rt.Failed("TempDirError", err.Error(), cserrors.CSRuntimeException, start)
 	}
-	defer func() { _ = os.RemoveAll(dir) }()
-	if err := writeScratch(dir, files); err != nil {
+	defer where.remove()
+	if err := writeScratch(where.scratch(), files); err != nil {
 		return rt.Failed("TempDirError", err.Error(), cserrors.CSRuntimeException, start)
 	}
 	reqJSON, err := rt.EncodeRequest(request)
@@ -173,10 +174,10 @@ func (r *Runner) Execute(ctx context.Context, bundleBytes []byte, request domain
 		stdout:     &boundedBuffer{max: stdoutLimit(r.maxResultBytes)},
 		stderr:     &boundedBuffer{max: r.maxLogBytes},
 	}
-	run.cmd = interpreter(runCtx, python3, dir, reqJSON, run)
+	run.cmd = interpreter(runCtx, python3, where.workDir(), reqJSON, run)
 	// The interpreter ends with the process that started it, even if it left
-	// that process's group (see diesWithParent).
-	execErr := runTiedToParent(run.cmd)
+	// that process's group.
+	execErr := where.run(run.cmd)
 	durationMS := time.Since(start).Milliseconds()
 
 	out := rt.ExecutionOutput{
