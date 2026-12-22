@@ -120,9 +120,29 @@ del _g
 `
 }
 
-// limitsSource is the first thing the interpreter runs: it puts the limits of
-// the function on its own process, where the operating system enforces them
-// on everything that runs afterwards.
+// closeInheritedSource is the first thing the interpreter runs: it closes
+// every descriptor it holds but standard input, output and error and the two
+// ends of the bridge. A process that starts another hands it each of its
+// descriptors that is not close-on-exec, those that the server's own parent
+// left it among them, so without it the interpreter would hold whatever the
+// server was started with. It finds the highest one open in /dev/fd, or
+// where there is none takes the limit of descriptors of the process, and
+// closes every one above the bridge up to it.
+func closeInheritedSource() string {
+	return fmt.Sprintf(`import os as _o
+try:
+    _t = max(int(n) for n in _o.listdir('/dev/fd'))
+except (OSError, ValueError):
+    _t = _o.sysconf('SC_OPEN_MAX')
+_o.closerange(%d, _t + 1)
+del _o, _t
+`, bridgeWriteFD+1)
+}
+
+// limitsSource is the first thing the interpreter runs after
+// closeInheritedSource: it puts the limits of the function on its own
+// process, where the operating system enforces them on everything that runs
+// afterwards.
 //
 //   - Processor time, on every system: a function that keeps several threads
 //     busy, or whose interpreter outlives the process that waits for it, is

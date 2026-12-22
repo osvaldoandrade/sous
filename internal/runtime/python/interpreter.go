@@ -47,15 +47,17 @@ type interpreterRun struct {
 // otherwise pull in arbitrary path hooks from the system. Both flags are
 // documented at https://docs.python.org/3/using/cmdline.html.
 //
-// The bootstrap (chained via -c) puts the limits of the function on the
-// process first (limitsSource), which nothing that runs afterwards can lift,
-// closes its entries under /proc to the other processes of its user when it
-// runs as that user on Linux (closeProcSource), then installs the audit hook, so that no code of the function runs
-// without it, then runs the runtime of the interpreter (cs_runtime.py),
-// which installs the module cs (cs_module.py) and serves the requests. See
-// runSource.
+// The bootstrap (chained via -c) closes the descriptors the interpreter
+// inherited but its standard streams and the bridge (closeInheritedSource),
+// puts the limits of the function on the process (limitsSource), which
+// nothing that runs afterwards can lift, closes its entries under /proc to
+// the other processes of its user when it runs as that user on Linux
+// (closeProcSource), then installs the audit hook, so that no code of the
+// function runs without it, then runs the runtime of the interpreter
+// (cs_runtime.py), which installs the module cs (cs_module.py) and serves
+// the requests. See runSource.
 func interpreter(ctx context.Context, python3, dir string, run *interpreterRun, stdout, stderr io.Writer, bridgeFiles []*os.File) *exec.Cmd {
-	bootstrap := limitsSource(run.memoryMB, run.cpuSeconds)
+	bootstrap := closeInheritedSource() + limitsSource(run.memoryMB, run.cpuSeconds)
 	if run.closeProc {
 		bootstrap += closeProcSource()
 	}

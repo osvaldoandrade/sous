@@ -96,7 +96,7 @@ The `ctx["deadline_ms"]` field is a Unix-millis absolute timestamp set before th
 
 ## The bridge
 
-The runner and the interpreter talk over two pipes the interpreter inherits as descriptors 3, which it reads the runner's frames on, and 4, which it writes its own on. A frame is the length of a JSON document, four bytes in network order, then the document (`frame.go`). The messages (`protocol.go`) are:
+The runner and the interpreter talk over two pipes the interpreter inherits as descriptors 3, which it reads the runner's frames on, and 4, which it writes its own on. Before anything else the interpreter closes every other descriptor it inherited above its standard streams, so that one the server was started with never reaches a function. A frame is the length of a JSON document, four bytes in network order, then the document (`frame.go`). The messages (`protocol.go`) are:
 
 | From | Message | What it says |
 | --- | --- | --- |
