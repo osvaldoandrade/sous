@@ -212,8 +212,34 @@ func TestExampleConfigIsValid(t *testing.T) {
 	if cfg.Plugins.Messaging.CodeQ.TokenURL != "http://127.0.0.1:18081/v1/oauth2/token" {
 		t.Fatalf("token URL = %q", cfg.Plugins.Messaging.CodeQ.TokenURL)
 	}
-	if iso := cfg.CSInvokerPool.Isolation; iso.Mode != IsolationProcess || iso.Spare != DefaultIsolationSpare || iso.Keep == nil || *iso.Keep != DefaultIsolationKeep {
+	if iso := cfg.CSInvokerPool.Isolation; iso.Mode != IsolationProcess || iso.Spare != DefaultIsolationSpare || iso.Keep == nil || *iso.Keep != DefaultIsolationKeep || iso.Python != PythonIsolationNamespaces {
 		t.Fatalf("isolation of the example = %+v", iso)
+	}
+}
+
+// A file that does not say how cs-python interpreters are closed off runs
+// each in namespaces of its own; one that says none keeps its word.
+func TestPythonIsolationDefaultsToNamespaces(t *testing.T) {
+	example, err := os.ReadFile(filepath.Join("..", "..", "config.example.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const line = "\n    python: namespaces\n"
+	if !strings.Contains(string(example), line) {
+		t.Fatal("config.example.yaml no longer has the line of cs-python isolation this test edits")
+	}
+	for body, want := range map[string]string{
+		strings.Replace(string(example), line, "\n", 1):                   PythonIsolationNamespaces,
+		strings.Replace(string(example), line, "\n    python: none\n", 1): PythonIsolationNone,
+	} {
+		path := filepath.Join(t.TempDir(), "config.yaml")
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := Load(path)
+		if err != nil || cfg.CSInvokerPool.Isolation.Python != want {
+			t.Fatalf("python isolation = %q, %v; want %q", cfg.CSInvokerPool.Isolation.Python, err, want)
+		}
 	}
 }
 

@@ -88,6 +88,18 @@ func TestStackAccess(t *testing.T) {
 	}
 }
 
+// Increments of one counter at once, from several stores as several
+// processes of the installation would hold, all count: CefasDB keeps the
+// conditional put kv.incr is made of under contention.
+func TestStackConcurrentIncrements(t *testing.T) {
+	cfg := stackConfig(t)
+	stores := make([]*Store, 4)
+	for i := range stores {
+		stores[i] = openStore(t, cfg)
+	}
+	incrementsAtOnce(t, stores, 16, 50)
+}
+
 // CefasDB removes expired rows and leaves the others.
 func TestStackExpiredRowsAreRemoved(t *testing.T) {
 	ctx, tenant := context.Background(), newTenant()

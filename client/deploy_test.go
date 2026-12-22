@@ -370,6 +370,41 @@ func TestDeploySignsWhatTheServerVerifies(t *testing.T) {
 	}
 }
 
+// The functions a manifest lets its function call are in the capabilities
+// the publish takes from it, and so in what a signature covers: what Deploy
+// signs is what the server verifies, with them and without them.
+func TestDeploySignsTheFunctionsAManifestMayCall(t *testing.T) {
+	pair := signing.Generate()
+	manifest := func(invoke string) string {
+		return `{"runtime":"cs-js","limits":{"timeoutMs":3000,"memoryMb":64},` +
+			`"capabilities":{"kv":{"prefixes":["ctr:"]},"http":{"allowHosts":[],"timeoutMs":1500}` + invoke + `}}`
+	}
+	for _, tc := range []struct {
+		name, invoke string
+		want         any
+	}{
+		{"none", ``, nil},
+		{"an empty list", `,"invoke":{"functions":[]}`, nil},
+		{"two functions", `,"invoke":{"functions":["notify","billing/charge"]}`, map[string]any{"functions": []any{"notify", "billing/charge"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &controlPlane{functions: map[string]api.Function{}, publicKey: pair.Public}
+			h := newHarness(t, p.answer)
+			files := map[string]string{"manifest.json": manifest(tc.invoke), "function.js": "export default () => ({statusCode: 200})"}
+			_, err := h.c.Functions.Deploy(context.Background(), functionDir(t, "reconcile", files), DeployOptions{Sign: Ed25519Signer("kid_test", pair.Private)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var sent map[string]any
+			raw, _ := json.Marshal(p.published[0].Config.Capabilities)
+			_ = json.Unmarshal(raw, &sent)
+			if got := sent["invoke"]; !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("published capabilities.invoke %#v, want %#v", got, tc.want)
+			}
+		})
+	}
+}
+
 // A signature covers a durability of async, which the publish takes from the
 // manifest when the options name none: what Deploy signs is what the server
 // verifies, wherever the durability comes from.

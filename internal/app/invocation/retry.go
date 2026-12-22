@@ -102,9 +102,13 @@ func Succeeded(r domain.InvocationResult) bool {
 }
 
 // Failure names the failure of a result the way a retry policy lists it:
-// the error type the runtime reported, or a code for the status. It also
-// returns what the failure says.
+// the code the function chose for it, or else the error type the runtime
+// reported, or else a code for the status. It also returns what the
+// failure says.
 func Failure(r domain.InvocationResult) (code, message string) {
+	if r.Error != nil && r.Error.Code != "" {
+		return r.Error.Code, r.Error.Message
+	}
 	if r.Error != nil && r.Error.Type != "" {
 		return r.Error.Type, r.Error.Message
 	}
@@ -118,11 +122,23 @@ func Failure(r domain.InvocationResult) (code, message string) {
 }
 
 // Repeats reports whether the policy runs the work again after this failed
-// attempt. A policy may name the failure by the error type the runtime
-// reported, such as "Exception", or by the code of its status, such as
-// CS_RUNTIME_TIMEOUT.
+// attempt.
+//
+// A function that said whether its failure may be repeated is taken at its
+// word within the policy: a failure it called not retryable never runs
+// again, and one it called retryable runs again while the trigger is one
+// the platform retries and the policy has attempts left. Otherwise the
+// policy decides by the names of the failure: the code the function chose,
+// the error type the runtime reported, such as "Exception", or the code of
+// its status, such as CS_RUNTIME_TIMEOUT.
 func Repeats(policy domain.RetryPolicy, trigger string, result domain.InvocationResult, attempt int) bool {
+	if result.Error != nil && result.Error.Retryable != nil {
+		return *result.Error.Retryable && domain.IsRetryableTrigger(trigger) && attempt < policy.Resolved().MaxAttempts
+	}
 	names := []string{}
+	if result.Error != nil && result.Error.Code != "" {
+		names = append(names, result.Error.Code)
+	}
 	if result.Error != nil && result.Error.Type != "" {
 		names = append(names, result.Error.Type)
 	}

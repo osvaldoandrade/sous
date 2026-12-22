@@ -12,35 +12,10 @@ import (
 	"github.com/osvaldoandrade/sous/internal/domain"
 )
 
-// toResponse is the response a handler answered with: an object is read as
-// a response, undefined and null as an empty 200, and anything else becomes
-// the JSON body of a 200.
-func toResponse(rt *goja.Runtime, resolved goja.Value) (*domain.FunctionResponse, error) {
-	if goja.IsUndefined(resolved) || goja.IsNull(resolved) {
-		return &domain.FunctionResponse{StatusCode: 200, Headers: map[string]string{}, Body: ""}, nil
-	}
-
-	if obj := resolved.ToObject(rt); obj != nil && obj.ClassName() == "Object" {
-		exported := resolved.Export()
-		raw, err := json.Marshal(exported)
-		if err != nil {
-			return nil, err
-		}
-		var res domain.FunctionResponse
-		if err := json.Unmarshal(raw, &res); err != nil {
-			return nil, err
-		}
-		if res.StatusCode == 0 {
-			res.StatusCode = 200
-		}
-		if res.Headers == nil {
-			res.Headers = map[string]string{}
-		}
-		return &res, nil
-	}
-
-	body := JSONString(resolved.Export())
-	return &domain.FunctionResponse{StatusCode: 200, Headers: map[string]string{}, Body: body}, nil
+// toResponse is the response a handler answered with, by the rule every
+// runtime keeps (ResponseOf). undefined and null export as nil.
+func toResponse(resolved goja.Value) (*domain.FunctionResponse, error) {
+	return ResponseOf(resolved.Export())
 }
 
 // awaitValue is what val settles to: val itself, or the outcome of the
@@ -98,14 +73,22 @@ func settle(rt *goja.Runtime, err error) error {
 	read := &jsError{message: unreadableThrow}
 	// A value whose reading throws keeps what was read before.
 	_ = rt.Try(func() { read.message = err.Error() })
-	_ = rt.Try(func() { read.cause = errors.Unwrap(thrown) })
+	_ = rt.Try(func() {
+		if read.cause = causeOf(thrown.Value()); read.cause == nil {
+			read.cause = errors.Unwrap(thrown)
+		}
+	})
 	return read
 }
 
-// hostError is the Go error a host function threw, when reason is the error
-// object goja made of it (a GoError), or nil. Only a host function can put a
-// Go error in a JS value.
+// hostError is the Go error a host function threw, when reason is the
+// CsError it made of it or the error object goja made of it (a GoError), or
+// the failure the function chose, when reason is a CsError the function
+// made; nil otherwise. Only the runtime can put a Go error in a JS value.
 func hostError(reason goja.Value) error {
+	if err := causeOf(reason); err != nil {
+		return err
+	}
 	obj, ok := reason.(*goja.Object)
 	if !ok {
 		return nil

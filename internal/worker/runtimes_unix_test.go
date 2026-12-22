@@ -6,6 +6,9 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
+	goruntime "runtime"
 	"sync"
 	"testing"
 	"time"
@@ -54,6 +57,39 @@ func TestAProcessBuildsItsRuntimesOnce(t *testing.T) {
 	run.AllowPrivateHosts = true
 	if c.runner(run) == first || len(wirings) != 2 || !wirings[1].AllowPrivateHosts {
 		t.Fatalf("other settings ran on the runtimes of the first: %d assemblies", len(wirings))
+	}
+	if wirings[1].IsolatePython {
+		t.Fatal("the runtimes isolate cs-python interpreters, which the pool did not ask for")
+	}
+	run.IsolatePython = true
+	if c.runner(run); len(wirings) != 3 || !wirings[2].IsolatePython {
+		t.Fatalf("the runtimes of a pool that isolates cs-python interpreters were wired with %+v", wirings[len(wirings)-1])
+	}
+}
+
+// A pool that isolates cs-python interpreters has its processes run each in
+// namespaces of its own: there the interpreter is the first process and an
+// unprivileged user, and sees no other process.
+func TestAFunctionsProcessIsolatesItsInterpreter(t *testing.T) {
+	if goruntime.GOOS != "linux" {
+		t.Skip("namespaces are Linux's")
+	}
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skipf("python3 not on PATH: %v", err)
+	}
+	h := newHarness(t, func(c *Config) { c.IsolatePython = true })
+	raw := pyBundle(t, 64, `
+import os
+def handler(event, ctx):
+    others = [p for p in os.listdir("/proc") if p.isdigit() and int(p) != os.getpid()]
+    return {"statusCode": 200, "headers": {}, "body": "%d %d %d" % (os.getpid(), os.getuid(), len(others))}
+`)
+	out := h.run(t.Context(), t, jobFor("acme", raw, 64, 10*time.Second))
+	if out.Error != nil && out.Error.Type == python.ErrorTypeIsolationUnavailable && os.Getenv("SOUS_REQUIRE_PYTHON_ISOLATION") == "" {
+		t.Skipf("this system cannot run a cs-python interpreter in namespaces of its own: %s", out.Error.Message)
+	}
+	if out.Status != "success" || out.Result == nil || out.Result.Body != "1 1000 0" {
+		t.Fatalf("the interpreter of a function's process = %s %+v %+v", out.Status, out.Error, out.Result)
 	}
 }
 

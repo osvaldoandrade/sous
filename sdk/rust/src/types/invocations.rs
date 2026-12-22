@@ -172,4 +172,12 @@ pub struct InvocationError {
     /// The stack.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stack: Option<String>,
+    /// The code the function chose for its failure, such as
+    /// `CARD_DECLINED`, when it chose one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+    /// Whether the function said its work may succeed when it runs again;
+    /// `None` when it said nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retryable: Option<bool>,
 }

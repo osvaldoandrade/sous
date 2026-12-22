@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -92,6 +93,49 @@ func TestTheInvokerWiresItsRuntimes(t *testing.T) {
 	out := e.safeExecute(t.Context(), wasmFunction(t), req)
 	if out.Status != "success" || out.Runtime != domain.RuntimeCSWASM {
 		t.Fatalf("a cs-wasm function in the invoker = %s on %q (%+v)", out.Status, out.Runtime, out.Error)
+	}
+}
+
+// The invoker runs each cs-python interpreter in namespaces of its own, as a
+// configuration file does by default, and warns when the file says none. A
+// Config built in code without a word on it, as tests build them, runs them
+// as the user of the invoker.
+func TestTheInvokerIsolatesPythonAsItsConfigurationSays(t *testing.T) {
+	for python, want := range map[string]struct {
+		isolate bool
+		warning string
+	}{
+		config.PythonIsolationNamespaces: {isolate: true},
+		config.PythonIsolationNone:       {warning: "cs_invoker_pool.isolation.python is none"},
+		"":                               {},
+	} {
+		var pool config.InvokerPool
+		pool.Isolation.Python = python
+		isolate, warning := pythonIsolation(pool)
+		if isolate != want.isolate || (want.warning == "") != (warning == "") || !strings.Contains(warning, want.warning) {
+			t.Errorf("python isolation %q = %v %q, want %v and a warning with %q", python, isolate, warning, want.isolate, want.warning)
+		}
+	}
+
+	cfg := config.Config{}
+	cfg.CSInvokerPool.Isolation.Python = config.PythonIsolationNamespaces
+	cfg.Plugins.Messaging.CodeQ.Credential = "key"
+	cfg.Plugins.Messaging.CodeQ.TokenURL = "http://127.0.0.1:1/v1/oauth2/token"
+	installation, err := invoke.NewInstallation(cfg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wiring runtime.Wiring
+	e, err := New(roles.Deps{
+		Config: cfg, Store: &testutil.FakePersistence{}, Broker: &testutil.FakeMessaging{}, Secrets: secretsmemory.New(nil), Installation: installation,
+		Runtimes: func(w runtime.Wiring) *runtime.Registry { wiring = w; return testRuntimes(w) },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	if !wiring.IsolatePython {
+		t.Fatalf("the runtimes of an invoker that isolates cs-python were wired with %+v", wiring)
 	}
 }
 

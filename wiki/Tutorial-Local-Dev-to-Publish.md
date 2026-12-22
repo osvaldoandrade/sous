@@ -118,7 +118,7 @@ The reader who came to SOUS from a serverless background may be tempted to skim 
 
 `capabilities.http.allowHosts` is an exact-match list of outbound hostnames the function may reach. There is no wildcard form for `*.example.com`; the reader names every host the function will call. The cs-js HTTP binding refuses to dial anything else, including localhost or private IP ranges. For tenants that need broader egress, [Security](Operators-Security) covers the per-tenant egress allowlist that overlays this.
 
-`capabilities.kv.prefixes` and `capabilities.kv.ops` together gate access to `cs.kv`, the tenant's key-value store. Prefixes are byte-prefix matched (no globbing); ops are an explicit subset of `get`, `set`, `del`. A function with `prefixes: ["ctr:"]` and `ops: ["get"]` can read keys starting with `ctr:` and only read them — a `set` call on the same key still fails.
+`capabilities.kv.prefixes` and `capabilities.kv.ops` together gate access to `cs.kv`, the tenant's key-value store. Prefixes are byte-prefix matched (no globbing); ops are an explicit subset of `get`, `set`, `del`, `incr` and `setIf`. A function with `prefixes: ["ctr:"]` and `ops: ["get"]` can read keys starting with `ctr:` and only read them — a `set` call on the same key still fails.
 
 The reader should treat manifest edits as a deliberate act, not a copy-paste. A capability list that is too narrow surfaces as a clean denial error during local test, which is cheap. A capability list that is too wide is a silent risk the platform cannot detect.
 

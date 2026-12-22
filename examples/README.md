@@ -8,7 +8,7 @@ entry file of its runtime, an `event.json` to call it with, and the
 | --- | --- | --- |
 | [hello](hello) | cs-js | the handler, its context, a log line and a JSON answer |
 | [counter](counter) | cs-js | `cs.kv` limited by the manifest to keys under `count:` |
-| [hello-python](hello-python) | cs-python | the request on standard input and the answer on standard output |
+| [hello-python](hello-python) | cs-python | the handler, its context, `cs.log` and a JSON answer |
 
 The JavaScript examples check their calls in an editor with
 [cs.d.ts](../internal/runtime/types/cs.d.ts). The Python one is described by

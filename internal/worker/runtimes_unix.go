@@ -17,6 +17,7 @@ type runtimeSettings struct {
 	maxLogBytes       int
 	codeCacheBytes    int64
 	allowPrivateHosts bool
+	isolatePython     bool
 }
 
 func settingsOf(run runMessage) runtimeSettings {
@@ -26,6 +27,7 @@ func settingsOf(run runMessage) runtimeSettings {
 		maxLogBytes:       run.MaxLogBytes,
 		codeCacheBytes:    run.CodeCacheBytes,
 		allowPrivateHosts: run.AllowPrivateHosts,
+		isolatePython:     run.IsolatePython,
 	}
 }
 
@@ -63,11 +65,13 @@ func (c *child) buildRuntimes(settings runtimeSettings) *runtime.Runner {
 		KV:                remoteKV{c},
 		CodeQ:             remoteCodeQ{c},
 		Cadence:           remoteCadence{c},
+		Invoker:           remoteInvoker{c},
 		MaxResultBytes:    settings.maxResultBytes,
 		MaxErrorBytes:     settings.maxErrorBytes,
 		MaxLogBytes:       settings.maxLogBytes,
 		HTTPClient:        egress.NewHTTPClient(func() bool { return guard }),
 		AllowPrivateHosts: settings.allowPrivateHosts,
+		IsolatePython:     settings.isolatePython,
 		Code:              runtime.NewCodeCache(cmp.Or(settings.codeCacheBytes, runtime.DefaultCodeCacheBytes)),
 	}
 	return runtime.New(wiring, c.assemble.Build(wiring))

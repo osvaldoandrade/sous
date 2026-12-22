@@ -22,9 +22,9 @@ func TestFnInit(t *testing.T) {
 	}{
 		{nil, "cs-js", []string{"README.md", "cs.d.ts", "function.js", "manifest.json"}},
 		{[]string{"--runtime", "js", "--template", "scheduled-job"}, "cs-js", []string{"README.md", "cs.d.ts", "function.js", "manifest.json"}},
-		{[]string{"--runtime", "python"}, "cs-python", []string{"README.md", "cs_python.pyi", "function.py", "manifest.json"}},
-		{[]string{"--runtime", "cs-python"}, "cs-python", []string{"README.md", "cs_python.pyi", "function.py", "manifest.json"}},
-		{[]string{"--runtime", "wasm"}, "cs-wasm", []string{"README.md", "manifest.json"}},
+		{[]string{"--runtime", "python"}, "cs-python", []string{"README.md", "cs.pyi", "function.py", "manifest.json"}},
+		{[]string{"--runtime", "cs-python"}, "cs-python", []string{"README.md", "cs.pyi", "function.py", "manifest.json"}},
+		{[]string{"--runtime", "wasm"}, "cs-wasm", []string{"Cargo.toml", "README.md", "manifest.json", "src/lib.rs"}},
 	}
 	for _, tt := range tests {
 		t.Run(strings.Join(tt.args, " "), func(t *testing.T) {
@@ -50,6 +50,12 @@ func TestFnInit(t *testing.T) {
 		})
 	}
 	h := newHarness(t)
+	// A function in Rust depends on the crate of the release of the CLI.
+	rust := filepath.Join(t.TempDir(), "rusty")
+	h.ok("fn", "init", rust, "--runtime", "wasm")
+	if cargo, _ := os.ReadFile(filepath.Join(rust, "Cargo.toml")); !strings.Contains(string(cargo), `sous-function = "9.9.9"`) || !strings.Contains(string(cargo), `name = "rusty"`) {
+		t.Fatalf("Cargo.toml:\n%s", cargo)
+	}
 	dir := filepath.Join(t.TempDir(), "fn")
 	h.ok("fn", "init", dir)
 	if got, _ := os.ReadFile(filepath.Join(dir, "cs.d.ts")); string(got) != string(types.JavaScript) {
@@ -121,7 +127,7 @@ func TestFnTest(t *testing.T) {
 			if res.Status != "success" || res.Result == nil || !strings.Contains(res.Result.Body, tt.wantBody) {
 				t.Fatalf("got %+v", res)
 			}
-			if !strings.Contains(r.stderr, `[info] "got `) {
+			if !strings.Contains(r.stderr, `[info] got `) {
 				t.Fatalf("the log is not on standard error: %q", r.stderr)
 			}
 		})

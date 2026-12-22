@@ -219,11 +219,23 @@ cs_invoker_pool:
   # keep is how many processes that ran a function are kept, for a minute,
   # for its next invocation. With keep: 0 every invocation runs in a
   # process nothing ran in before, at the cost of starting one each time.
+  # python is how each cs-python interpreter is closed off.
+  #   namespaces - on Linux, in namespaces of its own (the default): it sees
+  #                its scratch directory and what python3 needs to start,
+  #                read-only; it sees no other process and has no network;
+  #                and it runs as an unprivileged user. Where the kernel or
+  #                the container refuses the namespaces, cs-python functions
+  #                fail with IsolationUnavailable. Other systems have no such
+  #                namespaces, and there it changes nothing.
+  #   none       - as the user of the server, which sees what that user
+  #                sees. For installations that run only code they trust;
+  #                the server logs a warning at start.
   isolation:
     mode: process
     spare: 4
     spare_min: 1
     keep: 32
+    python: namespaces
   # bundles_max and bytes_max bound the cache of the bundles the invoker
   # read. code_bytes_max bounds the memory a process keeps the compiled code
   # of functions in, so that a function is compiled once and not at every
@@ -233,10 +245,14 @@ cs_invoker_pool:
     bundles_max: 1000
     bytes_max: 536870912
     code_bytes_max: 134217728
+  # invoke_depth is how many calls of cs.invoke deep a chain of functions may
+  # go from its first function; the call that would go deeper fails with
+  # CS_INVOKE_DEPTH_EXCEEDED, so that functions that call each other end.
   limits:
     max_result_bytes: 262144
     max_error_bytes: 65536
     max_log_bytes: 1048576
+    invoke_depth: 8
   # Retries of the work nobody waits for: API calls in async mode, ticks of
   # schedules and messages of subscriptions. A failed attempt returns the
   # message to codeQ, which delivers it again after the wait; every attempt

@@ -124,6 +124,18 @@ const (
 	CodeSecretUnavailable ErrorCode = "CS_SECRET_UNAVAILABLE"
 	// CodeEgressDenied: the egress policy refused an outbound call. 403.
 	CodeEgressDenied ErrorCode = "CS_EGRESS_DENIED"
+	// CodeHTTPFetchFailed: a request of a function could not be completed.
+	// A function sees it; an uncaught one fails the function with
+	// CS_RUNTIME_EXCEPTION. 500.
+	CodeHTTPFetchFailed ErrorCode = "CS_HTTP_FETCH_FAILED"
+	// CodeInvokeFailed: a function that another one called with cs.invoke
+	// failed. A function sees it; an uncaught one fails the function with
+	// CS_RUNTIME_EXCEPTION. 500.
+	CodeInvokeFailed ErrorCode = "CS_INVOKE_FAILED"
+	// CodeInvokeDepthExceeded: a call of cs.invoke would go deeper than the
+	// invoker allows. A function sees it; an uncaught one fails the function
+	// with CS_RUNTIME_EXCEPTION. 500.
+	CodeInvokeDepthExceeded ErrorCode = "CS_INVOKE_DEPTH_EXCEEDED"
 	// CodeSignatureMissing: the publish needs a signature and has none. 400.
 	CodeSignatureMissing ErrorCode = "CS_SIGNATURE_MISSING"
 	// CodeSignatureInvalid: the signature does not verify. 400.

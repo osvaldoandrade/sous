@@ -88,6 +88,9 @@ type runMessage struct {
 	// AllowPrivateHosts lets the function reach private addresses. Tests
 	// that serve on loopback set it.
 	AllowPrivateHosts bool `json:"allow_private_hosts,omitempty"`
+	// IsolatePython runs each cs-python interpreter in namespaces of its
+	// own.
+	IsolatePython bool `json:"isolate_python,omitempty"`
 	// CodeCacheBytes bounds the memory the process keeps the compiled code
 	// of its function in. Zero means runtime.DefaultCodeCacheBytes.
 	CodeCacheBytes int64 `json:"code_cache_bytes,omitempty"`
@@ -112,17 +115,35 @@ type callMessage struct {
 	TTL     int             `json:"ttl,omitempty"`
 	Topic   string          `json:"topic,omitempty"`
 	Payload json.RawMessage `json:"payload,omitempty"`
+	// Delta is what kv.incr adds.
+	Delta int64 `json:"delta,omitempty"`
+	// Cond is when kv.setIf writes.
+	Cond *domain.KVCondition `json:"cond,omitempty"`
+	// Call is the call of another function that cs.invoke makes.
+	Call *domain.FunctionCall `json:"call,omitempty"`
 }
 
 const (
-	opKVGet        = "kv.get"
-	opKVSet        = "kv.set"
-	opKVDel        = "kv.del"
+	opKVGet = "kv.get"
+	opKVSet = "kv.set"
+	opKVDel = "kv.del"
+	// opKVIncr adds Delta to the integer under Key, and answers the sum as
+	// decimal text.
+	opKVIncr = "kv.incr"
+	// opKVSetIf stores Value under Key when Cond holds, and answers whether
+	// it wrote, as "true" or "false".
+	opKVSetIf      = "kv.setIf"
 	opCodeQPublish = "codeq.publish"
 	// opCadenceHeartbeat records a heartbeat of the Cadence activity the
 	// invocation runs; Payload holds its details. The invoker takes the
 	// task's token from the invocation, not from the process.
 	opCadenceHeartbeat = "cadence.heartbeat"
+	// opInvoke runs Call, a function that the function calls, and answers
+	// its outcome, a domain.InvocationResult, as JSON. The invoker takes the
+	// caller, and its tenant, from the invocation it gave the process, not
+	// from the process; the called function ends with the invocation at the
+	// latest, and when its caller is canceled.
+	opInvoke = "invoke"
 )
 
 // cancelRequested is the value of the reply to a heartbeat whose activity the

@@ -26,8 +26,23 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+      # cs-python runs each interpreter in user namespaces of its own. Ubuntu
+      # 24.04 lets a program create them only when an AppArmor profile names
+      # it, and the tests run as binaries that go test builds under temporary
+      # paths, which no profile can name. The runner is a machine of its own
+      # for this job, so the restriction is lifted on it for the run.
+      - name: Allow user namespaces
+        if: runner.os == 'Linux'
+        run: |
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
       - name: Test (race detector)
         run: go test -race ./...
+        env:
+          # On Linux the tests of that isolation fail, instead of skipping,
+          # where the namespaces are still refused.
+          SOUS_REQUIRE_PYTHON_ISOLATION: ${{ runner.os == 'Linux' && '1' || '' }}
       - name: Contract (lifecycle E1.01)
         run: make test-contract
       - name: Vet
@@ -76,6 +91,14 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y redis-server
           sudo systemctl stop redis-server
+      # The cs-server of the stack runs each cs-python interpreter in user
+      # namespaces of its own, as an installation does by default; the
+      # restriction of AppArmor is lifted as in build-test.
+      - name: Allow user namespaces
+        run: |
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
       - name: Start the stack
         run: make stack-up
       - name: Test against the stack
@@ -205,6 +228,68 @@ jobs:
           msrv="$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' Cargo.toml)"
           rustup toolchain install "$msrv" --profile minimal
           cargo "+$msrv" build --locked --all-features
+
+  # The declarations of cs-js that the npm package @osvaldoandrade/sous-function
+  # ships, sdk/function/typescript: the copy of internal/runtime/types/cs.d.ts
+  # and the examples type-checked against it.
+  sdk-function-ts:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: sdk/function/typescript
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: npm
+          cache-dependency-path: sdk/function/typescript/package-lock.json
+      - name: Install
+        run: npm ci
+      - name: Test
+        run: npm test
+
+  # The crates for functions in Rust, sdk/function/rust: format, lints, tests
+  # and docs on the host, where stand-ins replace the imports of cs-wasm; the
+  # library and the example of cs fn init built for wasm32-unknown-unknown,
+  # where the imports are real; and a build on the oldest Rust it supports.
+  sdk-function-rust:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: sdk/function/rust
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install stable Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy --target wasm32-unknown-unknown
+          rustup default stable
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            sdk/function/rust/target
+          key: sdk-function-rust-${{ runner.os }}-${{ hashFiles('sdk/function/rust/Cargo.lock') }}
+      - name: Format
+        run: cargo fmt --check
+      - name: Lint
+        run: |
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo clippy --locked --target wasm32-unknown-unknown -p sous-function --lib --examples -- -D warnings
+      - name: Test
+        run: cargo test --locked
+      - name: Build for wasm32
+        run: cargo build --locked --release --target wasm32-unknown-unknown -p sous-function --example http_handler
+      - name: Docs
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc --locked --no-deps
+      - name: Build on the MSRV
+        run: |
+          msrv="$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' Cargo.toml)"
+          rustup toolchain install "$msrv" --profile minimal
+          cargo "+$msrv" build --locked
 
   govulncheck:
     runs-on: ubuntu-latest

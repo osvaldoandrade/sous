@@ -88,10 +88,13 @@ func hostAllowed(allowHosts []string, host string) bool {
 // cs.http.fetch: its status, its headers by their lower-case names, and its
 // body in base64. A body larger than egress.MaxResponseBodyBytes fails the
 // fetch instead of being held in memory.
-func ReadFetchResponse(resp *http.Response) (map[string]any, error) {
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, egress.MaxResponseBodyBytes+1))
+func ReadFetchResponse(resp *http.Response) (FetchResponse, error) {
+	body, err := io.ReadAll(io.LimitReader(resp.Body, egress.MaxResponseBodyBytes+1))
+	if err != nil {
+		return FetchResponse{}, fetchFailure(err)
+	}
 	if len(body) > egress.MaxResponseBodyBytes {
-		return nil, cserrors.New(cserrors.CSRuntimeCapDenied, "http response body exceeds the host limit")
+		return FetchResponse{}, cserrors.New(cserrors.CSRuntimeCapDenied, "http response body exceeds the host limit")
 	}
 	headers := map[string]string{}
 	for k, values := range resp.Header {
@@ -99,10 +102,10 @@ func ReadFetchResponse(resp *http.Response) (map[string]any, error) {
 			headers[strings.ToLower(k)] = strings.Join(values, ",")
 		}
 	}
-	return map[string]any{
-		"status":          resp.StatusCode,
-		"headers":         headers,
-		"body":            base64.StdEncoding.EncodeToString(body),
-		"isBase64Encoded": true,
+	return FetchResponse{
+		Status:          resp.StatusCode,
+		Headers:         headers,
+		Body:            base64.StdEncoding.EncodeToString(body),
+		IsBase64Encoded: true,
 	}, nil
 }

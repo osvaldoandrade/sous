@@ -39,11 +39,13 @@ type Config struct {
 	KV                    runtime.KVProvider
 	CodeQ                 runtime.CodeQProvider
 	Cadence               runtime.CadenceProvider
+	Invoker               runtime.FunctionInvoker
 	MaxResultBytes        int
 	MaxErrorBytes         int
 	MaxLogBytes           int
 	CodeCacheBytes        int64
 	AllowPrivateHosts     bool
+	IsolatePython         bool
 	ParentActivationHosts []string
 	Logger                *observability.Logger
 	Started               func(how string)
@@ -52,14 +54,15 @@ type Config struct {
 
 // Job is one invocation.
 type Job struct {
-	Function string
-	Bundle   []byte
-	Request  domain.InvocationRequest
-	Env      map[string]string
-	Egress   *egress.Policy
-	MemoryMB int
-	Deadline time.Time
-	Trace    map[string]string
+	Function     string
+	Bundle       []byte
+	Request      domain.InvocationRequest
+	Env          map[string]string
+	Egress       *egress.Policy
+	Capabilities domain.ManifestCapabilities
+	MemoryMB     int
+	Deadline     time.Time
+	Trace        map[string]string
 }
 
 // Pool cannot be had on this system.

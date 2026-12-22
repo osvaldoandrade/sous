@@ -19,19 +19,19 @@ func TestTheResultOfAPythonFunctionIsCutToItsCap(t *testing.T) {
 		char  string
 		count string
 	}{
-		// The response fits on stdout, and takes six times as much
-		// encoded: each "<" becomes <.
+		// The body takes six times as much encoded: each "<" becomes
+		// \u003c.
 		{name: "escaped characters", char: "<", count: "300"},
-		// The response on stdout is larger than the cap itself.
+		// The body is larger than the cap itself.
 		{name: "plain text", char: "a", count: "1500"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			src := `
-import json
-print(json.dumps({"statusCode": 201, "headers": {"x-kept": "yes"}, "body": "` + tc.char + `" * ` + tc.count + `}))
+def handler(event, ctx):
+    return {"statusCode": 201, "headers": {"x-kept": "yes"}, "body": "` + tc.char + `" * ` + tc.count + `}
 `
-			r := NewRunner(nil, nil, maxResult, 0, 0)
+			r := testRunner(maxResult, 0, 0)
 			out := r.Execute(context.Background(), buildPyBundle(t, defaultManifest(), src), defaultInvocation(2*time.Second))
 			if out.Status != "success" || out.Result == nil {
 				t.Fatalf("outcome = %s %+v", out.Status, out.Error)

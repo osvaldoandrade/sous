@@ -57,8 +57,8 @@ Source: `spec/cs.function.script.v1.json`.
             },
             "ops": {
               "type": "array",
-              "items": { "enum": ["get", "set", "del"] },
-              "maxItems": 3
+              "items": { "enum": ["get", "set", "del", "incr", "setIf"] },
+              "maxItems": 5
             }
           }
         },
@@ -89,6 +89,22 @@ Source: `spec/cs.function.script.v1.json`.
               "maxItems": 128
             },
             "timeoutMs": { "type": "integer", "minimum": 1, "maximum": 30000 }
+          }
+        },
+        "invoke": {
+          "type": "object",
+          "description": "The functions of the tenant the function may call with cs.invoke, any alias or version of them. Without it the function may call none.",
+          "required": ["functions"],
+          "properties": {
+            "functions": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^([a-z][a-z0-9_-]{2,63}/)?[a-z][a-z0-9_-]{2,63}$",
+                "description": "A function of the namespace the caller runs in, or namespace/function."
+              },
+              "maxItems": 64
+            }
           }
         }
       }
@@ -132,11 +148,11 @@ Source: `spec/cs.function.script.v1.json`.
 }
 ```
 
-The schema has every field of the Go struct that backs the manifest, `Manifest` in `internal/domain/manifest.go`, including the optional `runtimeVersion` (an adapter pin such as `cs-js@1` or `python3.12`), `imports` (the dependencies frozen into the bundle), `cadence` (whose `kind` `workflow` turns on the determinism check) and `durability` (when the activation of a call whose caller waits is written; see [Functions](Programming-Model-Functions#durability-of-activations)), plus `name`, which the scaffolds of `cs fn init` write and the control plane does not read. Fields the control plane does not know are ignored, so the schema allows them. `spec/spec_test.go` validates the manifests of `examples/` and of the scaffolds against the schema, and checks that the schema and `Manifest.Validate` accept and refuse the same variants of them.
+The schema has every field of the Go struct that backs the manifest, `Manifest` in `internal/domain/manifest.go`, including the optional `runtimeVersion` (an adapter pin such as `cs-js@1` or `python3.12`), `capabilities.invoke` (the functions of the tenant the function may call, see [Calling another function](Programming-Model-Functions#calling-another-function)), `imports` (the dependencies frozen into the bundle), `cadence` (whose `kind` `workflow` turns on the determinism check) and `durability` (when the activation of a call whose caller waits is written; see [Functions](Programming-Model-Functions#durability-of-activations)), plus `name`, which the scaffolds of `cs fn init` write and the control plane does not read. Fields the control plane does not know are ignored, so the schema allows them. `spec/spec_test.go` validates the manifests of `examples/` and of the scaffolds against the schema, and checks that the schema and `Manifest.Validate` accept and refuse the same variants of them.
 
 ## 2. InvocationRequest
 
-Every invocation is described by an `InvocationRequest`. The schema is the contract between whatever starts an invocation and the invoker, which is its sole consumer. For a caller that waits, the HTTP gateway, the control plane (a synchronous `:invoke`), and the Cadence poller build the request and hand it straight to an invoker: a function call when the `invoker` role is in the same process, `POST /internal/v1/invoke` on the invoker's listener otherwise. For an API call in async mode the control plane puts the request on the topic `cs.invoke`. For a tick of a schedule and a message of a subscription the invoker builds the request itself, from the tick or the message it took from codeQ. Consumers: [HTTP](Event-Sources-HTTP), [Schedule](Event-Sources-Schedule), [Cadence Activities](Event-Sources-Cadence-Activities), [codeQ Topics](Event-Sources-codeQ-Topics).
+Every invocation is described by an `InvocationRequest`. The schema is the contract between whatever starts an invocation and the invoker, which is its sole consumer. For a caller that waits, the HTTP gateway, the control plane (a synchronous `:invoke`), and the Cadence poller build the request and hand it straight to an invoker: a function call when the `invoker` role is in the same process, `POST /internal/v1/invoke` on the invoker's listener otherwise. For an API call in async mode the control plane puts the request on the topic `cs.invoke`. For a tick of a schedule and a message of a subscription the invoker builds the request itself, from the tick or the message it took from codeQ, and for a call of `cs.invoke` from the function that made it. Consumers: [HTTP](Event-Sources-HTTP), [Schedule](Event-Sources-Schedule), [Cadence Activities](Event-Sources-Cadence-Activities), [codeQ Topics](Event-Sources-codeQ-Topics).
 
 Source: `InvocationRequest` in `internal/domain/invocation.go` (no separate JSON file; the schema below is the transcribed contract).
 
@@ -175,7 +191,7 @@ Source: `InvocationRequest` in `internal/domain/invocation.go` (no separate JSON
       "type": "object",
       "required": ["type", "source"],
       "properties": {
-        "type": { "enum": ["http", "schedule", "cadence", "api", "subscription"] },
+        "type": { "enum": ["http", "schedule", "cadence", "api", "subscription", "invoke"] },
         "source": { "type": "object" }
       },
       "additionalProperties": false
@@ -215,6 +231,7 @@ The `trigger.source` object says where the invocation came from, and the functio
 | `schedule` | `schedule_name`, `tick_id` |
 | `subscription` | `binding`, `topic`, `envelope_id`, `delivery` |
 | `cadence` | `domain`, `tasklist`, `workflowId`, `runId`, `activityId`, `activityType`, `attempt` |
+| `invoke` | `parent_activation_id`, the activation of the function that called this one with `cs.invoke`; `root_activation_id`, the root of its tree; `depth`, how many `cs.invoke` calls lead from that root to this activation |
 
 Work that came from a queue (an API call in async mode, a tick, a message) also carries `attempt`, the number of the attempt, and from the second attempt on `retry_of`, the activation ID of the first attempt. See [Retries and dead letters](Managing-Functions-Retries).
 
@@ -250,7 +267,9 @@ Source: `InvocationResult` in `internal/domain/invocation.go` (no separate JSON 
       "properties": {
         "type": { "type": "string", "minLength": 1, "maxLength": 128 },
         "message": { "type": "string", "maxLength": 65536 },
-        "stack": { "type": "string", "maxLength": 8192 }
+        "stack": { "type": "string", "maxLength": 8192 },
+        "code": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,63}$" },
+        "retryable": { "type": "boolean" }
       },
       "additionalProperties": false
     }
@@ -259,7 +278,7 @@ Source: `InvocationResult` in `internal/domain/invocation.go` (no separate JSON 
 }
 ```
 
-The `result` and `error` fields are mutually exclusive: a `success` status carries `result`, an `error` or `timeout` status carries `error`. The status code inside `result.statusCode` is the value the function returned, not the HTTP status of the gateway's response.
+The `result` and `error` fields are mutually exclusive: a `success` status carries `result`, an `error` or `timeout` status carries `error`. `error.code` and `error.retryable` are there only for a failure the function chose: the code it chose and whether it said the work may succeed when it runs again (see [Host Contract](Reference-Host-Contract#errors)). The status code inside `result.statusCode` is the value the function returned, not the HTTP status of the gateway's response.
 
 ## 4. Audit event envelope
 

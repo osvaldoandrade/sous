@@ -115,7 +115,7 @@ The function's `event`:
 }
 ```
 
-`input.raw_base64` holds the bytes of the activity's input as Cadence holds them, in base64. The poller does not decode them. `codec` and `content_type` name the binding's `input_codec`. A workflow that passes a JSON value, as a Sous workflow does, gives JSON bytes. cs-js has no `atob`, so a function decodes the base64 itself; [Sample App: Cadence Activity](Sample-Apps-Cadence-Activity) has a helper.
+`input.raw_base64` holds the bytes of the activity's input as Cadence holds them, in base64. The poller does not decode them. `codec` and `content_type` name the binding's `input_codec`. A workflow that passes a JSON value, as a Sous workflow does, gives JSON bytes, which a cs-js function reads with the helpers of the runtime: `JSON.parse(new TextDecoder().decode(Uint8Array.fromBase64(event.input.raw_base64)))` (see [Base64 and UTF-8](Creating-Functions-JavaScript#base64-and-utf-8)).
 
 `ctx.trigger.type` is `"cadence"`, and `ctx.trigger.source` holds the same identifiers as `event.cadence`. `attempt` is `0` for the first attempt. The identifiers are stored on the activation record, so an activation can be tied to its workflow run.
 
@@ -134,7 +134,7 @@ The poller answers Cadence when the invocation ends (`completeActivity` in `inte
 | The invocation could not run: the invoker had no room (`CS_CONCURRENCY_LIMIT`, `CS_TENANT_INFLIGHT_LIMIT`), could not be reached (`CS_INVOKER_UNAVAILABLE`), or storage failed. | `RespondActivityTaskFailed` with the reason `error` and an error of type `InvokeFailed`. |
 | `output_codec` cannot encode the response. | `RespondActivityTaskFailed` with the reason `codec_encode_failed`. |
 
-With the default `json` codec, the result is the JSON of the function's response: `{"statusCode":200,"headers":{...},"body":"..."}`, with `isBase64Encoded` when it is set. It is not the value the function returned: cs-js keeps only `statusCode`, `headers`, `body` and `isBase64Encoded` of a returned object, so a function puts its data in `body`, and the workflow reads it from there. The poller does not look at `statusCode`: a function that returns 500 completes its activity. Only a throw, a timeout, a cancellation or an invocation that could not run fails it.
+With the default `json` codec, the result is the JSON of the function's response: `{"statusCode":200,"headers":{...},"body":"..."}`, with `isBase64Encoded` when it is set. It is not the value the function returned: what a function answers becomes a response by the rule of every runtime (see [the host contract](Reference-Host-Contract#response)), so an object with a numeric `statusCode` keeps only `statusCode`, `headers`, `body` and `isBase64Encoded`, and any other value, such as `{ receipt }`, becomes the `body` as JSON. The workflow reads the data from `body`. The poller does not look at `statusCode`: a function that returns 500 completes its activity. Only a throw, a timeout, a cancellation or an invocation that could not run fails it.
 
 Cadence may deliver a task again while its function still runs. Each delivery holds a slot of its own; the poller answers the task once and both deliveries give their slot back. When the process stops, the poller waits up to `server.shutdown_grace_ms` for the activities in flight to be answered. If the poller stops before it answers, Cadence times the activity out by its own timeouts and delivers it again or fails it, as the workflow's options say.
 
@@ -246,7 +246,7 @@ A function that serves the activity type `Reconcile`, the binding above, and a S
 ```js
 // reconcile/function.js: the activity
 export default async function handle(event, ctx) {
-  const { orderId } = JSON.parse(fromBase64(event.input.raw_base64))  // fromBase64: see the sample app
+  const { orderId } = JSON.parse(new TextDecoder().decode(Uint8Array.fromBase64(event.input.raw_base64)))
   const receipt = await reconcile(orderId)
   return { statusCode: 200, body: JSON.stringify({ receipt }) }
 }

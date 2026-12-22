@@ -53,6 +53,10 @@ func Load(path string) (Config, error) {
 	if strings.TrimSpace(cfg.CSInvokerPool.Isolation.Mode) == "" {
 		cfg.CSInvokerPool.Isolation.Mode = defaultIsolation()
 	}
+	// Nor does it run a cs-python interpreter unisolated unless it says so.
+	if strings.TrimSpace(cfg.CSInvokerPool.Isolation.Python) == "" {
+		cfg.CSInvokerPool.Isolation.Python = PythonIsolationNamespaces
+	}
 	if err := cfg.Validate(); err != nil {
 		return cfg, err
 	}

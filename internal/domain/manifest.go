@@ -3,6 +3,7 @@ package domain
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -12,6 +13,19 @@ type ManifestLimits struct {
 	MemoryMB       int `json:"memoryMb"`
 	MaxConcurrency int `json:"maxConcurrency"`
 }
+
+// The operations on keys a manifest may grant (ManifestKVCaps.Ops), each
+// the name of its host call: kv.get, kv.set, kv.del, kv.incr and kv.setIf.
+const (
+	KVOpGet   = "get"
+	KVOpSet   = "set"
+	KVOpDel   = "del"
+	KVOpIncr  = "incr"
+	KVOpSetIf = "setIf"
+)
+
+// KVOps are the operations on keys a manifest may grant.
+var KVOps = []string{KVOpGet, KVOpSet, KVOpDel, KVOpIncr, KVOpSetIf}
 
 // ManifestKVCaps are the keys of cs.kv a function may use, by prefix, and the
 // operations it may do on them.
@@ -38,6 +52,9 @@ type ManifestCapabilities struct {
 	KV    ManifestKVCaps    `json:"kv"`
 	CodeQ ManifestCodeQCaps `json:"codeq"`
 	HTTP  ManifestHTTPCaps  `json:"http"`
+	// Invoke lists the functions the function may call (cs.invoke). Nil, as
+	// in a manifest without the section, lets it call none.
+	Invoke *ManifestInvokeCaps `json:"invoke,omitempty"`
 }
 
 // ManifestImport declares a single JavaScript dependency that the publisher
@@ -142,13 +159,11 @@ func (m Manifest) Validate() error {
 			return fmt.Errorf("kv prefix length out of range")
 		}
 	}
-	if len(m.Capabilities.KV.Ops) > 3 {
+	if len(m.Capabilities.KV.Ops) > len(KVOps) {
 		return fmt.Errorf("kv ops exceed limit")
 	}
 	for _, op := range m.Capabilities.KV.Ops {
-		switch op {
-		case "get", "set", "del":
-		default:
+		if !slices.Contains(KVOps, op) {
 			return fmt.Errorf("kv op not allowed")
 		}
 	}
@@ -179,6 +194,11 @@ func (m Manifest) Validate() error {
 	}
 	if m.Capabilities.HTTP.TimeoutMS < 1 || m.Capabilities.HTTP.TimeoutMS > 30000 {
 		return fmt.Errorf("http timeoutMs out of range")
+	}
+	if invoke := m.Capabilities.Invoke; invoke != nil {
+		if err := invoke.validate(); err != nil {
+			return err
+		}
 	}
 	// Imports validation. Optional; when present, each entry must declare
 	// exactly one source (url or path) and the specifier must be non-empty.

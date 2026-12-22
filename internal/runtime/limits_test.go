@@ -94,7 +94,7 @@ func TestLogLinesReachTheSinkAsTheyAreWritten(t *testing.T) {
 	if out.Status != "success" || !out.Truncated {
 		t.Fatalf("outcome = %s truncated=%v %+v", out.Status, out.Truncated, out.Error)
 	}
-	if len(seen) != len(out.Logs) || len(seen) != 3 || seen[0] != `[info] "one"` || seen[1] != `[warn] "two"` {
+	if len(seen) != len(out.Logs) || len(seen) != 3 || seen[0] != `[info] one` || seen[1] != `[warn] two` {
 		t.Fatalf("the sink saw %q; the outcome has %q", seen, out.Logs)
 	}
 	size := 0
@@ -134,7 +134,7 @@ func TestSecretsAreTakenOutBeforeTheCut(t *testing.T) {
 			t.Fatalf("part of the secret is left in %q", text)
 		}
 	}
-	if !strings.HasPrefix(out.Logs[0], `[info] "key [redacted]`) || !strings.Contains(out.Error.Message, "[redacted]") {
+	if !strings.HasPrefix(out.Logs[0], `[info] key [redacted]`) || !strings.Contains(out.Error.Message, "[redacted]") {
 		t.Fatalf("log %q, error %q", out.Logs[0], out.Error.Message)
 	}
 }

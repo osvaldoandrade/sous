@@ -46,6 +46,10 @@ type InvokerPool struct {
 		// DefaultIsolationKeep; zero keeps none, so that every
 		// invocation runs in a process nothing ran in before.
 		Keep *int `yaml:"keep"`
+		// Python is how each cs-python interpreter is closed off:
+		// PythonIsolationNamespaces, the default of a configuration
+		// file, or PythonIsolationNone.
+		Python string `yaml:"python"`
 	} `yaml:"isolation"`
 	Cache struct {
 		BundlesMax int `yaml:"bundles_max"`
@@ -59,6 +63,10 @@ type InvokerPool struct {
 		MaxResultBytes int `yaml:"max_result_bytes"`
 		MaxErrorBytes  int `yaml:"max_error_bytes"`
 		MaxLogBytes    int `yaml:"max_log_bytes"`
+		// InvokeDepth is how many calls of cs.invoke deep a chain of
+		// functions may go from its first function. Zero means
+		// DefaultInvokeDepth.
+		InvokeDepth int `yaml:"invoke_depth"`
 	} `yaml:"limits"`
 	// Retry holds the operator-wide default RetryPolicy applied to
 	// async invocations whose trigger envelope does not embed an
@@ -85,6 +93,21 @@ const (
 	IsolationNone = "none"
 )
 
+// How each cs-python interpreter is closed off
+// (cs_invoker_pool.isolation.python).
+const (
+	// PythonIsolationNamespaces runs each interpreter, on Linux, in
+	// namespaces of its own: it sees its scratch directory, its own
+	// processes and no network, and runs as an unprivileged user. Where the
+	// system cannot create them the function fails rather than run
+	// unisolated. Other systems have no such namespaces.
+	PythonIsolationNamespaces = "namespaces"
+	// PythonIsolationNone runs each interpreter as the user of the server,
+	// with its view of the files, processes and network of the host: for
+	// installations that run only code they trust.
+	PythonIsolationNone = "none"
+)
+
 // DefaultIsolationSpare is how many processes an invoker keeps ready when
 // the configuration does not say.
 const DefaultIsolationSpare = 4
@@ -108,6 +131,24 @@ const (
 // MaxRetryAttempts is how often, at most, work that nobody waits for runs.
 const MaxRetryAttempts = 10
 
+// DefaultInvokeDepth is how many calls of cs.invoke deep a chain of functions
+// may go when the configuration does not say, and MaxInvokeDepth the most it
+// may say: deeper than the tree of activations is shown, a chain is more
+// likely functions that call each other without end.
+const (
+	DefaultInvokeDepth = 8
+	MaxInvokeDepth     = 32
+)
+
+// InvokeDepth is how many calls of cs.invoke deep a chain of functions may go
+// from its first function.
+func (p InvokerPool) InvokeDepth() int {
+	if p.Limits.InvokeDepth <= 0 {
+		return DefaultInvokeDepth
+	}
+	return p.Limits.InvokeDepth
+}
+
 // defaultIsolation is the isolation of a configuration file that names none:
 // a process for each function, wherever the system can do that.
 func defaultIsolation() string {
@@ -130,6 +171,11 @@ func (p InvokerPool) validate() error {
 	default:
 		return fmt.Errorf("cs_invoker_pool.isolation.mode must be %q or %q (got %q)", IsolationProcess, IsolationNone, mode)
 	}
+	switch python := p.Isolation.Python; python {
+	case "", PythonIsolationNamespaces, PythonIsolationNone:
+	default:
+		return fmt.Errorf("cs_invoker_pool.isolation.python must be %q or %q (got %q)", PythonIsolationNamespaces, PythonIsolationNone, python)
+	}
 	if spare := p.Isolation.Spare; spare > MaxIsolationSpare {
 		return fmt.Errorf("cs_invoker_pool.isolation.spare must be at most %d (got %d)", MaxIsolationSpare, spare)
 	}
@@ -138,6 +184,9 @@ func (p InvokerPool) validate() error {
 	}
 	if keep := p.Isolation.Keep; keep != nil && (*keep < 0 || *keep > MaxIsolationKeep) {
 		return fmt.Errorf("cs_invoker_pool.isolation.keep must be between 0 and %d (got %d)", MaxIsolationKeep, *keep)
+	}
+	if depth := p.Limits.InvokeDepth; depth < 0 || depth > MaxInvokeDepth {
+		return fmt.Errorf("cs_invoker_pool.limits.invoke_depth must be between 1 and %d, or 0 for %d (got %d)", MaxInvokeDepth, DefaultInvokeDepth, depth)
 	}
 	if size := p.Cache.CodeBytesMax; size < 0 {
 		return fmt.Errorf("cs_invoker_pool.cache.code_bytes_max must not be negative (got %d)", size)

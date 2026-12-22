@@ -27,3 +27,12 @@ idempotency key, falling back to `ctx.activation_id` when absent.
 
 A message is done once its invocation is queued, whatever the function
 returns. Handle failures inside the function.
+
+## Types
+
+`cs.d.ts`, next to `function.js`, declares what the runtime gives the
+function: the event of each trigger, `ctx`, `CsError`, the helpers and
+`cs`. The npm package `@osvaldoandrade/sous-function` ships the same
+declarations: `npm install --save-dev @osvaldoandrade/sous-function`, then
+`/// <reference types="@osvaldoandrade/sous-function" />` in place of the
+reference to `cs.d.ts`, or the package in the `types` of a `jsconfig.json`.

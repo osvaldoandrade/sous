@@ -31,3 +31,23 @@ https://github.com/osvaldoandrade/sous/wiki/Event-Sources-HTTP.
 
 Return an object with `statusCode`, `headers`, `body` and optional
 `isBase64Encoded`. The gateway forwards it verbatim.
+
+## Failures and helpers
+
+`throw new CsError(code, message, { retryable })` fails the invocation with a
+code of the function's own; a host call that fails throws a `CsError` with
+the code of the platform, so `catch (e) { if (e.code === "...") ... }` tells
+failures apart. `atob`, `btoa`, `TextEncoder`, `TextDecoder`,
+`Uint8Array.fromBase64` and `toBase64` handle base64 and UTF-8, and what
+`cs.http.fetch` answers reads as `text()`, `json()` or `bytes()`. `cs.log.*`
+takes several values, and writes an `Error` with its stack. See
+https://github.com/osvaldoandrade/sous/wiki/Creating-Functions-JavaScript.
+
+## Types
+
+`cs.d.ts`, next to `function.js`, declares what the runtime gives the
+function: the event of each trigger, `ctx`, `CsError`, the helpers and
+`cs`. The npm package `@osvaldoandrade/sous-function` ships the same
+declarations: `npm install --save-dev @osvaldoandrade/sous-function`, then
+`/// <reference types="@osvaldoandrade/sous-function" />` in place of the
+reference to `cs.d.ts`, or the package in the `types` of a `jsconfig.json`.

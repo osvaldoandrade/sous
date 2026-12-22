@@ -799,7 +799,9 @@ it with `?wait=` (section 1.8.1): the answer is held until the activation
 finished, for up to 60 seconds per request.
 
 A sync call whose function fails is still a `200`: `status` is `error`,
-`result` is `null`, and `error` carries the type and the message. A function
+`result` is `null`, and `error` carries the type and the message, and, for a
+failure the function chose, its `code` and `retryable` (see
+[Host Contract](Reference-Host-Contract#errors)). A function
 that reaches its timeout is `504 CS_RUNTIME_TIMEOUT` instead, in the error
 envelope, whose message names the activation; its record and its log tell the
 rest (section 1.8). The function's deadline is the version's `timeout_ms`,
@@ -1068,7 +1070,9 @@ can still see the shape of the partial tree.
 
 The attempts of retried work show up here as well: every attempt after the
 first is an activation of its own and a child of the first attempt, whose ID is
-the one an async caller was given.
+the one an async caller was given. So do the functions that a function called
+with `cs.invoke`: each is a child of the caller's activation, with
+`trigger_type` `invoke`.
 
 #### 1.8.4 List activations
 

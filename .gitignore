@@ -20,3 +20,5 @@ coverage.out
 .stack/
 # Build output of the Rust SDK.
 sdk/rust/target/
+# Build output of the crates for function authors.
+sdk/function/rust/target/

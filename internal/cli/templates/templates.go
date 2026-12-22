@@ -6,14 +6,16 @@
 // a README.md whose first non-empty line is the description that
 // `cs fn init --list` shows.
 //
-// Template files may reference the placeholder `{{.Name}}`, which the CLI
-// replaces with the function's name.
+// Template files may reference the placeholders `{{.Name}}`, which the CLI
+// replaces with the function's name, and `{{.SDKVersion}}`, the version of
+// the packages for function authors a new function depends on.
 package templates
 
 import (
 	"embed"
 	"fmt"
 	"io/fs"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -33,6 +35,31 @@ const Default = "http-handler"
 // Variables substituted into template files.
 type Variables struct {
 	Name string
+	// SDKVersion is the requirement on the packages for function authors,
+	// such as the crate sous-function, as SDKVersion makes it; empty is
+	// "*", any version.
+	SDKVersion string
+}
+
+// The tag of a release, v1.2.3 or v1.2.3-rc.1, and the end of a
+// pseudo-version of Go, which names a commit and no release:
+// -0.20261222103000-0123456789ab.
+const (
+	releasePattern = `^v(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$`
+	pseudoPattern  = `\d{14}-[0-9a-f]{12}$`
+)
+
+// SDKVersion is the version of the packages for function authors that a
+// function the CLI of version cliVersion writes depends on: the release of
+// the CLI, since the packages are published under the tag of each release,
+// such as "0.4.0" for v0.4.0; or "*", any version, for a CLI that is not a
+// release.
+func SDKVersion(cliVersion string) string {
+	m := regexp.MustCompile(releasePattern).FindStringSubmatch(cliVersion)
+	if m == nil || regexp.MustCompile(pseudoPattern).MatchString(cliVersion) {
+		return "*"
+	}
+	return m[1]
 }
 
 // Runtimes returns the runtimes that have templates, as manifests name
@@ -88,9 +115,10 @@ func Description(runtime, name string) string {
 }
 
 // Render returns the rendered files of the template, keyed by filename,
-// with `{{.Name}}` (and other Variables fields) substituted, and the type
-// declarations of its runtime: cs.d.ts for cs-js and cs_python.pyi for
-// cs-python. The README.md is included so that consumers may write it
+// with `{{.Name}}` and `{{.SDKVersion}}` substituted, and the type
+// declarations of its runtime: cs.d.ts for cs-js, and for cs-python
+// cs_python.pyi written as cs.pyi, the name under which an editor finds the
+// module cs. The README.md is included so that consumers may write it
 // alongside the scaffold; callers that want only the runnable bundle can
 // drop it.
 func Render(runtime, name string, vars Variables) (map[string][]byte, error) {
@@ -133,12 +161,16 @@ func Types(runtime string) (string, []byte) {
 	case domain.RuntimeCSJS:
 		return "cs.d.ts", append([]byte(nil), types.JavaScript...)
 	case domain.RuntimeCSPython:
-		return "cs_python.pyi", append([]byte(nil), types.Python...)
+		return "cs.pyi", append([]byte(nil), types.Python...)
 	default:
 		return "", nil
 	}
 }
 
 func substitute(s string, vars Variables) string {
-	return strings.ReplaceAll(s, "{{.Name}}", vars.Name)
+	sdk := vars.SDKVersion
+	if sdk == "" {
+		sdk = "*"
+	}
+	return strings.NewReplacer("{{.Name}}", vars.Name, "{{.SDKVersion}}", sdk).Replace(s)
 }

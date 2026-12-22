@@ -2,7 +2,7 @@
 
 SOUS makes a strong claim about its multi-runtime story: a function authored in `cs-js` is replaceable with an equivalent `cs-python` or `cs-wasm` function with identical observable behavior. Given the same input and the same KV state, every runtime must return the same response body, emit the same typed errors, write the same log lines in the same order, and produce the same KV side effects. The parity guarantee is what makes the runtime choice a publish-time concern — authors pick the language that fits the workload, and the platform handles the rest.
 
-The parity harness, introduced in roadmap task E3.04, is the mechanism that enforces this guarantee in CI. It is a shared fixture set, a small Go driver, and a matrix runner. The fixtures live in `test/parity/fixtures/`; the driver lives in `internal/runtime/parity/`; the runner is `go test ./internal/runtime/parity/...` (or `make test-parity`). Every fixture is dispatched against every runtime the manifest accepts, and a fixture that drifts on any runtime it has guest code for fails the build. Drift across runtimes is the only behavior the harness exists to catch. Today every fixture in the corpus has `cs-js` guest code only, so the `cs-python` and `cs-wasm` cells are skipped and the harness does not yet compare runtimes with each other (see [A note on cs-python and cs-wasm coverage](#a-note-on-cs-python-and-cs-wasm-coverage)).
+The parity harness, introduced in roadmap task E3.04, is the mechanism that enforces this guarantee in CI. It is a shared fixture set, a small Go driver, and a matrix runner. The fixtures live in `test/parity/fixtures/`; the driver lives in `internal/runtime/parity/`; the runner is `go test ./internal/runtime/parity/...` (or `make test-parity`). Every fixture is dispatched against every runtime the manifest accepts, each through the real runner of its runtime, and a fixture that drifts on any runtime it has guest code for fails the build. Then the runtimes that ran a fixture are held to the same outcome. Drift across runtimes is the only behavior the harness exists to catch. Most fixtures have a function in each of `cs-js`, `cs-python` and `cs-wasm`; [Coverage of the three runtimes](#coverage-of-the-three-runtimes) says which do not, and why.
 
 The harness is not a replacement for unit tests, integration tests, or the local CLI's `cs fn test`. Unit tests cover the internals of each adapter; integration tests cover the full publish-and-invoke cycle against a running cluster; the local CLI covers the developer inner loop. The parity harness sits orthogonal to all of these — it is the single integration point where the platform's runtime invariant is mechanically enforced. Authors who write a new fixture think about parity; reviewers who land a new adapter think about parity; CI gates merges on parity. Everything else is in the service of catching the parity drift earlier or later, but the parity harness is where the contract is written down.
 
@@ -14,13 +14,25 @@ The `name` field is the fixture identifier. The harness uses it as the Go subtes
 
 The `description` field is a human-readable one-liner. It appears in failure messages and in the eventual per-runtime parity report.
 
-The `manifest` field is the publish-time `domain.Manifest`. The harness overwrites `manifest.runtime` with the matrix cell's runtime slug, so fixture authors leave it as `cs-js` (or omit it). Everything else — the entry, the handler, the limits, the capabilities — is preserved verbatim. A fixture that wants to test capability enforcement sets `capabilities.kv.prefixes` and `capabilities.kv.ops` to the minimal allowlist; a fixture that wants to test timeout enforcement sets `limits.timeoutMs` to a small number — the `timeout` fixture uses `timeoutMs: 100` with a `deadlineOffsetMs` of `100` — and a handler that runs longer.
+The `manifest` field is the publish-time `domain.Manifest`. The harness overwrites `manifest.runtime` with the matrix cell's runtime slug, and `manifest.entry` with the entry file of that runtime (`function.js`, `function.py`, `module.wasm`), so fixture authors leave them as `cs-js` and `function.js` (or omit them). Everything else — the entry, the handler, the limits, the capabilities — is preserved verbatim. A fixture that wants to test capability enforcement sets `capabilities.kv.prefixes` and `capabilities.kv.ops` to the minimal allowlist; a fixture that wants to test timeout enforcement sets `limits.timeoutMs` to a small number — the `timeout` fixture uses `timeoutMs: 100` with a `deadlineOffsetMs` of `100` — and a handler that runs longer.
 
-The `files` field is the per-runtime guest code. Its type is `map[runtime]map[path]content` — the outer key is a runtime slug (`cs-js`, `cs-python`, `cs-wasm`), the inner key is the bundle-relative path, and the value is the file content as a string. A fixture that supplies only a `cs-js` entry is skipped for `cs-python` and `cs-wasm` cells. This forward-compatibility is intentional: the `cs-js` corpus lands first, then each new adapter (`cs-python`, `cs-wasm`) is exercised by adding the equivalent guest code to existing fixtures rather than by rewriting the corpus.
+The `files` field is the per-runtime guest code. Its type is `map[runtime]map[path]content` — the outer key is a runtime slug (`cs-js`, `cs-python`, `cs-wasm`), the inner key is the bundle-relative path, and the value is the file content as a string. The `filesFrom` field has the same shape, but its values are paths of files next to the fixture, relative to its directory, which `LoadFixture` reads into `files`. A function of several lines of Python, or a module of WebAssembly, lives in `test/parity/fixtures/<name>/` that way instead of in a JSON string; a path out of that directory, or a file named in both fields, fails the load. A fixture that supplies only a `cs-js` entry is skipped for `cs-python` and `cs-wasm` cells. This forward-compatibility is intentional: the `cs-js` corpus lands first, then each new adapter (`cs-python`, `cs-wasm`) is exercised by adding the equivalent guest code to existing fixtures rather than by rewriting the corpus.
+
+The `env` field holds the secrets of the version, which `cs.env` answers in every runtime; the harness puts them on the context of the invocation with `runtime.WithEnv`, as the invoker does.
 
 The `trigger` and `event` fields populate `api.InvocationRequest.Trigger` and `api.InvocationRequest.Event`. Most fixtures use the default `{"type": "api"}` trigger and a JSON event the handler echoes. Timing fixtures use `deadlineOffsetMs` to express deadlines relative to "now" at run time — zero means "manifest TimeoutMS from now," and negative values express deadlines that have already elapsed.
 
-The `expected` field is the golden output. Its schema is the `Expected` struct in `internal/runtime/parity/fixture.go`. All of its fields are optional and only the keys explicitly set are compared, so a fixture that asserts on `statusCode` and `body` does not need to enumerate every header. The fields the assertion engine understands are `status` (one of `success`, `error`, `timeout`), `resolvedCode` (the cserrors slug, e.g. `CS_RUNTIME_CAPABILITY_DENIED`), `responseShape` (a partial map of response keys), `logSubstrings` (each substring must appear somewhere in the captured logs), `errorSubstrings` (each must appear in the error message), and `headers` (each key/value must match the response headers, case-insensitively).
+The `expected` field is the golden output. Its schema is the `Expected` struct in `internal/runtime/parity/fixture.go`. All of its fields are optional and only the keys explicitly set are compared, so a fixture that asserts on `statusCode` and `body` does not need to enumerate every header. The fields the assertion engine understands are:
+
+- `status`: one of `success`, `error`, `timeout`;
+- `resolvedCode`: the cserrors slug, e.g. `CS_RUNTIME_CAPABILITY_DENIED`;
+- `responseShape`: a partial map of response keys;
+- `bodyJson`: the body decoded from JSON, compared as JSON, so that the order of keys and the spacing do not count;
+- `headers`: each key/value must match the response headers;
+- `logs`: every line of the log, in order, where `[]` says there is none;
+- `logSubstrings`: each substring must appear somewhere in the captured logs;
+- `errorType`, `errorCode` and `retryable`: the type of the error, the code the function chose, and its word on retrying;
+- `errorSubstrings`: each must appear in the error message.
 
 A complete fixture from `test/parity/fixtures/simple-echo.json` looks like this:
 
@@ -64,6 +76,8 @@ The comparison rules live in `internal/runtime/parity/assertions.go`. They are d
 
 The assertion engine compares the runner's `runtime.ExecutionOutput` against the fixture's `Expected` field by field. The `status` check is exact: `success` matches `success`, nothing else. The `resolvedCode` check is exact when set. The `responseShape` check is a partial deep-equal — every key in the expected map must appear in the response with the same value, but the response may carry extra keys. The `logSubstrings` and `errorSubstrings` checks are substring matches against the captured logs and error message, in iteration order. The `headers` check normalizes keys to lowercase before comparing.
 
+Each cell that ran also yields an `Outcome` (`internal/runtime/parity/outcome.go`). It holds the status, the resolved code, the type, code and retryable of the error, the status, headers and body of the response (decoded when it is JSON), and the log lines. It leaves out the message of an error, since each runtime words its own failures. After the matrix, the subtests `TestSuiteMatrix/agree/<fixture>` hold every runtime that ran a fixture to the outcome of the first, so the runtimes must agree even on what the fixture does not expect. A drift there reads `cs-js and cs-python differ in logs: [] != [[info] extra]`.
+
 Drift is reported as a list of `Mismatch` records, each carrying the field name, the expected value, and the actual value. The harness prints one `t.Errorf` per mismatch so a CI run surfaces the full diff instead of one-shotting on the first miss. The matrix subtest naming (`TestSuiteMatrix/<runtime>/<fixture>`) makes it trivial to filter down to a single failing cell when investigating.
 
 ## Adding a new fixture
@@ -102,13 +116,13 @@ To run with verbose output (one line per cell, including skips):
 go test -v ./internal/runtime/parity/...
 ```
 
-The harness loads every fixture and dispatches every runtime on every run — there is no `-tag` gate or `-short` skip. The full matrix runs in under a second on a developer laptop because each cell that runs is an in-process `runtime.NewRunner` call. A `cs-python` cell would pay the cost of starting `python3`, but no fixture has `cs-python` guest code yet, so those cells are skipped.
+The harness loads every fixture and dispatches every runtime on every run — there is no `-tag` gate or `-short` skip. The full matrix runs in about a second on a developer laptop. cs-js and cs-wasm run in process, and each `cs-python` cell starts a `python3`. Without a `python3` on the `PATH`, the `cs-python` cells are skipped and say why.
 
 ## How runtimes opt in
 
 A new runtime joins the parity matrix with its name: when a `Suite` names no runtimes, the harness takes the names of `runtime.Placeholders()`, a slot for every runtime the manifest accepts, so a runtime auto-joins without touching the parity package or the fixture corpus. The forward-compatibility test `TestSuiteSkipsRuntimesWithoutFiles` in `internal/runtime/parity/parity_test.go` documents the auto-join contract: adding a new runtime to the matrix produces skips for fixtures that have not been ported yet, not failures. The intent is that adapter teams can land the runtime and the parity wiring in the same PR; backfilling per-runtime guest code into the corpus is then a follow-up PR that converts skips into green cells.
 
-The Executor surface the harness depends on is `internal/runtime/parity/parity.go`'s `Executor` interface — a single `Execute(ctx, bundleBytes, request)` method that mirrors `runtime.Runner.Execute`. Adapter teams that need to swap the runner (for example, to point a `cs-python` cell at a recording KV instead of the in-memory default) inject a `NewRunner func(runtimeName string) Executor` into the `Suite` struct. The default executor returns the in-process `runtime.NewRunner`, which runs cs-js itself and is wired with no registry of other runtimes, so a cell of another runtime that had guest code would fail with `CS_RUNTIME_UNSUPPORTED`; a `NewRunner` that returns `runtime.New(w, registry)`, with the adapters in the registry, hands such a bundle to its adapter (`selectRunner` in `internal/runtime/runner.go`).
+The Executor surface the harness depends on is `internal/runtime/parity/parity.go`'s `Executor` interface — a single `Execute(ctx, bundleBytes, request)` method that the runner of each runtime has. The `Suite` calls its `NewRunner func(runtimeName string) Executor` once per cell, so no cell sees the keys another wrote. Only a command or a test may wire the runtimes besides cs-js (`internal/archtest`). The default executor is therefore the in-process cs-js runner, which refuses a bundle of another runtime with `CS_RUNTIME_UNSUPPORTED`. `TestSuiteMatrix` injects the real runner of each runtime: `runtime.NewRunner`, `python.NewRunner` and `wasm.NewRunner`, each over a `runtime.NewMemoryKV` of its own. The `Unavailable` field names the runtimes that cannot run here, with why: the test sets it for cs-python when there is no `python3`.
 
 ## Reading a parity drift
 
@@ -132,9 +146,25 @@ The exception is timing fixtures. The `timeout` fixture exercises deadline behav
 
 ## The corpus today
 
-The fixtures under `test/parity/fixtures/` cover the load-bearing parity scenarios for v0.1. `simple-echo` is the canonical happy path — the function returns the event verbatim with a deterministic header. `kv-roundtrip` exercises the KV host API across `Get`, `Set`, and `Del` with prefix validation. `log-emission` checks that `cs.log.info` produces an identical log line in every runtime. `capability-denied` checks that a function trying to access a KV key outside its prefix allowlist fails with status `error` and the message `kv prefix not allowed`; it does not assert the error code yet. `timeout` checks that a handler that exceeds `manifest.limits.timeoutMs` returns `status: "timeout"` in every runtime.
+The fixtures under `test/parity/fixtures/` cover these scenarios:
 
-The corpus grows as the platform grows. Host APIs that have no fixture yet — `cs.codeq.publish`, `cs.http.fetch`, `cs.env.get` — need one before the adapters can claim parity on them. Runtime error codes that have no fixture yet — `CS_RUNTIME_MEMORY_LIMIT`, `CS_EGRESS_DENIED`, `CS_RUNTIME_EXCEPTION` — need a fixture that exercises them. The corpus is the executable inventory of what the platform's runtime contract actually covers; gaps in the corpus are gaps in the contract.
+| Fixture | What the runtimes agree on |
+|---|---|
+| `response-json` | the response rule: a value that is not an HTTP response answers 200 with it as JSON and `content-type: application/json` |
+| `response-empty` | nothing answers an empty 200 |
+| `response-http` | an object with a numeric `statusCode` is the HTTP response, with its headers and body |
+| `log-emission` | the lines `[info]`, `[warn]` and `[error]` of the log |
+| `function-error` | a failure with a code of the function's own, `ORDER_MISSING`, not retryable |
+| `kv-incr` | two calls of `incr` and the integer the store holds after them |
+| `kv-set-if` | which conditional writes happen, and the value they leave |
+| `env-secrets` | a secret, redacted in the log, a missing one, and the names of the secrets |
+| `capability-refused` | the code, message and `retryable` of a refused call, which the function handles |
+| `timeout` | a handler that runs past `manifest.limits.timeoutMs` ends with `status: "timeout"` and `CS_RUNTIME_TIMEOUT` |
+| `simple-echo` | the function returns the event with a deterministic header |
+| `kv-roundtrip` | a value written and read back through the KV host API |
+| `capability-denied` | a refusal the function does not handle fails the invocation as that error: an `Exception` resolved to `CS_RUNTIME_EXCEPTION`, without a code of the function, its message `CS_RUNTIME_CAPABILITY_DENIED: kv prefix not allowed`; the module of cs-wasm lets it through with `cs_fail_last` |
+
+The corpus grows as the platform grows. Host APIs that have no fixture yet — `cs.codeq.publish`, `cs.http.fetch`, `cs.invoke` — need one before the adapters can claim parity on them. Runtime error codes that have no fixture yet — `CS_RUNTIME_MEMORY_LIMIT`, `CS_EGRESS_DENIED`, `CS_RUNTIME_EXCEPTION` — need a fixture that exercises them. The corpus is the executable inventory of what the platform's runtime contract actually covers; gaps in the corpus are gaps in the contract.
 
 The maintenance burden of the corpus is small because the fixtures are JSON and the harness reads them deterministically. Adding a fixture is a single new file under `test/parity/fixtures/<name>.json`. Removing a fixture is a single `git rm`. The Go driver does not change — it discovers new fixtures on the next test run and dispatches them across every registered runtime. The cost of expanding parity coverage is the cost of writing the per-runtime guest code, which is typically a few dozen lines per fixture per runtime.
 
@@ -150,13 +180,13 @@ The integration tests catch regressions in the full path. They run slow (seconds
 
 A change that touches an adapter typically updates the per-adapter unit tests first, runs the parity harness to confirm the change is contract-compatible, and then waits for the integration tier in CI to confirm the change survives the full deployment path. The three tiers are complementary; skipping any of them shifts the cost of catching the regression to later in the pipeline.
 
-## A note on cs-python and cs-wasm coverage
+## Coverage of the three runtimes
 
-The corpus today is cs-js-complete and nothing else. Every fixture has a cs-js entry in `files`, and none has a cs-python or a cs-wasm entry, so every cs-python and cs-wasm cell of the matrix is skipped. The forward-compatibility test `TestSuiteSkipsRuntimesWithoutFiles` documents the behavior: a fixture without a per-runtime entry is skipped for that runtime, not failed.
+Every fixture has a cs-js and a cs-python function. Two have no cs-wasm module, and their descriptions say why: `simple-echo` and `kv-roundtrip` read the event, which a module without a JSON decoder cannot do. `capability-denied` leaves a refusal unhandled in the three runtimes: its module fails with the refusal through `cs_fail_last`, as a cs-js or cs-python function fails that does not catch the error, and the outcomes agree in type, resolved code, code and `retryable`.
 
-Skipping is a known-coverage gap, not a passing cell. The eventual goal is for every fixture to have a complete per-runtime files map so the matrix has no skips. The path there is incremental — each PR that touches the corpus is expected to backfill at least one per-runtime entry, and each PR that lands a new adapter is expected to convert the corpus's `cs-js`-only fixtures into multi-runtime fixtures.
+The modules of cs-wasm are `test/parity/fixtures/<name>/module.wasm`, checked in, so that a fixture is data any runner of the matrix can load. No `wat2wasm` is needed to build them. Their source is Go, in `internal/runtime/parity/guests_test.go`, written with the instructions of `internal/testutil/wasmmod`, much as a `.wat` file would be. Each module calls the imports of `spec/wasm/cs_host.h` the way the cs-js and cs-python functions call `cs`, and answers what they answer. `TestTheWasmFixturesAreBuiltFromTheirSource` fails when a checked-in module is not what its source builds, or when a fixture names a module that has no source. `go test ./internal/runtime/parity -run TestTheWasmFixturesAreBuiltFromTheirSource -update` writes the modules again.
 
-The discipline matters because skips are silent. A cell that is skipped does not produce a failing CI signal; it produces a green test that quietly excludes the runtime from the contract. The roadmap tracks the cs-python and cs-wasm coverage gaps as explicit tasks (E3.02 and E3.03 respectively); the corpus is the source of truth for what those tasks still owe.
+The forward-compatibility test `TestSuiteSkipsRuntimesWithoutFiles` documents the behavior for a fixture without a per-runtime entry: it is skipped for that runtime, not failed. A skip is still a gap in coverage, and `TestTheCorpusCoversTheThreeRuntimes` lists the fixtures that must keep a function in each runtime.
 
 ## Failure attribution
 
@@ -176,9 +206,9 @@ The deterministic InvocationRequest that the harness constructs in `buildRequest
 
 ## Per-runtime files maps
 
-The `files` field on a fixture is the key place where per-runtime variation is allowed. The fixture author writes the cs-js handler, the cs-python handler, and the cs-wasm module separately; the harness picks the right one per cell. The shape lets fixtures express scenarios that have legitimate per-language idioms without forcing every adapter to look like cs-js.
+The `files` and `filesFrom` fields on a fixture are the key place where per-runtime variation is allowed. The fixture author writes the cs-js handler, the cs-python handler, and the cs-wasm module separately; the harness picks the right one per cell. The shape lets fixtures express scenarios that have legitimate per-language idioms without forcing every adapter to look like cs-js.
 
-A cs-js handler returns `{ statusCode, headers, body }` from an async function. A cs-python handler reads the request from standard input and prints the same shape as JSON on its last line of standard output (see [Creating Functions: Python](Creating-Functions-Python#handler-contract)). A cs-wasm module returns the same shape through the cs-wasm ABI. The fixture's `expected` field asserts on the shape every runtime is expected to produce, so the handlers must converge on the response even though their source code differs.
+A cs-js handler returns `{ statusCode, headers, body }` from an async function. A cs-python `handler(event, ctx)` returns the same shape as a dict (see [Creating Functions: Python](Creating-Functions-Python#handler-contract)). A cs-wasm module returns the same shape through the cs-wasm ABI. The fixture's `expected` field asserts on the shape every runtime is expected to produce, so the handlers must converge on the response even though their source code differs.
 
 Per-runtime files maps also let fixtures express runtime-specific edge cases. A fixture that exercises the cs-python `__import__` boundary has a cs-python entry but no cs-js entry. The harness skips the cs-js cell with `SupportsRuntime("cs-js") == false`, runs the cs-python cell, and asserts on the result. This is the same auto-skip mechanism that lets the corpus accommodate runtimes at different maturity levels — the discipline cuts both ways.
 
@@ -186,9 +216,9 @@ Per-runtime files maps also let fixtures express runtime-specific edge cases. A 
 
 When an author writes the per-runtime guest code for a new fixture, the goal is byte-equivalent observable behavior. The cs-js handler and the cs-python handler should differ only in the language idioms — the response shape, the error codes, the log lines, and the KV side effects must converge.
 
-The recommended approach is to write the cs-js handler first because cs-js is the reference adapter and its behavior is the most-tested. Then port the handler to cs-python by translating each operation one-to-one: a JSON response becomes a `dict` printed as JSON, an async function becomes a script or a `def`. Fixtures that use `cs.kv` or `cs.codeq` cannot be ported to cs-python yet, because the cs-python adapter has no host surface beyond logging in v0.1. Then port the handler to cs-wasm by compiling a Rust or AssemblyScript source through the cs-wasm ABI. At each step, run `make test-parity` and compare the cells; converge until every cell is green.
+The recommended approach is to write the cs-js handler first because cs-js is the reference adapter and its behavior is the most-tested. Then port the handler to cs-python by translating each operation one-to-one: a JSON response becomes a returned `dict`, an async function a `def handler(event, ctx)`, and `cs.kv.del` becomes `cs.kv.delete`; the module `cs` has the other host calls of cs-js under the same names, `cs.kv.setIf` as `cs.kv.set_if`. Then port the handler to cs-wasm: write the module's source in `guests_test.go`, a sequence of host calls whose statuses it checks, and write the module with `-update`. At each step, run `make test-parity` and compare the cells, the `agree` subtests among them; converge until every cell is green.
 
-The fixture's `expected` field is the contract. The handler authors are free to use any language idioms internally — `await Promise.all` in cs-js, `asyncio.gather` in cs-python, manual continuation passing in cs-wasm — as long as the observable output matches. The discipline is not "write the same code three times"; the discipline is "write three handlers that produce the same observable output."
+The fixture's `expected` field is the contract. The handler authors are free to use any language idioms internally — `await Promise.all` in cs-js, threads in cs-python, manual continuation passing in cs-wasm — as long as the observable output matches. The discipline is not "write the same code three times"; the discipline is "write three handlers that produce the same observable output."
 
 This is also where the harness's strict comparison pays off. A subtle drift — a trailing newline in the body, a different log prefix, a case difference in a header — that would be invisible in production is loud in the harness. The harness amplifies small drifts into clear failures, and the small drifts are caught at the source rather than discovered after a runtime migration.
 

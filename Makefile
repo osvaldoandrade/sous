@@ -68,11 +68,10 @@ dashboards-validate:
 	done
 
 # test-parity drives the cross-runtime parity harness (E3.04). It loads
-# every fixture under test/parity/fixtures and dispatches it against
-# every runtime registered with runtime.DefaultRegistry. Today that's
-# only cs-js; cs-python and cs-wasm auto-join the matrix once their
-# init() registrations land and the fixtures grow per-runtime "files"
-# entries. See wiki/Development-Tools-Parity-Harness.md.
+# every fixture under test/parity/fixtures, runs the function of each
+# runtime through its real runner (cs-python when python3 is installed),
+# and holds the runtimes that ran a fixture to the same outcome. See
+# wiki/Development-Tools-Parity-Harness.md.
 test-parity:
 	$(GO) test ./internal/runtime/parity/...
 

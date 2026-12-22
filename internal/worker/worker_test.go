@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	goruntime "runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -28,6 +29,7 @@ import (
 	"github.com/osvaldoandrade/sous/internal/observability"
 	"github.com/osvaldoandrade/sous/internal/runtime"
 	"github.com/osvaldoandrade/sous/internal/runtime/egress"
+	"github.com/osvaldoandrade/sous/internal/runtime/python"
 	"github.com/osvaldoandrade/sous/internal/testutil/wasmmod"
 )
 
@@ -37,6 +39,9 @@ import (
 const testChild = "SOUS_TEST_CHILD"
 
 func TestMain(m *testing.M) {
+	// A function's process starts the test binary again to build the
+	// sandbox of a cs-python interpreter, as it starts cs-server.
+	python.RunIfSandbox()
 	switch os.Getenv(testChild) {
 	case "mute":
 		// Never says it is ready.
@@ -157,6 +162,43 @@ func (k *recordingKV) Del(_ context.Context, tenant, key string) error {
 	return k.fail
 }
 
+func (k *recordingKV) Incr(_ context.Context, tenant, key string, delta int64, ttl int) (int64, error) {
+	k.note(fmt.Sprintf("incr %s %s %d %d", tenant, key, delta, ttl))
+	if k.fail != nil {
+		return 0, k.fail
+	}
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	current, found := k.data[tenant+"/"+key]
+	sum, err := domain.KVIncrement(current, found, delta)
+	if err != nil {
+		return 0, err
+	}
+	if k.data == nil {
+		k.data = map[string]string{}
+	}
+	k.data[tenant+"/"+key] = strconv.FormatInt(sum, 10)
+	return sum, nil
+}
+
+func (k *recordingKV) SetIf(_ context.Context, tenant, key, value string, cond domain.KVCondition, ttl int) (bool, error) {
+	k.note(fmt.Sprintf("setIf %s %s %s %d", tenant, key, value, ttl))
+	if k.fail != nil {
+		return false, k.fail
+	}
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	current, found := k.data[tenant+"/"+key]
+	if !cond.Holds(current, found) {
+		return false, nil
+	}
+	if k.data == nil {
+		k.data = map[string]string{}
+	}
+	k.data[tenant+"/"+key] = value
+	return true, nil
+}
+
 type recordingCodeQ struct {
 	mu        sync.Mutex
 	published []string
@@ -275,7 +317,8 @@ func wasmBundle(t *testing.T, memoryMB int, module []byte) []byte {
 func jobFor(tenant string, raw []byte, memoryMB int, timeout time.Duration) Job {
 	deadline := time.Now().Add(timeout)
 	return Job{
-		Bundle: raw,
+		Bundle:       raw,
+		Capabilities: capabilitiesOf(raw),
 		Request: domain.InvocationRequest{
 			ActivationID: "act-" + tenant, RequestID: "req-" + tenant, Tenant: tenant, Namespace: "default",
 			Ref:        domain.Ref{Function: "fn", Version: 1},
@@ -286,6 +329,30 @@ func jobFor(tenant string, raw []byte, memoryMB int, timeout time.Duration) Job 
 		},
 		MemoryMB: memoryMB,
 		Deadline: deadline,
+	}
+}
+
+// capabilitiesOf are the capabilities of the manifest of raw, a bundle, as
+// the invoker gives them to the pool; none when it has no manifest.
+func capabilitiesOf(raw []byte) domain.ManifestCapabilities {
+	reader := tar.NewReader(bytes.NewReader(raw))
+	for {
+		header, err := reader.Next()
+		if err != nil {
+			return domain.ManifestCapabilities{}
+		}
+		if header.Name != "manifest.json" {
+			continue
+		}
+		content, err := io.ReadAll(reader)
+		if err != nil {
+			return domain.ManifestCapabilities{}
+		}
+		manifest, err := domain.ParseManifest(content)
+		if err != nil {
+			return domain.ManifestCapabilities{}
+		}
+		return manifest.Capabilities
 	}
 }
 
@@ -322,7 +389,7 @@ func TestAFunctionRunsInAProcessOfItsOwn(t *testing.T) {
 	if want := `{"count":"4","secret":"s3cr3t","activation":"act-acme","trigger":"http","path":"/x"}`; out.Result.Body != want {
 		t.Fatalf("body = %s", out.Result.Body)
 	}
-	if out.Runtime != domain.RuntimeCSJS || len(out.Logs) != 2 || out.Logs[0] != `[info] "started"` || out.Logs[1] != `[warn] "done"` {
+	if out.Runtime != domain.RuntimeCSJS || len(out.Logs) != 2 || out.Logs[0] != `[info] started` || out.Logs[1] != `[warn] done` {
 		t.Fatalf("runtime %q, logs %q", out.Runtime, out.Logs)
 	}
 	// The platform served the function as the tenant of the invocation.
@@ -392,7 +459,7 @@ func TestAFunctionOverItsMemoryLimitEndsAlone(t *testing.T) {
   const keep = [];
   for (;;) { keep.push(new Array(100000).fill(7)) }
 }`)
-		}, `[info] "before"`},
+		}, `[info] before`},
 		"cs-js, one huge allocation": {func(t *testing.T) []byte {
 			return jsBundle(t, 32, `export default function() {
   cs.log.info("before");
@@ -401,7 +468,7 @@ func TestAFunctionOverItsMemoryLimitEndsAlone(t *testing.T) {
   for (let i = 0; i < big.length; i += 4096) { big[i] = 1 }
   return { statusCode: 200, body: String(big.length) }
 }`)
-		}, `[info] "before"`},
+		}, `[info] before`},
 		"cs-wasm": {func(t *testing.T) []byte {
 			return wasmBundle(t, 32, wasmmod.Module{Handle: wasmmod.GrowUntilRefused(wasmmod.Trap...)}.Build())
 		}, ""},
@@ -414,12 +481,13 @@ func TestAFunctionOverItsMemoryLimitEndsAlone(t *testing.T) {
 			}
 			return pyBundle(t, 32, `
 import sys
-sys.stderr.write("before\n")
-keep = []
-while True:
-    keep.append(bytearray(1 << 20))
+def handler(event, ctx):
+    sys.stderr.write("before\n")
+    keep = []
+    while True:
+        keep.append(bytearray(1 << 20))
 `)
-		}, "before"},
+		}, "[error] before"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -484,7 +552,7 @@ func TestAFunctionPastItsDeadlineTimesOut(t *testing.T) {
 	if elapsed := time.Since(started); elapsed > 300*time.Millisecond+deadlineGrace {
 		t.Fatalf("the runtime took %v to stop a function with 300 ms", elapsed)
 	}
-	if len(out.Logs) != 1 || out.Logs[0] != `[info] "spinning"` || len(h.reasons()) != 0 {
+	if len(out.Logs) != 1 || out.Logs[0] != `[info] spinning` || len(h.reasons()) != 0 {
 		t.Fatalf("logs %q, stopped %v", out.Logs, h.reasons())
 	}
 
@@ -1092,26 +1160,57 @@ func TestTheInvokerBoundsTheLogOfAProcess(t *testing.T) {
 }
 
 // What a function's process starts cannot talk to the invoker in its place:
-// the Python interpreter does not get the pipes.
+// the Python interpreter does not get the pipes. It gets its standard streams
+// and the two ends of its bridge to the process, 3 and 4, which the process
+// serves: a function that writes on them talks to the process, not to the
+// invoker. No other descriptor it holds is a pipe or a socket; one that the
+// interpreter's own libraries open, a file, is no way to the invoker.
 func TestTheInterpreterDoesNotGetThePipes(t *testing.T) {
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skipf("python3 not on PATH: %v", err)
 	}
 	h := newHarness(t)
 	raw := pyBundle(t, 64, `
-import json, os
-found = []
-for fd in (3, 4):
-    try:
-        os.fstat(fd)
-        found.append(fd)
-    except OSError:
-        pass
-print(json.dumps({"statusCode": 200, "headers": {}, "body": json.dumps(found)}))
+import json, os, stat, cs
+def handler(event, ctx):
+    found = []
+    for fd in range(3, 256):
+        try:
+            mode = os.fstat(fd).st_mode
+        except OSError:
+            continue
+        kind = "pipe" if stat.S_ISFIFO(mode) else "socket" if stat.S_ISSOCK(mode) else "file" if stat.S_ISREG(mode) else "other"
+        try:
+            target = os.readlink("/proc/self/fd/%d" % fd)
+        except Exception:
+            target = ""
+        found.append({"fd": fd, "kind": kind, "target": target})
+    cs.log.info("over the bridge")
+    return {"statusCode": 200, "headers": {}, "body": json.dumps(found)}
 `)
 	out := h.run(t.Context(), t, jobFor("acme", raw, 64, 20*time.Second))
-	if out.Status != "success" || out.Result == nil || out.Result.Body != "[]" {
-		t.Fatalf("descriptors open in the interpreter: %s %+v %+v", out.Status, out.Error, out.Result)
+	if out.Status != "success" || out.Result == nil || len(out.Logs) != 1 || out.Logs[0] != "[info] over the bridge" {
+		t.Fatalf("the interpreter = %s %+v %+v %q", out.Status, out.Error, out.Result, out.Logs)
+	}
+	var found []struct {
+		FD     int    `json:"fd"`
+		Kind   string `json:"kind"`
+		Target string `json:"target"`
+	}
+	if err := json.Unmarshal([]byte(out.Result.Body), &found); err != nil {
+		t.Fatalf("the body %q: %v", out.Result.Body, err)
+	}
+	bridge := 0
+	for _, d := range found {
+		switch {
+		case (d.FD == 3 || d.FD == 4) && d.Kind == "pipe":
+			bridge++
+		case d.Kind == "pipe" || d.Kind == "socket":
+			t.Errorf("the interpreter holds descriptor %d, a %s (%s), beyond its bridge: %s", d.FD, d.Kind, d.Target, out.Result.Body)
+		}
+	}
+	if bridge != 2 {
+		t.Errorf("the interpreter holds %d ends of its bridge at 3 and 4, want 2: %s", bridge, out.Result.Body)
 	}
 }
 
@@ -1227,27 +1326,28 @@ func TestAFunctionCannotReachThePlatformThroughProc(t *testing.T) {
 	h := newHarness(t)
 	raw := pyBundle(t, 64, `
 import json, os
-parent = os.getppid()
-invoker = int(open("/proc/%d/stat" % parent).read().rsplit(")", 1)[1].split()[1])
-tried = {}
-for name, path, flags in (
-    ("write to the pipe of its process", "/proc/%d/fd/4" % parent, os.O_WRONLY),
-    ("read the pipe of its process", "/proc/%d/fd/3" % parent, os.O_RDONLY),
-    ("read the environment of its process", "/proc/%d/environ" % parent, os.O_RDONLY),
-    ("read the environment of the invoker", "/proc/%d/environ" % invoker, os.O_RDONLY),
-    ("list the files of the invoker", "/proc/%d/fd" % invoker, os.O_RDONLY if os.geteuid() != 0 else -1),
-):
-    if flags < 0:
-        # Root reads every directory; the server runs as a user.
-        tried[name] = "PermissionError"
-        continue
-    try:
-        fd = os.open(path, flags)
-        os.close(fd)
-        tried[name] = "opened"
-    except OSError as e:
-        tried[name] = type(e).__name__
-print(json.dumps({"statusCode": 200, "headers": {}, "body": json.dumps(tried)}))
+def handler(event, ctx):
+    parent = os.getppid()
+    invoker = int(open("/proc/%d/stat" % parent).read().rsplit(")", 1)[1].split()[1])
+    tried = {}
+    for name, path, flags in (
+        ("write to the pipe of its process", "/proc/%d/fd/4" % parent, os.O_WRONLY),
+        ("read the pipe of its process", "/proc/%d/fd/3" % parent, os.O_RDONLY),
+        ("read the environment of its process", "/proc/%d/environ" % parent, os.O_RDONLY),
+        ("read the environment of the invoker", "/proc/%d/environ" % invoker, os.O_RDONLY),
+        ("list the files of the invoker", "/proc/%d/fd" % invoker, os.O_RDONLY if os.geteuid() != 0 else -1),
+    ):
+        if flags < 0:
+            # Root reads every directory; the server runs as a user.
+            tried[name] = "PermissionError"
+            continue
+        try:
+            fd = os.open(path, flags)
+            os.close(fd)
+            tried[name] = "opened"
+        except OSError as e:
+            tried[name] = type(e).__name__
+    return {"statusCode": 200, "headers": {}, "body": json.dumps(tried)}
 `)
 	out := h.run(t.Context(), t, named("acme/py@1", jobFor("acme", raw, 64, 20*time.Second)))
 	if out.Status != "success" || out.Result == nil {

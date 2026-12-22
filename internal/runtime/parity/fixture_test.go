@@ -3,6 +3,7 @@ package parity
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -72,5 +73,48 @@ func TestSupportsRuntimeTrueOnlyWithFiles(t *testing.T) {
 	}
 	if fx.SupportsRuntime("cs-wasm") {
 		t.Fatal("missing runtime entry should NOT be supported")
+	}
+}
+
+// A fixture may keep the code of a runtime in files next to it, which
+// LoadFixture reads into Files; a path out of its directory, or a file in
+// files and in filesFrom both, is refused.
+func TestLoadFixtureReadsFilesFrom(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "fx"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "fx", "function.py"), []byte("def handler(e, c):\n    return 1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name, body, err string
+	}{
+		{"read", `{"name":"fx","filesFrom":{"cs-python":{"function.py":"fx/function.py"}}}`, ""},
+		{"beside files", `{"name":"fx","files":{"cs-js":{"function.js":"x"}},"filesFrom":{"cs-python":{"function.py":"fx/function.py"}}}`, ""},
+		{"missing", `{"name":"fx","filesFrom":{"cs-python":{"function.py":"fx/nope.py"}}}`, "no such file"},
+		{"outside", `{"name":"fx","filesFrom":{"cs-python":{"function.py":"../function.py"}}}`, "not under the directory"},
+		{"twice", `{"name":"fx","files":{"cs-python":{"function.py":"x"}},"filesFrom":{"cs-python":{"function.py":"fx/function.py"}}}`, "in files and in filesFrom"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(dir, "fx.json")
+			if err := os.WriteFile(path, []byte(tc.body), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			fx, err := LoadFixture(path)
+			if tc.err != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.err) {
+					t.Fatalf("got %v, want %q", err, tc.err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := fx.Files["cs-python"]["function.py"]; got != "def handler(e, c):\n    return 1\n" {
+				t.Fatalf("function.py is %q", got)
+			}
+		})
 	}
 }

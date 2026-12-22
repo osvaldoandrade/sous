@@ -87,7 +87,7 @@ Tests live next to the package they test — for example, `internal/roles/contro
 
 - **`internal/runtime/python`** is the cs-python adapter.
   It runs the user's `function.py` as a `python3` subprocess in a per-activation scratch directory.
-  The adapter marshals the invocation envelope over stdin and stdout and reports the outcome back through the standard `ExecutionOutput` shape. It binds no `cs.*` host APIs besides a `cs_log` helper, and it is not a sandbox (see [Security](Operators-Security#the-runtimes)).
+  The adapter talks to the interpreter over a bridge of two pipes (`bridge.go`, `frame.go`, `protocol.go`): it sends the request, serves the host calls of the module `cs` with the invocation's `runtime.Host` (`dispatch.go`), takes the value of `handler(event, ctx)` as the answer, and reports the outcome back through the standard `ExecutionOutput` shape. The Python side of the bridge is `cs_runtime.py`, and the module `cs` is `cs_module.py`. On Linux the interpreter runs in namespaces of its own (see [Security](Operators-Security#the-runtimes)).
 
 - **`internal/runtime/wasm`** is the cs-wasm adapter.
   It executes wasm bundles through wazero.
@@ -99,7 +99,7 @@ Tests live next to the package they test — for example, `internal/roles/contro
   On systems other than Unix the package reports that it is not supported.
 
 - **`internal/runtime/parity`** is the cross-runtime parity harness.
-  It loads JSON fixtures from `test/parity/fixtures/`, dispatches each fixture against every runtime the manifest accepts for which the fixture carries code, and fails the build if a runtime drifts from the expected result. The fixtures carry code for cs-js only today.
+  It loads JSON fixtures from `test/parity/fixtures/`, dispatches each fixture against every runtime the manifest accepts for which the fixture carries code, through the real runner of that runtime, and fails the build if a runtime drifts from the expected result or from the outcome of the other runtimes. The fixtures carry code for cs-js, cs-python and, for most, cs-wasm.
   See [Parity Harness](Development-Tools-Parity-Harness) for the fixture format.
 
 ### Cadence layer
@@ -182,6 +182,8 @@ Its tests, with `internal/openapitest`, check every schema against its Go type, 
 `spec/spec_test.go` validates the manifests of `examples/` and of the `cs fn init` scaffolds against it, checks that it and `Manifest.Validate` accept and refuse the same variants of them, and that it has every field of `domain.Manifest`.
 See [Schemas](Reference-Schemas) for the rendered view.
 
+`spec/wasm/cs_host.h` is the C header of the host ABI of cs-wasm: the imports of `env` with their types, the exports a module provides, the statuses and the constants. The tests of `internal/runtime/wasm` compare it with the host module of the runtime and compile the C function of [Creating Functions: WebAssembly](Creating-Functions-WebAssembly) against it.
+
 ## `deploy/` — deployment artifacts
 
 `deploy/` collects everything an operator needs to run Sous in a real environment.
@@ -217,9 +219,8 @@ See [Roadmap](Reference-Roadmap) for the rendered view and [Contributors: What t
 `test/integration` holds the build-tagged integration suite invoked by `make integration`.
 The suite runs only under `-tags=integration`, so the default `go test ./...` stays fast and dependency-free.
 
-`test/parity/fixtures` carries the JSON fixtures consumed by the runtime parity harness.
-The current corpus is `simple-echo.json`, `kv-roundtrip.json`, `log-emission.json`, `capability-denied.json`, and `timeout.json`.
-`make test-parity` exercises every runtime against every fixture that carries code for it; today that is cs-js alone.
+`test/parity/fixtures` carries the JSON fixtures consumed by the runtime parity harness, and next to each, in a directory of its name, its function in Python and its module of WebAssembly.
+`make test-parity` exercises every runtime against every fixture that carries code for it: cs-js, cs-python when `python3` is installed, and cs-wasm.
 See [Parity Harness](Development-Tools-Parity-Harness) for the fixture format.
 
 `test/stack` holds the tests that need the real Tikti, CefasDB and codeQ.

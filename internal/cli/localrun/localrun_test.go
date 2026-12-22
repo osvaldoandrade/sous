@@ -31,7 +31,11 @@ func function(t *testing.T, manifest string, files map[string][]byte) fundir.Fun
 	dir := t.TempDir()
 	files["manifest.json"] = []byte(manifest)
 	for name, data := range files {
-		if err := os.WriteFile(filepath.Join(dir, name), data, 0o644); err != nil {
+		path := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, data, 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -44,7 +48,8 @@ func function(t *testing.T, manifest string, files map[string][]byte) fundir.Fun
 
 const jsManifest = `{"schema":"cs.function.script.v1","runtime":"cs-js","entry":"function.js","handler":"default",
 "limits":{"timeoutMs":%d,"memoryMb":64,"maxConcurrency":1},
-"capabilities":{"kv":{"prefixes":["k:"],"ops":["get","set","del"]},"codeq":{"publishTopics":["jobs.*"]},"http":{"allowHosts":["api.example.com"],"timeoutMs":1000}}}`
+"capabilities":{"kv":{"prefixes":["k:"],"ops":["get","set","del"]},"codeq":{"publishTopics":["jobs.*"]},"http":{"allowHosts":["api.example.com"],"timeoutMs":1000},
+"invoke":{"functions":["notify"]}}}`
 
 func js(t *testing.T, code string) fundir.Function {
 	t.Helper()
@@ -96,6 +101,46 @@ func TestEveryTemplateRuns(t *testing.T) {
 	}
 }
 
+// The templates of cs-js read the bodies they are given with the helpers of
+// the runtime, and fail with a code of their own with CsError.
+func TestTheJSTemplatesUseTheHelpersAndCsError(t *testing.T) {
+	cases := []struct {
+		name, template, trigger string
+		event                   map[string]any
+		status, body, code      string
+	}{
+		{"a request with JSON", "http-handler", TriggerHTTP, map[string]any{"isBase64Encoded": true, "body": "eyJpZCI6ICLDqTQyIn0="}, "success", `{"ok":true,"input":{"id":"é42"}}`, ""},
+		{"a request without JSON", "http-handler", TriggerHTTP, map[string]any{"isBase64Encoded": true, "body": "bm90IGpzb24="}, "success", `{"error":"the body is not JSON"}`, ""},
+		{"a call of the API", "http-handler", TriggerAPI, map[string]any{"id": 7}, "success", `{"ok":true,"input":{"id":7}}`, ""},
+		{"a tick", "http-handler", TriggerSchedule, map[string]any{}, "error", "", "WRONG_TRIGGER"},
+		{"an activity input", "cadence-activity", TriggerAPI, map[string]any{"input": map[string]any{"raw_base64": "eyJvcmRlcklkIjoiby00MiJ9"}}, "success", `{"ok":true,"result":{"orderId":"o-42"}}`, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			files, err := templates.Render(domain.RuntimeCSJS, tc.template, templates.Variables{Name: "fn"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			manifest := string(files["manifest.json"])
+			delete(files, "manifest.json")
+			res := run(t, function(t, manifest, files), Input{Event: tc.event, Trigger: tc.trigger})
+			inv := res.Invocation
+			if inv.Status != tc.status {
+				t.Fatalf("got %+v %+v, logs %q", inv, inv.Error, res.Logs)
+			}
+			if tc.code != "" {
+				if inv.Error == nil || inv.Error.Code != tc.code || inv.Error.Retryable == nil || *inv.Error.Retryable {
+					t.Fatalf("the error is %+v", inv.Error)
+				}
+				return
+			}
+			if inv.Result == nil || inv.Result.Body != tc.body {
+				t.Fatalf("got %+v, want the body %s", inv.Result, tc.body)
+			}
+		})
+	}
+}
+
 // Offline, every service of the platform fails with an error that says why,
 // after the checks of the manifest.
 func TestOfflineServicesFailClearly(t *testing.T) {
@@ -107,7 +152,9 @@ func TestOfflineServicesFailClearly(t *testing.T) {
 		{`await cs.kv.del("k:1")`, "cs.kv.del is not available"},
 		{`await cs.codeq.publish("jobs.x", {})`, "cs.codeq.publish is not available"},
 		{`await cs.http.fetch("https://api.example.com/x")`, "cs.http.fetch is not available"},
+		{`await cs.invoke("notify@prod", {})`, "cs.invoke is not available"},
 		{`await cs.kv.get("other")`, "prefix"},
+		{`await cs.invoke("other")`, "capabilities.invoke"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.call, func(t *testing.T) {
@@ -115,7 +162,7 @@ func TestOfflineServicesFailClearly(t *testing.T) {
 			if res.Invocation.Status != "error" || res.Invocation.Error == nil || !strings.Contains(res.Invocation.Error.Message, tt.want) {
 				t.Fatalf("got %+v", res.Invocation.Error)
 			}
-			if tt.want != "prefix" && !strings.Contains(res.Invocation.Error.Message, "cs fn deploy and cs invoke") {
+			if !strings.HasSuffix(tt.call, `("other")`) && !strings.Contains(res.Invocation.Error.Message, "cs fn deploy and cs invoke") {
 				t.Fatalf("the error does not say what to do: %q", res.Invocation.Error.Message)
 			}
 		})
@@ -172,5 +219,50 @@ func TestRunReportsAFunctionThatFails(t *testing.T) {
 	})
 	if res := run(t, slow, Input{}); res.Invocation.Status != "timeout" {
 		t.Fatalf("a function past its deadline: %+v", res.Invocation)
+	}
+}
+
+const pyManifest = `{"schema":"cs.function.script.v1","runtime":"cs-python","entry":"function.py","handler":"default",
+"limits":{"timeoutMs":5000,"memoryMb":64,"maxConcurrency":1},
+"capabilities":{"kv":{"prefixes":["k:"],"ops":["get","set","del"]},"codeq":{"publishTopics":["jobs.*"]},"http":{"allowHosts":["api.example.com"],"timeoutMs":1000}}}`
+
+// A cs-python function runs as cs fn test runs a cs-js one: it gets its
+// event, its trigger and its variables, and offline every service of the
+// platform fails with an error that says why, after the checks of the
+// manifest.
+func TestAPythonFunctionRunsOffline(t *testing.T) {
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("python3 is not installed")
+	}
+	f := function(t, pyManifest, map[string][]byte{"function.py": []byte(`import cs
+def handler(event, ctx):
+    print("ran")
+    return {"statusCode": 201, "body": "%s %s %s" % (event["k"], ctx["trigger"]["type"], cs.env.get("GREETING"))}
+`)})
+	res := run(t, f, Input{Event: map[string]any{"k": "v"}, Trigger: TriggerSchedule, Env: map[string]string{"GREETING": "hi"}})
+	if inv := res.Invocation; inv.Status != "success" || inv.Result == nil || inv.Result.StatusCode != http.StatusCreated || inv.Result.Body != "v schedule hi" {
+		t.Fatalf("got %+v %+v", inv, inv.Error)
+	}
+	if len(res.Logs) != 1 || res.Logs[0] != "[info] ran" {
+		t.Fatalf("logs %q", res.Logs)
+	}
+	for _, tt := range []struct{ call, want string }{
+		{`cs.kv.get("k:1")`, "cs.kv.get is not available"},
+		{`cs.kv.set("k:1", 1)`, "cs.kv.set is not available"},
+		{`cs.kv.delete("k:1")`, "cs.kv.del is not available"},
+		{`cs.codeq.publish("jobs.x", {})`, "cs.codeq.publish is not available"},
+		{`cs.http.fetch("https://api.example.com/x")`, "cs.http.fetch is not available"},
+		{`cs.kv.get("other")`, "prefix"},
+	} {
+		t.Run(tt.call, func(t *testing.T) {
+			f := function(t, pyManifest, map[string][]byte{"function.py": []byte("import cs\ndef handler(event, ctx):\n    " + tt.call + "\n")})
+			res := run(t, f, Input{})
+			if res.Invocation.Status != "error" || res.Invocation.Error == nil || !strings.Contains(res.Invocation.Error.Message, tt.want) {
+				t.Fatalf("got %+v", res.Invocation.Error)
+			}
+			if tt.want != "prefix" && !strings.Contains(res.Invocation.Error.Message, "cs fn deploy and cs invoke") {
+				t.Fatalf("the error does not say what to do: %q", res.Invocation.Error.Message)
+			}
+		})
 	}
 }

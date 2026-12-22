@@ -2,35 +2,32 @@ package wasm
 
 import (
 	"context"
-	"net/http"
+	"errors"
 	"sync"
 
 	"github.com/tetratelabs/wazero"
 	"github.com/tetratelabs/wazero/api"
 
-	"github.com/osvaldoandrade/sous/internal/domain"
+	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	rt "github.com/osvaldoandrade/sous/internal/runtime"
 )
 
 // hostBridge is the per-invocation state shared by every host function
-// exported into the "env" module. It pins the capability set declared
-// by the manifest (no mutation after instantiation), the providers
-// for kv/codeq/http, the per-call deadline-bearing context, and a log
-// collector that mirrors the cs-js runner's collector contract.
+// exported into the "env" module: the host of the invocation (rt.Host),
+// which checks each call against the manifest, confines it to the tenant
+// and keeps the log, the per-call deadline-bearing context, the guest's
+// allocator and the last failure of a host call. The host functions only
+// move bytes across the ABI and turn what the host answers into the status
+// codes of the ABI.
 //
 // A fresh bridge is built for every Execute call; the lifecycle is
 // strictly request-scoped and the bridge is discarded with the
-// wazero.Runtime when Execute returns.
+// wazero.Runtime when Execute returns. Every host function is a method of
+// the bridge that reads nothing else of the invocation, so that a runtime
+// that outlives invocations can find the bridge of a call on the context
+// of the call instead.
 type hostBridge struct {
-	caps domain.ManifestCapabilities
-	// tenant is the tenant of the running invocation. kv is already
-	// confined to it (rt.ScopeKV) and codeq publishes carry it.
-	tenant    string
-	kv        rt.TenantKV
-	codeq     rt.CodeQProvider
-	http      *http.Client
-	denyLocal bool
-	logger    *logBuffer
+	host *rt.Host
 
 	// ctx carries the per-call deadline. It is rebound on every entry
 	// into the bridge from a wazero host function so user-controlled
@@ -44,6 +41,12 @@ type hostBridge struct {
 	// lookup to the moment the first host call needs to return a
 	// payload to the guest.
 	allocFn api.Function
+
+	// last is the last failure of a host call, which cs_last_error
+	// answers, and lastErr the error it is of, which cs_fail_last fails
+	// with; nil while none failed.
+	last    *lastFailure
+	lastErr error
 }
 
 // hostName is the wasm module name the guest imports from. We always
@@ -63,6 +66,13 @@ const (
 	exportLogWrite     = "cs_log_write"
 )
 
+// Imports are the host calls a module may import from the module env, by
+// name: the names of the cs-wasm runtime in the host contract
+// (spec/cs.host.v1.json).
+func Imports() []string {
+	return append([]string{exportLogWrite, exportKVGet, exportKVSet, exportKVDel, exportCodeQPublish, exportHTTPFetch}, statusImports()...)
+}
+
 // registerHostModule installs every cs_* host function under the
 // "env" module in the wazero runtime. The bridge captures the
 // per-invocation state; the wazero builder hands every host function
@@ -75,6 +85,7 @@ const (
 // invariant from wiki/Operators-Security.md.
 func registerHostModule(ctx context.Context, runtime wazero.Runtime, bridge *hostBridge) error {
 	builder := runtime.NewHostModuleBuilder(hostName)
+	exportStatusImports(builder, bridge)
 
 	builder.NewFunctionBuilder().
 		WithGoModuleFunction(api.GoModuleFunc(bridge.kvGet), []api.ValueType{
@@ -195,3 +206,10 @@ func (b *hostBridge) alloc() api.Function {
 
 // status is a status code as a host function returns it to the guest.
 func status(s int32) uint64 { return api.EncodeI32(s) }
+
+// denied reports whether err is a refusal of the manifest or of the egress
+// policy.
+func denied(err error) bool {
+	var coded *cserrors.CSError
+	return errors.As(err, &coded) && statusOfCode(coded.Code) == StatusErrCapDenied
+}

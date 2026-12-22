@@ -26,7 +26,8 @@ import (
 //
 // The Suite is the central type referenced by wiki/Development-Tools-Parity-Harness.md
 // "Runtime parity harness": a fixture either passes for every
-// registered runtime or the build fails.
+// registered runtime or the build fails, and the runtimes that ran it agree
+// on its Outcome.
 type Suite struct {
 	// Runtimes is the set of runtime slugs to dispatch fixtures
 	// against. When empty, the suite takes every runtime the manifest
@@ -37,35 +38,40 @@ type Suite struct {
 	// LoadFixtures' sorted output produces deterministic subtest names.
 	Fixtures []*Fixture
 
-	// NewRunner constructs the runtime adapter under test. The default
-	// returns the in-process cs-js runner with conservative limits.
-	// Tests inject this to swap the runner (e.g. point cs-js at a
-	// recording KV, or in the future to dispatch to a cs-python
-	// process). The runtime argument is the slug for the matrix cell —
-	// adapters will use it to pick the right execution backend once
-	// cs-python and cs-wasm land.
+	// NewRunner constructs the runtime adapter under test, once for each
+	// cell, so that no cell sees the keys another wrote. The default
+	// returns the in-process cs-js runner with conservative limits, which
+	// runs cs-js alone; only a command or a test may wire the other
+	// runtimes (internal/archtest), so the tests of this package inject
+	// the real runner of each.
 	NewRunner func(runtimeName string) Executor
+
+	// Unavailable names the runtimes that cannot run here, with why, such
+	// as cs-python without a python3: their cells are skipped.
+	Unavailable map[string]string
 }
 
 // Executor is the narrow surface the parity harness needs from a
-// runtime adapter. It mirrors runtime.Runner.Execute so today's only
-// implementation — the cs-js adapter — wires in trivially, while
-// future adapters (cs-python over IPC, cs-wasm in-process) can supply
-// their own Executor without inheriting goja-specific concerns.
+// runtime adapter: runtime.Runner.Execute, which the runner of cs-js, of
+// cs-python and of cs-wasm each have.
 type Executor interface {
 	Execute(ctx context.Context, bundleBytes []byte, request domain.InvocationRequest) runtime.ExecutionOutput
 }
 
 // CellResult is one (runtime, fixture) outcome. The Skipped flag lets
 // the matrix report cells where the fixture did not declare guest code
-// for the runtime — those cells are not failures but they are visible
-// in the per-runtime tally so engineers know what is and isn't covered.
+// for the runtime, or the runtime cannot run here — those cells are not
+// failures but they are visible in the per-runtime tally so engineers know
+// what is and isn't covered.
 type CellResult struct {
 	Runtime    string
 	Fixture    string
 	Skipped    bool
+	Reason     string
 	Mismatches []Mismatch
 	Err        error
+	// Outcome is what the invocation came to, for a cell that ran.
+	Outcome *Outcome
 }
 
 // Passed reports whether the cell ran cleanly. A skipped cell counts as
@@ -82,11 +88,9 @@ func (c CellResult) Passed() bool {
 func (s *Suite) Run(ctx context.Context) []CellResult {
 	runtimes := s.runtimes()
 	results := make([]CellResult, 0, len(runtimes)*len(s.Fixtures))
-
 	for _, rt := range runtimes {
-		exec := s.executor(rt)
 		for _, fx := range s.Fixtures {
-			results = append(results, s.execCell(ctx, exec, rt, fx))
+			results = append(results, s.execCell(ctx, rt, fx))
 		}
 	}
 	return results
@@ -95,7 +99,8 @@ func (s *Suite) Run(ctx context.Context) []CellResult {
 // RunT is the testing.T-friendly wrapper. Each (runtime, fixture) cell
 // becomes a subtest so `go test -run TestSuiteMatrix/cs-js/simple-echo`
 // filters down to a single matrix cell — the same idiom the rest of
-// the repo uses.
+// the repo uses. Then, under agree/<fixture>, the runtimes that ran a
+// fixture are held to the same Outcome.
 func (s *Suite) RunT(t *testing.T) {
 	t.Helper()
 	runtimes := s.runtimes()
@@ -107,17 +112,15 @@ func (s *Suite) RunT(t *testing.T) {
 		t.Skip("parity: no fixtures loaded")
 		return
 	}
+	ran := map[string][]CellResult{}
 	for _, rt := range runtimes {
-		rt := rt
-		exec := s.executor(rt)
 		t.Run(rt, func(t *testing.T) {
 			for _, fx := range s.Fixtures {
-				fx := fx
 				t.Run(fx.Name, func(t *testing.T) {
-					cell := s.execCell(t.Context(), exec, rt, fx)
+					cell := s.execCell(t.Context(), rt, fx)
 					switch {
 					case cell.Skipped:
-						t.Skipf("fixture has no %s implementation", rt)
+						t.Skip(cell.Reason)
 					case cell.Err != nil:
 						t.Fatalf("%v", cell.Err)
 					case len(cell.Mismatches) > 0:
@@ -126,19 +129,41 @@ func (s *Suite) RunT(t *testing.T) {
 							t.Errorf("  - %s", m)
 						}
 					}
+					if cell.Outcome != nil {
+						ran[fx.Name] = append(ran[fx.Name], cell)
+					}
 				})
 			}
 		})
 	}
+	t.Run("agree", func(t *testing.T) {
+		for _, fx := range s.Fixtures {
+			t.Run(fx.Name, func(t *testing.T) {
+				cells := ran[fx.Name]
+				if len(cells) < 2 {
+					t.Skipf("%d runtime ran the fixture", len(cells))
+				}
+				for _, cell := range cells[1:] {
+					for _, d := range cells[0].Outcome.Differences(*cell.Outcome) {
+						t.Errorf("%s and %s differ in %s", cells[0].Runtime, cell.Runtime, d)
+					}
+				}
+			})
+		}
+	})
 }
 
 // execCell runs one (runtime, fixture) cell and packages the result.
 // Shared between Run (CLI report) and RunT (Go test driver) so the
 // dispatch path stays in one place.
-func (s *Suite) execCell(ctx context.Context, exec Executor, rt string, fx *Fixture) CellResult {
+func (s *Suite) execCell(ctx context.Context, rt string, fx *Fixture) CellResult {
 	cell := CellResult{Runtime: rt, Fixture: fx.Name}
 	if !fx.SupportsRuntime(rt) {
-		cell.Skipped = true
+		cell.Skipped, cell.Reason = true, "fixture has no "+rt+" implementation"
+		return cell
+	}
+	if why, ok := s.Unavailable[rt]; ok {
+		cell.Skipped, cell.Reason = true, why
 		return cell
 	}
 	bundleBytes, err := buildFixtureBundle(fx, rt)
@@ -146,8 +171,10 @@ func (s *Suite) execCell(ctx context.Context, exec Executor, rt string, fx *Fixt
 		cell.Err = fmt.Errorf("build bundle for runtime=%s fixture=%s: %w", rt, fx.Name, err)
 		return cell
 	}
-	out := exec.Execute(ctx, bundleBytes, buildRequest(fx))
+	out := s.executor(rt).Execute(runtime.WithEnv(ctx, fx.Env), bundleBytes, buildRequest(fx))
 	cell.Mismatches = Compare(fx.Expected, out)
+	outcome := OutcomeOf(out)
+	cell.Outcome = &outcome
 	return cell
 }
 
@@ -168,12 +195,8 @@ func (s *Suite) executor(rt string) Executor {
 }
 
 // defaultExecutor returns the in-process runner the harness uses when
-// the caller does not inject one. Today the only adapter we ship is
-// cs-js (goja) and runtime.NewRunner serves every fixture regardless of
-// runtime slug, which is fine — the harness still asserts that the
-// fixtures published as e.g. cs-python produce the same shape, because
-// the same Runner is what would back any future bridge until the real
-// cs-python adapter lands.
+// the caller does not inject one: the cs-js runner, which refuses a bundle
+// of another runtime with CS_RUNTIME_UNSUPPORTED.
 func defaultExecutor() Executor {
 	return runtime.NewRunner(runtime.NewMemoryKV(), runtime.NopCodeQ{}, 256*1024, 64*1024, 1024*1024)
 }
@@ -191,6 +214,7 @@ func buildFixtureBundle(fx *Fixture, rt string) ([]byte, error) {
 
 	manifest := fx.Manifest
 	manifest.Runtime = rt
+	manifest.Entry = bundle.EntryFile(rt)
 	if manifest.Schema == "" {
 		manifest.Schema = "cs.function.script.v1"
 	}

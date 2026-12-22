@@ -34,6 +34,7 @@ import (
 	"github.com/osvaldoandrade/sous/internal/roles/gateway"
 	"github.com/osvaldoandrade/sous/internal/roles/invoker"
 	"github.com/osvaldoandrade/sous/internal/roles/poller"
+	"github.com/osvaldoandrade/sous/internal/runtime/python"
 	"github.com/osvaldoandrade/sous/internal/tikti"
 	"github.com/osvaldoandrade/sous/internal/version"
 	"github.com/osvaldoandrade/sous/internal/worker"
@@ -42,6 +43,10 @@ import (
 const defaultRoles = roles.Control + "," + roles.Gateway + "," + roles.Invoker
 
 func main() {
+	// The cs-python runtime starts this program again to close each
+	// interpreter off in namespaces of its own: such a process builds the
+	// interpreter's view of the system and becomes the interpreter.
+	python.RunIfSandbox()
 	// An invoker starts this program again for each function it runs. Such
 	// a process runs its one function, on the runtimes of this program, and
 	// ends here.

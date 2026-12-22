@@ -121,10 +121,15 @@ func New(deps roles.Deps) (*Executor, error) {
 	functionKV := runtimeKV{store: deps.Store}
 	functionPublisher := newRuntimePublisher(deps.Broker, cfg)
 	caps := cfg.CSInvokerPool.Limits
+	isolatePython, warning := pythonIsolation(cfg.CSInvokerPool)
+	if warning != "" {
+		e.logger.Warn(context.Background(), warning)
+	}
 	wiring := runtime.Wiring{
-		KV: functionKV, CodeQ: functionPublisher, Cadence: deps.CadenceHeartbeats,
+		KV: functionKV, CodeQ: functionPublisher, Cadence: deps.CadenceHeartbeats, Invoker: e.functionCalls(),
 		MaxResultBytes: caps.MaxResultBytes, MaxErrorBytes: caps.MaxErrorBytes, MaxLogBytes: caps.MaxLogBytes,
-		Code: runtime.NewCodeCache(cmp.Or(cfg.CSInvokerPool.Cache.CodeBytesMax, runtime.DefaultCodeCacheBytes)),
+		IsolatePython: isolatePython,
+		Code:          runtime.NewCodeCache(cmp.Or(cfg.CSInvokerPool.Cache.CodeBytesMax, runtime.DefaultCodeCacheBytes)),
 	}
 	e.runner = runtime.New(wiring, deps.Runtimes.Build(wiring))
 	if cfg.CSInvokerPool.Isolation.Mode == config.IsolationProcess {
@@ -147,13 +152,30 @@ func (e *Executor) newWorkers(wiring runtime.Wiring) (*worker.Pool, error) {
 		keep = *isolation.Keep
 	}
 	return worker.New(worker.Config{
-		Spare: spare, SpareMin: spareMin, Keep: keep, KV: wiring.KV, CodeQ: wiring.CodeQ, Cadence: wiring.Cadence,
+		Spare: spare, SpareMin: spareMin, Keep: keep, KV: wiring.KV, CodeQ: wiring.CodeQ, Cadence: wiring.Cadence, Invoker: wiring.Invoker,
 		MaxResultBytes: caps.MaxResultBytes, MaxErrorBytes: caps.MaxErrorBytes, MaxLogBytes: caps.MaxLogBytes,
+		IsolatePython:         wiring.IsolatePython,
 		CodeCacheBytes:        e.cfg.CSInvokerPool.Cache.CodeBytesMax,
 		ParentActivationHosts: e.cfg.CSInvokerPool.ParentActivationHosts, Logger: e.logger,
 		Started: e.metrics.FunctionProcess,
 		Stopped: e.metrics.FunctionStopped,
 	})
+}
+
+// pythonIsolation says whether the invoker runs each cs-python interpreter in
+// namespaces of its own, as cs_invoker_pool.isolation.python says, and what
+// it warns of at start when it does not. A Config built in code that says
+// nothing runs them as the user of the invoker; Load gives a configuration
+// file that says nothing the namespaces.
+func pythonIsolation(pool config.InvokerPool) (isolate bool, warning string) {
+	switch pool.Isolation.Python {
+	case config.PythonIsolationNamespaces:
+		return true, ""
+	case config.PythonIsolationNone:
+		return false, "cs_invoker_pool.isolation.python is none: cs-python functions run as the user of the server, " +
+			"and read what it reads, the processes of other functions among it; for installations that run only code they trust"
+	}
+	return false, ""
 }
 
 // Close ends what the executor keeps running besides its invocations: the

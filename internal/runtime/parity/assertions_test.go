@@ -87,3 +87,73 @@ func TestCompareResolvedCode(t *testing.T) {
 		t.Fatalf("want one resolvedCode mismatch, got %+v", miss)
 	}
 }
+
+// The body compares as JSON, the logs line by line, and the error by its
+// type, its code and its word on retrying.
+func TestCompareBodyLogsAndError(t *testing.T) {
+	no := false
+	exp := Expected{
+		BodyJSON:  map[string]any{"a": float64(1), "b": []any{"x"}},
+		Logs:      []string{"[info] one", "[warn] two"},
+		ErrorType: "Exception", ErrorCode: "ORDER_MISSING", Retryable: &no,
+	}
+	matching := runtime.ExecutionOutput{
+		Result: &domain.FunctionResponse{StatusCode: 200, Body: `{"b": ["x"], "a": 1}`},
+		Logs:   []string{"[info] one", "[warn] two"},
+		Error:  &domain.InvocationError{Type: "Exception", Code: "ORDER_MISSING", Retryable: &no},
+	}
+	if miss := Compare(exp, matching); len(miss) != 0 {
+		t.Fatalf("unexpected mismatches: %+v", miss)
+	}
+	yes := true
+	drifted := runtime.ExecutionOutput{
+		Result: &domain.FunctionResponse{StatusCode: 200, Body: `not json`},
+		Logs:   []string{"[warn] two", "[info] one"},
+		Error:  &domain.InvocationError{Type: "Timeout", Code: "OTHER", Retryable: &yes},
+	}
+	fields := map[string]bool{}
+	for _, m := range Compare(exp, drifted) {
+		fields[m.Field] = true
+	}
+	for _, want := range []string{"bodyJson", "logs", "errorType", "errorCode", "retryable"} {
+		if !fields[want] {
+			t.Errorf("no mismatch of %s in %v", want, fields)
+		}
+	}
+	if miss := Compare(Expected{Logs: []string{}}, runtime.ExecutionOutput{}); len(miss) != 0 {
+		t.Errorf("no logs are an empty list: %+v", miss)
+	}
+}
+
+// Two outcomes differ in the fields they do not share, whatever the order
+// of the keys of a body, and never in the message of an error.
+func TestOutcomeDifferences(t *testing.T) {
+	a := OutcomeOf(runtime.ExecutionOutput{
+		Status: "success",
+		Result: &domain.FunctionResponse{StatusCode: 200, Headers: map[string]string{"content-type": "application/json"}, Body: `{"a":1,"b":2}`},
+		Logs:   []string{"[info] x"},
+	})
+	b := OutcomeOf(runtime.ExecutionOutput{
+		Status: "success",
+		Result: &domain.FunctionResponse{StatusCode: 200, Headers: map[string]string{"content-type": "application/json"}, Body: `{"b": 2, "a": 1}`},
+		Logs:   []string{"[info] x"},
+		Error:  nil,
+	})
+	if d := a.Differences(b); len(d) != 0 {
+		t.Fatalf("the same outcome differs in %v", d)
+	}
+	c := OutcomeOf(runtime.ExecutionOutput{
+		Status: "error", ResolvedCode: "CS_RUNTIME_EXCEPTION",
+		Error: &domain.InvocationError{Type: "Exception", Message: "one way"},
+	})
+	d := OutcomeOf(runtime.ExecutionOutput{
+		Status: "error", ResolvedCode: "CS_RUNTIME_EXCEPTION",
+		Error: &domain.InvocationError{Type: "Exception", Message: "another way"},
+	})
+	if diff := c.Differences(d); len(diff) != 0 {
+		t.Fatalf("the message of an error counts: %v", diff)
+	}
+	if diff := a.Differences(c); len(diff) != 7 {
+		t.Fatalf("a success and a failure differ in %v", diff)
+	}
+}

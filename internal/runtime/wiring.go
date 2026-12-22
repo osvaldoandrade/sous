@@ -34,6 +34,14 @@ type Wiring struct {
 	// AllowPrivateHosts lets functions reach private addresses. Only tests
 	// that serve on loopback set it.
 	AllowPrivateHosts bool
+	// IsolatePython runs each cs-python interpreter in Linux namespaces of
+	// its own, and fails the function when the system cannot create them
+	// (cs_invoker_pool.isolation.python). False runs it as the user of the
+	// program. Other systems have no such namespaces and ignore it.
+	IsolatePython bool
+	// Invoker runs the functions that functions call (cs.invoke). Nil makes
+	// such a call fail with CS_INVOKER_UNAVAILABLE.
+	Invoker FunctionInvoker
 	// Code keeps what the runtimes compiled from the code of functions, so
 	// that each is compiled once (see CodeCache). Nil gives each runtime a
 	// cache of its own, of DefaultCodeCacheBytes; a program passes one, so

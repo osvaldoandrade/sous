@@ -150,7 +150,7 @@ plugins:
 - `memory` — reads from the seed map below. Suitable for local development and integration tests. Tenants in production are expected to switch to `vault`.
 - `vault` — speaks HashiCorp Vault KV v2 over plain HTTP through the standard library, with no Vault SDK dependency.
 
-`memory.seed` is a flat `<tenant>/<path>` → `<value>` map. A `VersionConfig.Secrets` entry like `"STRIPE_KEY=payments/stripe_key"` of a function of tenant `acme` looks up `seed["acme/payments/stripe_key"]` and exposes the result to user code as `cs.env.get("STRIPE_KEY")` (cs-js only; cs-python and cs-wasm functions do not receive secrets). The entry `<tenant>/codeq/credential` connects the tenant's codeQ queues.
+`memory.seed` is a flat `<tenant>/<path>` → `<value>` map. A `VersionConfig.Secrets` entry like `"STRIPE_KEY=payments/stripe_key"` of a function of tenant `acme` looks up `seed["acme/payments/stripe_key"]` and exposes the result to user code as `cs.env.get("STRIPE_KEY")` in cs-js and `cs_env_get` in cs-wasm (cs-python functions do not receive secrets). The entry `<tenant>/codeq/credential` connects the tenant's codeQ queues.
 
 Vault-specific settings:
 
@@ -300,6 +300,7 @@ cs_invoker_pool:
     max_result_bytes: 262144
     max_error_bytes: 65536
     max_log_bytes: 1048576
+    invoke_depth: 8
   retry:
     max_attempts: 1
     base_ms: 500
@@ -328,6 +329,7 @@ cs_invoker_pool:
 - `cache.code_bytes_max` — how much memory the compiled code of functions may take in one process, in bytes. The runtimes compile the code of a function once, the files of a cs-js function into goja programs and a cs-wasm module through wazero, and keep it for the next invocations, named by the SHA-256 digest of the code, so an entry never goes stale; when the bound is passed, the code used longest ago is dropped, and compiled again when it runs again. Every invocation still runs the compiled code in a runtime of its own, so nothing of one invocation reaches the next. The size of an entry is estimated from the size of its code: eight times the source of a cs-js file, three times a cs-wasm module, about what they take compiled. With `isolation.mode: process` each function process has this bound for the code of its own function; with `none` the invoker has it for all functions. Default `134217728` (128 MiB); a missing or zero value means the default, and a value below `0` fails the load of the file.
 - `limits.max_result_bytes` — maximum size of the result a function returns, encoded as JSON as it is stored. The end of a longer body is cut until the result fits, and the answer carries `X-CS-Truncated`. Default `262144` (256 KiB), at most `524288`.
 - `limits.max_error_bytes` — maximum size of the error payload. Above the cap the error is truncated and `X-CS-Truncated: error` is stamped on the response. Default `65536` (64 KiB).
+- `limits.invoke_depth` — how many calls of `cs.invoke` deep a chain of functions may go from its first function: a function that an HTTP request, a schedule or any other trigger started is at depth 0, the function it calls at depth 1, and so on. The call that would go deeper fails with `CS_INVOKE_DEPTH_EXCEEDED` and runs nothing, so that functions that call each other, A to B to A, end. Default `8`; a missing value or `0` means the default; a value below `0` or above `32` fails the load of the file. See [Calling another function](Reference-Host-Contract#calling-another-function).
 - `limits.max_log_bytes` — cumulative per-activation log byte cap. What exceeds it is dropped, and the log ends with the line `{"truncated": true, "reason": "log_limit_exceeded", "limit_bytes": N}`. Default `1048576` (1 MiB), at most `3145728`.
 - `retry.max_attempts` — how often, at most, the work nobody waits for runs: API calls in `async` mode, ticks of schedules and messages of subscriptions. `1`, the default, disables retry; the most is `10`, and a value outside `0` to `10` fails the load of the file. Callers that wait (HTTP, synchronous API calls, Cadence activities) are never retried by Sous.
 - `retry.base_ms` — the wait after the first failed attempt, in milliseconds. It doubles with each further attempt. Default `500`.

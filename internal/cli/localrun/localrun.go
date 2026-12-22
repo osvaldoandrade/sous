@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -28,11 +29,13 @@ const (
 	TriggerSchedule     = "schedule"
 	TriggerSubscription = "subscription"
 	TriggerCadence      = "cadence"
+	// TriggerInvoke is a call of cs.invoke by another function.
+	TriggerInvoke = domain.TriggerInvoke
 )
 
 // Triggers lists the triggers, the default first.
 func Triggers() []string {
-	return []string{TriggerAPI, TriggerHTTP, TriggerSchedule, TriggerSubscription, TriggerCadence}
+	return []string{TriggerAPI, TriggerHTTP, TriggerSchedule, TriggerSubscription, TriggerCadence, TriggerInvoke}
 }
 
 // DefaultTimeout is the deadline of a function whose manifest sets none.
@@ -85,6 +88,7 @@ func OfflineWiring() runtime.Wiring {
 	return runtime.Wiring{
 		KV:         offlineKV{},
 		CodeQ:      offlineCodeQ{},
+		Invoker:    offlineInvoker{},
 		HTTPClient: &http.Client{Transport: offlineTransport{}},
 		// Nothing is dialed offline: the check of the addresses a request
 		// would reach is left out, so that a request fails as offline rather
@@ -106,10 +110,24 @@ func (offlineKV) Set(context.Context, string, string, string, int) error {
 
 func (offlineKV) Del(context.Context, string, string) error { return offline("cs.kv.del") }
 
+func (offlineKV) Incr(context.Context, string, string, int64, int) (int64, error) {
+	return 0, offline("cs.kv.incr")
+}
+
+func (offlineKV) SetIf(context.Context, string, string, string, domain.KVCondition, int) (bool, error) {
+	return false, offline("cs.kv.setIf")
+}
+
 type offlineCodeQ struct{}
 
 func (offlineCodeQ) Publish(context.Context, string, string, any) error {
 	return offline("cs.codeq.publish")
+}
+
+type offlineInvoker struct{}
+
+func (offlineInvoker) InvokeFunction(context.Context, domain.InvocationRequest, domain.FunctionCall) (domain.InvocationResult, error) {
+	return domain.InvocationResult{}, offline("cs.invoke")
 }
 
 type offlineTransport struct{}
@@ -182,8 +200,11 @@ func triggerOf(name string) (domain.Trigger, error) {
 			"domain": "local", "tasklist": "local", "workflowId": "local", "runId": uuid.NewString(),
 			"activityId": "1", "activityType": "local", "workflowType": "local", "attempt": 0,
 		}
+	case TriggerInvoke:
+		caller := uuid.NewString()
+		source = map[string]any{"parent_activation_id": caller, "root_activation_id": caller, "depth": 1}
 	default:
-		return domain.Trigger{}, failure.Usagef("unknown trigger %q: use one of api, http, schedule, subscription, cadence", name)
+		return domain.Trigger{}, failure.Usagef("unknown trigger %q: use one of %s", name, strings.Join(Triggers(), ", "))
 	}
 	return domain.Trigger{Type: name, Source: source}, nil
 }
@@ -192,7 +213,7 @@ func triggerOf(name string) (domain.Trigger, error) {
 func invokeResult(id string, out runtime.ExecutionOutput) api.InvokeResult {
 	res := api.InvokeResult{ActivationID: id, DurationMS: out.DurationMS, Status: out.Status}
 	if e := out.Error; e != nil {
-		res.Error = &api.InvocationError{Type: e.Type, Message: e.Message, Stack: e.Stack}
+		res.Error = &api.InvocationError{Type: e.Type, Message: e.Message, Stack: e.Stack, Code: e.Code, Retryable: e.Retryable}
 	}
 	if r := out.Result; r != nil {
 		res.Result = &api.FunctionResponse{StatusCode: r.StatusCode, Headers: r.Headers, Body: r.Body, IsBase64Encoded: r.IsBase64Encoded}

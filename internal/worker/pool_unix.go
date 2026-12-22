@@ -91,6 +91,10 @@ type Config struct {
 	// Cadence records the heartbeats of the activities functions run
 	// (cs.cadence.heartbeat). Nil makes a heartbeat fail.
 	Cadence runtime.CadenceProvider
+	// Invoker runs the functions that functions call (cs.invoke), for the
+	// invocation the process runs. Nil makes such a call fail with
+	// CS_INVOKER_UNAVAILABLE.
+	Invoker runtime.FunctionInvoker
 
 	MaxResultBytes int
 	MaxErrorBytes  int
@@ -101,6 +105,9 @@ type Config struct {
 	CodeCacheBytes int64
 	// AllowPrivateHosts lets functions reach private addresses. For tests.
 	AllowPrivateHosts bool
+	// IsolatePython runs each cs-python interpreter in namespaces of its
+	// own (runtime.Wiring.IsolatePython).
+	IsolatePython bool
 	// ParentActivationHosts are the hosts that the requests of functions
 	// may carry X-CS-Parent-Activation to: those of the installation's
 	// gateway (see observability.WithParentHosts).
@@ -126,8 +133,12 @@ type Job struct {
 	// Env holds the secrets of the version.
 	Env map[string]string
 	// Egress is the tenant's policy for outbound requests; nil for none.
-	Egress   *egress.Policy
-	MemoryMB int
+	Egress *egress.Policy
+	// Capabilities are what the function may ask of the platform, from the
+	// manifest of the bundle the invoker resolved. The invoker checks every
+	// call of the process against them, as the host in the process does.
+	Capabilities domain.ManifestCapabilities
+	MemoryMB     int
 	// Deadline is when the function must have answered.
 	Deadline time.Time
 	// Trace is the W3C trace context of the invocation (traceparent,

@@ -106,14 +106,23 @@ var variants = map[string]func(m map[string]any){
 	"no kv":                 func(m map[string]any) { delete(caps(m), "kv") },
 	"kv ops null":           func(m map[string]any) { caps(m)["kv"].(map[string]any)["ops"] = nil },
 	"kv op put":             func(m map[string]any) { caps(m)["kv"].(map[string]any)["ops"] = []any{"put"} },
-	"kv empty prefix":       func(m map[string]any) { caps(m)["kv"].(map[string]any)["prefixes"] = []any{""} },
-	"kv 65 prefixes":        func(m map[string]any) { caps(m)["kv"].(map[string]any)["prefixes"] = repeat("p:", 65) },
-	"no publishTopics":      func(m map[string]any) { delete(caps(m)["codeq"].(map[string]any), "publishTopics") },
-	"reserved topic":        func(m map[string]any) { caps(m)["codeq"].(map[string]any)["publishTopics"] = []any{"cs.invoke"} },
-	"topic":                 func(m map[string]any) { caps(m)["codeq"].(map[string]any)["publishTopics"] = []any{"orders.created"} },
-	"no allowHosts":         func(m map[string]any) { delete(caps(m)["http"].(map[string]any), "allowHosts") },
-	"http timeout 0":        func(m map[string]any) { caps(m)["http"].(map[string]any)["timeoutMs"] = 0 },
-	"http timeout 30001":    func(m map[string]any) { caps(m)["http"].(map[string]any)["timeoutMs"] = 30001 },
+	"kv op incr":            func(m map[string]any) { caps(m)["kv"].(map[string]any)["ops"] = []any{"get", "incr"} },
+	"kv op setIf":           func(m map[string]any) { caps(m)["kv"].(map[string]any)["ops"] = []any{"setIf"} },
+	"kv op setif":           func(m map[string]any) { caps(m)["kv"].(map[string]any)["ops"] = []any{"setif"} },
+	"kv every op": func(m map[string]any) {
+		caps(m)["kv"].(map[string]any)["ops"] = []any{"get", "set", "del", "incr", "setIf"}
+	},
+	"kv six ops": func(m map[string]any) {
+		caps(m)["kv"].(map[string]any)["ops"] = []any{"get", "set", "del", "incr", "setIf", "get"}
+	},
+	"kv empty prefix":    func(m map[string]any) { caps(m)["kv"].(map[string]any)["prefixes"] = []any{""} },
+	"kv 65 prefixes":     func(m map[string]any) { caps(m)["kv"].(map[string]any)["prefixes"] = repeat("p:", 65) },
+	"no publishTopics":   func(m map[string]any) { delete(caps(m)["codeq"].(map[string]any), "publishTopics") },
+	"reserved topic":     func(m map[string]any) { caps(m)["codeq"].(map[string]any)["publishTopics"] = []any{"cs.invoke"} },
+	"topic":              func(m map[string]any) { caps(m)["codeq"].(map[string]any)["publishTopics"] = []any{"orders.created"} },
+	"no allowHosts":      func(m map[string]any) { delete(caps(m)["http"].(map[string]any), "allowHosts") },
+	"http timeout 0":     func(m map[string]any) { caps(m)["http"].(map[string]any)["timeoutMs"] = 0 },
+	"http timeout 30001": func(m map[string]any) { caps(m)["http"].(map[string]any)["timeoutMs"] = 30001 },
 	"import by url": func(m map[string]any) {
 		m["imports"] = map[string]any{"zod": map[string]any{"url": "https://esm.sh/zod"}}
 	},
@@ -131,7 +140,19 @@ var variants = map[string]func(m map[string]any){
 	"import with md5": func(m map[string]any) {
 		m["imports"] = map[string]any{"zod": map[string]any{"path": "z.js", "integrity": "md5-abc"}}
 	},
-	"import of empty name":    func(m map[string]any) { m["imports"] = map[string]any{" ": map[string]any{"path": "z.js"}} },
+	"import of empty name": func(m map[string]any) { m["imports"] = map[string]any{" ": map[string]any{"path": "z.js"}} },
+	"invoke": func(m map[string]any) {
+		caps(m)["invoke"] = map[string]any{"functions": []any{"notify", "billing/charge"}}
+	},
+	"invoke nothing":           func(m map[string]any) { caps(m)["invoke"] = map[string]any{"functions": []any{}} },
+	"invoke without functions": func(m map[string]any) { caps(m)["invoke"] = map[string]any{} },
+	"invoke functions null":    func(m map[string]any) { caps(m)["invoke"] = map[string]any{"functions": nil} },
+	"invoke an alias":          func(m map[string]any) { caps(m)["invoke"] = map[string]any{"functions": []any{"notify@prod"}} },
+	"invoke a bad name":        func(m map[string]any) { caps(m)["invoke"] = map[string]any{"functions": []any{"No"}} },
+	"invoke a bad namespace": func(m map[string]any) {
+		caps(m)["invoke"] = map[string]any{"functions": []any{"Billing/charge"}}
+	},
+	"invoke 65 functions":     func(m map[string]any) { caps(m)["invoke"] = map[string]any{"functions": repeat("fn", 65)} },
 	"workflow":                func(m map[string]any) { m["cadence"] = map[string]any{"kind": "workflow"} },
 	"cadence without kind":    func(m map[string]any) { m["cadence"] = map[string]any{} },
 	"capabilities not object": func(m map[string]any) { m["capabilities"] = "all" },
@@ -358,6 +379,12 @@ func hasType(doc any, typ string) bool {
 	case "integer":
 		n, ok := doc.(float64)
 		return ok && n == math.Trunc(n)
+	case "number":
+		_, ok := doc.(float64)
+		return ok
+	case "boolean":
+		_, ok := doc.(bool)
+		return ok
 	}
 	panic("hasType: " + typ)
 }

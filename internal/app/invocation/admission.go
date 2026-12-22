@@ -105,9 +105,12 @@ func (g *Gate) AdmitQueued(ctx context.Context, tenant string) (release func(), 
 // EnterVersion takes one of the max_concurrency places of the version the
 // request names. A caller that waits stands in line until the deadline of its
 // invocation or until ctx ends, and is then refused with
-// CS_CONCURRENCY_LIMIT. Other work does not wait: without a place it fails
-// with ErrNoRoom at once. The returned function may be called more than
-// once.
+// CS_CONCURRENCY_LIMIT. A function that another called (TriggerInvoke) does
+// not: its caller holds a place meanwhile, and functions that call each other
+// would wait for one another until their deadlines, so it is refused with
+// CS_CONCURRENCY_LIMIT at once. Other work does not wait either: without a
+// place it fails with ErrNoRoom at once. The returned function may be called
+// more than once.
 func (g *Gate) EnterVersion(ctx context.Context, req domain.InvocationRequest, maxConcurrency int) (leave func(), err error) {
 	line := g.join(req, maxConcurrency)
 	enter := func() func() {
@@ -115,6 +118,15 @@ func (g *Gate) EnterVersion(ctx context.Context, req domain.InvocationRequest, m
 			<-line.places
 			g.quit(line)
 		})
+	}
+	if req.Trigger.Type == domain.TriggerInvoke {
+		select {
+		case line.places <- struct{}{}:
+			return enter(), nil
+		default:
+			g.quit(line)
+			return nil, cserrors.New(cserrors.CSConcurrencyLimit, "the function runs max_concurrency times, and a call of another function does not wait for it")
+		}
 	}
 	if !req.CallerWaits() {
 		select {

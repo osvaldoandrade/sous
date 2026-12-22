@@ -3999,6 +3999,9 @@
           "CS_SECRET_NOT_FOUND",
           "CS_SECRET_UNAVAILABLE",
           "CS_EGRESS_DENIED",
+          "CS_HTTP_FETCH_FAILED",
+          "CS_INVOKE_FAILED",
+          "CS_INVOKE_DEPTH_EXCEEDED",
           "CS_SIGNATURE_MISSING",
           "CS_SIGNATURE_INVALID",
           "CS_SIGNATURE_KEY_NOT_FOUND",
@@ -4459,7 +4462,7 @@
               "object",
               "null"
             ],
-            "description": "The kv, codeq and http capabilities, in the shape of the manifest's."
+            "description": "The kv, codeq and http capabilities, in the shape of the manifest's, and invoke, {\"functions\": [...]}, the functions of the tenant the function may call with cs.invoke, when the manifest lists any. The runtime enforces those of the manifest in the bundle."
           },
           "authz": {
             "$ref": "#/components/schemas/VersionAuthz"
@@ -4853,6 +4856,14 @@
           },
           "stack": {
             "type": "string"
+          },
+          "code": {
+            "type": "string",
+            "description": "The code the function chose for its failure, such as CARD_DECLINED, when it chose one. A failure the platform detected has none."
+          },
+          "retryable": {
+            "type": "boolean",
+            "description": "Whether the function said its work may succeed when it runs again. Absent when it said nothing. Queued work that the function called not retryable is not run again."
           }
         }
       },

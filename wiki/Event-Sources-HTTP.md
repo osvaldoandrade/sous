@@ -197,7 +197,7 @@ func flattenHeaders(header http.Header) map[string]string {
 }
 ```
 
-The body is always base64-encoded. The gateway treats the request body as opaque bytes — it does not attempt to detect UTF-8 or apply a content-type-specific decoding step. The encoded string is handed on verbatim, and `isBase64Encoded` is set to `true` to signal the encoding to the function. Functions that need raw bytes call `base64.decode` on the body; functions that need a UTF-8 string apply both steps. This is the same shape AWS API Gateway uses for v2 payloads, by design, so functions migrated from other platforms behave predictably.
+The body is always base64-encoded. The gateway treats the request body as opaque bytes — it does not attempt to detect UTF-8 or apply a content-type-specific decoding step. The encoded string is handed on verbatim, and `isBase64Encoded` is set to `true` to signal the encoding to the function. Functions that need raw bytes decode the base64 of the body, `Uint8Array.fromBase64(event.body)` in cs-js; functions that need a UTF-8 string apply both steps, `new TextDecoder().decode(...)` of those bytes (see [Base64 and UTF-8](Creating-Functions-JavaScript#base64-and-utf-8)). This is the same shape AWS API Gateway uses for v2 payloads, by design, so functions migrated from other platforms behave predictably.
 
 The body has a size cap that the handler checks before the encoding step:
 
@@ -254,11 +254,11 @@ if result.Result.IsBase64Encoded {
 _, _ = w.Write([]byte(result.Result.Body))
 ```
 
-Three behaviours follow from this contract. First, the function is responsible for setting `content-type`. The gateway does not inject a default; whatever the function declares is what the client receives. The base64 fallback when decoding fails is deliberately silent — a function that claims base64 but writes UTF-8 will see its raw bytes go out anyway rather than a 500, on the principle that turning a working function into a broken one over an encoding mismatch is worse than letting a slightly-malformed response pass through.
+Three behaviours follow from this contract. First, a function that returns a structured response is responsible for setting `content-type`. The gateway does not inject a default; whatever the function declares is what the client receives. The base64 fallback when decoding fails is deliberately silent — a function that claims base64 but writes UTF-8 will see its raw bytes go out anyway rather than a 500, on the principle that turning a working function into a broken one over an encoding mismatch is worse than letting a slightly-malformed response pass through.
 
 Second, CORS is the function's responsibility. The gateway does not synthesize `Access-Control-Allow-Origin` headers, does not intercept preflight `OPTIONS` requests, and does not strip CORS headers from upstream responses. A function that needs to be callable from a browser handles the preflight in its own handler and emits the appropriate `Access-Control-*` headers in its response object; the gateway then writes them onto the wire unchanged.
 
-Third, when the function does not return a structured response — for example, a bare JSON value or a string — the result envelope's `result` field arrives with empty defaults, the status code defaults to 200 if the function did not set one, and the body is whatever the function returned. Functions are encouraged to return the structured shape because it is the only path to setting custom headers, but the gateway tolerates the unstructured case.
+Third, a function does not have to return a structured response. What it answers becomes the response by one rule, the same in every runtime (the `response` of the [host contract](Reference-Host-Contract#response)): an object whose `statusCode` is a number is the structured response; nothing (`undefined`, `null`, no output) is a `200` with no body; any other value — a string, a number, an array, an object without a numeric `statusCode` such as `{ "ok": true }` or `{ "body": "x" }` — is a `200` whose body is the value as JSON, with `content-type: application/json`. The structured shape is the only way to set another status or other headers.
 
 A function that fails (it throws, times out, or passes one of its limits) does not produce a `result` block. Instead, the result carries an `error` block which the gateway maps to `CS_RUNTIME_TIMEOUT`, `CS_RUNTIME_MEMORY_LIMIT` or `CS_RUNTIME_EXCEPTION`. The full error model is covered below.
 

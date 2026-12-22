@@ -25,7 +25,7 @@ The dispatch helper short-circuits to it before consulting the registry.
 
 **cs-python** at `internal/runtime/python/runner.go` is the `python3` subprocess adapter.
 It landed under E3.01.
-It marshals the invocation envelope over stdin and stdout and parses a JSON response.
+It sends the request to the interpreter, serves its host calls and takes its answer over a bridge of two pipes (see [Creating Functions: Python](Creating-Functions-Python#the-bridge)).
 
 **cs-wasm** at `internal/runtime/wasm/runner.go` is the wazero-backed wasm adapter.
 It landed under E3.02.
@@ -140,13 +140,14 @@ User code reaches the outside world only through host APIs that the runtime expl
 
 cs-js exposes `cs.kv`, `cs.codeq`, `cs.http`, `cs.cadence`, `cs.env`, and `cs.log` — nothing else.
 
-The other adapters fall short of that: cs-wasm exports `cs_kv_get`, `cs_kv_set`, `cs_kv_del`, `cs_codeq_publish`, `cs_http_fetch` and `cs_log_write` (`internal/runtime/wasm/host.go`), with no secrets and no Cadence calls; cs-python binds only a `cs_log` helper (`internal/runtime/python/host.go`), so its functions have no key-value store, no codeQ, no secrets and no checked HTTP.
+cs-python offers the same calls in the module `cs`, which the runner serves over a bridge to the interpreter with the same `runtime.Host` (`internal/runtime/python/dispatch.go`). cs-wasm exports the imports `wasm.Imports` lists (`internal/runtime/wasm/host*.go`): logging, the keys, codeQ, HTTP, the secrets and calls of other functions, and no Cadence calls.
 
-A new runtime must expose the cs-js surface.
-The names must match.
+A new runtime must expose the surface of the [host contract](Reference-Host-Contract) (`spec/cs.host.v1.json`), which says, for each runtime, under which name it offers each host call and which calls it does not offer yet.
 The arguments must match.
 The error shapes must match.
 The capability gates (manifest `kv.prefixes` and `kv.ops`, `codeq.publishTopics`, `http.allowHosts`, etc.) must be honoured identically.
+
+The way to get there is to adapt `runtime.Host`, not to write the calls again: the host of one invocation, built with `runtime.NewHost`, has a method for each host call that checks it against the manifest, confines it to the tenant, keeps the log in the one format of every runtime with the secrets taken out, and fails with a typed error. cs-js (`internal/runtime/bind_*.go`) and cs-wasm (`internal/runtime/wasm/host_*.go`) are adapters of it. What a function answers becomes its response by `runtime.ResponseOf`, the same rule in every runtime. Add the runtime to the contract, with the names of its calls, and the tests of `spec/` hold the two to each other.
 
 The `ctx` value handed to the function must match as well.
 In particular, every adapter passes `ctx.trigger.source` as `runtime.TriggerSource(request.Trigger)` returns it: what started the invocation, without the platform's own `retry_policy` entry.
@@ -169,7 +170,7 @@ Egress goes through the bound `cs.http` helper that enforces the manifest allowl
 The cs-wasm adapter runs in wazero with a validated import list.
 The list admits only the ABI under `internal/runtime/wasm/abi.go`.
 
-The cs-python adapter runs CPython as a subprocess in a scratch directory with a curated environment (`childEnv` in `runner.go`) and an audit hook (`internal/runtime/python/host.go`).
+The cs-python adapter runs CPython as a subprocess in a scratch directory with a curated environment (`childEnv` in `interpreter.go`) and an audit hook (`internal/runtime/python/host.go`), and on Linux in namespaces of its own (`sandbox_linux.go`).
 The child does not inherit the parent's environment, and the hook refuses process spawning, sockets and native loading on a best-effort basis.
 It is not a sandbox: the interpreter can read every file the server's user can read, its credential files included (see [Security](Operators-Security#the-runtimes)). It does not meet the posture below.
 

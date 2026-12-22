@@ -70,11 +70,11 @@ const (
 )
 
 // CallerWaits reports whether somebody waits for the result of the invocation
-// until its deadline: an HTTP client, a synchronous API call or a Cadence
-// activity.
+// until its deadline: an HTTP client, a synchronous API call, a Cadence
+// activity or a function that called this one (TriggerInvoke).
 func (r InvocationRequest) CallerWaits() bool {
 	switch r.Trigger.Type {
-	case "http", "cadence":
+	case "http", "cadence", TriggerInvoke:
 		return true
 	case "api":
 		mode, _ := r.Trigger.Source["mode"].(string)
@@ -89,6 +89,14 @@ type InvocationError struct {
 	Type    string `json:"type,omitempty"`
 	Message string `json:"message,omitempty"`
 	Stack   string `json:"stack,omitempty"`
+	// Code is the code the function chose for its failure, such as
+	// CARD_DECLINED, when it failed with one (see ValidateFunctionErrorCode).
+	// A failure the platform detected has none.
+	Code string `json:"code,omitempty"`
+	// Retryable is what the function said of its failure: whether running
+	// the work again may succeed. Nil when it said nothing. The retry of
+	// queued work honours it.
+	Retryable *bool `json:"retryable,omitempty"`
 }
 
 // FunctionResponse is what a function answered: an HTTP status, headers and

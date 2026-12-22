@@ -1,6 +1,6 @@
 {
   "name": "simple-echo",
-  "description": "Returns the event verbatim with a deterministic header.",
+  "description": "Returns the event verbatim with a deterministic header. cs-wasm has no function here: a module without a JSON encoder cannot echo the event.",
   "manifest": {
     "schema": "cs.function.script.v1",
     "runtime": "cs-js",
@@ -17,6 +17,9 @@
     "cs-js": {
       "function.js": "export default async function handle(event, ctx) { return { statusCode: 200, headers: {\"x-parity\":\"1\"}, body: JSON.stringify(event) } }"
     }
+  },
+  "filesFrom": {
+    "cs-python": {"function.py": "simple-echo/function.py"}
   },
   "trigger": {"type": "api", "source": {}},
   "event": {"hello": "world"},

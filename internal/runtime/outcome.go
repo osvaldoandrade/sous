@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"errors"
 	"time"
 
 	"github.com/osvaldoandrade/sous/internal/domain"
@@ -38,7 +39,9 @@ func Failed(typ, msg string, code cserrors.Code, start time.Time) ExecutionOutpu
 }
 
 // SetFailure makes out the outcome of a function that failed with f,
-// reported with msg cut to maxErrorBytes.
+// reported with msg cut to maxErrorBytes. A failure the function chose
+// (FunctionError) keeps its code, when it is one a function may choose, and
+// its word on retrying.
 func (out *ExecutionOutput) SetFailure(f *Error, msg string, maxErrorBytes int) {
 	if len(msg) > maxErrorBytes {
 		msg = msg[:maxErrorBytes]
@@ -47,6 +50,13 @@ func (out *ExecutionOutput) SetFailure(f *Error, msg string, maxErrorBytes int) 
 	out.Status = f.Status()
 	out.Error = &domain.InvocationError{Type: f.Type, Message: msg}
 	out.ResolvedCode = f.Code
+	var chosen *FunctionError
+	if errors.As(f, &chosen) {
+		if domain.ValidateFunctionErrorCode(chosen.Code) == nil {
+			out.Error.Code = chosen.Code
+		}
+		out.Error.Retryable = chosen.Retryable
+	}
 }
 
 // SetResult makes out the outcome of a function that answered res: res is

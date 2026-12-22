@@ -158,10 +158,12 @@ type ActivationReader interface {
 // Lineage stamps on the record of an activation the activation that started
 // it and the root of their tree. The parent is the one the trigger names
 // under parent_activation_id, which the gateway sets from the header
-// X-CS-Parent-Activation; an activation without one is a root, its own. A
-// child shares the root of its parent. The parent's record is read on a
-// best-effort basis: a parent that cannot be read, or has expired, counts as
-// its own root.
+// X-CS-Parent-Activation, and the invoker for a function that another called
+// (TriggerInvoke); an activation without one is a root, its own. A child
+// shares the root of its parent: the one a TriggerInvoke names, whose
+// parent's record may not be written yet, or else the one of the parent's
+// record, read on a best-effort basis. A parent that cannot be read, or has
+// expired, counts as its own root.
 func Lineage(ctx context.Context, store ActivationReader, rec *domain.Activation) {
 	parent := ParentOf(rec.Trigger)
 	if parent == "" {
@@ -169,6 +171,10 @@ func Lineage(ctx context.Context, store ActivationReader, rec *domain.Activation
 		return
 	}
 	rec.ParentActivationID = parent
+	if root, _ := rec.Trigger.Source[SourceRoot].(string); rec.Trigger.Type == domain.TriggerInvoke && strings.TrimSpace(root) != "" {
+		rec.RootActivationID = strings.TrimSpace(root)
+		return
+	}
 	rec.RootActivationID = parent
 	if parentRec, err := store.GetActivation(ctx, rec.Tenant, parent); err == nil {
 		rec.RootActivationID = parentRec.ActivationID

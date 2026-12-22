@@ -1,0 +1,66 @@
+{
+  "name": "function-error",
+  "description": "Fails with a code of the function's own, not retryable: the same typed error in every runtime.",
+  "manifest": {
+    "schema": "cs.function.script.v1",
+    "handler": "default",
+    "limits": {
+      "timeoutMs": 2000,
+      "memoryMb": 64,
+      "maxConcurrency": 1
+    },
+    "capabilities": {
+      "kv": {
+        "prefixes": [
+          "ctr:"
+        ],
+        "ops": [
+          "get",
+          "set",
+          "del",
+          "incr",
+          "setIf"
+        ]
+      },
+      "codeq": {
+        "publishTopics": [
+          "jobs.*"
+        ]
+      },
+      "http": {
+        "allowHosts": [
+          "example.com"
+        ],
+        "timeoutMs": 1500
+      }
+    }
+  },
+  "files": {
+    "cs-js": {
+      "function.js": "export default function () { throw new CsError(\"ORDER_MISSING\", \"no such order\", { retryable: false }) }"
+    }
+  },
+  "filesFrom": {
+    "cs-python": {
+      "function.py": "function-error/function.py"
+    },
+    "cs-wasm": {
+      "module.wasm": "function-error/module.wasm"
+    }
+  },
+  "trigger": {
+    "type": "api",
+    "source": {}
+  },
+  "event": {},
+  "expected": {
+    "status": "error",
+    "errorType": "Exception",
+    "errorCode": "ORDER_MISSING",
+    "retryable": false,
+    "errorSubstrings": [
+      "no such order"
+    ],
+    "logs": []
+  }
+}

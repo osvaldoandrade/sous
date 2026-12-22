@@ -41,7 +41,12 @@ func (e *Executor) run(ctx context.Context, inv *observability.Invocation, bundl
 			// and nothing else as long as it lives.
 			Function: strings.Join([]string{req.Tenant, req.Namespace, req.Ref.Function, strconv.FormatInt(req.Ref.Version, 10), meta.SHA256}, "\x00"),
 			Bundle:   bundleBytes, Request: req, Env: env, Egress: policy,
-			MemoryMB: version.MemoryMB, Deadline: deadline,
+			// What the function may ask of the platform: the manifest of the
+			// bundle resolved here, whose digest the version records, and
+			// which the host in the process enforces too. The pool checks
+			// every call of the process against it.
+			Capabilities: capabilitiesOfBundle(bundleBytes),
+			MemoryMB:     version.MemoryMB, Deadline: deadline,
 			Trace: e.tracing.Carry(ctx),
 		})
 		handedOver(err)
@@ -106,24 +111,41 @@ func (e *Executor) safeExecute(ctx context.Context, bundleBytes []byte, req doma
 // runtimeOfBundle reads the runtime a bundle is for from its manifest, and
 // answers "unknown" for a bundle without one that can be read.
 func runtimeOfBundle(raw []byte) string {
+	manifest, ok := manifestOfBundle(raw)
+	if !ok {
+		return "unknown"
+	}
+	return domain.NormalizeRuntime(manifest.Runtime)
+}
+
+// capabilitiesOfBundle are the capabilities of the manifest of a bundle:
+// none, which grant nothing, for a bundle without one that can be read.
+func capabilitiesOfBundle(raw []byte) domain.ManifestCapabilities {
+	manifest, _ := manifestOfBundle(raw)
+	return manifest.Capabilities
+}
+
+// manifestOfBundle reads the manifest of a bundle, and reports whether it
+// has one that can be read.
+func manifestOfBundle(raw []byte) (domain.Manifest, bool) {
 	reader := tar.NewReader(bytes.NewReader(raw))
 	for {
 		header, err := reader.Next()
 		if err != nil {
-			return "unknown"
+			return domain.Manifest{}, false
 		}
 		if header.Name != "manifest.json" {
 			continue
 		}
 		content, err := io.ReadAll(io.LimitReader(reader, 1<<20))
 		if err != nil {
-			return "unknown"
+			return domain.Manifest{}, false
 		}
 		manifest, err := domain.ParseManifest(content)
 		if err != nil {
-			return "unknown"
+			return domain.Manifest{}, false
 		}
-		return domain.NormalizeRuntime(manifest.Runtime)
+		return manifest, true
 	}
 }
 

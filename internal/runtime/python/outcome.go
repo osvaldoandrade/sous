@@ -1,9 +1,7 @@
 package python
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os/exec"
@@ -16,33 +14,76 @@ import (
 	rt "github.com/osvaldoandrade/sous/internal/runtime"
 )
 
-// settle makes out the outcome of a run of the interpreter that ended with
-// execErr: a timeout, a failure, or the response it wrote on stdout.
-func (r *Runner) settle(runCtx context.Context, out *rt.ExecutionOutput, run *interpreterRun, execErr error) {
-	// Timeout: context.WithTimeout fires first and Run returns the
-	// context error; exec.CommandContext also kills the child when
-	// the context is done so we don't leak a Python interpreter.
-	if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
-		out.Status = "timeout"
-		out.Error = &domain.InvocationError{Type: rt.ErrorTypeTimeout, Message: "python3 runtime timeout"}
-		out.ResolvedCode = cserrors.CSRuntimeTimeout
+// ErrorTypeResponseDecode is the error type of an invocation whose
+// interpreter sent over its bridge what is not a frame of its protocol: a
+// frame too large, cut short, not JSON, or where the protocol does not allow
+// it. The runner ends such an interpreter at once.
+const ErrorTypeResponseDecode = "ResponseDecodeError"
+
+// settle makes out the outcome of a run of the interpreter that ended as
+// ended says: the answer it sent, or why it has none.
+func (r *Runner) settle(runCtx context.Context, out *rt.ExecutionOutput, h *rt.Host, run *interpreterRun, ended *ending) {
+	s := ended.session
+	if s.ending != nil {
+		r.settleAnswer(runCtx, out, h, s)
 		return
 	}
-	if execErr != nil {
+	switch {
+	case errors.Is(runCtx.Err(), context.DeadlineExceeded):
+		// exec.CommandContext killed the interpreter at the deadline.
+		out.SetFailure(rt.ErrDeadlineExceeded, "python3 runtime timeout", r.maxErrorBytes)
+	case errors.Is(runCtx.Err(), context.Canceled):
+		// Whoever waited for the invocation went away, and the interpreter
+		// was killed.
+		out.SetFailure(rt.ErrCanceled, rt.ErrCanceled.Error(), r.maxErrorBytes)
+	case errors.Is(ended.err, ErrIsolationUnavailable):
+		// The interpreter did not start: this invoker cannot close it off.
 		out.Status = "error"
-		out.Error, out.ResolvedCode = r.exitFailure(run, execErr)
-		return
-	}
-	res, parseErr := parseResponse(run.stdout.Bytes())
-	if parseErr != nil {
-		out.Status = "error"
-		out.Error = &domain.InvocationError{Type: "ResponseDecodeError", Message: parseErr.Error()}
+		out.Error = &domain.InvocationError{Type: ErrorTypeIsolationUnavailable, Message: ended.err.Error()}
 		out.ResolvedCode = cserrors.CSRuntimeException
+	case ended.broken != nil:
+		r.brokenBridge(out, ended.broken.Error())
+	case ended.err != nil:
+		out.Status = "error"
+		out.Error, out.ResolvedCode = r.exitFailure(run, ended.err)
+		out.Error.Message = h.Redact(out.Error.Message)
+	case s.cut:
+		r.brokenBridge(out, errFrameCut.Error())
+	default:
+		out.Status = "error"
+		out.Error = &domain.InvocationError{Type: rt.ErrorTypeException, Message: "the interpreter ended without an answer"}
+		out.ResolvedCode = cserrors.CSRuntimeException
+	}
+}
+
+// settleAnswer makes out the outcome of the answer the interpreter sent: the
+// response the handler's value makes, by the rule of every runtime, or the
+// failure it reported.
+func (r *Runner) settleAnswer(runCtx context.Context, out *rt.ExecutionOutput, h *rt.Host, s *session) {
+	if s.ending.Type == frameResult {
+		res, err := rt.ResponseOfJSON(s.ending.Value)
+		var invalid *rt.Error
+		switch {
+		case errors.As(err, &invalid):
+			out.SetFailure(invalid, h.Redact(invalid.Error()), r.maxErrorBytes)
+		case err != nil:
+			r.brokenBridge(out, err.Error())
+		default:
+			// The response is cut to the cap as every runtime's is: by its
+			// body, so that what is stored fits.
+			out.SetResult(res, r.maxResultBytes)
+		}
 		return
 	}
-	// The response read from stdout is cut to the cap as every runtime's
-	// is: by its body, so that what is stored fits.
-	out.SetResult(res, r.maxResultBytes)
+	failure := rt.Classify(runCtx, s.failure(s.ending.Error))
+	out.SetFailure(failure, h.Redact(failure.Error()), r.maxErrorBytes)
+}
+
+// brokenBridge makes out the outcome of an interpreter that broke its bridge.
+func (r *Runner) brokenBridge(out *rt.ExecutionOutput, why string) {
+	out.Status = "error"
+	out.Error = &domain.InvocationError{Type: ErrorTypeResponseDecode, Message: why}
+	out.ResolvedCode = cserrors.CSRuntimeException
 }
 
 // exitFailure is how an interpreter that exited with execErr failed.
@@ -53,7 +94,7 @@ func (r *Runner) settle(runCtx context.Context, out *rt.ExecutionOutput, run *in
 // exitCapabilityDenied (see runSource); what the function wrote does not
 // count.
 func (r *Runner) exitFailure(run *interpreterRun, execErr error) (*domain.InvocationError, cserrors.Code) {
-	tail := run.stderr.TailString(r.maxErrorBytes)
+	tail := run.stderrTail.String(r.maxErrorBytes)
 	if tail == "" {
 		tail = execErr.Error()
 	}
@@ -69,7 +110,7 @@ func (r *Runner) exitFailure(run *interpreterRun, execErr error) (*domain.Invoca
 	// with no memory left to print one, Python names the exception it
 	// could not print. Only where the limit exists; elsewhere a
 	// MemoryError is the machine's, not the function's limit.
-	if memoryLimited && endedInMemoryError(run.stderr.TailString(4096)) {
+	if memoryLimited && endedInMemoryError(run.stderrTail.String(4096)) {
 		mapped = cserrors.CSRuntimeMemory
 		errType = rt.ErrorTypeMemoryLimit
 		tail = rt.MemoryLimitMessage(run.memoryMB)
@@ -85,14 +126,6 @@ func (r *Runner) exitFailure(run *interpreterRun, execErr error) (*domain.Invoca
 	return &domain.InvocationError{Type: errType, Message: tail}, mapped
 }
 
-// stdoutLimit is how much of what the interpreter writes on stdout is read:
-// four times the cap of the result, so that a response somewhat larger than
-// the cap can still be read and then cut to it, as in the other runtimes. A
-// response beyond it cannot be read whole and fails the invocation.
-func stdoutLimit(maxResultBytes int) int {
-	return 4 * maxResultBytes
-}
-
 // memoryLimited says whether the interpreter is held to the function's
 // memory on this system (see limitsSource).
 const memoryLimited = goruntime.GOOS == "linux"
@@ -106,59 +139,4 @@ func endedInMemoryError(stderr string) bool {
 		return true
 	}
 	return strings.Contains(stderr, "object type name: MemoryError")
-}
-
-// parseResponse decodes the stdout payload into a FunctionResponse.
-// Empty stdout is treated as a 200 with no body (matches cs-js when
-// the user returns undefined). A full envelope is preferred; if the
-// stdout is a bare scalar we wrap it as a 200 with the bytes JSON-
-// encoded into body.
-func parseResponse(raw []byte) (*domain.FunctionResponse, error) {
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 {
-		return &domain.FunctionResponse{StatusCode: 200, Headers: map[string]string{}, Body: ""}, nil
-	}
-	// Some agent-generated Python ends its handler with print(json.dumps(...)).
-	// Take only the LAST non-empty line so a function that does both a
-	// progress print on stdout and then emits the envelope still works.
-	lines := splitNonEmptyLines(trimmed)
-	last := lines[len(lines)-1]
-
-	var res domain.FunctionResponse
-	if err := json.Unmarshal(last, &res); err == nil && res.StatusCode != 0 {
-		if res.Headers == nil {
-			res.Headers = map[string]string{}
-		}
-		return &res, nil
-	}
-	// Not a FunctionResponse-shaped object: treat the raw bytes as the
-	// body and wrap. We try to round-trip through JSON first so a bare
-	// string is double-quoted consistently with cs-js JSONString.
-	var anyVal any
-	if err := json.Unmarshal(last, &anyVal); err == nil {
-		body, _ := json.Marshal(anyVal)
-		return &domain.FunctionResponse{
-			StatusCode: 200,
-			Headers:    map[string]string{},
-			Body:       string(body),
-		}, nil
-	}
-	return nil, fmt.Errorf("invalid response: not JSON")
-}
-
-// splitNonEmptyLines splits on \n and drops blank trailing lines.
-// We don't use bufio.Scanner here because it has a default 64 KiB cap
-// and we'd rather fail on the parse step than silently truncate.
-func splitNonEmptyLines(b []byte) [][]byte {
-	parts := bytes.Split(b, []byte{'\n'})
-	out := make([][]byte, 0, len(parts))
-	for _, p := range parts {
-		if trimmed := bytes.TrimSpace(p); len(trimmed) > 0 {
-			out = append(out, trimmed)
-		}
-	}
-	if len(out) == 0 {
-		out = append(out, bytes.TrimSpace(b))
-	}
-	return out
 }

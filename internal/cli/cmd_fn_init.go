@@ -36,8 +36,10 @@ func (c *cli) fnInitCommand() *cobra.Command {
 		Short: "Write a new function from a template",
 		Long: "Write a new function into a directory, created if needed: its manifest.json, the\n" +
 			"code of a template and the declarations of what its runtime gives it, cs.d.ts for\n" +
-			"js and cs_python.pyi for python. A wasm function gets its manifest and a README\n" +
-			"on building module.wasm. The name of the function is that of the directory.",
+			"js and cs.pyi, the module cs, for python; the packages @osvaldoandrade/sous-function\n" +
+			"(npm) and sous-function (PyPI) ship the same declarations. A wasm function is a Rust\n" +
+			"crate on the crate sous-function of this release, Cargo.toml and src/lib.rs, with a\n" +
+			"README on building module.wasm. The name of the function is that of the directory.",
 		Example: "  cs fn init hello\n  cs fn init greeter --runtime python\n  cs fn init nightly --template scheduled-job\n  cs fn init --list",
 		Args: func(cmd *cobra.Command, args []string) error {
 			if listTemplates {
@@ -83,7 +85,10 @@ func (c *cli) initFunction(dir, runtimeFlag, templateName string) error {
 		return failure.Usage("unknown template "+quote(templateName)+" for "+runtimeFlag,
 			"use one of "+strings.Join(templates.Names(rt), ", ")+"; cs fn init --list shows them all")
 	}
-	files, err := templates.Render(rt, templateName, templates.Variables{Name: filepath.Base(filepath.Clean(dir))})
+	files, err := templates.Render(rt, templateName, templates.Variables{
+		Name:       filepath.Base(filepath.Clean(dir)),
+		SDKVersion: templates.SDKVersion(c.app.Version.Version),
+	})
 	if err != nil {
 		return err
 	}

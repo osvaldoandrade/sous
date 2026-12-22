@@ -18,6 +18,10 @@
       "function.js": "export default async function handle(event, ctx) { while (true) { /* spin past deadline */ } }"
     }
   },
+  "filesFrom": {
+    "cs-python": {"function.py": "timeout/function.py"},
+    "cs-wasm": {"module.wasm": "timeout/module.wasm"}
+  },
   "trigger": {"type": "api", "source": {}},
   "event": {},
   "deadlineOffsetMs": 100,

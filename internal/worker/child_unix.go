@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"runtime/debug"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -322,6 +323,26 @@ func (k remoteKV) Del(ctx context.Context, _, key string) error {
 	return err
 }
 
+func (k remoteKV) Incr(ctx context.Context, _, key string, delta int64, ttlSeconds int) (int64, error) {
+	reply, err := k.c.call(ctx, callMessage{Op: opKVIncr, Key: key, Delta: delta, TTL: ttlSeconds})
+	if err != nil {
+		return 0, err
+	}
+	sum, err := strconv.ParseInt(reply.Value, 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("kv.incr: the invoker answered %q: %w", reply.Value, err)
+	}
+	return sum, nil
+}
+
+func (k remoteKV) SetIf(ctx context.Context, _, key, value string, cond domain.KVCondition, ttlSeconds int) (bool, error) {
+	reply, err := k.c.call(ctx, callMessage{Op: opKVSetIf, Key: key, Value: value, Cond: &cond, TTL: ttlSeconds})
+	if err != nil {
+		return false, err
+	}
+	return reply.Value == "true", nil
+}
+
 // remoteCodeQ publishes through the invoker.
 type remoteCodeQ struct{ c *child }
 
@@ -332,6 +353,23 @@ func (q remoteCodeQ) Publish(ctx context.Context, _, topic string, payload any) 
 	}
 	_, err = q.c.call(ctx, callMessage{Op: opCodeQPublish, Topic: topic, Payload: raw})
 	return err
+}
+
+// remoteInvoker runs the functions that the function calls through the
+// invoker, which knows the invocation it gave this process: the caller
+// argument is not sent.
+type remoteInvoker struct{ c *child }
+
+func (i remoteInvoker) InvokeFunction(ctx context.Context, _ domain.InvocationRequest, call domain.FunctionCall) (domain.InvocationResult, error) {
+	reply, err := i.c.call(ctx, callMessage{Op: opInvoke, Call: &call})
+	if err != nil {
+		return domain.InvocationResult{}, err
+	}
+	var result domain.InvocationResult
+	if err := json.Unmarshal([]byte(reply.Value), &result); err != nil {
+		return domain.InvocationResult{}, fmt.Errorf("cs.invoke: the invoker answered %q: %w", reply.Value, err)
+	}
+	return result, nil
 }
 
 // remoteCadence records heartbeats through the invoker, which knows the task

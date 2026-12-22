@@ -3,65 +3,7 @@ package wasm
 import (
 	"context"
 	"testing"
-
-	"github.com/osvaldoandrade/sous/internal/domain"
 )
-
-// TestCheckKVCap exercises the capability gate independently of the
-// wasm runtime. The fixture matrix mirrors the cs-js bindKV check so
-// that any future change to one side surfaces here too.
-func TestCheckKVCap(t *testing.T) {
-	bridge := &hostBridge{
-		caps: domain.ManifestCapabilities{
-			KV: domain.ManifestKVCaps{
-				Prefixes: []string{"ctr:", "ledger:"},
-				Ops:      []string{"get", "set"},
-			},
-		},
-	}
-	tests := []struct {
-		op, key string
-		want    bool
-	}{
-		{"get", "ctr:hits", true},
-		{"set", "ledger:audit", true},
-		{"del", "ctr:hits", false}, // op not allowed
-		{"get", "denied:key", false},
-		{"set", "ctr:", true},
-	}
-	for _, tc := range tests {
-		err := bridge.checkKVCap(tc.op, tc.key)
-		got := err == nil
-		if got != tc.want {
-			t.Errorf("op=%s key=%s allowed=%v want=%v err=%v", tc.op, tc.key, got, tc.want, err)
-		}
-	}
-}
-
-func TestCodeQTopicAllowed(t *testing.T) {
-	bridge := &hostBridge{
-		caps: domain.ManifestCapabilities{
-			CodeQ: domain.ManifestCodeQCaps{
-				PublishTopics: []string{"jobs.*", "exact.topic"},
-			},
-		},
-	}
-	tests := []struct {
-		topic string
-		want  bool
-	}{
-		{"jobs.foo", true},
-		{"jobs.", true},
-		{"exact.topic", true},
-		{"exact.topic.suffix", false},
-		{"other.topic", false},
-	}
-	for _, tc := range tests {
-		if got := bridge.codeqTopicAllowed(tc.topic); got != tc.want {
-			t.Errorf("topic=%s allowed=%v want=%v", tc.topic, got, tc.want)
-		}
-	}
-}
 
 func TestPackUnpackPtrLen(t *testing.T) {
 	for _, ptr := range []uint32{0, 1, 1 << 16, 0xFFFFFFFF} {
@@ -72,19 +14,6 @@ func TestPackUnpackPtrLen(t *testing.T) {
 				t.Errorf("roundtrip ptr=%d len=%d -> packed=%d got=(%d,%d)", ptr, length, packed, gp, gl)
 			}
 		}
-	}
-}
-
-func TestLogBufferTruncation(t *testing.T) {
-	buf := newLogBuffer(16)                   // very small cap
-	buf.append("info", "hello world")         // 18 bytes formatted; truncated
-	buf.append("info", "ignored after trunc") // still tracked but truncated stays
-	lines, truncated := buf.snapshot()
-	if !truncated {
-		t.Fatalf("expected truncated=true, lines=%v", lines)
-	}
-	if len(lines) == 0 {
-		t.Fatalf("expected at least one partial line")
 	}
 }
 
