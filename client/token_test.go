@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -201,6 +202,32 @@ func TestTheTokenURLComesFromTheProvider(t *testing.T) {
 	}
 	if lookups.Load() != 1 {
 		t.Errorf("%d lookups of the token URL", lookups.Load())
+	}
+}
+
+func TestARenewBeforeLongerThanTheLifetimeKeepsHalfOfIt(t *testing.T) {
+	k := newTikti(t)
+	s, clk := newSource(t, "key", APIKeyOptions{TokenURL: k.URL + TokenPath, RenewBefore: 2 * time.Hour})
+	token(t, s)
+	clk.advance(29 * time.Minute)
+	if got := token(t, s); got != "t1" {
+		t.Errorf("token %q halfway through its hour", got)
+	}
+	clk.advance(2 * time.Minute)
+	if got := token(t, s); got != "t2" {
+		t.Errorf("token %q past half its hour", got)
+	}
+}
+
+func TestAProviderThatFailsIsAnAPIError(t *testing.T) {
+	control := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		writeError(w, http.StatusServiceUnavailable, string(api.CodeStorageUnavailable), "down")
+	}))
+	defer control.Close()
+	s, _ := newSource(t, "key", APIKeyOptions{BaseURL: control.URL})
+	_, err := s.Token(context.Background())
+	if ErrorCodeOf(err) != api.CodeStorageUnavailable || !strings.Contains(err.Error(), "read the token URL") {
+		t.Fatalf("error %v", err)
 	}
 }
 

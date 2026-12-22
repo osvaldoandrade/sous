@@ -71,8 +71,9 @@ type APIKeyOptions struct {
 	// follow no redirects: a copy of the client is used whose CheckRedirect
 	// refuses them. When nil the source makes a client of its own.
 	HTTPClient *http.Client
-	// RenewBefore is how long before its expiry a token is replaced. When 0
-	// it is a fifth of the token's lifetime, and a minute at most.
+	// RenewBefore is how long before its expiry a token is replaced, half its
+	// lifetime at most. When 0 it is a fifth of the lifetime, and a minute at
+	// most.
 	RenewBefore time.Duration
 	// UserAgent is put before sous-go/<version> in the User-Agent header.
 	UserAgent string
@@ -237,7 +238,9 @@ func (s *APIKeySource) exchange(ctx context.Context) (string, error) {
 	}
 	s.token = body.AccessToken
 	s.expiresAt = now.Add(lifetime)
-	s.renewAt = s.expiresAt.Add(-min(renewBefore, lifetime))
+	// A token is used for half its lifetime at least, so that a RenewBefore
+	// longer than the lifetime does not exchange the key on every call.
+	s.renewAt = s.expiresAt.Add(-min(renewBefore, lifetime/2))
 	return s.token, nil
 }
 
@@ -259,7 +262,7 @@ func (s *APIKeySource) providerTokenURL(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("sous: read the token URL from %s: %w", s.baseURL, err)
 	}
 	if resp.StatusCode != http.StatusOK {
-		return "", decodeError(resp.StatusCode, resp.Header, raw, s.now())
+		return "", fmt.Errorf("sous: read the token URL from %s: %w", s.baseURL, decodeError(resp.StatusCode, resp.Header, raw, s.now()))
 	}
 	var info api.LoginInfo
 	if err := json.Unmarshal(raw, &info); err != nil {
