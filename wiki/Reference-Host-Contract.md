@@ -577,6 +577,21 @@ Source: `spec/cs.host.v1.json`.
       }
     }
   },
+  "helpers": {
+    "description": "What a runtime gives a function besides the host calls: code that runs in the function, reaches nothing of the platform and needs no capability. Each helper has the name and the behaviour other runtimes of its language give it, so that the code of a function that uses one runs there unchanged.",
+    "encoding": {
+      "description": "Base64 and UTF-8, which the bodies a function handles need: the event of the http trigger and the input of a Cadence activity hold their bytes in base64, cs.http.fetch answers its body in base64, and a response with isBase64Encoded carries base64.",
+      "runtimes": {
+        "cs-js@1": {
+          "offered": true,
+          "names": ["atob", "btoa", "TextEncoder", "TextDecoder", "Uint8Array.fromBase64", "Uint8Array.prototype.toBase64"],
+          "description": "The globals of the Web: atob and btoa, the forgiving base64 of the Infra standard of WHATWG between base64 and a string of bytes, which throw an Error named InvalidCharacterError; TextEncoder, with encoding and encode; and TextDecoder for UTF-8 alone, with the labels of UTF-8, fatal, ignoreBOM and decode(input, {stream}), as the Encoding standard of WHATWG decodes it. And the base64 of ECMAScript (the arraybuffer-base64 proposal): Uint8Array.fromBase64(string, {alphabet, lastChunkHandling}), which throws a SyntaxError for what is not base64, and Uint8Array.prototype.toBase64({alphabet, omitPadding})."
+        },
+        "cs-python@1": { "offered": false, "description": "The standard library has base64, str.encode and bytes.decode." },
+        "cs-wasm@1": { "offered": false, "description": "A module brings its own." }
+      }
+    }
+  },
   "reserved": {
     "invoke": "Calls another function of the same tenant, with a capability the manifest declares. A later version of this contract adds it, under this name, in every runtime."
   }

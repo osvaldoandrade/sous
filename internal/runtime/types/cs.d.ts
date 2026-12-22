@@ -80,6 +80,75 @@ declare class CsError extends Error {
 /** The class CsError. */
 type CsErrorConstructor = typeof CsError;
 
+// Base64 and UTF-8, under the names browsers, Node, Deno and Bun give them,
+// and with the behaviour their standards define, so that code that uses them
+// runs there unchanged. They are declared as TypeScript's lib "dom" declares
+// them, and add to it when it is there.
+
+/** Decodes base64 into a string of bytes, each a character from U+0000 to
+ * U+00FF; throws an InvalidCharacterError for what is not base64. */
+declare function atob(data: string): string;
+/** Encodes a string of bytes, each a character from U+0000 to U+00FF, as
+ * base64; throws an InvalidCharacterError for another character. */
+declare function btoa(data: string): string;
+
+/** Encodes text as UTF-8. */
+interface TextEncoder {
+  /** "utf-8". */
+  readonly encoding: string;
+  /** The UTF-8 bytes of input; a lone surrogate is U+FFFD. */
+  encode(input?: string): Uint8Array;
+}
+declare var TextEncoder: {
+  prototype: TextEncoder;
+  new (): TextEncoder;
+};
+
+interface TextDecoderOptions {
+  /** Throw a TypeError for bytes that are not UTF-8, instead of writing
+   * U+FFFD for them. */
+  fatal?: boolean;
+  /** Keep the byte order mark at the start. */
+  ignoreBOM?: boolean;
+}
+
+interface TextDecodeOptions {
+  /** More of the stream follows: a sequence cut at the end waits for the
+   * next call. */
+  stream?: boolean;
+}
+
+/** Decodes UTF-8 into text. Only UTF-8: another label throws a RangeError. */
+interface TextDecoder {
+  /** "utf-8". */
+  readonly encoding: string;
+  readonly fatal: boolean;
+  readonly ignoreBOM: boolean;
+  decode(input?: ArrayBuffer | ArrayBufferView, options?: TextDecodeOptions): string;
+}
+declare var TextDecoder: {
+  prototype: TextDecoder;
+  new (label?: string, options?: TextDecoderOptions): TextDecoder;
+};
+
+/** The base64 of ECMAScript (Uint8Array to and from base64). */
+interface Uint8Array<TArrayBuffer extends ArrayBufferLike = ArrayBufferLike> {
+  /** The bytes as base64; alphabet "base64url" uses - and _, and omitPadding
+   * leaves the padding out. */
+  toBase64(options?: { alphabet?: "base64" | "base64url"; omitPadding?: boolean }): string;
+}
+
+interface Uint8ArrayConstructor {
+  /** The bytes of base64 text; ASCII whitespace is skipped. lastChunkHandling
+   * "loose" (the default) takes a last chunk without its padding, "strict"
+   * only with it, "stop-before-partial" leaves it out. Throws a SyntaxError
+   * for what is not base64. */
+  fromBase64(
+    string: string,
+    options?: { alphabet?: "base64" | "base64url"; lastChunkHandling?: "loose" | "strict" | "stop-before-partial" }
+  ): Uint8Array<ArrayBuffer>;
+}
+
 declare namespace cs {
   /** The global CsError. */
   const CsError: CsErrorConstructor;

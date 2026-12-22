@@ -253,12 +253,13 @@ func (r *Runner) callHandler(ctx context.Context, rt *goja.Runtime, call *jsCall
 }
 
 // bindSurface installs the global cs, the calls of the invocation's host,
-// CsError, and an empty exports object.
+// CsError and the helpers of encoding, and an empty exports object.
 func (r *Runner) bindSurface(ctx context.Context, rt *goja.Runtime, call *jsCall) error {
 	csObj := rt.NewObject()
 	h := call.host
 	binds := []func() error{
 		func() error { return bindErrors(rt, csObj) },
+		func() error { return bindEncoding(rt) },
 		func() error { return bindLog(rt, csObj, h) },
 		func() error { return bindKV(ctx, rt, csObj, h) },
 		func() error { return bindCodeQ(ctx, rt, csObj, h) },
