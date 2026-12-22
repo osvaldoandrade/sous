@@ -230,6 +230,8 @@ struct LogStream {
     follow: bool,
     phase: Phase,
     entries: u32,
+    /// The offset of the last line of the page read so far.
+    last_offset: Option<i64>,
     terminal: bool,
     rereads: u32,
 }
@@ -248,6 +250,7 @@ impl LogStream {
             follow,
             phase: Phase::Fetch,
             entries: 0,
+            last_offset: None,
             terminal: false,
             rereads: 0,
         }
@@ -279,6 +282,7 @@ impl LogStream {
                         .response()
                         .await?;
                     self.entries = 0;
+                    self.last_offset = None;
                     self.phase = Phase::Read(Lines {
                         body: answer.bytes_stream().boxed(),
                         buffer: Vec::new(),
@@ -303,6 +307,7 @@ impl LogStream {
                     match line.eof {
                         None => {
                             self.entries += 1;
+                            self.last_offset = line.offset;
                             return Ok(Some(LogEntry {
                                 offset: line.offset.unwrap_or_default(),
                                 line: line.line.unwrap_or_default(),
@@ -342,8 +347,12 @@ impl LogStream {
 
     /// What follows the trailer of a page.
     fn end_of_page(&mut self, eof: bool, next_cursor: Option<String>) {
-        if let Some(next) = next_cursor.filter(|c| !c.is_empty()) {
-            self.cursor = Some(next);
+        match (next_cursor.filter(|c| !c.is_empty()), self.last_offset) {
+            (Some(next), _) => self.cursor = Some(next),
+            // A trailer without a cursor would read the page again: go on
+            // after its last line.
+            (None, Some(last)) => self.cursor = Some((last + 1).to_string()),
+            (None, None) => {}
         }
         self.phase = if eof {
             Phase::Done

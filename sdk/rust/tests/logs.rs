@@ -254,3 +254,32 @@ async fn an_error_of_the_server_ends_the_stream() {
         .await;
     assert_eq!(result.expect_err("403").status(), Some(403));
 }
+
+#[tokio::test]
+async fn follow_goes_on_after_a_page_whose_trailer_has_no_cursor() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path(LOGS))
+        .and(query_param_is_missing("cursor"))
+        .respond_with(ndjson(&[(0, "a")], false, ""))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(LOGS))
+        .and(query_param("cursor", "1"))
+        .respond_with(ndjson(&[(1, "b")], true, "2"))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(ACTIVATION))
+        .respond_with(ResponseTemplate::new(200).set_body_json(activation("act-1", "success")))
+        .mount(&server)
+        .await;
+    let entries: Vec<LogEntry> = client(&server)
+        .logs()
+        .follow("act-1", LogOptions::default())
+        .try_collect()
+        .await
+        .expect("log");
+    assert_eq!(lines(&entries), [(0, "a"), (1, "b")]);
+}

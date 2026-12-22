@@ -755,7 +755,7 @@ impl ClientBuilder {
     /// The client.
     ///
     /// It fails with [`Error::InvalidArgument`] without a base URL, or with a
-    /// URL that is not http or https.
+    /// URL that is not http or https or that has a query or a fragment.
     pub fn build(self) -> Result<Client> {
         let base = self.base_url.ok_or_else(|| {
             Error::InvalidArgument("the base URL of the control plane is required".into())

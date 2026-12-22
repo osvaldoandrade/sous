@@ -374,5 +374,10 @@ pub(crate) fn http_url(name: &str, raw: &str) -> Result<Url> {
             "{name} must be an http or https URL, not {raw:?}"
         )));
     }
+    if url.query().is_some() || url.fragment().is_some() {
+        return Err(Error::InvalidArgument(format!(
+            "{name} {raw:?} has a query or a fragment, which no call would keep"
+        )));
+    }
     Ok(url)
 }

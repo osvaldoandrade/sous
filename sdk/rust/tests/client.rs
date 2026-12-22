@@ -31,6 +31,10 @@ fn a_client_needs_a_base_url() {
         .build()
         .expect_err("not a URL");
     assert!(matches!(err, Error::InvalidArgument(_)));
+    for url in ["http://localhost:8080/?x=1", "http://localhost:8080/#top"] {
+        let err = Client::builder().base_url(url).build().expect_err(url);
+        assert!(matches!(err, Error::InvalidArgument(_)), "{url}");
+    }
 
     let client = Client::builder()
         .base_url("http://localhost:8080")
