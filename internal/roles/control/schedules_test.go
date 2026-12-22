@@ -175,6 +175,27 @@ func TestSchedulesLiveOnTheQueue(t *testing.T) {
 	}
 }
 
+// A taken name answers 409, as for subscriptions and worker bindings, and
+// leaves the schedule that has it as it was.
+func TestATakenScheduleNameIsAConflict(t *testing.T) {
+	a := newScheduleAPI(t)
+	if status, body := a.do(http.MethodPost, "", nightly); status != http.StatusCreated {
+		t.Fatalf("create: %d %s", status, body)
+	}
+	a.queue.took()
+	other := map[string]any{"name": "nightly", "cron": "0 4 * * *", "ref": map[string]any{"function": "other", "alias": "prod"}}
+	status, body := a.do(http.MethodPost, "", other)
+	if status != http.StatusConflict || !strings.Contains(body, `"CS_ALREADY_EXISTS"`) {
+		t.Fatalf("create a taken name: %d %s", status, body)
+	}
+	if calls := a.queue.took(); len(calls) != 0 {
+		t.Fatalf("the queue was asked: %v", calls)
+	}
+	if rec, ok := a.stored("nightly"); !ok || rec.Cron != "0 3 * * *" || rec.Ref.Function != "report" {
+		t.Fatalf("the record = %+v, %v", rec, ok)
+	}
+}
+
 // The queue is the judge of the rule. What it refuses is not stored.
 func TestAScheduleTheQueueRefusesIsNotCreated(t *testing.T) {
 	a := newScheduleAPI(t)

@@ -5,6 +5,7 @@ package schedules
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -16,6 +17,8 @@ import (
 // Store keeps the records of the schedules. persistence.Provider satisfies
 // it.
 type Store interface {
+	// GetSchedule fails with domain.ErrNotFound when there is no record.
+	GetSchedule(ctx context.Context, tenant, namespace, name string) (domain.Schedule, error)
 	PutSchedule(ctx context.Context, rec domain.Schedule) error
 	// DeleteSchedule fails with domain.ErrNotFound when there is no record.
 	DeleteSchedule(ctx context.Context, tenant, namespace, name string) error
@@ -64,10 +67,12 @@ func New(store Store, queue Queue, trail audit.Trail, logger Logger, now func() 
 	return &Service{store: store, queue: queue, trail: trail, logger: logger, now: now}
 }
 
-// Create validates req and creates the schedule in the namespace. The queue
-// is asked first: it is the judge of the rule, and a schedule it produces
-// ticks for without a record removes itself at its first tick. What the
-// queue refuses is not stored.
+// Create validates req and creates the schedule in the namespace. A name
+// that is taken is refused with domain.ErrExists, as for subscriptions and
+// worker bindings: a second schedule under it would replace the first, its
+// rule and its ticks. The queue is asked next: it is the judge of the rule,
+// and a schedule it produces ticks for without a record removes itself at
+// its first tick. What the queue refuses is not stored.
 func (s *Service) Create(ctx context.Context, tenant, namespace string, req Request) (domain.Schedule, error) {
 	if err := Validate(&req); err != nil {
 		return domain.Schedule{}, err
@@ -86,6 +91,12 @@ func (s *Service) Create(ctx context.Context, tenant, namespace string, req Requ
 		Cron:          req.Cron,
 		TZ:            req.TZ,
 		JitterMs:      req.JitterMs,
+	}
+	switch _, err := s.store.GetSchedule(ctx, tenant, namespace, rec.Name); {
+	case err == nil:
+		return domain.Schedule{}, domain.Exists(fmt.Sprintf("a schedule named %q exists: delete it first to change it", rec.Name))
+	case !errors.Is(err, domain.ErrNotFound):
+		return domain.Schedule{}, err
 	}
 	if err := s.queue.PutRule(ctx, rec); err != nil {
 		return domain.Schedule{}, err

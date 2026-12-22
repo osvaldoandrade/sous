@@ -1162,7 +1162,9 @@ expression and its timezone through. A rule that codeQ refuses returns
 the installation's codeQ credential lacks the scope `codeq:admin`, the
 response is `503 CS_CODEQ_UNAVAILABLE` with a message that names the scope.
 The first tick of a new schedule comes at the first slot of its rule, not at
-creation.
+creation. A name that is taken returns `409 CS_ALREADY_EXISTS` and leaves the
+schedule that has it as it is: to change a schedule, delete it and create it
+again.
 
 Response `201`: the persisted `ScheduleRecord` (the request shape plus
 `tenant`, `namespace`, `enabled`, and `created_at_ms`).

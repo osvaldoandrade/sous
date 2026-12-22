@@ -1702,8 +1702,8 @@
         "tags": [
           "Schedules"
         ],
-        "summary": "Create or replace a schedule",
-        "description": "Requires the action cs:schedule:create. The rule is given to codeQ, which produces the ticks, and then the record is stored. A schedule with the same name is replaced.",
+        "summary": "Create a schedule",
+        "description": "Requires the action cs:schedule:create. A name that is taken is refused with 409 CS_ALREADY_EXISTS, and the schedule that has it is left as it is: to change a schedule, delete it and create it again. The rule is given to codeQ, which produces the ticks, and then the record is stored.",
         "security": [
           {
             "bearerAuth": []

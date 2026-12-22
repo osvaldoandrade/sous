@@ -26,6 +26,14 @@ func (s *store) PutSchedule(_ context.Context, rec domain.Schedule) error {
 	return nil
 }
 
+func (s *store) GetSchedule(_ context.Context, _, _, name string) (domain.Schedule, error) {
+	rec, ok := s.records[name]
+	if !ok {
+		return domain.Schedule{}, domain.NotFound("schedule")
+	}
+	return rec, nil
+}
+
 func (s *store) DeleteSchedule(_ context.Context, _, _, name string) error {
 	if _, ok := s.records[name]; !ok {
 		return domain.NotFound("schedule")
@@ -148,6 +156,28 @@ func TestCreateAsksTheQueueThenStores(t *testing.T) {
 	}
 	if len(f.trail.changes) != 1 || f.trail.changes[0].Action != "schedule.create" || f.trail.changes[0].Resource != "schedule://acme/default/nightly" {
 		t.Fatalf("audited %+v", f.trail.changes)
+	}
+}
+
+// A second schedule under a name would replace the first, its rule and its
+// ticks, so a taken name is refused before the queue is asked.
+func TestCreateRefusesANameThatIsTaken(t *testing.T) {
+	f := newFixture()
+	first, err := f.svc.Create(t.Context(), "acme", "default", nightly)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.queue.took()
+	other := nightly
+	other.Cron, other.Ref = "0 4 * * *", domain.Ref{Function: "other", Alias: "prod"}
+	if _, err := f.svc.Create(t.Context(), "acme", "default", other); !errors.Is(err, domain.ErrExists) {
+		t.Fatalf("the second Create = %v, want domain.ErrExists", err)
+	}
+	if calls := f.queue.took(); len(calls) != 0 {
+		t.Fatalf("the queue was asked %v", calls)
+	}
+	if f.store.records["nightly"] != first || len(f.trail.changes) != 1 {
+		t.Fatalf("stored %+v, audited %+v", f.store.records["nightly"], f.trail.changes)
 	}
 }
 

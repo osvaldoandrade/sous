@@ -53,7 +53,7 @@ A worked cron schedule:
 }
 ```
 
-The `ref` resolves to an alias or version when the tick is handled. If a schedule targets `reconcile@prod` and the `prod` alias moves from version 17 to version 18, the next tick runs version 18; in-flight invocations of version 17 are unaffected. If a schedule pins an explicit `version: 17`, every tick runs version 17 (until the schedule is replaced). This late binding is intentional: operators promote aliases and the schedule follows.
+The `ref` resolves to an alias or version when the tick is handled. If a schedule targets `reconcile@prod` and the `prod` alias moves from version 17 to version 18, the next tick runs version 18; in-flight invocations of version 17 are unaffected. If a schedule pins an explicit `version: 17`, every tick runs version 17 (until the schedule is deleted and created again). This late binding is intentional: operators promote aliases and the schedule follows.
 
 The `payload` is static. There is no template interpolation, no `{{now}}` substitution, no per-tick computed body. Functions that need per-tick state keep it with `cs.kv`. A function that wants the current wall-clock time reads it inside the function body; the tick does not carry it. This keeps schedules pure data: two schedules with identical specs produce identical events on every tick, which makes recorded-and-replayed testing tractable.
 
@@ -196,11 +196,11 @@ The control plane exposes a small REST surface for schedule management. The rout
 | Read | GET | `/v1/tenants/{tenant}/namespaces/{namespace}/schedules/{name}` | `cs:schedule:read` |
 | Delete | DELETE | `/v1/tenants/{tenant}/namespaces/{namespace}/schedules/{name}` | `cs:schedule:delete` |
 
-Create takes a `CreateScheduleRequest` body. It first registers the rule on codeQ and then stores the record, and it returns the stored `ScheduleRecord` with status 201. List answers a page of the schedules of the namespace by name, `{"items": [...], "next_cursor": "..."}`, as every list of the API does ([REST API](Developers-REST-API#32-pagination-model)). Creating a schedule under an existing name replaces its definition, on record and on codeQ.
+Create takes a `CreateScheduleRequest` body. It first registers the rule on codeQ and then stores the record, and it returns the stored `ScheduleRecord` with status 201. List answers a page of the schedules of the namespace by name, `{"items": [...], "next_cursor": "..."}`, as every list of the API does ([REST API](Developers-REST-API#32-pagination-model)). Creating a schedule under a name that is taken returns 409 `CS_ALREADY_EXISTS` and leaves the schedule that has it as it is, as for subscriptions and worker bindings.
 
 Delete removes the record and the running mark and then the rule on codeQ. If codeQ cannot be told at that moment, the delete still succeeds: the next tick finds no record and removes the rule, and so does the reconciliation.
 
-There is no update endpoint in v0.1. To change a schedule's interval, payload, or reference, operators create it again under the same name, or delete and recreate it. There is also no list or get endpoint. The audit history (`GET /v1/tenants/{tenant}/audit?action=schedule.create`) shows which schedules were created recently and by whom. A pagination-friendly list endpoint is on the roadmap.
+There is no update endpoint. To change a schedule's interval, payload, or reference, operators delete it and create it again. Get and list read the schedules of a namespace, and the audit history (`GET /v1/tenants/{tenant}/audit?action=schedule.create`) shows which schedules were created and by whom.
 
 The CLI maps onto the REST surface:
 
