@@ -15,8 +15,8 @@
       }
     ]
   },
-  "cs_dashboard_version": "1.1.0",
-  "description": "code-sous control-plane reference dashboard (cs_dashboard_version=1.0.0). Tracks the cs-control API surface: request rate, latency, publish workflow, alias swaps, audit emissions, and 30d error budget burn for the 99.9% availability SLO. All queries operate against metrics documented in wiki/Operators-Observability.md.",
+  "cs_dashboard_version": "2.0.0",
+  "description": "code-sous control-plane reference dashboard (cs_dashboard_version=2.0.0). Tracks the cs-control API surface: request rate, latency, publish workflow, alias swaps, audit emissions, and 30d error budget burn for the 99.9% availability SLO. All queries operate against metrics documented in wiki/Operators-Observability.md.",
   "editable": true,
   "fiscalYearStartMonth": 0,
   "graphTooltip": 0,
@@ -283,7 +283,7 @@
               }
             ]
           },
-          "unit": "ms"
+          "unit": "s"
         },
         "overrides": []
       },
@@ -313,7 +313,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "histogram_quantile(0.50, sum by (le) (rate(cs_api_request_duration_ms_bucket[5m])))",
+          "expr": "histogram_quantile(0.50, sum by (le) (rate(cs_api_request_duration_seconds_bucket[5m])))",
           "legendFormat": "p50",
           "range": true,
           "refId": "A"
@@ -324,7 +324,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "histogram_quantile(0.95, sum by (le) (rate(cs_api_request_duration_ms_bucket[5m])))",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(cs_api_request_duration_seconds_bucket[5m])))",
           "legendFormat": "p95",
           "range": true,
           "refId": "B"
@@ -335,7 +335,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "histogram_quantile(0.99, sum by (le) (rate(cs_api_request_duration_ms_bucket[5m])))",
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(cs_api_request_duration_seconds_bucket[5m])))",
           "legendFormat": "p99",
           "range": true,
           "refId": "C"
@@ -349,7 +349,7 @@
         "type": "prometheus",
         "uid": "${datasource}"
       },
-      "description": "Publish latency percentiles for the version-publish route (POST /v1/.../versions). cs_dashboard_version=1.0.0",
+      "description": "Publish latency percentiles for the version-publish route (POST /v1/.../versions). cs_dashboard_version=2.0.0",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -373,7 +373,7 @@
               }
             ]
           },
-          "unit": "ms"
+          "unit": "s"
         },
         "overrides": []
       },
@@ -403,7 +403,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "histogram_quantile(0.50, sum by (le) (rate(cs_api_request_duration_ms_bucket{route=~\".*/versions\"}[5m])))",
+          "expr": "histogram_quantile(0.50, sum by (le) (rate(cs_api_request_duration_seconds_bucket{route=~\".*/versions\"}[5m])))",
           "legendFormat": "publish p50",
           "range": true,
           "refId": "A"
@@ -414,7 +414,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "histogram_quantile(0.95, sum by (le) (rate(cs_api_request_duration_ms_bucket{route=~\".*/versions\"}[5m])))",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(cs_api_request_duration_seconds_bucket{route=~\".*/versions\"}[5m])))",
           "legendFormat": "publish p95",
           "range": true,
           "refId": "B"
@@ -425,7 +425,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "histogram_quantile(0.99, sum by (le) (rate(cs_api_request_duration_ms_bucket{route=~\".*/versions\"}[5m])))",
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(cs_api_request_duration_seconds_bucket{route=~\".*/versions\"}[5m])))",
           "legendFormat": "publish p99",
           "range": true,
           "refId": "C"

@@ -134,7 +134,7 @@ through `go-chi`. The middleware stack is, in order:
    the server's log, not to the client.
 3. `Metrics.Middleware("control")` — counts and times the request under the
    route pattern it matched (`cs_api_requests_total`,
-   `cs_api_request_duration_ms`).
+   `cs_api_request_duration_seconds`).
 4. `authz.AuthnMiddleware(authnProvider)` — Tikti bearer validation
    (skipped for `/healthz`, `/readyz`, `/metrics`, the OpenAPI document,
    `/v1/info` and `/v1/auth/provider`).

@@ -306,23 +306,24 @@ groups:
     rules:
       # Latency SLI is the fraction of HTTP invocations below the 3000 ms
       # default invoke timeout (wiki/Operators-Observability.md). The "bad" fraction
-      # is (total - good), expressed via the +Inf bucket and the le="3000" bucket.
+      # is (total - good), expressed via the +Inf bucket and the le="3" bucket
+      # (the histogram is in seconds).
       - alert: CSDataPlaneLatencyBurnFast
         expr: |
           (
             (
               1 - (
-                sum(rate(cs_invocation_duration_ms_bucket{trigger="http",le="3000"}[1h]))
+                sum(rate(cs_invocation_duration_seconds_bucket{trigger="http",le="3"}[1h]))
                 /
-                sum(rate(cs_invocation_duration_ms_bucket{trigger="http",le="+Inf"}[1h]))
+                sum(rate(cs_invocation_duration_seconds_bucket{trigger="http",le="+Inf"}[1h]))
               )
             ) > (14.4 * (1 - 0.99))
             and
             (
               1 - (
-                sum(rate(cs_invocation_duration_ms_bucket{trigger="http",le="3000"}[5m]))
+                sum(rate(cs_invocation_duration_seconds_bucket{trigger="http",le="3"}[5m]))
                 /
-                sum(rate(cs_invocation_duration_ms_bucket{trigger="http",le="+Inf"}[5m]))
+                sum(rate(cs_invocation_duration_seconds_bucket{trigger="http",le="+Inf"}[5m]))
               )
             ) > (14.4 * (1 - 0.99))
           )
@@ -346,17 +347,17 @@ groups:
           (
             (
               1 - (
-                sum(rate(cs_invocation_duration_ms_bucket{trigger="http",le="3000"}[6h]))
+                sum(rate(cs_invocation_duration_seconds_bucket{trigger="http",le="3"}[6h]))
                 /
-                sum(rate(cs_invocation_duration_ms_bucket{trigger="http",le="+Inf"}[6h]))
+                sum(rate(cs_invocation_duration_seconds_bucket{trigger="http",le="+Inf"}[6h]))
               )
             ) > (6 * (1 - 0.99))
             and
             (
               1 - (
-                sum(rate(cs_invocation_duration_ms_bucket{trigger="http",le="3000"}[30m]))
+                sum(rate(cs_invocation_duration_seconds_bucket{trigger="http",le="3"}[30m]))
                 /
-                sum(rate(cs_invocation_duration_ms_bucket{trigger="http",le="+Inf"}[30m]))
+                sum(rate(cs_invocation_duration_seconds_bucket{trigger="http",le="+Inf"}[30m]))
               )
             ) > (6 * (1 - 0.99))
           )
@@ -380,17 +381,17 @@ groups:
           (
             (
               1 - (
-                sum(rate(cs_invocation_duration_ms_bucket{trigger="http",le="3000"}[24h]))
+                sum(rate(cs_invocation_duration_seconds_bucket{trigger="http",le="3"}[24h]))
                 /
-                sum(rate(cs_invocation_duration_ms_bucket{trigger="http",le="+Inf"}[24h]))
+                sum(rate(cs_invocation_duration_seconds_bucket{trigger="http",le="+Inf"}[24h]))
               )
             ) > (3 * (1 - 0.99))
             and
             (
               1 - (
-                sum(rate(cs_invocation_duration_ms_bucket{trigger="http",le="3000"}[2h]))
+                sum(rate(cs_invocation_duration_seconds_bucket{trigger="http",le="3"}[2h]))
                 /
-                sum(rate(cs_invocation_duration_ms_bucket{trigger="http",le="+Inf"}[2h]))
+                sum(rate(cs_invocation_duration_seconds_bucket{trigger="http",le="+Inf"}[2h]))
               )
             ) > (3 * (1 - 0.99))
           )
@@ -414,17 +415,17 @@ groups:
           (
             (
               1 - (
-                sum(rate(cs_invocation_duration_ms_bucket{trigger="http",le="3000"}[3d]))
+                sum(rate(cs_invocation_duration_seconds_bucket{trigger="http",le="3"}[3d]))
                 /
-                sum(rate(cs_invocation_duration_ms_bucket{trigger="http",le="+Inf"}[3d]))
+                sum(rate(cs_invocation_duration_seconds_bucket{trigger="http",le="+Inf"}[3d]))
               )
             ) > (1 * (1 - 0.99))
             and
             (
               1 - (
-                sum(rate(cs_invocation_duration_ms_bucket{trigger="http",le="3000"}[6h]))
+                sum(rate(cs_invocation_duration_seconds_bucket{trigger="http",le="3"}[6h]))
                 /
-                sum(rate(cs_invocation_duration_ms_bucket{trigger="http",le="+Inf"}[6h]))
+                sum(rate(cs_invocation_duration_seconds_bucket{trigger="http",le="+Inf"}[6h]))
               )
             ) > (1 * (1 - 0.99))
           )

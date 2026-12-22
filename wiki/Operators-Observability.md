@@ -68,19 +68,30 @@ A series appears on the process whose role produces it: the request-level series
 
 The metric inventory below is the contract honoured by the dashboards and alert rules in `deploy/observability/`; a test keeps the two in line. Adding a metric is additive; removing one is a breaking change tracked through [Operators Migrations](Operators-Migrations).
 
+### Durations
+
+Every duration is a Prometheus histogram in seconds (`_bucket`, `_sum`, `_count`), with the same buckets: dense from a quarter of a millisecond to 25 ms, where a warm invocation and the stages of one fall, then a tail to 900 s, the longest a function may run:
+
+```
+0.00025 0.0005 0.00075 0.001 0.0015 0.002 0.003 0.004 0.005 0.0075
+0.01 0.015 0.02 0.025 0.05 0.1 0.25 0.5 1 3 10 30 60 300 900
+```
+
+`3` is the bound of the latency objective. A quantile that `histogram_quantile` reads from these buckets is exact to the bucket: between 1 and 1.5 ms, say, and not to the microsecond.
+
 ### Requests
 
 The control plane and the HTTP gateway count the requests they answer:
 
 - `cs_api_requests_total{service,route,method,status}` — counter of HTTP requests. `service` is `control` or `gateway`; `route` is the route pattern the request matched, such as `/v1/web/{tenant}/{namespace}/{function}/{ref}`, or `unmatched` for a request that matched no route, so that tenants and function names do not multiply the series; `status` is the integer status code. Drives the control-plane availability SLO.
-- `cs_api_request_duration_ms{service,route}` — histogram of request latency in milliseconds (`_bucket`, `_sum`, `_count`). Drives the control-plane latency panels on the Grafana dashboard.
+- `cs_api_request_duration_seconds{service,route}` — histogram of request latency in seconds (`_bucket`, `_sum`, `_count`), in the buckets of [Durations](#durations). Drives the control-plane latency panels on the Grafana dashboard.
 
 ### Invocations
 
 The invoker counts the function runs and its own state:
 
 - `cs_invocations_total{tenant,namespace,function,trigger,runtime,status}` — counter of function runs that reached an outcome. `trigger` is the trigger type (`http`, `api`, `schedule`, `subscription`, `cadence`), `runtime` the runtime that ran the function, and `status` one of `success`, `error`, `timeout`. For a function whose process ended without an answer, the invoker reads the runtime from the manifest of the bundle; `runtime="unknown"` appears only for a bundle whose manifest cannot be read. Every attempt of retried work counts as a run of its own. Drives the data-plane availability SLO.
-- `cs_invocation_duration_ms{tenant,trigger}` — histogram of how long function runs took, in milliseconds. Drives the data-plane latency SLO and the per-trigger latency panels.
+- `cs_invocation_duration_seconds{tenant,trigger}` — histogram of how long function runs took in their runtime, in seconds, in the buckets of [Durations](#durations). Drives the data-plane latency SLO and the per-trigger latency panels.
 - `cs_invoker_inflight{tenant}` — gauge of the invocations the invoker holds a place for right now. Watch this against `cs_invoker_pool.workers.max_inflight` and the tenant's share (64 by default).
 - `cs_invoker_refused_total{reason}` — counter of invocations with a caller waiting that the invoker refused for lack of room. `reason` is `invoker` (the process is at `max_inflight`), `tenant` (the tenant is at its share) or `function` (the caller's deadline came while it waited for the function's `max_concurrency`). Each is a `429` to a caller. A non-zero rate indicates load-shedding.
 - `cs_invoker_queue_lag_ms{topic}` — gauge of how long the message last taken from a queue had waited there, in milliseconds. It is reported for the invoke topic (`cs.invoke`), at the first delivery of a message. Sustained growth means that queued work arrives faster than it is run.
@@ -151,12 +162,12 @@ Every trigger type (HTTP, codeQ, schedule, Cadence) shares the same series becau
 Tier `data-plane`, objective `99.0%`, window `30d`, owner `cs-http-gateway` (the gateway). The SLI is the fraction of HTTP invocations whose function ran in less than 3000 ms, the timeout in the manifest of the `http-handler` template:
 
 ```
-sum(rate(cs_invocation_duration_ms_bucket{trigger="http",le="3000"}[5m]))
+sum(rate(cs_invocation_duration_seconds_bucket{trigger="http",le="3"}[5m]))
 /
-sum(rate(cs_invocation_duration_ms_bucket{trigger="http",le="+Inf"}[5m]))
+sum(rate(cs_invocation_duration_seconds_bucket{trigger="http",le="+Inf"}[5m]))
 ```
 
-The histogram measures the run of the function in the invoker, not the whole request as the client sees it; `cs_api_request_duration_ms{service="gateway"}` measures the request. Operators whose functions have longer timeouts adjust the latency threshold to match; `3000` is one of the histogram's bucket bounds.
+The histogram measures the run of the function in the invoker, not the whole request as the client sees it; `cs_api_request_duration_seconds{service="gateway"}` measures the request. Operators whose functions have longer timeouts adjust the latency threshold to match; `3` (seconds) is one of the histogram's bucket bounds.
 
 ### Multi-window multi-burn-rate alerts
 
@@ -189,8 +200,8 @@ Sous bundles two Grafana dashboards under `deploy/observability/`. Both target G
 
 | File | Title | UID | Focus |
 |------|-------|-----|-------|
-| `control-plane.json` | code-sous / Control plane | `cs-control-plane` | API request rate, p50/p95/p99 latency, publish latency, alias-swap rate, function-create rate, version growth, draft uploads, control-plane error rate, 30-day error-budget burn, schedule ticks by outcome and the ticks that failed (`cs_schedule_ticks_total`; dashboard version 1.1.0). |
-| `execution.json` | code-sous / Execution plane | `cs-execution-plane` | Per-tenant invocations/s by trigger, success vs error split, p50/p95/p99 invocation latency by trigger, error rate by status, rate of `429` answers, invoker inflight, queue lag, cold-start rate, bundle cache occupancy, top-N functions. |
+| `control-plane.json` | code-sous / Control plane | `cs-control-plane` | API request rate, p50/p95/p99 latency, publish latency, alias-swap rate, function-create rate, version growth, draft uploads, control-plane error rate, 30-day error-budget burn, schedule ticks by outcome and the ticks that failed (`cs_schedule_ticks_total`). Dashboard version 2.0.0, which reads the durations in seconds. |
+| `execution.json` | code-sous / Execution plane | `cs-execution-plane` | Per-tenant invocations/s by trigger, success vs error split, p50/p95/p99 invocation latency by trigger, error rate by status, rate of `429` answers, invoker inflight, queue lag, cold-start rate, bundle cache occupancy, top-N functions. Dashboard version 2.0.0, which reads the durations in seconds. |
 
 Both dashboards expose `$datasource` and `$tenant` template variables. `$tenant` is multi-select and derived from `label_values(cs_invocations_total, tenant)`; choosing `All` keeps every tenant in view, while picking a subset filters every per-tenant panel without manual editing.
 

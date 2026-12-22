@@ -86,7 +86,7 @@ The alert expressions reference the metrics catalogued in
   `cs-control` and `cs-http-gateway`.
 - `cs_invocations_total` (data-plane availability) — emitted by
   `cs-invoker-pool`.
-- `cs_invocation_duration_ms_bucket` (data-plane latency) — emitted by
+- `cs_invocation_duration_seconds_bucket` (data-plane latency) — emitted by
   `cs-invoker-pool` / `cs-http-gateway`.
 
 If any of these series are not yet exported by your build, the

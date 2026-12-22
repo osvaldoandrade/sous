@@ -50,10 +50,36 @@ func TestInvocationsAreCountedByTheirOutcome(t *testing.T) {
 	wantLines(t, scrape(t, m),
 		`cs_invocations_total{function="pay",namespace="default",runtime="cs-js",status="success",tenant="acme-dev",trigger="http"} 2`,
 		`cs_invocations_total{function="pay",namespace="default",runtime="cs-js",status="error",tenant="acme-dev",trigger="schedule"} 1`,
-		// The latency objective reads the bucket at 3000 ms.
-		`cs_invocation_duration_ms_bucket{tenant="acme-dev",trigger="http",le="3000"} 1`,
-		`cs_invocation_duration_ms_bucket{tenant="acme-dev",trigger="http",le="+Inf"} 2`,
+		// The latency objective reads the bucket at 3 s.
+		`cs_invocation_duration_seconds_bucket{tenant="acme-dev",trigger="http",le="3"} 1`,
+		`cs_invocation_duration_seconds_bucket{tenant="acme-dev",trigger="http",le="+Inf"} 2`,
 	)
+}
+
+// Durations are in seconds, in buckets fine enough for what takes less than
+// a millisecond, and up to the longest a function may run.
+func TestDurationsAreInSecondsDownToAQuarterOfAMillisecond(t *testing.T) {
+	m := NewMetrics()
+	m.Invocation("acme-dev", "default", "pay", "http", "cs-js", "success", 300*time.Microsecond)
+	m.Invocation("acme-dev", "default", "pay", "http", "cs-js", "success", 15*time.Minute)
+	exposition := scrape(t, m)
+	wantLines(t, exposition,
+		`cs_invocation_duration_seconds_bucket{tenant="acme-dev",trigger="http",le="0.00025"} 0`,
+		`cs_invocation_duration_seconds_bucket{tenant="acme-dev",trigger="http",le="0.0005"} 1`,
+		`cs_invocation_duration_seconds_bucket{tenant="acme-dev",trigger="http",le="900"} 2`,
+		`cs_invocation_duration_seconds_sum{tenant="acme-dev",trigger="http"} 900.0003`,
+	)
+	want := []string{
+		"0.00025", "0.0005", "0.00075", "0.001", "0.0015", "0.002", "0.003", "0.004", "0.005", "0.0075",
+		"0.01", "0.015", "0.02", "0.025", "0.05", "0.1", "0.25", "0.5", "1", "3", "10", "30", "60", "300", "900", "+Inf",
+	}
+	var got []string
+	for _, match := range regexp.MustCompile(`cs_invocation_duration_seconds_bucket\{tenant="acme-dev",trigger="http",le="([^"]+)"\}`).FindAllStringSubmatch(exposition, -1) {
+		got = append(got, match[1])
+	}
+	if strings.Join(got, " ") != strings.Join(want, " ") {
+		t.Fatalf("the buckets are\n%s\nwant\n%s", strings.Join(got, " "), strings.Join(want, " "))
+	}
 }
 
 func TestInvokerLevelsAndCounts(t *testing.T) {
@@ -139,7 +165,7 @@ func TestRequestsAreCountedByRouteNotByPath(t *testing.T) {
 		`cs_api_requests_total{method="GET",route="/v1/tenants/{tenant}/activations/{id}",service="control",status="200"} 1`,
 		`cs_api_requests_total{method="GET",route="/boom",service="control",status="500"} 1`,
 		`cs_api_requests_total{method="GET",route="unmatched",service="control",status="404"} 1`,
-		`cs_api_request_duration_ms_count{route="/v1/tenants/{tenant}/namespaces/{namespace}/functions/{name}/versions",service="control"} 2`,
+		`cs_api_request_duration_seconds_count{route="/v1/tenants/{tenant}/namespaces/{namespace}/functions/{name}/versions",service="control"} 2`,
 	)
 	if strings.Contains(exposition, "acme-dev") || strings.Contains(exposition, "xxxx") {
 		t.Fatal("a tenant or a path that matched nothing became a label")

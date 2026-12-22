@@ -33,9 +33,14 @@ type Metrics struct {
 	activations        *activationWrites
 }
 
-// durationBuckets are milliseconds. 3000 is the bound of the latency
-// objective, and 900000 the longest a function may run.
-var durationBuckets = []float64{1, 2, 5, 10, 25, 50, 100, 250, 500, 1000, 3000, 10_000, 30_000, 60_000, 300_000, 900_000}
+// durationBuckets are the bounds, in seconds, of the histograms of
+// durations: dense from a quarter of a millisecond to 25 ms, where a warm
+// invocation and the stages of one fall, then a tail to 900 s, the longest a
+// function may run. 3 is the bound of the latency objective.
+var durationBuckets = []float64{
+	0.00025, 0.0005, 0.00075, 0.001, 0.0015, 0.002, 0.003, 0.004, 0.005, 0.0075,
+	0.01, 0.015, 0.02, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 3, 10, 30, 60, 300, 900,
+}
 
 // NewMetrics returns a set of measurements with a registry of its own.
 func NewMetrics() *Metrics {
@@ -46,8 +51,8 @@ func NewMetrics() *Metrics {
 			Help: "Function runs that reached an outcome, by that outcome.",
 		}, []string{"tenant", "namespace", "function", "trigger", "runtime", "status"}),
 		invocationDuration: prometheus.NewHistogramVec(prometheus.HistogramOpts{
-			Name:    "cs_invocation_duration_ms",
-			Help:    "How long function runs took, in milliseconds.",
+			Name:    "cs_invocation_duration_seconds",
+			Help:    "How long function runs took, in seconds.",
 			Buckets: durationBuckets,
 		}, []string{"tenant", "trigger"}),
 		apiRequests: prometheus.NewCounterVec(prometheus.CounterOpts{
@@ -55,8 +60,8 @@ func NewMetrics() *Metrics {
 			Help: "HTTP requests answered by the control plane and the gateway.",
 		}, []string{"service", "route", "method", "status"}),
 		apiDuration: prometheus.NewHistogramVec(prometheus.HistogramOpts{
-			Name:    "cs_api_request_duration_ms",
-			Help:    "How long HTTP requests took, in milliseconds.",
+			Name:    "cs_api_request_duration_seconds",
+			Help:    "How long HTTP requests took, in seconds.",
 			Buckets: durationBuckets,
 		}, []string{"service", "route"}),
 		inflight: prometheus.NewGaugeVec(prometheus.GaugeOpts{
@@ -108,7 +113,7 @@ func (m *Metrics) Invocation(tenant, namespace, function, trigger, runtime, stat
 		return
 	}
 	m.invocations.WithLabelValues(tenant, namespace, function, trigger, runtime, status).Inc()
-	m.invocationDuration.WithLabelValues(tenant, trigger).Observe(float64(took.Milliseconds()))
+	m.invocationDuration.WithLabelValues(tenant, trigger).Observe(took.Seconds())
 }
 
 // Admitted counts an invocation in while it holds a place in the invoker. The
@@ -201,7 +206,7 @@ func (m *Metrics) Middleware(service string) func(http.Handler) http.Handler {
 					route = routing.RoutePattern()
 				}
 				m.apiRequests.WithLabelValues(service, route, r.Method, strconv.Itoa(recorder.status)).Inc()
-				m.apiDuration.WithLabelValues(service, route).Observe(float64(time.Since(started).Milliseconds()))
+				m.apiDuration.WithLabelValues(service, route).Observe(time.Since(started).Seconds())
 			}()
 			next.ServeHTTP(recorder, r)
 		})

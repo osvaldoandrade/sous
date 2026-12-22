@@ -12,6 +12,17 @@ Sous follows semantic versioning at the release level. The version applies to th
 
 Deprecated surfaces remain functional for at least one minor release after the deprecation note lands in the release notes. The release notes name the replacement and the target removal release. The pre-deprecation cycle gives tenants and operators a window long enough to plan a migration without scheduling pressure.
 
+## Durations in seconds
+
+The histograms of durations are in seconds, with buckets down to a quarter of a millisecond (see [Durations](Operators-Observability#durations)), and their names say so:
+
+| Before | Now |
+| --- | --- |
+| `cs_invocation_duration_ms` | `cs_invocation_duration_seconds` |
+| `cs_api_request_duration_ms` | `cs_api_request_duration_seconds` |
+
+A query of a bucket changes its bound with the unit: `le="3000"` becomes `le="3"`. The rules in `deploy/observability/alerts.rules.yaml` and `slo.yaml`, and both dashboards (version 2.0.0), read the new names; load them again. Recording rules or alerts of your own that read the old names find no series after the upgrade.
+
 ## Every list pages with a cursor
 
 The control plane lists functions, namespaces, versions, aliases, schedules and activations, reads one version, alias or schedule, and deletes an alias. Every list takes `limit` (1 to 500, 100 by default) and `cursor`, and answers `{"items": [...], "next_cursor": "..."}`; see [REST API](Developers-REST-API#32-pagination-model). Two answers change shape, and so does the audit history:
