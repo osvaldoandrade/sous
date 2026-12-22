@@ -35,9 +35,11 @@ type place interface {
 	// directory and TMPDIR.
 	workDir() string
 	// run runs cmd, an interpreter command built for workDir, and returns
-	// as exec.Cmd.Run does. An error that wraps ErrIsolationUnavailable
+	// as exec.Cmd.Run does. It calls started, when it is not nil, once the
+	// process holds the descriptors cmd passes on, so that the caller can
+	// let go of its copies. An error that wraps ErrIsolationUnavailable
 	// means the interpreter did not start.
-	run(cmd *exec.Cmd) error
+	run(cmd *exec.Cmd, started func()) error
 	// remove deletes what the run left behind.
 	remove()
 }
@@ -62,7 +64,16 @@ func (p *sharedPlace) workDir() string { return p.dir }
 
 // run runs the interpreter tied to the thread that starts it (see
 // runTiedToParent).
-func (p *sharedPlace) run(cmd *exec.Cmd) error { return runTiedToParent(cmd) }
+func (p *sharedPlace) run(cmd *exec.Cmd, started func()) error {
+	return runTiedToParent(cmd, started)
+}
+
+// startedNow calls started, when there is one.
+func startedNow(started func()) {
+	if started != nil {
+		started()
+	}
+}
 
 // remove deletes the scratch directory. The activation has its outcome by
 // then, so a failure to remove it is not reported.

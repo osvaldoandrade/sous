@@ -37,7 +37,7 @@ func TestASandboxThatCannotBeBuiltSaysWhy(t *testing.T) {
 			cmd.Dir, cmd.Env = p.workDir(), childEnv(p.workDir())
 			var said strings.Builder
 			cmd.Stdout, cmd.Stderr = &said, &said
-			err = p.run(cmd)
+			err = p.run(cmd, nil)
 			if !errors.Is(err, ErrIsolationUnavailable) || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("run = %v, want ErrIsolationUnavailable that says %q", err, tc.want)
 			}
@@ -56,8 +56,8 @@ func TestAFunctionFailsWhereItCannotBeIsolated(t *testing.T) {
 		t.Skip("this system runs cs-python interpreters in namespaces of their own")
 	}
 	src := `
-import json
-print(json.dumps({"statusCode": 200, "headers": {}, "body": "ran"}))
+def handler(event, ctx):
+    return {"statusCode": 200, "headers": {}, "body": "ran"}
 `
 	out := New(rt.Wiring{IsolatePython: true}).Execute(t.Context(), buildPyBundle(t, defaultManifest(), src), defaultInvocation(10*time.Second))
 	if out.Status != "error" || out.Error == nil || out.Error.Type != ErrorTypeIsolationUnavailable || out.Result != nil {

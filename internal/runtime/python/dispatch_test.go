@@ -241,7 +241,7 @@ func TestTheErrorOfAHostCall(t *testing.T) {
 			&rt.Error{Code: cserrors.CSCadenceCanceled, Type: rt.ErrorTypeActivityCanceled, Err: errors.New("canceled")},
 			callError{Code: "CS_CADENCE_CANCELED", Message: "canceled"},
 		},
-		"without a code": {errors.New("the provider failed"), callError{Code: "CS_RUNTIME_EXCEPTION", Message: "the provider failed"}},
+		"without a code": {errors.New("the provider failed"), callError{Code: "CS_INTERNAL", Message: "the provider failed", Retryable: true}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if got := callErrorOf(tc.err); *got != tc.want {

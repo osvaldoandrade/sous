@@ -4,21 +4,23 @@ import "fmt"
 
 // auditHookSource is the Python bootstrap installed into every
 // activation tempdir. It registers a sys.addaudithook that denies the
-// most obvious capability-escape gadgets, then exposes a single
-// helper, _cs_log(level, message), that writes a structured stderr
-// line the Go side picks up as a log entry.
+// most obvious capability-escape gadgets: spawning processes, opening
+// sockets (a function reaches the network only through cs.http.fetch,
+// which the runner serves), loading native code, lifting the limits of
+// the process, signalling and shared memory.
 //
 // IMPORTANT: this is a best-effort gate, not a hermetic sandbox. A
 // determined adversary inside the Python interpreter can defeat an
 // in-process audit hook through native-module loading or by
-// rebinding sys.audit; the production capability model lives in the
-// embedded CPython adapter follow-up where host bridges replace the
-// stdout pipe. See the package doc in runner.go for the threat model
-// caveats and wiki/Creating-Functions-Python.md "Security caveats".
+// rebinding sys.audit. The host calls of the function are checked on the
+// Go side of the bridge, where nothing in the interpreter reaches, and on
+// Linux the namespaces of the interpreter keep it from the host. See the
+// package doc in runner.go for the threat model caveats and
+// wiki/Creating-Functions-Python.md "Capability enforcement".
 //
 // The script is kept as raw bytes (not //go:embed) to avoid a build-
 // time file dependency and to make the gate easy to audit inline.
-var auditHookSource = []byte(`# cs-python audit bootstrap (v0.1 subprocess MVP)
+var auditHookSource = []byte(`# cs-python audit bootstrap
 # Installed by internal/runtime/python.Runner before every activation.
 # Blocks the most obvious capability-escape gadgets via sys.addaudithook.
 # See internal/runtime/python/host.go for the threat model caveats.
@@ -37,7 +39,8 @@ _CS_BLOCKED_EVENTS = frozenset({
     "os.forkpty",
     "os.posix_spawn",
     "os.posix_spawnp",
-    # Raw sockets (Python emits "socket.__new__" for socket.socket() calls).
+    # Sockets (Python emits "socket.__new__" for socket.socket() calls): the
+    # network is cs.http.fetch, which the runner serves.
     "socket.__new__",
     "socket.bind",
     "socket.connect",
@@ -78,24 +81,6 @@ def _cs_audit_hook(event, args):
 
 sys.addaudithook(_cs_audit_hook)
 
-
-def _cs_log(level, message):
-    """Emit a structured log line on stderr.
-
-    The Go side captures every stderr line as an activation log entry,
-    mirroring cs.log.* in cs-js. User code may either call this helper
-    explicitly or just print to stderr.
-    """
-    sys.stderr.write("[%s] %s\n" % (level, message))
-    sys.stderr.flush()
-
-
-# Expose the helper under the bare name "cs_log" so user code can do
-# cs_log("info", "hello") without an import. The richer cs.* surface
-# (cs.kv, cs.codeq, cs.http) is intentionally absent in v0.1 -- see the
-# follow-up issue referenced in wiki/Creating-Functions-Python.md.
-import builtins as _b
-_b.cs_log = _cs_log
 `)
 
 // limitsSource is the first thing the interpreter runs: it puts the limits of

@@ -80,17 +80,13 @@ func buildPyBundle(t *testing.T, manifest domain.Manifest, src string) []byte {
 	return b
 }
 
-// TestRunnerEchoFunction is the happy-path smoke test. The publisher
-// reads stdin, echoes part of the event, and prints a FunctionResponse
-// envelope on stdout.
+// TestRunnerEchoFunction is the happy-path smoke test. The handler echoes
+// part of the event in the FunctionResponse it returns.
 func TestRunnerEchoFunction(t *testing.T) {
 	skipIfNoPython3(t)
 	src := `
-import json, sys
-req = json.load(sys.stdin)
-event = req["event"]
-res = {"statusCode": 200, "headers": {"x-cs-runtime": "cs-python"}, "body": "hello " + event["name"]}
-print(json.dumps(res))
+def handler(event, ctx):
+    return {"statusCode": 200, "headers": {"x-cs-runtime": "cs-python"}, "body": "hello " + event["name"]}
 `
 	r := testRunner(0, 0, 0)
 	out := r.Execute(context.Background(), buildPyBundle(t, defaultManifest(), src), defaultInvocation(2*time.Second))
@@ -112,8 +108,9 @@ func TestRunnerTimeoutEnforced(t *testing.T) {
 	skipIfNoPython3(t)
 	src := `
 import time
-time.sleep(5)
-print("{}")
+def handler(event, ctx):
+    time.sleep(5)
+    return {}
 `
 	manifest := defaultManifest()
 	manifest.Limits.TimeoutMS = 250
@@ -141,7 +138,8 @@ print("{}")
 func TestRunnerNonZeroExitSurfacesError(t *testing.T) {
 	skipIfNoPython3(t)
 	src := `
-raise RuntimeError("kaboom from user code")
+def handler(event, ctx):
+    raise RuntimeError("kaboom from user code")
 `
 	r := testRunner(0, 0, 0)
 	out := r.Execute(context.Background(), buildPyBundle(t, defaultManifest(), src), defaultInvocation(2*time.Second))
@@ -164,8 +162,9 @@ func TestRunnerBannedSubprocessDenied(t *testing.T) {
 	skipIfNoPython3(t)
 	src := `
 import subprocess
-subprocess.Popen(["/bin/echo", "hi"])
-print("{}")
+def handler(event, ctx):
+    subprocess.Popen(["/bin/echo", "hi"])
+    return {}
 `
 	r := testRunner(0, 0, 0)
 	out := r.Execute(context.Background(), buildPyBundle(t, defaultManifest(), src), defaultInvocation(2*time.Second))
@@ -180,17 +179,18 @@ print("{}")
 	}
 }
 
-// TestRunnerStderrCapturedAsLogs verifies every stderr line surfaces
-// as a log entry on ExecutionOutput.Logs. The function prints two
-// info lines via cs_log() (provided by the audit bootstrap) before
-// returning a normal response.
+// TestRunnerStderrCapturedAsLogs verifies the lines a function logs, with
+// cs.log or on stderr, surface as log entries on ExecutionOutput.Logs,
+// before a normal response.
 func TestRunnerStderrCapturedAsLogs(t *testing.T) {
 	skipIfNoPython3(t)
 	src := `
-import json
-cs_log("info", "starting up")
-cs_log("warn", "halfway through")
-print(json.dumps({"statusCode": 200, "body": "done"}))
+import cs, sys
+def handler(event, ctx):
+    cs.log.info("starting up")
+    cs.log.warn("halfway through")
+    print("nearly there", file=sys.stderr)
+    return {"statusCode": 200, "body": "done"}
 `
 	r := testRunner(0, 0, 0)
 	out := r.Execute(context.Background(), buildPyBundle(t, defaultManifest(), src), defaultInvocation(2*time.Second))
@@ -201,7 +201,7 @@ print(json.dumps({"statusCode": 200, "body": "done"}))
 		t.Fatalf("expected >=2 log lines, got %v", out.Logs)
 	}
 	joined := strings.Join(out.Logs, "\n")
-	if !strings.Contains(joined, "[info] starting up") || !strings.Contains(joined, "[warn] halfway through") {
+	if joined != "[info] starting up\n[warn] halfway through\n[error] nearly there" {
 		t.Fatalf("expected info/warn log lines, got %v", out.Logs)
 	}
 }
@@ -267,7 +267,7 @@ func TestRunnerRegisteredInARegistry(t *testing.T) {
 func TestRunnerLooksUpPython3FromPath(t *testing.T) {
 	r := testRunner(0, 0, 0)
 	r.python3Path = "/definitely/not/here/python3-fake-binary-cs"
-	src := `print("{}")`
+	src := "def handler(event, ctx):\n    return {}\n"
 	out := r.Execute(context.Background(), buildPyBundle(t, defaultManifest(), src), defaultInvocation(2*time.Second))
 	if out.Status != "error" {
 		t.Fatalf("status = %q, want error", out.Status)
@@ -278,13 +278,13 @@ func TestRunnerLooksUpPython3FromPath(t *testing.T) {
 }
 
 // TestParseResponseAcceptsBareValue covers the wrap-as-200 fallback:
-// when the user prints a raw JSON scalar rather than a full envelope,
-// the runtime wraps it in {statusCode:200, body:<json>}.
+// when the handler returns a value rather than a full envelope, the
+// runtime wraps it in {statusCode:200, body:<json>}.
 func TestParseResponseAcceptsBareValue(t *testing.T) {
 	skipIfNoPython3(t)
 	src := `
-import json
-print(json.dumps({"hello": "there"}))
+def handler(event, ctx):
+    return {"hello": "there"}
 `
 	r := testRunner(0, 0, 0)
 	out := r.Execute(context.Background(), buildPyBundle(t, defaultManifest(), src), defaultInvocation(2*time.Second))

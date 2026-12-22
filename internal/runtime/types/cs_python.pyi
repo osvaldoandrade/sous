@@ -1,15 +1,22 @@
-# Types of the cs-python runtime of Sous. A function is a script: it reads
-# one Request as JSON from standard input and prints one Response as JSON
-# on the last line of standard output. What it writes to standard error
-# becomes the activation's log. `cs fn init --runtime python` writes this
-# file next to function.py, for an editor or a type checker. The source is
+# Types of the cs-python runtime of Sous: the module cs, which the runtime
+# installs in every interpreter before function.py loads, and the documents a
+# handler gets and returns. A function is function.py with a function
+# handler(event, ctx) at its top level: the runtime calls it with the event and
+# the ctx of each invocation, and what it returns is the response. What it
+# prints, on standard output or standard error, is the activation's log.
+# `cs fn init --runtime python` writes this file next to function.py as
+# cs.pyi, for an editor or a type checker. The source is
 # internal/runtime/types/cs_python.pyi, and a test there fails when the
 # runtime gives a function something this file does not declare.
 #
-#   import json, sys
-#   req = json.load(sys.stdin)
-#   print(json.dumps({"statusCode": 200, "body": "hello " + req["event"]["name"]}))
-from typing import Any, Literal, TypedDict
+#   import cs
+#
+#   def handler(event, ctx: cs.Context) -> cs.Response:
+#       visits = cs.kv.incr("visits:" + ctx["function"])
+#       cs.log.info("visit", visits)
+#       return {"statusCode": 200, "body": "hello " + event["name"]}
+import builtins
+from typing import Any, TypedDict
 
 class Ref(TypedDict):
     alias: str
@@ -35,16 +42,96 @@ class Context(TypedDict):
     trigger: Trigger
     principal: Principal
 
-class Request(TypedDict):
-    event: Any
-    ctx: Context
-
+# What a handler may return besides any other JSON value, which answers 200
+# with the value as JSON: a dict whose statusCode is a number is the HTTP
+# response itself.
 class Response(TypedDict, total=False):
     statusCode: int
     headers: dict[str, str]
     body: str
     isBase64Encoded: bool
 
-# Writes one line to the activation's log, like cs.log in cs-js. It is a
-# builtin: no import is needed.
-def cs_log(level: Literal["info", "warn", "error"] | str, message: str) -> None: ...
+# Raise it to fail with a code of your own, such as CARD_DECLINED (not one
+# that starts with CS_), and to say whether running the work again may
+# succeed: queued work that fails with retryable=False never runs again.
+# str(e) is "CODE: message".
+class CsError(Exception):
+    code: str
+    message: str
+    retryable: bool | None
+    def __init__(self, code: str, message: str, retryable: bool | None = None) -> None: ...
+
+# What a host call raises when it fails, a CsError: the code of the platform,
+# such as CS_RUNTIME_CAPABILITY_DENIED, CS_INTERNAL for an error without one,
+# what happened, and whether making the call again may succeed. A function
+# that does not catch it, or raises it again, fails as the error would.
+class HostError(CsError):
+    retryable: bool
+
+# What the runtime raises when the function does what cs-python refuses, such
+# as starting a process or opening a socket. A function that does not catch it
+# fails with CapabilityDenied.
+class CapabilityDenied(PermissionError): ...
+
+# The response of http.fetch: the status, the headers by their names in lower
+# case, and the body as bytes.
+class FetchResponse:
+    status: int
+    headers: dict[str, str]
+    body: bytes
+    def text(self, encoding: str = "utf-8", errors: str = "strict") -> str: ...
+    def json(self) -> Any: ...
+
+# Lines of the activation's log: each value a string as it is and anything
+# else as JSON, joined by spaces. print writes lines at info, and what goes to
+# standard error at error.
+class log:
+    @staticmethod
+    def info(*values: Any) -> None: ...
+    @staticmethod
+    def warn(*values: Any) -> None: ...
+    @staticmethod
+    def error(*values: Any) -> None: ...
+
+# The key-value store of the tenant, within capabilities.kv of the manifest:
+# a key starts with one of its prefixes, and each call needs its op. Values
+# are JSON; get returns None for a key without one.
+class kv:
+    @staticmethod
+    def get(key: str) -> Any: ...
+    @staticmethod
+    def set(key: str, value: Any, ttl_seconds: int = 0) -> None: ...
+    @staticmethod
+    def delete(key: str) -> None: ...
+    # Adds by to the integer under key, 0 when it has none, and returns the
+    # sum, atomically.
+    @staticmethod
+    def incr(key: str, by: int = 1, ttl_seconds: int = 0) -> int: ...
+    # Stores value only where the key has none (if_absent=True) or holds a
+    # value equal to equals, atomically, and says whether it did.
+    @staticmethod
+    def set_if(key: str, value: Any, *, if_absent: bool = False, equals: Any = ..., ttl_seconds: int = 0) -> bool: ...
+
+# Messages on the codeQ topics of capabilities.codeq.publishTopics.
+class codeq:
+    @staticmethod
+    def publish(topic: str, payload: Any) -> None: ...
+
+# Requests to the hosts of capabilities.http.allowHosts that the tenant's
+# egress policy lets through. The body is text or bytes; json= sends a value
+# as JSON.
+class http:
+    @staticmethod
+    def fetch(url: str, *, method: str = "GET", headers: dict[str, str] | None = None, body: str | bytes | None = None, json: Any = ..., timeout_ms: int = 0) -> FetchResponse: ...
+
+# The secrets the version's configuration names.
+class env:
+    @staticmethod
+    def get(name: str) -> str | None: ...
+    @staticmethod
+    def list() -> builtins.list[str]: ...
+
+# The Cadence activity the invocation runs.
+class cadence:
+    @staticmethod
+    def heartbeat(details: Any = None) -> None: ...

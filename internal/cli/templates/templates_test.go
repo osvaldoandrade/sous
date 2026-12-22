@@ -72,7 +72,7 @@ func TestTypes(t *testing.T) {
 		want          []byte
 	}{
 		{domain.RuntimeCSJS, "cs.d.ts", types.JavaScript},
-		{domain.RuntimeCSPython, "cs_python.pyi", types.Python},
+		{domain.RuntimeCSPython, "cs.pyi", types.Python},
 		{domain.RuntimeCSWASM, "", nil},
 	}
 	for _, tt := range tests {

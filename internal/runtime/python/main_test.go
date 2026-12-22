@@ -46,7 +46,7 @@ var isolation = sync.OnceValue(func() error {
 	if _, err := exec.LookPath("python3"); err != nil {
 		return err
 	}
-	out := New(rt.Wiring{IsolatePython: true}).Execute(context.Background(), probeBundle(`print("{}")`), defaultInvocation(10*time.Second))
+	out := New(rt.Wiring{IsolatePython: true}).Execute(context.Background(), probeBundle("def handler(event, ctx):\n    return {}\n"), defaultInvocation(10*time.Second))
 	switch {
 	case out.Status == "success":
 		return nil

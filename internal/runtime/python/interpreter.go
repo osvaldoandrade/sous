@@ -1,57 +1,64 @@
 package python
 
 import (
-	"bytes"
 	"context"
+	_ "embed"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 )
 
-// interpreterRun is one run of the interpreter: the limits it is held to,
-// what it writes, and the command once it is made.
+// runtimeSource is the runtime of the interpreter: the module cs, the
+// interpreter's side of the bridge, and the loop that serves the requests.
+//
+//go:embed cs_runtime.py
+var runtimeSource string
+
+// interpreterRun is one run of the interpreter: the limits it is held to, the
+// end of what it wrote on its standard error, and the command once it is
+// made.
 type interpreterRun struct {
 	memoryMB   int
 	cpuSeconds int
-	stdout     *boundedBuffer
-	stderr     *boundedBuffer
+	stderrTail *tailBuffer
 	cmd        *exec.Cmd
 }
 
-// interpreter is the command that runs function.py in dir, with the request
-// document on its stdin.
+// interpreter is the command that runs function.py in dir for the requests
+// the runner sends over the bridge whose ends it inherits, bridgeFiles.
+// What it writes on its standard output and standard error goes to stdout
+// and stderr.
 //
 // The -I flag turns on isolated mode (ignore PYTHON* env vars, ignore user
 // site-packages). -S suppresses the implicit `import site`, which would
 // otherwise pull in arbitrary path hooks from the system. Both flags are
 // documented at https://docs.python.org/3/using/cmdline.html.
 //
-// The bootstrap script (chained via -c) installs the audit hook FIRST so
-// user code never executes without the gate, then exec()s function.py with
-// the request JSON wired up to a module-level `event` and `ctx` plus a real
-// sys.stdin pipe. We deliberately keep this inline rather than calling exec
-// via a file because a single -c argument prevents the user from shadowing
-// the audit bootstrap by shipping their own __cs_audit.py. See runSource.
-//
-// Before either, the interpreter takes on the limits of the function
-// (limitsSource), which nothing that runs afterwards can lift.
-func interpreter(ctx context.Context, python3, dir string, reqJSON []byte, run *interpreterRun) *exec.Cmd {
+// The bootstrap (chained via -c) puts the limits of the function on the
+// process first (limitsSource), which nothing that runs afterwards can lift,
+// then installs the audit hook, so that no code of the function runs
+// without it, then runs the runtime of the interpreter (cs_runtime.py),
+// which serves the requests. See runSource.
+func interpreter(ctx context.Context, python3, dir string, run *interpreterRun, stdout, stderr io.Writer, bridgeFiles []*os.File) *exec.Cmd {
 	bootstrap := limitsSource(run.memoryMB, run.cpuSeconds) + runSource()
 	//nolint:gosec // G204: python3 is the runner's own interpreter, and the script is the bootstrap above; the function's code is a file it reads.
 	cmd := exec.CommandContext(ctx, python3, "-I", "-S", "-c", bootstrap)
 	cmd.Dir = dir
-	cmd.Stdin = bytes.NewReader(reqJSON)
+	// The request goes over the bridge; standard input is empty.
+	cmd.Stdin = nil
 	// Scrub the environment: the child only sees PATH (so it can find
 	// shared libraries via the dynamic linker on systems that need it)
 	// and a TMPDIR rooted inside our scratch dir. No HOME, no PYTHON*,
-	// no operator-supplied env. The cs.env.* surface is deferred to
-	// the embedded adapter; surfacing the invoker-pool's secret map
-	// through process env would defeat the whole point of E6.01.
+	// no operator-supplied env. The secrets of the version reach the
+	// function through cs.env, over the bridge, never through the
+	// environment of the process.
 	cmd.Env = childEnv(dir)
-	cmd.Stdout = run.stdout
-	cmd.Stderr = run.stderr
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
+	cmd.ExtraFiles = bridgeFiles
 	return cmd
 }
 
@@ -60,32 +67,41 @@ func interpreter(ctx context.Context, python3, dir string, reqJSON []byte, run *
 // exits with it itself is taken at its word.
 const exitCapabilityDenied = 77
 
-// runSource installs the audit hook, then runs function.py. When a refusal of
-// the hook ends the function, Python's report of it is printed as for any
-// exception the function did not handle, and the interpreter ends with
-// exitCapabilityDenied. A refusal the function handled, or one it never
-// raised, does not: only the class of the hook's own exception is matched,
-// never a text.
+// runSource installs the audit hook, then runs the runtime of the
+// interpreter, which loads function.py and serves the requests of the
+// runner over the bridge. When a refusal of the hook ends the function,
+// Python's report of it is printed as for any exception the function did
+// not handle, and the interpreter ends with exitCapabilityDenied. A refusal
+// the function handled, or one it never raised, does not: only the class of
+// the hook's own exception is matched, never a text.
 func runSource() string {
 	return fmt.Sprintf(`import os as _os, sys as _sys
 _cs_audit = {'__name__': '__cs_audit__'}
-exec(open(_os.path.join(_os.getcwd(), %q), 'rb').read(), _cs_audit)
+exec(open(_os.path.join(_os.getcwd(), %[1]q), 'rb').read(), _cs_audit)
+_cs_runtime = {'__name__': '__cs_runtime__'}
 try:
-    exec(open(_os.path.join(_os.getcwd(), %q), 'rb').read(), {'__name__': '__main__'})
+    _cs_path = _os.path.join(_os.getcwd(), %[2]q)
+    exec(compile(open(_cs_path, 'rb').read(), _cs_path, 'exec'), _cs_runtime)
+    _cs_runtime['serve'](%[3]d, %[4]d, _os.path.join(_os.getcwd(), %[5]q), _cs_audit['CapabilityDenied'], %[6]d)
 except _cs_audit['CapabilityDenied']:
     import traceback as _tb
     _tb.print_exc()
     _sys.stderr.flush()
-    _os._exit(%d)
-`, auditFile, entryFile, exitCapabilityDenied)
+    _os._exit(%[7]d)
+`, auditFile, runtimeFile, bridgeReadFD, bridgeWriteFD, entryFile, maxFrameBytes, exitCapabilityDenied)
 }
 
-// writeScratch writes the bundle and the audit bootstrap into dir.
+// writeScratch writes the bundle, the audit bootstrap and the runtime of the
+// interpreter into dir. The last two are written after the bundle, so that
+// no file of the bundle takes their place.
 func writeScratch(dir string, files map[string][]byte) error {
 	if err := writeBundleFiles(dir, files); err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(dir, auditFile), auditHookSource, 0o600)
+	if err := os.WriteFile(filepath.Join(dir, auditFile), auditHookSource, 0o600); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(dir, runtimeFile), []byte(runtimeSource), 0o600)
 }
 
 // writeBundleFiles spills every file in the bundle into dir. Path
@@ -119,8 +135,8 @@ func writeBundleFiles(dir string, files map[string][]byte) error {
 // CS_RUNTIME=cs-python lets the function introspect which runtime
 // it's executing under (matches the cs-js implicit globalThis.cs).
 // Nothing else is forwarded; in particular, the invoker-pool's
-// secret env (E6.01) is NEVER exposed via process env — the cs.env
-// surface will live in the embedded adapter follow-up.
+// secret env (E6.01) is NEVER exposed via process env: cs.env reads
+// the secrets over the bridge.
 func childEnv(scratchDir string) []string {
 	env := []string{
 		"PATH=" + os.Getenv("PATH"),

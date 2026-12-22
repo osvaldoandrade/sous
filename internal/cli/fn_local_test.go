@@ -22,8 +22,8 @@ func TestFnInit(t *testing.T) {
 	}{
 		{nil, "cs-js", []string{"README.md", "cs.d.ts", "function.js", "manifest.json"}},
 		{[]string{"--runtime", "js", "--template", "scheduled-job"}, "cs-js", []string{"README.md", "cs.d.ts", "function.js", "manifest.json"}},
-		{[]string{"--runtime", "python"}, "cs-python", []string{"README.md", "cs_python.pyi", "function.py", "manifest.json"}},
-		{[]string{"--runtime", "cs-python"}, "cs-python", []string{"README.md", "cs_python.pyi", "function.py", "manifest.json"}},
+		{[]string{"--runtime", "python"}, "cs-python", []string{"README.md", "cs.pyi", "function.py", "manifest.json"}},
+		{[]string{"--runtime", "cs-python"}, "cs-python", []string{"README.md", "cs.pyi", "function.py", "manifest.json"}},
 		{[]string{"--runtime", "wasm"}, "cs-wasm", []string{"README.md", "manifest.json"}},
 	}
 	for _, tt := range tests {

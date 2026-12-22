@@ -10,7 +10,7 @@ The command is the first thing an author runs after `cs fn init`. It is the last
 
 The runner is not a mock. It is the same runner code that backs the invoker (the `invoker` role of `cs-server`): `localrun` wires the cs-js runner (`runtime.New`) with a registry that holds the cs-python and cs-wasm adapters (`python.New`, `wasm.New`), which only `cmd/cs-cli` builds, as only `cmd/cs-server` does for the server. The cs-js runner hands a function of either runtime to its adapter, as in the invoker.
 
-The decision to keep the runner in-process for cs-js and cs-wasm is deliberate. Both adapters are pure-Go libraries — goja for cs-js, wazero for cs-wasm — and both can be embedded into the CLI binary without extra system dependencies. The cs-python adapter is necessarily a subprocess because the cs-python guest needs a real Python interpreter; the adapter extracts the bundle into a fresh temporary directory, spawns `python3 -I -S` there with the function's resource limits, writes the request to its standard input, and reads the response from its standard output. The protocol is the same whether the CLI or the production invoker runs the adapter.
+The decision to keep the runner in-process for cs-js and cs-wasm is deliberate. Both adapters are pure-Go libraries — goja for cs-js, wazero for cs-wasm — and both can be embedded into the CLI binary without extra system dependencies. The cs-python adapter is necessarily a subprocess because the cs-python guest needs a real Python interpreter; the adapter extracts the bundle into a fresh temporary directory, spawns `python3 -I -S` there with the function's resource limits, sends the request over a bridge of two pipes, serves the host calls of the function over it, and takes the value of the handler as the response. The protocol is the same whether the CLI or the production invoker runs the adapter.
 
 ## Without the platform
 
@@ -72,7 +72,7 @@ cs fn test ./services/reconcile --event fixtures/happy.json
 cs fn test ./services/reconcile --data '{"order_id":"ord_01HZ"}'
 ```
 
-The CLI parses the event as JSON before the runner is invoked, so a malformed fixture is an error of the CLI, not a type panic inside the handler. A cs-js handler receives the event as its first argument; a cs-python handler finds it under `"event"` in the JSON document on its standard input; a cs-wasm module finds it under `"event"` in the request document the host writes into its memory. The `--event` path is resolved against the current working directory, not the directory of the function.
+The CLI parses the event as JSON before the runner is invoked, so a malformed fixture is an error of the CLI, not a type panic inside the handler. A cs-js handler receives the event as its first argument; a cs-python handler receives it as its first argument too; a cs-wasm module finds it under `"event"` in the request document the host writes into its memory. The `--event` path is resolved against the current working directory, not the directory of the function.
 
 The request is that of an activation of tenant `local`, namespace `local`, function `local`, with the principal `cli` and the role `role:app`. `--trigger` sets `ctx.trigger.type` — `api` by default, or `http`, `schedule`, `subscription` or `cadence` — with the keys of `ctx.trigger.source` that the platform sets for that trigger, such as `schedule_name` and `tick_id` for a schedule. `--env NAME=VALUE`, repeated, gives the function its variables, which a cs-js function reads with `cs.env.get`.
 

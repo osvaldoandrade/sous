@@ -87,7 +87,7 @@ Tests live next to the package they test — for example, `internal/roles/contro
 
 - **`internal/runtime/python`** is the cs-python adapter.
   It runs the user's `function.py` as a `python3` subprocess in a per-activation scratch directory.
-  The adapter marshals the invocation envelope over stdin and stdout and reports the outcome back through the standard `ExecutionOutput` shape. It binds no `cs.*` host APIs besides a `cs_log` helper, and it is not a sandbox (see [Security](Operators-Security#the-runtimes)).
+  The adapter talks to the interpreter over a bridge of two pipes (`bridge.go`, `frame.go`, `protocol.go`): it sends the request, serves the host calls of the module `cs` with the invocation's `runtime.Host` (`dispatch.go`), takes the value of `handler(event, ctx)` as the answer, and reports the outcome back through the standard `ExecutionOutput` shape. The Python side of the bridge and the module `cs` are `cs_runtime.py`. On Linux the interpreter runs in namespaces of its own (see [Security](Operators-Security#the-runtimes)).
 
 - **`internal/runtime/wasm`** is the cs-wasm adapter.
   It executes wasm bundles through wazero.
