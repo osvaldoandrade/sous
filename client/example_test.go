@@ -1,7 +1,9 @@
 package client_test
 
 import (
+	"bytes"
 	"context"
+	"crypto/ed25519"
 	"errors"
 	"fmt"
 	"log"
@@ -204,4 +206,36 @@ func ExampleActivationsService_ListPage() {
 	// Output:
 	// /v1/tenants/acme/activations limit=20&status=error
 	// a1 c2
+}
+
+// The signature of a publish, as Deploy asks Sign for it: the example of
+// wiki/Managing-Functions-Signing-and-SBOM.md, signed with the seed of its
+// key. The 64-byte key that SigningKeys.Rotate returns signs alike.
+func ExampleEd25519Signer() {
+	seed := bytes.Repeat([]byte{1}, ed25519.SeedSize)
+	sign := client.Ed25519Signer("kid_0123456789ab", seed)
+	header, err := sign(context.Background(), client.SignRequest{
+		Tenant:    "acme-dev",
+		Namespace: "payments",
+		Function:  "reconcile",
+		Draft:     api.DraftUploaded{SHA256: "b5790eaab58e675da4a3732b7a53afea7b61c87bc3810b06772c64fae9f986ec"},
+		Config: api.VersionConfig{
+			TimeoutMS: 5000, MemoryMB: 128, MaxConcurrency: 4,
+			Env: map[string]string{"MODE": "prod", "GREETING": "olá <world>"},
+			Capabilities: map[string]any{
+				"kv":    map[string]any{"prefixes": []string{"ctr:"}, "ops": []string{"get", "set"}},
+				"codeq": map[string]any{"publish_topics": []string{"jobs.*"}},
+				"http":  map[string]any{"allow_hosts": []string{"api.example.com"}, "timeout_ms": 2500},
+			},
+			Authz:   api.VersionAuthz{InvokeHTTPRoles: []string{"cs:function:invoke:http"}},
+			Secrets: []string{"DB_URL=vault/payments#url"},
+		},
+	})
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	fmt.Println(header)
+	// Output:
+	// kid_0123456789ab:yB/TQJhpAsAK2HAHKKHuqJ+2Sxs/ZO/bYhNiewlMj1x9p8Sp7d2lPMyWglr+6soi5m+A4740m8xlnfxZTZsfAg==
 }
