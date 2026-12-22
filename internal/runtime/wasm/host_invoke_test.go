@@ -3,6 +3,7 @@ package wasm
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"reflect"
 	"strings"
@@ -138,6 +139,7 @@ func TestAFailedCsInvokeSaysWhyThroughCsLastError(t *testing.T) {
 		{"a function that failed with a code it chose", failedWith(domain.InvocationError{Type: "Exception", Message: declined.Message, Code: declined.Code, Retryable: &no}), charging(), `{"ref":"billing/charge@prod"}`, StatusErrHostFailure, cserrors.CSInvokeFailed, false, declined, 1},
 		{"a function that failed and may succeed again", failedWith(domain.InvocationError{Type: "Exception", Message: busy.Message, Code: busy.Code, Retryable: &yes}), charging(), `{"ref":"billing/charge@prod"}`, StatusErrHostFailure, cserrors.CSInvokeFailed, false, busy, 1},
 		{"no invoker", nil, charging(), `{"ref":"billing/charge@prod"}`, StatusErrHostFailure, cserrors.CSInvokerUnavailable, true, nil, 0},
+		{"an invoker that failed without a code", &callsInvoker{err: errors.New("the pipe broke")}, charging(), `{"ref":"billing/charge@prod"}`, StatusErrHostFailure, cserrors.CSInvokerUnavailable, true, nil, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			g := newGuest()

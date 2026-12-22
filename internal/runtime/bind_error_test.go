@@ -174,8 +174,8 @@ func (k *failingKV) Incr(context.Context, string, string, int64, int) (int64, er
 
 // A host call that fails throws a CsError with the code of the platform,
 // whether calling again may succeed as the contract says of the code, and
-// the message "CODE: what happened". An error of the platform without a code
-// is CS_INTERNAL.
+// the message "CODE: what happened". A service that fails without a code
+// fails the call with the code of the call's failure.
 func TestAHostCallThatFailsThrowsACsError(t *testing.T) {
 	cases := map[string]struct {
 		kv        KVProvider
@@ -189,7 +189,7 @@ func TestAHostCallThatFailsThrowsACsError(t *testing.T) {
 		"an argument the call cannot take":  {nil, `cs.kv.incr("ctr:n", 1.5)`, cserrors.CSValidationFailed, false, "CS_VALIDATION_FAILED: cs.kv.incr adds a whole number"},
 		"a storage that cannot be reached":  {&failingKV{err: cserrors.New(cserrors.CSStorageUnavailable, "the storage does not answer")}, `cs.kv.get("ctr:key")`, cserrors.CSStorageUnavailable, true, "CS_STORAGE_UNAVAILABLE: the storage does not answer"},
 		"a key that kept changing":          {&failingKV{err: cserrors.New(cserrors.CSStorageCASFailed, "the key kept changing")}, `cs.kv.incr("ctr:n")`, cserrors.CSStorageCASFailed, true, "CS_STORAGE_CAS_FAILED: the key kept changing"},
-		"an error without a code":           {&failingKV{err: errors.New("the driver broke")}, `cs.kv.get("ctr:key")`, cserrors.CSInternal, true, "CS_INTERNAL: the driver broke"},
+		"an error without a code":           {&failingKV{err: errors.New("the driver broke")}, `cs.kv.get("ctr:key")`, cserrors.CSStorageReadFailed, true, "CS_STORAGE_READ_FAILED: cs.kv.get: the driver broke"},
 		"a heartbeat outside Cadence":       {nil, `cs.cadence.heartbeat({})`, cserrors.CSRuntimeCapDenied, false, "CS_RUNTIME_CAPABILITY_DENIED: cadence heartbeat only"},
 		"a workflow call":                   {nil, `cs.cadence.scheduleActivity("A", {})`, cserrors.CSRuntimeCapDenied, false, "CS_RUNTIME_CAPABILITY_DENIED: cs.cadence.scheduleActivity"},
 		"a host the manifest does not list": {nil, `cs.http.fetch("http://not-allowed.example/")`, cserrors.CSRuntimeCapDenied, false, "CS_RUNTIME_CAPABILITY_DENIED: http host not allowed"},

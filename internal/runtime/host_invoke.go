@@ -108,7 +108,9 @@ func (h *Host) Invoke(ctx context.Context, req InvokeRequest) (InvokeResponse, e
 	call := domain.FunctionCall{Namespace: namespace, Ref: ref, Event: event, TimeoutMS: req.TimeoutMS}
 	result, err := h.services.Invoker.InvokeFunction(ctx, h.request, call)
 	if err != nil {
-		return InvokeResponse{}, err
+		// The function did not run: an error without a code is the
+		// invoker's, which could not be reached or given the function.
+		return InvokeResponse{}, callFailure(err, cserrors.CSInvokerUnavailable, "cs.invoke")
 	}
 	return invokeOutcome(calledName(namespace, ref), result)
 }
