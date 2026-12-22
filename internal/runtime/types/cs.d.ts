@@ -38,9 +38,11 @@ interface CsResponse {
 }
 
 /**
- * The default export of function.js. An object it returns is read as a
- * CsResponse (other fields are dropped, and `body` must be a string); any
- * other value is sent as JSON with status 200.
+ * The default export of function.js. An object it returns whose statusCode
+ * is a number is read as a CsResponse (other fields are dropped, and `body`
+ * must be a string); undefined and null answer 200 with no body; any other
+ * value, such as { ok: true }, is sent as JSON with status 200 and
+ * content-type application/json.
  */
 type CsHandler = (event: any, ctx: CsContext) => unknown | Promise<unknown>;
 

@@ -54,7 +54,7 @@ print(json.dumps({
 }))
 ```
 
-The runtime accepts two shapes on stdout. The preferred shape is a complete `FunctionResponse` envelope — an object with `statusCode`, `headers`, `body`, and an optional `isBase64Encoded` boolean. The fallback shape is a bare JSON value (object, array, scalar): in that case the runner wraps it as `{"statusCode": 200, "headers": {}, "body": "<json>"}` so a function that simply prints a dict still produces a valid envelope. An empty stdout is treated as `{"statusCode": 200, "body": ""}`. Only the **last non-empty line** of stdout is parsed as the envelope, so a handler that prints progress messages earlier in the run and emits the envelope on the final line still produces a valid response. The parser lives in `parseResponse` at `internal/runtime/python/runner.go`.
+What the function prints becomes the response by the rule every runtime keeps (`runtime.ResponseOf`, the `response` of the [host contract](Reference-Host-Contract#response)). An object whose `statusCode` is a number is a `FunctionResponse` envelope — `statusCode`, `headers`, `body`, and an optional `isBase64Encoded` boolean. Any other JSON value (an object without a numeric `statusCode`, an array, a scalar) answers `200` with the value as JSON in the body and `content-type: application/json`, so a function that simply prints a dict still answers. An empty stdout, or `null`, answers `200` with no body. Only the **last non-empty line** of stdout is parsed, so a handler that prints progress messages earlier in the run and emits the envelope on the final line still produces a valid response. The parser lives in `parseResponse` at `internal/runtime/python/outcome.go`.
 
 The handler signature documented in some earlier drafts — `def handle(event, ctx) -> dict | str | bytes` — is **not** what the subprocess adapter calls. There is no Python-side dispatch into a named function. The embedded-CPython follow-up may introduce that convention so warm pools can short-circuit interpreter init and call straight into a cached handler symbol, but in v0.1 the contract is the simpler stdin/stdout protocol shown above. Functions that already have a `handle(event, ctx)` helper can call it themselves from the top-level script and feed its return value to `print(json.dumps(...))`; the runtime is indifferent to internal organisation.
 
@@ -80,15 +80,16 @@ if __name__ == "__main__":
 
 This wraps the contract in a `handle(event, ctx)` shape that survives the eventual move to the embedded adapter (where `_main()` becomes the bootstrap-supplied dispatcher), without forcing the v0.1 runner to know anything about the internal layout of `function.py`. The runtime cares only that the **last non-empty line on stdout** parses as JSON; everything else — module structure, helper functions, classes, even an `argparse` call against `sys.argv[1:]` — is internal to the bundle and invisible to the host.
 
-Return-value conventions are forgiving. The parser in `parseResponse` accepts three shapes:
+The last line of stdout is read by the same rule as the answer of a cs-js or cs-wasm function:
 
-| Shape on stdout | Treated as |
+| Last line of stdout | Treated as |
 | --- | --- |
-| `{"statusCode": <int>, "headers": {...}, "body": "..."}` | Full envelope. `headers` defaults to `{}` if absent; `isBase64Encoded` defaults to `false`. |
-| Any other JSON value (object without `statusCode`, array, scalar) | Wrapped as `{"statusCode": 200, "headers": {}, "body": "<json>"}`. |
-| Empty / whitespace only | `{"statusCode": 200, "headers": {}, "body": ""}`. |
+| `{"statusCode": <number>, "headers": {...}, "body": "..."}` | Full envelope. `headers` defaults to `{}` if absent; `isBase64Encoded` defaults to `false`; other fields are dropped. `statusCode` must be an integer from 100 to 599, `headers` an object of strings and `body` a string, or the invocation fails with `ValidationError`. |
+| Any other JSON value (object without a numeric `statusCode`, array, scalar) | `{"statusCode": 200, "headers": {"content-type": "application/json"}, "body": "<json>"}`. |
+| `null`, or empty / whitespace only | `{"statusCode": 200, "headers": {}, "body": ""}`. |
+| Not JSON | The invocation fails with `ResponseDecodeError`. |
 
-A `statusCode` of `0` is treated as "not a real envelope" and the value is wrapped as a 200 instead — see the `res.StatusCode != 0` guard in `parseResponse`. This matters for handlers that accidentally print `{"statusCode": 0, ...}`: the runtime never returns a `0` status to the caller.
+A `statusCode` that is not a number, such as `"200"`, does not make an envelope: `{"statusCode": "200", "body": "x"}` answers itself as JSON. A `statusCode` of `0` is a number out of range and fails with `ValidationError`: the runtime never returns a `0` status to the caller.
 
 ## The ctx shim
 
@@ -229,8 +230,8 @@ Failures surface on `ExecutionOutput.Error` with a typed message and on `Executi
 - An audit-hook denial that ends the function produces `Status: "error"`, `Error.Type: "CapabilityDenied"`, `ResolvedCode: CS_RUNTIME_CAPABILITY_DENIED`. The hook raises `cs.CapabilityDenied`, a `PermissionError`; when one reaches the bootstrap unhandled, the bootstrap prints the traceback and ends the interpreter with exit code 77, which is how the runner knows (`runSource` in `runner.go`). What the function writes to stderr does not count, nor does a denial it caught before it failed for another reason. A function that exits with 77 itself is classified the same way. See [Error Codes](Reference-Error-Codes).
 - A missing `python3` binary on the host produces `Status: "error"`, `Error.Type: "RuntimeUnavailable"`, `ResolvedCode: CS_RUNTIME_EXCEPTION`. The runner checks `exec.LookPath(python3)` before spawning anything, so the failure is fast and the operator gets a clear "python3 not on PATH" message rather than a cryptic exec error.
 - A bundle that does not contain `function.py` produces `Status: "error"`, `Error.Type: "BundleError"`, `ResolvedCode: CS_VALIDATION_MANIFEST_INVALID`. A bundle with a malformed `manifest.json` produces the same `ResolvedCode` with `Error.Type: "ManifestError"`.
-- Stdout that is not a JSON `FunctionResponse` and not even a bare JSON value produces `Status: "error"`, `Error.Type: "ResponseDecodeError"`, `ResolvedCode: CS_RUNTIME_EXCEPTION`. This is the branch the operator sees when the child crashed before printing anything coherent — for example, a `SyntaxError` at import time.
-- Stdout that decodes but fails `api.ValidateResultShape` (negative status code, non-string body, etc.) produces `Status: "error"`, `Error.Type: "ValidationError"`, `ResolvedCode: CS_RUNTIME_EXCEPTION`.
+- A last line of stdout that is not JSON produces `Status: "error"`, `Error.Type: "ResponseDecodeError"`, `ResolvedCode: CS_RUNTIME_EXCEPTION`. This is the branch the operator sees when the child crashed before printing anything coherent — for example, a `SyntaxError` at import time.
+- JSON that breaks the response rule (a status out of range, a `body` that is not a string, a header that is not a string) produces `Status: "error"`, `Error.Type: "ValidationError"`, `ResolvedCode: CS_RUNTIME_EXCEPTION`.
 
 Truncation is independent of error classification. The runner reads up to four times `maxResultBytes` (default 256 KiB) of stdout. When the response it parses there takes more than `maxResultBytes` encoded as JSON, the end of its body is cut until it fits, as in every runtime (`runtime.CapResult`), the runner sets `ExecutionOutput.Truncated = true`, and the invoker stamps `X-CS-Truncated: response` on the result's headers. The cap is on the encoding, so a body that fits on stdout but grows when it is encoded, such as one full of `<`, is cut too. A stdout longer than four times the cap cannot be read whole, and the invocation usually fails with `ResponseDecodeError`. When stderr exceeds `maxLogBytes` (default 1 MiB) the logs are dropped at the tail and `Truncated` is set; the activation still completes successfully.
 

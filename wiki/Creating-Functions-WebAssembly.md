@@ -41,11 +41,12 @@ The request document the host stages in linear memory has the shape:
 
 `ctx.trigger.type` is one of `http`, `api`, `schedule`, `subscription` or `cadence`. `ctx.trigger.source` is an object that says where the invocation came from; every runtime passes the same one. For example, a scheduled invocation carries `schedule_name` and `tick_id`, a message of a subscription carries `binding`, `topic`, `envelope_id` and `delivery`, and queued work that may be retried carries `attempt` (and `retry_of` from the second attempt on). The keys per trigger are listed in [Creating Functions: JavaScript](Creating-Functions-JavaScript#the-ctx-object).
 
-The `handle` return value follows three rules:
+The `handle` return value follows the rule every runtime keeps (`runtime.ResponseOf`, the `response` of the [host contract](Reference-Host-Contract#response)):
 
-- A return of `0` is equivalent to `{"statusCode":200,"headers":{},"body":""}`. Guests that already produced their entire output via host calls (e.g. by publishing to codeQ and returning nothing) take this path.
-- A non-zero return packs `(ptr, len)`. The host reads the bytes and tries to decode them as a [FunctionResponse](Reference-Schemas) envelope (`{"statusCode","headers","body","isBase64Encoded"}`). If decoding succeeds and `statusCode` is non-zero, the response is forwarded verbatim.
-- If the bytes fail to decode as a FunctionResponse, the host wraps them as a `200 OK` with the raw bytes as `body`. This lets guests in languages without a JSON encoder produce plain-text responses.
+- A return of `0`, of no bytes, or of the JSON `null` is equivalent to `{"statusCode":200,"headers":{},"body":""}`. Guests that already produced their entire output via host calls (e.g. by publishing to codeQ and returning nothing) take this path.
+- A non-zero return packs `(ptr, len)`. The host reads the bytes and decodes them as JSON. An object whose `statusCode` is a number is a [FunctionResponse](Reference-Schemas) envelope (`{"statusCode","headers","body","isBase64Encoded"}`): `statusCode` must be an integer from 100 to 599, `headers` an object of strings and `body` a string, or the invocation fails with `ValidationError`; other fields are dropped.
+- Any other JSON value — an object without a numeric `statusCode`, an array, a string, a number — answers `200` with the value as JSON in the body and `content-type: application/json`.
+- Bytes that are not JSON are the body as they are, with `200 OK` and no headers. This lets guests in languages without a JSON encoder produce plain-text responses.
 
 When `handle` is absent and only `_start` is exported, the runtime synthesises a `200 OK` with an empty body. This is the documented escape hatch for purely side-effectful modules.
 
@@ -565,7 +566,7 @@ A short field guide for the most common failure modes.
 
 **HTTP fetch returns 0 for an allowlisted host** — The hostname resolves to an RFC1918 address. This is the private-IP guard of the cluster, which nothing disables; under `cs fn test` every fetch fails, since a local run has no network. Route the request through a proxy on a public address.
 
-**Response decoded as a 200 with raw body** — The guest returned bytes that did not match the `FunctionResponse` envelope shape. This is the documented fallback: any non-JSON bytes (or JSON with `statusCode=0`) are wrapped as `200 OK` with the bytes as `body`. To return a specific status, emit a full envelope: `{"statusCode":418,"headers":{},"body":"teapot"}`.
+**Response decoded as a 200 with raw body** — The guest returned bytes that are not JSON. This is the documented fallback: such bytes are the `body` of a `200 OK`. JSON without a numeric `statusCode` is a `200` too, with the JSON as its body. To return a specific status, emit a full envelope: `{"statusCode":418,"headers":{},"body":"teapot"}`.
 
 ## Cross-language testing
 

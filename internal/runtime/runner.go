@@ -236,7 +236,7 @@ func (r *Runner) callHandler(ctx context.Context, rt *goja.Runtime, call *jsCall
 	if err != nil {
 		return nil, err
 	}
-	return toResponse(rt, resolved)
+	return toResponse(resolved)
 }
 
 // bindSurface installs the global cs, with what the manifest grants the

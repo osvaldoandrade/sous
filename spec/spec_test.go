@@ -353,6 +353,12 @@ func hasType(doc any, typ string) bool {
 	case "integer":
 		n, ok := doc.(float64)
 		return ok && n == math.Trunc(n)
+	case "number":
+		_, ok := doc.(float64)
+		return ok
+	case "boolean":
+		_, ok := doc.(bool)
+		return ok
 	}
 	panic("hasType: " + typ)
 }

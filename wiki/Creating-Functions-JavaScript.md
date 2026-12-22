@@ -62,6 +62,13 @@ Anything else — re-exports of the default binding, default exports of a `class
 
 The handler takes two arguments. `event` is the JSON payload that came in on the `InvocationRequest`; its shape depends entirely on the trigger that produced the request. `ctx` is the platform context — see the next section. Either argument may be ignored: a handler that returns a static health-check payload can take no arguments at all. goja passes JavaScript `undefined` for arguments the handler does not declare.
 
+What the handler returns becomes the response by the rule every runtime keeps (`runtime.ResponseOf`, the `response` of the [host contract](Reference-Host-Contract#response)):
+
+- `undefined` or `null` answers `200` with no body.
+- An object whose `statusCode` is a number is an HTTP response: `statusCode` (an integer from 100 to 599), `headers` (an object of strings), `body` (a string) and `isBase64Encoded`. Its other fields are dropped.
+- Any other value — a string, a number, an array, an object without a numeric `statusCode` — answers `200` with the value as JSON in the body and `content-type: application/json`. `return { ok: true }` answers `{"ok":true}`; `return { body: "x" }` answers `{"body":"x"}`, not `x`.
+- An answer that breaks the rule, such as a `body` that is not a string or a header whose value is a number, fails the invocation with error type `ValidationError`.
+
 The handler is invoked through `goja.AssertFunction` and may return either a plain value or a `Promise`. A synchronous return is wrapped automatically; an `async function` returns a Promise that the runner awaits via the `awaitValue` helper in `runner.go`. A Promise that is still in the `Pending` state when control returns to Go is rejected — goja runs to completion within the calling goroutine, so a pending promise means the handler resolved by exhausting the script's synchronous microtask queue without ever entering a host call that would have driven the loop forward. In practice this means handlers must `await` every Promise they create; "fire-and-forget" patterns silently lose work.
 
 The shape of `event` depends on the trigger:

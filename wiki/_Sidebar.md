@@ -81,6 +81,7 @@
 - [CLI](Reference-CLI)
 - [Glossary](Reference-Glossary)
 - [Schemas](Reference-Schemas)
+- [Host Contract](Reference-Host-Contract)
 - [Error Codes](Reference-Error-Codes)
 - [Entity State Machines](Reference-Entity-State-Machines)
 - [Roadmap](Reference-Roadmap)
