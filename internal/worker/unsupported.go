@@ -41,6 +41,7 @@ type Config struct {
 	MaxResultBytes        int
 	MaxErrorBytes         int
 	MaxLogBytes           int
+	CodeCacheBytes        int64
 	AllowPrivateHosts     bool
 	ParentActivationHosts []string
 	Logger                *observability.Logger

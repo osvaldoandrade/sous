@@ -50,6 +50,10 @@ type InvokerPool struct {
 	Cache struct {
 		BundlesMax int `yaml:"bundles_max"`
 		BytesMax   int `yaml:"bytes_max"`
+		// CodeBytesMax is how much memory the compiled code of functions may
+		// take in a process that runs them (runtime.CodeCache). Zero means
+		// runtime.DefaultCodeCacheBytes.
+		CodeBytesMax int64 `yaml:"code_bytes_max"`
 	} `yaml:"cache"`
 	Limits struct {
 		MaxResultBytes int `yaml:"max_result_bytes"`
@@ -134,6 +138,9 @@ func (p InvokerPool) validate() error {
 	}
 	if keep := p.Isolation.Keep; keep != nil && (*keep < 0 || *keep > MaxIsolationKeep) {
 		return fmt.Errorf("cs_invoker_pool.isolation.keep must be between 0 and %d (got %d)", MaxIsolationKeep, *keep)
+	}
+	if size := p.Cache.CodeBytesMax; size < 0 {
+		return fmt.Errorf("cs_invoker_pool.cache.code_bytes_max must not be negative (got %d)", size)
 	}
 	if raw := strings.TrimSpace(p.URL); raw != "" {
 		if u, err := url.Parse(raw); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {

@@ -10,6 +10,7 @@
 package invoker
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -103,6 +104,7 @@ func New(deps roles.Deps) (*Executor, error) {
 	wiring := runtime.Wiring{
 		KV: functionKV, CodeQ: functionPublisher, Cadence: deps.CadenceHeartbeats,
 		MaxResultBytes: caps.MaxResultBytes, MaxErrorBytes: caps.MaxErrorBytes, MaxLogBytes: caps.MaxLogBytes,
+		Code: runtime.NewCodeCache(cmp.Or(cfg.CSInvokerPool.Cache.CodeBytesMax, runtime.DefaultCodeCacheBytes)),
 	}
 	e.runner = runtime.New(wiring, deps.Runtimes.Build(wiring))
 	if cfg.CSInvokerPool.Isolation.Mode == config.IsolationProcess {
@@ -127,6 +129,7 @@ func (e *Executor) newWorkers(wiring runtime.Wiring) (*worker.Pool, error) {
 	return worker.New(worker.Config{
 		Spare: spare, SpareMin: spareMin, Keep: keep, KV: wiring.KV, CodeQ: wiring.CodeQ, Cadence: wiring.Cadence,
 		MaxResultBytes: caps.MaxResultBytes, MaxErrorBytes: caps.MaxErrorBytes, MaxLogBytes: caps.MaxLogBytes,
+		CodeCacheBytes:        e.cfg.CSInvokerPool.Cache.CodeBytesMax,
 		ParentActivationHosts: e.cfg.CSInvokerPool.ParentActivationHosts, Logger: e.logger,
 		Started: e.metrics.FunctionProcess,
 		Stopped: e.metrics.FunctionStopped,

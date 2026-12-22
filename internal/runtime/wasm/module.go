@@ -28,9 +28,11 @@ var errForbiddenImport = &rt.Error{Code: cserrors.CSRuntimeCapDenied, Type: "For
 
 // runWasm performs the heavy lifting: compile the module, validate
 // its imports against the allowlist, instantiate, and invoke handle.
-// wazero recovers what panics inside a call of the module; a panic of
-// the runner around it fails the invocation with rt.ErrRuntimePanic
-// instead of ending the process.
+// The runtime and the instance are the invocation's own; the compiled
+// code comes from the runner's compilation cache once a call compiled
+// it (see modules). wazero recovers what panics inside a call of the
+// module; a panic of the runner around it fails the invocation with
+// rt.ErrRuntimePanic instead of ending the process.
 func (r *Runner) runWasm(
 	ctx context.Context,
 	moduleBytes []byte,
@@ -44,11 +46,18 @@ func (r *Runner) runWasm(
 		}
 	}()
 
-	config := wazero.NewRuntimeConfig().WithCloseOnContextDone(true)
-	runtime := wazero.NewRuntimeWithConfig(ctx, config)
+	runtime := r.modules.newRuntime(ctx)
 	defer func() { _ = runtime.Close(ctx) }()
 
-	mod, err := load(ctx, runtime, moduleBytes, bridge, memory)
+	compiled, err := r.modules.compile(ctx, runtime, moduleBytes)
+	if err != nil {
+		return nil, fmt.Errorf("compile: %w", err)
+	}
+	// The invocation's hold on the compiled code, let go of once its
+	// instance is closed.
+	defer func() { _ = compiled.Close(ctx) }()
+
+	mod, err := load(ctx, runtime, compiled, bridge, memory)
 	if err != nil {
 		return nil, err
 	}
@@ -56,16 +65,11 @@ func (r *Runner) runWasm(
 	return callHandle(ctx, mod, request)
 }
 
-// load compiles and instantiates the module against the cs.* host module,
-// and runs what the guest exposes to set itself up.
-func load(ctx context.Context, runtime wazero.Runtime, moduleBytes []byte, bridge *hostBridge, memory *memoryLimiter) (api.Module, error) {
+// load instantiates the compiled module against the cs.* host module, and
+// runs what the guest exposes to set itself up.
+func load(ctx context.Context, runtime wazero.Runtime, compiled wazero.CompiledModule, bridge *hostBridge, memory *memoryLimiter) (api.Module, error) {
 	if err := registerHostModule(ctx, runtime, bridge); err != nil {
 		return nil, fmt.Errorf("host module: %w", err)
-	}
-
-	compiled, err := runtime.CompileModule(ctx, moduleBytes)
-	if err != nil {
-		return nil, fmt.Errorf("compile: %w", err)
 	}
 	if err := validateImports(compiled); err != nil {
 		return nil, err

@@ -177,8 +177,10 @@ func rewriteExportStatements(src string) string {
 // frozen import map and the dep bytes carried in the bundle file set; a
 // missing specifier raises CS_IMPORT_NOT_FOUND. Each dep is evaluated at
 // most once per activation and cached by specifier — deps are pure data
-// at this point (bytes pinned by SRI), so caching is safe.
-func bindImports(rt *goja.Runtime, importMap bundle.FrozenImportMap, files map[string][]byte) error {
+// at this point (bytes pinned by SRI), so caching is safe. programs
+// compiles each dep once for its content, after checking it against the
+// import map; every activation evaluates the compiled dep anew.
+func bindImports(rt *goja.Runtime, programs jsPrograms, importMap bundle.FrozenImportMap, files map[string][]byte) error {
 	cache := make(map[string]goja.Value, len(importMap.Imports))
 	resolve := func(spec string) (goja.Value, error) {
 		if v, ok := cache[spec]; ok {
@@ -192,7 +194,8 @@ func bindImports(rt *goja.Runtime, importMap bundle.FrozenImportMap, files map[s
 		if !ok {
 			return nil, cserrors.New(cserrors.CSImportNotFound, fmt.Sprintf("import %q frozen path %q missing from bundle", spec, entry.Path))
 		}
-		if err := bundle.VerifyImportBytes(entry.Integrity, data); err != nil {
+		code, err := programs.module(data, entry.Integrity)
+		if err != nil {
 			return nil, cserrors.Wrap(cserrors.CSImportNotFound, fmt.Sprintf("import %q integrity verification failed", spec), err)
 		}
 		exports := rt.NewObject()
@@ -211,8 +214,7 @@ func bindImports(rt *goja.Runtime, importMap bundle.FrozenImportMap, files map[s
 		defer func() {
 			_ = rt.Set("__cs_exports", prev)
 		}()
-		transformed := rewriteImportStatements(rewriteExportStatements(string(data)))
-		if _, err := rt.RunString(transformed); err != nil {
+		if _, err := code.run(rt); err != nil {
 			delete(cache, spec)
 			return nil, err
 		}

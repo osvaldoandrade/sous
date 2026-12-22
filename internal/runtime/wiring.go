@@ -34,6 +34,11 @@ type Wiring struct {
 	// AllowPrivateHosts lets functions reach private addresses. Only tests
 	// that serve on loopback set it.
 	AllowPrivateHosts bool
+	// Code keeps what the runtimes compiled from the code of functions, so
+	// that each is compiled once (see CodeCache). Nil gives each runtime a
+	// cache of its own, of DefaultCodeCacheBytes; a program passes one, so
+	// that its runtimes share one bound.
+	Code *CodeCache
 }
 
 // WithDefaults returns w with every field left empty set to its default.
@@ -53,6 +58,9 @@ func (w Wiring) WithDefaults() Wiring {
 	}
 	if w.MaxLogBytes <= 0 {
 		w.MaxLogBytes = DefaultMaxLogBytes
+	}
+	if w.Code == nil {
+		w.Code = NewCodeCache(DefaultCodeCacheBytes)
 	}
 	return w
 }

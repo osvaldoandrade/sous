@@ -95,6 +95,10 @@ type Config struct {
 	MaxResultBytes int
 	MaxErrorBytes  int
 	MaxLogBytes    int
+	// CodeCacheBytes bounds the memory each process keeps the compiled code
+	// of its function in, for its next invocations (runtime.CodeCache).
+	// Zero means runtime.DefaultCodeCacheBytes.
+	CodeCacheBytes int64
 	// AllowPrivateHosts lets functions reach private addresses. For tests.
 	AllowPrivateHosts bool
 	// ParentActivationHosts are the hosts that the requests of functions

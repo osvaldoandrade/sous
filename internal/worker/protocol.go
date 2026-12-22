@@ -88,6 +88,9 @@ type runMessage struct {
 	// AllowPrivateHosts lets the function reach private addresses. Tests
 	// that serve on loopback set it.
 	AllowPrivateHosts bool `json:"allow_private_hosts,omitempty"`
+	// CodeCacheBytes bounds the memory the process keeps the compiled code
+	// of its function in. Zero means runtime.DefaultCodeCacheBytes.
+	CodeCacheBytes int64 `json:"code_cache_bytes,omitempty"`
 	// ParentHosts are the hosts that the function's requests may carry
 	// X-CS-Parent-Activation to.
 	ParentHosts []string `json:"parent_hosts,omitempty"`
