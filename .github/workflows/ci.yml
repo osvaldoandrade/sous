@@ -119,8 +119,9 @@ jobs:
         if: failure()
         run: docker compose --env-file hack/stack/versions.env -f deploy/compose/compose.yaml logs --tail 100
 
-  # The Rust SDK, sdk/rust: format, lints, tests and docs on stable Rust, and a
-  # build of the library on the oldest Rust it supports, its rust-version.
+  # The Rust SDK, sdk/rust: format, lints, tests and docs on stable Rust, with
+  # its default features and with all of them (ed25519), and a build of the
+  # library on the oldest Rust it supports, its rust-version.
   sdk-rust:
     runs-on: ubuntu-latest
     defaults:
@@ -142,18 +143,24 @@ jobs:
       - name: Format
         run: cargo fmt --check
       - name: Lint
-        run: cargo clippy --locked --all-targets -- -D warnings
+        run: |
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo clippy --locked --all-targets --all-features -- -D warnings
       - name: Test
-        run: cargo test --locked
+        run: |
+          cargo test --locked
+          cargo test --locked --all-features
       - name: Docs
         env:
           RUSTDOCFLAGS: -D warnings
-        run: cargo doc --locked --no-deps
+        run: |
+          cargo doc --locked --no-deps
+          cargo doc --locked --no-deps --all-features
       - name: Build on the MSRV
         run: |
           msrv="$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' Cargo.toml)"
           rustup toolchain install "$msrv" --profile minimal
-          cargo "+$msrv" build --locked
+          cargo "+$msrv" build --locked --all-features
 
   govulncheck:
     runs-on: ubuntu-latest
