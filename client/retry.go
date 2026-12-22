@@ -16,13 +16,19 @@ const (
 // RetryPolicy says when and how often a call is repeated. Its zero value is
 // the default policy: 3 attempts in all.
 //
-// A call is repeated only when repeating it cannot do the work twice: a GET,
-// PUT or DELETE, and a call of another method, such as a POST, that carries
-// an Idempotency-Key. It is repeated after a network failure that left it
-// without an answer, and after an answer 429 or 503, which say that nothing
-// ran. It waits for the Retry-After of the answer when there is one, and
-// otherwise for an exponential backoff with jitter. It is never repeated
-// after 500 or 504: 504 means that the function itself ran out of time.
+// A call is repeated only when repeating it cannot do the work twice: a call
+// that carries an Idempotency-Key, whatever its method; a GET, PUT or DELETE
+// of the control plane; and a GET or HEAD through the gateway, whose other
+// methods reach a function that may not be idempotent. SigningKeys.Rotate is
+// never repeated.
+//
+// A call is repeated after a network failure that left it without an
+// answer, and after an answer 429 or 503, which say that nothing ran;
+// through the gateway, only when that answer is the gateway's own, in the
+// error envelope. It waits for the Retry-After of the answer when there is
+// one, and otherwise for an exponential backoff with jitter. It is never
+// repeated after 500 or 504: 504 means that the function itself ran out of
+// time.
 type RetryPolicy struct {
 	// MaxAttempts is the most attempts of a call, the first included: 3 when
 	// 0. 1 turns retries off.
@@ -71,14 +77,22 @@ func (p RetryPolicy) backoff(n int, jitter func(int64) int64) time.Duration {
 }
 
 // repeatable reports whether a call can be sent again without doing its work
-// twice: its method is one whose repetition is harmless, or it carries an
-// Idempotency-Key.
-func repeatable(method, idempotencyKey string) bool {
-	switch method {
-	case http.MethodGet, http.MethodPut, http.MethodDelete:
+// twice: it carries an Idempotency-Key, or its method is one whose
+// repetition is harmless. Through the gateway, web, those are GET and HEAD
+// alone: a PUT or a DELETE reaches a function, which may not be idempotent.
+func repeatable(method, idempotencyKey string, web bool) bool {
+	if idempotencyKey != "" {
 		return true
 	}
-	return idempotencyKey != ""
+	switch method {
+	case http.MethodGet:
+		return true
+	case http.MethodHead:
+		return web
+	case http.MethodPut, http.MethodDelete:
+		return !web
+	}
+	return false
 }
 
 // transient reports whether an answer says that nothing ran and that the

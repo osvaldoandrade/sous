@@ -3,6 +3,7 @@ package client
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
@@ -182,20 +183,41 @@ func TestHTTPTellsTheGatewayFromTheFunction(t *testing.T) {
 	}
 }
 
-// The gateway's refusals say that nothing ran: a keyed request is sent
-// again. A function's own 503 says nothing of the kind.
-func TestHTTPRetriesOnlyTheRefusalsOfTheGateway(t *testing.T) {
+// A request through the gateway is repeated when it carries a key, whatever
+// its method, or when it is a GET or a HEAD; never a PUT, PATCH, DELETE or
+// POST without a key, which reach a function that may not be idempotent. It
+// is repeated after the gateway's own 429 or 503, in the error envelope,
+// never after a status of the function.
+func TestHTTPRetriesOnlyWhatCannotRunTwice(t *testing.T) {
+	const refusal = `{"error":{"code":"CS_CONCURRENCY_LIMIT","message":"full"}}`
 	for _, tc := range []struct {
-		name     string
-		body     string
+		method   string
 		key      bool
+		status   int
+		body     string
 		requests int
 	}{
-		{"a refusal of the gateway, with a key", `{"error":{"code":"CS_CONCURRENCY_LIMIT","message":"full"}}`, true, 2},
-		{"a refusal of the gateway, without a key", `{"error":{"code":"CS_CONCURRENCY_LIMIT","message":"full"}}`, false, 1},
-		{"the function's own 503", "busy", true, 1},
+		{http.MethodGet, false, 503, refusal, 2},
+		{http.MethodGet, false, 429, refusal, 2},
+		{http.MethodPost, false, 503, refusal, 1},
+		{http.MethodPut, false, 503, refusal, 1},
+		{http.MethodPatch, false, 429, refusal, 1},
+		{http.MethodDelete, false, 503, refusal, 1},
+		{http.MethodPost, true, 503, refusal, 2},
+		{http.MethodPut, true, 429, refusal, 2},
+		{http.MethodPatch, true, 503, refusal, 2},
+		{http.MethodDelete, true, 503, refusal, 2},
+		// The function's own status is its answer.
+		{http.MethodGet, false, 503, "busy", 1},
+		{http.MethodPost, true, 429, `{"error":"slow down"}`, 1},
+		// A HEAD answer has no body to tell the gateway from the function.
+		{http.MethodHead, false, 503, refusal, 1},
+		// Never after 500 or 504, keyed or not.
+		{http.MethodGet, true, 500, `{"error":{"code":"CS_RUNTIME_EXCEPTION","message":"boom"}}`, 1},
+		{http.MethodGet, true, 504, `{"error":{"code":"CS_RUNTIME_TIMEOUT","message":"late"}}`, 1},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
+		name := fmt.Sprintf("%s, key %t, %d %s", tc.method, tc.key, tc.status, tc.body)
+		t.Run(name, func(t *testing.T) {
 			var n atomic.Int32
 			control, gw := gateway(t, func(w http.ResponseWriter, _ request) {
 				if n.Add(1) > 1 {
@@ -203,18 +225,78 @@ func TestHTTPRetriesOnlyTheRefusalsOfTheGateway(t *testing.T) {
 					return
 				}
 				w.Header().Set("Retry-After", "1")
-				w.WriteHeader(http.StatusServiceUnavailable)
+				w.WriteHeader(tc.status)
 				_, _ = w.Write([]byte(tc.body))
 			})
 			var opts []CallOption
 			if tc.key {
 				opts = append(opts, IdempotencyKey(key))
 			}
-			_, _ = control.c.Invocations.HTTP(context.Background(), WebRequest{Function: "fn", Ref: "prod", Method: http.MethodPost}, opts...)
+			_, _ = control.c.Invocations.HTTP(context.Background(), WebRequest{Function: "fn", Ref: "prod", Method: tc.method}, opts...)
 			if got := len(gw.requests()); got != tc.requests {
 				t.Errorf("%d requests, want %d", got, tc.requests)
 			}
 		})
+	}
+}
+
+// After a network failure without an answer, the same rule holds.
+func TestHTTPRetriesANetworkFailureOnlyWhenItCannotRunTwice(t *testing.T) {
+	for _, tc := range []struct {
+		method   string
+		key      bool
+		requests int32
+	}{
+		{http.MethodGet, false, 2},
+		{http.MethodHead, false, 2},
+		{http.MethodPut, false, 1},
+		{http.MethodDelete, false, 1},
+		{http.MethodPost, false, 1},
+		{http.MethodPatch, true, 2},
+		{http.MethodPost, true, 2},
+	} {
+		t.Run(fmt.Sprintf("%s, key %t", tc.method, tc.key), func(t *testing.T) {
+			var sent atomic.Int32
+			h := newHarness(t, nil, func(o *Options) { o.HTTPClient = &http.Client{Transport: flakyTransport(&sent)} })
+			var opts []CallOption
+			if tc.key {
+				opts = append(opts, IdempotencyKey(key))
+			}
+			_, err := h.c.Invocations.HTTP(context.Background(), WebRequest{Function: "fn", Ref: "prod", Method: tc.method}, opts...)
+			if sent.Load() != tc.requests {
+				t.Errorf("%d requests, want %d", sent.Load(), tc.requests)
+			}
+			if (tc.requests == 1) != (err != nil) {
+				t.Errorf("error %v", err)
+			}
+		})
+	}
+}
+
+// The rule of the gateway is its own: a PUT or DELETE of the control plane is
+// repeated without a key.
+func TestTheControlPlaneRepeatsPUTAndDELETE(t *testing.T) {
+	for _, tc := range []struct {
+		method string
+		web    bool
+		want   bool
+	}{
+		{http.MethodPut, false, true},
+		{http.MethodDelete, false, true},
+		{http.MethodGet, false, true},
+		{http.MethodPost, false, false},
+		{http.MethodPut, true, false},
+		{http.MethodDelete, true, false},
+		{http.MethodGet, true, true},
+		{http.MethodHead, true, true},
+		{http.MethodOptions, true, false},
+	} {
+		if got := repeatable(tc.method, "", tc.web); got != tc.want {
+			t.Errorf("repeatable(%s, no key, web %t) = %t", tc.method, tc.web, got)
+		}
+		if !repeatable(tc.method, key, tc.web) {
+			t.Errorf("repeatable(%s, a key, web %t) = false", tc.method, tc.web)
+		}
 	}
 }
 
