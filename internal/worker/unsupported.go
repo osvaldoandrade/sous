@@ -52,13 +52,14 @@ type Config struct {
 
 // Job is one invocation.
 type Job struct {
-	Function string
-	Bundle   []byte
-	Request  domain.InvocationRequest
-	Env      map[string]string
-	Egress   *egress.Policy
-	MemoryMB int
-	Deadline time.Time
+	Function     string
+	Bundle       []byte
+	Request      domain.InvocationRequest
+	Env          map[string]string
+	Egress       *egress.Policy
+	Capabilities domain.ManifestCapabilities
+	MemoryMB     int
+	Deadline     time.Time
 }
 
 // Pool cannot be had on this system.

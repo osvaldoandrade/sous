@@ -91,9 +91,8 @@ func (h *Host) Invoke(ctx context.Context, req InvokeRequest) (InvokeResponse, e
 	if err != nil {
 		return InvokeResponse{}, err
 	}
-	if !h.caps.Invoke.Allows(h.request.Namespace, namespace, ref.Function) {
-		return InvokeResponse{}, cserrors.New(cserrors.CSRuntimeCapDenied,
-			fmt.Sprintf("cs.invoke: %s/%s is not one of the functions of capabilities.invoke", namespace, ref.Function))
+	if err := InvokeCheck(h.caps.Invoke, h.request.Namespace)(namespace, ref.Function); err != nil {
+		return InvokeResponse{}, err
 	}
 	if req.TimeoutMS < 0 {
 		return InvokeResponse{}, cserrors.New(cserrors.CSValidationFailed, "cs.invoke: timeoutMs must not be negative")
