@@ -106,6 +106,14 @@ func (offlineKV) Set(context.Context, string, string, string, int) error {
 
 func (offlineKV) Del(context.Context, string, string) error { return offline("cs.kv.del") }
 
+func (offlineKV) Incr(context.Context, string, string, int64, int) (int64, error) {
+	return 0, offline("cs.kv.incr")
+}
+
+func (offlineKV) SetIf(context.Context, string, string, string, domain.KVCondition, int) (bool, error) {
+	return false, offline("cs.kv.setIf")
+}
+
 type offlineCodeQ struct{}
 
 func (offlineCodeQ) Publish(context.Context, string, string, any) error {

@@ -153,19 +153,27 @@ There is no `debug` level in v0.1. Authors who want a noisier development trace 
 
 ### cs.kv
 
-A key-value store, kept in CefasDB in production and in an in-memory map in `cs fn test`. Each tenant has its own key space, which all of its functions share. Three operations are bound:
+A key-value store, kept in CefasDB in production. Each tenant has its own key space, which all of its functions share. Five operations are bound:
 
 ```js
-await cs.kv.get(key);                            // the stored value | null
-await cs.kv.set(key, value, { ttlSeconds: 60 }); // value JSON-encoded
-await cs.kv.del(key);
+cs.kv.get(key);                                           // the stored value | null
+cs.kv.set(key, value, { ttlSeconds: 60 });                // value JSON-encoded
+cs.kv.del(key);
+cs.kv.incr(key, 1, { ttlSeconds: 60 });                   // the sum, atomically
+cs.kv.setIf(key, value, { ifAbsent: true, ttlSeconds: 30 }); // true when it wrote
+cs.kv.setIf(key, value, { equals: expected });            // true when it wrote
 ```
 
-Each call runs two guards. First the operation guard: `kv.ops` in the manifest must contain `"get"`, `"set"`, or `"del"` respectively, or the call panics with `CS_RUNTIME_CAPABILITY_DENIED`. Second the prefix guard: the key must start with one of `kv.prefixes`. The implementation in `bindKV` (`runner.go`) sorts the configured prefixes once at bind time and walks the list per call; an empty prefix list means "no KV access" even when ops are declared. `get` returns `null` for missing keys (so callers can distinguish "absent" from "empty string"); `set` JSON-encodes the value and accepts an optional `{ ttlSeconds }` option; `del` is idempotent.
+Each call runs two guards, in the host of the invocation (`Host.KVGet` and the others, `internal/runtime/host_calls.go`). First the operation guard: `kv.ops` in the manifest must contain the name of the call — `"get"`, `"set"`, `"del"`, `"incr"` or `"setIf"` — or the call throws `CS_RUNTIME_CAPABILITY_DENIED`. Second the prefix guard: the key must start with one of `kv.prefixes`; an empty prefix list means "no KV access" even when ops are declared. `get` returns `null` for missing keys (so callers can distinguish "absent" from "empty string"); `set` JSON-encodes the value and accepts an optional `{ ttlSeconds }` option; `del` is idempotent.
 
 Each call is a round trip to the database, and `set` and `del` return once the change is stored. If the database cannot be reached, the call throws. A value can have up to 3.5 MiB after encoding; `set` throws for a larger one.
 
-**There are no transactions and no atomic increment.** A `get` followed by a `set` is not atomic: two activations that overlap can both read the old value, and one of the two updates is lost. `max_concurrency: 1` does not prevent this, because it applies to each invoker replica separately. Where every update counts, write a key of its own per event and add them up when reading, or keep the state in a system that offers the guarantee.
+**A `get` followed by a `set` is not atomic**: two activations that overlap can both read the old value, and one of the two updates is lost. `max_concurrency: 1` does not prevent this, because it applies to each invoker replica separately. Two calls are atomic instead:
+
+- `cs.kv.incr(key, by, { ttlSeconds })` adds `by`, a whole number, 1 when left out, to the integer under the key, 0 when it has none, and returns the sum. Increments at once all count. The value must be a JSON integer, and the sum stays within 2^53-1 either way, the largest a JavaScript number holds exactly; otherwise the call throws `CS_VALIDATION_FAILED`. `ttlSeconds` is how long a key it creates lives: a key that has a value keeps its expiry, so a counter with a lifetime counts in a fixed window, a rate limit for example.
+- `cs.kv.setIf(key, value, condition)` stores the value only where the key has no value (`{ ifAbsent: true }`) or only where it holds a value equal to `equals`, and returns whether it did. Values are compared as JSON: the order of the keys of an object, the spaces and the way a number is written do not matter. `ifAbsent` with a `ttlSeconds` is a lock that expires; `equals` is a compare-and-swap: read a value, compute the next one, and write it only if nobody wrote in between, trying again when the call returns `false`.
+
+Both read the key and write it on the condition that it did not change in between, and try again when it did; a key that keeps changing makes them give up after a bounded number of tries with `CS_STORAGE_CAS_FAILED`, and calling again may succeed. The [host contract](Reference-Host-Contract#keys-and-values) states the rules.
 
 The `get` path decodes the stored bytes back into a JS value (trying `JSON.parse` first, falling back to the raw string), and returns the result. A missing key returns `null`; a key that exists with the empty string returns the empty string, not null — authors who want a distinct "configured-as-empty" semantics need to encode it explicitly (e.g., store the JSON object `{ "value": "" }`). The `set` path JSON-encodes the value once via the same `JSONString` helper used by the log collector; a value that fails to marshal stores the literal `"null"` rather than aborting the activation, so a misbehaving callsite degrades to a write of `null` rather than a silent capability denial. The `ttlSeconds` option is the only `set` option in v0.1; passing `0` or omitting it means "no TTL" and the key persists until explicitly deleted.
 
@@ -648,12 +656,11 @@ export default async function handle(event, ctx) {
   cs.log.info({ activity: event.cadence.activityType, accountId });
 
   const lockKey = `ctr:lock:${accountId}`;
-  const existing = await cs.kv.get(lockKey);
-  if (existing !== null) {
+  // Of activations at once, one takes the lock.
+  if (!cs.kv.setIf(lockKey, ctx.activation_id, { ifAbsent: true, ttlSeconds: 30 })) {
     cs.log.warn({ accountId, locked: true });
     return { statusCode: 409, body: JSON.stringify({ error: "locked" }) };
   }
-  await cs.kv.set(lockKey, "1", { ttlSeconds: 30 });
 
   // Tell Cadence the activity is alive; throws once the workflow cancels it.
   cs.cadence.heartbeat({ accountId, step: "locked" });
@@ -679,14 +686,14 @@ export default async function handle(event, ctx) {
 ```json
 {
   "capabilities": {
-    "kv":    { "prefixes": ["ctr:"],            "ops": ["get", "set", "del"] },
+    "kv":    { "prefixes": ["ctr:"],            "ops": ["setIf", "del"] },
     "codeq": { "publishTopics": [] },
     "http":  { "allowHosts": ["api.example.com"], "timeoutMs": 5000 }
   }
 }
 ```
 
-Four notes. First, the function checks `ctx.trigger.type` explicitly because a Cadence-bound handler should refuse non-Cadence invocations — running the same code through the HTTP gateway would skip the at-most-once semantics Cadence provides. Second, `cs.cadence.heartbeat` records the activity's progress in Cadence when the trigger is `cadence` and throws for any other trigger; it also throws when the workflow requested the cancellation of the activity, which here would leave the lock to expire with its TTL. Third, the function uses `cs.kv.del` to release the lock, which means the manifest must include `"del"` in `kv.ops` — a common manifest-and-code drift bug to watch for in code review. Fourth, the lock is advisory: two activations that overlap can both find it absent and both go on, so the downstream API must still refuse a duplicate charge. See [Cadence Activity Invoke](Event-Sources-Cadence-Activities) for the binding side and the at-most-once semantics; see [Cadence Workflows](Event-Sources-Cadence-Workflows) for the workflow-handler shape (which is *not* this contract — workflows run in an executor of their own, with the API `cs.workflow`).
+Four notes. First, the function checks `ctx.trigger.type` explicitly because a Cadence-bound handler should refuse non-Cadence invocations — running the same code through the HTTP gateway would skip the at-most-once semantics Cadence provides. Second, `cs.cadence.heartbeat` records the activity's progress in Cadence when the trigger is `cadence` and throws for any other trigger; it also throws when the workflow requested the cancellation of the activity, which here would leave the lock to expire with its TTL. Third, the function takes the lock with `cs.kv.setIf` and releases it with `cs.kv.del`, which means the manifest must include `"setIf"` and `"del"` in `kv.ops` — a common manifest-and-code drift bug to watch for in code review. Fourth, the lock holds against activations at once, since `setIf` is atomic, but it expires after 30 seconds: a charge that takes longer, or an activation that failed before `del`, lets another one in, so the downstream API must still refuse a duplicate charge. See [Cadence Activity Invoke](Event-Sources-Cadence-Activities) for the binding side and the at-most-once semantics; see [Cadence Workflows](Event-Sources-Cadence-Workflows) for the workflow-handler shape (which is *not* this contract — workflows run in an executor of their own, with the API `cs.workflow`).
 
 ## Troubleshooting common failures
 
@@ -694,7 +701,7 @@ A handful of failure modes recur in practice. The pattern is always the same: th
 
 **`CS_RUNTIME_CAPABILITY_DENIED: kv prefix not allowed`** — The handler called `cs.kv.get("foo")` but the manifest's `kv.prefixes` does not contain a prefix that matches `"foo"`. The check is a literal `strings.HasPrefix`, so `"ctr:"` in the manifest matches `"ctr:account:1"` but not `"counter:account:1"`. Fix: align the manifest prefix with the key shape, or re-key the data.
 
-**`CS_RUNTIME_CAPABILITY_DENIED: kv op not allowed`** — The handler called `cs.kv.set` (or `del`) but the manifest's `kv.ops` does not include `"set"` (or `"del"`). Fix: add the op. Read-only functions should keep `ops: ["get"]`; write-only schedulers should keep `ops: ["set"]`. The principle of least privilege applies even though widening the op list is one edit away.
+**`CS_RUNTIME_CAPABILITY_DENIED: kv op not allowed`** — The handler called `cs.kv.set` (or `del`, `incr`, `setIf`) but the manifest's `kv.ops` does not include `"set"` (or `"del"`, `"incr"`, `"setIf"`). Fix: add the op. Read-only functions should keep `ops: ["get"]`; write-only schedulers should keep `ops: ["set"]`. The principle of least privilege applies even though widening the op list is one edit away.
 
 **`CS_RUNTIME_CAPABILITY_DENIED: codeq topic not allowed`** — The handler called `cs.codeq.publish("jobs.foo")` but no entry in `codeq.publishTopics` matches `"jobs.foo"`. The matcher accepts trailing `*` wildcards: `"jobs.*"` matches `"jobs.foo"` and `"jobs.bar.baz"`; `"jobs.foo"` only matches the literal. Fix: align the manifest pattern with the topic. Note that topic conventions are a tenant-level concern documented in [codeQ Protocol](Event-Sources-codeQ-Topics); operators may add a control-plane policy that further restricts what topics a tenant can publish to, independent of the manifest.
 

@@ -179,6 +179,14 @@ func (panickingKV) Set(context.Context, string, string, string, int) error {
 }
 func (panickingKV) Del(context.Context, string, string) error { panic("store driver bug") }
 
+func (panickingKV) Incr(context.Context, string, string, int64, int) (int64, error) {
+	panic("store driver bug")
+}
+
+func (panickingKV) SetIf(context.Context, string, string, string, domain.KVCondition, int) (bool, error) {
+	panic("store driver bug")
+}
+
 // A Go panic inside a host API fails the activation instead of the process.
 func TestSafeExecuteTurnsRuntimePanicIntoFailedActivation(t *testing.T) {
 	i := &invoker{runner: runtime.NewRunner(panickingKV{}, runtime.NopCodeQ{}, 0, 0, 0)}

@@ -210,6 +210,16 @@ type Provider interface {
 	KVGet(ctx context.Context, tenant, key string) (string, error)
 	KVSet(ctx context.Context, tenant, key, value string, ttl time.Duration) error
 	KVDel(ctx context.Context, tenant, key string) error
+	// KVIncr adds delta to the integer under key, 0 when it has none, and
+	// returns the sum, atomically: of increments at once, each counts. ttl,
+	// when positive, is how long a key it creates lives; a key that has a
+	// value keeps its expiry. It fails as domain.KVIncrement does, and with
+	// domain.KVConflict when it gave up while the key kept changing.
+	KVIncr(ctx context.Context, tenant, key string, delta int64, ttl time.Duration) (int64, error)
+	// KVSetIf stores value under key, for ttl when it is positive, only when
+	// cond holds of the value of the key as it writes, and reports whether
+	// it wrote.
+	KVSetIf(ctx context.Context, tenant, key, value string, cond domain.KVCondition, ttl time.Duration) (bool, error)
 
 	GetEgressPolicy(ctx context.Context, tenant string) (domain.EgressPolicy, error)
 	PutEgressPolicy(ctx context.Context, tenant string, policy domain.EgressPolicy) error

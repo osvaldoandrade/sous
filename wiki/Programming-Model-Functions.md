@@ -457,7 +457,7 @@ Pure-compute functions are the cheapest to operate because they cannot fail in w
 
 **KV-backed cache or counter.** A function with a single KV prefix and `get`/`set` ops implements a tenant-scoped cache or counter.
 
-Schedule-triggered KV maintenance jobs follow this pattern: they read a counter, perform a periodic action, and write the new value. There is no atomic increment: activations that overlap can overwrite each other's update.
+Schedule-triggered KV maintenance jobs follow this pattern: they read a counter, perform a periodic action, and write the new value. A `get` followed by a `set` is not atomic: activations that overlap can overwrite each other's update. A counter that must count every event uses `cs.kv.incr` (the op `incr`), and a value that must change only from what was read uses `cs.kv.setIf` (the op `setIf`); both are atomic (see [Host Contract](Reference-Host-Contract#keys-and-values)).
 
 The `del` op is for resets and cleanup.
 

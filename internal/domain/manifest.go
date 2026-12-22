@@ -15,15 +15,17 @@ type ManifestLimits struct {
 }
 
 // The operations on keys a manifest may grant (ManifestKVCaps.Ops), each
-// the name of its host call: kv.get, kv.set and kv.del.
+// the name of its host call: kv.get, kv.set, kv.del, kv.incr and kv.setIf.
 const (
-	KVOpGet = "get"
-	KVOpSet = "set"
-	KVOpDel = "del"
+	KVOpGet   = "get"
+	KVOpSet   = "set"
+	KVOpDel   = "del"
+	KVOpIncr  = "incr"
+	KVOpSetIf = "setIf"
 )
 
 // KVOps are the operations on keys a manifest may grant.
-var KVOps = []string{KVOpGet, KVOpSet, KVOpDel}
+var KVOps = []string{KVOpGet, KVOpSet, KVOpDel, KVOpIncr, KVOpSetIf}
 
 // ManifestKVCaps are the keys of cs.kv a function may use, by prefix, and the
 // operations it may do on them.

@@ -157,7 +157,7 @@ The capability model is the same allowlist-first model the cs-js runtime uses, w
 
 The bridge enforces:
 
-- KV: `manifest.capabilities.kv.ops` lists the allowed operations (`get`, `set`, `del`); `manifest.capabilities.kv.prefixes` lists the allowed key prefixes. Both checks must pass.
+- KV: `manifest.capabilities.kv.ops` lists the allowed operations (`get`, `set`, `del`; `incr` and `setIf` are not imports of cs-wasm yet); `manifest.capabilities.kv.prefixes` lists the allowed key prefixes. Both checks must pass.
 - codeQ: `manifest.capabilities.codeq.publishTopics` lists the allowed topics. A trailing `*` makes the entry a prefix match.
 - HTTP: `manifest.capabilities.http.allowHosts` lists the allowed hostnames (case-insensitive exact match). Private/loopback addresses are blocked by default.
 

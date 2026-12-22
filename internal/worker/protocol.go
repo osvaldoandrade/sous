@@ -106,12 +106,22 @@ type callMessage struct {
 	TTL     int             `json:"ttl,omitempty"`
 	Topic   string          `json:"topic,omitempty"`
 	Payload json.RawMessage `json:"payload,omitempty"`
+	// Delta is what kv.incr adds.
+	Delta int64 `json:"delta,omitempty"`
+	// Cond is when kv.setIf writes.
+	Cond *domain.KVCondition `json:"cond,omitempty"`
 }
 
 const (
-	opKVGet        = "kv.get"
-	opKVSet        = "kv.set"
-	opKVDel        = "kv.del"
+	opKVGet = "kv.get"
+	opKVSet = "kv.set"
+	opKVDel = "kv.del"
+	// opKVIncr adds Delta to the integer under Key, and answers the sum as
+	// decimal text.
+	opKVIncr = "kv.incr"
+	// opKVSetIf stores Value under Key when Cond holds, and answers whether
+	// it wrote, as "true" or "false".
+	opKVSetIf      = "kv.setIf"
 	opCodeQPublish = "codeq.publish"
 	// opCadenceHeartbeat records a heartbeat of the Cadence activity the
 	// invocation runs; Payload holds its details. The invoker takes the

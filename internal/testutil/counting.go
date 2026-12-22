@@ -333,6 +333,18 @@ func (c *CountingPersistence) KVDel(ctx context.Context, tenant, key string) err
 	return c.Provider.KVDel(ctx, tenant, key)
 }
 
+// KVIncr counts the call and passes it on.
+func (c *CountingPersistence) KVIncr(ctx context.Context, tenant, key string, delta int64, ttl time.Duration) (int64, error) {
+	c.count("KVIncr")
+	return c.Provider.KVIncr(ctx, tenant, key, delta, ttl)
+}
+
+// KVSetIf counts the call and passes it on.
+func (c *CountingPersistence) KVSetIf(ctx context.Context, tenant, key, value string, cond domain.KVCondition, ttl time.Duration) (bool, error) {
+	c.count("KVSetIf")
+	return c.Provider.KVSetIf(ctx, tenant, key, value, cond, ttl)
+}
+
 // GetEgressPolicy counts the call and passes it on.
 func (c *CountingPersistence) GetEgressPolicy(ctx context.Context, tenant string) (domain.EgressPolicy, error) {
 	c.count("GetEgressPolicy")

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"runtime/debug"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -294,6 +295,26 @@ func (k remoteKV) Set(ctx context.Context, _, key, value string, ttlSeconds int)
 func (k remoteKV) Del(ctx context.Context, _, key string) error {
 	_, err := k.c.call(ctx, callMessage{Op: opKVDel, Key: key})
 	return err
+}
+
+func (k remoteKV) Incr(ctx context.Context, _, key string, delta int64, ttlSeconds int) (int64, error) {
+	reply, err := k.c.call(ctx, callMessage{Op: opKVIncr, Key: key, Delta: delta, TTL: ttlSeconds})
+	if err != nil {
+		return 0, err
+	}
+	sum, err := strconv.ParseInt(reply.Value, 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("kv.incr: the invoker answered %q: %w", reply.Value, err)
+	}
+	return sum, nil
+}
+
+func (k remoteKV) SetIf(ctx context.Context, _, key, value string, cond domain.KVCondition, ttlSeconds int) (bool, error) {
+	reply, err := k.c.call(ctx, callMessage{Op: opKVSetIf, Key: key, Value: value, Cond: &cond, TTL: ttlSeconds})
+	if err != nil {
+		return false, err
+	}
+	return reply.Value == "true", nil
 }
 
 // remoteCodeQ publishes through the invoker.

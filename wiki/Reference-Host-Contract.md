@@ -77,6 +77,8 @@ The surface each runtime gives a function to fail this way comes with a later ve
 | `kv.get` | `cs.kv.get` | not yet | `cs_kv_get` | `CS_RUNTIME_CAPABILITY_DENIED`, `CS_STORAGE_READ_FAILED`, `CS_STORAGE_UNAVAILABLE` |
 | `kv.set` | `cs.kv.set` | not yet | `cs_kv_set` | `CS_RUNTIME_CAPABILITY_DENIED`, `CS_STORAGE_WRITE_FAILED`, `CS_STORAGE_UNAVAILABLE` |
 | `kv.del` | `cs.kv.del` | not yet | `cs_kv_del` | `CS_RUNTIME_CAPABILITY_DENIED`, `CS_STORAGE_WRITE_FAILED`, `CS_STORAGE_UNAVAILABLE` |
+| `kv.incr` | `cs.kv.incr` | not yet | not yet | `CS_RUNTIME_CAPABILITY_DENIED`, `CS_VALIDATION_FAILED`, `CS_STORAGE_CAS_FAILED`, and the failures of the storage |
+| `kv.setIf` | `cs.kv.setIf` | not yet | not yet | `CS_RUNTIME_CAPABILITY_DENIED`, `CS_VALIDATION_FAILED`, `CS_STORAGE_CAS_FAILED`, and the failures of the storage |
 | `codeq.publish` | `cs.codeq.publish` | not yet | `cs_codeq_publish` | `CS_RUNTIME_CAPABILITY_DENIED`, `CS_CODEQ_PUBLISH_FAILED`, `CS_CODEQ_UNAVAILABLE`, `CS_CODEQ_NOT_CONNECTED` |
 | `http.fetch` | `cs.http.fetch` | not yet | `cs_http_fetch` | `CS_RUNTIME_CAPABILITY_DENIED`, `CS_EGRESS_DENIED`, `CS_VALIDATION_FAILED`, `CS_HTTP_FETCH_FAILED` |
 | `env.get` | `cs.env.get` | not yet | not yet | — |
@@ -96,6 +98,7 @@ A host call fails with a typed error: a code of the platform and whether making 
 | `CS_EGRESS_DENIED` | no | The tenant's egress policy refuses the host. |
 | `CS_VALIDATION_FAILED` | no | An argument the call cannot take. |
 | `CS_STORAGE_READ_FAILED`, `CS_STORAGE_WRITE_FAILED`, `CS_STORAGE_UNAVAILABLE` | yes | The storage of keys failed or cannot be reached. |
+| `CS_STORAGE_CAS_FAILED` | yes | `kv.incr` or `kv.setIf` gave up because the key kept changing under it. |
 | `CS_CODEQ_PUBLISH_FAILED`, `CS_CODEQ_UNAVAILABLE` | yes | codeQ did not take the message or cannot be reached. |
 | `CS_CODEQ_NOT_CONNECTED` | no | The tenant has no codeQ credential, or it was refused. |
 | `CS_HTTP_FETCH_FAILED` | yes | The request could not be completed: the host could not be resolved or reached, the connection or TLS failed, too many redirects, or the request ran out of its timeout. |
@@ -106,7 +109,14 @@ How the function gets the error depends on the runtime. cs-js throws an `Error` 
 
 ## Keys and values
 
-`kv.*` is the key-value store of the tenant, which all its functions share. A key starts with one of `capabilities.kv.prefixes` of the manifest (at most 64), and each call needs its op in `capabilities.kv.ops`. Values are JSON text in every runtime: cs-js stores a value as JSON and reads it back decoded; cs-wasm stores the bytes the module gives, which should be JSON, and reads back what is stored. A value can have up to 3.5 MiB. `ttlSeconds` keeps a value for that many seconds; 0 or less keeps it until it is deleted.
+`kv.*` is the key-value store of the tenant, which all its functions share. A key starts with one of `capabilities.kv.prefixes` of the manifest (at most 64), and each call needs its op in `capabilities.kv.ops`: `get`, `set`, `del`, `incr` or `setIf`. Values are JSON text in every runtime: cs-js stores a value as JSON and reads it back decoded; cs-wasm stores the bytes the module gives, which should be JSON, and reads back what is stored. A missing, expired or empty key has no value. A value can have up to 3.5 MiB. `ttlSeconds` keeps a value for that many seconds; 0 or less keeps it until it is deleted.
+
+`kv.get` followed by `kv.set` is not atomic: two invocations that overlap both read the old value, and one update is lost. Two calls are:
+
+- `kv.incr(key, by, ttlSeconds)` adds `by`, a whole number, 1 when left out, to the integer under the key, 0 when it has none, stores the sum as a JSON integer and returns it. Increments at once all count. The integer stays within 2^53-1 either way, the largest a JavaScript number holds exactly; past it, or on a value that is not a JSON integer, the call fails with `CS_VALIDATION_FAILED`. `ttlSeconds` is how long a key it creates lives; a key that has a value keeps its expiry, so a counter with a lifetime counts in a fixed window.
+- `kv.setIf(key, value, condition)` stores the value only where the key has no value (`{ifAbsent: true}`) or only where it holds a value equal to an expected one (`{equals: expected}`), and returns whether it did. Values are compared as JSON: the order of the keys of an object, the spaces and the way a number is written do not matter. With `ifAbsent` and a `ttlSeconds` it is a lock that expires; with `equals` it is a compare-and-swap.
+
+In CefasDB both read the key and write it on the condition that it did not change in between, and try again when it did: CefasDB v0.9.4 keeps a conditional put of one row under contention, and nothing else that would do. After a bounded number of tries the call fails with `CS_STORAGE_CAS_FAILED`, and calling again may succeed.
 
 ## The contract
 
@@ -369,6 +379,7 @@ Source: `spec/cs.host.v1.json`.
         "CS_STORAGE_READ_FAILED": { "retryable": true, "description": "The storage of keys could not be read." },
         "CS_STORAGE_WRITE_FAILED": { "retryable": true, "description": "The storage of keys could not be written, or the value is too large." },
         "CS_STORAGE_UNAVAILABLE": { "retryable": true, "description": "The storage of keys cannot be reached." },
+        "CS_STORAGE_CAS_FAILED": { "retryable": true, "description": "kv.incr or kv.setIf gave up because the key kept changing under it." },
         "CS_CODEQ_PUBLISH_FAILED": { "retryable": true, "description": "codeQ did not take the message." },
         "CS_CODEQ_UNAVAILABLE": { "retryable": true, "description": "codeQ cannot be reached." },
         "CS_CODEQ_NOT_CONNECTED": { "retryable": false, "description": "The tenant has no codeQ credential, or it was refused." },
@@ -379,11 +390,13 @@ Source: `spec/cs.host.v1.json`.
     }
   },
   "kv": {
-    "description": "The key-value store of the tenant, which all its functions share. A key is text that starts with one of capabilities.kv.prefixes of the manifest; each call needs its op in capabilities.kv.ops. Values are JSON text: cs-js stores a value as JSON and reads it back decoded; cs-wasm stores the bytes the module gives, which should be JSON, and reads back what is stored. A missing or expired key has no value.",
+    "description": "The key-value store of the tenant, which all its functions share. A key is text that starts with one of capabilities.kv.prefixes of the manifest; each call needs its op in capabilities.kv.ops. Values are JSON text: cs-js stores a value as JSON and reads it back decoded; cs-wasm stores the bytes the module gives, which should be JSON, and reads back what is stored. A missing, expired or empty key has no value. kv.setIf compares values as JSON: the order of the keys of an object, the spaces and the way a number is written do not matter. kv.incr keeps a JSON integer.",
     "ttl": "ttlSeconds, a whole number of seconds; 0 or less keeps the value until it is deleted.",
+    "atomic": "kv.incr and kv.setIf are atomic: of calls at once on a key, every increment counts and a condition is checked against what the key holds as the call writes. The storage reads the key and writes it on the condition that it did not change in between, and tries again when it did, a bounded number of times; then the call fails with CS_STORAGE_CAS_FAILED, and calling again may succeed.",
     "limits": {
       "maxValueBytes": 3670016,
-      "maxPrefixes": 64
+      "maxPrefixes": 64,
+      "maxInteger": 9007199254740991
     }
   },
   "calls": {
@@ -440,6 +453,39 @@ Source: `spec/cs.host.v1.json`.
         "cs-js@1": { "offered": true, "names": ["cs.kv.del"] },
         "cs-python@1": { "offered": false },
         "cs-wasm@1": { "offered": true, "names": ["cs_kv_del"] }
+      }
+    },
+    "kv.incr": {
+      "description": "Adds a whole number to the integer under a key, 0 when it has none, stores the sum as a JSON integer and returns it, atomically. A key it creates lives for ttlSeconds when they are given; a key that has a value keeps its expiry, so that a counter with a lifetime counts in a fixed window.",
+      "capability": { "kvOp": "incr" },
+      "args": [
+        { "name": "key", "type": "string" },
+        { "name": "by", "type": "integer", "optional": true, "description": "What to add, 1 when left out; negative subtracts." },
+        { "name": "ttlSeconds", "type": "integer", "optional": true }
+      ],
+      "result": "The sum, an integer.",
+      "errors": ["CS_RUNTIME_CAPABILITY_DENIED", "CS_VALIDATION_FAILED", "CS_STORAGE_CAS_FAILED", "CS_STORAGE_READ_FAILED", "CS_STORAGE_WRITE_FAILED", "CS_STORAGE_UNAVAILABLE"],
+      "limits": { "maxInteger": 9007199254740991 },
+      "runtimes": {
+        "cs-js@1": { "offered": true, "names": ["cs.kv.incr"], "description": "cs.kv.incr(key, by, { ttlSeconds })" },
+        "cs-python@1": { "offered": false },
+        "cs-wasm@1": { "offered": false }
+      }
+    },
+    "kv.setIf": {
+      "description": "Stores a value under a key only where the key has no value, or only where it holds a value equal to the expected one, compared as JSON, and returns whether it did, atomically. The lock of a resource is kv.setIf with ifAbsent and a ttlSeconds; a compare-and-swap is kv.setIf with equals.",
+      "capability": { "kvOp": "setIf" },
+      "args": [
+        { "name": "key", "type": "string" },
+        { "name": "value", "description": "Any JSON value." },
+        { "name": "condition", "description": "{ifAbsent: true} or {equals: expected}, one of the two, and an optional ttlSeconds." }
+      ],
+      "result": "true when it wrote, false when the condition did not hold.",
+      "errors": ["CS_RUNTIME_CAPABILITY_DENIED", "CS_VALIDATION_FAILED", "CS_STORAGE_CAS_FAILED", "CS_STORAGE_READ_FAILED", "CS_STORAGE_WRITE_FAILED", "CS_STORAGE_UNAVAILABLE"],
+      "runtimes": {
+        "cs-js@1": { "offered": true, "names": ["cs.kv.setIf"], "description": "cs.kv.setIf(key, value, { ifAbsent: true, ttlSeconds }) or cs.kv.setIf(key, value, { equals: expected, ttlSeconds })" },
+        "cs-python@1": { "offered": false },
+        "cs-wasm@1": { "offered": false }
       }
     },
     "codeq.publish": {

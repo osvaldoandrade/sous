@@ -47,6 +47,22 @@ func (k TenantKV) Del(ctx context.Context, key string) error {
 	return k.inner.Del(ctx, k.tenant, key)
 }
 
+// Incr adds delta to the integer under key in the tenant's key space.
+func (k TenantKV) Incr(ctx context.Context, key string, delta int64, ttlSeconds int) (int64, error) {
+	if k.tenant == "" {
+		return 0, errKVTenant
+	}
+	return k.inner.Incr(ctx, k.tenant, key, delta, ttlSeconds)
+}
+
+// SetIf stores value under key in the tenant's key space when cond holds.
+func (k TenantKV) SetIf(ctx context.Context, key, value string, cond domain.KVCondition, ttlSeconds int) (bool, error) {
+	if k.tenant == "" {
+		return false, errKVTenant
+	}
+	return k.inner.SetIf(ctx, k.tenant, key, value, cond, ttlSeconds)
+}
+
 // IsReservedTopic reports whether topic belongs to the platform namespace.
 // It is checked at publish time, before the manifest's topic list, so a
 // wildcard such as "*" can never open the namespace.

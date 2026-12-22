@@ -57,8 +57,8 @@ Source: `spec/cs.function.script.v1.json`.
             },
             "ops": {
               "type": "array",
-              "items": { "enum": ["get", "set", "del"] },
-              "maxItems": 3
+              "items": { "enum": ["get", "set", "del", "incr", "setIf"] },
+              "maxItems": 5
             }
           }
         },

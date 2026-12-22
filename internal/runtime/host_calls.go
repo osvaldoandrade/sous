@@ -40,6 +40,38 @@ func (h *Host) KVDel(ctx context.Context, key string) error {
 	return h.kv.Del(ctx, key)
 }
 
+// KVIncr adds delta to the integer under key, 0 when it has none, and returns
+// the sum, atomically: of increments at once, each counts. ttlSeconds, when
+// positive, is how long a key it creates lives; a key that has a value keeps
+// its expiry. It fails with CS_VALIDATION_FAILED when the value is not a
+// JSON integer or an integer passes domain.MaxKVInteger either way, and with
+// CS_STORAGE_CAS_FAILED when the key kept changing until the storage gave
+// up.
+func (h *Host) KVIncr(ctx context.Context, key string, delta int64, ttlSeconds int) (int64, error) {
+	if err := h.checkKV(domain.KVOpIncr, key); err != nil {
+		return 0, err
+	}
+	// A delta out of range fails here, before the storage is reached.
+	if _, err := domain.KVIncrement("", false, delta); err != nil {
+		return 0, err
+	}
+	return h.kv.Incr(ctx, key, delta, ttlSeconds)
+}
+
+// KVSetIf stores value, JSON text, under key, for ttlSeconds when that is
+// positive, only when cond holds of the key as it writes, and reports
+// whether it wrote. It is atomic: of conditional writes at once, those whose
+// condition holds at their turn write.
+func (h *Host) KVSetIf(ctx context.Context, key, value string, cond domain.KVCondition, ttlSeconds int) (bool, error) {
+	if err := h.checkKV(domain.KVOpSetIf, key); err != nil {
+		return false, err
+	}
+	if err := cond.Validate(); err != nil {
+		return false, err
+	}
+	return h.kv.SetIf(ctx, key, value, cond, ttlSeconds)
+}
+
 // Publish publishes payload on topic, a topic of the tenant of the
 // invocation that the manifest lists. The platform's own topics are refused
 // before the list is read, so that no wildcard opens them.

@@ -66,6 +66,27 @@ declare namespace cs {
     /** Stores the value as JSON; ttlSeconds makes it expire. */
     function set(key: string, value: unknown, options?: { ttlSeconds?: number }): void;
     function del(key: string): void;
+    /**
+     * Adds by, a whole number (1 when left out), to the integer under the
+     * key, 0 when it has none, and returns the sum, atomically: increments
+     * at once all count. ttlSeconds is how long a key it creates lives; a
+     * key that has a value keeps its expiry. Throws CS_VALIDATION_FAILED when
+     * the value is not an integer or the sum passes 2^53-1 either way, and
+     * CS_STORAGE_CAS_FAILED when the key kept changing; calling again may
+     * succeed. Needs the op "incr".
+     */
+    function incr(key: string, by?: number, options?: { ttlSeconds?: number }): number;
+    /**
+     * Stores the value as JSON only where the key has no value (ifAbsent) or
+     * holds a value equal to equals, compared as JSON, and returns whether it
+     * did, atomically. ttlSeconds makes what it stores expire. Needs the op
+     * "setIf".
+     */
+    function setIf(
+      key: string,
+      value: unknown,
+      condition: { ifAbsent: true; ttlSeconds?: number } | { equals: unknown; ttlSeconds?: number }
+    ): boolean;
   }
 
   /**

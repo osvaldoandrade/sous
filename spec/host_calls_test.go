@@ -217,6 +217,8 @@ func TestTheLimitsOfTheHostCallsAreTheCodes(t *testing.T) {
 		"http.fetch maxRedirects":         {calls["http.fetch"].Limits["maxRedirects"], egress.MaxRedirects},
 		"http.fetch maxTimeoutMs":         {calls["http.fetch"].Limits["maxTimeoutMs"], httpTimeout},
 		"kv maxPrefixes":                  {kvLimits["maxPrefixes"].(float64), prefixes},
+		"kv maxInteger":                   {kvLimits["maxInteger"].(float64), domain.MaxKVInteger},
+		"kv.incr maxInteger":              {calls["kv.incr"].Limits["maxInteger"], domain.MaxKVInteger},
 	} {
 		if pair[0] != pair[1] {
 			t.Errorf("%s: the contract says %v, the code %v", what, pair[0], pair[1])

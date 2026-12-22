@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -51,6 +52,37 @@ func (k *recordingKV) Del(_ context.Context, tenant, key string) error {
 	k.ops = append(k.ops, "del:"+tenant+" "+key)
 	delete(k.data, tenant+" "+key)
 	return nil
+}
+
+func (k *recordingKV) Incr(_ context.Context, tenant, key string, delta int64, _ int) (int64, error) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.ops = append(k.ops, "incr:"+tenant+" "+key)
+	current, found := k.data[tenant+" "+key]
+	sum, err := domain.KVIncrement(current, found, delta)
+	if err != nil {
+		return 0, err
+	}
+	if k.data == nil {
+		k.data = make(map[string]string)
+	}
+	k.data[tenant+" "+key] = strconv.FormatInt(sum, 10)
+	return sum, nil
+}
+
+func (k *recordingKV) SetIf(_ context.Context, tenant, key, value string, cond domain.KVCondition, _ int) (bool, error) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.ops = append(k.ops, "setIf:"+tenant+" "+key)
+	current, found := k.data[tenant+" "+key]
+	if !cond.Holds(current, found) {
+		return false, nil
+	}
+	if k.data == nil {
+		k.data = make(map[string]string)
+	}
+	k.data[tenant+" "+key] = value
+	return true, nil
 }
 
 type publishCall struct {

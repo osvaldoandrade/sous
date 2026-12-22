@@ -32,6 +32,22 @@ func (f *FakePersistence) KVDel(ctx context.Context, tenant string, key string) 
 	return nil
 }
 
+// KVIncr calls KVIncrFn; without it, the sum is delta.
+func (f *FakePersistence) KVIncr(ctx context.Context, tenant, key string, delta int64, ttl time.Duration) (int64, error) {
+	if f.KVIncrFn != nil {
+		return f.KVIncrFn(ctx, tenant, key, delta, ttl)
+	}
+	return delta, nil
+}
+
+// KVSetIf calls KVSetIfFn; without it, it writes.
+func (f *FakePersistence) KVSetIf(ctx context.Context, tenant, key, value string, cond domain.KVCondition, ttl time.Duration) (bool, error) {
+	if f.KVSetIfFn != nil {
+		return f.KVSetIfFn(ctx, tenant, key, value, cond, ttl)
+	}
+	return true, nil
+}
+
 // GetEgressPolicy calls GetEgressPolicyFn; without it, the tenant has no
 // policy: it fails as not found.
 func (f *FakePersistence) GetEgressPolicy(ctx context.Context, tenant string) (domain.EgressPolicy, error) {

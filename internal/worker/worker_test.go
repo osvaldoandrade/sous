@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	goruntime "runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -155,6 +156,43 @@ func (k *recordingKV) Set(_ context.Context, tenant, key, value string, ttl int)
 func (k *recordingKV) Del(_ context.Context, tenant, key string) error {
 	k.note("del " + tenant + " " + key)
 	return k.fail
+}
+
+func (k *recordingKV) Incr(_ context.Context, tenant, key string, delta int64, ttl int) (int64, error) {
+	k.note(fmt.Sprintf("incr %s %s %d %d", tenant, key, delta, ttl))
+	if k.fail != nil {
+		return 0, k.fail
+	}
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	current, found := k.data[tenant+"/"+key]
+	sum, err := domain.KVIncrement(current, found, delta)
+	if err != nil {
+		return 0, err
+	}
+	if k.data == nil {
+		k.data = map[string]string{}
+	}
+	k.data[tenant+"/"+key] = strconv.FormatInt(sum, 10)
+	return sum, nil
+}
+
+func (k *recordingKV) SetIf(_ context.Context, tenant, key, value string, cond domain.KVCondition, ttl int) (bool, error) {
+	k.note(fmt.Sprintf("setIf %s %s %s %d", tenant, key, value, ttl))
+	if k.fail != nil {
+		return false, k.fail
+	}
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	current, found := k.data[tenant+"/"+key]
+	if !cond.Holds(current, found) {
+		return false, nil
+	}
+	if k.data == nil {
+		k.data = map[string]string{}
+	}
+	k.data[tenant+"/"+key] = value
+	return true, nil
 }
 
 type recordingCodeQ struct {
