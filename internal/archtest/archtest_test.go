@@ -159,6 +159,12 @@ func allowed(from, imp, to string, mine bool) string {
 		if !isStdlib(imp) && (!mine || !under(to, "api")) {
 			return "the public API and its client depend on the standard library and api alone"
 		}
+	case under(from, "sdk"):
+		// The conformance suite holds the SDKs to the API as a client sees
+		// it, so it reaches nothing of the server.
+		if !isStdlib(imp) && (!mine || !under(to, "api", "client")) {
+			return "the conformance suite of the SDKs depends on the standard library, api and client alone"
+		}
 	}
 	if !mine {
 		return ""
@@ -212,6 +218,8 @@ func TestTheRulesRefuseWhatTheySay(t *testing.T) {
 		{"internal/roles/invoker", module + "internal/testutil"},
 		{"internal/roles/invoker", module + "internal/runtime/wasm"},
 		{"internal/worker", module + "internal/runtime/python"},
+		{"sdk/conformance", module + "internal/domain"},
+		{"sdk/conformance", "gopkg.in/yaml.v3"},
 	} {
 		to, mine := local(tc.imp)
 		if allowed(tc.from, tc.imp, to, mine) == "" {
@@ -227,6 +235,8 @@ func TestTheRulesRefuseWhatTheySay(t *testing.T) {
 		{"cmd/cs-server", module + "internal/plugins/persistence/cefasdb"},
 		{"cmd/cs-server", module + "internal/runtime/wasm"},
 		{"cmd/cs-cli", module + "internal/runtime/python"},
+		{"sdk/conformance", module + "api"},
+		{"sdk/conformance", module + "client"},
 	} {
 		to, mine := local(tc.imp)
 		if why := allowed(tc.from, tc.imp, to, mine); why != "" {
