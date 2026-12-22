@@ -6,7 +6,6 @@ import (
 	"github.com/tetratelabs/wazero/api"
 
 	"github.com/osvaldoandrade/sous/internal/domain"
-	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 )
 
 // kvIncr implements cs.kv.incr: cs_kv_incr(key_ptr, key_len, by, ttl_seconds,
@@ -21,15 +20,15 @@ func (b *hostBridge) kvIncr(ctx context.Context, mod api.Module, stack []uint64)
 
 func (b *hostBridge) kvIncrCall(ctx context.Context, mem api.Memory, keyPtr, keyLen uint32, by int64, ttl int32, sum uint32) int32 {
 	if err := openResult(mem, sum); err != nil {
-		return b.failed(err, cserrors.CSValidationFailed)
+		return b.failed(err)
 	}
 	key, err := readArg(mem, "the key", keyPtr, keyLen)
 	if err != nil {
-		return b.failed(err, cserrors.CSValidationFailed)
+		return b.failed(err)
 	}
 	total, err := b.host.KVIncr(b.withCallContext(ctx), string(key), by, int(ttl))
 	if err != nil {
-		return b.failed(err, cserrors.CSStorageWriteFailed)
+		return b.failed(err)
 	}
 	mem.WriteUint64Le(sum, api.EncodeI64(total))
 	return StatusOK
@@ -64,19 +63,19 @@ type setIfCall struct {
 func (b *hostBridge) kvSetIfCall(ctx context.Context, mem api.Memory, c setIfCall) int32 {
 	key, err := readArg(mem, "the key", c.keyPtr, c.keyLen)
 	if err != nil {
-		return b.failed(err, cserrors.CSValidationFailed)
+		return b.failed(err)
 	}
 	value, err := readArg(mem, "the value", c.valPtr, c.valLen)
 	if err != nil {
-		return b.failed(err, cserrors.CSValidationFailed)
+		return b.failed(err)
 	}
 	cond, err := setIfCondition(mem, c)
 	if err != nil {
-		return b.failed(err, cserrors.CSValidationFailed)
+		return b.failed(err)
 	}
 	written, err := b.host.KVSetIf(b.withCallContext(ctx), string(key), string(value), cond, int(c.ttl))
 	if err != nil {
-		return b.failed(err, cserrors.CSStorageWriteFailed)
+		return b.failed(err)
 	}
 	if !written {
 		return StatusNone

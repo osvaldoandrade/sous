@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 
 	"github.com/tetratelabs/wazero/api"
-
-	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 )
 
 // envGet implements cs.env.get: cs_env_get(name_ptr, name_len, out). On
@@ -21,18 +19,18 @@ func (b *hostBridge) envGet(ctx context.Context, mod api.Module, stack []uint64)
 
 func (b *hostBridge) envGetCall(ctx context.Context, mem api.Memory, namePtr, nameLen, out uint32) int32 {
 	if err := openResult(mem, out); err != nil {
-		return b.failed(err, cserrors.CSValidationFailed)
+		return b.failed(err)
 	}
 	name, err := readArg(mem, "the name", namePtr, nameLen)
 	if err != nil {
-		return b.failed(err, cserrors.CSValidationFailed)
+		return b.failed(err)
 	}
 	value, ok := b.host.EnvGet(string(name))
 	if !ok {
 		return StatusNone
 	}
 	if err := b.give(b.withCallContext(ctx), mem, out, []byte(value)); err != nil {
-		return b.failed(err, cserrors.CSValidationFailed)
+		return b.failed(err)
 	}
 	return StatusOK
 }
@@ -45,14 +43,14 @@ func (b *hostBridge) envList(ctx context.Context, mod api.Module, stack []uint64
 
 func (b *hostBridge) envListCall(ctx context.Context, mem api.Memory, out uint32) int32 {
 	if err := openResult(mem, out); err != nil {
-		return b.failed(err, cserrors.CSValidationFailed)
+		return b.failed(err)
 	}
 	names, err := json.Marshal(b.host.EnvList())
 	if err == nil {
 		err = b.give(b.withCallContext(ctx), mem, out, names)
 	}
 	if err != nil {
-		return b.failed(err, cserrors.CSValidationFailed)
+		return b.failed(err)
 	}
 	return StatusOK
 }

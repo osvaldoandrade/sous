@@ -29,16 +29,17 @@ type lastFailure struct {
 }
 
 // failureOf is err, what a host call failed with, in the error model of the
-// contract. A failure that carries no code of the platform, such as one of
-// a service that answered a plain error, takes fallback, the code of the
-// failure of that call. retryable is what the contract says of the code, as
-// cs-js says it; a failure that carries the failure a function chose keeps
-// it, with that function's own word on retrying.
-func failureOf(err error, fallback cserrors.Code) lastFailure {
-	f := lastFailure{Code: fallback, Message: err.Error()}
+// contract: its code is the code of the platform it carries
+// (runtime.HostErrorCode), which the host gives the failure of a service
+// that answered without one, so that only an error nothing gave a code to
+// is CS_INTERNAL, as in cs-js. retryable is what the contract says of the
+// code; a failure that carries the failure a function chose keeps it, with
+// that function's own word on retrying.
+func failureOf(err error) lastFailure {
+	f := lastFailure{Code: rt.HostErrorCode(err), Message: err.Error()}
 	var coded *cserrors.CSError
 	if errors.As(err, &coded) {
-		f.Code, f.Message = coded.Code, coded.Message
+		f.Message = coded.Message
 		if coded.Cause != nil {
 			f.Message += ": " + coded.Cause.Error()
 		}
@@ -72,9 +73,9 @@ func statusOfCode(code cserrors.Code) int32 {
 
 // failed keeps err, what a host call failed with, as the last failure of the
 // invocation, which cs_last_error answers, and returns the status the call
-// answers. fallback is the code of a failure that has none (failureOf).
-func (b *hostBridge) failed(err error, fallback cserrors.Code) int32 {
-	f := failureOf(err, fallback)
+// answers.
+func (b *hostBridge) failed(err error) int32 {
+	f := failureOf(err)
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.last = &f
@@ -87,6 +88,12 @@ func (b *hostBridge) lastFailure() *lastFailure {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 	return b.last
+}
+
+// untaken is the failure of a call whose result the module could not take,
+// as WriteToGuest reports it.
+func untaken(err error) error {
+	return cserrors.Wrap(cserrors.CSValidationFailed, "the module could not take the result", err)
 }
 
 // invalid is the failure of a call whose argument the host cannot take.

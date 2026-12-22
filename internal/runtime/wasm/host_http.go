@@ -26,13 +26,13 @@ func (b *hostBridge) httpFetch(ctx context.Context, mod api.Module, stack []uint
 	callCtx := b.withCallContext(ctx)
 	out, err := b.fetch(callCtx, mem, reqPtr, reqLen)
 	if err != nil {
-		b.failed(err, cserrors.CSHTTPFetchFailed)
+		b.failed(err)
 		return
 	}
 	packed, err := WriteToGuest(callCtx, b.alloc(), mem, out)
 	if err != nil {
 		endIfFailed(err)
-		b.failed(err, cserrors.CSValidationFailed)
+		b.failed(untaken(err))
 		return
 	}
 	stack[0] = packed
@@ -48,15 +48,15 @@ func (b *hostBridge) httpFetch2(ctx context.Context, mod api.Module, stack []uin
 
 func (b *hostBridge) httpFetch2Call(ctx context.Context, mem api.Memory, reqPtr, reqLen, out uint32) int32 {
 	if err := openResult(mem, out); err != nil {
-		return b.failed(err, cserrors.CSValidationFailed)
+		return b.failed(err)
 	}
 	callCtx := b.withCallContext(ctx)
 	res, err := b.fetch(callCtx, mem, reqPtr, reqLen)
 	if err != nil {
-		return b.failed(err, cserrors.CSHTTPFetchFailed)
+		return b.failed(err)
 	}
 	if err := b.give(callCtx, mem, out, res); err != nil {
-		return b.failed(err, cserrors.CSValidationFailed)
+		return b.failed(err)
 	}
 	return StatusOK
 }
