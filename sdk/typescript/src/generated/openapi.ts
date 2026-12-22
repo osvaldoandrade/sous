@@ -720,7 +720,7 @@ export interface paths {
         get: operations["getSubscription"];
         /**
          * Change a subscription
-         * @description Requires the action cs:subscription:update. Replaces the topic, filter, mode, function and max_concurrency of the subscription, checked as on create; its name, created_at_ms and enabled stay. A subscription that does not exist is 404 CS_NOT_FOUND. A new topic is claimed as on create: one that another enabled subscription consumes is 409 CS_IDEMPOTENCY_CONFLICT, and the topic the subscription leaves is freed for others. The invoker's consumer takes the new settings at its next refresh (cs_control.subscriptions.refresh_seconds, 10 by default).
+         * @description Requires the action cs:subscription:update. Replaces the topic, filter, mode, function and max_concurrency of the subscription, checked as on create; its name, created_at_ms and enabled stay. A subscription that does not exist is 404 CS_NOT_FOUND. A new topic is claimed as on create: one that another enabled subscription consumes is 409 CS_ALREADY_EXISTS, and the topic the subscription leaves is freed for others. The invoker's consumer takes the new settings at its next refresh (cs_control.subscriptions.refresh_seconds, 10 by default).
          */
         put: operations["updateSubscription"];
         post?: never;
@@ -752,7 +752,7 @@ export interface paths {
         put?: never;
         /**
          * Enable a subscription
-         * @description Requires the action cs:subscription:update. Takes no body. The subscription runs its function again for each message, from the invoker's next refresh on, the messages that waited on the topic included. Enabling claims the topic again: when another subscription took it while this one was disabled, the answer is 409 CS_IDEMPOTENCY_CONFLICT and the subscription stays disabled. A subscription already enabled is answered as it is.
+         * @description Requires the action cs:subscription:update. Takes no body. The subscription runs its function again for each message, from the invoker's next refresh on, the messages that waited on the topic included. Enabling claims the topic again: when another subscription took it while this one was disabled, the answer is 409 CS_ALREADY_EXISTS and the subscription stays disabled. A subscription already enabled is answered as it is.
          */
         post: operations["enableSubscription"];
         delete?: never;

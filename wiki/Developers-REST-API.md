@@ -1491,7 +1491,7 @@ subscription, validated as on create; a field left out takes its default
 (no filter, `ordered`). The name, `created_at_ms` and `enabled` stay. A
 subscription that does not exist returns `404 CS_NOT_FOUND`. A new topic is
 claimed as on create: one that another enabled subscription consumes returns
-`409 CS_IDEMPOTENCY_CONFLICT` and changes nothing, and the topic the
+`409 CS_ALREADY_EXISTS` and changes nothing, and the topic the
 subscription leaves is free for others at once.
 
 The invoker restarts the consumer with the new settings at its next
@@ -1517,7 +1517,7 @@ messages that waited.
 
 A disabled subscription keeps its settings but not its topic: a minute after
 it was disabled, another subscription may take the topic. `:enable` claims
-the topic again, and returns `409 CS_IDEMPOTENCY_CONFLICT` and leaves the
+the topic again, and returns `409 CS_ALREADY_EXISTS` and leaves the
 subscription disabled when another one holds it. A subscription that is
 already in the state asked for is answered as it is, with nothing written or
 audited. A subscription that does not exist returns `404 CS_NOT_FOUND`.

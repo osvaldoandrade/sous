@@ -1536,7 +1536,7 @@ paths:
         as on create; its name, created_at_ms and enabled stay. A subscription
         that does not exist is 404 CS_NOT_FOUND. A new topic is claimed as on
         create: one that another enabled subscription consumes is 409
-        CS_IDEMPOTENCY_CONFLICT, and the topic the subscription leaves is freed
+        CS_ALREADY_EXISTS, and the topic the subscription leaves is freed
         for others. The invoker's consumer takes the new settings at its next
         refresh (cs_control.subscriptions.refresh_seconds, 10 by default).
       security:
@@ -1610,7 +1610,7 @@ paths:
         invoker's next refresh on, the messages that waited on the topic
         included. Enabling claims the topic again: when another subscription
         took it while this one was disabled, the answer is 409
-        CS_IDEMPOTENCY_CONFLICT and the subscription stays disabled. A
+        CS_ALREADY_EXISTS and the subscription stays disabled. A
         subscription already enabled is answered as it is.
       security:
         - bearerAuth: []
