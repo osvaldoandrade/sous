@@ -98,7 +98,7 @@ var operations = map[string]operation{
 
 	"listActivations":   {answers: answer[api.List[api.Activation]]("200"), errors: writeErrors},
 	"getActivation":     {answers: answer[api.Activation]("200"), errors: []int{400, 401, 403, 404, 410, 500, 503}},
-	"getActivationLogs": {answers: answer[api.ActivationLogs]("200"), errors: []int{401, 403, 500, 503}},
+	"getActivationLogs": {answers: answer[api.ActivationLogs]("200"), errors: []int{400, 401, 403, 500, 503}},
 	"getActivationTree": {answers: answer[api.ActivationTree]("200"), errors: []int{400, 401, 403, 404, 410, 500, 503}},
 
 	"createSchedule":      {request: typeOf[api.CreateScheduleRequest](), answers: answer[api.Schedule]("201"), errors: createErrors},

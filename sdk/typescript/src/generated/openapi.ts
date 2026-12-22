@@ -510,7 +510,7 @@ export interface paths {
         };
         /**
          * Read the log of an activation
-         * @description Requires the action cs:activation:read. A page of log lines from cursor on. The answer is JSON by default; format=ndjson or an Accept header with application/x-ndjson answers NDJSON, a LogEntry per line of the log followed by a LogTrailer, and format=sse or text/event-stream answers Server-Sent Events, an event "log" whose data is a LogEntry for each line of the log, then an event "trailer" whose data is a LogTrailer. The format parameter wins over Accept. The log is stored whole when its activation finished; before that it reads as an empty page. The eof of the trailer is true only when the log is complete and the page reaches its end: a client that follows the log asks again from next_cursor until then. The JSON answer has no eof.
+         * @description Requires the action cs:activation:read. A page of log lines from cursor on. The answer is JSON by default; format=ndjson or an Accept header with application/x-ndjson answers NDJSON, a LogEntry per line of the log followed by a LogTrailer, and format=sse or text/event-stream answers Server-Sent Events, an event "log" whose data is a LogEntry for each line of the log, then an event "trailer" whose data is a LogTrailer. The format parameter wins over Accept. The log is stored whole when its activation finished; before that it reads as the lines written while the function runs, when the version's logs are live, and as an empty page otherwise. Both have the same lines at the same offsets. The eof of the trailer is true only when the log is complete and the page reaches its end: a client that follows the log asks again from next_cursor until then, with wait so that the answer is held until there is a line. The JSON answer has no eof.
          */
         get: operations["getActivationLogs"];
         put?: never;
@@ -2716,6 +2716,8 @@ export interface operations {
                 limit?: number;
                 /** @description ndjson or sse streams the log; anything else answers JSON. */
                 format?: "ndjson" | "sse";
+                /** @description How long to hold the answer while the page from cursor holds no line and the log is not complete: a duration such as 30s or 1m, or a number of seconds. It is cut to 60s. The answer comes as soon as a line is there or the log is complete, and else at the end of the wait, with no line and eof false. Anything else is 400 CS_VALIDATION_FAILED. */
+                wait?: string;
             };
             header?: never;
             path: {
@@ -2741,6 +2743,7 @@ export interface operations {
                     "text/event-stream": string;
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             500: components["responses"]["InternalError"];
