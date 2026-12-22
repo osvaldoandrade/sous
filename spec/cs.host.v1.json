@@ -455,7 +455,7 @@
       ],
       "result": "What the function answered, under the response rule, and the activation that ran it: {activationId, statusCode, headers, body, isBase64Encoded}. An answer with any status, 500 among them, is a result; only a failure of the function is an error. cs-js adds json(), the body decoded from JSON or null when there is none, and text(), the body as text, decoded from base64 when it is; neither is a field the result is encoded with, so a function may answer it as its own response.",
       "errors": ["CS_RUNTIME_CAPABILITY_DENIED", "CS_VALIDATION_FAILED", "CS_NOT_FOUND", "CS_INVOKE_FAILED", "CS_INVOKE_DEPTH_EXCEEDED", "CS_RUNTIME_TIMEOUT", "CS_CONCURRENCY_LIMIT", "CS_TENANT_INFLIGHT_LIMIT", "CS_INVOKER_UNAVAILABLE", "CS_STORAGE_READ_FAILED", "CS_STORAGE_UNAVAILABLE", "CS_SIGNATURE_INVALID", "CS_SECRET_NOT_FOUND", "CS_SECRET_UNAVAILABLE"],
-      "limits": { "maxEventBytes": 6291456 },
+      "limits": { "maxEventBytes": 6291456, "defaultMaxDepth": 8, "maxDepth": 32 },
       "runtimes": {
         "cs-js@1": { "offered": true, "names": ["cs.invoke"], "description": "cs.invoke(ref, event, { timeoutMs })" },
         "cs-python@1": { "offered": false },

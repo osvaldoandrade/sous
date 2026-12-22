@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/osvaldoandrade/sous/internal/cli/localrun"
+	"github.com/osvaldoandrade/sous/internal/config"
 	"github.com/osvaldoandrade/sous/internal/domain"
 	"github.com/osvaldoandrade/sous/internal/runtime"
 	"github.com/osvaldoandrade/sous/internal/runtime/egress"
@@ -220,6 +221,8 @@ func TestTheLimitsOfTheHostCallsAreTheCodes(t *testing.T) {
 		"kv maxInteger":                   {kvLimits["maxInteger"].(float64), domain.MaxKVInteger},
 		"kv.incr maxInteger":              {calls["kv.incr"].Limits["maxInteger"], domain.MaxKVInteger},
 		"invoke maxEventBytes":            {calls["invoke"].Limits["maxEventBytes"], runtime.MaxInvokeEventBytes},
+		"invoke defaultMaxDepth":          {calls["invoke"].Limits["defaultMaxDepth"], config.DefaultInvokeDepth},
+		"invoke maxDepth":                 {calls["invoke"].Limits["maxDepth"], config.MaxInvokeDepth},
 	} {
 		if pair[0] != pair[1] {
 			t.Errorf("%s: the contract says %v, the code %v", what, pair[0], pair[1])
