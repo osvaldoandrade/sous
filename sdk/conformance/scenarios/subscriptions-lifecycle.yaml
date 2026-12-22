@@ -1,0 +1,84 @@
+# yaml-language-server: $schema=../scenario.schema.json
+name: subscriptions-lifecycle
+description: >-
+  Two subscriptions in a namespace of their own: listed and paged, one moved
+  to another topic and made ordered, the other refused that topic with 409
+  while the first holds it, and the first disabled and enabled again.
+namespace: "conf-${run}"
+vars:
+  fn: "conf-${run}-subscriber"
+  first: "conformance.${run}.first"
+  second: "conformance.${run}.second"
+  third: "conformance.${run}.third"
+steps:
+  - name: create the function they run
+    call: functions.create
+    args:
+      body: {name: "${fn}"}
+  - name: subscribe it to a topic
+    call: subscriptions.create
+    args:
+      body: {name: sub-a, topic: "${first}", ref: {function: "${fn}", alias: live}, mode: unordered}
+    expect:
+      result: {name: sub-a, topic: "${first}", mode: unordered, enabled: true}
+  - name: and to another
+    call: subscriptions.create
+    args:
+      body: {name: sub-b, topic: "${second}", ref: {function: "${fn}", alias: live}, mode: unordered}
+  - name: every subscription of the namespace, by name
+    call: subscriptions.list
+    expect:
+      result: [{name: sub-a, topic: "${first}"}, {name: sub-b, topic: "${second}"}]
+  - name: the first page of one
+    call: subscriptions.listPage
+    args: {query: {limit: 1}}
+    expect:
+      result:
+        items: [{name: sub-a}]
+        next_cursor: {$type: string, $not: ""}
+    save: {rest: next_cursor}
+  - name: the last page
+    call: subscriptions.listPage
+    args: {query: {limit: 1, cursor: "${rest}"}}
+    expect:
+      result:
+        items: [{name: sub-b}]
+        next_cursor: ""
+  - name: move the first to a third topic, in order
+    call: subscriptions.update
+    args:
+      name: sub-a
+      body: {topic: "${third}", ref: {function: "${fn}", alias: live}, mode: ordered}
+    expect:
+      result: {name: sub-a, topic: "${third}", mode: ordered, max_concurrency: 1, enabled: true}
+  - name: the second may not take the topic the first holds
+    call: subscriptions.update
+    args:
+      name: sub-b
+      body: {topic: "${third}", ref: {function: "${fn}", alias: live}, mode: unordered}
+    expect:
+      error: {status: 409, code: CS_IDEMPOTENCY_CONFLICT}
+  - name: disable the first
+    call: subscriptions.disable
+    args: {name: sub-a}
+    expect:
+      result: {name: sub-a, topic: "${third}", enabled: false}
+  - name: it stays disabled
+    call: subscriptions.get
+    args: {name: sub-a}
+    expect:
+      result: {name: sub-a, enabled: false}
+  - name: enable it again, which claims its topic again
+    call: subscriptions.enable
+    args: {name: sub-a}
+    expect:
+      result: {name: sub-a, topic: "${third}", enabled: true}
+  - name: the second kept its topic
+    call: subscriptions.get
+    args: {name: sub-b}
+    expect:
+      result: {name: sub-b, topic: "${second}", enabled: true}
+cleanup:
+  - {call: subscriptions.delete, args: {name: sub-a}}
+  - {call: subscriptions.delete, args: {name: sub-b}}
+  - {call: functions.delete, args: {function: "${fn}"}}

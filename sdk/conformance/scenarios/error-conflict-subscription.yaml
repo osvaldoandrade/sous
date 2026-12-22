@@ -1,0 +1,51 @@
+# yaml-language-server: $schema=../scenario.schema.json
+name: error-conflict-subscription
+description: >-
+  A subscription name that a subscription of the namespace already has is
+  409 CS_ALREADY_EXISTS, even for another topic, and the subscription that
+  holds it does not change.
+vars:
+  fn: "conf-${run}-subscriber"
+  sub: "conf-${run}-sub"
+steps:
+  - name: create the function it runs
+    call: functions.create
+    args:
+      body: {name: "${fn}"}
+  - name: subscribe it to a topic
+    call: subscriptions.create
+    args:
+      body:
+        name: "${sub}"
+        topic: "conformance.${run}.first"
+        ref: {function: "${fn}", alias: live}
+        mode: unordered
+    expect:
+      result:
+        tenant: "${env.tenant}"
+        namespace: default
+        name: "${sub}"
+        topic: "conformance.${run}.first"
+        ref: {function: "${fn}", alias: live}
+        mode: unordered
+        enabled: true
+  - name: the name is taken, whatever the topic
+    call: subscriptions.create
+    args:
+      body:
+        name: "${sub}"
+        topic: "conformance.${run}.second"
+        ref: {function: "${fn}", alias: live}
+        mode: unordered
+    expect:
+      error: {status: 409, code: CS_ALREADY_EXISTS}
+  - name: the subscription keeps its topic
+    call: subscriptions.get
+    args: {name: "${sub}"}
+    expect:
+      result: {name: "${sub}", topic: "conformance.${run}.first"}
+cleanup:
+  - call: subscriptions.delete
+    args: {name: "${sub}"}
+  - call: functions.delete
+    args: {function: "${fn}"}

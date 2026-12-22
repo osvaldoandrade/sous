@@ -1,0 +1,100 @@
+# yaml-language-server: $schema=../scenario.schema.json
+name: invoke-http
+description: >-
+  Requests through the HTTP gateway, with every method, with and without a
+  path below the function: the function sees the method, the path, the query,
+  the headers and the body, and its answer comes back with its status, its
+  headers and its body, whatever the status. An error of the gateway itself
+  is an API error.
+vars:
+  fn: "conf-${run}-echo"
+  base: "/v1/web/${env.tenant}/default/conf-${run}-echo"
+steps:
+  - name: deploy a function that echoes the request
+    call: functions.deploy
+    args:
+      fixture: echo
+      function: "${fn}"
+      alias: live
+      config: {authz: {invoke_http_roles: ["cs:function:invoke:http"]}}
+  - name: GET below the function, with a query and a header
+    call: invocations.http
+    args:
+      function: "${fn}"
+      ref: live
+      method: GET
+      subpath: items/42
+      query: {q: x}
+      headers: {x-greeting: hello}
+    expect:
+      result:
+        status: 200
+        headers:
+          content-type: text/plain
+          x-echo-method: GET
+          x-echo-path: "${base}/live/items/42"
+          x-echo-query: q=x
+          x-echo-greeting: hello
+        body: ""
+  - name: GET the function itself, by its version
+    call: invocations.http
+    args: {function: "${fn}", ref: "1", method: GET}
+    expect:
+      result:
+        status: 200
+        headers: {x-echo-method: GET, x-echo-path: "${base}/1"}
+  - name: POST a body below the function
+    call: invocations.http
+    args: {function: "${fn}", ref: live, method: POST, subpath: orders, body: ping}
+    expect:
+      result:
+        status: 201
+        headers: {x-echo-method: POST, x-echo-path: "${base}/live/orders"}
+        body: ping
+  - name: POST a body to the function itself
+    call: invocations.http
+    args: {function: "${fn}", ref: live, method: POST, body: pong}
+    expect:
+      result: {status: 201, headers: {x-echo-path: "${base}/live"}, body: pong}
+  - name: PUT below the function
+    call: invocations.http
+    args: {function: "${fn}", ref: live, method: PUT, subpath: items/42, body: put}
+    expect:
+      result: {status: 200, headers: {x-echo-method: PUT, x-echo-path: "${base}/live/items/42"}, body: put}
+  - name: PUT to the function itself
+    call: invocations.http
+    args: {function: "${fn}", ref: live, method: PUT, body: put}
+    expect:
+      result: {status: 200, headers: {x-echo-method: PUT, x-echo-path: "${base}/live"}, body: put}
+  - name: PATCH below the function
+    call: invocations.http
+    args: {function: "${fn}", ref: live, method: PATCH, subpath: items/42, body: patch}
+    expect:
+      result: {status: 200, headers: {x-echo-method: PATCH, x-echo-path: "${base}/live/items/42"}, body: patch}
+  - name: PATCH the function itself
+    call: invocations.http
+    args: {function: "${fn}", ref: live, method: PATCH, body: patch}
+    expect:
+      result: {status: 200, headers: {x-echo-method: PATCH, x-echo-path: "${base}/live"}, body: patch}
+  - name: DELETE below the function
+    call: invocations.http
+    args: {function: "${fn}", ref: live, method: DELETE, subpath: items/42}
+    expect:
+      result: {status: 200, headers: {x-echo-method: DELETE, x-echo-path: "${base}/live/items/42"}}
+  - name: DELETE the function itself
+    call: invocations.http
+    args: {function: "${fn}", ref: live, method: DELETE}
+    expect:
+      result: {status: 200, headers: {x-echo-method: DELETE, x-echo-path: "${base}/live"}}
+  - name: the function's own 404 is a result
+    call: invocations.http
+    args: {function: "${fn}", ref: live, method: GET, subpath: missing}
+    expect:
+      result: {status: 404, body: not here}
+  - name: an alias the function does not have is the gateway's own 404
+    call: invocations.http
+    args: {function: "${fn}", ref: nowhere, method: GET}
+    expect:
+      error: {status: 404, code: CS_NOT_FOUND}
+cleanup:
+  - {call: functions.delete, args: {function: "${fn}"}}

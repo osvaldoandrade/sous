@@ -169,6 +169,12 @@ func allowed(from, imp, to string, mine bool) string {
 		if mine && !under(to, cliUses...) && !under(to, pure...) {
 			return "the CLI is a shell over the SDK: of the module it uses the API, the SDK, the local runtime and the pure packages alone"
 		}
+	case under(from, "sdk"):
+		// The conformance suite holds the SDKs to the API as a client sees
+		// it, so it reaches nothing of the server.
+		if !isStdlib(imp) && (!mine || !under(to, "api", "client", "sdk")) {
+			return "the conformance suite of the SDKs depends on the standard library, api, client and itself alone"
+		}
 	}
 	if !mine {
 		return ""
@@ -228,6 +234,8 @@ func TestTheRulesRefuseWhatTheySay(t *testing.T) {
 		{"internal/cli", module + "internal/plugins/persistence/cefasdb"},
 		{"internal/cli/localrun", module + "internal/runtime/python"},
 		{"internal/cli", module + "cmd/cs-cli"},
+		{"sdk/conformance", module + "internal/domain"},
+		{"sdk/conformance", "gopkg.in/yaml.v3"},
 	} {
 		to, mine := local(tc.imp)
 		if allowed(tc.from, tc.imp, to, mine) == "" {
@@ -250,6 +258,9 @@ func TestTheRulesRefuseWhatTheySay(t *testing.T) {
 		{"internal/cli/fundir", module + "internal/bundle"},
 		{"internal/cli", module + "internal/version"},
 		{"internal/cli", "github.com/spf13/cobra"},
+		{"sdk/conformance", module + "api"},
+		{"sdk/conformance", module + "client"},
+		{"sdk/conformance/cmd/conformance", module + "sdk/conformance/gosdk"},
 	} {
 		to, mine := local(tc.imp)
 		if why := allowed(tc.from, tc.imp, to, mine); why != "" {

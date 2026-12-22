@@ -1,0 +1,245 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/osvaldoandrade/sous/blob/main/sdk/conformance/scenario.schema.json",
+  "title": "A scenario of the conformance suite of the Sous SDKs",
+  "description": "One file of sdk/conformance/scenarios. $defs/suite is scenarios.json, every scenario in one document. sdk/conformance/README.md specifies what a runner does with them, including the arguments of each method and the rules that a schema cannot say, which the Go test of the package enforces.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["name", "description", "steps"],
+  "properties": {
+    "name": {
+      "description": "The name of the file without .yaml.",
+      "type": "string",
+      "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
+    },
+    "description": {"type": "string", "minLength": 1},
+    "namespace": {
+      "description": "The namespace of the steps that name none.",
+      "$ref": "#/$defs/template"
+    },
+    "vars": {
+      "description": "Values computed once, before the first step, from ${run} and ${env.*} only.",
+      "type": "object",
+      "propertyNames": {"$ref": "#/$defs/varName"},
+      "additionalProperties": {"$ref": "#/$defs/template"}
+    },
+    "steps": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/step"}},
+    "cleanup": {
+      "description": "Steps that run after the others, whatever happened. Each passes on success and on 404.",
+      "type": "array",
+      "items": {"$ref": "#/$defs/cleanupStep"}
+    }
+  },
+  "$defs": {
+    "suite": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["format", "scenarios"],
+      "properties": {
+        "format": {"const": "sous-conformance/v1"},
+        "scenarios": {"type": "array", "items": {"$ref": "#"}}
+      }
+    },
+    "step": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["call"],
+      "properties": {
+        "name": {"type": "string"},
+        "call": {
+          "description": "The SDK method, service.method in lower camel case.",
+          "enum": [
+            "activations.get", "activations.list", "activations.listPage", "activations.tree",
+            "aliases.delete", "aliases.get", "aliases.list", "aliases.listPage", "aliases.set",
+            "audit.list", "audit.listPage",
+            "auth.provider", "auth.whoami",
+            "egress.get", "egress.put",
+            "functions.create", "functions.delete", "functions.deploy", "functions.get", "functions.list", "functions.listPage", "functions.uploadDraft",
+            "health.live", "health.ready",
+            "info.get",
+            "invocations.async", "invocations.http", "invocations.sync", "invocations.wait",
+            "logs.follow", "logs.list", "logs.listPage",
+            "namespaces.list", "namespaces.listPage",
+            "schedules.create", "schedules.delete", "schedules.get", "schedules.list", "schedules.listPage",
+            "signingKeys.active", "signingKeys.revoke", "signingKeys.rotate",
+            "subscriptions.create", "subscriptions.delete", "subscriptions.disable", "subscriptions.enable", "subscriptions.get", "subscriptions.list", "subscriptions.listPage", "subscriptions.update",
+            "versions.get", "versions.list", "versions.listPage", "versions.publish", "versions.sbom",
+            "workers.create", "workers.delete", "workers.get", "workers.list", "workers.listPage", "workers.update"
+          ]
+        },
+        "as": {
+          "description": "The principal whose client makes the call; default when absent.",
+          "enum": ["default", "reader", "throttled", "admin"]
+        },
+        "tenant": {"$ref": "#/$defs/template"},
+        "namespace": {"$ref": "#/$defs/template"},
+        "args": {"$ref": "#/$defs/args"},
+        "timeout_ms": {"type": "integer", "minimum": 1},
+        "eventually": {"$ref": "#/$defs/eventually"},
+        "expect": {"$ref": "#/$defs/expect"},
+        "save": {
+          "type": "object",
+          "propertyNames": {"$ref": "#/$defs/varName"},
+          "additionalProperties": {"type": "string", "pattern": "^([A-Za-z0-9_]+(\\.[A-Za-z0-9_]+)*|\\.)$"}
+        }
+      }
+    },
+    "cleanupStep": {
+      "allOf": [{"$ref": "#/$defs/step"}],
+      "not": {"anyOf": [{"required": ["expect"]}, {"required": ["save"]}, {"required": ["eventually"]}]}
+    },
+    "args": {
+      "description": "The arguments of the method. Which ones a method takes is in the table of methods of README.md.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "function": {"$ref": "#/$defs/template"},
+        "alias": {"$ref": "#/$defs/template"},
+        "name": {"$ref": "#/$defs/template"},
+        "kid": {"$ref": "#/$defs/template"},
+        "activation_id": {"$ref": "#/$defs/template"},
+        "idempotency_key": {"$ref": "#/$defs/template"},
+        "fixture": {"type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"},
+        "version": {"oneOf": [{"type": "integer", "minimum": 1}, {"$ref": "#/$defs/wholeReference"}]},
+        "ref": {"$ref": "#/$defs/template"},
+        "method": {"$ref": "#/$defs/template"},
+        "subpath": {"$ref": "#/$defs/template"},
+        "body": {
+          "description": "An object, or for invocations.http a string: the bytes of the body.",
+          "anyOf": [{"$ref": "#/$defs/argObject"}, {"$ref": "#/$defs/template"}]
+        },
+        "config": {"anyOf": [{"$ref": "#/$defs/argObject"}, {"$ref": "#/$defs/wholeReference"}]},
+        "query": {
+          "type": "object",
+          "propertyNames": {"pattern": "^[A-Za-z0-9_.-]+$"},
+          "additionalProperties": {"type": ["string", "number"]}
+        },
+        "headers": {
+          "type": "object",
+          "additionalProperties": {"$ref": "#/$defs/template"}
+        }
+      }
+    },
+    "eventually": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["timeout_ms", "interval_ms"],
+      "properties": {
+        "timeout_ms": {"type": "integer", "minimum": 1},
+        "interval_ms": {"type": "integer", "minimum": 0}
+      }
+    },
+    "expect": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "result": {"$ref": "#/$defs/expectValue"},
+        "list": {"$ref": "#/$defs/list"},
+        "error": {"$ref": "#/$defs/error"}
+      },
+      "not": {"anyOf": [{"required": ["error", "result"]}, {"required": ["error", "list"]}]}
+    },
+    "list": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "count": {"type": "integer", "minimum": 0},
+        "min_count": {"type": "integer", "minimum": 0},
+        "contains": {"type": "array", "items": {"$ref": "#/$defs/expectValue"}},
+        "excludes": {"type": "array", "items": {"$ref": "#/$defs/expectValue"}}
+      }
+    },
+    "error": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status"],
+      "properties": {
+        "status": {"type": "integer", "minimum": 100, "maximum": 599},
+        "code": {"type": "string", "pattern": "^CS_[A-Z0-9_]+$"},
+        "retry_after": {"enum": ["present", "absent"]}
+      }
+    },
+    "template": {
+      "description": "A string in which ${name} stands for the value of a variable: run, env.<key>, a var or a value saved by an earlier step.",
+      "type": "string"
+    },
+    "wholeReference": {
+      "description": "One ${name} and nothing else: the value of the variable with its JSON type.",
+      "type": "string",
+      "pattern": "^\\$\\{[a-z][a-z0-9_.]*\\}$"
+    },
+    "varName": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]*$",
+      "not": {"const": "run"}
+    },
+    "argObject": {
+      "type": "object",
+      "propertyNames": {"not": {"pattern": "^\\$"}},
+      "additionalProperties": {"$ref": "#/$defs/argValue"}
+    },
+    "argValue": {
+      "description": "A JSON value of an argument, in which an object with a $ key is a generator.",
+      "anyOf": [
+        {"type": ["string", "number", "boolean", "null"]},
+        {"type": "array", "items": {"$ref": "#/$defs/argValue"}},
+        {"$ref": "#/$defs/argObject"},
+        {"$ref": "#/$defs/generator"}
+      ]
+    },
+    "generator": {
+      "oneOf": [
+        {
+          "description": "The standard base64, with padding, of bytes + plus bytes that are each the letter a.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["$base64_fill"],
+          "properties": {
+            "$base64_fill": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["bytes"],
+              "properties": {
+                "bytes": {"oneOf": [{"type": "integer", "minimum": 0}, {"$ref": "#/$defs/wholeReference"}]},
+                "plus": {"type": "integer", "minimum": 0}
+              }
+            }
+          }
+        },
+        {
+          "description": "The files of a fixture, manifest.json and the entry its manifest names, each in standard base64 by its path.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["$fixture_files"],
+          "properties": {"$fixture_files": {"type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"}}
+        }
+      ]
+    },
+    "expectValue": {
+      "description": "A JSON value that a result must match as a subset, in which an object of $ keys is a matcher.",
+      "anyOf": [
+        {"type": ["string", "number", "boolean", "null"]},
+        {"type": "array", "items": {"$ref": "#/$defs/expectValue"}},
+        {
+          "type": "object",
+          "propertyNames": {"not": {"pattern": "^\\$"}},
+          "additionalProperties": {"$ref": "#/$defs/expectValue"}
+        },
+        {"$ref": "#/$defs/matcher"}
+      ]
+    },
+    "matcher": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": false,
+      "properties": {
+        "$type": {"enum": ["string", "number", "integer", "boolean", "object", "array", "null"]},
+        "$contains": {"$ref": "#/$defs/expectValue"},
+        "$not": {"$ref": "#/$defs/expectValue"},
+        "$len": {"oneOf": [{"type": "integer", "minimum": 0}, {"$ref": "#/$defs/wholeReference"}]},
+        "$gte": {"oneOf": [{"type": "number"}, {"$ref": "#/$defs/wholeReference"}]},
+        "$lte": {"oneOf": [{"type": "number"}, {"$ref": "#/$defs/wholeReference"}]}
+      }
+    }
+  }
+}

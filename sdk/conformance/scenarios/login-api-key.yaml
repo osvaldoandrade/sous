@@ -1,0 +1,15 @@
+# yaml-language-server: $schema=../scenario.schema.json
+name: login-api-key
+description: >-
+  The client of the default principal holds a Tikti API key, which its token
+  source exchanges for a token at the token URL of auth.provider. The server
+  reads that token as a principal of the tenant, with the scopes of the key.
+steps:
+  - name: the token of the API key names the tenant and its scopes
+    call: auth.whoami
+    expect:
+      result:
+        sub: {$type: string, $not: ""}
+        tenant: "${env.tenant}"
+        roles: {$contains: "cs:function:create"}
+        expires_at: {$type: integer, $gte: 1}

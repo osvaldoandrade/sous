@@ -50,7 +50,8 @@ jobs:
         run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
 
   # The tests that run against the real Tikti and codeQ, built from the
-  # releases pinned in hack/stack/versions.env.
+  # releases pinned in hack/stack/versions.env, and the conformance suite of
+  # the SDKs in Go, TypeScript and Rust on the same stack.
   stack:
     runs-on: ubuntu-latest
     steps:
@@ -58,6 +59,13 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install stable Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
       - name: Install Redis
         run: |
           sudo apt-get update
@@ -67,6 +75,10 @@ jobs:
         run: make stack-up
       - name: Test against the stack
         run: make test-stack
+      # Every scenario of sdk/conformance through each SDK, against a Sous
+      # of its own on the stack.
+      - name: Conformance of the SDKs
+        run: make test-conformance
       # A measurement, printed for the record. SOUS_BENCH_MAX_P95_MS would
       # turn it into a gate.
       - name: Latency of a synchronous invocation

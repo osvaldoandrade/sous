@@ -1,0 +1,3370 @@
+{
+  "format": "sous-conformance/v1",
+  "scenarios": [
+    {
+      "name": "alias-rollback",
+      "description": "Two versions behind one alias. The alias follows the newer one; set back to version 1, it rolls the function back, and the next invocation through it runs the code of version 1.",
+      "vars": {
+        "fn": "conf-${run}-alias"
+      },
+      "steps": [
+        {
+          "name": "deploy the first code",
+          "call": "functions.deploy",
+          "args": {
+            "alias": "live",
+            "config": {
+              "authz": {
+                "invoke_http_roles": [
+                  "cs:function:invoke:api"
+                ]
+              }
+            },
+            "fixture": "answer-v1",
+            "function": "${fn}"
+          },
+          "expect": {
+            "result": {
+              "version": 1
+            }
+          }
+        },
+        {
+          "name": "deploy the second",
+          "call": "functions.deploy",
+          "args": {
+            "alias": "live",
+            "config": {
+              "authz": {
+                "invoke_http_roles": [
+                  "cs:function:invoke:api"
+                ]
+              }
+            },
+            "fixture": "answer-v2",
+            "function": "${fn}"
+          },
+          "expect": {
+            "result": {
+              "version": 2
+            }
+          }
+        },
+        {
+          "name": "the alias runs version 2",
+          "call": "invocations.sync",
+          "args": {
+            "body": {
+              "event": {},
+              "ref": {
+                "alias": "live"
+              }
+            },
+            "function": "${fn}"
+          },
+          "expect": {
+            "result": {
+              "result": {
+                "body": "v2"
+              },
+              "status": "success"
+            }
+          }
+        },
+        {
+          "name": "roll back to version 1",
+          "call": "aliases.set",
+          "args": {
+            "alias": "live",
+            "body": {
+              "version": 1
+            },
+            "function": "${fn}"
+          },
+          "expect": {
+            "result": {
+              "alias": "live",
+              "updated_at_ms": {
+                "$gte": 1,
+                "$type": "integer"
+              },
+              "version": 1
+            }
+          }
+        },
+        {
+          "name": "the alias runs version 1",
+          "call": "invocations.sync",
+          "args": {
+            "body": {
+              "event": {},
+              "ref": {
+                "alias": "live"
+              }
+            },
+            "function": "${fn}"
+          },
+          "expect": {
+            "result": {
+              "result": {
+                "body": "v1"
+              },
+              "status": "success"
+            }
+          }
+        },
+        {
+          "name": "the function has one alias, on version 1",
+          "call": "aliases.list",
+          "args": {
+            "function": "${fn}"
+          },
+          "expect": {
+            "list": {
+              "count": 1,
+              "contains": [
+                {
+                  "alias": "live",
+                  "version": 1
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "the same, as one page",
+          "call": "aliases.listPage",
+          "args": {
+            "function": "${fn}",
+            "query": {
+              "limit": 10
+            }
+          },
+          "expect": {
+            "result": {
+              "items": [
+                {
+                  "alias": "live",
+                  "version": 1
+                }
+              ],
+              "next_cursor": ""
+            }
+          }
+        },
+        {
+          "name": "and version 2 is still its latest",
+          "call": "functions.get",
+          "args": {
+            "function": "${fn}"
+          },
+          "expect": {
+            "result": {
+              "aliases": [
+                {
+                  "alias": "live",
+                  "version": 1
+                }
+              ],
+              "latest_version": {
+                "version": 2
+              }
+            }
+          }
+        }
+      ],
+      "cleanup": [
+        {
+          "call": "functions.delete",
+          "args": {
+            "function": "${fn}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "audit",
+      "description": "The audit history of the tenant holds what the scenario did, the create and the delete of its function, once the events are stored; the steps that read it try again for a while.",
+      "vars": {
+        "fn": "conf-${run}-audited"
+      },
+      "steps": [
+        {
+          "name": "create a function",
+          "call": "functions.create",
+          "args": {
+            "body": {
+              "name": "${fn}"
+            }
+          },
+          "save": {
+            "since": "created_at_ms"
+          }
+        },
+        {
+          "name": "the history has its create",
+          "call": "audit.list",
+          "args": {
+            "query": {
+              "action": "function.create",
+              "since": "${since}"
+            }
+          },
+          "eventually": {
+            "timeout_ms": 10000,
+            "interval_ms": 250
+          },
+          "expect": {
+            "list": {
+              "contains": [
+                {
+                  "action": "function.create",
+                  "outcome": "success",
+                  "resource": {
+                    "$contains": "/${fn}"
+                  },
+                  "tenant": "${env.tenant}"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "delete the function",
+          "call": "functions.delete",
+          "args": {
+            "function": "${fn}"
+          }
+        },
+        {
+          "name": "a page of the history since the create has both",
+          "call": "audit.listPage",
+          "args": {
+            "query": {
+              "limit": 500,
+              "since": "${since}"
+            }
+          },
+          "eventually": {
+            "timeout_ms": 10000,
+            "interval_ms": 250
+          },
+          "expect": {
+            "list": {
+              "contains": [
+                {
+                  "action": "function.create",
+                  "resource": {
+                    "$contains": "/${fn}"
+                  }
+                },
+                {
+                  "action": "function.delete",
+                  "resource": {
+                    "$contains": "/${fn}"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "cleanup": [
+        {
+          "call": "functions.delete",
+          "args": {
+            "function": "${fn}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "cleanup-deletes",
+      "description": "What the deletes leave. A deleted alias is not found and its version stays; a deleted subscription is not found; a deleted function is not found, not listed, and deleting it again is 404.",
+      "vars": {
+        "fn": "conf-${run}-doomed",
+        "sub": "conf-${run}-doomed-sub"
+      },
+      "steps": [
+        {
+          "name": "deploy the function",
+          "call": "functions.deploy",
+          "args": {
+            "alias": "live",
+            "config": {
+              "authz": {
+                "invoke_http_roles": [
+                  "cs:function:invoke:api"
+                ]
+              }
+            },
+            "fixture": "hello",
+            "function": "${fn}"
+          }
+        },
+        {
+          "name": "subscribe it to a topic",
+          "call": "subscriptions.create",
+          "args": {
+            "body": {
+              "mode": "unordered",
+              "name": "${sub}",
+              "ref": {
+                "alias": "live",
+                "function": "${fn}"
+              },
+              "topic": "conformance.${run}.doomed"
+            }
+          }
+        },
+        {
+          "name": "delete the alias",
+          "call": "aliases.delete",
+          "args": {
+            "alias": "live",
+            "function": "${fn}"
+          }
+        },
+        {
+          "name": "the alias is gone",
+          "call": "aliases.get",
+          "args": {
+            "alias": "live",
+            "function": "${fn}"
+          },
+          "expect": {
+            "error": {
+              "status": 404,
+              "code": "CS_NOT_FOUND"
+            }
+          }
+        },
+        {
+          "name": "its version stays",
+          "call": "versions.get",
+          "args": {
+            "function": "${fn}",
+            "version": 1
+          },
+          "expect": {
+            "result": {
+              "version": 1
+            }
+          }
+        },
+        {
+          "name": "delete the subscription",
+          "call": "subscriptions.delete",
+          "args": {
+            "name": "${sub}"
+          }
+        },
+        {
+          "name": "the subscription is gone",
+          "call": "subscriptions.get",
+          "args": {
+            "name": "${sub}"
+          },
+          "expect": {
+            "error": {
+              "status": 404,
+              "code": "CS_NOT_FOUND"
+            }
+          }
+        },
+        {
+          "name": "delete the function",
+          "call": "functions.delete",
+          "args": {
+            "function": "${fn}"
+          }
+        },
+        {
+          "name": "the function is gone",
+          "call": "functions.get",
+          "args": {
+            "function": "${fn}"
+          },
+          "expect": {
+            "error": {
+              "status": 404,
+              "code": "CS_NOT_FOUND"
+            }
+          }
+        },
+        {
+          "name": "and no longer listed, read in pages of 500",
+          "call": "functions.list",
+          "args": {
+            "query": {
+              "limit": 500
+            }
+          },
+          "expect": {
+            "list": {
+              "excludes": [
+                {
+                  "name": "${fn}"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "deleting it again is 404",
+          "call": "functions.delete",
+          "args": {
+            "function": "${fn}"
+          },
+          "expect": {
+            "error": {
+              "status": 404,
+              "code": "CS_NOT_FOUND"
+            }
+          }
+        }
+      ],
+      "cleanup": [
+        {
+          "call": "subscriptions.delete",
+          "args": {
+            "name": "${sub}"
+          }
+        },
+        {
+          "call": "functions.delete",
+          "args": {
+            "function": "${fn}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "deploy",
+      "description": "functions.deploy reads a function directory and its manifest.json, creates the function when it is missing, uploads the draft, publishes it and points the alias at the new version. Deployed again, the function gets version 2 and the alias follows it.",
+      "vars": {
+        "fn": "conf-${run}-deploy"
+      },
+      "steps": [
+        {
+          "name": "deploy a function that does not exist yet",
+          "call": "functions.deploy",
+          "args": {
+            "alias": "live",
+            "config": {
+              "authz": {
+                "invoke_http_roles": [
+                  "cs:function:invoke:api"
+                ]
+              }
+            },
+            "fixture": "hello",
+            "function": "${fn}"
+          },
+          "expect": {
+            "result": {
+              "sha256": {
+                "$not": "",
+                "$type": "string"
+              },
+              "version": 1
+            }
+          }
+        },
+        {
+          "name": "the function, its alias and its version",
+          "call": "functions.get",
+          "args": {
+            "function": "${fn}"
+          },
+          "expect": {
+            "result": {
+              "aliases": [
+                {
+                  "alias": "live",
+                  "version": 1
+                }
+              ],
+              "function": {
+                "deleted_at_ms": null,
+                "entry": "function.js",
+                "handler": "default",
+                "name": "${fn}",
+                "runtime": "cs-js"
+              },
+              "latest_version": {
+                "version": 1
+              }
+            }
+          }
+        },
+        {
+          "name": "deploy the same directory again",
+          "call": "functions.deploy",
+          "args": {
+            "alias": "live",
+            "config": {
+              "authz": {
+                "invoke_http_roles": [
+                  "cs:function:invoke:api"
+                ]
+              }
+            },
+            "fixture": "hello",
+            "function": "${fn}"
+          },
+          "expect": {
+            "result": {
+              "version": 2
+            }
+          }
+        },
+        {
+          "name": "the alias moved to the new version",
+          "call": "aliases.get",
+          "args": {
+            "alias": "live",
+            "function": "${fn}"
+          },
+          "expect": {
+            "result": {
+              "alias": "live",
+              "version": 2
+            }
+          }
+        },
+        {
+          "name": "both versions are kept",
+          "call": "versions.list",
+          "args": {
+            "function": "${fn}"
+          },
+          "expect": {
+            "list": {
+              "count": 2,
+              "contains": [
+                {
+                  "version": 1
+                },
+                {
+                  "version": 2
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "the versions a page at a time, oldest first",
+          "call": "versions.listPage",
+          "args": {
+            "function": "${fn}",
+            "query": {
+              "limit": 1
+            }
+          },
+          "expect": {
+            "result": {
+              "items": [
+                {
+                  "version": 1
+                }
+              ],
+              "next_cursor": {
+                "$not": "",
+                "$type": "string"
+              }
+            }
+          },
+          "save": {
+            "rest": "next_cursor"
+          }
+        },
+        {
+          "name": "the last page",
+          "call": "versions.listPage",
+          "args": {
+            "function": "${fn}",
+            "query": {
+              "cursor": "${rest}",
+              "limit": 1
+            }
+          },
+          "expect": {
+            "result": {
+              "items": [
+                {
+                  "version": 2
+                }
+              ],
+              "next_cursor": ""
+            }
+          }
+        }
+      ],
+      "cleanup": [
+        {
+          "call": "functions.delete",
+          "args": {
+            "function": "${fn}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "egress",
+      "description": "The egress policy of a tenant, as the admin principal, whose tenant nothing else uses: read, replaced, and read back; the cleanup puts back the policy it read.",
+      "vars": {
+        "host": "api-${run}.example.com"
+      },
+      "steps": [
+        {
+          "name": "the policy as it is",
+          "call": "egress.get",
+          "as": "admin",
+          "expect": {
+            "result": {
+              "configured": {
+                "$type": "boolean"
+              },
+              "default_deny": {
+                "$type": "boolean"
+              }
+            }
+          },
+          "save": {
+            "before": "."
+          }
+        },
+        {
+          "name": "replace it",
+          "call": "egress.put",
+          "as": "admin",
+          "args": {
+            "body": {
+              "allowed_hosts": [
+                "${host}",
+                "*.conformance.example"
+              ],
+              "default_deny": true,
+              "denied_hosts": [
+                "blocked.conformance.example"
+              ]
+            }
+          },
+          "expect": {
+            "result": {
+              "allowed_hosts": {
+                "$contains": "${host}",
+                "$len": 2
+              },
+              "configured": true,
+              "default_deny": true,
+              "denied_hosts": [
+                "blocked.conformance.example"
+              ],
+              "updated_at_ms": {
+                "$gte": 1,
+                "$type": "integer"
+              }
+            }
+          }
+        },
+        {
+          "name": "read it back",
+          "call": "egress.get",
+          "as": "admin",
+          "expect": {
+            "result": {
+              "allowed_hosts": {
+                "$contains": "${host}",
+                "$len": 2
+              },
+              "configured": true,
+              "default_deny": true,
+              "denied_hosts": [
+                "blocked.conformance.example"
+              ]
+            }
+          }
+        }
+      ],
+      "cleanup": [
+        {
+          "name": "put back the policy as it was",
+          "call": "egress.put",
+          "as": "admin",
+          "args": {
+            "body": "${before}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "error-conflict-function",
+      "description": "Creating a function again with the same request returns the one that exists; creating it under the same name with another runtime is 409 CS_ALREADY_EXISTS.",
+      "vars": {
+        "fn": "conf-${run}-twice"
+      },
+      "steps": [
+        {
+          "name": "create the function",
+          "call": "functions.create",
+          "args": {
+            "body": {
+              "name": "${fn}"
+            }
+          },
+          "expect": {
+            "result": {
+              "name": "${fn}",
+              "runtime": "cs-js"
+            }
+          }
+        },
+        {
+          "name": "the same request again returns it",
+          "call": "functions.create",
+          "args": {
+            "body": {
+              "name": "${fn}"
+            }
+          },
+          "expect": {
+            "result": {
+              "name": "${fn}",
+              "runtime": "cs-js"
+            }
+          }
+        },
+        {
+          "name": "the same name with another runtime is taken",
+          "call": "functions.create",
+          "args": {
+            "body": {
+              "entry": "function.py",
+              "name": "${fn}",
+              "runtime": "cs-python"
+            }
+          },
+          "expect": {
+            "error": {
+              "status": 409,
+              "code": "CS_ALREADY_EXISTS"
+            }
+          }
+        }
+      ],
+      "cleanup": [
+        {
+          "call": "functions.delete",
+          "args": {
+            "function": "${fn}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "error-conflict-subscription",
+      "description": "A subscription name that a subscription of the namespace already has is 409 CS_ALREADY_EXISTS, even for another topic, and the subscription that holds it does not change.",
+      "vars": {
+        "fn": "conf-${run}-subscriber",
+        "sub": "conf-${run}-sub"
+      },
+      "steps": [
+        {
+          "name": "create the function it runs",
+          "call": "functions.create",
+          "args": {
+            "body": {
+              "name": "${fn}"
+            }
+          }
+        },
+        {
+          "name": "subscribe it to a topic",
+          "call": "subscriptions.create",
+          "args": {
+            "body": {
+              "mode": "unordered",
+              "name": "${sub}",
+              "ref": {
+                "alias": "live",
+                "function": "${fn}"
+              },
+              "topic": "conformance.${run}.first"
+            }
+          },
+          "expect": {
+            "result": {
+              "enabled": true,
+              "mode": "unordered",
+              "name": "${sub}",
+              "namespace": "default",
+              "ref": {
+                "alias": "live",
+                "function": "${fn}"
+              },
+              "tenant": "${env.tenant}",
+              "topic": "conformance.${run}.first"
+            }
+          }
+        },
+        {
+          "name": "the name is taken, whatever the topic",
+          "call": "subscriptions.create",
+          "args": {
+            "body": {
+              "mode": "unordered",
+              "name": "${sub}",
+              "ref": {
+                "alias": "live",
+                "function": "${fn}"
+              },
+              "topic": "conformance.${run}.second"
+            }
+          },
+          "expect": {
+            "error": {
+              "status": 409,
+              "code": "CS_ALREADY_EXISTS"
+            }
+          }
+        },
+        {
+          "name": "the subscription keeps its topic",
+          "call": "subscriptions.get",
+          "args": {
+            "name": "${sub}"
+          },
+          "expect": {
+            "result": {
+              "name": "${sub}",
+              "topic": "conformance.${run}.first"
+            }
+          }
+        }
+      ],
+      "cleanup": [
+        {
+          "call": "subscriptions.delete",
+          "args": {
+            "name": "${sub}"
+          }
+        },
+        {
+          "call": "functions.delete",
+          "args": {
+            "function": "${fn}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "error-forbidden",
+      "description": "The reader principal holds a key of the tenant with one scope, cs:function:read. It reads a function, and anything else it tries is 403 CS_AUTHZ_DENIED. A call for another tenant than the token's is 403 CS_AUTHZ_RESOURCE_MISMATCH, whatever the scopes.",
+      "vars": {
+        "fn": "conf-${run}-guarded"
+      },
+      "steps": [
+        {
+          "name": "the default principal creates a function",
+          "call": "functions.create",
+          "args": {
+            "body": {
+              "name": "${fn}"
+            }
+          }
+        },
+        {
+          "name": "the reader's token has the scope to read, and not to create",
+          "call": "auth.whoami",
+          "as": "reader",
+          "expect": {
+            "result": {
+              "roles": {
+                "$contains": "cs:function:read",
+                "$not": {
+                  "$contains": "cs:function:create"
+                }
+              },
+              "tenant": "${env.tenant}"
+            }
+          }
+        },
+        {
+          "name": "the reader reads the function",
+          "call": "functions.get",
+          "as": "reader",
+          "args": {
+            "function": "${fn}"
+          },
+          "expect": {
+            "result": {
+              "function": {
+                "name": "${fn}"
+              }
+            }
+          }
+        },
+        {
+          "name": "the reader may not create one",
+          "call": "functions.create",
+          "as": "reader",
+          "args": {
+            "body": {
+              "name": "conf-${run}-other"
+            }
+          },
+          "expect": {
+            "error": {
+              "status": 403,
+              "code": "CS_AUTHZ_DENIED"
+            }
+          }
+        },
+        {
+          "name": "nor delete one",
+          "call": "functions.delete",
+          "as": "reader",
+          "args": {
+            "function": "${fn}"
+          },
+          "expect": {
+            "error": {
+              "status": 403,
+              "code": "CS_AUTHZ_DENIED"
+            }
+          }
+        },
+        {
+          "name": "no token reaches another tenant",
+          "call": "functions.get",
+          "tenant": "${env.other_tenant}",
+          "args": {
+            "function": "${fn}"
+          },
+          "expect": {
+            "error": {
+              "status": 403,
+              "code": "CS_AUTHZ_RESOURCE_MISMATCH"
+            }
+          }
+        }
+      ],
+      "cleanup": [
+        {
+          "call": "functions.delete",
+          "args": {
+            "function": "${fn}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "error-not-found",
+      "description": "A record that the call names and that does not exist is 404 CS_NOT_FOUND, which the SDK returns as its API error, without Retry-After and without trying again.",
+      "vars": {
+        "fn": "conf-${run}-missing"
+      },
+      "steps": [
+        {
+          "name": "a function that does not exist",
+          "call": "functions.get",
+          "args": {
+            "function": "${fn}"
+          },
+          "expect": {
+            "error": {
+              "status": 404,
+              "code": "CS_NOT_FOUND",
+              "retry_after": "absent"
+            }
+          }
+        },
+        {
+          "name": "an alias of a function that does not exist",
+          "call": "aliases.get",
+          "args": {
+            "alias": "live",
+            "function": "${fn}"
+          },
+          "expect": {
+            "error": {
+              "status": 404,
+              "code": "CS_NOT_FOUND"
+            }
+          }
+        },
+        {
+          "name": "an activation that never existed",
+          "call": "activations.get",
+          "args": {
+            "activation_id": "00000000-0000-4000-8000-000000000000"
+          },
+          "expect": {
+            "error": {
+              "status": 404,
+              "code": "CS_NOT_FOUND"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "error-rate-limited",
+      "description": "The control plane limits the rate of :invoke for each tenant. Called again and again as the throttled principal, whose tenant no other scenario uses, invocations.sync ends with 429 CS_RATE_LIMITED and a Retry-After. The SDK does not retry a POST that has no Idempotency-Key, so the 429 reaches the caller. The function does not exist: each call within the rate is 404 and runs nothing, and counts against the rate all the same.",
+      "vars": {
+        "fn": "conf-${run}-absent"
+      },
+      "steps": [
+        {
+          "name": "invoke until the tenant is over its rate",
+          "call": "invocations.sync",
+          "as": "throttled",
+          "args": {
+            "body": {
+              "event": {},
+              "ref": {
+                "alias": "live"
+              }
+            },
+            "function": "${fn}"
+          },
+          "eventually": {
+            "timeout_ms": 30000,
+            "interval_ms": 0
+          },
+          "expect": {
+            "error": {
+              "status": 429,
+              "code": "CS_RATE_LIMITED",
+              "retry_after": "present"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "error-too-large",
+      "description": "A draft whose files hold one byte more than the server's bundle limit, which info.get tells, is 413 CS_BUNDLE_TOO_LARGE. The body itself stays within the limit of a JSON upload, so the server reads it whole and answers.",
+      "vars": {
+        "fn": "conf-${run}-large"
+      },
+      "steps": [
+        {
+          "name": "read the bundle limit",
+          "call": "info.get",
+          "save": {
+            "max_bundle": "limits.max_bundle_bytes"
+          }
+        },
+        {
+          "name": "create the function",
+          "call": "functions.create",
+          "args": {
+            "body": {
+              "name": "${fn}"
+            }
+          }
+        },
+        {
+          "name": "upload a draft one byte over the limit",
+          "call": "functions.uploadDraft",
+          "args": {
+            "body": {
+              "files": {
+                "function.js": {
+                  "$base64_fill": {
+                    "bytes": "${max_bundle}",
+                    "plus": 1
+                  }
+                }
+              }
+            },
+            "function": "${fn}"
+          },
+          "timeout_ms": 120000,
+          "expect": {
+            "error": {
+              "status": 413,
+              "code": "CS_BUNDLE_TOO_LARGE"
+            }
+          }
+        }
+      ],
+      "cleanup": [
+        {
+          "call": "functions.delete",
+          "args": {
+            "function": "${fn}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "invoke-async-wait",
+      "description": "An asynchronous invocation is answered at once with a queued activation, which invocations.wait follows until it has ended. The log of queued work is stored with its final state or right after it, so the step that reads it tries again for a while.",
+      "vars": {
+        "fn": "conf-${run}-async"
+      },
+      "steps": [
+        {
+          "name": "deploy the function",
+          "call": "functions.deploy",
+          "args": {
+            "alias": "live",
+            "config": {
+              "authz": {
+                "invoke_http_roles": [
+                  "cs:function:invoke:api"
+                ]
+              }
+            },
+            "fixture": "hello",
+            "function": "${fn}"
+          }
+        },
+        {
+          "name": "queue an invocation",
+          "call": "invocations.async",
+          "args": {
+            "body": {
+              "event": {
+                "name": "later"
+              },
+              "ref": {
+                "alias": "live"
+              }
+            },
+            "function": "${fn}"
+          },
+          "expect": {
+            "result": {
+              "activation_id": {
+                "$not": "",
+                "$type": "string"
+              },
+              "status": "queued"
+            }
+          },
+          "save": {
+            "act": "activation_id"
+          }
+        },
+        {
+          "name": "wait until it has ended",
+          "call": "invocations.wait",
+          "args": {
+            "activation_id": "${act}"
+          },
+          "expect": {
+            "result": {
+              "activation_id": "${act}",
+              "function": "${fn}",
+              "result": {
+                "body": "{\"message\":\"hello, later\"}",
+                "statusCode": 200
+              },
+              "status": "success",
+              "trigger": {
+                "type": "api"
+              }
+            }
+          }
+        },
+        {
+          "name": "its record says the same",
+          "call": "activations.get",
+          "args": {
+            "activation_id": "${act}"
+          },
+          "expect": {
+            "result": {
+              "activation_id": "${act}",
+              "status": "success"
+            }
+          }
+        },
+        {
+          "name": "its log",
+          "call": "logs.list",
+          "args": {
+            "activation_id": "${act}"
+          },
+          "eventually": {
+            "timeout_ms": 10000,
+            "interval_ms": 250
+          },
+          "expect": {
+            "list": {
+              "count": 1,
+              "contains": [
+                {
+                  "$contains": "greeting later"
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "cleanup": [
+        {
+          "call": "functions.delete",
+          "args": {
+            "function": "${fn}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "invoke-http",
+      "description": "Requests through the HTTP gateway, with every method, with and without a path below the function: the function sees the method, the path, the query, the headers and the body, and its answer comes back with its status, its headers and its body, whatever the status. An error of the gateway itself is an API error.",
+      "vars": {
+        "base": "/v1/web/${env.tenant}/default/conf-${run}-echo",
+        "fn": "conf-${run}-echo"
+      },
+      "steps": [
+        {
+          "name": "deploy a function that echoes the request",
+          "call": "functions.deploy",
+          "args": {
+            "alias": "live",
+            "config": {
+              "authz": {
+                "invoke_http_roles": [
+                  "cs:function:invoke:http"
+                ]
+              }
+            },
+            "fixture": "echo",
+            "function": "${fn}"
+          }
+        },
+        {
+          "name": "GET below the function, with a query and a header",
+          "call": "invocations.http",
+          "args": {
+            "function": "${fn}",
+            "headers": {
+              "x-greeting": "hello"
+            },
+            "method": "GET",
+            "query": {
+              "q": "x"
+            },
+            "ref": "live",
+            "subpath": "items/42"
+          },
+          "expect": {
+            "result": {
+              "body": "",
+              "headers": {
+                "content-type": "text/plain",
+                "x-echo-greeting": "hello",
+                "x-echo-method": "GET",
+                "x-echo-path": "${base}/live/items/42",
+                "x-echo-query": "q=x"
+              },
+              "status": 200
+            }
+          }
+        },
+        {
+          "name": "GET the function itself, by its version",
+          "call": "invocations.http",
+          "args": {
+            "function": "${fn}",
+            "method": "GET",
+            "ref": "1"
+          },
+          "expect": {
+            "result": {
+              "headers": {
+                "x-echo-method": "GET",
+                "x-echo-path": "${base}/1"
+              },
+              "status": 200
+            }
+          }
+        },
+        {
+          "name": "POST a body below the function",
+          "call": "invocations.http",
+          "args": {
+            "body": "ping",
+            "function": "${fn}",
+            "method": "POST",
+            "ref": "live",
+            "subpath": "orders"
+          },
+          "expect": {
+            "result": {
+              "body": "ping",
+              "headers": {
+                "x-echo-method": "POST",
+                "x-echo-path": "${base}/live/orders"
+              },
+              "status": 201
+            }
+          }
+        },
+        {
+          "name": "POST a body to the function itself",
+          "call": "invocations.http",
+          "args": {
+            "body": "pong",
+            "function": "${fn}",
+            "method": "POST",
+            "ref": "live"
+          },
+          "expect": {
+            "result": {
+              "body": "pong",
+              "headers": {
+                "x-echo-path": "${base}/live"
+              },
+              "status": 201
+            }
+          }
+        },
+        {
+          "name": "PUT below the function",
+          "call": "invocations.http",
+          "args": {
+            "body": "put",
+            "function": "${fn}",
+            "method": "PUT",
+            "ref": "live",
+            "subpath": "items/42"
+          },
+          "expect": {
+            "result": {
+              "body": "put",
+              "headers": {
+                "x-echo-method": "PUT",
+                "x-echo-path": "${base}/live/items/42"
+              },
+              "status": 200
+            }
+          }
+        },
+        {
+          "name": "PUT to the function itself",
+          "call": "invocations.http",
+          "args": {
+            "body": "put",
+            "function": "${fn}",
+            "method": "PUT",
+            "ref": "live"
+          },
+          "expect": {
+            "result": {
+              "body": "put",
+              "headers": {
+                "x-echo-method": "PUT",
+                "x-echo-path": "${base}/live"
+              },
+              "status": 200
+            }
+          }
+        },
+        {
+          "name": "PATCH below the function",
+          "call": "invocations.http",
+          "args": {
+            "body": "patch",
+            "function": "${fn}",
+            "method": "PATCH",
+            "ref": "live",
+            "subpath": "items/42"
+          },
+          "expect": {
+            "result": {
+              "body": "patch",
+              "headers": {
+                "x-echo-method": "PATCH",
+                "x-echo-path": "${base}/live/items/42"
+              },
+              "status": 200
+            }
+          }
+        },
+        {
+          "name": "PATCH the function itself",
+          "call": "invocations.http",
+          "args": {
+            "body": "patch",
+            "function": "${fn}",
+            "method": "PATCH",
+            "ref": "live"
+          },
+          "expect": {
+            "result": {
+              "body": "patch",
+              "headers": {
+                "x-echo-method": "PATCH",
+                "x-echo-path": "${base}/live"
+              },
+              "status": 200
+            }
+          }
+        },
+        {
+          "name": "DELETE below the function",
+          "call": "invocations.http",
+          "args": {
+            "function": "${fn}",
+            "method": "DELETE",
+            "ref": "live",
+            "subpath": "items/42"
+          },
+          "expect": {
+            "result": {
+              "headers": {
+                "x-echo-method": "DELETE",
+                "x-echo-path": "${base}/live/items/42"
+              },
+              "status": 200
+            }
+          }
+        },
+        {
+          "name": "DELETE the function itself",
+          "call": "invocations.http",
+          "args": {
+            "function": "${fn}",
+            "method": "DELETE",
+            "ref": "live"
+          },
+          "expect": {
+            "result": {
+              "headers": {
+                "x-echo-method": "DELETE",
+                "x-echo-path": "${base}/live"
+              },
+              "status": 200
+            }
+          }
+        },
+        {
+          "name": "the function's own 404 is a result",
+          "call": "invocations.http",
+          "args": {
+            "function": "${fn}",
+            "method": "GET",
+            "ref": "live",
+            "subpath": "missing"
+          },
+          "expect": {
+            "result": {
+              "body": "not here",
+              "status": 404
+            }
+          }
+        },
+        {
+          "name": "an alias the function does not have is the gateway's own 404",
+          "call": "invocations.http",
+          "args": {
+            "function": "${fn}",
+            "method": "GET",
+            "ref": "nowhere"
+          },
+          "expect": {
+            "error": {
+              "status": 404,
+              "code": "CS_NOT_FOUND"
+            }
+          }
+        }
+      ],
+      "cleanup": [
+        {
+          "call": "functions.delete",
+          "args": {
+            "function": "${fn}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "invoke-sync",
+      "description": "A synchronous invocation answers with what the function returned, and its activation is on record as soon as the call returns: by its ID, as the root of its tree, and in the list of the function's activations. The same call repeated under one Idempotency-Key is answered with the first activation.",
+      "vars": {
+        "fn": "conf-${run}-sync",
+        "key": "conf-${run}-once"
+      },
+      "steps": [
+        {
+          "name": "deploy the function",
+          "call": "functions.deploy",
+          "args": {
+            "alias": "live",
+            "config": {
+              "authz": {
+                "invoke_http_roles": [
+                  "cs:function:invoke:api"
+                ]
+              }
+            },
+            "fixture": "hello",
+            "function": "${fn}"
+          }
+        },
+        {
+          "name": "invoke it through its alias and wait for the answer",
+          "call": "invocations.sync",
+          "args": {
+            "body": {
+              "event": {
+                "name": "conformance"
+              },
+              "ref": {
+                "alias": "live"
+              }
+            },
+            "function": "${fn}"
+          },
+          "expect": {
+            "result": {
+              "activation_id": {
+                "$not": "",
+                "$type": "string"
+              },
+              "error": null,
+              "result": {
+                "body": "{\"message\":\"hello, conformance\"}",
+                "statusCode": 200
+              },
+              "status": "success"
+            }
+          },
+          "save": {
+            "act": "activation_id"
+          }
+        },
+        {
+          "name": "its activation",
+          "call": "activations.get",
+          "args": {
+            "activation_id": "${act}"
+          },
+          "expect": {
+            "result": {
+              "activation_id": "${act}",
+              "function": "${fn}",
+              "namespace": "default",
+              "resolved_version": 1,
+              "result": {
+                "body": "{\"message\":\"hello, conformance\"}",
+                "statusCode": 200
+              },
+              "status": "success",
+              "tenant": "${env.tenant}",
+              "trigger": {
+                "type": "api"
+              }
+            }
+          }
+        },
+        {
+          "name": "its tree, of one activation",
+          "call": "activations.tree",
+          "args": {
+            "activation_id": "${act}"
+          },
+          "expect": {
+            "result": {
+              "activation_id": "${act}",
+              "tree": {
+                "activation_id": "${act}",
+                "function": "${fn}",
+                "status": "success"
+              },
+              "truncated": false
+            }
+          }
+        },
+        {
+          "name": "the list of the function's activations has it",
+          "call": "activations.list",
+          "args": {
+            "query": {
+              "function": "${fn}",
+              "namespace": "default"
+            }
+          },
+          "expect": {
+            "list": {
+              "contains": [
+                {
+                  "activation_id": "${act}",
+                  "status": "success"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "and so does a page of it",
+          "call": "activations.listPage",
+          "args": {
+            "query": {
+              "function": "${fn}",
+              "limit": 500,
+              "namespace": "default"
+            }
+          },
+          "expect": {
+            "list": {
+              "contains": [
+                {
+                  "activation_id": "${act}"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "a call with an Idempotency-Key",
+          "call": "invocations.sync",
+          "args": {
+            "body": {
+              "event": {
+                "name": "once"
+              },
+              "ref": {
+                "alias": "live"
+              }
+            },
+            "function": "${fn}",
+            "idempotency_key": "${key}"
+          },
+          "expect": {
+            "result": {
+              "result": {
+                "body": "{\"message\":\"hello, once\"}"
+              },
+              "status": "success"
+            }
+          },
+          "save": {
+            "keyed": "activation_id"
+          }
+        },
+        {
+          "name": "the same call under the same key gets the same activation",
+          "call": "invocations.sync",
+          "args": {
+            "body": {
+              "event": {
+                "name": "once"
+              },
+              "ref": {
+                "alias": "live"
+              }
+            },
+            "function": "${fn}",
+            "idempotency_key": "${key}"
+          },
+          "expect": {
+            "result": {
+              "activation_id": "${keyed}",
+              "status": "success"
+            }
+          }
+        }
+      ],
+      "cleanup": [
+        {
+          "call": "functions.delete",
+          "args": {
+            "function": "${fn}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "login-api-key",
+      "description": "The client of the default principal holds a Tikti API key, which its token source exchanges for a token at the token URL of auth.provider. The server reads that token as a principal of the tenant, with the scopes of the key.",
+      "steps": [
+        {
+          "name": "the token of the API key names the tenant and its scopes",
+          "call": "auth.whoami",
+          "expect": {
+            "result": {
+              "expires_at": {
+                "$gte": 1,
+                "$type": "integer"
+              },
+              "roles": {
+                "$contains": "cs:function:create"
+              },
+              "sub": {
+                "$not": "",
+                "$type": "string"
+              },
+              "tenant": "${env.tenant}"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "logs",
+      "description": "The log of an activation: every line at once, which logs.list reads page after page; one page at a time, linked by next_cursor; and followed while the activation runs, which logs.follow does until the activation has ended and its log has been read to the end.",
+      "vars": {
+        "fn": "conf-${run}-logs"
+      },
+      "steps": [
+        {
+          "name": "deploy a function that logs three lines",
+          "call": "functions.deploy",
+          "args": {
+            "alias": "live",
+            "config": {
+              "authz": {
+                "invoke_http_roles": [
+                  "cs:function:invoke:api"
+                ]
+              }
+            },
+            "fixture": "logger",
+            "function": "${fn}"
+          }
+        },
+        {
+          "name": "run it",
+          "call": "invocations.sync",
+          "args": {
+            "body": {
+              "event": {},
+              "ref": {
+                "alias": "live"
+              }
+            },
+            "function": "${fn}"
+          },
+          "expect": {
+            "result": {
+              "result": {
+                "body": "logged 3 lines"
+              },
+              "status": "success"
+            }
+          },
+          "save": {
+            "act": "activation_id"
+          }
+        },
+        {
+          "name": "every line, in pages of two",
+          "call": "logs.list",
+          "args": {
+            "activation_id": "${act}",
+            "query": {
+              "limit": 2
+            }
+          },
+          "expect": {
+            "result": [
+              {
+                "$contains": "line 1 of 3"
+              },
+              {
+                "$contains": "line 2 of 3"
+              },
+              {
+                "$contains": "line 3 of 3"
+              }
+            ]
+          }
+        },
+        {
+          "name": "the first page",
+          "call": "logs.listPage",
+          "args": {
+            "activation_id": "${act}",
+            "query": {
+              "limit": 2
+            }
+          },
+          "expect": {
+            "result": {
+              "chunks": [
+                {
+                  "$contains": "line 1 of 3"
+                },
+                {
+                  "$contains": "line 2 of 3"
+                }
+              ],
+              "next_cursor": {
+                "$not": "",
+                "$type": "string"
+              },
+              "truncated": false
+            }
+          },
+          "save": {
+            "rest": "next_cursor"
+          }
+        },
+        {
+          "name": "the last page, which has no next one",
+          "call": "logs.listPage",
+          "args": {
+            "activation_id": "${act}",
+            "query": {
+              "cursor": "${rest}",
+              "limit": 2
+            }
+          },
+          "expect": {
+            "result": {
+              "chunks": [
+                {
+                  "$contains": "line 3 of 3"
+                }
+              ],
+              "next_cursor": ""
+            }
+          }
+        },
+        {
+          "name": "run it without waiting",
+          "call": "invocations.async",
+          "args": {
+            "body": {
+              "event": {},
+              "ref": {
+                "alias": "live"
+              }
+            },
+            "function": "${fn}"
+          },
+          "save": {
+            "later": "activation_id"
+          }
+        },
+        {
+          "name": "follow its log from before it runs until it has ended",
+          "call": "logs.follow",
+          "args": {
+            "activation_id": "${later}"
+          },
+          "expect": {
+            "result": [
+              {
+                "line": {
+                  "$contains": "line 1 of 3"
+                },
+                "offset": 0
+              },
+              {
+                "line": {
+                  "$contains": "line 2 of 3"
+                },
+                "offset": 1
+              },
+              {
+                "line": {
+                  "$contains": "line 3 of 3"
+                },
+                "offset": 2
+              }
+            ]
+          }
+        }
+      ],
+      "cleanup": [
+        {
+          "call": "functions.delete",
+          "args": {
+            "function": "${fn}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "pagination",
+      "description": "Five functions in a namespace of their own, read two at a time. The pages follow each other by next_cursor, in the order of the names, up to a page without one; functions.list walks every page by itself. The namespace is listed while it holds functions.",
+      "namespace": "conf-${run}",
+      "steps": [
+        {
+          "call": "functions.create",
+          "args": {
+            "body": {
+              "name": "alpha"
+            }
+          }
+        },
+        {
+          "call": "functions.create",
+          "args": {
+            "body": {
+              "name": "bravo"
+            }
+          }
+        },
+        {
+          "call": "functions.create",
+          "args": {
+            "body": {
+              "name": "charlie"
+            }
+          }
+        },
+        {
+          "call": "functions.create",
+          "args": {
+            "body": {
+              "name": "delta"
+            }
+          }
+        },
+        {
+          "call": "functions.create",
+          "args": {
+            "body": {
+              "name": "echo"
+            }
+          }
+        },
+        {
+          "name": "the first page",
+          "call": "functions.listPage",
+          "args": {
+            "query": {
+              "limit": 2
+            }
+          },
+          "expect": {
+            "result": {
+              "items": [
+                {
+                  "name": "alpha"
+                },
+                {
+                  "name": "bravo"
+                }
+              ],
+              "next_cursor": {
+                "$not": "",
+                "$type": "string"
+              }
+            }
+          },
+          "save": {
+            "second": "next_cursor"
+          }
+        },
+        {
+          "name": "the second page",
+          "call": "functions.listPage",
+          "args": {
+            "query": {
+              "cursor": "${second}",
+              "limit": 2
+            }
+          },
+          "expect": {
+            "result": {
+              "items": [
+                {
+                  "name": "charlie"
+                },
+                {
+                  "name": "delta"
+                }
+              ],
+              "next_cursor": {
+                "$not": "",
+                "$type": "string"
+              }
+            }
+          },
+          "save": {
+            "third": "next_cursor"
+          }
+        },
+        {
+          "name": "the last page, which has no next one",
+          "call": "functions.listPage",
+          "args": {
+            "query": {
+              "cursor": "${third}",
+              "limit": 2
+            }
+          },
+          "expect": {
+            "result": {
+              "items": [
+                {
+                  "name": "echo",
+                  "namespace": "conf-${run}"
+                }
+              ],
+              "next_cursor": ""
+            }
+          }
+        },
+        {
+          "name": "every function, page after page",
+          "call": "functions.list",
+          "args": {
+            "query": {
+              "limit": 2
+            }
+          },
+          "expect": {
+            "result": [
+              {
+                "name": "alpha"
+              },
+              {
+                "name": "bravo"
+              },
+              {
+                "name": "charlie"
+              },
+              {
+                "name": "delta"
+              },
+              {
+                "name": "echo"
+              }
+            ]
+          }
+        },
+        {
+          "name": "the namespace is listed",
+          "call": "namespaces.list",
+          "expect": {
+            "list": {
+              "contains": [
+                {
+                  "name": "conf-${run}"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "a page of one namespace",
+          "call": "namespaces.listPage",
+          "args": {
+            "query": {
+              "limit": 1
+            }
+          },
+          "expect": {
+            "result": {
+              "items": {
+                "$len": 1
+              },
+              "next_cursor": {
+                "$type": "string"
+              }
+            }
+          }
+        }
+      ],
+      "cleanup": [
+        {
+          "call": "functions.delete",
+          "args": {
+            "function": "alpha"
+          }
+        },
+        {
+          "call": "functions.delete",
+          "args": {
+            "function": "bravo"
+          }
+        },
+        {
+          "call": "functions.delete",
+          "args": {
+            "function": "charlie"
+          }
+        },
+        {
+          "call": "functions.delete",
+          "args": {
+            "function": "delta"
+          }
+        },
+        {
+          "call": "functions.delete",
+          "args": {
+            "function": "echo"
+          }
+        }
+      ]
+    },
+    {
+      "name": "publish-by-steps",
+      "description": "The calls that functions.deploy makes, one by one: create the function, upload its files as a draft, publish the draft under an alias, and read the version back, with the limits of the manifest where the publish left them out.",
+      "vars": {
+        "fn": "conf-${run}-steps"
+      },
+      "steps": [
+        {
+          "name": "create the function",
+          "call": "functions.create",
+          "args": {
+            "body": {
+              "name": "${fn}"
+            }
+          },
+          "expect": {
+            "result": {
+              "created_at_ms": {
+                "$gte": 1,
+                "$type": "integer"
+              },
+              "entry": "function.js",
+              "handler": "default",
+              "name": "${fn}",
+              "namespace": "default",
+              "runtime": "cs-js",
+              "tenant": "${env.tenant}"
+            }
+          }
+        },
+        {
+          "name": "upload its files as a draft",
+          "call": "functions.uploadDraft",
+          "args": {
+            "body": {
+              "files": {
+                "$fixture_files": "hello"
+              }
+            },
+            "function": "${fn}"
+          },
+          "expect": {
+            "result": {
+              "draft_id": {
+                "$contains": "drf_",
+                "$type": "string"
+              },
+              "sha256": {
+                "$not": "",
+                "$type": "string"
+              },
+              "size_bytes": {
+                "$gte": 1
+              }
+            }
+          },
+          "save": {
+            "draft": "draft_id",
+            "sha": "sha256"
+          }
+        },
+        {
+          "name": "publish the draft under an alias",
+          "call": "versions.publish",
+          "args": {
+            "body": {
+              "alias": "live",
+              "config": {
+                "authz": {
+                  "invoke_http_roles": [
+                    "cs:function:invoke:api"
+                  ]
+                }
+              },
+              "draft_id": "${draft}"
+            },
+            "function": "${fn}"
+          },
+          "expect": {
+            "result": {
+              "sha256": "${sha}",
+              "version": 1
+            }
+          }
+        },
+        {
+          "name": "the version has the code of the draft and the limits of the manifest",
+          "call": "versions.get",
+          "args": {
+            "function": "${fn}",
+            "version": 1
+          },
+          "expect": {
+            "result": {
+              "config": {
+                "authz": {
+                  "invoke_http_roles": [
+                    "cs:function:invoke:api"
+                  ]
+                },
+                "max_concurrency": 4,
+                "memory_mb": 64,
+                "timeout_ms": 3000
+              },
+              "sha256": "${sha}",
+              "version": 1
+            }
+          }
+        },
+        {
+          "name": "the alias points at it",
+          "call": "aliases.get",
+          "args": {
+            "alias": "live",
+            "function": "${fn}"
+          },
+          "expect": {
+            "result": {
+              "alias": "live",
+              "version": 1
+            }
+          }
+        },
+        {
+          "name": "the version runs, named by its number",
+          "call": "invocations.sync",
+          "args": {
+            "body": {
+              "event": {
+                "name": "steps"
+              },
+              "ref": {
+                "version": 1
+              }
+            },
+            "function": "${fn}"
+          },
+          "expect": {
+            "result": {
+              "result": {
+                "body": "{\"message\":\"hello, steps\"}",
+                "statusCode": 200
+              },
+              "status": "success"
+            }
+          }
+        }
+      ],
+      "cleanup": [
+        {
+          "call": "functions.delete",
+          "args": {
+            "function": "${fn}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "schedules",
+      "description": "The life of two schedules in a namespace of their own: created on codeQ, read, listed and paged, deleted, and not found after. A name that is taken is 409, and the schedule that holds it stays as it was. The same create under one Idempotency-Key gets the stored answer, and another create under it is 409. The schedules tick once a day, so none ticks while the scenario runs.",
+      "namespace": "conf-${run}",
+      "vars": {
+        "fn": "conf-${run}-ticked",
+        "key": "conf-${run}-schedule"
+      },
+      "steps": [
+        {
+          "name": "create the function the schedules run",
+          "call": "functions.create",
+          "args": {
+            "body": {
+              "name": "${fn}"
+            }
+          }
+        },
+        {
+          "name": "create a schedule under an Idempotency-Key",
+          "call": "schedules.create",
+          "args": {
+            "body": {
+              "every_seconds": 86400,
+              "name": "daily-a",
+              "overlap_policy": "skip",
+              "payload": {
+                "from": "conformance"
+              },
+              "ref": {
+                "alias": "live",
+                "function": "${fn}"
+              }
+            },
+            "idempotency_key": "${key}"
+          },
+          "expect": {
+            "result": {
+              "created_at_ms": {
+                "$gte": 1,
+                "$type": "integer"
+              },
+              "enabled": true,
+              "every_seconds": 86400,
+              "name": "daily-a",
+              "namespace": "conf-${run}",
+              "overlap_policy": "skip",
+              "payload": {
+                "from": "conformance"
+              },
+              "ref": {
+                "alias": "live",
+                "function": "${fn}"
+              },
+              "tenant": "${env.tenant}"
+            }
+          },
+          "save": {
+            "created": "created_at_ms"
+          }
+        },
+        {
+          "name": "the same request under the key gets the stored answer",
+          "call": "schedules.create",
+          "args": {
+            "body": {
+              "every_seconds": 86400,
+              "name": "daily-a",
+              "overlap_policy": "skip",
+              "payload": {
+                "from": "conformance"
+              },
+              "ref": {
+                "alias": "live",
+                "function": "${fn}"
+              }
+            },
+            "idempotency_key": "${key}"
+          },
+          "expect": {
+            "result": {
+              "created_at_ms": "${created}",
+              "name": "daily-a"
+            }
+          }
+        },
+        {
+          "name": "another request under the key is 409",
+          "call": "schedules.create",
+          "args": {
+            "body": {
+              "every_seconds": 86400,
+              "name": "daily-z",
+              "overlap_policy": "skip",
+              "ref": {
+                "alias": "live",
+                "function": "${fn}"
+              }
+            },
+            "idempotency_key": "${key}"
+          },
+          "expect": {
+            "error": {
+              "status": 409,
+              "code": "CS_IDEMPOTENCY_CONFLICT"
+            }
+          }
+        },
+        {
+          "name": "create a second schedule",
+          "call": "schedules.create",
+          "args": {
+            "body": {
+              "every_seconds": 86400,
+              "name": "daily-b",
+              "overlap_policy": "skip",
+              "ref": {
+                "alias": "live",
+                "function": "${fn}"
+              }
+            }
+          }
+        },
+        {
+          "name": "a name that is taken is 409",
+          "call": "schedules.create",
+          "args": {
+            "body": {
+              "every_seconds": 3600,
+              "name": "daily-a",
+              "overlap_policy": "skip",
+              "ref": {
+                "alias": "live",
+                "function": "${fn}"
+              }
+            }
+          },
+          "expect": {
+            "error": {
+              "status": 409,
+              "code": "CS_ALREADY_EXISTS"
+            }
+          }
+        },
+        {
+          "name": "the first stays as it was",
+          "call": "schedules.get",
+          "args": {
+            "name": "daily-a"
+          },
+          "expect": {
+            "result": {
+              "enabled": true,
+              "every_seconds": 86400,
+              "name": "daily-a",
+              "payload": {
+                "from": "conformance"
+              }
+            }
+          }
+        },
+        {
+          "name": "every schedule of the namespace, by name",
+          "call": "schedules.list",
+          "expect": {
+            "result": [
+              {
+                "name": "daily-a"
+              },
+              {
+                "name": "daily-b"
+              }
+            ]
+          }
+        },
+        {
+          "name": "the first page of one",
+          "call": "schedules.listPage",
+          "args": {
+            "query": {
+              "limit": 1
+            }
+          },
+          "expect": {
+            "result": {
+              "items": [
+                {
+                  "name": "daily-a"
+                }
+              ],
+              "next_cursor": {
+                "$not": "",
+                "$type": "string"
+              }
+            }
+          },
+          "save": {
+            "rest": "next_cursor"
+          }
+        },
+        {
+          "name": "the last page",
+          "call": "schedules.listPage",
+          "args": {
+            "query": {
+              "cursor": "${rest}",
+              "limit": 1
+            }
+          },
+          "expect": {
+            "result": {
+              "items": [
+                {
+                  "name": "daily-b"
+                }
+              ],
+              "next_cursor": ""
+            }
+          }
+        },
+        {
+          "name": "delete the first",
+          "call": "schedules.delete",
+          "args": {
+            "name": "daily-a"
+          }
+        },
+        {
+          "name": "it is gone",
+          "call": "schedules.get",
+          "args": {
+            "name": "daily-a"
+          },
+          "expect": {
+            "error": {
+              "status": 404,
+              "code": "CS_NOT_FOUND"
+            }
+          }
+        },
+        {
+          "name": "deleting it again is 404",
+          "call": "schedules.delete",
+          "args": {
+            "name": "daily-a"
+          },
+          "expect": {
+            "error": {
+              "status": 404,
+              "code": "CS_NOT_FOUND"
+            }
+          }
+        },
+        {
+          "name": "the namespace keeps the second",
+          "call": "schedules.list",
+          "expect": {
+            "result": [
+              {
+                "name": "daily-b"
+              }
+            ]
+          }
+        }
+      ],
+      "cleanup": [
+        {
+          "call": "schedules.delete",
+          "args": {
+            "name": "daily-a"
+          }
+        },
+        {
+          "call": "schedules.delete",
+          "args": {
+            "name": "daily-b"
+          }
+        },
+        {
+          "call": "functions.delete",
+          "args": {
+            "function": "${fn}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "server-info",
+      "description": "What a client reads before it has a token: whether the server is alive and ready, the version of the API it speaks with its limits and features, and where a token comes from.",
+      "steps": [
+        {
+          "name": "the server is alive",
+          "call": "health.live",
+          "expect": {
+            "result": {
+              "status": "ok"
+            }
+          }
+        },
+        {
+          "name": "the server reaches CefasDB and codeQ",
+          "call": "health.ready",
+          "expect": {
+            "result": {
+              "status": "ready"
+            }
+          }
+        },
+        {
+          "name": "it speaks API v1 and tells its limits and runtimes",
+          "call": "info.get",
+          "expect": {
+            "result": {
+              "api_version": "v1",
+              "features": {
+                "runtimes": {
+                  "$contains": "cs-js"
+                }
+              },
+              "limits": {
+                "max_bundle_bytes": {
+                  "$gte": 1,
+                  "$type": "integer"
+                },
+                "max_request_body_bytes": {
+                  "$gte": 1,
+                  "$type": "integer"
+                }
+              },
+              "version": {
+                "$not": "",
+                "$type": "string"
+              }
+            }
+          }
+        },
+        {
+          "name": "it names Tikti and the URL that exchanges an API key for a token",
+          "call": "auth.provider",
+          "expect": {
+            "result": {
+              "provider": "tikti",
+              "token_url": {
+                "$contains": "/v1/oauth2/token",
+                "$type": "string"
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "signing-keys",
+      "description": "The signing keys of a tenant, as the admin principal, whose tenant nothing else uses. A rotation makes a key and gives its private half once; the active key is the new one and holds no private half; a revoked key stays the active key, revoked, and revoking it again keeps the time of the first revocation; the next rotation makes another key. A key the tenant never had is 404.",
+      "steps": [
+        {
+          "name": "rotate",
+          "call": "signingKeys.rotate",
+          "as": "admin",
+          "expect": {
+            "result": {
+              "algorithm": "ed25519",
+              "created_at_ms": {
+                "$gte": 1,
+                "$type": "integer"
+              },
+              "kid": {
+                "$not": "",
+                "$type": "string"
+              },
+              "private_key": {
+                "$not": "",
+                "$type": "string"
+              },
+              "public_key": {
+                "$not": "",
+                "$type": "string"
+              }
+            }
+          },
+          "save": {
+            "kid": "kid"
+          }
+        },
+        {
+          "name": "the active key is the new one, without its private half",
+          "call": "signingKeys.active",
+          "as": "admin",
+          "expect": {
+            "result": {
+              "algorithm": "ed25519",
+              "kid": "${kid}",
+              "private_key": null,
+              "public_key": {
+                "$type": "string"
+              },
+              "revoked_at_ms": null
+            }
+          }
+        },
+        {
+          "name": "revoke it",
+          "call": "signingKeys.revoke",
+          "as": "admin",
+          "args": {
+            "kid": "${kid}"
+          },
+          "expect": {
+            "result": {
+              "kid": "${kid}",
+              "revoked_at_ms": {
+                "$gte": 1,
+                "$type": "integer"
+              }
+            }
+          },
+          "save": {
+            "revoked": "revoked_at_ms"
+          }
+        },
+        {
+          "name": "it stays the active key, revoked",
+          "call": "signingKeys.active",
+          "as": "admin",
+          "expect": {
+            "result": {
+              "kid": "${kid}",
+              "revoked_at_ms": "${revoked}"
+            }
+          }
+        },
+        {
+          "name": "revoking it again keeps the first revocation",
+          "call": "signingKeys.revoke",
+          "as": "admin",
+          "args": {
+            "kid": "${kid}"
+          },
+          "expect": {
+            "result": {
+              "kid": "${kid}",
+              "revoked_at_ms": "${revoked}"
+            }
+          }
+        },
+        {
+          "name": "a key the tenant never had",
+          "call": "signingKeys.revoke",
+          "as": "admin",
+          "args": {
+            "kid": "kid-conf-${run}"
+          },
+          "expect": {
+            "error": {
+              "status": 404,
+              "code": "CS_NOT_FOUND"
+            }
+          }
+        },
+        {
+          "name": "the next rotation makes another key",
+          "call": "signingKeys.rotate",
+          "as": "admin",
+          "expect": {
+            "result": {
+              "kid": {
+                "$not": "${kid}",
+                "$type": "string"
+              },
+              "private_key": {
+                "$type": "string"
+              }
+            }
+          },
+          "save": {
+            "next": "kid"
+          }
+        },
+        {
+          "name": "which is the active key, not revoked",
+          "call": "signingKeys.active",
+          "as": "admin",
+          "expect": {
+            "result": {
+              "kid": "${next}",
+              "revoked_at_ms": null
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "subscriptions-lifecycle",
+      "description": "Two subscriptions in a namespace of their own: listed and paged, one moved to another topic and made ordered, the other refused that topic with 409 while the first holds it, and the first disabled and enabled again.",
+      "namespace": "conf-${run}",
+      "vars": {
+        "first": "conformance.${run}.first",
+        "fn": "conf-${run}-subscriber",
+        "second": "conformance.${run}.second",
+        "third": "conformance.${run}.third"
+      },
+      "steps": [
+        {
+          "name": "create the function they run",
+          "call": "functions.create",
+          "args": {
+            "body": {
+              "name": "${fn}"
+            }
+          }
+        },
+        {
+          "name": "subscribe it to a topic",
+          "call": "subscriptions.create",
+          "args": {
+            "body": {
+              "mode": "unordered",
+              "name": "sub-a",
+              "ref": {
+                "alias": "live",
+                "function": "${fn}"
+              },
+              "topic": "${first}"
+            }
+          },
+          "expect": {
+            "result": {
+              "enabled": true,
+              "mode": "unordered",
+              "name": "sub-a",
+              "topic": "${first}"
+            }
+          }
+        },
+        {
+          "name": "and to another",
+          "call": "subscriptions.create",
+          "args": {
+            "body": {
+              "mode": "unordered",
+              "name": "sub-b",
+              "ref": {
+                "alias": "live",
+                "function": "${fn}"
+              },
+              "topic": "${second}"
+            }
+          }
+        },
+        {
+          "name": "every subscription of the namespace, by name",
+          "call": "subscriptions.list",
+          "expect": {
+            "result": [
+              {
+                "name": "sub-a",
+                "topic": "${first}"
+              },
+              {
+                "name": "sub-b",
+                "topic": "${second}"
+              }
+            ]
+          }
+        },
+        {
+          "name": "the first page of one",
+          "call": "subscriptions.listPage",
+          "args": {
+            "query": {
+              "limit": 1
+            }
+          },
+          "expect": {
+            "result": {
+              "items": [
+                {
+                  "name": "sub-a"
+                }
+              ],
+              "next_cursor": {
+                "$not": "",
+                "$type": "string"
+              }
+            }
+          },
+          "save": {
+            "rest": "next_cursor"
+          }
+        },
+        {
+          "name": "the last page",
+          "call": "subscriptions.listPage",
+          "args": {
+            "query": {
+              "cursor": "${rest}",
+              "limit": 1
+            }
+          },
+          "expect": {
+            "result": {
+              "items": [
+                {
+                  "name": "sub-b"
+                }
+              ],
+              "next_cursor": ""
+            }
+          }
+        },
+        {
+          "name": "move the first to a third topic, in order",
+          "call": "subscriptions.update",
+          "args": {
+            "body": {
+              "mode": "ordered",
+              "ref": {
+                "alias": "live",
+                "function": "${fn}"
+              },
+              "topic": "${third}"
+            },
+            "name": "sub-a"
+          },
+          "expect": {
+            "result": {
+              "enabled": true,
+              "max_concurrency": 1,
+              "mode": "ordered",
+              "name": "sub-a",
+              "topic": "${third}"
+            }
+          }
+        },
+        {
+          "name": "the second may not take the topic the first holds",
+          "call": "subscriptions.update",
+          "args": {
+            "body": {
+              "mode": "unordered",
+              "ref": {
+                "alias": "live",
+                "function": "${fn}"
+              },
+              "topic": "${third}"
+            },
+            "name": "sub-b"
+          },
+          "expect": {
+            "error": {
+              "status": 409,
+              "code": "CS_IDEMPOTENCY_CONFLICT"
+            }
+          }
+        },
+        {
+          "name": "disable the first",
+          "call": "subscriptions.disable",
+          "args": {
+            "name": "sub-a"
+          },
+          "expect": {
+            "result": {
+              "enabled": false,
+              "name": "sub-a",
+              "topic": "${third}"
+            }
+          }
+        },
+        {
+          "name": "it stays disabled",
+          "call": "subscriptions.get",
+          "args": {
+            "name": "sub-a"
+          },
+          "expect": {
+            "result": {
+              "enabled": false,
+              "name": "sub-a"
+            }
+          }
+        },
+        {
+          "name": "enable it again, which claims its topic again",
+          "call": "subscriptions.enable",
+          "args": {
+            "name": "sub-a"
+          },
+          "expect": {
+            "result": {
+              "enabled": true,
+              "name": "sub-a",
+              "topic": "${third}"
+            }
+          }
+        },
+        {
+          "name": "the second kept its topic",
+          "call": "subscriptions.get",
+          "args": {
+            "name": "sub-b"
+          },
+          "expect": {
+            "result": {
+              "enabled": true,
+              "name": "sub-b",
+              "topic": "${second}"
+            }
+          }
+        }
+      ],
+      "cleanup": [
+        {
+          "call": "subscriptions.delete",
+          "args": {
+            "name": "sub-a"
+          }
+        },
+        {
+          "call": "subscriptions.delete",
+          "args": {
+            "name": "sub-b"
+          }
+        },
+        {
+          "call": "functions.delete",
+          "args": {
+            "function": "${fn}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "versions-sbom",
+      "description": "The SBOM of a version: the CycloneDX 1.5 document its publish stored, which names the version, gives the digest of its bundle and lists every file of the draft.",
+      "vars": {
+        "fn": "conf-${run}-sbom"
+      },
+      "steps": [
+        {
+          "name": "deploy the function",
+          "call": "functions.deploy",
+          "args": {
+            "alias": "live",
+            "config": {
+              "authz": {
+                "invoke_http_roles": [
+                  "cs:function:invoke:api"
+                ]
+              }
+            },
+            "fixture": "hello",
+            "function": "${fn}"
+          },
+          "save": {
+            "sha": "sha256"
+          }
+        },
+        {
+          "name": "the SBOM of version 1",
+          "call": "versions.sbom",
+          "args": {
+            "function": "${fn}",
+            "version": 1
+          },
+          "expect": {
+            "result": {
+              "bomFormat": "CycloneDX",
+              "components": {
+                "$contains": {
+                  "name": "function.js",
+                  "type": "file"
+                }
+              },
+              "metadata": {
+                "component": {
+                  "name": "${env.tenant}/default/${fn}",
+                  "type": "application",
+                  "version": "1"
+                },
+                "properties": [
+                  {
+                    "name": "cs:bundle.sha256",
+                    "value": "${sha}"
+                  }
+                ]
+              },
+              "specVersion": "1.5"
+            }
+          }
+        },
+        {
+          "name": "the SBOM of a version the function does not have",
+          "call": "versions.sbom",
+          "args": {
+            "function": "${fn}",
+            "version": 2
+          },
+          "expect": {
+            "error": {
+              "status": 404,
+              "code": "CS_NOT_FOUND"
+            }
+          }
+        }
+      ],
+      "cleanup": [
+        {
+          "call": "functions.delete",
+          "args": {
+            "function": "${fn}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "workers",
+      "description": "The life of two Cadence worker bindings in a namespace of their own, which the control plane keeps whether Cadence runs or not: created, refused under a taken name with 409, read, listed and paged, updated, deleted, and not found after. The bindings are disabled, so no poller reaches for Cadence.",
+      "namespace": "conf-${run}",
+      "vars": {
+        "domain": "conformance-${run}",
+        "fn": "conf-${run}-activity"
+      },
+      "steps": [
+        {
+          "name": "create the function the bindings run",
+          "call": "functions.create",
+          "args": {
+            "body": {
+              "name": "${fn}"
+            }
+          }
+        },
+        {
+          "name": "bind a task list",
+          "call": "workers.create",
+          "args": {
+            "body": {
+              "activity_map": {
+                "Greet": {
+                  "alias": "live",
+                  "function": "${fn}"
+                }
+              },
+              "domain": "${domain}",
+              "enabled": false,
+              "input_codec": "json",
+              "limits": {
+                "max_inflight_tasks": 4
+              },
+              "name": "bind-a",
+              "output_codec": "json",
+              "pollers": {
+                "activity": 1
+              },
+              "tasklist": "tasks",
+              "worker_id": "conf-${run}"
+            }
+          },
+          "expect": {
+            "result": {
+              "activity_map": {
+                "Greet": {
+                  "alias": "live",
+                  "function": "${fn}"
+                }
+              },
+              "domain": "${domain}",
+              "enabled": false,
+              "input_codec": "json",
+              "kind": "activity",
+              "limits": {
+                "max_inflight_tasks": 4
+              },
+              "name": "bind-a",
+              "namespace": "conf-${run}",
+              "output_codec": "json",
+              "pollers": {
+                "activity": 1
+              },
+              "tasklist": "tasks",
+              "tenant": "${env.tenant}",
+              "worker_id": "conf-${run}"
+            }
+          }
+        },
+        {
+          "name": "the name is taken",
+          "call": "workers.create",
+          "args": {
+            "body": {
+              "activity_map": {
+                "Greet": {
+                  "alias": "live",
+                  "function": "${fn}"
+                }
+              },
+              "domain": "${domain}",
+              "enabled": false,
+              "input_codec": "json",
+              "limits": {
+                "max_inflight_tasks": 4
+              },
+              "name": "bind-a",
+              "output_codec": "json",
+              "pollers": {
+                "activity": 1
+              },
+              "tasklist": "tasks",
+              "worker_id": "conf-${run}"
+            }
+          },
+          "expect": {
+            "error": {
+              "status": 409,
+              "code": "CS_ALREADY_EXISTS"
+            }
+          }
+        },
+        {
+          "name": "bind a second task list",
+          "call": "workers.create",
+          "args": {
+            "body": {
+              "activity_map": {
+                "Greet": {
+                  "alias": "live",
+                  "function": "${fn}"
+                }
+              },
+              "domain": "${domain}",
+              "enabled": false,
+              "name": "bind-b",
+              "tasklist": "other-tasks",
+              "worker_id": "conf-${run}"
+            }
+          }
+        },
+        {
+          "name": "change the task list and the pollers of the first",
+          "call": "workers.update",
+          "args": {
+            "body": {
+              "activity_map": {
+                "Greet": {
+                  "alias": "live",
+                  "function": "${fn}"
+                }
+              },
+              "domain": "${domain}",
+              "enabled": false,
+              "limits": {
+                "max_inflight_tasks": 4
+              },
+              "name": "bind-a",
+              "pollers": {
+                "activity": 2
+              },
+              "tasklist": "tasks-2",
+              "worker_id": "conf-${run}"
+            },
+            "name": "bind-a"
+          },
+          "expect": {
+            "result": {
+              "enabled": false,
+              "name": "bind-a",
+              "pollers": {
+                "activity": 2
+              },
+              "tasklist": "tasks-2"
+            }
+          }
+        },
+        {
+          "name": "read it back",
+          "call": "workers.get",
+          "args": {
+            "name": "bind-a"
+          },
+          "expect": {
+            "result": {
+              "domain": "${domain}",
+              "name": "bind-a",
+              "pollers": {
+                "activity": 2
+              },
+              "tasklist": "tasks-2"
+            }
+          }
+        },
+        {
+          "name": "every binding of the namespace, by name",
+          "call": "workers.list",
+          "expect": {
+            "result": [
+              {
+                "name": "bind-a"
+              },
+              {
+                "name": "bind-b",
+                "tasklist": "other-tasks"
+              }
+            ]
+          }
+        },
+        {
+          "name": "the first page of one",
+          "call": "workers.listPage",
+          "args": {
+            "query": {
+              "limit": 1
+            }
+          },
+          "expect": {
+            "result": {
+              "items": [
+                {
+                  "name": "bind-a"
+                }
+              ],
+              "next_cursor": {
+                "$not": "",
+                "$type": "string"
+              }
+            }
+          },
+          "save": {
+            "rest": "next_cursor"
+          }
+        },
+        {
+          "name": "the last page",
+          "call": "workers.listPage",
+          "args": {
+            "query": {
+              "cursor": "${rest}",
+              "limit": 1
+            }
+          },
+          "expect": {
+            "result": {
+              "items": [
+                {
+                  "name": "bind-b"
+                }
+              ],
+              "next_cursor": ""
+            }
+          }
+        },
+        {
+          "name": "delete the first",
+          "call": "workers.delete",
+          "args": {
+            "name": "bind-a"
+          }
+        },
+        {
+          "name": "it is gone",
+          "call": "workers.get",
+          "args": {
+            "name": "bind-a"
+          },
+          "expect": {
+            "error": {
+              "status": 404,
+              "code": "CS_NOT_FOUND"
+            }
+          }
+        },
+        {
+          "name": "deleting it again is 404",
+          "call": "workers.delete",
+          "args": {
+            "name": "bind-a"
+          },
+          "expect": {
+            "error": {
+              "status": 404,
+              "code": "CS_NOT_FOUND"
+            }
+          }
+        }
+      ],
+      "cleanup": [
+        {
+          "call": "workers.delete",
+          "args": {
+            "name": "bind-a"
+          }
+        },
+        {
+          "call": "workers.delete",
+          "args": {
+            "name": "bind-b"
+          }
+        },
+        {
+          "call": "functions.delete",
+          "args": {
+            "function": "${fn}"
+          }
+        }
+      ]
+    }
+  ]
+}
