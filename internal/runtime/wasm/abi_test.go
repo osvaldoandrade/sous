@@ -39,7 +39,7 @@ func TestTheLastErrorSaysWhatTheContractSaysOfRetrying(t *testing.T) {
 			t.Errorf("%s: retryable %t, the contract says %t", code, got, about.Retryable)
 		}
 	}
-	for _, code := range []cserrors.Code{cserrors.CSInternal, cserrors.CSRuntimeTimeout, ""} {
+	for _, code := range []cserrors.Code{cserrors.CSInternal, cserrors.CSRuntimeException, ""} {
 		if retryable(code) {
 			t.Errorf("%q, which the contract does not list, is retryable", code)
 		}
