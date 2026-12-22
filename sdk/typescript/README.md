@@ -38,7 +38,7 @@ The options of a client:
 |---|---|---|
 | `baseUrl` | the control plane (`cs_control.http.addr`) | required |
 | `gatewayUrl` | the HTTP gateway, for `invocations.http` | `baseUrl` |
-| `tenant` | the tenant of every call | required |
+| `tenant` | the tenant of every call that names one | none: empty until `withTenant` |
 | `namespace` | the namespace of the calls that have one | `default` |
 | `tokenSource` | where the bearer token comes from | none: calls go without a token |
 | `fetch` | the fetch of every call | the global `fetch`, as it is when the client is made |
@@ -49,6 +49,13 @@ A client is immutable. `withNamespace(ns)` and `withTenant(t)` return a copy tha
 
 ```ts
 const billing = sous.withNamespace("billing");
+```
+
+A client may start without a tenant, to learn it from `auth.whoami`. Until `withTenant` gives it one, a call that names the tenant rejects with a `NoTenantError`, and nothing is sent; `health`, `info` and `auth` need no tenant:
+
+```ts
+const login = new SousClient({ baseUrl: "http://localhost:8080", tokenSource });
+const sous = login.withTenant((await login.auth.whoami()).tenant);
 ```
 
 Every method takes a last argument of options with a `signal`, an `AbortSignal` that ends the call, its retries and its waits:
@@ -103,7 +110,7 @@ const tokenSource: TokenSource = {
 };
 ```
 
-`health`, `info.get` and `auth.provider` need no token and never ask the source.
+`health.live`, `health.ready`, `info.get` and `auth.provider` send no token and never ask the source for one, so they answer while the identity provider is down.
 
 ## Errors
 
@@ -145,9 +152,14 @@ A function that ran and failed is not an error. `invocations.sync` returns the r
 
 ## Retries
 
-A call is retried only when repeating it cannot do the work twice: a `GET`, `PUT` or `DELETE`, or a `POST` that carries an Idempotency-Key. It is retried after a network failure before any answer, and after 429 and 503, waiting for `Retry-After` when the answer has one and otherwise for an exponential backoff with jitter. It is never retried after 500 or 504.
+A call is retried only when repeating it cannot do the work twice:
+- a call that carries an Idempotency-Key, whatever its method;
+- a `GET`, `PUT` or `DELETE` of the control plane;
+- a `GET` or `HEAD` through the gateway (`invocations.http`). Its other methods are retried only with a key, since the function behind them may not be idempotent.
 
-The default policy is 3 attempts in all; `{ maxAttempts: 1 }` turns retries off. The calls that change something take an `idempotencyKey`, which makes a `POST` safe to retry:
+It is retried after a network failure before any answer, and after 429 and 503, waiting for `Retry-After` when the answer has one and otherwise for an exponential backoff with jitter. It is never retried after 500 or 504. Through the gateway, only the gateway's own 429 and 503 count, those in the error envelope: any other answer is the function's, and is returned as it is. The same holds for the 401 that renews the token.
+
+The default policy is 3 attempts in all; `{ maxAttempts: 1 }` turns retries off. The calls that change something take an `idempotencyKey`, which makes them safe to retry:
 
 ```ts
 const queued = await sous.invocations.async(
@@ -157,7 +169,7 @@ const queued = await sous.invocations.async(
 );
 ```
 
-`signingKeys.rotate` takes no Idempotency-Key and is never retried: each call makes a new signing key.
+`signingKeys.rotate` is never retried and takes no Idempotency-Key, which the server ignores for a rotation: each call makes a new signing key.
 
 ## Lists
 
@@ -195,7 +207,7 @@ console.log(response.status, await response.json());
 
 ## Logs
 
-`logs.list` and `logs.listPage` read the log of an activation as it is now, each line with its offset. `logs.follow` streams the log as NDJSON and reads each page as it arrives. While the activation runs it waits for it, then reads the log to its end: the server stores a log whole once the function returned.
+The log of an activation pages by line offsets. `logs.listPage` returns one page as the operation answers it, `ActivationLogs`: `chunks`, `next_cursor`, empty after the last page, and `truncated`. `logs.list` and `logs.follow` read the NDJSON form of the log and yield `LogEntry` items, each with its `offset` and `line`, as they arrive. `list` ends at the end of the log there is now. `follow` also waits while the activation runs, then reads the log to its end: the server stores a log whole once the function returned.
 
 ```ts
 for await (const entry of sous.logs.follow(activation_id)) {
@@ -217,7 +229,11 @@ await sous.functions.uploadDraft("hello", { archive: tarBytes, format: "tar" });
 
 ## Deploy
 
-`deploy` of `@osvaldoandrade/sous/node` publishes the function in a directory, as `cs fn create`, `cs fn draft upload`, `cs fn publish` and `cs fn alias set` do one after the other. It reads `manifest.json` and the entry file of its runtime (`function.js`, `function.py` or `module.wasm`), creates the function when it is missing, uploads the draft, publishes it with the limits the manifest sets, and points the alias at the new version.
+`deploy` of `@osvaldoandrade/sous/node` publishes the function in a directory, as `cs fn create`, `cs fn draft upload`, `cs fn publish` and `cs fn alias set` do one after the other:
+1. It reads `manifest.json`, and refuses a runtime other than `cs-js`, `cs-python` and `cs-wasm`.
+2. It creates the function when it is missing.
+3. It uploads a draft of `manifest.json`, the entry file of the runtime (`function.js`, `function.py` or `module.wasm`) and the files that the manifest's imports name by `path`. None may be outside the directory.
+4. It publishes the draft with the limits the manifest sets, and points the alias at the new version.
 
 ```ts
 import { deploy } from "@osvaldoandrade/sous/node";
@@ -229,7 +245,17 @@ const result = await deploy(sous, "./hello", {
 console.log(result.created, result.version.version);
 ```
 
-The name of the function is the `name` of the manifest, or the `name` option. A limit that `config` sets wins over the manifest's. Without `invoke_http_roles`, nobody may invoke the version through the API or the gateway.
+The name of the function is the `name` of the manifest, or the `name` option. A limit that `config` sets wins over the manifest's; one it leaves out or at 0 is the manifest's, and only the limits that are set are sent. Without `invoke_http_roles`, nobody may invoke the version through the API or the gateway.
+
+For an installation that requires signatures, `sign` is called after the upload with the draft and the configuration of the publish, and returns the `X-CS-Signature` header, which `versions.publish` also takes as its `signature` option:
+
+```ts
+await deploy(sous, "./hello", {
+  alias: "prod",
+  // Your signer: wiki/Managing-Functions-Signing-and-SBOM.md gives the payload.
+  sign: (draft, config) => signer.header(draft, config),
+});
+```
 
 `sous.functions.deploy({ files })` does the same with files already read, on any runtime.
 
