@@ -59,11 +59,20 @@ func TestAFunctionFailsWhereItCannotBeIsolated(t *testing.T) {
 def handler(event, ctx):
     return {"statusCode": 200, "headers": {}, "body": "ran"}
 `
-	out := New(rt.Wiring{IsolatePython: true}).Execute(t.Context(), buildPyBundle(t, defaultManifest(), src), defaultInvocation(10*time.Second))
-	if out.Status != "error" || out.Error == nil || out.Error.Type != ErrorTypeIsolationUnavailable || out.Result != nil {
-		t.Fatalf("outcome = %s %+v %+v, want IsolationUnavailable", out.Status, out.Error, out.Result)
-	}
-	if !strings.Contains(out.Error.Message, ErrIsolationUnavailable.Error()) {
-		t.Fatalf("message = %q", out.Error.Message)
+	bundle := buildPyBundle(t, defaultManifest(), src)
+	kept := New(rt.Wiring{IsolatePython: true, KeepPython: true})
+	defer kept.Close()
+	for _, out := range []rt.ExecutionOutput{
+		New(rt.Wiring{IsolatePython: true}).Execute(t.Context(), bundle, defaultInvocation(10*time.Second)),
+		// A runner that keeps interpreters has none to keep.
+		kept.Execute(t.Context(), bundle, defaultInvocation(10*time.Second)),
+		kept.Execute(t.Context(), bundle, defaultInvocation(10*time.Second)),
+	} {
+		if out.Status != "error" || out.Error == nil || out.Error.Type != ErrorTypeIsolationUnavailable || out.Result != nil {
+			t.Fatalf("outcome = %s %+v %+v, want IsolationUnavailable", out.Status, out.Error, out.Result)
+		}
+		if !strings.Contains(out.Error.Message, ErrIsolationUnavailable.Error()) {
+			t.Fatalf("message = %q", out.Error.Message)
+		}
 	}
 }

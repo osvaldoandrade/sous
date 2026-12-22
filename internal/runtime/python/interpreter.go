@@ -28,8 +28,12 @@ var moduleSource string
 // end of what it wrote on its standard error, and the command once it is
 // made.
 type interpreterRun struct {
-	memoryMB   int
+	memoryMB int
+	// cpuSeconds is the limit of processor time of the process, and
+	// allowance what the invocation it serves now may use of it: all of it,
+	// unless the interpreter is kept (kept.go).
 	cpuSeconds int
+	allowance  int
 	// closeProc closes its entries under /proc to the other processes of
 	// its user (closeProcSource).
 	closeProc  bool

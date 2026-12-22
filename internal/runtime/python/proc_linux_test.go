@@ -18,40 +18,58 @@ import (
 // An interpreter that runs as the user of the server, with isolation off,
 // closes its entries under /proc to the other processes of that user:
 // another interpreter, a function of another tenant maybe, cannot open its
-// bridge, nor read its environment.
+// bridge, nor read its environment; also while it is kept, between the
+// invocations of its function.
 func TestAnUnisolatedInterpreterKeepsItsBridgeFromTheOthers(t *testing.T) {
 	skipIfNoPython3(t)
 	if os.Geteuid() == 0 {
 		t.Skip("root opens the files of every process: this runs as another user")
 	}
-	r := New(rt.Wiring{})
 	manifest := defaultManifest()
 	manifest.Limits.TimeoutMS = 30000
-	waiting := buildPyBundle(t, manifest, "import time\ndef handler(event, ctx):\n    time.sleep(25)\n")
-	ctx, cancel := context.WithCancel(t.Context())
-	first := make(chan rt.ExecutionOutput, 1)
-	go func() { first <- r.Execute(ctx, waiting, defaultInvocation(30*time.Second)) }()
-	defer func() {
-		cancel()
-		<-first
-	}()
-	waitForInterpreter(t, first)
-	peer := interpreterOf(os.Getpid())
-	// Once the first interpreter closed its entries, which it does before
-	// any code of its function runs, this process cannot open them either.
-	bridge := fmt.Sprintf("/proc/%d/fd/%d", peer, bridgeReadFD)
-	for until := time.Now().Add(5 * time.Second); time.Now().Before(until); time.Sleep(20 * time.Millisecond) {
-		f, err := os.Open(bridge)
-		if err == nil {
-			_ = f.Close()
-			continue
-		}
-		if errors.Is(err, fs.ErrPermission) {
-			break
-		}
-	}
-
-	src := `
+	for name, first := range map[string]func(t *testing.T) int{
+		"as it runs its function": func(t *testing.T) int {
+			waiting := buildPyBundle(t, manifest, "import time\ndef handler(event, ctx):\n    time.sleep(25)\n")
+			ctx, cancel := context.WithCancel(t.Context())
+			first := make(chan rt.ExecutionOutput, 1)
+			go func() { first <- New(rt.Wiring{}).Execute(ctx, waiting, defaultInvocation(30*time.Second)) }()
+			t.Cleanup(func() {
+				cancel()
+				<-first
+			})
+			waitForInterpreter(t, first)
+			return interpreterOf(os.Getpid())
+		},
+		"kept between invocations": func(t *testing.T) int {
+			kept := New(rt.Wiring{KeepPython: true})
+			t.Cleanup(kept.Close)
+			out := kept.Execute(t.Context(), buildPyBundle(t, manifest, "def handler(event, ctx):\n    return 1\n"), defaultInvocation(30*time.Second))
+			if out.Status != "success" {
+				t.Fatalf("the first interpreter = %s %+v", out.Status, out.Error)
+			}
+			return interpreterOf(os.Getpid())
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			peer := first(t)
+			if peer == 0 {
+				t.Fatal("the first interpreter is not a child of this process")
+			}
+			// Once the first interpreter closed its entries, which it does
+			// before any code of its function runs, this process cannot open
+			// them either.
+			bridge := fmt.Sprintf("/proc/%d/fd/%d", peer, bridgeReadFD)
+			for until := time.Now().Add(5 * time.Second); time.Now().Before(until); time.Sleep(20 * time.Millisecond) {
+				f, err := os.Open(bridge)
+				if err == nil {
+					_ = f.Close()
+					continue
+				}
+				if errors.Is(err, fs.ErrPermission) {
+					break
+				}
+			}
+			src := `
 import os
 def handler(event, ctx):
     pid = event["pid"]
@@ -68,14 +86,16 @@ def handler(event, ctx):
             tried[name] = type(e).__name__
     return tried
 `
-	req := defaultInvocation(10 * time.Second)
-	req.Event = map[string]any{"pid": peer}
-	out := r.Execute(t.Context(), buildPyBundle(t, defaultManifest(), src), req)
-	var tried map[string]string
-	body(t, out, &tried)
-	want := map[string]string{"read its bridge": "PermissionError", "write to its bridge": "PermissionError", "read its environment": "PermissionError"}
-	if !maps.Equal(tried, want) {
-		t.Fatalf("the second interpreter tried the first, %d: %v", peer, tried)
+			req := defaultInvocation(10 * time.Second)
+			req.Event = map[string]any{"pid": peer}
+			out := New(rt.Wiring{}).Execute(t.Context(), buildPyBundle(t, defaultManifest(), src), req)
+			var tried map[string]string
+			body(t, out, &tried)
+			want := map[string]string{"read its bridge": "PermissionError", "write to its bridge": "PermissionError", "read its environment": "PermissionError"}
+			if !maps.Equal(tried, want) {
+				t.Fatalf("the second interpreter tried the first, %d: %v", peer, tried)
+			}
+		})
 	}
 }
 

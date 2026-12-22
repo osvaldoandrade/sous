@@ -17,7 +17,8 @@ import (
 )
 
 // envStartsAnInterpreter makes the test binary start an isolated interpreter
-// that waits, and wait for it, in place of running the tests.
+// that waits, and wait for it, in place of running the tests: one that runs
+// its function, with 1, or one kept after it answered, with kept.
 const envStartsAnInterpreter = "CS_PYTHON_TEST_STARTS_AN_INTERPRETER"
 
 // envRequireIsolation makes the tests of the isolation fail, instead of
@@ -29,9 +30,16 @@ const envRequireIsolation = "SOUS_REQUIRE_PYTHON_ISOLATION"
 // isolated interpreter, as it starts cs-server.
 func TestMain(m *testing.M) {
 	RunIfSandbox()
-	if os.Getenv(envStartsAnInterpreter) == "1" {
+	switch os.Getenv(envStartsAnInterpreter) {
+	case "1":
 		out := New(rt.Wiring{IsolatePython: true}).Execute(context.Background(), probeBundle("import time\ntime.sleep(60)\n"), defaultInvocation(60*time.Second))
 		fmt.Fprintf(os.Stderr, "the interpreter ended: %s %+v\n", out.Status, out.Error)
+		os.Exit(1)
+	case "kept":
+		// The interpreter answers, and is kept until the process ends.
+		out := New(rt.Wiring{IsolatePython: true, KeepPython: true}).Execute(context.Background(), probeBundle("def handler(event, ctx):\n    return {}\n"), defaultInvocation(60*time.Second))
+		fmt.Fprintf(os.Stderr, "the interpreter answered: %s %+v\n", out.Status, out.Error)
+		time.Sleep(60 * time.Second)
 		os.Exit(1)
 	}
 	os.Exit(m.Run())

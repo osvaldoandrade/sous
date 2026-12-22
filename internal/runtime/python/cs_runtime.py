@@ -12,12 +12,16 @@
 # order, then the document. The interpreter says it is ready once function.py
 # is loaded; the runner sends it a request; the interpreter calls the handler,
 # sends the host calls of the function and the lines it logs while it runs,
-# and answers the request with what the handler returned or how it failed. The
-# runner then closes its side, which ends the interpreter. See protocol.go.
+# and answers the request with what the handler returned or how it failed, and
+# the processor time it used. The runner then closes its side, which ends the
+# interpreter, or, when it keeps the interpreter, sends it the next request of
+# the same version, which finds the module as the last one left it and the
+# process as function.py left it. See protocol.go and kept.go.
 import io
 import itertools
 import json as _json
 import os
+import resource
 import struct
 import sys
 import threading
@@ -33,6 +37,10 @@ _MAX_LINE = 64 << 10
 # The files of the runtime, which tracebacks leave out: this one, and the
 # module cs once it is loaded.
 _HIDDEN = {(lambda: None).__code__.co_filename}
+# What the runtime measures the processor time of the interpreter with, taken
+# before any code of the function runs.
+_getrusage = resource.getrusage
+_SELF = resource.RUSAGE_SELF
 
 
 class _TooLarge(ValueError):
@@ -276,9 +284,27 @@ def _entry(module):
     return handler, None
 
 
+def _cpu():
+    """The processor time the interpreter has used, in seconds: that of all
+    its threads, in user and in system mode."""
+    usage = _getrusage(_SELF)
+    return usage.ru_utime + usage.ru_stime
+
+
+def _spent(message, began):
+    """message, an answer, with the processor time the interpreter has used
+    and what of it went to the request, which began when it had used
+    began."""
+    used = _cpu()
+    message["used"] = used
+    message["spent"] = used - began
+    return message
+
+
 def _answer(handler, request, denied):
     rid = request.get("id")
     body = request.get("request") or {}
+    began = _cpu()
     try:
         value = handler(body.get("event"), body.get("ctx"))
         if isinstance(value, types.CoroutineType):
@@ -288,18 +314,36 @@ def _answer(handler, request, denied):
         raise
     except Exception as e:
         _drain()
-        _bridge.send({"type": "error", "id": rid, "error": _failure(e)})
+        _bridge.send(_spent({"type": "error", "id": rid, "error": _failure(e)}, began))
         return
     _drain()
     try:
-        data = _bridge.encode({"type": "result", "id": rid, "value": value})
+        data = _bridge.encode(_spent({"type": "result", "id": rid, "value": value}, began))
     except _TooLarge as e:
-        _bridge.send({"type": "error", "id": rid, "error": {"kind": "answer", "message": "the answer is too large: %s" % e}})
+        _bridge.send(_spent({"type": "error", "id": rid, "error": {"kind": "answer", "message": "the answer is too large: %s" % e}}, began))
         return
     except (TypeError, ValueError, RecursionError) as e:
-        _bridge.send({"type": "error", "id": rid, "error": {"kind": "answer", "message": "the answer cannot be encoded as JSON: %s" % e}})
+        _bridge.send(_spent({"type": "error", "id": rid, "error": {"kind": "answer", "message": "the answer cannot be encoded as JSON: %s" % e}}, began))
         return
     _bridge.write(data)
+
+
+def _settled():
+    """What of the process a request may change and the next one must find as
+    function.py left it: the environment, the working directory and the
+    standard streams. What the module keeps stays as the last request left
+    it."""
+    return dict(os.environ), os.getcwd(), sys.stdout, sys.stderr, sys.stdin
+
+
+def _restore(settled):
+    """Puts back what _settled took."""
+    environ, cwd, out, err, given = settled
+    if os.environ != environ:
+        os.environ.clear()
+        os.environ.update(environ)
+    os.chdir(cwd)
+    sys.stdout, sys.stderr, sys.stdin = out, err, given
 
 
 def _module(path, denied):
@@ -314,10 +358,10 @@ def _module(path, denied):
 
 
 def serve(rfd, wfd, path, module, denied, max_frame):
-    """Runs function.py, at path, for the requests of the runner, until it
-    closes the bridge; then ends the interpreter. module is the path of the
-    module cs, and denied the class of the audit hook's refusals, which end
-    the interpreter as the bootstrap says."""
+    """Runs function.py, at path, for the requests of the runner, one after
+    another, until it closes the bridge; then ends the interpreter. module is
+    the path of the module cs, and denied the class of the audit hook's
+    refusals, which end the interpreter as the bootstrap says."""
     global _bridge, _cs, _streams
     sys.dont_write_bytecode = True
     _cs = _module(module, denied)
@@ -331,12 +375,14 @@ def serve(rfd, wfd, path, module, denied, max_frame):
     try:
         handler = _load(path, denied)
         if handler is not None:
+            settled = _settled()
             _bridge.send({"type": "ready"})
             while True:
                 request = _bridge.wait()
                 if request is None:
                     break
                 if request.get("type") == "invoke":
+                    _restore(settled)
                     _answer(handler, request, denied)
     finally:
         _drain()
