@@ -45,7 +45,7 @@ func (e *Executor) run(ctx context.Context, inv *observability.Invocation, bundl
 			// bundle resolved here, whose digest the version records, and
 			// which the host in the process enforces too. The pool checks
 			// every call of the process against it.
-			Capabilities: capabilitiesOfBundle(bundleBytes),
+			Capabilities: e.bundles.capabilitiesOf(meta.SHA256, bundleBytes),
 			MemoryMB:     version.MemoryMB, Deadline: deadline,
 			Trace: e.tracing.Carry(ctx),
 		})

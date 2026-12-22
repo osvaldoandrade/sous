@@ -256,6 +256,37 @@ func TestTheRuntimeOfABundle(t *testing.T) {
 	}
 }
 
+// The capabilities of a bundle the invoker holds are read once, for as long
+// as it holds the bundle, and are those of its manifest; those of a bundle
+// it does not hold are read every time.
+func TestTheCapabilitiesOfAHeldBundleAreReadOnce(t *testing.T) {
+	manifest := defaultInvokerManifest()
+	raw, sha := buildInvokerBundleWithManifest(t, manifest, `export default function() {}`)
+	manifest.Capabilities.KV.Prefixes = []string{"other:"}
+	other, otherSHA := buildInvokerBundleWithManifest(t, manifest, `export default function() {}`)
+	cache := newBundleCache(1, 1<<20)
+	cache.Put(sha, raw)
+	if got, want := cache.capabilitiesOf(sha, raw), capabilitiesOfBundle(raw); !reflect.DeepEqual(got, want) {
+		t.Fatalf("the capabilities of a held bundle = %+v, want %+v", got, want)
+	}
+	if len(cache.capabilities) != 1 {
+		t.Fatalf("the capabilities of a held bundle were not kept: %v", cache.capabilities)
+	}
+	if got, want := cache.capabilitiesOf(otherSHA, other), capabilitiesOfBundle(other); !reflect.DeepEqual(got, want) {
+		t.Fatalf("the capabilities of a bundle not held = %+v, want %+v", got, want)
+	}
+	// The other bundle takes the only place, and the first goes with what was
+	// read of it.
+	cache.Put(otherSHA, other)
+	if _, kept := cache.capabilities[sha]; kept || len(cache.capabilities) != 0 {
+		t.Fatalf("the capabilities of a bundle let go of are kept: %v", cache.capabilities)
+	}
+	var none *bundleCache
+	if got, want := none.capabilitiesOf(sha, raw), capabilitiesOfBundle(raw); !reflect.DeepEqual(got, want) {
+		t.Fatalf("without a cache the capabilities = %+v, want %+v", got, want)
+	}
+}
+
 // The isolation that matters most: a process that ran one tenant's function
 // never runs another tenant's, even when the two are the same code under the
 // same name.
