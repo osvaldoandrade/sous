@@ -8,6 +8,7 @@ import { FunctionsService } from "./services/functions.js";
 import { HealthService } from "./services/health.js";
 import { InfoService } from "./services/info.js";
 import { InvocationsService } from "./services/invocations.js";
+import { LogsService } from "./services/logs.js";
 import { NamespacesService } from "./services/namespaces.js";
 import { SchedulesService } from "./services/schedules.js";
 import type { ServiceContext } from "./services/service.js";
@@ -61,6 +62,7 @@ export class SousClient {
   readonly aliases: AliasesService;
   readonly invocations: InvocationsService;
   readonly activations: ActivationsService;
+  readonly logs: LogsService;
   readonly schedules: SchedulesService;
   readonly workers: WorkersService;
   readonly subscriptions: SubscriptionsService;
@@ -106,6 +108,7 @@ export class SousClient {
     this.aliases = new AliasesService(context);
     this.invocations = new InvocationsService(context);
     this.activations = new ActivationsService(context);
+    this.logs = new LogsService(context);
     this.schedules = new SchedulesService(context);
     this.workers = new WorkersService(context);
     this.subscriptions = new SubscriptionsService(context);
