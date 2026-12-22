@@ -157,7 +157,7 @@ A call is retried only when repeating it cannot do the work twice:
 - a `GET`, `PUT` or `DELETE` of the control plane;
 - a `GET` or `HEAD` through the gateway (`invocations.http`). Its other methods are retried only with a key, since the function behind them may not be idempotent.
 
-It is retried after a network failure before any answer, and after 429 and 503, waiting for `Retry-After` when the answer has one and otherwise for an exponential backoff with jitter. It is never retried after 500 or 504. Through the gateway, only the gateway's own 429 and 503 count, those in the error envelope: any other answer is the function's, and is returned as it is. The same holds for the 401 that renews the token.
+It is retried after a network failure before any answer, and after 429 and 503, waiting for `Retry-After` when the answer has one and otherwise for an exponential backoff with jitter. It is never retried after 500 or 504. Through the gateway, only the gateway's own 429 and 503 count, those in the error envelope: any other answer is the function's, and is returned as it is. The same holds for the 401 that renews the token. A `HEAD` through the gateway is retried after a network failure alone: its answer has no body, so the gateway's own 429 or 503 cannot be told from the function's.
 
 The default policy is 3 attempts in all; `{ maxAttempts: 1 }` turns retries off. The calls that change something take an `idempotencyKey`, which makes them safe to retry:
 

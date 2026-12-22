@@ -3,7 +3,9 @@
  * do the work twice: one that carries an Idempotency-Key, a GET, PUT or
  * DELETE of the control plane, or a GET or HEAD through the gateway. It is
  * retried after a network failure before any answer, and after 429 or 503,
- * never after 500 or 504.
+ * never after 500 or 504. Through the gateway a HEAD is retried after a
+ * network failure alone: its answer has no body, so no error envelope tells
+ * the gateway's own 429 or 503 from the function's.
  */
 export interface RetryPolicy {
   /** The attempts in all, the first one included. 1 turns retries off. Default 3. */

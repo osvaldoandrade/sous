@@ -151,11 +151,30 @@ test("through the gateway, a call without a key is retried only for GET and HEAD
   assert.equal(server.requests.length, 4);
   await assert.rejects(sous.invocations.http("hello", "prod"), { status: 503 });
   assert.equal(server.requests.length, 4 + 3);
-  // The answer to a HEAD has no body, so no envelope tells the gateway's own
-  // 503 from the function's: it is returned, and not retried.
+});
+
+test("through the gateway, a HEAD is retried after a network failure alone", async (t) => {
+  // The gateway refuses in its envelope, but the answer to a HEAD has no
+  // body: its 429 or 503 cannot be told from the function's.
+  const refusing = await serve(t, (_req, res) => unavailable(res));
+  const sous = clientOf(refusing);
   const head = await sous.invocations.http("hello", "prod", { method: "HEAD" });
   assert.equal(head.status, 503);
-  assert.equal(server.requests.length, 4 + 3 + 1);
+  assert.equal(refusing.requests.length, 1);
+  const keyed = await sous.invocations.http("hello", "prod", { method: "HEAD", idempotencyKey: "head-key-1" });
+  assert.equal(keyed.status, 503);
+  assert.equal(refusing.requests.length, 2);
+
+  const dropping = await serve(t, inTurn(dropped, (res) => {
+    res.writeHead(200);
+    res.end();
+  }));
+  const answer = await clientOf(dropping).invocations.http("hello", "prod", { method: "HEAD" });
+  assert.equal(answer.status, 200);
+  assert.deepEqual(
+    dropping.requests.map((r) => r.method),
+    ["HEAD", "HEAD"],
+  );
 });
 
 test("through the gateway, the function's own 429 or 503 is its answer, never retried", async (t) => {

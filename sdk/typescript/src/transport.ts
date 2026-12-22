@@ -57,7 +57,9 @@ export class Transport {
    * up to the attempts of the retry policy. A call answered with 401 asks
    * the token source for a new token once, then is sent once more. Through
    * the gateway, only its own answers count for both, those in the error
-   * envelope: any other is the function's, and is returned as it is.
+   * envelope: any other is the function's, and is returned as it is. The
+   * answer to a HEAD has no body to tell the two apart, so through the
+   * gateway a HEAD is tried again after a network failure alone.
    */
   async send(call: Call): Promise<Response> {
     const method = call.method.toUpperCase();
@@ -65,7 +67,8 @@ export class Transport {
     const body = call.json !== undefined ? JSON.stringify(call.json) : call.body;
     const gateway = call.gateway === true;
     const retryable = call.noRetry !== true && retryableMethod(method, call.idempotencyKey !== undefined, gateway);
-    const ownAnswer = async (response: Response): Promise<boolean> => !gateway || (await envelopeError(response)) !== undefined;
+    const ownAnswer = async (response: Response): Promise<boolean> =>
+      !gateway || (method !== "HEAD" && (await envelopeError(response)) !== undefined);
     const source = call.anonymous === true ? undefined : this.config.tokenSource;
     const { retry } = this.config;
     const { signal } = call;
