@@ -31,22 +31,6 @@ and one log line that names every field a dashboard would want to group on.
 
 ```javascript
 // function.js
-const B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
-
-// cs.http.fetch returns the body in base64, and goja has no atob.
-function decodeBase64(text) {
-  let bits = 0, value = 0, bytes = ""
-  for (const c of text.replace(/=+$/, "")) {
-    value = (value << 6) | B64.indexOf(c)
-    bits += 6
-    if (bits >= 8) {
-      bits -= 8
-      bytes += String.fromCharCode((value >> bits) & 0xff)
-    }
-  }
-  return decodeURIComponent(escape(bytes)) // UTF-8 bytes to text
-}
-
 export default async function handle(event, ctx) {
   const resp = cs.http.fetch("https://api.example.com/internal/state", {
     method: "GET",
@@ -56,7 +40,7 @@ export default async function handle(event, ctx) {
     cs.log.warn({ event: "reconcile.upstream", status: resp.status })
     return { statusCode: 502, body: JSON.stringify({ upstream_status: resp.status }) }
   }
-  const external = JSON.parse(decodeBase64(resp.body))
+  const external = resp.json()
 
   const stored = cs.kv.get("reconcile:desired") || {}
   const drift = {}
@@ -85,9 +69,9 @@ export default async function handle(event, ctx) {
 ```
 
 Four details deserve a closer look. First, `cs.http.fetch` is synchronous
-and returns `{ status, headers, body, isBase64Encoded: true }`: the body is
-always base64, so that binary responses survive, and the runtime has no
-`atob` or `Buffer`, hence the small decoder at the top. The manifest gate
+and returns `{ status, ok, headers, body, isBase64Encoded: true }`: the body
+is always base64, so that binary responses survive, and `resp.json()` reads
+it as JSON, as the `Response` of the Fetch API does. The manifest gate
 runs before the request leaves: a host outside `http.allowHosts` throws
 `CS_RUNTIME_CAPABILITY_DENIED`. Second, `cs.kv` keys are scoped to the
 tenant by the platform, and the manifest's `kv.prefixes` narrow them

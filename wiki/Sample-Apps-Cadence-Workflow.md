@@ -67,21 +67,9 @@ One function serves the three activity types; the binding maps each type to it, 
 ```javascript
 // order-steps/function.js
 
-// cs-js has no atob: this turns base64 into a string.
+// The text of base64, as UTF-8.
 function fromBase64(s) {
-  const abc = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
-  let bits = 0, n = 0, out = ""
-  for (const ch of s) {
-    const v = abc.indexOf(ch)
-    if (v < 0) continue
-    bits = ((bits << 6) | v) & 0xffff
-    n += 6
-    if (n >= 8) {
-      n -= 8
-      out += "%" + ((bits >> n) & 0xff).toString(16).padStart(2, "0")
-    }
-  }
-  return decodeURIComponent(out)
+  return new TextDecoder().decode(Uint8Array.fromBase64(s))
 }
 
 const PRICES = { "sku-1": 1200, "sku-2": 800 }

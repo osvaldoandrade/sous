@@ -31,3 +31,14 @@ https://github.com/osvaldoandrade/sous/wiki/Event-Sources-HTTP.
 
 Return an object with `statusCode`, `headers`, `body` and optional
 `isBase64Encoded`. The gateway forwards it verbatim.
+
+## Failures and helpers
+
+`throw new CsError(code, message, { retryable })` fails the invocation with a
+code of the function's own; a host call that fails throws a `CsError` with
+the code of the platform, so `catch (e) { if (e.code === "...") ... }` tells
+failures apart. `atob`, `btoa`, `TextEncoder`, `TextDecoder`,
+`Uint8Array.fromBase64` and `toBase64` handle base64 and UTF-8, and what
+`cs.http.fetch` answers reads as `text()`, `json()` or `bytes()`. `cs.log.*`
+takes several values, and writes an `Error` with its stack. See
+https://github.com/osvaldoandrade/sous/wiki/Creating-Functions-JavaScript.
