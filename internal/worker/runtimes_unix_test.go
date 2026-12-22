@@ -43,7 +43,7 @@ func TestAProcessBuildsItsRuntimesOnce(t *testing.T) {
 		t.Fatalf("the runtimes of a process were assembled %d times for two invocations", len(wirings))
 	}
 	w := wirings[0]
-	if w.HTTPClient == nil || w.MaxResultBytes != run.MaxResultBytes || w.MaxErrorBytes != run.MaxErrorBytes || w.MaxLogBytes != run.MaxLogBytes {
+	if w.HTTPClient == nil || w.MaxResultBytes != run.MaxResultBytes || w.MaxErrorBytes != run.MaxErrorBytes || w.MaxLogBytes != run.MaxLogBytes || !w.KeepPython {
 		t.Fatalf("the runtimes were wired with %+v", w)
 	}
 	if _, ok := w.KV.(remoteKV); !ok {

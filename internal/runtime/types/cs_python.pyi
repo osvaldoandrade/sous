@@ -1,9 +1,10 @@
 # Types of the cs-python runtime of Sous: the module cs, which the runtime
 # installs in every interpreter before function.py loads, and the documents a
 # handler gets and returns. A function is function.py with a function
-# handler(event, ctx) at its top level: the runtime calls it with the event and
-# the ctx of each invocation, and what it returns is the response. What it
-# prints, on standard output or standard error, is the activation's log.
+# handler(event, ctx) at its top level, or another function that @cs.handler
+# marks: the runtime calls it with the event and the ctx of each invocation,
+# and what it returns is the response. What it prints, on standard output or
+# standard error, is the activation's log.
 # `cs fn init --runtime python` writes this file next to function.py as
 # cs.pyi, for an editor or a type checker, and the distribution sous-function
 # installs it as the stubs of cs (cs-stubs). The source is
@@ -17,7 +18,20 @@
 #       cs.log.info("visit", visits)
 #       return {"statusCode": 200, "body": "hello " + event["name"]}
 import builtins
-from typing import Any, TypedDict
+from typing import Any, Callable, TypedDict, TypeVar
+
+_F = TypeVar("_F", bound=Callable[..., Any])
+
+# Marks the function the runtime calls for each invocation, in place of a
+# function named handler, and returns it as it is:
+#
+#   @cs.handler
+#   def respond(event, ctx: cs.Context) -> cs.Response: ...
+#
+# function.py marks one function at most. One that marks two, or has neither
+# a marked function nor one named handler, fails to load with an Exception
+# that starts INVALID_HANDLER.
+def handler(function: _F) -> _F: ...
 
 class Ref(TypedDict):
     alias: str

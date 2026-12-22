@@ -2,11 +2,11 @@ HTTP handler in Python. Try it with `cs fn test . --event event.json`, which nee
 
 ## Request and response
 
-`handler(event, ctx)` in `function.py` is called with the event and the
-context of each invocation, and returns the response:
+`handle(event, ctx)` in `function.py`, which `@cs.handler` marks, is called
+with the event and the context of each invocation, and returns the response:
 `{"statusCode", "headers", "body", "isBase64Encoded"}`, or any other value,
-which answers 200 with the value as JSON. `cs.pyi` declares both, and the
-module `cs`. See
+which answers 200 with the value as JSON. A function named `handler` needs no
+mark. `cs.pyi` declares both, and the module `cs`. See
 https://github.com/osvaldoandrade/sous/wiki/Creating-Functions-Python.
 
 ## Platform

@@ -1169,7 +1169,7 @@ func TestTheInterpreterDoesNotGetThePipes(t *testing.T) {
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skipf("python3 not on PATH: %v", err)
 	}
-	h := newHarness(t)
+	h := newHarness(t, func(c *Config) { c.Keep = 2 })
 	raw := pyBundle(t, 64, `
 import json, os, stat, cs
 def handler(event, ctx):
@@ -1188,29 +1188,36 @@ def handler(event, ctx):
     cs.log.info("over the bridge")
     return {"statusCode": 200, "headers": {}, "body": json.dumps(found)}
 `)
-	out := h.run(t.Context(), t, jobFor("acme", raw, 64, 20*time.Second))
-	if out.Status != "success" || out.Result == nil || len(out.Logs) != 1 || out.Logs[0] != "[info] over the bridge" {
-		t.Fatalf("the interpreter = %s %+v %+v %q", out.Status, out.Error, out.Result, out.Logs)
-	}
-	var found []struct {
-		FD     int    `json:"fd"`
-		Kind   string `json:"kind"`
-		Target string `json:"target"`
-	}
-	if err := json.Unmarshal([]byte(out.Result.Body), &found); err != nil {
-		t.Fatalf("the body %q: %v", out.Result.Body, err)
-	}
-	bridge := 0
-	for _, d := range found {
-		switch {
-		case (d.FD == 3 || d.FD == 4) && d.Kind == "pipe":
-			bridge++
-		case d.Kind == "pipe" || d.Kind == "socket":
-			t.Errorf("the interpreter holds descriptor %d, a %s (%s), beyond its bridge: %s", d.FD, d.Kind, d.Target, out.Result.Body)
+	// The second run is in the interpreter of the first, which the process
+	// keeps, and holds no more than it did.
+	for i := range 2 {
+		out := h.run(t.Context(), t, named("acme/fn@1", jobFor("acme", raw, 64, 20*time.Second)))
+		if out.Status != "success" || out.Result == nil || len(out.Logs) != 1 || out.Logs[0] != "[info] over the bridge" {
+			t.Fatalf("the interpreter = %s %+v %+v %q", out.Status, out.Error, out.Result, out.Logs)
+		}
+		var found []struct {
+			FD     int    `json:"fd"`
+			Kind   string `json:"kind"`
+			Target string `json:"target"`
+		}
+		if err := json.Unmarshal([]byte(out.Result.Body), &found); err != nil {
+			t.Fatalf("the body %q: %v", out.Result.Body, err)
+		}
+		bridge := 0
+		for _, d := range found {
+			switch {
+			case (d.FD == 3 || d.FD == 4) && d.Kind == "pipe":
+				bridge++
+			case d.Kind == "pipe" || d.Kind == "socket":
+				t.Errorf("run %d: the interpreter holds descriptor %d, a %s (%s), beyond its bridge: %s", i, d.FD, d.Kind, d.Target, out.Result.Body)
+			}
+		}
+		if bridge != 2 {
+			t.Errorf("run %d: the interpreter holds %d ends of its bridge at 3 and 4, want 2: %s", i, bridge, out.Result.Body)
 		}
 	}
-	if bridge != 2 {
-		t.Errorf("the interpreter holds %d ends of its bridge at 3 and 4, want 2: %s", bridge, out.Result.Body)
+	if starts := h.starts(); len(starts) != 2 || starts[1] != StartKept {
+		t.Fatalf("the two runs started as %v", starts)
 	}
 }
 

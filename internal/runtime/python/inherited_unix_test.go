@@ -8,6 +8,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	rt "github.com/osvaldoandrade/sous/internal/runtime"
 )
 
 // A descriptor the server holds without close-on-exec, as one its own parent
@@ -28,11 +30,16 @@ def handler(event, ctx):
             pass
     return found
 `, fd+64)
-	out := bridgeRunner(newDoubles(t), 0).Execute(t.Context(), buildPyBundle(t, defaultManifest(), src), defaultInvocation(10*time.Second))
-	var found []int
-	body(t, out, &found)
-	if want := []int{bridgeReadFD, bridgeWriteFD}; !reflect.DeepEqual(found, want) {
-		t.Fatalf("the interpreter holds the descriptors %v above its standard streams, want %v (the server holds %d)", found, want, fd)
+	bundle := buildPyBundle(t, defaultManifest(), src)
+	// A kept interpreter holds no more for its next invocation.
+	outs := append([]rt.ExecutionOutput{bridgeRunner(newDoubles(t), 0).Execute(t.Context(), bundle, defaultInvocation(10*time.Second))},
+		keptOutcomes(t, t.Context(), keptRunner(t, newDoubles(t), 0), bundle, 10*time.Second)...)
+	for _, out := range outs {
+		var found []int
+		body(t, out, &found)
+		if want := []int{bridgeReadFD, bridgeWriteFD}; !reflect.DeepEqual(found, want) {
+			t.Fatalf("the interpreter holds the descriptors %v above its standard streams, want %v (the server holds %d)", found, want, fd)
+		}
 	}
 }
 

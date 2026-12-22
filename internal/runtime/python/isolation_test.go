@@ -3,6 +3,7 @@ package python
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -78,50 +79,83 @@ type probe struct {
 
 // An interpreter sees its own scratch directory and its own processes, and
 // nothing of the interpreters that run next to it, their bridges among
-// them, of the files of the server, or of its network.
+// them, of the files of the server, or of its network: neither of one that
+// runs its function nor of one kept between the invocations of its function.
 func TestAnInterpreterIsClosedOffFromTheOthersAndTheServer(t *testing.T) {
 	requireIsolation(t)
-	r := New(rt.Wiring{IsolatePython: true})
-
-	// A file that the user of the server can read.
-	serverFile := filepath.Join(t.TempDir(), "credentials")
-	if err := os.WriteFile(serverFile, []byte("server-only"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	// The first interpreter waits as it loads its code, which carries the
-	// marker, with its bridge open.
-	marker := fmt.Sprintf("marker-%d", time.Now().UnixNano())
 	manifest := defaultManifest()
 	manifest.Limits.TimeoutMS = 30000
-	waiting := buildPyBundle(t, manifest, "# "+marker+"\nimport time\ntime.sleep(25)\n")
-	req := defaultInvocation(30 * time.Second)
-	req.Event = map[string]any{"marker": marker}
-	ctx, cancel := context.WithCancel(t.Context())
-	first := make(chan rt.ExecutionOutput, 1)
-	go func() { first <- r.Execute(ctx, waiting, req) }()
-	defer func() {
-		cancel()
-		<-first
-	}()
-	waitForInterpreter(t, first)
+	for name, first := range map[string]func(t *testing.T, marker string) (stillThere func() error){
+		// The first interpreter waits as it loads its code, which carries
+		// the marker, with its bridge open.
+		"as it runs its function": func(t *testing.T, marker string) func() error {
+			waiting := buildPyBundle(t, manifest, "# "+marker+"\nimport time\ntime.sleep(25)\n")
+			ctx, cancel := context.WithCancel(t.Context())
+			first := make(chan rt.ExecutionOutput, 1)
+			go func() {
+				first <- New(rt.Wiring{IsolatePython: true}).Execute(ctx, waiting, defaultInvocation(30*time.Second))
+			}()
+			t.Cleanup(func() {
+				cancel()
+				<-first
+			})
+			waitForInterpreter(t, first)
+			return func() error {
+				select {
+				case early := <-first:
+					return fmt.Errorf("the first interpreter ended before the second one looked: %s %+v", early.Status, early.Error)
+				default:
+					return nil
+				}
+			}
+		},
+		// The first interpreter answered, and waits for the next invocation
+		// of its function, with its bridge open.
+		"kept between invocations": func(t *testing.T, marker string) func() error {
+			kept := New(rt.Wiring{IsolatePython: true, KeepPython: true})
+			t.Cleanup(kept.Close)
+			out := kept.Execute(t.Context(), buildPyBundle(t, manifest, "# "+marker+"\ndef handler(event, ctx):\n    return 1\n"), defaultInvocation(30*time.Second))
+			if out.Status != "success" || interpreterOf(os.Getpid()) == 0 {
+				t.Fatalf("the first interpreter = %s %+v, kept as %d", out.Status, out.Error, interpreterOf(os.Getpid()))
+			}
+			return func() error {
+				if interpreterOf(os.Getpid()) == 0 {
+					return errors.New("the kept interpreter ended before the second one looked")
+				}
+				return nil
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			// A file that the user of the server can read.
+			serverFile := filepath.Join(t.TempDir(), "credentials")
+			if err := os.WriteFile(serverFile, []byte("server-only"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			marker := fmt.Sprintf("marker-%d", time.Now().UnixNano())
+			stillThere := first(t, marker)
+			req := defaultInvocation(10 * time.Second)
+			req.Event = map[string]any{"marker": marker, "server_file": serverFile}
+			out := New(rt.Wiring{IsolatePython: true}).Execute(t.Context(), buildPyBundle(t, defaultManifest(), prober), req)
+			if out.Status != "success" || out.Result == nil {
+				t.Fatalf("the second interpreter = %s %+v, logs %q", out.Status, out.Error, out.Logs)
+			}
+			var seen probe
+			if err := json.Unmarshal([]byte(out.Result.Body), &seen); err != nil {
+				t.Fatalf("what the second interpreter found: %v (%s)", err, out.Result.Body)
+			}
+			if err := stillThere(); err != nil {
+				t.Fatal(err)
+			}
+			checkClosedOff(t, seen)
+		})
+	}
+}
 
-	req = defaultInvocation(10 * time.Second)
-	req.Event = map[string]any{"marker": marker, "server_file": serverFile}
-	out := r.Execute(t.Context(), buildPyBundle(t, defaultManifest(), prober), req)
-	if out.Status != "success" || out.Result == nil {
-		t.Fatalf("the second interpreter = %s %+v, logs %q", out.Status, out.Error, out.Logs)
-	}
-	var seen probe
-	if err := json.Unmarshal([]byte(out.Result.Body), &seen); err != nil {
-		t.Fatalf("what the second interpreter found: %v (%s)", err, out.Result.Body)
-	}
-	select {
-	case early := <-first:
-		t.Fatalf("the first interpreter ended before the second one looked: %s %+v", early.Status, early.Error)
-	default:
-	}
-
+// checkClosedOff fails the test for what an interpreter saw that it should
+// not have.
+func checkClosedOff(t *testing.T, seen probe) {
+	t.Helper()
 	if len(seen.Others) > 0 {
 		t.Errorf("the interpreter lists processes other than its own: %v", seen.Others)
 	}
@@ -349,33 +383,38 @@ for target in sys.argv[1:]:
 
 // An isolated interpreter ends with the process that started it, even when
 // that process is ended at once, as the invoker ends the process of a
-// function that passed a limit.
+// function that passed a limit; also when it is kept between the invocations
+// of its function.
 func TestAnIsolatedInterpreterEndsWithTheProcessThatStartedIt(t *testing.T) {
 	requireIsolation(t)
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	starter := exec.CommandContext(t.Context(), self, "-test.run=^$")
-	starter.Env = append(os.Environ(), envStartsAnInterpreter+"=1")
-	if err := starter.Start(); err != nil {
-		t.Fatal(err)
+	for _, how := range []string{"1", "kept"} {
+		t.Run(map[string]string{"1": "as it runs", "kept": "kept"}[how], func(t *testing.T) {
+			starter := exec.CommandContext(t.Context(), self, "-test.run=^$")
+			starter.Env = append(os.Environ(), envStartsAnInterpreter+"="+how)
+			if err := starter.Start(); err != nil {
+				t.Fatal(err)
+			}
+			var interpreter int
+			for until := time.Now().Add(10 * time.Second); interpreter == 0 && time.Now().Before(until); time.Sleep(20 * time.Millisecond) {
+				interpreter = interpreterOf(starter.Process.Pid)
+			}
+			if interpreter == 0 {
+				_ = starter.Process.Kill()
+				_ = starter.Wait()
+				t.Fatal("the process did not start its interpreter in 10 s")
+			}
+			_ = starter.Process.Kill()
+			_ = starter.Wait()
+			for until := time.Now().Add(5 * time.Second); time.Now().Before(until); time.Sleep(20 * time.Millisecond) {
+				if state, _ := processState(interpreter); state == "" || state == "Z" {
+					return
+				}
+			}
+			t.Fatalf("the interpreter %d outlived the process that started it by 5 s", interpreter)
+		})
 	}
-	var interpreter int
-	for until := time.Now().Add(10 * time.Second); interpreter == 0 && time.Now().Before(until); time.Sleep(20 * time.Millisecond) {
-		interpreter = interpreterOf(starter.Process.Pid)
-	}
-	if interpreter == 0 {
-		_ = starter.Process.Kill()
-		_ = starter.Wait()
-		t.Fatal("the process did not start its interpreter in 10 s")
-	}
-	_ = starter.Process.Kill()
-	_ = starter.Wait()
-	for until := time.Now().Add(5 * time.Second); time.Now().Before(until); time.Sleep(20 * time.Millisecond) {
-		if state, _ := processState(interpreter); state == "" || state == "Z" {
-			return
-		}
-	}
-	t.Fatalf("the interpreter %d outlived the process that started it by 5 s", interpreter)
 }

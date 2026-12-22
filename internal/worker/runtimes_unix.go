@@ -72,7 +72,10 @@ func (c *child) buildRuntimes(settings runtimeSettings) *runtime.Runner {
 		HTTPClient:        egress.NewHTTPClient(func() bool { return guard }),
 		AllowPrivateHosts: settings.allowPrivateHosts,
 		IsolatePython:     settings.isolatePython,
-		Code:              runtime.NewCodeCache(cmp.Or(settings.codeCacheBytes, runtime.DefaultCodeCacheBytes)),
+		// The process runs one version of one function, one invocation at a
+		// time: the interpreter of a cs-python function serves the next.
+		KeepPython: true,
+		Code:       runtime.NewCodeCache(cmp.Or(settings.codeCacheBytes, runtime.DefaultCodeCacheBytes)),
 	}
 	return runtime.New(wiring, c.assemble.Build(wiring))
 }

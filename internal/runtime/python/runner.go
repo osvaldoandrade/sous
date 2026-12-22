@@ -1,26 +1,28 @@
 // Package python implements the cs-python runtime adapter.
 //
-// Every activation spawns a fresh `python3 -I -S` child, hands it the
-// canonical bundle layout extracted to a per-activation scratch directory,
-// and talks to it over a bridge: two pipes the child inherits as descriptors
-// 3 and 4, carrying length-prefixed JSON frames (frame.go, protocol.go). The
-// child loads function.py and calls its handler(event, ctx) with the request
-// the runner sends; the handler's host calls (the module cs) come back over
-// the bridge to the invocation's runtime.Host, which serves them as it
-// serves those of cs-js and cs-wasm (dispatch.go); and the handler's value
-// goes back over the bridge as the answer, so that nothing the function
-// prints changes it. What the child writes on standard output and standard
-// error becomes the activation's log. The Runner type satisfies the same
-// Execute signature as the cs-js runner so cs-invoker-pool and the
-// in-process CLI can route between adapters without conditional code at
-// the call site.
+// An activation spawns a `python3 -I -S` child, hands it the canonical
+// bundle layout extracted to a scratch directory of its own, and talks to it
+// over a bridge: two pipes the child inherits as descriptors 3 and 4,
+// carrying length-prefixed JSON frames (frame.go, protocol.go). The child
+// loads function.py and calls its handler(event, ctx) with the request the
+// runner sends; the handler's host calls (the module cs) come back over the
+// bridge to the invocation's runtime.Host, which serves them as it serves
+// those of cs-js and cs-wasm (dispatch.go); and the handler's value goes back
+// over the bridge as the answer, so that nothing the function prints changes
+// it. What the child writes on standard output and standard error becomes
+// the activation's log. The Runner type satisfies the same Execute signature
+// as the cs-js runner so cs-invoker-pool and the in-process CLI can route
+// between adapters without conditional code at the call site.
+//
+// In a function's process (Wiring.KeepPython) the child of an activation
+// that answered serves the next activation of the same version of the same
+// function, with the same secrets: the bridge numbers its requests, and the
+// runner sends the next one to the child it kept (kept.go).
 //
 // Why a subprocess? Embedding CPython (cgo, or gopy) brings a hard build
 // dependency that would block CI for every Go-only contributor. The
 // subprocess adapter runs on every box that has `python3` on PATH and ships
-// zero new go.mod dependencies. The protocol of the bridge numbers its
-// requests, so that a later runner can keep one interpreter and send it
-// several, one after another; this one sends each interpreter one.
+// zero new go.mod dependencies.
 //
 // Capability gates
 //
@@ -42,6 +44,7 @@ package python
 
 import (
 	"context"
+	"errors"
 	"math"
 	"net/http"
 	"os/exec"
@@ -76,11 +79,12 @@ const (
 	moduleFile  = "__cs_module.py"
 )
 
-// Runner is the cs-python execution adapter. Each call to Execute
-// extracts the bundle to a fresh tempdir, spawns `python3`, and serves the
-// bridge of the invocation until the interpreter ends. The Runner itself is
-// reusable across invocations and safe for concurrent use because no
-// per-invocation state lives on it.
+// Runner is the cs-python execution adapter. Each call to Execute extracts
+// the bundle to a fresh tempdir, spawns `python3`, and serves the bridge of
+// the invocation until the interpreter answered or ended; a Runner that keeps
+// interpreters takes the one it kept instead, when it may serve the
+// invocation. The Runner is reusable across invocations and safe for
+// concurrent use: the interpreter it keeps serves one invocation at a time.
 type Runner struct {
 	kv                  rt.KVProvider
 	codeq               rt.CodeQProvider
@@ -100,6 +104,10 @@ type Runner struct {
 	// isolate runs each interpreter in namespaces of its own, where the
 	// system has them (Wiring.IsolatePython).
 	isolate bool
+	// keep keeps the interpreter of an invocation that answered for the next
+	// invocation of the same version (Wiring.KeepPython), in kept.
+	keep bool
+	kept keptSlot
 }
 
 // NewRunner returns a Runner wired with the same provider surface as
@@ -129,6 +137,7 @@ func New(w rt.Wiring) *Runner {
 		maxErrorBytes:       w.MaxErrorBytes,
 		maxLogBytes:         w.MaxLogBytes,
 		isolate:             w.IsolatePython,
+		keep:                w.KeepPython,
 	}
 	if r.httpClient == nil {
 		r.httpClient = egress.NewHTTPClient(func() bool { return r.allowPrivateIPCheck })
@@ -188,44 +197,106 @@ func (r *Runner) Execute(ctx context.Context, bundleBytes []byte, request domain
 	timeout := invocationTimeout(request, manifest)
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-
-	// Every activation gets a scratch directory of its own, removed when
-	// it ends, and the interpreter runs where its place says.
-	where, err := openPlace(r.isolate)
-	if err != nil {
-		return rt.Failed("TempDirError", err.Error(), cserrors.CSRuntimeException, start)
-	}
-	defer where.remove()
-	if err := writeScratch(where.scratch(), files); err != nil {
-		return rt.Failed("TempDirError", err.Error(), cserrors.CSRuntimeException, start)
-	}
 	reqJSON, err := rt.EncodeRequest(request)
 	if err != nil {
 		return rt.Failed("MarshalError", err.Error(), cserrors.CSRuntimeException, start)
+	}
+	memoryMB := rt.MemoryLimitMB(ctx, manifest)
+	// The processor time the invocation may use: until its deadline, and a
+	// little.
+	allowance := int(math.Ceil(timeout.Seconds())) + 1
+	key := ""
+	if r.keep {
+		key = keyOf(request, bundleBytes, rt.EnvFromContext(ctx), memoryMB, python3)
+	}
+	p, err := r.interpreterFor(ctx, key, python3, files, memoryMB, allowance)
+	if err != nil {
+		errType := "BridgeError"
+		var failed *startFailure
+		if errors.As(err, &failed) {
+			errType = failed.errType
+		}
+		return rt.Failed(errType, err.Error(), cserrors.CSRuntimeException, start)
 	}
 
 	// The host takes the secrets out of what the function logs or fails
 	// with, as it does for every runtime.
 	host := rt.NewHost(ctx, r.services(), manifest.Capabilities, request)
+	ended, err := p.call(runCtx, host, reqJSON, r.keep)
+	if err != nil {
+		p.stop()
+		return rt.Failed("BridgeError", err.Error(), cserrors.CSRuntimeException, start)
+	}
+	out := rt.ExecutionOutput{Status: "error"}
+	out.Logs, out.Truncated = host.Logs()
+	r.settle(runCtx, &out, host, p.run, ended)
+	if r.keep && fitForMore(p, ended) {
+		r.kept.put(p)
+	} else {
+		p.stop()
+	}
+	out.DurationMS = time.Since(start).Milliseconds()
+	return out
+}
+
+// interpreterFor returns the interpreter that serves an invocation whose
+// allowance of processor time is allowance seconds: the one the runner keeps
+// for key, when it may serve it, or one it starts in a place of its own, with
+// the scratch of files, held to memoryMB. A failure to start one is a
+// *startFailure.
+func (r *Runner) interpreterFor(ctx context.Context, key, python3 string, files map[string][]byte, memoryMB, allowance int) (*interp, error) {
+	if r.keep {
+		if p := r.kept.take(key, allowance); p != nil {
+			p.run.allowance = allowance
+			return p, nil
+		}
+	}
 	run := &interpreterRun{
-		memoryMB:   rt.MemoryLimitMB(ctx, manifest),
-		cpuSeconds: int(math.Ceil(timeout.Seconds())) + 1,
+		memoryMB:   memoryMB,
+		cpuSeconds: allowance,
+		allowance:  allowance,
 		// On Linux an interpreter in namespaces of its own is out of sight
 		// of the others; one that runs as the user of the server closes
 		// itself to them.
 		closeProc:  goruntime.GOOS == "linux" && !r.isolate,
 		stderrTail: &tailBuffer{max: r.maxErrorBytes},
 	}
-	ended, err := r.interpret(runCtx, host, python3, where, run, reqJSON)
-	if err != nil {
-		return rt.Failed("BridgeError", err.Error(), cserrors.CSRuntimeException, start)
+	if r.keep {
+		run.cpuSeconds += int(keptCPUSlack / time.Second)
 	}
-	out := rt.ExecutionOutput{Status: "error"}
-	out.Logs, out.Truncated = host.Logs()
-	r.settle(runCtx, &out, host, run, ended)
-	out.DurationMS = time.Since(start).Milliseconds()
-	return out
+	// Every interpreter gets a scratch directory of its own, removed when it
+	// ends, and runs where its place says.
+	where, err := openPlace(r.isolate)
+	if err != nil {
+		return nil, &startFailure{errType: "TempDirError", err: err}
+	}
+	if err := writeScratch(where.scratch(), files); err != nil {
+		where.remove()
+		return nil, &startFailure{errType: "TempDirError", err: err}
+	}
+	p, err := startInterpreter(ctx, python3, where, run)
+	if err != nil {
+		where.remove()
+		return nil, &startFailure{errType: "BridgeError", err: err}
+	}
+	p.key = key
+	return p, nil
 }
+
+// startFailure is why no interpreter could be started for an invocation, and
+// the type of the error the invocation fails with.
+type startFailure struct {
+	errType string
+	err     error
+}
+
+func (f *startFailure) Error() string { return f.err.Error() }
+
+func (f *startFailure) Unwrap() error { return f.err }
+
+// Close ends the interpreter the runner keeps. The runner still runs
+// invocations afterwards, and keeps no interpreter for the next.
+func (r *Runner) Close() { r.kept.close() }
 
 // invocationTimeout is how long the function may run: until the deadline of
 // the request, or for the timeout of its manifest when the request has no

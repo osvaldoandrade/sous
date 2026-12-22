@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os/exec"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -65,17 +66,6 @@ func BenchmarkPoolExecute(b *testing.B) {
 }
 
 func benchmarkPool(b *testing.B, how, function string, spare, keep, size int) {
-	var last atomic.Value
-	pool, err := New(Config{
-		// A kept process runs every invocation of the benchmark.
-		Spare: spare, Keep: keep, MaxUses: 1 << 30,
-		MaxResultBytes: 256 << 10, MaxErrorBytes: 64 << 10, MaxLogBytes: 1 << 20,
-		Started: func(how string) { last.Store(how) },
-	})
-	if err != nil {
-		b.Fatal(err)
-	}
-	b.Cleanup(pool.Close)
 	manifest, err := json.Marshal(manifestFor(domain.RuntimeCSJS, 128))
 	if err != nil {
 		b.Fatal(err)
@@ -84,6 +74,56 @@ func benchmarkPool(b *testing.B, how, function string, spare, keep, size int) {
 	if err != nil {
 		b.Fatal(err)
 	}
+	benchmarkPoolBundle(b, how, function, spare, keep, raw)
+}
+
+// BenchmarkPoolExecutePython measures an invocation of a cs-python function
+// that answers at once through a Pool, as an invoker runs it, its interpreter
+// in namespaces of its own where the system has them: in a process kept from
+// the last invocation of the function, and in a spare process that was ready.
+func BenchmarkPoolExecutePython(b *testing.B) {
+	if _, err := exec.LookPath("python3"); err != nil {
+		b.Skip(err)
+	}
+	manifest, err := json.Marshal(manifestFor(domain.RuntimeCSPython, 128))
+	if err != nil {
+		b.Fatal(err)
+	}
+	source := "def handler(event, ctx):\n    return {\"statusCode\": 200, \"headers\": {}, \"body\": \"ok\"}\n"
+	raw, _, _, err := bundle.BuildCanonical(map[string][]byte{"function.py": []byte(source), "manifest.json": manifest})
+	if err != nil {
+		b.Fatal(err)
+	}
+	for _, start := range []struct {
+		how         string
+		function    string
+		spare, keep int
+	}{
+		{StartKept, "acme/bench@1", 1, 1},
+		{StartSpare, "", 1, 0},
+	} {
+		b.Run(start.how, func(b *testing.B) {
+			benchmarkPoolBundle(b, start.how, start.function, start.spare, start.keep, raw, func(c *Config) { c.IsolatePython = true })
+		})
+	}
+}
+
+func benchmarkPoolBundle(b *testing.B, how, function string, spare, keep int, raw []byte, change ...func(*Config)) {
+	var last atomic.Value
+	cfg := Config{
+		// A kept process runs every invocation of the benchmark.
+		Spare: spare, Keep: keep, MaxUses: 1 << 30,
+		MaxResultBytes: 256 << 10, MaxErrorBytes: 64 << 10, MaxLogBytes: 1 << 20,
+		Started: func(how string) { last.Store(how) },
+	}
+	for _, c := range change {
+		c(&cfg)
+	}
+	pool, err := New(cfg)
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.Cleanup(pool.Close)
 	deadline := time.Now().Add(time.Hour)
 	job := Job{
 		Function: function,

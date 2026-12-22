@@ -10,9 +10,9 @@ import (
 // and says it is ready; the runner sends it a request; the interpreter calls
 // the handler, makes the host calls of the function and logs its lines while
 // it runs, and answers the request with the handler's value or its failure.
-// The runner then closes its side, which ends the interpreter. A runner that
-// keeps the interpreter would send the next request instead: the requests of
-// one interpreter are numbered from 1.
+// The runner then closes its side, which ends the interpreter, or, when it
+// keeps the interpreter, sends it the next request: the requests of one
+// interpreter are numbered from 1.
 const (
 	// frameReady: the interpreter loaded function.py and found its handler.
 	frameReady = "ready"
@@ -61,6 +61,11 @@ type message struct {
 	Value json.RawMessage `json:"value"`
 	// Error is how the request failed.
 	Error *requestFailure `json:"error"`
+	// Used is the processor time the interpreter had used when it answered,
+	// in seconds, and Spent what of it went to the request, as the
+	// interpreter measured them.
+	Used  float64 `json:"used"`
+	Spent float64 `json:"spent"`
 }
 
 // requestFailure is how a request failed, as the interpreter reports it.
