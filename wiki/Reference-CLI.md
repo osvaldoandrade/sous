@@ -534,7 +534,7 @@ Write a new function from a template.
 cs fn init <dir> [flags]
 ```
 
-Write a new function into a directory, created if needed: its manifest.json, the code of a template and the declarations of what its runtime gives it, cs.d.ts for js and cs.pyi, the module cs, for python. A wasm function gets its manifest and a README on building module.wasm. The name of the function is that of the directory.
+Write a new function into a directory, created if needed: its manifest.json, the code of a template and the declarations of what its runtime gives it, cs.d.ts for js and cs.pyi, the module cs, for python; the packages @osvaldoandrade/sous-function (npm) and sous-function (PyPI) ship the same declarations. A wasm function is a Rust crate on the crate sous-function of this release, Cargo.toml and src/lib.rs, with a README on building module.wasm. The name of the function is that of the directory.
 
 Examples:
 

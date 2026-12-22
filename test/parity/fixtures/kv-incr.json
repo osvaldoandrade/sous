@@ -1,0 +1,64 @@
+{
+  "name": "kv-incr",
+  "description": "Adds to a counter twice and answers the sum, which the store holds as the same JSON in every runtime.",
+  "manifest": {
+    "schema": "cs.function.script.v1",
+    "handler": "default",
+    "limits": {
+      "timeoutMs": 2000,
+      "memoryMb": 64,
+      "maxConcurrency": 1
+    },
+    "capabilities": {
+      "kv": {
+        "prefixes": [
+          "ctr:"
+        ],
+        "ops": [
+          "get",
+          "set",
+          "del",
+          "incr",
+          "setIf"
+        ]
+      },
+      "codeq": {
+        "publishTopics": [
+          "jobs.*"
+        ]
+      },
+      "http": {
+        "allowHosts": [
+          "example.com"
+        ],
+        "timeoutMs": 1500
+      }
+    }
+  },
+  "files": {
+    "cs-js": {
+      "function.js": "export default function () { cs.kv.incr(\"ctr:n\", 2); cs.kv.incr(\"ctr:n\", 3); return cs.kv.get(\"ctr:n\") }"
+    }
+  },
+  "filesFrom": {
+    "cs-python": {
+      "function.py": "kv-incr/function.py"
+    },
+    "cs-wasm": {
+      "module.wasm": "kv-incr/module.wasm"
+    }
+  },
+  "trigger": {
+    "type": "api",
+    "source": {}
+  },
+  "event": {},
+  "expected": {
+    "status": "success",
+    "responseShape": {
+      "statusCode": 200
+    },
+    "bodyJson": 5,
+    "logs": []
+  }
+}

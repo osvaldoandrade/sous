@@ -1,7 +1,8 @@
 # A cs-python function is handler(event, ctx), a function at the top level of
 # function.py: the runtime calls it for each invocation, and what it returns
 # is the response. What it logs with cs.log, or prints, becomes the log of the
-# activation. cs.pyi, next to this file, declares the module cs for an editor.
+# activation. cs.pyi, next to this file, declares the module cs for an editor,
+# as the distribution sous-function does once installed.
 import json
 
 import cs

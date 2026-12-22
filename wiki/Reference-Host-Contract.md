@@ -1,6 +1,6 @@
 # Reference: Host Contract
 
-The host contract says what a function gets from the platform, the same in every runtime: the `ctx` it is called with, the event of each trigger, how what it answers becomes the response of the invocation, how it fails, and the host calls it can make. Its source is `spec/cs.host.v1.json`, which this page transcribes verbatim; `spec/host_test.go`, `spec/host_calls_test.go` and the tests of each runtime keep it true to the code: the Go types, `cs.d.ts`, `cs_python.pyi` and the imports a cs-wasm module may have.
+The host contract says what a function gets from the platform, the same in every runtime: the `ctx` it is called with, the event of each trigger, how what it answers becomes the response of the invocation, how it fails, and the host calls it can make. Its source is `spec/cs.host.v1.json`, which this page transcribes verbatim; `spec/host_test.go`, `spec/host_calls_test.go` and the tests of each runtime keep it true to the code: the Go types, `cs.d.ts`, `cs_python.pyi` and the imports a cs-wasm module may have. The packages for function authors in `sdk/function` are held to the same files: the npm package and the PyPI distribution ship `cs.d.ts` and `cs_python.pyi`, and the crate `sous-function` declares the imports of `spec/wasm/cs_host.h`.
 
 The contract is versioned by runtime: a runtime keeps to the version its key in `runtimes` names, `cs-js@1`, `cs-python@1` and `cs-wasm@1`. A change that would break a function written against a version is a new version of the runtime.
 

@@ -5,7 +5,8 @@
 # the ctx of each invocation, and what it returns is the response. What it
 # prints, on standard output or standard error, is the activation's log.
 # `cs fn init --runtime python` writes this file next to function.py as
-# cs.pyi, for an editor or a type checker. The source is
+# cs.pyi, for an editor or a type checker, and the distribution sous-function
+# installs it as the stubs of cs (cs-stubs). The source is
 # internal/runtime/types/cs_python.pyi, and a test there fails when the
 # runtime gives a function something this file does not declare.
 #

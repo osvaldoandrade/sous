@@ -1,5 +1,7 @@
 // @ts-check
 /// <reference path="./cs.d.ts" />
+// cs.d.ts declares what the runtime gives the function; the npm package
+// @osvaldoandrade/sous-function ships it too (see README.md).
 // codeQ consumer handler. The control plane forwards each subscribed message
 // as `event`; idempotency is enforced via cs.kv under the `idem:` prefix so
 // at-least-once delivery becomes effectively-once.

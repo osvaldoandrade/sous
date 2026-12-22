@@ -1,0 +1,63 @@
+{
+  "name": "response-empty",
+  "description": "Answers nothing: 200 with no body, in every runtime.",
+  "manifest": {
+    "schema": "cs.function.script.v1",
+    "handler": "default",
+    "limits": {
+      "timeoutMs": 2000,
+      "memoryMb": 64,
+      "maxConcurrency": 1
+    },
+    "capabilities": {
+      "kv": {
+        "prefixes": [
+          "ctr:"
+        ],
+        "ops": [
+          "get",
+          "set",
+          "del",
+          "incr",
+          "setIf"
+        ]
+      },
+      "codeq": {
+        "publishTopics": [
+          "jobs.*"
+        ]
+      },
+      "http": {
+        "allowHosts": [
+          "example.com"
+        ],
+        "timeoutMs": 1500
+      }
+    }
+  },
+  "files": {
+    "cs-js": {
+      "function.js": "export default function () { return null }"
+    }
+  },
+  "filesFrom": {
+    "cs-python": {
+      "function.py": "response-empty/function.py"
+    },
+    "cs-wasm": {
+      "module.wasm": "response-empty/module.wasm"
+    }
+  },
+  "trigger": {
+    "type": "api",
+    "source": {}
+  },
+  "event": {},
+  "expected": {
+    "status": "success",
+    "responseShape": {
+      "statusCode": 200
+    },
+    "logs": []
+  }
+}

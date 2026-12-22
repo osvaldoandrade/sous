@@ -314,6 +314,59 @@ The compile-time vs run-time tradeoff matters for build pipelines:
 - AssemblyScript produces small modules (10–100 KiB) but ships its own runtime.
 - TinyGo produces larger modules because it embeds the Go scheduler and GC; the compilation cost grows with the package surface. Prefer `tinygo build -no-debug -opt=z` for production.
 
+## The crate sous-function
+
+A function in Rust need not write the ABI by hand. The crate [`sous-function`](https://github.com/osvaldoandrade/sous/tree/main/sdk/function/rust) declares every import of `cs_host.h` in the status form and exports `cs_alloc` and `cs_free`. Its attribute `#[handler]` (from `sous-function-macros`) makes a function the export `handle`. The calls are safe: each answers a `Result` whose error is a `CsError` built from `cs_last_error`.
+
+| Module | Host calls |
+|---|---|
+| `log::{info, warn, error}` | `cs_log_write` |
+| `kv::{get, get_json, set, set_json, del, incr, set_if, set_if_json}` | `cs_kv_get2`, `cs_kv_set`, `cs_kv_del`, `cs_kv_incr`, `cs_kv_set_if` |
+| `codeq::{publish, publish_json}` | `cs_codeq_publish` |
+| `http::fetch` | `cs_http_fetch2` |
+| `env::{get, list}` | `cs_env_get`, `cs_env_list` |
+| `invoke` | `cs_invoke` |
+| `fail`, `last_error` | `cs_fail`, `cs_last_error` |
+
+```rust
+use serde_json::{Value, json};
+use sous_function::{Context, CsError, Response, handler, kv, log};
+
+#[handler]
+fn handle(event: Value, ctx: Context) -> Result<Response, CsError> {
+    log::info(&format!("activation {}", ctx.activation_id));
+    let visits = kv::incr("ctr:visits", 1, 0)?;
+    if visits > 1_000 {
+        return Err(CsError::new("TOO_MANY_VISITS", "come back tomorrow").with_retryable(false));
+    }
+    Response::json(&json!({ "visits": visits, "event": event }))
+}
+```
+
+The handler takes the event as any type serde decodes. Use `serde_json::Value` for any event, `HttpEvent` for a request of the gateway, `CadenceEvent` for an activity, or a type of your own. An event that does not decode fails the invocation with the code `INVALID_EVENT`, not retryable. The answer converts into a `Response` under the [response rule](#guest-abi):
+
+- an `HttpResponse` is the HTTP response, with its status, headers and a body of text, or of bytes sent as base64;
+- `Response::json(&value)`, or a `serde_json::Value`, answers 200 with the value as JSON;
+- `()` answers an empty 200.
+
+What a handler returns as an error decides how the invocation ends:
+
+- A `CsError` with a code of the function's own fails the invocation through `cs_fail`, with that code and its word on retrying.
+- An error of a host call that the handler lets through, as `?` does, has a code of the platform, which `cs_fail` does not take. The crate writes `[error] CODE: message` to the log and traps. The invocation fails as an `Exception` without a code, as an error the function does not catch does in cs-js and cs-python. Its message is the trap, not the error, and an error that sets a type of its own, such as `EgressDenied`, stays an `Exception`.
+- A panic goes to the log the same way before the trap.
+
+The crate builds and tests on a workstation. On a target other than `wasm32`, stand-ins of the same signatures replace the imports: every host call fails with `CS_INTERNAL`, the log goes to standard error, and `fail` panics. `cargo test` of a function therefore runs its own logic, and `cs fn test` runs the module itself. All the unsafe code of the crate is in its module `abi`. `TestTheRustCrateDeclaresTheHeader` (`internal/runtime/wasm`) holds the crate to `cs_host.h`: the names and types of the imports and of their stand-ins, the exports `cs_alloc`, `cs_free` and `handle`, and the constants.
+
+`cs fn init --runtime wasm` writes such a function: `Cargo.toml`, with `[lib] name = "module"` and `crate-type = ["cdylib"]`, depending on the `sous-function` of the release of the CLI, and `src/lib.rs`, which is the example `http_handler` of the crate. `cargo test` of the crate builds that example, so the template keeps building against the crate.
+
+```sh
+cs fn init counter --runtime wasm
+cd counter
+cargo build --release --target wasm32-unknown-unknown
+cp target/wasm32-unknown-unknown/release/module.wasm module.wasm
+cs fn test .
+```
+
 ## Build pipeline
 
 The runtime accepts any binary that conforms to the export surface in [Guest ABI](#guest-abi). The control plane does not care which compiler produced the bytes. See [Managing Functions Packages](Managing-Functions-Packages) for the bundle layout the published `.wasm` must sit inside.
@@ -334,7 +387,7 @@ cargo build --target wasm32-unknown-unknown --release
 
 The output is `target/wasm32-unknown-unknown/release/<crate>.wasm`. Rename or symlink it to `module.wasm` before tarring the bundle. For minimum size, set `lto = true` and `opt-level = "z"` in `Cargo.toml` and run `wasm-strip` (from WABT) over the output.
 
-Rust crate type must be `cdylib` (or `staticlib` plus a custom `wasm-ld` invocation). The default `bin` crate type does not produce a wasm module suitable for cs-wasm — it embeds a `_start` that calls `main`, which in turn expects WASI's `args_get` / `args_sizes_get`, which are not registered. Use `cdylib`, declare `#[no_mangle] pub extern "C"` on every export, and Rust will produce a wasm module whose only required imports are the cs.* surface the manifest declares.
+With [the crate sous-function](#the-crate-sous-function) the exports are written for you. Without it, the crate type must be `cdylib` (or `staticlib` plus a custom `wasm-ld` invocation). The default `bin` crate type does not produce a wasm module suitable for cs-wasm — it embeds a `_start` that calls `main`, which in turn expects WASI's `args_get` / `args_sizes_get`, which are not registered. Use `cdylib`, declare `#[no_mangle] pub extern "C"` on every export, and Rust will produce a wasm module whose only required imports are the cs.* surface the manifest declares.
 
 ### AssemblyScript
 
@@ -457,7 +510,7 @@ Field notes:
 
 ## Worked example: Rust handler with KV access
 
-A complete Rust function that reads a KV value, logs it, and returns a JSON response; when the value cannot be read, it fails with a code of its own. The function declares the `ctr:` prefix and the `get` op in its manifest. The types of the imports are those of `spec/wasm/cs_host.h`.
+A complete Rust function that reads a KV value, logs it, and returns a JSON response; when the value cannot be read, it fails with a code of its own. The function declares the `ctr:` prefix and the `get` op in its manifest. It calls the ABI by hand, with the types of the imports of `spec/wasm/cs_host.h`, to show what [the crate sous-function](#the-crate-sous-function) does for a function.
 
 `Cargo.toml`:
 

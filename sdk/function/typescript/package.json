@@ -1,0 +1,37 @@
+{
+  "name": "@osvaldoandrade/sous-function",
+  "version": "0.0.0-dev",
+  "description": "Types of cs-js, the JavaScript runtime of Sous: the handler, the event of each trigger, ctx, CsError, the helpers and the global cs",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/osvaldoandrade/sous.git",
+    "directory": "sdk/function/typescript"
+  },
+  "bugs": {
+    "url": "https://github.com/osvaldoandrade/sous/issues"
+  },
+  "homepage": "https://github.com/osvaldoandrade/sous/tree/main/sdk/function/typescript#readme",
+  "keywords": [
+    "sous",
+    "faas",
+    "serverless",
+    "types",
+    "cs-js"
+  ],
+  "types": "./index.d.ts",
+  "files": [
+    "index.d.ts",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "generate": "node scripts/generate.mjs",
+    "check:generated": "node scripts/generate.mjs --check",
+    "test": "npm run check:generated && tsc -p test/tsconfig.json && tsc -p test/tsconfig.dom.json",
+    "prepack": "npm run check:generated"
+  },
+  "devDependencies": {
+    "typescript": "^5.9.3"
+  }
+}

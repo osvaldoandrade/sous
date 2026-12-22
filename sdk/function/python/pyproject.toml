@@ -1,0 +1,38 @@
+# sous-function: the types of the module cs that cs-python, the Python runtime
+# of Sous, installs in every interpreter before function.py loads. A
+# stub-only distribution (PEP 561): it installs cs-stubs, which mypy, pyright
+# and editors read for `import cs`, and no module cs, since only the runtime
+# has one. cs-stubs/__init__.pyi is internal/runtime/types/cs_python.pyi of
+# the repository, and a test there fails when they differ.
+
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sous-function"
+version = "0.0.0"
+description = "Types of the module cs of cs-python, the Python runtime of Sous"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.8"
+keywords = ["sous", "faas", "serverless", "stubs", "cs-python"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Programming Language :: Python :: 3",
+    "Typing :: Stubs Only",
+]
+
+[project.urls]
+Homepage = "https://github.com/osvaldoandrade/sous/tree/main/sdk/function/python"
+Repository = "https://github.com/osvaldoandrade/sous"
+Issues = "https://github.com/osvaldoandrade/sous/issues"
+Documentation = "https://github.com/osvaldoandrade/sous/wiki/Creating-Functions-Python"
+
+[tool.setuptools]
+packages = ["cs-stubs"]
+include-package-data = false
+
+[tool.setuptools.package-data]
+"cs-stubs" = ["__init__.pyi", "py.typed"]

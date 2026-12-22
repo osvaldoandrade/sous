@@ -92,6 +92,48 @@ The `isBase64Encoded` flag tells the HTTP gateway to base64-decode the body befo
 
 The `headers` map's keys are forwarded verbatim — the gateway does not lowercase them, but the underlying Go `http.Header` does its own canonicalisation when writing the response, so authors should not rely on case being preserved. The gateway strips a few headers that are platform-controlled (`Connection`, `Transfer-Encoding`, `Server`) so a handler cannot smuggle them into the response.
 
+## Types for an editor
+
+The runtime gives a function its globals, so a function imports nothing, but an editor needs their declarations. `internal/runtime/types/cs.d.ts` declares everything a cs-js function gets:
+
+- the handler, `CsHandler<E>`;
+- the event of each trigger, `CsEvents`, with `CsHttpEvent` and `CsCadenceEvent` for the two the host contract shapes;
+- `CsContext`, whose `trigger` is a union that checking `ctx.trigger.type` narrows to the source of that type;
+- `CsResponse` and `CsError`;
+- the helpers;
+- the global `cs`.
+
+`cs fn init` writes the file next to `function.js`, whose `// @ts-check` and `/// <reference path="./cs.d.ts" />` make an editor check the calls.
+
+The npm package [`@osvaldoandrade/sous-function`](https://github.com/osvaldoandrade/sous/tree/main/sdk/function/typescript) ships the same file, with no code that runs. It keeps the declarations of every function of a project in one place. Install it, then name it in the `types` of `tsconfig.json`, or of `jsconfig.json` for JavaScript:
+
+```sh
+npm install --save-dev @osvaldoandrade/sous-function
+```
+
+```json
+{ "compilerOptions": { "target": "ES2022", "lib": ["ES2022"], "types": ["@osvaldoandrade/sous-function"], "strict": true } }
+```
+
+A single file may start with `/// <reference types="@osvaldoandrade/sous-function" />` instead. Restrict `types` to the package: `@types/node` declares `TextEncoder` and `TextDecoder` otherwise, and a function does not run on Node. The declarations need TypeScript 5.7 or newer.
+
+```ts
+const handler: CsHandler<CsHttpEvent> = (event, ctx) => {
+  const body = new TextDecoder().decode(Uint8Array.fromBase64(event.body));
+  if (ctx.trigger.type === "http" && ctx.trigger.source.parent_activation_id) {
+    cs.log.info("called by", ctx.trigger.source.parent_activation_id);
+  }
+  return { statusCode: 200, body };
+};
+export default handler;
+```
+
+A function written in TypeScript still runs as JavaScript, so compile it to `function.js` before `cs fn test` and `cs publish`. Tests keep the declarations true:
+
+- `internal/runtime/types` fails when the runtime gives a function a global, a host call or a field of `ctx` that `cs.d.ts` does not declare, or the other way round;
+- it fails when the events and sources of `cs.d.ts` differ from the triggers of [the host contract](Reference-Host-Contract#triggers-and-their-events), or when the package's copy differs from `cs.d.ts`;
+- `npm test` in `sdk/function/typescript` type-checks examples against the package, with and without the DOM library.
+
 ## The ctx object
 
 `ctx` is the platform-provided context object. The runner builds it from the `InvocationRequest` and a per-activation capability surface; the data fields are populated unconditionally, the capability namespaces are populated based on what the manifest declared. The shape is built in `runJS` in `runner.go`:

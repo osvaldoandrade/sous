@@ -99,6 +99,25 @@ func Compare(exp Expected, out runtime.ExecutionOutput) []Mismatch {
 		}
 	}
 
+	if exp.BodyJSON != nil {
+		var got any
+		body := ""
+		if out.Result != nil {
+			body = out.Result.Body
+		}
+		if err := json.Unmarshal([]byte(body), &got); err != nil {
+			miss = append(miss, Mismatch{Field: "bodyJson", Want: exp.BodyJSON, Got: body, Note: "the body is not JSON"})
+		} else if !jsonEqual(exp.BodyJSON, got) {
+			miss = append(miss, Mismatch{Field: "bodyJson", Want: exp.BodyJSON, Got: got})
+		}
+	}
+
+	if exp.Logs != nil && !reflect.DeepEqual(exp.Logs, logsOf(out)) {
+		miss = append(miss, Mismatch{Field: "logs", Want: exp.Logs, Got: logsOf(out), Note: "the lines differ"})
+	}
+
+	miss = append(miss, compareError(exp, out.Error)...)
+
 	if len(exp.ErrorSubstrings) > 0 {
 		msg := ""
 		if out.Error != nil {
@@ -161,4 +180,32 @@ func jsonEqual(a, b any) bool {
 		return false
 	}
 	return reflect.DeepEqual(av, bv)
+}
+
+// compareError compares the type, the code and the word on retrying of the
+// error the fixture expects with err.
+func compareError(exp Expected, err *domain.InvocationError) []Mismatch {
+	var miss []Mismatch
+	var got domain.InvocationError
+	if err != nil {
+		got = *err
+	}
+	if exp.ErrorType != "" && exp.ErrorType != got.Type {
+		miss = append(miss, Mismatch{Field: "errorType", Want: exp.ErrorType, Got: got.Type})
+	}
+	if exp.ErrorCode != "" && exp.ErrorCode != got.Code {
+		miss = append(miss, Mismatch{Field: "errorCode", Want: exp.ErrorCode, Got: got.Code})
+	}
+	if exp.Retryable != nil && (got.Retryable == nil || *got.Retryable != *exp.Retryable) {
+		miss = append(miss, Mismatch{Field: "retryable", Want: *exp.Retryable, Got: got.Retryable})
+	}
+	return miss
+}
+
+// logsOf are the lines of the log of out; none is an empty list.
+func logsOf(out runtime.ExecutionOutput) []string {
+	if out.Logs == nil {
+		return []string{}
+	}
+	return out.Logs
 }

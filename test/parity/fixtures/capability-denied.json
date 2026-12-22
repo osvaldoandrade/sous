@@ -1,6 +1,6 @@
 {
   "name": "capability-denied",
-  "description": "Calls a KV key outside the manifest's allow-prefix; runtime must surface CS_RUNTIME_CAPABILITY_DENIED.",
+  "description": "Calls a KV key outside the manifest's allow-prefix and does not handle the refusal: the invocation fails. cs-wasm has no function here: a module cannot fail with an error of the platform, since cs_fail takes the function's own codes; capability-refused holds the three runtimes to the same refusal.",
   "manifest": {
     "schema": "cs.function.script.v1",
     "runtime": "cs-js",
@@ -17,6 +17,9 @@
     "cs-js": {
       "function.js": "export default async function handle(event, ctx) { cs.kv.get(\"forbidden:key\"); return { statusCode: 200, body: \"ok\" } }"
     }
+  },
+  "filesFrom": {
+    "cs-python": {"function.py": "capability-denied/function.py"}
   },
   "trigger": {"type": "api", "source": {}},
   "event": {},

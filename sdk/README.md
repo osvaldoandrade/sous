@@ -14,6 +14,8 @@ The contract is the v1 API:
 
 The `cs` CLI is a thin shell over the Go SDK. The scenarios in [`sdk/conformance`](conformance) run against the real stack with every SDK, so the three behave alike.
 
+These SDKs call the API from outside. The code of a function has packages of its own, in [`sdk/function`](function/README.md): the types of cs-js on npm (`@osvaldoandrade/sous-function`), the stubs of the module `cs` of cs-python on PyPI (`sous-function`), and the crate `sous-function` for cs-wasm in Rust.
+
 This file is the design every SDK follows. A change to it changes all three.
 
 ## The client

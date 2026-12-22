@@ -1,0 +1,64 @@
+{
+  "name": "kv-set-if",
+  "description": "Writes a key only where it has no value, then only where it holds a value: each write happens or not alike, and the value is the same JSON in every runtime.",
+  "manifest": {
+    "schema": "cs.function.script.v1",
+    "handler": "default",
+    "limits": {
+      "timeoutMs": 2000,
+      "memoryMb": 64,
+      "maxConcurrency": 1
+    },
+    "capabilities": {
+      "kv": {
+        "prefixes": [
+          "ctr:"
+        ],
+        "ops": [
+          "get",
+          "set",
+          "del",
+          "incr",
+          "setIf"
+        ]
+      },
+      "codeq": {
+        "publishTopics": [
+          "jobs.*"
+        ]
+      },
+      "http": {
+        "allowHosts": [
+          "example.com"
+        ],
+        "timeoutMs": 1500
+      }
+    }
+  },
+  "files": {
+    "cs-js": {
+      "function.js": "export default function () {\n  if (!cs.kv.setIf(\"ctr:lock\", \"first\", { ifAbsent: true })) return { step: 1 }\n  if (cs.kv.setIf(\"ctr:lock\", \"second\", { ifAbsent: true })) return { step: 2 }\n  if (!cs.kv.setIf(\"ctr:lock\", \"third\", { equals: \"first\" })) return { step: 3 }\n  if (cs.kv.setIf(\"ctr:lock\", \"fourth\", { equals: \"first\" })) return { step: 4 }\n  return cs.kv.get(\"ctr:lock\")\n}"
+    }
+  },
+  "filesFrom": {
+    "cs-python": {
+      "function.py": "kv-set-if/function.py"
+    },
+    "cs-wasm": {
+      "module.wasm": "kv-set-if/module.wasm"
+    }
+  },
+  "trigger": {
+    "type": "api",
+    "source": {}
+  },
+  "event": {},
+  "expected": {
+    "status": "success",
+    "responseShape": {
+      "statusCode": 200
+    },
+    "bodyJson": "third",
+    "logs": []
+  }
+}

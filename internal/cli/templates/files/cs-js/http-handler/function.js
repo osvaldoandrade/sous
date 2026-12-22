@@ -1,5 +1,7 @@
 // @ts-check
 /// <reference path="./cs.d.ts" />
+// cs.d.ts declares what the runtime gives the function; the npm package
+// @osvaldoandrade/sous-function ships it too (see README.md).
 /**
  * @param {any} event
  * @param {CsContext} ctx

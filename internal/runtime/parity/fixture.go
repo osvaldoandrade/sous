@@ -74,6 +74,17 @@ type Fixture struct {
 	// have not been written yet.
 	Files map[string]map[string]string `json:"files"`
 
+	// FilesFrom is per-runtime guest code kept in files of its own, next
+	// to the fixture: runtime → (bundle path → path relative to the
+	// directory of the fixture). LoadFixture reads them into Files, so a
+	// function of several lines of Python, or a module of WebAssembly,
+	// need not be a JSON string.
+	FilesFrom map[string]map[string]string `json:"filesFrom,omitempty"`
+
+	// Env holds the secrets of the version, which cs.env answers in every
+	// runtime.
+	Env map[string]string `json:"env,omitempty"`
+
 	// Trigger seeds api.InvocationRequest.Trigger. Most fixtures use
 	// the default {Type: "api"} but timing/HTTP scenarios may need a
 	// specific trigger source.
@@ -112,6 +123,17 @@ type Expected struct {
 	LogSubstrings   []string          `json:"logSubstrings,omitempty"`
 	ErrorSubstrings []string          `json:"errorSubstrings,omitempty"`
 	Headers         map[string]string `json:"headers,omitempty"`
+
+	// BodyJSON is the body of the response decoded from JSON, compared as
+	// JSON, so that the order of keys and the spaces do not count.
+	BodyJSON any `json:"bodyJson,omitempty"`
+	// Logs are the lines of the log, all of them and in order.
+	Logs []string `json:"logs,omitempty"`
+	// ErrorType, ErrorCode and Retryable are the type of the error, the code
+	// the function chose for its failure, and its word on retrying.
+	ErrorType string `json:"errorType,omitempty"`
+	ErrorCode string `json:"errorCode,omitempty"`
+	Retryable *bool  `json:"retryable,omitempty"`
 }
 
 // LoadFixture parses a single fixture file from disk. Returns an error
@@ -128,6 +150,9 @@ func LoadFixture(path string) (*Fixture, error) {
 	}
 	if strings.TrimSpace(f.Name) == "" {
 		return nil, fmt.Errorf("parity: fixture %q is missing a name", path)
+	}
+	if err := f.readFilesFrom(filepath.Dir(path)); err != nil {
+		return nil, fmt.Errorf("parity: fixture %q: %w", path, err)
 	}
 	if len(f.Files) == 0 {
 		return nil, fmt.Errorf("parity: fixture %q has no per-runtime files", path)
@@ -172,4 +197,31 @@ func (f *Fixture) SupportsRuntime(runtime string) bool {
 	}
 	files, ok := f.Files[runtime]
 	return ok && len(files) > 0
+}
+
+// readFilesFrom reads the files FilesFrom names, relative to dir, into
+// Files.
+func (f *Fixture) readFilesFrom(dir string) error {
+	for runtime, files := range f.FilesFrom {
+		for bundlePath, rel := range files {
+			if !filepath.IsLocal(rel) {
+				return fmt.Errorf("%s of %s is not under the directory of the fixture", rel, runtime)
+			}
+			data, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(rel))) //nolint:gosec // G304: a file of the fixture, kept under its directory by IsLocal above
+			if err != nil {
+				return fmt.Errorf("read %s of %s: %w", rel, runtime, err)
+			}
+			if f.Files == nil {
+				f.Files = map[string]map[string]string{}
+			}
+			if f.Files[runtime] == nil {
+				f.Files[runtime] = map[string]string{}
+			}
+			if _, both := f.Files[runtime][bundlePath]; both {
+				return fmt.Errorf("%s of %s is in files and in filesFrom", bundlePath, runtime)
+			}
+			f.Files[runtime][bundlePath] = string(data)
+		}
+	}
+	return nil
 }

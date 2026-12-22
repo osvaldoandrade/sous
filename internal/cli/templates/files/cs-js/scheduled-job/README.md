@@ -28,3 +28,12 @@ its first call to `cs.kv`, which a local run does not have.
 ## Response
 
 Return a JSON envelope; only `statusCode` is required for non-HTTP triggers.
+
+## Types
+
+`cs.d.ts`, next to `function.js`, declares what the runtime gives the
+function: the event of each trigger, `ctx`, `CsError`, the helpers and
+`cs`. The npm package `@osvaldoandrade/sous-function` ships the same
+declarations: `npm install --save-dev @osvaldoandrade/sous-function`, then
+`/// <reference types="@osvaldoandrade/sous-function" />` in place of the
+reference to `cs.d.ts`, or the package in the `types` of a `jsconfig.json`.

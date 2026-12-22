@@ -18,9 +18,14 @@
       "function.js": "export default async function handle(event, ctx) { cs.log.info(\"parity-info\"); cs.log.warn(\"parity-warn\"); cs.log.error(\"parity-error\"); return { statusCode: 200, body: \"ok\" } }"
     }
   },
+  "filesFrom": {
+    "cs-python": {"function.py": "log-emission/function.py"},
+    "cs-wasm": {"module.wasm": "log-emission/module.wasm"}
+  },
   "trigger": {"type": "api", "source": {}},
   "event": {},
   "expected": {
+    "logs": ["[info] parity-info", "[warn] parity-warn", "[error] parity-error"],
     "status": "success",
     "responseShape": {"statusCode": 200, "body": "ok"},
     "logSubstrings": ["parity-info", "parity-warn", "parity-error"]
