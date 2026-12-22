@@ -101,9 +101,10 @@ Capability families the manifest must declare:
 One capability family is optional, and a manifest without it grants nothing of it:
 
 - `invoke` — `{"functions": [...]}`, the functions of the tenant the function may call: each the name of a function in the namespace the caller runs in, or `namespace/function`, at most 64. The configuration of a version names it as `capabilities.invoke` only when the manifest lists at least one function, so that a manifest without it keeps the configuration, and the signature, it had.
-The manifest has one more optional field:
+The manifest has two more optional fields:
 
 - `durability` — `sync` (the default) or `async`: when the activation of a call whose caller waits is written. See [Durability of activations](#durability-of-activations).
+- `sampling` — which activations are kept in full, such as `{"mode": "tail", "tailOnError": true, "tailOnSlowMs": 250}`. See [Sampling of activations](#sampling-of-activations).
 
 The `cs-js` and `cs-wasm` runtimes treat user code as untrusted.
 
@@ -448,6 +449,19 @@ What stays `sync` whatever the version says:
 - work from a queue (an asynchronous invoke, a tick of a schedule, a message of a subscription): it is recorded when it starts, so that a second delivery finds it.
 
 The invoker also writes the activation before the answer when its queue is full (1024 activations or 32 MiB; `cs_invoker_activation_sync_fallbacks_total` counts these calls). When it stops, it writes what the queue holds once its roles stopped and before the process ends, for up to 5 seconds. A write that fails is tried again a few times, and an activation that still could not be written is logged and counted in `cs_invoker_activation_write_failures_total`. So with `async`, an invoker that is killed rather than stopped, or a storage that is down when the invoker writes, loses the activations of calls whose callers already had their answers.
+
+### Sampling of activations
+
+A version's sampling policy says which of its activations are kept in full. It is `sampling` in the manifest, in camelCase (`mode`, `headPerMinute`, `tailOnError`, `tailOnSlowMs`, `probability`), or `config.sampling` of the publish, in snake case, which wins; a version that names it nowhere keeps every activation, and the version keeps what it was published with. The modes are `always`, `head` (the first `headPerMinute` activations of the function a minute, the others not recorded), `tail` (every activation recorded, the result and the log kept only for those that failed or were slow) and `probabilistic` (a share of the activations, chosen by their IDs). A policy that its mode refuses fails the publish: `CS_VALIDATION_MANIFEST_INVALID` in the manifest, `CS_VALIDATION_FAILED` naming `config.sampling` in the configuration. A signature covers the policy when the version has one.
+
+The caller is answered whatever the policy keeps. What is kept in full whatever it says:
+
+- a call with an `Idempotency-Key`, whose repeat is answered with the outcome on record;
+- a Cadence activity, which Cadence may deliver again;
+- an asynchronous invoke, whose caller reads its outcome from the activation;
+- work from a queue whose retry policy allows more than one attempt, whose attempts are counted by their records.
+
+The modes, and what each keeps of an activation, are described in [Observability](Operators-Observability#activation-sampling).
 
 ## Resource budgets
 

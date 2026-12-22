@@ -387,20 +387,10 @@ cs_cadence_poller:
 
 ## Activation sampling
 
-Activation sampling lives on the trigger of an invocation rather than in the YAML config. The invoker reads the `sampling` block of the trigger and dispatches every activation through the matching `Decider`. The block shape, validation rules, and retention impact are documented in [Operators Observability](Operators-Observability).
+Activation sampling is not a YAML knob: it is a policy of a function, declared as `sampling` in its manifest or given as `config.sampling` when a version is published, and the invoker applies it to the activations of that version. The block shape, validation rules, the invocations whose records are kept in full whatever the policy says, and the retention impact are documented in [Operators Observability](Operators-Observability#activation-sampling).
 
-```yaml
-trigger:
-  type: http
-  source:
-    method: POST
-    path: /webhook
-  sampling:
-    mode: tail
-    head_per_minute: 50
-    tail_on_error: true
-    tail_on_slow_ms: 250
-    probability: 0.05
+```json
+"sampling": { "mode": "tail", "tailOnError": true, "tailOnSlowMs": 250 }
 ```
 
 ## Environment variable overrides

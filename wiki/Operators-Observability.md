@@ -260,9 +260,18 @@ which JSON-parses every `.json` under `deploy/observability/`.
 
 ## Activation sampling
 
-Busy clusters write many activation records, logs, and results to CefasDB. Sampling caps the volume on a per-trigger basis. Sampling is opt-in: without a `sampling` block, everything is recorded. At present nothing sets that block: the API and the CLI have no field for it, so every activation is recorded in full. This section describes what the invoker does with it.
+Busy clusters write many activation records, logs, and results to CefasDB. Sampling caps the volume per function. Sampling is opt-in: a version without a sampling policy records every activation in full.
 
-The invoker reads the policy from the trigger of the invocation and dispatches the activation through the matching `Decider` defined in `internal/observability/sampling.go`. Four modes are supported. Queued work whose retry policy allows more than one attempt is always recorded in full, whatever the policy says: the attempts are counted by their records.
+A function declares its policy in its manifest, as `sampling` in camelCase, and a publish may give another as `config.sampling`, in snake case, which wins; the version keeps the policy it was published with, and `cs fn versions` shows it. The invoker reads the policy of the trigger of an invocation, when the trigger carries one, and otherwise the version's (`invocation.SamplingPolicyOf`), and dispatches the activation through the matching `Decider` defined in `internal/observability/sampling.go`. No API sets the policy of a trigger today.
+
+The record of an invocation that is read back as its outcome is kept in full whatever the policies say:
+
+- a call with an `Idempotency-Key`, whose repeat is answered with the outcome of the first run;
+- a Cadence activity, which Cadence may deliver again;
+- an asynchronous API call, whose caller reads its outcome from the activation, which the control plane records as `queued` when it accepts the call;
+- queued work whose retry policy allows more than one attempt: the attempts are counted by their records.
+
+Four modes are supported. A caller that waits gets its answer whatever the mode keeps: the invoker hands it the outcome directly.
 
 ### always
 
@@ -270,7 +279,7 @@ Default when the policy is unset. Records every activation in full — metadata 
 
 ### head
 
-Records the first `head_per_minute` activations per (tenant, function-ref) per rolling minute. Once the cap fires, subsequent activations in that window are dropped entirely: no metadata row and no logs. A caller that waits still gets its answer, because the invoker hands it the outcome directly; nothing of it is stored. `GET /v1/tenants/{tenant}/activations/{id}` answers `400 CS_VALIDATION_FAILED` ("activation not found") for dropped activations. Use head sampling when a flood of identical activations would otherwise dominate retention.
+Records the first `head_per_minute` activations per (tenant, function-ref) per rolling minute. Once the cap fires, subsequent activations in that window are dropped entirely: no metadata row and no logs. `GET /v1/tenants/{tenant}/activations/{id}` answers `404 CS_NOT_FOUND` for dropped activations. Use head sampling when a flood of identical activations would otherwise dominate retention.
 
 ### tail
 
@@ -287,28 +296,37 @@ Hashes the activation id with FNV-1a and keeps the activation if and only if `ha
 
 ### Configuration
 
-The block lives on the trigger record. The full example pasted in `config.example.yaml` (commented because it is not a YAML knob but a trigger field):
+The policy lives in the manifest of the function:
 
-```yaml
-trigger:
-  type: http
-  source:
-    method: POST
-    path: /webhook
-  sampling:
-    mode: tail            # always (default) | head | tail | probabilistic
-    head_per_minute: 50   # required when mode == head
-    tail_on_error: true   # required (with tail_on_slow_ms) when mode == tail
-    tail_on_slow_ms: 250
-    probability: 0.05     # required when mode == probabilistic, in [0,1]
+```json
+{
+  "schema": "cs.function.script.v1",
+  "runtime": "cs-js",
+  "entry": "function.js",
+  "handler": "default",
+  "sampling": { "mode": "tail", "tailOnError": true, "tailOnSlowMs": 250 }
+}
 ```
 
-Validation lives in `api.SamplingPolicy.Normalize`:
+or in the configuration of a publish, `POST .../functions/{name}/versions`:
 
+```json
+{
+  "draft_id": "drf_01h7c...",
+  "config": {
+    "sampling": { "mode": "head", "head_per_minute": 50 }
+  }
+}
+```
+
+The fields are `mode` (`always`, the default, `head`, `tail` or `probabilistic`), `head_per_minute` (`headPerMinute` in the manifest), `tail_on_error` (`tailOnError`), `tail_on_slow_ms` (`tailOnSlowMs`) and `probability`. The publish checks the policy with `domain.SamplingPolicy.Check`:
+
+- `mode` is empty or one of the four modes, in lowercase.
 - `mode: head` requires `head_per_minute > 0`.
 - `mode: tail` requires `tail_on_error: true` or `tail_on_slow_ms > 0`.
 - `mode: probabilistic` requires `probability ∈ [0, 1]`.
-- An unparseable or unknown policy falls back to `always` so a misconfigured trigger never silently drops production traffic.
+
+A policy that breaks a rule fails the publish: `400 CS_VALIDATION_MANIFEST_INVALID` in the manifest, `400 CS_VALIDATION_FAILED` naming `config.sampling` in the configuration. A policy that reaches the invoker and does not normalize, as a trigger's could, falls back to `always`, so that a broken policy never silently drops production traffic. A signature covers the policy of a version when it has one ([Signing and SBOM](Managing-Functions-Signing-and-SBOM)).
 
 Every persisted activation record carries the `sampling_decision` field (`always`, `head`, `tail`, `probabilistic`, `skipped`) so operators can audit the choice through the activation read API.
 

@@ -515,7 +515,8 @@ Request body (`PublishVersionRequest`):
       "invoke_cadence_roles":  ["role:cadence"]
     },
     "secrets": ["DB_PASSWORD=vault/payments/db#json-field:value"],
-    "durability": "sync"
+    "durability": "sync",
+    "sampling": { "mode": "tail", "tail_on_error": true, "tail_on_slow_ms": 250 }
   }
 }
 ```
@@ -534,7 +535,17 @@ signed with the manifest's.
 caller waits is written, before the answer or after it (section 1.8,
 [Durability of activations](Programming-Model-Functions#durability-of-activations));
 any other value is `400 CS_VALIDATION_FAILED` naming `config.durability`. A
-version without the member in its `config` has `sync`. The legal ranges enforced by
+version without the member in its `config` has `sync`. An omitted
+`config.sampling` takes the manifest's `sampling`, whose camelCase fields
+(`headPerMinute`, `tailOnError`, `tailOnSlowMs`) become the snake case ones
+above; a version with none keeps every activation. `sampling` says which
+activations of the version are kept in full when their trigger carries no
+policy of its own: `mode` `always`, `head` with `head_per_minute`, `tail`
+with `tail_on_error` or `tail_on_slow_ms`, or `probabilistic` with
+`probability` (see
+[Observability](Operators-Observability#activation-sampling)). A policy that
+its mode refuses, or a mode other than these in lowercase, is
+`400 CS_VALIDATION_FAILED` naming `config.sampling`. The legal ranges enforced by
 `publish.ValidateConfig` (`internal/app/publish/config.go`):
 
 | Field             | Min | Max     |
