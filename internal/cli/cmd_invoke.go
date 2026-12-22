@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -279,6 +280,7 @@ type httpOptions struct {
 	method, data   string
 	headers        []string
 	idempotencyKey string
+	fail           bool
 }
 
 // webAnswer is what cs http prints of the answer of a function.
@@ -298,10 +300,12 @@ func (c *cli) httpCommand() *cobra.Command {
 		Long: "Send an HTTP request to a version of a function through the HTTP gateway, with the\n" +
 			"token of the profile, and print the answer of the function: its body as text, or\n" +
 			"its status, headers and body with -o json. The method is POST when there is a\n" +
-			"body, GET otherwise. Whatever status the function answers, the command exits 0;\n" +
-			"an error of the gateway itself ends it as any error of the API does.",
+			"body, GET otherwise. Whatever status the function answers, the command exits 0,\n" +
+			"unless --fail makes an answer outside 2xx exit 3, as a function that failed; an\n" +
+			"error of the gateway itself ends it as any error of the API does.",
 		Example: "  cs http hello@prod\n" +
-			"  cs http hello@prod/orders/7 -X PUT -d @order.json -H 'Content-Type: application/json'",
+			"  cs http hello@prod/orders/7 -X PUT -d @order.json -H 'Content-Type: application/json'\n" +
+			"  cs http hello@prod --fail",
 		Args: positional("<function>@<alias|version>[/<path>]"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return c.web(cmd.Context(), args[0], o)
@@ -312,6 +316,7 @@ func (c *cli) httpCommand() *cobra.Command {
 	f.StringVarP(&o.data, "data", "d", "", "Body of the request, or @file to read it from a file")
 	f.StringArrayVarP(&o.headers, "header", "H", nil, "Header of the request as 'Name: value'; repeat for more")
 	f.StringVar(&o.idempotencyKey, "idempotency-key", "", "Run the function once for this key, however often the request is sent")
+	f.BoolVar(&o.fail, "fail", false, "Exit 3 when the function answers with a status outside 2xx")
 	return calls(cmd,
 		"invokeWebGet", "invokeWebPost", "invokeWebPut", "invokeWebPatch", "invokeWebDelete",
 		"invokeWebPathGet", "invokeWebPathPost", "invokeWebPathPut", "invokeWebPathPatch", "invokeWebPathDelete")
@@ -384,7 +389,22 @@ func (c *cli) web(ctx context.Context, target string, o httpOptions) error {
 	if json.Valid(res.Body) {
 		answer.Body = json.RawMessage(res.Body)
 	}
-	return output.One(c.printer, answer, output.View[webAnswer]{
+	if err := output.One(c.printer, answer, webAnswerView()); err != nil {
+		return err
+	}
+	if o.fail && (res.StatusCode < 200 || res.StatusCode > 299) {
+		return &failure.Error{
+			Kind:    failure.FunctionFailed,
+			Message: fmt.Sprintf("the function answered %d %s", res.StatusCode, http.StatusText(res.StatusCode)),
+			Hint:    "its answer is above; cs activation list --function " + req.Function + " finds its activation",
+		}
+	}
+	return nil
+}
+
+// webAnswerView prints, as text, the body a function answered.
+func webAnswerView() output.View[webAnswer] {
+	return output.View[webAnswer]{
 		Columns: []column[webAnswer]{
 			{Name: "status", Value: func(a webAnswer) string { return strconv.Itoa(a.Status) }},
 			{Name: "content type", Value: func(a webAnswer) string { return http.Header(a.Headers).Get("Content-Type") }},
@@ -405,5 +425,5 @@ func (c *cli) web(ctx context.Context, target string, o httpOptions) error {
 			}
 			return err
 		},
-	})
+	}
 }

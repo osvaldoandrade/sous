@@ -639,18 +639,20 @@ Send an HTTP request to a function through the gateway.
 cs http <function>@<alias|version>[/<path>] [flags]
 ```
 
-Send an HTTP request to a version of a function through the HTTP gateway, with the token of the profile, and print the answer of the function: its body as text, or its status, headers and body with -o json. The method is POST when there is a body, GET otherwise. Whatever status the function answers, the command exits 0; an error of the gateway itself ends it as any error of the API does.
+Send an HTTP request to a version of a function through the HTTP gateway, with the token of the profile, and print the answer of the function: its body as text, or its status, headers and body with -o json. The method is POST when there is a body, GET otherwise. Whatever status the function answers, the command exits 0, unless --fail makes an answer outside 2xx exit 3, as a function that failed; an error of the gateway itself ends it as any error of the API does.
 
 Examples:
 
 ```bash
 cs http hello@prod
 cs http hello@prod/orders/7 -X PUT -d @order.json -H 'Content-Type: application/json'
+cs http hello@prod --fail
 ```
 
 | Flag | Default | Meaning |
 | --- | --- | --- |
 | `-d`, `--data <string>` |  | Body of the request, or @file to read it from a file. |
+| `--fail` |  | Exit 3 when the function answers with a status outside 2xx. |
 | `-H`, `--header <stringArray>` |  | Header of the request as 'Name: value'; repeat for more. |
 | `--idempotency-key <string>` |  | Run the function once for this key, however often the request is sent. |
 | `-X`, `--method <string>` |  | HTTP method (default: POST with a body, GET without). |

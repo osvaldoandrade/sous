@@ -140,7 +140,7 @@ The exit status says what kind of failure it was, so that a script can repeat wh
 | `2` | The API failed (`5xx`), had no room for the request (`429`, such as `CS_RATE_LIMITED` or `CS_CONCURRENCY_LIMIT`, after the SDK repeated it), or could not be reached: the same command may work if repeated. |
 | `3` | The function ran and failed: an activation that ended in `error` or `timeout`, a `CS_RUNTIME_*` answer such as `504 CS_RUNTIME_TIMEOUT`, or `cs fn test` of a function that failed. |
 
-`cs invoke` prints the outcome of a function that failed, then exits `3` with the activation in the error, so that `cs logs <activation>` reads why. `cs http` exits `0` whatever status the function answers with: the function answered.
+`cs invoke` prints the outcome of a function that failed, then exits `3` with the activation in the error, so that `cs logs <activation>` reads why. `cs http` exits `0` whatever status the function answers with, since the function answered; with `--fail`, as `curl --fail`, an answer outside `2xx` exits `3` after it is printed.
 
 ## Running a function here: cs fn test
 

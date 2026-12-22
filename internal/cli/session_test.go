@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -270,5 +271,41 @@ func TestHTTP(t *testing.T) {
 	}
 	if r := h.run("http", "hello@prod", "-H", "nocolon"); r.code != 1 || !strings.Contains(r.stderr, "write 'Name: value'") {
 		t.Fatalf("a header without a colon: %q", r.stderr)
+	}
+}
+
+// The answer of a function outside 2xx ends cs http with 0, or with 3 and
+// --fail; the answer is printed either way.
+func TestHTTPFail(t *testing.T) {
+	tests := []struct {
+		status   int
+		args     []string
+		wantCode int
+	}{
+		{404, nil, 0},
+		{404, []string{"--fail"}, failure.ExitFunction},
+		{500, []string{"--fail"}, failure.ExitFunction},
+		{302, []string{"--fail"}, failure.ExitFunction},
+		{204, []string{"--fail"}, 0},
+		{200, []string{"--fail"}, 0},
+	}
+	for _, tt := range tests {
+		t.Run(fmt.Sprint(tt.status, tt.args), func(t *testing.T) {
+			fake := newFakeAPI(t)
+			h := newHarness(t)
+			h.login(fake)
+			fake.on("GET", "/v1/web/acme/default/hello/prod", tt.status, "answer of the function")
+			r := h.run(append([]string{"http", "hello@prod"}, tt.args...)...)
+			want := "answer of the function\n"
+			if tt.status == 204 {
+				want = "" // an answer 204 has no body
+			}
+			if r.code != tt.wantCode || r.stdout != want {
+				t.Fatalf("exit %d, printed %q: %s", r.code, r.stdout, r.stderr)
+			}
+			if tt.wantCode != 0 && !strings.Contains(r.stderr, fmt.Sprintf("error: the function answered %d", tt.status)) {
+				t.Fatalf("stderr %q", r.stderr)
+			}
+		})
 	}
 }
