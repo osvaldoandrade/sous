@@ -2,11 +2,15 @@ package parity
 
 import (
 	"context"
+	"os/exec"
 	"path/filepath"
-	"runtime"
+	goruntime "runtime"
 	"testing"
 
 	"github.com/osvaldoandrade/sous/internal/domain"
+	"github.com/osvaldoandrade/sous/internal/runtime"
+	"github.com/osvaldoandrade/sous/internal/runtime/python"
+	"github.com/osvaldoandrade/sous/internal/runtime/wasm"
 )
 
 // fixturesDir resolves the repo-relative test/parity/fixtures path from
@@ -14,18 +18,43 @@ import (
 // (internal/runtime/parity), so the fixtures path is "../../../test/parity/fixtures".
 func fixturesDir(t *testing.T) string {
 	t.Helper()
-	_, file, _, ok := runtime.Caller(0)
+	_, file, _, ok := goruntime.Caller(0)
 	if !ok {
 		t.Fatal("runtime.Caller failed")
 	}
 	return filepath.Join(filepath.Dir(file), "..", "..", "..", "test", "parity", "fixtures")
 }
 
+// realRunner is the runner of each runtime, as the invoker runs it, with
+// keys in memory of its own and no codeQ.
+func realRunner(rt string) Executor {
+	kv := runtime.NewMemoryKV()
+	switch rt {
+	case domain.RuntimeCSPython:
+		return python.NewRunner(kv, runtime.NopCodeQ{}, 256*1024, 64*1024, 1024*1024)
+	case domain.RuntimeCSWASM:
+		return wasm.NewRunner(kv, runtime.NopCodeQ{}, 256*1024, 64*1024, 1024*1024)
+	default:
+		return runtime.NewRunner(kv, runtime.NopCodeQ{}, 256*1024, 64*1024, 1024*1024)
+	}
+}
+
+// unavailable are the runtimes that cannot run here: cs-python without a
+// python3 on the PATH.
+func unavailable() map[string]string {
+	out := map[string]string{}
+	if _, err := exec.LookPath("python3"); err != nil {
+		out[domain.RuntimeCSPython] = "python3 is not installed"
+	}
+	return out
+}
+
 // TestSuiteMatrix is the production entry point: every fixture under
 // test/parity/fixtures is loaded and dispatched against every runtime the
-// manifest accepts. Today only cs-js has fixture code; the other cells are
-// skipped. Failures produce one t.Errorf per drift so a CI run reports the
-// full picture instead of one-shotting on the first miss.
+// manifest accepts, each through its real runner; then the runtimes that
+// ran a fixture are held to the same outcome. Failures produce one
+// t.Errorf per drift so a CI run reports the full picture instead of
+// one-shotting on the first miss.
 func TestSuiteMatrix(t *testing.T) {
 	fxs, err := LoadFixtures(fixturesDir(t))
 	if err != nil {
@@ -35,8 +64,31 @@ func TestSuiteMatrix(t *testing.T) {
 		t.Fatal("no fixtures discovered — empty corpus would mask a regression")
 	}
 
-	suite := &Suite{Fixtures: fxs}
+	suite := &Suite{Fixtures: fxs, NewRunner: realRunner, Unavailable: unavailable()}
 	suite.RunT(t)
+}
+
+// Every runtime has a function in the corpus for each of the outcomes the
+// three must agree on.
+func TestTheCorpusCoversTheThreeRuntimes(t *testing.T) {
+	fxs, err := LoadFixtures(fixturesDir(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	all := map[string]bool{}
+	for _, fx := range fxs {
+		if fx.SupportsRuntime(domain.RuntimeCSJS) && fx.SupportsRuntime(domain.RuntimeCSPython) && fx.SupportsRuntime(domain.RuntimeCSWASM) {
+			all[fx.Name] = true
+		}
+	}
+	for _, name := range []string{
+		"response-json", "response-empty", "response-http", "log-emission", "function-error",
+		"kv-incr", "kv-set-if", "env-secrets", "capability-refused", "timeout",
+	} {
+		if !all[name] {
+			t.Errorf("%s has no function in each of the three runtimes", name)
+		}
+	}
 }
 
 // TestSuiteSkipsRuntimesWithoutFiles asserts the auto-join contract:
@@ -119,5 +171,15 @@ func TestLoadFixturesDeterministicOrder(t *testing.T) {
 		if fxs[i-1].Name > fxs[i].Name {
 			t.Fatalf("fixtures not sorted: %q after %q", fxs[i].Name, fxs[i-1].Name)
 		}
+	}
+}
+
+// A runtime that cannot run here is skipped, with why.
+func TestSuiteSkipsUnavailableRuntimes(t *testing.T) {
+	fx := &Fixture{Name: "stub", Files: map[string]map[string]string{"cs-python": {"function.py": "x"}}}
+	suite := &Suite{Runtimes: []string{"cs-python"}, Fixtures: []*Fixture{fx}, Unavailable: map[string]string{"cs-python": "no python3"}}
+	results := suite.Run(t.Context())
+	if len(results) != 1 || !results[0].Skipped || results[0].Reason != "no python3" || !results[0].Passed() || results[0].Outcome != nil {
+		t.Fatalf("got %+v", results)
 	}
 }

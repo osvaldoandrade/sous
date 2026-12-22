@@ -1,6 +1,6 @@
 {
   "name": "kv-roundtrip",
-  "description": "Writes and reads back a value through the host KV binding.",
+  "description": "Writes and reads back a value through the host KV binding. cs-wasm has no function here: a module without a JSON decoder cannot read the event.",
   "manifest": {
     "schema": "cs.function.script.v1",
     "runtime": "cs-js",
@@ -17,6 +17,9 @@
     "cs-js": {
       "function.js": "export default async function handle(event, ctx) { cs.kv.set(\"ctr:hits\", event.n); const v = cs.kv.get(\"ctr:hits\"); return { statusCode: 200, body: String(v) } }"
     }
+  },
+  "filesFrom": {
+    "cs-python": {"function.py": "kv-roundtrip/function.py"}
   },
   "trigger": {"type": "api", "source": {}},
   "event": {"n": 42},

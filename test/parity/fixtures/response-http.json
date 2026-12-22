@@ -1,0 +1,67 @@
+{
+  "name": "response-http",
+  "description": "Answers an HTTP response: its status, headers and body, in every runtime.",
+  "manifest": {
+    "schema": "cs.function.script.v1",
+    "handler": "default",
+    "limits": {
+      "timeoutMs": 2000,
+      "memoryMb": 64,
+      "maxConcurrency": 1
+    },
+    "capabilities": {
+      "kv": {
+        "prefixes": [
+          "ctr:"
+        ],
+        "ops": [
+          "get",
+          "set",
+          "del",
+          "incr",
+          "setIf"
+        ]
+      },
+      "codeq": {
+        "publishTopics": [
+          "jobs.*"
+        ]
+      },
+      "http": {
+        "allowHosts": [
+          "example.com"
+        ],
+        "timeoutMs": 1500
+      }
+    }
+  },
+  "files": {
+    "cs-js": {
+      "function.js": "export default function () { return { statusCode: 201, headers: { \"x-parity\": \"1\" }, body: \"created\" } }"
+    }
+  },
+  "filesFrom": {
+    "cs-python": {
+      "function.py": "response-http/function.py"
+    },
+    "cs-wasm": {
+      "module.wasm": "response-http/module.wasm"
+    }
+  },
+  "trigger": {
+    "type": "api",
+    "source": {}
+  },
+  "event": {},
+  "expected": {
+    "status": "success",
+    "responseShape": {
+      "statusCode": 201,
+      "body": "created"
+    },
+    "headers": {
+      "x-parity": "1"
+    },
+    "logs": []
+  }
+}
