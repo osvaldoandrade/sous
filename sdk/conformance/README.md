@@ -514,6 +514,9 @@ becomes is named by the step.
   uses it;
 - an expected error has another status than the one
   [Reference: Error Codes](../../wiki/Reference-Error-Codes.md) gives its code;
+- the table of [Clients](../../wiki/Developers-Clients.md#compatibility-with-api-v1)
+  that says which scenarios hold the SDKs to which operations misses one, or
+  names one that is not;
 - an operation of the OpenAPI document that the SDKs have is reached by no
   scenario, or a method of the suite is called by none. A step of
   `invocations.http` reaches the operation of its method, with or without

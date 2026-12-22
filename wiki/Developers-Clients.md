@@ -1,157 +1,101 @@
 # Developers: Clients
 
-SOUS does not ship language-specific SDKs in v0.1. A search of the repository under `cmd/`, `internal/`, and the root tree turns up no `sdk/` or `clients/` directory, and the only client surface that lives outside the Go monorepo is the npm wrapper at `npm/cs/`, which is not a programmatic SDK at all but a thin installer for the prebuilt Go CLI binary. There is therefore no `@sous/client`, no `sous-python`, and no `sous-go` library — and there is no plan to publish one until tenants demonstrate concrete demand.
+Sous has three client SDKs, in Go, TypeScript and Rust, and the `cs` CLI. All
+four are built on the same contract, the v1 HTTP API: the OpenAPI document
+`api/openapi/openapi.yaml`, and in Go the types of package `api`. The SDKs
+follow one design, [`sdk/README.md`](https://github.com/osvaldoandrade/sous/blob/main/sdk/README.md):
+the same options, tokens, errors, retries, lists and names of methods, so that
+what works in one works the same way in the others. A suite of scenarios runs
+every operation through each SDK against the real stack to keep them so (see
+[How the SDKs are kept alike](#how-the-sdks-are-kept-alike)).
 
-The two supported integration paths are deliberately narrow. The first is the `cs` CLI binary, written in Go (see `cmd/cs-cli`), distributed either by the shell installer at `install.sh` (`curl … | sh`) or by `npm install -g @osvaldoandrade/cs`. The CLI handles authentication against Tikti, local development, draft upload, publish, alias management, and invoke. The second path is raw HTTP against the documented REST surface in [REST API](Developers-REST-API), authenticated with a Tikti bearer token. Every operation the CLI performs is a thin wrapper over those HTTP calls, which means any HTTP client in any language is sufficient.
+Any other language calls the same API over HTTP (see
+[Other languages](#other-languages)). The control plane and the gateway serve
+the OpenAPI document at `GET /v1/openapi.json` (and `/v1/openapi.yaml`),
+without a token, for client generators; see [REST API](Developers-REST-API).
 
-The decision to skip SDKs in v0.1 is intentional. The control-plane surface is small and stable — about thirty endpoints, all JSON over HTTPS — and the synchronous invoke answer is fixed as `InvokeResult` in the OpenAPI document. Both the control plane and the gateway serve an OpenAPI document of the API at `GET /v1/openapi.json` (and `/v1/openapi.yaml`), without a token, which a client generator can read; see [REST API](Developers-REST-API). The CLI is the ergonomic path for humans and agents; the REST API is the integration path for services. Generating idiomatic SDKs in three or four languages and keeping them in sync with the control plane is not a fight worth picking before there is a steady stream of clients asking for one. When that demand materializes, the OpenAPI document and the Go types of package `api` (`api/`), the v1 contract that tests keep equal, are what clients are built on.
+## Choosing a client
 
-## Calling SOUS from any language
+| You write | Use |
+|---|---|
+| Go | the Go SDK, package `client` |
+| TypeScript or JavaScript, on Node, Deno or Bun | the TypeScript SDK, `@osvaldoandrade/sous` |
+| Rust | the Rust SDK, `sous-client` |
+| shell scripts, CI jobs, a terminal | the `cs` CLI |
+| any other language | the REST API over HTTP |
 
-Every endpoint accepts `application/json` and returns `application/json`. Authentication is `Authorization: Bearer <tikti_token>` on every call (see [IAM with Tikti](Enabled-Services-Tikti-IAM)). The base URL is the control plane's listener for lifecycle operations and the HTTP gateway's listener for HTTP invokes (ports 8080 and 8081 of `cs-server` by default); in many deployments both ride on the same fronting LB under different path prefixes.
+## Compatibility with API v1
 
-Publish a new version of a previously-uploaded draft:
+| | Go | TypeScript | Rust | `cs` CLI |
+|---|---|---|---|---|
+| Package | `github.com/osvaldoandrade/sous/client` | `@osvaldoandrade/sous` on npm | `sous-client` on crates.io | `@osvaldoandrade/cs` on npm, or `install.sh` |
+| Source | `client/` | `sdk/typescript` | `sdk/rust` | `cmd/cs-cli` |
+| Runs on | Go, at the version of `go.mod` | Node 18 or later, Deno, Bun | stable Rust, async | Linux, macOS and Windows, on amd64 and arm64 |
+| API | v1 | v1 | v1 | v1, through the Go SDK |
+| Release | the tag of the server | the tag of the server | the tag of the server | the tag of the server |
+| Operations | every one but three, below | every one but three | every one but three | those of its commands |
+| Conformance runner | `go run ./sdk/conformance/cmd/conformance` | `npm --prefix sdk/typescript run conformance` | `cargo run --manifest-path sdk/rust/Cargo.toml --example conformance` | the stack tests of `test/stack` |
 
-```bash
-curl -sS -X POST "https://control.example.com/v1/tenants/t_abc123/namespaces/payments/functions/reconcile/versions" \
-  -H "Authorization: Bearer $TIKTI_TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "draft_id": "drf_01H...",
-    "config": {
-      "timeout_ms": 3000,
-      "memory_mb": 64,
-      "max_concurrency": 1,
-      "authz": { "invoke_http_roles": ["role:app"] }
-    }
-  }'
-```
+An SDK of a release speaks API v1 with any server whose `GET /v1/info` says
+`"api_version": "v1"`: within v1 the API changes additively only, so an older
+SDK keeps working with a newer server, and a newer SDK learns from
+`GET /v1/info` the limits and features of the server it talks to.
 
-Invoke a function synchronously through the API path:
+Every operation of API v1 has a method in each SDK, and a scenario of the
+conformance suite runs it through all three:
 
-```bash
-curl -sS -X POST "https://control.example.com/v1/tenants/t_abc123/namespaces/payments/functions/reconcile:invoke" \
-  -H "Authorization: Bearer $TIKTI_TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "ref":  { "alias": "prod" },
-    "mode": "sync",
-    "event": { "order_id": "o_42" }
-  }'
-```
+| Service | Operations of API v1 | Scenarios |
+|---|---|---|
+| Health, Info, Auth | `getHealth`, `getReadiness`, `getInfo`, `getLoginInfo`, `getWhoami` | `server-info`, `login-api-key`, `error-forbidden` |
+| Namespaces | `listNamespaces` | `pagination` |
+| Functions | `createFunction`, `listFunctions`, `getFunction`, `deleteFunction`, `uploadDraft`, and the helper `Deploy` | `deploy`, `publish-by-steps`, `pagination`, `error-conflict-function`, `error-not-found`, `error-too-large`, `cleanup-deletes` |
+| Versions | `publishVersion`, `listVersions`, `getVersion`, `getVersionSBOM` | `publish-by-steps`, `deploy`, `versions-sbom` |
+| Aliases | `setAlias`, `getAlias`, `listAliases`, `deleteAlias` | `alias-rollback`, `cleanup-deletes` |
+| Invocations | `invokeFunction` (sync and async), `getActivation` with `?wait=`, and through the gateway `invokeWebGet`, `invokeWebPost`, `invokeWebPut`, `invokeWebPatch`, `invokeWebDelete`, `invokeWebPathGet`, `invokeWebPathPost`, `invokeWebPathPut`, `invokeWebPathPatch`, `invokeWebPathDelete` | `invoke-sync`, `invoke-async-wait`, `invoke-http`, `error-rate-limited` |
+| Activations | `listActivations`, `getActivation`, `getActivationTree` | `invoke-sync`, `invoke-async-wait` |
+| Logs | `getActivationLogs`: a page, every line, and followed | `logs` |
+| Schedules | `createSchedule`, `listSchedules`, `getSchedule`, `deleteSchedule` | `schedules` |
+| Cadence worker bindings | `createWorkerBinding`, `listWorkerBindings`, `getWorkerBinding`, `updateWorkerBinding`, `deleteWorkerBinding` | `workers` |
+| codeQ subscriptions | `createSubscription`, `listSubscriptions`, `getSubscription`, `updateSubscription`, `deleteSubscription`, `enableSubscription`, `disableSubscription` | `subscriptions-lifecycle`, `error-conflict-subscription` |
+| Egress policy | `getEgressPolicy`, `putEgressPolicy` | `egress` |
+| Audit | `getAuditHistory` | `audit` |
+| Signing keys | `rotateSigningKey`, `getActiveSigningKey`, `revokeSigningKey` | `signing-keys` |
 
-Invoke through the HTTP gateway, where the URL path itself routes to the function and the request body becomes the event payload:
+The scenarios are in
+[`sdk/conformance/scenarios`](https://github.com/osvaldoandrade/sous/tree/main/sdk/conformance/scenarios).
+Three operations have no method, because they are no part of the client API:
+`getMetrics`, the Prometheus text for scrapers, and `getOpenAPIJSON` and
+`getOpenAPIYAML`, the document the SDKs are built from.
 
-```bash
-curl -sS -X POST "https://gateway.example.com/v1/web/t_abc123/payments/reconcile/prod" \
-  -H "Authorization: Bearer $TIKTI_TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{ "order_id": "o_42" }'
-```
+## What every SDK does
 
-Read an activation record by id:
+Each SDK has one client, which holds the control plane (`BaseURL`), the
+gateway (`GatewayURL`), the tenant and the namespace of its calls and where its
+token comes from; `WithTenant` and `WithNamespace` give a copy for another
+one. Its services group the calls by resource: `Functions`, `Versions`,
+`Aliases`, `Invocations`, `Activations`, `Logs`, `Schedules`, `Workers`,
+`Subscriptions`, `Egress`, `Audit` and `SigningKeys`, besides `Health`, `Info`,
+`Auth` and `Namespaces`. TypeScript spells them in camelCase
+(`sous.functions.create`) and Rust in snake_case
+(`client.functions().create(..)`).
 
-```bash
-curl -sS "https://control.example.com/v1/tenants/t_abc123/activations/$ACTIVATION_ID" \
-  -H "Authorization: Bearer $TIKTI_TOKEN"
-```
+- **Tokens.** A static token, or a Tikti API key of the tenant, exchanged
+  through `client_credentials` at the token URL that `GET /v1/auth/provider`
+  names, kept and renewed before it expires. A call answered `401` asks for a
+  new token once and is sent once more.
+- **Errors.** Every answer outside 2xx is one typed error with the status,
+  the `CS_*` code, the message, the request ID, `Retry-After` and the fields
+  at fault: `*client.APIError`, `SousApiError`, `Error::Api`. A function that
+  ran and failed is no error: `Invocations.Sync` returns its activation.
+- **Retries.** A call is repeated only when that cannot do its work twice: a
+  call with an `Idempotency-Key`, a `GET`, `PUT` or `DELETE` of the control
+  plane, or a `GET` or `HEAD` through the gateway; after a network failure,
+  `429` or `503`, never after `500` or `504`. Three attempts by default.
+- **Lists.** Each list has `List`, every item page after page, and
+  `ListPage`, one page with its `next_cursor`.
 
-These four shapes — publish, sync invoke (API), HTTP invoke (gateway), and activation read — are the working set for almost every integration. A version published without `authz.invoke_http_roles` refuses every caller of both invoke paths with `403 CS_AUTHZ_ROLE_MISSING`, so the publish above names the role the callers hold.
-
-## Node.js
-
-Node 18+ ships a global `fetch`, so no dependency is required. The example below publishes a draft and then invokes the resulting version through the HTTP gateway.
-
-```javascript
-const CONTROL = process.env.SOUS_CONTROL_URL;
-const GATEWAY = process.env.SOUS_GATEWAY_URL;
-const TOKEN   = process.env.TIKTI_TOKEN;
-
-const headers = {
-  "Authorization": `Bearer ${TOKEN}`,
-  "Content-Type":  "application/json",
-};
-
-async function publish(tenant, ns, fn, draftId) {
-  const res = await fetch(
-    `${CONTROL}/v1/tenants/${tenant}/namespaces/${ns}/functions/${fn}/versions`,
-    {
-      method: "POST",
-      headers,
-      body: JSON.stringify({
-        draft_id: draftId,
-        config: {
-          timeout_ms: 3000,
-          memory_mb: 64,
-          authz: { invoke_http_roles: ["role:app"] },
-        },
-      }),
-    },
-  );
-  if (!res.ok) throw new Error(`publish failed: ${res.status} ${await res.text()}`);
-  return res.json();
-}
-
-async function invokeHTTP(tenant, ns, fn, ref, payload) {
-  const res = await fetch(
-    `${GATEWAY}/v1/web/${tenant}/${ns}/${fn}/${ref}`,
-    { method: "POST", headers, body: JSON.stringify(payload) },
-  );
-  // The body is whatever the function answered, with its statusCode.
-  // A CS_* error envelope means the platform answered instead: see
-  // "Result-failure vs internal-error" below.
-  return { status: res.status, body: await res.text() };
-}
-
-const { version } = await publish("t_abc123", "payments", "reconcile", "drf_01H...");
-const result = await invokeHTTP("t_abc123", "payments", "reconcile", version, { order_id: "o_42" });
-console.log(result);
-```
-
-## Python
-
-Python uses `requests`. The same two operations look like this:
-
-```python
-import os
-import requests
-
-CONTROL = os.environ["SOUS_CONTROL_URL"]
-GATEWAY = os.environ["SOUS_GATEWAY_URL"]
-TOKEN   = os.environ["TIKTI_TOKEN"]
-
-HEADERS = {
-    "Authorization": f"Bearer {TOKEN}",
-    "Content-Type":  "application/json",
-}
-
-def publish(tenant: str, ns: str, fn: str, draft_id: str) -> dict:
-    url = f"{CONTROL}/v1/tenants/{tenant}/namespaces/{ns}/functions/{fn}/versions"
-    body = {
-        "draft_id": draft_id,
-        "config":   {
-            "timeout_ms": 3000,
-            "memory_mb": 64,
-            "authz": {"invoke_http_roles": ["role:app"]},
-        },
-    }
-    r = requests.post(url, json=body, headers=HEADERS, timeout=10)
-    r.raise_for_status()
-    return r.json()
-
-def invoke_http(tenant: str, ns: str, fn: str, ref: str, event: dict) -> tuple:
-    url = f"{GATEWAY}/v1/web/{tenant}/{ns}/{fn}/{ref}"
-    r = requests.post(url, json=event, headers=HEADERS, timeout=10)
-    # The body is whatever the function answered, with its statusCode. A
-    # CS_* error envelope means the platform answered instead: see
-    # "Result-failure vs internal-error" below.
-    return r.status_code, r.text
-
-if __name__ == "__main__":
-    v = publish("t_abc123", "payments", "reconcile", "drf_01H...")
-    out = invoke_http("t_abc123", "payments", "reconcile", str(v["version"]), {"order_id": "o_42"})
-    print(out)
-```
+[`sdk/README.md`](https://github.com/osvaldoandrade/sous/blob/main/sdk/README.md)
+has the whole design, with the method of each operation.
 
 ## Go
 
@@ -254,6 +198,142 @@ What the client does for its caller:
 - **Deploys and signatures.** `c.Functions.Deploy` sends the configuration the version is stored with, every field explicit: the configuration of the options, with the limits it leaves at 0 and the capabilities it leaves out taken from the manifest, as the server takes them. An installation that requires signatures verifies a publish over that configuration and the bundle (see [the configuration digest](Managing-Functions-Signing-and-SBOM#the-configuration-digest)). `DeployOptions.Sign` is given exactly what the publish sends; `client.Ed25519Signer(kid, key)` signs it with the private key that `c.SigningKeys.Rotate` returned, or its 32-byte seed, and `client.SigningPayload` writes the bytes to sign for a signer of your own. A manifest that declares imports cannot be signed before its publish, which adds them to the bundle, so `Deploy` refuses to sign one, before it sends anything.
 - **Paths.** Every name is escaped as one segment of the path, so a name holding `/`, `?`, `#` or `..` cannot reach another route.
 
+## TypeScript
+
+The TypeScript SDK is the npm package `@osvaldoandrade/sous`, whose source is
+in [`sdk/typescript`](https://github.com/osvaldoandrade/sous/tree/main/sdk/typescript). It is an ES module on the platform's own `fetch`, with
+types generated from the OpenAPI document, and runs on Node 18 or later, Deno
+and Bun.
+
+```bash
+npm install @osvaldoandrade/sous
+```
+
+Its methods have the names of the design in camelCase, such as
+`sous.functions.deploy` and `sous.invocations.sync`; its lists are async
+iterables that `for await` walks; and its errors are `SousApiError`, whose
+`retryAfter` is in milliseconds. [Its README](https://github.com/osvaldoandrade/sous/tree/main/sdk/typescript#readme) shows a program end
+to end.
+
+## Rust
+
+The Rust SDK is the crate `sous-client`, whose source is in [`sdk/rust`](https://github.com/osvaldoandrade/sous/tree/main/sdk/rust). It is
+async, on `reqwest` with `rustls` and `serde`, and builds on stable Rust.
+
+```bash
+cargo add sous-client
+```
+
+A builder makes the client. Its methods have the names of the design in
+snake_case, such as `client.functions().deploy(..)`; its lists are a
+`Stream`; and its errors are `Error::Api { status, code, request_id,
+retry_after, .. }`. [Its README](https://github.com/osvaldoandrade/sous/tree/main/sdk/rust#readme) shows a program end to end.
+
+## The `cs` CLI
+
+The `cs` CLI is a thin shell over the Go SDK: each command is a call of a
+method, with the same tokens, errors and retries. It is the client for a
+terminal, shell scripts and CI jobs. Install it with `install.sh` or the npm
+wrapper below, log it in with a Tikti API key of the tenant, and see
+[CLI](Developers-CLI) for its commands.
+
+## Other languages
+
+A language without an SDK calls the REST API over HTTP. Every endpoint accepts `application/json` and returns `application/json`. Authentication is `Authorization: Bearer <tikti_token>` on every call (see [IAM with Tikti](Enabled-Services-Tikti-IAM)). The base URL is the control plane's listener for lifecycle operations and the HTTP gateway's listener for HTTP invokes (ports 8080 and 8081 of `cs-server` by default); in many deployments both ride on the same fronting LB under different path prefixes.
+
+Publish a new version of a previously-uploaded draft:
+
+```bash
+curl -sS -X POST "https://control.example.com/v1/tenants/t_abc123/namespaces/payments/functions/reconcile/versions" \
+  -H "Authorization: Bearer $TIKTI_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "draft_id": "drf_01H...",
+    "config": {
+      "timeout_ms": 3000,
+      "memory_mb": 64,
+      "max_concurrency": 1,
+      "authz": { "invoke_http_roles": ["role:app"] }
+    }
+  }'
+```
+
+Invoke a function synchronously through the API path:
+
+```bash
+curl -sS -X POST "https://control.example.com/v1/tenants/t_abc123/namespaces/payments/functions/reconcile:invoke" \
+  -H "Authorization: Bearer $TIKTI_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "ref":  { "alias": "prod" },
+    "mode": "sync",
+    "event": { "order_id": "o_42" }
+  }'
+```
+
+Invoke through the HTTP gateway, where the URL path itself routes to the function and the request body becomes the event payload:
+
+```bash
+curl -sS -X POST "https://gateway.example.com/v1/web/t_abc123/payments/reconcile/prod" \
+  -H "Authorization: Bearer $TIKTI_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{ "order_id": "o_42" }'
+```
+
+Read an activation record by id:
+
+```bash
+curl -sS "https://control.example.com/v1/tenants/t_abc123/activations/$ACTIVATION_ID" \
+  -H "Authorization: Bearer $TIKTI_TOKEN"
+```
+
+These four shapes — publish, sync invoke (API), HTTP invoke (gateway), and activation read — are the working set for almost every integration. A version published without `authz.invoke_http_roles` refuses every caller of both invoke paths with `403 CS_AUTHZ_ROLE_MISSING`, so the publish above names the role the callers hold.
+
+### Python
+
+In Python, with `requests`, the publish of a draft and an invocation of the version through the gateway look like this:
+
+```python
+import os
+import requests
+
+CONTROL = os.environ["SOUS_CONTROL_URL"]
+GATEWAY = os.environ["SOUS_GATEWAY_URL"]
+TOKEN   = os.environ["TIKTI_TOKEN"]
+
+HEADERS = {
+    "Authorization": f"Bearer {TOKEN}",
+    "Content-Type":  "application/json",
+}
+
+def publish(tenant: str, ns: str, fn: str, draft_id: str) -> dict:
+    url = f"{CONTROL}/v1/tenants/{tenant}/namespaces/{ns}/functions/{fn}/versions"
+    body = {
+        "draft_id": draft_id,
+        "config":   {
+            "timeout_ms": 3000,
+            "memory_mb": 64,
+            "authz": {"invoke_http_roles": ["role:app"]},
+        },
+    }
+    r = requests.post(url, json=body, headers=HEADERS, timeout=10)
+    r.raise_for_status()
+    return r.json()
+
+def invoke_http(tenant: str, ns: str, fn: str, ref: str, event: dict) -> tuple:
+    url = f"{GATEWAY}/v1/web/{tenant}/{ns}/{fn}/{ref}"
+    r = requests.post(url, json=event, headers=HEADERS, timeout=10)
+    # The body is whatever the function answered, with its statusCode. A
+    # CS_* error envelope means the platform answered instead: see
+    # "Result-failure vs internal-error" below.
+    return r.status_code, r.text
+
+if __name__ == "__main__":
+    v = publish("t_abc123", "payments", "reconcile", "drf_01H...")
+    out = invoke_http("t_abc123", "payments", "reconcile", str(v["version"]), {"order_id": "o_42"})
+    print(out)
+```
+
 ## The npm wrapper
 
 The package `@osvaldoandrade/cs` (source at `npm/cs/`) is not an SDK. It is a 200-line postinstall script (`npm/cs/scripts/postinstall.js`) that downloads the prebuilt Go CLI binary from the matching GitHub Release and drops it under `bin/cs-bin` in the package directory. The `bin` entry in `npm/cs/package.json` then makes `cs` resolvable on the user's `PATH`.
@@ -288,7 +368,7 @@ Installs that do not need the binary at all (for example, npm projects that pull
 
 ## Authentication
 
-Every HTTP call carries a Tikti bearer token in the `Authorization` header. The CLI obtains its token with `cs auth login`: it exchanges a Tikti API key of the tenant for an access token at Tikti's `/v1/oauth2/token` (OAuth 2.0 `client_credentials`), stores the key and the token in `credentials.json` of its profile, under the user's configuration directory (`$HOME/.config/sous/` on Linux), and replaces the token before it expires; `cs auth token` prints the current one. Programmatic clients should obtain a token from Tikti directly with the same OIDC flow they would use for any other Tikti-protected service; `GET /v1/auth/provider` on the control plane names the Tikti, the token endpoint and the audience that the installation accepts. Tokens are short-lived; long-running clients refresh on `CS_AUTHN_EXPIRED_TOKEN`.
+Every HTTP call carries a Tikti bearer token in the `Authorization` header. The CLI obtains its token with `cs auth login`: it exchanges a Tikti API key of the tenant for an access token at Tikti's `/v1/oauth2/token` (OAuth 2.0 `client_credentials`), stores the key and the token in `credentials.json` of its profile, under the user's configuration directory (`$HOME/.config/sous/` on Linux), and replaces the token before it expires; `cs auth token` prints the current one. The SDKs do the same with the token source of an API key. Other clients obtain a token from Tikti directly, with the same flow they would use for any other service that Tikti protects; `GET /v1/auth/provider` on the control plane names the Tikti, the token endpoint and the audience that the installation accepts. Tokens are short-lived; long-running clients refresh on `CS_AUTHN_EXPIRED_TOKEN`.
 
 The gateway validates the token on every request and then checks three things. The tenant in the URL must be the tenant of the token (`403 CS_AUTHZ_RESOURCE_MISMATCH` otherwise), so a client with a valid token for tenant A cannot invoke functions belonging to tenant B even if the URL targets them. The token must grant the action `cs:function:invoke:http` (`403 CS_AUTHZ_DENIED`). And the caller must hold one of the roles in the version's `authz.invoke_http_roles` (`403 CS_AUTHZ_ROLE_MISSING`).
 
@@ -356,3 +436,19 @@ Concretely, a robust client distinguishes these buckets:
 | Gateway answer without a `CS_*` envelope, status `< 400`; API `200` with `status` `success` | Success | Use the response |
 
 Treating any non-2xx status as a platform failure is wrong, and so is treating any 2xx as success. Clients must inspect the body.
+
+## How the SDKs are kept alike
+
+The conformance suite, [`sdk/conformance`](https://github.com/osvaldoandrade/sous/tree/main/sdk/conformance),
+holds the three SDKs to one behaviour. Its scenarios are written once, in a
+format no language owns, and name the methods of the design:
+`functions.deploy`, `invocations.sync`, `logs.follow`. Each SDK has a runner, a
+small interpreter of the format with a table from each method to a call of
+the SDK. `make test-conformance` starts a Sous on the local stack and runs the
+Go, TypeScript and Rust runners against it, one after the other, and CI runs
+it on every change. A scenario expects results as they are on the wire, and
+errors by their status, code and `Retry-After`. So the SDKs must agree on what
+each call returns, which errors it surfaces, and which ones it retries. See
+[`sdk/conformance/README.md`](https://github.com/osvaldoandrade/sous/blob/main/sdk/conformance/README.md)
+for the format, and [CONTRIBUTING.md](https://github.com/osvaldoandrade/sous/blob/main/CONTRIBUTING.md#sdk-conformance)
+for how to run it and add a scenario.

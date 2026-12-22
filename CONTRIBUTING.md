@@ -19,6 +19,8 @@ Please do not report security problems in issues or pull requests. Follow
     local processes.
 - `python3` on your `PATH` also runs the cs-python tests, which are skipped
   without it.
+- For the conformance suite of the SDKs, Node 18 or later and a stable Rust
+  toolchain besides Go.
 
 ## 1. Build and run the unit tests
 
@@ -98,9 +100,39 @@ both ways.
 
 Push your branch to your fork and open a pull request against `main`. The
 template asks what changed and how you tested it. CI must pass: unit tests
-on Linux and macOS, the stack tests, the Compose stack, a rehearsal of the
-release build and `govulncheck`. A maintainer reviews it. Expect questions;
+on Linux and macOS, the stack tests and the conformance suite of the SDKs,
+the Compose stack, a rehearsal of the release build and `govulncheck`. A maintainer reviews it. Expect questions;
 they are about the code, not about you.
+
+## SDK conformance
+
+The Go, TypeScript and Rust SDKs follow one design,
+[sdk/README.md](sdk/README.md), and the scenarios of
+[sdk/conformance](sdk/conformance/README.md) hold them to it: every operation
+of the API, through each SDK, against the real stack. To run them:
+
+```bash
+make stack-up
+make test-conformance                                 # Go, then TypeScript, then Rust
+SOUS_CONFORMANCE_RUNNERS=go make test-conformance     # one runner
+SOUS_CONFORMANCE_RUN='^error-' make test-conformance  # some scenarios
+make test-conformance CARGO="cargo +1.94.0"           # another Rust toolchain
+```
+
+Each runner prints `PASS` or `FAIL` and the reason for each scenario. The
+Sous they run against starts and stops with the target, on ports of its own.
+
+A change to an SDK, or to an operation of the API, comes with a scenario
+that shows it:
+- write it in `sdk/conformance/scenarios/<name>.yaml`, as the
+  [specification](sdk/conformance/README.md) says;
+- write `scenarios.json` again with
+  `go test ./sdk/conformance -run TestTheJSONIsTheYAML -update`;
+- run `go test ./sdk/conformance`, which checks the scenarios without the
+  stack, and fails while an operation that the SDKs have is reached by none.
+
+A method added to the SDKs goes into the table of `sdk/README.md`, the table
+of methods of the specification and the table of each runner.
 
 ## Releases
 
