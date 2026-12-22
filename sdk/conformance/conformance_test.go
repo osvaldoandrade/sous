@@ -546,7 +546,7 @@ func TestTheValidationRefusesWhatTheFormatDoesNotAllow(t *testing.T) {
 		{"${act} is not set before it is used", func(s *conformance.Scenario) { s.Steps[1].Args["function"] = "${act}" }},
 		{"is not one of the values a runner gives", func(s *conformance.Scenario) { s.Vars["fn"] = "${env.password}" }},
 		{"${fn} is not set before it is used", func(s *conformance.Scenario) { s.Vars["other"] = "${fn}" }},
-		{"as \"admin\" is not one of", func(s *conformance.Scenario) { s.Steps[0].As = "admin" }},
+		{"as \"root\" is not one of", func(s *conformance.Scenario) { s.Steps[0].As = "root" }},
 		{"mode is the method's to set", func(s *conformance.Scenario) {
 			s.Steps[1].Args["body"] = map[string]any{"mode": "async"}
 		}},

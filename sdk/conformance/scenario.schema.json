@@ -69,7 +69,7 @@
         },
         "as": {
           "description": "The principal whose client makes the call; default when absent.",
-          "enum": ["default", "reader", "throttled"]
+          "enum": ["default", "reader", "throttled", "admin"]
         },
         "tenant": {"$ref": "#/$defs/template"},
         "namespace": {"$ref": "#/$defs/template"},

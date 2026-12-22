@@ -30,7 +30,7 @@ go test ./sdk/conformance -run TestTheJSONIsTheYAML -update
 
 `go test ./sdk/conformance` fails while `scenarios.json` and the YAML differ.
 
-## What a runner is given
+## Runners
 
 ### The Sous under test
 
@@ -38,12 +38,15 @@ The scenarios run against one Sous on the local stack. Its configuration is
 the file that `hack/stack/stack.sh env` names as
 `SOUS_STACK_CONFORMANCE_CONFIG`: the configuration of the stack tests, with
 `cs_http_gateway.rate_limits.tenant_rps` at 20. The control plane applies that
-rate to `:invoke` for each tenant, with a bucket of its own for each tenant.
-The scenario `error-rate-limited` crosses it in a few calls, as a tenant that
-no other scenario uses. The other scenarios stay far below it.
+rate to `:invoke`, and the gateway to its requests, for each tenant with a
+bucket of its own. The scenario `error-rate-limited` crosses it in a few calls,
+as a tenant that no other scenario uses. The other scenarios stay far below it.
 
-Runners of different SDKs may use one Sous at the same time. A runner runs its
-scenarios one after the other.
+`make test-conformance` starts that Sous on ports of its own, runs the runner
+of each SDK against it, one after the other (Go, then TypeScript, then Rust),
+and stops it when they end. A runner runs its scenarios one after the other:
+some of them change what belongs to a whole tenant, such as its egress policy
+and its signing keys, and must not run at the same time as another runner's.
 
 ### Environment
 
@@ -53,26 +56,34 @@ is missing: a suite that did not run proves nothing.
 | Variable | Meaning |
 |---|---|
 | `SOUS_CONFORMANCE_BASE_URL` | The control plane of the Sous under test: the client's `BaseURL`. |
-| `SOUS_CONFORMANCE_GATEWAY_URL` | Its gateway: the client's `GatewayURL`. Optional. |
+| `SOUS_CONFORMANCE_GATEWAY_URL` | Its gateway: the client's `GatewayURL`. |
+| `SOUS_CONFORMANCE_RUN` | Optional: a regular expression. Only the scenarios whose names it matches run. |
 | `SOUS_STACK_TENANT` | The tenant of the principals `default` and `reader`, and `${env.tenant}`. |
 | `SOUS_STACK_LOGIN_CREDENTIAL` | The API key of `default`. |
 | `SOUS_STACK_READER_CREDENTIAL` | The API key of `reader`. |
 | `SOUS_STACK_OTHER_TENANT` | `${env.other_tenant}`: a tenant that no principal belongs to. |
 | `SOUS_STACK_THROTTLED_TENANT` | The tenant of `throttled`, and `${env.throttled_tenant}`. |
 | `SOUS_STACK_THROTTLED_CREDENTIAL` | The API key of `throttled`. |
+| `SOUS_STACK_ADMIN_TENANT` | The tenant of `admin`, and `${env.admin_tenant}`. |
+| `SOUS_STACK_ADMIN_CREDENTIAL` | The API key of `admin`. |
 
-All but the first two come from `hack/stack/stack.sh env`.
+The `SOUS_STACK_*` variables come from `hack/stack/stack.sh env`; `make
+test-conformance` sets the others. `SOUS_CONFORMANCE_RUN` is a regular
+expression in the common syntax of RE2, JavaScript and the Rust `regex` crate,
+searched in the name, as `go test -run` does: `^error-` runs the error
+scenarios.
 
 ### Principals and clients
 
-A step acts as one of three principals. Each is a Tikti API key of a tenant,
+A step acts as one of four principals. Each is a Tikti API key of a tenant,
 which `make stack-up` creates:
 
 | Principal | Tenant | Scopes |
 |---|---|---|
 | `default` | `SOUS_STACK_TENANT` | Every scope of the stack's dev tenant. |
 | `reader` | `SOUS_STACK_TENANT` | `cs:function:read` alone. |
-| `throttled` | `SOUS_STACK_THROTTLED_TENANT` | Every scope of the stack's dev tenant. |
+| `throttled` | `SOUS_STACK_THROTTLED_TENANT` | Every scope of the stack's dev tenant. No other scenario uses its tenant, whose `:invoke` rate `error-rate-limited` uses up. |
+| `admin` | `SOUS_STACK_ADMIN_TENANT` | Every scope of the stack's dev tenant, and `cs:tenant:signing-key:rotate` and `cs:tenant:signing-key:revoke`. The scenarios that change what belongs to a whole tenant act as it, so the dev tenant and the stack tests never see the change. |
 
 For each principal, the runner builds one client of its SDK:
 - `BaseURL` and `GatewayURL` from the environment;
@@ -87,6 +98,34 @@ other login.
 A step with `tenant` calls with the copy of the client that `WithTenant` gives
 (`withTenant`, `with_tenant`). A step with `namespace`, or in a scenario with
 `namespace`, calls with the copy that `WithNamespace` gives.
+
+### Output
+
+A runner prints one line for each scenario it runs, in the order of
+`scenarios.json`, on its standard output:
+
+```
+PASS deploy
+FAIL error-not-found: step 1 (functions.get): want error 404 CS_NOT_FOUND, got result {"function":{...}}
+```
+
+`PASS <name>` when the scenario passed, `FAIL <name>: <reason>` when it did
+not, with the reason on the same line. It may print more on its standard
+error. It exits with a status other than 0 when a scenario failed, or when it
+could not run: a missing variable, a `scenarios.json` of another format, or a
+`SOUS_CONFORMANCE_RUN` that matches no scenario.
+
+### Commands
+
+Each runner is run from the root of the repository, with the environment
+above:
+
+| SDK | Command |
+|---|---|
+| Go | `go run ./sdk/conformance/cmd/conformance` |
+| TypeScript | `npm --prefix sdk/typescript ci`, then `npm --prefix sdk/typescript run conformance` |
+| Rust | `cargo run --locked --manifest-path sdk/rust/Cargo.toml --example conformance` |
+
 
 ## A scenario file
 
@@ -130,7 +169,7 @@ with the scenarios in the order of their names. A runner refuses another
 |---|---|---|
 | `name` | no | What the step does, for reports. |
 | `call` | yes | The method, from the [table of methods](#methods). |
-| `as` | no | The principal: `default`, `reader` or `throttled`. `default` when absent. |
+| `as` | no | The principal: `default`, `reader`, `throttled` or `admin`. `default` when absent. |
 | `tenant` | no | A template: call for this tenant instead of the principal's. |
 | `namespace` | no | A template: call in this namespace. It wins over the scenario's. |
 | `args` | no | The arguments of the method, by name. |
@@ -282,7 +321,7 @@ template. The variables are:
 | Variable | Value |
 |---|---|
 | `run` | 8 characters from `a-z0-9`, random, new for each run of a scenario. Names built from it are the scenario's own, whatever else runs: `conf-${run}-sync`. |
-| `env.tenant`, `env.other_tenant`, `env.throttled_tenant` | From the environment, as above. |
+| `env.tenant`, `env.other_tenant`, `env.throttled_tenant`, `env.admin_tenant` | From the environment, as above. |
 | A name of `vars` | Its value, computed before the first step. |
 | A name of a `save` | The value saved by an earlier step. |
 
