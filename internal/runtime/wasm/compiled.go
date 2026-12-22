@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"sync"
 
 	"github.com/tetratelabs/wazero"
 
@@ -15,24 +16,34 @@ import (
 // 2.5, measured on a module of 215 KB.
 const compiledBytesPerByte = 3
 
-// modules compiles the modules of cs-wasm functions once, and keeps them
-// compiled for the invocations that follow. Every invocation still runs its
-// module in a wazero runtime and an instance of its own, with its own host
-// module: what they share is compiled code, in one wazero.CompilationCache,
-// and nothing of the state of a module.
+// modules runs the modules of cs-wasm functions in one wazero runtime that
+// outlives invocations, compiles each module once in it, and keeps it
+// compiled for the invocations that follow.
 //
-// wazero keeps a module compiled in its cache as long as a CompiledModule of
-// it is open. The CodeCache of the runner holds one open for each module it
-// keeps, and closes it when it lets go of the module; each invocation opens
-// one of its own, which its compilation finds in the cache, and closes it
-// when it ends.
+// The runtime is set up at the first invocation, with the host module, which
+// holds no state of an invocation (registerHostModule). Every invocation runs
+// its module in an instance of its own, with its own memory and globals,
+// and closes it when it ends: what invocations share is the host module and
+// compiled code, and nothing of the state of a module. The runtime ends an
+// instance whose call outlives the context of the call (CloseOnContextDone),
+// which is the invocation's.
+//
+// The CodeCache of the runner holds the modules it keeps compiled (shared).
+// An invocation holds the module it runs until
+// it ends, so that the cache may let go of a module while invocations run
+// it.
 type modules struct {
 	cache       *rt.CodeCache
 	compilation wazero.CompilationCache
-	// prefix names compilation in the keys of cache, which the runtimes of
-	// a program share: what one runner compiled is not in the compilation
-	// cache of another.
+	// prefix names the runtime in the keys of cache, which the runtimes of
+	// a program share: what one runner compiled is not in the runtime of
+	// another.
 	prefix string
+
+	setUp   sync.Once
+	runtime wazero.Runtime
+	// broken is why the runtime could not be set up; nil once it is.
+	broken error
 }
 
 func newModules(cache *rt.CodeCache) *modules {
@@ -40,53 +51,110 @@ func newModules(cache *rt.CodeCache) *modules {
 	return &modules{cache: cache, compilation: compilation, prefix: fmt.Sprintf("cs-wasm/%p/", compilation)}
 }
 
-// newRuntime returns the wazero runtime of an invocation: closed when ctx
-// ends, and compiling into the compilation cache of the runner.
-func (m *modules) newRuntime(ctx context.Context) wazero.Runtime {
-	config := wazero.NewRuntimeConfig().WithCloseOnContextDone(true).WithCompilationCache(m.compilation)
-	return wazero.NewRuntimeWithConfig(ctx, config)
+// start returns the runtime of the runner, which the first call sets up.
+// Nothing of an invocation goes into it: it is set up under a context of its
+// own, so that it keeps nothing of the context of the invocation that came
+// first, such as the secrets of its function.
+func (m *modules) start() (wazero.Runtime, error) {
+	m.setUp.Do(func() {
+		ctx := context.Background()
+		config := wazero.NewRuntimeConfig().WithCloseOnContextDone(true).WithCompilationCache(m.compilation)
+		runtime := wazero.NewRuntimeWithConfig(ctx, config)
+		if err := registerHostModule(ctx, runtime); err != nil {
+			_ = runtime.Close(ctx)
+			m.broken = fmt.Errorf("host module: %w", err)
+			return
+		}
+		m.runtime = runtime
+	})
+	return m.runtime, m.broken
 }
 
 // compile returns the module of moduleBytes compiled in runtime, the runtime
-// of an invocation, and keeps it compiled for the invocations that follow.
-// The caller closes what compile returns when the invocation ends.
+// of the runner, held for the invocation that asks, and keeps it compiled
+// for the invocations that follow. The caller releases what compile returns
+// when the invocation ends.
 //
 // The time it takes is the invocation's compilation (rt.Compiling), found in
 // the cache when the cache holds the module.
-func (m *modules) compile(ctx context.Context, runtime wazero.Runtime, moduleBytes []byte) (wazero.CompiledModule, error) {
+func (m *modules) compile(ctx context.Context, runtime wazero.Runtime, moduleBytes []byte) (*shared, error) {
 	done := rt.Compiling(ctx)
+	digest := sha256.Sum256(moduleBytes)
+	key := m.prefix + string(digest[:])
+	if kept, found := m.cache.Get(key); found {
+		if module, _ := kept.(*shared); module != nil && module.hold() {
+			done(true)
+			return module, nil
+		}
+	}
 	compiled, err := runtime.CompileModule(ctx, moduleBytes)
 	if err != nil {
 		done(false)
 		return nil, err
 	}
-	digest := sha256.Sum256(moduleBytes)
-	key := m.prefix + string(digest[:])
-	_, found := m.cache.Get(key)
-	if !found {
-		m.keep(ctx, runtime, key, moduleBytes)
-	}
-	done(found)
-	return compiled, nil
+	module := &shared{compiled: compiled, holds: 1}
+	// A module the cache does not take is let go of at once, and closed once
+	// this invocation releases it.
+	m.cache.Put(key, module, int64(len(moduleBytes))*compiledBytesPerByte, module.drop)
+	done(false)
+	return module, nil
 }
 
-// keep opens a CompiledModule of moduleBytes for the cache to hold, so that
-// wazero keeps the module compiled until the cache lets go of it. runtime
-// has just compiled the module, so this finds it compiled.
-func (m *modules) keep(ctx context.Context, runtime wazero.Runtime, key string, moduleBytes []byte) {
-	held, err := runtime.CompileModule(ctx, moduleBytes)
-	if err != nil {
-		return
-	}
-	m.cache.Put(key, held, int64(len(moduleBytes))*compiledBytesPerByte, heldModule{held}.release)
+// shared is a module compiled in the runtime of a runner, which the cache and
+// the invocations that run it hold. Once the cache let go of it and no
+// invocation holds it, it is closed, which lets wazero drop its code.
+type shared struct {
+	compiled wazero.CompiledModule
+
+	mu sync.Mutex
+	// holds counts the invocations that hold the module.
+	holds int
+	// dropped says that the cache let go of the module, and closed that it
+	// was closed.
+	dropped, closed bool
 }
 
-// heldModule is a CompiledModule that the cache holds open.
-type heldModule struct{ compiled wazero.CompiledModule }
+// hold takes the module for an invocation, which releases it when it ends.
+// It reports false for a module that was closed already: the cache let go of
+// it as it was looked up.
+func (s *shared) hold() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return false
+	}
+	s.holds++
+	return true
+}
 
-// release closes the module once the cache let go of it, which lets wazero
-// drop its code. Closing waits for nothing and reads nothing of a context;
-// the invocation that compiled the module may be long over by then, and
-// what its context carries, such as the secrets of the function, is not
-// kept with the code for it.
-func (h heldModule) release() { _ = h.compiled.Close(context.Background()) }
+// release lets go of the module for an invocation that held it.
+func (s *shared) release() {
+	s.mu.Lock()
+	s.holds--
+	s.mu.Unlock()
+	s.closeIfUnused()
+}
+
+// drop lets go of the module for the cache.
+func (s *shared) drop() {
+	s.mu.Lock()
+	s.dropped = true
+	s.mu.Unlock()
+	s.closeIfUnused()
+}
+
+// closeIfUnused closes the module once nothing holds it. Closing waits for
+// nothing and reads nothing of a context; the invocation that compiled the
+// module may be long over by then, and what its context carries, such as
+// the secrets of the function, is not kept with the code for it.
+func (s *shared) closeIfUnused() {
+	s.mu.Lock()
+	unused := s.dropped && s.holds == 0 && !s.closed
+	if unused {
+		s.closed = true
+	}
+	s.mu.Unlock()
+	if unused {
+		_ = s.compiled.Close(context.Background())
+	}
+}

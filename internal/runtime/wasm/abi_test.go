@@ -52,7 +52,7 @@ func TestTheHostModuleExportsTheImports(t *testing.T) {
 	ctx := t.Context()
 	runtime := wazero.NewRuntime(ctx)
 	defer func() { _ = runtime.Close(ctx) }()
-	if err := registerHostModule(ctx, runtime, &hostBridge{}); err != nil {
+	if err := registerHostModule(ctx, runtime); err != nil {
 		t.Fatal(err)
 	}
 	var exported []string

@@ -26,65 +26,64 @@ func statusImports() []string {
 	return []string{exportKVGet2, exportHTTPFetch2, exportLastError, exportEnvGet, exportEnvList, exportKVIncr, exportKVSetIf, exportFail, exportInvoke, exportFailLast}
 }
 
-// exportStatusImports installs in builder the imports of statusImports,
-// served by bridge.
-func exportStatusImports(builder wazero.HostModuleBuilder, bridge *hostBridge) {
+// exportStatusImports installs in builder the imports of statusImports.
+func exportStatusImports(builder wazero.HostModuleBuilder) {
 	i32, i64 := api.ValueTypeI32, api.ValueTypeI64
 
 	builder.NewFunctionBuilder().
-		WithGoModuleFunction(api.GoModuleFunc(bridge.kvGet2), []api.ValueType{i32, i32, i32}, []api.ValueType{i32}).
+		WithGoModuleFunction(served((*hostBridge).kvGet2), []api.ValueType{i32, i32, i32}, []api.ValueType{i32}).
 		WithParameterNames("key_ptr", "key_len", "out").
 		WithResultNames("status").
 		Export(exportKVGet2)
 
 	builder.NewFunctionBuilder().
-		WithGoModuleFunction(api.GoModuleFunc(bridge.httpFetch2), []api.ValueType{i32, i32, i32}, []api.ValueType{i32}).
+		WithGoModuleFunction(served((*hostBridge).httpFetch2), []api.ValueType{i32, i32, i32}, []api.ValueType{i32}).
 		WithParameterNames("req_ptr", "req_len", "out").
 		WithResultNames("status").
 		Export(exportHTTPFetch2)
 
 	builder.NewFunctionBuilder().
-		WithGoModuleFunction(api.GoModuleFunc(bridge.lastError), []api.ValueType{i32}, []api.ValueType{i32}).
+		WithGoModuleFunction(served((*hostBridge).lastError), []api.ValueType{i32}, []api.ValueType{i32}).
 		WithParameterNames("out").
 		WithResultNames("status").
 		Export(exportLastError)
 
 	builder.NewFunctionBuilder().
-		WithGoModuleFunction(api.GoModuleFunc(bridge.envGet), []api.ValueType{i32, i32, i32}, []api.ValueType{i32}).
+		WithGoModuleFunction(served((*hostBridge).envGet), []api.ValueType{i32, i32, i32}, []api.ValueType{i32}).
 		WithParameterNames("name_ptr", "name_len", "out").
 		WithResultNames("status").
 		Export(exportEnvGet)
 
 	builder.NewFunctionBuilder().
-		WithGoModuleFunction(api.GoModuleFunc(bridge.envList), []api.ValueType{i32}, []api.ValueType{i32}).
+		WithGoModuleFunction(served((*hostBridge).envList), []api.ValueType{i32}, []api.ValueType{i32}).
 		WithParameterNames("out").
 		WithResultNames("status").
 		Export(exportEnvList)
 
 	builder.NewFunctionBuilder().
-		WithGoModuleFunction(api.GoModuleFunc(bridge.kvIncr), []api.ValueType{i32, i32, i64, i32, i32}, []api.ValueType{i32}).
+		WithGoModuleFunction(served((*hostBridge).kvIncr), []api.ValueType{i32, i32, i64, i32, i32}, []api.ValueType{i32}).
 		WithParameterNames("key_ptr", "key_len", "by", "ttl_seconds", "sum").
 		WithResultNames("status").
 		Export(exportKVIncr)
 
 	builder.NewFunctionBuilder().
-		WithGoModuleFunction(api.GoModuleFunc(bridge.kvSetIf), []api.ValueType{i32, i32, i32, i32, i32, i32, i32, i32}, []api.ValueType{i32}).
+		WithGoModuleFunction(served((*hostBridge).kvSetIf), []api.ValueType{i32, i32, i32, i32, i32, i32, i32, i32}, []api.ValueType{i32}).
 		WithParameterNames("key_ptr", "key_len", "val_ptr", "val_len", "condition", "expected_ptr", "expected_len", "ttl_seconds").
 		WithResultNames("status").
 		Export(exportKVSetIf)
 
 	builder.NewFunctionBuilder().
-		WithGoModuleFunction(api.GoModuleFunc(bridge.fail), []api.ValueType{i32, i32}, nil).
+		WithGoModuleFunction(served((*hostBridge).fail), []api.ValueType{i32, i32}, nil).
 		WithParameterNames("failure_ptr", "failure_len").
 		Export(exportFail)
 
 	builder.NewFunctionBuilder().
-		WithGoModuleFunction(api.GoModuleFunc(bridge.invoke), []api.ValueType{i32, i32, i32}, []api.ValueType{i32}).
+		WithGoModuleFunction(served((*hostBridge).invoke), []api.ValueType{i32, i32, i32}, []api.ValueType{i32}).
 		WithParameterNames("req_ptr", "req_len", "out").
 		WithResultNames("status").
 		Export(exportInvoke)
 
 	builder.NewFunctionBuilder().
-		WithGoModuleFunction(api.GoModuleFunc(bridge.failLast), nil, nil).
+		WithGoModuleFunction(served((*hostBridge).failLast), nil, nil).
 		Export(exportFailLast)
 }

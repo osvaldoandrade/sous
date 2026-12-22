@@ -28,11 +28,11 @@ var errForbiddenImport = &rt.Error{Code: cserrors.CSRuntimeCapDenied, Type: "For
 
 // runWasm performs the heavy lifting: compile the module, validate
 // its imports against the allowlist, instantiate, and invoke handle.
-// The runtime and the instance are the invocation's own; the compiled
-// code comes from the runner's compilation cache once a call compiled
-// it (see modules). wazero recovers what panics inside a call of the
-// module; a panic of the runner around it fails the invocation with
-// rt.ErrRuntimePanic instead of ending the process.
+// The runtime and the host module are the runner's, and the compiled code
+// comes from its cache once a call compiled it (see modules); the instance,
+// its memory and its globals are the invocation's own. wazero recovers what
+// panics inside a call of the module; a panic of the runner around it fails
+// the invocation with rt.ErrRuntimePanic instead of ending the process.
 func (r *Runner) runWasm(
 	ctx context.Context,
 	moduleBytes []byte,
@@ -46,18 +46,22 @@ func (r *Runner) runWasm(
 		}
 	}()
 
-	runtime := r.modules.newRuntime(ctx)
-	defer func() { _ = runtime.Close(ctx) }()
-
+	runtime, err := r.modules.start()
+	if err != nil {
+		return nil, err
+	}
 	compiled, err := r.modules.compile(ctx, runtime, moduleBytes)
 	if err != nil {
 		return nil, fmt.Errorf("compile: %w", err)
 	}
 	// The invocation's hold on the compiled code, let go of once its
 	// instance is closed.
-	defer func() { _ = compiled.Close(ctx) }()
+	defer compiled.release()
 
-	mod, err := load(ctx, runtime, compiled, bridge, memory)
+	// What the module asks of the platform from here on is served by the
+	// host of this invocation.
+	ctx = withBridge(ctx, bridge)
+	mod, err := load(ctx, runtime, compiled.compiled, bridge, memory)
 	if err != nil {
 		return nil, err
 	}
@@ -65,12 +69,22 @@ func (r *Runner) runWasm(
 	return callHandle(ctx, mod, request)
 }
 
+// guestConfig is the configuration of the instance of a module. The
+// instance has no name: it is the invocation's alone, and no other module
+// can import from it.
+func guestConfig() wazero.ModuleConfig {
+	return wazero.NewModuleConfig().
+		WithName("").
+		WithStartFunctions(). // no implicit _start; we'll call it ourselves if present
+		WithSysNanotime().
+		WithSysWalltime().
+		WithRandSource(nil) // deny non-deterministic randomness; user must request explicit cs.random in a future epic
+}
+
 // load instantiates the compiled module against the cs.* host module, and
-// runs what the guest exposes to set itself up.
+// runs what the guest exposes to set itself up. ctx carries the bridge that
+// serves the host calls the module makes as it starts.
 func load(ctx context.Context, runtime wazero.Runtime, compiled wazero.CompiledModule, bridge *hostBridge, memory *memoryLimiter) (api.Module, error) {
-	if err := registerHostModule(ctx, runtime, bridge); err != nil {
-		return nil, fmt.Errorf("host module: %w", err)
-	}
 	if err := validateImports(compiled); err != nil {
 		return nil, err
 	}
@@ -80,14 +94,7 @@ func load(ctx context.Context, runtime wazero.Runtime, compiled wazero.CompiledM
 	//     against runCtx, set up by the caller via context.WithDeadline.
 	//   - memoryMb is enforced by the memoryLimiter: the module's memory
 	//     is whatever the limiter hands out, and it hands out no more.
-	modCfg := wazero.NewModuleConfig().
-		WithName("cs-wasm-guest").
-		WithStartFunctions(). // no implicit _start; we'll call it ourselves if present
-		WithSysNanotime().
-		WithSysWalltime().
-		WithRandSource(nil) // deny non-deterministic randomness; user must request explicit cs.random in a future epic
-
-	mod, err := instantiate(experimental.WithMemoryAllocator(ctx, memory), runtime, compiled, modCfg, memory)
+	mod, err := instantiate(experimental.WithMemoryAllocator(ctx, memory), runtime, compiled, guestConfig(), memory)
 	if err != nil {
 		if errors.Is(err, errMemoryLimit) {
 			return nil, err
