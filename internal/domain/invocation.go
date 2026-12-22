@@ -50,6 +50,11 @@ type InvocationRequest struct {
 	// runs, by which the invoker records the function's heartbeats. Empty
 	// for any other trigger. The function does not see it.
 	CadenceTaskToken []byte `json:"cadence_task_token,omitempty"`
+	// Keyed says that the caller named the activation, as a call with an
+	// Idempotency-Key does, and may make the call again under that name: the
+	// invoker answers a repeat with the stored outcome, so the record must
+	// be written before the first answer.
+	Keyed bool `json:"keyed,omitempty"`
 }
 
 // The values of InvokeAPIRequest.Mode, also recorded in the trigger source.

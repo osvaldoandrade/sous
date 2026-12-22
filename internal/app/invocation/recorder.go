@@ -20,6 +20,10 @@ type Record struct {
 	// does for work that nobody waits for: the final state completes that
 	// record. Otherwise the activation is recorded whole.
 	Started bool
+	// Deferred says that the record may be written after Finish returned,
+	// as Deferrable decides. A recorder that writes every record before it
+	// returns, as DurableRecorder does, writes this one too.
+	Deferred bool
 }
 
 // Recorder makes the activations of an invoker durable.

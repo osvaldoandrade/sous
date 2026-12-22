@@ -102,7 +102,9 @@ func (c *Calls) Resolve(ctx context.Context, tenant, namespace string, ref domai
 type Call struct {
 	// Target is what Resolve found.
 	Target Target
-	// ActivationID names the activation; without one it gets a new one.
+	// ActivationID names the activation; without one it gets a new one. A
+	// call that names its activation, as one with an Idempotency-Key does,
+	// may come again under that name, and its invocation is Keyed.
 	ActivationID string
 	Principal    domain.Principal
 	Trigger      domain.Trigger
@@ -127,6 +129,7 @@ func (c *Calls) Request(call Call) domain.InvocationRequest {
 		Principal:    call.Principal,
 		DeadlineMS:   call.Deadline.UnixMilli(),
 		Event:        call.Event,
+		Keyed:        call.ActivationID != "",
 	}
 }
 

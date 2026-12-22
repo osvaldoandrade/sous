@@ -194,7 +194,11 @@ Source: `InvocationRequest` in `internal/domain/invocation.go` (no separate JSON
       "additionalProperties": false
     },
     "deadline_ms": { "type": "integer", "minimum": 1 },
-    "event": {}
+    "event": {},
+    "keyed": {
+      "type": "boolean",
+      "description": "The caller named the activation, as a call with an Idempotency-Key does, and may call again under that name: the activation is recorded before the answer whatever the durability of the function."
+    }
   },
   "additionalProperties": false
 }
