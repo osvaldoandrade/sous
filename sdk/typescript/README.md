@@ -230,10 +230,10 @@ await sous.functions.uploadDraft("hello", { archive: tarBytes, format: "tar" });
 ## Deploy
 
 `deploy` of `@osvaldoandrade/sous/node` publishes the function in a directory, as `cs fn create`, `cs fn draft upload`, `cs fn publish` and `cs fn alias set` do one after the other:
-1. It reads `manifest.json`, and refuses a runtime other than `cs-js`, `cs-python` and `cs-wasm`.
+1. It reads `manifest.json`: its runtime, limits, capabilities and imports. It refuses a runtime other than `cs-js`, `cs-python` and `cs-wasm`.
 2. It creates the function when it is missing.
 3. It uploads a draft of `manifest.json`, the entry file of the runtime (`function.js`, `function.py` or `module.wasm`) and the files that the manifest's imports name by `path`. None may be outside the directory.
-4. It publishes the draft with the limits the manifest sets, and points the alias at the new version.
+4. It publishes the draft, and points the alias at the new version.
 
 ```ts
 import { deploy } from "@osvaldoandrade/sous/node";
@@ -245,19 +245,32 @@ const result = await deploy(sous, "./hello", {
 console.log(result.created, result.version.version);
 ```
 
-The name of the function is the `name` of the manifest, or the `name` option. A limit that `config` sets wins over the manifest's; one it leaves out or at 0 is the manifest's, and only the limits that are set are sent. Without `invoke_http_roles`, nobody may invoke the version through the API or the gateway.
+The name of the function is the `name` of the manifest, or the `name` option. Without `invoke_http_roles`, nobody may invoke the version through the API or the gateway.
 
-For an installation that requires signatures, `sign` is called after the upload with the draft and the configuration of the publish, and returns the `X-CS-Signature` header, which `versions.publish` also takes as its `signature` option:
+The publish sends the whole configuration the version is stored with, every field explicit: `config`, with the defaults the control plane fills in from the manifest. A `timeout_ms`, `memory_mb` or `max_concurrency` left out or at 0 takes the manifest's limit, and capabilities left out take the manifest's, as `{"kv": {"prefixes", "ops"}, "codeq": {"publish_topics"}, "http": {"allow_hosts", "timeout_ms"}}`.
+
+`sous.functions.deploy({ files })` does the same with files already read, on any runtime.
+
+## Signing
+
+An installation that requires signatures refuses a publish without a valid `X-CS-Signature`. The signature covers the bundle, the function and the configuration the version is stored with: see [the signed payload](../../wiki/Managing-Functions-Signing-and-SBOM.md#the-signed-payload).
+
+`signingKeys.rotate` returns the tenant's new key, its `kid` and its `private_key`, once. `ed25519Signer` of `@osvaldoandrade/sous/node` signs deploys with it; it takes that 64-byte key, or its 32-byte seed, as bytes or base64:
 
 ```ts
+import { deploy, ed25519Signer } from "@osvaldoandrade/sous/node";
+
+const key = await sous.signingKeys.rotate(); // keep key.private_key: the server does not
 await deploy(sous, "./hello", {
   alias: "prod",
-  // Your signer: wiki/Managing-Functions-Signing-and-SBOM.md gives the payload.
-  sign: (draft, config) => signer.header(draft, config),
+  config: { authz: { invoke_http_roles: ["role:app"] } },
+  sign: ed25519Signer(key.kid, key.private_key),
 });
 ```
 
-`sous.functions.deploy({ files })` does the same with files already read, on any runtime.
+The `sign` option is called after the upload with a `SignRequest`: the tenant, the namespace, the function, the draft, and exactly the configuration the publish sends. It returns the header. A signer of your own, such as one that keeps the key in a KMS, builds the bytes to sign with `signingPayload(kid, request)` of the core, which writes the canonical form of the configuration (RFC 8785), hashes it with SHA-256 and lays out the payload, and the header with `signatureHeader(kid, signature)`. `versions.publish` takes the header as its `signature` option.
+
+A deploy refuses to sign a function whose manifest declares imports, before it sends anything: the publish adds the imports to the bundle, so the sha256 the signature covers is not the draft's, and no client can know it before the publish. Such a function is published unsigned, on an installation that does not require signatures.
 
 ## Deno and Bun
 
