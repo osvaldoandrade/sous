@@ -468,6 +468,8 @@ func TestNewChecksItsOptions(t *testing.T) {
 		{BaseURL: "localhost:8080"},
 		{BaseURL: "ftp://example.com"},
 		{BaseURL: "http://localhost:8080", GatewayURL: "gateway"},
+		{BaseURL: "http://localhost:8080?x=1"},
+		{BaseURL: "http://localhost:8080", GatewayURL: "http://localhost:8081/#top"},
 	} {
 		if _, err := New(o); !errors.Is(err, ErrInvalidArgument) {
 			t.Errorf("New(%+v): %v", o, err)

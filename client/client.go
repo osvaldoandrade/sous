@@ -5,6 +5,7 @@ import (
 	"math/rand/v2"
 	"net"
 	"net/http"
+	"net/url"
 	"runtime/debug"
 	"strings"
 	"time"
@@ -95,13 +96,13 @@ func New(opts Options) (*Client, error) {
 	if opts.BaseURL == "" {
 		return nil, fmt.Errorf("%w: Options.BaseURL is required", ErrInvalidArgument)
 	}
-	if err := checkURL("Options.BaseURL", opts.BaseURL); err != nil {
+	if err := checkBaseURL("Options.BaseURL", opts.BaseURL); err != nil {
 		return nil, err
 	}
 	gateway := opts.GatewayURL
 	if gateway == "" {
 		gateway = opts.BaseURL
-	} else if err := checkURL("Options.GatewayURL", gateway); err != nil {
+	} else if err := checkBaseURL("Options.GatewayURL", gateway); err != nil {
 		return nil, err
 	}
 	hc := opts.HTTPClient
@@ -128,6 +129,18 @@ func New(opts Options) (*Client, error) {
 		jitter: rand.Int64N, //nolint:gosec // G404: see above
 	}
 	return newClient(t, opts.Tenant, namespace), nil
+}
+
+// checkBaseURL reports whether raw is an http or https URL with a host, to
+// which the paths of the routes are appended: it has no query or fragment.
+func checkBaseURL(what, raw string) error {
+	if err := checkURL(what, raw); err != nil {
+		return err
+	}
+	if u, _ := url.Parse(raw); u.RawQuery != "" || u.Fragment != "" || u.ForceQuery {
+		return fmt.Errorf("%w: %s must have no query or fragment, not %q", ErrInvalidArgument, what, raw)
+	}
+	return nil
 }
 
 // newClient returns a client of tenant and namespace over t, with its
