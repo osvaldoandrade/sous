@@ -157,7 +157,7 @@ Every role serves `/healthz` (liveness) and `/readyz` (readiness) on its own lis
 
 Probe timing is left at Kubernetes defaults (initial delay 0, period 10s, timeout 1s, failure threshold 3, success threshold 1 for readiness). Operators tuning for faster failover should reduce the period and failure threshold; operators tuning for slower-starting workloads should increase the initial delay.
 
-When a pod is told to stop, the server stops accepting requests and lets the requests in flight finish for up to `server.shutdown_grace_ms` (10 seconds by default, 30 in the chart's values); its queue consumers take no new messages and finish the one in hand. The chart sets `terminationGracePeriodSeconds` to 40, above that grace; raise both together when synchronous functions run longer, since a function's `timeout_ms` may reach 15 minutes. A function taken from the queue that is still running when the pod is killed is delivered again once its lease runs out, and runs again on another replica.
+When a pod is told to stop, the server stops accepting requests and lets the requests in flight finish for up to `server.shutdown_grace_ms` (10 seconds by default, 30 in the chart's values); its queue consumers take no new messages and finish the one in hand. The invoker then writes, for up to 5 seconds, the activations it holds of functions whose durability is `async`. The chart sets `terminationGracePeriodSeconds` to 40, above that grace and those 5 seconds; raise both together when synchronous functions run longer, since a function's `timeout_ms` may reach 15 minutes. A function taken from the queue that is still running when the pod is killed is delivered again once its lease runs out, and runs again on another replica.
 
 ## CefasDB and codeQ provisioning
 

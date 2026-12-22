@@ -16,8 +16,9 @@ use crate::client::{Call, Client};
 use crate::error::{Error, Result};
 use crate::signing::SignRequest;
 use crate::types::{
-    Alias, CreateFunctionRequest, DraftUploaded, Function, FunctionDetail, List, ListOptions,
-    PublishVersionRequest, UploadDraftRequest, VersionAuthz, VersionConfig, VersionPublished,
+    Alias, CreateFunctionRequest, DraftUploaded, Durability, Function, FunctionDetail, List,
+    ListOptions, PublishVersionRequest, UploadDraftRequest, VersionAuthz, VersionConfig,
+    VersionPublished,
 };
 
 /// The functions of the namespace.
@@ -272,8 +273,9 @@ impl Functions {
 /// The whole configuration a version is stored with, every field explicit:
 /// that of the options, with what the server fills in from the manifest.
 /// A `timeout_ms`, `memory_mb` or `max_concurrency` left at `None` or 0
-/// takes the limit of the manifest, and capabilities left out take the
-/// manifest's, in the shape the server stores them.
+/// takes the limit of the manifest, capabilities left out take the
+/// manifest's, in the shape the server stores them, and a durability left
+/// out the manifest's, if it names one.
 fn full_config(mut config: VersionConfig, bundle: &Bundle) -> VersionConfig {
     let limits = bundle.limits;
     let pick = |given: Option<i64>, manifest: Option<i64>| {
@@ -284,6 +286,9 @@ fn full_config(mut config: VersionConfig, bundle: &Bundle) -> VersionConfig {
     config.max_concurrency = pick(config.max_concurrency, limits.max_concurrency);
     if config.capabilities.is_none() {
         config.capabilities = Some(manifest_capabilities(bundle.capabilities.as_ref()));
+    }
+    if config.durability.is_none() {
+        config.durability = bundle.durability.clone();
     }
     config.env.get_or_insert_with(BTreeMap::new);
     config.secrets.get_or_insert_with(Vec::new);
@@ -445,6 +450,8 @@ struct Manifest {
     capabilities: Option<Value>,
     #[serde(default)]
     imports: Option<BTreeMap<String, ManifestImport>>,
+    #[serde(default)]
+    durability: Option<Durability>,
 }
 
 #[derive(Clone, Copy, Default, Deserialize)]
@@ -471,6 +478,7 @@ struct Bundle {
     manifest_path: PathBuf,
     limits: ManifestLimits,
     capabilities: Option<Value>,
+    durability: Option<Durability>,
     has_imports: bool,
     files: BTreeMap<String, Vec<u8>>,
 }
@@ -547,6 +555,7 @@ impl Bundle {
             manifest_path,
             limits: manifest.limits.unwrap_or_default(),
             capabilities: manifest.capabilities,
+            durability: manifest.durability.filter(|d| !d.as_str().is_empty()),
             has_imports: manifest.imports.as_ref().is_some_and(|i| !i.is_empty()),
             files,
         })
@@ -617,6 +626,7 @@ mod tests {
             manifest_path: PathBuf::from("manifest.json"),
             limits,
             capabilities,
+            durability: None,
             has_imports: false,
             files: BTreeMap::new(),
         }

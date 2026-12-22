@@ -143,9 +143,9 @@ export async function deployFunction(
  * The whole configuration a version is stored with, every field explicit:
  * the one given, with the defaults the control plane fills in from the
  * manifest (internal/app/publish, withManifestDefaults). A limit left out or
- * at 0 takes the manifest's, and capabilities left out take the manifest's,
- * in the shape the control plane gives them, a list the manifest leaves out
- * null.
+ * at 0 takes the manifest's, capabilities left out take the manifest's, in
+ * the shape the control plane gives them, a list the manifest leaves out
+ * null, and a durability left out the manifest's, if it names one.
  */
 export function deployConfig(manifest: FunctionManifest, given: VersionConfig | undefined): VersionConfig {
   const limits = manifest.limits ?? {};
@@ -164,7 +164,17 @@ export function deployConfig(manifest: FunctionManifest, given: VersionConfig | 
       invoke_cadence_roles: authz.invoke_cadence_roles ?? [],
     },
     secrets: given?.secrets ?? [],
+    ...durabilityOf(manifest, given),
   };
+}
+
+/** The durability a deploy publishes: the one given, or else the manifest's. */
+function durabilityOf(manifest: FunctionManifest, given: VersionConfig | undefined): Pick<VersionConfig, "durability"> {
+  if (given?.durability !== undefined) {
+    return { durability: given.durability };
+  }
+  const named = manifest.durability;
+  return named === "sync" || named === "async" ? { durability: named } : {};
 }
 
 function firstSet(given: number | undefined, fromManifest: unknown): number {

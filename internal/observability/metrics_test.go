@@ -85,6 +85,29 @@ func TestInvokerLevelsAndCounts(t *testing.T) {
 	wantLines(t, scrape(t, m), `cs_invoker_cache_items 5`)
 }
 
+// The writer of the activations whose callers were answered first says how
+// many it holds, how long the last ones it wrote had waited, how many it
+// writes at once, and how many it did not hold or could not write.
+func TestTheWriterOfActivationsIsMeasured(t *testing.T) {
+	m := NewMetrics()
+	m.ActivationQueue(12)
+	m.ActivationsWritten(5, 30*time.Millisecond)
+	m.ActivationsWritten(3, 8*time.Millisecond)
+	m.ActivationFallback("full")
+	m.ActivationFallback("full")
+	m.ActivationFallback("closed")
+	m.ActivationsFailed(2)
+	wantLines(t, scrape(t, m),
+		`cs_invoker_activation_queue_depth 12`,
+		`cs_invoker_activation_lag_ms 8`,
+		`cs_invoker_activation_batches_total 2`,
+		`cs_invoker_activation_batch_records_total 8`,
+		`cs_invoker_activation_sync_fallbacks_total{reason="full"} 2`,
+		`cs_invoker_activation_sync_fallbacks_total{reason="closed"} 1`,
+		`cs_invoker_activation_write_failures_total 2`,
+	)
+}
+
 // Requests are named by the route they matched, so that tenants and function
 // names do not multiply the series.
 func TestRequestsAreCountedByRouteNotByPath(t *testing.T) {
@@ -132,6 +155,10 @@ func TestNoMetricsIsNotAnError(t *testing.T) {
 	m.QueueLag("cs.invoke", time.Second)
 	m.ColdStart("cs-js")
 	m.ScheduleTick("ran")
+	m.ActivationQueue(1)
+	m.ActivationsWritten(1, time.Millisecond)
+	m.ActivationFallback("full")
+	m.ActivationsFailed(1)
 	m.Observe("x", "x", true, func() float64 { return 1 })
 	called := false
 	handler := m.Middleware("gateway")(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { called = true }))

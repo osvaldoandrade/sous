@@ -54,6 +54,14 @@ func TestEveryCommandSendsItsRequest(t *testing.T) {
 			"GET", nsPath + "/functions/hello/versions/3", 200,
 			`{"version":3,"sha256":"abc","config":{},"published_at_ms":1}`,
 		}, "", "abc"},
+		{"fn versions of one that names no durability", []string{"fn", "versions", "hello", "3"}, route{
+			"GET", nsPath + "/functions/hello/versions/3", 200,
+			`{"version":3,"sha256":"abc","config":{},"published_at_ms":1}`,
+		}, "", "sync"},
+		{"fn versions of one written after the answer", []string{"fn", "versions", "hello", "4"}, route{
+			"GET", nsPath + "/functions/hello/versions/4", 200,
+			`{"version":4,"sha256":"abd","config":{"durability":"async"},"published_at_ms":1}`,
+		}, "", "async"},
 		{"fn sbom", []string{"fn", "sbom", "hello", "3"}, route{"GET", nsPath + "/functions/hello/versions/3/sbom", 200, `{"bomFormat":"CycloneDX"}`}, "", `{"bomFormat":"CycloneDX"}`},
 		{"a name is one segment", []string{"fn", "get", "a/b?c"}, route{"GET", nsPath + "/functions/a%2Fb%3Fc", 200, `{"function":` + fn + `}`}, "", "hello"},
 		{"another namespace", []string{"fn", "list", "-n", "payments"}, route{"GET", tenantPath + "/namespaces/payments/functions", 200, `{"items":[],"next_cursor":""}`}, "", ""},

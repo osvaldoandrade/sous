@@ -135,6 +135,11 @@ var variants = map[string]func(m map[string]any){
 	"workflow":                func(m map[string]any) { m["cadence"] = map[string]any{"kind": "workflow"} },
 	"cadence without kind":    func(m map[string]any) { m["cadence"] = map[string]any{} },
 	"capabilities not object": func(m map[string]any) { m["capabilities"] = "all" },
+	"durability sync":         func(m map[string]any) { m["durability"] = "sync" },
+	"durability async":        func(m map[string]any) { m["durability"] = "async" },
+	"empty durability":        func(m map[string]any) { m["durability"] = "" },
+	"durability in capitals":  func(m map[string]any) { m["durability"] = "ASYNC" },
+	"unknown durability":      func(m map[string]any) { m["durability"] = "eventual" },
 }
 
 func limits(m map[string]any) map[string]any { return m["limits"].(map[string]any) }

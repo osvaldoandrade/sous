@@ -89,7 +89,8 @@ func (s *Service) published(ctx context.Context, id functions.ID, draftID string
 }
 
 // asked is the stored configuration as a request that asked for it says it:
-// without the limits and capabilities the request left to the manifest.
+// without the limits, capabilities and durability the request left to the
+// manifest.
 func asked(stored, req domain.VersionConfig) domain.VersionConfig {
 	if req.TimeoutMS == 0 {
 		stored.TimeoutMS = 0
@@ -102,6 +103,9 @@ func asked(stored, req domain.VersionConfig) domain.VersionConfig {
 	}
 	if req.Capabilities == nil {
 		stored.Capabilities = nil
+	}
+	if req.Durability == "" {
+		stored.Durability = ""
 	}
 	return normalized(stored)
 }

@@ -181,7 +181,7 @@ func TestTheCanonicalFormCoversEveryField(t *testing.T) {
 func domainConfig(cfg api.VersionConfig) domain.VersionConfig {
 	return domain.VersionConfig{
 		TimeoutMS: cfg.TimeoutMS, MemoryMB: cfg.MemoryMB, MaxConcurrency: cfg.MaxConcurrency,
-		Env: cfg.Env, Capabilities: cfg.Capabilities, Secrets: cfg.Secrets,
+		Env: cfg.Env, Capabilities: cfg.Capabilities, Secrets: cfg.Secrets, Durability: cfg.Durability,
 		Authz: domain.VersionAuthz{
 			InvokeHTTPRoles: cfg.Authz.InvokeHTTPRoles, InvokeScheduleRoles: cfg.Authz.InvokeScheduleRoles,
 			InvokeCadenceRoles: cfg.Authz.InvokeCadenceRoles,
@@ -209,6 +209,8 @@ func FuzzThePayloadIsTheServers(f *testing.F) {
 			},
 			Authz:   api.VersionAuthz{InvokeHTTPRoles: []string{role}},
 			Secrets: []string{secret},
+			// The durabilities there are, and one there is not.
+			Durability: [...]string{"", api.DurabilitySync, api.DurabilityAsync, topic}[uint(limit)%4],
 		}
 		ours, ourErr := canonicalConfig(cfg)
 		theirs, theirErr := signing.CanonicalConfigJSON(domainConfig(cfg))

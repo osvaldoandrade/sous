@@ -118,6 +118,11 @@ func run(configPath, rolesFlag string) error {
 	// this process, or reach one in another process.
 	var executor *invoker.Executor
 	if slices.Contains(wanted, roles.Invoker) {
+		// The activations the recorder holds are written once the roles
+		// stopped, and before the storage closes.
+		recorder := newRecorder(deps)
+		defer drainOnExit(ctx, recorder, drainTimeout)
+		deps.Recorder = recorder
 		if executor, err = invoker.New(deps); err != nil {
 			return err
 		}

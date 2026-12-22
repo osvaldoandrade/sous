@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use super::enums::string_enum;
 use super::wire;
 
 /// Schema `PublishVersionRequest`: the body of `publishVersion`.
@@ -44,6 +45,26 @@ pub struct VersionConfig {
     /// `NAME=provider/path#json-field:key`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub secrets: Option<Vec<String>>,
+    /// When the activation of a call whose caller waits is written: `sync`
+    /// (the default, also when `None`) before the call is answered, or
+    /// `async` after, so that a read right after the answer may not find it
+    /// yet. A publish that leaves it out takes the manifest's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub durability: Option<Durability>,
+}
+
+string_enum! {
+    /// When the activation of a call whose caller waits is written.
+    pub enum Durability {
+        /// Before the call is answered: a read right after the answer finds
+        /// it. The default.
+        Sync = "sync",
+        /// After the call is answered, with the activations of other calls
+        /// in one write: a read right after the answer may not find it yet.
+        /// Calls with an Idempotency-Key, Cadence activities and queued work
+        /// are written before the answer whatever the version says.
+        Async = "async",
+    }
 }
 
 /// Schema `VersionAuthz`: the roles that may run a version, by trigger.

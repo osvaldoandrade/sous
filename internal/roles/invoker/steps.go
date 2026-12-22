@@ -175,7 +175,8 @@ func (e *Executor) prepare(ctx context.Context, j *job) (context.Context, error)
 
 // record measures the run, keeps what its sampling keeps, and answers the
 // caller once the record is durable, so that what it was told can be read
-// back.
+// back; or, when the record may be written later (invocation.Deferrable),
+// once the recorder holds it.
 func (e *Executor) record(ctx context.Context, j *job, out runtime.ExecutionOutput) (domain.InvocationResult, error) {
 	// What the function logged, or failed with, does not give its secrets
 	// away to whoever may read its activations.
@@ -196,7 +197,10 @@ func (e *Executor) record(ctx context.Context, j *job, out runtime.ExecutionOutp
 	keep := j.sampling.keep(output)
 	if j.recorded {
 		terminal, logs := invocation.Finished(j.activation, output, keep, e.clock().UnixMilli())
-		rec := invocation.Record{Activation: terminal, Logs: logs, TTL: j.ttl, Started: !j.waits}
+		rec := invocation.Record{
+			Activation: terminal, Logs: logs, TTL: j.ttl, Started: !j.waits,
+			Deferred: invocation.Deferrable(j.req, j.target.Version.Config),
+		}
 		if err := e.recordTo().Finish(ctx, rec); err != nil {
 			return domain.InvocationResult{}, err
 		}

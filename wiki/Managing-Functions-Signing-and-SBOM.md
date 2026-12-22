@@ -163,24 +163,29 @@ configuration the version is stored with (`signing.ConfigDigest`).
 That is the `config` of the publish request with the manifest's
 defaults filled in: a `timeout_ms`, `memory_mb` or `max_concurrency`
 left at `0` takes `limits.timeoutMs`, `limits.memoryMb` or
-`limits.maxConcurrency` of the manifest, and `capabilities` left out
+`limits.maxConcurrency` of the manifest, `capabilities` left out
 takes the manifest's capabilities as the object
-`{"kv": {"prefixes": [...], "ops": [...]}, "codeq": {"publish_topics": [...]}, "http": {"allow_hosts": [...], "timeout_ms": n}}`.
+`{"kv": {"prefixes": [...], "ops": [...]}, "codeq": {"publish_topics": [...]}, "http": {"allow_hosts": [...], "timeout_ms": n}}`,
+and a `durability` left out takes the `durability` of the manifest.
 It is the `config` that reading the version returns afterwards. The
 simplest way to sign is to send every field: the version is then
 stored with the configuration as sent.
 
-The canonical form is this JSON object, with every member present:
+The canonical form is this JSON object, with every member present but
+`durability`:
 
 ```
 {"authz": {"invoke_cadence_roles": [...], "invoke_http_roles": [...],
            "invoke_schedule_roles": [...]},
- "capabilities": {...}, "env": {...}, "max_concurrency": n,
- "memory_mb": n, "secrets": [...], "timeout_ms": n}
+ "capabilities": {...}, "durability": "async", "env": {...},
+ "max_concurrency": n, "memory_mb": n, "secrets": [...], "timeout_ms": n}
 ```
 
 A list or an object the configuration leaves out, or sets to `null`,
-is empty (`[]` or `{}`). The capabilities are taken as they are,
+is empty (`[]` or `{}`). `durability` is there only when it is not the
+default: a configuration whose durability is `sync`, named or left
+out, has no member for it, and so the bytes it had before versions had
+a durability. The capabilities are taken as they are,
 `null` values inside them included. The object is serialized with the
 JSON Canonicalization Scheme of [RFC 8785](https://www.rfc-editor.org/rfc/rfc8785):
 no whitespace; the members of every object sorted by their names in
@@ -189,8 +194,11 @@ escapes them; numbers written as ECMAScript writes a double. Libraries
 that implement RFC 8785 exist for most languages; in JavaScript,
 sorting the keys of every object and calling `JSON.stringify` gives the
 same bytes when no key is a decimal integer. A field added to the
-configuration in a later release is added to the canonical form, which
-changes the magic of the payload.
+configuration in a later release is added to the canonical form. When
+the field's default leaves the form as it was, as `durability` does,
+the magic stays: a configuration with the default has the bytes it
+had, and one without it has a member no earlier form had. Otherwise
+the magic of the payload changes.
 
 An example, which `internal/signing` tests pin. The configuration
 
@@ -222,6 +230,13 @@ the header is
 ```
 X-CS-Signature: kid_0123456789ab:yB/TQJhpAsAK2HAHKKHuqJ+2Sxs/ZO/bYhNiewlMj1x9p8Sp7d2lPMyWglr+6soi5m+A4740m8xlnfxZTZsfAg==
 ```
+
+The same configuration with `"durability": "async"` has the member
+`"durability":"async"` between `capabilities` and `env` in its
+canonical form, and the digest
+`e10af0b9b9e23cce1629a17bda3c1af587b5bf055a4655d7b71ab43238075b95`,
+which the SDKs pin as well; with `"durability": "sync"` it has the
+form and the digest above.
 
 ### What is signed
 

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync, sign, verify, type KeyObject } from "node:crypto";
 import { test } from "node:test";
-import { SousError, signatureHeader, signingPayload, type SignRequest } from "../src/index.js";
+import { SousError, signatureHeader, signingPayload, type SignRequest, type VersionConfig } from "../src/index.js";
 import { ed25519Signer } from "../src/node/index.js";
 import { clientOf, controlPlane, drafted, draftFiles, fns, functionRecord, sendError, sendJson, serve, storedConfig, type Handler } from "./helpers.js";
 
@@ -204,6 +204,7 @@ function signingControlPlane(publicKey: KeyObject): Handler {
       config["timeout_ms"] ||= limits.timeoutMs ?? 0;
       config["memory_mb"] ||= limits.memoryMb ?? 0;
       config["max_concurrency"] ||= limits.maxConcurrency ?? 0;
+      config["durability"] ||= manifest["durability"];
       config["capabilities"] ??= {
         kv: { prefixes: caps.kv?.prefixes ?? null, ops: caps.kv?.ops ?? null },
         codeq: { publish_topics: caps.codeq?.publishTopics ?? null },
@@ -217,6 +218,8 @@ function signingControlPlane(publicKey: KeyObject): Handler {
           invoke_schedule_roles: authz.invoke_schedule_roles ?? [],
         },
         capabilities: config["capabilities"] ?? {},
+        // The canonical form names the durability only when it is async.
+        ...(config["durability"] === "async" ? { durability: "async" } : {}),
         env: config["env"] ?? {},
         max_concurrency: config["max_concurrency"],
         memory_mb: config["memory_mb"],
@@ -276,6 +279,27 @@ test("a signed deploy verifies at a control plane that fills in the manifest's d
     return signatureHeader("kid_0123456789ab", new Uint8Array(sign(null, payload, privateKey)));
   };
   await assert.rejects(sous.functions.deploy({ files }, { config, sign: unfilled }), { status: 400, code: "CS_SIGNATURE_INVALID" });
+});
+
+test("a signed deploy covers the durability, from the options or else from the manifest", async (t) => {
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  const seed = privateKey.export({ format: "der", type: "pkcs8" }).subarray(-32);
+  const server = await serve(t, signingControlPlane(publicKey));
+  const sous = clientOf(server);
+  const sign = ed25519Signer("kid_0123456789ab", seed);
+  const cases: Array<[string, VersionConfig["durability"], unknown]> = [
+    ['{"name":"hello","durability":"async"}', undefined, "async"],
+    ['{"name":"hello"}', "async", "async"],
+    ['{"name":"hello","durability":"async"}', "sync", "sync"],
+    ['{"name":"hello"}', undefined, undefined],
+  ];
+  for (const [manifest, durability, published] of cases) {
+    const config: VersionConfig = durability === undefined ? {} : { durability };
+    const result = await sous.functions.deploy({ files: { "manifest.json": manifest, "function.js": "x" } }, { config, sign });
+    assert.equal(result.version.version, 7);
+    const sent = server.requests.at(-1)?.json() as { config: { durability?: unknown } };
+    assert.equal(sent.config.durability, published, manifest);
+  }
 });
 
 test("deploy refuses to sign a function whose manifest declares imports, before it sends anything", async (t) => {

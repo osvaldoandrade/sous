@@ -60,6 +60,9 @@ func TestFakePersistence_DefaultBehavior(t *testing.T) {
 	if err := f.SaveActivationLogs(ctx, domain.Activation{Tenant: "t", ActivationID: "act"}, []string{"line"}, time.Hour); err != nil {
 		t.Fatalf("SaveActivationLogs default returned error: %v", err)
 	}
+	if err := f.RecordActivations(ctx, []domain.FinishedActivation{{Activation: domain.Activation{ActivationID: "act"}}}); err != nil {
+		t.Fatalf("RecordActivations default returned error: %v", err)
+	}
 	v, err := f.ResolveVersion(ctx, "t", "n", "fn", "", 9)
 	if err != nil || v != 9 {
 		t.Fatalf("ResolveVersion(version) got (%d, %v), want (9, nil)", v, err)
@@ -120,6 +123,13 @@ func TestFakePersistence_ActivationAndScheduleRunDelegation(t *testing.T) {
 	}
 	if err := f.SaveActivationLogs(ctx, domain.Activation{Tenant: "t", ActivationID: "act"}, []string{"a", "b"}, time.Hour); !errors.Is(err, want) || saved != "t act a+b 1h0m0s" {
 		t.Fatalf("SaveActivationLogs got %v with %q", err, saved)
+	}
+	// Without a function of their own, activations recorded together are
+	// recorded one by one.
+	recorded = ""
+	together := []domain.FinishedActivation{{Activation: domain.Activation{Tenant: "t", ActivationID: "two"}, Logs: []string{"c"}, TTL: time.Minute}}
+	if err := f.RecordActivations(ctx, together); !errors.Is(err, want) || recorded != "t two c 1m0s" {
+		t.Fatalf("RecordActivations got %v with %q", err, recorded)
 	}
 	if rec, err := f.GetSchedule(ctx, "t", "n", "s"); err != nil || rec.Name != "s" || rec.EverySeconds != 60 || read != "t n s" {
 		t.Fatalf("GetSchedule got (%+v, %v) with %q", rec, err, read)

@@ -104,7 +104,8 @@ func Ed25519Signer(kid string, key ed25519.PrivateKey) func(context.Context, Sig
 }
 
 // canonicalAuthz and canonicalVersionConfig are the configuration a signature
-// covers, with every member always present.
+// covers, with every member always present but durability, which is there
+// when it is not the default, sync.
 type canonicalAuthz struct {
 	InvokeCadenceRoles  []string `json:"invoke_cadence_roles"`
 	InvokeHTTPRoles     []string `json:"invoke_http_roles"`
@@ -114,6 +115,7 @@ type canonicalAuthz struct {
 type canonicalVersionConfig struct {
 	Authz          canonicalAuthz    `json:"authz"`
 	Capabilities   map[string]any    `json:"capabilities"`
+	Durability     string            `json:"durability,omitempty"`
 	Env            map[string]string `json:"env"`
 	MaxConcurrency int               `json:"max_concurrency"`
 	MemoryMB       int               `json:"memory_mb"`
@@ -122,7 +124,8 @@ type canonicalVersionConfig struct {
 }
 
 // canonicalConfig returns the canonical form of cfg: every member present, a
-// list or an object it leaves out empty, serialized with the JSON
+// list or an object it leaves out empty, the durability only when it is not
+// sync, serialized with the JSON
 // Canonicalization Scheme of RFC 8785. The capabilities are taken as they
 // are, nulls inside them included.
 func canonicalConfig(cfg api.VersionConfig) ([]byte, error) {
@@ -133,6 +136,7 @@ func canonicalConfig(cfg api.VersionConfig) ([]byte, error) {
 			InvokeScheduleRoles: orEmpty(cfg.Authz.InvokeScheduleRoles),
 		},
 		Capabilities:   cfg.Capabilities,
+		Durability:     cfg.Durability,
 		Env:            cfg.Env,
 		MaxConcurrency: cfg.MaxConcurrency,
 		MemoryMB:       cfg.MemoryMB,
@@ -144,6 +148,9 @@ func canonicalConfig(cfg api.VersionConfig) ([]byte, error) {
 	}
 	if normalized.Env == nil {
 		normalized.Env = map[string]string{}
+	}
+	if normalized.Durability == api.DurabilitySync {
+		normalized.Durability = ""
 	}
 	// Through JSON first, so that the capabilities of any Go type have the
 	// form the server reads them in.

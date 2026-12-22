@@ -112,6 +112,10 @@
           "description": "workflow for a Cadence workflow, whose code is checked for calls that break replay; activity, the default, otherwise."
         }
       }
+    },
+    "durability": {
+      "enum": ["", "sync", "async"],
+      "description": "When the activation of a call whose caller waits is written. sync, the default when absent or empty, writes it before the call is answered. async writes it after, with others in one write, so a read right after the answer may not find it yet. Calls with an Idempotency-Key, Cadence activities and queued work are written before the answer either way. A publish whose configuration names no durability takes this one."
     }
   }
 }

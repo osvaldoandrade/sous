@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"encoding/base64"
 	"fmt"
 	"io"
@@ -81,6 +82,8 @@ func versionView() output.View[api.Version] {
 		{Name: "sha256", Value: func(v api.Version) string { return v.SHA256 }},
 		{Name: "timeout", Value: func(v api.Version) string { return output.Duration(int64(v.Config.TimeoutMS)) }},
 		{Name: "memory mb", Value: func(v api.Version) string { return num(int64(v.Config.MemoryMB)) }},
+		// A version that names no durability has the default.
+		{Name: "durability", Value: func(v api.Version) string { return cmp.Or(v.Config.Durability, api.DurabilitySync) }},
 		{Name: "signed by", Value: func(v api.Version) string {
 			if v.Signature == nil {
 				return ""

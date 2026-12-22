@@ -30,6 +30,7 @@ type Metrics struct {
 	scheduleTicks      *prometheus.CounterVec
 	processes          *prometheus.CounterVec
 	stopped            *prometheus.CounterVec
+	activations        *activationWrites
 }
 
 // durationBuckets are milliseconds. 3000 is the bound of the latency
@@ -88,6 +89,8 @@ func NewMetrics() *Metrics {
 		}, []string{"reason"}),
 	}
 	m.registry.MustRegister(m.invocations, m.invocationDuration, m.apiRequests, m.apiDuration, m.inflight, m.refused, m.queueLag, m.coldStarts, m.scheduleTicks, m.processes, m.stopped)
+	m.activations = newActivationWrites()
+	m.registry.MustRegister(m.activations.collectors()...)
 	return m
 }
 

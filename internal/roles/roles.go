@@ -66,6 +66,10 @@ type Deps struct {
 	// EgressPolicies keeps the egress policy of each tenant, as the invoker
 	// applies it. Nil keeps none.
 	EgressPolicies invocation.Cache[string, *egress.Policy]
+	// Recorder makes the activations of the invoker role durable. The
+	// composition root builds it, and drains it when the process ends. Nil
+	// writes each activation before its invocation is answered.
+	Recorder invocation.Recorder
 }
 
 // Serve runs an HTTP server until ctx ends, then lets requests in flight
