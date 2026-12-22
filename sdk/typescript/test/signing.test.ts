@@ -54,6 +54,19 @@ test("the durability is in the canonical form when it is async, and the default 
   assert.equal(hex(await sha256(new TextEncoder().encode(async))), "e10af0b9b9e23cce1629a17bda3c1af587b5bf055a4655d7b71ab43238075b95");
 });
 
+test("the sampling is in the canonical form when there is a policy, with every member, and none leaves the form as it was", async () => {
+  assert.equal(canonicalConfigJson({ ...example, sampling: undefined }), canonical);
+  const tail = canonicalConfigJson({ ...example, sampling: { mode: "tail", tail_on_error: true, tail_on_slow_ms: 250 } });
+  assert.ok(
+    tail.includes(',"sampling":{"head_per_minute":0,"mode":"tail","probability":0,"tail_on_error":true,"tail_on_slow_ms":250},"secrets":'),
+    tail,
+  );
+  // internal/signing pins the same digest.
+  assert.equal(hex(await sha256(new TextEncoder().encode(tail))), "62a6123ad62829dd4d6d45ff5b7ea8cfd3fe72a94f7e9e711c64662523235220");
+  assert.ok(canonicalConfigJson({ ...example, sampling: {} }).includes(',"sampling":{"head_per_minute":0,"mode":"","probability":0,"tail_on_error":false,"tail_on_slow_ms":0},'));
+  assert.ok(canonicalConfigJson({ ...example, sampling: { mode: "probabilistic", probability: 0.05 } }).includes('"probability":0.05,'));
+});
+
 test("the signer takes the 64-byte key that rotate returns, or its seed, as bytes or base64", async () => {
   const der = Buffer.concat([Buffer.from("302e020100300506032b657004220420", "hex"), Buffer.from(seed)]);
   const publicKey = createPublicKey(createPrivateKey({ key: der, format: "der", type: "pkcs8" })).export({ format: "der", type: "spki" }).subarray(-32);

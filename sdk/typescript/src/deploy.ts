@@ -148,7 +148,7 @@ export async function deployFunction(
  * at 0 takes the manifest's, capabilities left out take the manifest's, in
  * the shape the control plane gives them, a list the manifest leaves out
  * null, invoke only when the manifest lists functions under it, and a
- * durability left out the manifest's, if it names one.
+ * durability or a sampling policy left out the manifest's, if it names one.
  */
 export function deployConfig(manifest: FunctionManifest, given: VersionConfig | undefined): VersionConfig {
   const limits = manifest.limits ?? {};
@@ -168,7 +168,36 @@ export function deployConfig(manifest: FunctionManifest, given: VersionConfig | 
     },
     secrets: given?.secrets ?? [],
     ...durabilityOf(manifest, given),
+    ...samplingOf(manifest, given),
   };
+}
+
+/** The sampling a deploy publishes: the one given, or else the manifest's. */
+function samplingOf(manifest: FunctionManifest, given: VersionConfig | undefined): Pick<VersionConfig, "sampling"> {
+  if (given?.sampling !== undefined) {
+    return { sampling: given.sampling };
+  }
+  const named = manifest.sampling;
+  if (!isRecord(named)) {
+    return {};
+  }
+  const sampling: NonNullable<VersionConfig["sampling"]> = {};
+  if (typeof named.mode === "string") {
+    sampling.mode = named.mode;
+  }
+  if (typeof named.headPerMinute === "number") {
+    sampling.head_per_minute = named.headPerMinute;
+  }
+  if (typeof named.tailOnError === "boolean") {
+    sampling.tail_on_error = named.tailOnError;
+  }
+  if (typeof named.tailOnSlowMs === "number") {
+    sampling.tail_on_slow_ms = named.tailOnSlowMs;
+  }
+  if (typeof named.probability === "number") {
+    sampling.probability = named.probability;
+  }
+  return { sampling };
 }
 
 /** The durability a deploy publishes: the one given, or else the manifest's. */
