@@ -108,6 +108,7 @@ The invoker counts the function runs and its own state:
 - `cs_invoke_retry_total` — counter of failed attempts of queued work that will be repeated.
 - `cs_invoke_retry_success_total` — counter of queued work that succeeded after a failed attempt. Pair with `cs_invoke_retry_total` to compute retry effectiveness.
 - `cs_invoke_dlq_total` — counter of queued work that failed for good and was dead-lettered.
+- `cs_python_isolation_available` — gauge, 1 when the invoker's cs-python interpreters run in Linux namespaces of their own, as the invoker found by trying one as it started, and 0 when they do not: the system refused the namespaces, the image has no `python3`, `cs_invoker_pool.isolation.python` is `none`, or the system is not Linux. The invoker's start log and the last line of its `/readyz` say which (see [cs-python and its namespaces](Operators-Deployment-Kubernetes#cs-python-and-its-namespaces)). An installation that runs cs-python functions with the namespaces alerts on `min(cs_python_isolation_available) == 0`.
 
 The three retry counters have no labels. [Retries and dead letters](Managing-Functions-Retries) describes what they count.
 
