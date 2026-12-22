@@ -1,0 +1,81 @@
+package client
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"net/http"
+	"net/url"
+)
+
+// A CallOption changes one call: the headers it sends, or a parameter that
+// some calls take.
+type CallOption func(*callOptions)
+
+type callOptions struct {
+	idempotencyKey string
+	header         http.Header
+	query          url.Values
+}
+
+func applyOptions(opts []CallOption) callOptions {
+	var o callOptions
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&o)
+		}
+	}
+	return o
+}
+
+// IdempotencyKey makes the call take effect once: the same call repeated with
+// the key gets the answer of the first instead of running again, and the
+// client may repeat it after a failure (see RetryPolicy). The key matches
+// ^[A-Za-z0-9_-]{8,128}$; NewIdempotencyKey makes one. Every POST and PUT of
+// the control plane, and every request to the gateway, take one, but
+// SigningKeys.Rotate.
+//
+// Make the key once for each operation, before its first attempt: a new key
+// on each attempt runs the operation again.
+func IdempotencyKey(key string) CallOption {
+	return func(o *callOptions) { o.idempotencyKey = key }
+}
+
+// RequestID sends the X-Request-Id of the call, which the server writes in
+// its log and in the request_id of an error. Without it the server makes one.
+func RequestID(id string) CallOption { return Header("X-Request-Id", id) }
+
+// Signature sends the X-CS-Signature of a publish, <kid>:<signature>, for
+// Versions.Publish. See wiki/Managing-Functions-Signing-and-SBOM.md for what
+// it signs.
+func Signature(header string) CallOption { return Header("X-CS-Signature", header) }
+
+// Header sends a header with the call. The client sets Authorization, from
+// its TokenSource, and Idempotency-Key, from IdempotencyKey, itself.
+func Header(key, value string) CallOption {
+	return func(o *callOptions) {
+		if o.header == nil {
+			o.header = http.Header{}
+		}
+		o.header.Add(key, value)
+	}
+}
+
+// IncludeDeleted makes Functions.Get return a function whose delete has not
+// finished, too.
+func IncludeDeleted() CallOption {
+	return func(o *callOptions) {
+		if o.query == nil {
+			o.query = url.Values{}
+		}
+		o.query.Set("include_deleted", "true")
+	}
+}
+
+// NewIdempotencyKey returns a new random key for IdempotencyKey: 32
+// hexadecimal characters.
+func NewIdempotencyKey() string {
+	var b [16]byte
+	// crypto/rand.Read never fails; it crashes the program instead.
+	_, _ = rand.Read(b[:])
+	return hex.EncodeToString(b[:])
+}

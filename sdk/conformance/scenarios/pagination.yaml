@@ -45,6 +45,13 @@ steps:
     expect:
       list:
         contains: [{name: "conf-${run}"}]
+  - name: a page of one namespace
+    call: namespaces.listPage
+    args: {query: {limit: 1}}
+    expect:
+      result:
+        items: {$len: 1}
+        next_cursor: {$type: string}
 cleanup:
   - {call: functions.delete, args: {function: alpha}}
   - {call: functions.delete, args: {function: bravo}}

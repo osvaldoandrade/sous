@@ -1,0 +1,44 @@
+# yaml-language-server: $schema=../scenario.schema.json
+name: egress
+description: >-
+  The egress policy of a tenant, as the admin principal, whose tenant nothing
+  else uses: read, replaced, and read back; the cleanup puts back the policy
+  it read.
+vars:
+  host: "api-${run}.example.com"
+steps:
+  - name: the policy as it is
+    call: egress.get
+    as: admin
+    expect:
+      result: {default_deny: {$type: boolean}, configured: {$type: boolean}}
+    save: {before: .}
+  - name: replace it
+    call: egress.put
+    as: admin
+    args:
+      body:
+        allowed_hosts: ["${host}", "*.conformance.example"]
+        denied_hosts: [blocked.conformance.example]
+        default_deny: true
+    expect:
+      result:
+        allowed_hosts: {$len: 2, $contains: "${host}"}
+        denied_hosts: [blocked.conformance.example]
+        default_deny: true
+        configured: true
+        updated_at_ms: {$type: integer, $gte: 1}
+  - name: read it back
+    call: egress.get
+    as: admin
+    expect:
+      result:
+        allowed_hosts: {$len: 2, $contains: "${host}"}
+        denied_hosts: [blocked.conformance.example]
+        default_deny: true
+        configured: true
+cleanup:
+  - name: put back the policy as it was
+    call: egress.put
+    as: admin
+    args: {body: "${before}"}

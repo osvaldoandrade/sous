@@ -4,7 +4,7 @@ Sous has three client SDKs, built on the same contract and with the same names:
 
 | Language | Where | Package |
 |---|---|---|
-| Go | `client/` | `github.com/osvaldoandrade/sous/client` |
+| Go | [`client/`](../client) | `github.com/osvaldoandrade/sous/client` |
 | TypeScript | [`sdk/typescript`](typescript) | `@osvaldoandrade/sous` |
 | Rust | `sdk/rust` | `sous-client` |
 

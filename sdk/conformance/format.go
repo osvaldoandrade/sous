@@ -114,7 +114,7 @@ const (
 
 // Principals are the identities a step may act as, each a Tikti API key of
 // a tenant. README.md says where a runner finds them.
-var Principals = []string{"default", "reader", "throttled"}
+var Principals = []string{"default", "reader", "throttled", "admin"}
 
 // EnvKeys are the values a runner gives the scenarios as ${env.<key>}.
-var EnvKeys = []string{"tenant", "other_tenant", "throttled_tenant"}
+var EnvKeys = []string{"tenant", "other_tenant", "throttled_tenant", "admin_tenant"}

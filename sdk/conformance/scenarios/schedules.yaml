@@ -1,0 +1,119 @@
+# yaml-language-server: $schema=../scenario.schema.json
+name: schedules
+description: >-
+  The life of two schedules in a namespace of their own: created on codeQ,
+  read, listed and paged, deleted, and not found after. A name that is taken
+  is 409, and the schedule that holds it stays as it was. The same create
+  under one Idempotency-Key gets the stored answer, and another create under
+  it is 409. The schedules tick once a day, so none ticks while the scenario
+  runs.
+namespace: "conf-${run}"
+vars:
+  fn: "conf-${run}-ticked"
+  key: "conf-${run}-schedule"
+steps:
+  - name: create the function the schedules run
+    call: functions.create
+    args:
+      body: {name: "${fn}"}
+  - name: create a schedule under an Idempotency-Key
+    call: schedules.create
+    args: &daily
+      body:
+        name: daily-a
+        every_seconds: 86400
+        overlap_policy: skip
+        ref: {function: "${fn}", alias: live}
+        payload: {from: conformance}
+      idempotency_key: "${key}"
+    expect:
+      result:
+        tenant: "${env.tenant}"
+        namespace: "conf-${run}"
+        name: daily-a
+        every_seconds: 86400
+        overlap_policy: skip
+        ref: {function: "${fn}", alias: live}
+        payload: {from: conformance}
+        enabled: true
+        created_at_ms: {$type: integer, $gte: 1}
+    save: {created: created_at_ms}
+  - name: the same request under the key gets the stored answer
+    call: schedules.create
+    args: *daily
+    expect:
+      result: {name: daily-a, created_at_ms: "${created}"}
+  - name: another request under the key is 409
+    call: schedules.create
+    args:
+      body:
+        name: daily-z
+        every_seconds: 86400
+        overlap_policy: skip
+        ref: {function: "${fn}", alias: live}
+      idempotency_key: "${key}"
+    expect:
+      error: {status: 409, code: CS_IDEMPOTENCY_CONFLICT}
+  - name: create a second schedule
+    call: schedules.create
+    args:
+      body:
+        name: daily-b
+        every_seconds: 86400
+        overlap_policy: skip
+        ref: {function: "${fn}", alias: live}
+  - name: a name that is taken is 409
+    call: schedules.create
+    args:
+      body:
+        name: daily-a
+        every_seconds: 3600
+        overlap_policy: skip
+        ref: {function: "${fn}", alias: live}
+    expect:
+      error: {status: 409, code: CS_ALREADY_EXISTS}
+  - name: the first stays as it was
+    call: schedules.get
+    args: {name: daily-a}
+    expect:
+      result: {name: daily-a, every_seconds: 86400, payload: {from: conformance}, enabled: true}
+  - name: every schedule of the namespace, by name
+    call: schedules.list
+    expect:
+      result: [{name: daily-a}, {name: daily-b}]
+  - name: the first page of one
+    call: schedules.listPage
+    args: {query: {limit: 1}}
+    expect:
+      result:
+        items: [{name: daily-a}]
+        next_cursor: {$type: string, $not: ""}
+    save: {rest: next_cursor}
+  - name: the last page
+    call: schedules.listPage
+    args: {query: {limit: 1, cursor: "${rest}"}}
+    expect:
+      result:
+        items: [{name: daily-b}]
+        next_cursor: ""
+  - name: delete the first
+    call: schedules.delete
+    args: {name: daily-a}
+  - name: it is gone
+    call: schedules.get
+    args: {name: daily-a}
+    expect:
+      error: {status: 404, code: CS_NOT_FOUND}
+  - name: deleting it again is 404
+    call: schedules.delete
+    args: {name: daily-a}
+    expect:
+      error: {status: 404, code: CS_NOT_FOUND}
+  - name: the namespace keeps the second
+    call: schedules.list
+    expect:
+      result: [{name: daily-b}]
+cleanup:
+  - {call: schedules.delete, args: {name: daily-a}}
+  - {call: schedules.delete, args: {name: daily-b}}
+  - {call: functions.delete, args: {function: "${fn}"}}
