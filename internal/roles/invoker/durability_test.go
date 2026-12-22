@@ -7,7 +7,12 @@ import (
 	"time"
 
 	"github.com/osvaldoandrade/sous/internal/app/invocation"
+	"github.com/osvaldoandrade/sous/internal/config"
 	"github.com/osvaldoandrade/sous/internal/domain"
+	"github.com/osvaldoandrade/sous/internal/invoke"
+	secretsmemory "github.com/osvaldoandrade/sous/internal/plugins/secrets/memory"
+	"github.com/osvaldoandrade/sous/internal/roles"
+	"github.com/osvaldoandrade/sous/internal/testutil"
 )
 
 // keptRecords writes what the executor records as the durable recorder does,
@@ -76,5 +81,31 @@ func TestTheExecutorSaysWhichRecordsMayBeWrittenLater(t *testing.T) {
 				t.Fatalf("records = %+v, want one with Deferred %v and Started %v", records, tt.deferred, tt.started)
 			}
 		})
+	}
+}
+
+// The executor records its activations through the recorder of the process,
+// which the composition root builds and drains when the process ends.
+func TestTheExecutorRecordsThroughTheRecorderOfTheProcess(t *testing.T) {
+	cfg := config.Config{}
+	cfg.Plugins.Messaging.CodeQ.Credential = "key"
+	cfg.Plugins.Messaging.CodeQ.TokenURL = "http://127.0.0.1:1/v1/oauth2/token"
+	cfg.CSInvokerPool.Isolation.Mode = config.IsolationNone
+	installation, err := invoke.NewInstallation(cfg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := &testutil.FakePersistence{}
+	recorder := &keptRecords{DurableRecorder: invocation.NewDurableRecorder(store)}
+	e, err := New(roles.Deps{
+		Config: cfg, Store: store, Broker: &testutil.FakeMessaging{}, Secrets: secretsmemory.New(nil),
+		Installation: installation, Runtimes: testRuntimes, Recorder: recorder,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	if e.recordTo() != invocation.Recorder(recorder) {
+		t.Fatalf("the executor records through %T", e.recordTo())
 	}
 }

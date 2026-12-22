@@ -137,7 +137,9 @@ A synchronous call goes from the gateway straight to an invoker and is answered 
 
 One durable write took 7.2 ms at the median and 10.7 ms at the 95th percentile in the same run, so most of a call is that write. From one run to the next the figures moved by more than the difference between the two layouts: with a process kept for the function, the hand-over to it costs less than the variation of the write. With `keep: 0`, which starts a process for every invocation, an earlier run measured 8.8 ms at the median and 19.5 ms at the 95th percentile with one caller, and 25.8 ms at the median with eight. Before invocations were direct, the same call went through the queue and took 62 ms at the median and 160 to 210 ms at the 95th percentile.
 
-These are measurements of one machine, not guarantees. `make bench-sync` repeats them against a running local stack (`make stack-up`): with functions in processes of their own, with functions inside the invoker, and with the invoker in a process apart from the gateway. It prints p50, p95 and p99; the variable `SOUS_BENCH_MAX_P95_MS` makes it fail when the p95 of one caller at a time, in the first of these layouts, is above a limit.
+A function whose version says `durability: async` takes that write out of the answer: its calls without an `Idempotency-Key` are answered as soon as the function returned, and the invoker writes their activations afterwards, many in one write (see [Durability of activations](Programming-Model-Functions#durability-of-activations)). A read of such an activation right after the answer may not find it yet.
+
+These are measurements of one machine, not guarantees. `make bench-sync` repeats them against a running local stack (`make stack-up`): with functions in processes of their own, with functions inside the invoker, with the invoker in a process apart from the gateway, and with a function whose durability is `async`. It prints p50, p95 and p99; the variable `SOUS_BENCH_MAX_P95_MS` makes it fail when the p95 of one caller at a time, in the first of these layouts, is above a limit.
 
 ## Queueing model
 

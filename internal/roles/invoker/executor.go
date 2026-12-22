@@ -53,8 +53,8 @@ type Executor struct {
 	// installation recognizes the other processes of this installation on
 	// the internal endpoint. It is nil in an Executor that serves none.
 	installation *invoke.Installation
-	// recorder makes the activations durable; nil writes each one to the
-	// store before the invocation is answered.
+	// recorder makes the activations durable (roles.Deps.Recorder); nil
+	// writes each one to the store before the invocation is answered.
 	recorder invocation.Recorder
 
 	// flights holds the activations this process is running, so that the
@@ -95,6 +95,7 @@ func New(deps roles.Deps) (*Executor, error) {
 		metrics:            deps.Metrics,
 		defaultRetryPolicy: defaultRetryPolicyFromConfig(cfg),
 		watchers:           &activations.Hub{},
+		recorder:           deps.Recorder,
 	}
 	e.exposeCounts()
 	functionKV := runtimeKV{store: deps.Store}

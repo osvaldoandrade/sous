@@ -39,7 +39,7 @@ server:
   shutdown_grace_ms: 10000
 ```
 
-- `shutdown_grace_ms` — how long the requests in flight get to finish when the process is told to stop, for every role of the process; the server takes no new requests meanwhile and closes those still open when it runs out. A synchronous invocation may run for its version's whole `timeout_ms` (up to 15 minutes), so an installation that serves long synchronous functions sets this to the longest of them, and keeps Kubernetes' `terminationGracePeriodSeconds` above it (the Helm chart sets 30000 and 40). Default `10000`. A negative value fails the load of the file.
+- `shutdown_grace_ms` — how long the requests in flight get to finish when the process is told to stop, for every role of the process; the server takes no new requests meanwhile and closes those still open when it runs out. A synchronous invocation may run for its version's whole `timeout_ms` (up to 15 minutes), so an installation that serves long synchronous functions sets this to the longest of them, and keeps Kubernetes' `terminationGracePeriodSeconds` above it (the Helm chart sets 30000 and 40). After the roles stopped, a process with the invoker role takes up to 5 seconds more to write the activations it holds for functions with `durability: async`, which the grace period must also cover. Default `10000`. A negative value fails the load of the file.
 
 ## plugins.authn
 

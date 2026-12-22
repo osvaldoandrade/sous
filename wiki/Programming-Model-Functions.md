@@ -422,7 +422,7 @@ What stays `sync` whatever the version says:
 - a Cadence activity, which Cadence may deliver again;
 - work from a queue (an asynchronous invoke, a tick of a schedule, a message of a subscription): it is recorded when it starts, so that a second delivery finds it.
 
-The invoker also writes the activation before the answer when its queue is full. When it stops, it writes what the queue holds before the process ends, within `server.shutdown_grace_ms`. A write that fails is tried again a few times, and an activation that still could not be written is logged and counted; with `async`, an invoker that is killed, rather than stopped, loses the activations its queue held, and the callers have their answers all the same.
+The invoker also writes the activation before the answer when its queue is full (1024 activations or 32 MiB; `cs_invoker_activation_sync_fallbacks_total` counts these calls). When it stops, it writes what the queue holds once its roles stopped and before the process ends, for up to 5 seconds. A write that fails is tried again a few times, and an activation that still could not be written is logged and counted in `cs_invoker_activation_write_failures_total`. So with `async`, an invoker that is killed rather than stopped, or a storage that is down when the invoker writes, loses the activations of calls whose callers already had their answers.
 
 ## Resource budgets
 

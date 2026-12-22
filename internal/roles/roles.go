@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/osvaldoandrade/sous/internal/app/invocation"
 	"github.com/osvaldoandrade/sous/internal/authz"
 	"github.com/osvaldoandrade/sous/internal/cadence"
 	"github.com/osvaldoandrade/sous/internal/config"
@@ -55,6 +56,10 @@ type Deps struct {
 	// cs_cadence_poller.heartbeat.max_per_second allows. Nil when there is
 	// no Cadence: a heartbeat then fails.
 	CadenceHeartbeats runtime.CadenceProvider
+	// Recorder makes the activations of the invoker role durable. The
+	// composition root builds it, and drains it when the process ends. Nil
+	// writes each activation before its invocation is answered.
+	Recorder invocation.Recorder
 }
 
 // Serve runs an HTTP server until ctx ends, then lets requests in flight
