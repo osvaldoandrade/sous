@@ -1,0 +1,79 @@
+package schedules
+
+import (
+	"context"
+	"time"
+
+	"github.com/osvaldoandrade/sous/internal/scheduler"
+)
+
+// Reconcile keeps the queue producing ticks for exactly the schedules on
+// record, every interval until ctx ends. The records are the truth and the
+// rules of the queue follow them. Create and Delete tell the queue at once;
+// this loop repairs what such a call missed, and gives the schedules of an
+// installation that had its own scheduler their rules on the queue. It logs
+// when the queue stops and starts following the records.
+func (s *Service) Reconcile(ctx context.Context, every time.Duration) {
+	ticker := time.NewTicker(every)
+	defer ticker.Stop()
+	failing := false
+	for {
+		err := s.ReconcileOnce(ctx)
+		switch {
+		case ctx.Err() != nil:
+			return
+		case err != nil && !failing:
+			s.logger.Warn(ctx, "cannot bring the schedules of the queue in line with the records, retrying: "+err.Error())
+		case err == nil && failing:
+			s.logger.Info(ctx, "the schedules of the queue are in line with the records again")
+		}
+		failing = err != nil
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+// ReconcileOnce brings the rules of the queue in line with the records
+// once: it puts the rule of every schedule the queue lacks or holds
+// otherwise, and deletes the rules of Sous schedules that have no record.
+// Rules that are not Sous's are left alone. It goes through every change
+// and returns the last error.
+func (s *Service) ReconcileOnce(ctx context.Context) error {
+	records, err := s.store.ListAllSchedules(ctx)
+	if err != nil {
+		return err
+	}
+	queued, err := s.queue.Rules(ctx)
+	if err != nil {
+		return err
+	}
+	have := make(map[string]scheduler.Rule, len(queued))
+	for _, q := range queued {
+		have[q.Name] = q
+	}
+	var failed error
+	for _, rec := range records {
+		want := scheduler.RuleOf(rec)
+		current, exists := have[want.Name]
+		delete(have, want.Name)
+		if exists && scheduler.SameRule(current, want) {
+			continue
+		}
+		if err := s.queue.PutRule(ctx, rec); err != nil {
+			failed = err
+		}
+	}
+	// What is left has no record: the schedule was deleted.
+	for name := range have {
+		if !scheduler.IsQueueName(name) {
+			continue
+		}
+		if err := s.queue.DeleteRule(ctx, name); err != nil {
+			failed = err
+		}
+	}
+	return failed
+}

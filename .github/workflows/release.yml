@@ -1,150 +1,247 @@
-name: Auto Release
+name: release
 
+# A release is made on purpose, by pushing a version tag:
+#
+#   git tag -a v1.2.3 -m "Sous v1.2.3" && git push origin v1.2.3
+#
+# It publishes the cs CLI and the cs-server binaries with their SBOMs and
+# checksums, the server image on ghcr.io (named by its digest in the release
+# notes), the npm package of the CLI when NPM_TOKEN is set, and the Rust SDK
+# on crates.io when CARGO_REGISTRY_TOKEN is set. Only the
+# newest release moves the image's latest tag and npm's latest: a tag with a
+# suffix, such as v1.2.3-rc.1, is a prerelease, and a fix released for an
+# older line (v1.1.5 after v1.2.0) is not the latest.
 on:
   push:
-    branches: ["main"]
-  workflow_dispatch:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+", "v[0-9]+.[0-9]+.[0-9]+-*"]
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
-  group: autorelease-main
+  group: release-${{ github.ref }}
   cancel-in-progress: false
 
+env:
+  IMAGE: ghcr.io/${{ github.repository }}/cs-server
+
 jobs:
-  release:
+  # Whether this tag is a prerelease, and whether it is the newest release.
+  version:
     runs-on: ubuntu-latest
-    env:
-      # GitHub Actions doesn't allow referencing `secrets.*` directly in `if:` expressions.
-      # We copy it into `env` and check for emptiness via `env.NPM_TOKEN`.
-      NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+    outputs:
+      prerelease: ${{ steps.kind.outputs.prerelease }}
+      latest: ${{ steps.kind.outputs.latest }}
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-
-      - name: Resolve next tag
-        id: vars
-        shell: bash
+      - id: kind
         run: |
-          set -euo pipefail
-          git fetch --tags --force
-
-          latest="$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' | sed 's/^v//' | sort -V | tail -n 1 || true)"
-          if [ -z "$latest" ]; then
-            major=0
-            minor=0
-            patch=0
-          else
-            IFS='.' read -r major minor patch <<< "$latest"
+          prerelease=false
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then
+            prerelease=true
           fi
-
-          if ! [[ "$major" =~ ^[0-9]+$ && "$minor" =~ ^[0-9]+$ && "$patch" =~ ^[0-9]+$ ]]; then
-            echo "invalid latest tag version: $latest" >&2
-            exit 1
+          newest="$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' | grep -v -e '-' | sort -V | tail -n 1)"
+          latest=false
+          if [[ "$prerelease" == false && "$GITHUB_REF_NAME" == "$newest" ]]; then
+            latest=true
           fi
+          echo "prerelease=$prerelease" >>"$GITHUB_OUTPUT"
+          echo "latest=$latest" >>"$GITHUB_OUTPUT"
+          echo "$GITHUB_REF_NAME: prerelease=$prerelease latest=$latest (newest release tag: $newest)"
 
-          new_patch=$((patch + 1))
-          ver="${major}.${minor}.${new_patch}"
-          tag="v${ver}"
-
-          # In case of a re-run or a race, find the next free patch number.
-          while git rev-parse "$tag" >/dev/null 2>&1; do
-            new_patch=$((new_patch + 1))
-            ver="${major}.${minor}.${new_patch}"
-            tag="v${ver}"
-          done
-
-          echo "ver=$ver" >> "$GITHUB_OUTPUT"
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
-
-      - name: Set up Go
-        uses: actions/setup-go@v5
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+      - name: Test (race detector)
+        run: go test -race ./...
 
-      - name: Test
-        run: go test ./...
+  binaries:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Build the binaries, their SBOMs and checksums
+        run: hack/release/build.sh "$GITHUB_REF_NAME"
+      - name: Attest where the binaries were built
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: "dist/cs-*"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
 
-      - name: Build binaries
-        shell: bash
+  image:
+    needs: [version, test]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Tags of the image
+        id: tags
+        env:
+          LATEST: ${{ needs.version.outputs.latest }}
         run: |
-          set -euo pipefail
-          mkdir -p dist
-
-          for GOOS in linux darwin windows; do
-            for GOARCH in amd64 arm64; do
-              ext=""
-              if [ "$GOOS" = "windows" ]; then ext=".exe"; fi
-              echo "Building cs $GOOS/$GOARCH"
-              CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" \
-                go build -trimpath -ldflags "-s -w" \
-                -o "dist/cs-${GOOS}-${GOARCH}${ext}" \
-                "./cmd/cs-cli"
-            done
-          done
-
-      - name: Checksums
-        shell: bash
-        run: |
-          set -euo pipefail
-          if command -v sha256sum >/dev/null 2>&1; then
-            sha256sum dist/* > dist/SHA256SUMS.txt
-          else
-            shasum -a 256 dist/* > dist/SHA256SUMS.txt
+          tags="$IMAGE:$GITHUB_REF_NAME"
+          if [[ "$LATEST" == true ]]; then
+            tags="$tags,$IMAGE:latest"
           fi
-
-      - name: Create and push tag
-        shell: bash
-        run: |
-          set -euo pipefail
-          TAG="${{ steps.vars.outputs.tag }}"
-          git tag "$TAG"
-          git push origin "$TAG"
-
-      - name: GitHub Release
-        uses: softprops/action-gh-release@v2
+          echo "tags=$tags" >>"$GITHUB_OUTPUT"
+          echo "date=$(TZ=UTC git show -s --format=%cd --date=format-local:%Y-%m-%dT%H:%M:%SZ HEAD)" >>"$GITHUB_OUTPUT"
+      - name: Build and push
+        id: push
+        uses: docker/build-push-action@v6
         with:
-          tag_name: ${{ steps.vars.outputs.tag }}
-          name: ${{ steps.vars.outputs.tag }}
-          generate_release_notes: true
-          files: |
-            dist/*
-
-      - name: Set up Node
-        uses: actions/setup-node@v4
+          context: .
+          file: deploy/codecloud-local.Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.tags.outputs.tags }}
+          build-args: |
+            VERSION=${{ github.ref_name }}
+            COMMIT=${{ github.sha }}
+            DATE=${{ steps.tags.outputs.date }}
+          sbom: true
+          provenance: mode=max
+      - name: Attest where the image was built
+        uses: actions/attest-build-provenance@v2
         with:
-          node-version: 20
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
 
-      - name: Prepare npm package version
-        shell: bash
+  publish:
+    needs: [version, binaries, image]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DIGEST: ${{ needs.image.outputs.digest }}
+          PRERELEASE: ${{ needs.version.outputs.prerelease }}
+          LATEST: ${{ needs.version.outputs.latest }}
         run: |
-          set -euo pipefail
-          ver="${{ steps.vars.outputs.ver }}"
-          cd npm/cs
-          npm version "$ver" --no-git-tag-version
+          printf '%s@%s\n' "$IMAGE" "$DIGEST" >dist/cs-server-image.txt
+          {
+            echo "## Server image"
+            echo
+            echo '```'
+            echo "$IMAGE@$DIGEST"
+            echo '```'
+            echo
+            echo "Pull it by digest; the tag $GITHUB_REF_NAME names the same image."
+            echo
+            echo "## Verify"
+            echo
+            echo '```bash'
+            echo "sha256sum -c SHA256SUMS.txt --ignore-missing"
+            echo "gh attestation verify cs-linux-amd64 --repo $GITHUB_REPOSITORY"
+            echo "gh attestation verify oci://$IMAGE@$DIGEST --repo $GITHUB_REPOSITORY"
+            echo '```'
+          } >notes.md
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" \
+            --notes-file notes.md --generate-notes \
+            --prerelease="$PRERELEASE" --latest="$LATEST" dist/*
 
-      - name: Set up Node (npmjs)
-        if: ${{ env.NPM_TOKEN != '' }}
-        uses: actions/setup-node@v4
+  npm:
+    needs: [version, publish]
+    runs-on: ubuntu-latest
+    env:
+      # `secrets` cannot be read in `if:`; the environment can.
+      NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+      PRERELEASE: ${{ needs.version.outputs.prerelease }}
+      LATEST: ${{ needs.version.outputs.latest }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
         with:
           node-version: 20
           registry-url: https://registry.npmjs.org
-
-      - name: Publish npm package (npmjs)
-        if: ${{ env.NPM_TOKEN != '' }}
+      - name: Set the package version from the tag
+        working-directory: npm/cs
+        run: npm version "${GITHUB_REF_NAME#v}" --no-git-tag-version
+      - name: Publish
+        if: env.NPM_TOKEN != ''
+        working-directory: npm/cs
         env:
           NODE_AUTH_TOKEN: ${{ env.NPM_TOKEN }}
-        shell: bash
         run: |
-          set -euo pipefail
-          cd npm/cs
-          npm publish --access public
+          # npm moves "latest" only for the newest release; an older line is
+          # published under its own tag, such as release-1.1.
+          version="${GITHUB_REF_NAME#v}"
+          tag=latest
+          if [[ "$PRERELEASE" == true ]]; then
+            tag=next
+          elif [[ "$LATEST" != true ]]; then
+            tag="release-${version%.*}"
+          fi
+          npm publish --access public --tag "$tag"
+      - name: Skip (no NPM_TOKEN)
+        if: env.NPM_TOKEN == ''
+        run: echo "NPM_TOKEN is not set; the npm package is not published."
 
-      - name: Skip npmjs publish (missing NPM_TOKEN)
-        if: ${{ env.NPM_TOKEN == '' }}
-        shell: bash
+  # The Rust SDK, sdk/rust, on crates.io as sous-client, under the version of
+  # the tag. crates.io takes a version once; a prerelease tag makes a
+  # prerelease version, which `cargo add` does not pick by default.
+  crates-io:
+    needs: publish
+    runs-on: ubuntu-latest
+    env:
+      # `secrets` cannot be read in `if:`; the environment can.
+      CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+    defaults:
+      run:
+        working-directory: sdk/rust
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install stable Rust
         run: |
-          echo "NPM_TOKEN is not set; skipping publish to npmjs."
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - name: Set the crate version from the tag
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          sed -i "0,/^version = \".*\"$/s//version = \"$version\"/" Cargo.toml
+          grep -m 1 '^version = ' Cargo.toml
+      - name: Publish
+        if: env.CARGO_REGISTRY_TOKEN != ''
+        # The version written above leaves the checkout dirty; the
+        # dependencies stay those of Cargo.lock.
+        run: cargo publish --allow-dirty
+      - name: Skip (no CARGO_REGISTRY_TOKEN)
+        if: env.CARGO_REGISTRY_TOKEN == ''
+        run: echo "CARGO_REGISTRY_TOKEN is not set; the crate is not published."

@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -24,21 +25,17 @@ func TestLoadWithEnvOverride(t *testing.T) {
 	data := `
 cluster_name: cs
 environment: prod
-kvrocks:
-  addr: kvrocks:6666
-  auth:
-    mode: none
-    password: ""
-codeq:
-  brokers: ["codeq:9092"]
-  topics:
-    invoke: cs.invoke
-    results: cs.results
-    dlq_invoke: cs.dlq.invoke
-    dlq_results: cs.dlq.results
 tikti:
   introspection_url: https://tikti.example.com/introspect
   cache_ttl_seconds: 60
+plugins:
+  authn:
+    tikti:
+      issuer_url: https://tikti.example.com/
+      audience: sous
+  messaging:
+    codeq:
+      base_url: http://codeq:8080
 cs_control:
   http:
     addr: :8080
@@ -87,18 +84,26 @@ cs_cadence_poller:
 	if err := os.WriteFile(path, []byte(data), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("CS_KVROCKS_ADDR", "127.0.0.1:6666")
+	t.Setenv("CS_CEFASDB_ADDR", "127.0.0.1:9090")
+	t.Setenv("CS_CEFASDB_CREDENTIAL", "tk_db_env")
 	t.Setenv("CS_TIKTI_API_KEY", "tikti_api_key_env")
+	t.Setenv("CS_CODEQ_CREDENTIAL", "tk_env")
 
 	cfg, err := Load(path)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if cfg.KVRocks.Addr != "127.0.0.1:6666" {
-		t.Fatalf("env override did not apply, got %q", cfg.KVRocks.Addr)
+	db := cfg.Plugins.Persistence.CefasDB
+	if db.Addr != "127.0.0.1:9090" || db.Credential != "tk_db_env" {
+		t.Fatalf("env override did not apply, got %q %q", db.Addr, db.Credential)
 	}
-	if cfg.Plugins.Persistence.KVRocks.Addr != "127.0.0.1:6666" {
-		t.Fatalf("plugin env override did not apply, got %q", cfg.Plugins.Persistence.KVRocks.Addr)
+	if cfg.Plugins.Persistence.Driver != "cefasdb" || db.TokenURL != "https://tikti.example.com/v1/oauth2/token" || db.TablePrefix != "sous" || db.TimeoutMS != 3000 {
+		t.Fatalf("CefasDB defaults = %q %+v", cfg.Plugins.Persistence.Driver, db)
+	}
+	// The platform topics and Tikti's token endpoint have defaults.
+	q := cfg.Plugins.Messaging.CodeQ
+	if q.TokenURL != "https://tikti.example.com/v1/oauth2/token" || q.Topics.Invoke != "cs.invoke" || q.Topics.DLQInvoke != "cs.dlq.invoke" {
+		t.Fatalf("codeQ defaults = %q %+v", q.TokenURL, q.Topics)
 	}
 	if cfg.Plugins.AuthN.Driver != "tikti" {
 		t.Fatalf("expected authn driver tikti, got %q", cfg.Plugins.AuthN.Driver)
@@ -118,24 +123,25 @@ plugins:
   authn:
     driver: tikti
     tikti:
+      issuer_url: https://tikti.example.com
+      audience: sous
       introspection_url: https://tikti.example.com/introspect
       cache_ttl_seconds: 60
   persistence:
-    driver: kvrocks
-    kvrocks:
-      addr: kvrocks:6666
-      auth:
-        mode: none
-        password: ""
+    driver: cefasdb
+    cefasdb:
+      addr: cefasdb:9090
+      credential_file: /run/secrets/cefasdb
+      table_prefix: staging
+      timeout_ms: 1500
+      tls:
+        enabled: true
+        ca_file: /etc/ssl/cefasdb.pem
   messaging:
     driver: codeq
     codeq:
-      brokers: ["codeq:9092"]
-      topics:
-        invoke: cs.invoke
-        results: cs.results
-        dlq_invoke: cs.dlq.invoke
-        dlq_results: cs.dlq.results
+      base_url: http://codeq:8080
+      credential_file: /run/secrets/codeq
 cs_control:
   http:
     addr: :8080
@@ -188,7 +194,50 @@ cs_cadence_poller:
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if cfg.Tikti.IntrospectionURL == "" || cfg.KVRocks.Addr == "" || len(cfg.CodeQ.Brokers) == 0 {
+	if cfg.Tikti.IntrospectionURL == "" {
 		t.Fatal("expected legacy fields to be hydrated from plugin config")
+	}
+	db := cfg.Plugins.Persistence.CefasDB
+	if db.CredentialFile != "/run/secrets/cefasdb" || db.TablePrefix != "staging" || db.TimeoutMS != 1500 || !db.TLS.Enabled || db.TLS.CAFile != "/etc/ssl/cefasdb.pem" {
+		t.Fatalf("CefasDB settings = %+v", db)
+	}
+}
+
+// The file a new user copies must be accepted as it is.
+func TestExampleConfigIsValid(t *testing.T) {
+	cfg, err := Load(filepath.Join("..", "..", "config.example.yaml"))
+	if err != nil {
+		t.Fatalf("config.example.yaml: %v", err)
+	}
+	if cfg.Plugins.Messaging.CodeQ.TokenURL != "http://127.0.0.1:18081/v1/oauth2/token" {
+		t.Fatalf("token URL = %q", cfg.Plugins.Messaging.CodeQ.TokenURL)
+	}
+	if iso := cfg.CSInvokerPool.Isolation; iso.Mode != IsolationProcess || iso.Spare != DefaultIsolationSpare || iso.Keep == nil || *iso.Keep != DefaultIsolationKeep {
+		t.Fatalf("isolation of the example = %+v", iso)
+	}
+}
+
+// A file that does not say where functions run gets a process for each
+// invocation; one that says none keeps its word.
+func TestIsolationDefaultsToProcesses(t *testing.T) {
+	example, err := os.ReadFile(filepath.Join("..", "..", "config.example.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(example), "\n  isolation:\n    mode: process\n") {
+		t.Fatal("config.example.yaml no longer has the isolation block this test edits")
+	}
+	for body, want := range map[string]string{
+		strings.Replace(string(example), "\n  isolation:\n    mode: process\n", "\n  isolation:\n", 1):                 IsolationProcess,
+		strings.Replace(string(example), "\n  isolation:\n    mode: process\n", "\n  isolation:\n    mode: none\n", 1): IsolationNone,
+	} {
+		path := filepath.Join(t.TempDir(), "config.yaml")
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := Load(path)
+		if err != nil || cfg.CSInvokerPool.Isolation.Mode != want {
+			t.Fatalf("isolation mode = %q, %v; want %q", cfg.CSInvokerPool.Isolation.Mode, err, want)
+		}
 	}
 }

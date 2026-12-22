@@ -1,0 +1,62 @@
+package api
+
+// PublishVersionRequest is the body of POST .../functions/{name}/versions.
+type PublishVersionRequest struct {
+	DraftID string        `json:"draft_id"`
+	Config  VersionConfig `json:"config"`
+	// Alias, when set, is pointed at the new version.
+	Alias string `json:"alias,omitempty"`
+}
+
+// VersionPublished is the answer of POST .../functions/{name}/versions.
+type VersionPublished struct {
+	PublishedAtMS int64 `json:"published_at_ms"`
+	// SHA256 is the digest of the published bundle, imports included, in hex.
+	SHA256  string `json:"sha256"`
+	Version int64  `json:"version"`
+}
+
+// Version is a published version of a function, the answer of GET
+// .../versions/{version} and an item of GET .../versions. It never
+// changes.
+type Version struct {
+	Version       int64         `json:"version"`
+	SHA256        string        `json:"sha256"`
+	Config        VersionConfig `json:"config"`
+	PublishedAtMS int64         `json:"published_at_ms"`
+	// Signature is the signature the version was published with, if any.
+	Signature *BundleSignature `json:"signature,omitempty"`
+}
+
+// VersionConfig is how a version runs. In a publish request, limits left at
+// 0 take the values of the manifest, and missing capabilities the manifest's.
+type VersionConfig struct {
+	TimeoutMS      int               `json:"timeout_ms"`
+	MemoryMB       int               `json:"memory_mb"`
+	MaxConcurrency int               `json:"max_concurrency"`
+	Env            map[string]string `json:"env"`
+	// Capabilities are the kv, codeq and http capabilities, in the shape of
+	// the manifest's.
+	Capabilities map[string]any `json:"capabilities"`
+	Authz        VersionAuthz   `json:"authz"`
+	// Secrets are references to secrets: NAME, NAME=provider/path or
+	// NAME=provider/path#json-field:key.
+	Secrets []string `json:"secrets,omitempty"`
+}
+
+// VersionAuthz are the roles that may run a version, by the way it is run.
+type VersionAuthz struct {
+	// InvokeHTTPRoles may run the version through the gateway or the
+	// invoke route. None lets nobody.
+	InvokeHTTPRoles     []string `json:"invoke_http_roles"`
+	InvokeScheduleRoles []string `json:"invoke_schedule_roles"`
+	InvokeCadenceRoles  []string `json:"invoke_cadence_roles"`
+}
+
+// BundleSignature is the Ed25519 signature a version was published with.
+type BundleSignature struct {
+	KID       string `json:"kid"`
+	Algorithm string `json:"algorithm"`
+	Sig       []byte `json:"sig"`
+	SignedAt  int64  `json:"signed_at_ms,omitempty"`
+}

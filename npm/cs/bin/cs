@@ -1,0 +1,17 @@
+#!/usr/bin/env node
+// The `cs` command of the npm package: it runs the binary that the
+// postinstall script downloaded next to this file, from the GitHub release
+// of the package's version.
+'use strict';
+
+const { spawnSync } = require('child_process');
+const path = require('path');
+
+const exe = path.join(__dirname, process.platform === 'win32' ? 'cs-bin.exe' : 'cs-bin');
+const result = spawnSync(exe, process.argv.slice(2), { stdio: 'inherit' });
+if (result.error) {
+  console.error(`[cs] cannot run ${exe}: ${result.error.message}`);
+  console.error('[cs] reinstall the package: npm install -g @osvaldoandrade/cs');
+  process.exit(1);
+}
+process.exit(result.status === null ? 1 : result.status);

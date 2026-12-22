@@ -1,0 +1,318 @@
+//go:build unix
+
+package worker
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"runtime/debug"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"time"
+
+	"github.com/osvaldoandrade/sous/internal/domain"
+	cserrors "github.com/osvaldoandrade/sous/internal/errors"
+	"github.com/osvaldoandrade/sous/internal/observability"
+	"github.com/osvaldoandrade/sous/internal/runtime"
+	"github.com/osvaldoandrade/sous/internal/runtime/egress"
+)
+
+// RunIfChild makes the calling process run one function, when it was started
+// to do that, and then ends it. In any other process it returns at once. A
+// program whose executable a Pool starts calls it first thing in main, with
+// the Assembler of the runtimes it has besides cs-js: the process builds
+// them once, for its first invocation, and runs every later one on them.
+func RunIfChild(runtimes runtime.Assembler) {
+	if os.Getenv(EnvMarker) != "1" {
+		return
+	}
+	os.Exit(runChild(runtimes))
+}
+
+// IsChild reports whether this process was started to run a function.
+func IsChild() bool { return os.Getenv(EnvMarker) == "1" }
+
+// idleBeforeRelease is how long a process waits for its next invocation
+// before it gives the memory of the last one back to the system.
+const idleBeforeRelease = time.Second
+
+// child is the side of the conversation that runs the function.
+type child struct {
+	r *bufio.Reader
+
+	wmu sync.Mutex
+	w   *os.File
+
+	mu      sync.Mutex
+	nextID  uint64
+	pending map[uint64]chan replyMessage
+	// cancel stops the invocation now running.
+	cancel context.CancelCauseFunc
+
+	// jobs carries the invocations, one at a time.
+	jobs chan job
+	// guard keeps the function within its memory. A process runs one
+	// version of one function, so it is armed once.
+	guard memoryGuard
+
+	// streamed counts the log lines of the running invocation already
+	// sent, which its outcome then need not repeat.
+	streamed atomic.Int64
+
+	// assemble builds the runtimes of the process besides cs-js, and
+	// runtimes are what it built (see runner).
+	assemble runtime.Assembler
+	runtimes *builtRuntimes
+}
+
+type job struct {
+	run    runMessage
+	bundle []byte
+}
+
+func runChild(runtimes runtime.Assembler) int {
+	in := os.NewFile(childReadFD, "invoker-to-function")
+	out := os.NewFile(childWriteFD, "function-to-invoker")
+	if in == nil || out == nil {
+		fmt.Fprintln(os.Stderr, "worker: started without its pipes")
+		return 1
+	}
+	// Nothing the function starts, such as a Python interpreter, may talk
+	// to the invoker in its place.
+	syscall.CloseOnExec(childReadFD)
+	syscall.CloseOnExec(childWriteFD)
+	// Nor may it open them, or anything else of this process, by its name
+	// under /proc.
+	preferAsVictim()
+	Protect()
+
+	c := &child{r: bufio.NewReaderSize(in, 64<<10), w: out, pending: map[uint64]chan replyMessage{}, jobs: make(chan job), assemble: runtimes}
+	if err := c.send(frameReady, nil); err != nil {
+		// Whoever set the marker in the environment of an ordinary start of
+		// this program finds out here why it does nothing.
+		fmt.Fprintf(os.Stderr, "worker: %s=1 is set, which makes this program run one function for an invoker, and no invoker started it: %v\n", EnvMarker, err)
+		return 1
+	}
+	go c.listen()
+
+	idle := time.NewTimer(idleBeforeRelease)
+	defer idle.Stop()
+	for {
+		select {
+		case next := <-c.jobs:
+			ctx, cancel := context.WithCancelCause(context.Background())
+			c.mu.Lock()
+			c.cancel = cancel
+			c.mu.Unlock()
+			c.streamed.Store(0)
+			output := c.execute(ctx, next.run, next.bundle)
+			c.guard.disarm()
+			cancel(nil)
+			if c.streamed.Load() > 0 {
+				output.Logs = nil
+			}
+			if err := c.sendJSON(frameDone, doneMessage{Output: output}); err != nil {
+				return 1
+			}
+			idle.Reset(idleBeforeRelease)
+		case <-idle.C:
+			// Nothing came after the last invocation. What it left behind
+			// goes back to the system while the process waits.
+			debug.FreeOSMemory()
+		}
+	}
+}
+
+func (c *child) execute(ctx context.Context, run runMessage, bundle []byte) (out runtime.ExecutionOutput) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			// For the operator, in the invoker's log. The caller is told
+			// only that it happened.
+			fmt.Fprintf(os.Stderr, "worker: the runtime panicked: %v\n", rec)
+			out = runtime.ExecutionOutput{
+				Status:       "error",
+				Error:        &domain.InvocationError{Type: runtime.ErrorTypeRuntimePanic, Message: runtime.ErrRuntimePanic.Error()},
+				ResolvedCode: cserrors.CSRuntimeException,
+			}
+		}
+	}()
+	setCPULimit(run.CPUSeconds)
+	runner := c.runner(run)
+
+	ctx = observability.WithParent(ctx, run.Request.ActivationID)
+	ctx = observability.WithParentHosts(ctx, run.ParentHosts)
+	ctx = runtime.WithEnv(ctx, run.Env)
+	if run.Egress != nil {
+		matcher, err := egress.Compile(*run.Egress)
+		if err != nil {
+			// A policy that cannot be read lets nothing out.
+			matcher, _ = egress.Compile(egress.Policy{DefaultDeny: true})
+		}
+		ctx = runtime.WithEgressMatcher(ctx, matcher)
+	}
+	ctx = runtime.WithLimits(ctx, runtime.Limits{MemoryMB: run.MemoryMB})
+	ctx = runtime.WithMemoryGuard(ctx, &c.guard)
+	ctx = runtime.WithLogSink(ctx, c.log)
+	return runner.Execute(ctx, bundle, run.Request)
+}
+
+// listen takes what the invoker sends: invocations, the answers to what the
+// running function asked, and word that its caller went away.
+func (c *child) listen() {
+	var bundle []byte
+	for {
+		kind, payload, err := readFrame(c.r, maxFrameBytes)
+		if err != nil {
+			c.leave()
+		}
+		switch kind {
+		case frameRun:
+			var run runMessage
+			if json.Unmarshal(payload, &run) != nil {
+				fmt.Fprintln(os.Stderr, "worker: an invocation that cannot be read")
+				os.Exit(1)
+			}
+			if run.BundleFollows {
+				kind, payload, err := readFrame(c.r, maxFrameBytes)
+				if err != nil {
+					c.leave()
+				}
+				if kind != frameBundle {
+					fmt.Fprintln(os.Stderr, "worker: expected a bundle")
+					os.Exit(1)
+				}
+				bundle = payload
+			}
+			if bundle == nil {
+				fmt.Fprintln(os.Stderr, "worker: an invocation without a bundle")
+				os.Exit(1)
+			}
+			c.jobs <- job{run: run, bundle: bundle}
+		case frameReply:
+			var reply replyMessage
+			if json.Unmarshal(payload, &reply) != nil {
+				continue
+			}
+			c.mu.Lock()
+			waiter := c.pending[reply.ID]
+			delete(c.pending, reply.ID)
+			c.mu.Unlock()
+			if waiter != nil {
+				waiter <- reply
+			}
+		case frameCancel:
+			c.mu.Lock()
+			cancel := c.cancel
+			c.mu.Unlock()
+			if cancel != nil {
+				cancel(context.Canceled)
+			}
+		}
+	}
+}
+
+// leave ends the process because the invoker is gone or has no more use for
+// it. What a function started goes too: this process leads its group
+// whenever a Pool started it.
+func (c *child) leave() {
+	if syscall.Getpgrp() == os.Getpid() {
+		_ = syscall.Kill(0, syscall.SIGKILL)
+	}
+	os.Exit(0)
+}
+
+func (c *child) send(kind byte, payload []byte) error {
+	c.wmu.Lock()
+	defer c.wmu.Unlock()
+	return writeFrame(c.w, kind, payload)
+}
+
+func (c *child) sendJSON(kind byte, v any) error {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	return c.send(kind, raw)
+}
+
+func (c *child) log(line string) {
+	if c.send(frameLog, []byte(line)) == nil {
+		c.streamed.Add(1)
+	}
+}
+
+// call asks the invoker for something and waits for its answer.
+func (c *child) call(ctx context.Context, msg callMessage) (replyMessage, error) {
+	answer := make(chan replyMessage, 1)
+	c.mu.Lock()
+	c.nextID++
+	msg.ID = c.nextID
+	c.pending[msg.ID] = answer
+	c.mu.Unlock()
+	defer func() {
+		c.mu.Lock()
+		delete(c.pending, msg.ID)
+		c.mu.Unlock()
+	}()
+	if err := c.sendJSON(frameCall, msg); err != nil {
+		return replyMessage{}, err
+	}
+	select {
+	case reply := <-answer:
+		if reply.Failed {
+			if reply.Code != "" {
+				return reply, cserrors.New(cserrors.Code(reply.Code), reply.Error)
+			}
+			return reply, errors.New(reply.Error)
+		}
+		return reply, nil
+	case <-ctx.Done():
+		return replyMessage{}, ctx.Err()
+	}
+}
+
+// remoteKV is the function's keys, kept by the invoker. The tenant argument
+// is not sent: the invoker uses the tenant of the invocation it gave this
+// process.
+type remoteKV struct{ c *child }
+
+func (k remoteKV) Get(ctx context.Context, _, key string) (string, error) {
+	reply, err := k.c.call(ctx, callMessage{Op: opKVGet, Key: key})
+	return reply.Value, err
+}
+
+func (k remoteKV) Set(ctx context.Context, _, key, value string, ttlSeconds int) error {
+	_, err := k.c.call(ctx, callMessage{Op: opKVSet, Key: key, Value: value, TTL: ttlSeconds})
+	return err
+}
+
+func (k remoteKV) Del(ctx context.Context, _, key string) error {
+	_, err := k.c.call(ctx, callMessage{Op: opKVDel, Key: key})
+	return err
+}
+
+// remoteCodeQ publishes through the invoker.
+type remoteCodeQ struct{ c *child }
+
+func (q remoteCodeQ) Publish(ctx context.Context, _, topic string, payload any) error {
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	_, err = q.c.call(ctx, callMessage{Op: opCodeQPublish, Topic: topic, Payload: raw})
+	return err
+}
+
+// remoteCadence records heartbeats through the invoker, which knows the task
+// of the invocation it gave this process: the token argument is not sent.
+type remoteCadence struct{ c *child }
+
+func (h remoteCadence) RecordActivityTaskHeartbeat(ctx context.Context, _, details []byte) (bool, error) {
+	reply, err := h.c.call(ctx, callMessage{Op: opCadenceHeartbeat, Payload: details})
+	return reply.Value == cancelRequested, err
+}

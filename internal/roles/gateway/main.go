@@ -1,0 +1,122 @@
+// Package gateway is the role that serves functions over HTTP: a request to
+// /v1/web/{tenant}/{namespace}/{function}/{ref} runs the function, whose
+// answer is the HTTP response. The caller waits, so the function runs now,
+// through the invocation use case, on the invoker of this process or of
+// another one.
+package gateway
+
+import (
+	"context"
+	"net/http"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
+
+	"github.com/osvaldoandrade/sous/api"
+	"github.com/osvaldoandrade/sous/api/openapi"
+	"github.com/osvaldoandrade/sous/internal/app/invocation"
+	"github.com/osvaldoandrade/sous/internal/authz"
+	"github.com/osvaldoandrade/sous/internal/config"
+	cserrors "github.com/osvaldoandrade/sous/internal/errors"
+	"github.com/osvaldoandrade/sous/internal/httpx"
+	"github.com/osvaldoandrade/sous/internal/idempotency"
+	"github.com/osvaldoandrade/sous/internal/invoke"
+	"github.com/osvaldoandrade/sous/internal/limits"
+	"github.com/osvaldoandrade/sous/internal/observability"
+	"github.com/osvaldoandrade/sous/internal/plugins/messaging"
+	"github.com/osvaldoandrade/sous/internal/plugins/persistence"
+	"github.com/osvaldoandrade/sous/internal/roles"
+)
+
+type server struct {
+	cfg       config.Config
+	store     persistence.Provider
+	broker    messaging.Provider
+	invoker   invoke.Invoker
+	idemStore idempotency.Store
+	metrics   *observability.Metrics
+	logger    *observability.Logger
+}
+
+// Run serves the HTTP gateway role until ctx ends.
+func Run(ctx context.Context, deps roles.Deps) error {
+	s := &server{
+		cfg: deps.Config, store: deps.Store, broker: deps.Broker, invoker: deps.Invoker, idemStore: deps.Store.Idempotency(),
+		metrics: deps.Metrics, logger: observability.NewLogger("cs-http-gateway"),
+	}
+	return roles.Serve(ctx, s.httpServer(s.router(deps.AuthN)), s.cfg.ShutdownGrace())
+}
+
+// calls is the invocation use case of the gateway.
+func (s *server) calls() *invocation.Calls {
+	return invocation.NewCalls(s.store, s.invoker, s.broker, uuid.NewString)
+}
+
+// httpServer is the gateway's listener, with the configured timeouts.
+func (s *server) httpServer(handler http.Handler) *http.Server {
+	timeouts := s.cfg.GatewayTimeouts()
+	return &http.Server{
+		Addr:         s.cfg.CSHTTPGateway.HTTP.Addr,
+		Handler:      handler,
+		ReadTimeout:  timeouts.Read,
+		WriteTimeout: timeouts.Write,
+		IdleTimeout:  timeouts.Idle,
+	}
+}
+
+func (s *server) router(authnProvider authz.Provider) http.Handler {
+	r := chi.NewRouter()
+	r.Use(observability.RequestIDMiddleware)
+	r.Use(httpx.Recover(requestID))
+	r.Use(s.metrics.Middleware("gateway"))
+	httpx.AnswerUnrouted(r, requestID)
+
+	r.Get("/healthz", s.healthz)
+	r.Get("/readyz", s.readyz)
+	r.Method(http.MethodGet, openapi.JSONPath, openapi.Handler())
+	r.Method(http.MethodGet, openapi.YAMLPath, openapi.Handler())
+	r.Handle("/metrics", s.metrics.Handler())
+
+	r.Group(func(pr chi.Router) {
+		pr.Use(authz.AuthnMiddleware(authnProvider))
+		pr.Use(ownTenantMiddleware)
+		pr.Use(rateLimitMiddleware(newRateLimiter(rateLimitConfigFromLimits(limits.FromConfig(&s.cfg)))))
+		pr.HandleFunc("/v1/web/{tenant}/{namespace}/{function}/{ref}", s.invokeHTTP)
+		pr.HandleFunc("/v1/web/{tenant}/{namespace}/{function}/{ref}/*", s.invokeHTTP)
+	})
+
+	return r
+}
+
+// ownTenantMiddleware refuses callers of other tenants before anything is
+// counted against the tenant in the URL, such as its request rate.
+func ownTenantMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		principal, ok := authz.PrincipalFromContext(r.Context())
+		if !ok || !authz.TenantMatches(principal, chi.URLParam(r, "tenant")) {
+			httpx.WriteHTTP(w, cserrors.New(cserrors.CSAuthzResourceMis, "tenant mismatch"), requestID(r))
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (s *server) healthz(w http.ResponseWriter, _ *http.Request) {
+	httpx.WriteJSON(w, http.StatusOK, api.Status{Status: api.StatusOK})
+}
+
+func (s *server) readyz(w http.ResponseWriter, r *http.Request) {
+	err := s.store.Ping(r.Context())
+	if err == nil {
+		err = s.broker.Ping(r.Context())
+	}
+	if err != nil {
+		httpx.WriteHTTP(w, err, requestID(r))
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, api.Status{Status: api.StatusReady})
+}
+
+func requestID(r *http.Request) string {
+	return observability.RequestIDFromContext(r.Context())
+}

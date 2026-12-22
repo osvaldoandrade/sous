@@ -1,10 +1,7 @@
 package errors
 
 import (
-	"encoding/json"
 	stdErrors "errors"
-	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 )
@@ -37,8 +34,8 @@ func TestWithRequestID(t *testing.T) {
 	base := Wrap(CSRuntimeException, "boom", stdErrors.New("x"))
 	withID := WithRequestID(base, "req_123")
 
-	csErr, ok := withID.(*CSError)
-	if !ok {
+	var csErr *CSError
+	if !stdErrors.As(withID, &csErr) {
 		t.Fatalf("WithRequestID returned %T, want *CSError", withID)
 	}
 	if csErr.RequestID != "req_123" {
@@ -49,47 +46,7 @@ func TestWithRequestID(t *testing.T) {
 	}
 
 	plain := stdErrors.New("plain")
-	if got := WithRequestID(plain, "req"); got != plain {
+	if got := WithRequestID(plain, "req"); !stdErrors.Is(got, plain) || got.Error() != plain.Error() {
 		t.Fatal("non-CSError must be returned unchanged")
-	}
-}
-
-func TestEncodeAndWriteHTTP(t *testing.T) {
-	status, body := Encode(New(CSAuthzDenied, "denied"), "req_1")
-	if status != http.StatusForbidden {
-		t.Fatalf("status = %d, want 403", status)
-	}
-	var env HTTPErrorEnvelope
-	if err := json.Unmarshal(body, &env); err != nil {
-		t.Fatalf("failed to decode envelope: %v", err)
-	}
-	if env.Error.Code != CSAuthzDenied || env.Error.RequestID != "req_1" {
-		t.Fatalf("unexpected envelope: %+v", env)
-	}
-
-	status, body = Encode(stdErrors.New("plain failure"), "req_2")
-	if status != http.StatusBadRequest {
-		t.Fatalf("status = %d, want 400 for wrapped plain error", status)
-	}
-	if err := json.Unmarshal(body, &env); err != nil {
-		t.Fatalf("failed to decode envelope: %v", err)
-	}
-	if env.Error.Code != CSValidationFailed || env.Error.Message != "plain failure" || env.Error.RequestID != "req_2" {
-		t.Fatalf("unexpected wrapped envelope: %+v", env)
-	}
-
-	w := httptest.NewRecorder()
-	WriteHTTP(w, New(CSCodeQTimeout, "timed out"), "req_3")
-	if w.Code != http.StatusGatewayTimeout {
-		t.Fatalf("WriteHTTP status = %d, want 504", w.Code)
-	}
-	if got := w.Header().Get("Content-Type"); got != "application/json" {
-		t.Fatalf("Content-Type = %q, want application/json", got)
-	}
-	if err := json.Unmarshal(w.Body.Bytes(), &env); err != nil {
-		t.Fatalf("WriteHTTP body is not valid JSON: %v", err)
-	}
-	if env.Error.RequestID != "req_3" {
-		t.Fatalf("WriteHTTP request_id = %q, want req_3", env.Error.RequestID)
 	}
 }

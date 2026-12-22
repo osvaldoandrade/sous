@@ -1,0 +1,119 @@
+// Package codeq is the messaging driver for codeQ, the task queue Sous uses
+// for everything asynchronous.
+package codeq
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/osvaldoandrade/sous/internal/config"
+	cserrors "github.com/osvaldoandrade/sous/internal/errors"
+	"github.com/osvaldoandrade/sous/internal/observability"
+	"github.com/osvaldoandrade/sous/internal/plugins/messaging"
+	"github.com/osvaldoandrade/sous/internal/plugins/secrets"
+	"github.com/osvaldoandrade/sous/internal/tikti"
+)
+
+const (
+	// pingCommand is claimed by Ping and never published.
+	pingCommand = "cs.ping"
+	// foreignTaskType is the envelope type of a task that another codeQ
+	// producer, not Sous, put on a tenant's queue.
+	foreignTaskType = "codeq.task"
+
+	defaultLease = 60 * time.Second
+	// A task whose handling failed waits 1 s, 4 s, 16 s and so on, up to
+	// five minutes. codeQ counts every return of a task as a delivery, also
+	// one that waits for room in the invoker. Fifty deliveries, the most a
+	// codeQ schedule allows, leave room for the attempts of a retry policy,
+	// at most ten, for an outage of Sous's storage of half an hour or more,
+	// and for an hour or more of waiting for room, before codeQ dead-letters
+	// the task.
+	maxNackDelay       = 5 * time.Minute
+	platformDeliveries = 50
+	// codeQ counts an attempt when it hands a task out and another when the
+	// task comes back, by nack or by an expired lease.
+	attemptsPerDelivery = 2
+	// The waits between attempts after a transport failure.
+	minBackoff = 200 * time.Millisecond
+	maxBackoff = 10 * time.Second
+	// callAttempts is how often a call that is safe to repeat is tried
+	// before its failure reaches the caller.
+	callAttempts = 3
+)
+
+// Provider implements messaging.Provider on codeQ.
+//
+// Invocations use the request ID as the codeQ task ID, which makes
+// publishing one idempotent.
+type Provider struct {
+	client *client
+	logger *observability.Logger
+
+	invokeTopic    string
+	dlqInvokeTopic string
+	scheduleTopic  string
+	lease          time.Duration
+
+	mu sync.Mutex
+	// failures holds the last failure logged per consumed queue, so that the
+	// consumers of one queue report an outage once and not each on its own.
+	failures map[string]string
+}
+
+var _ messaging.Provider = (*Provider)(nil)
+
+// NewFromConfig builds the provider. It does not contact codeQ: the services
+// report themselves ready only once Ping succeeds.
+func NewFromConfig(cfg config.Config, tenantSecrets secrets.Provider) (messaging.Provider, error) {
+	settings := cfg.Plugins.Messaging.CodeQ
+	baseURL := normalizeBaseURL(settings.BaseURL)
+	if baseURL == "" {
+		return nil, errors.New("plugins.messaging.codeq.base_url is required")
+	}
+	tokenURL := strings.TrimSpace(settings.TokenURL)
+	if tokenURL == "" {
+		return nil, errors.New("plugins.messaging.codeq.token_url is required")
+	}
+	credential, err := tikti.ReadCredential("plugins.messaging.codeq", settings.Credential, settings.CredentialFile)
+	if err != nil {
+		return nil, err
+	}
+	if settings.Topics.Invoke == "" {
+		return nil, errors.New("plugins.messaging.codeq.topics.invoke is required")
+	}
+	if tenantSecrets == nil {
+		return nil, errors.New("plugins.secrets: the codeq driver reads the credentials of tenants from a secrets provider, and none is configured")
+	}
+	return &Provider{
+		client:         newClient(baseURL, tokenURL, credential, tenantSecrets),
+		logger:         observability.NewLogger("codeq"),
+		invokeTopic:    settings.Topics.Invoke,
+		dlqInvokeTopic: settings.Topics.DLQInvoke,
+		scheduleTopic:  cmp.Or(settings.Topics.Schedule, "cs.schedule"),
+		lease:          defaultLease,
+		failures:       map[string]string{},
+	}, nil
+}
+
+// Close releases nothing: the provider holds no connection of its own.
+func (p *Provider) Close() error { return nil }
+
+// Ping claims from a command that is never published, which takes a token
+// that codeQ accepts from a worker of the installation.
+func (p *Provider) Ping(ctx context.Context) error {
+	_, _, err := p.client.claim(ctx, platform, pingCommand, p.lease, 0)
+	if hasStatus(err, http.StatusUnauthorized) {
+		return cserrors.Wrap(cserrors.CSCodeQUnavailable,
+			"codeQ does not accept the installation's credential as a worker; check that it trusts this Tikti and sets allowProducerAsWorker", err)
+	}
+	if err != nil {
+		return cserrors.Wrap(cserrors.CSCodeQUnavailable, "codeQ is not ready", err)
+	}
+	return nil
+}

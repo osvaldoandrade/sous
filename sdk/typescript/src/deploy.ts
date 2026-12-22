@@ -1,0 +1,189 @@
+import { SousApiError, SousError } from "./errors.js";
+import { isRecord } from "./json.js";
+import { entryFile, importPaths, manifestFile, parseManifest, runtimeOf, type FunctionManifest } from "./manifest.js";
+import type { Alias, DraftUploaded, FunctionRecord, VersionConfig, VersionPublished } from "./models.js";
+import type { RequestOptions } from "./options.js";
+import type { AliasesService } from "./services/aliases.js";
+import type { FunctionsService } from "./services/functions.js";
+import type { VersionsService } from "./services/versions.js";
+
+/** The files of a function to deploy. */
+export interface FunctionSource {
+  /**
+   * The files of the bundle by their paths in it, bytes or text in UTF-8:
+   * manifest.json, the entry file of its runtime, and the files its imports
+   * name by path.
+   */
+  files: Readonly<Record<string, Uint8Array | string>>;
+}
+
+/**
+ * What the signature of a publish covers: see
+ * wiki/Managing-Functions-Signing-and-SBOM.md, "The signed payload".
+ */
+export interface SignRequest {
+  tenant: string;
+  namespace: string;
+  function: string;
+  /** The draft the publish makes a version of: its sha256 is the bundle's. */
+  draft: DraftUploaded;
+  /** Exactly the configuration the publish sends, which the version is stored with. */
+  config: VersionConfig;
+}
+
+/**
+ * Signs a version: called after the upload with what the signature covers,
+ * it returns the X-CS-Signature header, `<kid>:<signature>`.
+ * `ed25519Signer` of `@osvaldoandrade/sous/node` makes one.
+ */
+export type DeploySigner = (request: SignRequest) => string | Promise<string>;
+
+/** The options of a deploy. */
+export interface DeployOptions extends RequestOptions {
+  /** The name of the function. Default: the `name` of the manifest. */
+  name?: string | undefined;
+  /** The alias to point at the new version. Without one, no alias moves. */
+  alias?: string | undefined;
+  /**
+   * The configuration of the version, such as `authz.invoke_http_roles`.
+   * A limit it leaves out, or at 0, is the manifest's, and so are
+   * capabilities it leaves out.
+   */
+  config?: VersionConfig | undefined;
+  /**
+   * Signs the version, for an installation that requires signatures. A
+   * function whose manifest declares imports cannot be signed by a deploy:
+   * the publish adds them to the bundle, whose sha256 no client knows
+   * before.
+   */
+  sign?: DeploySigner | undefined;
+}
+
+/** What a deploy did. */
+export interface DeployResult {
+  /** The function, as it was or as the deploy created it. */
+  function: FunctionRecord;
+  /** Whether the deploy created the function. */
+  created: boolean;
+  draft: DraftUploaded;
+  version: VersionPublished;
+  /** The alias, when the deploy set one. */
+  alias: Alias | undefined;
+}
+
+interface Services {
+  functions: FunctionsService;
+  versions: VersionsService;
+  aliases: AliasesService;
+}
+
+/**
+ * The steps of `cs fn create`, `cs fn draft upload`, `cs fn publish` and
+ * `cs fn alias set`, as the Deploy section of sdk/README.md lists them.
+ */
+export async function deployFunction(
+  services: Services,
+  target: { tenant: string; namespace: string },
+  source: FunctionSource,
+  options: DeployOptions,
+): Promise<DeployResult> {
+  const { signal } = options;
+  const manifestContent = source.files[manifestFile];
+  if (manifestContent === undefined) {
+    throw new SousError(`the files of a function must hold ${manifestFile}`);
+  }
+  const manifest = parseManifest(manifestContent);
+  const name = options.name ?? (typeof manifest.name === "string" ? manifest.name : undefined);
+  if (name === undefined || name === "") {
+    throw new TypeError(`a deploy needs the name of the function: pass name, or set it in ${manifestFile}`);
+  }
+  const runtime = runtimeOf(manifest);
+  const entry = entryFile(runtime);
+  for (const file of [entry, ...importPaths(manifest)]) {
+    if (source.files[file] === undefined) {
+      throw new SousError(`the files of the function must hold ${file}, which its manifest needs`);
+    }
+  }
+  if (options.sign !== undefined && isRecord(manifest.imports) && Object.keys(manifest.imports).length > 0) {
+    throw new SousError(
+      `${name} cannot be signed by a deploy: its manifest declares imports, which the publish adds to the bundle, so the sha256 the signature covers is not the draft's and is known only after the publish`,
+    );
+  }
+
+  let record: FunctionRecord;
+  let created = false;
+  try {
+    record = (await services.functions.get(name, { signal })).function;
+  } catch (error) {
+    if (!(error instanceof SousApiError && error.status === 404)) {
+      throw error;
+    }
+    record = await services.functions.create({ name, runtime, entry, handler: "default" }, { signal });
+    created = true;
+  }
+
+  const draft = await services.functions.uploadDraft(name, { files: source.files }, { signal });
+  // The signature covers this configuration, which the publish sends whole.
+  const config = deployConfig(manifest, options.config);
+  const signature =
+    options.sign === undefined
+      ? undefined
+      : await options.sign({ tenant: target.tenant, namespace: target.namespace, function: name, draft, config });
+  const version = await services.versions.publish(
+    name,
+    { draft_id: draft.draft_id, config },
+    { signal, signature },
+  );
+  const alias =
+    options.alias === undefined ? undefined : await services.aliases.set(name, options.alias, version.version, { signal });
+  return { function: record, created, draft, version, alias };
+}
+
+/**
+ * The whole configuration a version is stored with, every field explicit:
+ * the one given, with the defaults the control plane fills in from the
+ * manifest (internal/app/publish, withManifestDefaults). A limit left out or
+ * at 0 takes the manifest's, and capabilities left out take the manifest's,
+ * in the shape the control plane gives them, a list the manifest leaves out
+ * null.
+ */
+export function deployConfig(manifest: FunctionManifest, given: VersionConfig | undefined): VersionConfig {
+  const limits = manifest.limits ?? {};
+  const authz = given?.authz ?? {};
+  return {
+    ...given,
+    timeout_ms: firstSet(given?.timeout_ms, limits.timeoutMs),
+    memory_mb: firstSet(given?.memory_mb, limits.memoryMb),
+    max_concurrency: firstSet(given?.max_concurrency, limits.maxConcurrency),
+    env: given?.env ?? {},
+    capabilities: given?.capabilities ?? manifestCapabilities(manifest),
+    authz: {
+      ...authz,
+      invoke_http_roles: authz.invoke_http_roles ?? [],
+      invoke_schedule_roles: authz.invoke_schedule_roles ?? [],
+      invoke_cadence_roles: authz.invoke_cadence_roles ?? [],
+    },
+    secrets: given?.secrets ?? [],
+  };
+}
+
+function firstSet(given: number | undefined, fromManifest: unknown): number {
+  if (given !== undefined && given !== 0) {
+    return given;
+  }
+  return typeof fromManifest === "number" ? fromManifest : 0;
+}
+
+function manifestCapabilities(manifest: FunctionManifest): Record<string, unknown> {
+  const declared = isRecord(manifest.capabilities) ? manifest.capabilities : {};
+  const part = (value: unknown): Record<string, unknown> => (isRecord(value) ? value : {});
+  const list = (value: unknown): unknown[] | null => (Array.isArray(value) ? value : null);
+  const kv = part(declared["kv"]);
+  const codeq = part(declared["codeq"]);
+  const http = part(declared["http"]);
+  return {
+    kv: { prefixes: list(kv["prefixes"]), ops: list(kv["ops"]) },
+    codeq: { publish_topics: list(codeq["publishTopics"]) },
+    http: { allow_hosts: list(http["allowHosts"]), timeout_ms: typeof http["timeoutMs"] === "number" ? http["timeoutMs"] : 0 },
+  };
+}

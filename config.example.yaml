@@ -5,78 +5,192 @@ plugins:
   authn:
     driver: tikti
     tikti:
-      introspection_url: http://localhost:8099/introspect
-      cache_ttl_seconds: 60
-      api_key: ""
+      # The Tikti from `make stack-up`; issuer_url must equal the token's iss.
+      issuer_url: http://127.0.0.1:18081
+      # The Tikti client that access tokens for this installation are issued to.
+      audience: sous
   persistence:
-    driver: kvrocks
-    kvrocks:
-      addr: localhost:6666
-      auth:
-        mode: none
-        password: ""
+    driver: cefasdb
+    cefasdb:
+      # The gRPC address of the CefasDB from `make stack-up`.
+      addr: 127.0.0.1:18083
+      # A Tikti API key (client_credentials) of the tenant reserved for this
+      # installation, whose scopes cover the tables below. `credential` or the
+      # variable CS_CEFASDB_CREDENTIAL set it directly.
+      credential_file: .stack/run/cefasdb.credential
+      # The tables are <table_prefix>_registry, _activations and _kv. Sous
+      # creates them on the first start. Installations that share one CefasDB
+      # need different prefixes.
+      table_prefix: sous
+      # How long one attempt of a call may take.
+      timeout_ms: 3000
+      # Outside one host, use TLS: the access token travels with every call.
+      tls:
+        enabled: false
+        ca_file: ""
+      #
+      # token_url defaults to <plugins.authn.tikti.issuer_url>/v1/oauth2/token.
   messaging:
     driver: codeq
     codeq:
-      base_url: http://localhost:8080
-      producer_token: ""
-      worker_token: ""
-      # Legacy transport (Kafka-compatible) can still be enabled with brokers.
-      brokers: []
-      topics:
-        invoke: cs.invoke
-        results: cs.results
-        dlq_invoke: cs.dlq.invoke
-        dlq_results: cs.dlq.results
+      # The codeQ from `make stack-up`. It must trust the Tikti above and set
+      # allowProducerAsWorker.
+      base_url: http://127.0.0.1:18082
+      # A Tikti API key (client_credentials) of the tenant reserved for this
+      # installation's own queues. Nobody else may belong to that tenant: its
+      # members could enqueue invocations for every tenant. The key needs the
+      # scope codeq:admin besides the worker scopes, because the schedules of
+      # all tenants are kept on those queues. A token of this key is also how
+      # the processes of the installation recognize each other. `credential`
+      # or the variable CS_CODEQ_CREDENTIAL set it directly.
+      credential_file: .stack/run/codeq-sous-platform.credential
+      # Functions use their own tenant's queues with the tenant's own API key,
+      # read from the tenant secret "codeq/credential" (see plugins.secrets).
+      #
+      # token_url defaults to <plugins.authn.tikti.issuer_url>/v1/oauth2/token
+      # and topics to cs.invoke (invocations nobody waits for), cs.schedule
+      # (ticks of schedules) and cs.dlq.invoke (work that failed for good).
+  audit:
+    # E6.03: control-plane audit log stream. Sink drivers:
+    #   stdout  - one JSON line per event on the server's stdout (default).
+    #   codeq   - publish to <topic_prefix>.<tenant>, on the installation's
+    #             own queues.
+    #   webhook - HMAC-signed POST to webhook_url.
+    sink: stdout
+    topic_prefix: cs.audit
+    webhook_url: ""
+    hmac_secret: ""
+    history_limit: 1000
+  secrets:
+    # E6.01: external secret-provider plugin. The default driver
+    # "memory" reads from the seed map below and is intended for local
+    # development and tests. Production deployments select "vault" to
+    # delegate to a HashiCorp Vault KV v2 cluster — see
+    # wiki/Operators-Security.md "Secrets" and wiki/Operators-Configuration-Reference.md.
+    driver: memory
+    memory:
+      # Map of <tenant>/<path> -> <value>. A VersionConfig.Secrets entry like
+      # "STRIPE_KEY=payments/stripe_key" of a function of tenant acme looks up
+      # seed["acme/payments/stripe_key"] and exposes the result to user code
+      # as cs.env.get("STRIPE_KEY"). "<tenant>/codeq/credential" connects a
+      # tenant's codeQ queues.
+      seed: {}
+    vault:
+      # Base URL of the Vault cluster. Required when driver == "vault".
+      addr: ""
+      # Static auth token. Prefer leaving this empty and exporting the
+      # value via the token_env variable so the YAML stays sealed.
+      token: ""
+      token_env: VAULT_TOKEN
+      # KV v2 mount. The driver rewrites SecretRef.Path to
+      # "<kv_mount>/data/<path>" before issuing the request.
+      kv_mount: secret
+      # Vault Enterprise namespace forwarded as X-Vault-Namespace.
+      namespace: ""
+      # Per-request timeout. Bounded by the activation deadline.
+      timeout_ms: 2000
+  signing:
+    # E5.02 publish-time signature enforcement. Default false keeps the
+    # pre-E5.02 contract: signatures are recorded when provided but not
+    # required. Flip to true once every active tenant has rotated a
+    # signing key; the publish handler then rejects unsigned uploads
+    # with CS_SIGNATURE_MISSING. See wiki/Operators-Security.md.
+    required: false
 
-# Legacy compatibility fields (optional during migration window).
-kvrocks:
-  addr: localhost:6666
-  auth:
-    mode: none
-    password: ""
-
-codeq:
-  base_url: http://localhost:8080
-  producer_token: ""
-  worker_token: ""
-  brokers: []
-  topics:
-    invoke: cs.invoke
-    results: cs.results
-    dlq_invoke: cs.dlq.invoke
-    dlq_results: cs.dlq.results
-
-tikti:
-  introspection_url: http://localhost:8099/introspect
-  cache_ttl_seconds: 60
-  api_key: ""
+server:
+  # How long requests in flight get to finish when the process is told to
+  # stop. A synchronous invocation may run for its version's whole timeout_ms
+  # (up to 15 minutes): set this to the longest one served here, and keep the
+  # pod's terminationGracePeriodSeconds above it in Kubernetes.
+  shutdown_grace_ms: 10000
 
 cs_control:
   http:
     addr: :8080
+    # read_timeout_ms: 10000
+    # write_timeout_ms: 30000
+    # idle_timeout_ms: 60000
   limits:
     max_bundle_bytes: 16777216
     draft_ttl_seconds: 86400
     activation_ttl_seconds: 604800
+  subscriptions:
+    # E4.02 codeQ subscription trigger. The invoker role runs a consumer per
+    # enabled SubscriptionBinding and reconciles the set on this interval.
+    # worker_pool_default seeds max_concurrency for new unordered bindings;
+    # ordered bindings always run with a single goroutine.
+    worker_pool_default: 4
+    refresh_seconds: 10
+  publish:
+    # E5.01: frozen-import-map resolver. The allowlist is empty by
+    # default so no remote fetching is permitted; only local-path
+    # imports resolve. Add hostnames (no scheme, no port) here to opt
+    # into a curated mirror. See wiki/Creating-Functions-JavaScript.md and
+    # wiki/Operators-Security.md.
+    imports:
+      allowed_mirrors: []
+      max_bytes_per_import: 4194304
+      timeout_ms: 10000
 
 cs_http_gateway:
   http:
     addr: :8081
+    # read_timeout_ms: 15000
+    # write_timeout_ms: 60000
+    # idle_timeout_ms: 60000
   limits:
     max_body_bytes: 6291456
     max_header_bytes: 65536
     max_query_bytes: 16384
   rate_limits:
+    # E1.04: per-tenant token bucket. When the bucket is empty the gateway
+    # responds 429 CS_RATE_LIMITED with a Retry-After header. tenant_burst
+    # defaults to tenant_rps when omitted.
     tenant_rps: 200
     function_rps: 20
 
 cs_invoker_pool:
   http:
     addr: :8082
+  # Where the processes without the invoker role reach the ones that have it,
+  # for example http://cs-invoker-pool:8082. Not needed when every role runs
+  # in one process, which is the default of cs-server.
+  # url: ""
+  # The host names under which functions reach this installation's HTTP
+  # gateway, for example sous.example.com. A cs.http.fetch to one of them
+  # carries X-CS-Parent-Activation, which links the activation it starts to
+  # the calling one; a fetch to any other host never does. Empty sends the
+  # header nowhere.
+  parent_activation_hosts: []
   workers:
+    # E1.04: max_inflight is the global concurrency cap inside one replica.
+    # The per-tenant cap is fixed at internal/limits.DefaultTenantMaxInflight
+    # (64) and can be overridden at process start with the env var
+    # CS_INVOKER_TENANT_INFLIGHT until a dedicated YAML key is added.
     threads: 32
     max_inflight: 2048
+  # Where the code of functions runs.
+  #   process - in processes of their own (the default). A process runs one
+  #             version of one function of one tenant and nothing else. It
+  #             is held to the function's memory (memoryMb) and processor
+  #             time, and when it breaks or is ended nothing else goes with
+  #             it. Each running function then takes a process: size
+  #             max_inflight to the memory of the machine.
+  #   none    - inside the invoker. Faster by the hand-over to a process
+  #             (see the wiki page Operators-Capacity-and-Limits), and with
+  #             no memory limit for cs-js functions. For installations that
+  #             run only code they trust.
+  # spare is how many fresh processes wait ready for functions that have
+  # none of their own. An invocation that finds none starts one, which
+  # takes a few milliseconds more
+  # (cs_invoker_function_processes_total{start="on_demand"}).
+  # keep is how many processes that ran a function are kept, for a minute,
+  # for its next invocation. With keep: 0 every invocation runs in a
+  # process nothing ran in before, at the cost of starting one each time.
+  isolation:
+    mode: process
+    spare: 4
+    keep: 32
   cache:
     bundles_max: 1000
     bytes_max: 536870912
@@ -84,19 +198,61 @@ cs_invoker_pool:
     max_result_bytes: 262144
     max_error_bytes: 65536
     max_log_bytes: 1048576
+  # Retries of the work nobody waits for: API calls in async mode, ticks of
+  # schedules and messages of subscriptions. A failed attempt returns the
+  # message to codeQ, which delivers it again after the wait; every attempt
+  # is an activation of its own, listed under the first. Work that fails for
+  # good answers its message as failed and leaves a copy on the dead-letter
+  # topic. A caller that waits (HTTP, a synchronous API call) is never
+  # retried here. See the wiki page Managing-Functions-Retries.
+  retry:
+    max_attempts: 1          # 1 disables retry; at most 10
+    base_ms: 500
+    max_ms: 30000
+    jitter_pct: 20
+    # A failure is named by the error type the runtime reported ("Timeout",
+    # "Exception", ...) or by the code of its status (CS_RUNTIME_TIMEOUT,
+    # CS_RUNTIME_EXCEPTION).
+    retryable_errors:
+      - CS_RUNTIME_TIMEOUT
+      - CS_RUNTIME_DEPENDENCY_ERROR
+      - CS_RATE_LIMITED
+      - Timeout
+    dlq_topic: ""            # empty = plugins.messaging.codeq.topics.dlq_invoke
 
-cs_scheduler:
-  tick_ms: 1000
-  max_catchup_ticks: 60
-  leader_election:
-    enabled: true
-    lease_name: cs-scheduler
+# E7.02: activation sampling lives on each trigger record, not in this
+# YAML. The example below shows the shape cs-control accepts when
+# creating an HTTP trigger; see wiki/Operators-Observability.md and
+# wiki/Operators-Configuration-Reference.md for the full reference.
+#
+# trigger:
+#   type: http
+#   source:
+#     method: POST
+#     path: /webhook
+#   sampling:
+#     mode: tail            # always (default) | head | tail | probabilistic
+#     head_per_minute: 50   # required when mode == head
+#     tail_on_error: true   # required (with tail_on_slow_ms) when mode == tail
+#     tail_on_slow_ms: 250
+#     probability: 0.05     # required when mode == probabilistic
 
+# Cadence: the role `cadence` polls it for the tasks of the worker bindings,
+# and the invoker records the heartbeats of the activities it runs there. Both
+# reach the gRPC API of the Cadence frontend (port 7833). Leave addr empty in
+# an installation without Cadence.
 cs_cadence_poller:
   cadence:
-    addr: localhost:7933
+    addr: localhost:7833    # host:port; a host alone uses 7833. CS_CADENCE_ADDR overrides it
+    # identity: sous-1      # how this process names itself to Cadence; default sous@<hostname>
+    # tls:
+    #   enabled: true
+    #   ca_file: /etc/cadence/ca.pem   # default: the system's authorities
+    #   cert_file: /etc/cadence/client.pem  # with key_file, for a frontend that asks for one
+    #   key_file: /etc/cadence/client.key
+    #   server_name: cadence-frontend  # when the certificate does not name the host of addr
   refresh_seconds: 10
   heartbeat:
-    max_per_second: 2
+    max_per_second: 2       # heartbeats of one activity sent to Cadence per second
   limits:
     max_inflight_tasks_default: 256

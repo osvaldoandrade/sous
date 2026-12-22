@@ -1,0 +1,88 @@
+// Package roles holds what the roles of the Sous server share. A role is one
+// of the jobs the server does (control plane, HTTP gateway, invoker, Cadence
+// poller); a process runs the roles it is started with, and the packages
+// below this one implement them.
+package roles
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"time"
+
+	"github.com/osvaldoandrade/sous/internal/authz"
+	"github.com/osvaldoandrade/sous/internal/cadence"
+	"github.com/osvaldoandrade/sous/internal/config"
+	"github.com/osvaldoandrade/sous/internal/invoke"
+	"github.com/osvaldoandrade/sous/internal/observability"
+	"github.com/osvaldoandrade/sous/internal/plugins/messaging"
+	"github.com/osvaldoandrade/sous/internal/plugins/persistence"
+	"github.com/osvaldoandrade/sous/internal/plugins/secrets"
+	"github.com/osvaldoandrade/sous/internal/runtime"
+)
+
+// The names of the roles, as the --roles flag takes them.
+const (
+	Control = "control"
+	Gateway = "gateway"
+	Invoker = "invoker"
+	Cadence = "cadence"
+)
+
+// Deps is what the roles of one process share.
+type Deps struct {
+	Config  config.Config
+	Store   persistence.Provider
+	Broker  messaging.Provider
+	Secrets secrets.Provider
+	AuthN   authz.Provider
+	// Invoker runs functions for the roles that have a caller waiting. It is
+	// the invoker role of this process, or a client of one elsewhere.
+	Invoker invoke.Invoker
+	// Metrics are served by every role at /metrics. Nil measures nothing.
+	Metrics *observability.Metrics
+	// Installation is the identity the processes of this installation show
+	// and recognize each other by. The invoker role needs it.
+	Installation *invoke.Installation
+	// Runtimes builds the runtimes the invoker role runs functions on in its
+	// own process, with what it gives every function. Nil runs cs-js alone.
+	Runtimes runtime.Assembler
+	// Cadence is the Cadence frontend, built from cs_cadence_poller.cadence;
+	// nil when the configuration names none. The cadence role needs it.
+	Cadence cadence.Frontend
+	// CadenceHeartbeats records the heartbeats of the activities the
+	// invoker role runs (cs.cadence.heartbeat), at the rate
+	// cs_cadence_poller.heartbeat.max_per_second allows. Nil when there is
+	// no Cadence: a heartbeat then fails.
+	CadenceHeartbeats runtime.CadenceProvider
+}
+
+// Serve runs an HTTP server until ctx ends, then lets requests in flight
+// finish for up to grace (server.shutdown_grace_ms) before it closes them. It
+// returns nil when it stopped because ctx ended.
+func Serve(ctx context.Context, server *http.Server, grace time.Duration) error {
+	failed := make(chan error, 1)
+	go func() { failed <- server.ListenAndServe() }()
+	select {
+	case err := <-failed:
+		return err
+	case <-ctx.Done():
+	}
+	stop, cancel := context.WithTimeout(context.WithoutCancel(ctx), grace)
+	defer cancel()
+	if err := server.Shutdown(stop); err != nil {
+		_ = server.Close()
+	}
+	if err := <-failed; err != nil && !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	return nil
+}
+
+// Ready reports whether the storage and the queue answer.
+func Ready(ctx context.Context, deps Deps) error {
+	if err := deps.Store.Ping(ctx); err != nil {
+		return err
+	}
+	return deps.Broker.Ping(ctx)
+}

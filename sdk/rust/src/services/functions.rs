@@ -1,0 +1,701 @@
+use std::collections::BTreeMap;
+use std::fmt;
+use std::future::{Future, IntoFuture};
+use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
+
+use bytes::Bytes;
+use futures::Stream;
+use futures::future::BoxFuture;
+use reqwest::Method;
+use serde::Deserialize;
+use serde_json::{Map, Value};
+
+use super::paginate;
+use crate::client::{Call, Client};
+use crate::error::{Error, Result};
+use crate::signing::SignRequest;
+use crate::types::{
+    Alias, CreateFunctionRequest, DraftUploaded, Function, FunctionDetail, List, ListOptions,
+    PublishVersionRequest, UploadDraftRequest, VersionAuthz, VersionConfig, VersionPublished,
+};
+
+/// The functions of the namespace.
+#[derive(Clone, Debug)]
+pub struct Functions {
+    client: Client,
+}
+
+/// The body of a draft upload: the files as JSON, or the bundle as an
+/// archive.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DraftUpload {
+    /// The files, by path, each in base64: `application/json`.
+    Files(UploadDraftRequest),
+    /// A `.tar.gz` of the files: `application/gzip`.
+    Gzip(Bytes),
+    /// A `.tar` of the files: `application/x-tar`.
+    Tar(Bytes),
+}
+
+impl From<UploadDraftRequest> for DraftUpload {
+    fn from(files: UploadDraftRequest) -> Self {
+        DraftUpload::Files(files)
+    }
+}
+
+impl Call<FunctionDetail> {
+    /// Also reads a function whose delete has not finished
+    /// (`include_deleted=true`).
+    pub fn include_deleted(self) -> Self {
+        self.query("include_deleted", "true")
+    }
+}
+
+impl Functions {
+    pub(crate) fn new(client: Client) -> Self {
+        Functions { client }
+    }
+
+    /// `createFunction`. A function that exists with the same runtime, entry
+    /// and handler is answered as it is.
+    pub fn create(&self, request: &CreateFunctionRequest) -> Call<Function> {
+        self.client
+            .call(
+                "createFunction",
+                Method::POST,
+                self.client.namespace_path().lit("functions"),
+            )
+            .json(request)
+    }
+
+    /// `listFunctions`: one page.
+    pub fn list_page(&self, options: &ListOptions) -> Call<List<Function>> {
+        self.client
+            .call(
+                "listFunctions",
+                Method::GET,
+                self.client.namespace_path().lit("functions"),
+            )
+            .page(options)
+    }
+
+    /// `listFunctions`: every function of the namespace, page after page.
+    pub fn list(
+        &self,
+        options: ListOptions,
+    ) -> impl Stream<Item = Result<Function>> + Send + 'static + use<> {
+        let this = self.clone();
+        let limit = options.limit;
+        paginate(options.cursor, move |cursor| {
+            this.list_page(&ListOptions { limit, cursor }).into_future()
+        })
+    }
+
+    /// `getFunction`: the function, its aliases and its latest version.
+    pub fn get(&self, name: &str) -> Call<FunctionDetail> {
+        self.client.call(
+            "getFunction",
+            Method::GET,
+            self.client
+                .namespace_path()
+                .lit("functions")
+                .param("name", name),
+        )
+    }
+
+    /// `deleteFunction`.
+    pub fn delete(&self, name: &str) -> Call<()> {
+        self.client.call_empty(
+            "deleteFunction",
+            Method::DELETE,
+            self.client
+                .namespace_path()
+                .lit("functions")
+                .param("name", name),
+        )
+    }
+
+    /// `uploadDraft`: a new draft of the function, from the files as JSON or
+    /// from an archive of them.
+    ///
+    /// ```no_run
+    /// # async fn run(client: sous_client::Client) -> sous_client::Result<()> {
+    /// use sous_client::types::UploadDraftRequest;
+    ///
+    /// let files = UploadDraftRequest::from_files([
+    ///     ("manifest.json", std::fs::read("hello/manifest.json").unwrap_or_default()),
+    ///     ("function.js", std::fs::read("hello/function.js").unwrap_or_default()),
+    /// ]);
+    /// let draft = client.functions().upload_draft("hello", files).await?;
+    /// println!("draft {}", draft.draft_id);
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn upload_draft(&self, name: &str, upload: impl Into<DraftUpload>) -> Call<DraftUploaded> {
+        let call = self.client.call(
+            "uploadDraft",
+            Method::PUT,
+            self.client
+                .namespace_path()
+                .lit("functions")
+                .param("name", name)
+                .lit("draft"),
+        );
+        match upload.into() {
+            DraftUpload::Files(files) => call.json(&files),
+            DraftUpload::Gzip(bytes) => call.body(bytes, "application/gzip"),
+            DraftUpload::Tar(bytes) => call.body(bytes, "application/x-tar"),
+        }
+    }
+
+    /// Deploys the function in directory `dir`, as `cs` does:
+    ///
+    /// 1. It reads `manifest.json`, and refuses a runtime other than `cs-js`
+    ///    (also when none is named), `cs-python` and `cs-wasm`.
+    /// 2. It creates the function when it does not exist.
+    /// 3. It uploads a draft of `manifest.json`, the entry file of the runtime
+    ///    (`function.js`, `function.py` or `module.wasm`) and the files that
+    ///    the manifest's imports name by `path`, none of which may be outside
+    ///    the directory.
+    /// 4. It publishes the draft, signed by the options'
+    ///    [signer](DeployOptions::with_signer) when they have one, and points
+    ///    the alias of the options at the new version.
+    ///
+    /// The configuration of the version is the one of the options, with the
+    /// limits of the manifest (`timeoutMs`, `memoryMb`, `maxConcurrency`) that
+    /// are set filling those the options leave at `None` or 0. The alias is
+    /// set with `setAlias` after the publish, rather than by the publish
+    /// itself, so that it moves also when the publish answers with a version
+    /// made before.
+    ///
+    /// The files are read with `std::fs`, which blocks the task while it reads
+    /// a manifest and an entry file; these are small, and the calls that
+    /// follow take far longer.
+    ///
+    /// ```no_run
+    /// # async fn run(client: sous_client::Client) -> sous_client::Result<()> {
+    /// use sous_client::services::DeployOptions;
+    ///
+    /// let deployed = client
+    ///     .functions()
+    ///     .deploy("functions/hello", DeployOptions::with_alias("prod"))
+    ///     .await?;
+    /// println!("{} is at version {}", deployed.function.name, deployed.version.version);
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub async fn deploy(
+        &self,
+        dir: impl AsRef<Path>,
+        options: DeployOptions,
+    ) -> Result<Deployment> {
+        let bundle = Bundle::read(dir.as_ref(), options.name.as_deref())?;
+        let name = bundle.name.as_str();
+        if options.sign.is_some() && bundle.has_imports {
+            return Err(Error::Manifest {
+                path: bundle.manifest_path.clone(),
+                reason: "it declares imports, which the publish adds to the bundle: the sha256 \
+                         of the published bundle is not the draft's, and cannot be signed before \
+                         the publish"
+                    .into(),
+            });
+        }
+        let config = full_config(options.config, &bundle);
+
+        let (function, created) = match self.get(name).await {
+            Ok(detail) => (detail.function, false),
+            Err(err) if err.is_not_found() => {
+                let request = CreateFunctionRequest {
+                    name: name.to_owned(),
+                    runtime: Some(bundle.runtime.clone()),
+                    entry: Some(bundle.entry.clone()),
+                    handler: Some("default".to_owned()),
+                };
+                (self.create(&request).await?, true)
+            }
+            Err(err) => return Err(err),
+        };
+
+        let draft = self
+            .upload_draft(name, UploadDraftRequest::from_files(bundle.files))
+            .await?;
+
+        let mut publish = self.client.versions().publish(
+            name,
+            &PublishVersionRequest {
+                draft_id: draft.draft_id.clone(),
+                config: Some(config.clone()),
+                alias: None,
+            },
+        );
+        if let Some(sign) = &options.sign {
+            let request = SignRequest::new(
+                &draft.sha256,
+                self.client.tenant(),
+                self.client.namespace(),
+                name,
+                config.clone(),
+            )
+            .map_err(|_| Error::Protocol {
+                operation: "uploadDraft",
+                reason: format!(
+                    "the sha256 of the draft, {:?}, is not 64 hex digits",
+                    draft.sha256
+                ),
+            })?;
+            publish = publish.signature(sign.0(draft.clone(), request).await?);
+        }
+        let version = publish.await?;
+
+        let alias = match options.alias.as_deref().filter(|a| !a.is_empty()) {
+            Some(alias) => Some(
+                self.client
+                    .aliases()
+                    .set(name, alias, version.version)
+                    .await?,
+            ),
+            None => None,
+        };
+
+        Ok(Deployment {
+            function,
+            created,
+            draft,
+            config,
+            version,
+            alias,
+        })
+    }
+}
+
+/// The whole configuration a version is stored with, every field explicit:
+/// that of the options, with what the server fills in from the manifest.
+/// A `timeout_ms`, `memory_mb` or `max_concurrency` left at `None` or 0
+/// takes the limit of the manifest, and capabilities left out take the
+/// manifest's, in the shape the server stores them.
+fn full_config(mut config: VersionConfig, bundle: &Bundle) -> VersionConfig {
+    let limits = bundle.limits;
+    let pick = |given: Option<i64>, manifest: Option<i64>| {
+        Some(given.filter(|v| *v != 0).or(manifest).unwrap_or(0))
+    };
+    config.timeout_ms = pick(config.timeout_ms, limits.timeout_ms);
+    config.memory_mb = pick(config.memory_mb, limits.memory_mb);
+    config.max_concurrency = pick(config.max_concurrency, limits.max_concurrency);
+    if config.capabilities.is_none() {
+        config.capabilities = Some(manifest_capabilities(bundle.capabilities.as_ref()));
+    }
+    config.env.get_or_insert_with(BTreeMap::new);
+    config.secrets.get_or_insert_with(Vec::new);
+    let authz = config.authz.get_or_insert_with(VersionAuthz::default);
+    authz.invoke_http_roles.get_or_insert_with(Vec::new);
+    authz.invoke_schedule_roles.get_or_insert_with(Vec::new);
+    authz.invoke_cadence_roles.get_or_insert_with(Vec::new);
+    config
+}
+
+/// The capabilities of a manifest as the server stores them: `{"kv":
+/// {"prefixes", "ops"}, "codeq": {"publish_topics"}, "http": {"allow_hosts",
+/// "timeout_ms"}}`. A list the manifest leaves out is `null` and a timeout
+/// 0, as the server reads them.
+fn manifest_capabilities(capabilities: Option<&Value>) -> Map<String, Value> {
+    let field = |group: &str, name: &str| {
+        capabilities
+            .and_then(|c| c.get(group))
+            .and_then(|g| g.get(name))
+            .cloned()
+    };
+    let list = |group: &str, name: &str| field(group, name).unwrap_or(Value::Null);
+    let timeout = field("http", "timeoutMs").unwrap_or_else(|| Value::from(0));
+    let shaped = serde_json::json!({
+        "kv": {"prefixes": list("kv", "prefixes"), "ops": list("kv", "ops")},
+        "codeq": {"publish_topics": list("codeq", "publishTopics")},
+        "http": {"allow_hosts": list("http", "allowHosts"), "timeout_ms": timeout},
+    });
+    match shaped {
+        Value::Object(map) => map,
+        _ => Map::new(),
+    }
+}
+
+/// The signing callback of a deploy: see [`DeployOptions::with_signer`].
+type SignFn =
+    dyn Fn(DraftUploaded, SignRequest) -> BoxFuture<'static, Result<String>> + Send + Sync;
+
+/// A signing callback, shared by the copies of the options.
+#[derive(Clone)]
+pub struct Signer(Arc<SignFn>);
+
+impl fmt::Debug for Signer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Signer(..)")
+    }
+}
+
+/// How [`Functions::deploy`] deploys a function.
+#[derive(Clone, Debug, Default)]
+pub struct DeployOptions {
+    /// The name of the function. By default, the `name` of the manifest, or
+    /// else the name of the directory.
+    pub name: Option<String>,
+    /// The alias to point at the new version. None when `None`.
+    pub alias: Option<String>,
+    /// The configuration of the version. A limit left at `None` or 0 takes the
+    /// manifest's, and capabilities left out take the manifest's; the deploy
+    /// sends the whole of it.
+    pub config: VersionConfig,
+    /// The signing callback, set with [`with_signer`](DeployOptions::with_signer).
+    pub sign: Option<Signer>,
+}
+
+impl DeployOptions {
+    /// A deploy that points `alias` at the new version.
+    pub fn with_alias(alias: impl Into<String>) -> Self {
+        DeployOptions {
+            alias: Some(alias.into()),
+            ..Default::default()
+        }
+    }
+
+    /// Signs the publish: `sign` is called after the upload with the draft
+    /// and a [`SignRequest`] of the tenant, the namespace, the function, the
+    /// sha256 of the draft and exactly the configuration the publish sends.
+    /// It returns the `X-CS-Signature` header, `<kid>:<signature>`, of the
+    /// payload [`signing_payload`](crate::signing::signing_payload) writes.
+    /// An error of the callback stops the deploy before the publish.
+    ///
+    /// A function whose manifest declares imports cannot be signed: the
+    /// publish adds them to the bundle, so its sha256 is not the draft's. The
+    /// deploy of one with a signer fails with [`Error::Manifest`] before it
+    /// sends anything.
+    ///
+    /// ```no_run
+    /// # fn sign(payload: &[u8]) -> Vec<u8> { Vec::new() }
+    /// use sous_client::services::DeployOptions;
+    /// use sous_client::signing::{signature_header, signing_payload};
+    ///
+    /// let options = DeployOptions::with_alias("prod").with_signer(|_draft, request| async move {
+    ///     let payload = signing_payload("kid_0123456789ab", &request);
+    ///     Ok(signature_header("kid_0123456789ab", &sign(&payload)))
+    /// });
+    /// ```
+    pub fn with_signer<F, Fut>(mut self, sign: F) -> Self
+    where
+        F: Fn(DraftUploaded, SignRequest) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<String>> + Send + 'static,
+    {
+        self.sign = Some(Signer(Arc::new(move |draft, request| {
+            Box::pin(sign(draft, request))
+        })));
+        self
+    }
+
+    /// Signs the publish with an Ed25519 key of the tenant, such as the one
+    /// [`SigningKeys::rotate`](crate::services::SigningKeys::rotate) made.
+    ///
+    /// ```no_run
+    /// # async fn run(client: sous_client::Client) -> sous_client::Result<()> {
+    /// use sous_client::services::DeployOptions;
+    /// use sous_client::signing::Ed25519Signer;
+    ///
+    /// let key = client.signing_keys().rotate().await?;
+    /// let options = DeployOptions::with_alias("prod").with_ed25519(Ed25519Signer::from_rotated(&key)?);
+    /// client.functions().deploy("functions/hello", options).await?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[cfg(feature = "ed25519")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "ed25519")))]
+    pub fn with_ed25519(self, signer: crate::signing::Ed25519Signer) -> Self {
+        self.with_signer(move |_draft, request| {
+            let header = signer.sign(&request);
+            async move { Ok(header) }
+        })
+    }
+}
+
+/// What [`Functions::deploy`] did.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct Deployment {
+    /// The function.
+    pub function: Function,
+    /// Whether the deploy created it.
+    pub created: bool,
+    /// The draft of the files.
+    pub draft: DraftUploaded,
+    /// The configuration the publish sent, whole.
+    pub config: VersionConfig,
+    /// The version the draft became.
+    pub version: VersionPublished,
+    /// The alias, when the options named one.
+    pub alias: Option<Alias>,
+}
+
+/// The fields of `manifest.json` a deploy reads.
+#[derive(Default, Deserialize)]
+struct Manifest {
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    runtime: Option<String>,
+    #[serde(default)]
+    limits: Option<ManifestLimits>,
+    #[serde(default)]
+    capabilities: Option<Value>,
+    #[serde(default)]
+    imports: Option<BTreeMap<String, ManifestImport>>,
+}
+
+#[derive(Clone, Copy, Default, Deserialize)]
+struct ManifestLimits {
+    #[serde(default, rename = "timeoutMs")]
+    timeout_ms: Option<i64>,
+    #[serde(default, rename = "memoryMb")]
+    memory_mb: Option<i64>,
+    #[serde(default, rename = "maxConcurrency")]
+    max_concurrency: Option<i64>,
+}
+
+#[derive(Default, Deserialize)]
+struct ManifestImport {
+    #[serde(default)]
+    path: Option<String>,
+}
+
+/// The files of a function directory, as a deploy uploads them.
+struct Bundle {
+    name: String,
+    runtime: String,
+    entry: String,
+    manifest_path: PathBuf,
+    limits: ManifestLimits,
+    capabilities: Option<Value>,
+    has_imports: bool,
+    files: BTreeMap<String, Vec<u8>>,
+}
+
+/// The runtimes a manifest may name.
+const RUNTIMES: &[&str] = &["cs-js", "cs-python", "cs-wasm"];
+
+/// The file a bundle of the runtime runs, as the server's bundles name it.
+fn entry_file(runtime: &str) -> &'static str {
+    match runtime {
+        "cs-python" => "function.py",
+        "cs-wasm" => "module.wasm",
+        _ => "function.js",
+    }
+}
+
+impl Bundle {
+    fn read(dir: &Path, name: Option<&str>) -> Result<Bundle> {
+        let manifest_path = dir.join("manifest.json");
+        let raw = read_file(&manifest_path)?;
+        let manifest: Manifest = serde_json::from_slice(&raw).map_err(|e| Error::Manifest {
+            path: manifest_path.clone(),
+            reason: format!("not valid JSON: {e}"),
+        })?;
+
+        let name = name
+            .map(str::to_owned)
+            .or_else(|| manifest.name.clone().filter(|n| !n.trim().is_empty()))
+            .or_else(|| directory_name(dir))
+            .ok_or_else(|| Error::Manifest {
+                path: manifest_path.clone(),
+                reason: "no name: give one in the options or in the manifest".into(),
+            })?;
+        let runtime = manifest
+            .runtime
+            .clone()
+            .filter(|r| !r.is_empty())
+            .unwrap_or_else(|| "cs-js".to_owned());
+        if !RUNTIMES.contains(&runtime.as_str()) {
+            return Err(Error::Manifest {
+                path: manifest_path,
+                reason: format!("the runtime {runtime:?} is none of {}", RUNTIMES.join(", ")),
+            });
+        }
+        let entry = entry_file(&runtime).to_owned();
+
+        let mut files = BTreeMap::new();
+        files.insert("manifest.json".to_owned(), raw);
+        files.insert(entry.clone(), read_file(&dir.join(&entry))?);
+        // Imports by path are files of the bundle, which the server freezes
+        // into it at publish time.
+        for (specifier, import) in manifest.imports.iter().flatten() {
+            let Some(path) = import.path.as_deref().filter(|p| !p.is_empty()) else {
+                continue;
+            };
+            let relative = bundle_path(path).ok_or_else(|| Error::Manifest {
+                path: manifest_path.clone(),
+                reason: format!("the import {specifier:?} names {path:?}, which is not a path inside the function"),
+            })?;
+            let key = relative
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+                .join("/");
+            if let std::collections::btree_map::Entry::Vacant(slot) = files.entry(key) {
+                slot.insert(read_file(&dir.join(&relative))?);
+            }
+        }
+
+        Ok(Bundle {
+            name,
+            runtime,
+            entry,
+            manifest_path,
+            limits: manifest.limits.unwrap_or_default(),
+            capabilities: manifest.capabilities,
+            has_imports: manifest.imports.as_ref().is_some_and(|i| !i.is_empty()),
+            files,
+        })
+    }
+}
+
+fn read_file(path: &Path) -> Result<Vec<u8>> {
+    std::fs::read(path).map_err(|source| Error::Io {
+        path: path.to_owned(),
+        source,
+    })
+}
+
+fn directory_name(dir: &Path) -> Option<String> {
+    let absolute = if dir.is_absolute() {
+        dir.to_owned()
+    } else {
+        std::env::current_dir().ok()?.join(dir)
+    };
+    let mut parts: Vec<String> = Vec::new();
+    for component in absolute.components() {
+        match component {
+            Component::Normal(part) => parts.push(part.to_string_lossy().into_owned()),
+            Component::ParentDir => {
+                parts.pop();
+            }
+            _ => {}
+        }
+    }
+    parts.pop().filter(|n| !n.is_empty())
+}
+
+/// A relative path that stays inside the function directory, or `None`.
+fn bundle_path(path: &str) -> Option<PathBuf> {
+    let path = Path::new(path.strip_prefix("./").unwrap_or(path));
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::Normal(part) => out.push(part),
+            Component::CurDir => {}
+            _ => return None,
+        }
+    }
+    (!out.as_os_str().is_empty()).then_some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_import_path_stays_inside() {
+        assert_eq!(bundle_path("lib/zod.js"), Some(PathBuf::from("lib/zod.js")));
+        assert_eq!(
+            bundle_path("./lib/zod.js"),
+            Some(PathBuf::from("lib/zod.js"))
+        );
+        assert_eq!(bundle_path("../secret"), None);
+        assert_eq!(bundle_path("/etc/passwd"), None);
+        assert_eq!(bundle_path("lib/../../x"), None);
+    }
+
+    fn bundle(limits: ManifestLimits, capabilities: Option<Value>) -> Bundle {
+        Bundle {
+            name: "f".into(),
+            runtime: "cs-js".into(),
+            entry: "function.js".into(),
+            manifest_path: PathBuf::from("manifest.json"),
+            limits,
+            capabilities,
+            has_imports: false,
+            files: BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn the_manifest_fills_what_the_options_leave_out() {
+        let limits = ManifestLimits {
+            timeout_ms: Some(3000),
+            memory_mb: Some(64),
+            max_concurrency: None,
+        };
+        let capabilities = serde_json::json!({
+            "kv": {"prefixes": ["ctr:"], "ops": ["get"]},
+            "codeq": {"publishTopics": ["jobs.*"]},
+            "http": {"allowHosts": [], "timeoutMs": 1500}
+        });
+        let config = VersionConfig {
+            timeout_ms: Some(9000),
+            memory_mb: Some(0),
+            ..Default::default()
+        };
+        let full = full_config(config, &bundle(limits, Some(capabilities)));
+        assert_eq!(
+            serde_json::to_value(&full).expect("json"),
+            serde_json::json!({
+                "timeout_ms": 9000, "memory_mb": 64, "max_concurrency": 0,
+                "env": {}, "secrets": [],
+                "authz": {"invoke_http_roles": [], "invoke_schedule_roles": [], "invoke_cadence_roles": []},
+                "capabilities": {
+                    "kv": {"prefixes": ["ctr:"], "ops": ["get"]},
+                    "codeq": {"publish_topics": ["jobs.*"]},
+                    "http": {"allow_hosts": [], "timeout_ms": 1500}
+                }
+            })
+        );
+        // Capabilities the options give are kept as they are, empty or not.
+        let given = VersionConfig {
+            capabilities: Some(Map::new()),
+            ..Default::default()
+        };
+        let full = full_config(given, &bundle(ManifestLimits::default(), None));
+        assert_eq!(full.capabilities, Some(Map::new()));
+        // A manifest without capabilities gives what the server reads of it.
+        let full = full_config(
+            VersionConfig::default(),
+            &bundle(ManifestLimits::default(), None),
+        );
+        assert_eq!(
+            Value::Object(full.capabilities.expect("capabilities")),
+            serde_json::json!({
+                "kv": {"prefixes": null, "ops": null},
+                "codeq": {"publish_topics": null},
+                "http": {"allow_hosts": null, "timeout_ms": 0}
+            })
+        );
+    }
+
+    #[test]
+    fn the_entry_file_follows_the_runtime() {
+        assert_eq!(entry_file("cs-js"), "function.js");
+        assert_eq!(entry_file("cs-python"), "function.py");
+        assert_eq!(entry_file("cs-wasm"), "module.wasm");
+        assert_eq!(entry_file("cs-something-else"), "function.js");
+    }
+
+    #[test]
+    fn the_directory_names_the_function() {
+        assert_eq!(
+            directory_name(Path::new("/tmp/functions/hello")),
+            Some("hello".into())
+        );
+        assert_eq!(
+            directory_name(Path::new("/tmp/functions/hello/")),
+            Some("hello".into())
+        );
+        assert_eq!(
+            directory_name(Path::new("/tmp/functions/hello/..")),
+            Some("functions".into())
+        );
+    }
+}

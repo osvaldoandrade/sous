@@ -1,0 +1,204 @@
+package observability
+
+import (
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+)
+
+func scrape(t *testing.T, m *Metrics) string {
+	t.Helper()
+	w := httptest.NewRecorder()
+	m.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	raw, _ := io.ReadAll(w.Result().Body)
+	return string(raw)
+}
+
+func wantLines(t *testing.T, exposition string, lines ...string) {
+	t.Helper()
+	for _, line := range lines {
+		if !strings.Contains(exposition, line+"\n") {
+			t.Errorf("the metrics have no line %q in:\n%s", line, grep(exposition, strings.SplitN(line, "{", 2)[0]))
+		}
+	}
+}
+
+func grep(exposition, name string) string {
+	var out []string
+	for _, line := range strings.Split(exposition, "\n") {
+		if strings.HasPrefix(line, name) {
+			out = append(out, line)
+		}
+	}
+	return strings.Join(out, "\n")
+}
+
+func TestInvocationsAreCountedByTheirOutcome(t *testing.T) {
+	m := NewMetrics()
+	m.Invocation("acme-dev", "default", "pay", "http", "cs-js", "success", 40*time.Millisecond)
+	m.Invocation("acme-dev", "default", "pay", "http", "cs-js", "success", 4*time.Second)
+	m.Invocation("acme-dev", "default", "pay", "schedule", "cs-js", "error", time.Millisecond)
+	wantLines(t, scrape(t, m),
+		`cs_invocations_total{function="pay",namespace="default",runtime="cs-js",status="success",tenant="acme-dev",trigger="http"} 2`,
+		`cs_invocations_total{function="pay",namespace="default",runtime="cs-js",status="error",tenant="acme-dev",trigger="schedule"} 1`,
+		// The latency objective reads the bucket at 3000 ms.
+		`cs_invocation_duration_ms_bucket{tenant="acme-dev",trigger="http",le="3000"} 1`,
+		`cs_invocation_duration_ms_bucket{tenant="acme-dev",trigger="http",le="+Inf"} 2`,
+	)
+}
+
+func TestInvokerLevelsAndCounts(t *testing.T) {
+	m := NewMetrics()
+	left := m.Admitted("acme-dev")
+	m.Admitted("acme-dev")
+	m.Admitted("globex-dev")
+	left()
+	m.Refused("tenant")
+	m.Refused("tenant")
+	m.ColdStart("cs-js")
+	m.QueueLag("cs.invoke", 1500*time.Millisecond)
+	m.QueueLag("cs.invoke", -time.Second) // clocks differ: never negative
+	m.ScheduleTick("ran")
+	kept := 3.0
+	m.Observe("cs_invoker_cache_items", "kept", false, func() float64 { return kept })
+	m.Observe("cs_invoke_retry_total", "retries", true, func() float64 { return 7 })
+	wantLines(t, scrape(t, m),
+		`cs_invoker_inflight{tenant="acme-dev"} 1`,
+		`cs_invoker_inflight{tenant="globex-dev"} 1`,
+		`cs_invoker_refused_total{reason="tenant"} 2`,
+		`cs_invoker_cold_starts_total{runtime="cs-js"} 1`,
+		`cs_invoker_queue_lag_ms{topic="cs.invoke"} 0`,
+		`cs_schedule_ticks_total{outcome="ran"} 1`,
+		`cs_invoker_cache_items 3`,
+		`cs_invoke_retry_total 7`,
+	)
+	kept = 5
+	wantLines(t, scrape(t, m), `cs_invoker_cache_items 5`)
+}
+
+// Requests are named by the route they matched, so that tenants and function
+// names do not multiply the series.
+func TestRequestsAreCountedByRouteNotByPath(t *testing.T) {
+	m := NewMetrics()
+	r := chi.NewRouter()
+	r.Use(m.Middleware("control"))
+	r.Post("/v1/tenants/{tenant}/namespaces/{namespace}/functions/{name}/versions", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusCreated)
+	})
+	r.Get("/v1/tenants/{tenant}/activations/{id}", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("ok")) // no explicit status: 200
+	})
+	r.Get("/boom", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		w.WriteHeader(http.StatusOK) // too late: the first status counts
+	})
+	for _, call := range [][2]string{
+		{http.MethodPost, "/v1/tenants/acme-dev/namespaces/default/functions/pay/versions"},
+		{http.MethodPost, "/v1/tenants/globex-dev/namespaces/shop/functions/ship/versions"},
+		{http.MethodGet, "/v1/tenants/acme-dev/activations/a1"},
+		{http.MethodGet, "/boom"},
+		{http.MethodGet, "/nothing/here/" + strings.Repeat("x", 40)},
+	} {
+		r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(call[0], call[1], nil))
+	}
+	exposition := scrape(t, m)
+	wantLines(t, exposition,
+		`cs_api_requests_total{method="POST",route="/v1/tenants/{tenant}/namespaces/{namespace}/functions/{name}/versions",service="control",status="201"} 2`,
+		`cs_api_requests_total{method="GET",route="/v1/tenants/{tenant}/activations/{id}",service="control",status="200"} 1`,
+		`cs_api_requests_total{method="GET",route="/boom",service="control",status="500"} 1`,
+		`cs_api_requests_total{method="GET",route="unmatched",service="control",status="404"} 1`,
+		`cs_api_request_duration_ms_count{route="/v1/tenants/{tenant}/namespaces/{namespace}/functions/{name}/versions",service="control"} 2`,
+	)
+	if strings.Contains(exposition, "acme-dev") || strings.Contains(exposition, "xxxx") {
+		t.Fatal("a tenant or a path that matched nothing became a label")
+	}
+}
+
+// Code that is handed no metrics measures nothing and still works.
+func TestNoMetricsIsNotAnError(t *testing.T) {
+	var m *Metrics
+	m.Invocation("t", "n", "f", "http", "cs-js", "success", time.Second)
+	m.Admitted("t")()
+	m.Refused("tenant")
+	m.QueueLag("cs.invoke", time.Second)
+	m.ColdStart("cs-js")
+	m.ScheduleTick("ran")
+	m.Observe("x", "x", true, func() float64 { return 1 })
+	called := false
+	handler := m.Middleware("gateway")(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { called = true }))
+	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil))
+	if !called || strings.Contains(scrape(t, m), "cs_") {
+		t.Fatalf("handler called: %v; metrics: %q", called, scrape(t, m))
+	}
+}
+
+// The dashboards, alerts and objectives under deploy/observability read
+// metrics by name. Each name they read has to be one a process exposes.
+func TestDashboardsReadMetricsThatExist(t *testing.T) {
+	m := NewMetrics()
+	// What the invoker exposes besides the set itself (see exposeCounts in
+	// the invoker role).
+	for _, name := range []string{"cs_invoker_cache_items", "cs_invoker_cache_bytes", "cs_invoke_retry_total", "cs_invoke_retry_success_total", "cs_invoke_dlq_total"} {
+		m.Observe(name, name, strings.HasSuffix(name, "_total"), func() float64 { return 0 })
+	}
+	m.Invocation("t", "n", "f", "http", "cs-js", "success", time.Second)
+	m.Admitted("t")
+	m.Refused("tenant")
+	m.QueueLag("cs.invoke", time.Second)
+	m.ColdStart("cs-js")
+	m.ScheduleTick("ran")
+	m.FunctionProcess("kept")
+	m.FunctionStopped("memory")
+	m.Middleware("control")(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil))
+	exposed := map[string]bool{}
+	for _, line := range strings.Split(scrape(t, m), "\n") {
+		if name := regexp.MustCompile(`^cs_[a-z_]+`).FindString(line); name != "" {
+			exposed[name] = true
+		}
+	}
+
+	files, err := filepath.Glob("../../deploy/observability/*")
+	if err != nil || len(files) < 4 {
+		t.Fatalf("the observability files: %v, %v", files, err)
+	}
+	read := map[string][]string{}
+	for _, file := range files {
+		if strings.HasSuffix(file, ".md") {
+			continue
+		}
+		raw, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range regexp.MustCompile(`\bcs_[a-z_]+`).FindAllString(string(raw), -1) {
+			read[name] = append(read[name], filepath.Base(file))
+		}
+	}
+	var missing []string
+	for name, where := range read {
+		// The objectives record their own series, and the dashboards carry a
+		// version under a name of this form.
+		if strings.HasPrefix(name, "cs_slo_") || name == "cs_dashboard_version" {
+			continue
+		}
+		if !exposed[name] {
+			missing = append(missing, name+" (in "+where[0]+")")
+		}
+	}
+	sort.Strings(missing)
+	if len(missing) > 0 {
+		t.Fatalf("read under deploy/observability but exposed by no process:\n%s", strings.Join(missing, "\n"))
+	}
+	if len(read) < 8 {
+		t.Fatalf("only %d metric names were found under deploy/observability", len(read))
+	}
+}

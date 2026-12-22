@@ -1,0 +1,219 @@
+// Package invoker is the role that runs functions. Its Executor admits an
+// invocation, runs it and records what happened, for two kinds of caller:
+// the roles that have somebody waiting for the answer, which call Invoke
+// directly or through the internal HTTP endpoint, and the consumers of this
+// role, which take from codeQ the work that nobody waits for.
+//
+// The rules of an invocation are in internal/app/invocation. The Executor
+// is the adapter that gives them the storage, the queue, the runtimes, the
+// pool of processes, the secrets and the egress policy.
+package invoker
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/osvaldoandrade/sous/internal/app/activations"
+	"github.com/osvaldoandrade/sous/internal/app/invocation"
+	"github.com/osvaldoandrade/sous/internal/config"
+	"github.com/osvaldoandrade/sous/internal/domain"
+	"github.com/osvaldoandrade/sous/internal/invoke"
+	"github.com/osvaldoandrade/sous/internal/observability"
+	"github.com/osvaldoandrade/sous/internal/plugins/messaging"
+	"github.com/osvaldoandrade/sous/internal/plugins/persistence"
+	"github.com/osvaldoandrade/sous/internal/plugins/secrets"
+	"github.com/osvaldoandrade/sous/internal/roles"
+	"github.com/osvaldoandrade/sous/internal/runtime"
+	"github.com/osvaldoandrade/sous/internal/worker"
+)
+
+// recordTimeout bounds the writes that clean up after a run whose caller
+// may be gone.
+const recordTimeout = 10 * time.Second
+
+// Executor runs functions.
+type Executor struct {
+	cfg    config.Config
+	store  persistence.Provider
+	broker messaging.Provider
+	runner *runtime.Runner
+	// workers runs each invocation in a process of its own. It is nil when
+	// functions run inside the invoker (cs_invoker_pool.isolation.mode).
+	workers  *worker.Pool
+	logger   *observability.Logger
+	gate     *invocation.Gate
+	samplers *samplerCache
+	clock    func() time.Time
+	bundles  *bundleCache
+	// secretsProvider resolves VersionConfig.Secrets references at
+	// activation start so the runtime can expose them via cs.env.get.
+	secretsProvider secrets.Provider
+	// installation recognizes the other processes of this installation on
+	// the internal endpoint. It is nil in an Executor that serves none.
+	installation *invoke.Installation
+	// recorder makes the activations durable; nil writes each one to the
+	// store before the invocation is answered.
+	recorder invocation.Recorder
+
+	// flights holds the activations this process is running, so that the
+	// same invocation arriving twice at once runs once.
+	flights invocation.Flights
+	// watchers are told of each activation whose final state this executor
+	// recorded. Nil tells nobody.
+	watchers *activations.Hub
+
+	retryMetrics *retryMetrics
+	metrics      *observability.Metrics
+	// defaultRetryPolicy applies to the invocations that nobody waits for.
+	// It comes from cs_invoker_pool.retry.
+	defaultRetryPolicy domain.RetryPolicy
+}
+
+var _ invoke.Invoker = (*Executor)(nil)
+
+// New builds the executor of this process from the shared dependencies.
+func New(deps roles.Deps) (*Executor, error) {
+	cfg := deps.Config
+	installation := deps.Installation
+	if installation == nil {
+		return nil, errors.New("the invoker role needs the identity of the installation (roles.Deps.Installation)")
+	}
+	e := &Executor{
+		cfg:                cfg,
+		store:              deps.Store,
+		broker:             deps.Broker,
+		secretsProvider:    deps.Secrets,
+		installation:       installation,
+		logger:             observability.NewLogger("cs-invoker"),
+		gate:               invocation.NewGate(cfg.CSInvokerPool.Workers.MaxInflight, newTenantInflight(tenantInflightCapacity())),
+		samplers:           newSamplerCache(),
+		clock:              time.Now,
+		bundles:            newBundleCache(cfg.CSInvokerPool.Cache.BundlesMax, cfg.CSInvokerPool.Cache.BytesMax),
+		retryMetrics:       &retryMetrics{},
+		metrics:            deps.Metrics,
+		defaultRetryPolicy: defaultRetryPolicyFromConfig(cfg),
+		watchers:           &activations.Hub{},
+	}
+	e.exposeCounts()
+	functionKV := runtimeKV{store: deps.Store}
+	functionPublisher := newRuntimePublisher(deps.Broker, cfg)
+	caps := cfg.CSInvokerPool.Limits
+	wiring := runtime.Wiring{
+		KV: functionKV, CodeQ: functionPublisher, Cadence: deps.CadenceHeartbeats,
+		MaxResultBytes: caps.MaxResultBytes, MaxErrorBytes: caps.MaxErrorBytes, MaxLogBytes: caps.MaxLogBytes,
+	}
+	e.runner = runtime.New(wiring, deps.Runtimes.Build(wiring))
+	if cfg.CSInvokerPool.Isolation.Mode == config.IsolationProcess {
+		workers, err := e.newWorkers(wiring)
+		if err != nil {
+			return nil, fmt.Errorf("cs_invoker_pool.isolation.mode %q: %w", config.IsolationProcess, err)
+		}
+		e.workers = workers
+	}
+	return e, nil
+}
+
+// newWorkers starts the pool of processes that functions run in, which serve
+// the functions with what wiring gives them.
+func (e *Executor) newWorkers(wiring runtime.Wiring) (*worker.Pool, error) {
+	isolation, caps := e.cfg.CSInvokerPool.Isolation, e.cfg.CSInvokerPool.Limits
+	spare := isolation.Spare
+	if spare < 1 {
+		spare = config.DefaultIsolationSpare
+	}
+	keep := config.DefaultIsolationKeep
+	if isolation.Keep != nil {
+		keep = *isolation.Keep
+	}
+	return worker.New(worker.Config{
+		Spare: spare, Keep: keep, KV: wiring.KV, CodeQ: wiring.CodeQ, Cadence: wiring.Cadence,
+		MaxResultBytes: caps.MaxResultBytes, MaxErrorBytes: caps.MaxErrorBytes, MaxLogBytes: caps.MaxLogBytes,
+		ParentActivationHosts: e.cfg.CSInvokerPool.ParentActivationHosts, Logger: e.logger,
+		Started: e.metrics.FunctionProcess,
+		Stopped: e.metrics.FunctionStopped,
+	})
+}
+
+// Close ends what the executor keeps running besides its invocations: the
+// spare processes for functions.
+func (e *Executor) Close() {
+	if e.workers != nil {
+		e.workers.Close()
+	}
+}
+
+// Invoke runs one invocation and returns its outcome.
+//
+// With a caller waiting (req.CallerWaits) nothing is queued: an invoker at
+// one of its limits refuses with an error that the caller sees as 429, the
+// function is interrupted when ctx ends, and the activation is recorded in
+// one write after the function returned. Work that nobody waits for runs
+// when there is room for it, and fails with invocation.ErrNoRoom at once
+// when its tenant or its function has none, for its consumer to offer it
+// again later. Its activation is recorded when it starts, so that a second
+// delivery of the same work finds it.
+//
+// An invocation whose activation already finished is answered with the
+// stored outcome instead of another run.
+func (e *Executor) Invoke(ctx context.Context, req domain.InvocationRequest) (domain.InvocationResult, error) {
+	result, _, err := e.execute(ctx, req)
+	return result, err
+}
+
+// execute is Invoke, and also reports whether the function ran now: false
+// means that the outcome is the one another run produced, an earlier one
+// that stored it or one in progress in this process.
+func (e *Executor) execute(ctx context.Context, req domain.InvocationRequest) (domain.InvocationResult, bool, error) {
+	return e.flights.Do(ctx, req.Tenant, req.ActivationID, func() (domain.InvocationResult, bool, error) {
+		return e.executeAlone(ctx, req)
+	})
+}
+
+// executeAlone takes an invocation through its steps: it is admitted, what
+// it names is resolved, its activation begins, what the function needs is
+// prepared, the function runs, and the outcome is recorded.
+func (e *Executor) executeAlone(ctx context.Context, req domain.InvocationRequest) (domain.InvocationResult, bool, error) {
+	if err := invocation.Validate(req); err != nil {
+		return domain.InvocationResult{}, false, err
+	}
+	release, err := e.admit(ctx, req)
+	if err != nil {
+		return domain.InvocationResult{}, false, err
+	}
+	defer release()
+	defer e.metrics.Admitted(req.Tenant)()
+
+	if stored, done, err := e.finished(ctx, req); done || err != nil {
+		return stored, false, err
+	}
+	j, err := e.resolve(ctx, req)
+	if err != nil {
+		return domain.InvocationResult{}, false, err
+	}
+	leave, err := e.enterVersion(ctx, j)
+	if err != nil {
+		return domain.InvocationResult{}, false, err
+	}
+	defer leave()
+	if stored, done, err := e.begin(ctx, j); done || err != nil {
+		return stored, false, err
+	}
+	execCtx, err := e.prepare(ctx, j)
+	if err != nil {
+		return domain.InvocationResult{}, false, err
+	}
+	out, err := e.run(execCtx, j.code.Bundle, j.req, j.target.Version, j.env, j.egress)
+	if err != nil {
+		return domain.InvocationResult{}, false, err
+	}
+	// max_concurrency limits how many copies of the function run. The next
+	// one need not wait until the outcome of this one is written.
+	leave()
+	result, err := e.record(ctx, j, out)
+	if err != nil {
+		return domain.InvocationResult{}, false, err
+	}
+	return result, true, nil
+}

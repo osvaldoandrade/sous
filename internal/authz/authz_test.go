@@ -2,7 +2,6 @@ package authz
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -129,7 +128,19 @@ func TestRequireAction(t *testing.T) {
 
 func TestAuthnProviderInterfaceCompile(t *testing.T) {
 	var _ Provider = fakeProvider{name: "x"}
-	if errors.Is(nil, nil) {
-		// keep linter quiet for imported errors package
+}
+
+func TestTenantMatchesFailsClosed(t *testing.T) {
+	if !TenantMatches(Principal{Tenant: "t_abc123"}, "t_abc123") {
+		t.Fatal("a principal must match its own tenant")
+	}
+	if TenantMatches(Principal{Tenant: "t_abc123"}, "t_other1") {
+		t.Fatal("a principal must not match another tenant")
+	}
+	if TenantMatches(Principal{Roles: []string{"role:admin"}}, "t_abc123") {
+		t.Fatal("a principal without a tenant must not match any tenant")
+	}
+	if TenantMatches(Principal{}, "") {
+		t.Fatal("an empty tenant must never match")
 	}
 }

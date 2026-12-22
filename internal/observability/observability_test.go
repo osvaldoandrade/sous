@@ -7,8 +7,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
-
-	"github.com/prometheus/client_golang/prometheus"
 )
 
 func TestRequestIDHelpersAndMiddleware(t *testing.T) {
@@ -53,16 +51,6 @@ func TestLoggerWritesJSON(t *testing.T) {
 	}
 }
 
-func TestMetricsHandler(t *testing.T) {
-	h := MetricsHandler(prometheus.NewRegistry())
-	r := httptest.NewRequest(http.MethodGet, "/metrics", nil)
-	w := httptest.NewRecorder()
-	h.ServeHTTP(w, r)
-	if w.Code != http.StatusOK {
-		t.Fatalf("unexpected status: %d", w.Code)
-	}
-}
-
 func TestLoggerWarnErrorAndMetricsNilRegistry(t *testing.T) {
 	var buf bytes.Buffer
 	logger := NewLoggerWithWriter("svc", &buf)
@@ -76,8 +64,9 @@ func TestLoggerWarnErrorAndMetricsNilRegistry(t *testing.T) {
 	stdoutLogger := NewLogger("svc-stdout")
 	stdoutLogger.Info(context.Background(), "ok")
 
-	// Nil registry branch.
-	h := MetricsHandler(nil)
+	// A process without metrics still answers at /metrics.
+	var none *Metrics
+	h := none.Handler()
 	r := httptest.NewRequest(http.MethodGet, "/metrics", nil)
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, r)

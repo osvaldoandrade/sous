@@ -1,0 +1,162 @@
+# Development Tools: Local Test
+
+The local test command is the canonical inner loop for SOUS function authors. When a developer types `cs fn test`, the CLI loads the function from a directory and executes it through the same runtime adapter that the platform uses in production: goja for `cs-js`, a `python3 -I -S` subprocess for `cs-python`, and wazero for `cs-wasm`. No cluster is contacted, no draft is uploaded, and no activation is recorded. The author edits the handler, runs `cs fn test`, reads the result, and iterates — every cycle goes through the same bundle path, the same manifest validation, and the same host API surface the published version will hit.
+
+The command lives in [`internal/cli/cmd_fn_localtest.go`](https://github.com/osvaldoandrade/sous/blob/main/internal/cli/cmd_fn_localtest.go), and the runner it uses in [`internal/cli/localrun`](https://github.com/osvaldoandrade/sous/blob/main/internal/cli/localrun). It reads the function with [`internal/cli/fundir`](https://github.com/osvaldoandrade/sous/blob/main/internal/cli/fundir): `manifest.json`, the entry file of the manifest's runtime (`function.js`, `function.py` or `module.wasm`), and the files the manifest's imports name by path. It builds the canonical bundle with `bundle.BuildCanonical`, the same bundling step as a publish, and runs it.
+
+This design preserves the property that gives SOUS its agent-friendliness: the local result is the cluster result. The same bundle bytes hash to the same `sha256`. The same manifest is parsed by the same validator. The same host API surface is exposed by the same runtime code — for `cs-js`, `cs.log`, `cs.kv`, `cs.codeq`, `cs.http` and `cs.env` on the same goja VM. A handler that passes `cs fn test` locally and then fails when invoked through `cs invoke` indicates a real difference — a missing capability, a host network policy, a tenant quota, the memory limit that only the cluster applies to `cs-js` — not a runtime drift.
+
+The command is the first thing an author runs after `cs fn init`. It is the last thing they run before `cs publish`. Every loop in between is `edit handler → cs fn test → read the outcome → repeat`. The time budget per loop is sub-second on the cs-js path because the runner is in-process and the bundle build is deterministic. The cs-python path pays the subprocess startup cost, which lands in the low tens of milliseconds. The cs-wasm path is in-process again because wazero is a pure-Go runtime.
+
+The runner is not a mock. It is the same runner code that backs the invoker (the `invoker` role of `cs-server`): `localrun` wires the cs-js runner (`runtime.New`) with a registry that holds the cs-python and cs-wasm adapters (`python.New`, `wasm.New`), which only `cmd/cs-cli` builds, as only `cmd/cs-server` does for the server. The cs-js runner hands a function of either runtime to its adapter, as in the invoker.
+
+The decision to keep the runner in-process for cs-js and cs-wasm is deliberate. Both adapters are pure-Go libraries — goja for cs-js, wazero for cs-wasm — and both can be embedded into the CLI binary without extra system dependencies. The cs-python adapter is necessarily a subprocess because the cs-python guest needs a real Python interpreter; the adapter extracts the bundle into a fresh temporary directory, spawns `python3 -I -S` there with the function's resource limits, writes the request to its standard input, and reads the response from its standard output. The protocol is the same whether the CLI or the production invoker runs the adapter.
+
+## Without the platform
+
+What the runtime gives a function besides its code comes from the services of the platform: `cs.kv` from CefasDB, `cs.codeq` from codeQ, `cs.http` from the network, under the egress policy of the tenant. `cs fn test` has none of them, and does not pretend to: a call to `cs.kv`, `cs.codeq` or `cs.http` throws an error that names the call and says that it is not available without the platform. The checks of the manifest come first, as on the platform, so a call that the manifest does not allow still fails with `CS_RUNTIME_CAPABILITY_DENIED`, which is what the author needs to know first.
+
+A handler whose path calls a service therefore fails locally at that call. Two ways keep such a handler testable: keep the logic that matters in functions that take values, and call the services at the edges; or run it on a dev stack with `cs fn deploy` and `cs invoke`.
+
+## Project layout
+
+A SOUS function project is a directory with two required files and a conventional layout for ancillary test inputs:
+
+```
+reconcile/
+  function.js           # required: handler source
+  manifest.json         # required: schema, runtime, limits, capabilities
+  fixtures/
+    happy.json          # event JSON
+    empty.json
+    malformed.json
+  README.md
+```
+
+The `manifest.json` filename and the entry filename of each runtime (`function.js`, `function.py`, `module.wasm`) are part of the bundle contract. They are non-negotiable. A `cs-js` project that swaps `function.js` for `index.js` will not load, and the CLI reports `error: no function.js in <dir>` with a `next step:` line, and exits `1`, before the runner is invoked. `fixtures/` and `README.md` stay on disk.
+
+The `fixtures/` directory is a convention adopted across the SOUS examples. The CLI does not parse this directory or auto-discover anything inside it; the convention exists so that `cs fn test . --event fixtures/happy.json` is a stable idiom across projects.
+
+For multi-runtime projects, the convention is to keep separate top-level files: `function.js` for the cs-js variant, `function.py` for the cs-python variant, and `module.wasm` for the cs-wasm variant. The manifest's `runtime` field selects which one the bundle uses, and `cs fn test` and `cs publish` read the entry file of that runtime and no other.
+
+## Running a fixture
+
+The minimal invocation runs the function in the current directory with the event `{}`:
+
+```bash
+cs fn test
+```
+
+The output is what `cs invoke` prints for an invocation on the platform: the activation, its status and its duration, then the status code, the headers and the body the function returned. The log of the run goes to standard error, a line each. With `-o json` the outcome is the `InvokeResult` of the API, the same object `cs invoke -o json` prints:
+
+```json
+{
+  "activation_id": "5eca4147-f630-45d4-b560-a53de4d63bf0",
+  "duration_ms": 1,
+  "error": null,
+  "result": {
+    "statusCode": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": "{\"ok\":true,\"event\":{}}"
+  },
+  "status": "success"
+}
+```
+
+To drive the handler with a real event, name the directory and point `--event` at a JSON file, or give the event inline with `--data`; `--event -` reads it from standard input:
+
+```bash
+cs fn test ./services/reconcile --event fixtures/happy.json
+cs fn test ./services/reconcile --data '{"order_id":"ord_01HZ"}'
+```
+
+The CLI parses the event as JSON before the runner is invoked, so a malformed fixture is an error of the CLI, not a type panic inside the handler. A cs-js handler receives the event as its first argument; a cs-python handler finds it under `"event"` in the JSON document on its standard input; a cs-wasm module finds it under `"event"` in the request document the host writes into its memory. The `--event` path is resolved against the current working directory, not the directory of the function.
+
+The request is that of an activation of tenant `local`, namespace `local`, function `local`, with the principal `cli` and the role `role:app`. `--trigger` sets `ctx.trigger.type` — `api` by default, or `http`, `schedule`, `subscription` or `cadence` — with the keys of `ctx.trigger.source` that the platform sets for that trigger, such as `schedule_name` and `tick_id` for a schedule. `--env NAME=VALUE`, repeated, gives the function its variables, which a cs-js function reads with `cs.env.get`.
+
+## Writing fixtures
+
+A fixture is a single JSON document, the event of the run. The shape is whatever the handler expects:
+
+```json
+{
+  "kind": "order.created",
+  "order_id": "ord_01HZ",
+  "amount_cents": 12500,
+  "currency": "USD"
+}
+```
+
+Authors typically keep three categories of fixture beside the handler.
+
+A *happy path* fixture covers the canonical input the function was designed for. It is the first fixture written, the one referenced in the README, and the one CI runs on every PR.
+
+*Edge cases* exercise empty maps, missing optional keys, and boundary numeric values. They are the fixtures that catch the off-by-one errors and the unhandled-null branches that production traffic eventually surfaces.
+
+*Adversarial inputs* test that the function refuses malformed payloads with a clean error, not a 500. The function should reject them with a typed `4xx` response, not crash the runtime.
+
+Fixtures intentionally do not carry expected outputs. `cs fn test` is a runner, not a comparator. To assert on output shape across runtimes, authors graduate the fixture to the parity harness, which does enforce a golden result. See [Parity Harness](Development-Tools-Parity-Harness) for the format.
+
+## Asserting on outputs
+
+The first pattern is shell-based. Ask for JSON and compare the relevant field with `jq`:
+
+```bash
+result=$(cs fn test . --event fixtures/happy.json -o json)
+status=$(echo "$result" | jq -r .result.statusCode)
+if [ "$status" != "200" ]; then
+  echo "expected 200, got $status" >&2
+  exit 1
+fi
+```
+
+The second pattern is to write a Go test that calls the runner, as the parity harness does (see `internal/runtime/parity/parity.go`), which keeps the assertion next to the handler and runs under `go test`.
+
+## Secrets
+
+The CLI resolves no secrets. A cs-js function reads its secrets with `cs.env.get(name)`, as it reads its variables, so `--env NAME=value` stands in for a secret in a local run: `cs fn test . --env STRIPE_KEY=sk_test_local_only`. Never pass a real production secret on a command line, which other users of the machine may see.
+
+## Exit codes for CI integration
+
+The CLI returns the exit codes that [CLI](Developers-CLI#exit-codes) documents:
+
+- `0` — the function ran and succeeded.
+- `1` — the CLI could not run it: bad arguments, a missing file, a malformed fixture.
+- `3` — the function ran and failed: status `error` or `timeout`.
+
+`2`, for a server that fails or cannot be reached, does not happen: `cs fn test` contacts no server. A typical CI block runs the handler against every fixture:
+
+```bash
+set -e
+for fx in fixtures/*.json; do
+  echo "::group::$fx"
+  cs fn test . --event "$fx"
+  echo "::endgroup::"
+done
+```
+
+## Failure modes and how to read them
+
+A *harness failure* is the CLI's own problem: a missing `manifest.json` or entry file, a manifest that is not JSON or names an unknown runtime, a fixture that does not parse as JSON, or an argument the CLI does not understand. It exits `1` and writes the error to standard error (`error: no function.js in ./reconcile`, followed by a `next step:` line).
+
+A *runtime failure* is the function's problem: a manifest that is JSON but fails validation, a syntax error, an unhandled exception, a call to a service the run does not have, or a capability the manifest lacks. It exits `3`; the outcome on standard output has `status: error` and the `error` of the run, and standard error says which activation failed and why.
+
+A *timeout* is the deadline's problem: the handler took longer than `manifest.limits.timeoutMs` (three seconds when the manifest says nothing) to return. It exits `3`, with `status: timeout`.
+
+## What the CLI does not do
+
+The CLI does not validate the bundle against the publish-time policy. It does not check that `invoke_http_roles` is non-empty. It does not run the determinism linter, which only the publish runs. Those checks are the control plane's job.
+
+The CLI does not cache and does not exercise concurrency: each invocation reads the files, builds the bundle and runs the function once. The `maxConcurrency` of the manifest is honoured by the invoker, not here.
+
+The CLI runs a cs-js or cs-wasm handler inside its own process. In the cluster the invoker by default runs every function in a function process of its own, which holds a cs-js function to its `memoryMb`; under `cs fn test` that limit does not apply, so a cs-js handler that holds too much passes locally and fails in the cluster with `MemoryLimitExceeded`. The limits that live in the runtime itself apply in both: the cs-js limit of 10,000 nested calls, the cs-wasm cap on linear memory, and the resource limits that the cs-python interpreter sets on its own process (memory on Linux only).
+
+## When local test is not enough
+
+The CLI does not exercise the HTTP gateway, schedules and subscriptions, or the Cadence poller. A handler that passes `cs fn test` is correct under the runtime invariant — same bundle, same manifest, same host API — but the deployment path still has to validate authorization roles (`invoke_http_roles`, `invoke_schedule_roles`, `invoke_cadence_roles`), quota envelopes, and trigger-specific mapping. Authors who need to exercise the full path use `cs fn deploy` followed by `cs invoke` against a dev cluster.
+
+For cross-runtime correctness — the assertion that a `cs-js` handler and its `cs-python` equivalent agree on every observable byte — graduate the fixture to the [Parity Harness](Development-Tools-Parity-Harness).
+
+Workflow handlers — code written against `cs.workflow` and published with `manifest.cadence.kind == "workflow"` — cannot be run locally. `cs fn test` runs every cs-js bundle as the invoker does, where `cs.workflow` does not exist and `cs.cadence.scheduleActivity` throws `CS_RUNTIME_CAPABILITY_DENIED`. A workflow runs against a local Cadence instead; see [Tutorial: Building a Workflow](Tutorial-Building-a-Workflow). The [Determinism Linter](Development-Tools-Determinism-Linter) catches the most common replay-breaking mistakes, but it runs only when the version is published.

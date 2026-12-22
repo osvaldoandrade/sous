@@ -1,0 +1,64 @@
+package control
+
+import (
+	"net/http"
+
+	"github.com/go-chi/chi/v5"
+
+	"github.com/osvaldoandrade/sous/api"
+	"github.com/osvaldoandrade/sous/internal/app/egress"
+	"github.com/osvaldoandrade/sous/internal/httpx"
+)
+
+// egressRoutes wires the per-tenant egress allowlist CRUD surface
+// (roadmap E6.02). Routes mirror the other tenant-scoped, non-namespaced
+// resources (e.g. signing keys) so the API surface stays uniform — see
+// wiki/Developers-REST-API.md "Egress policy".
+func (s *server) egressRoutes(pr chi.Router) {
+	pr.Get("/v1/tenants/{tenant}/egress-policy", s.getEgressPolicy)
+	pr.Put("/v1/tenants/{tenant}/egress-policy", s.putEgressPolicy)
+}
+
+// egressService is the use case of egress policies, over the storage of the
+// server.
+func (s *server) egressService() *egress.Service {
+	return egress.New(s.store, s.trail())
+}
+
+func (s *server) getEgressPolicy(w http.ResponseWriter, r *http.Request) {
+	_, tenant, _, _, ok := s.authorize(w, r, "cs:egress:policy:read")
+	if !ok {
+		return
+	}
+	applied, err := s.egressService().Get(r.Context(), tenant)
+	if err != nil {
+		httpx.WriteHTTP(w, err, requestID(r))
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, appliedEgressOf(applied))
+}
+
+func (s *server) putEgressPolicy(w http.ResponseWriter, r *http.Request) {
+	_, tenant, _, _, ok := s.authorize(w, r, "cs:egress:policy:write")
+	if !ok {
+		return
+	}
+	// A tenant that is not one is refused before its body is read.
+	if err := egress.ValidateTenant(tenant); err != nil {
+		httpx.WriteHTTP(w, err, requestID(r))
+		return
+	}
+	// The body may be what the GET answered, configured included, which
+	// the server decides, as it does updated_at_ms.
+	var body api.AppliedEgressPolicy
+	if err := httpx.ReadJSON(r, &body); err != nil {
+		httpx.WriteHTTP(w, err, requestID(r))
+		return
+	}
+	applied, err := s.egressService().Put(r.Context(), tenant, egressPolicyToDomain(body.EgressPolicy))
+	if err != nil {
+		httpx.WriteHTTP(w, err, requestID(r))
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, appliedEgressOf(applied))
+}

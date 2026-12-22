@@ -1,0 +1,117 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cs.function.script.v1",
+  "title": "manifest.json of a Sous function",
+  "description": "The manifest a function's bundle carries. The control plane validates it at publish with Manifest.Validate (internal/domain/manifest.go), and spec/spec_test.go keeps this schema in step with it. Fields the control plane does not know are ignored, so the schema allows them.",
+  "type": "object",
+  "required": ["schema", "entry", "handler", "limits", "capabilities"],
+  "properties": {
+    "schema": { "const": "cs.function.script.v1" },
+    "name": {
+      "type": "string",
+      "description": "The name of the function, for people. The scaffolds of cs fn init write it; the control plane does not read it."
+    },
+    "runtime": {
+      "enum": ["", "cs-js", "cs-python", "cs-wasm"],
+      "description": "The runtime. cs-js when absent or empty."
+    },
+    "runtimeVersion": {
+      "type": "string",
+      "pattern": "^$|^[A-Za-z][A-Za-z0-9._@:+-]{0,63}$",
+      "description": "A pin of the version of the runtime, such as node20-goja, python3.12 or wasm32. The latest installed one when absent or empty."
+    },
+    "entry": { "type": "string", "pattern": "^[a-zA-Z0-9._/-]+$" },
+    "handler": { "const": "default" },
+    "limits": {
+      "type": "object",
+      "required": ["timeoutMs", "memoryMb", "maxConcurrency"],
+      "properties": {
+        "timeoutMs": { "type": "integer", "minimum": 1, "maximum": 900000 },
+        "memoryMb": { "type": "integer", "minimum": 16, "maximum": 4096 },
+        "maxConcurrency": { "type": "integer", "minimum": 1, "maximum": 100 }
+      }
+    },
+    "capabilities": {
+      "type": "object",
+      "required": ["kv", "codeq", "http"],
+      "properties": {
+        "kv": {
+          "type": "object",
+          "required": ["prefixes", "ops"],
+          "properties": {
+            "prefixes": {
+              "type": "array",
+              "items": { "type": "string", "minLength": 1, "maxLength": 256 },
+              "maxItems": 64
+            },
+            "ops": {
+              "type": "array",
+              "items": { "enum": ["get", "set", "del"] },
+              "maxItems": 3
+            }
+          }
+        },
+        "codeq": {
+          "type": "object",
+          "required": ["publishTopics"],
+          "properties": {
+            "publishTopics": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256,
+                "not": { "pattern": "^cs\\." },
+                "description": "Topics that start with cs. are the platform's."
+              },
+              "maxItems": 64
+            }
+          }
+        },
+        "http": {
+          "type": "object",
+          "required": ["allowHosts", "timeoutMs"],
+          "properties": {
+            "allowHosts": {
+              "type": "array",
+              "items": { "type": "string", "minLength": 1, "maxLength": 253 },
+              "maxItems": 128
+            },
+            "timeoutMs": { "type": "integer", "minimum": 1, "maximum": 30000 }
+          }
+        }
+      }
+    },
+    "imports": {
+      "type": "object",
+      "description": "The JavaScript dependencies frozen into the bundle at publish, by bare specifier.",
+      "maxProperties": 128,
+      "propertyNames": { "minLength": 1, "maxLength": 256, "pattern": "\\S" },
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "url": { "type": "string", "description": "An http(s) URL on an allowed mirror." },
+          "path": { "type": "string", "description": "A file of the bundle." },
+          "integrity": {
+            "type": "string",
+            "pattern": "^$|^sha(256|384)-",
+            "description": "A Subresource Integrity hash. The control plane fills it in when absent."
+          }
+        },
+        "oneOf": [
+          { "required": ["url"], "properties": { "url": { "pattern": "\\S" } } },
+          { "required": ["path"], "properties": { "path": { "pattern": "\\S" } } }
+        ]
+      }
+    },
+    "cadence": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "description": "workflow for a Cadence workflow, whose code is checked for calls that break replay; activity, the default, otherwise."
+        }
+      }
+    }
+  }
+}

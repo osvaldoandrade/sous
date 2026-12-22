@@ -1,0 +1,7 @@
+200
+Content-Type: application/x-ndjson
+X-CS-Truncated: logs
+
+{"offset":0,"line":"{\"level\":\"info\",\"msg\":\"one\"}"}
+{"offset":1,"line":"{\"level\":\"info\",\"msg\":\"two\"}"}
+{"eof":false,"next_cursor":"2","truncated":true}

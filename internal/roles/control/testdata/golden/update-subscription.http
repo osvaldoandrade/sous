@@ -1,0 +1,4 @@
+200
+Content-Type: application/json
+
+{"tenant":"t_abc123","namespace":"ns1","name":"orders","topic":"invoices","filter":"body.kind == \"paid\"","ref":{"function":"fn3","alias":"prod"},"mode":"unordered","max_concurrency":2,"created_at_ms":1700000000500,"enabled":true}

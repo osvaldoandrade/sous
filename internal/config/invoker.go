@@ -1,0 +1,148 @@
+package config
+
+import (
+	"fmt"
+	"net"
+	"net/url"
+	goruntime "runtime"
+	"strings"
+)
+
+// InvokerPool configures the invoker role (cs_invoker_pool).
+type InvokerPool struct {
+	HTTP struct {
+		Addr string `yaml:"addr"`
+	} `yaml:"http"`
+	// URL is where the processes without the invoker role reach the
+	// ones that have it: http://host:port of their http.addr, or of what
+	// balances several of them.
+	URL string `yaml:"url"`
+	// ParentActivationHosts are the host names under which functions reach
+	// this installation's HTTP gateway. A cs.http.fetch to one of them
+	// carries X-CS-Parent-Activation, which links the activation it starts
+	// to the calling one; a fetch to any other host never does. Empty, the
+	// default, sends the header nowhere.
+	ParentActivationHosts []string `yaml:"parent_activation_hosts"`
+	Workers               struct {
+		Threads     int `yaml:"threads"`
+		MaxInflight int `yaml:"max_inflight"`
+	} `yaml:"workers"`
+	// Isolation says where the code of functions runs.
+	Isolation struct {
+		// Mode is IsolationProcess, the default of a configuration
+		// file, or IsolationNone.
+		Mode string `yaml:"mode"`
+		// Spare is how many fresh processes are kept ready. Below 1
+		// means DefaultIsolationSpare.
+		Spare int `yaml:"spare"`
+		// Keep is how many processes that ran a function are kept for
+		// the next invocation of the same version of it. Nil means
+		// DefaultIsolationKeep; zero keeps none, so that every
+		// invocation runs in a process nothing ran in before.
+		Keep *int `yaml:"keep"`
+	} `yaml:"isolation"`
+	Cache struct {
+		BundlesMax int `yaml:"bundles_max"`
+		BytesMax   int `yaml:"bytes_max"`
+	} `yaml:"cache"`
+	Limits struct {
+		MaxResultBytes int `yaml:"max_result_bytes"`
+		MaxErrorBytes  int `yaml:"max_error_bytes"`
+		MaxLogBytes    int `yaml:"max_log_bytes"`
+	} `yaml:"limits"`
+	// Retry holds the operator-wide default RetryPolicy applied to
+	// async invocations whose trigger envelope does not embed an
+	// explicit policy. See wiki/Managing-Functions-Retries.md "Retry & DLQ".
+	Retry struct {
+		MaxAttempts     int      `yaml:"max_attempts"`
+		BaseMs          int64    `yaml:"base_ms"`
+		MaxMs           int64    `yaml:"max_ms"`
+		JitterPct       int      `yaml:"jitter_pct"`
+		RetryableErrors []string `yaml:"retryable_errors"`
+		DLQTopic        string   `yaml:"dlq_topic"`
+	} `yaml:"retry"`
+}
+
+// Where the code of functions runs (cs_invoker_pool.isolation.mode).
+const (
+	// IsolationProcess runs every invocation in a process of its own, held
+	// to the function's memory and processor time. A function that breaks
+	// its process, or fills it, takes nothing else with it.
+	IsolationProcess = "process"
+	// IsolationNone runs functions inside the invoker. It is faster by the
+	// hand-over to a process and has no memory limit for cs-js: for
+	// installations that run only code they trust.
+	IsolationNone = "none"
+)
+
+// DefaultIsolationSpare is how many processes an invoker keeps ready when
+// the configuration does not say.
+const DefaultIsolationSpare = 4
+
+// DefaultIsolationKeep is how many processes an invoker keeps for functions
+// that ran, when the configuration does not say.
+const DefaultIsolationKeep = 32
+
+// MaxIsolationSpare bounds cs_invoker_pool.isolation.spare, and
+// MaxIsolationKeep bounds cs_invoker_pool.isolation.keep: every process
+// holds memory while it waits.
+const (
+	MaxIsolationSpare = 256
+	MaxIsolationKeep  = 4096
+)
+
+// MaxRetryAttempts is how often, at most, work that nobody waits for runs.
+const MaxRetryAttempts = 10
+
+// defaultIsolation is the isolation of a configuration file that names none:
+// a process for each function, wherever the system can do that.
+func defaultIsolation() string {
+	if goruntime.GOOS == "windows" {
+		return IsolationNone
+	}
+	return IsolationProcess
+}
+
+// validate checks the retries, the isolation and the addresses of the
+// invoker.
+func (p InvokerPool) validate() error {
+	// Every attempt but the last uses up a delivery of its message, and the
+	// queue dead-letters a message that was delivered too often.
+	if attempts := p.Retry.MaxAttempts; attempts < 0 || attempts > MaxRetryAttempts {
+		return fmt.Errorf("cs_invoker_pool.retry.max_attempts must be between 0 and %d (got %d)", MaxRetryAttempts, attempts)
+	}
+	switch mode := p.Isolation.Mode; mode {
+	case "", IsolationProcess, IsolationNone:
+	default:
+		return fmt.Errorf("cs_invoker_pool.isolation.mode must be %q or %q (got %q)", IsolationProcess, IsolationNone, mode)
+	}
+	if spare := p.Isolation.Spare; spare > MaxIsolationSpare {
+		return fmt.Errorf("cs_invoker_pool.isolation.spare must be at most %d (got %d)", MaxIsolationSpare, spare)
+	}
+	if keep := p.Isolation.Keep; keep != nil && (*keep < 0 || *keep > MaxIsolationKeep) {
+		return fmt.Errorf("cs_invoker_pool.isolation.keep must be between 0 and %d (got %d)", MaxIsolationKeep, *keep)
+	}
+	if raw := strings.TrimSpace(p.URL); raw != "" {
+		if u, err := url.Parse(raw); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return fmt.Errorf("cs_invoker_pool.url must be an http or https URL (got %q)", raw)
+		}
+	}
+	for _, host := range p.ParentActivationHosts {
+		if !isHostName(host) {
+			return fmt.Errorf("cs_invoker_pool.parent_activation_hosts must hold host names, without scheme, port or path (got %q)", host)
+		}
+	}
+	return nil
+}
+
+// isHostName reports whether s is a bare host name or IP address: what a URL
+// has between its scheme and its port.
+func isHostName(s string) bool {
+	if s == "" || strings.ContainsAny(s, "/?#@ \t\n") {
+		return false
+	}
+	if _, _, err := net.SplitHostPort(s); err == nil {
+		return false // it has a port
+	}
+	return true
+}

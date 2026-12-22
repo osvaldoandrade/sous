@@ -1,0 +1,4 @@
+200
+Content-Type: application/json
+
+{"activation_id":"act_fail","duration_ms":3,"error":{"type":"TypeError","message":"boom","stack":"at f"},"result":null,"status":"error"}

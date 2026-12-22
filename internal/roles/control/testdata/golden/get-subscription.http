@@ -1,0 +1,4 @@
+200
+Content-Type: application/json
+
+{"tenant":"t_abc123","namespace":"ns1","name":"orders","topic":"orders.created","filter":"body.kind != \"ignored\"","ref":{"function":"fn1","version":2},"mode":"unordered","max_concurrency":4,"created_at_ms":1700000000500,"enabled":true}

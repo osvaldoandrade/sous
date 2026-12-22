@@ -1,54 +1,86 @@
-# SOUS Docs
+# Sous
 
 ## Start Here
-- [Get Started](Get-Started)
-- [Overview](Overview)
-- [Architecture](Architecture)
+- [Home](Home)
+- [FAQ](FAQ)
 
-## Core Concepts
-- [Function Lifecycle](Concepts-Function-Lifecycle)
-- [Invocations and Activations](Concepts-Invocations-and-Activations)
-- [Capabilities and Isolation](Concepts-Capabilities-and-Isolation)
-- [Entity State Machines](Entity-State-Machines)
-- [Glossary](Glossary)
+## Programming Model
+- [Functions](Programming-Model-Functions)
+- [Triggers and Schedules](Programming-Model-Triggers-and-Schedules)
+- [Workflows](Programming-Model-Workflows)
 
-## Interfaces
-- [REST API](REST-API)
-- [CLI](CLI)
-- [Config Reference](Config-Reference)
-- [JSON Schemas](JSON-Schemas)
+## Developers
+- [Prerequisites](Developers-Prerequisites)
+- [Using Sous](Developers-Using-Sous)
+- [Getting Started](Developers-Getting-Started)
+- [CLI](Developers-CLI)
+- [REST API](Developers-REST-API)
+- [Clients](Developers-Clients)
 
-## Triggers
-- [HTTP Invoke Path](HTTP-Invoke-Path)
-- [Scheduler](Scheduler)
-- [Cadence Integration](Cadence-Integration)
+## Creating Functions
+- [JavaScript](Creating-Functions-JavaScript)
+- [Python](Creating-Functions-Python)
+- [WebAssembly](Creating-Functions-WebAssembly)
 
-## Integration
-- [codeQ Protocol](codeQ-Protocol)
-- [IAM with Tikti](IAM-with-Tikti)
-- [Storage: KVRocks](Storage-KVRocks)
-- [ledgerDB Audit](ledgerDB-Audit)
+## Managing Functions
+- [Packages](Managing-Functions-Packages)
+- [Versioning and Aliases](Managing-Functions-Versioning-and-Aliases)
+- [Signing and SBOM](Managing-Functions-Signing-and-SBOM)
+- [Retries](Managing-Functions-Retries)
 
-## Development
-- [Runtime: cs-js](Runtime-cs-js)
-- [Testing](Testing)
+## Event Sources
+- [HTTP](Event-Sources-HTTP)
+- [Schedule](Event-Sources-Schedule)
+- [Cadence Activities](Event-Sources-Cadence-Activities)
+- [Cadence Workflows](Event-Sources-Cadence-Workflows)
+- [codeQ Topics](Event-Sources-codeQ-Topics)
 
-## Operations
-- [Deployment: Kubernetes](Deployment-Kubernetes)
-- [Observability](Observability)
-- [Security](Security)
-- [Security Checklist](Security-Checklist)
-- [Capacity and Limits](Capacity-and-Limits)
-- [Error Model](Error-Model)
-- [Runbooks](Runbooks)
-- [Migrations](Migrations)
-- [Requirements](Requirements)
-- [Roadmap](Roadmap)
+## Enabled Services
+- [Tikti IAM](Enabled-Services-Tikti-IAM)
+- [CefasDB](Enabled-Services-CefasDB)
+- [codeQ](Enabled-Services-codeQ)
+- [Vault Secrets](Enabled-Services-Vault-Secrets)
+- [ledgerDB Audit](Enabled-Services-ledgerDB-Audit)
 
-## Use Cases
-- [Use Cases](Use-Cases)
-- [Local Dev, Publish, Promote](Use-Cases-Local-Dev-Publish-Promote)
-- [HTTP Invoke (Sync)](Use-Cases-HTTP-Invoke-Sync)
-- [Schedule Invoke](Use-Cases-Schedule-Invoke)
-- [Cadence Activity Invoke](Use-Cases-Cadence-Activity-Invoke)
-- [Audit a Control-Plane Mutation](Use-Cases-Audit-Control-Plane)
+## Sample Applications
+- [HTTP Handler](Sample-Apps-HTTP-Handler)
+- [Scheduled Job](Sample-Apps-Scheduled-Job)
+- [Cadence Activity](Sample-Apps-Cadence-Activity)
+- [Cadence Workflow](Sample-Apps-Cadence-Workflow)
+
+## Tutorial
+- [Local Dev to Publish](Tutorial-Local-Dev-to-Publish)
+- [Promote Through Aliases](Tutorial-Promote-Through-Aliases)
+- [Building a Workflow](Tutorial-Building-a-Workflow)
+
+## Development Tools
+- [Local Test](Development-Tools-Local-Test)
+- [Parity Harness](Development-Tools-Parity-Harness)
+- [Determinism Linter](Development-Tools-Determinism-Linter)
+
+## Contributors
+- [Project Structure](Contributors-Project-Structure)
+- [Resources](Contributors-Resources)
+- [What to Contribute](Contributors-What-to-Contribute)
+- [Adding a Runtime](Contributors-Adding-a-Runtime)
+
+## Operators
+- [Architecture](Operators-Architecture)
+- [Deployment: Kubernetes](Operators-Deployment-Kubernetes)
+- [Local Stack](Operators-Deployment-Docker-Compose)
+- [Administrative Operations](Operators-Administrative-Operations)
+- [Configuration Reference](Operators-Configuration-Reference)
+- [Observability](Operators-Observability)
+- [Security](Operators-Security)
+- [Runbooks](Operators-Runbooks)
+- [Capacity and Limits](Operators-Capacity-and-Limits)
+- [Migrations](Operators-Migrations)
+- [Resources](Operators-Resources)
+
+## Reference
+- [CLI](Reference-CLI)
+- [Glossary](Reference-Glossary)
+- [Schemas](Reference-Schemas)
+- [Error Codes](Reference-Error-Codes)
+- [Entity State Machines](Reference-Entity-State-Machines)
+- [Roadmap](Reference-Roadmap)

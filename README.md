@@ -1,132 +1,97 @@
-# code-sous (cs)
+# Sous
 
-A serverless functions runtime. Publish a function as plain UTF-8 text, invoke it over HTTP, on a schedule, or as a Cadence Activity. Versions are immutable; aliases are mutable pointers; capabilities are explicit.
+Sous is a serverless functions runtime. You publish a JavaScript, Python
+or WebAssembly function with the `cs` CLI and call it over HTTP, on a
+schedule, from a codeQ queue or as a Cadence activity.
 
-This repository contains the runtime services, the `cs` CLI, and the Kubernetes deployment manifests.
+- **Versioned and recorded.** Versions are immutable, and aliases move
+  between them. Every call is recorded with its logs.
+- **Limited.** Each function runs in a process of its own, within its
+  memory, time and output limits. It reaches the key-value store, queues and
+  hosts only as its manifest allows.
+- **No fake modes.** Sous runs with three services, locally as in
+  production: [Tikti](https://github.com/osvaldoandrade/tikti) for identity,
+  [CefasDB](https://github.com/CefasDB/cefasdb-core) for state and
+  [codeQ](https://github.com/osvaldoandrade/codeq) for queues.
 
-## Links
+## Quickstart
 
-- GitHub: https://github.com/osvaldoandrade/sous
-- Issues: https://github.com/osvaldoandrade/sous/issues
-- Docs: https://osvaldoandrade.github.io/sous/wiki
-- Landing: https://osvaldoandrade.github.io/sous
-
-## Why code-sous
-
-- **No build step at publish time.** Functions ship as `function.js` + `manifest.json`, both plain text. No Docker layers, no language toolchain at the registry.
-- **Immutable versions and mutable aliases.** Every publish allocates a monotonic version id; rollouts switch alias pointers without rewriting history.
-- **One execution fabric for three trigger families.** `cs-http-gateway`, `cs-scheduler`, and `cs-cadence-poller` all converge on `cs-invoker-pool`.
-- **Capability-gated runtime.** Functions declare side effects (KV ops, codeQ publish, HTTP egress) in the manifest. The runtime denies anything not declared.
-- **codeQ as the durable buffer.** Trigger ingestion and code execution run as independent loops with codeQ between them. Backpressure, independent scaling, and crash isolation come from that decoupling.
-- **Local–cluster runtime parity.** The `cs` CLI embeds the same `cs-js` runtime the invoker pool uses. If `cs fn test` passes, the cluster behaves identically.
-- **Multi-tenant by construction.** Tenants, namespaces, and roles are first-class in every API path. Cross-tenant access is denied at authz, not at convention.
-
-## Get started
-
-### Local stack with Docker Compose
+With Docker and Go:
 
 ```bash
-git clone https://github.com/osvaldoandrade/sous
-cd sous
-docker compose up -d              # KVRocks + Redpanda (codeQ transport)
-cp config.example.yaml config.yaml
-make build
+git clone https://github.com/osvaldoandrade/sous.git && cd sous
+make quickstart
 ```
 
-Run services in separate terminals:
+This builds and starts Tikti, CefasDB, codeQ and Sous in Docker Compose. It
+logs `bin/cs` in as a development tenant, then publishes and invokes
+[examples/hello](examples/hello). The first run builds every image and takes
+several minutes. Then:
 
 ```bash
-./bin/cs-control --config config.yaml
-./bin/cs-http-gateway --config config.yaml
-./bin/cs-invoker-pool --config config.yaml
-./bin/cs-scheduler --config config.yaml
-./bin/cs-cadence-poller --config config.yaml
+bin/cs --help                  # every command; each one takes -o json, yaml or table
+bin/cs fn init myfn            # a new function from a template
+bin/cs fn test myfn            # run it on this machine
+make compose-down              # stop
 ```
 
-### Install the CLI
+[examples/](examples) has more functions to publish, and
+[CONTRIBUTING.md](CONTRIBUTING.md) shows how to run the same services
+without Docker.
 
-macOS, Linux, and Windows via Git Bash:
+## Install the CLI
 
-```bash
-curl -fsSL https://raw.githubusercontent.com/osvaldoandrade/sous/main/install.sh | sh
-```
+- **Release:** download `cs-<os>-<arch>` from the
+  [latest release](https://github.com/osvaldoandrade/sous/releases/latest)
+  and check it against `SHA256SUMS.txt`.
+- **npm:** `npm install -g @osvaldoandrade/cs` downloads the binary of the
+  matching release.
+- **From source,** with `git` and `go`:
 
-Via npm (downloads a prebuilt Go binary from GitHub Releases):
+  ```bash
+  curl -fsSL https://raw.githubusercontent.com/osvaldoandrade/sous/main/install.sh | sh
+  ```
 
-```bash
-npm install -g @osvaldoandrade/cs@latest
-cs --help
-```
+`cs auth login` takes a Tikti API key of your tenant. See
+[CLI](wiki/Developers-CLI.md).
 
-If the source repository is private, set `GITHUB_TOKEN` or `GH_TOKEN` so the installer can authenticate.
+## Run the server
 
-### Author and publish your first function
+`cs-server` is one binary, and `--roles` chooses what a process does:
 
-```bash
-cs auth login --tenant t_abc123 --token "$CS_TOKEN" --api-url http://localhost:8080
-cs fn init reconcile --runtime cs-js
-cs fn test reconcile --event ./event.json
-cs fn draft upload reconcile --path .
-cs fn publish reconcile --draft <draft_id> --timeout-ms 3000 --memory-mb 64 \
-  --invoke-http-roles role:app
-cs fn alias set reconcile prod --version 1
-```
+- `control`: the API that publishes and manages functions, on `:8080`;
+- `gateway`: HTTP calls to functions, on `:8081`;
+- `invoker`: runs the functions;
+- `cadence`: polls Cadence for activities.
 
-## Quick API flow
+The default is the first three in one process. Each release publishes the
+binary and the image `ghcr.io/osvaldoandrade/sous/cs-server`.
+[deploy/helm/code-sous](deploy/helm/code-sous) runs it on Kubernetes, and
+[config.example.yaml](config.example.yaml) shows every setting. Start with
+[Architecture](wiki/Operators-Architecture.md) and
+[Configuration Reference](wiki/Operators-Configuration-Reference.md).
 
-Invoke synchronously through the HTTP gateway:
+## Documentation
 
-```bash
-curl -X POST \
-  -H "Authorization: Bearer $TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{"orderId":"o-123"}' \
-  http://localhost:8080/v1/web/t_abc123/default/reconcile/prod
-```
+The [wiki](https://github.com/osvaldoandrade/sous/wiki) is the manual. Its
+source is [wiki/](wiki/Home.md), and `make test` checks it like code.
 
-Read an activation record:
+- [Getting Started](wiki/Developers-Getting-Started.md)
+- Functions in [JavaScript](wiki/Creating-Functions-JavaScript.md),
+  [Python](wiki/Creating-Functions-Python.md) and
+  [WebAssembly](wiki/Creating-Functions-WebAssembly.md). The types of what a
+  function receives are in [internal/runtime/types](internal/runtime/types).
+- [REST API](wiki/Developers-REST-API.md). The server also serves its
+  OpenAPI document at `/v1/openapi.json`.
+- [Security](wiki/Operators-Security.md): what Sous promises and what it
+  does not.
 
-```bash
-curl -H "Authorization: Bearer $TOKEN" \
-  http://localhost:8080/v1/control/t_abc123/activations/<activation_id>
-```
+## Contributing
 
-Tail user logs for an activation:
-
-```bash
-curl -H "Authorization: Bearer $TOKEN" \
-  http://localhost:8080/v1/control/t_abc123/activations/<activation_id>/logs
-```
-
-Full endpoint reference: [REST API](https://osvaldoandrade.github.io/sous/wiki/REST-API).
-
-## Specs and docs
-
-Start here: https://osvaldoandrade.github.io/sous/wiki
-
-Key references:
-
-- **Get Started** — local stack, scaffold, publish, invoke
-- **Overview** — system goals and design principles
-- **Architecture** — control plane, data plane, and the codeQ buffer
-- **REST API** — complete endpoint contract
-- **CLI** — `cs` command reference
-- **Runtime: cs-js** — JavaScript runtime semantics and host APIs
-- **HTTP Invoke Path**, **Scheduler**, **Cadence Integration** — trigger paths
-- **IAM with Tikti** — authentication and authorization
-- **codeQ Protocol** — message envelopes and topic layout
-- **Storage: KVRocks** — key schema and retention
-- **Security**, **Security Checklist**, **Capacity and Limits** — operational gates
-- **JSON Schemas** — `cs.function.script.v1`, `cs.invoke.v1`, `cs.results.v1`
-
-## Repo layout
-
-- `cmd/`: services and CLI (`cs-control`, `cs-http-gateway`, `cs-scheduler`, `cs-cadence-poller`, `cs-invoker-pool`, `cs-cli`)
-- `internal/`: shared libraries (API, authz, bundle, codeq, kv, runtime, observability)
-- `deploy/`: Helm chart and Kubernetes manifests
-- `wiki/`: full specification (single source of truth, also published at the GitHub Pages site)
-- `npm/cs`: npm distribution of the `cs` CLI
+See [CONTRIBUTING.md](CONTRIBUTING.md) and the
+[code of conduct](CODE_OF_CONDUCT.md). Report vulnerabilities privately, as
+[SECURITY.md](SECURITY.md) explains.
 
 ## License
 
-MIT. See `LICENSE`.
+[MIT](LICENSE).

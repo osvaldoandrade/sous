@@ -1,0 +1,29 @@
+# yaml-language-server: $schema=../scenario.schema.json
+name: error-too-large
+description: >-
+  A draft whose files hold one byte more than the server's bundle limit,
+  which info.get tells, is 413 CS_BUNDLE_TOO_LARGE. The body itself stays
+  within the limit of a JSON upload, so the server reads it whole and answers.
+vars:
+  fn: "conf-${run}-large"
+steps:
+  - name: read the bundle limit
+    call: info.get
+    save: {max_bundle: limits.max_bundle_bytes}
+  - name: create the function
+    call: functions.create
+    args:
+      body: {name: "${fn}"}
+  - name: upload a draft one byte over the limit
+    call: functions.uploadDraft
+    timeout_ms: 120000
+    args:
+      function: "${fn}"
+      body:
+        files:
+          function.js: {$base64_fill: {bytes: "${max_bundle}", plus: 1}}
+    expect:
+      error: {status: 413, code: CS_BUNDLE_TOO_LARGE}
+cleanup:
+  - call: functions.delete
+    args: {function: "${fn}"}

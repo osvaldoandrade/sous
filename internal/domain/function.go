@@ -1,0 +1,106 @@
+package domain
+
+// VersionAuthz are the roles a caller needs to invoke a version, per way of
+// invoking it.
+type VersionAuthz struct {
+	InvokeHTTPRoles     []string `json:"invoke_http_roles"`
+	InvokeScheduleRoles []string `json:"invoke_schedule_roles"`
+	InvokeCadenceRoles  []string `json:"invoke_cadence_roles"`
+}
+
+// VersionConfig is the configuration a version is published with. It never
+// changes once the version exists.
+type VersionConfig struct {
+	TimeoutMS      int               `json:"timeout_ms"`
+	MemoryMB       int               `json:"memory_mb"`
+	MaxConcurrency int               `json:"max_concurrency"`
+	Env            map[string]string `json:"env"`
+	Capabilities   map[string]any    `json:"capabilities"`
+	Authz          VersionAuthz      `json:"authz"`
+	// Secrets is the list of secret references the function wants
+	// injected at activation start. Each entry is a wire-friendly
+	// string parsed by internal/plugins/secrets.ParseRef; accepted
+	// forms are:
+	//
+	//   "NAME"                              -> path == name
+	//   "NAME=provider/path"                -> explicit path
+	//   "NAME=provider/path#json-field:key" -> extract one field
+	//
+	// The cs-invoker-pool asks the configured secrets provider
+	// (E6.01) to resolve each reference and exposes the values to
+	// user code via cs.env.get(NAME). Secret material is never
+	// persisted in the bundle, the database, or activation results — see
+	// wiki/Operators-Security.md "Secrets" and internal/plugins/secrets.
+	Secrets []string `json:"secrets,omitempty"`
+}
+
+// Function is a function of a namespace: its name, runtime, entry and
+// handler. DeletedAtMS marks a function whose delete has started.
+type Function struct {
+	Tenant      string `json:"tenant"`
+	Namespace   string `json:"namespace"`
+	Name        string `json:"name"`
+	Runtime     string `json:"runtime"`
+	Entry       string `json:"entry"`
+	Handler     string `json:"handler"`
+	CreatedAtMS int64  `json:"created_at_ms"`
+	DeletedAtMS *int64 `json:"deleted_at_ms"`
+}
+
+// Draft is code uploaded for a function and not yet published. Publishing
+// consumes it.
+type Draft struct {
+	DraftID     string            `json:"draft_id"`
+	SHA256      string            `json:"sha256"`
+	Files       map[string]string `json:"files"`
+	CreatedAtMS int64             `json:"created_at_ms"`
+	ExpiresAtMS int64             `json:"expires_at_ms"`
+	Consumed    bool              `json:"consumed,omitempty"`
+}
+
+// Version is an immutable, numbered publication of a function: the SHA-256
+// of its bundle, its configuration and, when signed, its signature.
+type Version struct {
+	Version       int64         `json:"version"`
+	SHA256        string        `json:"sha256"`
+	Config        VersionConfig `json:"config"`
+	PublishedAtMS int64         `json:"published_at_ms"`
+	// Signature is the optional E5.02 publish-time signature record.
+	// Present when the publisher supplied a valid signature (or when
+	// plugins.signing.required is true; the publish handler rejects
+	// missing signatures in that mode). nil for legacy versions
+	// published before E5.02 — the invoker enforces re-verification
+	// only when this field is non-nil, so the roll-out is backward
+	// compatible. See wiki/Operators-Security.md.
+	Signature *BundleSignature `json:"signature,omitempty"`
+}
+
+// Alias is a name of a function that points at one of its versions.
+type Alias struct {
+	Alias       string `json:"alias"`
+	Version     int64  `json:"version"`
+	UpdatedAtMS int64  `json:"updated_at_ms"`
+}
+
+// WithManifestDefaults returns c with the limits and the capabilities it
+// leaves out taken from m: the configuration a version is published, stored
+// and signed with.
+func (c VersionConfig) WithManifestDefaults(m Manifest) VersionConfig {
+	if c.TimeoutMS == 0 {
+		c.TimeoutMS = m.Limits.TimeoutMS
+	}
+	if c.MemoryMB == 0 {
+		c.MemoryMB = m.Limits.MemoryMB
+	}
+	if c.MaxConcurrency == 0 {
+		c.MaxConcurrency = m.Limits.MaxConcurrency
+	}
+	if c.Capabilities == nil {
+		c.Capabilities = map[string]any{
+			"kv":    map[string]any{"prefixes": m.Capabilities.KV.Prefixes, "ops": m.Capabilities.KV.Ops},
+			"codeq": map[string]any{"publish_topics": m.Capabilities.CodeQ.PublishTopics},
+			"http":  map[string]any{"allow_hosts": m.Capabilities.HTTP.AllowHosts, "timeout_ms": m.Capabilities.HTTP.TimeoutMS},
+		}
+	}
+	return c
+}

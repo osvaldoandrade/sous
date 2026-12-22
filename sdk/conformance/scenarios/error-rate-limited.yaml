@@ -1,0 +1,21 @@
+# yaml-language-server: $schema=../scenario.schema.json
+name: error-rate-limited
+description: >-
+  The control plane limits the rate of :invoke for each tenant. Called again
+  and again as the throttled principal, whose tenant no other scenario uses,
+  invocations.sync ends with 429 CS_RATE_LIMITED and a Retry-After. The SDK
+  does not retry a POST that has no Idempotency-Key, so the 429 reaches the
+  caller. The function does not exist: each call within the rate is 404 and
+  runs nothing, and counts against the rate all the same.
+vars:
+  fn: "conf-${run}-absent"
+steps:
+  - name: invoke until the tenant is over its rate
+    call: invocations.sync
+    as: throttled
+    args:
+      function: "${fn}"
+      body: {ref: {alias: live}, event: {}}
+    eventually: {timeout_ms: 30000, interval_ms: 0}
+    expect:
+      error: {status: 429, code: CS_RATE_LIMITED, retry_after: present}

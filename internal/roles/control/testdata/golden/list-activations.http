@@ -1,0 +1,4 @@
+200
+Content-Type: application/json
+
+{"items":[{"activation_id":"act_1","tenant":"t_abc123","namespace":"ns1","function":"fn1","ref":{"function":"fn1","alias":"prod"},"trigger":{"type":"http","source":{"path":"/v1/web/t_abc123/ns1/fn1/prod"},"sampling":{"mode":"head","head_per_minute":5}},"status":"error","start_ms":1700000001000,"end_ms":1700000001040,"duration_ms":40,"result_truncated":true,"error":{"type":"Error","message":"boom"},"request_id":"req_1","resolved_version":3,"parent_activation_id":"act_0","root_activation_id":"act_0","sampling_decision":"head"}],"next_cursor":"djE6MDkyMjMzNzAzMzY4NTQ3NzQ4MDcvYWN0XzE"}

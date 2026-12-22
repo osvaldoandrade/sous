@@ -1,0 +1,50 @@
+[package]
+name = "sous-client"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.85"
+description = "Client for the HTTP API v1 of Sous, an open-source FaaS"
+license = "MIT"
+repository = "https://github.com/osvaldoandrade/sous"
+homepage = "https://github.com/osvaldoandrade/sous/tree/main/sdk/rust"
+documentation = "https://docs.rs/sous-client"
+readme = "README.md"
+keywords = ["sous", "faas", "serverless", "sdk", "client"]
+categories = ["api-bindings", "web-programming::http-client"]
+include = ["src/**/*.rs", "Cargo.toml", "README.md"]
+
+[dependencies]
+base64 = "0.22"
+bytes = "1"
+ed25519-dalek = { version = "2", optional = true, default-features = false, features = ["std", "zeroize"] }
+futures = { version = "0.3", default-features = false, features = ["std"] }
+http = "1"
+percent-encoding = "2"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+thiserror = "2"
+tokio = { version = "1", default-features = false, features = ["time"] }
+url = "2"
+
+[features]
+# Ed25519 signing of publishes and deploys: signing::Ed25519Signer.
+ed25519 = ["dep:ed25519-dalek"]
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
+[dev-dependencies]
+regex = "1"
+schemars = "1"
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread"] }
+wiremock = "0.6"
+
+# The runner of the conformance scenarios of sdk/conformance, against a Sous
+# on the local stack: cargo run --example conformance. `cargo test` runs the
+# tests of its interpreter.
+[[example]]
+name = "conformance"
+test = true

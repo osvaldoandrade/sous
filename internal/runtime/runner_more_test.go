@@ -15,9 +15,10 @@ import (
 	"github.com/dop251/goja"
 	"github.com/google/uuid"
 
-	"github.com/osvaldoandrade/sous/internal/api"
 	"github.com/osvaldoandrade/sous/internal/bundle"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
+	"github.com/osvaldoandrade/sous/internal/runtime/egress"
 )
 
 type recordingKV struct {
@@ -26,37 +27,34 @@ type recordingKV struct {
 	ops  []string
 }
 
-func (k *recordingKV) Get(ctx context.Context, key string) (string, error) {
-	_ = ctx
+func (k *recordingKV) Get(_ context.Context, tenant, key string) (string, error) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	k.ops = append(k.ops, "get:"+key)
-	return k.data[key], nil
+	k.ops = append(k.ops, "get:"+tenant+" "+key)
+	return k.data[tenant+" "+key], nil
 }
 
-func (k *recordingKV) Set(ctx context.Context, key, value string, ttlSeconds int) error {
-	_ = ctx
-	_ = ttlSeconds
+func (k *recordingKV) Set(_ context.Context, tenant, key, value string, _ int) error {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	if k.data == nil {
 		k.data = make(map[string]string)
 	}
-	k.ops = append(k.ops, "set:"+key)
-	k.data[key] = value
+	k.ops = append(k.ops, "set:"+tenant+" "+key)
+	k.data[tenant+" "+key] = value
 	return nil
 }
 
-func (k *recordingKV) Del(ctx context.Context, key string) error {
-	_ = ctx
+func (k *recordingKV) Del(_ context.Context, tenant, key string) error {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	k.ops = append(k.ops, "del:"+key)
-	delete(k.data, key)
+	k.ops = append(k.ops, "del:"+tenant+" "+key)
+	delete(k.data, tenant+" "+key)
 	return nil
 }
 
 type publishCall struct {
+	tenant  string
 	topic   string
 	payload any
 }
@@ -66,34 +64,34 @@ type recordingCodeQ struct {
 	calls []publishCall
 }
 
-func (c *recordingCodeQ) Publish(ctx context.Context, topic string, payload any) error {
+func (c *recordingCodeQ) Publish(ctx context.Context, tenant, topic string, payload any) error {
 	_ = ctx
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.calls = append(c.calls, publishCall{topic: topic, payload: payload})
+	c.calls = append(c.calls, publishCall{tenant: tenant, topic: topic, payload: payload})
 	return nil
 }
 
-func baseManifest() api.FunctionManifest {
-	return api.FunctionManifest{
+func baseManifest() domain.Manifest {
+	return domain.Manifest{
 		Schema:  "cs.function.script.v1",
 		Runtime: "cs-js",
 		Entry:   "function.js",
 		Handler: "default",
-		Limits: api.ManifestLimits{
+		Limits: domain.ManifestLimits{
 			TimeoutMS:      200,
 			MemoryMB:       64,
 			MaxConcurrency: 1,
 		},
-		Capabilities: api.ManifestCapabilities{
-			KV:    api.ManifestKVCaps{Prefixes: []string{"ctr:"}, Ops: []string{"get", "set", "del"}},
-			CodeQ: api.ManifestCodeQCaps{PublishTopics: []string{"jobs.*"}},
-			HTTP:  api.ManifestHTTPCaps{AllowHosts: []string{"example.com"}, TimeoutMS: 500},
+		Capabilities: domain.ManifestCapabilities{
+			KV:    domain.ManifestKVCaps{Prefixes: []string{"ctr:"}, Ops: []string{"get", "set", "del"}},
+			CodeQ: domain.ManifestCodeQCaps{PublishTopics: []string{"jobs.*"}},
+			HTTP:  domain.ManifestHTTPCaps{AllowHosts: []string{"example.com"}, TimeoutMS: 500},
 		},
 	}
 }
 
-func buildBundle(t *testing.T, manifest api.FunctionManifest, functionJS string) []byte {
+func buildBundle(t *testing.T, manifest domain.Manifest, functionJS string) []byte {
 	t.Helper()
 	manifestRaw, err := json.Marshal(manifest)
 	if err != nil {
@@ -109,15 +107,15 @@ func buildBundle(t *testing.T, manifest api.FunctionManifest, functionJS string)
 	return b
 }
 
-func invocationReq(trigger string, event map[string]any, deadline time.Time) api.InvocationRequest {
-	return api.InvocationRequest{
+func invocationReq(trigger string, event map[string]any, deadline time.Time) domain.InvocationRequest {
+	return domain.InvocationRequest{
 		ActivationID: uuid.NewString(),
 		RequestID:    "req_" + uuid.NewString(),
 		Tenant:       "t_abc123",
 		Namespace:    "ns1",
-		Ref:          api.FunctionRef{Function: "fn1", Version: 1},
-		Trigger:      api.Trigger{Type: trigger, Source: map[string]any{}},
-		Principal:    api.Principal{Sub: "u1", Roles: []string{"role:app", "role:worker"}},
+		Ref:          domain.Ref{Function: "fn1", Version: 1},
+		Trigger:      domain.Trigger{Type: trigger, Source: map[string]any{}},
+		Principal:    domain.Principal{Sub: "u1", Roles: []string{"role:app", "role:worker"}},
 		DeadlineMS:   deadline.UnixMilli(),
 		Event:        event,
 	}
@@ -218,7 +216,8 @@ func TestRunnerExecuteKVCodeQHTTPAndCadence(t *testing.T) {
 
 	kv := &recordingKV{data: map[string]string{}}
 	codeq := &recordingCodeQ{}
-	r := NewRunner(kv, codeq, 0, 0, 128)
+	heartbeats := &recordingCadence{}
+	r := New(Wiring{KV: kv, CodeQ: codeq, Cadence: heartbeats, MaxLogBytes: 128}, nil)
 	r.allowPrivateIPCheck = false
 
 	js := `
@@ -238,9 +237,14 @@ export default async function handle(event, ctx) {
 }
 `
 	b := buildBundle(t, manifest, js)
-	out := r.Execute(t.Context(), b, invocationReq("cadence", map[string]any{"url": httpSrv.URL}, time.Now().Add(time.Second)))
-	if out.Status != "success" || out.Result == nil || out.Result.StatusCode != 201 {
+	req := invocationReq("cadence", map[string]any{"url": httpSrv.URL}, time.Now().Add(time.Second))
+	req.CadenceTaskToken = []byte("task-1")
+	out := r.Execute(t.Context(), b, req)
+	if out.Status != "success" || out.Result == nil || out.Result.StatusCode != http.StatusCreated {
 		t.Fatalf("unexpected execution output: %+v", out)
+	}
+	if got := heartbeats.recorded(); len(got) != 1 || got[0] != `task-1 {"step":1}` {
+		t.Fatalf("cadence got the heartbeats %q, want the one of task-1", got)
 	}
 	if len(out.Logs) == 0 {
 		t.Fatal("expected runtime logs")
@@ -263,7 +267,8 @@ export default async function handle(event, ctx) {
 	kv.mu.Lock()
 	ops := append([]string(nil), kv.ops...)
 	kv.mu.Unlock()
-	if len(ops) < 3 || ops[0] != "set:ctr:key" || ops[1] != "get:ctr:key" || ops[2] != "del:ctr:key" {
+	// The provider only ever sees keys inside the invoking tenant's space.
+	if len(ops) < 3 || ops[0] != "set:t_abc123 ctr:key" || ops[1] != "get:t_abc123 ctr:key" || ops[2] != "del:t_abc123 ctr:key" {
 		t.Fatalf("unexpected kv ops: %#v", ops)
 	}
 
@@ -340,19 +345,19 @@ func TestTransformESModuleAndPrivateHostHelpers(t *testing.T) {
 		t.Fatalf("anon export transform failed: %s", anon)
 	}
 
-	denied, err := denyPrivateHost("127.0.0.1")
+	denied, err := egress.HostBlocked(context.Background(), "127.0.0.1")
 	if err != nil || !denied {
 		t.Fatalf("127.0.0.1 should be denied, got denied=%v err=%v", denied, err)
 	}
-	denied, err = denyPrivateHost("example.invalid")
+	denied, err = egress.HostBlocked(context.Background(), "example.invalid")
 	if err == nil {
 		t.Fatalf("expected lookup error for invalid host, got denied=%v", denied)
 	}
 
-	if !isPrivateIP(net.ParseIP("10.0.0.1")) {
+	if !egress.IsBlockedIP(net.ParseIP("10.0.0.1")) {
 		t.Fatal("10.0.0.1 should be private")
 	}
-	if isPrivateIP(net.ParseIP("8.8.8.8")) {
+	if egress.IsBlockedIP(net.ParseIP("8.8.8.8")) {
 		t.Fatal("8.8.8.8 should not be private")
 	}
 }

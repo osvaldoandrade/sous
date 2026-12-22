@@ -1,0 +1,4 @@
+200
+Content-Type: application/json
+
+{"activation_id":"act_sync","duration_ms":12,"error":null,"result":{"statusCode":200,"headers":{"content-type":"text/plain"},"body":"hi"},"status":"success"}

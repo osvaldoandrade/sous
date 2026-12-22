@@ -1,0 +1,141 @@
+# Sous with the real services it runs on, as containers: Tikti (identity) and
+# its Redis, CefasDB (database) and codeQ (queue), built from the releases
+# pinned in hack/stack/versions.env, and the Sous server built from this
+# checkout. It is a development stack: one node of each, secrets generated on
+# the first start, ports open on the loopback interface only.
+#
+#   make compose-up      build, start and wait until Sous is ready
+#   make compose-login   log the cs CLI in as the development tenant
+#   make compose-down    stop; `make compose-reset` also deletes the data
+#
+# Without make: docker compose --env-file hack/stack/versions.env -f deploy/compose/compose.yaml up --build
+#
+# The process stack (`make stack-up`) uses the same ports on the host: run one
+# of the two at a time.
+name: sous
+
+x-setup: &setup
+  image: sous-stack-setup
+  build:
+    context: ../..
+    dockerfile: deploy/compose/setup.Dockerfile
+    additional_contexts:
+      tikti: ${TIKTI_REPO:?pass --env-file hack/stack/versions.env}#${TIKTI_REF:?}
+  environment:
+    SOUS_STACK_MODE: compose
+    SOUS_STACK_TIKTI_PORT: ${SOUS_STACK_TIKTI_PORT:-18081}
+  volumes:
+    - stack:/stack
+
+services:
+  redis:
+    image: redis:7.4-alpine
+    command: ["redis-server", "--appendonly", "yes", "--save", ""]
+    volumes:
+      - redis:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
+  # Writes the secrets and the configuration of Tikti and codeQ to the volume.
+  prepare:
+    <<: *setup
+    command: ["prepare"]
+
+  tikti:
+    build:
+      context: ${TIKTI_REPO}#${TIKTI_REF}
+    # The secrets are in the volume, not in this file.
+    command: ["sh", "-c", ". /stack/tikti.env && exec /app/tikti -f /stack/tikti.yaml"]
+    volumes:
+      - stack:/stack:ro
+    ports:
+      # The CLI logs in here. Tokens name Tikti by this address
+      # (http://127.0.0.1:<port>), so the services below are told it as the
+      # issuer, and fetch the keys by the name Tikti has in this network.
+      - 127.0.0.1:${SOUS_STACK_TIKTI_PORT:-18081}:8080
+    depends_on:
+      redis:
+        condition: service_healthy
+      prepare:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/readyz"]
+      interval: 2s
+      timeout: 2s
+      retries: 60
+
+  # A single node with -fsync is the topology in which CefasDB kept every
+  # write it acknowledged. The reaper removes expired rows.
+  cefasdb:
+    build:
+      context: ${CEFASDB_REPO:?}#${CEFASDB_REF:?}
+      dockerfile: deploy/Dockerfile
+    command:
+      - -data=/var/lib/cefas
+      - -fsync
+      - -grpc=:9090
+      - -http=:8080
+      - -storage-ttl-reaper-enabled
+      - -storage-ttl-reaper-interval=5s
+      - -storage-ttl-reaper-batch-size=10000
+      - -identity-jwks-url=http://tikti:8080/v1/.well-known/jwks.json
+      - -identity-issuer=http://127.0.0.1:${SOUS_STACK_TIKTI_PORT:-18081}
+      - -identity-audience=cefasdb
+    volumes:
+      - cefasdb:/var/lib/cefas
+    depends_on:
+      tikti:
+        condition: service_healthy
+
+  codeq:
+    build:
+      context: ${CODEQ_REPO:?}#${CODEQ_REF:?}
+    environment:
+      CODEQ_CONFIG_PATH: /stack/codeq.yaml
+      PERSISTENCE_CONFIG: '{"path":"/var/lib/codeq/pebble","fsyncOnCommit":true}'
+    volumes:
+      - stack:/stack:ro
+      - codeq:/var/lib/codeq/pebble
+    depends_on:
+      tikti:
+        condition: service_healthy
+
+  # Creates the tenants and their API keys in Tikti, writes the configuration
+  # of Sous, and waits for the database and the queue.
+  setup:
+    <<: *setup
+    command: ["identities"]
+    depends_on:
+      tikti:
+        condition: service_healthy
+      cefasdb:
+        condition: service_started
+      codeq:
+        condition: service_started
+
+  # The whole server in one process: control plane, HTTP gateway and invoker.
+  # An installation that keeps the functions apart from its APIs starts one
+  # container with `--roles invoker` and another with `--roles control,gateway`
+  # and cs_invoker_pool.url pointing at the first.
+  sous:
+    build:
+      context: ../..
+      dockerfile: deploy/codecloud-local.Dockerfile
+    command: ["--config", "/stack/sous.yaml"]
+    volumes:
+      - stack:/stack:ro
+    ports:
+      - 127.0.0.1:${SOUS_CONTROL_PORT:-8080}:8080
+      - 127.0.0.1:${SOUS_GATEWAY_PORT:-8081}:8081
+    depends_on:
+      setup:
+        condition: service_completed_successfully
+
+volumes:
+  stack:
+  redis:
+  cefasdb:
+  codeq:

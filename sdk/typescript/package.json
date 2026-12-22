@@ -1,0 +1,58 @@
+{
+  "name": "@osvaldoandrade/sous",
+  "version": "0.0.0-dev",
+  "description": "Client SDK of Sous, the code-sous FaaS: the v1 API for Node, Deno and Bun",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/osvaldoandrade/sous.git",
+    "directory": "sdk/typescript"
+  },
+  "bugs": {
+    "url": "https://github.com/osvaldoandrade/sous/issues"
+  },
+  "homepage": "https://github.com/osvaldoandrade/sous/tree/main/sdk/typescript#readme",
+  "keywords": [
+    "sous",
+    "faas",
+    "serverless",
+    "sdk"
+  ],
+  "type": "module",
+  "sideEffects": false,
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./node": {
+      "types": "./dist/node/index.d.ts",
+      "default": "./dist/node/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist/",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "generate": "node scripts/generate.mjs",
+    "check:generated": "node scripts/generate.mjs --check",
+    "build": "tsc -p tsconfig.core.json && tsc -p tsconfig.build.json",
+    "pretest": "tsc -p tsconfig.test.json",
+    "test": "node --test dist-test/test/*.test.js",
+    "conformance": "tsc -p tsconfig.test.json && node dist-test/conformance/main.js",
+    "version": "node scripts/version.mjs",
+    "prepack": "npm run build"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "devDependencies": {
+    "@types/node": "^18.19.130",
+    "openapi-typescript": "^7.13.0",
+    "typescript": "^5.9.3"
+  }
+}

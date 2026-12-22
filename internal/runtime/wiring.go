@@ -1,0 +1,74 @@
+package runtime
+
+import "net/http"
+
+// The sizes an outcome is cut to when a Wiring leaves them at zero.
+const (
+	DefaultMaxResultBytes = 256 * 1024
+	DefaultMaxErrorBytes  = 64 * 1024
+	DefaultMaxLogBytes    = 1024 * 1024
+)
+
+// Wiring is what a runtime gives the functions it runs besides their code
+// and their request: where their keys live, where their messages go, how
+// large their outcome may be, and how their requests leave the process.
+// Every runtime is built from one, so that a program wires them alike.
+type Wiring struct {
+	// KV keeps the keys of functions (cs.kv). Nil keeps them in memory.
+	KV KVProvider
+	// CodeQ publishes the messages of functions (cs.codeq). Nil drops them.
+	CodeQ CodeQProvider
+	// Cadence records the heartbeats of the Cadence activities functions
+	// run as (cs.cadence.heartbeat). Nil makes a heartbeat fail.
+	Cadence CadenceProvider
+	// MaxResultBytes, MaxErrorBytes and MaxLogBytes cut the result, the
+	// error and the log of an outcome. Zero or less is the default.
+	MaxResultBytes int
+	MaxErrorBytes  int
+	MaxLogBytes    int
+	// HTTPClient sends the requests of functions (cs.http). Nil gives each
+	// runtime a client of its own; a process that builds several runtimes
+	// passes one, so that they share its transport. The client checks the
+	// addresses it dials itself (see egress.NewHTTPClient).
+	HTTPClient *http.Client
+	// AllowPrivateHosts lets functions reach private addresses. Only tests
+	// that serve on loopback set it.
+	AllowPrivateHosts bool
+}
+
+// WithDefaults returns w with every field left empty set to its default.
+// HTTPClient stays as it is: a runtime without one builds its own.
+func (w Wiring) WithDefaults() Wiring {
+	if w.KV == nil {
+		w.KV = NewMemoryKV()
+	}
+	if w.CodeQ == nil {
+		w.CodeQ = NopCodeQ{}
+	}
+	if w.MaxResultBytes <= 0 {
+		w.MaxResultBytes = DefaultMaxResultBytes
+	}
+	if w.MaxErrorBytes <= 0 {
+		w.MaxErrorBytes = DefaultMaxErrorBytes
+	}
+	if w.MaxLogBytes <= 0 {
+		w.MaxLogBytes = DefaultMaxLogBytes
+	}
+	return w
+}
+
+// Assembler builds the registry of the runtimes a program runs functions
+// on, wired as w says: the adapters of the runtimes other than cs-js, over
+// the slots of Placeholders. The composition root of the program provides
+// it, and whoever runs functions calls it once with what it gives them.
+type Assembler func(w Wiring) *Registry
+
+// Build returns the registry a builds for w. A nil Assembler builds the
+// slots alone: such a program runs cs-js functions, and fails those of
+// another runtime with CS_RUNTIME_UNSUPPORTED.
+func (a Assembler) Build(w Wiring) *Registry {
+	if a == nil {
+		return NewRegistry(Placeholders()...)
+	}
+	return a(w)
+}

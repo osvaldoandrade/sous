@@ -1,11 +1,17 @@
+{{- /*
+Every Deployment runs the same image, the Sous server, with one role. The
+roles that take calls reach the invoker through its Service (see
+cs_invoker_pool.url in values.yaml). A Deployment with no replicas is left
+out, which is how an installation without Cadence leaves out its poller.
+*/ -}}
 {{- $services := list
-  (dict "name" "cs-control" "port" .Values.service.control "replicas" .Values.replicas.control)
-  (dict "name" "cs-http-gateway" "port" .Values.service.httpGateway "replicas" .Values.replicas.httpGateway)
-  (dict "name" "cs-invoker-pool" "port" .Values.service.invokerPool "replicas" .Values.replicas.invokerPool)
-  (dict "name" "cs-scheduler" "port" .Values.service.scheduler "replicas" .Values.replicas.scheduler)
-  (dict "name" "cs-cadence-poller" "port" .Values.service.cadencePoller "replicas" .Values.replicas.cadencePoller)
+  (dict "name" "cs-control" "role" "control" "port" .Values.service.control "replicas" .Values.replicas.control)
+  (dict "name" "cs-http-gateway" "role" "gateway" "port" .Values.service.httpGateway "replicas" .Values.replicas.httpGateway)
+  (dict "name" "cs-invoker-pool" "role" "invoker" "port" .Values.service.invokerPool "replicas" .Values.replicas.invokerPool)
+  (dict "name" "cs-cadence-poller" "role" "cadence" "port" .Values.service.cadencePoller "replicas" .Values.replicas.cadencePoller)
 -}}
 {{- range $svc := $services }}
+{{- if gt (int $svc.replicas) 0 }}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -22,11 +28,23 @@ spec:
       labels:
         app: {{ $svc.name }}
     spec:
+      terminationGracePeriodSeconds: {{ $.Values.terminationGracePeriodSeconds }}
       containers:
         - name: {{ $svc.name }}
-          image: "{{ $.Values.image.repository }}/{{ $svc.name }}:{{ $.Values.image.tag }}"
+          image: "{{ $.Values.image.repository }}/cs-server:{{ $.Values.image.tag }}"
           imagePullPolicy: {{ $.Values.image.pullPolicy }}
-          args: ["--config", "/etc/code-sous/config.yaml"]
+          args: ["--config", "/etc/code-sous/config.yaml", "--roles", "{{ $svc.role }}"]
+          env:
+            - name: CS_CODEQ_CREDENTIAL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $.Values.codeqCredentialSecret.name }}
+                  key: {{ $.Values.codeqCredentialSecret.key }}
+            - name: CS_CEFASDB_CREDENTIAL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $.Values.cefasdbCredentialSecret.name }}
+                  key: {{ $.Values.cefasdbCredentialSecret.key }}
           ports:
             - containerPort: {{ $svc.port }}
           readinessProbe:
@@ -58,4 +76,5 @@ spec:
       targetPort: {{ $svc.port }}
       protocol: TCP
       name: http
+{{- end }}
 {{- end }}

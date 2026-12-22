@@ -1,0 +1,248 @@
+# Developers: CLI
+
+`cs` is the command line of Sous. It is one static Go binary, built from [`cmd/cs-cli`](https://github.com/osvaldoandrade/sous/blob/main/cmd/cs-cli), and a thin shell over the Go SDK, package [`client`](https://github.com/osvaldoandrade/sous/blob/main/client): each command is a call, or a few, of the SDK, which sends the requests of the [REST API](Developers-REST-API). Only `cs fn test` of a `cs-python` function needs something else, a `python3` on the `PATH`.
+
+This page tells how to use `cs`. [Reference: CLI](Reference-CLI) lists every command and flag; it is generated from the commands, as `cs <command> --help` prints them, so it cannot disagree with them. The CLI itself lives in [`internal/cli`](https://github.com/osvaldoandrade/sous/blob/main/internal/cli).
+
+## The commands
+
+The commands follow the services of the SDK one to one:
+
+| Command | Does | SDK service |
+| --- | --- | --- |
+| `cs auth login`, `whoami`, `token`, `logout` | Log in with a Tikti API key, show the session, print a token, log out. | `Auth` |
+| `cs profile list`, `show`, `use`, `delete` | List the profiles, show one, choose the one in use, delete one. | none: local |
+| `cs fn init`, `cs fn test` | Write a new function from a template; run it on this machine. | none: local |
+| `cs fn create`, `get`, `list`, `delete` | Manage the functions of the namespace. | `Functions` |
+| `cs fn deploy` | Create the function of a directory if needed, upload it and publish it. | `Functions.Deploy` |
+| `cs publish` | Upload the code of a function that exists and publish it as its next version, signed with `--sign-key`. | `Functions.Get`, `Functions.Deploy` |
+| `cs fn versions`, `cs fn sbom`, `cs fn rollback` | List and read versions, print an SBOM, point an alias back. | `Versions`, `Aliases` |
+| `cs alias set`, `get`, `list`, `delete` | Point the aliases of a function at its versions. | `Aliases` |
+| `cs invoke` | Run a function, synchronously or with `--async --wait`. | `Invocations` |
+| `cs http` | Send an HTTP request to a function through the gateway. | `Invocations.HTTP` |
+| `cs activation get`, `list`, `tree` | Read the runs of functions. | `Activations` |
+| `cs logs` | Print the log of an activation, or follow it with `--follow`. | `Logs` |
+| `cs schedule`, `cs subscription`, `cs worker` | Run functions on schedules, codeQ topics and Cadence task lists. | `Schedules`, `Subscriptions`, `Workers` |
+| `cs egress`, `cs audit`, `cs signing-key` | The egress policy, the audit history and the signing keys of the tenant. | `Egress`, `Audit`, `SigningKeys` |
+| `cs namespace list`, `cs info` | The namespaces of the tenant, and what the server is. | `Namespaces`, `Info` |
+| `cs doctor` | Check the profile, the server, Tikti and what `cs fn test` needs. | `Health`, `Info`, `Auth` |
+| `cs completion`, `cs version` | Shell completion, and the version of `cs`. | none |
+
+`cs cadence worker` and `cs codeq subscription` are the same commands as `cs worker` and `cs subscription`, under the names they had before. A test holds every operation of the [OpenAPI document](Developers-REST-API) but the metrics and the document itself to a command that calls it.
+
+`cs --help` and `cs <command> --help` print the usage, the flags and the examples of a command. `cs completion bash` (or `zsh`, `fish`, `powershell`) prints the completion script of a shell; `cs completion bash --help` says where to put it.
+
+Function references are written `<function>@<alias>` or `<function>@<version>`: `reconcile@prod` runs what the alias `prod` points at, `reconcile@17` runs version 17.
+
+## A session, from a blank directory to a log
+
+With the local stack of [Getting Started](Developers-Getting-Started) running, a control plane at `http://localhost:8080`, and the API key that `make stack-up` wrote:
+
+```bash
+# Log in once: the profile keeps the session, and renews its token.
+cs auth login --api-url http://localhost:8080 --credential-file .stack/run/sous-acme-dev.credential
+
+# Write a function and run it here.
+cs fn init reconcile
+cs fn test reconcile --data '{"id":"o_1"}'
+
+# Create it, upload it and publish it as a version that prod points at.
+cs fn deploy reconcile --alias prod --invoke-http-roles cs:function:invoke:api,cs:function:invoke:http
+
+# Run it, and read its log.
+cs invoke reconcile@prod --data '{"id":"o_1"}'
+cs logs <activation-id>
+```
+
+`cs fn deploy` is the short way. `cs fn create`, then `cs publish`, which uploads a draft and publishes it, do the same in two steps.
+
+## Profiles
+
+`cs auth login` stores a profile: where its requests go, and how it proves who it is. Several profiles live side by side, one per installation or tenant. A command uses the first of: the profile of `--profile <name>`, that of `CS_PROFILE`, the one `cs profile use` chose, and `default`.
+
+```bash
+cs auth login --profile prod --api-url https://sous.example.com --credential-file ~/keys/acme-prod
+cs fn list --profile prod
+CS_PROFILE=prod cs invoke reconcile@prod
+cs profile use prod        # prod from now on, without --profile
+cs profile list            # the profile in use is marked *
+cs profile show            # where it goes and what credential it has, never the credential
+cs profile delete staging  # the profile and its credential
+```
+
+The files are in the directory `sous` of the user's configuration directory, which Go's `os.UserConfigDir` gives:
+
+| Platform | Directory |
+| --- | --- |
+| Linux | `$XDG_CONFIG_HOME/sous`, or `$HOME/.config/sous` |
+| macOS | `$HOME/Library/Application Support/sous` |
+| Windows | `%AppData%\sous` |
+
+- `config.json` keeps, for each profile, `api_url`, `gateway_url`, `tenant`, `namespace` and `token_url`, and the profile in use, `current_profile`. It holds no secret.
+- `credentials.json` keeps, for each profile, `api_key`, `token` and `token_expires_at`. It is readable by the user alone (mode `0600`), and so is the directory (`0700`).
+
+Both files are replaced in one step: `cs` writes a new file next to the old one and renames it, so a command that runs at the same time reads either. The key is stored in clear text and protected by the mode of the file only; `cs auth logout` removes the credential of the profile and keeps its URLs for the next login.
+
+The single session file of earlier versions of `cs`, `code-sous/auth.json`, becomes the profile `default` the first time `cs` reads its profiles, and is then removed, so that the key is kept in one place. `cs` says so on standard error.
+
+Each field of what a command targets comes from the first of: its flag, its variable, the profile, its default. The credential comes from the first of `CS_CREDENTIAL`, `CS_TOKEN` and the profile: a credential of the environment overrides the profile's for every command and is never written, so that `cs` runs on variables alone. Without a tenant from `CS_TENANT` or a profile, `cs` asks the control plane for the tenant of the token.
+
+| Variable | Overrides |
+| --- | --- |
+| `CS_PROFILE` | the profile, when `--profile` is not given; else the one `cs profile use` chose, or `default` |
+| `CS_API_URL` | the URL of the control plane |
+| `CS_GATEWAY_URL` | the URL of the HTTP gateway, which is the control plane's when no one gives it |
+| `CS_TENANT` | the tenant |
+| `CS_NAMESPACE` | the namespace, when `--namespace` (`-n`) is not given; `default` when nothing gives it |
+| `CS_CREDENTIAL` | the credential of every command: an API key, exchanged for tokens in memory. `cs auth login` stores it when `--credential-file` is not given |
+| `CS_TOKEN` | the credential of every command when `CS_CREDENTIAL` is not set: an access token, used as it is. `cs auth login` stores it when neither flag nor `CS_CREDENTIAL` gives a credential |
+
+## Logging in
+
+`cs auth login` logs in with a [Tikti](Enabled-Services-Tikti-IAM) API key of the tenant, which a tenant administrator creates for the audience of this Sous (see [Tikti IAM](Enabled-Services-Tikti-IAM#api-keys-for-the-cli)). The key is never a flag value: it is read from the file of `--credential-file`, from `CS_CREDENTIAL`, or from standard input, where a terminal is asked for it without echo.
+
+The login takes four steps, and stores the profile only when all of them succeed:
+
+1. It asks the control plane where Tikti is, with `GET /v1/auth/provider`. `--tikti-url` replaces this step.
+2. It exchanges the key for an access token at Tikti (OAuth 2.0 `client_credentials`), with the API key source of the SDK.
+3. It asks the control plane how it reads that token, with `GET /v1/auth/whoami`. The tenant comes from the token; `--tenant` only checks it.
+4. It stores the profile.
+
+A token of an API key lasts ten minutes. Before a call, `cs` replaces a token with less than a minute left, and stores the new one for the next command; a call that Sous answers with `401` gets a new token once and is sent again. The developer logs in once per key. The requests that carry the key follow no redirect, and `cs` warns when the key would travel over plain `http` to a host that is not this machine.
+
+`--token`, or `CS_TOKEN`, logs in with an access token issued elsewhere, such as the one `make -s stack-token` prints. Such a profile is not renewed and ends when its token expires.
+
+```bash
+cs auth login --token "$(make -s stack-token)"
+cs auth whoami
+curl -H "Authorization: Bearer $(cs auth token)" http://localhost:8080/v1/auth/whoami
+```
+
+## Output
+
+Every command takes `-o text`, the default, `-o table`, `-o json` or `-o yaml`. JSON and YAML print what the API answered, with its field names; text and tables show the columns that matter to people. Lists print every page: `cs fn list` follows the cursors of the API to the end. `cs logs -o json` prints one JSON object per line of the log, so that it can be followed with `jq`.
+
+```bash
+cs fn list -o table
+cs fn get reconcile -o yaml
+cs activation list --status error --since 1h -o json | jq -r '.[].activation_id'
+```
+
+Errors go to standard error, never to standard output. For people, an error is a few lines: what failed, the code and the request id of an error of the API, the fields at fault, the cause and the next step. With `-o json` it is one JSON object, in the shape of the error envelope of the API:
+
+```json
+{"error":{"message":"function reconcile not found","code":"CS_NOT_FOUND","status":404,"request_id":"req_7f3a","hint":"check the name and the namespace (--namespace); the list commands show what exists","exit_code":1}}
+```
+
+## Exit codes
+
+The exit status says what kind of failure it was, so that a script can repeat what may work if repeated. It is decided in one place, package [`internal/cli/failure`](https://github.com/osvaldoandrade/sous/blob/main/internal/cli/failure/failure.go), by the code of an error of the API first and then by its status:
+
+| Code | Meaning |
+| --- | --- |
+| `0` | Success. |
+| `1` | Wrong usage, a profile or a local file that cannot be used, or the API refused the request: a `4xx` but `429`, such as `CS_NOT_FOUND`, `CS_AUTHZ_DENIED` or `CS_VALIDATION_FAILED`. |
+| `2` | The API failed (`5xx`), had no room for the request (`429`, such as `CS_RATE_LIMITED` or `CS_CONCURRENCY_LIMIT`, after the SDK repeated it), or could not be reached: the same command may work if repeated. |
+| `3` | The function ran and failed: an activation that ended in `error` or `timeout`, a `CS_RUNTIME_*` answer such as `504 CS_RUNTIME_TIMEOUT`, or `cs fn test` of a function that failed. |
+
+`cs invoke` prints the outcome of a function that failed, then exits `3` with the activation in the error, so that `cs logs <activation>` reads why. `cs http` exits `0` whatever status the function answers with, since the function answered; with `--fail`, as `curl --fail`, an answer outside `2xx` exits `3` after it is printed.
+
+## Running a function here: cs fn test
+
+`cs fn test [<dir>]` runs the function of a directory on the runtime its manifest names, `cs-js`, `cs-python` or `cs-wasm`, with the same runner code as the invoker of the cluster, the manifest's limits, and its capability checks. It prints the outcome as `cs invoke` does, and the log of the run on standard error.
+
+```bash
+cs fn test reconcile --event fixtures/order.json
+cs fn test reconcile --data '{"id":"o_1"}' --trigger schedule --env MODE=test -o json
+```
+
+- `--event <file>` (or `-` for standard input) and `--data <json>` give the event; without them it is `{}`.
+- `--trigger` sets `ctx.trigger.type`, `api` by default, with the keys of `ctx.trigger.source` the platform sets for that trigger.
+- `--env NAME=VALUE` gives the function its variables (`cs.env`).
+
+The run has none of the services of the platform. A call to `cs.kv`, `cs.codeq` or `cs.http` fails with an error that says it is not available and how to get it, after the checks of the manifest, so that a capability the manifest lacks still fails as it would on the platform. A function that calls them is tested on a stack, with `cs fn deploy` and `cs invoke`.
+
+## Templates: cs fn init
+
+`cs fn init <dir>` writes a new function into a directory: its manifest, the code of a template, and the declarations of what its runtime gives it, `cs.d.ts` for `--runtime js` and `cs_python.pyi` for `--runtime python`, for an editor. `--runtime wasm` writes the manifest and a README on building `module.wasm` from Rust, TinyGo, AssemblyScript, C or Zig. The name of the function is the name of the directory.
+
+```bash
+cs fn init reconcile
+cs fn init greeter --runtime python
+cs fn init nightly --template scheduled-job
+cs fn init --list
+```
+
+The templates are in [`internal/cli/templates/files`](https://github.com/osvaldoandrade/sous/blob/main/internal/cli/templates/files), one directory per runtime and template:
+
+| Template | Runtime | Trigger | KV prefix | codeQ topics | HTTP hosts |
+| --- | --- | --- | --- | --- | --- |
+| `http-handler` (default) | js | HTTP gateway or `cs invoke` | `ctr:` | `jobs.*` | `api.example.com` |
+| `scheduled-job` | js | schedule | `job:` | `jobs.scheduled.*` | none |
+| `cadence-activity` | js | Cadence activity | `act:` | `cadence.activity.*` | `api.example.com` |
+| `codeq-consumer` | js | codeQ subscription | `idem:` | `consumer.*` | none |
+| `http-handler` | python | HTTP gateway or `cs invoke` | none | none | none |
+| `http-handler` | wasm | HTTP gateway or `cs invoke` | none | none | none |
+
+`scheduled-job` and `codeq-consumer` use `cs.kv` and `cs.codeq`, so `cs fn test` runs them up to their first call to a service. A test in [`internal/cli/localrun`](https://github.com/osvaldoandrade/sous/blob/main/internal/cli/localrun) runs every template. To add one, write a directory under the runtime with a `manifest.json`, the entry file and a `README.md`, whose first line is the description `cs fn init --list` shows; `{{.Name}}` in its files becomes the name of the function.
+
+## Publishing and signing
+
+`cs fn deploy [<dir>]` reads the manifest of a directory, creates the function when it does not exist, uploads a draft of its files and publishes it. `cs publish <function> [<dir>]` uploads and publishes a function that exists, and refuses a name that no function has, so that a typo makes no new function. Both are `Functions.Deploy` of the SDK. Both send `manifest.json`, the entry file of the runtime and the files the manifest's imports name by path, none of them outside the directory, and both take the configuration of the version:
+
+- `--alias` to point an alias at the new version;
+- `--invoke-http-roles`, `--invoke-schedule-roles` and `--invoke-cadence-roles`: who may run the version, by trigger. Without roles nobody may;
+- `--timeout-ms`, `--memory-mb` and `--max-concurrency`, which default to the manifest's limits;
+- `--env NAME=VALUE` and `--secret NAME=provider/path`;
+- `--sign-key <file>`, which signs the publish.
+
+An installation with `plugins.signing.required` refuses a publish without a signature ([Signing and SBOM](Managing-Functions-Signing-and-SBOM)). `cs signing-key rotate --out <file>` makes a key pair for the tenant and writes it to a new file readable by the user alone; the private key is in that answer only. `--sign-key <file>` then signs each publish with it, through the SDK (`client.Ed25519Signer`): the digest of the uploaded bundle, the function, and the configuration the version is stored with, which the SDK sends whole, the manifest's limits and capabilities filled in. A function whose manifest declares imports cannot be signed before its publish, which freezes them into the bundle: such a signed publish is refused before anything is sent, with exit `1` and `the publish cannot be signed`.
+
+```bash
+cs signing-key rotate --out ~/.sous/acme.key
+cs publish reconcile ./reconcile --alias prod --sign-key ~/.sous/acme.key --invoke-http-roles cs:function:invoke:api
+cs fn versions reconcile
+cs fn rollback reconcile --alias prod
+```
+
+## Triggers
+
+```bash
+cs schedule create reconcile-5m --function reconcile@prod --every 5m
+cs schedule create nightly --function report@prod --cron '0 3 * * *' --tz Europe/Lisbon
+cs subscription create orders --topic orders.created --function fulfil@prod --mode unordered --max-concurrency 8
+cs subscription disable orders
+cs worker create payments --domain payments --tasklist payments-activities --worker-id sous-1 \
+  --activity ChargeCard=charge@prod --activity RefundCard=refund@prod
+```
+
+`cs worker create` takes `--activity <type>=<function>@<alias|version>` once per activity or workflow type, `--kind workflow` for a task list of workflows, and the pollers, limits and codecs of the binding.
+
+## Checking a setup: cs doctor
+
+`cs doctor` checks, in order: that the profile is logged in; that the control plane is alive (`/healthz`) and says what it is (`/v1/info`); that it is ready (`/readyz`); that it accepts the session (`/v1/auth/whoami`); that Tikti renews the token of an API key; that `python3` is on the `PATH`; that the `cs-js` runtime runs a template; and that the configuration directory is writable. Each check passes, warns or fails; the command fails with the exit status of the first check that failed, `2` for a server that does not answer.
+
+```bash
+cs doctor
+cs doctor -o json
+```
+
+## Tips for scripting
+
+- Use `-o json` and `jq` rather than parsing text, and branch on the exit status: repeat on `2`, fix the request on `1`, read the log on `3`.
+- In CI, run `cs` on variables alone: the URL of the control plane in `CS_API_URL` and the key in `CS_CREDENTIAL`, from the secrets of the job. `cs` exchanges the key in memory, learns the tenant from the token, and writes no file; the key never appears in argv. `CS_TOKEN` does the same with an access token issued elsewhere:
+
+  ```bash
+  export CS_API_URL=https://sous.example.com CS_CREDENTIAL="$SOUS_API_KEY"
+  cs fn deploy ./reconcile --alias prod --invoke-http-roles cs:function:invoke:api
+  ```
+- Name the target of each command with `--profile`, or with `CS_API_URL`, `CS_TENANT` and `CS_NAMESPACE` over a profile, rather than logging in again.
+- To call a route of the REST API yourself, take the token of the profile: `curl -H "Authorization: Bearer $(cs auth token)" ...`.
+
+## See also
+
+- [Reference: CLI](Reference-CLI): every command and flag.
+- [Clients](Developers-Clients): the Go SDK that `cs` is built on, and the other SDKs.
+- [REST API](Developers-REST-API): the requests the commands send.
+- [Error Model](Reference-Error-Codes): the codes of the errors of the API, which decide the exit status.
+- [Getting Started](Developers-Getting-Started) and [Local Dev to Publish](Tutorial-Local-Dev-to-Publish): the commands in a walk-through.

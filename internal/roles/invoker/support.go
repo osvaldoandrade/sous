@@ -1,0 +1,131 @@
+package invoker
+
+import (
+	"context"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/osvaldoandrade/sous/internal/app/invocation"
+	"github.com/osvaldoandrade/sous/internal/config"
+	cserrors "github.com/osvaldoandrade/sous/internal/errors"
+	"github.com/osvaldoandrade/sous/internal/plugins/messaging"
+	"github.com/osvaldoandrade/sous/internal/plugins/persistence"
+	"github.com/osvaldoandrade/sous/internal/runtime"
+)
+
+// bundleCache keeps the bundles that were read and checked, by digest. The
+// digest names the content, so an entry never goes stale; the cache only
+// bounds how many bundles and how many bytes it holds.
+type bundleCache struct {
+	maxEntries int
+	maxBytes   int
+
+	mu      sync.Mutex
+	bytes   int
+	entries map[string][]byte
+	order   []string // least recently used first
+}
+
+var _ invocation.BundleCache = (*bundleCache)(nil)
+
+func newBundleCache(maxEntries, maxBytes int) *bundleCache {
+	return &bundleCache{maxEntries: maxEntries, maxBytes: maxBytes, entries: map[string][]byte{}}
+}
+
+// Get returns the bundle with the digest sha, if the cache holds it.
+func (c *bundleCache) Get(sha string) ([]byte, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	raw, ok := c.entries[sha]
+	if ok {
+		c.touch(sha)
+	}
+	return raw, ok
+}
+
+// Put keeps a bundle, and lets go of the least recently used ones that no
+// longer fit.
+func (c *bundleCache) Put(sha string, raw []byte) {
+	if c.maxEntries <= 0 || c.maxBytes <= 0 || len(raw) > c.maxBytes {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if _, ok := c.entries[sha]; ok {
+		c.touch(sha)
+		return
+	}
+	c.entries[sha] = raw
+	c.order = append(c.order, sha)
+	c.bytes += len(raw)
+	for len(c.order) > c.maxEntries || c.bytes > c.maxBytes {
+		oldest := c.order[0]
+		c.order = c.order[1:]
+		c.bytes -= len(c.entries[oldest])
+		delete(c.entries, oldest)
+	}
+}
+
+// size returns how many bundles the cache holds and how many bytes they are.
+func (c *bundleCache) size() (items, bytes int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.entries), c.bytes
+}
+
+// touch moves sha to the end of the order. The caller holds the lock.
+func (c *bundleCache) touch(sha string) {
+	for i, s := range c.order {
+		if s == sha {
+			c.order = append(append(c.order[:i:i], c.order[i+1:]...), sha)
+			return
+		}
+	}
+}
+
+type runtimeKV struct {
+	store persistence.Provider
+}
+
+func (k runtimeKV) Get(ctx context.Context, tenant, key string) (string, error) {
+	return k.store.KVGet(ctx, tenant, key)
+}
+
+func (k runtimeKV) Set(ctx context.Context, tenant, key, value string, ttlSeconds int) error {
+	return k.store.KVSet(ctx, tenant, key, value, time.Duration(max(0, ttlSeconds))*time.Second)
+}
+
+func (k runtimeKV) Del(ctx context.Context, tenant, key string) error {
+	return k.store.KVDel(ctx, tenant, key)
+}
+
+// runtimePublisher publishes messages on behalf of functions. The envelope
+// tenant is always the invoking tenant, and the platform's own topics are
+// refused even if an operator renamed them outside the reserved "cs."
+// namespace.
+type runtimePublisher struct {
+	broker         messaging.Provider
+	platformTopics map[string]struct{}
+}
+
+func newRuntimePublisher(broker messaging.Provider, cfg config.Config) runtimePublisher {
+	topics := cfg.Plugins.Messaging.CodeQ.Topics
+	reserved := map[string]struct{}{}
+	for _, t := range []string{topics.Invoke, topics.DLQInvoke} {
+		if t = strings.TrimSpace(t); t != "" {
+			reserved[t] = struct{}{}
+		}
+	}
+	return runtimePublisher{broker: broker, platformTopics: reserved}
+}
+
+func (p runtimePublisher) Publish(ctx context.Context, tenant, topic string, payload any) error {
+	if strings.TrimSpace(tenant) == "" {
+		return cserrors.New(cserrors.CSRuntimeCapDenied, "codeq publish requires a tenant")
+	}
+	if _, reserved := p.platformTopics[topic]; reserved || runtime.IsReservedTopic(topic) {
+		return cserrors.New(cserrors.CSRuntimeCapDenied, "codeq topic is reserved for the platform")
+	}
+	return p.broker.Publish(ctx, topic, tenant, "RuntimePublish", payload)
+}

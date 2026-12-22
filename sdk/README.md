@@ -1,0 +1,204 @@
+# Sous client SDKs
+
+Sous has three client SDKs, built on the same contract and with the same names:
+
+| Language | Where | Package |
+|---|---|---|
+| Go | [`client/`](../client) | `github.com/osvaldoandrade/sous/client` |
+| TypeScript | [`sdk/typescript`](typescript) | `@osvaldoandrade/sous` |
+| Rust | [`sdk/rust`](rust) | `sous-client` |
+
+The contract is the v1 API:
+- [`api/openapi/openapi.yaml`](../api/openapi/openapi.yaml);
+- in Go, the types of package [`api`](../api).
+
+The `cs` CLI is a thin shell over the Go SDK. The scenarios in [`sdk/conformance`](conformance) run against the real stack with every SDK, so the three behave alike.
+
+This file is the design every SDK follows. A change to it changes all three.
+
+## The client
+
+One client holds the following options. Each language spells them its own way: `client.Options` in Go, an options object in TypeScript, a builder in Rust.
+
+| Option | Meaning | Default |
+|---|---|---|
+| `BaseURL` | the control plane (`cs_control.http.addr`) | none, required |
+| `GatewayURL` | the HTTP gateway, for `Invocations.HTTP` | `BaseURL` |
+| `Tenant` | the tenant of every call that names one | none: empty until `WithTenant` |
+| `Namespace` | the namespace of namespaced calls | `default` |
+| `TokenSource` | where the bearer token comes from | none: calls go without a token |
+| HTTP client | an injected HTTP client (`*http.Client`, `fetch`, `reqwest::Client`) | a client of the SDK's own, never a process-wide default |
+| `Retry` | the retry policy below | 3 attempts |
+| `UserAgent` | prefixed to `sous-go/<v>`, `sous-ts/<v>` or `sous-rust/<v>` | the SDK's own |
+
+These calls return a copy of the client that differs in one field only:
+- `WithNamespace(ns)`, `withNamespace(ns)`, `with_namespace(ns)`;
+- `WithTenant(t)`, `withTenant(t)`, `with_tenant(t)`.
+
+A client may start without a tenant, such as a login that learns the tenant from `Auth.Whoami`. Until `WithTenant` gives it one, every call that names the tenant fails with a "no tenant" error before it is sent (`client.ErrNoTenant` in Go). `Health`, `Info` and `Auth` need no tenant.
+
+Every call takes a context or a cancellation signal: `context.Context`, `AbortSignal`, or a future that can be dropped.
+
+Every path segment is escaped. A name holding `/`, `?`, `#` or `..` reaches the server as one segment. It never becomes another route.
+
+## Tokens
+
+A `TokenSource` gives the bearer token of a call. Each SDK ships two:
+- **Static**: a fixed token.
+- **API key**: a Tikti API key of the tenant, exchanged through `client_credentials` at the token URL. The token URL comes from `GET /v1/auth/provider` (`token_url`), or is passed explicitly. The token is cached and renewed shortly before it expires.
+
+A call answered with 401 asks the source for a new token once, then retries the call once. Credentials files and profiles belong to the CLI, not to the SDKs.
+
+`Health.Live`, `Health.Ready`, `Info.Get` and `Auth.Provider` send no token, and do not ask the source for one: they answer while the identity provider is down.
+
+## Errors
+
+Every answer outside 2xx becomes one typed error. Its fields come from the error envelope `{"error":{code,message,request_id,details}}`:
+
+| Field | Go `*client.APIError` | TypeScript `SousApiError` | Rust `Error::Api` |
+|---|---|---|---|
+| HTTP status | `Status` | `status` | `status` |
+| `CS_*` code | `Code` (`api.ErrorCode`) | `code` | `code` |
+| message | `Message` | `message` | `message` |
+| request id | `RequestID` | `requestId` | `request_id` |
+| `Retry-After` | `RetryAfter` (`time.Duration`) | `retryAfter` (ms) | `retry_after` (`Option<Duration>`) |
+| per-field details | `Details` | `details` | `details` |
+
+An answer that is not an envelope, such as a proxy's HTML, still becomes this error, with code `CS_INTERNAL` and the start of the body as the message. Network failures stay the language's own error, wrapped.
+
+A function that ran and failed is not an API error. `Invocations.Sync` returns the activation with its status and error, and the caller decides.
+
+## Retries
+
+A call is retried only when repeating it cannot do the work twice:
+- any call that carries an `Idempotency-Key`, whatever its method;
+- a `GET`, `PUT` or `DELETE` of the control plane;
+- a `GET` or `HEAD` through the gateway (`Invocations.HTTP`). Its `PUT`, `PATCH`, `DELETE` and `POST` are retried only with a key, because the function behind them may not be idempotent.
+
+`SigningKeys.Rotate` is never retried, even with a key: the server ignores the key of a rotation, so a repeated call would rotate twice.
+
+The call options take a key: `client.IdempotencyKey(k)` in Go, `{ idempotencyKey }` in TypeScript, `.idempotency_key(k)` in Rust.
+
+A call is retried on:
+- a network failure before any answer;
+- 429 and 503, waiting for `Retry-After` when the answer has one, otherwise for an exponential backoff with jitter.
+
+Through the gateway, only the gateway's own 429 and 503 count: an answer in the error envelope. Any other answer is the function's, whatever its status, and is returned as it is.
+
+It is never retried on 500 or 504: 504 means the function itself ran out of time.
+
+The default policy is 3 attempts in all, and a policy of 1 attempt turns retries off.
+
+## Lists
+
+Every list route pages with `?limit=&cursor=` and answers `{items, next_cursor}`. Each list has two methods:
+
+| | Go | TypeScript | Rust |
+|---|---|---|---|
+| every item, page after page | `List(ctx, opts) iter.Seq2[T, error]` | `list(opts): AsyncIterable<T>` | `list(opts) -> impl Stream<Item = Result<T>>` |
+| one page | `ListPage(ctx, opts) (api.List[T], error)` | `listPage(opts): Promise<List<T>>` | `list_page(opts) -> Result<List<T>>` |
+
+`ListPage` returns the answer of its operation. The log of an activation pages by line offsets instead, so its methods differ:
+- `Logs.ListPage` returns the operation's JSON answer, `ActivationLogs`: `chunks`, `next_cursor` and `truncated`;
+- `Logs.List` and `Logs.Follow` yield `LogEntry` items, each with its `offset` and `line`, from the NDJSON form of the log. `List` ends at the end of the log, and `Follow` also waits while the activation runs.
+
+## Services and methods
+
+Each operation of the OpenAPI document maps to one method, as in the table below. TypeScript uses the same names in camelCase: `sous.functions.create`, `sous.signingKeys.rotate`. Rust uses them in snake_case: `client.functions().create(..)`, `client.signing_keys().rotate()`.
+
+Each SDK has a test that reads `api/openapi/openapi.json` and fails when an operation has no method.
+
+| Service | Method | Operation |
+|---|---|---|
+| `Health` | `Live` | `getHealth` |
+| | `Ready` | `getReadiness` |
+| `Info` | `Get` | `getInfo` |
+| `Auth` | `Provider` | `getLoginInfo` |
+| | `Whoami` | `getWhoami` |
+| `Namespaces` | `List`, `ListPage` | `listNamespaces` |
+| `Functions` | `Create` | `createFunction` |
+| | `List`, `ListPage` | `listFunctions` |
+| | `Get` | `getFunction` |
+| | `Delete` | `deleteFunction` |
+| | `UploadDraft` | `uploadDraft` (JSON with base64 files, or a gzip tar) |
+| | `Deploy` | helper: reads a function directory and its `manifest.json`, then creates the function when missing, uploads the draft, publishes and sets the alias |
+| `Versions` | `Publish` | `publishVersion` |
+| | `List`, `ListPage` | `listVersions` |
+| | `Get` | `getVersion` |
+| | `SBOM` | `getVersionSBOM` |
+| `Aliases` | `Set` | `setAlias` |
+| | `Get` | `getAlias` |
+| | `List`, `ListPage` | `listAliases` |
+| | `Delete` | `deleteAlias` |
+| `Invocations` | `Sync` | `invokeFunction`, mode `sync` |
+| | `Async` | `invokeFunction`, mode `async`: answers 202 with the activation id |
+| | `Wait` | `getActivation` with `?wait=`, repeated until the activation is terminal or the context ends |
+| | `HTTP` | `invokeWeb*`: a request to the gateway, with any method and subpath |
+| `Activations` | `List`, `ListPage` | `listActivations` |
+| | `Get` | `getActivation` |
+| | `Tree` | `getActivationTree` |
+| `Logs` | `List`, `ListPage` | `getActivationLogs`: `ListPage` returns `ActivationLogs`, `List` yields `LogEntry` |
+| | `Follow` | `getActivationLogs` as ndjson, followed until the activation is terminal |
+| `Schedules` | `Create` | `createSchedule` |
+| | `List`, `ListPage` | `listSchedules` |
+| | `Get` | `getSchedule` |
+| | `Delete` | `deleteSchedule` |
+| `Workers` | `Create` | `createWorkerBinding` |
+| | `List`, `ListPage` | `listWorkerBindings` |
+| | `Get` | `getWorkerBinding` |
+| | `Update` | `updateWorkerBinding` |
+| | `Delete` | `deleteWorkerBinding` |
+| `Subscriptions` | `Create` | `createSubscription` |
+| | `List`, `ListPage` | `listSubscriptions` |
+| | `Get` | `getSubscription` |
+| | `Update` | `updateSubscription` |
+| | `Delete` | `deleteSubscription` |
+| | `Enable` | `enableSubscription` |
+| | `Disable` | `disableSubscription` |
+| `Egress` | `Get` | `getEgressPolicy` |
+| | `Put` | `putEgressPolicy` |
+| `Audit` | `List`, `ListPage` | `getAuditHistory` |
+| `SigningKeys` | `Rotate` | `rotateSigningKey` |
+| | `Active` | `getActiveSigningKey` |
+| | `Revoke` | `revokeSigningKey` |
+
+Three operations have no method, because they are not part of the client API:
+- `getMetrics`: Prometheus text, for scrapers;
+- `getOpenAPIJSON` and `getOpenAPIYAML`: the document these SDKs are built from.
+
+The coverage tests list them as exclusions, by name.
+
+## Deploy
+
+`Functions.Deploy` reads a function directory and publishes it:
+1. It reads `manifest.json`: its runtime, limits, capabilities and imports. It refuses a runtime other than `cs-js`, `cs-python` and `cs-wasm`.
+2. It creates the function when it is missing.
+3. It uploads a draft of `manifest.json`, the entry file of the runtime (`function.js`, `function.py` or `module.wasm`) and the files that the manifest's imports name by `path`. None may be outside the directory.
+4. It publishes the draft and points the alias of the options at the new version.
+
+The publish sends the whole configuration the version is stored with, every field explicit: the configuration of the options, with the server's defaults filled in.
+- A `timeout_ms`, `memory_mb` or `max_concurrency` left at 0 takes `limits.timeoutMs`, `limits.memoryMb` or `limits.maxConcurrency` of the manifest.
+- Capabilities left out take the manifest's, as `{"kv": {"prefixes", "ops"}, "codeq": {"publish_topics"}, "http": {"allow_hosts", "timeout_ms"}}`.
+
+## Signing
+
+A signature covers the bundle and the configuration the version is stored with: see [the configuration digest](../wiki/Managing-Functions-Signing-and-SBOM.md#the-configuration-digest).
+
+Deploy takes an optional signing callback, called after the upload with the tenant, the namespace, the function, the draft and exactly the configuration the publish sends. The callback returns the `X-CS-Signature` header. `Versions.Publish` takes that header as a call option: `client.Signature(h)` in Go.
+
+When the manifest declares imports, the publish adds them to the bundle, so the bundle's sha256 is not the draft's, and no client can know it before the publish. Deploy refuses to sign such a function, before it sends anything.
+
+Each SDK ships two helpers for the callback, spelled in each language's case:
+- `SigningPayload(kid, req)` returns the bytes to sign. It writes the canonical form of the configuration (RFC 8785, every member present, absent lists and objects as `[]` and `{}`), hashes it with SHA-256, and lays out the payload as the wiki describes.
+- `Ed25519Signer(kid, key)` returns a signing callback. The key is the 64-byte private key that `SigningKeys.Rotate` returns, or its 32-byte seed.
+
+Each SDK's tests pin the wiki's example: its canonical bytes, its digest, its payload and its header.
+
+## Versions
+
+The SDKs follow the server's releases and are published under the same tag:
+- npm `@osvaldoandrade/sous`;
+- crates.io `sous-client`;
+- the Go module itself.
+
+Each SDK speaks API v1 and reads `GET /v1/info` to learn the server's limits and features.

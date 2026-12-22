@@ -1,308 +1,305 @@
+// Package tikti authenticates requests with access tokens issued by Tikti,
+// the identity provider of the ecosystem Sous runs in.
+//
+// Tikti signs access tokens with RS256 and publishes the public keys as a
+// JWKS document. The driver verifies each token locally: signature, issuer,
+// audience, expiry and the mandatory tenant claim. No request is made to
+// Tikti on the request path; the key set is fetched once, cached, and
+// fetched again when a token names a key the cache does not hold.
+//
+// The principal's tenant is the token's `tid` claim and its roles are the
+// entries of the `scope` claim, so an action such as `cs:function:create`
+// is granted by a scope of the same name on the Sous client in Tikti.
+// Tikti's global `role` claim (ADMIN, COMPANY_ADMIN, ...) is deliberately
+// not used: it describes the user inside Tikti, not what the user may do
+// in Sous.
 package tikti
 
 import (
-	"bytes"
 	"context"
+	"crypto"
+	"crypto/rsa"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
+	"math/big"
 	"net/http"
-	"net/url"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/osvaldoandrade/sous/internal/authz"
 	"github.com/osvaldoandrade/sous/internal/config"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
-	"github.com/osvaldoandrade/sous/internal/plugins/registry"
 )
 
+const (
+	// jwksPath is where Tikti serves its signing keys, relative to the
+	// issuer URL.
+	jwksPath = "/v1/.well-known/jwks.json"
+
+	defaultJWKSCache = 5 * time.Minute
+	// minRefreshInterval bounds how often an unknown key id can trigger a
+	// fetch, so a stream of forged tokens cannot be used to hammer Tikti.
+	minRefreshInterval = 5 * time.Second
+	// clockSkew tolerates small clock differences when checking exp/nbf.
+	clockSkew = 30 * time.Second
+	// minKeyBits rejects RSA keys too small to trust.
+	minKeyBits = 2048
+)
+
+// Provider verifies Tikti access tokens.
 type Provider struct {
-	url        string
-	apiKey     string
-	httpClient *http.Client
-	cacheTTL   time.Duration
+	issuer   string
+	audience string
+	jwksURL  string
+	cacheTTL time.Duration
+	client   *http.Client
+	now      func() time.Time
 
-	mu    sync.RWMutex
-	cache map[string]cacheEntry
+	mu          sync.Mutex
+	keys        map[string]*rsa.PublicKey
+	fetchedAt   time.Time
+	lastAttempt time.Time
 }
 
-type cacheEntry struct {
-	principal authz.Principal
-	expiresAt time.Time
-}
-
-func init() {
-	registry.RegisterAuthN("tikti", NewFromConfig)
-}
-
+// NewFromConfig builds the provider from plugins.authn.tikti.
 func NewFromConfig(cfg config.Config) (authz.Provider, error) {
-	url := cfg.Plugins.AuthN.Tikti.IntrospectionURL
-	if url == "" {
-		return nil, fmt.Errorf("plugins.authn.tikti.introspection_url is required")
+	t := cfg.Plugins.AuthN.Tikti
+	issuer := strings.TrimRight(strings.TrimSpace(t.IssuerURL), "/")
+	if issuer == "" {
+		return nil, fmt.Errorf("plugins.authn.tikti.issuer_url is required")
 	}
-	cacheTTL := time.Duration(cfg.Plugins.AuthN.Tikti.CacheTTLSeconds) * time.Second
+	audience := strings.TrimSpace(t.Audience)
+	if audience == "" {
+		return nil, fmt.Errorf("plugins.authn.tikti.audience is required")
+	}
+	jwksURL := strings.TrimSpace(t.JWKSURL)
+	if jwksURL == "" {
+		jwksURL = issuer + jwksPath
+	}
+	cacheTTL := time.Duration(t.JWKSCacheSeconds) * time.Second
 	if cacheTTL <= 0 {
-		cacheTTL = 60 * time.Second
+		cacheTTL = defaultJWKSCache
 	}
 	return &Provider{
-		url:        url,
-		apiKey:     cfg.Plugins.AuthN.Tikti.APIKey,
-		httpClient: &http.Client{Timeout: 5 * time.Second},
-		cacheTTL:   cacheTTL,
-		cache:      make(map[string]cacheEntry),
+		issuer:   issuer,
+		audience: audience,
+		jwksURL:  jwksURL,
+		cacheTTL: cacheTTL,
+		client:   &http.Client{Timeout: 5 * time.Second},
+		now:      time.Now,
 	}, nil
 }
 
-func (p *Provider) Name() string {
-	return "tikti"
+// Name implements authz.Provider.
+func (p *Provider) Name() string { return "tikti" }
+
+type tokenHeader struct {
+	Alg string `json:"alg"`
+	Kid string `json:"kid"`
 }
 
+type tokenClaims struct {
+	Issuer    string          `json:"iss"`
+	Audience  json.RawMessage `json:"aud"`
+	Subject   string          `json:"sub"`
+	Email     string          `json:"email"`
+	Tenant    string          `json:"tid"`
+	Scope     string          `json:"scope"`
+	Roles     []string        `json:"roles"`
+	Expiry    float64         `json:"exp"`
+	NotBefore float64         `json:"nbf"`
+}
+
+// Introspect implements authz.Provider. It verifies the access token and
+// returns the principal it carries.
 func (p *Provider) Introspect(ctx context.Context, token string) (authz.Principal, error) {
-	if token == "" {
-		return authz.Principal{}, cserrors.New(cserrors.CSAuthnMissingToken, "missing bearer token")
+	parts := strings.Split(strings.TrimSpace(token), ".")
+	if len(parts) != 3 {
+		return authz.Principal{}, invalid("malformed token")
 	}
-	if principal, ok := p.fromCache(token); ok {
-		return principal, nil
+	var header tokenHeader
+	if err := decodeSegment(parts[0], &header); err != nil {
+		return authz.Principal{}, invalid("malformed token header")
+	}
+	// Only RS256 is accepted. In particular the HS256 identity token that
+	// Tikti issues at sign-in is not an access token and is refused here.
+	if header.Alg != "RS256" {
+		return authz.Principal{}, invalid("unsupported token algorithm")
+	}
+	if header.Kid == "" {
+		return authz.Principal{}, invalid("token has no key id")
+	}
+	signature, err := base64.RawURLEncoding.DecodeString(parts[2])
+	if err != nil {
+		return authz.Principal{}, invalid("malformed token signature")
 	}
 
-	payload, _ := json.Marshal(map[string]string{"token": token, "idToken": token})
-	introspectionURL, err := withAPIKey(p.url, p.apiKey)
+	key, err := p.key(ctx, header.Kid)
 	if err != nil {
-		return authz.Principal{}, cserrors.Wrap(cserrors.CSAuthnInvalidToken, "invalid introspection url", err)
+		return authz.Principal{}, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, introspectionURL, bytes.NewReader(payload))
-	if err != nil {
-		return authz.Principal{}, cserrors.Wrap(cserrors.CSAuthnInvalidToken, "failed to create introspection request", err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-
-	resp, err := p.httpClient.Do(req)
-	if err != nil {
-		return authz.Principal{}, cserrors.Wrap(cserrors.CSAuthnInvalidToken, "token introspection failed", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		if resp.StatusCode == http.StatusUnauthorized {
-			return authz.Principal{}, cserrors.New(cserrors.CSAuthnInvalidToken, "invalid token")
-		}
-		return authz.Principal{}, cserrors.New(cserrors.CSAuthnInvalidToken, fmt.Sprintf("unexpected introspection status: %d", resp.StatusCode))
+	digest := sha256.Sum256([]byte(parts[0] + "." + parts[1]))
+	if err := rsa.VerifyPKCS1v15(key, crypto.SHA256, digest[:], signature); err != nil {
+		return authz.Principal{}, invalid("token signature is not valid")
 	}
 
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return authz.Principal{}, cserrors.Wrap(cserrors.CSAuthnInvalidToken, "failed to read introspection response", err)
+	var claims tokenClaims
+	if err := decodeSegment(parts[1], &claims); err != nil {
+		return authz.Principal{}, invalid("malformed token claims")
 	}
-
-	principal, active, err := parseIntrospectionResponse(body, token)
-	if err != nil {
-		return authz.Principal{}, cserrors.Wrap(cserrors.CSAuthnInvalidToken, "invalid introspection response", err)
+	now := p.now()
+	if claims.Expiry <= 0 {
+		return authz.Principal{}, invalid("token has no expiry")
 	}
-	if !active {
-		return authz.Principal{}, cserrors.New(cserrors.CSAuthnInvalidToken, "inactive token")
-	}
-	if principal.Exp > 0 && principal.Exp < time.Now().Unix() {
+	if now.After(time.Unix(int64(claims.Expiry), 0).Add(clockSkew)) {
 		return authz.Principal{}, cserrors.New(cserrors.CSAuthnExpiredToken, "token expired")
 	}
-	p.toCache(token, principal)
-	return principal, nil
+	if claims.NotBefore > 0 && now.Add(clockSkew).Before(time.Unix(int64(claims.NotBefore), 0)) {
+		return authz.Principal{}, invalid("token is not valid yet")
+	}
+	if strings.TrimRight(claims.Issuer, "/") != p.issuer {
+		return authz.Principal{}, invalid("token was not issued by the configured Tikti")
+	}
+	if !audienceContains(claims.Audience, p.audience) {
+		return authz.Principal{}, invalid("token was not issued for this audience")
+	}
+	// A token without a tenant cannot act on any tenant.
+	if err := domain.ValidateTenant(claims.Tenant); err != nil {
+		return authz.Principal{}, invalid("token has no valid tenant")
+	}
+
+	sub := claims.Subject
+	if sub == "" {
+		sub = claims.Email
+	}
+	roles := strings.Fields(claims.Scope)
+	for _, role := range claims.Roles {
+		if role = strings.TrimSpace(role); role != "" {
+			roles = append(roles, role)
+		}
+	}
+	return authz.Principal{Sub: sub, Tenant: claims.Tenant, Roles: roles, Exp: int64(claims.Expiry)}, nil
 }
 
-func withAPIKey(rawURL, apiKey string) (string, error) {
-	if strings.TrimSpace(apiKey) == "" {
-		return rawURL, nil
-	}
-	u, err := url.Parse(rawURL)
+func invalid(message string) error {
+	return cserrors.New(cserrors.CSAuthnInvalidToken, message)
+}
+
+func decodeSegment(segment string, out any) error {
+	raw, err := base64.RawURLEncoding.DecodeString(segment)
 	if err != nil {
-		return "", err
+		return err
 	}
-	q := u.Query()
-	if q.Get("key") == "" {
-		q.Set("key", apiKey)
-	}
-	u.RawQuery = q.Encode()
-	return u.String(), nil
+	return json.Unmarshal(raw, out)
 }
 
-func parseIntrospectionResponse(body []byte, token string) (authz.Principal, bool, error) {
-	var root map[string]json.RawMessage
-	if err := json.Unmarshal(body, &root); err != nil {
-		return authz.Principal{}, false, err
+// audienceContains accepts the two shapes RFC 7519 allows for `aud`: a
+// single string or an array of strings.
+func audienceContains(raw json.RawMessage, want string) bool {
+	var single string
+	if json.Unmarshal(raw, &single) == nil {
+		return single == want
 	}
-
-	claims := parseTokenClaims(token)
-	expFromToken := expFromClaims(claims)
-	subFromToken := claimString(claims, "sub")
-	if subFromToken == "" {
-		subFromToken = claimString(claims, "email")
+	var many []string
+	if json.Unmarshal(raw, &many) == nil {
+		for _, aud := range many {
+			if aud == want {
+				return true
+			}
+		}
 	}
-	tenantFromToken := claimString(claims, "tid")
-	if tenantFromToken == "" {
-		tenantFromToken = claimString(claims, "tenantId")
-	}
-
-	// Native introspection contract:
-	// {"active":true,"sub":"...","tenant":"...","roles":[...],"exp":...}
-	if _, ok := root["active"]; ok {
-		var out struct {
-			Active bool     `json:"active"`
-			Sub    string   `json:"sub"`
-			Tenant string   `json:"tenant"`
-			Roles  []string `json:"roles"`
-			Exp    int64    `json:"exp"`
-		}
-		if err := json.Unmarshal(body, &out); err != nil {
-			return authz.Principal{}, false, err
-		}
-		principal := authz.Principal{
-			Sub:    firstNonEmpty(out.Sub, subFromToken),
-			Tenant: firstNonEmpty(out.Tenant, tenantFromToken),
-			Roles:  out.Roles,
-			Exp:    out.Exp,
-		}
-		if principal.Exp == 0 {
-			principal.Exp = expFromToken
-		}
-		return principal, out.Active, nil
-	}
-
-	// Tikti lookup contract:
-	// {"users":[{"localId":"...","email":"...","role":"ADMIN","tenantId":"...","status":"ACTIVE"}]}
-	if _, ok := root["users"]; ok {
-		var out struct {
-			Users []struct {
-				LocalID string `json:"localId"`
-				Email   string `json:"email"`
-				Role    string `json:"role"`
-				Tenant  string `json:"tenantId"`
-				Status  string `json:"status"`
-			} `json:"users"`
-		}
-		if err := json.Unmarshal(body, &out); err != nil {
-			return authz.Principal{}, false, err
-		}
-		if len(out.Users) == 0 {
-			return authz.Principal{}, false, nil
-		}
-		u := out.Users[0]
-		active := true
-		if status := strings.TrimSpace(strings.ToUpper(u.Status)); status != "" && status != "ACTIVE" {
-			active = false
-		}
-		principal := authz.Principal{
-			Sub:    firstNonEmpty(u.LocalID, u.Email, subFromToken),
-			Tenant: firstNonEmpty(u.Tenant, tenantFromToken),
-			Roles:  rolesFromLookupRole(u.Role),
-			Exp:    expFromToken,
-		}
-		return principal, active, nil
-	}
-
-	return authz.Principal{}, false, fmt.Errorf("unsupported response shape")
+	return false
 }
 
-func rolesFromLookupRole(role string) []string {
-	role = strings.TrimSpace(role)
-	if role == "" {
-		return nil
-	}
-	normalized := strings.ToLower(role)
-	if normalized == "admin" {
-		return []string{"admin"}
-	}
-	if normalized == role {
-		return []string{role}
-	}
-	return []string{role, normalized}
-}
-
-func parseTokenClaims(token string) map[string]any {
-	parts := strings.Split(token, ".")
-	if len(parts) < 2 {
-		return nil
-	}
-	payload, err := decodeBase64URL(parts[1])
-	if err != nil {
-		return nil
-	}
-	out := map[string]any{}
-	if err := json.Unmarshal(payload, &out); err != nil {
-		return nil
-	}
-	return out
-}
-
-func decodeBase64URL(value string) ([]byte, error) {
-	if m := len(value) % 4; m != 0 {
-		value += strings.Repeat("=", 4-m)
-	}
-	return base64.URLEncoding.DecodeString(value)
-}
-
-func claimString(claims map[string]any, key string) string {
-	if len(claims) == 0 {
-		return ""
-	}
-	raw, ok := claims[key]
-	if !ok {
-		return ""
-	}
-	v, ok := raw.(string)
-	if !ok {
-		return ""
-	}
-	return strings.TrimSpace(v)
-}
-
-func expFromClaims(claims map[string]any) int64 {
-	if len(claims) == 0 {
-		return 0
-	}
-	raw, ok := claims["exp"]
-	if !ok {
-		return 0
-	}
-	switch v := raw.(type) {
-	case float64:
-		return int64(v)
-	case int64:
-		return v
-	case int:
-		return int64(v)
-	default:
-		return 0
-	}
-}
-
-func firstNonEmpty(values ...string) string {
-	for _, v := range values {
-		if s := strings.TrimSpace(v); s != "" {
-			return s
-		}
-	}
-	return ""
-}
-
-func (p *Provider) fromCache(token string) (authz.Principal, bool) {
-	if p.cacheTTL <= 0 {
-		return authz.Principal{}, false
-	}
-	p.mu.RLock()
-	entry, ok := p.cache[token]
-	p.mu.RUnlock()
-	if !ok || time.Now().After(entry.expiresAt) {
-		return authz.Principal{}, false
-	}
-	return entry.principal, true
-}
-
-func (p *Provider) toCache(token string, principal authz.Principal) {
-	if p.cacheTTL <= 0 {
-		return
-	}
+// key returns the public key for kid, fetching the key set when the cache
+// is empty, stale, or does not know kid.
+func (p *Provider) key(ctx context.Context, kid string) (*rsa.PublicKey, error) {
 	p.mu.Lock()
-	p.cache[token] = cacheEntry{principal: principal, expiresAt: time.Now().Add(p.cacheTTL)}
-	p.mu.Unlock()
+	defer p.mu.Unlock()
+
+	now := p.now()
+	key, known := p.keys[kid]
+	fresh := now.Sub(p.fetchedAt) < p.cacheTTL
+	if known && fresh {
+		return key, nil
+	}
+	// Refresh, unless a fetch was attempted moments ago. Without a usable
+	// cached key that is reported as unavailable rather than as a bad
+	// token, because the caller may hold a perfectly valid one.
+	if now.Sub(p.lastAttempt) >= minRefreshInterval {
+		p.lastAttempt = now
+		keys, err := p.fetchKeys(ctx)
+		if err == nil {
+			p.keys, p.fetchedAt = keys, now
+		} else if !known {
+			return nil, cserrors.Wrap(cserrors.CSIdentityUnavailable, "tikti signing keys are unavailable", err)
+		}
+	}
+	if key, ok := p.keys[kid]; ok {
+		return key, nil
+	}
+	return nil, invalid("token was signed with an unknown key")
+}
+
+type jwksDocument struct {
+	Keys []struct {
+		Kty string `json:"kty"`
+		Kid string `json:"kid"`
+		Use string `json:"use"`
+		N   string `json:"n"`
+		E   string `json:"e"`
+	} `json:"keys"`
+}
+
+func (p *Provider) fetchKeys(ctx context.Context) (map[string]*rsa.PublicKey, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, p.jwksURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", "application/json")
+	resp, err := p.client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("jwks endpoint answered %d", resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return nil, err
+	}
+	var doc jwksDocument
+	if err := json.Unmarshal(body, &doc); err != nil {
+		return nil, fmt.Errorf("decode jwks: %w", err)
+	}
+	keys := map[string]*rsa.PublicKey{}
+	for _, k := range doc.Keys {
+		if k.Kty != "RSA" || k.Kid == "" || (k.Use != "" && k.Use != "sig") {
+			continue
+		}
+		n, errN := base64.RawURLEncoding.DecodeString(k.N)
+		e, errE := base64.RawURLEncoding.DecodeString(k.E)
+		if errN != nil || errE != nil || len(e) == 0 || len(e) > 4 {
+			continue
+		}
+		modulus := new(big.Int).SetBytes(n)
+		if modulus.BitLen() < minKeyBits {
+			continue
+		}
+		exponent := 0
+		for _, b := range e {
+			exponent = exponent<<8 | int(b)
+		}
+		keys[k.Kid] = &rsa.PublicKey{N: modulus, E: exponent}
+	}
+	if len(keys) == 0 {
+		return nil, fmt.Errorf("jwks document has no usable RSA signing key")
+	}
+	return keys, nil
 }

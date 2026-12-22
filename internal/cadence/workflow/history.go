@@ -1,0 +1,128 @@
+package workflow
+
+import (
+	"encoding/json"
+	"time"
+
+	"github.com/osvaldoandrade/sous/internal/cadence"
+)
+
+// sideEffectMarker is the name of the markers that record the values of
+// cs.workflow.sideEffect.
+const sideEffectMarker = "SideEffect"
+
+// sideEffect is the details of a side-effect marker: which call of the run it
+// was, and the value it returned, as JSON.
+type sideEffect struct {
+	ID    int             `json:"id"`
+	Value json.RawMessage `json:"value"`
+}
+
+// replayLog is the history of a run, indexed for a replay: what the workflow
+// did before (the activities it scheduled, the timers it started, the values
+// it recorded) and the time each event gives the workflow's clock.
+type replayLog struct {
+	events []cadence.HistoryEvent
+	// scheduled holds the ActivityTaskScheduled event of each activity ID,
+	// and activityOf the activity ID of each such event's ID.
+	scheduled  map[string]cadence.HistoryEvent
+	activityOf map[int64]string
+	// timers are the timer IDs that were started.
+	timers map[string]bool
+	// markers are the recorded values of side effects, by their ID.
+	markers map[int]json.RawMessage
+	// start is the workflow's clock when its function first runs, and
+	// clocks[i] its clock when it reacts to events[i]: the time of the
+	// first decision task started after the event, at which the original
+	// run reacted to it.
+	start  time.Time
+	clocks []time.Time
+}
+
+// newReplayLog indexes the history of a run.
+func newReplayLog(history []cadence.HistoryEvent) *replayLog {
+	log := &replayLog{
+		events:     history,
+		scheduled:  map[string]cadence.HistoryEvent{},
+		activityOf: map[int64]string{},
+		timers:     map[string]bool{},
+		markers:    map[int]json.RawMessage{},
+	}
+	for _, ev := range history {
+		log.index(ev)
+	}
+	log.clocks = decisionClocks(history)
+	log.start = firstDecisionTime(history)
+	return log
+}
+
+// index records what one event says the workflow did.
+func (l *replayLog) index(ev cadence.HistoryEvent) {
+	switch ev.Type {
+	case cadence.EventActivityTaskScheduled:
+		if _, seen := l.scheduled[ev.ActivityID]; !seen {
+			l.scheduled[ev.ActivityID] = ev
+			l.activityOf[ev.ID] = ev.ActivityID
+		}
+	case cadence.EventTimerStarted:
+		l.timers[ev.TimerID] = true
+	case cadence.EventMarkerRecorded:
+		var effect sideEffect
+		if ev.MarkerName == sideEffectMarker && json.Unmarshal(ev.Payload, &effect) == nil {
+			l.markers[effect.ID] = effect.Value
+		}
+	default:
+	}
+}
+
+// decisionClocks gives each event the time of the first DecisionTaskStarted
+// event after it, or the time of the last event when none follows.
+func decisionClocks(history []cadence.HistoryEvent) []time.Time {
+	clocks := make([]time.Time, len(history))
+	var next time.Time
+	if len(history) > 0 {
+		next = history[len(history)-1].Time
+	}
+	for i := len(history) - 1; i >= 0; i-- {
+		clocks[i] = next
+		if history[i].Type == cadence.EventDecisionTaskStarted {
+			next = history[i].Time
+		}
+	}
+	return clocks
+}
+
+// firstDecisionTime is the time of the first decision task of a run, when
+// its function first ran, or the time of its first event when it has none.
+func firstDecisionTime(history []cadence.HistoryEvent) time.Time {
+	for _, ev := range history {
+		if ev.Type == cadence.EventDecisionTaskStarted {
+			return ev.Time
+		}
+	}
+	if len(history) > 0 {
+		return history[0].Time
+	}
+	return time.Time{}
+}
+
+// activityOutcome is how an activity ended, as its closing event says.
+type activityOutcome struct {
+	event cadence.HistoryEvent
+}
+
+// failed reports whether the activity did not complete.
+func (o activityOutcome) failed() bool {
+	return o.event.Type != cadence.EventActivityTaskCompleted
+}
+
+// isActivityOutcome reports whether an event closes an activity.
+func isActivityOutcome(t cadence.EventType) bool {
+	switch t {
+	case cadence.EventActivityTaskCompleted, cadence.EventActivityTaskFailed,
+		cadence.EventActivityTaskTimedOut, cadence.EventActivityTaskCanceled:
+		return true
+	default:
+		return false
+	}
+}

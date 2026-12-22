@@ -4,71 +4,74 @@ image:
   tag: latest
   pullPolicy: IfNotPresent
 
+# Every Deployment runs the image <repository>/cs-server with one role of the
+# server. A role with no replicas is left out; an installation without
+# Cadence sets cadencePoller to 0.
 replicas:
   control: 2
   httpGateway: 3
   invokerPool: 10
-  scheduler: 2
   cadencePoller: 2
 
 service:
   control: 8080
   httpGateway: 8081
   invokerPool: 8082
-  scheduler: 8083
   cadencePoller: 8084
 
 resources: {}
 
+# How long Kubernetes waits for a pod that was told to stop before it kills
+# it. Keep it above config's server.shutdown_grace_ms, which is how long the
+# server lets requests in flight finish.
+terminationGracePeriodSeconds: 40
+
+# Secret with the Tikti API key of the tenant reserved for this installation's
+# own codeQ queues. The services read it as CS_CODEQ_CREDENTIAL. The key
+# needs the scope codeq:admin besides the worker scopes: the schedules of all
+# tenants are kept on those queues. A token of this key is also how the
+# Deployments recognize each other.
+codeqCredentialSecret:
+  name: cs-codeq
+  key: credential
+
+# Secret with the Tikti API key that opens this installation's tables in
+# CefasDB. The services read it as CS_CEFASDB_CREDENTIAL.
+cefasdbCredentialSecret:
+  name: cs-cefasdb
+  key: credential
+
 config: |
   cluster_name: cs-prod-1
   environment: prod
+  server:
+    # Requests in flight get this long to finish when a pod stops; keep
+    # terminationGracePeriodSeconds above it.
+    shutdown_grace_ms: 30000
   plugins:
     authn:
       driver: tikti
       tikti:
-        introspection_url: https://tikti.example.com/introspect
-        cache_ttl_seconds: 60
-        api_key: ""
+        # Base URL of the Tikti installation (the access tokens' iss) and
+        # the Tikti client tokens for this installation are issued to.
+        issuer_url: https://tikti.example.com
+        audience: sous
     persistence:
-      driver: kvrocks
-      kvrocks:
-        addr: kvrocks:6666
-        auth:
-          mode: none
-          password: ""
+      driver: cefasdb
+      cefasdb:
+        # The gRPC listener of a CefasDB that trusts the Tikti above. The
+        # credential comes from the Secret named in cefasdbCredentialSecret.
+        addr: cefasdb.default.svc.cluster.local:9090
+        table_prefix: sous
+        tls:
+          enabled: true
+          ca_file: ""
     messaging:
       driver: codeq
       codeq:
+        # Must trust the Tikti above and set allowProducerAsWorker.
         base_url: "http://codeq.default.svc.cluster.local:80"
-        producer_token: ""
-        worker_token: ""
-        brokers: []
-        topics:
-          invoke: cs.invoke
-          results: cs.results
-          dlq_invoke: cs.dlq.invoke
-          dlq_results: cs.dlq.results
-  # Legacy compatibility fields (optional during migration window).
-  kvrocks:
-    addr: kvrocks:6666
-    auth:
-      mode: none
-      password: ""
-  codeq:
-    base_url: "http://codeq.default.svc.cluster.local:80"
-    producer_token: ""
-    worker_token: ""
-    brokers: []
-    topics:
-      invoke: cs.invoke
-      results: cs.results
-      dlq_invoke: cs.dlq.invoke
-      dlq_results: cs.dlq.results
-  tikti:
-    introspection_url: https://tikti.example.com/introspect
-    cache_ttl_seconds: 60
-    api_key: ""
+        # The credential comes from the Secret named in codeqCredentialSecret.
   cs_control:
     http:
       addr: :8080
@@ -89,9 +92,25 @@ config: |
   cs_invoker_pool:
     http:
       addr: :8082
+    # Where cs-control, cs-http-gateway and cs-cadence-poller reach the
+    # invoker: its Service in this chart's namespace.
+    url: http://cs-invoker-pool.code-sous-system.svc.cluster.local:8082
+    # The host names under which functions reach this installation's HTTP
+    # gateway. Only a cs.http.fetch to one of them carries
+    # X-CS-Parent-Activation; empty sends the header nowhere.
+    parent_activation_hosts: []
     workers:
       threads: 32
       max_inflight: 2048
+    # Every running function has a process of its own, inside the invoker's
+    # container: size the container's memory for max_inflight of them, each
+    # with the memory_mb of its function, plus the spare and kept processes
+    # (see the wiki page Operators-Capacity-and-Limits). mode: none runs
+    # functions inside the invoker instead, without a memory limit for cs-js.
+    isolation:
+      mode: process
+      spare: 4
+      keep: 32
     cache:
       bundles_max: 1000
       bytes_max: 536870912
@@ -99,15 +118,20 @@ config: |
       max_result_bytes: 262144
       max_error_bytes: 65536
       max_log_bytes: 1048576
-  cs_scheduler:
-    tick_ms: 1000
-    max_catchup_ticks: 60
-    leader_election:
-      enabled: true
-      lease_name: cs-scheduler
+  # The gRPC API of the Cadence frontend (uber.cadence.api.v1, port 7833).
+  # cs-cadence-poller takes the tasks of the worker bindings from it, and
+  # cs-invoker-pool records there the heartbeats of the activities it runs, so
+  # both need to reach it. Leave addr empty without Cadence.
   cs_cadence_poller:
     cadence:
-      addr: code-flow:7933
+      addr: cadence-frontend:7833
+      # identity: ""      # how the pods name themselves to Cadence; default sous@<pod name>
+      tls:
+        enabled: false
+        # ca_file: /etc/cadence/ca.pem
+        # cert_file: /etc/cadence/client.pem
+        # key_file: /etc/cadence/client.key
+        # server_name: cadence-frontend
     refresh_seconds: 10
     heartbeat:
       max_per_second: 2

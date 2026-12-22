@@ -1,0 +1,211 @@
+// Package workflow runs the workflow functions of Sous, written in cs-js, for
+// the decision tasks of Cadence. A decision task carries the history of a
+// run; the executor replays the function against it and returns the decisions
+// the function makes past the end of the history.
+//
+// The workflow API, cs.workflow:
+//
+//   - scheduleActivity(activityType, input, options): a promise of the
+//     activity's result (also cs.cadence.scheduleActivity);
+//   - sleep(ms): a promise that resolves when a Cadence timer fires;
+//   - now(): the workflow's time, in milliseconds since the epoch;
+//   - random(): a number in [0, 1), the same in every replay;
+//   - sideEffect(fn): fn's value, recorded once in the history;
+//   - waitForSignal(name): a promise of the input of the next signal of that
+//     name;
+//   - fail(reason, details): ends the run as failed.
+//
+// Workflow code must give the same decisions for the same history; the
+// determinism linter (internal/cadence/determinism) refuses the usual
+// sources of nondeterminism at publish time.
+package workflow
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/dop251/goja"
+
+	"github.com/osvaldoandrade/sous/internal/cadence"
+)
+
+// Executor runs workflow functions. It holds no state of a run, so one
+// Executor may run any number of decision tasks at once.
+type Executor struct {
+	// MaxRunSteps bounds the calls of the workflow API in one run, against
+	// a workflow that loops for ever. Zero means defaultMaxRunSteps.
+	MaxRunSteps int
+	// Timeout bounds the time a run takes, which must stay below the
+	// decision task's timeout. Zero means defaultTimeout.
+	Timeout time.Duration
+}
+
+const (
+	defaultMaxRunSteps = 10_000
+	defaultTimeout     = 5 * time.Second
+)
+
+// errTooLong stops a workflow function that ran past the executor's Timeout.
+var errTooLong = errors.New("workflow: the function ran past its time limit")
+
+// Result is what a run of a workflow function decided.
+type Result struct {
+	// Decisions are the decisions to answer the decision task with, in the
+	// order the workflow made them: the closing of the run comes last.
+	Decisions []cadence.Decision
+	// Logs are what the function wrote with console.log.
+	Logs []string
+}
+
+// Execute replays the workflow function of functionSrc (the source of its
+// function.js) against the history of task and returns its decisions. An
+// error means the workflow could not decide: its source does not load, the
+// function threw, or the history contradicts what it does. The poller
+// answers such a task with RespondDecisionTaskFailed, and Cadence tries the
+// decision again.
+func (e *Executor) Execute(ctx context.Context, functionSrc []byte, task *cadence.DecisionTask) (Result, error) {
+	if task == nil {
+		return Result{}, errors.New("workflow executor: nil decision task")
+	}
+	rt := goja.New()
+	a := newActivation(rt, newReplayLog(task.History), task.RunID, e.maxSteps())
+	stop := time.AfterFunc(e.timeout(ctx), func() { rt.Interrupt(errTooLong) })
+	defer stop.Stop()
+	if err := bindWorkflowAPI(rt, a); err != nil {
+		return Result{}, err
+	}
+	bindConsole(rt, a)
+	handler, err := loadHandler(rt, functionSrc)
+	if err != nil {
+		return a.logsOnly(), err
+	}
+	val, runErr := handler(goja.Undefined(), rt.ToValue(workflowInput(task)), rt.ToValue(workflowContext(task)))
+	if runErr == nil {
+		runErr = a.replay()
+	}
+	return a.finish(val, runErr)
+}
+
+func (e *Executor) maxSteps() int {
+	if e.MaxRunSteps > 0 {
+		return e.MaxRunSteps
+	}
+	return defaultMaxRunSteps
+}
+
+// timeout is the executor's Timeout, or less when ctx ends sooner.
+func (e *Executor) timeout(ctx context.Context) time.Duration {
+	limit := e.Timeout
+	if limit <= 0 {
+		limit = defaultTimeout
+	}
+	if deadline, ok := ctx.Deadline(); ok {
+		limit = min(limit, time.Until(deadline))
+	}
+	return limit
+}
+
+// loadHandler evaluates the workflow source and returns its default export.
+func loadHandler(rt *goja.Runtime, functionSrc []byte) (goja.Callable, error) {
+	if _, err := rt.RunString(wrapWorkflowSource(string(functionSrc))); err != nil {
+		return nil, fmt.Errorf("workflow: source eval failed: %w", err)
+	}
+	handler, ok := goja.AssertFunction(rt.Get("__cs_workflow_default"))
+	if !ok {
+		return nil, errors.New("workflow: default export not found")
+	}
+	return handler, nil
+}
+
+// workflowContext is the ctx the workflow function gets.
+func workflowContext(task *cadence.DecisionTask) map[string]any {
+	return map[string]any{
+		"workflow_id":   task.WorkflowID,
+		"run_id":        task.RunID,
+		"workflow_type": task.WorkflowType,
+		"domain":        task.Domain,
+		"attempt":       task.Attempt,
+	}
+}
+
+// finish turns how the function ended into the result of the task: the
+// closing of the run when it returned or failed the workflow, the decisions
+// alone while it waits, and an error when it threw.
+func (a *activation) finish(val goja.Value, runErr error) (Result, error) {
+	if a.fatal != nil {
+		return a.logsOnly(), a.fatal
+	}
+	if runErr != nil {
+		return a.threw(runErr)
+	}
+	prom, ok := val.Export().(*goja.Promise)
+	if !ok {
+		return a.complete(val)
+	}
+	switch prom.State() {
+	case goja.PromiseStateFulfilled:
+		return a.complete(prom.Result())
+	case goja.PromiseStateRejected:
+		return a.rejected(prom.Result())
+	default:
+		// The workflow waits for what the history has not ended yet.
+		return a.result(), nil
+	}
+}
+
+// threw is the result of a function that threw: the failure of the workflow
+// when it threw what cs.workflow.fail throws, an error otherwise.
+func (a *activation) threw(err error) (Result, error) {
+	var thrown *goja.Exception
+	if errors.As(err, &thrown) {
+		return a.rejected(thrown.Value())
+	}
+	return a.logsOnly(), fmt.Errorf("workflow: %w", err)
+}
+
+// rejected is the result of a function whose promise rejected with reason.
+func (a *activation) rejected(reason goja.Value) (Result, error) {
+	if obj, ok := reason.(*goja.Object); ok && obj.Get(failMarker) != nil && obj.Get(failMarker).ToBoolean() {
+		details, _ := encodeJSON(obj.Get("details"))
+		a.decisions = append(a.decisions, cadence.Decision{
+			Type:                  cadence.DecisionFailWorkflowExecution,
+			FailWorkflowExecution: &cadence.FailWorkflowDecision{Reason: obj.Get("message").String(), Details: details},
+		})
+		return a.result(), nil
+	}
+	message := "workflow failed"
+	if reason != nil {
+		message = reason.String()
+	}
+	return a.logsOnly(), fmt.Errorf("workflow: handler error: %s", message)
+}
+
+// complete closes the run with the value the function returned, as JSON.
+func (a *activation) complete(val goja.Value) (Result, error) {
+	var exported any
+	if val != nil {
+		exported = val.Export()
+	}
+	encoded, err := json.Marshal(exported)
+	if err != nil {
+		return a.logsOnly(), fmt.Errorf("workflow: result encode failed: %w", err)
+	}
+	a.decisions = append(a.decisions, cadence.Decision{
+		Type:                      cadence.DecisionCompleteWorkflowExecution,
+		CompleteWorkflowExecution: &cadence.CompleteWorkflowDecision{Result: encoded},
+	})
+	return a.result(), nil
+}
+
+// result is the Result of an activation that made its decisions.
+func (a *activation) result() Result {
+	return Result{Decisions: a.decisions, Logs: a.logs}
+}
+
+// logsOnly is the Result of an activation that failed: no decisions.
+func (a *activation) logsOnly() Result {
+	return Result{Logs: a.logs}
+}

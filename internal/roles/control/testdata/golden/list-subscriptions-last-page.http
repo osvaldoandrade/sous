@@ -1,0 +1,4 @@
+200
+Content-Type: application/json
+
+{"items":[{"tenant":"t_abc123","namespace":"ns1","name":"refunds","topic":"refunds","ref":{"function":"fn2"},"mode":"ordered","created_at_ms":1700000000550,"deleted_at_ms":1700000000600,"enabled":false}],"next_cursor":""}
