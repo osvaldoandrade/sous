@@ -137,7 +137,7 @@ func TestAnInterpreterIsClosedOffFromTheOthersAndTheServer(t *testing.T) {
 	if seen.ServerFile != nil {
 		t.Errorf("the interpreter reads a file of the server's user outside its scratch directory: %q", *seen.ServerFile)
 	}
-	if want := []string{entryFile, "manifest.json", auditFile, runtimeFile}; !containsAll(seen.Work, want...) {
+	if want := []string{entryFile, "manifest.json", auditFile, runtimeFile, moduleFile}; !containsAll(seen.Work, want...) {
 		t.Errorf("the scratch directory holds %v, want the bundle %v", seen.Work, want)
 	}
 	if allowed := sandboxRoot(t); !containsAll(allowed, seen.Root...) {

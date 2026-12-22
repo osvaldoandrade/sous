@@ -67,9 +67,13 @@ const entryFile = "function.py"
 // runtime executes. See packageDoc above for the security caveats.
 const auditFile = "__cs_audit.py"
 
-// runtimeFile is the runtime of the interpreter, cs_runtime.py, as it is
-// installed next to function.py.
-const runtimeFile = "__cs_runtime.py"
+// runtimeFile is the runtime of the interpreter, cs_runtime.py, and
+// moduleFile the module cs, cs_module.py, as they are installed next to
+// function.py.
+const (
+	runtimeFile = "__cs_runtime.py"
+	moduleFile  = "__cs_module.py"
+)
 
 // Runner is the cs-python execution adapter. Each call to Execute
 // extracts the bundle to a fresh tempdir, spawns `python3`, and serves the

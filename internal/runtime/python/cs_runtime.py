@@ -1,9 +1,10 @@
 # The runtime of a cs-python interpreter. The runner writes it next to
 # function.py, as __cs_runtime.py, and the bootstrap runs it once the limits
 # of the process and the audit hook are in place (interpreter.go), before any
-# code of the function. It makes the module cs, which a bundle cannot shadow,
-# turns what the function prints into lines of its log, loads function.py and
-# serves the requests of the runner.
+# code of the function. It installs the module cs (cs_module.py, written as
+# __cs_module.py), which a bundle cannot shadow, and gives it the bridge;
+# turns what the function prints into lines of its log; loads function.py;
+# and serves the requests of the runner.
 #
 # The runner and the interpreter talk over a bridge of two pipes: the
 # interpreter reads the runner's frames on one descriptor and writes its own on
@@ -22,15 +23,16 @@ import sys
 import threading
 import types
 
-# The bridge of the interpreter, and the streams the function prints to, once
-# serve set them up.
+# The bridge of the interpreter, the module cs and the streams the function
+# prints to, once serve set them up.
 _bridge = None
+_cs = None
 _streams = ()
-_MISSING = object()
 # A line of the log longer than this goes out in parts.
 _MAX_LINE = 64 << 10
-# The file this runtime runs from, which tracebacks leave out.
-_HERE = (lambda: None).__code__.co_filename
+# The files of the runtime, which tracebacks leave out: this one, and the
+# module cs once it is loaded.
+_HIDDEN = {(lambda: None).__code__.co_filename}
 
 
 class _TooLarge(ValueError):
@@ -46,7 +48,7 @@ class _Bridge:
     reads the next ones and keeps those meant for other threads, so that the
     threads of a function may make host calls at once."""
 
-    def __init__(self, rfd, wfd, max_frame):
+    def __init__(self, rfd, wfd, max_frame, host_error):
         # Read ahead, so that a frame's header and payload come in one read.
         self._rfile = io.BufferedReader(io.FileIO(rfd, "r", closefd=False), 64 << 10)
         self._wfd = wfd
@@ -57,6 +59,8 @@ class _Bridge:
         self._answers = {}
         self._requests = []
         self._ended = False
+        # What a call that fails raises: cs.HostError.
+        self._host_error = host_error
 
     def encode(self, message):
         data = _json.dumps(message, separators=(",", ":"), allow_nan=False).encode()
@@ -116,10 +120,10 @@ class _Bridge:
         self.write(self.encode({"type": "call", "id": call, "op": op, "args": args}))
         answer = self.wait(call)
         if answer is None:
-            raise HostError("CS_INTERNAL", "the invocation ended before %s answered" % op, False)
+            raise self._host_error("CS_INTERNAL", "the invocation ended before %s answered" % op, False)
         error = answer.get("error")
         if error is not None:
-            failure = HostError(error.get("code"), error.get("message"), bool(error.get("retryable")))
+            failure = self._host_error(error.get("code"), error.get("message"), bool(error.get("retryable")))
             failure._call = call
             raise failure
         return answer.get("value")
@@ -222,221 +226,18 @@ def _drain():
             pass
 
 
-class CsError(Exception):
-    """A failure with a code: one the function chooses, a code of its own,
-    what it says, and whether running the work again may succeed (None says
-    nothing); or, as a HostError, the failure of a host call."""
-
-    __module__ = "cs"
-
-    def __init__(self, code, message, retryable=None):
-        super().__init__(code, message, retryable)
-        self.code = str(code)
-        self.message = str(message)
-        self.retryable = None if retryable is None else bool(retryable)
-
-    def __str__(self):
-        return "%s: %s" % (self.code, self.message)
-
-
-class HostError(CsError):
-    """A host call failed: code is the code of the platform, message what
-    happened, retryable whether making the call again may succeed."""
-
-    __module__ = "cs"
-
-    def __init__(self, code, message, retryable=False):
-        super().__init__(code, message, bool(retryable))
-        self._call = None
-
-
-def _call(op, args):
-    return _bridge.call(op, args)
-
-
-class log:
-    """Lines of the activation's log: each value a string as it is and
-    anything else as JSON, joined by spaces."""
-
-    __module__ = "cs"
-
-    @staticmethod
-    def info(*values):
-        _bridge.log("info", values)
-
-    @staticmethod
-    def warn(*values):
-        _bridge.log("warn", values)
-
-    @staticmethod
-    def error(*values):
-        _bridge.log("error", values)
-
-
-class kv:
-    """The key-value store of the tenant, within the prefixes and ops of the
-    manifest. Values are JSON."""
-
-    __module__ = "cs"
-
-    @staticmethod
-    def get(key):
-        return _call("kv.get", {"key": key})
-
-    @staticmethod
-    def set(key, value, ttl_seconds=0):
-        _call("kv.set", {"key": key, "value": value, "ttlSeconds": ttl_seconds})
-
-    @staticmethod
-    def delete(key):
-        _call("kv.del", {"key": key})
-
-    @staticmethod
-    def incr(key, by=1, ttl_seconds=0):
-        return _call("kv.incr", {"key": key, "by": by, "ttlSeconds": ttl_seconds})
-
-    @staticmethod
-    def set_if(key, value, *, if_absent=False, equals=_MISSING, ttl_seconds=0):
-        args = {"key": key, "value": value, "ifAbsent": bool(if_absent), "ttlSeconds": ttl_seconds}
-        if equals is not _MISSING:
-            args["equals"] = equals
-        return _call("kv.setIf", args)
-
-
-class codeq:
-    """Messages on the codeQ topics the manifest lists."""
-
-    __module__ = "cs"
-
-    @staticmethod
-    def publish(topic, payload):
-        _call("codeq.publish", {"topic": topic, "payload": payload})
-
-
-class FetchResponse:
-    """The response of cs.http.fetch: its status, its headers by their names
-    in lower case, and its body as bytes."""
-
-    __module__ = "cs"
-    __slots__ = ("status", "headers", "body")
-
-    def __init__(self, status, headers, body):
-        self.status = status
-        self.headers = headers
-        self.body = body
-
-    def text(self, encoding="utf-8", errors="strict"):
-        return self.body.decode(encoding, errors)
-
-    def json(self):
-        return _json.loads(self.body)
-
-    def __repr__(self):
-        return "<cs.FetchResponse %s, %d bytes>" % (self.status, len(self.body))
-
-
-class http:
-    """Requests to the hosts the manifest allows and the tenant's egress
-    policy lets through, made by the platform."""
-
-    __module__ = "cs"
-
-    @staticmethod
-    def fetch(url, *, method="GET", headers=None, body=None, json=_MISSING, timeout_ms=0):
-        import base64
-
-        sent = {str(k): str(v) for k, v in (headers or {}).items()}
-        args = {"url": url, "method": method, "headers": sent, "timeoutMs": timeout_ms}
-        if json is not _MISSING:
-            if body is not None:
-                raise ValueError("cs.http.fetch takes body or json, not both")
-            body = _json.dumps(json, separators=(",", ":"), allow_nan=False)
-            if not any(k.lower() == "content-type" for k in sent):
-                sent["content-type"] = "application/json"
-        if isinstance(body, (bytes, bytearray, memoryview)):
-            args["body"] = base64.b64encode(bytes(body)).decode("ascii")
-            args["isBase64Encoded"] = True
-        elif body is not None:
-            if not isinstance(body, str):
-                raise TypeError("the body of cs.http.fetch is str or bytes, not %s" % type(body).__name__)
-            args["body"] = body
-        answer = _call("http.fetch", args)
-        data = answer.get("body") or ""
-        raw = base64.b64decode(data) if answer.get("isBase64Encoded") else data.encode()
-        return FetchResponse(answer.get("status"), answer.get("headers") or {}, raw)
-
-
-class env:
-    """The secrets the version's configuration names."""
-
-    __module__ = "cs"
-
-    @staticmethod
-    def get(name):
-        return _call("env.get", {"name": name})
-
-    @staticmethod
-    def list():
-        return _call("env.list", {})
-
-
-class cadence:
-    """The Cadence activity the invocation runs, if it runs one."""
-
-    __module__ = "cs"
-
-    @staticmethod
-    def heartbeat(details=None):
-        _call("cadence.heartbeat", {"details": details})
-
-
-# The documents a handler gets and returns, for annotations: cs_python.pyi
-# declares their fields.
-class Ref(dict):
-    __module__ = "cs"
-
-
-class Trigger(dict):
-    __module__ = "cs"
-
-
-class Principal(dict):
-    __module__ = "cs"
-
-
-class Context(dict):
-    __module__ = "cs"
-
-
-class Response(dict):
-    __module__ = "cs"
-
-
-_PUBLIC = ("log", "kv", "codeq", "http", "env", "cadence", "HostError", "CsError", "FetchResponse",
-           "Ref", "Trigger", "Principal", "Context", "Response")
-
-
-def _module(denied):
-    cs = types.ModuleType("cs", "The platform as a cs-python function sees it.")
-    for name in _PUBLIC:
-        setattr(cs, name, globals()[name])
-    cs.CapabilityDenied = denied
-    cs.__all__ = sorted(_PUBLIC + ("CapabilityDenied",))
-    return cs
-
-
 def _traceback(e):
     import traceback
 
     report = traceback.TracebackException.from_exception(e)
-    report.stack = traceback.StackSummary.from_list([f for f in report.stack if f.filename != _HERE])
+    report.stack = traceback.StackSummary.from_list([f for f in report.stack if f.filename not in _HIDDEN])
     return "".join(report.format()).rstrip("\n")
 
 
 def _failure(e):
-    if isinstance(e, HostError) and e._call is not None:
+    if isinstance(e, _cs.HostError) and e._call is not None:
         return {"kind": "host", "call": e._call, "message": _traceback(e)[: _bridge._max // 16]}
-    if isinstance(e, CsError):
+    if isinstance(e, _cs.CsError):
         return {"kind": "function", "code": e.code, "message": e.message, "retryable": e.retryable}
     return {"kind": "exception", "message": _traceback(e)[: _bridge._max // 16]}
 
@@ -490,14 +291,28 @@ def _answer(handler, request, denied):
     _bridge.write(data)
 
 
-def serve(rfd, wfd, path, denied, max_frame):
-    """Runs function.py for the requests of the runner, until it closes the
-    bridge; then ends the interpreter. denied is the class of the audit hook's
-    refusals, which end the interpreter as the bootstrap says."""
-    global _bridge, _streams
+def _module(path, denied):
+    """The module cs, run from path."""
+    cs = types.ModuleType("cs")
+    cs.__file__ = path
+    with open(path, "rb") as f:
+        exec(compile(f.read(), path, "exec"), cs.__dict__)
+    cs.CapabilityDenied = denied
+    _HIDDEN.add(path)
+    return cs
+
+
+def serve(rfd, wfd, path, module, denied, max_frame):
+    """Runs function.py, at path, for the requests of the runner, until it
+    closes the bridge; then ends the interpreter. module is the path of the
+    module cs, and denied the class of the audit hook's refusals, which end
+    the interpreter as the bootstrap says."""
+    global _bridge, _cs, _streams
     sys.dont_write_bytecode = True
-    _bridge = _Bridge(rfd, wfd, max_frame)
-    sys.modules["cs"] = _module(denied)
+    _cs = _module(module, denied)
+    _bridge = _Bridge(rfd, wfd, max_frame, _cs.HostError)
+    _cs._transport = _bridge
+    sys.modules["cs"] = _cs
     real = sys.stdout, sys.stderr
     _streams = (_Stream("info"), _Stream("error"))
     sys.stdout, sys.stderr = _streams

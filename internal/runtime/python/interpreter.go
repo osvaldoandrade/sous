@@ -11,11 +11,18 @@ import (
 	"strings"
 )
 
-// runtimeSource is the runtime of the interpreter: the module cs, the
-// interpreter's side of the bridge, and the loop that serves the requests.
+// runtimeSource is the runtime of the interpreter: the interpreter's side of
+// the bridge, the streams the function prints to, and the loop that serves
+// the requests.
 //
 //go:embed cs_runtime.py
 var runtimeSource string
+
+// moduleSource is the module cs, which the runtime installs and gives the
+// bridge.
+//
+//go:embed cs_module.py
+var moduleSource string
 
 // interpreterRun is one run of the interpreter: the limits it is held to, the
 // end of what it wrote on its standard error, and the command once it is
@@ -41,7 +48,8 @@ type interpreterRun struct {
 // process first (limitsSource), which nothing that runs afterwards can lift,
 // then installs the audit hook, so that no code of the function runs
 // without it, then runs the runtime of the interpreter (cs_runtime.py),
-// which serves the requests. See runSource.
+// which installs the module cs (cs_module.py) and serves the requests. See
+// runSource.
 func interpreter(ctx context.Context, python3, dir string, run *interpreterRun, stdout, stderr io.Writer, bridgeFiles []*os.File) *exec.Cmd {
 	bootstrap := limitsSource(run.memoryMB, run.cpuSeconds) + runSource()
 	//nolint:gosec // G204: python3 is the runner's own interpreter, and the script is the bootstrap above; the function's code is a file it reads.
@@ -82,26 +90,28 @@ _cs_runtime = {'__name__': '__cs_runtime__'}
 try:
     _cs_path = _os.path.join(_os.getcwd(), %[2]q)
     exec(compile(open(_cs_path, 'rb').read(), _cs_path, 'exec'), _cs_runtime)
-    _cs_runtime['serve'](%[3]d, %[4]d, _os.path.join(_os.getcwd(), %[5]q), _cs_audit['CapabilityDenied'], %[6]d)
+    _cs_runtime['serve'](%[3]d, %[4]d, _os.path.join(_os.getcwd(), %[5]q), _os.path.join(_os.getcwd(), %[6]q), _cs_audit['CapabilityDenied'], %[7]d)
 except _cs_audit['CapabilityDenied']:
     import traceback as _tb
     _tb.print_exc()
     _sys.stderr.flush()
-    _os._exit(%[7]d)
-`, auditFile, runtimeFile, bridgeReadFD, bridgeWriteFD, entryFile, maxFrameBytes, exitCapabilityDenied)
+    _os._exit(%[8]d)
+`, auditFile, runtimeFile, bridgeReadFD, bridgeWriteFD, entryFile, moduleFile, maxFrameBytes, exitCapabilityDenied)
 }
 
-// writeScratch writes the bundle, the audit bootstrap and the runtime of the
-// interpreter into dir. The last two are written after the bundle, so that
-// no file of the bundle takes their place.
+// writeScratch writes the bundle, the audit bootstrap, the runtime of the
+// interpreter and the module cs into dir. The last three are written after
+// the bundle, so that no file of the bundle takes their place.
 func writeScratch(dir string, files map[string][]byte) error {
 	if err := writeBundleFiles(dir, files); err != nil {
 		return err
 	}
-	if err := os.WriteFile(filepath.Join(dir, auditFile), auditHookSource, 0o600); err != nil {
-		return err
+	for name, source := range map[string][]byte{auditFile: auditHookSource, runtimeFile: []byte(runtimeSource), moduleFile: []byte(moduleSource)} {
+		if err := os.WriteFile(filepath.Join(dir, name), source, 0o600); err != nil {
+			return err
+		}
 	}
-	return os.WriteFile(filepath.Join(dir, runtimeFile), []byte(runtimeSource), 0o600)
+	return nil
 }
 
 // writeBundleFiles spills every file in the bundle into dir. Path
