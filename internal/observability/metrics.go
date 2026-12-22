@@ -31,6 +31,7 @@ type Metrics struct {
 	processes          *prometheus.CounterVec
 	stopped            *prometheus.CounterVec
 	activations        *activationWrites
+	liveLogs           *liveLogWrites
 	caches             *cacheLookups
 	stages             *prometheus.HistogramVec
 	// byFunction says that the invocation series carry the namespace and
@@ -106,6 +107,8 @@ func NewMetrics(opts ...MetricsOption) *Metrics {
 	m.registry.MustRegister(m.invocations, m.invocationDuration, m.apiRequests, m.apiDuration, m.inflight, m.refused, m.queueLag, m.coldStarts, m.scheduleTicks, m.processes, m.stopped)
 	m.activations = newActivationWrites()
 	m.registry.MustRegister(m.activations.collectors()...)
+	m.liveLogs = newLiveLogWrites()
+	m.registry.MustRegister(m.liveLogs.collectors()...)
 	m.caches = newCacheLookups()
 	m.stages = newStageHistogram()
 	m.registry.MustRegister(m.caches, m.stages)
