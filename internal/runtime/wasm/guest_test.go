@@ -163,6 +163,7 @@ func importOf(name string) wasmmod.Import {
 		"cs_env_list":      {{i32}, {i32}},
 		"cs_last_error":    {{i32}, {i32}},
 		"cs_fail":          {{i32, i32}, nil},
+		"cs_invoke":        {{i32, i32}, {i64}},
 	}
 	sig, ok := types[name]
 	if !ok {

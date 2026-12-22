@@ -97,10 +97,10 @@ The guest may import functions only from the wasm module named `env`. Any other 
 Conventions:
 
 - Pointers and lengths are `i32` values measured in bytes. Strings are UTF-8.
-- Every call but `cs_fail`, which does not return, and the two of the first ABI returns an `i32` status: `0` when it succeeded, `1` when it succeeded with nothing to answer, a negative value when it failed. `cs_last_error` says why the last call that failed did.
+- Every call but `cs_fail`, which does not return, `cs_invoke` and the two of the first ABI returns an `i32` status: `0` when it succeeded, `1` when it succeeded with nothing to answer, a negative value when it failed. `cs_last_error` says why the last call that failed did.
 - A call that answers bytes takes one more argument, `out`: the address of a buffer descriptor, 8 bytes that hold two little-endian `u32`, the address of the bytes and their length (`cs_buf`). The host checks `out` before the call does anything: `0`, or 8 bytes beyond the memory of the module, fail the call with `-1`, and nothing happens. On status `0` the host has called the guest's `cs_alloc(len)`, copied the bytes there and written their address and length at `out`; an answer of no bytes is `{0, 0}`, without a call to `cs_alloc`. On any other status the descriptor is `{0, 0}`. The bytes belong to the guest, which frees them with its own allocator.
 - When `cs_alloc` answers `0`, or room beyond the memory of the module, the call fails with `-1`; when `cs_alloc` traps, the invocation ends, as on any trap of the module.
-- `cs_kv_get` and `cs_http_fetch` are the calls of the first ABI: they answer bytes as an `i64` that packs `(ptr << 32) | len`, and `0` means "no payload" — there was nothing to return, the call was refused or it failed; `cs_last_error` says which. They stay for the modules built against them (see [Versions of the ABI](#versions-of-the-abi)); new modules use `cs_kv_get2` and `cs_http_fetch2`.
+- `cs_invoke`, and `cs_kv_get` and `cs_http_fetch`, the calls of the first ABI, answer bytes as an `i64` that packs `(ptr << 32) | len`, and `0` means "no payload" — there was nothing to return, the call was refused or it failed; `cs_last_error` says which. `cs_kv_get` and `cs_http_fetch` stay for the modules built against them (see [Versions of the ABI](#versions-of-the-abi)); new modules use `cs_kv_get2` and `cs_http_fetch2`.
 
 The status codes are defined in `internal/runtime/wasm/abi.go` (`wasm.Statuses` lists them by the names below):
 
@@ -210,7 +210,7 @@ On status `0` the JSON-encoded envelope is in a fresh guest allocation, describe
 { "activationId": "...", "statusCode": 200, "headers": { "content-type": "application/json" }, "body": "{\"total\":42}", "isBase64Encoded": false }
 ```
 
-The return is the packed `(ptr, len)` of that JSON in a fresh guest allocation, so a module may return it from `handle` as its own response. A return of `0` means the call was refused or failed: a function the manifest does not list, a ref that names nothing, a function that failed or ran out of time, a chain of calls past the depth limit, or no room for the call now. How the called function runs, and the limits of the call, are in [Calling another function](Reference-Host-Contract#calling-another-function).
+The return is the packed `(ptr, len)` of that JSON in a fresh guest allocation, so a module may return it from `handle` as its own response. A return of `0` means the call was refused or failed: a function the manifest does not list, a ref that names nothing, a function that failed or ran out of time, a chain of calls past the depth limit, or no room for the call now; `cs_last_error` says which, with its code (`CS_INVOKE_FAILED` for a function that failed) and whether calling again may succeed. How the called function runs, and the limits of the call, are in [Calling another function](Reference-Host-Contract#calling-another-function).
 
 ## Capability enforcement
 

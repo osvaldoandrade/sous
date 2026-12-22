@@ -13,9 +13,10 @@
  *  - Pointers and lengths are 32 bits. Bytes pass as a pointer and a
  *    length; text is UTF-8 and JSON is UTF-8 text.
  *  - Every import returns a status, but cs_fail, which does not return, and
- *    cs_kv_get and cs_http_fetch of the first ABI: CS_OK or CS_NONE when the
- *    call succeeded, a negative CS_ERR_ when it failed. cs_last_error then
- *    answers why, as {"code": "...", "message": "...", "retryable": false}.
+ *    cs_kv_get, cs_http_fetch and cs_invoke, which answer packed: CS_OK or
+ *    CS_NONE when the call succeeded, a negative CS_ERR_ when it failed.
+ *    cs_last_error then answers why, as
+ *    {"code": "...", "message": "...", "retryable": false}.
  *  - A call that answers bytes takes out, a cs_buf it fills in. The host
  *    checks out first: NULL, or a cs_buf beyond the memory, fails the call
  *    with CS_ERR_INVALID_ARG before it does anything. On CS_OK the host has
@@ -115,6 +116,11 @@ CS_IMPORT(cs_env_list) int32_t cs_env_list(cs_buf *out);
 CS_IMPORT(cs_last_error) int32_t cs_last_error(cs_buf *out);
 /* Fails the invocation with {"code", "message", "retryable"} as JSON. It does not return. */
 CS_IMPORT(cs_fail) CS_NORETURN void cs_fail(const uint8_t *failure, uint32_t failure_len);
+
+/* Functions: calls a function of capabilities.invoke with {ref, event, timeoutMs} as JSON and answers
+ * {activationId, statusCode, headers, body, isBase64Encoded}, packed as (ptr << 32) | len, or 0 when the call
+ * was refused or failed; cs_last_error says why. */
+CS_IMPORT(cs_invoke) uint64_t cs_invoke(const uint8_t *request, uint32_t request_len);
 
 /* The first ABI, for the modules built against it: the answer packed as (ptr << 32) | len, 0 for nothing or a failure. */
 CS_IMPORT(cs_kv_get) uint64_t cs_kv_get(const uint8_t *key, uint32_t key_len);

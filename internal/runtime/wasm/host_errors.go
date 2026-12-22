@@ -44,7 +44,8 @@ func failureOf(err error, fallback cserrors.Code) lastFailure {
 func retryable(code cserrors.Code) bool {
 	switch code {
 	case cserrors.CSStorageReadFailed, cserrors.CSStorageWriteFailed, cserrors.CSStorageUnavailable, cserrors.CSStorageCASFailed,
-		cserrors.CSCodeQPublishFailed, cserrors.CSCodeQUnavailable, cserrors.CSHTTPFetchFailed, cserrors.CSCadenceHBFailed:
+		cserrors.CSCodeQPublishFailed, cserrors.CSCodeQUnavailable, cserrors.CSHTTPFetchFailed, cserrors.CSCadenceHBFailed,
+		cserrors.CSRuntimeTimeout, cserrors.CSConcurrencyLimit, cserrors.CSTenantInflightLim, cserrors.CSInvokerUnavailable, cserrors.CSSecretUnavailable:
 		return true
 	default:
 		return false

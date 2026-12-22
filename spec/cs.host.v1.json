@@ -16,7 +16,7 @@
     "cs-wasm@1": {
       "runtime": "cs-wasm",
       "description": "A WebAssembly module in wazero. Its export handle(ptr, len) gets {\"event\", \"ctx\"} as JSON in its memory and returns its answer packed as (ptr << 32) | len; the host calls are imports of the module env. spec/wasm/cs_host.h declares the whole ABI in C: the imports, the exports a module provides, the statuses and the constants.",
-      "hostCallErrors": "Every call returns an i32 status, one of statuses: 0 or 1 when it succeeded, negative when it failed. A call that answers bytes takes the address of a buffer descriptor (cs_buf: two little-endian u32, the address of the bytes and their length), which it checks before it does anything; on 0 it asked the module's cs_alloc for room, copied the bytes there and wrote the descriptor, and on any other status the descriptor is {0, 0}. The bytes are the module's to free. cs_last_error answers the last failure of a call in the invocation as JSON, in the error model of errors.hostCalls. cs_kv_get and cs_http_fetch, of the first ABI, answer bytes packed as (ptr << 32) | len instead, or 0 when there is nothing, the call was refused or it failed, and cs_last_error says which; cs_kv_get ends the invocation when the storage fails, so that a missing key is never taken for a failure.",
+      "hostCallErrors": "Every call returns an i32 status, one of statuses: 0 or 1 when it succeeded, negative when it failed. A call that answers bytes takes the address of a buffer descriptor (cs_buf: two little-endian u32, the address of the bytes and their length), which it checks before it does anything; on 0 it asked the module's cs_alloc for room, copied the bytes there and wrote the descriptor, and on any other status the descriptor is {0, 0}. The bytes are the module's to free. cs_last_error answers the last failure of a call in the invocation as JSON, in the error model of errors.hostCalls. cs_invoke, and cs_kv_get and cs_http_fetch of the first ABI, answer bytes packed as (ptr << 32) | len instead, or 0 when there is nothing, the call was refused or it failed, and cs_last_error says which; cs_kv_get ends the invocation when the storage fails, so that a missing key is never taken for a failure.",
       "statuses": {
         "0": "The call succeeded.",
         "1": "The call succeeded with nothing to answer: the key has no value, the version has no such secret, the condition of cs_kv_set_if did not hold and nothing was written, or no call failed yet.",
@@ -466,7 +466,7 @@
       "runtimes": {
         "cs-js@1": { "offered": true, "names": ["cs.invoke"], "description": "cs.invoke(ref, event, { timeoutMs })" },
         "cs-python@1": { "offered": false },
-        "cs-wasm@1": { "offered": true, "names": ["cs_invoke"], "description": "Takes {ref, event, timeoutMs} as JSON and answers the result as JSON, or 0 when the call is refused or fails." }
+        "cs-wasm@1": { "offered": true, "names": ["cs_invoke"], "description": "Takes {ref, event, timeoutMs} as JSON and answers the result as JSON, or 0 when the call is refused or fails, and cs_last_error says why." }
       }
     },
     "cadence.scheduleActivity": {
