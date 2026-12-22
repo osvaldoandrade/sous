@@ -110,7 +110,7 @@ impl Context {
         Ok(Context {
             principals,
             env,
-            fixtures: crate::format::suite_dir().join("fixtures"),
+            fixtures: crate::format::fixtures_dir(&get),
         })
     }
 

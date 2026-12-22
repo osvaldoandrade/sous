@@ -737,4 +737,20 @@ fn the_environment_names_every_variable_that_is_missing() {
     );
     assert_eq!(ctx.env["other_tenant"], "globex");
     assert_eq!(ctx.env["admin_tenant"], "admin-dev");
+    assert_eq!(ctx.fixtures, suite_dir().join("fixtures"));
+
+    // SOUS_CONFORMANCE_FIXTURES names the fixtures when it is set.
+    let ctx = Context::from_env(|name| match name {
+        "SOUS_CONFORMANCE_BASE_URL" => Some("http://127.0.0.1:8080".into()),
+        "SOUS_CONFORMANCE_GATEWAY_URL" => Some("http://127.0.0.1:8081".into()),
+        "SOUS_CONFORMANCE_FIXTURES" => Some("/srv/suite/fixtures".into()),
+        n if n.ends_with("_TENANT") => Some("acme".into()),
+        n if n.ends_with("_CREDENTIAL") => Some("key".into()),
+        _ => None,
+    })
+    .expect("context");
+    assert_eq!(
+        ctx.fixtures,
+        std::path::PathBuf::from("/srv/suite/fixtures")
+    );
 }

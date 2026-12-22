@@ -14,7 +14,10 @@
 //! ```
 //!
 //! `SOUS_CONFORMANCE_RUN`, a regular expression, runs only the scenarios
-//! whose names it matches.
+//! whose names it matches. `SOUS_CONFORMANCE_SUITE` and
+//! `SOUS_CONFORMANCE_FIXTURES`, when they are set, name `scenarios.json` and
+//! the directory of the fixtures; without them, the runner reads those of
+//! `sdk/conformance` in the repository it was built from.
 
 mod dispatch;
 mod format;
@@ -38,7 +41,7 @@ async fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let path = format::suite_dir().join("scenarios.json");
+    let path = format::suite_file(|name| std::env::var(name).ok());
     let suite = match format::Suite::load(&path) {
         Ok(suite) => suite,
         Err(why) => {

@@ -22,6 +22,36 @@ pub fn suite_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../conformance")
 }
 
+/// A path the environment gives in variable `name`, or else `default`. An
+/// empty value counts as none.
+fn path_from_env(get: impl Fn(&str) -> Option<String>, name: &str, default: PathBuf) -> PathBuf {
+    get(name)
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or(default)
+}
+
+/// `scenarios.json`: `SOUS_CONFORMANCE_SUITE` when it is set, or else the
+/// one of the repository.
+pub fn suite_file(get: impl Fn(&str) -> Option<String>) -> PathBuf {
+    path_from_env(
+        get,
+        "SOUS_CONFORMANCE_SUITE",
+        suite_dir().join("scenarios.json"),
+    )
+}
+
+/// The directory of the fixtures: `SOUS_CONFORMANCE_FIXTURES` when it is set,
+/// or else the one of the repository.
+pub fn fixtures_dir(get: impl Fn(&str) -> Option<String>) -> PathBuf {
+    path_from_env(
+        get,
+        "SOUS_CONFORMANCE_FIXTURES",
+        suite_dir().join("fixtures"),
+    )
+}
+
 /// `scenarios.json`: every scenario.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -161,6 +191,27 @@ mod tests {
         let len = names.len();
         names.dedup();
         assert_eq!(names.len(), len, "scenario names repeat");
+    }
+
+    #[test]
+    fn the_environment_may_name_the_suite_and_the_fixtures() {
+        let set = |name: &str| match name {
+            "SOUS_CONFORMANCE_SUITE" => Some("/srv/suite/scenarios.json".to_owned()),
+            "SOUS_CONFORMANCE_FIXTURES" => Some(" /srv/suite/fixtures ".to_owned()),
+            _ => None,
+        };
+        assert_eq!(suite_file(set), PathBuf::from("/srv/suite/scenarios.json"));
+        assert_eq!(fixtures_dir(set), PathBuf::from("/srv/suite/fixtures"));
+
+        // Unset or empty, they are those of the repository.
+        let unset = |_: &str| None;
+        let empty = |_: &str| Some("  ".to_owned());
+        for get in [&unset as &dyn Fn(&str) -> Option<String>, &empty] {
+            assert_eq!(suite_file(get), suite_dir().join("scenarios.json"));
+            assert_eq!(fixtures_dir(get), suite_dir().join("fixtures"));
+        }
+        assert!(suite_file(unset).is_file());
+        assert!(fixtures_dir(unset).join("hello/manifest.json").is_file());
     }
 
     #[test]
