@@ -186,13 +186,18 @@ func tableRows(t *testing.T, text, heading string, columns int) [][]string {
 	return rows[2:]
 }
 
-// Every method the suite knows is a method of sdk/README.md, under the same
-// name in lower camel case, and so is every method a scenario calls.
+// The suite knows every method of sdk/README.md, under the same name in lower
+// camel case, and no other; every method a scenario calls is one of them.
 func TestEveryMethodIsAMethodOfTheSDKs(t *testing.T) {
 	sdk := sdkMethods(t)
 	for _, name := range conformance.MethodNames() {
 		if _, ok := sdk[name]; !ok {
 			t.Errorf("%s is not a method of sdk/README.md", name)
+		}
+	}
+	for name := range sdk {
+		if _, ok := conformance.Methods[name]; !ok {
+			t.Errorf("%s, a method of sdk/README.md, is not in conformance.Methods", name)
 		}
 	}
 	for _, sc := range loadYAML(t).Scenarios {

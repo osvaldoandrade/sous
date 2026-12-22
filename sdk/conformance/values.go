@@ -72,9 +72,12 @@ func WholeReference(s string) (string, bool) {
 // ValidVarName reports whether name may be a variable of vars or save.
 func ValidVarName(name string) bool { return varName.MatchString(name) && name != RunVar }
 
+// WholeResult is the path of the whole result.
+const WholeResult = "."
+
 // ValidPath reports whether p is a path into a result: names of members and
-// indexes of arrays, separated by dots.
-func ValidPath(p string) bool { return pathSyn.MatchString(p) }
+// indexes of arrays, separated by dots, or WholeResult.
+func ValidPath(p string) bool { return p == WholeResult || pathSyn.MatchString(p) }
 
 // integer reports whether v is a whole number, as YAML or JSON decode one.
 func integer(v any) (int64, bool) {
