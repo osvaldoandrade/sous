@@ -2,6 +2,8 @@ package types
 
 import (
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os/exec"
 	"reflect"
 	"regexp"
@@ -222,6 +224,43 @@ func TestCsDTSDeclaresTheGlobalsCsJSAdds(t *testing.T) {
 	sort.Strings(added)
 	if want := declaredGlobals(t); !slices.Equal(added, want) {
 		t.Errorf("the runtime adds %v, cs.d.ts declares %v", added, want)
+	}
+}
+
+// What cs.http.fetch answers has the fields and methods CsFetchResponse
+// declares.
+func TestCsDTSDeclaresTheAnswerOfAFetch(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok")) }))
+	defer srv.Close()
+	m := domain.Manifest{
+		Schema: "cs.function.script.v1", Runtime: "cs-js", Entry: "function.js", Handler: "default",
+		Limits: domain.ManifestLimits{TimeoutMS: 3000, MemoryMB: 64, MaxConcurrency: 1},
+		Capabilities: domain.ManifestCapabilities{
+			KV:    domain.ManifestKVCaps{Prefixes: []string{}, Ops: []string{}},
+			CodeQ: domain.ManifestCodeQCaps{PublishTopics: []string{}},
+			HTTP:  domain.ManifestHTTPCaps{AllowHosts: []string{"127.0.0.1"}, TimeoutMS: 1000},
+		},
+	}
+	raw, _ := json.Marshal(m)
+	code := `export default function (event) { return Object.getOwnPropertyNames(cs.http.fetch(event.url)).sort() }`
+	b, _, _, err := bundle.BuildCanonical(map[string][]byte{"function.js": []byte(code), "manifest.json": raw})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := runtime.NewRunner(runtime.NewMemoryKV(), runtime.NopCodeQ{}, 256*1024, 64*1024, 1024*1024)
+	r.SetAllowPrivateIPCheck(false) // the test server listens on loopback
+	req := request()
+	req.Event = map[string]any{"url": srv.URL}
+	out := r.Execute(t.Context(), b, req)
+	if out.Status != "success" {
+		t.Fatalf("%s: %+v", out.Status, out.Error)
+	}
+	var got []string
+	if err := json.Unmarshal([]byte(out.Result.Body), &got); err != nil {
+		t.Fatal(err)
+	}
+	if want := declaredMembers(t, "interface CsFetchResponse {"); !slices.Equal(got, want) {
+		t.Errorf("the answer has %v, CsFetchResponse declares %v", got, want)
 	}
 }
 

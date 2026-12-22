@@ -149,6 +149,25 @@ interface Uint8ArrayConstructor {
   ): Uint8Array<ArrayBuffer>;
 }
 
+/** What cs.http.fetch answers. */
+interface CsFetchResponse {
+  status: number;
+  /** Whether status is from 200 to 299. */
+  ok: boolean;
+  /** Header names in lower case. */
+  headers: Record<string, string>;
+  /** The body, base64 encoded. */
+  body: string;
+  isBase64Encoded: true;
+  /** The body as UTF-8 text, without a byte order mark. */
+  text(): string;
+  /** The body parsed as JSON; throws a SyntaxError when it is not JSON. */
+  json(): any;
+  /** The bytes of the body. */
+  bytes(): Uint8Array<ArrayBuffer>;
+  arrayBuffer(): ArrayBuffer;
+}
+
 declare namespace cs {
   /** The global CsError. */
   const CsError: CsErrorConstructor;
@@ -205,20 +224,16 @@ declare namespace cs {
 
   /**
    * Calls a host in capabilities.http.allowHosts (and in the tenant's egress
-   * policy). Private addresses are refused, also after a redirect.
+   * policy). Private addresses are refused, also after a redirect. The body
+   * is a string, bytes (an ArrayBuffer or a view of one), or any other value,
+   * sent as JSON with content-type application/json unless headers names a
+   * content-type.
    */
   namespace http {
     function fetch(
       url: string,
-      options?: { method?: string; headers?: Record<string, string>; body?: string; timeoutMs?: number }
-    ): {
-      status: number;
-      /** Header names in lower case. */
-      headers: Record<string, string>;
-      /** The body, base64 encoded. */
-      body: string;
-      isBase64Encoded: true;
-    };
+      options?: { method?: string; headers?: Record<string, string>; body?: unknown; timeoutMs?: number }
+    ): CsFetchResponse;
   }
 
   /** Only for functions bound as Cadence activities. */

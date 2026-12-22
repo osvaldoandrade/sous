@@ -518,13 +518,13 @@ Source: `spec/cs.host.v1.json`.
       "capability": { "manifest": "capabilities.http" },
       "args": [
         { "name": "url", "type": "string" },
-        { "name": "options", "optional": true, "description": "{method, headers, body, timeoutMs}: method GET by default, headers an object of strings, body a string, timeoutMs a shorter timeout than the manifest's. cs-wasm also takes isBase64Encoded for a body in base64." }
+        { "name": "options", "optional": true, "description": "{method, headers, body, timeoutMs}: method GET by default, headers an object of strings, body a string, timeoutMs a shorter timeout than the manifest's. cs-js also takes bytes or a JSON value as body, and cs-wasm isBase64Encoded for a body in base64." }
       ],
       "result": "{status, headers, body, isBase64Encoded: true}: headers by their names in lower case, the body always in base64.",
       "errors": ["CS_RUNTIME_CAPABILITY_DENIED", "CS_EGRESS_DENIED", "CS_VALIDATION_FAILED", "CS_HTTP_FETCH_FAILED"],
       "limits": { "maxTimeoutMs": 30000, "maxResponseBodyBytes": 16777216, "maxRedirects": 5 },
       "runtimes": {
-        "cs-js@1": { "offered": true, "names": ["cs.http.fetch"] },
+        "cs-js@1": { "offered": true, "names": ["cs.http.fetch"], "description": "The body is a string as it is; the bytes of an ArrayBuffer, a typed array or a DataView; or any other value as JSON, with content-type: application/json unless headers names a content-type, and CS_VALIDATION_FAILED for a value JSON cannot hold. The result also has ok, whether status is from 200 to 299, and the methods text(), json(), bytes() and arrayBuffer(), which read the body as the Response of the Fetch API does, text as UTF-8 without a byte order mark, and return at once." },
         "cs-python@1": { "offered": false },
         "cs-wasm@1": { "offered": true, "names": ["cs_http_fetch"], "description": "Takes {url, method, headers, body, isBase64Encoded, timeoutMs} as JSON and answers the result as JSON, or 0 when the request is refused or fails." }
       }
