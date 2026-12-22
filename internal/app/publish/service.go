@@ -175,7 +175,7 @@ func (s *Service) Publish(ctx context.Context, fn functions.Live, req Request) (
 	if err != nil {
 		return Result{}, err
 	}
-	cfg := withManifestDefaults(req.Config, manifest)
+	cfg := req.Config.WithManifestDefaults(manifest)
 	sig, err := s.signatures.Verify(ctx, Signed{Tenant: id.Tenant, Namespace: id.Namespace, Function: id.Name, SHA256: frozen.sha, Config: cfg})
 	if err != nil {
 		return Result{}, fmt.Errorf("verify the signature: %w", err)
