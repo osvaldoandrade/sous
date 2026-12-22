@@ -1,4 +1,5 @@
 import { SousApiError, SousError } from "./errors.js";
+import { isRecord } from "./json.js";
 import { entryFile, importPaths, manifestFile, parseManifest, runtimeOf, type FunctionManifest } from "./manifest.js";
 import type { Alias, DraftUploaded, FunctionRecord, VersionConfig, VersionPublished } from "./models.js";
 import type { RequestOptions } from "./options.js";
@@ -45,11 +46,16 @@ export interface DeployOptions extends RequestOptions {
   alias?: string | undefined;
   /**
    * The configuration of the version, such as `authz.invoke_http_roles`.
-   * A limit it leaves out, or at 0, is the manifest's, when the manifest
-   * sets it.
+   * A limit it leaves out, or at 0, is the manifest's, and so are
+   * capabilities it leaves out.
    */
   config?: VersionConfig | undefined;
-  /** Signs the version, for an installation that requires signatures. */
+  /**
+   * Signs the version, for an installation that requires signatures. A
+   * function whose manifest declares imports cannot be signed by a deploy:
+   * the publish adds them to the bundle, whose sha256 no client knows
+   * before.
+   */
   sign?: DeploySigner | undefined;
 }
 
@@ -98,6 +104,11 @@ export async function deployFunction(
       throw new SousError(`the files of the function must hold ${file}, which its manifest needs`);
     }
   }
+  if (options.sign !== undefined && isRecord(manifest.imports) && Object.keys(manifest.imports).length > 0) {
+    throw new SousError(
+      `${name} cannot be signed by a deploy: its manifest declares imports, which the publish adds to the bundle, so the sha256 the signature covers is not the draft's and is known only after the publish`,
+    );
+  }
 
   let record: FunctionRecord;
   let created = false;
@@ -112,14 +123,15 @@ export async function deployFunction(
   }
 
   const draft = await services.functions.uploadDraft(name, { files: source.files }, { signal });
-  const config = publishConfig(manifest, options.config);
+  // The signature covers this configuration, which the publish sends whole.
+  const config = deployConfig(manifest, options.config);
   const signature =
     options.sign === undefined
       ? undefined
       : await options.sign({ tenant: target.tenant, namespace: target.namespace, function: name, draft, config });
   const version = await services.versions.publish(
     name,
-    Object.keys(config).length === 0 ? { draft_id: draft.draft_id } : { draft_id: draft.draft_id, config },
+    { draft_id: draft.draft_id, config },
     { signal, signature },
   );
   const alias =
@@ -128,29 +140,50 @@ export async function deployFunction(
 }
 
 /**
- * The configuration of the publish: the one given, with each limit it
- * leaves out or at 0 taken from the manifest when the manifest sets it, and
- * left out otherwise, so that only the values that are set are sent.
+ * The whole configuration a version is stored with, every field explicit:
+ * the one given, with the defaults the control plane fills in from the
+ * manifest (internal/app/publish, withManifestDefaults). A limit left out or
+ * at 0 takes the manifest's, and capabilities left out take the manifest's,
+ * in the shape the control plane gives them, a list the manifest leaves out
+ * null.
  */
-function publishConfig(manifest: FunctionManifest, given: VersionConfig | undefined): VersionConfig {
-  const config: VersionConfig = { ...given };
+export function deployConfig(manifest: FunctionManifest, given: VersionConfig | undefined): VersionConfig {
   const limits = manifest.limits ?? {};
-  const fill = (key: "timeout_ms" | "memory_mb" | "max_concurrency", fromManifest: unknown): void => {
-    if (isSet(config[key])) {
-      return;
-    }
-    if (isSet(fromManifest)) {
-      config[key] = fromManifest;
-    } else {
-      delete config[key];
-    }
+  const authz = given?.authz ?? {};
+  return {
+    ...given,
+    timeout_ms: firstSet(given?.timeout_ms, limits.timeoutMs),
+    memory_mb: firstSet(given?.memory_mb, limits.memoryMb),
+    max_concurrency: firstSet(given?.max_concurrency, limits.maxConcurrency),
+    env: given?.env ?? {},
+    capabilities: given?.capabilities ?? manifestCapabilities(manifest),
+    authz: {
+      ...authz,
+      invoke_http_roles: authz.invoke_http_roles ?? [],
+      invoke_schedule_roles: authz.invoke_schedule_roles ?? [],
+      invoke_cadence_roles: authz.invoke_cadence_roles ?? [],
+    },
+    secrets: given?.secrets ?? [],
   };
-  fill("timeout_ms", limits.timeoutMs);
-  fill("memory_mb", limits.memoryMb);
-  fill("max_concurrency", limits.maxConcurrency);
-  return config;
 }
 
-function isSet(limit: unknown): limit is number {
-  return typeof limit === "number" && limit > 0;
+function firstSet(given: number | undefined, fromManifest: unknown): number {
+  if (given !== undefined && given !== 0) {
+    return given;
+  }
+  return typeof fromManifest === "number" ? fromManifest : 0;
+}
+
+function manifestCapabilities(manifest: FunctionManifest): Record<string, unknown> {
+  const declared = isRecord(manifest.capabilities) ? manifest.capabilities : {};
+  const part = (value: unknown): Record<string, unknown> => (isRecord(value) ? value : {});
+  const list = (value: unknown): unknown[] | null => (Array.isArray(value) ? value : null);
+  const kv = part(declared["kv"]);
+  const codeq = part(declared["codeq"]);
+  const http = part(declared["http"]);
+  return {
+    kv: { prefixes: list(kv["prefixes"]), ops: list(kv["ops"]) },
+    codeq: { publish_topics: list(codeq["publishTopics"]) },
+    http: { allow_hosts: list(http["allowHosts"]), timeout_ms: typeof http["timeoutMs"] === "number" ? http["timeoutMs"] : 0 },
+  };
 }

@@ -155,6 +155,16 @@ export function controlPlane(exists: boolean, runtime = "cs-js"): Handler {
   };
 }
 
+/** The capabilities the control plane gives a version whose manifest declares none. */
+export const noCapabilities = { kv: { prefixes: null, ops: null }, codeq: { publish_topics: null }, http: { allow_hosts: null, timeout_ms: 0 } };
+
+/** The whole configuration a deploy publishes: the fields given, and every other at its default. */
+export function storedConfig(fields: Record<string, unknown> = {}): Record<string, unknown> {
+  const given = typeof fields["authz"] === "object" && fields["authz"] !== null ? fields["authz"] : {};
+  const authz = { invoke_http_roles: [], invoke_schedule_roles: [], invoke_cadence_roles: [], ...given };
+  return { timeout_ms: 0, memory_mb: 0, max_concurrency: 0, env: {}, capabilities: noCapabilities, secrets: [], ...fields, authz };
+}
+
 /** The files of a draft sent as JSON, decoded, as latin1 text. */
 export function draftFiles(received: Received | undefined): Record<string, string> {
   const body = received?.json() as { files: Record<string, string> };

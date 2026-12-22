@@ -272,7 +272,7 @@ test("functions.deploy deploys a fixture and returns what the publish answered",
   );
   assert.ok(report.passed, report.problems.join("; "));
   assert.equal(server.requests.length, 5);
-  assert.deepEqual((server.requests[3]?.json() as { config: { authz: unknown } }).config.authz, { invoke_http_roles: ["r"] });
+  assert.deepEqual((server.requests[3]?.json() as { config: { authz: { invoke_http_roles: unknown } } }).config.authz.invoke_http_roles, ["r"]);
 });
 
 test("the log methods give strings, the JSON page and entries", async (t) => {

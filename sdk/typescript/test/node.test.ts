@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { SousError } from "../src/index.js";
 import { deploy, readApiKeyFile, readFunctionDirectory } from "../src/node/index.js";
-import { clientOf, controlPlane, draftFiles, fns, serve } from "./helpers.js";
+import { clientOf, controlPlane, draftFiles, fns, serve, storedConfig } from "./helpers.js";
 
 // A directory of the test t with the files, removed when it ends.
 async function directory(t: TestContext, files: Record<string, string>): Promise<string> {
@@ -44,7 +44,7 @@ test("deploy reads the function's directory and does what cs fn publish does", a
   assert.deepEqual(Object.keys(draftFiles(server.requests[2])).sort(), ["function.js", "manifest.json"]);
   assert.deepEqual(server.requests[3]?.json(), {
     draft_id: "drf_1",
-    config: { timeout_ms: 3000, memory_mb: 64, max_concurrency: 1 },
+    config: storedConfig({ timeout_ms: 3000, memory_mb: 64, max_concurrency: 1 }),
   });
 });
 

@@ -11,6 +11,16 @@ export interface ManifestLimits {
   maxConcurrency?: number;
 }
 
+/**
+ * The side effects a manifest declares. A publish whose configuration leaves
+ * out capabilities takes these.
+ */
+export interface ManifestCapabilities {
+  kv?: { prefixes?: string[] | null; ops?: string[] | null };
+  codeq?: { publishTopics?: string[] | null };
+  http?: { allowHosts?: string[] | null; timeoutMs?: number };
+}
+
 /** A dependency of the function: a URL the control plane fetches, or a file of the bundle. */
 export interface ManifestImport {
   url?: string;
@@ -29,6 +39,7 @@ export interface FunctionManifest {
   entry?: string;
   handler?: string;
   limits?: ManifestLimits;
+  capabilities?: ManifestCapabilities;
   imports?: Record<string, ManifestImport>;
   [field: string]: unknown;
 }
