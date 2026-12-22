@@ -134,3 +134,46 @@ test("the backoff grows exponentially up to its ceiling, with jitter", () => {
   assert.equal(backoff(policy, 10, () => 1), 1000);
   assert.equal(backoff(policy, 10, () => 0), 500);
 });
+
+test("any call with an Idempotency-Key is retried, whatever its method, through the gateway too", async (t) => {
+  const server = await serve(t, inTurn(limited, unavailable, (res) => sendJson(res, 200, {})));
+  const response = await clientOf(server).invocations.http("hello", "prod", { method: "PATCH", body: "x", idempotencyKey: "patch-key-1" });
+  assert.equal(response.status, 200);
+  assert.equal(server.requests.length, 3);
+});
+
+test("through the gateway, a call without a key is retried only for GET and HEAD", async (t) => {
+  const server = await serve(t, (_req, res) => unavailable(res));
+  const sous = clientOf(server);
+  for (const method of ["PUT", "DELETE", "POST", "PATCH"]) {
+    await assert.rejects(sous.invocations.http("hello", "prod", { method }), { status: 503 });
+  }
+  assert.equal(server.requests.length, 4);
+  await assert.rejects(sous.invocations.http("hello", "prod"), { status: 503 });
+  assert.equal(server.requests.length, 4 + 3);
+  // The answer to a HEAD has no body, so no envelope tells the gateway's own
+  // 503 from the function's: it is returned, and not retried.
+  const head = await sous.invocations.http("hello", "prod", { method: "HEAD" });
+  assert.equal(head.status, 503);
+  assert.equal(server.requests.length, 4 + 3 + 1);
+});
+
+test("through the gateway, the function's own 429 or 503 is its answer, never retried", async (t) => {
+  const server = await serve(t, (_req, res) => {
+    res.writeHead(503, { "content-type": "text/plain", "retry-after": "0" });
+    res.end("the function is busy");
+  });
+  const response = await clientOf(server).invocations.http("hello", "prod");
+  assert.equal(response.status, 503);
+  assert.equal(await response.text(), "the function is busy");
+  assert.equal(server.requests.length, 1);
+});
+
+test("a rotation of a signing key is never retried", async (t) => {
+  const server = await serve(t, inTurn(unavailable));
+  await assert.rejects(clientOf(server).signingKeys.rotate(), { status: 503 });
+  assert.equal(server.requests.length, 1);
+  const dropping = await serve(t, inTurn(dropped));
+  await assert.rejects(clientOf(dropping).signingKeys.rotate(), SousNetworkError);
+  assert.equal(dropping.requests.length, 1);
+});

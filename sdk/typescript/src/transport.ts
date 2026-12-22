@@ -1,4 +1,4 @@
-import { SousError, SousNetworkError, apiErrorOf, parseRetryAfter } from "./errors.js";
+import { SousError, SousNetworkError, apiErrorFromBody, apiErrorOf, parseEnvelope, parseRetryAfter, type SousApiError } from "./errors.js";
 import { parseJson } from "./json.js";
 import { backoff, retryableMethod, retryableStatus, sleep, type ResolvedRetryPolicy } from "./retry.js";
 import type { TokenSource } from "./tokens.js";
@@ -38,6 +38,8 @@ export interface Call {
   /** Sends the call without a token, for the routes that need none. */
   readonly anonymous?: boolean;
   readonly idempotencyKey?: string | undefined;
+  /** Never sends the call twice, even with an Idempotency-Key: a rotation of a signing key. */
+  readonly noRetry?: boolean;
   readonly signal?: AbortSignal | undefined;
 }
 
@@ -53,13 +55,17 @@ export class Transport {
    * Sends a call and returns its last answer, whatever its status. A call
    * that may be repeated is tried again after a network failure, 429 or 503,
    * up to the attempts of the retry policy. A call answered with 401 asks
-   * the token source for a new token once, then is sent once more.
+   * the token source for a new token once, then is sent once more. Through
+   * the gateway, only its own answers count for both, those in the error
+   * envelope: any other is the function's, and is returned as it is.
    */
   async send(call: Call): Promise<Response> {
     const method = call.method.toUpperCase();
     const url = this.url(call);
     const body = call.json !== undefined ? JSON.stringify(call.json) : call.body;
-    const retryable = retryableMethod(method, call.idempotencyKey !== undefined);
+    const gateway = call.gateway === true;
+    const retryable = call.noRetry !== true && retryableMethod(method, call.idempotencyKey !== undefined, gateway);
+    const ownAnswer = async (response: Response): Promise<boolean> => !gateway || (await envelopeError(response)) !== undefined;
     const source = call.anonymous === true ? undefined : this.config.tokenSource;
     const { retry } = this.config;
     const { signal } = call;
@@ -92,7 +98,7 @@ export class Transport {
         }
         throw new SousNetworkError(method, url, error);
       }
-      if (response.status === 401 && source !== undefined && token !== undefined && !renewed) {
+      if (response.status === 401 && source !== undefined && token !== undefined && !renewed && (await ownAnswer(response))) {
         renewed = true;
         const fresh = await source.token({ signal, refused: token });
         if (fresh !== token) {
@@ -101,7 +107,7 @@ export class Transport {
           continue;
         }
       }
-      if (retryable && retryableStatus(response.status) && attempt < retry.maxAttempts) {
+      if (retryable && retryableStatus(response.status) && attempt < retry.maxAttempts && (await ownAnswer(response))) {
         const wait = parseRetryAfter(response.headers.get("retry-after")) ?? backoff(retry, attempt);
         await discard(response);
         await sleep(wait, signal);
@@ -185,6 +191,25 @@ export class Transport {
     }
     return headers;
   }
+}
+
+/**
+ * The error of an answer outside 2xx that holds the error envelope of Sous,
+ * read from a copy of its body, or undefined when it holds something else.
+ */
+export async function envelopeError(response: Response): Promise<SousApiError | undefined> {
+  if (response.ok || !(response.headers.get("content-type") ?? "").includes("json")) {
+    return undefined;
+  }
+  const text = await response
+    .clone()
+    .text()
+    .catch(() => "");
+  const envelope = parseEnvelope(text);
+  if (envelope === undefined || !/^CS_[A-Z0-9_]+$/.test(envelope.code)) {
+    return undefined;
+  }
+  return apiErrorFromBody(response, text);
 }
 
 /** Lets go of the body of an answer that is not read. */

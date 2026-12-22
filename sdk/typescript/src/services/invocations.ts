@@ -1,9 +1,8 @@
 import { holdFor, untilFinal } from "../awaiting.js";
-import { apiErrorFromBody, parseEnvelope, type SousApiError } from "../errors.js";
 import type { Activation, InvokeAPIRequest, InvokeQueued, InvokeResult } from "../models.js";
 import type { RequestOptions, WriteOptions } from "../options.js";
 import { path, subpath } from "../paths.js";
-import { discard, type HeaderMap, type RequestBody } from "../transport.js";
+import { discard, envelopeError, type HeaderMap, type RequestBody } from "../transport.js";
 import { ActivationsService } from "./activations.js";
 import { Service, type ServiceContext } from "./service.js";
 
@@ -99,27 +98,11 @@ export class InvocationsService extends Service {
     if (response.ok) {
       return response;
     }
-    const error = await gatewayError(response);
+    const error = await envelopeError(response);
     if (error !== undefined) {
       await discard(response);
       throw error;
     }
     return response;
   }
-}
-
-/** The error of an answer of the gateway that holds the error envelope of Sous. */
-async function gatewayError(response: Response): Promise<SousApiError | undefined> {
-  if (!(response.headers.get("content-type") ?? "").includes("json")) {
-    return undefined;
-  }
-  const text = await response
-    .clone()
-    .text()
-    .catch(() => "");
-  const envelope = parseEnvelope(text);
-  if (envelope === undefined || !/^CS_[A-Z0-9_]+$/.test(envelope.code)) {
-    return undefined;
-  }
-  return apiErrorFromBody(response, text);
 }

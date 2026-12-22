@@ -232,3 +232,15 @@ test("an API key source needs a key and a way to the token URL", () => {
   assert.throws(() => new ApiKeyTokenSource({ apiKey: "k" }), TypeError);
   assert.throws(() => new ApiKeyTokenSource({ apiKey: "k", tokenUrl: "ftp://t/token" }), TypeError);
 });
+
+test("through the gateway, only the gateway's own 401 renews the token: the function's is its answer", async (t) => {
+  const server = await serve(t, (_req, res) => {
+    res.writeHead(401, { "content-type": "application/json" });
+    res.end(JSON.stringify({ error: "log in to this app" }));
+  });
+  const source = new Rotating(["a", "b"]);
+  const response = await clientOf(server, { tokenSource: source }).invocations.http("app", "prod", { method: "POST", body: "{}" });
+  assert.equal(response.status, 401);
+  assert.equal(server.requests.length, 1);
+  assert.equal(source.requests.filter((r) => r.refused !== undefined).length, 0);
+});

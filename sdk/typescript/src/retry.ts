@@ -1,8 +1,9 @@
 /**
  * When a call is tried again. A call is retried only when repeating it cannot
- * do the work twice: a GET, PUT or DELETE, or a POST that carries an
- * Idempotency-Key. It is retried after a network failure before any answer,
- * and after 429 or 503, never after 500 or 504.
+ * do the work twice: one that carries an Idempotency-Key, a GET, PUT or
+ * DELETE of the control plane, or a GET or HEAD through the gateway. It is
+ * retried after a network failure before any answer, and after 429 or 503,
+ * never after 500 or 504.
  */
 export interface RetryPolicy {
   /** The attempts in all, the first one included. 1 turns retries off. Default 3. */
@@ -33,18 +34,20 @@ export function resolveRetryPolicy(policy: RetryPolicy | undefined): ResolvedRet
   return Object.freeze(resolved);
 }
 
-/** Whether a call of this method may be repeated without doing its work twice. */
-export function retryableMethod(method: string, hasIdempotencyKey: boolean): boolean {
-  switch (method) {
-    case "GET":
-    case "PUT":
-    case "DELETE":
-      return true;
-    case "POST":
-      return hasIdempotencyKey;
-    default:
-      return false;
+/**
+ * Whether a call may be repeated without doing its work twice: any call with
+ * an Idempotency-Key; without one, a GET, PUT or DELETE of the control plane,
+ * and only a GET or HEAD through the gateway, since the function behind the
+ * other methods may not be idempotent.
+ */
+export function retryableMethod(method: string, hasIdempotencyKey: boolean, gateway: boolean): boolean {
+  if (hasIdempotencyKey) {
+    return true;
   }
+  if (gateway) {
+    return method === "GET" || method === "HEAD";
+  }
+  return method === "GET" || method === "PUT" || method === "DELETE";
 }
 
 /** Whether an answer says that nothing ran and the call may be repeated. */

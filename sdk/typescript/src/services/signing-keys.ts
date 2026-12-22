@@ -7,13 +7,15 @@ import { Service } from "./service.js";
 export class SigningKeysService extends Service {
   /**
    * Makes a new active key and returns it with its private key, which the
-   * server does not keep (rotateSigningKey). It takes no Idempotency-Key and
-   * so is never retried: a repeat would make another key.
+   * server does not keep (rotateSigningKey). It is never retried, and takes
+   * no Idempotency-Key, which the server ignores for a rotation: a repeat
+   * would make another key.
    */
   async rotate(options: RequestOptions = {}): Promise<RotatedSigningKey> {
     return this.transport.json({
       method: "POST",
       path: path`/v1/tenants/${this.tenant}/signing-keys/rotate`,
+      noRetry: true,
       signal: options.signal,
     });
   }
