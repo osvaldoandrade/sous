@@ -18,13 +18,18 @@ type logCollector struct {
 
 // LogLine is a line of a function's log, as every runtime writes it:
 // "[level] message", where the message is value itself when it is a string
-// and value as JSON otherwise.
+// and value as JSON otherwise (LogText).
 func LogLine(level string, value any) string {
-	text, ok := value.(string)
-	if !ok {
-		text = JSONString(value)
+	return "[" + level + "] " + LogText(value)
+}
+
+// LogText is value as the message of a line of the log: value itself when
+// it is a string, and value as JSON otherwise.
+func LogText(value any) string {
+	if text, ok := value.(string); ok {
+		return text
 	}
-	return "[" + level + "] " + text
+	return JSONString(value)
 }
 
 func (l *logCollector) keep(line string) {

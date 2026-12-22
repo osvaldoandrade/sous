@@ -172,12 +172,14 @@ declare namespace cs {
   /** The global CsError. */
   const CsError: CsErrorConstructor;
 
-  /** Lines of the activation's log, read with `cs fn logs`: "[level] value",
-   * a string as it is and any other value as JSON. */
+  /** Lines of the activation's log, read with `cs fn logs`: "[level]
+   * message", the values joined by a space, each a string as it is and any
+   * other value as JSON. An Error, wherever it is in a value, is written as
+   * its name, message and stack, with its own fields and its cause. */
   namespace log {
-    function info(value: unknown): void;
-    function warn(value: unknown): void;
-    function error(value: unknown): void;
+    function info(...values: unknown[]): void;
+    function warn(...values: unknown[]): void;
+    function error(...values: unknown[]): void;
   }
 
   /**
