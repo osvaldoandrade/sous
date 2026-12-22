@@ -156,7 +156,13 @@ access_token() { cached "access-$1-$3.token" exchange "$@"; } # access_token <te
 # tikti-bootstrap, whose clients do not accept API keys.
 api_key() { # api_key <tenant> <email> <audience> <scopes> <file> [grants]
   local file="$RUN/$5" grants="${6:-[\"client_credentials\"]}"
-  [ -s "$file" ] && return
+  # A key keeps the scopes it was issued with, so one issued before this
+  # script granted more is replaced: the scopes of each key are kept beside
+  # it to tell. Tikti refuses a key scopes its client was not created with,
+  # and has no way to change a client: a stack older than the scopes stops
+  # below and asks to be reset, rather than running with a key that lacks
+  # them.
+  [ -s "$file" ] && [ "$(cat "$file.scopes" 2>/dev/null)" = "$4" ] && return
   bootstrap "$1" "$2" tikti "code-admin:identity:write,$SCOPES"
   local admin base="$TIKTI_URL/v1/admin/tenants/$1"
   admin="$(access_token "$1" "$2" tikti)"
@@ -176,6 +182,7 @@ api_key() { # api_key <tenant> <email> <audience> <scopes> <file> [grants]
   fi
   (umask 077; json_field credential < "$answer" > "$file"); rm -f "$answer"
   [ -s "$file" ] || { rm -f "$file"; die "Tikti did not return an API key for $1"; }
+  (umask 077; printf '%s' "$4" > "$file.scopes")
 }
 
 start_redis() {
