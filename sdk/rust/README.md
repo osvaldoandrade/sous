@@ -1,0 +1,241 @@
+# sous-client
+
+The Rust client of the HTTP API v1 of [Sous](https://github.com/osvaldoandrade/sous), an open-source FaaS.
+
+It follows the design every Sous SDK shares, in [`sdk/README.md`](https://github.com/osvaldoandrade/sous/blob/main/sdk/README.md): the same options, tokens, errors, retries and lists, and one method per operation of [`api/openapi/openapi.yaml`](https://github.com/osvaldoandrade/sous/blob/main/api/openapi/openapi.yaml), in snake_case. The Go and TypeScript SDKs have the same names.
+
+```bash
+cargo add sous-client
+cargo add tokio --features macros,rt-multi-thread
+```
+
+The crate is released with Sous, under the version of its tag.
+
+The crate is edition 2024 and needs Rust 1.85 or later (`rust-version`). Its calls run on Tokio, as `reqwest` does. TLS is rustls; no OpenSSL is needed.
+
+## A client
+
+```rust,no_run
+use sous_client::Client;
+
+#[tokio::main]
+async fn main() -> sous_client::Result<()> {
+    let client = Client::builder()
+        .base_url("http://localhost:8080") // the control plane
+        .gateway_url("http://localhost:8081") // the HTTP gateway
+        .tenant("acme")
+        .namespace("payments")
+        .api_key(std::env::var("SOUS_API_KEY").unwrap_or_default())
+        .build()?;
+
+    let me = client.auth().whoami().await?;
+    println!("{} of tenant {}", me.sub, me.tenant);
+    Ok(())
+}
+```
+
+| Option | Meaning | Default |
+|---|---|---|
+| `base_url` | the control plane (`cs_control.http.addr`) | none, required |
+| `gateway_url` | the HTTP gateway, for `invocations().http` | `base_url` |
+| `tenant` | the tenant of every call that names one | none: empty until `with_tenant` |
+| `namespace` | the namespace of namespaced calls | `default` |
+| `token_source`, `token`, `api_key` | where the bearer token comes from | none: calls go without a token |
+| `http_client` | an injected `reqwest::Client` | a client of the crate's own, without redirects |
+| `retry` | the `RetryPolicy` | 3 attempts |
+| `user_agent` | put before `sous-rust/<version>` | `sous-rust/<version>` |
+
+The client is `Send + Sync` and cheap to clone. `with_namespace(ns)` and `with_tenant(t)` return a copy that differs in that field.
+
+A client may start without a tenant, to learn it from `auth().whoami()`. Until `with_tenant` gives it one, every call that names the tenant fails with `Error::NoTenant` before it is sent; `health()`, `info()` and `auth()` need none.
+
+## Tokens
+
+A `TokenSource` gives the bearer token of each call. Two ship with the crate:
+
+- `StaticToken`, a fixed token: `.token("...")`.
+- `ApiKey`, a Tikti API key of the tenant, exchanged through OAuth 2.0 `client_credentials`. `.api_key("...")` reads the token URL from `GET /v1/auth/provider`; `ApiKey::new(token_url, key)` names it. The token is cached and renewed when less than a minute, or half its lifetime, is left.
+
+A call answered 401 asks the source for a new token once and repeats the call once. A static token cannot be renewed, so its 401 is returned. The health checks, `/v1/info` and `/v1/auth/provider` go without a token.
+
+## Calls
+
+Each method returns a `Call`, which is sent when it is awaited. Options go before the `await`:
+
+```rust,no_run
+# async fn run(client: sous_client::Client) -> sous_client::Result<()> {
+use sous_client::types::CreateFunctionRequest;
+
+let function = client
+    .functions()
+    .create(&CreateFunctionRequest::new("hello"))
+    .idempotency_key("create-hello-0001")
+    .request_id("req_deploy_42")
+    .await?;
+# Ok(())
+# }
+```
+
+Dropping the future cancels the call; wrap it in `tokio::time::timeout` to bound it.
+
+## Errors
+
+Every answer outside 2xx is `Error::Api { status, code, message, request_id, retry_after, details, .. }`, from the error envelope `{"error":{code,message,request_id,details}}`. An answer that is not an envelope, such as a proxy's HTML page, has the code `CS_INTERNAL` and the start of its body as the message. A call that got no answer is `Error::Http`, which wraps the `reqwest::Error`.
+
+```rust,no_run
+# async fn run(client: sous_client::Client) {
+use sous_client::Error;
+use sous_client::types::ErrorCode;
+
+match client.functions().get("missing").await {
+    Ok(detail) => println!("{}", detail.function.name),
+    Err(Error::Api { code: ErrorCode::NotFound, .. }) => println!("no such function"),
+    Err(err) => eprintln!("{err}"),
+}
+# }
+```
+
+A function that ran and failed is not an error: `invocations().sync` answers with the activation's status (`error`, `timeout`) and its error, and the caller decides.
+
+## Retries
+
+A call is repeated only when repeating it cannot do the work twice:
+
+- any call that carries an `Idempotency-Key`, whatever its method;
+- a `GET`, `PUT` or `DELETE` of the control plane;
+- a `GET` or `HEAD` through the gateway (`invocations().http`), whose other methods may reach a function that is not idempotent.
+
+`signing_keys().rotate()` is never repeated, even with a key: the server ignores the key of a rotation, so a repeat would rotate twice.
+
+A call is repeated after a network failure that got no answer, and after 429 or 503, waiting for `Retry-After` when the answer has one and otherwise for an exponential backoff with jitter. Through the gateway only the gateway's own 429 and 503 count, those in the error envelope; any other answer is the function's. Nothing is repeated after 500 or 504. The default is 3 attempts in all; `RetryPolicy::none()` turns retries off.
+
+A `Retry-After` longer than the policy's `max_retry_after` (60 s by default) is not waited for: the error comes back at once, with its `retry_after`.
+
+## Lists
+
+Each list has `list_page`, one page, and `list`, a `Stream` of every item, page after page:
+
+```rust,no_run
+# async fn run(client: sous_client::Client) -> sous_client::Result<()> {
+use futures::TryStreamExt;
+use sous_client::types::ListOptions;
+
+let page = client.functions().list_page(&ListOptions::with_limit(10)).await?;
+let all: Vec<_> = client.functions().list(ListOptions::default()).try_collect().await?;
+# Ok(())
+# }
+```
+
+## Services and methods
+
+| Service | Methods | Operations |
+|---|---|---|
+| `health()` | `live`, `ready` | `getHealth`, `getReadiness` |
+| `info()` | `get` | `getInfo` |
+| `auth()` | `provider`, `whoami` | `getLoginInfo`, `getWhoami` |
+| `namespaces()` | `list`, `list_page` | `listNamespaces` |
+| `functions()` | `create`, `list`, `list_page`, `get`, `delete`, `upload_draft`, `deploy` | `createFunction`, `listFunctions`, `getFunction`, `deleteFunction`, `uploadDraft` |
+| `versions()` | `publish`, `list`, `list_page`, `get`, `sbom` | `publishVersion`, `listVersions`, `getVersion`, `getVersionSBOM` |
+| `aliases()` | `set`, `get`, `list`, `list_page`, `delete` | `setAlias`, `getAlias`, `listAliases`, `deleteAlias` |
+| `invocations()` | `sync`, `async_`, `wait`, `http` | `invokeFunction`, `getActivation` with `?wait=`, `invokeWeb*` |
+| `activations()` | `list`, `list_page`, `get`, `tree` | `listActivations`, `getActivation`, `getActivationTree` |
+| `logs()` | `list`, `list_page`, `follow` | `getActivationLogs` |
+| `schedules()` | `create`, `list`, `list_page`, `get`, `delete` | `createSchedule`, `listSchedules`, `getSchedule`, `deleteSchedule` |
+| `workers()` | `create`, `list`, `list_page`, `get`, `update`, `delete` | `createWorkerBinding`, `listWorkerBindings`, `getWorkerBinding`, `updateWorkerBinding`, `deleteWorkerBinding` |
+| `subscriptions()` | `create`, `list`, `list_page`, `get`, `update`, `delete`, `enable`, `disable` | `createSubscription`, `listSubscriptions`, `getSubscription`, `updateSubscription`, `deleteSubscription`, `enableSubscription`, `disableSubscription` |
+| `egress()` | `get`, `put` | `getEgressPolicy`, `putEgressPolicy` |
+| `audit()` | `list`, `list_page` | `getAuditHistory` |
+| `signing_keys()` | `rotate`, `active`, `revoke` | `rotateSigningKey`, `getActiveSigningKey`, `revokeSigningKey` |
+
+`getMetrics`, `getOpenAPIJSON` and `getOpenAPIYAML` have no method: they are not part of the client API. A test reads `api/openapi/openapi.json` and fails when another operation has no method, and another checks each type against its schema.
+
+A few methods have options of their own: `functions().get(name).include_deleted()`, `versions().publish(..).signature("<kid>:<sig>")` and `activations().get(id).wait(duration)`.
+
+### Invocations
+
+```rust,no_run
+# async fn run(client: sous_client::Client) -> sous_client::Result<()> {
+use serde_json::json;
+use sous_client::reqwest::Method;
+
+// Sync: the function runs now.
+let outcome = client.invocations().sync("hello", "prod", &json!({"name": "Ada"})).await?;
+
+// Async: queued, then waited for with ?wait=, a minute at a time.
+let queued = client.invocations().async_("hello", 3, &json!({})).await?;
+let done = client.invocations().wait(&queued.activation_id).await?;
+
+// Through the gateway, with any method and a path below the function.
+let answer = client
+    .invocations()
+    .http(Method::POST, "hello", "prod")
+    .path("greet/ada")
+    .json(&json!({"loud": true}))
+    .await?
+    .error_for_status()?;
+# Ok(())
+# }
+```
+
+`async` is a keyword of Rust, so the async invocation is `async_`. `http` returns the function's answer whatever its status, and `error_for_status` turns a status outside 2xx into `Error::Api`; the gateway's own errors, in the error envelope, are `Error::Api` at once.
+
+### Logs
+
+`logs().list_page` reads one page as JSON. `logs().list` and `logs().follow` read NDJSON and yield each `LogEntry` with its offset: `list` ends at the trailer that says `eof` or at a page that is not full; `follow` waits for the activation while it runs, and ends at `eof` or once the activation is final and its log is read.
+
+```rust,no_run
+# async fn run(client: sous_client::Client, id: &str) -> sous_client::Result<()> {
+use futures::TryStreamExt;
+use sous_client::types::LogOptions;
+
+let mut lines = Box::pin(client.logs().follow(id, LogOptions::default()));
+while let Some(entry) = lines.try_next().await? {
+    println!("{:>4} {}", entry.offset, entry.line);
+}
+# Ok(())
+# }
+```
+
+### Deploy
+
+`functions().deploy(dir, options)` deploys a function directory as the CLI does:
+
+1. It reads `manifest.json`, and refuses a runtime other than `cs-js`, `cs-python` and `cs-wasm`.
+2. It creates the function when it does not exist.
+3. It uploads a draft of `manifest.json`, the entry file of the runtime (`function.js`, `function.py` or `module.wasm`) and the files that the manifest's imports name by `path`, none of which may be outside the directory.
+4. It publishes the draft under the options' configuration, with the manifest's limits that are set for those the options leave at `None` or 0, and points the alias of the options at the new version with `setAlias`.
+
+`DeployOptions::with_signer` takes a signing callback, called after the upload with the draft and the configuration of the publish; it returns the `X-CS-Signature` header the publish sends. `versions().publish(..).signature(h)` sends the header on a publish of one's own.
+
+```rust,no_run
+# async fn run(client: sous_client::Client) -> sous_client::Result<()> {
+use sous_client::services::DeployOptions;
+
+let deployed = client
+    .functions()
+    .deploy("functions/hello", DeployOptions::with_alias("prod"))
+    .await?;
+println!("{} v{}", deployed.function.name, deployed.version.version);
+# Ok(())
+# }
+```
+
+The directory is read with `std::fs`: a manifest and an entry file are small, and the calls that follow take far longer than reading them. `upload_draft` takes the files as JSON (`UploadDraftRequest::from_files`) or an archive (`DraftUpload::Gzip`, `DraftUpload::Tar`).
+
+## Choices of this crate
+
+- `tokio` is a dependency with the `time` feature only, which `reqwest` already enables: the client sleeps between retries and while it follows a log. Nothing else of Tokio is used.
+- `Error::Api` also carries `violations`, the call sites of a publish refused with `CS_WORKFLOW_NON_DETERMINISTIC`. It is `#[non_exhaustive]`, so match it with `..`.
+- A path parameter that is empty, `.` or `..` is refused with `Error::InvalidArgument` before any request: URL parsers resolve such a segment, escaped or not, so it would reach another route. Every other name is escaped as one segment, `/`, `?`, `#` and `%` included.
+- The types of answers are `#[non_exhaustive]` and ignore unknown fields, so a newer server can add fields; an enumeration keeps a value it does not know in `Other`. An `ActivationStatus` it does not know counts as final.
+
+## Development
+
+```bash
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+cargo test
+cargo doc --no-deps
+```
+
+The tests run against a mock server. CI also builds the crate with the Rust of `rust-version`. A release tag publishes the crate to crates.io under the tag's version.

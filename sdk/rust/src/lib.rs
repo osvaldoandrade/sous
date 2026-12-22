@@ -157,3 +157,8 @@ pub use token::{ApiKey, ApiKeyError, StaticToken, TokenSource};
 
 pub use bytes::Bytes;
 pub use reqwest;
+
+/// The examples of `README.md`, compiled as doctests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;
