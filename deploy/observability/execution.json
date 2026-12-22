@@ -15,8 +15,8 @@
       }
     ]
   },
-  "cs_dashboard_version": "2.1.0",
-  "description": "code-sous execution-plane reference dashboard (cs_dashboard_version=2.1.0). Per-tenant invocation rate / latency / errors split by trigger type (http, schedule, cadence, codeq), invoker inflight, queue lag, cold starts, runtime cache occupancy, a per-function top-N table, and how functions got their processes and why processes stopped. Queries operate against metrics documented in wiki/Operators-Observability.md.",
+  "cs_dashboard_version": "3.0.0",
+  "description": "code-sous execution-plane reference dashboard (cs_dashboard_version=3.0.0). Per-tenant invocation rate / latency / errors split by trigger type (http, schedule, cadence, codeq), invoker inflight, queue lag, cold starts, runtime cache occupancy, a per-function top-N table, and how functions got their processes and why processes stopped. Queries operate against metrics documented in wiki/Operators-Observability.md.",
   "editable": true,
   "fiscalYearStartMonth": 0,
   "graphTooltip": 0,
@@ -467,7 +467,7 @@
         "type": "prometheus",
         "uid": "${datasource}"
       },
-      "description": "Queue lag in milliseconds for the cs.invoke topic. cs_invoker_queue_lag_ms.",
+      "description": "Queue lag in seconds for the cs.invoke topic. cs_invoker_queue_lag_seconds.",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -491,7 +491,7 @@
               }
             ]
           },
-          "unit": "ms"
+          "unit": "s"
         },
         "overrides": []
       },
@@ -521,7 +521,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "max by (topic) (cs_invoker_queue_lag_ms)",
+          "expr": "max by (topic) (cs_invoker_queue_lag_seconds)",
           "legendFormat": "{{topic}}",
           "range": true,
           "refId": "A"

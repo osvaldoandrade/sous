@@ -137,7 +137,7 @@ When to rotate: before a key expires (its `ttlDays` is set when it is created), 
 
 A codeQ topic is a single work queue. It has no partitions to add and nothing to rebalance, so scaling consumption is a change in Sous alone. Only the work nobody waits for is on the queue: asynchronous API calls on `cs.invoke`, the ticks of schedules on `cs.schedule`, and the messages of subscriptions on the tenants' topics. Calls whose callers wait never queue.
 
-When to act: the ready depth of `cs.invoke` (`codeq_queue_depth{command="cs.invoke"}` on codeQ's `/metrics`) or `cs_invoker_queue_lag_ms` keeps growing.
+When to act: the ready depth of `cs.invoke` (`codeq_queue_depth{command="cs.invoke"}` on codeQ's `/metrics`) or `cs_invoker_queue_lag_seconds` keeps growing.
 
 **Procedure**:
 

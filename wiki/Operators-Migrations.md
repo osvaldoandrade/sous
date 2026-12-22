@@ -24,14 +24,16 @@ Sous is not in production yet, so this change to cs-python lands without a depre
 To move a function, put the body of its script in `def handler(event, ctx):`, take the event and the ctx from the arguments instead of `json.load(sys.stdin)`, return the dict it printed instead of printing it, and replace `cs_log(level, message)` with `cs.log.info(message)`, `cs.log.warn(message)` or `cs.log.error(message)`; then publish a new version and move its aliases. Versions published before keep their code, and fail until they are replaced. `cs fn init --runtime python` writes the new shape, with `cs.pyi` for an editor.
 ## Durations in seconds
 
-The histograms of durations are in seconds, with buckets down to a quarter of a millisecond (see [Durations](Operators-Observability#durations)), and their names say so:
+The histograms of durations are in seconds, with buckets down to a quarter of a millisecond (see [Durations](Operators-Observability#durations)), and so are the two gauges of the invoker's lag. Their names say so:
 
 | Before | Now |
 | --- | --- |
 | `cs_invocation_duration_ms` | `cs_invocation_duration_seconds` |
 | `cs_api_request_duration_ms` | `cs_api_request_duration_seconds` |
+| `cs_invoker_queue_lag_ms{topic}` | `cs_invoker_queue_lag_seconds{topic}` |
+| `cs_invoker_activation_lag_ms` | `cs_invoker_activation_lag_seconds` |
 
-A query of a bucket changes its bound with the unit: `le="3000"` becomes `le="3"`.
+A query of a bucket changes its bound with the unit: `le="3000"` becomes `le="3"`. So does a threshold on a lag: `cs_invoker_queue_lag_ms > 5000` becomes `cs_invoker_queue_lag_seconds > 5`. The lag gauges now keep fractions of a second, where they were whole milliseconds. The execution dashboard (version 3.0.0) reads the new names.
 
 New series: `cs_invocation_stage_seconds{stage}`, `cs_cache_hits_total{cache}` and `cs_cache_misses_total{cache}`. New settings: `server.metrics.function_labels` and `server.tracing`, off by default; with tracing on, the envelopes of the platform's codeQ messages carry an optional `trace` field, which consumers of an earlier version ignore.
 

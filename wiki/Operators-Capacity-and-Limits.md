@@ -150,7 +150,7 @@ The relationship between arrival rate `lambda`, service rate `mu` from the throu
 queue_depth = throughput * queue_time
 ```
 
-Only the work nobody waits for queues. The platform exposes its queue time through `cs_invoker_queue_lag_ms{topic="cs.invoke"}`, which reports how long the message last taken from the invoke topic had waited there. As `lambda` approaches `mu`, the queue depth grows; once `lambda >= mu`, `cs_invoker_queue_lag_ms` grows without bound and the queued work falls behind.
+Only the work nobody waits for queues. The platform exposes its queue time through `cs_invoker_queue_lag_seconds{topic="cs.invoke"}`, which reports how long the message last taken from the invoke topic had waited there. As `lambda` approaches `mu`, the queue depth grows; once `lambda >= mu`, `cs_invoker_queue_lag_seconds` grows without bound and the queued work falls behind.
 
 The two kinds of work surface saturation differently:
 
@@ -162,7 +162,7 @@ Operators decide whether to scale out or shed load by reading the dashboards:
 - `cs_invoker_refused_total{reason="invoker"}` rising → the invoker processes are full; add invoker replicas, or raise `workers.max_inflight` if they have CPU and memory to spare. With `mode: process`, every place in use is a function process.
 - `cs_invoker_refused_total{reason="tenant"}` rising → a tenant is at its share and the per-tenant semaphore is doing its job; the invoker's log names the tenant. Tighten that tenant's gateway rate limit, or raise the share.
 - `cs_invoker_refused_total{reason="function"}` rising → callers gave up waiting for a function's `max_concurrency`; raise it in the next version, or make the function faster.
-- `cs_invoker_queue_lag_ms` rising with stable `cs_invocations_total` → the queued work is behind; add invoker replicas or raise `workers.threads`.
+- `cs_invoker_queue_lag_seconds` rising with stable `cs_invocations_total` → the queued work is behind; add invoker replicas or raise `workers.threads`.
 - `cs_invoker_function_processes_total{start="on_demand"}` rising → invocations wait for a process to start because no spare one is ready; raise `isolation.spare`.
 - `cs_invoker_functions_stopped_total{reason}` rising → function processes end without an answer; see [Runbooks](Operators-Runbooks).
 - `cs_invocations_total{status="error"}` rising → investigate a tenant regression rather than scale.
@@ -195,12 +195,12 @@ The `workers.max_inflight` values below are numbers of places, not amounts of me
 
 - `cs-control`: 5 replicas behind a horizontal autoscaler keyed off API request latency.
 - `cs-http-gateway`: 10+ replicas; enable cluster-wide rate limiting once the [Reference Roadmap](Reference-Roadmap) item lands.
-- `cs-invoker-pool`: 20+ replicas with horizontal autoscaling keyed off CPU, `cs_invoker_refused_total` and `cs_invoker_queue_lag_ms`. Raise `workers.max_inflight` per replica to 8192; raise `cache.bytes_max` to 2 GiB on nodes with sufficient memory.
+- `cs-invoker-pool`: 20+ replicas with horizontal autoscaling keyed off CPU, `cs_invoker_refused_total` and `cs_invoker_queue_lag_seconds`. Raise `workers.max_inflight` per replica to 8192; raise `cache.bytes_max` to 2 GiB on nodes with sufficient memory.
 - `cs-cadence-poller`: 8+ replicas; set `limits.max_inflight_tasks` per binding through the control plane rather than relying on the YAML default `limits.max_inflight_tasks_default`.
 - CefasDB: one node with a dedicated disk with fast syncs. It cannot be spread over several nodes, so measure the write rate the disk sustains before committing to this size. Where one node is not enough, run separate Sous installations.
 - codeQ: dedicated nodes with fast disks; size the volume from the measured task rate and payload size; finished tasks stay for 24 hours.
 
-Every recommendation above is a starting point. The dashboards in `deploy/observability/` show whether a deployment is under-provisioned (`cs_invoker_refused_total` rising, `cs_invoker_queue_lag_ms` climbing) or over-provisioned (low `cs_invoker_inflight`, idle replicas). Operators iterate against the dashboards rather than against the recommendations.
+Every recommendation above is a starting point. The dashboards in `deploy/observability/` show whether a deployment is under-provisioned (`cs_invoker_refused_total` rising, `cs_invoker_queue_lag_seconds` climbing) or over-provisioned (low `cs_invoker_inflight`, idle replicas). Operators iterate against the dashboards rather than against the recommendations.
 
 ## Cross-references
 

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -16,7 +17,7 @@ import (
 	"github.com/osvaldoandrade/sous/internal/plugins/messaging"
 )
 
-var regexpLag = regexp.MustCompile(`cs_invoker_queue_lag_ms\{topic="cs.invoke"\} (\d+)`)
+var regexpLag = regexp.MustCompile(`cs_invoker_queue_lag_seconds\{topic="cs.invoke"\} ([0-9.e+-]+)`)
 
 func measured(t *testing.T, change func(*config.Config)) (*bench, func() string) {
 	t.Helper()
@@ -117,8 +118,11 @@ func TestTicksAndQueueLagAreMeasured(t *testing.T) {
 		}
 	}
 	lag := regexpLag.FindStringSubmatch(got)
-	if lag == nil || len(lag[1]) != 4 || lag[1][0] != '2' {
-		t.Fatalf("the lag of a message that waited two seconds is %v", lag)
+	if lag == nil {
+		t.Fatalf("the metrics have no lag of cs.invoke:\n%s", got)
+	}
+	if waited, err := strconv.ParseFloat(lag[1], 64); err != nil || waited < 2 || waited >= 3 {
+		t.Fatalf("the lag of a message that waited two seconds is %q seconds", lag[1])
 	}
 }
 

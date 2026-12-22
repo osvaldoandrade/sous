@@ -127,7 +127,7 @@ func TestInvokerLevelsAndCounts(t *testing.T) {
 		`cs_invoker_inflight{tenant="globex-dev"} 1`,
 		`cs_invoker_refused_total{reason="tenant"} 2`,
 		`cs_invoker_cold_starts_total{runtime="cs-js"} 1`,
-		`cs_invoker_queue_lag_ms{topic="cs.invoke"} 0`,
+		`cs_invoker_queue_lag_seconds{topic="cs.invoke"} 0`,
 		`cs_schedule_ticks_total{outcome="ran"} 1`,
 		`cs_invoker_cache_items 3`,
 		`cs_invoke_retry_total 7`,
@@ -150,7 +150,7 @@ func TestTheWriterOfActivationsIsMeasured(t *testing.T) {
 	m.ActivationsFailed(2)
 	wantLines(t, scrape(t, m),
 		`cs_invoker_activation_queue_depth 12`,
-		`cs_invoker_activation_lag_ms 8`,
+		`cs_invoker_activation_lag_seconds 0.008`,
 		`cs_invoker_activation_batches_total 2`,
 		`cs_invoker_activation_batch_records_total 8`,
 		`cs_invoker_activation_sync_fallbacks_total{reason="full"} 2`,
