@@ -14,6 +14,7 @@ import (
 	"github.com/tetratelabs/wazero/api"
 	"github.com/tetratelabs/wazero/experimental"
 
+	"github.com/osvaldoandrade/sous/internal/bundle"
 	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	rt "github.com/osvaldoandrade/sous/internal/runtime"
@@ -28,11 +29,11 @@ var errForbiddenImport = &rt.Error{Code: cserrors.CSRuntimeCapDenied, Type: "For
 
 // runWasm performs the heavy lifting: compile the module, validate
 // its imports against the allowlist, instantiate, and invoke handle.
-// The runtime and the instance are the invocation's own; the compiled
-// code comes from the runner's compilation cache once a call compiled
-// it (see modules). wazero recovers what panics inside a call of the
-// module; a panic of the runner around it fails the invocation with
-// rt.ErrRuntimePanic instead of ending the process.
+// The runtime and the host module are the runner's, and the compiled code
+// comes from its cache once a call compiled it (see modules); the instance,
+// its memory and its globals are the invocation's own. wazero recovers what
+// panics inside a call of the module; a panic of the runner around it fails
+// the invocation with rt.ErrRuntimePanic instead of ending the process.
 func (r *Runner) runWasm(
 	ctx context.Context,
 	moduleBytes []byte,
@@ -46,31 +47,59 @@ func (r *Runner) runWasm(
 		}
 	}()
 
-	runtime := r.modules.newRuntime(ctx)
-	defer func() { _ = runtime.Close(ctx) }()
-
+	runtime, err := r.modules.start() //nolint:contextcheck // the runtime outlives the invocation and keeps nothing of its context
+	if err != nil {
+		return nil, err
+	}
 	compiled, err := r.modules.compile(ctx, runtime, moduleBytes)
 	if err != nil {
 		return nil, fmt.Errorf("compile: %w", err)
 	}
 	// The invocation's hold on the compiled code, let go of once its
 	// instance is closed.
-	defer func() { _ = compiled.Close(ctx) }()
+	defer compiled.release(ctx)
 
-	mod, err := load(ctx, runtime, compiled, bridge, memory)
+	// What the module asks of the platform from here on is served by the
+	// host of this invocation.
+	ctx = withBridge(ctx, bridge)
+	mod, err := load(ctx, runtime, compiled.compiled, r.modules.guest, bridge, memory)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = mod.Close(ctx) }()
-	return callHandle(ctx, mod, request)
+	return callHandle(ctx, mod, bridge.alloc(), request)
 }
 
+// guestConfig is the configuration of the instances of modules. An instance
+// has no name: it is its invocation's alone, and no other module can import
+// from it. The configuration is a value that nothing changes, which the
+// instances of a runner share.
+func guestConfig() wazero.ModuleConfig {
+	return wazero.NewModuleConfig().
+		WithName("").
+		WithStartFunctions(). // no implicit _start; we'll call it ourselves if present
+		WithSysNanotime().
+		WithSysWalltime().
+		WithRandSource(noRandomness{})
+}
+
+// errNoRandomness is what a module that reads random bytes would be told.
+var errNoRandomness = errors.New("cs-wasm: a module has no source of random bytes")
+
+// noRandomness is the source of random bytes of an instance, which gives
+// none: non-deterministic randomness is denied, and no import of the host
+// module reads it (a module would have to request an explicit cs.random,
+// which does not exist). wazero would otherwise seed a generator of its own
+// for every instance, which is most of what instantiating a small module
+// costs.
+type noRandomness struct{}
+
+func (noRandomness) Read([]byte) (int, error) { return 0, errNoRandomness }
+
 // load instantiates the compiled module against the cs.* host module, and
-// runs what the guest exposes to set itself up.
-func load(ctx context.Context, runtime wazero.Runtime, compiled wazero.CompiledModule, bridge *hostBridge, memory *memoryLimiter) (api.Module, error) {
-	if err := registerHostModule(ctx, runtime, bridge); err != nil {
-		return nil, fmt.Errorf("host module: %w", err)
-	}
+// runs what the guest exposes to set itself up. ctx carries the bridge that
+// serves the host calls the module makes as it starts.
+func load(ctx context.Context, runtime wazero.Runtime, compiled wazero.CompiledModule, config wazero.ModuleConfig, bridge *hostBridge, memory *memoryLimiter) (api.Module, error) {
 	if err := validateImports(compiled); err != nil {
 		return nil, err
 	}
@@ -80,14 +109,7 @@ func load(ctx context.Context, runtime wazero.Runtime, compiled wazero.CompiledM
 	//     against runCtx, set up by the caller via context.WithDeadline.
 	//   - memoryMb is enforced by the memoryLimiter: the module's memory
 	//     is whatever the limiter hands out, and it hands out no more.
-	modCfg := wazero.NewModuleConfig().
-		WithName("cs-wasm-guest").
-		WithStartFunctions(). // no implicit _start; we'll call it ourselves if present
-		WithSysNanotime().
-		WithSysWalltime().
-		WithRandSource(nil) // deny non-deterministic randomness; user must request explicit cs.random in a future epic
-
-	mod, err := instantiate(experimental.WithMemoryAllocator(ctx, memory), runtime, compiled, modCfg, memory)
+	mod, err := instantiate(experimental.WithMemoryAllocator(ctx, memory), runtime, compiled, config, memory)
 	if err != nil {
 		if errors.Is(err, errMemoryLimit) {
 			return nil, err
@@ -134,10 +156,11 @@ func instantiate(ctx context.Context, runtime wazero.Runtime, compiled wazero.Co
 }
 
 // callHandle stages the request inside the guest, calls its handle export
-// and reads back the response. Guests that only implement _start are
-// allowed: they're assumed to have already produced a response via host
-// calls (e.g. cs_log_write), and get an empty 200.
-func callHandle(ctx context.Context, mod api.Module, request domain.InvocationRequest) (*domain.FunctionResponse, error) {
+// and reads back the response. alloc is the guest's cs_alloc, nil when it
+// exports none. Guests that only implement _start are allowed: they're
+// assumed to have already produced a response via host calls (e.g.
+// cs_log_write), and get an empty 200.
+func callHandle(ctx context.Context, mod api.Module, alloc api.Function, request domain.InvocationRequest) (*domain.FunctionResponse, error) {
 	handler := mod.ExportedFunction("handle")
 	if handler == nil {
 		return emptyResponse(), nil
@@ -154,7 +177,6 @@ func callHandle(ctx context.Context, mod api.Module, request domain.InvocationRe
 	if err != nil {
 		return nil, fmt.Errorf("marshal request: %w", err)
 	}
-	alloc := mod.ExportedFunction("cs_alloc")
 	if alloc == nil {
 		return nil, fmt.Errorf("guest does not export cs_alloc")
 	}
@@ -256,7 +278,7 @@ func extractBundle(data []byte) (map[string][]byte, error) {
 		if hdr.Typeflag != tar.TypeReg {
 			continue
 		}
-		content, err := io.ReadAll(tr)
+		content, err := bundle.ReadFile(tr, hdr, len(data))
 		if err != nil {
 			return nil, err
 		}

@@ -2,7 +2,7 @@
 
 `cs-wasm` is the WebAssembly runtime for Sous. It is implemented on top of [wazero](https://github.com/tetratelabs/wazero), a pure-Go WebAssembly runtime that requires no CGo, no external Wasmtime binary, and no system-installed `wasi-libc`. The runtime is part of `cs-server` and of the local CLI; nothing has to be installed on the host to publish or execute a `.wasm` module. The adapter source lives at `internal/runtime/wasm/runner.go`, the host ABI definitions at `internal/runtime/wasm/abi.go`, and the host-import bridge at `internal/runtime/wasm/host.go`.
 
-The guest module runs in a Go process: by default a function process of its own, which the invoker starts from `cs-server` and which runs only this version of this function; with `cs_invoker_pool.isolation.mode: none`, inside the invoker. wazero compiles the publisher's `module.wasm` into a wazero-internal IR on first load, instantiates it with linear memory bounded by the version's memory limit, and tears the runtime down at the end of every activation. Because wazero is embedded — not forked — `cs-wasm` starts no subprocess of its own and has no shared-state surface; in a function process, its `cs_kv_*` and `cs_codeq_publish` calls cross a pipe to the invoker. Wall time is enforced through wazero's `CloseOnContextDone` wiring against a `context.WithDeadline` set to the deadline of the invocation (`request.DeadlineMS`, or now plus `manifest.limits.timeoutMs` when the request carries none); a module that runs into it ends with status `timeout` and error type `Timeout`. The same wiring stops a module whose caller went away: when the client of a synchronous invocation disconnects, the context is cancelled and wazero closes the module without waiting for the deadline. The cs-wasm adapter records that as an ordinary failure (status `error`, error type `Exception`), not as the `Canceled` type that cs-js reports. A request to the HTTP gateway that carries an `Idempotency-Key` runs to its end even when its client disconnects. Linear memory is limited to the version's `memory_mb` (from `limits.memoryMb`), in both isolation modes; see [Memory model](#memory-model).
+The guest module runs in a Go process: by default a function process of its own, which the invoker starts from `cs-server` and which runs only this version of this function; with `cs_invoker_pool.isolation.mode: none`, inside the invoker. wazero compiles the publisher's `module.wasm` into a wazero-internal IR on first load; every activation instantiates it afresh, with linear memory bounded by the version's memory limit, and closes the instance at its end. Because wazero is embedded — not forked — `cs-wasm` starts no subprocess of its own and has no shared-state surface; in a function process, its `cs_kv_*` and `cs_codeq_publish` calls cross a pipe to the invoker. Wall time is enforced through wazero's `CloseOnContextDone` wiring against a `context.WithDeadline` set to the deadline of the invocation (`request.DeadlineMS`, or now plus `manifest.limits.timeoutMs` when the request carries none); a module that runs into it ends with status `timeout` and error type `Timeout`. The same wiring stops a module whose caller went away: when the client of a synchronous invocation disconnects, the context is cancelled and wazero closes the module without waiting for the deadline. The cs-wasm adapter records that as cs-js does: status `error`, error type `Canceled`. A request to the HTTP gateway that carries an `Idempotency-Key` runs to its end even when its client disconnects. Linear memory is limited to the version's `memory_mb` (from `limits.memoryMb`), in both isolation modes; see [Memory model](#memory-model).
 
 `cs-wasm` is the only Sous runtime in which the publisher chooses the source language. Anything that targets `wasm32-unknown-unknown` and imports nothing but the `cs_*` host functions — Rust, AssemblyScript, TinyGo, C/C++ through Clang's `wasm32` target, Zig — produces a module the runtime can execute. Emscripten output does not, because its glue code imports functions of its own from `env`. Sous deliberately chose wazero over Wasmtime so the binary stays embeddable and trivially cross-compilable; the tradeoff is that **WASI is not registered**. Guests cannot resolve `wasi_snapshot_preview1` imports, which means they cannot read `stdin`, write `stdout`, open files, spawn processes, or call sockets even by name. The capability surface is the cs.* host module described under [Concepts Capabilities and Isolation](Programming-Model-Functions#two-privilege-layers-roles-and-capabilities); a guest that imports anything else fails to instantiate with `CS_RUNTIME_CAPABILITY_DENIED` before its first instruction runs.
 
@@ -260,7 +260,7 @@ The runner also refuses RFC1918 addresses (10/8, 172.16/12, 192.168/16, 127/8) a
 
 ## Host-side lifecycle
 
-The `Runner.Execute` method in `internal/runtime/wasm/runner.go` follows a strict, request-scoped lifecycle. Every activation goes through the same eleven phases in the same order. What activations share is the compiled code of the module, kept by the runner after the first activation compiled it (see [Cold-start](#cold-start)); no state of a module is shared between activations.
+The `Runner.Execute` method in `internal/runtime/wasm/runner.go` follows a strict, request-scoped lifecycle. Every activation goes through the same phases in the same order. What activations share is the wazero runtime of the runner, its `env` host module, which holds nothing of an activation, and the compiled code of the module, kept by the runner after the first activation compiled it (see [Cold-start](#cold-start)); no state of a module is shared between activations.
 
 ```mermaid
 flowchart TD
@@ -270,12 +270,11 @@ flowchart TD
   C -- yes --> D[Parse manifest.json]
   D --> E[Compute deadline]
   E --> F[Construct hostBridge]
-  F --> G[wazero.NewRuntimeWithConfig]
-  G --> I[CompileModule, found in the compilation cache]
-  I --> H[registerHostModule env]
-  H --> J[validateImports allowlist]
+  F --> G[Runtime and env host module of the runner]
+  G --> I[Compiled module from the cache, or CompileModule]
+  I --> J[validateImports allowlist]
   J -- forbidden --> X2[Return ForbiddenImport]
-  J -- ok --> K[InstantiateModule]
+  J -- ok --> K[InstantiateModule, without a name]
   K --> L[Resolve cs_alloc export]
   L --> M[Call _initialize / _start if present]
   M --> N[Stage request via cs_alloc]
@@ -283,14 +282,14 @@ flowchart TD
   O --> P[Read response bytes via cs_free]
   P --> Q[Validate result shape]
   Q --> R[Truncate to maxResultBytes]
-  R --> S[Return ExecutionOutput]
+  R --> S[Close the instance, return ExecutionOutput]
 ```
 
 Every transition between phases is fail-fast. A failure in phase B (bundle extract), a missing `module.wasm`, or a manifest that does not validate returns immediately with `CS_VALIDATION_MANIFEST_INVALID`; a failure in phase J (import validation) returns with `CS_RUNTIME_CAPABILITY_DENIED`; a module whose declared memory is above the limit fails in phase K with `CS_RUNTIME_MEMORY_LIMIT`; a failure in phase O (handler call) returns with `CS_RUNTIME_TIMEOUT` when the deadline elapsed, `CS_RUNTIME_MEMORY_LIMIT` when the module had been refused memory, and `CS_RUNTIME_EXCEPTION` otherwise. The full error taxonomy is documented under [Error Codes](Reference-Error-Codes).
 
-The wazero runtime constructed in phase G is local to the `Execute` call and is closed in a `defer` before the function returns, with the module instance and the `env` host module of the activation. There is no shared runtime and no warm pool. Only the compiled code of the module outlives the activation: the runtime of every activation compiles into one `wazero.CompilationCache` of the runner, where it finds the module compiled by the first activation.
+The wazero runtime of phase G is the runner's: the first activation of the runner sets it up, with `WithCloseOnContextDone`, and registers the `env` host module in it once (`registerHostModule`). The host module holds nothing of an activation: each host function finds the bridge of its activation, the host that checks its calls against the manifest and keeps its log, its last failure and its allocator, on the context of the module's call, which only that activation holds. What an activation owns is the instance of phase K, which has no name, so that no other module can import from it: its linear memory, its globals and its tables. It closes the instance in a `defer` before `Execute` returns. The memory limit is the instance's, through the allocator handed to `InstantiateModule`, and the deadline is the call's: wazero closes the instance whose call outlives its context, not the runtime, so the activations that follow run as before.
 
-This holds also when the invocation runs in a function process that the invoker kept from an earlier invocation of the same version: the process is reused, with the module it compiled; the wazero runtime is not. Nothing in one activation's linear memory or globals is there for the next.
+This holds also when the invocation runs in a function process that the invoker kept from an earlier invocation of the same version: the process is reused, with its runtime and the module it compiled; the instance is not. Nothing in one activation's linear memory or globals is there for the next.
 
 ## Cold-start
 
@@ -298,18 +297,18 @@ Every activation pays the cost of:
 
 1. Getting the bundle and extracting the tar (`extractBundle`). The invoker keeps the bundles it has read in a cache keyed by their SHA-256 digest (`cs_invoker_pool.cache.bundles_max`, `bytes_max`); a bundle that is not cached is read from CefasDB and checked against its digest. Later activations of the same version save the read.
 2. Parsing `manifest.json` (`apipkg.ParseManifest`).
-3. Constructing a wazero runtime (`wazero.NewRuntimeWithConfig`).
-4. Compiling the `.wasm` bytes (`runtime.CompileModule`). Later activations of the same module find it compiled, and only decode and validate it.
-5. Registering the `env` host module (`registerHostModule`).
-6. Validating imports (`validateImports`).
-7. Instantiating the module (`runtime.InstantiateModule`).
-8. Running optional `_initialize` / `_start`.
-9. Staging the request payload and calling `handle`.
-10. Tearing the runtime down on return.
+3. Finding the module compiled, or compiling the `.wasm` bytes (`runtime.CompileModule`). Only the first activation of a module compiles it.
+4. Validating imports (`validateImports`).
+5. Instantiating the module (`runtime.InstantiateModule`).
+6. Running optional `_initialize` / `_start`.
+7. Staging the request payload and calling `handle`.
+8. Closing the instance on return.
 
-Step 4 — compilation — is the dominant cost of the first activation of a module. wazero compiles the module ahead of execution; the compiler is single-threaded and proportional to module size. A small Rust handler (~50 KiB of wasm) compiles much faster than a TinyGo build that drags in the full Go runtime (1–4 MiB). The instantiation step (7) is cheap by comparison: it walks imports and allocates linear memory.
+The first activation of a runner also sets up its wazero runtime (`wazero.NewRuntimeWithConfig`) and registers the `env` host module (`registerHostModule`).
 
-The runner compiles a module once. Its wazero runtimes share one `wazero.CompilationCache`, and the runner keeps each module it compiled there, named by the SHA-256 digest of the module, in the cache of compiled code of the process (`cs_invoker_pool.cache.code_bytes_max`, 128 MiB by default, shared with the programs of cs-js; a module counts three times its size, about what wazero takes for it compiled). When that cache lets go of a module, used longest ago, wazero drops its code, and the next activation of the module compiles it again. A digest names the content, so a compiled module never goes stale. For a module of 215 KB, the run drops from about 16 ms to under 2 ms. What remains of it on later activations is decoding and validating the module, which wazero does even when it finds it compiled, and compiling the `env` host module of the activation, which carries the state of the activation and is built for each one.
+Step 3 — compilation — is the dominant cost of the first activation of a module. wazero compiles the module ahead of execution; the compiler is single-threaded and proportional to module size. A small Rust handler (~50 KiB of wasm) compiles much faster than a TinyGo build that drags in the full Go runtime (1–4 MiB). The instantiation step (5) is cheap by comparison: it walks imports and allocates linear memory.
+
+The runner compiles a module once, in its runtime, and keeps it, named by the SHA-256 digest of the module, in the cache of compiled code of the process (`cs_invoker_pool.cache.code_bytes_max`, 128 MiB by default, shared with the programs of cs-js; a module counts four times its size, about what wazero takes for it compiled and the bytes of the module, which the runner keeps). A later activation finds its module by the length and a sample of its bytes, and takes it only when its bytes are the same, byte for byte, as those the module was compiled from; bytes it does not find so are hashed. When that cache lets go of a module, used longest ago, wazero drops its code once the activations that run it have ended, and the next activation of the module compiles it again. A digest names the content, so a compiled module never goes stale. For a module of 215 KB, a warm activation took about 16 ms when every activation compiled its module, 1.5 ms when only the module was kept compiled and every activation still decoded it and built a runtime and a host module of its own, and takes about 70 µs now, 35 µs for a module of a few hundred bytes (`BenchmarkWasmRunner` in `internal/runtime/wasm`).
 
 The compile-time vs run-time tradeoff matters for build pipelines:
 

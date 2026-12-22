@@ -14,6 +14,7 @@ import (
 
 	"github.com/osvaldoandrade/sous/internal/bundle"
 	"github.com/osvaldoandrade/sous/internal/domain"
+	"github.com/osvaldoandrade/sous/internal/testutil/wasmmod"
 )
 
 // benchSource is a cs-js function whose helpers take at least size bytes,
@@ -59,22 +60,24 @@ func BenchmarkPoolExecute(b *testing.B) {
 	for _, start := range starts {
 		for _, size := range sizes {
 			b.Run(start.how+"/"+size.name, func(b *testing.B) {
-				benchmarkPool(b, start.how, start.function, start.spare, start.keep, size.bytes)
+				benchmarkPool(b, start.how, start.function, start.spare, start.keep, benchBundle(b, size.bytes))
 			})
 		}
 	}
 }
 
-func benchmarkPool(b *testing.B, how, function string, spare, keep, size int) {
-	manifest, err := json.Marshal(manifestFor(domain.RuntimeCSJS, 128))
-	if err != nil {
-		b.Fatal(err)
+// BenchmarkPoolExecuteWasm measures an invocation of a cs-wasm function, a
+// small one and one of about 215 KB, in a process kept from the last
+// invocation of the function.
+func BenchmarkPoolExecuteWasm(b *testing.B) {
+	for _, size := range []struct {
+		name    string
+		fillers int
+	}{{"small", 0}, {"large", 1100}} {
+		b.Run(StartKept+"/"+size.name, func(b *testing.B) {
+			benchmarkPool(b, StartKept, "acme/bench-wasm@1", 1, 1, benchWasmBundle(b, size.fillers))
+		})
 	}
-	raw, _, _, err := bundle.BuildCanonical(map[string][]byte{"function.js": []byte(benchSource(size)), "manifest.json": manifest})
-	if err != nil {
-		b.Fatal(err)
-	}
-	benchmarkPoolBundle(b, how, function, spare, keep, raw)
 }
 
 // BenchmarkPoolExecutePython measures an invocation of a cs-python function
@@ -103,12 +106,45 @@ func BenchmarkPoolExecutePython(b *testing.B) {
 		{StartSpare, "", 1, 0},
 	} {
 		b.Run(start.how, func(b *testing.B) {
-			benchmarkPoolBundle(b, start.how, start.function, start.spare, start.keep, raw, func(c *Config) { c.IsolatePython = true })
+			benchmarkPool(b, start.how, start.function, start.spare, start.keep, raw, func(c *Config) { c.IsolatePython = true })
 		})
 	}
 }
 
-func benchmarkPoolBundle(b *testing.B, how, function string, spare, keep int, raw []byte, change ...func(*Config)) {
+// benchBundle is the bundle of a cs-js function of about size bytes
+// (benchSource).
+func benchBundle(b *testing.B, size int) []byte {
+	b.Helper()
+	manifest, err := json.Marshal(manifestFor(domain.RuntimeCSJS, 128))
+	if err != nil {
+		b.Fatal(err)
+	}
+	raw, _, _, err := bundle.BuildCanonical(map[string][]byte{"function.js": []byte(benchSource(size)), "manifest.json": manifest})
+	if err != nil {
+		b.Fatal(err)
+	}
+	return raw
+}
+
+// benchWasmBundle is the bundle of a cs-wasm function whose handle answers a
+// static response and whose module carries fillers functions besides
+// (wasmmod.Module.Fillers).
+func benchWasmBundle(b *testing.B, fillers int) []byte {
+	b.Helper()
+	response := []byte(`{"statusCode":200,"headers":{},"body":"ok"}`)
+	module := wasmmod.Module{Data: response, Handle: wasmmod.Answer(0, uint32(len(response))), Fillers: fillers}.Build()
+	manifest, err := json.Marshal(manifestFor(domain.RuntimeCSWASM, 128))
+	if err != nil {
+		b.Fatal(err)
+	}
+	raw, _, _, err := bundle.BuildCanonical(map[string][]byte{"module.wasm": module, "manifest.json": manifest})
+	if err != nil {
+		b.Fatal(err)
+	}
+	return raw
+}
+
+func benchmarkPool(b *testing.B, how, function string, spare, keep int, raw []byte, change ...func(*Config)) {
 	var last atomic.Value
 	cfg := Config{
 		// A kept process runs every invocation of the benchmark.

@@ -50,3 +50,22 @@ func TestAModuleRunsAsDescribed(t *testing.T) {
 		t.Errorf("kept %d, want -7", kept)
 	}
 }
+
+// Fillers make a module larger without changing what it does.
+func TestFillersMakeAModuleLarger(t *testing.T) {
+	ctx := context.Background()
+	r := wazero.NewRuntime(ctx)
+	defer func() { _ = r.Close(ctx) }()
+	plain := Module{Handle: ReturnEmpty}.Build()
+	filled := Module{Handle: ReturnEmpty, Fillers: 100}.Build()
+	if grown := len(filled) - len(plain); grown < 100*150 || grown > 100*250 {
+		t.Fatalf("100 fillers added %d bytes", grown)
+	}
+	mod, err := r.Instantiate(ctx, filled)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := mod.ExportedFunction("handle").Call(ctx, 0, 0); err != nil || got[0] != 0 {
+		t.Fatalf("handle = %v, %v", got, err)
+	}
+}

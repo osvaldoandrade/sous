@@ -20,12 +20,12 @@ import (
 // move bytes across the ABI and turn what the host answers into the status
 // codes of the ABI.
 //
-// A fresh bridge is built for every Execute call; the lifecycle is
-// strictly request-scoped and the bridge is discarded with the
-// wazero.Runtime when Execute returns. Every host function is a method of
-// the bridge that reads nothing else of the invocation, so that a runtime
-// that outlives invocations can find the bridge of a call on the context
-// of the call instead.
+// A fresh bridge is built for every Execute call and discarded when Execute
+// returns. The host module is the runner's, compiled and instantiated once
+// in a runtime that outlives invocations: every host function is a method
+// of the bridge that reads nothing else of the invocation, and the host
+// module finds the bridge of each call on the context of the call
+// (withBridge), which only the invocation that made the bridge holds.
 type hostBridge struct {
 	host *rt.Host
 
@@ -74,21 +74,22 @@ func Imports() []string {
 }
 
 // registerHostModule installs every cs_* host function under the
-// "env" module in the wazero runtime. The bridge captures the
-// per-invocation state; the wazero builder hands every host function
-// a pointer back to it via closure capture.
+// "env" module in the wazero runtime. The host module holds no state of an
+// invocation: each host function serves a call from the bridge of the
+// invocation that made it (served), so that one host module serves every
+// invocation of the runtime.
 //
 // The set of functions exposed here is exhaustive: the cs-wasm
 // runtime is allowlist-first. WASI snapshot_preview1 imports are
 // deliberately NOT registered — modules that need them will fail to
 // instantiate, which is the documented "deny fs / proc / sock"
 // invariant from wiki/Operators-Security.md.
-func registerHostModule(ctx context.Context, runtime wazero.Runtime, bridge *hostBridge) error {
+func registerHostModule(ctx context.Context, runtime wazero.Runtime) error {
 	builder := runtime.NewHostModuleBuilder(hostName)
-	exportStatusImports(builder, bridge)
+	exportStatusImports(builder)
 
 	builder.NewFunctionBuilder().
-		WithGoModuleFunction(api.GoModuleFunc(bridge.kvGet), []api.ValueType{
+		WithGoModuleFunction(served((*hostBridge).kvGet), []api.ValueType{
 			api.ValueTypeI32, api.ValueTypeI32,
 		}, []api.ValueType{api.ValueTypeI64}).
 		WithParameterNames("key_ptr", "key_len").
@@ -96,7 +97,7 @@ func registerHostModule(ctx context.Context, runtime wazero.Runtime, bridge *hos
 		Export(exportKVGet)
 
 	builder.NewFunctionBuilder().
-		WithGoModuleFunction(api.GoModuleFunc(bridge.kvSet), []api.ValueType{
+		WithGoModuleFunction(served((*hostBridge).kvSet), []api.ValueType{
 			api.ValueTypeI32, api.ValueTypeI32,
 			api.ValueTypeI32, api.ValueTypeI32,
 			api.ValueTypeI32,
@@ -106,7 +107,7 @@ func registerHostModule(ctx context.Context, runtime wazero.Runtime, bridge *hos
 		Export(exportKVSet)
 
 	builder.NewFunctionBuilder().
-		WithGoModuleFunction(api.GoModuleFunc(bridge.kvDel), []api.ValueType{
+		WithGoModuleFunction(served((*hostBridge).kvDel), []api.ValueType{
 			api.ValueTypeI32, api.ValueTypeI32,
 		}, []api.ValueType{api.ValueTypeI32}).
 		WithParameterNames("key_ptr", "key_len").
@@ -114,7 +115,7 @@ func registerHostModule(ctx context.Context, runtime wazero.Runtime, bridge *hos
 		Export(exportKVDel)
 
 	builder.NewFunctionBuilder().
-		WithGoModuleFunction(api.GoModuleFunc(bridge.codeqPublish), []api.ValueType{
+		WithGoModuleFunction(served((*hostBridge).codeqPublish), []api.ValueType{
 			api.ValueTypeI32, api.ValueTypeI32,
 			api.ValueTypeI32, api.ValueTypeI32,
 		}, []api.ValueType{api.ValueTypeI32}).
@@ -123,7 +124,7 @@ func registerHostModule(ctx context.Context, runtime wazero.Runtime, bridge *hos
 		Export(exportCodeQPublish)
 
 	builder.NewFunctionBuilder().
-		WithGoModuleFunction(api.GoModuleFunc(bridge.httpFetch), []api.ValueType{
+		WithGoModuleFunction(served((*hostBridge).httpFetch), []api.ValueType{
 			api.ValueTypeI32, api.ValueTypeI32,
 		}, []api.ValueType{api.ValueTypeI64}).
 		WithParameterNames("req_ptr", "req_len").
@@ -131,7 +132,7 @@ func registerHostModule(ctx context.Context, runtime wazero.Runtime, bridge *hos
 		Export(exportHTTPFetch)
 
 	builder.NewFunctionBuilder().
-		WithGoModuleFunction(api.GoModuleFunc(bridge.logWrite), []api.ValueType{
+		WithGoModuleFunction(served((*hostBridge).logWrite), []api.ValueType{
 			api.ValueTypeI32,
 			api.ValueTypeI32, api.ValueTypeI32,
 		}, []api.ValueType{api.ValueTypeI32}).
@@ -141,6 +142,35 @@ func registerHostModule(ctx context.Context, runtime wazero.Runtime, bridge *hos
 
 	_, err := builder.Instantiate(ctx)
 	return err
+}
+
+// bridgeKey is the key of the bridge of an invocation on the contexts of
+// its calls into its module.
+type bridgeKey struct{}
+
+// withBridge returns ctx carrying b, for the calls of b's invocation into
+// its module: the host functions serve what the module asks under ctx from
+// b. A module cannot reach the context of its calls, so a call reaches the
+// bridge of its own invocation and no other.
+func withBridge(ctx context.Context, b *hostBridge) context.Context {
+	return context.WithValue(ctx, bridgeKey{}, b)
+}
+
+// errNoInvocation is the failure of a host call made outside the calls of an
+// invocation, which carry its bridge. The runner makes none.
+var errNoInvocation = errors.New("cs-wasm: a host call outside the calls of an invocation")
+
+// served is the host function of method: it serves each call from the
+// bridge of the invocation the call belongs to, which wazero hands it on
+// the context of the module's call (withBridge).
+func served(method func(*hostBridge, context.Context, api.Module, []uint64)) api.GoModuleFunc {
+	return func(ctx context.Context, mod api.Module, stack []uint64) {
+		b, ok := ctx.Value(bridgeKey{}).(*hostBridge)
+		if !ok {
+			panic(errNoInvocation) // wazero returns it as the error of the call
+		}
+		method(b, ctx, mod, stack)
+	}
 }
 
 // withCallContext rebinds the bridge's request context for the
