@@ -5,13 +5,14 @@ image:
   pullPolicy: IfNotPresent
 
 # Every Deployment runs the image <repository>/cs-server with one role of the
-# server. A role with no replicas is left out; an installation without
-# Cadence sets cadencePoller to 0.
+# server. A role with no replicas is left out. The Cadence poller is left out
+# by default: an installation with Cadence sets cadencePoller (2 is a good
+# start) together with config.cs_cadence_poller.cadence.addr.
 replicas:
   control: 2
   httpGateway: 3
   invokerPool: 10
-  cadencePoller: 2
+  cadencePoller: 0
 
 service:
   control: 8080
@@ -135,10 +136,11 @@ config: |
   # The gRPC API of the Cadence frontend (uber.cadence.api.v1, port 7833).
   # cs-cadence-poller takes the tasks of the worker bindings from it, and
   # cs-invoker-pool records there the heartbeats of the activities it runs, so
-  # both need to reach it. Leave addr empty without Cadence.
+  # both need to reach it. Empty means no Cadence; with Cadence set it, for
+  # example to cadence-frontend:7833, and replicas.cadencePoller.
   cs_cadence_poller:
     cadence:
-      addr: cadence-frontend:7833
+      addr: ""
       # identity: ""      # how the pods name themselves to Cadence; default sous@<pod name>
       tls:
         enabled: false

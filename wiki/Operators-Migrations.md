@@ -12,6 +12,10 @@ Sous follows semantic versioning at the release level. The version applies to th
 
 Deprecated surfaces remain functional for at least one minor release after the deprecation note lands in the release notes. The release notes name the replacement and the target removal release. The pre-deprecation cycle gives tenants and operators a window long enough to plan a migration without scheduling pressure.
 
+## The Helm chart has no Cadence by default
+
+The chart used to start two `cs-cadence-poller` replicas pointed at `cadence-frontend:7833`, so an installation without Cadence ran pollers that could not connect until it set `replicas.cadencePoller` to 0. Now the defaults are `replicas.cadencePoller: 0` and an empty `config.cs_cadence_poller.cadence.addr`. An installation with Cadence that relied on the old defaults sets both in its values before it upgrades, for example `replicas.cadencePoller: 2` and `cadence.addr: cadence-frontend:7833`; without the address, the poller Deployment is left out and the invokers fail heartbeats with `CS_CADENCE_HEARTBEAT_FAILED` (see [Kubernetes](Operators-Deployment-Kubernetes#cs-cadence-poller)).
+
 ## cs-python functions are handlers
 
 Sous is not in production yet, so this change to cs-python lands without a deprecation window. A cs-python function was a script: `function.py` read `{"event", "ctx"}` from standard input and printed its response on the last line of standard output, so a `print` left at the end could break it, and it had no host calls but the builtin `cs_log`. It is now `handler(event, ctx)`, a function at the top level of `function.py`, and the runtime talks to it over a bridge of its own ([Creating Functions: Python](Creating-Functions-Python#handler-contract)):
