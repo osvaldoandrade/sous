@@ -6,20 +6,20 @@ import (
 	"testing"
 	"time"
 
-	"github.com/osvaldoandrade/sous/internal/api"
 	"github.com/osvaldoandrade/sous/internal/bundle"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 )
 
 func spinningBundle(t *testing.T, source string) []byte {
 	t.Helper()
-	manifest, _ := json.Marshal(api.FunctionManifest{
+	manifest, _ := json.Marshal(domain.Manifest{
 		Schema: "cs.function.script.v1", Runtime: "cs-js", Entry: "function.js", Handler: "default",
-		Limits: api.ManifestLimits{TimeoutMS: 30000, MemoryMB: 64, MaxConcurrency: 1},
-		Capabilities: api.ManifestCapabilities{
-			KV:    api.ManifestKVCaps{Prefixes: []string{"x:"}, Ops: []string{"get"}},
-			CodeQ: api.ManifestCodeQCaps{PublishTopics: []string{"x.*"}},
-			HTTP:  api.ManifestHTTPCaps{AllowHosts: []string{"example.com"}, TimeoutMS: 1000},
+		Limits: domain.ManifestLimits{TimeoutMS: 30000, MemoryMB: 64, MaxConcurrency: 1},
+		Capabilities: domain.ManifestCapabilities{
+			KV:    domain.ManifestKVCaps{Prefixes: []string{"x:"}, Ops: []string{"get"}},
+			CodeQ: domain.ManifestCodeQCaps{PublishTopics: []string{"x.*"}},
+			HTTP:  domain.ManifestHTTPCaps{AllowHosts: []string{"example.com"}, TimeoutMS: 1000},
 		},
 	})
 	raw, _, _, err := bundle.BuildCanonical(map[string][]byte{"function.js": []byte(source), "manifest.json": manifest})
@@ -29,11 +29,11 @@ func spinningBundle(t *testing.T, source string) []byte {
 	return raw
 }
 
-func spinningRequest(deadline time.Duration) api.InvocationRequest {
-	return api.InvocationRequest{
+func spinningRequest(deadline time.Duration) domain.InvocationRequest {
+	return domain.InvocationRequest{
 		ActivationID: "act-1", RequestID: "req-1", Tenant: "acme-dev", Namespace: "default",
-		Ref:        api.FunctionRef{Function: "spin", Version: 1},
-		Trigger:    api.Trigger{Type: "http", Source: map[string]any{}},
+		Ref:        domain.Ref{Function: "spin", Version: 1},
+		Trigger:    domain.Trigger{Type: "http", Source: map[string]any{}},
 		DeadlineMS: time.Now().Add(deadline).UnixMilli(),
 	}
 }

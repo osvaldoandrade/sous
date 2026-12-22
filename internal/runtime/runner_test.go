@@ -3,30 +3,31 @@ package runtime
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/osvaldoandrade/sous/internal/api"
 	"github.com/osvaldoandrade/sous/internal/bundle"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 )
 
 func TestRunnerExecutesModule(t *testing.T) {
-	manifest := api.FunctionManifest{
+	manifest := domain.Manifest{
 		Schema:  "cs.function.script.v1",
 		Runtime: "cs-js",
 		Entry:   "function.js",
 		Handler: "default",
-		Limits: api.ManifestLimits{
+		Limits: domain.ManifestLimits{
 			TimeoutMS:      3000,
 			MemoryMB:       64,
 			MaxConcurrency: 1,
 		},
-		Capabilities: api.ManifestCapabilities{
-			KV:    api.ManifestKVCaps{Prefixes: []string{"ctr:"}, Ops: []string{"get", "set", "del"}},
-			CodeQ: api.ManifestCodeQCaps{PublishTopics: []string{"jobs.*"}},
-			HTTP:  api.ManifestHTTPCaps{AllowHosts: []string{"example.com"}, TimeoutMS: 1500},
+		Capabilities: domain.ManifestCapabilities{
+			KV:    domain.ManifestKVCaps{Prefixes: []string{"ctr:"}, Ops: []string{"get", "set", "del"}},
+			CodeQ: domain.ManifestCodeQCaps{PublishTopics: []string{"jobs.*"}},
+			HTTP:  domain.ManifestHTTPCaps{AllowHosts: []string{"example.com"}, TimeoutMS: 1500},
 		},
 	}
 	manifestRaw, _ := json.Marshal(manifest)
@@ -39,40 +40,40 @@ func TestRunnerExecutesModule(t *testing.T) {
 		t.Fatal(err)
 	}
 	runner := NewRunner(NewMemoryKV(), NopCodeQ{}, 256*1024, 64*1024, 1024*1024)
-	out := runner.Execute(t.Context(), bundleBytes, api.InvocationRequest{
+	out := runner.Execute(t.Context(), bundleBytes, domain.InvocationRequest{
 		ActivationID: "act-1",
 		RequestID:    "req-1",
 		Tenant:       "t_abc123",
 		Namespace:    "payments",
-		Ref:          api.FunctionRef{Function: "reconcile", Version: 1},
-		Trigger:      api.Trigger{Type: "api", Source: map[string]any{}},
-		Principal:    api.Principal{Sub: "user:1", Roles: []string{"role:app"}},
+		Ref:          domain.Ref{Function: "reconcile", Version: 1},
+		Trigger:      domain.Trigger{Type: "api", Source: map[string]any{}},
+		Principal:    domain.Principal{Sub: "user:1", Roles: []string{"role:app"}},
 		DeadlineMS:   time.Now().Add(2 * time.Second).UnixMilli(),
 		Event:        map[string]any{"x": 1},
 	})
 	if out.Status != "success" {
 		t.Fatalf("unexpected status: %s error=%+v", out.Status, out.Error)
 	}
-	if out.Result == nil || out.Result.StatusCode != 200 || out.Result.Body != "ok" {
+	if out.Result == nil || out.Result.StatusCode != http.StatusOK || out.Result.Body != "ok" {
 		t.Fatalf("unexpected result: %+v", out.Result)
 	}
 }
 
 func TestRunnerDeniesKVPrefix(t *testing.T) {
-	manifest := api.FunctionManifest{
+	manifest := domain.Manifest{
 		Schema:  "cs.function.script.v1",
 		Runtime: "cs-js",
 		Entry:   "function.js",
 		Handler: "default",
-		Limits: api.ManifestLimits{
+		Limits: domain.ManifestLimits{
 			TimeoutMS:      3000,
 			MemoryMB:       64,
 			MaxConcurrency: 1,
 		},
-		Capabilities: api.ManifestCapabilities{
-			KV:    api.ManifestKVCaps{Prefixes: []string{"ctr:"}, Ops: []string{"get"}},
-			CodeQ: api.ManifestCodeQCaps{PublishTopics: []string{"jobs.*"}},
-			HTTP:  api.ManifestHTTPCaps{AllowHosts: []string{"example.com"}, TimeoutMS: 1500},
+		Capabilities: domain.ManifestCapabilities{
+			KV:    domain.ManifestKVCaps{Prefixes: []string{"ctr:"}, Ops: []string{"get"}},
+			CodeQ: domain.ManifestCodeQCaps{PublishTopics: []string{"jobs.*"}},
+			HTTP:  domain.ManifestHTTPCaps{AllowHosts: []string{"example.com"}, TimeoutMS: 1500},
 		},
 	}
 	manifestRaw, _ := json.Marshal(manifest)
@@ -85,14 +86,14 @@ func TestRunnerDeniesKVPrefix(t *testing.T) {
 		t.Fatal(err)
 	}
 	runner := NewRunner(NewMemoryKV(), NopCodeQ{}, 256*1024, 64*1024, 1024*1024)
-	out := runner.Execute(t.Context(), bundleBytes, api.InvocationRequest{
+	out := runner.Execute(t.Context(), bundleBytes, domain.InvocationRequest{
 		ActivationID: "act-1",
 		RequestID:    "req-1",
 		Tenant:       "t_abc123",
 		Namespace:    "payments",
-		Ref:          api.FunctionRef{Function: "reconcile", Version: 1},
-		Trigger:      api.Trigger{Type: "api", Source: map[string]any{}},
-		Principal:    api.Principal{Sub: "user:1", Roles: []string{"role:app"}},
+		Ref:          domain.Ref{Function: "reconcile", Version: 1},
+		Trigger:      domain.Trigger{Type: "api", Source: map[string]any{}},
+		Principal:    domain.Principal{Sub: "user:1", Roles: []string{"role:app"}},
 		DeadlineMS:   time.Now().Add(2 * time.Second).UnixMilli(),
 		Event:        map[string]any{"x": 1},
 	})
@@ -107,21 +108,21 @@ func TestRunnerDeniesKVPrefix(t *testing.T) {
 // importTestManifest is a tiny baseline manifest used by the import-map
 // runtime tests. Capabilities are minimal because the tests only care
 // about specifier resolution, not host APIs.
-func importTestManifest(imports map[string]api.ManifestImport) api.FunctionManifest {
-	return api.FunctionManifest{
+func importTestManifest(imports map[string]domain.ManifestImport) domain.Manifest {
+	return domain.Manifest{
 		Schema:  "cs.function.script.v1",
 		Runtime: "cs-js",
 		Entry:   "function.js",
 		Handler: "default",
-		Limits: api.ManifestLimits{
+		Limits: domain.ManifestLimits{
 			TimeoutMS:      3000,
 			MemoryMB:       64,
 			MaxConcurrency: 1,
 		},
-		Capabilities: api.ManifestCapabilities{
-			KV:    api.ManifestKVCaps{Prefixes: []string{"ctr:"}, Ops: []string{"get", "set", "del"}},
-			CodeQ: api.ManifestCodeQCaps{PublishTopics: []string{"jobs.*"}},
-			HTTP:  api.ManifestHTTPCaps{AllowHosts: []string{"example.com"}, TimeoutMS: 1500},
+		Capabilities: domain.ManifestCapabilities{
+			KV:    domain.ManifestKVCaps{Prefixes: []string{"ctr:"}, Ops: []string{"get", "set", "del"}},
+			CodeQ: domain.ManifestCodeQCaps{PublishTopics: []string{"jobs.*"}},
+			HTTP:  domain.ManifestHTTPCaps{AllowHosts: []string{"example.com"}, TimeoutMS: 1500},
 		},
 		Imports: imports,
 	}
@@ -131,7 +132,7 @@ func importTestManifest(imports map[string]api.ManifestImport) api.FunctionManif
 // it resolves imports through the bundle.Resolver and packs the result
 // into a canonical tar. Tests use this to assert the runtime can read a
 // publish-time-produced bundle without any extra wiring.
-func freezeBundle(t *testing.T, manifest api.FunctionManifest, uploaded map[string][]byte) []byte {
+func freezeBundle(t *testing.T, manifest domain.Manifest, uploaded map[string][]byte) []byte {
 	t.Helper()
 	raw, err := json.Marshal(manifest)
 	if err != nil {
@@ -156,7 +157,7 @@ func freezeBundle(t *testing.T, manifest api.FunctionManifest, uploaded map[stri
 // is the closest in-tree analogue of the "publish then invoke" loop
 // promised by the issue acceptance criteria.
 func TestRunnerExecutesFrozenImport(t *testing.T) {
-	manifest := importTestManifest(map[string]api.ManifestImport{
+	manifest := importTestManifest(map[string]domain.ManifestImport{
 		"adder": {Path: "lib/adder.js"},
 	})
 	uploaded := map[string][]byte{
@@ -170,14 +171,14 @@ export default async function handle(event, ctx) {
 	}
 	bundleBytes := freezeBundle(t, manifest, uploaded)
 	runner := NewRunner(NewMemoryKV(), NopCodeQ{}, 256*1024, 64*1024, 1024*1024)
-	out := runner.Execute(t.Context(), bundleBytes, api.InvocationRequest{
+	out := runner.Execute(t.Context(), bundleBytes, domain.InvocationRequest{
 		ActivationID: "act-1",
 		RequestID:    "req-1",
 		Tenant:       "t_abc123",
 		Namespace:    "payments",
-		Ref:          api.FunctionRef{Function: "reconcile", Version: 1},
-		Trigger:      api.Trigger{Type: "api", Source: map[string]any{}},
-		Principal:    api.Principal{Sub: "user:1", Roles: []string{"role:app"}},
+		Ref:          domain.Ref{Function: "reconcile", Version: 1},
+		Trigger:      domain.Trigger{Type: "api", Source: map[string]any{}},
+		Principal:    domain.Principal{Sub: "user:1", Roles: []string{"role:app"}},
 		DeadlineMS:   time.Now().Add(2 * time.Second).UnixMilli(),
 		Event:        map[string]any{"a": 2, "b": 3},
 	})
@@ -210,14 +211,14 @@ export default async function handle(event, ctx) {
 		t.Fatal(err)
 	}
 	runner := NewRunner(NewMemoryKV(), NopCodeQ{}, 256*1024, 64*1024, 1024*1024)
-	out := runner.Execute(t.Context(), bundleBytes, api.InvocationRequest{
+	out := runner.Execute(t.Context(), bundleBytes, domain.InvocationRequest{
 		ActivationID: "act-1",
 		RequestID:    "req-1",
 		Tenant:       "t_abc123",
 		Namespace:    "payments",
-		Ref:          api.FunctionRef{Function: "reconcile", Version: 1},
-		Trigger:      api.Trigger{Type: "api", Source: map[string]any{}},
-		Principal:    api.Principal{Sub: "user:1", Roles: []string{"role:app"}},
+		Ref:          domain.Ref{Function: "reconcile", Version: 1},
+		Trigger:      domain.Trigger{Type: "api", Source: map[string]any{}},
+		Principal:    domain.Principal{Sub: "user:1", Roles: []string{"role:app"}},
 		DeadlineMS:   time.Now().Add(2 * time.Second).UnixMilli(),
 		Event:        map[string]any{},
 	})
@@ -238,7 +239,7 @@ export default async function handle(event, ctx) {
 // runtime side effect (assignment on globalThis) so the test can prove
 // each form was wired correctly without needing fancier introspection.
 func TestRunnerImportMultipleShapes(t *testing.T) {
-	manifest := importTestManifest(map[string]api.ManifestImport{
+	manifest := importTestManifest(map[string]domain.ManifestImport{
 		"util": {Path: "lib/util.js"},
 	})
 	uploaded := map[string][]byte{
@@ -268,14 +269,14 @@ globalThis.__util_side_effect = "ran"
 	}
 	bundleBytes := freezeBundle(t, manifest, uploaded)
 	runner := NewRunner(NewMemoryKV(), NopCodeQ{}, 256*1024, 64*1024, 1024*1024)
-	out := runner.Execute(t.Context(), bundleBytes, api.InvocationRequest{
+	out := runner.Execute(t.Context(), bundleBytes, domain.InvocationRequest{
 		ActivationID: "act-1",
 		RequestID:    "req-1",
 		Tenant:       "t_abc123",
 		Namespace:    "payments",
-		Ref:          api.FunctionRef{Function: "fn", Version: 1},
-		Trigger:      api.Trigger{Type: "api", Source: map[string]any{}},
-		Principal:    api.Principal{Sub: "user:1", Roles: []string{"role:app"}},
+		Ref:          domain.Ref{Function: "fn", Version: 1},
+		Trigger:      domain.Trigger{Type: "api", Source: map[string]any{}},
+		Principal:    domain.Principal{Sub: "user:1", Roles: []string{"role:app"}},
 		DeadlineMS:   time.Now().Add(2 * time.Second).UnixMilli(),
 		Event:        map[string]any{},
 	})
@@ -305,7 +306,7 @@ globalThis.__util_side_effect = "ran"
 // with CS_IMPORT_NOT_FOUND rather than silently executing. This is the
 // supply-chain guard from wiki/Operators-Security.md.
 func TestRunnerImportIntegrityFailure(t *testing.T) {
-	manifest := importTestManifest(map[string]api.ManifestImport{
+	manifest := importTestManifest(map[string]domain.ManifestImport{
 		"util": {Path: "lib/util.js"},
 	})
 	uploaded := map[string][]byte{
@@ -335,14 +336,14 @@ export default function(){ return { statusCode: 200, body: String(v) } }
 		t.Fatal(err)
 	}
 	runner := NewRunner(NewMemoryKV(), NopCodeQ{}, 256*1024, 64*1024, 1024*1024)
-	out := runner.Execute(t.Context(), bundleBytes, api.InvocationRequest{
+	out := runner.Execute(t.Context(), bundleBytes, domain.InvocationRequest{
 		ActivationID: "act-1",
 		RequestID:    "req-1",
 		Tenant:       "t_abc123",
 		Namespace:    "payments",
-		Ref:          api.FunctionRef{Function: "fn", Version: 1},
-		Trigger:      api.Trigger{Type: "api", Source: map[string]any{}},
-		Principal:    api.Principal{Sub: "user:1", Roles: []string{"role:app"}},
+		Ref:          domain.Ref{Function: "fn", Version: 1},
+		Trigger:      domain.Trigger{Type: "api", Source: map[string]any{}},
+		Principal:    domain.Principal{Sub: "user:1", Roles: []string{"role:app"}},
 		DeadlineMS:   time.Now().Add(2 * time.Second).UnixMilli(),
 		Event:        map[string]any{},
 	})

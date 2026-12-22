@@ -103,18 +103,20 @@ The gateway accepts an optional `Idempotency-Key` request header. When present, 
 
 The wire format of the header is `[A-Za-z0-9_-]{8,128}`, enforced by `idempotencyKeyPattern`. Keys that do not match are rejected with `CS_VALIDATION_FAILED` (HTTP 400) before any function work begins. The constraint is intentional: it is large enough to hold a UUID or a hash, narrow enough that misconfigured clients cannot poison the cache by submitting arbitrary blobs as keys.
 
-A record belongs to the caller who chose the key: its name is composed of tenant, caller (`sub`), namespace, function, ref and key. Two callers, or two functions, can use the same key without meeting each other. The fingerprint tells different requests with the same key apart. It is a SHA-256 over the method, the path, the query string and the body. The middleware then calls `store.Reserve` to claim the slot:
+A record belongs to the caller who chose the key: its name is composed of tenant, caller (`sub`), namespace, function, ref and key. Two callers, or two functions, can use the same key without meeting each other. The fingerprint tells different requests with the same key apart. It is a SHA-256 over the method, the path, the query string and the body. The middleware then calls `store.Start` to start the request under the key:
 
 ```go
 storeKey := buildStoreKey(r, key)
 fp := fingerprint(r, body)
 activationID := uuid.NewSHA1(uuid.NameSpaceOID, []byte(storeKey+"\n"+fp)).String()
-reserved, err := store.Reserve(r.Context(), storeKey, activationID, fp, ttl)
+started, err := store.Start(r.Context(), storeKey, activationID, fp, ttl, hold)
 ```
 
-Three outcomes follow. When the reservation is fresh, the middleware runs the invocation, captures the response with `capturingWriter`, and commits what the function answered back to the store so the next attempt can replay it. An answer with a status of 500 or above is not committed, and neither is a request that was refused before the function ran, such as a 429 for lack of room or a 503 without an invoker. When the reservation is a duplicate and the previous attempt reached a terminal state, the middleware replays the cached status, headers, and body, and stamps `X-CS-Idempotency-Replay: 1` on the response so observers can tell a fresh activation from a replay. When the key matches an existing record but the fingerprint differs, the middleware returns `CS_IDEMPOTENCY_CONFLICT` (HTTP 409) without re-executing the function — the client signalled "this is the same request" but presented a different one, and the gateway refuses to guess which copy is authoritative.
+`Start` is one conditional write in CefasDB. Of the requests with the same key that arrive at once, at one replica or several, exactly one gets `started.Run` and runs the function; its run holds the record. Four outcomes follow. When the request runs, the middleware runs the invocation, captures the response with `capturingWriter`, and commits what the function answered back to the store so the next attempt can replay it. When the previous attempt reached a terminal state, the middleware replays the cached status, headers, and body, and stamps `X-CS-Idempotency-Replay: 1` on the response so observers can tell a fresh activation from a replay. When another run of the same request holds the record, the middleware returns `CS_IDEMPOTENCY_CONFLICT` (HTTP 409) with `Retry-After: 1` and does not run the function; the client repeats the request and, once the run answered, gets its answer. When the key matches an existing record but the fingerprint differs, the middleware returns `CS_IDEMPOTENCY_CONFLICT` (HTTP 409) without re-executing the function — the client signalled "this is the same request" but presented a different one, and the gateway refuses to guess which copy is authoritative.
 
-A reservation lasts one hour. When a client retries a request whose answer was not committed, the gateway hands it to the invoker again under the same activation ID. What happens then depends on what became of the first attempt. If it was refused before the function ran, the retry runs the function. If the activation has finished, the invoker answers from the record of the activation and does not run the function again, so a function that failed gives the retry the same failure. If the first attempt is still running in the same invoker process, the retry waits for it and gets the same outcome. The records are in CefasDB and shared by all gateway replicas, so a retry that reaches another replica, or the same one after a restart, is replayed as well. The store interface is `internal/idempotency.Store`.
+A run that gets no answer to commit decides what becomes of the key (`keyedRun.settle`). A request that was refused before the function ran, such as a 429 for lack of room, gives the key up, so the retry runs the function. So does a function that answered with a status of 500 or above: its activation holds the outcome, and the retry gets it from the invoker. A run whose outcome the gateway does not know, such as a 503 because the invoker did not answer, keeps the key: the function may still run, and a retry is told to come back until the hold ends.
+
+A run holds the key until its function's deadline plus 30 seconds (`idempotencyHoldGrace`), the time for the invoker to record the outcome and for the gateway to store the answer. A gateway that stops during a run never gives the key up; the hold ends at that time all the same, and the next request with the key runs. It asks for the same activation ID, so if the first run left a record of its activation, the invoker answers from that record and does not run the function again; a function that failed gives the retry the same failure. A record lasts one hour, and at least as long as the hold of its run. The records are in CefasDB and shared by all gateway replicas, so a retry that reaches another replica, or the same one after a restart, is replayed or told to wait as well. The store interface is `internal/idempotency.Store`.
 
 A request that carries an `Idempotency-Key` is not interrupted when its client disconnects. Such a client means to ask again and get the answer of this one run, so the run goes on to its end and its answer is stored under the key. A request without a key is interrupted when its client goes away; see "Sync vs async modes" below.
 
@@ -126,7 +128,7 @@ The interaction between idempotency and rate limiting is worth pinning down. Rat
 
 ## Rate limiting
 
-The gateway enforces a per-tenant token bucket on every invoke request. The middleware runs after authentication and the tenant check, so only a tenant's own callers can use up its tokens. Requests without a valid token are refused earlier and are not limited by the gateway; limit them in front of it. The bucket is keyed by the tenant rather than by IP or by token — Sous is multi-tenant and quotas live on the tenant. The implementation is `internal/roles/gateway/ratelimit_mw.go`.
+The gateway enforces a per-tenant token bucket on every invoke request. The middleware runs after authentication and the tenant check, so only a tenant's own callers can use up its tokens. Requests without a valid token are refused earlier and are not limited by the gateway; limit them in front of it. The bucket is keyed by the tenant rather than by IP or by token — Sous is multi-tenant and quotas live on the tenant. The middleware is `internal/roles/gateway/ratelimit_mw.go`, and the buckets are in `internal/ratelimit`, which the control plane's `:invoke` route uses as well, with the same setting and buckets of its own (see [REST API](Developers-REST-API#17-invoke-control-plane-api)).
 
 The bucket is a textbook token-bucket: `TenantRPS` tokens replenish per second up to `TenantBurst`. Both knobs come from `internal/limits`, which in turn reads `cs_http_gateway.rate_limits` from `config.example.yaml`:
 
@@ -207,7 +209,7 @@ The cap is `cs_http_gateway.limits.max_body_bytes` from `config.example.yaml` (d
 
 Two pieces of trigger metadata travel alongside the event but outside of it. The handler builds a `triggerSource` map carrying the URL path and the inbound `traceparent` header, and it propagates the `X-CS-Parent-Activation` header into `parent_activation_id` when the request originated from another Sous activation via the runtime egress shim. That parent chain is what lets the control plane materialize an agent decision tree later; the detail belongs to [Observability](Operators-Observability) but the gateway is the producer of those links for HTTP-triggered work. The function reads the map as `ctx.trigger.source`, with the keys `path`, `traceparent` and, when the header was present, `parent_activation_id`.
 
-The `trigger.type` field is always the literal string `"http"` for requests arriving on this path; a function invoked by a schedule sees `trigger.type == "schedule"` instead. The schema for the trigger block, including the enum of accepted types, is `spec/cs.invoke.v1.json`:
+The `trigger.type` field is always the literal string `"http"` for requests arriving on this path; a function invoked by a schedule sees `trigger.type == "schedule"` instead. The schema for the trigger block, including the enum of accepted types, is part of `cs.invoke.v1` (see [Reference: Schemas](Reference-Schemas#2-invocationrequest)):
 
 ```json
 "trigger": {
@@ -224,7 +226,7 @@ The full InvocationRequest that the gateway builds carries nine top-level fields
 
 ## Response wrapping
 
-The gateway expects the function to return a structured response object so the HTTP layer can be reconstructed faithfully. The schema is defined in `spec/cs.results.v1.json` and the response carries four optional fields:
+The gateway expects the function to return a structured response object so the HTTP layer can be reconstructed faithfully. The shape is `FunctionResponse` in `internal/domain/invocation.go` (the `result` of `cs.results.v1`, see [Reference: Schemas](Reference-Schemas#3-invocationresult)) and the response carries four optional fields:
 
 ```json
 {
@@ -286,7 +288,7 @@ An invoker without room refuses the call instead of queueing it:
 - The function's own `max_concurrency` does not refuse at once. Callers wait in line for the function until the deadline of their invocation, which is the version's timeout. A caller whose deadline comes while it waits gets `429 CS_CONCURRENCY_LIMIT`, and the function did not run for it.
 - When the invoker role is in another process and cannot be reached, or the invoker cannot start a process for the function, the answer is `503 CS_INVOKER_UNAVAILABLE`, at once.
 
-An asynchronous mode where the gateway returns 202 with an activation id and the result is fetched later through the REST API is on the roadmap but not yet implemented. There is no `?async=true` query parameter or `X-CS-Async` header today; every request waits until the function completes or the call is refused. Clients that need fire-and-forget semantics use the control plane's invoke endpoint with `mode: async`, a schedule, or a message on a codeQ topic the function subscribes to.
+An asynchronous mode where the gateway returns 202 with an activation id and the result is fetched later through the REST API is on the roadmap but not yet implemented. There is no `?async=true` query parameter or `X-CS-Async` header today; every request waits until the function completes or the call is refused. Clients that need fire-and-forget semantics use the control plane's invoke endpoint with `mode: async`, a schedule, or a message on a codeQ topic the function subscribes to. An async call answers `202` with the activation at `Location`, already on record as `queued`, and `GET /v1/tenants/{tenant}/activations/{id}?wait=30s` holds until it finished, for up to 60 seconds per request (see [REST API](Developers-REST-API#181-get-activation)).
 
 The handler passes the request's context to the invoker. When the client cancels the request (closes the TCP connection, hits its own client-side timeout), that context ends and the function is interrupted; the test of the cs-js runtime requires it to stop within 100 ms of the cancellation. The activation is recorded with status `error`. For a cs-js function the error type is `Canceled`. A cs-python or cs-wasm function is stopped as well, and its activation is recorded as an ordinary error. The exception is a request with an `Idempotency-Key`: it runs to its end whatever its client does, and its answer is stored under the key (see "Idempotency").
 
@@ -297,30 +299,30 @@ Because the queue is no longer on this path, a call costs little more than the f
 Two layers of timeout bound a call. The inner layer is the function's wall-time cap. Every version carries a `Config.TimeoutMS` value that the handler propagates into the InvocationRequest as `deadline_ms`:
 
 ```go
-deadline := time.Now().Add(time.Duration(meta.Config.TimeoutMS) * time.Millisecond).UnixMilli()
+deadline := time.Now().Add(time.Duration(meta.Config.TimeoutMS) * time.Millisecond)
 ```
 
-The invoker hands `deadline_ms` to the runtime, which stops the function when wall-clock time exceeds it. The activation is recorded with status `timeout` and error type `Timeout`. The gateway answers the client with HTTP 500 and `CS_RUNTIME_TIMEOUT`. The same deadline bounds the wait for a place under `max_concurrency`, so the time a call spends in line is taken from the time its function has left to run.
+The invoker hands `deadline_ms` to the runtime, which stops the function when wall-clock time exceeds it. The activation is recorded with status `timeout` and error type `Timeout`. The gateway answers the client with HTTP 504 and `CS_RUNTIME_TIMEOUT`. The same deadline bounds the wait for a place under `max_concurrency`, so the time a call spends in line is taken from the time its function has left to run.
 
-There is no correlation timeout any more. `CS_CODEQ_CORRELATION_TIMEOUT` (HTTP 504) does not occur on this path, because the gateway no longer waits for a result to appear in the database. When the invoker is in another process, the gateway's request to it ends two seconds after the function's deadline at the latest, and an invoker that has not answered by then is reported as `503 CS_INVOKER_UNAVAILABLE`.
+There is no correlation timeout any more. `CS_CODEQ_CORRELATION_TIMEOUT` (HTTP 504) does not occur on this path, because the gateway no longer waits for a result to appear in the database. When the invoker is in another process, the gateway's request to it ends 15 seconds after the function's deadline at the latest: the invoker stops the function at its deadline and records the outcome before it answers. An invoker that has not answered by then is reported as `503 CS_INVOKER_UNAVAILABLE`.
 
-The outer layer sits on the HTTP server itself. `WriteTimeout: 60s` on the gateway's HTTP server is the absolute upper bound on how long a single HTTP exchange can hold a gateway connection open. Functions whose declared `TimeoutMS` exceeds the server write timeout will see the connection forcibly closed before the result arrives. The defaults are sized so this only bites on misconfigured deployments; the practical recommendation is to keep function timeouts well below the gateway's `WriteTimeout`.
+The outer layer sits on the HTTP server itself, with timeouts set under `cs_http_gateway.http` (see [Configuration Reference](Operators-Configuration-Reference)). The write timeout (`write_timeout_ms`, default 60 s) bounds how long the server takes from the end of a request's headers to the end of its answer. A request that runs a function counts it from the invocation's deadline instead: the handler moves the write deadline of its connection to that deadline plus the write timeout (`invoke.ExtendWriteDeadline`) before it calls the invoker. A function may therefore use its whole `TimeoutMS`, up to 15 minutes, and its answer is not cut. A proxy or load balancer in front of the gateway must allow requests that long.
 
-There is also a `ReadTimeout: 15s` on the HTTP server, which bounds how long the gateway is willing to wait for the request body to arrive after headers have been parsed. A client that opens a connection and dribbles bytes will hit `ReadTimeout` first; the connection is closed without any function execution. The 15-second value is large enough to accommodate large uploads on slow links but small enough to make slow-loris attacks expensive: an attacker holding 1000 connections at 14 seconds each does not exceed the file-descriptor budget of a normal gateway pod.
+The read timeout (`read_timeout_ms`, default 15 s) bounds how long the gateway waits for a request, its body included. A client that sends its body too slowly hits it first; the connection is closed without any function execution. The default is large enough for large uploads on slow links and small enough that slow connections do not pile up.
 
-The `IdleTimeout: 60s` controls how long the gateway keeps a keep-alive connection open between requests. The 60-second budget matches typical client libraries' connection pool defaults so clients on long-lived pools do not see frequent reconnect storms. Together with the two earlier timeouts, this forms the gateway's network safety envelope: no individual request lives longer than 60 seconds end-to-end, idle connections do not pile up indefinitely, and slow-body attacks die at the read boundary.
+The idle timeout (`idle_timeout_ms`, default 60 s) controls how long the gateway keeps a keep-alive connection open between requests. The 60-second budget matches typical client libraries' connection pool defaults so clients on long-lived pools do not see frequent reconnect storms.
 
 ## Errors
 
 The gateway distinguishes four error categories, each with its own HTTP shape and operational meaning.
 
-The first category is gateway-level errors. These are the errors the gateway produces before it calls the invoker. They include `CS_AUTHN_MISSING_TOKEN` and `CS_AUTHN_INVALID_TOKEN` (401), `CS_AUTHZ_DENIED` (403), `CS_AUTHZ_RESOURCE_MISMATCH` for a cross-tenant token (403), `CS_VALIDATION_FAILED` for an oversized header or malformed idempotency key (400), `CS_BODY_TOO_LARGE` (413), `CS_IDEMPOTENCY_CONFLICT` (409), and `CS_RATE_LIMITED` (429). All of them carry a JSON envelope of the form
+The first category is gateway-level errors. These are the errors the gateway produces before it calls the invoker. They include `CS_AUTHN_MISSING_TOKEN` and `CS_AUTHN_INVALID_TOKEN` (401), `CS_AUTHZ_DENIED` (403), `CS_AUTHZ_RESOURCE_MISMATCH` for a cross-tenant token (403), `CS_VALIDATION_FAILED` for an oversized header or malformed idempotency key (400), `CS_BODY_TOO_LARGE` (413), `CS_IDEMPOTENCY_CONFLICT` (409), and `CS_RATE_LIMITED` (429). A path that no route has is `404 CS_NOT_FOUND`, and a method the route does not serve `405 CS_METHOD_NOT_ALLOWED`. All of them carry a JSON envelope of the form
 
 ```json
 { "error": { "code": "CS_RATE_LIMITED", "message": "tenant rate limit exceeded", "request_id": "..." } }
 ```
 
-and the mapping from code to status is centralized in `internal/errors/errors.go` so the gateway and the other roles of Sous agree on the contract. The client owns the retry decision: 429 and 503 are retryable, 4xx authentication errors are not.
+and the mapping from code to status is centralized in `internal/httpx/errors.go` so the gateway and the other roles of Sous agree on the contract. The client owns the retry decision: 429 and 503 are retryable, 4xx authentication errors are not.
 
 The second category is refusals of the invoker. The invoker had no room, or could not be reached, and the function did not run. `CS_CONCURRENCY_LIMIT` and `CS_TENANT_INFLIGHT_LIMIT` are HTTP 429 and carry `Retry-After: 1`; `CS_INVOKER_UNAVAILABLE` is HTTP 503. The handler adds the header in `writeInvokeError`:
 
@@ -332,12 +334,12 @@ if errors.As(err, &csErr) && (csErr.Code == cserrors.CSConcurrencyLimit || csErr
 
 A refused call is not stored under an `Idempotency-Key`, so repeating it runs the function.
 
-The third category is failures of the function. When the function throws, times out, passes one of its limits, or its process ends, the invoker returns an InvocationResult whose `result` is nil and whose `error` carries the type and the text of the failure, with the values of the version's secrets replaced by `[redacted]`. The gateway answers HTTP 500 with a code chosen by `failureCode` and forwards the message verbatim:
+The third category is failures of the function. When the function throws, times out, passes one of its limits, or its process ends, the invoker returns an InvocationResult whose `result` is nil and whose `error` carries the type and the text of the failure, with the values of the version's secrets replaced by `[redacted]`. The gateway answers with a code chosen by `failureCode`, HTTP 504 for a timeout and 500 for the others, and forwards the message verbatim:
 
 ```go
-func failureCode(result api.InvocationResult) cserrors.Code {
+func failureCode(result domain.InvocationResult) cserrors.Code {
     switch {
-    case result.Status == "timeout":
+    case result.TimedOut():
         return cserrors.CSRuntimeTimeout
     case result.Error != nil && result.Error.Type == runtime.ErrorTypeMemoryLimit:
         return cserrors.CSRuntimeMemory
@@ -441,11 +443,11 @@ The structured response on the way back uses the same encoding contract. A funct
 
 ## Idempotency record lifecycle
 
-An idempotency record passes through three states. The `Reserve` call creates a record in the un-terminal state with the activation id and the fingerprint; concurrent calls with the same key observe the record but it has no result yet, so the middleware forwards them to the handler rather than returning a 409. Both calls carry the same activation id, and an invoker process runs one activation once: the second call waits for the first and gets the same outcome. Two calls that reach different invoker processes at the same moment are not coordinated in this way and can both run the function, so a function behind several invoker processes must tolerate two concurrent runs with the same input.
+An idempotency record passes through three states. The `Start` call creates a record in the running state with the activation id, the fingerprint and the run that holds it, or takes over a record no run holds any more. Concurrent calls with the same key, at any gateway replica, find the record held and get a 409 with `Retry-After: 1`; the function does not run for them. The holding run leaves the running state in one of two ways: `Commit` or `Release`. When its gateway stops before either, the hold ends at the function's deadline plus `idempotencyHoldGrace`, and the record is then free for the next call, which runs under the same activation id.
 
-The `Commit` call moves the record to the terminal state, attaching the cached response. From this point forward, the same request with the same key produces a replay; a different one with the same key produces a 409.
+The `Commit` call moves the record to the terminal state, attaching the cached response. From this point forward, the same request with the same key produces a replay; a different one with the same key produces a 409. The `Release` call frees the record without an answer, after a refusal or a server error of the function, so that the next call runs at once.
 
-The record expires one hour after the reservation. The TTL is not configurable.
+The record expires one hour after it was created, and never while its run holds it. The TTL is not configurable.
 
 After that, a different request with the same key is a new one and runs. The same request, however, still has the same activation id. As long as its first activation is stored (`cs_control.limits.activation_ttl_seconds`), the invoker answers with the result of that activation, without the replay header. To run an identical request again, use a new key. Generate a globally unique one (a UUIDv4, a timestamp-prefixed hash) for every logical request.
 
@@ -472,7 +474,7 @@ A tenant that wants tighter caps than the gateway defaults uses the per-version 
 
 ## Agent-to-agent invocation
 
-The gateway is the entry point for one Sous function calling another. When function A executes and needs to invoke function B over HTTP, the cs-js (or cs-python, cs-wasm) runtime egress shim issues an outbound HTTPS request to the same `/v1/web/{tenant}/{namespace}/{function}/{ref}` URL. The egress shim stamps two headers on that outbound request that are special to the platform: `Authorization: Bearer <service-principal-token>` and `X-CS-Parent-Activation: <activation_id-of-A>`.
+The gateway is the entry point for one Sous function calling another. When function A executes and needs to invoke function B over HTTP, the cs-js (or cs-python, cs-wasm) runtime egress shim issues an outbound HTTPS request to the same `/v1/web/{tenant}/{namespace}/{function}/{ref}` URL. The egress shim stamps two headers on that outbound request that are special to the platform: `Authorization: Bearer <service-principal-token>` and `X-CS-Parent-Activation: <activation_id-of-A>`. The second goes only to the hosts named in `cs_invoker_pool.parent_activation_hosts`, the names under which functions reach this gateway; a request to any other host never carries it.
 
 The bearer token is minted by the runtime against the tenant's service principal; the function never sees the platform's signing key, only the resulting short-lived token. The gateway verifies the token like that of any other request, observes the service-principal role, and applies the per-version allowlist on function B as normal. There is no special pathway for inter-function calls; they go through every middleware identically. This keeps the security boundary uniform — the gateway is the only place where authentication and authorization checks live for HTTP-triggered invocations.
 
@@ -506,7 +508,7 @@ The first is "the invoker has no room". The client sees a 429 with `CS_CONCURREN
 
 The second is "no invoker can be reached". The client sees a 503 with `CS_INVOKER_UNAVAILABLE`, at once. Most often it occurs in installations that run the invoker in other processes than the gateway. Check that processes with `--roles invoker` are running and that `cs_invoker_pool.url` names them. A message that says the invoker refused this process means the two processes do not have the same installation credential (`plugins.messaging.codeq.credential`). The invoker itself answers the same code, in any installation, with the message `the invoker could not give the invocation to a process` when it could not start a function process; its log says why.
 
-The third is "the function timed out". The function exceeded its `TimeoutMS` and the runtime stopped it. The client sees a 500 with `CS_RUNTIME_TIMEOUT`, and the activation record has status `timeout` and error type `Timeout`. The fix is application-level: either reduce the function's work or increase `TimeoutMS` on the version. A function that passed its memory limit is the same kind of failure: the client sees a 500 with `CS_RUNTIME_MEMORY_LIMIT`, and the fix is a version with a larger `memoryMb` or a function that holds less.
+The third is "the function timed out". The function exceeded its `TimeoutMS` and the runtime stopped it. The client sees a 504 with `CS_RUNTIME_TIMEOUT`, and the activation record has status `timeout` and error type `Timeout`. The fix is application-level: either reduce the function's work or increase `TimeoutMS` on the version. A function that passed its memory limit is the same kind of failure: the client sees a 500 with `CS_RUNTIME_MEMORY_LIMIT`, and the fix is a version with a larger `memoryMb` or a function that holds less.
 
 The fourth is "the client went away". The client closed the TCP socket before the function completed (mobile network drop, browser tab close, intermediate proxy timeout). The function is interrupted and the activation is recorded with status `error` (error type `Canceled` on cs-js). Side effects the function had already produced stay. A request with an `Idempotency-Key` is treated differently: its run goes on to its end, its answer is stored, and the client gets that answer when it asks again with the same key. Clients that must learn the outcome of a call despite a lost connection therefore send an idempotency key.
 
@@ -542,7 +544,7 @@ The `/healthz` endpoint can be hit without a token and returns 200 immediately. 
 
 Sous has four event sources: HTTP through the gateway, schedules, Cadence activity polling through the Cadence poller, and codeQ subscriptions. Each one ends in the same `InvocationRequest`, but with different trigger semantics and a different path to the invoker.
 
-The HTTP path and the Cadence path have a caller that waits, and both go straight to an invoker without a queue. A tick of a schedule and a message of a subscription reach the invoker through codeQ, and nobody waits for them. The difference shows when the invoker is full: a caller that waits is refused at once (an HTTP client gets a 429; an activity is failed, and Cadence retries it by its own policy), while queued work waits for a place. It also shows after a failure: Sous never retries a call whose caller waits, and retries queued work when the installation's retry policy says so. The schemas converge (every trigger produces an `InvocationRequest` with `trigger.type` and `trigger.source`), but the gateway's middleware stack is unique.
+The HTTP path and the Cadence path have a caller that waits, and both go straight to an invoker without a queue. A tick of a schedule and a message of a subscription reach the invoker through codeQ, and nobody waits for them. The difference shows when the invoker is full: a caller that waits is refused at once (an HTTP client gets a 429; an activity is failed, and Cadence retries it by its own policy), while queued work waits for room in the queue, or, from a subscription, in its own consumer, so that one tenant at its limit does not hold up the work of the others. It also shows after a failure: Sous never retries a call whose caller waits, and retries queued work when the installation's retry policy says so. The schemas converge (every trigger produces an `InvocationRequest` with `trigger.type` and `trigger.source`), but the gateway's middleware stack is unique.
 
 The HTTP path is also the only one where the client provides authentication credentials per request. Schedules and Cadence use service principals, not per-invocation tokens. A tick that fires at 03:00 UTC carries no bearer token; it runs as the principal `sp:cs-scheduler`, whose roles the per-version `invoke_schedule_roles` allowlist is checked against.
 

@@ -32,7 +32,7 @@ The record carries the durable identity attributes â€” runtime, entry, handler â
 
 The record is created idempotently: re-issuing the same create call with the same identity attributes returns the existing record.
 
-Conflicting attributes return `CS_IDEMPOTENCY_CONFLICT`.
+Conflicting attributes return `CS_ALREADY_EXISTS`.
 
 The implementation lives in `internal/roles/control/lifecycle.go` and the contract is anchored in `lifecycle_contract_test.go`.
 
@@ -40,7 +40,7 @@ The function entity is not the running artifact.
 
 It is the long-lived envelope that owns a sequence of versions and a set of aliases.
 
-Deleting a function is a soft-delete on this record; the underlying immutable versions remain reachable for audit replay.
+Deleting a function stops it on every path and removes it, with its versions, its aliases and the schedules, subscriptions and worker-binding activities that trigger it. The name is then free; a function created again under it starts without versions, and its version numbers go on from the old ones, so a number never names other code.
 
 ## The bundle: source plus manifest
 
@@ -124,7 +124,7 @@ stateDiagram-v2
     Version --> Version: publish another\n(monotonic +1)
     Version --> Alias: alias create or update
     Alias --> Alias: alias retarget\n(safe rollback)
-    Version --> [*]: function soft-delete
+    Version --> [*]: function delete
 ```
 
 A **draft** is a transient upload.
@@ -243,7 +243,7 @@ It is also the place where the manifest's promises are checked.
 The control plane runs the following steps, in order:
 
 1. **Resolve the draft.** The publish call names a draft ID. The control plane fetches the draft record; an expired, missing or already published draft fails the publish with `CS_VALIDATION_FAILED`.
-2. **Validate the manifest.** The control plane parses the manifest and validates it (`FunctionManifest.Validate` in `internal/api/types.go`, which follows `spec/cs.function.script.v1.json`): the schema name, a runtime among `cs-js`, `cs-python` and `cs-wasm`, the entry, a `handler` of `default`, the ranges of the limits, and the capability blocks. A violation fails with `CS_VALIDATION_MANIFEST_INVALID` and a message that names the field, for example `unsupported runtime` or `timeoutMs out of range`.
+2. **Validate the manifest.** The control plane parses the manifest and validates it (`Manifest.Validate` in `internal/domain/manifest.go`, which follows `spec/cs.function.script.v1.json`): the schema name, a runtime among `cs-js`, `cs-python` and `cs-wasm`, the entry, a `handler` of `default`, the ranges of the limits, and the capability blocks. A violation fails with `CS_VALIDATION_MANIFEST_INVALID` and a message that names the field, for example `unsupported runtime` or `timeoutMs out of range`.
 3. **Check a workflow for determinism.** When the manifest declares `cadence.kind: "workflow"`, the determinism linter scans the code for forbidden APIs and refuses the publish with `CS_WORKFLOW_NON_DETERMINISTIC` and the list of violations. Other functions skip this step.
 4. **Freeze the imports and check the size.** Declared imports are fetched from the allowed mirrors and frozen into the bundle; the bundle that results must fit `cs_control.limits.max_bundle_bytes`, or the publish fails with `CS_BUNDLE_TOO_LARGE`. When the installation requires signatures (`plugins.signing.required: true`), the bundle's signature is checked against the tenant's active key here; by default an unsigned publish is accepted. No check loads the code: a `cs-wasm` module that does not instantiate, or JavaScript that does not parse, fails at its first invocation.
 5. **Reserve the version number.** The control plane gives the draft the function's next number. Two concurrent publishes of different drafts get different numbers; publishing the same draft again gets the same one.
@@ -264,7 +264,7 @@ Aliases do not automatically point at the new version. A publish moves an alias 
 
 ## Identity in the invocation envelope
 
-When any trigger family produces an invocation, the request envelope (schema `cs.invoke.v1`, see `spec/cs.invoke.v1.json`) carries the function's identity as `tenant`, `namespace`, and a `ref` block.
+When any trigger family produces an invocation, the request envelope (schema `cs.invoke.v1`, see [Reference: Schemas](Reference-Schemas#2-invocationrequest)) carries the function's identity as `tenant`, `namespace`, and a `ref` block.
 
 The `ref` always contains the function `name` and one of `alias` or `version`.
 
@@ -375,7 +375,7 @@ An invocation of a runtime that the running binary does not have fails with `CS_
 
 An activation is the platform's persistent record of one invocation.
 
-The activation record (`ActivationRecord` in `internal/api/types.go`) captures the function reference that was requested and the version that was resolved, the trigger (type and source), the status, the start, end and wall-clock duration, the result envelope or the error, the request ID, and the parent and root activations of a call chain. The structured log lines the function emitted are stored next to it and read with `GET .../activations/{id}/logs`. The record does not keep the input event, the caller's principal, or how much memory or processor time the function used.
+The activation record (`Activation` in `internal/domain/activation.go`) captures the function reference that was requested and the version that was resolved, the trigger (type and source), the status, the start, end and wall-clock duration, the result envelope or the error, the request ID, and the parent and root activations of a call chain. The structured log lines the function emitted are stored next to it and read with `GET .../activations/{id}/logs`. The record does not keep the input event, the caller's principal, or how much memory or processor time the function used.
 
 For work from a queue, an activation is written as `running` when the function starts and gets its final state once.
 
@@ -519,9 +519,7 @@ Immutability lets history stay reliable while production moves forward.
 
 The rule extends to deletion.
 
-A soft-deleted function keeps its versions and bundles, because audit records reference versions by number and downstream replay must still find the bytes.
-
-There is no hard deletion; no API path erases a version.
+No API path changes or erases a single version. Deleting the function removes all of its versions at once, and the numbers they had are never given out again, so a version number in an audit record names one piece of code for good. Bundles are stored under their digests and are not removed with the versions.
 
 ## The local development cycle
 
@@ -529,11 +527,10 @@ The function model is designed so that a developer can iterate locally with the 
 
 The CLI (see [CLI](Developers-CLI)) drives the cycle end to end:
 
-1. **Scaffold.** `cs fn init <function>` writes a starter `function.js` and `manifest.json` into a fresh directory. The starter manifest of each template grants a small, named surface (the default `http-handler` grants KV under `ctr:`, codeQ publish on `jobs.*` and HTTP to `api.example.com`); the author narrows or widens it before publishing. A `cs-python` or `cs-wasm` function is written by hand, with its own entry file.
-2. **Iterate locally.** `cs fn test --event payload.json` invokes the local runtime against the working bundle. The local runtime is the same code the invoker uses (`internal/runtime/runner.go`, and the Python and WebAssembly runners next to it) so the local result is the cluster result, modulo the side-effect surface: `cs.kv` lasts only as long as the command, and `cs.codeq.publish` sends nothing.
-3. **Upload as draft.** `cs fn draft upload <function>` uploads `manifest.json` and the runtime's entry file to the control plane as a draft and prints the draft ID.
-4. **Publish.** `cs fn publish <function> --draft <id>` consumes the draft, runs all the publish-path validations, and allocates a version. The CLI prints the version integer that resulted.
-5. **Promote.** `cs fn alias set <function> prod --version <n>` retargets an alias to the new version. Production traffic flips on the next request.
+1. **Scaffold.** `cs fn init <function>` writes a starter `function.js` and `manifest.json` into a fresh directory. The starter manifest of each template grants a small, named surface (the default `http-handler` grants KV under `ctr:`, codeQ publish on `jobs.*` and HTTP to `api.example.com`); the author narrows or widens it before publishing. `--runtime python` writes a `function.py`, and `--runtime wasm` a manifest for the `module.wasm` the author builds.
+2. **Iterate locally.** `cs fn test <dir> --event payload.json` invokes the local runtime against the working bundle. The local runtime is the same code the invoker uses (`internal/runtime/runner.go`, and the Python and WebAssembly runners next to it) so the local result is the cluster result, modulo the side-effect surface: `cs.kv`, `cs.codeq` and `cs.http` are not there, and say so.
+3. **Upload as draft and publish.** `cs publish <function> <dir>` uploads `manifest.json` and the runtime's entry file to the control plane as a draft, then publishes the draft: the control plane runs all the publish-path validations and allocates a version. The CLI prints the version integer that resulted.
+4. **Promote.** `cs alias set <function> prod <n>` retargets an alias to the new version. Production traffic flips on the next request.
 
 Each step has a single responsibility and a single failure mode.
 

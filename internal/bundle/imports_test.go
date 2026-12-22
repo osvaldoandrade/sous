@@ -5,14 +5,13 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/osvaldoandrade/sous/internal/api"
+	"github.com/osvaldoandrade/sous/internal/domain"
 )
 
 func newTestResolver(t *testing.T, allowed []string) *Resolver {
@@ -30,8 +29,8 @@ func TestResolveLocalPath(t *testing.T) {
 		"manifest.json": []byte(`{"schema":"cs.function.script.v1"}`),
 		"lib/zod.js":    []byte("export const z = { parse: x => x };"),
 	}
-	manifest := api.FunctionManifest{
-		Imports: map[string]api.ManifestImport{
+	manifest := domain.Manifest{
+		Imports: map[string]domain.ManifestImport{
 			"zod": {Path: "lib/zod.js"},
 		},
 	}
@@ -76,8 +75,8 @@ func TestResolveDeterministicSHA(t *testing.T) {
 			"b.js":          []byte("export const B = 2;"),
 		}
 	}
-	manifest := api.FunctionManifest{
-		Imports: map[string]api.ManifestImport{
+	manifest := domain.Manifest{
+		Imports: map[string]domain.ManifestImport{
 			"a": {Path: "a.js"},
 			"b": {Path: "b.js"},
 		},
@@ -115,8 +114,8 @@ func TestResolveURLAllowedMirror(t *testing.T) {
 	host := strings.TrimPrefix(srv.URL, "http://")
 	host = strings.Split(host, ":")[0]
 
-	manifest := api.FunctionManifest{
-		Imports: map[string]api.ManifestImport{
+	manifest := domain.Manifest{
+		Imports: map[string]domain.ManifestImport{
 			"remote": {URL: srv.URL + "/remote.js"},
 		},
 	}
@@ -146,8 +145,8 @@ func TestResolveURLDeniedMirror(t *testing.T) {
 		_, _ = w.Write([]byte("denied"))
 	}))
 	defer srv.Close()
-	manifest := api.FunctionManifest{
-		Imports: map[string]api.ManifestImport{
+	manifest := domain.Manifest{
+		Imports: map[string]domain.ManifestImport{
 			"x": {URL: srv.URL + "/x.js"},
 		},
 	}
@@ -169,8 +168,8 @@ func TestResolveSizeCapEnforced(t *testing.T) {
 	defer srv.Close()
 	host := strings.Split(strings.TrimPrefix(srv.URL, "http://"), ":")[0]
 
-	manifest := api.FunctionManifest{
-		Imports: map[string]api.ManifestImport{
+	manifest := domain.Manifest{
+		Imports: map[string]domain.ManifestImport{
 			"big": {URL: srv.URL + "/big.js"},
 		},
 	}
@@ -196,8 +195,8 @@ func TestResolveIntegrityMismatch(t *testing.T) {
 		"manifest.json": []byte("{}"),
 		"x.js":          body,
 	}
-	manifest := api.FunctionManifest{
-		Imports: map[string]api.ManifestImport{
+	manifest := domain.Manifest{
+		Imports: map[string]domain.ManifestImport{
 			"x": {Path: "x.js", Integrity: bogus},
 		},
 	}
@@ -217,8 +216,8 @@ func TestResolveIntegrityRoundTrip(t *testing.T) {
 		"manifest.json": []byte("{}"),
 		"x.js":          body,
 	}
-	manifest := api.FunctionManifest{
-		Imports: map[string]api.ManifestImport{
+	manifest := domain.Manifest{
+		Imports: map[string]domain.ManifestImport{
 			"x": {Path: "x.js", Integrity: correct},
 		},
 	}
@@ -233,8 +232,8 @@ func TestResolveIntegrityRoundTrip(t *testing.T) {
 }
 
 func TestResolveExactlyOneSource(t *testing.T) {
-	manifest := api.FunctionManifest{
-		Imports: map[string]api.ManifestImport{
+	manifest := domain.Manifest{
+		Imports: map[string]domain.ManifestImport{
 			"x": {},
 		},
 	}
@@ -247,7 +246,7 @@ func TestResolveExactlyOneSource(t *testing.T) {
 		t.Fatalf("expected url/path-required error, got %v", err)
 	}
 
-	manifest.Imports["x"] = api.ManifestImport{URL: "http://example.com/x", Path: "lib/x.js"}
+	manifest.Imports["x"] = domain.ManifestImport{URL: "http://example.com/x", Path: "lib/x.js"}
 	_, err = r.Resolve(context.Background(), manifest, map[string][]byte{
 		"function.js":   []byte("export default function(){}"),
 		"manifest.json": []byte("{}"),
@@ -258,8 +257,8 @@ func TestResolveExactlyOneSource(t *testing.T) {
 }
 
 func TestResolveMissingLocalPath(t *testing.T) {
-	manifest := api.FunctionManifest{
-		Imports: map[string]api.ManifestImport{
+	manifest := domain.Manifest{
+		Imports: map[string]domain.ManifestImport{
 			"x": {Path: "missing/x.js"},
 		},
 	}
@@ -278,7 +277,7 @@ func TestResolveNoImportsPassThrough(t *testing.T) {
 		"function.js":   []byte("export default function(){}"),
 		"manifest.json": []byte("{}"),
 	}
-	manifest := api.FunctionManifest{}
+	manifest := domain.Manifest{}
 	r := newTestResolver(t, nil)
 	res, err := r.Resolve(context.Background(), manifest, files)
 	if err != nil {
@@ -298,8 +297,8 @@ func TestLoadImportMapRoundTrip(t *testing.T) {
 		"manifest.json": []byte("{}"),
 		"lib/zod.js":    []byte("export const z = 1;"),
 	}
-	manifest := api.FunctionManifest{
-		Imports: map[string]api.ManifestImport{
+	manifest := domain.Manifest{
+		Imports: map[string]domain.ManifestImport{
 			"zod": {Path: "lib/zod.js"},
 		},
 	}
@@ -367,8 +366,8 @@ func TestResolveURLNonOK(t *testing.T) {
 	}))
 	defer srv.Close()
 	host := strings.Split(strings.TrimPrefix(srv.URL, "http://"), ":")[0]
-	manifest := api.FunctionManifest{
-		Imports: map[string]api.ManifestImport{
+	manifest := domain.Manifest{
+		Imports: map[string]domain.ManifestImport{
 			"missing": {URL: srv.URL + "/missing.js"},
 		},
 	}
@@ -422,8 +421,8 @@ func TestResolveImportMapSchemaWritten(t *testing.T) {
 		"manifest.json": []byte("{}"),
 		"x.js":          []byte("export const x = 1;"),
 	}
-	manifest := api.FunctionManifest{
-		Imports: map[string]api.ManifestImport{
+	manifest := domain.Manifest{
+		Imports: map[string]domain.ManifestImport{
 			"x": {Path: "x.js"},
 		},
 	}
@@ -443,8 +442,8 @@ func TestResolveImportMapSchemaWritten(t *testing.T) {
 }
 
 func TestResolveURLBadScheme(t *testing.T) {
-	manifest := api.FunctionManifest{
-		Imports: map[string]api.ManifestImport{
+	manifest := domain.Manifest{
+		Imports: map[string]domain.ManifestImport{
 			"x": {URL: "ftp://mirror.example.com/x.js"},
 		},
 	}
@@ -462,8 +461,8 @@ func TestResolveURLBadScheme(t *testing.T) {
 // collide with an existing uploaded file. This guards against the
 // publisher smuggling bytes by naming a local file `deps/x.js`.
 func TestResolveDepsPathCollision(t *testing.T) {
-	manifest := api.FunctionManifest{
-		Imports: map[string]api.ManifestImport{
+	manifest := domain.Manifest{
+		Imports: map[string]domain.ManifestImport{
 			"x": {Path: "x.js"},
 		},
 	}
@@ -484,7 +483,7 @@ func TestResolveDepsPathCollision(t *testing.T) {
 // bundle that ParseManifest can read is what we ship.
 func TestResolveBundleParsesBack(t *testing.T) {
 	depBytes := []byte("export const ok = true;")
-	manifestJSON := fmt.Sprintf(`{
+	manifestJSON := `{
 		"schema":"cs.function.script.v1",
 		"runtime":"cs-js",
 		"entry":"function.js",
@@ -492,13 +491,13 @@ func TestResolveBundleParsesBack(t *testing.T) {
 		"limits":{"timeoutMs":1000,"memoryMb":64,"maxConcurrency":1},
 		"capabilities":{"kv":{"prefixes":["ctr:"],"ops":["get"]},"codeq":{"publishTopics":[]},"http":{"allowHosts":[],"timeoutMs":1000}},
 		"imports":{"ok":{"path":"ok.js"}}
-	}`)
+	}`
 	files := map[string][]byte{
 		"function.js":   []byte("export default function(){}"),
 		"manifest.json": []byte(manifestJSON),
 		"ok.js":         depBytes,
 	}
-	manifest, err := api.ParseManifest([]byte(manifestJSON))
+	manifest, err := domain.ParseManifest([]byte(manifestJSON))
 	if err != nil {
 		t.Fatalf("parse manifest: %v", err)
 	}

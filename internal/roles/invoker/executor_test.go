@@ -12,9 +12,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/osvaldoandrade/sous/internal/api"
+	"github.com/osvaldoandrade/sous/internal/app/invocation"
 	"github.com/osvaldoandrade/sous/internal/config"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
+	"github.com/osvaldoandrade/sous/internal/httpx"
 	"github.com/osvaldoandrade/sous/internal/observability"
 	"github.com/osvaldoandrade/sous/internal/plugins/messaging"
 	"github.com/osvaldoandrade/sous/internal/plugins/persistence"
@@ -36,7 +38,7 @@ type countingStore struct {
 
 var errStorageDown = cserrors.New(cserrors.CSStorageUnavailable, "the storage does not answer")
 
-func (s *countingStore) StartActivation(ctx context.Context, rec api.ActivationRecord, ttl time.Duration) (bool, error) {
+func (s *countingStore) StartActivation(ctx context.Context, rec domain.Activation, ttl time.Duration) (bool, error) {
 	s.starts.Add(1)
 	if s.failWrites.Load() {
 		return false, errStorageDown
@@ -44,7 +46,7 @@ func (s *countingStore) StartActivation(ctx context.Context, rec api.ActivationR
 	return s.Provider.StartActivation(ctx, rec, ttl)
 }
 
-func (s *countingStore) CompleteActivation(ctx context.Context, rec api.ActivationRecord, ttl time.Duration) (bool, error) {
+func (s *countingStore) CompleteActivation(ctx context.Context, rec domain.Activation, ttl time.Duration) (bool, error) {
 	s.completes.Add(1)
 	if s.failWrites.Load() {
 		return false, errStorageDown
@@ -52,7 +54,7 @@ func (s *countingStore) CompleteActivation(ctx context.Context, rec api.Activati
 	return s.Provider.CompleteActivation(ctx, rec, ttl)
 }
 
-func (s *countingStore) RecordActivation(ctx context.Context, rec api.ActivationRecord, logs []string, ttl time.Duration) error {
+func (s *countingStore) RecordActivation(ctx context.Context, rec domain.Activation, logs []string, ttl time.Duration) error {
 	s.records.Add(1)
 	if s.failWrites.Load() {
 		return errStorageDown
@@ -60,9 +62,9 @@ func (s *countingStore) RecordActivation(ctx context.Context, rec api.Activation
 	return s.Provider.RecordActivation(ctx, rec, logs, ttl)
 }
 
-func (s *countingStore) SaveActivationLogs(ctx context.Context, tenant, activationID string, logs []string, ttl time.Duration) error {
+func (s *countingStore) SaveActivationLogs(ctx context.Context, rec domain.Activation, logs []string, ttl time.Duration) error {
 	s.logWrites.Add(1)
-	return s.Provider.SaveActivationLogs(ctx, tenant, activationID, logs, ttl)
+	return s.Provider.SaveActivationLogs(ctx, rec, logs, ttl)
 }
 
 func (s *countingStore) GetBundle(ctx context.Context, tenant, namespace, function, sha256 string) ([]byte, error) {
@@ -81,18 +83,20 @@ type bench struct {
 	store  *countingStore
 	broker *testutil.FakeMessaging
 	exec   *Executor
+	// shares are the places of each tenant in the executor.
+	shares *invocation.TenantShares
 	// dead holds the dead letters the executor published, by message ID.
 	mu   sync.Mutex
-	dead map[string]api.DLQEnvelope
+	dead map[string]domain.DLQEnvelope
 }
 
 func newBench(t *testing.T, change func(*config.Config)) *bench {
 	t.Helper()
-	b := &bench{t: t, store: &countingStore{Provider: newStorage(t)}, dead: map[string]api.DLQEnvelope{}}
+	b := &bench{t: t, store: &countingStore{Provider: newStorage(t)}, dead: map[string]domain.DLQEnvelope{}}
 	b.broker = &testutil.FakeMessaging{PublishDLQInvokeFn: func(_ context.Context, _, _, id string, body any) error {
 		b.mu.Lock()
 		defer b.mu.Unlock()
-		b.dead[id] = body.(api.DLQEnvelope)
+		b.dead[id] = body.(domain.DLQEnvelope)
 		return nil
 	}}
 	cfg := config.Config{}
@@ -112,16 +116,15 @@ func newBench(t *testing.T, change func(*config.Config)) *bench {
 		broker:             b.broker,
 		secretsProvider:    secretsmemory.New(nil),
 		logger:             observability.NewLoggerWithWriter("test", io.Discard),
-		inflight:           make(chan struct{}, cfg.CSInvokerPool.Workers.MaxInflight),
-		tenantInflight:     newTenantInflight(4),
 		samplers:           newSamplerCache(),
 		clock:              time.Now,
 		bundles:            newBundleCache(cfg.CSInvokerPool.Cache.BundlesMax, cfg.CSInvokerPool.Cache.BytesMax),
-		versionSems:        map[string]chan struct{}{},
 		retryMetrics:       &retryMetrics{},
 		defaultRetryPolicy: defaultRetryPolicyFromConfig(cfg),
 	}
-	b.exec.runner = runtime.NewRunner(runtimeKV{store: b.store}, runtimePublisher{broker: b.broker}, 256*1024, 64*1024, 1024*1024)
+	b.shareTenants(4)
+	wiring := runtime.Wiring{KV: runtimeKV{store: b.store}, CodeQ: runtimePublisher{broker: b.broker}, MaxResultBytes: 256 * 1024, MaxErrorBytes: 64 * 1024, MaxLogBytes: 1024 * 1024}
+	b.exec.runner = runtime.New(wiring, testRuntimes(wiring))
 	return b
 }
 
@@ -131,11 +134,12 @@ func (b *bench) publish(name, script string, maxConcurrency, timeoutMS int) {
 	manifest := defaultInvokerManifest()
 	manifest.Limits.TimeoutMS = timeoutMS
 	raw, sha := buildInvokerBundleWithManifest(b.t, manifest, script)
+	b.createFunction(testTenant, name)
 	err := b.store.PublishVersion(context.Background(), persistence.Publication{
 		Tenant: testTenant, Namespace: "default", Function: name, DraftID: "d-" + name, Alias: "prod", Bundle: raw,
-		Version: api.VersionRecord{Version: 1, SHA256: sha, Config: api.VersionConfig{
+		Version: domain.Version{Version: 1, SHA256: sha, Config: domain.VersionConfig{
 			TimeoutMS: timeoutMS, MaxConcurrency: maxConcurrency,
-			Authz: api.VersionAuthz{InvokeScheduleRoles: []string{"role:worker"}},
+			Authz: domain.VersionAuthz{InvokeScheduleRoles: []string{"role:worker"}},
 		}},
 	})
 	if err != nil {
@@ -182,21 +186,21 @@ func (b *bench) runs(key string) int {
 var requestSeq atomic.Int64
 
 // waiting builds an invocation whose caller waits for it.
-func waiting(function string, timeout time.Duration) api.InvocationRequest {
+func waiting(function string, timeout time.Duration) domain.InvocationRequest {
 	n := requestSeq.Add(1)
-	return api.InvocationRequest{
+	return domain.InvocationRequest{
 		ActivationID: fmt.Sprintf("act-%d", n), RequestID: fmt.Sprintf("req-%d", n),
-		Tenant: testTenant, Namespace: "default", Ref: api.FunctionRef{Function: function, Alias: "prod"},
-		Trigger:    api.Trigger{Type: "http", Source: map[string]any{}},
-		Principal:  api.Principal{Sub: "ana", Roles: []string{"cs:function:invoke:http"}},
+		Tenant: testTenant, Namespace: "default", Ref: domain.Ref{Function: function, Alias: "prod"},
+		Trigger:    domain.Trigger{Type: "http", Source: map[string]any{}},
+		Principal:  domain.Principal{Sub: "ana", Roles: []string{"cs:function:invoke:http"}},
 		DeadlineMS: time.Now().Add(timeout).UnixMilli(),
 	}
 }
 
 // queued builds an invocation that nobody waits for.
-func queued(function string) api.InvocationRequest {
+func queued(function string) domain.InvocationRequest {
 	req := waiting(function, time.Second)
-	req.Trigger = api.Trigger{Type: "api", Source: map[string]any{"mode": api.InvokeModeAsync}}
+	req.Trigger = domain.Trigger{Type: "api", Source: map[string]any{"mode": domain.InvokeModeAsync}}
 	return req
 }
 
@@ -246,7 +250,7 @@ func TestQueuedWorkIsRecordedWhenItStarts(t *testing.T) {
 	if err != nil || outcome.Failed || outcome.RetryAfter != 0 {
 		t.Fatalf("outcome = %+v, %v", outcome, err)
 	}
-	if result := outcome.Result.(api.InvocationResult); result.Status != "success" || result.Result.Body != "run 1" || result.ActivationID != req.ActivationID {
+	if result := outcome.Result.(domain.InvocationResult); result.Status != "success" || result.Result.Body != "run 1" || result.ActivationID != req.ActivationID {
 		t.Fatalf("the answer of the message = %+v", result)
 	}
 	if b.store.starts.Load() != 1 || b.store.completes.Load() != 1 || b.store.logWrites.Load() != 1 || b.store.records.Load() != 0 {
@@ -258,9 +262,9 @@ func TestQueuedWorkIsRecordedWhenItStarts(t *testing.T) {
 // An invocation whose activation already finished is answered with what was
 // stored, whoever asks.
 func TestAFinishedActivationIsAnsweredFromItsRecord(t *testing.T) {
-	for name, build := range map[string]func(string, time.Duration) api.InvocationRequest{
+	for name, build := range map[string]func(string, time.Duration) domain.InvocationRequest{
 		"a caller that waits": waiting,
-		"queued work":         func(fn string, _ time.Duration) api.InvocationRequest { return queued(fn) },
+		"queued work":         func(fn string, _ time.Duration) domain.InvocationRequest { return queued(fn) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			b := newBench(t, nil)
@@ -286,7 +290,7 @@ func TestAFinishedActivationIsAnsweredFromItsRecord(t *testing.T) {
 func TestAnInvokerAtALimitRefusesCallersThatWait(t *testing.T) {
 	t.Run("the tenant's share", func(t *testing.T) {
 		b := newBench(t, nil)
-		b.exec.tenantInflight = newTenantInflight(1)
+		b.shareTenants(1)
 		b.publish("slow", busy(300), 4, 2000)
 		refusedWhileBusy(t, b, "slow", cserrors.CSTenantInflightLim)
 	})
@@ -306,12 +310,12 @@ func refusedWhileBusy(t *testing.T, b *bench, function string, want cserrors.Cod
 	}()
 	// The first invocation holds its place while the function runs.
 	deadline := time.Now().Add(2 * time.Second)
-	for len(b.exec.inflight) == 0 && time.Now().Before(deadline) {
+	for b.exec.gate.Running() == 0 && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)
 	}
 	started := time.Now()
 	_, err := b.exec.Invoke(t.Context(), waiting(function, 2*time.Second))
-	if codeOf(err) != want || cserrors.StatusCode(want) != 429 {
+	if codeOf(err) != want || httpx.StatusCode(want) != 429 {
 		t.Fatalf("second invocation = %v, want %s", err, want)
 	}
 	if elapsed := time.Since(started); elapsed > 100*time.Millisecond {
@@ -322,7 +326,7 @@ func refusedWhileBusy(t *testing.T, b *bench, function string, want cserrors.Cod
 	}
 	// The refused invocation holds nothing: not in the invoker, not in the
 	// tenant's share.
-	if held := len(b.exec.inflight); held != 0 {
+	if held := b.exec.gate.Running(); held != 0 {
 		t.Fatalf("%d places are held after every invocation ended", held)
 	}
 	if _, err := b.exec.Invoke(t.Context(), waiting(function, 2*time.Second)); err != nil {
@@ -360,8 +364,7 @@ func TestCallersWaitInLineForAFunctionAtMaxConcurrency(t *testing.T) {
 	// A caller whose deadline comes while it stands in line is refused, and
 	// the function does not run for it.
 	b.publish("line", counting("ctr:line", 0), 1, 2000)
-	hold := b.exec.versionSemaphore(api.InvocationRequest{Tenant: testTenant, Namespace: "default", Ref: api.FunctionRef{Function: "line", Version: 1}}, 1)
-	hold <- struct{}{}
+	b.holdVersion("line", 1)
 	started := time.Now()
 	_, err := b.exec.Invoke(t.Context(), waiting("line", 80*time.Millisecond))
 	if codeOf(err) != cserrors.CSConcurrencyLimit {
@@ -440,42 +443,42 @@ func TestABundleIsReadOnceAndMustMatchItsDigest(t *testing.T) {
 
 func TestBundleCacheKeepsWithinItsBounds(t *testing.T) {
 	cache := newBundleCache(2, 10)
-	cache.put("a", []byte("aaaa"))
-	cache.put("b", []byte("bbbb"))
-	if _, ok := cache.get("a"); !ok {
+	cache.Put("a", []byte("aaaa"))
+	cache.Put("b", []byte("bbbb"))
+	if _, ok := cache.Get("a"); !ok {
 		t.Fatal("a is gone")
 	}
 	// The third does not fit the count: b, the least recently used, goes.
-	cache.put("c", []byte("cc"))
-	if _, ok := cache.get("b"); ok {
+	cache.Put("c", []byte("cc"))
+	if _, ok := cache.Get("b"); ok {
 		t.Fatal("b stayed although a was used after it")
 	}
 	// Six more bytes do not fit the size next to a (4) and c (2): a goes.
-	cache.put("d", []byte("dddddd"))
-	if _, okA := cache.get("a"); okA || cache.bytes > 10 || len(cache.entries) > 2 {
+	cache.Put("d", []byte("dddddd"))
+	if _, okA := cache.Get("a"); okA || cache.bytes > 10 || len(cache.entries) > 2 {
 		t.Fatalf("the cache holds %d bytes in %d entries, a present: %v", cache.bytes, len(cache.entries), okA)
 	}
 	// One larger than the whole cache is not kept, and neither is anything
 	// when the cache is switched off.
-	cache.put("big", make([]byte, 11))
-	if _, ok := cache.get("big"); ok {
+	cache.Put("big", make([]byte, 11))
+	if _, ok := cache.Get("big"); ok {
 		t.Fatal("a bundle larger than the cache was kept")
 	}
 	off := newBundleCache(0, 0)
-	off.put("a", []byte("a"))
-	if _, ok := off.get("a"); ok {
+	off.Put("a", []byte("a"))
+	if _, ok := off.Get("a"); ok {
 		t.Fatal("a cache of size zero kept a bundle")
 	}
 }
 
 func TestInvocationsMissingWhatNamesThemAreRefused(t *testing.T) {
 	b := newBench(t, nil)
-	for name, change := range map[string]func(*api.InvocationRequest){
-		"activation": func(r *api.InvocationRequest) { r.ActivationID = "" },
-		"request":    func(r *api.InvocationRequest) { r.RequestID = "" },
-		"tenant":     func(r *api.InvocationRequest) { r.Tenant = "" },
-		"namespace":  func(r *api.InvocationRequest) { r.Namespace = "" },
-		"function":   func(r *api.InvocationRequest) { r.Ref.Function = "" },
+	for name, change := range map[string]func(*domain.InvocationRequest){
+		"activation": func(r *domain.InvocationRequest) { r.ActivationID = "" },
+		"request":    func(r *domain.InvocationRequest) { r.RequestID = "" },
+		"tenant":     func(r *domain.InvocationRequest) { r.Tenant = "" },
+		"namespace":  func(r *domain.InvocationRequest) { r.Namespace = "" },
+		"function":   func(r *domain.InvocationRequest) { r.Ref.Function = "" },
 	} {
 		req := waiting("hello", time.Second)
 		change(&req)
@@ -483,7 +486,7 @@ func TestInvocationsMissingWhatNamesThemAreRefused(t *testing.T) {
 			t.Errorf("without %s: %v", name, err)
 		}
 	}
-	if len(b.exec.inflight) != 0 {
+	if b.exec.gate.Running() != 0 {
 		t.Fatal("a refused invocation kept its place")
 	}
 }
@@ -498,7 +501,7 @@ func TestTheSameInvocationTwiceAtOnceRunsOnce(t *testing.T) {
   return { statusCode: 200, body: "done" };
 }`, 4, 2000)
 	req := waiting("slow", 2*time.Second)
-	results := make(chan api.InvocationResult, 3)
+	results := make(chan domain.InvocationResult, 3)
 	for range 3 {
 		go func() {
 			result, err := b.exec.Invoke(context.Background(), req)
@@ -518,12 +521,12 @@ func TestTheSameInvocationTwiceAtOnceRunsOnce(t *testing.T) {
 	if n, records := b.runs("ctr:slow"), b.store.records.Load(); n != 1 || records != 1 {
 		t.Fatalf("the function ran %d times and left %d records for one invocation", n, records)
 	}
-	if len(b.exec.flights) != 0 {
+	if b.exec.flights.Running() != 0 {
 		t.Fatal("a finished invocation is still listed as running")
 	}
 	// A refusal is shared the same way, and does not linger either.
 	other := waiting("missing", time.Second)
-	if _, err := b.exec.Invoke(t.Context(), other); err == nil || len(b.exec.flights) != 0 {
+	if _, err := b.exec.Invoke(t.Context(), other); err == nil || b.exec.flights.Running() != 0 {
 		t.Fatalf("an invocation of a function that does not exist: %v", err)
 	}
 }

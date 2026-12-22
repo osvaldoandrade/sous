@@ -1,0 +1,4 @@
+404
+Content-Type: application/json
+
+{"error":{"code":"CS_NOT_FOUND","message":"no route has the path /v1/nowhere","request_id":"req_golden"}}

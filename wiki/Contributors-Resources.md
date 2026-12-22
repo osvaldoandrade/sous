@@ -34,7 +34,7 @@ Each step exists to keep the review surface small and the history bisectable.
 
 ### 1. Open an issue first
 
-Any change that touches the public CLI, the JSON Schemas under `spec/`, the manifest contract, the runtime registry, the audit event shape, or the wire types under `internal/api` should start with a written-down problem statement.
+Any change that touches the public CLI, the JSON Schema of the manifest under `spec/`, the manifest contract, the runtime registry, the audit event shape, or the wire types of package `api` and the OpenAPI document should start with a written-down problem statement.
 
 Drive-by typo fixes and docs corrections do not need an issue.
 If you are unsure, file one.
@@ -68,9 +68,8 @@ The three canonical commands are:
   The default timeout is generous.
   The suite is fast enough that a clean machine completes it in well under a minute.
 
-- `make lint` runs `go vet ./...`.
-  The project relies on `go vet` plus the standard library's formatter.
-  There is no separate linter to install.
+- `make lint` runs `go vet ./...` and golangci-lint with the linters `.golangci.yml` enables, among them staticcheck, gosec, errorlint, revive and the gofumpt and goimports formatters. `make fmt` formats the code the same way.
+  The linter runs through `go run` at a pinned version, so there is nothing to install.
 
 - `make build` builds the server and the CLI into `bin/`, as `bin/cs-server` and `bin/cs`.
   Use this to catch dead-code build errors that `go test` would otherwise mask.
@@ -128,8 +127,7 @@ All of them must pass before a PR is mergeable.
 The workflow uses `go-version-file: go.mod` to pin the Go toolchain to whatever the module declares.
 Bumping Go is therefore a `go.mod` edit, not a workflow edit.
 
-Static analysis beyond `go vet` is intentionally absent.
-The project favours a small required-checks surface and reviewer judgement over a long list of bot opinions.
+Static analysis is `go vet` plus the linters in `.golangci.yml`, and `internal/archtest` checks the direction of every import between the packages of the module.
 
 Two adjacent workflows complete the automation picture.
 

@@ -23,21 +23,19 @@ say "Publishing examples/hello"
 # Creating a function that exists, with the same runtime, answers with it:
 # a second run publishes the next version.
 "$CS" fn create hello >/dev/null
-draft="$("$CS" fn draft upload hello --path examples/hello -o json | sed -n 's/.*"draft_id": *"\([^"]*\)".*/\1/p')"
-[ -n "$draft" ] || { echo "the draft upload answered no draft_id" >&2; exit 1; }
 # Who may invoke a version is part of publishing it: without roles, nobody
 # may. These are scopes the development tenant's key carries.
-"$CS" fn publish hello --draft "$draft" --alias prod --invoke-http-roles cs:function:invoke:api,cs:function:invoke:http
+"$CS" publish hello examples/hello --alias prod --invoke-http-roles cs:function:invoke:api,cs:function:invoke:http
 
 say "Invoking hello@prod"
-"$CS" fn invoke hello@prod --event examples/hello/event.json
+"$CS" invoke hello@prod --event examples/hello/event.json
 
 cat <<'TXT'
 
 Sous is running. Next:
 
-  bin/cs help                          every command
-  bin/cs fn logs --activation <id>     the log of the call above (its activation_id)
+  bin/cs --help                        every command
+  bin/cs logs <id>                     the log of the call above (its activation)
   examples/README.md                   more functions to publish
   make compose-down                    stop (make compose-reset also deletes the data)
 TXT

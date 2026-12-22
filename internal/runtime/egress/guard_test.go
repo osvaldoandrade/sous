@@ -9,7 +9,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 )
 
 func TestIsBlockedIP(t *testing.T) {
@@ -47,7 +46,7 @@ func TestGuardedClientRefusesLoopbackAtDialTime(t *testing.T) {
 	defer srv.Close()
 	_, port, _ := net.SplitHostPort(strings.TrimPrefix(srv.URL, "http://"))
 
-	guarded := NewHTTPClient(2*time.Second, nil)
+	guarded := NewHTTPClient(nil)
 	for _, target := range []string{srv.URL, "http://localhost:" + port} {
 		resp, err := guarded.Get(target)
 		if err == nil {
@@ -62,7 +61,7 @@ func TestGuardedClientRefusesLoopbackAtDialTime(t *testing.T) {
 		t.Fatal("the loopback server was reached through the guarded client")
 	}
 
-	open := NewHTTPClient(2*time.Second, func() bool { return false })
+	open := NewHTTPClient(func() bool { return false })
 	resp, err := open.Get(srv.URL)
 	if err != nil {
 		t.Fatalf("client with the guard disabled must reach the test server: %v", err)
@@ -86,7 +85,7 @@ func TestWithRedirectCheckValidatesEveryHop(t *testing.T) {
 	}))
 	defer entry.Close()
 
-	base := NewHTTPClient(2*time.Second, func() bool { return false })
+	base := NewHTTPClient(func() bool { return false })
 	allowOnly := func(allowed string) func(string) error {
 		return func(host string) error {
 			if host != allowed {

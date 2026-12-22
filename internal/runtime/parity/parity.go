@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/osvaldoandrade/sous/internal/api"
 	"github.com/osvaldoandrade/sous/internal/bundle"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	"github.com/osvaldoandrade/sous/internal/runtime"
 )
 
@@ -19,8 +19,8 @@ import (
 // matrix verbatim and for new fixtures / new runtimes to plug in with a
 // single-line edit.
 //
-// Runtimes defaults to runtime.DefaultRegistry.Names() at Run time when
-// nil. Fixtures must be loaded explicitly via LoadFixtures — the suite
+// Runtimes defaults to every runtime the manifest accepts (the names of
+// runtime.Placeholders) at Run time when nil. Fixtures must be loaded explicitly via LoadFixtures — the suite
 // does not own a default fixtures path so unit tests and the CLI can
 // reuse the same type without a hidden global.
 //
@@ -29,9 +29,8 @@ import (
 // registered runtime or the build fails.
 type Suite struct {
 	// Runtimes is the set of runtime slugs to dispatch fixtures
-	// against. When empty, the suite reads
-	// runtime.DefaultRegistry.Names() at Run time so adapters
-	// registered via init() auto-join the matrix.
+	// against. When empty, the suite takes every runtime the manifest
+	// accepts, so a runtime joins the matrix as soon as its name does.
 	Runtimes []string
 
 	// Fixtures is the corpus to execute. Order is preserved so
@@ -54,7 +53,7 @@ type Suite struct {
 // future adapters (cs-python over IPC, cs-wasm in-process) can supply
 // their own Executor without inheriting goja-specific concerns.
 type Executor interface {
-	Execute(ctx context.Context, bundleBytes []byte, request api.InvocationRequest) runtime.ExecutionOutput
+	Execute(ctx context.Context, bundleBytes []byte, request domain.InvocationRequest) runtime.ExecutionOutput
 }
 
 // CellResult is one (runtime, fixture) outcome. The Skipped flag lets
@@ -158,7 +157,7 @@ func (s *Suite) runtimes() []string {
 		sort.Strings(out)
 		return out
 	}
-	return runtime.DefaultRegistry.Names()
+	return runtime.NewRegistry(runtime.Placeholders()...).Names()
 }
 
 func (s *Suite) executor(rt string) Executor {
@@ -220,7 +219,7 @@ func buildFixtureBundle(fx *Fixture, rt string) ([]byte, error) {
 // fields are filled with deterministic test values so the matrix has no
 // hidden dependency on uuid/random sources. DeadlineOffsetMS controls
 // the timeout fixture; the default is "manifest TimeoutMS from now".
-func buildRequest(fx *Fixture) api.InvocationRequest {
+func buildRequest(fx *Fixture) domain.InvocationRequest {
 	offset := fx.DeadlineOffsetMS
 	if offset == 0 {
 		offset = int64(fx.Manifest.Limits.TimeoutMS)
@@ -229,14 +228,14 @@ func buildRequest(fx *Fixture) api.InvocationRequest {
 		}
 	}
 	deadline := time.Now().Add(time.Duration(offset) * time.Millisecond)
-	return api.InvocationRequest{
+	return domain.InvocationRequest{
 		ActivationID: "act-parity-" + fx.Name,
 		RequestID:    "req-parity-" + fx.Name,
 		Tenant:       "t_parity",
 		Namespace:    "parity",
-		Ref:          api.FunctionRef{Function: fx.Name, Version: 1},
+		Ref:          domain.Ref{Function: fx.Name, Version: 1},
 		Trigger:      fx.Trigger,
-		Principal:    api.Principal{Sub: "user:parity", Roles: []string{"role:app"}},
+		Principal:    domain.Principal{Sub: "user:parity", Roles: []string{"role:app"}},
 		DeadlineMS:   deadline.UnixMilli(),
 		Event:        fx.Event,
 	}

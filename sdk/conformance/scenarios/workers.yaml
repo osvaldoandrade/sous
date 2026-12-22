@@ -1,0 +1,121 @@
+# yaml-language-server: $schema=../scenario.schema.json
+name: workers
+description: >-
+  The life of two Cadence worker bindings in a namespace of their own, which
+  the control plane keeps whether Cadence runs or not: created, refused under
+  a taken name with 409, read, listed and paged, updated, deleted, and not
+  found after. The bindings are disabled, so no poller reaches for Cadence.
+namespace: "conf-${run}"
+vars:
+  fn: "conf-${run}-activity"
+  domain: "conformance-${run}"
+steps:
+  - name: create the function the bindings run
+    call: functions.create
+    args:
+      body: {name: "${fn}"}
+  - name: bind a task list
+    call: workers.create
+    args:
+      body: &binding
+        name: bind-a
+        domain: "${domain}"
+        tasklist: tasks
+        worker_id: "conf-${run}"
+        activity_map:
+          Greet: {function: "${fn}", alias: live}
+        pollers: {activity: 1}
+        limits: {max_inflight_tasks: 4}
+        input_codec: json
+        output_codec: json
+        enabled: false
+    expect:
+      result:
+        tenant: "${env.tenant}"
+        namespace: "conf-${run}"
+        name: bind-a
+        domain: "${domain}"
+        tasklist: tasks
+        worker_id: "conf-${run}"
+        activity_map:
+          Greet: {function: "${fn}", alias: live}
+        pollers: {activity: 1}
+        limits: {max_inflight_tasks: 4}
+        enabled: false
+        kind: activity
+        input_codec: json
+        output_codec: json
+  - name: the name is taken
+    call: workers.create
+    args:
+      body: *binding
+    expect:
+      error: {status: 409, code: CS_ALREADY_EXISTS}
+  - name: bind a second task list
+    call: workers.create
+    args:
+      body:
+        name: bind-b
+        domain: "${domain}"
+        tasklist: other-tasks
+        worker_id: "conf-${run}"
+        activity_map:
+          Greet: {function: "${fn}", alias: live}
+        enabled: false
+  - name: change the task list and the pollers of the first
+    call: workers.update
+    args:
+      name: bind-a
+      body:
+        name: bind-a
+        domain: "${domain}"
+        tasklist: tasks-2
+        worker_id: "conf-${run}"
+        activity_map:
+          Greet: {function: "${fn}", alias: live}
+        pollers: {activity: 2}
+        limits: {max_inflight_tasks: 4}
+        enabled: false
+    expect:
+      result: {name: bind-a, tasklist: tasks-2, pollers: {activity: 2}, enabled: false}
+  - name: read it back
+    call: workers.get
+    args: {name: bind-a}
+    expect:
+      result: {name: bind-a, domain: "${domain}", tasklist: tasks-2, pollers: {activity: 2}}
+  - name: every binding of the namespace, by name
+    call: workers.list
+    expect:
+      result: [{name: bind-a}, {name: bind-b, tasklist: other-tasks}]
+  - name: the first page of one
+    call: workers.listPage
+    args: {query: {limit: 1}}
+    expect:
+      result:
+        items: [{name: bind-a}]
+        next_cursor: {$type: string, $not: ""}
+    save: {rest: next_cursor}
+  - name: the last page
+    call: workers.listPage
+    args: {query: {limit: 1, cursor: "${rest}"}}
+    expect:
+      result:
+        items: [{name: bind-b}]
+        next_cursor: ""
+  - name: delete the first
+    call: workers.delete
+    args: {name: bind-a}
+  - name: it is gone
+    call: workers.get
+    args: {name: bind-a}
+    expect:
+      error: {status: 404, code: CS_NOT_FOUND}
+  - name: deleting it again is 404
+    call: workers.delete
+    args: {name: bind-a}
+    expect:
+      error: {status: 404, code: CS_NOT_FOUND}
+cleanup:
+  - {call: workers.delete, args: {name: bind-a}}
+  - {call: workers.delete, args: {name: bind-b}}
+  - {call: functions.delete, args: {function: "${fn}"}}

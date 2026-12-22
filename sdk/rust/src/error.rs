@@ -1,0 +1,361 @@
+//! The error of every call.
+
+use std::time::Duration;
+
+use bytes::Bytes;
+use reqwest::header::HeaderMap;
+use serde::Deserialize;
+
+use crate::types::{DeterminismViolation, ErrorCode, ErrorDetail};
+
+/// The result of a call of this crate.
+pub type Result<T, E = Error> = std::result::Result<T, E>;
+
+/// How much of an answer that is not an error envelope becomes the message of
+/// its [`Error::Api`].
+const MESSAGE_PREFIX_BYTES: usize = 512;
+
+/// What went wrong with a call.
+///
+/// An answer of the server outside 2xx is always [`Error::Api`], whether its
+/// body is the error envelope of the API or not. A call that got no answer at
+/// all is [`Error::Http`].
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum Error {
+    /// The server answered with a status outside 2xx.
+    ///
+    /// The fields come from the error envelope
+    /// `{"error":{code,message,request_id,details}}`. An answer that is not an
+    /// envelope, such as the HTML of a proxy, has the code
+    /// [`ErrorCode::Internal`] and the start of the body as its message.
+    #[error("{}", api_display(*status, code, message, request_id.as_deref()))]
+    #[non_exhaustive]
+    Api {
+        /// The HTTP status of the answer.
+        status: u16,
+        /// The `CS_*` code of the error.
+        code: ErrorCode,
+        /// What went wrong, for people.
+        message: String,
+        /// The request id the server logged the call under: the envelope's
+        /// `request_id`, or else the `X-Request-Id` header of the answer.
+        request_id: Option<String>,
+        /// How long the server asked to wait before the call is repeated
+        /// (`Retry-After`), when it said.
+        retry_after: Option<Duration>,
+        /// The fields of the request at fault, for an invalid request.
+        details: Vec<ErrorDetail>,
+        /// The call sites that break the replay of a workflow, for
+        /// [`ErrorCode::WorkflowNonDeterministic`]. Empty for every other code.
+        violations: Vec<DeterminismViolation>,
+    },
+
+    /// The call got no answer: the connection failed, timed out or was cut,
+    /// or the body of the answer could not be read.
+    #[error("the call to Sous failed: {0}")]
+    Http(#[from] reqwest::Error),
+
+    /// The server answered with a body this crate cannot read as the type the
+    /// operation answers.
+    #[error("could not read the answer to {operation}: {source}")]
+    Decode {
+        /// The operationId of the call.
+        operation: &'static str,
+        /// The JSON error.
+        #[source]
+        source: serde_json::Error,
+    },
+
+    /// The server answered in a way the API does not describe, such as a page
+    /// of a log without its trailer.
+    #[error("the answer to {operation} is not as the API describes it: {reason}")]
+    Protocol {
+        /// The operationId of the call.
+        operation: &'static str,
+        /// What is wrong with the answer.
+        reason: String,
+    },
+
+    /// A request body could not be written as JSON.
+    #[error("could not write the request of {operation} as JSON: {source}")]
+    Encode {
+        /// The operationId of the call.
+        operation: &'static str,
+        /// The JSON error.
+        #[source]
+        source: serde_json::Error,
+    },
+
+    /// The call names the tenant, and the client has none: give it one with
+    /// [`Client::with_tenant`](crate::Client::with_tenant). Nothing was sent.
+    #[error("the client has no tenant: give it one with with_tenant")]
+    NoTenant,
+
+    /// The token source could not give a token.
+    #[error("could not get an access token: {0}")]
+    Token(#[source] Box<dyn std::error::Error + Send + Sync>),
+
+    /// An argument cannot be sent as asked, such as a path parameter that is
+    /// empty, `.` or `..`, or a client built without a base URL.
+    #[error("invalid argument: {0}")]
+    InvalidArgument(String),
+
+    /// A file of a function directory could not be read.
+    #[error("could not read {path}: {source}")]
+    Io {
+        /// The file.
+        path: std::path::PathBuf,
+        /// The error of the file system.
+        #[source]
+        source: std::io::Error,
+    },
+
+    /// The `manifest.json` of a function directory is not usable.
+    #[error("the manifest {path} is not usable: {reason}")]
+    Manifest {
+        /// The manifest file.
+        path: std::path::PathBuf,
+        /// Why.
+        reason: String,
+    },
+}
+
+fn api_display(status: u16, code: &ErrorCode, message: &str, request_id: Option<&str>) -> String {
+    let mut text = format!("{code} (HTTP {status})");
+    if !message.is_empty() {
+        text.push_str(": ");
+        text.push_str(message);
+    }
+    if let Some(id) = request_id {
+        text.push_str(" [request ");
+        text.push_str(id);
+        text.push(']');
+    }
+    text
+}
+
+impl Error {
+    /// Wraps the failure of a [`TokenSource`](crate::TokenSource) of the
+    /// caller's own.
+    pub fn token(source: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> Self {
+        Error::Token(source.into())
+    }
+
+    /// The HTTP status, for [`Error::Api`].
+    pub fn status(&self) -> Option<u16> {
+        match self {
+            Error::Api { status, .. } => Some(*status),
+            _ => None,
+        }
+    }
+
+    /// The `CS_*` code, for [`Error::Api`].
+    pub fn code(&self) -> Option<&ErrorCode> {
+        match self {
+            Error::Api { code, .. } => Some(code),
+            _ => None,
+        }
+    }
+
+    /// The request id the server logged the call under, for [`Error::Api`].
+    pub fn request_id(&self) -> Option<&str> {
+        match self {
+            Error::Api { request_id, .. } => request_id.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// How long the server asked to wait, for [`Error::Api`].
+    pub fn retry_after(&self) -> Option<Duration> {
+        match self {
+            Error::Api { retry_after, .. } => *retry_after,
+            _ => None,
+        }
+    }
+
+    /// Whether the server answered 404, whatever the code.
+    pub fn is_not_found(&self) -> bool {
+        self.status() == Some(404)
+    }
+
+    /// The error of an answer outside 2xx.
+    pub(crate) fn from_answer(status: u16, headers: &HeaderMap, body: &[u8]) -> Error {
+        let retry_after = retry_after(headers);
+        let header_request_id = headers
+            .get("x-request-id")
+            .and_then(|v| v.to_str().ok())
+            .filter(|v| !v.is_empty())
+            .map(str::to_owned);
+
+        #[derive(Deserialize)]
+        struct Envelope {
+            error: Body,
+        }
+        #[derive(Deserialize)]
+        struct Body {
+            #[serde(default)]
+            code: String,
+            #[serde(default)]
+            message: String,
+            #[serde(default)]
+            request_id: Option<String>,
+            #[serde(default)]
+            details: Option<Vec<ErrorDetail>>,
+            #[serde(default)]
+            violations: Option<Vec<DeterminismViolation>>,
+        }
+
+        if let Ok(Envelope { error }) = serde_json::from_slice::<Envelope>(body) {
+            if !error.code.is_empty() {
+                return Error::Api {
+                    status,
+                    code: ErrorCode::from(error.code),
+                    message: error.message,
+                    request_id: error
+                        .request_id
+                        .filter(|id| !id.is_empty())
+                        .or(header_request_id),
+                    retry_after,
+                    details: error.details.unwrap_or_default(),
+                    violations: error.violations.unwrap_or_default(),
+                };
+            }
+        }
+        Error::Api {
+            status,
+            code: ErrorCode::Internal,
+            message: message_of(status, body),
+            request_id: header_request_id,
+            retry_after,
+            details: Vec::new(),
+            violations: Vec::new(),
+        }
+    }
+
+    /// The error of a [`reqwest::Response`] outside 2xx, whose body is read.
+    pub(crate) async fn from_response(response: reqwest::Response) -> Error {
+        let status = response.status().as_u16();
+        let headers = response.headers().clone();
+        let body = response.bytes().await.unwrap_or_else(|_| Bytes::new());
+        Error::from_answer(status, &headers, &body)
+    }
+}
+
+/// The message of an answer that is not an envelope: the start of its body,
+/// or the status line when the body is empty.
+fn message_of(status: u16, body: &[u8]) -> String {
+    let mut end = body.len().min(MESSAGE_PREFIX_BYTES);
+    // Do not cut a UTF-8 sequence: a byte 10xxxxxx continues the one before.
+    while end > 0 && end < body.len() && body[end] & 0xC0 == 0x80 {
+        end -= 1;
+    }
+    let text = String::from_utf8_lossy(&body[..end]);
+    let text = text.trim();
+    if text.is_empty() {
+        let reason = reqwest::StatusCode::from_u16(status)
+            .ok()
+            .and_then(|s| s.canonical_reason())
+            .unwrap_or("");
+        return format!("{status} {reason}").trim_end().to_owned();
+    }
+    text.to_owned()
+}
+
+/// Whether a body is an error envelope of the API: an object `error` with a
+/// `code`.
+pub(crate) fn is_envelope(body: &[u8]) -> bool {
+    #[derive(Deserialize)]
+    struct Envelope {
+        error: Code,
+    }
+    #[derive(Deserialize)]
+    struct Code {
+        code: String,
+    }
+    serde_json::from_slice::<Envelope>(body).is_ok_and(|e| !e.error.code.is_empty())
+}
+
+/// The `Retry-After` of an answer, in whole seconds as the API sends it.
+pub(crate) fn retry_after(headers: &HeaderMap) -> Option<Duration> {
+    let value = headers.get(reqwest::header::RETRY_AFTER)?.to_str().ok()?;
+    value.trim().parse::<u64>().ok().map(Duration::from_secs)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn headers(pairs: &[(&'static str, &'static str)]) -> HeaderMap {
+        let mut map = HeaderMap::new();
+        for (k, v) in pairs {
+            map.insert(*k, v.parse().expect("header value"));
+        }
+        map
+    }
+
+    #[test]
+    fn an_envelope_gives_its_fields() {
+        let body = br#"{"error":{"code":"CS_VALIDATION_FAILED","message":"bad","request_id":"req_1","details":[{"field":"name","message":"too short"}]}}"#;
+        let err = Error::from_answer(400, &headers(&[("retry-after", "3")]), body);
+        match err {
+            Error::Api {
+                status,
+                code,
+                message,
+                request_id,
+                retry_after,
+                details,
+                violations,
+            } => {
+                assert_eq!(status, 400);
+                assert_eq!(code, ErrorCode::ValidationFailed);
+                assert_eq!(message, "bad");
+                assert_eq!(request_id.as_deref(), Some("req_1"));
+                assert_eq!(retry_after, Some(Duration::from_secs(3)));
+                assert_eq!(details.len(), 1);
+                assert_eq!(details[0].field, "name");
+                assert!(violations.is_empty());
+            }
+            other => panic!("not an API error: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_answer_that_is_not_an_envelope_is_internal() {
+        let err = Error::from_answer(
+            502,
+            &headers(&[("x-request-id", "req_h")]),
+            b"<html>bad gateway</html>",
+        );
+        assert_eq!(err.code(), Some(&ErrorCode::Internal));
+        assert_eq!(err.status(), Some(502));
+        assert_eq!(err.request_id(), Some("req_h"));
+        assert!(err.to_string().contains("<html>bad gateway</html>"));
+    }
+
+    #[test]
+    fn an_empty_answer_is_named_by_its_status() {
+        let err = Error::from_answer(503, &HeaderMap::new(), b"");
+        match err {
+            Error::Api { message, .. } => assert_eq!(message, "503 Service Unavailable"),
+            other => panic!("not an API error: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_long_body_is_cut() {
+        let body = "é".repeat(600);
+        match Error::from_answer(500, &HeaderMap::new(), body.as_bytes()) {
+            Error::Api { message, .. } => assert!(message.len() <= MESSAGE_PREFIX_BYTES),
+            other => panic!("not an API error: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_unknown_code_is_kept() {
+        let body = br#"{"error":{"code":"CS_SOMETHING_NEW","message":"m"}}"#;
+        let err = Error::from_answer(418, &HeaderMap::new(), body);
+        assert_eq!(err.code().map(ErrorCode::as_str), Some("CS_SOMETHING_NEW"));
+    }
+}

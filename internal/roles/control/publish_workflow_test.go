@@ -22,7 +22,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/osvaldoandrade/sous/internal/api"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/plugins/persistence"
 	"github.com/osvaldoandrade/sous/internal/testutil"
@@ -40,12 +40,12 @@ func TestPublishWorkflowAcceptsScheduleActivityCleanSource(t *testing.T) {
 	}`
 	files := map[string][]byte{
 		"function.js":   []byte(src),
-		"manifest.json": cadenceManifest(t, api.CadenceKindWorkflow),
+		"manifest.json": cadenceManifest(t, domain.CadenceKindWorkflow),
 	}
 	draft, _ := freezeDraftBundle(t, files)
 	publishCalled := false
 	store := &testutil.FakePersistence{
-		GetDraftFn: func(context.Context, string, string, string, string) (api.DraftRecord, error) {
+		GetDraftFn: func(context.Context, string, string, string, string) (domain.Draft, error) {
 			return draft, nil
 		},
 		PublishVersionFn: func(_ context.Context, _ persistence.Publication) error {
@@ -83,11 +83,11 @@ func TestPublishWorkflowRejectsDateNowEndToEnd(t *testing.T) {
 	}`
 	files := map[string][]byte{
 		"function.js":   []byte(src),
-		"manifest.json": cadenceManifest(t, api.CadenceKindWorkflow),
+		"manifest.json": cadenceManifest(t, domain.CadenceKindWorkflow),
 	}
 	draft, _ := freezeDraftBundle(t, files)
 	store := &testutil.FakePersistence{
-		GetDraftFn: func(context.Context, string, string, string, string) (api.DraftRecord, error) {
+		GetDraftFn: func(context.Context, string, string, string, string) (domain.Draft, error) {
 			return draft, nil
 		},
 		PublishVersionFn: func(_ context.Context, _ persistence.Publication) error {

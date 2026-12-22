@@ -241,26 +241,21 @@ func TestLifecycleCreateReadDelete(t *testing.T) {
 		t.Fatalf("read returned unexpected function: %+v", fn)
 	}
 
-	// Delete is a soft-delete; the next read without include_deleted
-	// returns 400 with CSValidationFailed per the locked contract.
+	// Delete removes the function; the next read is 404 CS_NOT_FOUND.
 	status, body = h.do(http.MethodDelete, h.fnPath("reconcile"), nil)
-	if status != http.StatusOK {
+	if status != http.StatusNoContent {
 		t.Fatalf("delete status=%d body=%s", status, string(body))
 	}
 	status, body = h.do(http.MethodGet, h.fnPath("reconcile"), nil)
-	if status != http.StatusBadRequest {
-		t.Fatalf("read after delete should 400, got %d body=%s", status, string(body))
+	if status != http.StatusNotFound || parseErrorCode(t, body) != cserrors.CSNotFound {
+		t.Fatalf("read after delete should be 404 CS_NOT_FOUND, got %d body=%s", status, string(body))
 	}
 
-	// include_deleted=true exposes the soft-deleted record.
+	// include_deleted=true shows a function whose delete did not finish;
+	// this one finished, and nothing of it is left.
 	status, body = h.do(http.MethodGet, h.fnPath("reconcile")+"?include_deleted=true", nil)
-	if status != http.StatusOK {
-		t.Fatalf("read include_deleted status=%d body=%s", status, string(body))
-	}
-	includeResp := parseJSONBody(t, body)
-	deletedFn := includeResp["function"].(map[string]any)
-	if deletedFn["deleted_at_ms"] == nil {
-		t.Fatalf("expected deleted_at_ms after delete: %+v", deletedFn)
+	if status != http.StatusNotFound {
+		t.Fatalf("read include_deleted after the delete status=%d body=%s", status, string(body))
 	}
 }
 
@@ -293,7 +288,7 @@ func TestLifecycleCreateConflictOnDifferentIdentity(t *testing.T) {
 		t.Fatalf("seed create status=%d body=%s", status, string(raw))
 	}
 
-	// Re-create with a different runtime must return CS_IDEMPOTENCY_CONFLICT.
+	// Re-create with a different runtime must return CS_ALREADY_EXISTS.
 	status, raw := h.do(http.MethodPost, h.fnRootPath(), map[string]any{
 		"name":    "fixed_runtime",
 		"runtime": "cs-py", // different runtime
@@ -301,8 +296,8 @@ func TestLifecycleCreateConflictOnDifferentIdentity(t *testing.T) {
 	if status != http.StatusConflict {
 		t.Fatalf("expected 409, got %d body=%s", status, string(raw))
 	}
-	if code := parseErrorCode(t, raw); code != cserrors.CSIdempotencyConflict {
-		t.Fatalf("expected CS_IDEMPOTENCY_CONFLICT, got %s body=%s", code, string(raw))
+	if code := parseErrorCode(t, raw); code != cserrors.CSAlreadyExists {
+		t.Fatalf("expected CS_ALREADY_EXISTS, got %s body=%s", code, string(raw))
 	}
 }
 
@@ -523,8 +518,9 @@ func TestLifecyclePublishIsResumedWithTheSameDraft(t *testing.T) {
 			if failing < 8 {
 				t.Fatalf("a publish took only %d writes", failing-1)
 			}
-			if status, body := publish(); status != http.StatusBadRequest || !strings.Contains(string(body), "already consumed") {
-				t.Fatalf("publishing a used draft: status=%d body=%s", status, body)
+			// The publish repeated after its answer got the version it made.
+			if again, repeated := publish(); again != http.StatusOK || string(repeated) != string(body) {
+				t.Fatalf("publishing a used draft: status=%d body=%s, want 200 %s", again, repeated, body)
 			}
 			return
 		}
@@ -601,7 +597,7 @@ func TestLifecycleAliasSetAndList(t *testing.T) {
 		t.Fatalf("listAliases status=%d body=%s", status, string(body))
 	}
 	listed := parseJSONBody(t, body)
-	aliases, _ := listed["aliases"].([]any)
+	aliases, _ := listed["items"].([]any)
 	if len(aliases) != 1 || aliases[0].(map[string]any)["alias"] != "prod" {
 		t.Fatalf("listAliases payload mismatch: %+v", listed)
 	}
@@ -706,17 +702,17 @@ func TestLifecycleAliasSwapIsAtomic(t *testing.T) {
 func TestLifecycleAliasRejectsUnknownVersion(t *testing.T) {
 	// wiki/Reference-Entity-State-Machines.md: an alias must point at an
 	// existing version. PUT alias for an unpublished version returns
-	// CS_VALIDATION_FAILED (400) so callers can't pin a phantom.
+	// 404 CS_NOT_FOUND so callers can't pin a phantom.
 	h := newLifecycleHarness(t)
 	if status, raw := h.do(http.MethodPost, h.fnRootPath(), map[string]any{"name": "noversion"}); status != http.StatusCreated {
 		t.Fatalf("seed create status=%d body=%s", status, string(raw))
 	}
 	status, body := h.do(http.MethodPut, h.fnPath("noversion")+"/aliases/prod", map[string]any{"version": 99})
-	if status != http.StatusBadRequest {
-		t.Fatalf("expected 400 for unknown version, got %d body=%s", status, string(body))
+	if status != http.StatusNotFound {
+		t.Fatalf("expected 404 for unknown version, got %d body=%s", status, string(body))
 	}
-	if code := parseErrorCode(t, body); code != cserrors.CSValidationFailed {
-		t.Fatalf("expected CSValidationFailed, got %s body=%s", code, string(body))
+	if code := parseErrorCode(t, body); code != cserrors.CSNotFound {
+		t.Fatalf("expected CS_NOT_FOUND, got %s body=%s", code, string(body))
 	}
 }
 

@@ -6,7 +6,7 @@ import (
 	"runtime"
 	"testing"
 
-	"github.com/osvaldoandrade/sous/internal/api"
+	"github.com/osvaldoandrade/sous/internal/domain"
 )
 
 // fixturesDir resolves the repo-relative test/parity/fixtures path from
@@ -22,11 +22,10 @@ func fixturesDir(t *testing.T) string {
 }
 
 // TestSuiteMatrix is the production entry point: every fixture under
-// test/parity/fixtures is loaded and dispatched against every runtime
-// registered with runtime.DefaultRegistry. Today that's just cs-js; new
-// runtimes auto-join by calling runtime.DefaultRegistry.Register in
-// their init(). Failures produce one t.Errorf per drift so a CI run
-// reports the full picture instead of one-shotting on the first miss.
+// test/parity/fixtures is loaded and dispatched against every runtime the
+// manifest accepts. Today only cs-js has fixture code; the other cells are
+// skipped. Failures produce one t.Errorf per drift so a CI run reports the
+// full picture instead of one-shotting on the first miss.
 func TestSuiteMatrix(t *testing.T) {
 	fxs, err := LoadFixtures(fixturesDir(t))
 	if err != nil {
@@ -41,26 +40,26 @@ func TestSuiteMatrix(t *testing.T) {
 }
 
 // TestSuiteSkipsRuntimesWithoutFiles asserts the auto-join contract:
-// adding a new runtime to DefaultRegistry should produce skips, not
+// adding a new runtime to the matrix should produce skips, not
 // failures, for fixtures that haven't been ported yet. This is the
 // guard that lets cs-python / cs-wasm land later without retrofitting
 // the entire corpus.
 func TestSuiteSkipsRuntimesWithoutFiles(t *testing.T) {
 	fx := &Fixture{
 		Name: "stub",
-		Manifest: api.FunctionManifest{
+		Manifest: domain.Manifest{
 			Schema:  "cs.function.script.v1",
 			Entry:   "function.js",
 			Handler: "default",
-			Limits: api.ManifestLimits{
+			Limits: domain.ManifestLimits{
 				TimeoutMS:      1000,
 				MemoryMB:       64,
 				MaxConcurrency: 1,
 			},
-			Capabilities: api.ManifestCapabilities{
-				KV:    api.ManifestKVCaps{Prefixes: []string{"ctr:"}, Ops: []string{"get"}},
-				CodeQ: api.ManifestCodeQCaps{PublishTopics: []string{"jobs.*"}},
-				HTTP:  api.ManifestHTTPCaps{AllowHosts: []string{"example.com"}, TimeoutMS: 1500},
+			Capabilities: domain.ManifestCapabilities{
+				KV:    domain.ManifestKVCaps{Prefixes: []string{"ctr:"}, Ops: []string{"get"}},
+				CodeQ: domain.ManifestCodeQCaps{PublishTopics: []string{"jobs.*"}},
+				HTTP:  domain.ManifestHTTPCaps{AllowHosts: []string{"example.com"}, TimeoutMS: 1500},
 			},
 		},
 		Files: map[string]map[string]string{
@@ -68,7 +67,7 @@ func TestSuiteSkipsRuntimesWithoutFiles(t *testing.T) {
 				"function.js": "export default async function handle() { return { statusCode: 200, body: \"ok\" } }",
 			},
 		},
-		Trigger: api.Trigger{Type: "api"},
+		Trigger: domain.Trigger{Type: "api"},
 		Event:   map[string]any{},
 		Expected: Expected{
 			Status: "success",

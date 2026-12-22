@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/osvaldoandrade/sous/internal/api"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/plugins/persistence"
 	"github.com/osvaldoandrade/sous/internal/testutil"
@@ -25,7 +25,7 @@ func TestActivationLogsPaginationAndStreaming(t *testing.T) {
 			if cursor == 0 {
 				return persistence.LogPage{Lines: pageOne, Next: int64(len(pageOne)), Truncated: true}, nil
 			}
-			return persistence.LogPage{Lines: pageTwo, Next: cursor + int64(len(pageTwo)), Truncated: true}, nil
+			return persistence.LogPage{Lines: pageTwo, Next: cursor + int64(len(pageTwo)), Truncated: true, End: true}, nil
 		},
 	}
 	s := newControlServer(store, &testutil.FakeMessaging{})
@@ -87,7 +87,8 @@ func TestActivationLogsPaginationAndStreaming(t *testing.T) {
 		t.Fatalf("page two expected EOF (empty next_cursor), got %q", pageTwoResp.NextCursor)
 	}
 
-	// ndjson streaming via Accept: each chunk on its own line plus a trailer.
+	// ndjson streaming via Accept: each line of the log as an entry on its
+	// own line, plus a trailer.
 	w = httptest.NewRecorder()
 	req = controlRequest(http.MethodGet, "/activation/logs?limit=2", "", map[string]string{
 		"tenant": "t_abc123", "activation_id": "act-x",
@@ -104,15 +105,31 @@ func TestActivationLogsPaginationAndStreaming(t *testing.T) {
 	if len(lines) != 3 {
 		t.Fatalf("ndjson expected 3 lines (2 chunks + trailer), got %d body=%q", len(lines), w.Body.String())
 	}
+	var entry map[string]any
+	if err := json.Unmarshal([]byte(lines[1]), &entry); err != nil || entry["offset"] != float64(1) || entry["line"] != "[info] two" {
+		t.Fatalf("entry = %v (%v) line=%q", entry, err, lines[1])
+	}
 	var trailer map[string]any
 	if err := json.Unmarshal([]byte(lines[2]), &trailer); err != nil {
 		t.Fatalf("trailer not JSON: %v line=%q", err, lines[2])
 	}
-	if trailer["eof"] != true {
-		t.Fatalf("trailer missing eof: %+v", trailer)
+	// The log goes on after the page: the trailer says it is not the end.
+	if eof, ok := trailer["eof"]; !ok || eof != false {
+		t.Fatalf("trailer of the first page: %+v", trailer)
 	}
 	if trailer["next_cursor"] != "2" {
 		t.Fatalf("trailer next_cursor=%v want=2", trailer["next_cursor"])
+	}
+
+	// The last page of a log that is complete ends with eof true.
+	w = httptest.NewRecorder()
+	req = controlRequest(http.MethodGet, "/activation/logs?limit=2&cursor=2&format=ndjson", "", map[string]string{
+		"tenant": "t_abc123", "activation_id": "act-x",
+	}, principalWith("t_abc123", "cs:activation:read"))
+	s.getActivationLogs(w, req)
+	lines = splitLines(w.Body.String())
+	if len(lines) != 2 || json.Unmarshal([]byte(lines[1]), &trailer) != nil || trailer["eof"] != true || trailer["next_cursor"] != "3" {
+		t.Fatalf("the last page as ndjson: %q", w.Body.String())
 	}
 
 	// SSE variant via ?format=sse query knob.
@@ -130,8 +147,8 @@ func TestActivationLogsPaginationAndStreaming(t *testing.T) {
 	if !strings.Contains(w.Body.String(), "event: log") {
 		t.Fatalf("sse body missing log event: %q", w.Body.String())
 	}
-	if !strings.Contains(w.Body.String(), "event: eof") {
-		t.Fatalf("sse body missing eof event: %q", w.Body.String())
+	if !strings.Contains(w.Body.String(), "event: trailer\ndata: {\"eof\":false,") {
+		t.Fatalf("sse body missing its trailer: %q", w.Body.String())
 	}
 }
 
@@ -140,13 +157,13 @@ func TestActivationLogsPaginationAndStreaming(t *testing.T) {
 // persisted record was clipped to MaxResultBytes on the write path.
 func TestActivationGetSurfacesResultTruncationHeader(t *testing.T) {
 	store := &testutil.FakePersistence{
-		GetActivationFn: func(context.Context, string, string) (api.ActivationRecord, error) {
-			return api.ActivationRecord{
+		GetActivationFn: func(context.Context, string, string) (domain.Activation, error) {
+			return domain.Activation{
 				ActivationID:    "act-trunc",
 				Tenant:          "t_abc123",
 				Status:          "success",
 				ResultTruncated: true,
-				Result:          &api.FunctionResponse{StatusCode: 200, Body: "clipped"},
+				Result:          &domain.FunctionResponse{StatusCode: 200, Body: "clipped"},
 			}, nil
 		},
 	}
@@ -169,8 +186,8 @@ func TestActivationGetSurfacesResultTruncationHeader(t *testing.T) {
 // layer's CS_ACTIVATION_TTL_EXPIRED as HTTP 410.
 func TestActivationGetMapsExpiryTo410(t *testing.T) {
 	store := &testutil.FakePersistence{
-		GetActivationFn: func(context.Context, string, string) (api.ActivationRecord, error) {
-			return api.ActivationRecord{}, cserrors.New(cserrors.CSActivationTTLExpired, "activation expired")
+		GetActivationFn: func(context.Context, string, string) (domain.Activation, error) {
+			return domain.Activation{}, cserrors.New(cserrors.CSActivationTTLExpired, "activation expired")
 		},
 	}
 	s := newControlServer(store, &testutil.FakeMessaging{})

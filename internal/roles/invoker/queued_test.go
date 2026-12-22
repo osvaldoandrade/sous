@@ -7,8 +7,8 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/osvaldoandrade/sous/internal/api"
 	"github.com/osvaldoandrade/sous/internal/config"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/plugins/messaging"
 )
@@ -16,7 +16,7 @@ import (
 func threeAttempts(cfg *config.Config) { cfg.CSInvokerPool.Retry.MaxAttempts = 3 }
 
 // deliver hands the message to the executor as its nth delivery.
-func (b *bench) deliver(req api.InvocationRequest, n int) messaging.Outcome {
+func (b *bench) deliver(req domain.InvocationRequest, n int) messaging.Outcome {
 	b.t.Helper()
 	outcome, err := b.exec.handleQueued(context.Background(), messaging.Delivery{Number: n}, req)
 	if err != nil {
@@ -39,7 +39,7 @@ func TestAFailedAttemptReturnsToTheQueueAndTheNextDeliveryRunsAgain(t *testing.T
 		t.Fatalf("after the failed attempt: %+v, want the message back in about 2 s", first)
 	}
 	second := b.deliver(req, 2)
-	result, ok := second.Result.(api.InvocationResult)
+	result, ok := second.Result.(domain.InvocationResult)
 	if !ok || second.Failed || second.RetryAfter != 0 || result.Status != "success" || result.Result.Body != "run 2" {
 		t.Fatalf("after the second attempt: %+v", second)
 	}
@@ -71,7 +71,7 @@ func TestAFailedAttemptReturnsToTheQueueAndTheNextDeliveryRunsAgain(t *testing.T
 	// The message comes once more, as it does when the process dies before
 	// the queue learned the answer. Nothing runs; the answer is the same.
 	again := b.deliver(req, 3)
-	if repeated, ok := again.Result.(api.InvocationResult); !ok || again.Failed || repeated.Result.Body != "run 2" || b.runs("ctr:flaky") != 2 {
+	if repeated, ok := again.Result.(domain.InvocationResult); !ok || again.Failed || repeated.Result.Body != "run 2" || b.runs("ctr:flaky") != 2 {
 		t.Fatalf("a third delivery after the success: %+v, %d runs", again, b.runs("ctr:flaky"))
 	}
 }
@@ -90,7 +90,7 @@ func TestWorkThatAlwaysFailsEndsDeadLettered(t *testing.T) {
 		}
 	}
 	last := b.deliver(req, 3)
-	result, ok := last.Result.(api.InvocationResult)
+	result, ok := last.Result.(domain.InvocationResult)
 	if !ok || !last.Failed || last.RetryAfter != 0 || result.Status != "error" || last.Reason == "" {
 		t.Fatalf("the last attempt: %+v", last)
 	}
@@ -101,7 +101,7 @@ func TestWorkThatAlwaysFailsEndsDeadLettered(t *testing.T) {
 	if !ok || len(b.dead) != 1 {
 		t.Fatalf("dead letters: %v", b.dead)
 	}
-	if letter.Schema != api.DLQSchemaV1 || letter.AttemptCount != 3 || len(letter.Attempts) != 3 || letter.LastErrorCode != "Exception" ||
+	if letter.Schema != domain.DLQSchemaV1 || letter.AttemptCount != 3 || len(letter.Attempts) != 3 || letter.LastErrorCode != "Exception" ||
 		letter.OriginalPayload.ActivationID != req.ActivationID || letter.Attempts[2].Attempt != 3 || letter.Attempts[0].ErrorMessage == "" {
 		t.Fatalf("the dead letter = %+v", letter)
 	}
@@ -193,7 +193,7 @@ func TestStorageFailureIsNotAnAttempt(t *testing.T) {
 	}
 	b.store.failWrites.Store(false)
 	outcome := b.deliver(req, 2)
-	if result, ok := outcome.Result.(api.InvocationResult); !ok || result.Status != "success" || result.ActivationID != req.ActivationID {
+	if result, ok := outcome.Result.(domain.InvocationResult); !ok || result.Status != "success" || result.ActivationID != req.ActivationID {
 		t.Fatalf("delivery once storage is back: %+v", outcome)
 	}
 }
@@ -215,7 +215,7 @@ func TestAttemptsAreRecordedWhateverTheSampling(t *testing.T) {
 	b := newBench(t, threeAttempts)
 	b.publish("flaky", counting("ctr:flaky", 1), 1, 1000)
 	req := queued("flaky")
-	req.Trigger.Sampling = &api.SamplingPolicy{Mode: "probabilistic", Probability: 0}
+	req.Trigger.Sampling = &domain.SamplingPolicy{Mode: "probabilistic", Probability: 0}
 	b.deliver(req, 1)
 	outcome := b.deliver(req, 2)
 	if outcome.Failed || outcome.RetryAfter != 0 || b.runs("ctr:flaky") != 2 {
@@ -224,13 +224,13 @@ func TestAttemptsAreRecordedWhateverTheSampling(t *testing.T) {
 	// The second delivery ran the second attempt, because the first was on
 	// record.
 	first, err := b.store.GetActivation(t.Context(), testTenant, req.ActivationID)
-	if err != nil || first.Status != "error" || outcome.Result.(api.InvocationResult).ActivationID == req.ActivationID {
-		t.Fatalf("the first attempt's record = %+v, %v; the second ran as %s", first, err, outcome.Result.(api.InvocationResult).ActivationID)
+	if err != nil || first.Status != "error" || outcome.Result.(domain.InvocationResult).ActivationID == req.ActivationID {
+		t.Fatalf("the first attempt's record = %+v, %v; the second ran as %s", first, err, outcome.Result.(domain.InvocationResult).ActivationID)
 	}
 }
 
 func TestAttemptOf(t *testing.T) {
-	req := api.InvocationRequest{ActivationID: "a1", RequestID: "r1", Trigger: api.Trigger{Type: "api", Source: map[string]any{"mode": "async"}}}
+	req := domain.InvocationRequest{ActivationID: "a1", RequestID: "r1", Trigger: domain.Trigger{Type: "api", Source: map[string]any{"mode": "async"}}}
 	first, second, third := attemptOf(req, 1), attemptOf(req, 2), attemptOf(req, 3)
 	if first.ActivationID != "a1" || first.Trigger.Source["attempt"] != 1 || first.Trigger.Source["retry_of"] != nil {
 		t.Fatalf("first attempt = %+v", first)
@@ -244,24 +244,24 @@ func TestAttemptOf(t *testing.T) {
 	if _, touched := req.Trigger.Source["attempt"]; touched {
 		t.Fatal("the invocation itself was changed")
 	}
-	other := attemptOf(api.InvocationRequest{ActivationID: "a2"}, 2)
+	other := attemptOf(domain.InvocationRequest{ActivationID: "a2"}, 2)
 	if other.ActivationID == second.ActivationID {
 		t.Fatal("attempts of different invocations share an activation")
 	}
 }
 
 func TestRetryPolicyOfAnInvocation(t *testing.T) {
-	fallback := api.RetryPolicy{MaxAttempts: 2, BaseMs: 100}.Resolved()
-	carried := func(v any) api.InvocationRequest {
-		return api.InvocationRequest{Trigger: api.Trigger{Source: map[string]any{"retry_policy": v}}}
+	fallback := domain.RetryPolicy{MaxAttempts: 2, BaseMs: 100}.Resolved()
+	carried := func(v any) domain.InvocationRequest {
+		return domain.InvocationRequest{Trigger: domain.Trigger{Source: map[string]any{"retry_policy": v}}}
 	}
-	if got := triggerRetryPolicy(api.InvocationRequest{}, fallback); got.MaxAttempts != 2 || got.BaseMs != 100 {
+	if got := triggerRetryPolicy(domain.InvocationRequest{}, fallback); got.MaxAttempts != 2 || got.BaseMs != 100 {
 		t.Fatalf("without a policy of its own: %+v", got)
 	}
 	if got := triggerRetryPolicy(carried(map[string]any{"max_attempts": 4, "base_ms": 7}), fallback); got.MaxAttempts != 4 || got.BaseMs != 7 {
 		t.Fatalf("a policy that came through the queue: %+v", got)
 	}
-	if got := triggerRetryPolicy(carried(api.RetryPolicy{MaxAttempts: 5}), fallback); got.MaxAttempts != 5 {
+	if got := triggerRetryPolicy(carried(domain.RetryPolicy{MaxAttempts: 5}), fallback); got.MaxAttempts != 5 {
 		t.Fatalf("a typed policy: %+v", got)
 	}
 	// Out of range, or not a policy at all: the installation's applies.
@@ -271,8 +271,8 @@ func TestRetryPolicyOfAnInvocation(t *testing.T) {
 		}
 	}
 	// No policy runs a function more often than the queue delivers.
-	for name, got := range map[string]api.RetryPolicy{
-		"of the installation": triggerRetryPolicy(api.InvocationRequest{}, api.RetryPolicy{MaxAttempts: 64}),
+	for name, got := range map[string]domain.RetryPolicy{
+		"of the installation": triggerRetryPolicy(domain.InvocationRequest{}, domain.RetryPolicy{MaxAttempts: 64}),
 		"of the invocation":   triggerRetryPolicy(carried(map[string]any{"max_attempts": 64}), fallback),
 	} {
 		if got.MaxAttempts != maxRetryAttempts {
@@ -286,17 +286,17 @@ type fixedRand float64
 func (r fixedRand) Float64() float64 { return float64(r) }
 
 func TestBackoffDoublesUpToItsCap(t *testing.T) {
-	policy := api.RetryPolicy{BaseMs: 100, MaxMs: 1000, JitterPct: 0, MaxAttempts: 9}
+	policy := domain.RetryPolicy{BaseMs: 100, MaxMs: 1000, JitterPct: 0, MaxAttempts: 9}
 	for attempt, want := range map[int]time.Duration{1: 100 * time.Millisecond, 2: 200 * time.Millisecond, 4: 800 * time.Millisecond, 5: time.Second, 60: time.Second} {
 		if got := computeBackoff(policy, attempt, nil); got != want {
 			t.Errorf("after attempt %d: %v, want %v", attempt, got, want)
 		}
 	}
-	jittered := api.RetryPolicy{BaseMs: 1000, MaxMs: 10_000, JitterPct: 50}
+	jittered := domain.RetryPolicy{BaseMs: 1000, MaxMs: 10_000, JitterPct: 50}
 	if low, high := computeBackoff(jittered, 1, fixedRand(0)), computeBackoff(jittered, 1, fixedRand(0.999999)); low != 500*time.Millisecond || high < 1499*time.Millisecond || high > 1500*time.Millisecond {
 		t.Fatalf("jitter of 50%% gives %v to %v", low, high)
 	}
-	if capped := computeBackoff(api.RetryPolicy{BaseMs: 900, MaxMs: 1000, JitterPct: 50}, 1, fixedRand(0.999999)); capped != time.Second {
+	if capped := computeBackoff(domain.RetryPolicy{BaseMs: 900, MaxMs: 1000, JitterPct: 50}, 1, fixedRand(0.999999)); capped != time.Second {
 		t.Fatalf("jitter went past max_ms: %v", capped)
 	}
 }

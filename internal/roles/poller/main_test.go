@@ -2,76 +2,83 @@ package poller
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
 	"net"
 	"net/http"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/osvaldoandrade/sous/internal/api"
 	"github.com/osvaldoandrade/sous/internal/cadence"
 	"github.com/osvaldoandrade/sous/internal/config"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
-	"github.com/osvaldoandrade/sous/internal/idempotency"
 	"github.com/osvaldoandrade/sous/internal/invoke"
 	"github.com/osvaldoandrade/sous/internal/observability"
-	"github.com/osvaldoandrade/sous/internal/plugins/messaging"
+	"github.com/osvaldoandrade/sous/internal/roles"
 	"github.com/osvaldoandrade/sous/internal/testutil"
 )
 
+// fakeCadenceClient is the Cadence frontend of the poller's tests: each
+// method calls the function a test set for it, with the task token as a
+// string, and does nothing without one.
 type fakeCadenceClient struct {
-	mu sync.Mutex
-
 	pollFn      func(context.Context, string, string, string) (*cadence.ActivityTask, error)
 	completedFn func(context.Context, string, []byte) error
 	failedFn    func(context.Context, string, string, []byte) error
-	heartbeatFn func(context.Context, string, []byte) error
-	// pollDecisionFn / respondDecisionFn extend the fake for the
-	// E8.01 DecisionTask path. Tests that don't exercise workflow
-	// bindings leave them nil; the methods then return a benign
-	// zero (PollDecisionTask returns ctx.Err so the caller's
-	// retry/backoff doesn't busy-loop in a parked test).
+	canceledFn  func(context.Context, string, []byte) error
+	// pollDecisionFn / respondDecisionFn / failDecisionFn extend the fake
+	// for the DecisionTask path. Tests that don't exercise workflow
+	// bindings leave them nil; the methods then return a benign zero
+	// (PollDecisionTask returns ctx.Err so the caller's retry/backoff
+	// doesn't busy-loop in a parked test).
 	pollDecisionFn    func(context.Context, string, string, string) (*cadence.DecisionTask, error)
 	respondDecisionFn func(context.Context, []byte, []cadence.Decision) error
+	failDecisionFn    func(context.Context, []byte, []byte) error
 }
 
-func (f *fakeCadenceClient) PollActivityTask(ctx context.Context, domain, tasklist, workerID string) (*cadence.ActivityTask, error) {
+var _ cadence.Frontend = (*fakeCadenceClient)(nil)
+
+func (f *fakeCadenceClient) PollActivityTask(ctx context.Context, req cadence.PollRequest) (*cadence.ActivityTask, error) {
 	if f.pollFn != nil {
-		return f.pollFn(ctx, domain, tasklist, workerID)
+		return f.pollFn(ctx, req.Domain, req.Tasklist, req.Identity)
 	}
 	return nil, ctx.Err()
 }
 
-func (f *fakeCadenceClient) RespondActivityCompleted(ctx context.Context, taskToken string, payload []byte) error {
+func (f *fakeCadenceClient) RespondActivityCompleted(ctx context.Context, taskToken, payload []byte) error {
 	if f.completedFn != nil {
-		return f.completedFn(ctx, taskToken, payload)
+		return f.completedFn(ctx, string(taskToken), payload)
 	}
 	return nil
 }
 
-func (f *fakeCadenceClient) RespondActivityFailed(ctx context.Context, taskToken, reason string, details []byte) error {
+func (f *fakeCadenceClient) RespondActivityFailed(ctx context.Context, taskToken []byte, reason string, details []byte) error {
 	if f.failedFn != nil {
-		return f.failedFn(ctx, taskToken, reason, details)
+		return f.failedFn(ctx, string(taskToken), reason, details)
 	}
 	return nil
 }
 
-func (f *fakeCadenceClient) RecordActivityHeartbeat(ctx context.Context, taskToken string, details []byte) error {
-	if f.heartbeatFn != nil {
-		return f.heartbeatFn(ctx, taskToken, details)
+func (f *fakeCadenceClient) RespondActivityCanceled(ctx context.Context, taskToken, details []byte) error {
+	if f.canceledFn != nil {
+		return f.canceledFn(ctx, string(taskToken), details)
 	}
 	return nil
 }
 
-func (f *fakeCadenceClient) PollDecisionTask(ctx context.Context, domain, tasklist, workerID string) (*cadence.DecisionTask, error) {
+// RecordActivityTaskHeartbeat is not the poller's: functions record their
+// heartbeats through the invoker.
+func (f *fakeCadenceClient) RecordActivityTaskHeartbeat(context.Context, []byte, []byte) (bool, error) {
+	return false, errors.New("the poller records no heartbeat")
+}
+
+func (f *fakeCadenceClient) PollDecisionTask(ctx context.Context, req cadence.PollRequest) (*cadence.DecisionTask, error) {
 	if f.pollDecisionFn != nil {
-		return f.pollDecisionFn(ctx, domain, tasklist, workerID)
+		return f.pollDecisionFn(ctx, req.Domain, req.Tasklist, req.Identity)
 	}
 	return nil, ctx.Err()
 }
@@ -83,25 +90,21 @@ func (f *fakeCadenceClient) RespondDecisionTaskCompleted(ctx context.Context, ta
 	return nil
 }
 
+func (f *fakeCadenceClient) RespondDecisionTaskFailed(ctx context.Context, taskToken, details []byte) error {
+	if f.failDecisionFn != nil {
+		return f.failDecisionFn(ctx, taskToken, details)
+	}
+	return nil
+}
+
 // newTestPoller builds a poller without an invoker. A test whose activity
 // reaches a function sets p.invoker to an invoke.Func of its own.
-func newTestPoller(store *testutil.FakePersistence, broker *testutil.FakeMessaging, client cadence.Client) *poller {
+func newTestPoller(store *testutil.FakePersistence, broker *testutil.FakeMessaging, client cadence.Frontend) *poller {
 	cfg := config.Config{}
 	cfg.CSCadencePoller.RefreshSeconds = 1
 	cfg.CSCadencePoller.Heartbeat.MaxPerSecond = 2
 	cfg.CSCadencePoller.Limits.MaxInflightTasksDefault = 4
-	return &poller{
-		cfg:           cfg,
-		store:         store,
-		broker:        broker,
-		client:        client,
-		logger:        observability.NewLoggerWithWriter("test", io.Discard),
-		running:       make(map[string]context.CancelFunc),
-		bindingSems:   make(map[string]chan struct{}),
-		activation:    make(map[string]taskInfo),
-		heartbeatLast: make(map[string]time.Time),
-		idemStore:     idempotency.NewMemoryStore(nil),
-	}
+	return newPoller(roles.Deps{Config: cfg, Store: store, Broker: broker, Cadence: client}, observability.NewLoggerWithWriter("test", io.Discard))
 }
 
 // receive returns the next value of ch, or fails the test when none comes.
@@ -117,49 +120,34 @@ func receive[T any](t *testing.T, ch <-chan T, what string) T {
 }
 
 // failureDetails decodes what RespondActivityFailed got as the details of a
-// failed function: the invocation's error as JSON, in base64.
-func failureDetails(t *testing.T, details []byte) api.InvocationError {
+// failed function: the invocation's error as JSON.
+func failureDetails(t *testing.T, details []byte) domain.InvocationError {
 	t.Helper()
-	raw, err := base64.StdEncoding.DecodeString(string(details))
-	if err != nil {
-		t.Fatalf("failure details %q are not base64: %v", details, err)
-	}
-	var out api.InvocationError
-	if err := json.Unmarshal(raw, &out); err != nil {
-		t.Fatalf("failure details %q are not an invocation error: %v", raw, err)
+	var out domain.InvocationError
+	if err := json.Unmarshal(details, &out); err != nil {
+		t.Fatalf("failure details %q are not an invocation error: %v", details, err)
 	}
 	return out
 }
 
 func TestHelpers(t *testing.T) {
-	b := api.WorkerBinding{Tenant: "t1", Namespace: "n1", Name: "w1"}
+	b := domain.WorkerBinding{Tenant: "t1", Namespace: "n1", Name: "w1"}
 	if got := bindingKey(b); got != "t1:n1:w1" {
 		t.Fatalf("bindingKey=%q", got)
 	}
-	if hashToken("abc") == hashToken("abd") {
+	if hashToken([]byte("abc")) == hashToken([]byte("abd")) {
 		t.Fatal("hashToken should differ for different tokens")
 	}
 	if max(5, 2) != 5 || max(1, 9) != 9 {
 		t.Fatalf("max helper failed")
-	}
-	if min(3, 4) != 3 || min(9, 4) != 4 {
-		t.Fatalf("min helper failed")
-	}
-
-	var a atomicInt64
-	if got := a.Add(3); got != 3 {
-		t.Fatalf("atomic add=%d", got)
-	}
-	if got := a.Load(); got != 3 {
-		t.Fatalf("atomic load=%d", got)
 	}
 }
 
 func TestRefreshBindingsStartsAndStopsWorkers(t *testing.T) {
 	var stopped bool
 	store := &testutil.FakePersistence{
-		ListAllWorkerBindingsFn: func(context.Context) ([]api.WorkerBinding, error) {
-			binding := api.WorkerBinding{
+		ListAllWorkerBindingsFn: func(context.Context) ([]domain.WorkerBinding, error) {
+			binding := domain.WorkerBinding{
 				Tenant:    "t1",
 				Namespace: "n1",
 				Name:      "w-new",
@@ -167,7 +155,7 @@ func TestRefreshBindingsStartsAndStopsWorkers(t *testing.T) {
 			}
 			binding.Pollers.Activity = 1
 			binding.Limits.MaxInflightTasks = 1
-			return []api.WorkerBinding{
+			return []domain.WorkerBinding{
 				binding,
 			}, nil
 		},
@@ -179,8 +167,7 @@ func TestRefreshBindingsStartsAndStopsWorkers(t *testing.T) {
 		},
 	}
 	p := newTestPoller(store, &testutil.FakeMessaging{}, client)
-	p.running["t1:n1:w-old"] = func() { stopped = true }
-	p.bindingSems["t1:n1:w-old"] = make(chan struct{}, 1)
+	p.running["t1:n1:w-old"] = &runningBinding{cancel: func() { stopped = true }, sem: make(chan struct{}, 1)}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -204,7 +191,7 @@ func TestPollLoopMappingNotFoundAndSuccess(t *testing.T) {
 		client := &fakeCadenceClient{
 			pollFn: func(ctx context.Context, domain, tasklist, workerID string) (*cadence.ActivityTask, error) {
 				cancel()
-				return &cadence.ActivityTask{TaskToken: "tok1", ActivityType: "A"}, nil
+				return &cadence.ActivityTask{TaskToken: []byte("tok1"), ActivityType: "A"}, nil
 			},
 			failedFn: func(ctx context.Context, taskToken, reason string, details []byte) error {
 				_ = ctx
@@ -215,11 +202,11 @@ func TestPollLoopMappingNotFoundAndSuccess(t *testing.T) {
 			},
 		}
 		p := newTestPoller(&testutil.FakePersistence{}, &testutil.FakeMessaging{}, client)
-		b := api.WorkerBinding{
+		b := domain.WorkerBinding{
 			Tenant:      "t1",
 			Namespace:   "n1",
 			Name:        "w1",
-			ActivityMap: map[string]api.WorkerBindingRef{},
+			ActivityMap: map[string]domain.Ref{},
 		}
 		sem := make(chan struct{}, 1)
 		p.pollLoop(ctx, b, sem)
@@ -236,11 +223,11 @@ func TestPollLoopMappingNotFoundAndSuccess(t *testing.T) {
 			ResolveVersionFn: func(context.Context, string, string, string, string, int64) (int64, error) {
 				return 5, nil
 			},
-			GetVersionFn: func(context.Context, string, string, string, int64) (api.VersionRecord, error) {
-				return api.VersionRecord{
-					Config: api.VersionConfig{
+			GetVersionFn: func(context.Context, string, string, string, int64) (domain.Version, error) {
+				return domain.Version{
+					Config: domain.VersionConfig{
 						TimeoutMS: 200,
-						Authz: api.VersionAuthz{
+						Authz: domain.VersionAuthz{
 							InvokeCadenceRoles: []string{"role:cadence"},
 						},
 					},
@@ -251,7 +238,7 @@ func TestPollLoopMappingNotFoundAndSuccess(t *testing.T) {
 		client := &fakeCadenceClient{
 			pollFn: func(ctx context.Context, domain, tasklist, workerID string) (*cadence.ActivityTask, error) {
 				return &cadence.ActivityTask{
-					TaskToken:    "tok2",
+					TaskToken:    []byte("tok2"),
 					Domain:       "d",
 					Tasklist:     "tl",
 					WorkflowID:   "wf",
@@ -268,19 +255,19 @@ func TestPollLoopMappingNotFoundAndSuccess(t *testing.T) {
 		}
 		p := newTestPoller(store, &testutil.FakeMessaging{}, client)
 		// The function runs until the test has looked at the poller.
-		invoked := make(chan api.InvocationRequest, 1)
+		invoked := make(chan domain.InvocationRequest, 1)
 		release := make(chan struct{})
-		p.invoker = invoke.Func(func(_ context.Context, req api.InvocationRequest) (api.InvocationResult, error) {
+		p.invoker = invoke.Func(func(_ context.Context, req domain.InvocationRequest) (domain.InvocationResult, error) {
 			invoked <- req
 			cancel()
 			<-release
-			return api.InvocationResult{Status: "success", Result: &api.FunctionResponse{StatusCode: 200}}, nil
+			return domain.InvocationResult{Status: "success", Result: &domain.FunctionResponse{StatusCode: 200}}, nil
 		})
-		b := api.WorkerBinding{
+		b := domain.WorkerBinding{
 			Tenant:    "t1",
 			Namespace: "n1",
 			Name:      "w1",
-			ActivityMap: map[string]api.WorkerBindingRef{
+			ActivityMap: map[string]domain.Ref{
 				"TypeA": {Function: "fn1", Alias: "prod"},
 			},
 		}
@@ -291,9 +278,7 @@ func TestPollLoopMappingNotFoundAndSuccess(t *testing.T) {
 		if req.Ref.Version != 5 {
 			t.Fatalf("expected resolved version 5, got %+v", req.Ref)
 		}
-		p.mu.Lock()
-		remembered := len(p.activation)
-		p.mu.Unlock()
+		remembered := p.activities.count()
 		if remembered != 1 || len(sem) != 1 {
 			t.Fatalf("while the function runs: %d activation map entries, %d slots held, want 1 and 1", remembered, len(sem))
 		}
@@ -312,8 +297,8 @@ func TestCompleteActivitiesAndHeartbeats(t *testing.T) {
 			completedFn: func(ctx context.Context, taskToken string, payload []byte) error {
 				_ = ctx
 				completedToken = taskToken
-				if _, err := base64.StdEncoding.DecodeString(string(payload)); err != nil {
-					t.Fatalf("completed payload should be base64: %v", err)
+				if !json.Valid(payload) {
+					t.Fatalf("completed payload should be the response in JSON, got %q", payload)
 				}
 				return nil
 			},
@@ -329,20 +314,20 @@ func TestCompleteActivitiesAndHeartbeats(t *testing.T) {
 		sem := make(chan struct{}, 2)
 		sem <- struct{}{}
 		sem <- struct{}{}
-		p.activation["act-success"] = taskInfo{Tenant: "t1", Namespace: "n1", TaskToken: "tok_success", TaskHash: "h1", Semaphore: sem}
-		p.activation["act-failed"] = taskInfo{Tenant: "t1", Namespace: "n1", TaskToken: "tok_failed", TaskHash: "h2", Semaphore: sem}
+		p.activities.add("act-success", taskInfo{TaskToken: []byte("tok_success"), Semaphore: sem})
+		p.activities.add("act-failed", taskInfo{TaskToken: []byte("tok_failed"), Semaphore: sem})
 
-		for _, res := range []api.InvocationResult{
-			{ActivationID: "act-success", Status: "success", Result: &api.FunctionResponse{StatusCode: 200, Body: "ok"}},
-			{ActivationID: "act-failed", Status: "timeout", Error: &api.InvocationError{Message: "timed out"}},
+		for _, res := range []domain.InvocationResult{
+			{ActivationID: "act-success", Status: "success", Result: &domain.FunctionResponse{StatusCode: 200, Body: "ok"}},
+			{ActivationID: "act-failed", Status: "timeout", Error: &domain.InvocationError{Message: "timed out"}},
 			{ActivationID: "act-unknown", Status: "success"},
 		} {
 			if err := p.completeActivity(context.Background(), res); err != nil {
 				t.Fatalf("completeActivity(%s): %v", res.ActivationID, err)
 			}
 		}
-		if len(sem) != 0 || len(p.activation) != 0 {
-			t.Fatalf("slots held = %d, activities remembered = %d, want none", len(sem), len(p.activation))
+		if len(sem) != 0 || p.activities.count() != 0 {
+			t.Fatalf("slots held = %d, activities remembered = %d, want none", len(sem), p.activities.count())
 		}
 		if completedToken != "tok_success" {
 			t.Fatalf("expected completed token tok_success, got %q", completedToken)
@@ -351,68 +336,11 @@ func TestCompleteActivitiesAndHeartbeats(t *testing.T) {
 			t.Fatalf("expected timeout reason, got %q", failedReason)
 		}
 	})
-
-	t.Run("consume-heartbeats", func(t *testing.T) {
-		var hbCalls int
-		var hbToken, hbDetails, consumedTopic string
-		var outcomes []messaging.Outcome
-		client := &fakeCadenceClient{
-			heartbeatFn: func(ctx context.Context, taskToken string, details []byte) error {
-				_ = ctx
-				hbToken, hbDetails = taskToken, string(details)
-				hbCalls++
-				return nil
-			},
-		}
-		payload, _ := json.Marshal(map[string]string{
-			"activation_id":  "act-hb",
-			"details_base64": base64.StdEncoding.EncodeToString([]byte(`{"ok":true}`)),
-		})
-		broker := &testutil.FakeMessaging{
-			ConsumePlatformFn: func(ctx context.Context, topic string, handler messaging.Handler) error {
-				consumedTopic = topic
-				unknown, _ := json.Marshal(map[string]string{"activation_id": "act-gone"})
-				// Second heartbeat immediately after the first one should be rate-limited.
-				for _, body := range [][]byte{[]byte(`not-json`), unknown, payload, payload} {
-					outcome, err := handler(ctx, messaging.Delivery{Envelope: messaging.Envelope{Body: body}, Number: 1})
-					if err != nil {
-						return err
-					}
-					outcomes = append(outcomes, outcome)
-				}
-				return nil
-			},
-		}
-		p := newTestPoller(&testutil.FakePersistence{}, broker, client)
-		p.cfg.CSCadencePoller.Heartbeat.MaxPerSecond = 1
-		p.activation["act-hb"] = taskInfo{TaskToken: "token-hb"}
-
-		p.consumeHeartbeats(context.Background())
-		if hbCalls != 1 {
-			t.Fatalf("expected exactly one heartbeat call due rate limiting, got %d", hbCalls)
-		}
-		if hbToken != "token-hb" || hbDetails != `{"ok":true}` {
-			t.Fatalf("cadence got the heartbeat of %q with %q", hbToken, hbDetails)
-		}
-		if consumedTopic != "cs.cadence.heartbeat" {
-			t.Fatalf("heartbeats were consumed from %q", consumedTopic)
-		}
-		// A heartbeat that is of no use is answered all the same: retrying it
-		// would not make it useful.
-		if len(outcomes) != 4 {
-			t.Fatalf("%d heartbeats were answered, want 4", len(outcomes))
-		}
-		for i, outcome := range outcomes {
-			if outcome.Failed || outcome.RetryAfter != 0 {
-				t.Fatalf("heartbeat %d was answered with %+v, want it completed", i, outcome)
-			}
-		}
-	})
 }
 
 func TestRefreshBindingsError(t *testing.T) {
 	p := newTestPoller(&testutil.FakePersistence{
-		ListAllWorkerBindingsFn: func(context.Context) ([]api.WorkerBinding, error) {
+		ListAllWorkerBindingsFn: func(context.Context) ([]domain.WorkerBinding, error) {
 			return nil, errors.New("store down")
 		},
 	}, &testutil.FakeMessaging{}, &fakeCadenceClient{})
@@ -440,7 +368,7 @@ func TestServeHTTPReturnsWhenPortInUse(t *testing.T) {
 func TestRefreshLoopStopsOnContextDone(t *testing.T) {
 	var calls int
 	p := newTestPoller(&testutil.FakePersistence{
-		ListAllWorkerBindingsFn: func(context.Context) ([]api.WorkerBinding, error) {
+		ListAllWorkerBindingsFn: func(context.Context) ([]domain.WorkerBinding, error) {
 			calls++
 			return nil, errors.New("boom")
 		},
@@ -471,14 +399,14 @@ func TestPollLoopErrorBranches(t *testing.T) {
 			},
 		}
 		p := newTestPoller(&testutil.FakePersistence{}, &testutil.FakeMessaging{}, client)
-		b := api.WorkerBinding{
+		b := domain.WorkerBinding{
 			Tenant:      "t1",
 			Namespace:   "n1",
 			Name:        "w1",
 			Domain:      "d1",
 			Tasklist:    "tl1",
 			WorkerID:    "wid1",
-			ActivityMap: map[string]api.WorkerBindingRef{"TypeA": {Function: "fn1", Alias: "prod"}},
+			ActivityMap: map[string]domain.Ref{"TypeA": {Function: "fn1", Alias: "prod"}},
 		}
 		sem := make(chan struct{}, 1)
 		p.pollLoop(ctx, b, sem)
@@ -505,14 +433,14 @@ func TestPollLoopErrorBranches(t *testing.T) {
 			},
 		}
 		p := newTestPoller(&testutil.FakePersistence{}, &testutil.FakeMessaging{}, client)
-		b := api.WorkerBinding{
+		b := domain.WorkerBinding{
 			Tenant:      "t1",
 			Namespace:   "n1",
 			Name:        "w1",
 			Domain:      "d1",
 			Tasklist:    "tl1",
 			WorkerID:    "wid1",
-			ActivityMap: map[string]api.WorkerBindingRef{"TypeA": {Function: "fn1", Alias: "prod"}},
+			ActivityMap: map[string]domain.Ref{"TypeA": {Function: "fn1", Alias: "prod"}},
 		}
 		sem := make(chan struct{}, 1)
 		p.pollLoop(ctx, b, sem)
@@ -532,7 +460,7 @@ func TestPollLoopErrorBranches(t *testing.T) {
 				_ = domain
 				_ = tasklist
 				_ = workerID
-				return &cadence.ActivityTask{TaskToken: "tok1", ActivityType: "TypeA"}, nil
+				return &cadence.ActivityTask{TaskToken: []byte("tok1"), ActivityType: "TypeA"}, nil
 			},
 			failedFn: func(ctx context.Context, taskToken, gotReason string, details []byte) error {
 				_ = ctx
@@ -549,14 +477,14 @@ func TestPollLoopErrorBranches(t *testing.T) {
 			},
 		}
 		p := newTestPoller(store, &testutil.FakeMessaging{}, client)
-		b := api.WorkerBinding{
+		b := domain.WorkerBinding{
 			Tenant:      "t1",
 			Namespace:   "n1",
 			Name:        "w1",
 			Domain:      "d1",
 			Tasklist:    "tl1",
 			WorkerID:    "wid1",
-			ActivityMap: map[string]api.WorkerBindingRef{"TypeA": {Function: "fn1", Alias: "prod"}},
+			ActivityMap: map[string]domain.Ref{"TypeA": {Function: "fn1", Alias: "prod"}},
 		}
 		sem := make(chan struct{}, 1)
 		p.pollLoop(ctx, b, sem)
@@ -576,7 +504,7 @@ func TestPollLoopErrorBranches(t *testing.T) {
 				_ = domain
 				_ = tasklist
 				_ = workerID
-				return &cadence.ActivityTask{TaskToken: "tok1", ActivityType: "TypeA"}, nil
+				return &cadence.ActivityTask{TaskToken: []byte("tok1"), ActivityType: "TypeA"}, nil
 			},
 			failedFn: func(ctx context.Context, taskToken, gotReason string, details []byte) error {
 				_ = ctx
@@ -591,19 +519,19 @@ func TestPollLoopErrorBranches(t *testing.T) {
 			ResolveVersionFn: func(context.Context, string, string, string, string, int64) (int64, error) {
 				return 7, nil
 			},
-			GetVersionFn: func(context.Context, string, string, string, int64) (api.VersionRecord, error) {
-				return api.VersionRecord{}, errors.New("version missing")
+			GetVersionFn: func(context.Context, string, string, string, int64) (domain.Version, error) {
+				return domain.Version{}, errors.New("version missing")
 			},
 		}
 		p := newTestPoller(store, &testutil.FakeMessaging{}, client)
-		b := api.WorkerBinding{
+		b := domain.WorkerBinding{
 			Tenant:      "t1",
 			Namespace:   "n1",
 			Name:        "w1",
 			Domain:      "d1",
 			Tasklist:    "tl1",
 			WorkerID:    "wid1",
-			ActivityMap: map[string]api.WorkerBindingRef{"TypeA": {Function: "fn1", Alias: "prod"}},
+			ActivityMap: map[string]domain.Ref{"TypeA": {Function: "fn1", Alias: "prod"}},
 		}
 		sem := make(chan struct{}, 1)
 		p.pollLoop(ctx, b, sem)
@@ -623,7 +551,7 @@ func TestPollLoopErrorBranches(t *testing.T) {
 				_ = domain
 				_ = tasklist
 				_ = workerID
-				return &cadence.ActivityTask{TaskToken: "tok1", ActivityType: "TypeA"}, nil
+				return &cadence.ActivityTask{TaskToken: []byte("tok1"), ActivityType: "TypeA"}, nil
 			},
 			failedFn: func(ctx context.Context, taskToken, gotReason string, details []byte) error {
 				_ = ctx
@@ -638,10 +566,10 @@ func TestPollLoopErrorBranches(t *testing.T) {
 			ResolveVersionFn: func(context.Context, string, string, string, string, int64) (int64, error) {
 				return 7, nil
 			},
-			GetVersionFn: func(context.Context, string, string, string, int64) (api.VersionRecord, error) {
-				return api.VersionRecord{
-					Config: api.VersionConfig{
-						Authz: api.VersionAuthz{
+			GetVersionFn: func(context.Context, string, string, string, int64) (domain.Version, error) {
+				return domain.Version{
+					Config: domain.VersionConfig{
+						Authz: domain.VersionAuthz{
 							InvokeCadenceRoles: []string{"role:not-cadence"},
 						},
 					},
@@ -649,14 +577,14 @@ func TestPollLoopErrorBranches(t *testing.T) {
 			},
 		}
 		p := newTestPoller(store, &testutil.FakeMessaging{}, client)
-		b := api.WorkerBinding{
+		b := domain.WorkerBinding{
 			Tenant:      "t1",
 			Namespace:   "n1",
 			Name:        "w1",
 			Domain:      "d1",
 			Tasklist:    "tl1",
 			WorkerID:    "wid1",
-			ActivityMap: map[string]api.WorkerBindingRef{"TypeA": {Function: "fn1", Alias: "prod"}},
+			ActivityMap: map[string]domain.Ref{"TypeA": {Function: "fn1", Alias: "prod"}},
 		}
 		sem := make(chan struct{}, 1)
 		p.pollLoop(ctx, b, sem)
@@ -684,7 +612,7 @@ func TestPollLoopErrorBranches(t *testing.T) {
 					<-ctx.Done()
 					return nil, ctx.Err()
 				}
-				return &cadence.ActivityTask{TaskToken: "tok1", ActivityType: "TypeA"}, nil
+				return &cadence.ActivityTask{TaskToken: []byte("tok1"), ActivityType: "TypeA"}, nil
 			},
 			failedFn: func(ctx context.Context, taskToken, gotReason string, details []byte) error {
 				_ = ctx
@@ -701,11 +629,11 @@ func TestPollLoopErrorBranches(t *testing.T) {
 			ResolveVersionFn: func(context.Context, string, string, string, string, int64) (int64, error) {
 				return 9, nil
 			},
-			GetVersionFn: func(context.Context, string, string, string, int64) (api.VersionRecord, error) {
-				return api.VersionRecord{
-					Config: api.VersionConfig{
+			GetVersionFn: func(context.Context, string, string, string, int64) (domain.Version, error) {
+				return domain.Version{
+					Config: domain.VersionConfig{
 						TimeoutMS: 200,
-						Authz: api.VersionAuthz{
+						Authz: domain.VersionAuthz{
 							InvokeCadenceRoles: []string{"role:cadence"},
 						},
 					},
@@ -713,17 +641,17 @@ func TestPollLoopErrorBranches(t *testing.T) {
 			},
 		}
 		p := newTestPoller(store, &testutil.FakeMessaging{}, client)
-		p.invoker = invoke.Func(func(context.Context, api.InvocationRequest) (api.InvocationResult, error) {
-			return api.InvocationResult{}, cserrors.New(cserrors.CSInvokerUnavailable, "no invoker answers")
+		p.invoker = invoke.Func(func(context.Context, domain.InvocationRequest) (domain.InvocationResult, error) {
+			return domain.InvocationResult{}, cserrors.New(cserrors.CSInvokerUnavailable, "no invoker answers")
 		})
-		b := api.WorkerBinding{
+		b := domain.WorkerBinding{
 			Tenant:      "t1",
 			Namespace:   "n1",
 			Name:        "w1",
 			Domain:      "d1",
 			Tasklist:    "tl1",
 			WorkerID:    "wid1",
-			ActivityMap: map[string]api.WorkerBindingRef{"TypeA": {Function: "fn1", Alias: "prod"}},
+			ActivityMap: map[string]domain.Ref{"TypeA": {Function: "fn1", Alias: "prod"}},
 		}
 		sem := make(chan struct{}, 1)
 		p.pollLoop(ctx, b, sem)
@@ -747,12 +675,12 @@ func TestConsumeHandlersWrapCadenceErrors(t *testing.T) {
 		p := newTestPoller(&testutil.FakePersistence{}, &testutil.FakeMessaging{}, client)
 		sem := make(chan struct{}, 1)
 		sem <- struct{}{}
-		p.activation["act1"] = taskInfo{TaskToken: "token1", Semaphore: sem}
+		p.activities.add("act1", taskInfo{TaskToken: []byte("token1"), Semaphore: sem})
 
-		handlerErr := p.completeActivity(context.Background(), api.InvocationResult{
+		handlerErr := p.completeActivity(context.Background(), domain.InvocationResult{
 			ActivationID: "act1",
 			Status:       "success",
-			Result:       &api.FunctionResponse{StatusCode: 200, Body: "ok"},
+			Result:       &domain.FunctionResponse{StatusCode: 200, Body: "ok"},
 		})
 		if handlerErr == nil {
 			t.Fatal("expected wrapped completion error")
@@ -760,38 +688,6 @@ func TestConsumeHandlersWrapCadenceErrors(t *testing.T) {
 		var csErr *cserrors.CSError
 		if !errors.As(handlerErr, &csErr) || csErr.Code != cserrors.CSCadenceRespFailed {
 			t.Fatalf("expected CSCadenceRespFailed, got %v", handlerErr)
-		}
-	})
-
-	t.Run("consumeHeartbeats wraps cadence heartbeat errors", func(t *testing.T) {
-		var handlerErr error
-		payload, _ := json.Marshal(map[string]string{
-			"activation_id":  "act-hb",
-			"details_base64": base64.StdEncoding.EncodeToString([]byte(`{"step":"x"}`)),
-		})
-		client := &fakeCadenceClient{
-			heartbeatFn: func(context.Context, string, []byte) error {
-				return errors.New("cadence hb failed")
-			},
-		}
-		broker := &testutil.FakeMessaging{
-			ConsumePlatformFn: func(ctx context.Context, topic string, handler messaging.Handler) error {
-				_ = topic
-				_, handlerErr = handler(ctx, messaging.Delivery{Envelope: messaging.Envelope{Body: payload}, Number: 1})
-				return nil
-			},
-		}
-		p := newTestPoller(&testutil.FakePersistence{}, broker, client)
-		p.activation["act-hb"] = taskInfo{TaskToken: "tok-hb"}
-		p.cfg.CSCadencePoller.Heartbeat.MaxPerSecond = 1000
-
-		p.consumeHeartbeats(context.Background())
-		if handlerErr == nil {
-			t.Fatal("expected wrapped heartbeat error")
-		}
-		var csErr *cserrors.CSError
-		if !errors.As(handlerErr, &csErr) || csErr.Code != cserrors.CSCadenceHBFailed {
-			t.Fatalf("expected CSCadenceHBFailed, got %v", handlerErr)
 		}
 	})
 }
@@ -893,18 +789,18 @@ func TestCadenceWorkerPollAndReturnFlow(t *testing.T) {
 
 	var completedToken string
 	var completedPayload []byte
-	invoked := make(chan api.InvocationRequest, 1)
+	invoked := make(chan domain.InvocationRequest, 1)
 	var taskReturned atomic.Bool
 
 	store := &testutil.FakePersistence{
 		ResolveVersionFn: func(context.Context, string, string, string, string, int64) (int64, error) {
 			return 3, nil
 		},
-		GetVersionFn: func(context.Context, string, string, string, int64) (api.VersionRecord, error) {
-			return api.VersionRecord{
-				Config: api.VersionConfig{
+		GetVersionFn: func(context.Context, string, string, string, int64) (domain.Version, error) {
+			return domain.Version{
+				Config: domain.VersionConfig{
 					TimeoutMS: 200,
-					Authz: api.VersionAuthz{
+					Authz: domain.VersionAuthz{
 						InvokeCadenceRoles: []string{"role:cadence"},
 					},
 				},
@@ -914,7 +810,7 @@ func TestCadenceWorkerPollAndReturnFlow(t *testing.T) {
 	// Nothing goes through the queue: the poller hands the invocation to the
 	// invoker and reports what comes back.
 	broker := &testutil.FakeMessaging{
-		PublishInvocationFn: func(_ context.Context, req api.InvocationRequest) error {
+		PublishInvocationFn: func(_ context.Context, req domain.InvocationRequest) error {
 			t.Errorf("invocation %s of an activity was queued", req.RequestID)
 			return nil
 		},
@@ -930,7 +826,7 @@ func TestCadenceWorkerPollAndReturnFlow(t *testing.T) {
 			}
 			taskReturned.Store(true)
 			return &cadence.ActivityTask{
-				TaskToken:    "token-flow",
+				TaskToken:    []byte("token-flow"),
 				Domain:       "payments",
 				Tasklist:     "tl1",
 				WorkflowID:   "wf1",
@@ -949,24 +845,24 @@ func TestCadenceWorkerPollAndReturnFlow(t *testing.T) {
 	}
 
 	p := newTestPoller(store, broker, client)
-	p.invoker = invoke.Func(func(_ context.Context, req api.InvocationRequest) (api.InvocationResult, error) {
+	p.invoker = invoke.Func(func(_ context.Context, req domain.InvocationRequest) (domain.InvocationResult, error) {
 		invoked <- req
 		// The poller reports the result under the activation it asked for,
 		// whatever the invoker calls it.
-		return api.InvocationResult{
+		return domain.InvocationResult{
 			RequestID: req.RequestID,
 			Status:    "success",
-			Result:    &api.FunctionResponse{StatusCode: 200, Body: "ok"},
+			Result:    &domain.FunctionResponse{StatusCode: 200, Body: "ok"},
 		}, nil
 	})
-	binding := api.WorkerBinding{
+	binding := domain.WorkerBinding{
 		Tenant:    "t1",
 		Namespace: "n1",
 		Name:      "worker1",
 		Domain:    "payments",
 		Tasklist:  "tl1",
 		WorkerID:  "wid1",
-		ActivityMap: map[string]api.WorkerBindingRef{
+		ActivityMap: map[string]domain.Ref{
 			"SousInvokeActivity": {Function: "fn1", Alias: "prod"},
 		},
 	}
@@ -984,12 +880,10 @@ func TestCadenceWorkerPollAndReturnFlow(t *testing.T) {
 	if completedToken != "token-flow" {
 		t.Fatalf("expected completion token token-flow, got %q", completedToken)
 	}
-	raw, err := base64.StdEncoding.DecodeString(string(completedPayload))
-	if err != nil {
-		t.Fatalf("completed payload should be base64: %v", err)
-	}
-	var response api.FunctionResponse
-	if err := json.Unmarshal(raw, &response); err != nil || response.StatusCode != 200 || response.Body != "ok" {
+	// The response goes to Cadence as JSON bytes: gRPC carries bytes.
+	raw := completedPayload
+	var response domain.FunctionResponse
+	if err := json.Unmarshal(raw, &response); err != nil || response.StatusCode != http.StatusOK || response.Body != "ok" {
 		t.Fatalf("cadence got the result %s (%v), want the function's response", raw, err)
 	}
 	if req.Tenant != "t1" || req.Namespace != "n1" || req.Ref.Function != "fn1" || req.Ref.Alias != "prod" || req.Ref.Version != 3 {
@@ -1008,11 +902,11 @@ func TestPollLoopBuildsAnInvocationWhoseCallerWaits(t *testing.T) {
 		ResolveVersionFn: func(context.Context, string, string, string, string, int64) (int64, error) {
 			return 4, nil
 		},
-		GetVersionFn: func(context.Context, string, string, string, int64) (api.VersionRecord, error) {
-			return api.VersionRecord{
-				Config: api.VersionConfig{
+		GetVersionFn: func(context.Context, string, string, string, int64) (domain.Version, error) {
+			return domain.Version{
+				Config: domain.VersionConfig{
 					TimeoutMS: 30_000,
-					Authz:     api.VersionAuthz{InvokeCadenceRoles: []string{"role:cadence"}},
+					Authz:     domain.VersionAuthz{InvokeCadenceRoles: []string{"role:cadence"}},
 				},
 			}, nil
 		},
@@ -1025,7 +919,7 @@ func TestPollLoopBuildsAnInvocationWhoseCallerWaits(t *testing.T) {
 				return nil, ctx.Err()
 			}
 			return &cadence.ActivityTask{
-				TaskToken:    "token-waits",
+				TaskToken:    []byte("token-waits"),
 				Domain:       "payments",
 				Tasklist:     "tl1",
 				WorkflowID:   "wf1",
@@ -1033,22 +927,22 @@ func TestPollLoopBuildsAnInvocationWhoseCallerWaits(t *testing.T) {
 				ActivityID:   "activity1",
 				ActivityType: "Charge",
 				Attempt:      2,
-				InputBase64:  "aA==",
+				Input:        []byte("h"),
 			}, nil
 		},
 	}
 	p := newTestPoller(store, &testutil.FakeMessaging{}, client)
-	invoked := make(chan api.InvocationRequest, 1)
-	p.invoker = invoke.Func(func(_ context.Context, req api.InvocationRequest) (api.InvocationResult, error) {
+	invoked := make(chan domain.InvocationRequest, 1)
+	p.invoker = invoke.Func(func(_ context.Context, req domain.InvocationRequest) (domain.InvocationResult, error) {
 		invoked <- req
 		cancel()
-		return api.InvocationResult{Status: "success"}, nil
+		return domain.InvocationResult{Status: "success"}, nil
 	})
-	binding := api.WorkerBinding{
+	binding := domain.WorkerBinding{
 		Tenant:      "t1",
 		Namespace:   "n1",
 		Name:        "worker1",
-		ActivityMap: map[string]api.WorkerBindingRef{"Charge": {Function: "fn1", Alias: "prod"}},
+		ActivityMap: map[string]domain.Ref{"Charge": {Function: "fn1", Alias: "prod"}},
 	}
 	before := time.Now()
 	p.pollLoop(ctx, binding, make(chan struct{}, 1))
@@ -1068,10 +962,10 @@ func TestPollLoopBuildsAnInvocationWhoseCallerWaits(t *testing.T) {
 	if req.ActivationID == "" || req.RequestID == "" || req.Tenant != "t1" || req.Namespace != "n1" {
 		t.Fatalf("invocation = %+v", req)
 	}
-	if req.Ref != (api.FunctionRef{Function: "fn1", Alias: "prod", Version: 4}) {
+	if req.Ref != (domain.Ref{Function: "fn1", Alias: "prod", Version: 4}) {
 		t.Fatalf("ref = %+v", req.Ref)
 	}
-	if !api.IntersectsRoles([]string{"role:cadence"}, req.Principal) {
+	if !domain.IntersectsRoles([]string{"role:cadence"}, req.Principal) {
 		t.Fatalf("principal = %+v, want one with the cadence role", req.Principal)
 	}
 	// The function's own timeout bounds the wait.
@@ -1096,14 +990,14 @@ func TestPollLoopRetriesAfterPollErrorWithBackoff(t *testing.T) {
 		},
 	}
 	p := newTestPoller(&testutil.FakePersistence{}, &testutil.FakeMessaging{}, client)
-	binding := api.WorkerBinding{
+	binding := domain.WorkerBinding{
 		Tenant:      "t1",
 		Namespace:   "n1",
 		Name:        "worker1",
 		Domain:      "d1",
 		Tasklist:    "tl1",
 		WorkerID:    "wid1",
-		ActivityMap: map[string]api.WorkerBindingRef{"A": {Function: "fn1", Alias: "prod"}},
+		ActivityMap: map[string]domain.Ref{"A": {Function: "fn1", Alias: "prod"}},
 	}
 	sem := make(chan struct{}, 1)
 
@@ -1136,39 +1030,30 @@ func TestAwaitResultFailsAnActivityThatCouldNotRun(t *testing.T) {
 		},
 	}
 	p := newTestPoller(&testutil.FakePersistence{}, &testutil.FakeMessaging{}, client)
-	var asked []api.InvocationRequest
-	p.invoker = invoke.Func(func(ctx context.Context, req api.InvocationRequest) (api.InvocationResult, error) {
+	var asked []domain.InvocationRequest
+	p.invoker = invoke.Func(func(ctx context.Context, req domain.InvocationRequest) (domain.InvocationResult, error) {
 		if err := ctx.Err(); err != nil {
 			t.Errorf("the invocation was cancelled with the binding: %v", err)
 		}
 		asked = append(asked, req)
-		return api.InvocationResult{}, cserrors.New(cserrors.CSConcurrencyLimit, "the invoker is at its limit")
+		return domain.InvocationResult{}, cserrors.New(cserrors.CSConcurrencyLimit, "the invoker is at its limit")
 	})
 	sem := make(chan struct{}, 1)
 	sem <- struct{}{}
-	p.activation["act1"] = taskInfo{TaskToken: "token1", TaskHash: "h1", Semaphore: sem}
-	if _, err := p.idemStore.Reserve(context.Background(), "h1", "act1", "h1", time.Hour); err != nil {
-		t.Fatalf("reserve: %v", err)
-	}
+	p.activities.add("act1", taskInfo{TaskToken: []byte("token1"), Semaphore: sem})
 	bindingCtx, remove := context.WithCancel(context.Background())
 	remove()
-	inv := api.InvocationRequest{ActivationID: "act1", RequestID: "req1", Trigger: api.Trigger{Type: "cadence"}, DeadlineMS: time.Now().UnixMilli()}
+	inv := domain.InvocationRequest{ActivationID: "act1", RequestID: "req1", Trigger: domain.Trigger{Type: "cadence"}, DeadlineMS: time.Now().UnixMilli()}
 	p.awaitResult(bindingCtx, inv)
 
 	if len(asked) != 1 || asked[0].ActivationID != "act1" || asked[0].RequestID != "req1" || !asked[0].CallerWaits() {
 		t.Fatalf("the invoker was asked for %+v, want the invocation once", asked)
 	}
-	if token != "token1" || reason != "error" || len(sem) != 0 || len(p.activation) != 0 {
-		t.Fatalf("token = %q, reason = %q, slots held = %d, activities remembered = %d", token, reason, len(sem), len(p.activation))
+	if token != "token1" || reason != "error" || len(sem) != 0 || p.activities.count() != 0 {
+		t.Fatalf("token = %q, reason = %q, slots held = %d, activities remembered = %d", token, reason, len(sem), p.activities.count())
 	}
 	if got := failureDetails(t, details); got.Type != "InvokeFailed" || !strings.Contains(got.Message, "the invoker is at its limit") {
 		t.Fatalf("failure details = %+v", got)
-	}
-	// A redelivery of the task is answered with the same failure.
-	rec, ok := p.idemStore.Get(context.Background(), "h1")
-	var cached cadenceCachedResult
-	if !ok || !rec.Terminal || json.Unmarshal(rec.Result, &cached) != nil || cached.Status != "error" || cached.Err == nil || cached.Err.Type != "InvokeFailed" {
-		t.Fatalf("dedup record = %+v (found %v), cached = %+v", rec, ok, cached)
 	}
 }
 
@@ -1176,12 +1061,12 @@ func TestAwaitResultFailsAnActivityThatCouldNotRun(t *testing.T) {
 // did: a success completes the activity, any other status fails it.
 func TestAwaitResultReportsTheInvokersResult(t *testing.T) {
 	for name, tc := range map[string]struct {
-		result     api.InvocationResult
+		result     domain.InvocationResult
 		wantReason string // "" for a completed activity
 	}{
-		"success": {api.InvocationResult{Status: "success", Result: &api.FunctionResponse{StatusCode: 201, Body: "done"}}, ""},
-		"error":   {api.InvocationResult{Status: "error", Error: &api.InvocationError{Type: "TypeError", Message: "x is not a function"}}, "error"},
-		"timeout": {api.InvocationResult{Status: "timeout", Error: &api.InvocationError{Type: "Timeout", Message: "too slow"}}, "timeout"},
+		"success": {domain.InvocationResult{Status: "success", Result: &domain.FunctionResponse{StatusCode: 201, Body: "done"}}, ""},
+		"error":   {domain.InvocationResult{Status: "error", Error: &domain.InvocationError{Type: "TypeError", Message: "x is not a function"}}, "error"},
+		"timeout": {domain.InvocationResult{Status: "timeout", Error: &domain.InvocationError{Type: "Timeout", Message: "too slow"}}, "timeout"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var completed, failed []byte
@@ -1203,21 +1088,21 @@ func TestAwaitResultReportsTheInvokersResult(t *testing.T) {
 				},
 			}
 			p := newTestPoller(&testutil.FakePersistence{}, &testutil.FakeMessaging{}, client)
-			p.invoker = invoke.Func(func(context.Context, api.InvocationRequest) (api.InvocationResult, error) {
+			p.invoker = invoke.Func(func(context.Context, domain.InvocationRequest) (domain.InvocationResult, error) {
 				return tc.result, nil
 			})
 			sem := make(chan struct{}, 1)
 			sem <- struct{}{}
-			p.activation["act1"] = taskInfo{TaskToken: "token1", TaskHash: "h1", Semaphore: sem}
-			p.awaitResult(context.Background(), api.InvocationRequest{ActivationID: "act1", RequestID: "req1"})
+			p.activities.add("act1", taskInfo{TaskToken: []byte("token1"), Semaphore: sem})
+			p.awaitResult(context.Background(), domain.InvocationRequest{ActivationID: "act1", RequestID: "req1"})
 
-			if len(sem) != 0 || len(p.activation) != 0 {
-				t.Fatalf("slots held = %d, activities remembered = %d, want none", len(sem), len(p.activation))
+			if len(sem) != 0 || p.activities.count() != 0 {
+				t.Fatalf("slots held = %d, activities remembered = %d, want none", len(sem), p.activities.count())
 			}
 			if tc.wantReason == "" {
-				raw, err := base64.StdEncoding.DecodeString(string(completed))
-				var response api.FunctionResponse
-				if err != nil || json.Unmarshal(raw, &response) != nil || response.StatusCode != 201 || response.Body != "done" || failed != nil {
+				var response domain.FunctionResponse
+				err := json.Unmarshal(completed, &response)
+				if err != nil || response.StatusCode != http.StatusCreated || response.Body != "done" || failed != nil {
 					t.Fatalf("completed with %q (%v), failed with %q", completed, err, failed)
 				}
 				return

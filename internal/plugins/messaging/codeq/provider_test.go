@@ -18,8 +18,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/osvaldoandrade/sous/internal/api"
+	"github.com/osvaldoandrade/sous/internal/plugins/secrets"
+
 	"github.com/osvaldoandrade/sous/internal/config"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/observability"
 	"github.com/osvaldoandrade/sous/internal/plugins/messaging"
@@ -115,7 +117,7 @@ func newPeer(t *testing.T) (*peer, *Provider) {
 		"thief/" + TenantCredentialPath:  "tk_acme",
 		"hollow/" + TenantCredentialPath: "  ",
 	}
-	built, err := NewFromConfig(cfg)
+	built, err := newFromTestConfig(cfg)
 	if err != nil {
 		t.Fatalf("NewFromConfig: %v", err)
 	}
@@ -181,7 +183,7 @@ func TestNewFromConfigRequiresAWorkingSetup(t *testing.T) {
 		cfg.Plugins.Secrets.Driver = "memory"
 		return cfg
 	}
-	built, err := NewFromConfig(valid())
+	built, err := newFromTestConfig(valid())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -199,7 +201,7 @@ func TestNewFromConfigRequiresAWorkingSetup(t *testing.T) {
 	} {
 		cfg := valid()
 		breakIt(&cfg)
-		if _, err := NewFromConfig(cfg); err == nil || !strings.Contains(err.Error(), name) {
+		if _, err := newFromTestConfig(cfg); err == nil || !strings.Contains(err.Error(), name) {
 			t.Errorf("%s: error = %v", name, err)
 		}
 	}
@@ -324,7 +326,7 @@ func TestRefusedTokenIsReplacedOnce(t *testing.T) {
 func TestPublishRepeatsOnlyWhatCanSucceed(t *testing.T) {
 	peer, p := newPeer(t)
 	peer.on(createRoute, answer{503, `{"error":"leader_unavailable"}`}, answer{429, ``}, answer{202, `{}`})
-	if err := p.PublishInvocation(context.Background(), api.InvocationRequest{RequestID: "req_1", Tenant: "acme"}); err != nil {
+	if err := p.PublishInvocation(context.Background(), domain.InvocationRequest{RequestID: "req_1", Tenant: "acme"}); err != nil {
 		t.Fatal(err)
 	}
 	for _, call := range peer.seen(createRoute) {
@@ -333,18 +335,18 @@ func TestPublishRepeatsOnlyWhatCanSucceed(t *testing.T) {
 		}
 	}
 	peer.on(createRoute, answer{503, ``})
-	wantErrorCode(t, p.PublishInvocation(context.Background(), api.InvocationRequest{RequestID: "req_2"}), cserrors.CSCodeQUnavailable)
+	wantErrorCode(t, p.PublishInvocation(context.Background(), domain.InvocationRequest{RequestID: "req_2"}), cserrors.CSCodeQUnavailable)
 	before := len(peer.seen(createRoute))
 	peer.on(createRoute, answer{400, `{"error":"invalid command"}`})
-	wantErrorCode(t, p.PublishInvocation(context.Background(), api.InvocationRequest{RequestID: "req_3"}), cserrors.CSCodeQPublishFailed)
+	wantErrorCode(t, p.PublishInvocation(context.Background(), domain.InvocationRequest{RequestID: "req_3"}), cserrors.CSCodeQPublishFailed)
 	if n := len(peer.seen(createRoute)) - before; n != 1 {
 		t.Fatalf("a refused publish was tried %d times", n)
 	}
-	wantErrorCode(t, p.PublishInvocation(context.Background(), api.InvocationRequest{}), cserrors.CSCodeQPublishFailed)
+	wantErrorCode(t, p.PublishInvocation(context.Background(), domain.InvocationRequest{}), cserrors.CSCodeQPublishFailed)
 	wantErrorCode(t, p.PublishPlatform(context.Background(), "cs.x", "acme", "T", func() {}), cserrors.CSCodeQPublishFailed)
 	p.dlqInvokeTopic = ""
 	before = len(peer.seen(createRoute))
-	if err := p.PublishDLQInvoke(context.Background(), "acme", "", "dlq_req_1", api.InvocationRequest{}); err != nil || len(peer.seen(createRoute)) != before {
+	if err := p.PublishDLQInvoke(context.Background(), "acme", "", "dlq_req_1", domain.InvocationRequest{}); err != nil || len(peer.seen(createRoute)) != before {
 		t.Fatalf("publishing to a disabled DLQ must do nothing: %v", err)
 	}
 }
@@ -412,20 +414,24 @@ func TestFailedInvocationsOutliveAShortOutage(t *testing.T) {
 	if nackDelay(0) != time.Second || nackDelay(1) != time.Second || nackDelay(3) != 16*time.Second || nackDelay(1000) != maxNackDelay || afterPolicy < 30*time.Minute {
 		t.Fatalf("delays %s %s %s %s, total %s, after a retry policy %s", nackDelay(0), nackDelay(1), nackDelay(3), nackDelay(1000), total, afterPolicy)
 	}
+	// codeQ refuses a schedule whose tasks may be attempted more often.
+	if platformDeliveries*attemptsPerDelivery > 100 {
+		t.Fatalf("%d attempts per task, more than the 100 codeQ allows a schedule", platformDeliveries*attemptsPerDelivery)
+	}
 	last := platformDeliveries*attemptsPerDelivery - 1
 	if deliveryNumber(1) != 1 || deliveryNumber(3) != 2 || deliveryNumber(last) != platformDeliveries {
 		t.Fatalf("deliveries %d %d %d", deliveryNumber(1), deliveryNumber(3), deliveryNumber(last))
 	}
 	peer, p := newPeer(t)
 	peer.on(createRoute, answer{202, `{}`})
-	if err := p.PublishInvocation(context.Background(), api.InvocationRequest{RequestID: "req_1", Tenant: "acme"}); err != nil {
+	if err := p.PublishInvocation(context.Background(), domain.InvocationRequest{RequestID: "req_1", Tenant: "acme"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := p.Publish(context.Background(), "orders", "acme", "T", 1); err != nil {
 		t.Fatal(err)
 	}
 	calls := peer.seen(createRoute)
-	if !strings.Contains(calls[0].body, `"maxAttempts":40`) || strings.Contains(calls[1].body, "maxAttempts") {
+	if !strings.Contains(calls[0].body, `"maxAttempts":100`) || strings.Contains(calls[1].body, "maxAttempts") {
 		t.Fatalf("bodies: %s %s", calls[0].body, calls[1].body)
 	}
 }
@@ -476,12 +482,12 @@ func TestConsumeSettlesEveryTask(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	err := p.ConsumeInvocations(ctx, func(_ context.Context, _ messaging.Delivery, req api.InvocationRequest) (messaging.Outcome, error) {
+	err := p.ConsumeInvocations(ctx, func(_ context.Context, _ messaging.Delivery, req domain.InvocationRequest) (messaging.Outcome, error) {
 		switch req.RequestID {
 		case "fails":
 			return messaging.Outcome{}, errors.New("no")
 		case "answered":
-			return messaging.Outcome{Result: api.InvocationResult{RequestID: "answered", Status: "success"}}, nil
+			return messaging.Outcome{Result: domain.InvocationResult{RequestID: "answered", Status: "success"}}, nil
 		}
 		cancel() // the consumer is stopped while it handles "silent"
 		return messaging.Outcome{}, nil
@@ -579,7 +585,7 @@ func consumers(p *Provider) map[string]consumer {
 		"a platform topic": func(ctx context.Context, h messaging.Handler) error { return p.ConsumePlatform(ctx, "cs.x", h) },
 		"the schedules":    p.ConsumeSchedules,
 		"the invocations": func(ctx context.Context, h messaging.Handler) error {
-			return p.ConsumeInvocations(ctx, func(ctx context.Context, d messaging.Delivery, _ api.InvocationRequest) (messaging.Outcome, error) {
+			return p.ConsumeInvocations(ctx, func(ctx context.Context, d messaging.Delivery, _ domain.InvocationRequest) (messaging.Outcome, error) {
 				return h(ctx, d)
 			})
 		},
@@ -636,9 +642,9 @@ func TestStoppingAConsumerLetsTheTaskInHandFinish(t *testing.T) {
 
 // What the handler decides about a delivery is what the driver tells codeQ.
 func TestOutcomeDecidesWhatBecomesOfTheTask(t *testing.T) {
-	result := api.InvocationResult{
+	result := domain.InvocationResult{
 		ActivationID: "act_1", RequestID: "req_1", Status: "error", DurationMS: 7,
-		Error: &api.InvocationError{Type: "Boom", Message: "it broke"},
+		Error: &domain.InvocationError{Type: "Boom", Message: "it broke"},
 	}
 	resultJSON, _ := json.Marshal(result)
 	for name, tc := range map[string]struct {
@@ -647,22 +653,26 @@ func TestOutcomeDecidesWhatBecomesOfTheTask(t *testing.T) {
 		body    string
 	}{
 		"an answer": {
-			messaging.Outcome{Result: map[string]any{"activation_id": "act_1"}}, "result",
+			messaging.Outcome{Result: map[string]any{"activation_id": "act_1"}},
+			"result",
 			`{"status":"COMPLETED","result":{"activation_id":"act_1"}}`,
 		},
 		"nothing to say": {messaging.Outcome{}, "result", `{"status":"COMPLETED","result":{"ok":true}}`},
 		"a failure for good": {
-			messaging.Outcome{Failed: true, Result: result, Reason: "it broke"}, "result",
+			messaging.Outcome{Failed: true, Result: result, Reason: "it broke"},
+			"result",
 			`{"status":"FAILED","error":"it broke","result":` + string(resultJSON) + `}`,
 		},
 		"a failure with nothing to show": {
-			messaging.Outcome{Failed: true, Reason: "the tick names no schedule"}, "result",
+			messaging.Outcome{Failed: true, Reason: "the tick names no schedule"},
+			"result",
 			`{"status":"FAILED","error":"the tick names no schedule","result":{"ok":false}}`,
 		},
 		// codeQ takes a failure only with its reason, and an answer only as
 		// an object.
 		"a failure without a reason": {
-			messaging.Outcome{Failed: true, Result: result, Reason: "  "}, "result",
+			messaging.Outcome{Failed: true, Result: result, Reason: "  "},
+			"result",
 			`{"status":"FAILED","error":"failed","result":` + string(resultJSON) + `}`,
 		},
 		"an answer that is a list": {
@@ -672,7 +682,8 @@ func TestOutcomeDecidesWhatBecomesOfTheTask(t *testing.T) {
 			messaging.Outcome{Result: "done"}, "result", `{"status":"COMPLETED","result":{"value":"done"}}`,
 		},
 		"an answer that cannot be encoded": {
-			messaging.Outcome{Result: func() {}}, "result",
+			messaging.Outcome{Result: func() {}},
+			"result",
 			`{"status":"COMPLETED","result":{"ok":true,"unencodable":"json: unsupported type: func()"}}`,
 		},
 		"another delivery later": {messaging.Outcome{RetryAfter: 90 * time.Second}, "nack", `{"delaySeconds":90,"reason":"retry"}`},
@@ -681,7 +692,8 @@ func TestOutcomeDecidesWhatBecomesOfTheTask(t *testing.T) {
 		// Asking for another delivery leaves the task without an answer,
 		// whatever else the outcome says.
 		"another delivery of a failure": {
-			messaging.Outcome{RetryAfter: 2 * time.Second, Failed: true, Result: result, Reason: "it broke"}, "nack",
+			messaging.Outcome{RetryAfter: 2 * time.Second, Failed: true, Result: result, Reason: "it broke"},
+			"nack",
 			`{"delaySeconds":2,"reason":"retry"}`,
 		},
 	} {
@@ -876,7 +888,7 @@ func TestPutScheduleSendsTheEnvelopeOfItsTicks(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantJSON(t, "the spec of a plain schedule", peer.seen(route)[2].body,
-		`{"cron":"@every 30s","command":"cs.schedule","maxAttempts":40,"payload":{"schema":"cs.envelope.v1","id":"","ts_ms":0,"tenant":"acme","type":"ScheduleTick","body":null}}`)
+		`{"cron":"@every 30s","command":"cs.schedule","maxAttempts":100,"payload":{"schema":"cs.envelope.v1","id":"","ts_ms":0,"tenant":"acme","type":"ScheduleTick","body":null}}`)
 }
 
 func TestPutScheduleExplainsRefusals(t *testing.T) {
@@ -1015,4 +1027,18 @@ func TestCloseReleasesTheSecretProvider(t *testing.T) {
 	if _, ok := p.client.tokens.secrets.(*memory.Provider); !ok {
 		t.Fatalf("secrets provider = %T", p.client.tokens.secrets)
 	}
+}
+
+// newFromTestConfig builds the provider with the secrets provider cfg names,
+// as cs-server assembles it: memory, or none for any other driver.
+func newFromTestConfig(cfg config.Config) (messaging.Provider, error) {
+	var tenantSecrets secrets.Provider
+	if cfg.Plugins.Secrets.Driver == "memory" {
+		built, err := memory.NewFromConfig(cfg)
+		if err != nil {
+			return nil, err
+		}
+		tenantSecrets = built
+	}
+	return NewFromConfig(cfg, tenantSecrets)
 }

@@ -11,12 +11,14 @@ import (
 	"time"
 
 	"github.com/osvaldoandrade/sous/internal/authz"
+	"github.com/osvaldoandrade/sous/internal/cadence"
 	"github.com/osvaldoandrade/sous/internal/config"
 	"github.com/osvaldoandrade/sous/internal/invoke"
 	"github.com/osvaldoandrade/sous/internal/observability"
 	"github.com/osvaldoandrade/sous/internal/plugins/messaging"
 	"github.com/osvaldoandrade/sous/internal/plugins/persistence"
 	"github.com/osvaldoandrade/sous/internal/plugins/secrets"
+	"github.com/osvaldoandrade/sous/internal/runtime"
 )
 
 // The names of the roles, as the --roles flag takes them.
@@ -39,14 +41,26 @@ type Deps struct {
 	Invoker invoke.Invoker
 	// Metrics are served by every role at /metrics. Nil measures nothing.
 	Metrics *observability.Metrics
+	// Installation is the identity the processes of this installation show
+	// and recognize each other by. The invoker role needs it.
+	Installation *invoke.Installation
+	// Runtimes builds the runtimes the invoker role runs functions on in its
+	// own process, with what it gives every function. Nil runs cs-js alone.
+	Runtimes runtime.Assembler
+	// Cadence is the Cadence frontend, built from cs_cadence_poller.cadence;
+	// nil when the configuration names none. The cadence role needs it.
+	Cadence cadence.Frontend
+	// CadenceHeartbeats records the heartbeats of the activities the
+	// invoker role runs (cs.cadence.heartbeat), at the rate
+	// cs_cadence_poller.heartbeat.max_per_second allows. Nil when there is
+	// no Cadence: a heartbeat then fails.
+	CadenceHeartbeats runtime.CadenceProvider
 }
 
-// shutdownGrace is how long requests in flight get to finish when a role stops.
-const shutdownGrace = 10 * time.Second
-
 // Serve runs an HTTP server until ctx ends, then lets requests in flight
-// finish. It returns nil when it stopped because ctx ended.
-func Serve(ctx context.Context, server *http.Server) error {
+// finish for up to grace (server.shutdown_grace_ms) before it closes them. It
+// returns nil when it stopped because ctx ended.
+func Serve(ctx context.Context, server *http.Server, grace time.Duration) error {
 	failed := make(chan error, 1)
 	go func() { failed <- server.ListenAndServe() }()
 	select {
@@ -54,7 +68,7 @@ func Serve(ctx context.Context, server *http.Server) error {
 		return err
 	case <-ctx.Done():
 	}
-	stop, cancel := context.WithTimeout(context.WithoutCancel(ctx), shutdownGrace)
+	stop, cancel := context.WithTimeout(context.WithoutCancel(ctx), grace)
 	defer cancel()
 	if err := server.Shutdown(stop); err != nil {
 		_ = server.Close()

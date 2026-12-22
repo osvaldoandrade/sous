@@ -3,6 +3,7 @@ package observability
 import (
 	"context"
 	"net/http"
+	"strings"
 )
 
 // ParentActivationHeader is the request header used to propagate the
@@ -40,17 +41,52 @@ func ParentFrom(ctx context.Context) string {
 	return v
 }
 
-// InjectParentHeader copies the parent activation ID from ctx onto an
-// outbound HTTP request. Safe to call with a nil request or empty context:
-// the function is a no-op when there is nothing to propagate. The header
-// name is the documented ParentActivationHeader constant so the receiving
-// gateway can match without coordinating string literals.
-func InjectParentHeader(req *http.Request, ctx context.Context) {
-	if req == nil {
+type parentHostsKey struct{}
+
+// WithParentHosts returns a context whose outbound requests may carry the
+// parent activation to hosts: the names under which functions reach the
+// installation's own HTTP gateway (cs_invoker_pool.parent_activation_hosts).
+// Without it the header goes nowhere.
+func WithParentHosts(ctx context.Context, hosts []string) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if len(hosts) == 0 {
+		return ctx
+	}
+	return context.WithValue(ctx, parentHostsKey{}, append([]string(nil), hosts...))
+}
+
+// parentHostAllowed reports whether a request to hostname may carry the
+// parent activation of ctx. Host names are compared without regard to case.
+func parentHostAllowed(ctx context.Context, hostname string) bool {
+	if ctx == nil {
+		return false
+	}
+	hosts, _ := ctx.Value(parentHostsKey{}).([]string)
+	for _, host := range hosts {
+		if strings.EqualFold(host, hostname) {
+			return true
+		}
+	}
+	return false
+}
+
+// InjectParentHeader makes an outbound request carry ParentActivationHeader
+// exactly when it goes to the installation's gateway: when ctx carries a
+// parent activation (WithParent) and the request's host is one set with
+// WithParentHosts. The value is then always the parent activation of ctx.
+// To any other host the header is removed, whoever set it, so that the
+// activations of a tenant are not told to third parties. Call it after the
+// function's own headers are set, and again for every redirect. Safe to call
+// with a nil request or context.
+func InjectParentHeader(ctx context.Context, req *http.Request) {
+	if req == nil || req.URL == nil {
 		return
 	}
 	parent := ParentFrom(ctx)
-	if parent == "" {
+	if parent == "" || !parentHostAllowed(ctx, req.URL.Hostname()) {
+		req.Header.Del(ParentActivationHeader)
 		return
 	}
 	req.Header.Set(ParentActivationHeader, parent)

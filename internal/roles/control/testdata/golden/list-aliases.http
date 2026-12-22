@@ -1,0 +1,4 @@
+200
+Content-Type: application/json
+
+{"items":[{"alias":"canary","version":4,"updated_at_ms":1700000000200},{"alias":"prod","version":3,"updated_at_ms":1700000000100}],"next_cursor":""}

@@ -21,6 +21,11 @@ service:
 
 resources: {}
 
+# How long Kubernetes waits for a pod that was told to stop before it kills
+# it. Keep it above config's server.shutdown_grace_ms, which is how long the
+# server lets requests in flight finish.
+terminationGracePeriodSeconds: 40
+
 # Secret with the Tikti API key of the tenant reserved for this installation's
 # own codeQ queues. The services read it as CS_CODEQ_CREDENTIAL. The key
 # needs the scope codeq:admin besides the worker scopes: the schedules of all
@@ -39,6 +44,10 @@ cefasdbCredentialSecret:
 config: |
   cluster_name: cs-prod-1
   environment: prod
+  server:
+    # Requests in flight get this long to finish when a pod stops; keep
+    # terminationGracePeriodSeconds above it.
+    shutdown_grace_ms: 30000
   plugins:
     authn:
       driver: tikti
@@ -86,6 +95,10 @@ config: |
     # Where cs-control, cs-http-gateway and cs-cadence-poller reach the
     # invoker: its Service in this chart's namespace.
     url: http://cs-invoker-pool.code-sous-system.svc.cluster.local:8082
+    # The host names under which functions reach this installation's HTTP
+    # gateway. Only a cs.http.fetch to one of them carries
+    # X-CS-Parent-Activation; empty sends the header nowhere.
+    parent_activation_hosts: []
     workers:
       threads: 32
       max_inflight: 2048
@@ -105,9 +118,20 @@ config: |
       max_result_bytes: 262144
       max_error_bytes: 65536
       max_log_bytes: 1048576
+  # The gRPC API of the Cadence frontend (uber.cadence.api.v1, port 7833).
+  # cs-cadence-poller takes the tasks of the worker bindings from it, and
+  # cs-invoker-pool records there the heartbeats of the activities it runs, so
+  # both need to reach it. Leave addr empty without Cadence.
   cs_cadence_poller:
     cadence:
-      addr: code-flow:7933
+      addr: cadence-frontend:7833
+      # identity: ""      # how the pods name themselves to Cadence; default sous@<pod name>
+      tls:
+        enabled: false
+        # ca_file: /etc/cadence/ca.pem
+        # cert_file: /etc/cadence/client.pem
+        # key_file: /etc/cadence/client.key
+        # server_name: cadence-frontend
     refresh_seconds: 10
     heartbeat:
       max_per_second: 2

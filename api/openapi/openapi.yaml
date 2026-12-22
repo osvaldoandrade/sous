@@ -1,0 +1,3667 @@
+openapi: 3.1.0
+info:
+  title: Sous HTTP API
+  version: v1
+  summary: The control plane and the HTTP gateway of Sous.
+  description: |
+    The HTTP API of Sous. The control plane manages functions, their drafts,
+    versions and aliases, schedules, Cadence worker bindings, codeQ
+    subscriptions, the egress policy and signing keys of a tenant, and reads
+    activations and the audit history. The HTTP gateway runs functions for web
+    clients.
+
+    This file documents the API, version v1. Its source is
+    api/openapi/openapi.yaml, and package api holds the same contract in Go:
+    each schema here is a type there. Tests in api/openapi and in the control
+    and gateway roles fail when the document disagrees with the routers, with
+    the statuses and query parameters of the handlers, or with the Go types.
+    Within v1 the API changes additively only. Both roles serve the document
+    at GET /v1/openapi.json and GET /v1/openapi.yaml.
+
+    Every error has the body ErrorEnvelope, and its HTTP status follows from
+    its code (see ErrorCode). An invalid request is 400, and its details name
+    the fields at fault when there are some. A record that does not exist is
+    reported as 404 CS_NOT_FOUND, and so is a path that no route has; a method
+    that the routes of a path do not serve is 405 CS_METHOD_NOT_ALLOWED, with
+    Allow. A record that cannot be created because another holds its place is
+    409 CS_ALREADY_EXISTS. A failure of the server itself is 500 CS_INTERNAL,
+    whose message does not carry the cause: the log of the server has it under
+    the request_id. CefasDB or codeQ out of reach is 503, and a function that
+    does not end by its deadline, for a caller that waits, is 504
+    CS_RUNTIME_TIMEOUT. Every response carries X-Request-Id: the value of the
+    request's X-Request-Id header, or a new one.
+
+    Request bodies are JSON, and the control plane refuses a body with a field
+    it does not know (400 CS_VALIDATION_FAILED) and a body larger than 32 MiB
+    (413 CS_BODY_TOO_LARGE). Every POST and PUT of the control plane but the
+    rotation of a signing key, and every request of the gateway, take an
+    Idempotency-Key (see the parameter IdempotencyKey).
+  license:
+    name: MIT
+    identifier: MIT
+servers:
+  - url: http://localhost:8080
+    description: >-
+      Control plane, the control role of cs-server. The address is the one of
+      config.example.yaml (cs_control.http.addr).
+  - url: http://localhost:8081
+    description: >-
+      HTTP gateway, the gateway role of cs-server. The address is the one of
+      config.example.yaml (cs_http_gateway.http.addr).
+tags:
+  - name: Health
+    description: Liveness, readiness and metrics. Both roles serve them.
+  - name: Documentation
+    description: This document. Both roles serve it.
+  - name: Info
+    description: What the server is and can do, for a client to negotiate with.
+  - name: Auth
+    description: The identity provider of the installation and the caller's identity.
+  - name: Functions
+    description: Functions, their drafts, versions, SBOMs and aliases.
+  - name: Invocations
+    description: Running a function through the control plane.
+  - name: Activations
+    description: The records, logs and call trees of function runs.
+  - name: Schedules
+    description: Schedules that run a function at an interval or on a cron rule.
+  - name: Cadence
+    description: Bindings that let Cadence tasks run functions.
+  - name: Subscriptions
+    description: codeQ subscriptions that run a function for each message on a topic.
+  - name: Egress
+    description: The outbound network policy of a tenant.
+  - name: Audit
+    description: The audit history of a tenant.
+  - name: Signing keys
+    description: The Ed25519 key a tenant signs its bundles with.
+  - name: Web
+    description: Running a function as an HTTP endpoint, through the gateway.
+
+paths:
+  /healthz:
+    get:
+      operationId: getHealth
+      tags: [Health]
+      summary: Tell whether the process is alive
+      description: Answers as long as the process serves HTTP. It checks nothing else.
+      responses:
+        '200':
+          description: The process is alive.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/HealthStatus'}
+
+  /readyz:
+    get:
+      operationId: getReadiness
+      tags: [Health]
+      summary: Tell whether the process can serve requests
+      description: Pings the storage (CefasDB) and then the queue (codeQ).
+      responses:
+        '200':
+          description: The storage and the queue answer.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ReadyStatus'}
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /metrics:
+    get:
+      operationId: getMetrics
+      tags: [Health]
+      summary: Export the metrics of the process
+      description: >-
+        The Prometheus text exposition format. The route answers every HTTP
+        method in the same way; GET is the one to use.
+      responses:
+        '200':
+          description: The metrics.
+          content:
+            text/plain:
+              schema: {type: string}
+
+  /v1/openapi.json:
+    get:
+      operationId: getOpenAPIJSON
+      tags: [Documentation]
+      summary: Get this document as JSON
+      responses:
+        '200':
+          description: The document.
+          content:
+            application/json:
+              schema: {type: object}
+
+  /v1/openapi.yaml:
+    get:
+      operationId: getOpenAPIYAML
+      tags: [Documentation]
+      summary: Get this document as YAML
+      responses:
+        '200':
+          description: The document, as written in api/openapi/openapi.yaml.
+          content:
+            application/yaml:
+              schema: {type: string}
+
+  /v1/info:
+    servers:
+      - url: http://localhost:8080
+        description: Control plane
+    get:
+      operationId: getInfo
+      tags: [Info]
+      summary: Tell what the server is and can do
+      description: >-
+        The release of the server, the version of the API it speaks, its
+        limits and its features. It needs no token, so that a client can read
+        it before anything else, to negotiate.
+      responses:
+        '200':
+          description: The server.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Info'}
+
+  /v1/auth/provider:
+    servers:
+      - url: http://localhost:8080
+        description: Control plane
+    get:
+      operationId: getLoginInfo
+      tags: [Auth]
+      summary: Tell where to get an access token
+      description: >-
+        What a client needs to get a token that the installation accepts. All of
+        it is public: the issuer is written in every token.
+      responses:
+        '200':
+          description: The identity provider.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/LoginInfo'}
+
+  /v1/auth/whoami:
+    servers:
+      - url: http://localhost:8080
+        description: Control plane
+    get:
+      operationId: getWhoami
+      tags: [Auth]
+      summary: Tell how the installation reads the caller's token
+      description: >-
+        Whose token it is, its tenant and what it may do. It is how a client
+        proves that a login worked. No action is required.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: The caller.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Whoami'}
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /v1/tenants/{tenant}/namespaces:
+    servers:
+      - url: http://localhost:8080
+        description: Control plane
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+    get:
+      operationId: listNamespaces
+      tags: [Functions]
+      summary: List the namespaces that hold functions
+      description: >-
+        Requires the action cs:function:read. The namespaces of the tenant
+        that hold a function whose delete has not started, by name, a page at
+        a time.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: A page of the namespaces, possibly empty.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/NamespaceList'}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /v1/tenants/{tenant}/namespaces/{namespace}/functions:
+    servers:
+      - url: http://localhost:8080
+        description: Control plane
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Namespace'
+    post:
+      operationId: createFunction
+      tags: [Functions]
+      summary: Create a function
+      description: >-
+        Requires the action cs:function:create. The tenant must match
+        ^(?:[a-z][a-z0-9-]{1,62}|t_[a-z0-9]{6,32})$ and the namespace
+        ^[a-z][a-z0-9_-]{2,63}$, or the answer is 400 CS_VALIDATION_NAME_INVALID.
+        Creating a function that exists with the same runtime, entry and handler
+        answers 200 with the existing record; with others, or while a delete of
+        the function has not finished, 409 CS_ALREADY_EXISTS. A deleted
+        function can be created again; it starts without aliases or versions.
+        A field at fault is named in the details of the error.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CreateFunctionRequest'}
+      responses:
+        '200':
+          description: The function already existed as asked.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Function'}
+        '201':
+          description: The function was created.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Function'}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    get:
+      operationId: listFunctions
+      tags: [Functions]
+      summary: List the functions of a namespace
+      description: >-
+        Requires the action cs:function:read. The functions of the namespace
+        whose delete has not started, by name, a page at a time. A function
+        is listed from the moment its create answers.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: A page of the functions, possibly empty.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/FunctionList'}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /v1/tenants/{tenant}/namespaces/{namespace}/functions/{name}:
+    servers:
+      - url: http://localhost:8080
+        description: Control plane
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Namespace'
+      - $ref: '#/components/parameters/FunctionName'
+    get:
+      operationId: getFunction
+      tags: [Functions]
+      summary: Read a function, its aliases and its latest version
+      description: >-
+        Requires the action cs:function:read. A function that does not exist is
+        404 CS_NOT_FOUND, and so is one whose delete has not finished unless
+        include_deleted is true.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: include_deleted
+          in: query
+          required: false
+          description: The value true also returns a function whose delete has not finished.
+          schema: {type: string, enum: ['true']}
+      responses:
+        '200':
+          description: The function.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/FunctionDetail'}
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    delete:
+      operationId: deleteFunction
+      tags: [Functions]
+      summary: Delete a function
+      description: >-
+        Requires the action cs:function:delete. Stops the function on every
+        path and frees its name: the function is marked deleted, so that
+        nothing runs it; its schedules (with their rules on codeQ), its
+        subscriptions and its activities in worker bindings are removed; then
+        its aliases, versions, drafts and record. Version numbers are never
+        reused: a function created again under the name goes on from the last
+        number. A function that does not exist, or whose delete finished, is
+        404 CS_NOT_FOUND; deleting again finishes a delete that stopped midway.
+        The answer is 204 without a body.
+      security:
+        - bearerAuth: []
+      responses:
+        '204':
+          $ref: '#/components/responses/NoContent'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /v1/tenants/{tenant}/namespaces/{namespace}/functions/{name}/draft:
+    servers:
+      - url: http://localhost:8080
+        description: Control plane
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Namespace'
+      - $ref: '#/components/parameters/FunctionName'
+    put:
+      operationId: uploadDraft
+      tags: [Functions]
+      summary: Upload the files of a new draft
+      description: >-
+        Requires the action cs:function:draft:upload. The function must exist
+        and not be deleted (404 CS_NOT_FOUND). Each upload makes a new
+        draft with its own ID, which expires after cs_control.limits.draft_ttl_seconds.
+        The body is the JSON of UploadDraftRequest, or the bundle itself as a
+        .tar.gz (Content-Type application/gzip, or application/x-gzip) or a
+        .tar (application/x-tar). An archive may hold files and directories,
+        each path once; a leading ./ is taken off the paths. Whatever the
+        format, the draft is the same canonical bundle of the same files. A
+        bundle larger than cs_control.limits.max_bundle_bytes, or an archive
+        body larger than that, is refused with 413 CS_BUNDLE_TOO_LARGE; an
+        archive that cannot be read, or that holds a link or another kind of
+        entry, is 400 CS_VALIDATION_FAILED. The body may take the read timeout
+        of the control plane plus the time its largest size takes at 128 KiB/s.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/UploadDraftRequest'}
+          application/gzip:
+            schema:
+              type: string
+              contentMediaType: application/gzip
+              description: A .tar.gz of the files of the bundle, by their paths in it.
+          application/x-gzip:
+            schema:
+              type: string
+              contentMediaType: application/gzip
+              description: The same as application/gzip.
+          application/x-tar:
+            schema:
+              type: string
+              contentMediaType: application/x-tar
+              description: A .tar of the files of the bundle, by their paths in it.
+      responses:
+        '200':
+          description: The draft was stored.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/DraftUploaded'}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /v1/tenants/{tenant}/namespaces/{namespace}/functions/{name}/versions:
+    servers:
+      - url: http://localhost:8080
+        description: Control plane
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Namespace'
+      - $ref: '#/components/parameters/FunctionName'
+    post:
+      operationId: publishVersion
+      tags: [Functions]
+      summary: Publish a draft as a new version
+      description: >-
+        Requires the action cs:function:publish. The function must exist and
+        not be deleted, and the draft must exist (404 CS_NOT_FOUND). The draft's
+        manifest.json is validated (400 CS_VALIDATION_MANIFEST_INVALID), a workflow function is
+        checked for nondeterministic calls (422 CS_WORKFLOW_NON_DETERMINISTIC),
+        declared imports are frozen into the bundle, and an SBOM is built. Config
+        limits left at 0 take the manifest's. A draft keeps its version number,
+        so repeating an interrupted publish completes it, and repeating one
+        that ended, whose answer was lost, answers 200 with the version it
+        made, as long as the draft is kept (cs_control.limits.draft_ttl_seconds
+        after its publish); the alias does not move again. Publishing it again
+        with other code or configuration is 409 CS_IDEMPOTENCY_CONFLICT. When
+        plugins.signing.required is true, X-CS-Signature is required (400
+        CS_SIGNATURE_MISSING). The signature covers the bundle, the function
+        and the configuration the version is stored with, the manifest's
+        limits and capabilities filled in; a signature that does not verify,
+        that names a key other than the tenant's active one, or whose key the
+        tenant revoked, is 400 CS_SIGNATURE_INVALID, and a tenant without a
+        signing key 404
+        CS_SIGNATURE_KEY_NOT_FOUND.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/Signature'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/PublishVersionRequest'}
+      responses:
+        '200':
+          description: The draft was published before; the answer is the version that publish made.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/VersionPublished'}
+        '201':
+          description: The version was published.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/VersionPublished'}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '422':
+          $ref: '#/components/responses/WorkflowNonDeterministic'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    get:
+      operationId: listVersions
+      tags: [Functions]
+      summary: List the versions of a function
+      description: >-
+        Requires the action cs:function:read. The published versions of the
+        function, by number, a page at a time. A function that does not
+        exist, or whose delete has started, is 404 CS_NOT_FOUND.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: A page of the versions, possibly empty.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/VersionList'}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /v1/tenants/{tenant}/namespaces/{namespace}/functions/{name}/versions/{version}:
+    servers:
+      - url: http://localhost:8080
+        description: Control plane
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Namespace'
+      - $ref: '#/components/parameters/FunctionName'
+      - $ref: '#/components/parameters/Version'
+    get:
+      operationId: getVersion
+      tags: [Functions]
+      summary: Read a version of a function
+      description: >-
+        Requires the action cs:function:read. A function that does not exist
+        or whose delete has started, or a version it does not have, is 404
+        CS_NOT_FOUND.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: The version.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Version'}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /v1/tenants/{tenant}/namespaces/{namespace}/functions/{name}/versions/{version}/sbom:
+    servers:
+      - url: http://localhost:8080
+        description: Control plane
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Namespace'
+      - $ref: '#/components/parameters/FunctionName'
+      - $ref: '#/components/parameters/Version'
+    get:
+      operationId: getVersionSBOM
+      tags: [Functions]
+      summary: Get the SBOM of a version
+      description: >-
+        Requires the action cs:function:read. The CycloneDX 1.5 document built
+        when the version was published, served with the content type
+        application/vnd.cyclonedx+json; version=1.5.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: The SBOM.
+          content:
+            application/vnd.cyclonedx+json:
+              schema:
+                type: object
+                description: A CycloneDX 1.5 JSON document.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /v1/tenants/{tenant}/namespaces/{namespace}/functions/{name}/aliases/{alias}:
+    servers:
+      - url: http://localhost:8080
+        description: Control plane
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Namespace'
+      - $ref: '#/components/parameters/FunctionName'
+      - $ref: '#/components/parameters/Alias'
+    put:
+      operationId: setAlias
+      tags: [Functions]
+      summary: Point an alias at a version
+      description: >-
+        Requires the action cs:function:alias:set. The version must exist. An
+        alias that does not match its pattern is 400 CS_VALIDATION_NAME_INVALID.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/SetAliasRequest'}
+      responses:
+        '200':
+          description: >-
+            The alias points at the version. updated_at_ms is the time of the
+            answer, which can differ slightly from the time stored.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Alias'}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    get:
+      operationId: getAlias
+      tags: [Functions]
+      summary: Read an alias of a function
+      description: >-
+        Requires the action cs:function:read. A function that does not exist
+        or whose delete has started, or an alias it does not have, is 404
+        CS_NOT_FOUND. An alias that does not match its pattern is 400
+        CS_VALIDATION_NAME_INVALID.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: The alias.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Alias'}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    delete:
+      operationId: deleteAlias
+      tags: [Functions]
+      summary: Delete an alias of a function
+      description: >-
+        Requires the action cs:function:alias:delete. The version stays; what
+        runs the function through the alias (an invocation, a schedule, a
+        subscription or a worker binding) is 404 CS_NOT_FOUND from then on. A
+        function that does not exist or whose delete has started, or an alias
+        it does not have, is 404 CS_NOT_FOUND.
+      security:
+        - bearerAuth: []
+      responses:
+        '204':
+          description: The alias is deleted.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /v1/tenants/{tenant}/namespaces/{namespace}/functions/{name}/aliases:
+    servers:
+      - url: http://localhost:8080
+        description: Control plane
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Namespace'
+      - $ref: '#/components/parameters/FunctionName'
+    get:
+      operationId: listAliases
+      tags: [Functions]
+      summary: List the aliases of a function
+      description: >-
+        Requires the action cs:function:read. The aliases of the function, by
+        name, a page at a time. A function that does not exist, or whose
+        delete has started, is 404 CS_NOT_FOUND.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: A page of the aliases, possibly empty.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AliasList'}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /v1/tenants/{tenant}/namespaces/{namespace}/functions/{name}:invoke:
+    servers:
+      - url: http://localhost:8080
+        description: Control plane
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Namespace'
+      - $ref: '#/components/parameters/FunctionName'
+    post:
+      operationId: invokeFunction
+      tags: [Invocations]
+      summary: Run a function
+      description: >-
+        Requires the action cs:function:invoke:api, and a role that the
+        version's authz.invoke_http_roles lists (403 CS_AUTHZ_ROLE_MISSING). In
+        sync mode the function runs now and the answer is its outcome, also when
+        the function failed, but a function that does not end by its deadline
+        is 504 CS_RUNTIME_TIMEOUT, whose message names the activation. In
+        async mode the activation is recorded as queued, the invocation is
+        queued on codeQ, and the answer is 202 at once, with the activation at
+        Location: GET it, with ?wait= to hold until it finished. A mode other
+        than sync or async is 400 CS_VALIDATION_FAILED. A tenant over its
+        request rate (the per-tenant token bucket of the gateway, of
+        cs_http_gateway.rate_limits.tenant_rps, 429 CS_RATE_LIMITED), or a
+        function or invoker at its concurrency limit, is 429 with Retry-After.
+        A function that is deleted, or whose alias or version does not exist,
+        is 404 CS_NOT_FOUND, and nothing runs or is queued.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/InvokeAPIRequest'}
+      responses:
+        '200':
+          description: The function ran (sync mode).
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/InvokeResult'}
+        '202':
+          description: The invocation was queued (async mode).
+          headers:
+            Location:
+              description: The path of the activation, /v1/tenants/{tenant}/activations/{activation_id}, which reads queued at once.
+              schema: {type: string}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/InvokeQueued'}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+
+  /v1/tenants/{tenant}/activations:
+    servers:
+      - url: http://localhost:8080
+        description: Control plane
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+    get:
+      operationId: listActivations
+      tags: [Activations]
+      summary: List the activations of a tenant
+      description: >-
+        Requires the action cs:activation:read. The finished activations of
+        the tenant that the query selects, newest first, a page at a time. An
+        activation is listed once it finished, until its record expires; an
+        item has no result and no error stack, and the message of its error
+        is cut to 1024 bytes: GET .../activations/{activation_id} reads the
+        whole record. A page looks at no more than 1000 activations to find
+        the ones the query selects, so it can hold fewer than limit and still
+        have a next_cursor.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: namespace
+          in: query
+          required: false
+          description: Only the activations of functions of this namespace.
+          schema: {type: string}
+        - name: function
+          in: query
+          required: false
+          description: >-
+            Only the activations of functions of this name. With namespace,
+            the list of that one function is read, which is the fastest.
+          schema: {type: string}
+        - name: status
+          in: query
+          required: false
+          description: Only the activations with this status, such as success, error or timeout.
+          schema: {type: string}
+        - name: since
+          in: query
+          required: false
+          description: >-
+            Only the activations that started at or after this time, in Unix
+            milliseconds. Anything but a number from 0 on is 400
+            CS_VALIDATION_FAILED.
+          schema: {type: integer, format: int64, minimum: 0}
+        - name: until
+          in: query
+          required: false
+          description: >-
+            Only the activations that started before this time, in Unix
+            milliseconds. Anything but a number from 0 on is 400
+            CS_VALIDATION_FAILED.
+          schema: {type: integer, format: int64, minimum: 0}
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: A page of the activations, possibly empty.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ActivationList'}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /v1/tenants/{tenant}/activations/{activation_id}:
+    servers:
+      - url: http://localhost:8080
+        description: Control plane
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/ActivationID'
+    get:
+      operationId: getActivation
+      tags: [Activations]
+      summary: Read an activation
+      description: >-
+        Requires the action cs:activation:read. A finished activation that
+        expired a short while ago is 410 CS_ACTIVATION_TTL_EXPIRED. With wait,
+        the answer is held until the activation reached its final state or the
+        wait is over, whichever comes first, and is the record either way: its
+        status says whether it finished. An activation that is not on record,
+        or that expired, is answered at once.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: wait
+          in: query
+          required: false
+          description: >-
+            How long to hold the answer while the activation is queued or
+            running: a duration such as 30s or 1m, or a number of seconds. It is
+            cut to 60s. Anything else is 400 CS_VALIDATION_FAILED.
+          schema: {type: string, examples: ['30s', '60']}
+      responses:
+        '200':
+          description: The activation.
+          headers:
+            X-CS-Truncated:
+              description: Set to "result" when the stored result was cut to its size limit.
+              schema: {type: string, const: result}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Activation'}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '410':
+          $ref: '#/components/responses/Gone'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /v1/tenants/{tenant}/activations/{activation_id}/logs:
+    servers:
+      - url: http://localhost:8080
+        description: Control plane
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/ActivationID'
+    get:
+      operationId: getActivationLogs
+      tags: [Activations]
+      summary: Read the log of an activation
+      description: >-
+        Requires the action cs:activation:read. A page of log lines from cursor
+        on. The answer is JSON by default; format=ndjson or an Accept header
+        with application/x-ndjson answers NDJSON, a LogEntry per line of the
+        log followed by a LogTrailer, and format=sse or text/event-stream
+        answers Server-Sent Events, an event "log" whose data is a LogEntry for
+        each line of the log, then an event "trailer" whose data is a
+        LogTrailer. The format parameter wins over Accept. The log is stored
+        whole when its activation finished; before that it reads as an empty
+        page. The eof of the trailer is true only when the log is complete
+        and the page reaches its end: a client that follows the log asks again
+        from next_cursor until then. The JSON answer has no eof.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: cursor
+          in: query
+          required: false
+          description: The offset to start at, from a previous answer. A missing or malformed cursor starts at the beginning.
+          schema: {type: string}
+        - name: limit
+          in: query
+          required: false
+          description: The number of lines, 1 to 500. Any other value is ignored and 100 is used.
+          schema: {type: integer, minimum: 1, maximum: 500, default: 100}
+        - name: format
+          in: query
+          required: false
+          description: ndjson or sse streams the log; anything else answers JSON.
+          schema: {type: string, enum: [ndjson, sse]}
+      responses:
+        '200':
+          description: A page of the log.
+          headers:
+            X-CS-Truncated:
+              description: Set to "logs" when the log reached its size limit and was cut.
+              schema: {type: string, const: logs}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ActivationLogs'}
+            application/x-ndjson:
+              schema:
+                type: string
+                description: >-
+                  A LogEntry {"offset": <n>, "line": "<line>"} on a line of its
+                  own for each line of the log, then a LogTrailer
+                  {"eof": <bool>, "next_cursor": "<offset>", "truncated": <bool>}.
+            text/event-stream:
+              schema:
+                type: string
+                description: >-
+                  For each line of the log an event "log" whose data is a
+                  LogEntry, then an event "trailer" whose data is a LogTrailer.
+                  The data of an event is JSON on one line, in which the line
+                  breaks of the log are escaped.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /v1/tenants/{tenant}/activations/{activation_id}/tree:
+    servers:
+      - url: http://localhost:8080
+        description: Control plane
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/ActivationID'
+    get:
+      operationId: getActivationTree
+      tags: [Activations]
+      summary: Read the tree of activations an activation started
+      description: >-
+        Requires the action cs:activation:read. The activation and the ones its
+        code triggered, breadth first, to a depth of 10 and at most 1000 nodes.
+        A child whose record is gone appears with its IDs only.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: The tree.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ActivationTree'}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '410':
+          $ref: '#/components/responses/Gone'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /v1/tenants/{tenant}/namespaces/{namespace}/schedules:
+    servers:
+      - url: http://localhost:8080
+        description: Control plane
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Namespace'
+    post:
+      operationId: createSchedule
+      tags: [Schedules]
+      summary: Create a schedule
+      description: >-
+        Requires the action cs:schedule:create. A name that is taken is
+        refused with 409 CS_ALREADY_EXISTS, and the schedule that has it is
+        left as it is: to change a schedule, delete it and create it again.
+        The rule is given to codeQ, which produces the ticks, and then the
+        record is stored.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CreateScheduleRequest'}
+      responses:
+        '201':
+          description: The schedule.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Schedule'}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    get:
+      operationId: listSchedules
+      tags: [Schedules]
+      summary: List the schedules of a namespace
+      description: >-
+        Requires the action cs:schedule:read. The schedules of the namespace,
+        by name, a page at a time.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: A page of the schedules, possibly empty.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ScheduleList'}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /v1/tenants/{tenant}/namespaces/{namespace}/schedules/{name}:
+    servers:
+      - url: http://localhost:8080
+        description: Control plane
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Namespace'
+      - $ref: '#/components/parameters/ScheduleName'
+    get:
+      operationId: getSchedule
+      tags: [Schedules]
+      summary: Read a schedule
+      description: >-
+        Requires the action cs:schedule:read. A schedule that does not exist
+        is 404 CS_NOT_FOUND.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: The schedule.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Schedule'}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    delete:
+      operationId: deleteSchedule
+      tags: [Schedules]
+      summary: Delete a schedule
+      description: >-
+        Requires the action cs:schedule:delete. Removes the schedule and its
+        rule on codeQ, and answers 204 without a body. A schedule that does not
+        exist is 404 CS_NOT_FOUND.
+      security:
+        - bearerAuth: []
+      responses:
+        '204':
+          $ref: '#/components/responses/NoContent'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /v1/tenants/{tenant}/namespaces/{namespace}/cadence/workers:
+    servers:
+      - url: http://localhost:8080
+        description: Control plane
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Namespace'
+    post:
+      operationId: createWorkerBinding
+      tags: [Cadence]
+      summary: Create a Cadence worker binding
+      description: >-
+        Requires the action cs:cadence:worker:create. A name that is taken is
+        409 CS_ALREADY_EXISTS and changes nothing: PUT changes a binding. The
+        binding keeps its kind (activity, the default, or workflow) and its
+        codecs; a codec the poller does not have is 400
+        CS_VALIDATION_UNSUPPORTED_CODEC.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CreateWorkerBindingRequest'}
+      responses:
+        '201':
+          description: The binding.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/WorkerBinding'}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    get:
+      operationId: listWorkerBindings
+      tags: [Cadence]
+      summary: List the Cadence worker bindings of a namespace
+      description: >-
+        Requires the action cs:cadence:worker:read. The bindings come by name,
+        a page at a time; next_cursor names the next page and is empty after
+        the last.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: A page of the bindings, possibly empty.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/WorkerBindingList'}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /v1/tenants/{tenant}/namespaces/{namespace}/cadence/workers/{name}:
+    servers:
+      - url: http://localhost:8080
+        description: Control plane
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Namespace'
+      - $ref: '#/components/parameters/WorkerBindingName'
+    get:
+      operationId: getWorkerBinding
+      tags: [Cadence]
+      summary: Read a Cadence worker binding
+      description: Requires the action cs:cadence:worker:read.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: The binding.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/WorkerBinding'}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    put:
+      operationId: updateWorkerBinding
+      tags: [Cadence]
+      summary: Update a Cadence worker binding
+      description: >-
+        Requires the action cs:cadence:worker:update. Replaces the settings of
+        a binding that exists with those of the body, under the name of the
+        path (a name in the body is ignored); enabled false pauses the
+        binding. A binding that does not exist is 404 CS_NOT_FOUND.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CreateWorkerBindingRequest'}
+      responses:
+        '200':
+          description: The binding.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/WorkerBinding'}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    delete:
+      operationId: deleteWorkerBinding
+      tags: [Cadence]
+      summary: Delete a Cadence worker binding
+      description: >-
+        Requires the action cs:cadence:worker:delete. A binding that does not
+        exist is 404 CS_NOT_FOUND.
+      security:
+        - bearerAuth: []
+      responses:
+        '204':
+          $ref: '#/components/responses/NoContent'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /v1/tenants/{tenant}/namespaces/{namespace}/subscriptions:
+    servers:
+      - url: http://localhost:8080
+        description: Control plane
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Namespace'
+    post:
+      operationId: createSubscription
+      tags: [Subscriptions]
+      summary: Create a subscription
+      description: >-
+        Requires the action cs:subscription:create. codeQ gives each message to
+        one consumer, so a topic of the tenant that another enabled subscription
+        consumes is refused with 409 CS_ALREADY_EXISTS; of subscriptions
+        to one topic created at once, one is stored. A name that a subscription
+        of the namespace already has is 409 CS_ALREADY_EXISTS too, and nothing
+        changes: PUT changes a subscription.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CreateSubscriptionRequest'}
+      responses:
+        '201':
+          description: The subscription.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Subscription'}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    get:
+      operationId: listSubscriptions
+      tags: [Subscriptions]
+      summary: List the subscriptions of a namespace
+      description: >-
+        Requires the action cs:subscription:read. The subscriptions come in
+        the order of their names, a page at a time: next_cursor, passed as
+        cursor, asks for the page after this one, and is empty after the last.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: A page of the subscriptions, possibly empty.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SubscriptionList'}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /v1/tenants/{tenant}/namespaces/{namespace}/subscriptions/{name}:
+    servers:
+      - url: http://localhost:8080
+        description: Control plane
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Namespace'
+      - $ref: '#/components/parameters/SubscriptionName'
+    get:
+      operationId: getSubscription
+      tags: [Subscriptions]
+      summary: Read a subscription
+      description: Requires the action cs:subscription:read.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: The subscription.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Subscription'}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    put:
+      operationId: updateSubscription
+      tags: [Subscriptions]
+      summary: Change a subscription
+      description: >-
+        Requires the action cs:subscription:update. Replaces the topic,
+        filter, mode, function and max_concurrency of the subscription, checked
+        as on create; its name, created_at_ms and enabled stay. A subscription
+        that does not exist is 404 CS_NOT_FOUND. A new topic is claimed as on
+        create: one that another enabled subscription consumes is 409
+        CS_ALREADY_EXISTS, and the topic the subscription leaves is freed
+        for others. The invoker's consumer takes the new settings at its next
+        refresh (cs_control.subscriptions.refresh_seconds, 10 by default).
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/UpdateSubscriptionRequest'}
+      responses:
+        '200':
+          description: The subscription as it is now.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Subscription'}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    delete:
+      operationId: deleteSubscription
+      tags: [Subscriptions]
+      summary: Delete a subscription
+      description: >-
+        Requires the action cs:subscription:delete. The answer has no body. A
+        subscription that does not exist is 404 CS_NOT_FOUND. The topic is
+        freed, and the invoker stops the consumer at its next refresh.
+      security:
+        - bearerAuth: []
+      responses:
+        '204':
+          description: The subscription is deleted. There is no body.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /v1/tenants/{tenant}/namespaces/{namespace}/subscriptions/{name}:enable:
+    servers:
+      - url: http://localhost:8080
+        description: Control plane
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Namespace'
+      - $ref: '#/components/parameters/SubscriptionName'
+    post:
+      operationId: enableSubscription
+      tags: [Subscriptions]
+      summary: Enable a subscription
+      description: >-
+        Requires the action cs:subscription:update. Takes no body. The
+        subscription runs its function again for each message, from the
+        invoker's next refresh on, the messages that waited on the topic
+        included. Enabling claims the topic again: when another subscription
+        took it while this one was disabled, the answer is 409
+        CS_ALREADY_EXISTS and the subscription stays disabled. A
+        subscription already enabled is answered as it is.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: The subscription as it is now.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Subscription'}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /v1/tenants/{tenant}/namespaces/{namespace}/subscriptions/{name}:disable:
+    servers:
+      - url: http://localhost:8080
+        description: Control plane
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Namespace'
+      - $ref: '#/components/parameters/SubscriptionName'
+    post:
+      operationId: disableSubscription
+      tags: [Subscriptions]
+      summary: Disable a subscription
+      description: >-
+        Requires the action cs:subscription:update. Takes no body. The invoker
+        stops the consumer at its next refresh, after the message in hand is
+        answered; from then on the function runs for no message, and the
+        messages wait on the topic. A disabled subscription keeps its
+        settings but not its topic: a minute after it was disabled, another
+        subscription may take the topic. A subscription already disabled is
+        answered as it is.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: The subscription as it is now.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Subscription'}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /v1/tenants/{tenant}/egress-policy:
+    servers:
+      - url: http://localhost:8080
+        description: Control plane
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+    get:
+      operationId: getEgressPolicy
+      tags: [Egress]
+      summary: Read the egress policy of a tenant
+      description: >-
+        Requires the action cs:egress:policy:read. The answer is the policy
+        that applies to the tenant's functions. A tenant without a policy of
+        its own gets {"configured": false, "default_deny": false}: nothing
+        limits its functions beyond their manifests' http.allowHosts and the
+        block of private addresses. An invalid tenant name is 400
+        CS_VALIDATION_NAME_INVALID.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: The policy that applies.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AppliedEgressPolicy'}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    put:
+      operationId: putEgressPolicy
+      tags: [Egress]
+      summary: Replace the egress policy of a tenant
+      description: >-
+        Requires the action cs:egress:policy:write. updated_at_ms and configured
+        in the request are ignored; the server sets them, so the answer of the
+        GET can be put back. An invalid host or CIDR is 400
+        CS_VALIDATION_FAILED.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/AppliedEgressPolicy'}
+      responses:
+        '200':
+          description: >-
+            The policy as stored, with configured true. If it cannot be read
+            back, the policy of the request, without updated_at_ms.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AppliedEgressPolicy'}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /v1/tenants/{tenant}/audit:
+    servers:
+      - url: http://localhost:8080
+        description: Control plane
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+    get:
+      operationId: getAuditHistory
+      tags: [Audit]
+      summary: Read the audit history of a tenant
+      description: >-
+        Requires the action cs:audit:read. The events of the tenant that the
+        query selects, newest first, a page at a time; following next_cursor
+        reaches every event the history keeps, which is each one for
+        cs_control.limits.activation_ttl_seconds. A page looks at no more
+        than plugins.audit.history_limit stored events to find the ones the
+        query selects, so it can hold fewer than limit and still have a
+        next_cursor. A stored event that cannot be decoded is left out, and
+        the server logs it.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: since
+          in: query
+          required: false
+          description: >-
+            Only events at or after this time, in Unix milliseconds. Anything
+            but a number from 0 on is 400 CS_VALIDATION_FAILED.
+          schema: {type: integer, format: int64, minimum: 0}
+        - name: actor
+          in: query
+          required: false
+          description: Only events of this principal (sub).
+          schema: {type: string}
+        - name: action
+          in: query
+          required: false
+          description: Only events of this action, such as function.publish.
+          schema: {type: string}
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: A page of the events, possibly empty.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AuditEventList'}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /v1/tenants/{tenant}/signing-keys/rotate:
+    servers:
+      - url: http://localhost:8080
+        description: Control plane
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+    post:
+      operationId: rotateSigningKey
+      tags: [Signing keys]
+      summary: Make a new signing key for a tenant
+      description: >-
+        Requires the action cs:tenant:signing-key:rotate. A new Ed25519 key
+        pair replaces the active key, which signs new versions from then on.
+        The replaced key is kept and still verifies the versions it signed,
+        until the tenant revokes it.
+        The private key is in this answer only: the control plane keeps the
+        public key. An invalid tenant name is 400 CS_VALIDATION_NAME_INVALID.
+        The rotation ignores an Idempotency-Key: its answer, which holds the
+        private key, is never stored.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: The new key pair.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RotatedSigningKey'}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /v1/tenants/{tenant}/signing-keys/active:
+    servers:
+      - url: http://localhost:8080
+        description: Control plane
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+    get:
+      operationId: getActiveSigningKey
+      tags: [Signing keys]
+      summary: Read the active signing key of a tenant
+      description: >-
+        Requires the action cs:tenant:signing-key:read. The public key only,
+        with revoked_at_ms when the tenant revoked it. A tenant without a key
+        is 404 CS_SIGNATURE_KEY_NOT_FOUND.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: The active key.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SigningKey'}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /v1/tenants/{tenant}/signing-keys/{kid}:revoke:
+    servers:
+      - url: http://localhost:8080
+        description: Control plane
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/KID'
+    post:
+      operationId: revokeSigningKey
+      tags: [Signing keys]
+      summary: Revoke a signing key of a tenant
+      description: >-
+        Requires the action cs:tenant:signing-key:revoke. Revokes the key, the
+        active one or one a rotation replaced, for good: every version it
+        signed fails its verification when it is invoked, with 400
+        CS_SIGNATURE_INVALID, and a publish signed with it is refused the same
+        way. A revoked active key stays active, revoked, until the tenant
+        rotates. Revoking a revoked key keeps the time of its first
+        revocation. The first revocation is audited (tenant.signing_key.revoke).
+        A key the tenant never had is 404 CS_NOT_FOUND; an invalid tenant name
+        is 400 CS_VALIDATION_NAME_INVALID.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200':
+          description: The public half of the key, with the time of its revocation.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SigningKey'}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /v1/web/{tenant}/{namespace}/{function}/{ref}:
+    servers:
+      - url: http://localhost:8081
+        description: HTTP gateway
+    summary: Run a function as an HTTP endpoint
+    description: >-
+      Runs the function now and answers with its response. The route answers
+      every HTTP method; this document describes GET, POST, PUT, PATCH and
+      DELETE, and HEAD, OPTIONS, TRACE and CONNECT reach the function in the
+      same way. The caller needs the action cs:function:invoke:http and a role
+      that the version's authz.invoke_http_roles lists. The function receives
+      an event with version "2.0", routeKey "$default", rawPath,
+      rawQueryString, headers (lowercase, without Authorization),
+      requestContext.http.method and .path, and the body in base64 with
+      isBase64Encoded true. Each tenant has a request rate limit (429
+      CS_RATE_LIMITED). A request with an Idempotency-Key runs the function
+      once: the same request again gets the stored answer, marked with
+      X-CS-Idempotency-Replay, and another request with the same key is 409
+      CS_IDEMPOTENCY_CONFLICT. A function that fails without a response is 500
+      CS_RUNTIME_EXCEPTION or CS_RUNTIME_MEMORY_LIMIT, and one that does not
+      end by its deadline is 504 CS_RUNTIME_TIMEOUT.
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Namespace'
+      - $ref: '#/components/parameters/WebFunction'
+      - $ref: '#/components/parameters/WebRef'
+      - $ref: '#/components/parameters/IdempotencyKey'
+      - $ref: '#/components/parameters/ParentActivation'
+    get:
+      operationId: invokeWebGet
+      tags: [Web]
+      summary: Run a function for a GET request
+      security:
+        - bearerAuth: []
+      responses:
+        default:
+          $ref: '#/components/responses/FunctionAnswer'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+    post:
+      operationId: invokeWebPost
+      tags: [Web]
+      summary: Run a function for a POST request
+      security:
+        - bearerAuth: []
+      requestBody:
+        $ref: '#/components/requestBodies/WebRequest'
+      responses:
+        default:
+          $ref: '#/components/responses/FunctionAnswer'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+    put:
+      operationId: invokeWebPut
+      tags: [Web]
+      summary: Run a function for a PUT request
+      security:
+        - bearerAuth: []
+      requestBody:
+        $ref: '#/components/requestBodies/WebRequest'
+      responses:
+        default:
+          $ref: '#/components/responses/FunctionAnswer'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+    patch:
+      operationId: invokeWebPatch
+      tags: [Web]
+      summary: Run a function for a PATCH request
+      security:
+        - bearerAuth: []
+      requestBody:
+        $ref: '#/components/requestBodies/WebRequest'
+      responses:
+        default:
+          $ref: '#/components/responses/FunctionAnswer'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+    delete:
+      operationId: invokeWebDelete
+      tags: [Web]
+      summary: Run a function for a DELETE request
+      security:
+        - bearerAuth: []
+      responses:
+        default:
+          $ref: '#/components/responses/FunctionAnswer'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+
+  /v1/web/{tenant}/{namespace}/{function}/{ref}/{path}:
+    servers:
+      - url: http://localhost:8081
+        description: HTTP gateway
+    summary: Run a function as an HTTP endpoint, with a path below it
+    description: >-
+      As /v1/web/{tenant}/{namespace}/{function}/{ref}, with the rest of the
+      path passed to the function in rawPath.
+    parameters:
+      - $ref: '#/components/parameters/Tenant'
+      - $ref: '#/components/parameters/Namespace'
+      - $ref: '#/components/parameters/WebFunction'
+      - $ref: '#/components/parameters/WebRef'
+      - $ref: '#/components/parameters/WebPath'
+      - $ref: '#/components/parameters/IdempotencyKey'
+      - $ref: '#/components/parameters/ParentActivation'
+    get:
+      operationId: invokeWebPathGet
+      tags: [Web]
+      summary: Run a function for a GET request below its path
+      security:
+        - bearerAuth: []
+      responses:
+        default:
+          $ref: '#/components/responses/FunctionAnswer'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+    post:
+      operationId: invokeWebPathPost
+      tags: [Web]
+      summary: Run a function for a POST request below its path
+      security:
+        - bearerAuth: []
+      requestBody:
+        $ref: '#/components/requestBodies/WebRequest'
+      responses:
+        default:
+          $ref: '#/components/responses/FunctionAnswer'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+    put:
+      operationId: invokeWebPathPut
+      tags: [Web]
+      summary: Run a function for a PUT request below its path
+      security:
+        - bearerAuth: []
+      requestBody:
+        $ref: '#/components/requestBodies/WebRequest'
+      responses:
+        default:
+          $ref: '#/components/responses/FunctionAnswer'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+    patch:
+      operationId: invokeWebPathPatch
+      tags: [Web]
+      summary: Run a function for a PATCH request below its path
+      security:
+        - bearerAuth: []
+      requestBody:
+        $ref: '#/components/requestBodies/WebRequest'
+      responses:
+        default:
+          $ref: '#/components/responses/FunctionAnswer'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+    delete:
+      operationId: invokeWebPathDelete
+      tags: [Web]
+      summary: Run a function for a DELETE request below its path
+      security:
+        - bearerAuth: []
+      responses:
+        default:
+          $ref: '#/components/responses/FunctionAnswer'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: >-
+        An access token issued by Tikti, the identity provider of the
+        installation. GET /v1/auth/provider tells where to get one. The token's
+        tenant must be the tenant in the path (403 CS_AUTHZ_RESOURCE_MISMATCH),
+        and its roles must grant the action an operation names (403
+        CS_AUTHZ_DENIED); the roles admin and role:admin grant every action.
+
+  parameters:
+    Tenant:
+      name: tenant
+      in: path
+      required: true
+      description: The tenant. It must be the tenant of the access token.
+      schema: {type: string}
+    Namespace:
+      name: namespace
+      in: path
+      required: true
+      description: The namespace, within the tenant.
+      schema: {type: string}
+    FunctionName:
+      name: name
+      in: path
+      required: true
+      description: The name of the function.
+      schema: {type: string}
+    Version:
+      name: version
+      in: path
+      required: true
+      description: The version number. Anything but a positive integer is 400 CS_VALIDATION_FAILED.
+      schema: {type: integer, format: int64, minimum: 1}
+    Alias:
+      name: alias
+      in: path
+      required: true
+      description: The alias.
+      schema: {type: string, pattern: '^[a-z][a-z0-9_-]{1,31}$'}
+    ActivationID:
+      name: activation_id
+      in: path
+      required: true
+      description: The ID of the activation.
+      schema: {type: string}
+    ScheduleName:
+      name: name
+      in: path
+      required: true
+      description: The name of the schedule. A name that breaks the rule of names is 400 CS_VALIDATION_NAME_INVALID.
+      schema: {type: string, pattern: '^[a-z][a-z0-9_-]{2,63}$'}
+    WorkerBindingName:
+      name: name
+      in: path
+      required: true
+      description: The name of the worker binding. A name that breaks the rule of names is 400 CS_VALIDATION_NAME_INVALID.
+      schema: {type: string, pattern: '^[a-z][a-z0-9_-]{2,63}$'}
+    SubscriptionName:
+      name: name
+      in: path
+      required: true
+      description: The name of the subscription. A name that breaks the rule of names is 400 CS_VALIDATION_NAME_INVALID.
+      schema: {type: string, pattern: '^[a-z][a-z0-9_-]{2,63}$'}
+    Limit:
+      name: limit
+      in: query
+      required: false
+      description: >-
+        The most items of the page, from 1 to 500; 100 when not given. Any
+        other value is 400 CS_VALIDATION_FAILED naming limit.
+      schema: {type: integer, minimum: 1, maximum: 500, default: 100}
+    Cursor:
+      name: cursor
+      in: query
+      required: false
+      description: >-
+        Where the page starts: the next_cursor of the page before, opaque.
+        Empty or not given, the first page. A cursor the list did not give is
+        400 CS_VALIDATION_FAILED naming cursor.
+      schema: {type: string}
+    KID:
+      name: kid
+      in: path
+      required: true
+      description: The id of a signing key of the tenant. One that does not match the pattern is 400 CS_VALIDATION_FAILED.
+      schema: {type: string, pattern: '^[A-Za-z0-9_-]{1,64}$'}
+    WebFunction:
+      name: function
+      in: path
+      required: true
+      description: The name of the function.
+      schema: {type: string}
+    WebRef:
+      name: ref
+      in: path
+      required: true
+      description: The version to run, when it is an integer greater than 0, or else the alias that points to it.
+      schema: {type: string}
+    WebPath:
+      name: path
+      in: path
+      required: true
+      description: >-
+        The rest of the path, passed to the function in rawPath. The gateway
+        takes everything after {ref}/, slashes included, although OpenAPI path
+        parameters cannot express that.
+      schema: {type: string}
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: false
+      description: >-
+        Makes the request take effect once. The same request again with the
+        key, by the same caller, gets the stored answer, marked with
+        X-CS-Idempotency-Replay; another request with the key is 409
+        CS_IDEMPOTENCY_CONFLICT, and so is the same request while the first
+        one is in progress, with Retry-After. On the gateway the function runs
+        once and its answer is stored whatever its status. On the control
+        plane only a successful answer is stored, for 24 hours, and an error
+        lets the key be used again. A key that does not match the pattern is
+        400 CS_VALIDATION_FAILED.
+      schema: {type: string, pattern: '^[A-Za-z0-9_-]{8,128}$'}
+    ParentActivation:
+      name: X-CS-Parent-Activation
+      in: header
+      required: false
+      description: >-
+        The activation whose code makes this call. The runtime sets it on calls
+        from functions, so that the activation tree links the two.
+      schema: {type: string}
+    Signature:
+      name: X-CS-Signature
+      in: header
+      required: false
+      description: >-
+        `<kid>:<signature>`, the id of the tenant's active signing key, a
+        colon, and the Ed25519 signature in standard or URL-safe base64, with
+        or without padding. The signed bytes are the payload
+        "cs.bundle.signature.v2\0" followed by the key id, the raw bundle
+        sha256, the tenant, the namespace, the function and the SHA-256 of the
+        configuration in its canonical form (RFC 8785), each preceded by its
+        length as a big-endian uint32; see
+        wiki/Managing-Functions-Signing-and-SBOM.md. Required when
+        plugins.signing.required is true.
+      schema: {type: string, pattern: '^[A-Za-z0-9_-]{1,64}:[A-Za-z0-9+/_=-]+$'}
+
+  headers:
+    RetryAfter:
+      description: Seconds to wait before trying again.
+      schema: {type: integer, minimum: 1}
+
+  requestBodies:
+    WebRequest:
+      description: The body the function receives, in any format, up to cs_http_gateway.limits.max_body_bytes.
+      required: false
+      content:
+        '*/*':
+          schema: {}
+
+  responses:
+    FunctionAnswer:
+      description: >-
+        The function's response: its status code, its headers and its body,
+        which is decoded from base64 when the function says it is encoded. The
+        function may answer with any status code.
+      headers:
+        X-CS-Idempotency-Replay:
+          description: Set to 1 when the answer is the stored answer to an earlier request with the same Idempotency-Key.
+          schema: {type: string, const: '1'}
+      content:
+        '*/*':
+          schema: {}
+    NoContent:
+      description: The record is deleted. The answer has no body.
+    Deleted:
+      description: The record is deleted.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/DeletedStatus'}
+    BadRequest:
+      description: >-
+        The request was refused: CS_VALIDATION_FAILED, CS_VALIDATION_NAME_INVALID,
+        CS_VALIDATION_MANIFEST_INVALID, CS_SIGNATURE_MISSING, CS_SIGNATURE_INVALID
+        or CS_RUNTIME_UNSUPPORTED.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+    Unauthorized:
+      description: >-
+        No valid access token: CS_AUTHN_MISSING_TOKEN, CS_AUTHN_INVALID_TOKEN or
+        CS_AUTHN_EXPIRED_TOKEN. These answers have no request_id.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+    Forbidden:
+      description: >-
+        The token may not do this: CS_AUTHZ_RESOURCE_MISMATCH (the tenant in the
+        path is not the token's), CS_AUTHZ_DENIED (no role grants the action) or,
+        for invocations, CS_AUTHZ_ROLE_MISSING (the version's
+        authz.invoke_http_roles lists none of the token's roles).
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+    NotFound:
+      description: >-
+        CS_NOT_FOUND (a record the request names does not exist: a function, a
+        draft, a version, an alias, an activation, a schedule, a worker binding
+        or a subscription), CS_SIGNATURE_KEY_NOT_FOUND (the tenant has no
+        signing key) or, for invocations, CS_SECRET_NOT_FOUND (a secret of the
+        version is missing).
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+    Conflict:
+      description: >-
+        CS_ALREADY_EXISTS: another record holds the place of the one to create,
+        such as a function of another runtime, a function whose delete has not
+        finished, or a topic that another subscription consumes.
+        CS_IDEMPOTENCY_CONFLICT: the Idempotency-Key was used with another
+        request, or the first request with it is still in progress, in which
+        case the answer carries Retry-After; for a publish, also a draft
+        published before with other code or configuration.
+      headers:
+        Retry-After:
+          $ref: '#/components/headers/RetryAfter'
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+    Gone:
+      description: CS_ACTIVATION_TTL_EXPIRED. The activation finished and its record expired.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+    PayloadTooLarge:
+      description: >-
+        CS_BODY_TOO_LARGE (a JSON body larger than 32 MiB, or a gateway body
+        larger than cs_http_gateway.limits.max_body_bytes) or
+        CS_BUNDLE_TOO_LARGE.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+    WorkflowNonDeterministic:
+      description: >-
+        CS_WORKFLOW_NON_DETERMINISTIC. The function is a Cadence workflow and
+        calls APIs that break replay; violations lists each call site.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/WorkflowNonDeterministicError'}
+    TooManyRequests:
+      description: >-
+        Nothing ran; the request may be repeated: CS_RATE_LIMITED (the tenant's
+        request rate, on the gateway and the invoke API), CS_CONCURRENCY_LIMIT
+        (the function runs max_concurrency times, or the invoker is full) or
+        CS_TENANT_INFLIGHT_LIMIT.
+      headers:
+        Retry-After:
+          $ref: '#/components/headers/RetryAfter'
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+    InternalError:
+      description: >-
+        A failure in Sous or behind it, such as CS_INTERNAL, CS_STORAGE_READ_FAILED,
+        CS_STORAGE_WRITE_FAILED, CS_STORAGE_CAS_FAILED or CS_CODEQ_PUBLISH_FAILED.
+        The message of CS_INTERNAL does not carry the cause; the log of the
+        server has it under the request_id.
+        On the gateway, also a function that failed without a response:
+        CS_RUNTIME_EXCEPTION or CS_RUNTIME_MEMORY_LIMIT.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+    GatewayTimeout:
+      description: >-
+        CS_RUNTIME_TIMEOUT. The function did not end by its deadline, and the
+        caller waited for it. The message names the activation, whose record
+        and log tell more.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+    ServiceUnavailable:
+      description: >-
+        Something Sous depends on cannot be reached: CS_IDENTITY_UNAVAILABLE
+        (the signing keys of Tikti), CS_STORAGE_UNAVAILABLE, CS_CODEQ_UNAVAILABLE,
+        CS_INVOKER_UNAVAILABLE or CS_SECRET_UNAVAILABLE.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+
+  schemas:
+    ErrorEnvelope:
+      type: object
+      description: The body of every error. api.ErrorEnvelope.
+      required: [error]
+      properties:
+        error: {$ref: '#/components/schemas/ErrorBody'}
+    ErrorBody:
+      type: object
+      required: [code, message]
+      properties:
+        code: {$ref: '#/components/schemas/ErrorCode'}
+        message:
+          type: string
+          description: What went wrong, for people.
+        request_id:
+          type: string
+          description: The request's X-Request-Id. Absent when unknown.
+        details:
+          type: array
+          description: >-
+            The fields of the request at fault, for an invalid request. Absent
+            otherwise.
+          items: {$ref: '#/components/schemas/ErrorDetail'}
+    ErrorDetail:
+      type: object
+      description: What is wrong with one field of a request. api.ErrorDetail.
+      required: [field, message]
+      properties:
+        field:
+          type: string
+          description: The path of the field in the request, such as name or config.timeout_ms.
+        message: {type: string}
+    ErrorCode:
+      type: string
+      description: >-
+        The code of an error, which sets the HTTP status: 413 for
+        CS_BUNDLE_TOO_LARGE, CS_BODY_TOO_LARGE, CS_RESULT_TOO_LARGE and
+        CS_LOG_LIMIT_EXCEEDED; 429 for CS_RATE_LIMITED, CS_TENANT_INFLIGHT_LIMIT
+        and CS_CONCURRENCY_LIMIT; 409 for CS_IDEMPOTENCY_CONFLICT,
+        CS_ALREADY_EXISTS and CS_CODEQ_NOT_CONNECTED; 410 for
+        CS_ACTIVATION_TTL_EXPIRED; 504 for CS_CODEQ_CORRELATION_TIMEOUT and
+        CS_RUNTIME_TIMEOUT; 405 for CS_METHOD_NOT_ALLOWED; 400 for
+        CS_RUNTIME_UNSUPPORTED,
+        CS_SIGNATURE_MISSING and CS_SIGNATURE_INVALID; 502 for
+        CS_RETRY_EXHAUSTED; 422 for CS_IMPORT_NOT_FOUND and
+        CS_WORKFLOW_NON_DETERMINISTIC; 404 for CS_SECRET_NOT_FOUND,
+        CS_SIGNATURE_KEY_NOT_FOUND and CS_NOT_FOUND; 403 for CS_EGRESS_DENIED;
+        500 for CS_INTERNAL. Otherwise 401 for
+        CS_AUTHN_*, 403 for CS_AUTHZ_*, 400 for CS_VALIDATION_*, 503 for codes
+        that end in _UNAVAILABLE, and 500 for the rest.
+      enum:
+        - CS_AUTHN_MISSING_TOKEN
+        - CS_AUTHN_INVALID_TOKEN
+        - CS_AUTHN_EXPIRED_TOKEN
+        - CS_IDENTITY_UNAVAILABLE
+        - CS_AUTHZ_DENIED
+        - CS_AUTHZ_ROLE_MISSING
+        - CS_AUTHZ_RESOURCE_MISMATCH
+        - CS_VALIDATION_FAILED
+        - CS_VALIDATION_MANIFEST_INVALID
+        - CS_VALIDATION_BUNDLE_TOO_LARGE
+        - CS_VALIDATION_NAME_INVALID
+        - CS_BUNDLE_TOO_LARGE
+        - CS_BODY_TOO_LARGE
+        - CS_RESULT_TOO_LARGE
+        - CS_LOG_LIMIT_EXCEEDED
+        - CS_RATE_LIMITED
+        - CS_TENANT_INFLIGHT_LIMIT
+        - CS_CONCURRENCY_LIMIT
+        - CS_INVOKER_UNAVAILABLE
+        - CS_IDEMPOTENCY_CONFLICT
+        - CS_ALREADY_EXISTS
+        - CS_METHOD_NOT_ALLOWED
+        - CS_ACTIVATION_TTL_EXPIRED
+        - CS_STORAGE_UNAVAILABLE
+        - CS_STORAGE_WRITE_FAILED
+        - CS_STORAGE_READ_FAILED
+        - CS_STORAGE_CAS_FAILED
+        - CS_CODEQ_PUBLISH_FAILED
+        - CS_CODEQ_SUBSCRIBE_FAILED
+        - CS_CODEQ_CORRELATION_TIMEOUT
+        - CS_CODEQ_NOT_CONNECTED
+        - CS_CODEQ_UNAVAILABLE
+        - CS_RUNTIME_TIMEOUT
+        - CS_RUNTIME_MEMORY_LIMIT
+        - CS_RUNTIME_EXCEPTION
+        - CS_RUNTIME_CAPABILITY_DENIED
+        - CS_CADENCE_POLL_FAILED
+        - CS_CADENCE_RESPOND_FAILED
+        - CS_CADENCE_HEARTBEAT_FAILED
+        - CS_CADENCE_CANCELED
+        - CS_SCHEDULER_STATE_WRITE_FAILED
+        - CS_RUNTIME_UNSUPPORTED
+        - CS_VALIDATION_UNSUPPORTED_CODEC
+        - CS_RETRY_EXHAUSTED
+        - CS_IMPORT_NOT_FOUND
+        - CS_WORKFLOW_NON_DETERMINISTIC
+        - CS_SECRET_NOT_FOUND
+        - CS_SECRET_UNAVAILABLE
+        - CS_EGRESS_DENIED
+        - CS_SIGNATURE_MISSING
+        - CS_SIGNATURE_INVALID
+        - CS_SIGNATURE_KEY_NOT_FOUND
+        - CS_NOT_FOUND
+        - CS_INTERNAL
+    WorkflowNonDeterministicError:
+      type: object
+      description: The error envelope, with the call sites that break replay.
+      required: [error]
+      properties:
+        error:
+          allOf:
+            - $ref: '#/components/schemas/ErrorBody'
+            - type: object
+              required: [request_id, violations]
+              properties:
+                code: {const: CS_WORKFLOW_NON_DETERMINISTIC}
+                violations:
+                  type: array
+                  items: {$ref: '#/components/schemas/DeterminismViolation'}
+    DeterminismViolation:
+      type: object
+      description: A call site that breaks the replay of a workflow. api.DeterminismViolation.
+      required: [file, line, column, pattern, message]
+      properties:
+        file: {type: string}
+        line: {type: integer}
+        column: {type: integer}
+        pattern:
+          type: string
+          description: The banned API, such as Date.now.
+        message: {type: string}
+
+    HealthStatus:
+      type: object
+      required: [status]
+      properties:
+        status: {type: string, const: ok}
+    ReadyStatus:
+      type: object
+      required: [status]
+      properties:
+        status: {type: string, const: ready}
+    DeletedStatus:
+      type: object
+      required: [status]
+      properties:
+        status: {type: string, const: deleted}
+
+    Info:
+      type: object
+      description: What the server is and can do. api.Info.
+      required: [version, api_version, limits, features]
+      properties:
+        version:
+          type: string
+          description: The release of the server, such as v1.2.3, or devel for a build that is not a release.
+        api_version:
+          type: string
+          const: v1
+          description: The version of the API the server speaks.
+        limits: {$ref: '#/components/schemas/InfoLimits'}
+        features: {$ref: '#/components/schemas/InfoFeatures'}
+    InfoLimits:
+      type: object
+      description: The limits of the installation. api.InfoLimits.
+      required: [max_bundle_bytes, max_request_body_bytes, max_web_body_bytes, max_timeout_ms, max_memory_mb, max_concurrency, draft_ttl_seconds]
+      properties:
+        max_bundle_bytes:
+          type: integer
+          description: The largest bundle a draft or a version may have (cs_control.limits.max_bundle_bytes).
+        max_request_body_bytes:
+          type: integer
+          description: The largest JSON body the control plane reads.
+        max_web_body_bytes:
+          type: integer
+          description: The largest body the gateway passes to a function (cs_http_gateway.limits.max_body_bytes).
+        max_timeout_ms:
+          type: integer
+          description: The longest timeout a version may have.
+        max_memory_mb:
+          type: integer
+          description: The most memory a version may have.
+        max_concurrency:
+          type: integer
+          description: The most runs of a version at once.
+        draft_ttl_seconds:
+          type: integer
+          description: How long a draft can be published after its upload (cs_control.limits.draft_ttl_seconds).
+    InfoFeatures:
+      type: object
+      description: What the installation can do. api.InfoFeatures.
+      required: [runtimes, cadence, signing_required]
+      properties:
+        runtimes:
+          type: array
+          description: The runtimes the installation runs functions on, such as cs-js.
+          items: {type: string}
+        cadence:
+          type: boolean
+          description: Whether the installation is connected to Cadence (cs_cadence_poller.cadence.addr), so that worker bindings run functions.
+        signing_required:
+          type: boolean
+          description: Whether a publish must carry a signature (plugins.signing.required).
+    LoginInfo:
+      type: object
+      description: Where a client gets a token that the installation accepts. api.LoginInfo.
+      required: [provider, issuer, token_url, audience]
+      properties:
+        provider:
+          type: string
+          description: The identity provider, the plugins.authn.driver of the installation ("tikti").
+        issuer:
+          type: string
+          description: The provider's URL, as written in the tokens it issues.
+        token_url:
+          type: string
+          description: Where an API key is exchanged for access tokens.
+        audience:
+          type: string
+          description: The client in the provider that the tokens must be for.
+    Whoami:
+      type: object
+      description: How the installation reads the caller's token. api.Whoami.
+      required: [sub, tenant, roles, expires_at]
+      properties:
+        sub: {type: string}
+        tenant: {type: string}
+        roles:
+          type: array
+          description: The actions and roles the token grants.
+          items: {type: string}
+        expires_at:
+          type: integer
+          format: int64
+          description: When the token expires, in Unix seconds.
+
+    CreateFunctionRequest:
+      type: object
+      additionalProperties: false
+      required: [name]
+      properties:
+        name:
+          type: string
+          pattern: '^[a-z][a-z0-9_-]{2,63}$'
+        runtime:
+          type: string
+          description: The runtime, cs-js when empty. It is not checked against the installed runtimes here.
+        entry:
+          type: string
+          description: The entry file, function.js when empty.
+        handler:
+          type: string
+          description: The handler, default when empty.
+    Function:
+      type: object
+      description: api.Function.
+      required: [tenant, namespace, name, runtime, entry, handler, created_at_ms, deleted_at_ms]
+      properties:
+        tenant: {type: string}
+        namespace: {type: string}
+        name: {type: string}
+        runtime: {type: string}
+        entry: {type: string}
+        handler: {type: string}
+        created_at_ms: {type: integer, format: int64}
+        deleted_at_ms:
+          type: [integer, 'null']
+          format: int64
+          description: When the function was deleted, or null.
+    FunctionDetail:
+      type: object
+      required: [function, aliases, latest_version]
+      properties:
+        function: {$ref: '#/components/schemas/Function'}
+        aliases:
+          type: array
+          items: {$ref: '#/components/schemas/Alias'}
+        latest_version:
+          description: The newest version, or null when none was published.
+          oneOf:
+            - $ref: '#/components/schemas/Version'
+            - type: 'null'
+
+    UploadDraftRequest:
+      type: object
+      additionalProperties: false
+      required: [files]
+      properties:
+        files:
+          type: object
+          description: >-
+            The files of the bundle, by path, each in standard base64. It must
+            hold at least one file, and the bundle needs a manifest.json to be
+            published.
+          minProperties: 1
+          additionalProperties: {type: string, contentEncoding: base64}
+    DraftUploaded:
+      type: object
+      required: [draft_id, sha256, size_bytes, expires_at_ms]
+      properties:
+        draft_id: {type: string}
+        sha256:
+          type: string
+          description: The SHA-256 of the canonical bundle of the files, in hex.
+        size_bytes: {type: integer}
+        expires_at_ms: {type: integer, format: int64}
+
+    PublishVersionRequest:
+      type: object
+      additionalProperties: false
+      required: [draft_id]
+      properties:
+        draft_id: {type: string}
+        config: {$ref: '#/components/schemas/VersionConfig'}
+        alias:
+          type: string
+          description: An alias to point at the new version.
+    VersionConfig:
+      type: object
+      description: >-
+        How a version runs. In a publish request, limits left at 0 take the
+        values of the manifest, and missing capabilities the manifest's.
+      additionalProperties: false
+      properties:
+        timeout_ms:
+          type: integer
+          description: 0, or 1 to 900000.
+          minimum: 0
+          maximum: 900000
+        memory_mb:
+          type: integer
+          description: 0, or 16 to 4096.
+          minimum: 0
+          maximum: 4096
+        max_concurrency:
+          type: integer
+          description: 0, or 1 to 100.
+          minimum: 0
+          maximum: 100
+        env:
+          type: [object, 'null']
+          additionalProperties: {type: string}
+        capabilities:
+          type: [object, 'null']
+          description: The kv, codeq and http capabilities, in the shape of the manifest's.
+        authz: {$ref: '#/components/schemas/VersionAuthz'}
+        secrets:
+          type: array
+          description: >-
+            Secret references: NAME, NAME=provider/path or
+            NAME=provider/path#json-field:key. A path may not leave the tenant.
+          items: {type: string}
+    VersionAuthz:
+      type: object
+      description: The roles that may run a version, by trigger.
+      additionalProperties: false
+      properties:
+        invoke_http_roles:
+          type: [array, 'null']
+          description: Roles that may run the version through the gateway or the invoke API. None lets nobody.
+          items: {type: string}
+        invoke_schedule_roles:
+          type: [array, 'null']
+          items: {type: string}
+        invoke_cadence_roles:
+          type: [array, 'null']
+          items: {type: string}
+    Version:
+      type: object
+      description: api.Version.
+      required: [version, sha256, config, published_at_ms]
+      properties:
+        version: {type: integer, format: int64}
+        sha256: {type: string}
+        config: {$ref: '#/components/schemas/VersionConfig'}
+        published_at_ms: {type: integer, format: int64}
+        signature: {$ref: '#/components/schemas/BundleSignature'}
+    BundleSignature:
+      type: object
+      description: The signature a version was published with. api.BundleSignature.
+      required: [kid, algorithm, sig]
+      properties:
+        kid: {type: string}
+        algorithm: {type: string, examples: [ed25519]}
+        sig: {type: string, contentEncoding: base64}
+        signed_at_ms: {type: integer, format: int64}
+    VersionPublished:
+      type: object
+      required: [version, sha256, published_at_ms]
+      properties:
+        version: {type: integer, format: int64}
+        sha256:
+          type: string
+          description: The SHA-256 of the published bundle, imports included, in hex.
+        published_at_ms: {type: integer, format: int64}
+
+    SetAliasRequest:
+      type: object
+      additionalProperties: false
+      required: [version]
+      properties:
+        version: {type: integer, format: int64, minimum: 1}
+    Alias:
+      type: object
+      description: api.Alias.
+      required: [alias, version, updated_at_ms]
+      properties:
+        alias: {type: string}
+        version: {type: integer, format: int64}
+        updated_at_ms: {type: integer, format: int64}
+    AliasList:
+      type: object
+      description: A page of aliases. api.List[api.Alias].
+      required: [items, next_cursor]
+      properties:
+        items:
+          type: array
+          items: {$ref: '#/components/schemas/Alias'}
+        next_cursor:
+          type: string
+          description: The cursor of the next page, or empty after the last.
+    FunctionList:
+      type: object
+      description: A page of functions. api.List[api.Function].
+      required: [items, next_cursor]
+      properties:
+        items:
+          type: array
+          items: {$ref: '#/components/schemas/Function'}
+        next_cursor:
+          type: string
+          description: The cursor of the next page, or empty after the last.
+    Namespace:
+      type: object
+      description: A namespace that holds functions. api.Namespace.
+      required: [name]
+      properties:
+        name: {type: string}
+    NamespaceList:
+      type: object
+      description: A page of namespaces. api.List[api.Namespace].
+      required: [items, next_cursor]
+      properties:
+        items:
+          type: array
+          items: {$ref: '#/components/schemas/Namespace'}
+        next_cursor:
+          type: string
+          description: The cursor of the next page, or empty after the last.
+    VersionList:
+      type: object
+      description: A page of versions. api.List[api.Version].
+      required: [items, next_cursor]
+      properties:
+        items:
+          type: array
+          items: {$ref: '#/components/schemas/Version'}
+        next_cursor:
+          type: string
+          description: The cursor of the next page, or empty after the last.
+
+    InvokeAPIRequest:
+      type: object
+      additionalProperties: false
+      required: [ref]
+      properties:
+        ref:
+          type: object
+          description: >-
+            The version to run: version when it is greater than 0, or else the
+            version the alias points to. Without either the answer is 400.
+          additionalProperties: false
+          properties:
+            alias: {type: string}
+            version: {type: integer, format: int64}
+        mode:
+          type: string
+          description: >-
+            sync, the default, runs the invocation now; async queues it. Either
+            in any case. Any other value is 400 CS_VALIDATION_FAILED.
+          examples: [sync, async]
+        event:
+          description: The event the function receives, any JSON value.
+    InvokeResult:
+      type: object
+      required: [activation_id, status, result, duration_ms, error]
+      properties:
+        activation_id: {type: string}
+        status:
+          type: string
+          description: The outcome, such as success, error or timeout.
+        result:
+          oneOf:
+            - $ref: '#/components/schemas/FunctionResponse'
+            - type: 'null'
+        duration_ms: {type: integer, format: int64}
+        error:
+          oneOf:
+            - $ref: '#/components/schemas/InvocationError'
+            - type: 'null'
+    InvokeQueued:
+      type: object
+      required: [activation_id, status]
+      properties:
+        activation_id: {type: string}
+        status: {type: string, const: queued}
+    FunctionResponse:
+      type: object
+      description: The response a function returns. api.FunctionResponse.
+      required: [statusCode]
+      properties:
+        statusCode: {type: integer}
+        headers:
+          type: object
+          additionalProperties: {type: string}
+        body: {type: string}
+        isBase64Encoded:
+          type: boolean
+          description: True when body is base64.
+    InvocationError:
+      type: object
+      description: Why a function failed. api.InvocationError.
+      properties:
+        type: {type: string}
+        message: {type: string}
+        stack: {type: string}
+
+    Activation:
+      type: object
+      description: A function run. api.Activation.
+      required: [activation_id, tenant, namespace, function, ref, trigger, status, start_ms, result_truncated]
+      properties:
+        activation_id: {type: string}
+        tenant: {type: string}
+        namespace: {type: string}
+        function: {type: string}
+        ref: {$ref: '#/components/schemas/FunctionRef'}
+        trigger: {$ref: '#/components/schemas/Trigger'}
+        status:
+          type: string
+          description: >-
+            queued (waits on the queue, recorded when an async invocation was
+            accepted), running, or a final state: success, error or timeout.
+        start_ms:
+          type: integer
+          format: int64
+          description: When the activation started running, or for a queued one when it was queued.
+        end_ms: {type: integer, format: int64}
+        duration_ms: {type: integer, format: int64}
+        result_truncated: {type: boolean}
+        error: {$ref: '#/components/schemas/InvocationError'}
+        result: {$ref: '#/components/schemas/FunctionResponse'}
+        request_id: {type: string}
+        resolved_version: {type: integer, format: int64}
+        parent_activation_id:
+          type: string
+          description: The activation whose code triggered this one. Absent for the root of a call tree.
+        root_activation_id:
+          type: string
+          description: The root of the call tree this activation belongs to.
+        sampling_decision:
+          type: string
+          description: Why the activation was kept or reduced, when a sampling policy applied.
+    FunctionRef:
+      type: object
+      description: api.FunctionRef.
+      required: [function]
+      properties:
+        function: {type: string}
+        alias: {type: string}
+        version: {type: integer, format: int64}
+    Trigger:
+      type: object
+      description: What started an activation. api.Trigger.
+      required: [type, source]
+      properties:
+        type:
+          type: string
+          description: Such as http, api, schedule, subscription or cadence.
+        source:
+          type: object
+          description: Details of the trigger, which differ by type.
+        sampling: {$ref: '#/components/schemas/SamplingPolicy'}
+    SamplingPolicy:
+      type: object
+      description: api.SamplingPolicy.
+      properties:
+        mode:
+          type: string
+          description: always (also when empty), head, tail or probabilistic.
+        head_per_minute: {type: integer}
+        tail_on_error: {type: boolean}
+        tail_on_slow_ms: {type: integer}
+        probability: {type: number, minimum: 0, maximum: 1}
+    ActivationLogs:
+      type: object
+      required: [chunks, cursor, next_cursor, truncated]
+      properties:
+        chunks:
+          type: array
+          description: The log lines of the page.
+          items: {type: string}
+        cursor:
+          type: string
+          description: The offset after the page. Kept for older clients; use next_cursor.
+        next_cursor:
+          type: string
+          description: The offset after the page, or empty when the page holds fewer lines than limit.
+        truncated:
+          type: boolean
+          description: The log reached its size limit and was cut.
+    LogEntry:
+      type: object
+      description: >-
+        A line of the log streamed as NDJSON, as a line of the stream, or as
+        Server-Sent Events, as the data of the event log. api.LogEntry.
+      required: [offset, line]
+      properties:
+        offset:
+          type: integer
+          format: int64
+          description: The number of the line in the log, from 0.
+        line:
+          type: string
+          description: What the function logged, such as "[info] started". It may hold line breaks.
+    LogTrailer:
+      type: object
+      description: >-
+        The end of a page of the log streamed as NDJSON, as its last line, or
+        as Server-Sent Events, as the data of the event trailer. api.LogTrailer.
+      required: [eof, next_cursor, truncated]
+      properties:
+        eof:
+          type: boolean
+          description: >-
+            true when there is no more to read: the log is complete, which it
+            is once its activation finished, and the page reaches its end.
+        next_cursor:
+          type: string
+          description: The cursor of the line after the page.
+        truncated:
+          type: boolean
+          description: The log reached its size limit and was cut.
+    ActivationList:
+      type: object
+      description: >-
+        A page of finished activations, newest first, without their results
+        and error stacks. api.List[api.Activation].
+      required: [items, next_cursor]
+      properties:
+        items:
+          type: array
+          items: {$ref: '#/components/schemas/Activation'}
+        next_cursor:
+          type: string
+          description: The cursor of the next page, or empty after the last.
+    ActivationTree:
+      type: object
+      required: [activation_id, tree, truncated, max_depth, max_nodes]
+      properties:
+        activation_id: {type: string}
+        tree: {$ref: '#/components/schemas/ActivationTreeNode'}
+        truncated:
+          type: boolean
+          description: The tree was cut at max_depth or max_nodes.
+        max_depth:
+          type: integer
+          description: The depth the walk stops at.
+        max_nodes:
+          type: integer
+          description: The number of nodes the walk stops at.
+    ActivationTreeNode:
+      type: object
+      description: An activation in a call tree.
+      required: [activation_id]
+      properties:
+        activation_id: {type: string}
+        parent_activation_id: {type: string}
+        root_activation_id: {type: string}
+        function: {type: string}
+        version: {type: integer, format: int64}
+        trigger_type: {type: string}
+        status: {type: string}
+        start_ms: {type: integer, format: int64}
+        duration_ms: {type: integer, format: int64}
+        children:
+          type: array
+          items: {$ref: '#/components/schemas/ActivationTreeNode'}
+
+    ScheduleRef:
+      type: object
+      description: The function a trigger runs. api.FunctionRef.
+      additionalProperties: false
+      required: [function]
+      properties:
+        function:
+          type: string
+          maxLength: 64
+        alias:
+          type: string
+          pattern: '^[a-z][a-z0-9_-]{1,31}$'
+        version: {type: integer, format: int64, minimum: 0}
+    CreateScheduleRequest:
+      type: object
+      additionalProperties: false
+      required: [name, ref]
+      properties:
+        name:
+          type: string
+          description: >-
+            A lowercase letter followed by 2 to 63 lowercase letters, digits,
+            '_' or '-', as a function name; spaces around it are dropped. Any
+            other name is 400 CS_VALIDATION_NAME_INVALID.
+          pattern: '^[a-z][a-z0-9_-]{2,63}$'
+        every_seconds:
+          type: integer
+          description: For an interval schedule, 1 to 86400. It cannot be set with cron.
+        overlap_policy:
+          type: string
+          description: What happens when a tick comes while the last run goes on. skip when empty.
+          enum: [skip, queue, parallel]
+        ref: {$ref: '#/components/schemas/ScheduleRef'}
+        payload:
+          description: The event the function receives, any JSON value.
+        kind:
+          type: string
+          description: cron when cron is set and interval otherwise, unless given.
+          enum: [interval, cron]
+        cron:
+          type: string
+          description: A 5-field cron rule, for kind cron.
+        tz:
+          type: string
+          description: The IANA time zone of the cron rule, UTC when empty.
+        jitter_ms:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 3600000
+    Schedule:
+      type: object
+      description: api.Schedule.
+      required: [tenant, namespace, name, every_seconds, overlap_policy, ref, enabled, created_at_ms]
+      properties:
+        tenant: {type: string}
+        namespace: {type: string}
+        name: {type: string}
+        every_seconds: {type: integer}
+        overlap_policy: {type: string}
+        ref: {$ref: '#/components/schemas/ScheduleRef'}
+        payload:
+          description: The event the function receives, any JSON value.
+        enabled: {type: boolean}
+        created_at_ms: {type: integer, format: int64}
+        kind: {type: string}
+        cron: {type: string}
+        tz: {type: string}
+        jitter_ms: {type: integer, format: int64}
+
+    ScheduleList:
+      type: object
+      description: A page of schedules. api.List[api.Schedule].
+      required: [items, next_cursor]
+      properties:
+        items:
+          type: array
+          items: {$ref: '#/components/schemas/Schedule'}
+        next_cursor:
+          type: string
+          description: The cursor of the next page, or empty after the last.
+
+    WorkerBindingRef:
+      type: object
+      description: The function a Cadence activity type runs. api.FunctionRef.
+      additionalProperties: false
+      required: [function]
+      properties:
+        function:
+          type: string
+          maxLength: 64
+        alias:
+          type: string
+          pattern: '^[a-z][a-z0-9_-]{1,31}$'
+        version: {type: integer, format: int64, minimum: 0}
+    CreateWorkerBindingRequest:
+      type: object
+      additionalProperties: false
+      required: [name, domain, tasklist, worker_id, activity_map]
+      properties:
+        name:
+          type: string
+          description: >-
+            A lowercase letter followed by 2 to 63 lowercase letters, digits,
+            '_' or '-', as a function name; spaces around it are dropped. Any
+            other name is 400 CS_VALIDATION_NAME_INVALID.
+          pattern: '^[a-z][a-z0-9_-]{2,63}$'
+        domain: {type: string, maxLength: 128}
+        tasklist: {type: string, maxLength: 128}
+        worker_id: {type: string, maxLength: 128}
+        activity_map:
+          type: object
+          description: The function each activity type runs.
+          minProperties: 1
+          additionalProperties: {$ref: '#/components/schemas/WorkerBindingRef'}
+        pollers:
+          type: object
+          additionalProperties: false
+          properties:
+            activity:
+              type: integer
+              description: Activity pollers, 0 to 256. 0 means 1.
+              minimum: 0
+              maximum: 256
+        limits:
+          type: object
+          additionalProperties: false
+          properties:
+            max_inflight_tasks:
+              type: integer
+              description: 0 to 100000. 0 means cs_cadence_poller.limits.max_inflight_tasks_default.
+              minimum: 0
+              maximum: 100000
+        input_codec:
+          type: string
+          description: >-
+            The codec of activity inputs: json (the default), msgpack or raw.
+            Another name is 400 CS_VALIDATION_UNSUPPORTED_CODEC.
+        output_codec:
+          type: string
+          description: >-
+            The codec of activity results: json (the default), msgpack or raw.
+            Another name is 400 CS_VALIDATION_UNSUPPORTED_CODEC.
+        kind:
+          type: string
+          enum: [activity, workflow]
+          description: >-
+            activity (the default): the poller takes activity tasks and runs
+            the function each activity type maps to. workflow: it takes
+            decision tasks and runs the workflow function each workflow type
+            maps to, in activity_map.
+        enabled:
+          type: boolean
+          description: Whether the poller serves the binding. true when omitted.
+    WorkerBinding:
+      type: object
+      description: api.WorkerBinding.
+      required: [tenant, namespace, name, domain, tasklist, worker_id, activity_map, pollers, limits, enabled]
+      properties:
+        tenant: {type: string}
+        namespace: {type: string}
+        name: {type: string}
+        domain: {type: string}
+        tasklist: {type: string}
+        worker_id: {type: string}
+        activity_map:
+          type: object
+          additionalProperties: {$ref: '#/components/schemas/WorkerBindingRef'}
+        pollers:
+          type: object
+          required: [activity]
+          properties:
+            activity: {type: integer}
+        limits:
+          type: object
+          required: [max_inflight_tasks]
+          properties:
+            max_inflight_tasks: {type: integer}
+        enabled: {type: boolean}
+        input_codec:
+          type: string
+          description: json, msgpack or raw. json when empty.
+        output_codec:
+          type: string
+          description: json, msgpack or raw. json when empty.
+        kind:
+          type: string
+          description: activity or workflow. activity when empty.
+    WorkerBindingList:
+      type: object
+      description: A page of worker bindings. api.List[api.WorkerBinding].
+      required: [items, next_cursor]
+      properties:
+        items:
+          type: array
+          items: {$ref: '#/components/schemas/WorkerBinding'}
+        next_cursor:
+          type: string
+          description: The cursor of the next page; empty after the last.
+
+    CreateSubscriptionRequest:
+      type: object
+      additionalProperties: false
+      required: [name, topic, ref]
+      properties:
+        name:
+          type: string
+          description: >-
+            A lowercase letter followed by 2 to 63 lowercase letters, digits,
+            '_' or '-', as a function name; spaces around it are dropped. Any
+            other name is 400 CS_VALIDATION_NAME_INVALID.
+          pattern: '^[a-z][a-z0-9_-]{2,63}$'
+        topic:
+          type: string
+          description: A topic of the tenant's own codeQ queues, up to 256 characters. Topics that start with "cs." are the platform's.
+          maxLength: 256
+        filter:
+          type: string
+          description: An expression a message must match, such as body.kind != "ignored". Empty matches every message.
+        ref: {$ref: '#/components/schemas/ScheduleRef'}
+        mode:
+          type: string
+          description: ordered (also when empty) handles one message at a time; unordered up to max_concurrency.
+          enum: [ordered, unordered]
+        max_concurrency:
+          type: integer
+          description: For unordered mode. 0 takes the configured default; more than 64 is cut to 64.
+    UpdateSubscriptionRequest:
+      type: object
+      description: >-
+        What PUT .../subscriptions/{name} replaces. A field left out takes its
+        default, as on create: no filter, ordered mode.
+        api.UpdateSubscriptionRequest.
+      additionalProperties: false
+      required: [topic, ref]
+      properties:
+        topic:
+          type: string
+          description: A topic of the tenant's own codeQ queues, up to 256 characters. Topics that start with "cs." are the platform's.
+          maxLength: 256
+        filter:
+          type: string
+          description: An expression a message must match, such as body.kind != "ignored". Empty matches every message.
+        ref: {$ref: '#/components/schemas/ScheduleRef'}
+        mode:
+          type: string
+          description: ordered (also when empty) handles one message at a time; unordered up to max_concurrency.
+          enum: [ordered, unordered]
+        max_concurrency:
+          type: integer
+          description: For unordered mode. 0 takes the configured default; more than 64 is cut to 64.
+    Subscription:
+      type: object
+      description: api.Subscription.
+      required: [tenant, namespace, name, topic, ref, mode, created_at_ms, enabled]
+      properties:
+        tenant: {type: string}
+        namespace: {type: string}
+        name: {type: string}
+        topic: {type: string}
+        filter: {type: string}
+        ref: {$ref: '#/components/schemas/ScheduleRef'}
+        mode: {type: string, enum: [ordered, unordered]}
+        max_concurrency: {type: integer}
+        created_at_ms: {type: integer, format: int64}
+        deleted_at_ms: {type: integer, format: int64}
+        enabled:
+          type: boolean
+          description: False while the subscription is disabled.
+    SubscriptionList:
+      type: object
+      description: A page of subscriptions. api.List[api.Subscription].
+      required: [items, next_cursor]
+      properties:
+        items:
+          type: array
+          items: {$ref: '#/components/schemas/Subscription'}
+        next_cursor:
+          type: string
+          description: The cursor of the next page, or empty after the last.
+
+    EgressPolicy:
+      type: object
+      description: >-
+        The outbound network policy of a tenant. The block of private addresses
+        applies whatever it says. api.EgressPolicy.
+      additionalProperties: false
+      properties:
+        allowed_hosts:
+          type: array
+          description: Host names, or *.domain wildcards, that may be reached. Case does not matter.
+          items: {type: string}
+        allowed_cidrs:
+          type: array
+          description: IP addresses or CIDR ranges that may be reached.
+          items: {type: string}
+        denied_hosts:
+          type: array
+          description: Host names that may not be reached, checked before allowed_hosts.
+          items: {type: string}
+        default_deny:
+          type: boolean
+          description: true refuses what nothing allows; false refuses only denied_hosts.
+        updated_at_ms:
+          type: integer
+          format: int64
+          description: Set by the server.
+
+    AppliedEgressPolicy:
+      type: object
+      description: >-
+        The egress policy that applies to the functions of a tenant: the
+        tenant's own, or, when it has none, the empty policy with default_deny
+        false, which limits nothing beyond the functions' manifests and the
+        block of private addresses. api.AppliedEgressPolicy.
+      additionalProperties: false
+      required: [default_deny]
+      properties:
+        allowed_hosts:
+          type: array
+          description: Host names, or *.domain wildcards, that may be reached. Case does not matter.
+          items: {type: string}
+        allowed_cidrs:
+          type: array
+          description: IP addresses or CIDR ranges that may be reached.
+          items: {type: string}
+        denied_hosts:
+          type: array
+          description: Host names that may not be reached, checked before allowed_hosts.
+          items: {type: string}
+        default_deny:
+          type: boolean
+          description: true refuses what nothing allows; false refuses only denied_hosts.
+        updated_at_ms:
+          type: integer
+          format: int64
+          description: When the tenant's policy was last written. Absent without one.
+        configured:
+          type: boolean
+          description: >-
+            Whether the tenant has a policy of its own. Always in an answer;
+            ignored in a request.
+
+    AuditEvent:
+      type: object
+      description: A change made through the control plane. api.AuditEvent.
+      required: [schema_version, ts, tenant, action, resource, outcome]
+      properties:
+        schema_version: {type: string, examples: ['1']}
+        event_id: {type: string}
+        ts: {type: string, format: date-time}
+        tenant: {type: string}
+        actor:
+          type: string
+          description: The sub of the principal.
+        action:
+          type: string
+          description: Such as function.publish.
+        resource:
+          type: string
+          description: Such as fn://tenant/namespace/name@v3.
+        outcome: {type: string, enum: [success, denied, error]}
+        request_id: {type: string}
+        detail:
+          type: object
+          description: More about the change. It holds no secrets.
+    AuditEventList:
+      type: object
+      description: A page of audit events, newest first. api.List[api.AuditEvent].
+      required: [items, next_cursor]
+      properties:
+        items:
+          type: array
+          items: {$ref: '#/components/schemas/AuditEvent'}
+        next_cursor:
+          type: string
+          description: The cursor of the next page, or empty after the last.
+
+    SigningKey:
+      type: object
+      description: The public half of a tenant's signing key. api.SigningKey.
+      required: [kid, algorithm, public_key, created_at_ms]
+      properties:
+        kid: {type: string}
+        algorithm: {type: string, examples: [ed25519]}
+        public_key: {type: string, contentEncoding: base64}
+        created_at_ms: {type: integer, format: int64}
+        revoked_at_ms:
+          type: integer
+          format: int64
+          description: When the tenant revoked the key, which signs and verifies nothing from then on. Absent for a key in use.
+    RotatedSigningKey:
+      type: object
+      description: A new signing key, with the private half that is returned once.
+      required: [kid, algorithm, public_key, private_key, created_at_ms]
+      properties:
+        kid: {type: string}
+        algorithm: {type: string, examples: [ed25519]}
+        public_key: {type: string, contentEncoding: base64}
+        private_key:
+          type: string
+          contentEncoding: base64
+          description: The private key. Keep it; it cannot be read again.
+        created_at_ms: {type: integer, format: int64}

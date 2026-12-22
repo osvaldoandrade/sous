@@ -13,9 +13,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/osvaldoandrade/sous/internal/api"
 	"github.com/osvaldoandrade/sous/internal/audit"
 	"github.com/osvaldoandrade/sous/internal/bundle"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/observability"
 	"github.com/osvaldoandrade/sous/internal/plugins/persistence"
@@ -76,14 +76,14 @@ func TestPublishVersionEmitsAuditOnSuccess(t *testing.T) {
 	}
 	_, sha, _, _ := bundle.BuildCanonical(decoded)
 
-	draft := api.DraftRecord{
+	draft := domain.Draft{
 		DraftID:     "drf_42",
 		SHA256:      sha,
 		Files:       files,
 		CreatedAtMS: time.Now().Add(-time.Minute).UnixMilli(),
 		ExpiresAtMS: time.Now().Add(time.Minute).UnixMilli(),
 	}
-	store.GetDraftFn = func(context.Context, string, string, string, string) (api.DraftRecord, error) {
+	store.GetDraftFn = func(context.Context, string, string, string, string) (domain.Draft, error) {
 		return draft, nil
 	}
 	store.PublishVersionFn = func(_ context.Context, _ persistence.Publication) error {
@@ -136,14 +136,14 @@ func TestPublishVersionNoAuditOnFailure(t *testing.T) {
 	}
 	_, sha, _, _ := bundle.BuildCanonical(decoded)
 
-	draft := api.DraftRecord{
+	draft := domain.Draft{
 		DraftID:     "drf_1",
 		SHA256:      sha,
 		Files:       files,
 		CreatedAtMS: time.Now().Add(-time.Minute).UnixMilli(),
 		ExpiresAtMS: time.Now().Add(time.Minute).UnixMilli(),
 	}
-	store.GetDraftFn = func(context.Context, string, string, string, string) (api.DraftRecord, error) {
+	store.GetDraftFn = func(context.Context, string, string, string, string) (domain.Draft, error) {
 		return draft, nil
 	}
 	store.PublishVersionFn = func(_ context.Context, _ persistence.Publication) error {
@@ -175,7 +175,7 @@ func TestDeleteFunctionEmitsAudit(t *testing.T) {
 		"tenant": "t_del", "namespace": "ns1", "name": "fn1",
 	}, principalWith("t_del", "cs:function:delete"))
 	s.deleteFunction(w, req)
-	if w.Code != http.StatusOK {
+	if w.Code != http.StatusNoContent {
 		t.Fatalf("delete status=%d body=%s", w.Code, w.Body.String())
 	}
 	events := sink.snapshot()
@@ -186,8 +186,8 @@ func TestDeleteFunctionEmitsAudit(t *testing.T) {
 
 func TestSetAliasEmitsAudit(t *testing.T) {
 	store := &testutil.FakePersistence{
-		GetVersionFn: func(context.Context, string, string, string, int64) (api.VersionRecord, error) {
-			return api.VersionRecord{}, nil
+		GetVersionFn: func(context.Context, string, string, string, int64) (domain.Version, error) {
+			return domain.Version{}, nil
 		},
 		SetAliasFn: func(context.Context, string, string, string, string, int64) error { return nil },
 	}
@@ -237,9 +237,9 @@ func TestGetAuditHistoryTenantScoping(t *testing.T) {
 		t.Fatalf("audit status=%d body=%s", w.Code, w.Body.String())
 	}
 	body := parseJSONBody(t, w.Body.Bytes())
-	evs, ok := body["events"].([]any)
+	evs, ok := body["items"].([]any)
 	if !ok {
-		t.Fatalf("events not an array: %+v", body)
+		t.Fatalf("items not an array: %+v", body)
 	}
 	if len(evs) != 2 {
 		t.Fatalf("tenant t_a expected 2 events, got %d", len(evs))
@@ -300,7 +300,7 @@ func TestGetAuditHistoryFilters(t *testing.T) {
 		t.Fatalf("filter status=%d body=%s", w.Code, w.Body.String())
 	}
 	body := parseJSONBody(t, w.Body.Bytes())
-	evs, _ := body["events"].([]any)
+	evs, _ := body["items"].([]any)
 	if len(evs) != 1 || evs[0].(map[string]any)["actor"] != "u2" {
 		t.Fatalf("actor filter result: %+v", evs)
 	}
@@ -312,7 +312,7 @@ func TestGetAuditHistoryFilters(t *testing.T) {
 	}, principalWith("t1", "cs:audit:read"))
 	s.getAuditHistory(w, req)
 	body = parseJSONBody(t, w.Body.Bytes())
-	evs, _ = body["events"].([]any)
+	evs, _ = body["items"].([]any)
 	if len(evs) != 1 {
 		t.Fatalf("since filter expected 1 event, got %d", len(evs))
 	}
@@ -323,7 +323,7 @@ func TestGetAuditHistoryFilters(t *testing.T) {
 	}, principalWith("t1", "cs:audit:read"))
 	s.getAuditHistory(w, req)
 	body = parseJSONBody(t, w.Body.Bytes())
-	evs, _ = body["events"].([]any)
+	evs, _ = body["items"].([]any)
 	if len(evs) != 1 || evs[0].(map[string]any)["action"] != "function.delete" {
 		t.Fatalf("action filter result: %+v", evs)
 	}

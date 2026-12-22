@@ -38,7 +38,7 @@ every function runs in a process of its own, held to its memory and CPU
 limits. Parity between the runtimes is
 enforced by a shared test harness so that handler semantics, error
 mapping, and capability enforcement do not drift across languages. The
-text-first stance is also why publish is cheap: a `cs fn publish` is a
+text-first stance is also why publish is cheap: a `cs publish` is a
 diff over a small set of files, not a multi-minute image rebuild.
 
 Sous runs as one server binary, `cs-server`, whose roles (`control`,
@@ -57,10 +57,8 @@ goes through `codeQ`, the task queue that Sous uses for asynchronous
 work: codeQ's own cron produces the ticks, an invoker claims each task,
 runs the function, answers the task with an `InvocationResult`, and
 repeats a failed attempt when the retry policy allows it. Functions serve
-Cadence as activities. The poller also has code for running workflow
-decision tasks, but a worker binding of that kind cannot be created
-through the API yet, so a Cadence workflow cannot be run as a Sous
-function today (see [Building a Workflow](Tutorial-Building-a-Workflow)).
+Cadence as activities, and as workflows that the Cadence poller replays
+for each decision task (see [Building a Workflow](Tutorial-Building-a-Workflow)).
 
 Privileges are explicit and versioned. The control plane records the role
 allowlist for each version, the capability set for each version, and the

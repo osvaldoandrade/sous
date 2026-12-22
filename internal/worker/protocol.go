@@ -24,7 +24,7 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/osvaldoandrade/sous/internal/api"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	"github.com/osvaldoandrade/sous/internal/runtime"
 	"github.com/osvaldoandrade/sous/internal/runtime/egress"
 )
@@ -72,7 +72,7 @@ const (
 
 // runMessage is an invocation as the process gets it.
 type runMessage struct {
-	Request api.InvocationRequest `json:"request"`
+	Request domain.InvocationRequest `json:"request"`
 	// Env holds the secrets of the version, by the name the function reads
 	// them under.
 	Env map[string]string `json:"env,omitempty"`
@@ -88,6 +88,9 @@ type runMessage struct {
 	// AllowPrivateHosts lets the function reach private addresses. Tests
 	// that serve on loopback set it.
 	AllowPrivateHosts bool `json:"allow_private_hosts,omitempty"`
+	// ParentHosts are the hosts that the function's requests may carry
+	// X-CS-Parent-Activation to.
+	ParentHosts []string `json:"parent_hosts,omitempty"`
 	// BundleFollows says the bundle comes in the next frame. A process that
 	// ran the function before has it already.
 	BundleFollows bool `json:"bundle_follows,omitempty"`
@@ -110,7 +113,15 @@ const (
 	opKVSet        = "kv.set"
 	opKVDel        = "kv.del"
 	opCodeQPublish = "codeq.publish"
+	// opCadenceHeartbeat records a heartbeat of the Cadence activity the
+	// invocation runs; Payload holds its details. The invoker takes the
+	// task's token from the invocation, not from the process.
+	opCadenceHeartbeat = "cadence.heartbeat"
 )
+
+// cancelRequested is the value of the reply to a heartbeat whose activity the
+// workflow asked to cancel.
+const cancelRequested = "cancel_requested"
 
 // replyMessage answers a call.
 type replyMessage struct {
@@ -129,14 +140,15 @@ type doneMessage struct {
 }
 
 func writeFrame(w io.Writer, kind byte, payload []byte) error {
-	if len(payload) > maxFrameBytes {
-		return fmt.Errorf("worker: a frame of %d bytes is too large", len(payload))
+	size := len(payload)
+	if size > maxFrameBytes {
+		return fmt.Errorf("worker: a frame of %d bytes is too large", size)
 	}
 	// One write for the frame, so that frames written under a lock never
 	// interleave and a small frame costs one system call.
-	buf := make([]byte, 5, 5+len(payload))
+	buf := make([]byte, 5, 5+size)
 	buf[0] = kind
-	binary.BigEndian.PutUint32(buf[1:], uint32(len(payload)))
+	binary.BigEndian.PutUint32(buf[1:], uint32(size))
 	_, err := w.Write(append(buf, payload...))
 	return err
 }

@@ -2,18 +2,18 @@
 
 A schedule turns wall-clock time into invocations. It is one of the four first-class event sources of Sous, alongside HTTP, Cadence, and codeQ subscriptions. Sous has no scheduler process of its own: the ticks of a schedule are produced by codeQ's cron, and the invoker (the `invoker` role of `cs-server`) takes each tick from the queue and runs the function for it. The control plane (the `control` role) stores the schedule and keeps the rule on codeQ in line with the record.
 
-A schedule is either an interval ("every 30 seconds") or a cron expression with a timezone. Intervals match the reconciliation loops of agent automation: reconcilers, drift detectors, and steady-state probes want "every 30 seconds, forever" and do not want timezone-aware skips, DST shifts, or month-boundary surprises. Cron schedules, added in epic E4.01, cover the cases that need calendar alignment, such as nightly reports. The validator that gates the two kinds is `validateScheduleRequest` in `internal/roles/control/main.go`.
+A schedule is either an interval ("every 30 seconds") or a cron expression with a timezone. Intervals match the reconciliation loops of agent automation: reconcilers, drift detectors, and steady-state probes want "every 30 seconds, forever" and do not want timezone-aware skips, DST shifts, or month-boundary surprises. Cron schedules, added in epic E4.01, cover the cases that need calendar alignment, such as nightly reports. The validator that gates the two kinds is `Validate` in `internal/app/schedules`.
 
 Because codeQ produces the ticks, they do not depend on Sous being up. Ticks produced while no invoker runs wait on the queue and run when one is back. Delivery of a tick is at least once, and the activation ID of a tick follows from the tick, so a tick that codeQ delivers a second time continues its own invocation instead of starting another.
 
 ## Schedule model
 
-A schedule is a tenant-scoped record of shape `(tenant, namespace, name, every_seconds, overlap_policy, ref, payload, enabled)`, with a small set of optional cron extensions. The Go definition is `ScheduleRecord` in `internal/api/types.go`.
+A schedule is a tenant-scoped record of shape `(tenant, namespace, name, every_seconds, overlap_policy, ref, payload, enabled)`, with a small set of optional cron extensions. The Go definition is `Schedule` in `internal/domain/schedule.go`.
 
 Field by field:
 
 - `tenant` and `namespace` partition the schedule. Names are unique inside a `(tenant, namespace)` pair. Tenants cannot create schedules in other tenants; the control plane derives the tenant from the bearer principal, not from the request body.
-- `name` is the operator-chosen handle. It must be 3 to 64 characters.
+- `name` is the operator-chosen handle. It follows the rule of function names, `[a-z][a-z0-9_-]{2,63}`; any other name is refused with `400 CS_VALIDATION_NAME_INVALID`. Deleting a schedule that does not exist returns `404 CS_NOT_FOUND`.
 - `every_seconds` is the tick interval for interval schedules. The validator constrains it to `[1, 86400]`.
 - `overlap_policy` is one of `skip`, `queue`, or `parallel`. Defaults to `skip` when omitted. See "Overlap policies" below for the semantics.
 - `ref` is a `ScheduleRef` of shape `(function, alias?, version?)`. The reference resolves to a concrete numeric version when a tick is handled, not at schedule-create time, so a promotion of an alias takes effect on the next tick without rewriting the schedule.
@@ -53,13 +53,13 @@ A worked cron schedule:
 }
 ```
 
-The `ref` resolves to an alias or version when the tick is handled. If a schedule targets `reconcile@prod` and the `prod` alias moves from version 17 to version 18, the next tick runs version 18; in-flight invocations of version 17 are unaffected. If a schedule pins an explicit `version: 17`, every tick runs version 17 (until the schedule is replaced). This late binding is intentional: operators promote aliases and the schedule follows.
+The `ref` resolves to an alias or version when the tick is handled. If a schedule targets `reconcile@prod` and the `prod` alias moves from version 17 to version 18, the next tick runs version 18; in-flight invocations of version 17 are unaffected. If a schedule pins an explicit `version: 17`, every tick runs version 17 (until the schedule is deleted and created again). This late binding is intentional: operators promote aliases and the schedule follows.
 
 The `payload` is static. There is no template interpolation, no `{{now}}` substitution, no per-tick computed body. Functions that need per-tick state keep it with `cs.kv`. A function that wants the current wall-clock time reads it inside the function body; the tick does not carry it. This keeps schedules pure data: two schedules with identical specs produce identical events on every tick, which makes recorded-and-replayed testing tractable.
 
 ### Validation rules
 
-The control plane rejects malformed create requests with `CS_VALIDATION_FAILED` (HTTP 400). The validator is `validateScheduleRequest` in `internal/roles/control/main.go`. The rules in summary:
+The control plane rejects malformed create requests with `CS_VALIDATION_FAILED` (HTTP 400). The validator is `Validate` in `internal/app/schedules`. The rules in summary:
 
 - `name` length is `[3, 64]` after trimming surrounding whitespace.
 - `kind` is `"interval"`, `"cron"`, or empty. Empty defaults to `cron` if `cron` is set, otherwise `interval`.
@@ -74,7 +74,7 @@ A request that passes these checks is then put to codeQ, which is the judge of t
 
 ## Tick generation
 
-Creating a schedule registers a rule with codeQ's cron (`PUT /v1/codeq/admin/schedules/{name}`) on the installation's own tenant. At every slot of the rule codeQ puts one message, a tick, on the installation's schedule topic (`plugins.messaging.codeq.topics.schedule`, default `cs.schedule`). The translation of a record into a rule is `ForQueue` in `internal/scheduler/queue.go`:
+Creating a schedule registers a rule with codeQ's cron (`PUT /v1/codeq/admin/schedules/{name}`) on the installation's own tenant. At every slot of the rule codeQ puts one message, a tick, on the installation's schedule topic (`plugins.messaging.codeq.topics.schedule`, default `cs.schedule`). The translation of a record into a rule is `RuleOf` in `internal/scheduler/queue.go`, which the control plane puts on codeQ with the schedule's tick as the message (`brokerSchedule` in `internal/roles/control/schedules.go`):
 
 - An interval schedule becomes the rule `@every <n>s`.
 - A cron schedule passes its expression and its timezone through unchanged.
@@ -124,7 +124,7 @@ A schedule's `overlap_policy` controls what happens when a tick arrives while a 
 
 ### queue and parallel
 
-For `queue` and `parallel` the invoker runs every tick and makes no overlap check of its own. How many ticks of the schedule run at once is then bounded by the `max_concurrency` of the function's version: an invocation that finds all places taken waits in line for one. With `max_concurrency: 1` the ticks run one after the other. codeQ does not guarantee that waiting ticks run in the order of their slots; `trigger.source.tick_id` tells them apart.
+For `queue` and `parallel` the invoker runs every tick and makes no overlap check of its own. How many ticks of the schedule run at once is then bounded by the `max_concurrency` of the function's version: a tick that finds all places taken goes back to the queue and comes again after a pause that doubles from about a second up to five minutes. With `max_concurrency: 1` the ticks run one after the other. codeQ does not guarantee that waiting ticks run in the order of their slots; `trigger.source.tick_id` tells them apart.
 
 Use these policies when every tick must run eventually and dropping one is not acceptable. If the function is permanently slower than the tick rate, ticks pile up on the queue.
 
@@ -153,7 +153,7 @@ When codeQ cannot be brought in line, the control plane logs one warning (`canno
 
 ### Configuration
 
-Three parts of the configuration concern schedules (`internal/config/config.go`):
+Three parts of the configuration concern schedules (`internal/config`):
 
 ```yaml
 plugins:
@@ -192,22 +192,24 @@ The control plane exposes a small REST surface for schedule management. The rout
 | Action | Method | Path | Required principal action |
 | --- | --- | --- | --- |
 | Create | POST | `/v1/tenants/{tenant}/namespaces/{namespace}/schedules` | `cs:schedule:create` |
+| List | GET | `/v1/tenants/{tenant}/namespaces/{namespace}/schedules?limit=&cursor=` | `cs:schedule:read` |
+| Read | GET | `/v1/tenants/{tenant}/namespaces/{namespace}/schedules/{name}` | `cs:schedule:read` |
 | Delete | DELETE | `/v1/tenants/{tenant}/namespaces/{namespace}/schedules/{name}` | `cs:schedule:delete` |
 
-Create takes a `CreateScheduleRequest` body. It first registers the rule on codeQ and then stores the record, and it returns the stored `ScheduleRecord` with status 201. Creating a schedule under an existing name replaces its definition, on record and on codeQ.
+Create takes a `CreateScheduleRequest` body. It first registers the rule on codeQ and then stores the record, and it returns the stored `ScheduleRecord` with status 201. List answers a page of the schedules of the namespace by name, `{"items": [...], "next_cursor": "..."}`, as every list of the API does ([REST API](Developers-REST-API#32-pagination-model)). Creating a schedule under a name that is taken returns 409 `CS_ALREADY_EXISTS` and leaves the schedule that has it as it is, as for subscriptions and worker bindings.
 
 Delete removes the record and the running mark and then the rule on codeQ. If codeQ cannot be told at that moment, the delete still succeeds: the next tick finds no record and removes the rule, and so does the reconciliation.
 
-There is no update endpoint in v0.1. To change a schedule's interval, payload, or reference, operators create it again under the same name, or delete and recreate it. There is also no list or get endpoint. The audit history (`GET /v1/tenants/{tenant}/audit?action=schedule.create`) shows which schedules were created recently and by whom. A pagination-friendly list endpoint is on the roadmap.
+There is no update endpoint. To change a schedule's interval, payload, or reference, operators delete it and create it again. Get and list read the schedules of a namespace, and the audit history (`GET /v1/tenants/{tenant}/audit?action=schedule.create`) shows which schedules were created and by whom.
 
 The CLI maps onto the REST surface:
 
 ```
-cs schedule create <name> --every 30 --fn reconcile@prod [--payload payload.json] [--namespace default]
-cs schedule delete <name> [--namespace default]
+cs schedule create <name> --function reconcile@prod (--every 30s | --cron <rule> [--tz <zone>]) [--overlap skip|queue|parallel] [--jitter 5s] [--payload payload.json] [--namespace default]
+cs schedule list|get|delete [<name>] [--namespace default]
 ```
 
-The CLI parses `--fn` as `function@aliasOrVersion` and produces a `ScheduleRef` with either `alias` or `version` populated depending on whether the suffix parses as an integer (`handleSchedule` in `cmd/cs-cli/main.go`). The CLI creates interval schedules with the overlap policy `skip`; a cron schedule, another overlap policy or `jitter_ms` requires sending the JSON body to the REST endpoint directly.
+The CLI reads `--function` as `function@aliasOrVersion` and sends a `ref` with either `alias` or `version`, depending on whether the suffix is a number. `--every` takes a number of seconds or a duration such as `5m`; `--cron` makes a cron schedule instead; `--overlap` is `skip` by default. A schedule cannot be changed: delete it and create it again.
 
 Cross-link: see [Developers: REST API](Developers-REST-API) for envelope conventions, error codes, and authentication headers.
 
@@ -290,7 +292,7 @@ Cross-link: see [Reference: Roadmap](Reference-Roadmap) for the full delivery se
 An operator wants `reconcile@prod` to run every 30 seconds with skip-on-overlap semantics. The CLI invocation:
 
 ```
-cs schedule create reconcile-30s --every 30 --fn reconcile@prod --namespace payments
+cs schedule create reconcile-30s --every 30 --function reconcile@prod --namespace payments
 ```
 
 The CLI loads the auth config, builds a `CreateScheduleRequest`, POSTs to `/v1/tenants/{tenant}/namespaces/payments/schedules`, and prints the persisted record. The control plane validates the request, registers the rule `@every 30s` on codeQ, stores the schedule, and emits a `schedule.create` audit event. The first tick comes at the first slot of the rule, and from then on codeQ produces one tick every 30 seconds.
@@ -298,7 +300,7 @@ The CLI loads the auth config, builds a `CreateScheduleRequest`, POSTs to `/v1/t
 The function's published `prod` version must include `sp:cs-scheduler` or `role:worker` in `authz.invoke_schedule_roles`. The publish CLI surfaces this via `--invoke-schedule-roles`:
 
 ```
-cs fn publish reconcile --draft <draft-id> --alias prod --invoke-schedule-roles role:worker
+cs publish reconcile <dir> --alias prod --invoke-schedule-roles role:worker
 ```
 
 If the allowlist is empty, codeQ still produces the ticks, but `IntersectsRoles` returns false and each tick is answered as skipped: the schedule exists, but no activations are produced. This is intentional defensive behavior: a function owner has the final say.
@@ -308,8 +310,8 @@ If the allowlist is empty, codeQ still produces the ticks, but `IntersectsRoles`
 The schedule from the prior example points at `reconcile@prod`. The team publishes `reconcile` version 18 and promotes the `prod` alias from version 17 to 18:
 
 ```
-cs fn publish reconcile --draft <draft-id>     # creates version 18
-cs fn alias set reconcile prod --version 18
+cs publish reconcile <dir>     # creates version 18
+cs alias set reconcile prod 18
 ```
 
 The schedule record is unchanged. For the very next tick the invoker calls `ResolveVersion(tenant, namespace, "reconcile", "prod", 0)`, which now returns 18, and runs version 18. Activations of version 17 already running under the prior alias resolution complete normally; new activations target 18.

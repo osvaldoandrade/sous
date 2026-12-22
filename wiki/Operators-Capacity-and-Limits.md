@@ -12,12 +12,13 @@ Every numeric limit below is centralised in the `internal/limits` package, loade
 | Draft TTL | seconds | 86,400 (24 h) | control plane, draft write | draft becomes unresolvable; publish rejected |
 | Activation TTL | seconds | 604,800 (7 d) | invoker, activation write | read returns `410 CS_ACTIVATION_TTL_EXPIRED` for three more lifetimes, then not found |
 | HTTP request body | bytes | 6,291,456 (6 MiB) | gateway, invoke | `413 CS_BODY_TOO_LARGE` |
+| JSON body of the control plane | bytes | 33,554,432 (32 MiB) | control plane | `413 CS_BODY_TOO_LARGE`; the body is refused, not read in part |
 | HTTP header bytes | bytes | 65,536 (64 KiB) | gateway, invoke | `400 CS_VALIDATION_FAILED` |
 | HTTP query bytes | bytes | 16,384 (16 KiB) | gateway, invoke | `400 CS_VALIDATION_FAILED` |
 | Function result | bytes | 262,144 (256 KiB) | invoker, runtime | truncated, `X-CS-Truncated: response` |
 | Function error | bytes | 65,536 (64 KiB) | invoker, runtime | truncated, `X-CS-Truncated: error` |
 | Activation logs | bytes | 1,048,576 (1 MiB) | invoker, runtime | truncated + sentinel `CS_LOG_LIMIT_EXCEEDED`, `X-CS-Truncated: logs` |
-| Function timeout | ms | the version's `timeout_ms` | invoker, runtime | the function is interrupted; the activation ends with status `timeout`, error type `Timeout`; the gateway answers `500 CS_RUNTIME_TIMEOUT` |
+| Function timeout | ms | the version's `timeout_ms` | invoker, runtime | the function is interrupted; the activation ends with status `timeout`, error type `Timeout`; the gateway and a synchronous `:invoke` answer `504 CS_RUNTIME_TIMEOUT` |
 | Function timeout max | ms | 900,000 | control plane, publish validation | `400 CS_VALIDATION_FAILED` |
 | Function memory | MB | the version's `memory_mb`, 16 to 4,096 | the function's process or its runtime; see [Limits of a running function](#limits-of-a-running-function) | the activation ends with status `error`, error type `MemoryLimitExceeded`; the gateway answers `500 CS_RUNTIME_MEMORY_LIMIT` |
 | Function processor time | seconds | derived from the timeout | operating system | the activation ends with status `error`, error type `CPULimitExceeded` |
@@ -34,7 +35,7 @@ The bundle and timeout caps map to `cs_control.limits.max_bundle_bytes`, `cs_con
 
 By default the invoker runs every function in a process of its own (`cs_invoker_pool.isolation.mode: process`; see [Configuration Reference](Operators-Configuration-Reference#cs_invoker_pool)). A function process runs one version of one function of one tenant, one invocation at a time. With `mode: none` functions run inside the invoker process. Process isolation needs a Unix system; on Windows the default is `none`. Which limits apply depends on the runtime and on the mode.
 
-**Memory.** The limit is the version's `memory_mb`, between 16 and 4,096. It is set when the version is published: `config.memory_mb` of the publish request, or the manifest's `limits.memoryMb` when the request leaves it out. `cs fn publish` always sends its `--memory-mb`, which is `64` unless given.
+**Memory.** The limit is the version's `memory_mb`, between 16 and 4,096. It is set when the version is published: `config.memory_mb` of the publish request, or the manifest's `limits.memoryMb` when the request leaves it out. `cs publish` sends the manifest's unless `--memory-mb` is given.
 
 | Runtime | `mode: process` | `mode: none` |
 |---|---|---|
@@ -75,7 +76,7 @@ With `mode: none` there are no function processes, and `spare` and `keep` are no
 
 | Surface | Limit | Default | Enforced at | On violation |
 |---|---:|---:|---|---|
-| Tenant RPS (gateway) | rps | 200 | gateway token bucket | `429 CS_RATE_LIMITED` + `Retry-After` |
+| Tenant RPS (gateway, control plane `:invoke`) | rps | 200 | token bucket per tenant, in each process | `429 CS_RATE_LIMITED` + `Retry-After` |
 | Function RPS (gateway) | rps | 20 | not enforced yet | — |
 | Tenant inflight (invoker) | activations | 64 per invoker process | invoker semaphore | a caller that waits: `429 CS_TENANT_INFLIGHT_LIMIT` + `Retry-After: 1`, at once; queued work: waits for a slot |
 | Global inflight (invoker) | activations | 2,048 per invoker process | invoker semaphore | a caller that waits: `429 CS_CONCURRENCY_LIMIT` + `Retry-After: 1`, at once; queued work: waits for a slot |
@@ -83,7 +84,7 @@ With `mode: none` there are no function processes, and `spare` and `keep` are no
 
 The gateway rate-limit knobs map to `cs_http_gateway.rate_limits.tenant_rps`; `function_rps` is parsed but not enforced yet. The invoker inflight caps map to `cs_invoker_pool.workers.max_inflight` (global) and `internal/limits.DefaultTenantMaxInflight` (per tenant; overridable through `CS_INVOKER_TENANT_INFLIGHT`). The Cadence inflight cap maps to `cs_cadence_poller.limits.max_inflight_tasks_default`.
 
-The per-tenant gateway limiter uses a token bucket whose capacity equals `tenant_rps`, giving a 1-second burst. Requests at or below the steady-state rate always pass; up to `tenant_rps` requests can arrive in the same instant and all pass; the next request is rejected with `429 CS_RATE_LIMITED` and a `Retry-After` header derived from the time until the next token. The map of buckets is keyed by tenant; entries idle for more than 10 minutes are opportunistically evicted on the next call to keep the map bounded. The scope is in-process per replica; cluster-wide rate limiting is tracked in the [Reference Roadmap](Reference-Roadmap).
+The per-tenant limiter (`internal/ratelimit`) uses a token bucket whose capacity equals `tenant_rps`, giving a 1-second burst. The gateway applies it to its invoke routes and the control plane to `POST .../functions/{name}:invoke`, each with buckets of its own. Requests at or below the steady-state rate always pass; up to `tenant_rps` requests can arrive in the same instant and all pass; the next request is rejected with `429 CS_RATE_LIMITED` and a `Retry-After` header derived from the time until the next token. The map of buckets is keyed by tenant; entries idle for more than 10 minutes are opportunistically evicted on the next call to keep the map bounded. The scope is in-process per replica; cluster-wide rate limiting is tracked in the [Reference Roadmap](Reference-Roadmap).
 
 The invoker's semaphores separate the calls whose callers wait from the work nobody waits for:
 
@@ -113,7 +114,7 @@ A call above the bounds is not queued. It is refused with `429`, or, for `max_co
 max_async_rps = R * T / D_seconds
 ```
 
-Queued work also needs a slot under `max_inflight` and the tenant's share, and waits for one.
+Queued work also needs a slot under `max_inflight`, and waits for one. It does not wait for the tenant's share or for a place under `max_concurrency`: without one, work from `cs.invoke` and `cs.schedule` goes back to the queue for a wait that doubles from about a second up to five minutes, without using an attempt of its retry policy, and a subscription's message waits in the subscription's own consumer. A tenant at its share, or a backlog on a function with `max_concurrency: 1`, therefore does not hold up the queued work of other tenants.
 
 **Worked example.** A deployment runs 5 invoker replicas (`R = 5`), each with `threads: 32` (`T = 32`). Average duration is 250 ms (`D_seconds = 0.25`):
 
@@ -151,7 +152,7 @@ Only the work nobody waits for queues. The platform exposes its queue time throu
 The two kinds of work surface saturation differently:
 
 - **Calls whose callers wait**: there is no queue to grow. When the invoker or the tenant has no slot left, the caller gets `429` with `Retry-After: 1` at once. When the gateway's per-tenant rate limit is exceeded, the gateway returns `429 CS_RATE_LIMITED`.
-- **Queued work**: messages wait on codeQ. A failed attempt that the retry policy repeats goes back to the queue for the wait the policy sets; work that fails for good is answered as failed and leaves a dead-letter envelope on `cs.dlq.invoke` (see [Retries and dead letters](Managing-Functions-Retries)). A message whose handling fails for a reason that is not the function's, such as storage that does not answer, goes back to the queue with a pause that grows (1 s, 4 s, 16 s, up to 5 minutes), and codeQ dead-letters it after 20 deliveries.
+- **Queued work**: messages wait on codeQ. A failed attempt that the retry policy repeats goes back to the queue for the wait the policy sets; work that fails for good is answered as failed and leaves a dead-letter envelope on `cs.dlq.invoke` (see [Retries and dead letters](Managing-Functions-Retries)). A message whose handling fails for a reason that is not the function's, such as storage that does not answer, goes back to the queue with a pause that grows (1 s, 4 s, 16 s, up to 5 minutes), and codeQ dead-letters it after 50 deliveries. Work whose tenant runs its share, or whose function runs `max_concurrency` times, goes back to the queue the same way, without using an attempt, so that the consumers keep serving the other tenants.
 
 Operators decide whether to scale out or shed load by reading the dashboards:
 

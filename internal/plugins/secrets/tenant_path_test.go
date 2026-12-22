@@ -8,9 +8,18 @@ func TestTenantPath(t *testing.T) {
 		t.Fatalf("got %q err=%v", got, err)
 	}
 	bad := []struct{ tenant, path string }{
-		{"", "p"}, {"t/a", "p"}, {"..", "p"}, {`t\a`, "p"},
-		{"t_acme", ""}, {"t_acme", "/"}, {"t_acme", ".."}, {"t_acme", "../x"},
-		{"t_acme", "a/../b"}, {"t_acme", "a/./b"}, {"t_acme", "a//b"}, {"t_acme", `a\..\b`},
+		{"", "p"},
+		{"t/a", "p"},
+		{"..", "p"},
+		{`t\a`, "p"},
+		{"t_acme", ""},
+		{"t_acme", "/"},
+		{"t_acme", ".."},
+		{"t_acme", "../x"},
+		{"t_acme", "a/../b"},
+		{"t_acme", "a/./b"},
+		{"t_acme", "a//b"},
+		{"t_acme", `a\..\b`},
 	}
 	for _, c := range bad {
 		if got, err := TenantPath(c.tenant, SecretRef{Name: "K", Path: c.path}); err == nil {

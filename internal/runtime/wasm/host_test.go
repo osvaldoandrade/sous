@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	apipkg "github.com/osvaldoandrade/sous/internal/api"
+	"github.com/osvaldoandrade/sous/internal/domain"
 )
 
 // TestCheckKVCap exercises the capability gate independently of the
@@ -12,8 +12,8 @@ import (
 // that any future change to one side surfaces here too.
 func TestCheckKVCap(t *testing.T) {
 	bridge := &hostBridge{
-		caps: apipkg.ManifestCapabilities{
-			KV: apipkg.ManifestKVCaps{
+		caps: domain.ManifestCapabilities{
+			KV: domain.ManifestKVCaps{
 				Prefixes: []string{"ctr:", "ledger:"},
 				Ops:      []string{"get", "set"},
 			},
@@ -40,8 +40,8 @@ func TestCheckKVCap(t *testing.T) {
 
 func TestCodeQTopicAllowed(t *testing.T) {
 	bridge := &hostBridge{
-		caps: apipkg.ManifestCapabilities{
-			CodeQ: apipkg.ManifestCodeQCaps{
+		caps: domain.ManifestCapabilities{
+			CodeQ: domain.ManifestCodeQCaps{
 				PublishTopics: []string{"jobs.*", "exact.topic"},
 			},
 		},
@@ -59,31 +59,6 @@ func TestCodeQTopicAllowed(t *testing.T) {
 	for _, tc := range tests {
 		if got := bridge.codeqTopicAllowed(tc.topic); got != tc.want {
 			t.Errorf("topic=%s allowed=%v want=%v", tc.topic, got, tc.want)
-		}
-	}
-}
-
-func TestHTTPHostAllowed(t *testing.T) {
-	bridge := &hostBridge{
-		caps: apipkg.ManifestCapabilities{
-			HTTP: apipkg.ManifestHTTPCaps{
-				AllowHosts: []string{"api.example.com", "other.example"},
-			},
-		},
-	}
-	tests := []struct {
-		host string
-		want bool
-	}{
-		{"api.example.com", true},
-		{"API.EXAMPLE.COM", true},
-		{"other.example", true},
-		{"blocked.example", false},
-		{"", false},
-	}
-	for _, tc := range tests {
-		if got := bridge.httpHostAllowed(tc.host); got != tc.want {
-			t.Errorf("host=%q allowed=%v want=%v", tc.host, got, tc.want)
 		}
 	}
 }

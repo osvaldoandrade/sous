@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/osvaldoandrade/sous/internal/api"
+	"github.com/osvaldoandrade/sous/internal/domain"
 )
 
 // SamplingMeta is the minimum information a sampler needs to make a
@@ -71,16 +71,16 @@ type Decider interface {
 // NewDecider constructs the concrete sampler that matches the supplied
 // policy. The clock argument allows tests to inject a deterministic time
 // source; production callers pass time.Now.
-func NewDecider(policy api.SamplingPolicy, clock func() time.Time) Decider {
+func NewDecider(policy domain.SamplingPolicy, clock func() time.Time) Decider {
 	if clock == nil {
 		clock = time.Now
 	}
 	switch policy.Mode {
-	case api.SamplingModeHead:
+	case domain.SamplingModeHead:
 		return &HeadSampler{capPerMinute: policy.HeadPerMinute, clock: clock, windows: map[string]headWindow{}}
-	case api.SamplingModeTail:
+	case domain.SamplingModeTail:
 		return &TailSampler{onError: policy.TailOnError, slowMs: policy.TailOnSlowMs}
-	case api.SamplingModeProbabilistic:
+	case domain.SamplingModeProbabilistic:
 		return &ProbabilisticSampler{probability: policy.Probability}
 	default:
 		return AlwaysSampler{}
@@ -93,7 +93,7 @@ type AlwaysSampler struct{}
 
 // OnStart returns a "record everything" decision.
 func (AlwaysSampler) OnStart(SamplingMeta) SamplingDecision {
-	return SamplingDecision{PersistFull: true, PersistLogs: true, Reason: api.SamplingDecisionAlways}
+	return SamplingDecision{PersistFull: true, PersistLogs: true, Reason: domain.SamplingDecisionAlways}
 }
 
 // OnComplete is a pass-through for AlwaysSampler.
@@ -123,7 +123,7 @@ type headWindow struct {
 // skeleton row).
 func (h *HeadSampler) OnStart(meta SamplingMeta) SamplingDecision {
 	if h.capPerMinute <= 0 {
-		return SamplingDecision{Reason: api.SamplingDecisionSkipped}
+		return SamplingDecision{Reason: domain.SamplingDecisionSkipped}
 	}
 	key := headKey(meta)
 	minute := h.clock().Unix() / 60
@@ -137,9 +137,9 @@ func (h *HeadSampler) OnStart(meta SamplingMeta) SamplingDecision {
 	count := w.count
 	h.mu.Unlock()
 	if count > h.capPerMinute {
-		return SamplingDecision{Reason: api.SamplingDecisionSkipped}
+		return SamplingDecision{Reason: domain.SamplingDecisionSkipped}
 	}
-	return SamplingDecision{PersistFull: true, PersistLogs: true, Reason: api.SamplingDecisionHead}
+	return SamplingDecision{PersistFull: true, PersistLogs: true, Reason: domain.SamplingDecisionHead}
 }
 
 // OnComplete is a pass-through for HeadSampler — the decision is fixed
@@ -171,7 +171,7 @@ type TailSampler struct {
 // OnStart returns a skeleton-only decision so the invoker writes a
 // minimal row at start. OnComplete promotes when warranted.
 func (t *TailSampler) OnStart(SamplingMeta) SamplingDecision {
-	return SamplingDecision{Skeleton: true, Reason: api.SamplingDecisionTail}
+	return SamplingDecision{Skeleton: true, Reason: domain.SamplingDecisionTail}
 }
 
 // OnComplete promotes the skeleton to a full record when the outcome
@@ -179,10 +179,10 @@ func (t *TailSampler) OnStart(SamplingMeta) SamplingDecision {
 // skeleton-only decision unchanged.
 func (t *TailSampler) OnComplete(_ SamplingMeta, outcome SamplingOutcome, initial SamplingDecision) SamplingDecision {
 	if t.onError && outcome.Status != "" && outcome.Status != "success" {
-		return SamplingDecision{PersistFull: true, PersistLogs: true, Reason: api.SamplingDecisionTail}
+		return SamplingDecision{PersistFull: true, PersistLogs: true, Reason: domain.SamplingDecisionTail}
 	}
 	if t.slowMs > 0 && outcome.DurationMS >= int64(t.slowMs) {
-		return SamplingDecision{PersistFull: true, PersistLogs: true, Reason: api.SamplingDecisionTail}
+		return SamplingDecision{PersistFull: true, PersistLogs: true, Reason: domain.SamplingDecisionTail}
 	}
 	return initial
 }
@@ -199,19 +199,19 @@ type ProbabilisticSampler struct {
 // probability scaled to the full uint64 range.
 func (p *ProbabilisticSampler) OnStart(meta SamplingMeta) SamplingDecision {
 	if p.probability <= 0 {
-		return SamplingDecision{Reason: api.SamplingDecisionSkipped}
+		return SamplingDecision{Reason: domain.SamplingDecisionSkipped}
 	}
 	if p.probability >= 1 {
-		return SamplingDecision{PersistFull: true, PersistLogs: true, Reason: api.SamplingDecisionProbabilistic}
+		return SamplingDecision{PersistFull: true, PersistLogs: true, Reason: domain.SamplingDecisionProbabilistic}
 	}
 	h := fnv.New64a()
 	_, _ = h.Write([]byte(meta.ActivationID))
 	hashed := h.Sum64()
 	threshold := uint64(p.probability * math.MaxUint64)
 	if hashed < threshold {
-		return SamplingDecision{PersistFull: true, PersistLogs: true, Reason: api.SamplingDecisionProbabilistic}
+		return SamplingDecision{PersistFull: true, PersistLogs: true, Reason: domain.SamplingDecisionProbabilistic}
 	}
-	return SamplingDecision{Reason: api.SamplingDecisionSkipped}
+	return SamplingDecision{Reason: domain.SamplingDecisionSkipped}
 }
 
 // OnComplete is a pass-through for ProbabilisticSampler.

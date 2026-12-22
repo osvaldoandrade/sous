@@ -5,8 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/osvaldoandrade/sous/internal/api"
-	"github.com/osvaldoandrade/sous/internal/plugins/messaging"
+	"github.com/osvaldoandrade/sous/internal/domain"
 )
 
 // codeQ's rule for the name of a schedule.
@@ -44,44 +43,8 @@ func TestQueueNamesFitTheQueueAndTellSchedulesApart(t *testing.T) {
 	}
 }
 
-func TestForQueue(t *testing.T) {
-	interval := ForQueue(api.ScheduleRecord{Tenant: "acme-dev", Namespace: "default", Name: "often", EverySeconds: 90, Enabled: true})
-	if interval.Rule != "@every 90s" || interval.Timezone != "" || interval.Paused || interval.Tenant != "acme-dev" ||
-		interval.Name != QueueName("acme-dev", "default", "often") || interval.Body != (Tick{Tenant: "acme-dev", Namespace: "default", Name: "often"}) {
-		t.Fatalf("interval schedule on the queue = %+v", interval)
-	}
-	for name, rec := range map[string]api.ScheduleRecord{
-		"kind cron":           {Kind: "cron", Cron: "*/5 * * * *", TZ: "America/Sao_Paulo", Enabled: true},
-		"a rule without kind": {Cron: "*/5 * * * *", TZ: "America/Sao_Paulo", Enabled: true},
-	} {
-		if cron := ForQueue(rec); cron.Rule != "*/5 * * * *" || cron.Timezone != "America/Sao_Paulo" || cron.Paused {
-			t.Errorf("%s on the queue = %+v", name, cron)
-		}
-	}
-	if disabled := ForQueue(api.ScheduleRecord{EverySeconds: 60}); !disabled.Paused {
-		t.Fatal("a disabled schedule is not paused on the queue")
-	}
-}
-
-func TestSameRule(t *testing.T) {
-	want := messaging.Schedule{Name: "x", Rule: "@every 60s", Timezone: "UTC"}
-	for name, have := range map[string]messaging.Schedule{
-		"another rule":     {Rule: "@every 61s", Timezone: "UTC"},
-		"another timezone": {Rule: "@every 60s"},
-		"paused":           {Rule: "@every 60s", Timezone: "UTC", Paused: true},
-	} {
-		if SameRule(have, want) {
-			t.Errorf("%s counts as the same", name)
-		}
-	}
-	// What a list of the queue's schedules does not carry does not count.
-	if !SameRule(messaging.Schedule{Rule: "@every 60s", Timezone: "UTC"}, messaging.Schedule{Name: "x", Rule: "@every 60s", Timezone: "UTC", Tenant: "t", Body: 1}) {
-		t.Fatal("the same rule counts as different")
-	}
-}
-
 func TestJitterIsAFixedPartOfItsBound(t *testing.T) {
-	rec := api.ScheduleRecord{Tenant: "acme-dev", Namespace: "default", Name: "nightly", JitterMs: 5000}
+	rec := domain.Schedule{Tenant: "acme-dev", Namespace: "default", Name: "nightly", JitterMs: 5000}
 	first := Jitter(rec)
 	if first < 0 || first >= 5*time.Second || first != Jitter(rec) {
 		t.Fatalf("jitter = %v, then %v", first, Jitter(rec))
@@ -94,5 +57,23 @@ func TestJitterIsAFixedPartOfItsBound(t *testing.T) {
 	rec.JitterMs = 0
 	if Jitter(rec) != 0 {
 		t.Fatal("a schedule without jitter waits")
+	}
+}
+
+// Two rules are the same when the queue produces ticks by them alike,
+// whatever their names.
+func TestSameRule(t *testing.T) {
+	want := Rule{Name: "x", Rule: "@every 60s", Timezone: "UTC"}
+	for name, have := range map[string]Rule{
+		"another rule":     {Rule: "@every 61s", Timezone: "UTC"},
+		"another timezone": {Rule: "@every 60s"},
+		"paused":           {Rule: "@every 60s", Timezone: "UTC", Paused: true},
+	} {
+		if SameRule(have, want) {
+			t.Errorf("%s counts as the same", name)
+		}
+	}
+	if !SameRule(Rule{Name: "y", Rule: "@every 60s", Timezone: "UTC"}, want) {
+		t.Fatal("the same rule under another name counts as different")
 	}
 }

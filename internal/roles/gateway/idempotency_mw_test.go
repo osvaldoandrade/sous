@@ -22,7 +22,7 @@ func newMiddlewareRouter(t *testing.T, store idempotency.Store, handler http.Han
 	t.Helper()
 	r := chi.NewRouter()
 	r.Group(func(pr chi.Router) {
-		pr.Use(idempotencyMiddleware(store, 0))
+		pr.Use(idempotencyMiddleware(store, 0, 0))
 		pr.HandleFunc("/v1/web/{tenant}/{namespace}/{function}/{ref}", handler)
 	})
 	return r
@@ -202,7 +202,7 @@ func TestIdempotencyMiddlewareNilStorePassesThrough(t *testing.T) {
 		called = true
 		w.WriteHeader(http.StatusOK)
 	}
-	mw := idempotencyMiddleware(nil, 0)
+	mw := idempotencyMiddleware(nil, 0, 0)
 	req := httptest.NewRequest(http.MethodPost, "/x", strings.NewReader("body"))
 	req.Header.Set(idempotencyHeader, "abcdef12")
 	w := httptest.NewRecorder()

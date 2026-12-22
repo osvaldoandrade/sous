@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/osvaldoandrade/sous/internal/api"
+	"github.com/osvaldoandrade/sous/internal/domain"
 )
 
 // TestBuildCanonicalWithImportMap verifies that BuildCanonical accepts
@@ -18,8 +18,8 @@ func TestBuildCanonicalWithImportMap(t *testing.T) {
 		"manifest.json": []byte(`{"schema":"cs.function.script.v1"}`),
 		"lib/zod.js":    []byte("export const z = 1;"),
 	}
-	manifest := api.FunctionManifest{
-		Imports: map[string]api.ManifestImport{
+	manifest := domain.Manifest{
+		Imports: map[string]domain.ManifestImport{
 			"zod": {Path: "lib/zod.js"},
 		},
 	}

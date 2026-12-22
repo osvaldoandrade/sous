@@ -11,9 +11,9 @@
 // runtime-specific noise (timing, header casing, log slice headers) before
 // asserting the recorded golden shape.
 //
-// New runtimes opt into the matrix by registering a Handler with
-// runtime.DefaultRegistry and supplying a per-runtime files map under the
-// fixture's Files entry. A fixture without a files entry for a given
+// Every runtime the manifest accepts is in the matrix; a runtime is
+// exercised by supplying a per-runtime files map under the fixture's Files
+// entry. A fixture without a files entry for a given
 // runtime is skipped for that runtime, which lets cs-js fixtures land
 // today without blocking on the cs-python / cs-wasm adapters.
 package parity
@@ -26,7 +26,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/osvaldoandrade/sous/internal/api"
+	"github.com/osvaldoandrade/sous/internal/domain"
 )
 
 // Fixture is the on-disk form of a parity scenario.
@@ -64,7 +64,7 @@ type Fixture struct {
 	// Manifest is the FunctionManifest the fixture is published under.
 	// The Runtime field is overwritten by the harness for each matrix
 	// cell so a single fixture can be run against every adapter.
-	Manifest api.FunctionManifest `json:"manifest"`
+	Manifest domain.Manifest `json:"manifest"`
 
 	// Files is the per-runtime guest code. The key is the runtime slug
 	// (matching api.RuntimeCSJS et al.); the value is a path → content
@@ -77,7 +77,7 @@ type Fixture struct {
 	// Trigger seeds api.InvocationRequest.Trigger. Most fixtures use
 	// the default {Type: "api"} but timing/HTTP scenarios may need a
 	// specific trigger source.
-	Trigger api.Trigger `json:"trigger"`
+	Trigger domain.Trigger `json:"trigger"`
 
 	// Event is the JSON-decoded event handed to the function. May be a
 	// scalar, map, list, or null.
@@ -118,7 +118,7 @@ type Expected struct {
 // with a path-prefixed message on malformed JSON so failures can be
 // traced back to the offending fixture without `dlv`-style spelunking.
 func LoadFixture(path string) (*Fixture, error) {
-	data, err := os.ReadFile(path)
+	data, err := os.ReadFile(filepath.Clean(path))
 	if err != nil {
 		return nil, fmt.Errorf("parity: read fixture %q: %w", path, err)
 	}

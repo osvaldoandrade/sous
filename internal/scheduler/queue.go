@@ -7,8 +7,7 @@ import (
 	"hash/fnv"
 	"time"
 
-	"github.com/osvaldoandrade/sous/internal/api"
-	"github.com/osvaldoandrade/sous/internal/plugins/messaging"
+	"github.com/osvaldoandrade/sous/internal/domain"
 )
 
 // queueNamePrefix marks the schedules of the queue that belong to Sous
@@ -38,35 +37,45 @@ func IsQueueName(name string) bool {
 	return len(name) == len(queueNamePrefix)+40 && name[:len(queueNamePrefix)] == queueNamePrefix
 }
 
-// ForQueue returns the schedule of the queue that produces the ticks of rec.
-func ForQueue(rec api.ScheduleRecord) messaging.Schedule {
-	s := messaging.Schedule{
-		Name:   QueueName(rec.Tenant, rec.Namespace, rec.Name),
-		Paused: !rec.Enabled,
-		Tenant: rec.Tenant,
-		Body:   Tick{Tenant: rec.Tenant, Namespace: rec.Namespace, Name: rec.Name},
-	}
-	if rec.Kind == "cron" || (rec.Kind == "" && rec.Cron != "") {
-		s.Rule, s.Timezone = rec.Cron, rec.TZ
-	} else {
-		s.Rule = fmt.Sprintf("@every %ds", rec.EverySeconds)
-	}
-	return s
+// Rule is how the queue produces the ticks of one schedule: the part of a
+// schedule of the queue that a list of them carries.
+type Rule struct {
+	// Name is the name of the schedule on the queue (QueueName).
+	Name string
+	// Rule is a five-field cron expression, or "@every <n>s" for an interval
+	// schedule, evaluated in Timezone (UTC when empty).
+	Rule     string
+	Timezone string
+	// Paused keeps the schedule from producing ticks.
+	Paused bool
 }
 
-// SameRule reports whether the queue already produces ticks as wanted.
-func SameRule(have, want messaging.Schedule) bool {
+// RuleOf returns the rule by which the queue produces the ticks of rec.
+func RuleOf(rec domain.Schedule) Rule {
+	r := Rule{Name: QueueName(rec.Tenant, rec.Namespace, rec.Name), Paused: !rec.Enabled}
+	if rec.Kind == "cron" || (rec.Kind == "" && rec.Cron != "") {
+		r.Rule, r.Timezone = rec.Cron, rec.TZ
+	} else {
+		r.Rule = fmt.Sprintf("@every %ds", rec.EverySeconds)
+	}
+	return r
+}
+
+// SameRule reports whether the queue already produces ticks as wanted. The
+// names are not compared.
+func SameRule(have, want Rule) bool {
 	return have.Rule == want.Rule && have.Timezone == want.Timezone && have.Paused == want.Paused
 }
 
 // Jitter is how long after its slot a tick of the schedule runs: a part of
 // jitter_ms that is always the same for one schedule, so that schedules with
 // the same rule do not all start at once.
-func Jitter(rec api.ScheduleRecord) time.Duration {
+func Jitter(rec domain.Schedule) time.Duration {
 	if rec.JitterMs <= 0 {
 		return 0
 	}
 	h := fnv.New64a()
 	_, _ = h.Write([]byte(rec.Tenant + "|" + rec.Namespace + "|" + rec.Name))
-	return time.Duration(h.Sum64()%uint64(rec.JitterMs)) * time.Millisecond
+	offset := h.Sum64() % uint64(rec.JitterMs)
+	return time.Duration(offset) * time.Millisecond //nolint:gosec // G115: offset is below JitterMs, an int64
 }

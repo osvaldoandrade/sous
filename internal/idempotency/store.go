@@ -20,6 +20,11 @@
 //     second delivery can replay the cached response instead of executing
 //     the function again. Commit is idempotent.
 //
+// A caller that runs the request itself, where several may ask at once, calls
+// Start instead of Reserve. Start lets exactly one of them run the request:
+// that run holds the record until it commits an answer, releases the record
+// without one, or its hold ends. The others learn that the request is running.
+//
 // The HTTP gateway keeps its records in the database, where every replica
 // finds them (persistence.Provider.Idempotency). The in-memory
 // implementation in this package serves the Cadence poller, whose task
@@ -33,6 +38,8 @@ import (
 	"errors"
 	"sync"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 // ErrConflict is returned by Reserve when a record with the same key but a
@@ -50,6 +57,31 @@ type Record struct {
 	Terminal        bool
 	CreatedAt       time.Time
 	ExpiresAt       time.Time
+	// Runner names the run that Start let run the request, which holds the
+	// record until RunningUntil. Both are empty when no run holds it.
+	Runner       string
+	RunningUntil time.Time
+}
+
+// Running reports whether a run holds the record at now.
+func (r Record) Running(now time.Time) bool {
+	return !r.Terminal && r.Runner != "" && r.RunningUntil.After(now)
+}
+
+// Hold returns the record as a new run holds it until the given time. The
+// record lives at least as long as the hold.
+func (r Record) Hold(until time.Time) Record {
+	r.Runner, r.RunningUntil = uuid.NewString(), until
+	if r.ExpiresAt.Before(until) {
+		r.ExpiresAt = until
+	}
+	return r
+}
+
+// Released returns the record as no run holds it.
+func (r Record) Released() Record {
+	r.Runner, r.RunningUntil = "", time.Time{}
+	return r
 }
 
 // Reserved is the outcome of a Reserve call.
@@ -58,6 +90,16 @@ type Reserved struct {
 	// when it observed an existing record.
 	Created bool
 	Record  Record
+}
+
+// Started is the outcome of a Start call.
+type Started struct {
+	// Run is true for the one caller that is to run the request now;
+	// Record.Runner names its run. Otherwise Record either is terminal, with
+	// the answer to replay, or another run holds it until
+	// Record.RunningUntil.
+	Run    bool
+	Record Record
 }
 
 // Store is the dedup contract. Implementations MUST be safe for concurrent
@@ -69,6 +111,19 @@ type Store interface {
 	// ErrConflict. ttl is the wall-clock TTL after which the entry may be
 	// evicted.
 	Reserve(ctx context.Context, key, activationID, fingerprint string, ttl time.Duration) (Reserved, error)
+
+	// Start is Reserve for a caller that runs the request itself. Of the
+	// callers that ask at once, from one process or several, exactly one
+	// gets Started.Run, and its run holds the record for runFor or until it
+	// commits or releases it. A record whose hold ended without an answer,
+	// because its run stopped or released it, goes to the next caller. A
+	// different fingerprint is ErrConflict, as with Reserve.
+	Start(ctx context.Context, key, activationID, fingerprint string, ttl, runFor time.Duration) (Started, error)
+
+	// Release ends the hold of the named run without an answer, so that the
+	// next caller of Start runs the request at once. A record that another
+	// run holds, or that has its answer, stays as it is.
+	Release(ctx context.Context, key, runner string) error
 
 	// Commit attaches a terminal result/error to an existing reservation.
 	// Subsequent Reserve calls observe Record.Terminal==true and can replay
@@ -123,6 +178,39 @@ func (m *memoryStore) Reserve(ctx context.Context, key, activationID, fingerprin
 	}
 	m.records[key] = rec
 	return Reserved{Created: true, Record: rec}, nil
+}
+
+func (m *memoryStore) Start(ctx context.Context, key, activationID, fingerprint string, ttl, runFor time.Duration) (Started, error) {
+	if ctx.Err() != nil {
+		return Started{}, ctx.Err()
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := m.now()
+	rec, ok := m.records[key]
+	switch {
+	case !ok || !rec.ExpiresAt.After(now):
+		rec = Record{ActivationID: activationID, BodyFingerprint: fingerprint, CreatedAt: now, ExpiresAt: now.Add(ttl)}
+	case rec.BodyFingerprint != fingerprint:
+		return Started{Record: rec}, ErrConflict
+	case rec.Terminal || rec.Running(now):
+		return Started{Record: rec}, nil
+	}
+	rec = rec.Hold(now.Add(runFor))
+	m.records[key] = rec
+	return Started{Run: true, Record: rec}, nil
+}
+
+func (m *memoryStore) Release(ctx context.Context, key, runner string) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if rec, ok := m.records[key]; ok && !rec.Terminal && rec.Runner == runner {
+		m.records[key] = rec.Released()
+	}
+	return nil
 }
 
 func (m *memoryStore) Commit(ctx context.Context, key, fingerprint string, result []byte, errMsg string) error {

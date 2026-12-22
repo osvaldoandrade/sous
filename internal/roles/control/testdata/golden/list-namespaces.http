@@ -1,0 +1,4 @@
+200
+Content-Type: application/json
+
+{"items":[{"name":"billing"},{"name":"ns1"}],"next_cursor":"djE6bnMx"}

@@ -11,9 +11,10 @@ import (
 
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/limits"
+	"github.com/osvaldoandrade/sous/internal/ratelimit"
 )
 
-// fakeClock is a manually advanced clock used to keep the token-bucket tests
+// fakeClock is a clock that stands still, used to keep the middleware tests
 // deterministic without sleeping.
 type fakeClock struct {
 	mu  sync.Mutex
@@ -26,12 +27,6 @@ func (c *fakeClock) Now() time.Time {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.now
-}
-
-func (c *fakeClock) advance(d time.Duration) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.now = c.now.Add(d)
 }
 
 func TestRateLimitConfigFromLimits(t *testing.T) {
@@ -67,100 +62,9 @@ func TestTenantFromInvokePath(t *testing.T) {
 	}
 }
 
-func TestTokenBucketAllow(t *testing.T) {
-	clk := newFakeClock(time.Unix(0, 0))
-	bucket := newTokenBucket(2, 2, clk.Now())
-
-	// Burst of 2 should pass.
-	for i := 0; i < 2; i++ {
-		ok, _ := bucket.allow(clk.Now())
-		if !ok {
-			t.Fatalf("expected burst request %d to pass", i)
-		}
-	}
-	// Third request in the same instant should be denied with a positive
-	// Retry-After.
-	ok, retry := bucket.allow(clk.Now())
-	if ok {
-		t.Fatal("expected third request to be denied")
-	}
-	if retry <= 0 {
-		t.Fatalf("expected positive Retry-After, got %s", retry)
-	}
-
-	// After 1 second the bucket should refill enough for 2 more requests.
-	clk.advance(time.Second)
-	for i := 0; i < 2; i++ {
-		ok, _ := bucket.allow(clk.Now())
-		if !ok {
-			t.Fatalf("expected refilled request %d to pass", i)
-		}
-	}
-}
-
-func TestTokenBucketZeroRPS(t *testing.T) {
-	clk := newFakeClock(time.Unix(0, 0))
-	bucket := newTokenBucket(0, 1, clk.Now())
-	// First token is in the bucket initially.
-	if ok, _ := bucket.allow(clk.Now()); !ok {
-		t.Fatal("expected initial token to be available")
-	}
-	ok, retry := bucket.allow(clk.Now())
-	if ok {
-		t.Fatal("expected zero-RPS bucket to deny once empty")
-	}
-	if retry != time.Second {
-		t.Fatalf("expected 1s fallback retry, got %s", retry)
-	}
-}
-
-func TestRateLimiterAllowAndReject(t *testing.T) {
-	clk := newFakeClock(time.Unix(0, 0))
-	limiter := newRateLimiter(rateLimitConfig{TenantRPS: 1, TenantBurst: 1})
-	limiter.now = clk.Now
-
-	if ok, _ := limiter.allow("t1"); !ok {
-		t.Fatal("first request must pass")
-	}
-	if ok, _ := limiter.allow("t1"); ok {
-		t.Fatal("second request in same instant must be denied")
-	}
-	if got := limiter.rejectCount("t1"); got != 1 {
-		t.Fatalf("rejectCount=%d want=1", got)
-	}
-
-	// A separate tenant has its own bucket.
-	if ok, _ := limiter.allow("t2"); !ok {
-		t.Fatal("first request for new tenant must pass")
-	}
-}
-
-func TestRateLimiterEvictsStaleTenants(t *testing.T) {
-	clk := newFakeClock(time.Unix(0, 0))
-	limiter := newRateLimiter(rateLimitConfig{TenantRPS: 1, TenantBurst: 1})
-	limiter.now = clk.Now
-	limiter.evictTTL = 100 * time.Millisecond
-
-	for _, tenant := range []string{"t1", "t2", "t3"} {
-		limiter.allow(tenant)
-	}
-	if len(limiter.tenants) != 3 {
-		t.Fatalf("expected 3 tenants tracked, got %d", len(limiter.tenants))
-	}
-
-	// Advance well past TTL and touch a fresh tenant; the janitor should
-	// evict one stale entry.
-	clk.advance(time.Second)
-	limiter.allow("t4")
-	if len(limiter.tenants) > 3 {
-		t.Fatalf("expected evictor to keep map bounded, got %d", len(limiter.tenants))
-	}
-}
-
 func TestRateLimitMiddleware429Envelope(t *testing.T) {
 	clk := newFakeClock(time.Unix(0, 0))
-	limiter := newRateLimiter(rateLimitConfig{TenantRPS: 1, TenantBurst: 1})
-	limiter.now = clk.Now
+	limiter := newRateLimiter(rateLimitConfig{TenantRPS: 1, TenantBurst: 1}, ratelimit.WithClock(clk.Now))
 
 	calls := 0
 	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

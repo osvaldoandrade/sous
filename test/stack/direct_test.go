@@ -255,9 +255,9 @@ func TestAFunctionAnswersTheTaskOfAnotherProducer(t *testing.T) {
   return { statusCode: 200, body: JSON.stringify({ doubled: event.n * 2, topic: ctx.trigger.source.topic }) };
 }`)
 	in.api(http.StatusCreated, http.MethodPost, "/namespaces/default/subscriptions", map[string]any{
-		"name": "sub_" + suffix, "topic": topic, "mode": "unordered", "function_ref": map[string]any{"function": name, "alias": "prod"},
+		"name": "sub_" + suffix, "topic": topic, "mode": "unordered", "ref": map[string]any{"function": name, "alias": "prod"},
 	}, nil)
-	defer in.api(http.StatusOK, http.MethodDelete, "/namespaces/default/subscriptions/sub_"+suffix, nil, nil)
+	defer in.api(http.StatusNoContent, http.MethodDelete, "/namespaces/default/subscriptions/sub_"+suffix, nil, nil)
 
 	token := codeqToken(t)
 	taskID := "task-" + suffix
@@ -285,7 +285,7 @@ func TestAFunctionAnswersTheTaskOfAnotherProducer(t *testing.T) {
 		return json.Unmarshal(answer, &got)
 	})
 	result := got.Result.Result
-	if got.Result.Status != "COMPLETED" || result.Status != "success" || result.Result.StatusCode != 200 || result.Result.Body != `{"doubled":42,"topic":"`+topic+`"}` {
+	if got.Result.Status != "COMPLETED" || result.Status != "success" || result.Result.StatusCode != http.StatusOK || result.Result.Body != `{"doubled":42,"topic":"`+topic+`"}` {
 		t.Fatalf("the result of the task = %+v", got.Result)
 	}
 	// The activation the answer names is on record in Sous.
@@ -344,7 +344,7 @@ func TestAScheduleTicksAcrossARestart(t *testing.T) {
 	for in.count(name) < slotsSoFar()-1 && time.Now().Before(settle) {
 		time.Sleep(500 * time.Millisecond)
 	}
-	in.api(http.StatusOK, http.MethodDelete, "/namespaces/default/schedules/"+name, nil, nil)
+	in.api(http.StatusNoContent, http.MethodDelete, "/namespaces/default/schedules/"+name, nil, nil)
 	slots := slotsSoFar()
 	time.Sleep(every + 2*time.Second)
 	// The slot at either end of the measurement may fall on either side of it.

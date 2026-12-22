@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -32,7 +33,7 @@ const (
 
 // TokenPath is where Tikti exchanges an API key for access tokens, relative
 // to its issuer URL.
-const TokenPath = "/v1/oauth2/token"
+const TokenPath = "/v1/oauth2/token" //nolint:gosec // G101: a URL path, not a credential
 
 // RefusedError is Tikti's answer to an API key it does not accept.
 type RefusedError struct{ Reason string }
@@ -179,7 +180,7 @@ func Exchange(ctx context.Context, client *http.Client, tokenURL, credential str
 	if err != nil {
 		return "", 0, cserrors.Wrap(cserrors.CSIdentityUnavailable, "request an access token from Tikti", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxTokenBytes))
 	if err != nil {
 		return "", 0, cserrors.Wrap(cserrors.CSIdentityUnavailable, "read the access token from Tikti", err)
@@ -243,7 +244,7 @@ func ReadCredential(setting, value, file string) (string, error) {
 		return "", fmt.Errorf("set either %s.credential or credential_file, not both", setting)
 	}
 	if file != "" {
-		raw, err := os.ReadFile(file)
+		raw, err := os.ReadFile(filepath.Clean(file))
 		if err != nil {
 			return "", fmt.Errorf("read %s.credential_file: %w", setting, err)
 		}

@@ -14,10 +14,10 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"github.com/osvaldoandrade/sous/internal/api"
 	"github.com/osvaldoandrade/sous/internal/authz"
 	"github.com/osvaldoandrade/sous/internal/bundle"
 	"github.com/osvaldoandrade/sous/internal/config"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/observability"
 	"github.com/osvaldoandrade/sous/internal/sbom"
@@ -131,12 +131,15 @@ func TestSBOMEmittedOnPublishE2E(t *testing.T) {
 		t.Fatalf("BuildCanonical: %v", err)
 	}
 
-	// Seed a draft for publish to consume.
+	// Seed the function and a draft for publish to consume.
+	if err := store.CreateFunction(context.Background(), domain.Function{Tenant: "t_abc123", Namespace: "ns1", Name: "fn1"}); err != nil {
+		t.Fatalf("CreateFunction: %v", err)
+	}
 	encoded := map[string]string{}
 	for n, b := range files {
 		encoded[n] = base64.StdEncoding.EncodeToString(b)
 	}
-	draft := api.DraftRecord{
+	draft := domain.Draft{
 		DraftID:     "drf_e2e",
 		SHA256:      sha,
 		Files:       encoded,
@@ -223,15 +226,15 @@ func TestSBOMEmittedOnPublishE2E(t *testing.T) {
 		t.Fatalf("SBOM missing runtime component; components=%v", components)
 	}
 
-	// Unknown version returns 404 via 400 (CS_VALIDATION_FAILED). Same
-	// shape as the rest of the lifecycle endpoints.
+	// An unknown version is 404 CS_NOT_FOUND, as in the rest of the
+	// lifecycle endpoints.
 	missing := ts.URL + "/v1/tenants/t_abc123/namespaces/ns1/functions/fn1/versions/9999/sbom"
 	resp2, err := http.Get(missing)
 	if err != nil {
 		t.Fatalf("GET missing sbom: %v", err)
 	}
 	defer resp2.Body.Close()
-	if resp2.StatusCode != http.StatusBadRequest {
+	if resp2.StatusCode != http.StatusNotFound {
 		t.Fatalf("missing sbom status=%d", resp2.StatusCode)
 	}
 	// And the wire body is the typed cserrors envelope.

@@ -4,7 +4,7 @@
 //	control   the control plane API (functions, versions, schedules, ...)
 //	gateway   the HTTP gateway that invokes functions for web callers
 //	invoker   runs the functions
-//	cadence   polls Cadence for the activities bound to functions
+//	cadence   polls Cadence for the activities and workflows bound to functions
 //
 // The default, control,gateway,invoker, is a whole installation in one
 // process. An installation that runs functions apart from its APIs starts
@@ -25,11 +25,10 @@ import (
 	"sync"
 	"syscall"
 
+	"github.com/osvaldoandrade/sous/internal/cadence"
 	"github.com/osvaldoandrade/sous/internal/config"
 	"github.com/osvaldoandrade/sous/internal/invoke"
 	"github.com/osvaldoandrade/sous/internal/observability"
-	_ "github.com/osvaldoandrade/sous/internal/plugins/drivers"
-	"github.com/osvaldoandrade/sous/internal/plugins/registry"
 	"github.com/osvaldoandrade/sous/internal/roles"
 	"github.com/osvaldoandrade/sous/internal/roles/control"
 	"github.com/osvaldoandrade/sous/internal/roles/gateway"
@@ -44,8 +43,9 @@ const defaultRoles = roles.Control + "," + roles.Gateway + "," + roles.Invoker
 
 func main() {
 	// An invoker starts this program again for each function it runs. Such
-	// a process runs its one function and ends here.
-	worker.RunIfChild()
+	// a process runs its one function, on the runtimes of this program, and
+	// ends here.
+	worker.RunIfChild(newRuntimes)
 	// The code of functions runs as the same user as this process, and must
 	// not read its credentials or its pipes through /proc.
 	worker.Protect()
@@ -84,21 +84,33 @@ func run(configPath, rolesFlag string) error {
 		stop()
 	}()
 
-	deps := roles.Deps{Config: cfg, Metrics: observability.NewMetrics()}
-	if deps.Store, err = registry.NewPersistence(cfg); err != nil {
+	deps := roles.Deps{Config: cfg, Metrics: observability.NewMetrics(), Runtimes: newRuntimes}
+	if deps.Store, err = newPersistence(cfg); err != nil {
 		return err
 	}
-	defer deps.Store.Close()
-	if deps.Broker, err = registry.NewMessaging(cfg); err != nil {
+	defer closeOnExit("the storage", deps.Store)
+	if deps.Secrets, err = newSecrets(cfg); err != nil {
 		return err
 	}
-	defer deps.Broker.Close()
-	if deps.Secrets, err = registry.NewSecrets(cfg); err != nil {
+	defer closeOnExit("the secrets provider", deps.Secrets)
+	if deps.Broker, err = newMessaging(cfg, deps.Secrets); err != nil {
 		return err
 	}
-	defer deps.Secrets.Close()
-	if deps.AuthN, err = registry.NewAuthN(cfg); err != nil {
+	defer closeOnExit("the queue", deps.Broker)
+	if deps.AuthN, err = newAuthN(cfg); err != nil {
 		return err
+	}
+	if deps.Installation, err = invoke.NewInstallation(cfg, newAuthN); err != nil {
+		return err
+	}
+	cadenceFrontend, err := newCadence(cfg)
+	if err != nil {
+		return err
+	}
+	if cadenceFrontend != nil {
+		defer closeOnExit("the cadence frontend", cadenceFrontend)
+		deps.Cadence = cadenceFrontend
+		deps.CadenceHeartbeats = cadence.NewHeartbeats(cadenceFrontend, cfg.CSCadencePoller.Heartbeat.MaxPerSecond, nil)
 	}
 
 	// The roles that have a caller waiting run functions on the invoker of
@@ -110,7 +122,7 @@ func run(configPath, rolesFlag string) error {
 		}
 		deps.Invoker = executor
 	} else {
-		if deps.Invoker, err = remoteInvoker(cfg); err != nil {
+		if deps.Invoker, err = remoteInvoker(cfg, deps.Installation); err != nil {
 			return err
 		}
 	}
@@ -150,6 +162,14 @@ func run(configPath, rolesFlag string) error {
 	return failed
 }
 
+// closeOnExit closes a service the process opened, as the process ends. A
+// close that fails is reported, and the process ends all the same.
+func closeOnExit(what string, service interface{ Close() error }) {
+	if err := service.Close(); err != nil {
+		fmt.Fprintf(os.Stderr, "cs-server: closing %s: %v\n", what, err)
+	}
+}
+
 // parseRoles reads the --roles flag.
 func parseRoles(flag string) ([]string, error) {
 	known := []string{roles.Control, roles.Gateway, roles.Invoker, roles.Cadence}
@@ -171,14 +191,10 @@ func parseRoles(flag string) ([]string, error) {
 }
 
 // remoteInvoker reaches the invoker role of another process.
-func remoteInvoker(cfg config.Config) (invoke.Invoker, error) {
+func remoteInvoker(cfg config.Config, installation *invoke.Installation) (invoke.Invoker, error) {
 	url := strings.TrimSpace(cfg.CSInvokerPool.URL)
 	if url == "" {
 		return nil, errors.New("this process does not have the invoker role, so it needs cs_invoker_pool.url: the address of the processes that have it")
-	}
-	installation, err := invoke.NewInstallation(cfg)
-	if err != nil {
-		return nil, err
 	}
 	// One connection per invocation in flight.
 	return &invoke.Remote{URL: url, Client: tikti.NewHTTPClient(256), Token: installation.Token}, nil

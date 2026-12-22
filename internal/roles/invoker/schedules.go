@@ -6,11 +6,9 @@ import (
 	"errors"
 	"time"
 
-	"github.com/google/uuid"
-
-	"github.com/osvaldoandrade/sous/internal/api"
+	"github.com/osvaldoandrade/sous/internal/app/invocation"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	"github.com/osvaldoandrade/sous/internal/plugins/messaging"
-	"github.com/osvaldoandrade/sous/internal/plugins/persistence"
 	"github.com/osvaldoandrade/sous/internal/scheduler"
 )
 
@@ -19,7 +17,7 @@ import (
 const overlapGrace = 5 * time.Second
 
 // schedulerPrincipal is who a schedule runs a function as.
-var schedulerPrincipal = api.Principal{Sub: "sp:cs-scheduler", Roles: []string{"role:worker", "sp:cs-scheduler"}}
+var schedulerPrincipal = domain.Principal{Sub: "sp:cs-scheduler", Roles: []string{"role:worker", "sp:cs-scheduler"}}
 
 // handleScheduleTick runs the function of a schedule for one tick. codeQ
 // produces the ticks, one per slot of the schedule's rule; this is the
@@ -49,7 +47,7 @@ func (e *Executor) runScheduleTick(ctx context.Context, d messaging.Delivery) (m
 		return messaging.Outcome{Failed: true, Reason: "the tick names no schedule"}, nil
 	}
 	sch, err := e.store.GetSchedule(ctx, tick.Tenant, tick.Namespace, tick.Name)
-	if errors.Is(err, persistence.ErrNotFound) {
+	if errors.Is(err, domain.ErrNotFound) {
 		// The schedule was deleted and the queue still produces its ticks.
 		if err := e.broker.DeleteSchedule(ctx, scheduler.QueueName(tick.Tenant, tick.Namespace, tick.Name)); err != nil && e.logger != nil {
 			e.logger.Warn(ctx, "cannot remove the ticks of a deleted schedule: "+err.Error())
@@ -74,30 +72,25 @@ func (e *Executor) runScheduleTick(ctx context.Context, d messaging.Delivery) (m
 		}
 	}
 
-	version, err := e.store.ResolveVersion(ctx, sch.Tenant, sch.Namespace, sch.Ref.Function, sch.Ref.Alias, sch.Ref.Version)
-	if errors.Is(err, persistence.ErrNotFound) {
+	target, err := e.resolver().Version(ctx, sch.Tenant, sch.Namespace, sch.Ref)
+	if errors.Is(err, domain.ErrNotFound) {
+		if invocation.FailedStep(err) == invocation.StepVersion {
+			return messaging.Outcome{Failed: true, Reason: "the version of the schedule does not exist"}, nil
+		}
 		return messaging.Outcome{Failed: true, Reason: "the function or alias of the schedule does not exist"}, nil
 	}
 	if err != nil {
 		return messaging.Outcome{}, err
 	}
-	meta, err := e.store.GetVersion(ctx, sch.Tenant, sch.Namespace, sch.Ref.Function, version)
-	if errors.Is(err, persistence.ErrNotFound) {
-		return messaging.Outcome{Failed: true, Reason: "the version of the schedule does not exist"}, nil
-	}
-	if err != nil {
-		return messaging.Outcome{}, err
-	}
-	if !api.IntersectsRoles(meta.Config.Authz.InvokeScheduleRoles, schedulerPrincipal) {
+	if !domain.IntersectsRoles(target.Version.Config.Authz.InvokeScheduleRoles, schedulerPrincipal) {
 		return skipped("the version does not let schedules invoke it"), nil
 	}
 
 	// The activation follows from the tick, so a tick delivered again
 	// continues its own invocation.
-	activationID := uuid.NewSHA1(uuid.NameSpaceOID, []byte("schedule:"+sch.Tenant+":"+sch.Namespace+":"+sch.Name+":"+d.ID)).String()
+	activationID := namedID("schedule:" + sch.Tenant + ":" + sch.Namespace + ":" + sch.Name + ":" + d.ID)
 	if sch.OverlapPolicy == "skip" {
-		began, err := e.store.BeginScheduleRun(ctx, sch.Tenant, sch.Namespace, sch.Name, activationID,
-			time.Duration(meta.Config.TimeoutMS)*time.Millisecond+overlapGrace)
+		began, err := e.store.BeginScheduleRun(ctx, sch.Tenant, sch.Namespace, sch.Name, activationID, target.Timeout()+overlapGrace)
 		if err != nil {
 			return messaging.Outcome{}, err
 		}
@@ -106,20 +99,21 @@ func (e *Executor) runScheduleTick(ctx context.Context, d messaging.Delivery) (m
 		}
 		// Between the attempts of a tick the schedule is not running.
 		defer func() {
-			clear, cancel := context.WithTimeout(context.WithoutCancel(ctx), recordTimeout)
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), recordTimeout)
 			defer cancel()
-			if err := e.store.EndScheduleRun(clear, sch.Tenant, sch.Namespace, sch.Name, activationID); err != nil && e.logger != nil {
+			if err := e.store.EndScheduleRun(cleanup, sch.Tenant, sch.Namespace, sch.Name, activationID); err != nil && e.logger != nil {
 				e.logger.Warn(ctx, "cannot clear the mark of a finished tick: "+err.Error())
 			}
 		}()
 	}
-	return e.runWithRetries(ctx, api.InvocationRequest{
+	// The executor runs the version resolved here without reading it again.
+	return e.runOrRequeue(invocation.WithTarget(ctx, target), d.Number, domain.InvocationRequest{
 		ActivationID: activationID,
-		RequestID:    "req_" + uuid.NewSHA1(uuid.NameSpaceOID, []byte(activationID)).String(),
+		RequestID:    "req_" + namedID(activationID),
 		Tenant:       sch.Tenant,
 		Namespace:    sch.Namespace,
-		Ref:          api.FunctionRef{Function: sch.Ref.Function, Alias: sch.Ref.Alias, Version: version},
-		Trigger: api.Trigger{Type: "schedule", Source: map[string]any{
+		Ref:          target.Ref(),
+		Trigger: domain.Trigger{Type: "schedule", Source: map[string]any{
 			"schedule_name": sch.Name,
 			"tick_id":       d.ID,
 		}},

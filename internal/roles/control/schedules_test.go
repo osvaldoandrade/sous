@@ -16,8 +16,8 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"github.com/osvaldoandrade/sous/internal/api"
 	"github.com/osvaldoandrade/sous/internal/authz"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/observability"
 	"github.com/osvaldoandrade/sous/internal/plugins/messaging"
@@ -123,7 +123,7 @@ func (a *scheduleAPI) do(method, path string, body any) (int, string) {
 	return resp.StatusCode, string(answer)
 }
 
-func (a *scheduleAPI) stored(name string) (api.ScheduleRecord, bool) {
+func (a *scheduleAPI) stored(name string) (domain.Schedule, bool) {
 	a.t.Helper()
 	rec, err := a.store.GetSchedule(context.Background(), "acme-dev", "default", name)
 	if errors.Is(err, persistence.ErrNotFound) {
@@ -161,7 +161,7 @@ func TestSchedulesLiveOnTheQueue(t *testing.T) {
 	}
 	a.queue.took()
 
-	if status, body := a.do(http.MethodDelete, "/nightly", nil); status != http.StatusOK {
+	if status, body := a.do(http.MethodDelete, "/nightly", nil); status != http.StatusNoContent {
 		t.Fatalf("delete: %d %s", status, body)
 	}
 	if _, still := a.queue.schedules[name]; still {
@@ -172,6 +172,27 @@ func TestSchedulesLiveOnTheQueue(t *testing.T) {
 	}
 	if calls := a.queue.took(); !slices.Equal(calls, []string{"delete " + name}) {
 		t.Fatalf("the queue was asked: %v", calls)
+	}
+}
+
+// A taken name answers 409, as for subscriptions and worker bindings, and
+// leaves the schedule that has it as it was.
+func TestATakenScheduleNameIsAConflict(t *testing.T) {
+	a := newScheduleAPI(t)
+	if status, body := a.do(http.MethodPost, "", nightly); status != http.StatusCreated {
+		t.Fatalf("create: %d %s", status, body)
+	}
+	a.queue.took()
+	other := map[string]any{"name": "nightly", "cron": "0 4 * * *", "ref": map[string]any{"function": "other", "alias": "prod"}}
+	status, body := a.do(http.MethodPost, "", other)
+	if status != http.StatusConflict || !strings.Contains(body, `"CS_ALREADY_EXISTS"`) {
+		t.Fatalf("create a taken name: %d %s", status, body)
+	}
+	if calls := a.queue.took(); len(calls) != 0 {
+		t.Fatalf("the queue was asked: %v", calls)
+	}
+	if rec, ok := a.stored("nightly"); !ok || rec.Cron != "0 3 * * *" || rec.Ref.Function != "report" {
+		t.Fatalf("the record = %+v, %v", rec, ok)
 	}
 }
 
@@ -204,14 +225,14 @@ func TestDeletingDoesNotWaitForTheQueue(t *testing.T) {
 		t.Fatalf("create: %d %s", status, body)
 	}
 	a.queue.refuse = cserrors.New(cserrors.CSCodeQUnavailable, "codeQ is not ready")
-	if status, body := a.do(http.MethodDelete, "/nightly", nil); status != http.StatusOK {
+	if status, body := a.do(http.MethodDelete, "/nightly", nil); status != http.StatusNoContent {
 		t.Fatalf("delete with the queue down: %d %s", status, body)
 	}
 	if _, still := a.stored("nightly"); still {
 		t.Fatal("the record is still there")
 	}
 	a.queue.refuse = nil
-	if err := a.s.reconcileSchedulesOnce(t.Context()); err != nil {
+	if err := a.s.scheduleService().ReconcileOnce(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	if len(a.queue.schedules) != 0 {
@@ -225,17 +246,17 @@ func TestDeletingDoesNotWaitForTheQueue(t *testing.T) {
 func TestReconciliationBringsTheQueueInLineWithTheRecords(t *testing.T) {
 	a := newScheduleAPI(t)
 	ctx := t.Context()
-	put := func(rec api.ScheduleRecord) string {
+	put := func(rec domain.Schedule) string {
 		rec.Tenant, rec.Namespace = "acme-dev", "default"
 		if err := a.store.PutSchedule(ctx, rec); err != nil {
 			t.Fatal(err)
 		}
 		return cronpkg.QueueName(rec.Tenant, rec.Namespace, rec.Name)
 	}
-	missing := put(api.ScheduleRecord{Name: "missing", EverySeconds: 60, Enabled: true})
-	changed := put(api.ScheduleRecord{Name: "changed", EverySeconds: 120, Enabled: true})
-	inLine := put(api.ScheduleRecord{Name: "in-line", Kind: "cron", Cron: "0 * * * *", TZ: "UTC", Enabled: true})
-	disabled := put(api.ScheduleRecord{Name: "disabled", EverySeconds: 60})
+	missing := put(domain.Schedule{Name: "missing", EverySeconds: 60, Enabled: true})
+	changed := put(domain.Schedule{Name: "changed", EverySeconds: 120, Enabled: true})
+	inLine := put(domain.Schedule{Name: "in-line", Kind: "cron", Cron: "0 * * * *", TZ: "UTC", Enabled: true})
+	disabled := put(domain.Schedule{Name: "disabled", EverySeconds: 60})
 	orphan := cronpkg.QueueName("acme-dev", "default", "deleted-long-ago")
 	a.queue.schedules = map[string]messaging.Schedule{
 		changed:           {Name: changed, Rule: "@every 60s"},
@@ -245,7 +266,7 @@ func TestReconciliationBringsTheQueueInLineWithTheRecords(t *testing.T) {
 		"somebody-elses":  {Name: "somebody-elses", Rule: "@daily"},
 		"cs-not-a-digest": {Name: "cs-not-a-digest", Rule: "@daily"},
 	}
-	if err := a.s.reconcileSchedulesOnce(ctx); err != nil {
+	if err := a.s.scheduleService().ReconcileOnce(ctx); err != nil {
 		t.Fatal(err)
 	}
 	want := []string{"delete " + orphan, "put " + changed, "put " + disabled, "put " + missing}
@@ -261,22 +282,22 @@ func TestReconciliationBringsTheQueueInLineWithTheRecords(t *testing.T) {
 		t.Fatal("a schedule that is not Sous's was deleted")
 	}
 	// In line, there is nothing to ask.
-	if err := a.s.reconcileSchedulesOnce(ctx); err != nil || len(a.queue.took()) != 0 {
+	if err := a.s.scheduleService().ReconcileOnce(ctx); err != nil || len(a.queue.took()) != 0 {
 		t.Fatalf("a second reconciliation asked the queue again (%v)", err)
 	}
 
 	a.queue.refuse = cserrors.New(cserrors.CSCodeQUnavailable, "codeQ is not ready")
-	if err := a.s.reconcileSchedulesOnce(ctx); err == nil {
+	if err := a.s.scheduleService().ReconcileOnce(ctx); err == nil {
 		t.Fatal("a reconciliation without the queue reported no error")
 	}
 	// The queue lists its schedules but takes no change: that is reported
 	// too, so that the next round tries again.
 	a.queue.refuse = nil
-	put(api.ScheduleRecord{Name: "one-more", EverySeconds: 60, Enabled: true})
+	put(domain.Schedule{Name: "one-more", EverySeconds: 60, Enabled: true})
 	a.s.broker.(*testutil.FakeMessaging).PutScheduleFn = func(context.Context, messaging.Schedule) error {
 		return cserrors.New(cserrors.CSCodeQPublishFailed, "no")
 	}
-	if err := a.s.reconcileSchedulesOnce(ctx); err == nil {
+	if err := a.s.scheduleService().ReconcileOnce(ctx); err == nil {
 		t.Fatal("a reconciliation that could not set a schedule reported no error")
 	}
 }

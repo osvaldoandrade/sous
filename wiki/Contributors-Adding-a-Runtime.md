@@ -3,9 +3,9 @@
 A runtime in Sous is an implementation of the runtime registry contract declared in `internal/runtime/registry.go`.
 
 It is the component that, given a tar bundle and an invocation envelope, evaluates the user's code and returns an `ExecutionOutput`.
-The control plane resolves a runtime by name.
-The manifest's `runtime` field is matched against a process-wide registry.
-Adding a runtime to Sous therefore means registering an adapter with that registry and implementing the execution contract.
+A function's runtime is found by name.
+The manifest's `runtime` field is matched against a `runtime.Registry` that the program's composition root builds and hands to whoever dispatches functions.
+Adding a runtime to Sous therefore means implementing the execution contract and wiring the adapter into that registry where the programs build it.
 
 This page is the contract every new adapter must meet.
 It exists because the platform means to make a hard promise to callers: that the capability model, the egress posture, the timeout budget, the deterministic-mode constraints, and the parity guarantees are identical across runtimes.
@@ -26,14 +26,13 @@ The dispatch helper short-circuits to it before consulting the registry.
 **cs-python** at `internal/runtime/python/runner.go` is the `python3` subprocess adapter.
 It landed under E3.01.
 It marshals the invocation envelope over stdin and stdout and parses a JSON response.
-Registration happens through `internal/runtime/python/register.go`.
 
 **cs-wasm** at `internal/runtime/wasm/runner.go` is the wazero-backed wasm adapter.
 It landed under E3.02.
 It validates imports against a stable ABI allowlist (`internal/runtime/wasm/abi.go`) and executes the bundle in-process.
 
-All three implement the same `Executor` interface.
-All three are registered through an `init()` function in their package.
+cs-python and cs-wasm implement the `Executor` interface; cs-js is the `*Runner` that hands them their functions.
+None of them registers itself: no package has an `init()` that touches a registry, and there is no process-wide registry.
 The parity fixtures carry code for cs-js only, so today they exercise cs-js alone; the cs-python and cs-wasm cells are skipped.
 
 Read them before you start.
@@ -54,33 +53,34 @@ type Handler interface {
 
 `Name()` returns the canonical slug — `cs-js`, `cs-python`, `cs-wasm`.
 
-The control plane uses this slug to reject publishes whose manifest names a runtime nobody has installed in the binary.
-A handler that only implements `Name()` (a "slot") is enough for the control plane to accept the publish.
+A handler that only implements `Name()` (a "slot") makes the runtime known to the registry.
 It cannot execute anything, however.
+The manifest validator accepts the runtime names in `domain.SupportedManifestRuntimes`, whether or not a program wires their adapters.
 
 ### `Executor`
 
 ```go
 type Executor interface {
     Handler
-    Execute(ctx context.Context, bundleBytes []byte, request api.InvocationRequest) ExecutionOutput
+    Execute(ctx context.Context, bundleBytes []byte, request domain.InvocationRequest) ExecutionOutput
 }
 ```
 
 `Execute` is the entire execution surface.
 
 It receives the raw tar bundle and the invocation request.
-It returns an `ExecutionOutput` value defined in `internal/runtime/runner.go`:
+It returns an `ExecutionOutput` value defined in `internal/runtime/outcome.go`:
 
 ```go
 type ExecutionOutput struct {
     Status       string
-    Result       *api.FunctionResponse
-    Error        *api.InvocationError
+    Result       *domain.FunctionResponse
+    Error        *domain.InvocationError
     Logs         []string
     Truncated    bool
     DurationMS   int64
     ResolvedCode cserrors.Code
+    Runtime      string
 }
 ```
 
@@ -90,43 +90,40 @@ That is the full interface obligation.
 Note that the older verb triad (`LoadBundle` / `Invoke` / `Cleanup`) from an earlier design is no longer the contract.
 The surface is intentionally a single `Execute` call that owns its own lifecycle from bundle to result.
 
-## How registration works
+## How a runtime is wired
 
-Adapters register themselves at process start through an `init()` function.
+No runtime registers itself.
+Each program builds the registry of its runtimes in its composition root, from a `runtime.Wiring`, and passes it to whoever dispatches a function by its runtime.
 
-The pattern is the same across all three reference adapters.
-The cs-python registration in `internal/runtime/python/register.go` is the shortest example:
+A `runtime.Wiring` (`internal/runtime/wiring.go`) is what every runtime gives the functions it runs: the `KVProvider` behind `cs.kv`, the `CodeQProvider` behind `cs.codeq`, the byte budgets of the outcome, the HTTP client that sends the requests of functions (nil gives each runtime its own), and whether private addresses may be reached (tests only).
+Every adapter has a constructor that takes one: `wasm.New(w)`, `python.New(w)`, and `runtime.New(w, registry)` for the cs-js runner, which also takes the registry it hands the other runtimes' functions to.
+`NewRunner(kv, codeq, maxResult, maxError, maxLog)` remains in each package as the shorthand for a Wiring of those five; the cs-js one wires no registry.
+
+`runtime.Placeholders()` returns a slot for every runtime the manifest accepts.
+A registry starts from them and adds the adapters the program has:
 
 ```go
-package python
-
-import rt "github.com/osvaldoandrade/sous/internal/runtime"
-
-func init() {
-    rt.DefaultRegistry.Register(NewRunner(nil, nil, 0, 0, 0))
+func newRuntimes(w runtime.Wiring) *runtime.Registry {
+    return runtime.NewRegistry(append(runtime.Placeholders(), wasm.New(w), python.New(w))...)
 }
 ```
 
-`DefaultRegistry` is the process-wide registry.
+That is `cmd/cs-server/runtimes.go`.
+`NewRegistry` registers in order and is last-write-wins, so an adapter replaces the slot of its runtime.
+A runtime that keeps its slot is known by name, and a function of it fails with `CS_RUNTIME_UNSUPPORTED` instead of running elsewhere.
 
-`Register` is last-write-wins.
-A real adapter registered later overrides the slot stub that `registry.go`'s own `init()` installs for `cs-js` and `cs-wasm`.
-The slot stubs exist so the control plane accepts publishes for those runtimes even in unit-test binaries that have not imported the concrete adapter package.
+The function `newRuntimes` is a `runtime.Assembler`: it builds a registry for whatever Wiring it is given.
+cs-server hands it to the two places that run functions:
 
-The net effect: importing the adapter package is enough to wire the runtime in.
+- the invoker role, through `roles.Deps.Runtimes`. `invoker.New` calls it once, with the invoker's store, publisher and configured limits, and wires the cs-js runner with the result;
+- a function's process, through `worker.RunIfChild(newRuntimes)`. The process calls it once, for its first invocation, with the invoker on the other end of its pipes as store and publisher and one HTTP client for all its runtimes, and runs every later invocation on what it built (`internal/worker/runtimes_unix.go`).
 
-A program that wants the runtime imports the adapter package.
-A blank import is enough: `_ "github.com/osvaldoandrade/sous/internal/runtime/python"`.
+`cs fn test` builds its own registry the same way, with `runtimes` in `cmd/cs-cli/main.go`, which `internal/cli/localrun` calls with a wiring whose store, publisher and HTTP client fail every call: a local run has none of the services of the platform.
 
-The Sous server gets its adapters through the invoker role.
-`internal/roles/invoker/executor.go` imports the cs-python and cs-wasm packages, and when the invoker is built its `registerRuntimeAdapters` registers runners wired to the real store, the real publisher and the configured limits in place of the ones the packages' `init()` registered.
+A program or test that wires no registry (a nil `Assembler`, or `runtime.NewRunner`) runs cs-js functions only; a function of another runtime fails with `CS_RUNTIME_UNSUPPORTED`.
 
-Programs that do not import the adapter package (test binaries that only exercise the JS path) get a slot stub.
-The stub surfaces `CS_RUNTIME_UNSUPPORTED` if a caller actually tries to execute.
-
-When an `Execute` call lands in the cs-js `*Runner.Execute` path with a non-cs-js runtime name, `selectRunner` consults `DefaultRegistry`.
-It type-asserts the handler to `Executor` and delegates.
-A slot stub fails that type assertion and the call returns `CS_RUNTIME_UNSUPPORTED`.
+When an `Execute` call lands in the cs-js `*Runner.Execute` path with a non-cs-js runtime name, `selectRunner` asks the runner's registry for the runtime's `Executor` and delegates to it.
+A slot is not an `Executor`, and the call returns `CS_RUNTIME_UNSUPPORTED`.
 
 There is no other dispatch path.
 
@@ -206,7 +203,7 @@ An adapter whose user code logs should also hand each line to `runtime.LogSink(c
 
 `ExecutionOutput.Truncated` reports whether the runtime had to drop bytes from the result or the log stream.
 
-The byte budgets (`maxResultBytes`, `maxErrorBytes`, `maxLogBytes`) are passed into `NewRunner`.
+The byte budgets (`MaxResultBytes`, `MaxErrorBytes`, `MaxLogBytes` of the `runtime.Wiring`) are passed into the adapter's constructor.
 They must be respected exactly.
 
 The cs-js `boundedBuffer` (and its python and wasm counterparts) are the reference implementation.
@@ -227,7 +224,7 @@ See E8 and the cs-js implementation in `internal/cadence/workflow/executor.go`.
 
 The suite in `internal/runtime/parity` dispatches every registered runtime against every fixture under `test/parity/fixtures/` that carries code for it (the fixture's `files.<runtime>`); a fixture without code for a runtime is skipped for it.
 
-A new adapter joins the matrix the moment its `init()` registers, but it is only exercised once fixtures carry code for it.
+The matrix has a column for every runtime the manifest accepts, so a new runtime joins it with its name, but it is only exercised once fixtures carry code for it.
 If any fixture diverges, the build fails.
 
 A new runtime should come with its version of every fixture in the set, unmodified in what it asserts.
@@ -269,13 +266,13 @@ The design conversation usually decides whether the variant is an internal switc
 A new in-tree adapter is ready for review when every box below is ticked.
 
 - A new package under `internal/runtime/<name>/` with a `runner.go` that defines a concrete type with `Name()` and `Execute()` methods.
-- A `register.go` in the same package whose `init()` calls `runtime.DefaultRegistry.Register(NewRunner(...))`.
-- A runtime slug added to `internal/api` (the `RuntimeCS<Name>` constant) so manifest parsing accepts it.
+- A `New(w runtime.Wiring)` constructor, and no `init()`.
+- A runtime slug added to `internal/domain/runtime.go` (the `RuntimeCS<Name>` constant and `SupportedManifestRuntimes`) so manifest parsing accepts it and `runtime.Placeholders` gives it a slot.
 - Capability bindings that match the cs-js surface byte-for-byte: `cs.kv`, `cs.codeq`, `cs.http` (with allowlist and private-IP block), `cs.cadence`, `cs.env`, `cs.log`.
-- Wall-time and memory caps wired to the same `NewRunner` knobs the reference adapters use.
+- Wall-time and memory caps wired to the same knobs the reference adapters use.
 - Result, error, and log truncation that honour `maxResultBytes`, `maxErrorBytes`, `maxLogBytes` and set `ExecutionOutput.Truncated`.
 - A unit test next to `runner.go` covering at least the happy path, the capability-denied path, the timeout path, and the bundle-error path.
-- An import of the adapter package where the server hosts its runtimes (`internal/roles/invoker/executor.go`), and a line in `registerRuntimeAdapters` there when the adapter needs the invoker's providers and limits.
+- The adapter added to `newRuntimes` in `cmd/cs-server/runtimes.go`, which wires it for the invoker and for the function processes, and to `runtimes` in `cmd/cs-cli/main.go` for `cs fn test`.
 - A green run of `make test-parity` with the new adapter active in the matrix.
 - A roadmap task issue under E3 (or its successor epic) tracking the work, with the standard `E{epic}.{task}: {summary}` commit prefix on every PR.
 

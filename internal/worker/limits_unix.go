@@ -44,7 +44,7 @@ func setCPULimit(seconds int) {
 	})
 	var used syscall.Rusage
 	_ = syscall.Getrusage(syscall.RUSAGE_SELF, &used)
-	soFar := uint64(used.Utime.Sec) + uint64(used.Stime.Sec) + 1
+	soFar := wholeSeconds(used.Utime) + wholeSeconds(used.Stime) + 1
 	var limit syscall.Rlimit
 	if err := syscall.Getrlimit(syscall.RLIMIT_CPU, &limit); err != nil {
 		return
@@ -56,6 +56,14 @@ func setCPULimit(seconds int) {
 		limit.Cur = limit.Max
 	}
 	_ = syscall.Setrlimit(syscall.RLIMIT_CPU, &limit)
+}
+
+// wholeSeconds is the whole seconds of a span of processor time.
+func wholeSeconds(tv syscall.Timeval) uint64 {
+	if tv.Sec < 0 {
+		return 0
+	}
+	return uint64(tv.Sec)
 }
 
 // ownGroup starts the process in a group of its own, so that it and whatever

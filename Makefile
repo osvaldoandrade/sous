@@ -5,13 +5,19 @@ BIN_DIR := bin
 
 CMDS := cs-server cs-cli
 
-.PHONY: test lint build clean integration test-contract slo-validate dashboards-validate test-parity
+.PHONY: test lint fmt build clean integration test-contract slo-validate dashboards-validate test-parity
 
 test:
 	$(GO) test ./...
 
+GOLANGCI_LINT ?= $(GO) run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0
+
 lint:
 	$(GO) vet ./...
+	$(GOLANGCI_LINT) run ./...
+
+fmt:
+	$(GOLANGCI_LINT) fmt ./...
 
 build:
 	mkdir -p $(BIN_DIR)
@@ -71,14 +77,26 @@ test-parity:
 	$(GO) test ./internal/runtime/parity/...
 
 # proto regenerates the CefasDB client from the part of its gRPC API that Sous
-# uses. It needs protoc; the Go plugins are the versions pinned here.
+# uses, and the Cadence API (uber.cadence.api.v1) from the IDL vendored in
+# internal/cadence/apiv1/idl. It needs protoc; the Go plugins are the versions
+# pinned here.
 .PHONY: proto
 PROTO_DIR := internal/plugins/persistence/cefasdb/cefaspb
+CADENCE_PROTO_DIR := internal/cadence/apiv1/idl
+CADENCE_PROTO_FILES := $(sort $(notdir $(wildcard $(CADENCE_PROTO_DIR)/uber/cadence/api/v1/*.proto)))
+# The vendored files name the Go package of the IDL repository; these options
+# put the generated code in internal/cadence/apiv1 instead, leaving the files
+# as they came.
+CADENCE_GO_PACKAGE := $(foreach f,$(CADENCE_PROTO_FILES),Muber/cadence/api/v1/$(f)=github.com/osvaldoandrade/sous/internal/cadence/apiv1)
 proto:
 	GOBIN=$(CURDIR)/$(BIN_DIR)/proto $(GO) install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.12
 	GOBIN=$(CURDIR)/$(BIN_DIR)/proto $(GO) install google.golang.org/grpc/cmd/protoc-gen-go-grpc@v1.6.2
 	PATH="$(CURDIR)/$(BIN_DIR)/proto:$$PATH" protoc -I $(PROTO_DIR) --go_out=$(PROTO_DIR) --go_opt=paths=source_relative \
 		--go-grpc_out=$(PROTO_DIR) --go-grpc_opt=paths=source_relative cefas.proto
+	PATH="$(CURDIR)/$(BIN_DIR)/proto:$$PATH" protoc -I $(CADENCE_PROTO_DIR) \
+		--go_out=. --go_opt=module=github.com/osvaldoandrade/sous $(addprefix --go_opt=,$(CADENCE_GO_PACKAGE)) \
+		--go-grpc_out=. --go-grpc_opt=module=github.com/osvaldoandrade/sous $(addprefix --go-grpc_opt=,$(CADENCE_GO_PACKAGE)) \
+		$(addprefix uber/cadence/api/v1/,$(CADENCE_PROTO_FILES))
 
 # The real services Sous runs with (Tikti, CefasDB and codeQ), built from the
 # releases pinned in hack/stack/versions.env and run as local processes. See
@@ -111,6 +129,17 @@ test-stack:
 test-stack-long:
 	env $$(hack/stack/stack.sh env | xargs) SOUS_STACK_LONG=1 go test -tags stack -count=1 -timeout 30m -v \
 		-run 'TestALongFunctionRunsOnce|TestAScheduleTicksAcrossARestart' ./test/stack/
+
+# The conformance suite of the SDKs (sdk/conformance): a Sous of its own on the
+# running stack, with the configuration that stack.sh writes for the suite,
+# and the runner of each SDK against it, one after the other: Go, then
+# TypeScript, then Rust. CARGO is the cargo of the Rust runner, such as
+# CARGO="cargo +1.94.0"; SOUS_CONFORMANCE_RUNNERS chooses the runners and
+# SOUS_CONFORMANCE_RUN the scenarios.
+CARGO ?= cargo
+.PHONY: test-conformance
+test-conformance:
+	env $$(hack/stack/stack.sh env | xargs) CARGO="$(CARGO)" sdk/conformance/run.sh
 
 # Measures the latency of a synchronous invocation through the gateway on the
 # running stack and prints p50, p95 and p99. SOUS_BENCH_MAX_P95_MS makes it
@@ -156,6 +185,32 @@ compose-login:
 # Uses the running Compose stack as a user would: login, publish, invoke.
 test-compose:
 	deploy/compose/smoke.sh
+
+# A Cadence server for the tests of the Cadence integration: the official
+# image on Postgres, with its schema set up and the domain sous-test
+# registered. See deploy/compose/cadence.yaml. The stacks above run without
+# Cadence.
+CADENCE_COMPOSE := docker compose -f deploy/compose/cadence.yaml
+
+.PHONY: cadence-up cadence-down test-cadence
+# Waits for the server alone: cadence-domain exits once the domain is
+# registered, which up --wait takes for a failure, and the server is healthy
+# only when the domain is there.
+cadence-up:
+	$(CADENCE_COMPOSE) up --detach
+	$(CADENCE_COMPOSE) up --detach --wait cadence
+
+# Stops Cadence and deletes its database.
+cadence-down:
+	$(CADENCE_COMPOSE) down --volumes
+
+# Runs Sous, on the running process stack (make stack-up), against the
+# Cadence of make cadence-up: activities, heartbeats, cancellation, retries
+# and workflows, end to end. They fail, rather than skip, when either is not
+# up.
+test-cadence:
+	env $$(hack/stack/stack.sh env | xargs) SOUS_CADENCE_ADDR=127.0.0.1:$${SOUS_CADENCE_PORT:-7833} \
+		go test -tags stack,cadence -count=1 -timeout 20m -v -run 'TestCadence' ./test/stack/
 
 # From a clone to a function answering: starts the Compose stack, logs bin/cs
 # in and publishes and invokes examples/hello. See CONTRIBUTING.md.

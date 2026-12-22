@@ -1,0 +1,4 @@
+200
+Content-Type: application/json
+
+{"version":4,"sha256":"5694d08a2e53ffcae0c3103e5ad6f6076abd960eb1f8a56577040bc1028f702b","config":{"timeout_ms":3000,"memory_mb":128,"max_concurrency":5,"env":{"MODE":"live"},"capabilities":{"kv":{"ops":["get"],"prefixes":["ctr:"]}},"authz":{"invoke_http_roles":["role:app"],"invoke_schedule_roles":null,"invoke_cadence_roles":null},"secrets":["DB=vault/db"]},"published_at_ms":1700000000300,"signature":{"kid":"kid_abc","algorithm":"ed25519","sig":"CQgH","signed_at_ms":1700000000250}}

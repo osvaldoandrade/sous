@@ -6,7 +6,7 @@ import (
 	"reflect"
 	"strings"
 
-	"github.com/osvaldoandrade/sous/internal/api"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	"github.com/osvaldoandrade/sous/internal/runtime"
 )
 
@@ -119,7 +119,7 @@ func Compare(exp Expected, out runtime.ExecutionOutput) []Mismatch {
 // on the struct so fixtures can keep using lower-camel keys verbatim.
 // Numeric fields go through int64 → float64 normalisation to dodge the
 // "Go decodes 200 as int, fixture has 200 as float" trap.
-func flattenResponse(r *api.FunctionResponse) map[string]any {
+func flattenResponse(r *domain.FunctionResponse) map[string]any {
 	if r == nil {
 		return map[string]any{}
 	}

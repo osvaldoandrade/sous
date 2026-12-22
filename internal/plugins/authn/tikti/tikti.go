@@ -30,11 +30,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/osvaldoandrade/sous/internal/api"
 	"github.com/osvaldoandrade/sous/internal/authz"
 	"github.com/osvaldoandrade/sous/internal/config"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
-	"github.com/osvaldoandrade/sous/internal/plugins/registry"
 )
 
 const (
@@ -65,10 +64,6 @@ type Provider struct {
 	keys        map[string]*rsa.PublicKey
 	fetchedAt   time.Time
 	lastAttempt time.Time
-}
-
-func init() {
-	registry.RegisterAuthN("tikti", NewFromConfig)
 }
 
 // NewFromConfig builds the provider from plugins.authn.tikti.
@@ -174,7 +169,7 @@ func (p *Provider) Introspect(ctx context.Context, token string) (authz.Principa
 		return authz.Principal{}, invalid("token was not issued for this audience")
 	}
 	// A token without a tenant cannot act on any tenant.
-	if err := api.ValidateTenant(claims.Tenant); err != nil {
+	if err := domain.ValidateTenant(claims.Tenant); err != nil {
 		return authz.Principal{}, invalid("token has no valid tenant")
 	}
 
@@ -271,7 +266,7 @@ func (p *Provider) fetchKeys(ctx context.Context) (map[string]*rsa.PublicKey, er
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("jwks endpoint answered %d", resp.StatusCode)
 	}

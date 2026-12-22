@@ -8,9 +8,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/osvaldoandrade/sous/internal/api"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/plugins/messaging"
+	"github.com/osvaldoandrade/sous/internal/plugins/persistence"
 	"github.com/osvaldoandrade/sous/internal/testutil"
 )
 
@@ -19,31 +20,31 @@ import (
 // and returns the published InvocationResult so tests can assert on
 // the wire shape (status, error code) that downstream callers will
 // observe.
-func invokeWithStore(t *testing.T, manifest api.FunctionManifest, script string, store *testutil.FakePersistence, policy *api.EgressPolicy) api.InvocationResult {
+func invokeWithStore(t *testing.T, manifest domain.Manifest, script string, store *testutil.FakePersistence, policy *domain.EgressPolicy) domain.InvocationResult {
 	t.Helper()
 	bundleBytes, sha := buildInvokerBundleWithManifest(t, manifest, script)
-	var published api.InvocationResult
+	var published domain.InvocationResult
 
-	store.IsActivationTerminalFn = func(context.Context, string, string) (bool, api.ActivationRecord, error) {
-		return false, api.ActivationRecord{}, nil
+	store.IsActivationTerminalFn = func(context.Context, string, string) (bool, domain.Activation, error) {
+		return false, domain.Activation{}, nil
 	}
 	store.ResolveVersionFn = func(context.Context, string, string, string, string, int64) (int64, error) {
 		return 1, nil
 	}
-	store.GetVersionFn = func(context.Context, string, string, string, int64) (api.VersionRecord, error) {
-		return api.VersionRecord{
+	store.GetVersionFn = func(context.Context, string, string, string, int64) (domain.Version, error) {
+		return domain.Version{
 			SHA256: sha,
-			Config: api.VersionConfig{TimeoutMS: manifest.Limits.TimeoutMS, MaxConcurrency: 1},
+			Config: domain.VersionConfig{TimeoutMS: manifest.Limits.TimeoutMS, MaxConcurrency: 1},
 		}, nil
 	}
 	store.GetBundleFn = func(context.Context, string, string, string, string) ([]byte, error) { return bundleBytes, nil }
-	store.StartActivationFn = func(context.Context, api.ActivationRecord, time.Duration) (bool, error) { return true, nil }
-	store.CompleteActivationFn = func(context.Context, api.ActivationRecord, time.Duration) (bool, error) {
+	store.StartActivationFn = func(context.Context, domain.Activation, time.Duration) (bool, error) { return true, nil }
+	store.CompleteActivationFn = func(context.Context, domain.Activation, time.Duration) (bool, error) {
 		return true, nil
 	}
 	if policy != nil {
 		p := *policy
-		store.GetEgressPolicyFn = func(context.Context, string) (api.EgressPolicy, error) {
+		store.GetEgressPolicyFn = func(context.Context, string) (domain.EgressPolicy, error) {
 			return p, nil
 		}
 	}
@@ -52,13 +53,13 @@ func invokeWithStore(t *testing.T, manifest api.FunctionManifest, script string,
 
 	i := newTestInvoker(store, broker)
 	var err error
-	if published, err = i.executeOnce(context.Background(), messaging.Envelope{}, api.InvocationRequest{
+	if published, err = i.executeOnce(context.Background(), messaging.Envelope{}, domain.InvocationRequest{
 		ActivationID: "act-egress",
 		RequestID:    "req-egress",
 		Tenant:       "t_abc123",
 		Namespace:    "ns",
-		Ref:          api.FunctionRef{Function: "fn", Version: 1},
-		Trigger:      api.Trigger{Type: "api", Source: map[string]any{}},
+		Ref:          domain.Ref{Function: "fn", Version: 1},
+		Trigger:      domain.Trigger{Type: "api", Source: map[string]any{}},
 		DeadlineMS:   time.Now().Add(2 * time.Second).UnixMilli(),
 		Event:        map[string]any{},
 	}); err != nil {
@@ -81,7 +82,7 @@ func TestEgressPolicyDeniesUnlistedHost(t *testing.T) {
 	manifest.Capabilities.HTTP.AllowHosts = []string{"127.0.0.1"}
 
 	store := &testutil.FakePersistence{}
-	policy := &api.EgressPolicy{
+	policy := &domain.EgressPolicy{
 		AllowedHosts: []string{"good.example.com"},
 		DefaultDeny:  true,
 	}
@@ -118,7 +119,7 @@ func TestEgressPolicyAllowsListedHost(t *testing.T) {
 	manifest.Capabilities.HTTP.AllowHosts = []string{host}
 
 	store := &testutil.FakePersistence{}
-	policy := &api.EgressPolicy{
+	policy := &domain.EgressPolicy{
 		AllowedHosts: []string{host},
 		DefaultDeny:  true,
 	}
@@ -129,40 +130,40 @@ func TestEgressPolicyAllowsListedHost(t *testing.T) {
 }`
 
 	bundleBytes, sha := buildInvokerBundleWithManifest(t, manifest, script)
-	store.IsActivationTerminalFn = func(context.Context, string, string) (bool, api.ActivationRecord, error) {
-		return false, api.ActivationRecord{}, nil
+	store.IsActivationTerminalFn = func(context.Context, string, string) (bool, domain.Activation, error) {
+		return false, domain.Activation{}, nil
 	}
 	store.ResolveVersionFn = func(context.Context, string, string, string, string, int64) (int64, error) {
 		return 1, nil
 	}
-	store.GetVersionFn = func(context.Context, string, string, string, int64) (api.VersionRecord, error) {
-		return api.VersionRecord{
+	store.GetVersionFn = func(context.Context, string, string, string, int64) (domain.Version, error) {
+		return domain.Version{
 			SHA256: sha,
-			Config: api.VersionConfig{TimeoutMS: manifest.Limits.TimeoutMS, MaxConcurrency: 1},
+			Config: domain.VersionConfig{TimeoutMS: manifest.Limits.TimeoutMS, MaxConcurrency: 1},
 		}, nil
 	}
 	store.GetBundleFn = func(context.Context, string, string, string, string) ([]byte, error) { return bundleBytes, nil }
-	store.StartActivationFn = func(context.Context, api.ActivationRecord, time.Duration) (bool, error) { return true, nil }
-	store.CompleteActivationFn = func(context.Context, api.ActivationRecord, time.Duration) (bool, error) {
+	store.StartActivationFn = func(context.Context, domain.Activation, time.Duration) (bool, error) { return true, nil }
+	store.CompleteActivationFn = func(context.Context, domain.Activation, time.Duration) (bool, error) {
 		return true, nil
 	}
 	p := *policy
-	store.GetEgressPolicyFn = func(context.Context, string) (api.EgressPolicy, error) { return p, nil }
+	store.GetEgressPolicyFn = func(context.Context, string) (domain.EgressPolicy, error) { return p, nil }
 
-	var published api.InvocationResult
+	var published domain.InvocationResult
 	broker := &testutil.FakeMessaging{}
 	i := newTestInvoker(store, broker)
 	// Lift private-IP guard so the test server's loopback target
 	// passes once the egress allowlist accepts it.
 	i.runner.SetAllowPrivateIPCheck(false)
 
-	published, err := i.executeOnce(context.Background(), messaging.Envelope{}, api.InvocationRequest{
+	published, err := i.executeOnce(context.Background(), messaging.Envelope{}, domain.InvocationRequest{
 		ActivationID: "act-egress-ok",
 		RequestID:    "req-egress-ok",
 		Tenant:       "t_abc123",
 		Namespace:    "ns",
-		Ref:          api.FunctionRef{Function: "fn", Version: 1},
-		Trigger:      api.Trigger{Type: "api", Source: map[string]any{}},
+		Ref:          domain.Ref{Function: "fn", Version: 1},
+		Trigger:      domain.Trigger{Type: "api", Source: map[string]any{}},
 		DeadlineMS:   time.Now().Add(2 * time.Second).UnixMilli(),
 		Event:        map[string]any{"url": target.URL},
 	})
@@ -209,8 +210,8 @@ func TestEgressPolicyMissingFallsThroughToLegacyAllowHosts(t *testing.T) {
 // reach.
 func TestLoadEgressMatcherBadStoredPolicyDeniesAll(t *testing.T) {
 	store := &testutil.FakePersistence{
-		GetEgressPolicyFn: func(context.Context, string) (api.EgressPolicy, error) {
-			return api.EgressPolicy{AllowedCIDRs: []string{"not-a-cidr"}}, nil
+		GetEgressPolicyFn: func(context.Context, string) (domain.EgressPolicy, error) {
+			return domain.EgressPolicy{AllowedCIDRs: []string{"not-a-cidr"}}, nil
 		},
 	}
 	i := newTestInvoker(store, &testutil.FakeMessaging{})
@@ -222,8 +223,8 @@ func TestLoadEgressMatcherBadStoredPolicyDeniesAll(t *testing.T) {
 
 func TestLoadEgressMatcherStoreErrorDeniesAll(t *testing.T) {
 	store := &testutil.FakePersistence{
-		GetEgressPolicyFn: func(context.Context, string) (api.EgressPolicy, error) {
-			return api.EgressPolicy{}, cserrors.New(cserrors.CSStorageReadFailed, "store timeout")
+		GetEgressPolicyFn: func(context.Context, string) (domain.EgressPolicy, error) {
+			return domain.EgressPolicy{}, cserrors.New(cserrors.CSStorageReadFailed, "store timeout")
 		},
 	}
 	i := newTestInvoker(store, &testutil.FakeMessaging{})
@@ -235,8 +236,8 @@ func TestLoadEgressMatcherStoreErrorDeniesAll(t *testing.T) {
 
 func TestLoadEgressMatcherNoPolicyReturnsNil(t *testing.T) {
 	store := &testutil.FakePersistence{
-		GetEgressPolicyFn: func(context.Context, string) (api.EgressPolicy, error) {
-			return api.EgressPolicy{}, cserrors.New(cserrors.CSValidationFailed, "egress policy not found")
+		GetEgressPolicyFn: func(context.Context, string) (domain.EgressPolicy, error) {
+			return domain.EgressPolicy{}, persistence.NotFound("egress policy")
 		},
 	}
 	i := newTestInvoker(store, &testutil.FakeMessaging{})

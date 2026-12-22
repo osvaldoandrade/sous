@@ -1,0 +1,32 @@
+# yaml-language-server: $schema=../scenario.schema.json
+name: server-info
+description: >-
+  What a client reads before it has a token: whether the server is alive and
+  ready, the version of the API it speaks with its limits and features, and
+  where a token comes from.
+steps:
+  - name: the server is alive
+    call: health.live
+    expect:
+      result: {status: ok}
+  - name: the server reaches CefasDB and codeQ
+    call: health.ready
+    expect:
+      result: {status: ready}
+  - name: it speaks API v1 and tells its limits and runtimes
+    call: info.get
+    expect:
+      result:
+        version: {$type: string, $not: ""}
+        api_version: v1
+        limits:
+          max_bundle_bytes: {$type: integer, $gte: 1}
+          max_request_body_bytes: {$type: integer, $gte: 1}
+        features:
+          runtimes: {$contains: cs-js}
+  - name: it names Tikti and the URL that exchanges an API key for a token
+    call: auth.provider
+    expect:
+      result:
+        provider: tikti
+        token_url: {$type: string, $contains: /v1/oauth2/token}

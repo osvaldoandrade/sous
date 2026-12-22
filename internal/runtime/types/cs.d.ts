@@ -93,9 +93,13 @@ declare namespace cs {
 
   /** Only for functions bound as Cadence activities. */
   namespace cadence {
-    /** Allowed when the trigger is "cadence"; it records nothing yet. */
+    /** Records details, as JSON, as the progress of the activity. Throws
+     * CS_CADENCE_CANCELED once the workflow asked to cancel the activity,
+     * and CS_CADENCE_HEARTBEAT_FAILED when Cadence cannot be told. Only
+     * when the trigger is "cadence". */
     function heartbeat(details?: unknown): void;
-    /** Always throws: workflows cannot be bound through the API. */
+    /** Throws in an activity: it is cs.workflow.scheduleActivity, which
+     * only a workflow function (manifest cadence.kind "workflow") has. */
     function scheduleActivity(...args: unknown[]): never;
   }
 

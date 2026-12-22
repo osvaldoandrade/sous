@@ -97,7 +97,7 @@ limits is in the default list. A few codes are never repeated,
 whatever the list says: `CS_VALIDATION_FAILED`, `CS_VALIDATION_MANIFEST_INVALID`,
 `CS_VALIDATION_BUNDLE_TOO_LARGE`, `CS_VALIDATION_NAME_INVALID`,
 `CS_NOT_FOUND` and `CS_IDEMPOTENCY_CONFLICT`
-(`internal/api/retry.go`).
+(`internal/domain/retry.go`).
 
 ## How an attempt is repeated
 
@@ -147,9 +147,8 @@ To learn how a retried invocation ended, read its tree and then the
 last child:
 
 ```bash
-cs fn invoke reconcile@prod --mode async
-curl -s -H "Authorization: Bearer $(cs auth token)" \
-  "$CONTROL_URL/v1/tenants/$TENANT/activations/$ACTIVATION_ID/tree"
+cs invoke reconcile@prod --async
+cs activation tree $ACTIVATION_ID
 ```
 
 `CONTROL_URL`, `TENANT` and `ACTIVATION_ID` stand for the address of
@@ -214,8 +213,10 @@ goes back to the queue with the driver's own delay, which grows from
 5 minutes, and is delivered again.
 
 A message on the installation's topics (`cs.invoke`, `cs.schedule`) is
-allowed 20 deliveries, which leaves room for the ten attempts a policy
-may ask for and for a long outage. After the last one codeQ moves the
+allowed 50 deliveries, which leaves room for the ten attempts a policy
+may ask for, for a long outage, and for waiting for room in the invoker:
+work that finds its tenant at its share or its function at
+`max_concurrency` goes back to the queue without using an attempt. After the last one codeQ moves the
 task to its own dead-letter queue. That is a different place from the
 dead-letter topic above, and no dead-letter envelope is written for
 it.

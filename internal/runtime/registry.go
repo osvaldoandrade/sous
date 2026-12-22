@@ -5,57 +5,64 @@ import (
 	"sort"
 	"sync"
 
-	"github.com/osvaldoandrade/sous/internal/api"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 )
 
-// Handler is the marker interface implemented by every runtime adapter
-// (cs-js, cs-python, cs-wasm, ...). The concrete execution surface is
-// intentionally narrow at this layer: the control plane only needs to know
-// that a runtime is installed before it accepts a publish. The invoker
-// resolves the concrete adapter (and its capability bindings) separately.
+// Handler is a runtime known by its name, such as cs-js, cs-python or
+// cs-wasm. A Handler that only has a name is a slot: it lets a program know
+// the runtime, and runs nothing.
 type Handler interface {
 	// Name returns the canonical runtime identifier (e.g. "cs-js").
 	Name() string
 }
 
-// Executor is the optional extension of Handler implemented by adapters
-// that own an in-process execution path (cs-python via subprocess in
-// v0.1, cs-wasm via wazero, the embedded cs-python adapter when it
-// lands). The cs-js runner does not implement this interface because
-// its Execute lives on *Runner itself and the dispatch helper in
-// runner.go short-circuits to it before consulting the registry.
-//
-// Adapter packages register a concrete Executor by calling
-// DefaultRegistry.Register at init time; runner.go's selectRunner
-// asks the registry whether the manifest runtime resolves to an
-// Executor, and falls back to the cs-js fast path when no concrete
-// adapter is installed (so unit-test binaries that don't import the
-// wasm / python packages keep working).
+// Executor is a Handler that runs functions: the adapters of the cs-python
+// and cs-wasm runtimes are Executors. The cs-js Runner runs cs-js itself and
+// hands a function of another runtime to the Executor its Registry holds for
+// that runtime (see New).
 type Executor interface {
 	Handler
-	Execute(ctx context.Context, bundleBytes []byte, request api.InvocationRequest) ExecutionOutput
+	Execute(ctx context.Context, bundleBytes []byte, request domain.InvocationRequest) ExecutionOutput
 }
 
-// Registry tracks the runtime adapters available to the control plane.
+// Registry holds the runtimes of a program by name. The composition root of
+// the program builds one and passes it to whoever dispatches a function by
+// its runtime; no runtime registers itself.
 //
-// The registry is safe for concurrent use. Adapters register themselves at
-// process start via Register; the control plane queries Has / Lookup at
-// publish time to reject manifests whose runtime is unknown.
+// The registry is safe for concurrent use.
 type Registry struct {
 	mu       sync.RWMutex
 	handlers map[string]Handler
 }
 
-// NewRegistry returns an empty Registry.
-func NewRegistry() *Registry {
-	return &Registry{handlers: make(map[string]Handler)}
+// NewRegistry returns a Registry that holds handlers, registered in their
+// order: a later handler of a name replaces an earlier one.
+func NewRegistry(handlers ...Handler) *Registry {
+	r := &Registry{handlers: make(map[string]Handler, len(handlers))}
+	for _, h := range handlers {
+		r.Register(h)
+	}
+	return r
+}
+
+// Placeholders returns a slot for every runtime the manifest accepts
+// (domain.SupportedManifestRuntimes). A registry built on them knows every
+// runtime name, and a function of a runtime whose adapter a program does not
+// wire fails with CS_RUNTIME_UNSUPPORTED instead of running elsewhere. The
+// cs-js slot stays a slot: the cs-js Runner runs those functions itself.
+func Placeholders() []Handler {
+	slots := make([]Handler, 0, len(domain.SupportedManifestRuntimes))
+	for _, name := range domain.SupportedManifestRuntimes {
+		slots = append(slots, SimpleHandler{N: name})
+	}
+	return slots
 }
 
 // Register installs a handler under its declared Name. A second
-// registration for the same name overwrites the previous handler so tests
-// can swap adapters deterministically. Names are case-sensitive and must
-// match the runtime identifier used in the manifest.
+// registration for the same name overwrites the previous handler, so that an
+// adapter replaces the slot of its runtime. Names are case-sensitive and
+// must match the runtime identifier used in the manifest.
 func (r *Registry) Register(h Handler) {
 	if r == nil || h == nil {
 		return
@@ -87,6 +94,17 @@ func (r *Registry) Has(name string) bool {
 	return ok
 }
 
+// Executor returns the Executor registered under name. It reports false when
+// nothing is registered under name, and when what is registered is a slot.
+func (r *Registry) Executor(name string) (Executor, bool) {
+	h, ok := r.Lookup(name)
+	if !ok || h == nil {
+		return nil, false
+	}
+	exec, ok := h.(Executor)
+	return exec, ok
+}
+
 // Names returns the sorted list of registered runtime identifiers. The
 // slice is a fresh copy and safe to mutate.
 func (r *Registry) Names() []string {
@@ -104,8 +122,7 @@ func (r *Registry) Names() []string {
 }
 
 // EnsureSupported returns a typed CSError when the runtime is not
-// registered. Callers in the control plane use this on the publish path so
-// the failure surfaces as HTTP 400 CS_RUNTIME_UNSUPPORTED.
+// registered, which a caller answers with HTTP 400 CS_RUNTIME_UNSUPPORTED.
 func (r *Registry) EnsureSupported(name string) error {
 	if r.Has(name) {
 		return nil
@@ -113,28 +130,9 @@ func (r *Registry) EnsureSupported(name string) error {
 	return cserrors.New(cserrors.CSRuntimeUnsupported, "runtime not supported: "+name)
 }
 
-// DefaultRegistry is the process-wide registry. Adapter packages register
-// themselves via init() functions; the control plane reads from it during
-// manifest validation.
-var DefaultRegistry = NewRegistry()
-
-// SimpleHandler is a minimal Handler used by tests and by adapter packages
-// that only need to advertise their name during the E3.03 slot phase. The
-// concrete execution wiring lives in the adapter package itself.
+// SimpleHandler is a slot: a Handler with a name and nothing to run. See
+// Placeholders.
 type SimpleHandler struct{ N string }
 
 // Name implements Handler.
 func (s SimpleHandler) Name() string { return s.N }
-
-func init() {
-	// cs-js is always present: it's the implicit default and the
-	// runtime that ships in-tree. cs-wasm has its concrete adapter in
-	// internal/runtime/wasm; the slot registered here lets the
-	// control plane accept the runtime name even when the wasm
-	// package has not been imported (e.g. unit-test binaries). When
-	// the wasm package is imported its init() overrides this slot
-	// with the real Runner (Register is last-write-wins). The
-	// cs-python adapter follows the same pattern when it lands.
-	DefaultRegistry.Register(SimpleHandler{N: api.RuntimeCSJS})
-	DefaultRegistry.Register(SimpleHandler{N: api.RuntimeCSWASM})
-}

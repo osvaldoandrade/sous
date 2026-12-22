@@ -28,6 +28,7 @@ spec:
       labels:
         app: {{ $svc.name }}
     spec:
+      terminationGracePeriodSeconds: {{ $.Values.terminationGracePeriodSeconds }}
       containers:
         - name: {{ $svc.name }}
           image: "{{ $.Values.image.repository }}/cs-server:{{ $.Values.image.tag }}"

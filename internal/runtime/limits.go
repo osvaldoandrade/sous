@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/osvaldoandrade/sous/internal/api"
+	"github.com/osvaldoandrade/sous/internal/domain"
 )
 
 // The error types of an invocation that was stopped at one of its limits,
@@ -53,7 +53,7 @@ func WithLimits(ctx context.Context, l Limits) context.Context {
 
 // MemoryLimitMB is the memory limit of the invocation: the one set with
 // WithLimits, or else the manifest's.
-func MemoryLimitMB(ctx context.Context, manifest api.FunctionManifest) int {
+func MemoryLimitMB(ctx context.Context, manifest domain.Manifest) int {
 	if l, ok := ctx.Value(limitsKey{}).(Limits); ok && l.MemoryMB > 0 {
 		return l.MemoryMB
 	}

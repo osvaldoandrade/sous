@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/osvaldoandrade/sous/internal/api"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	"github.com/osvaldoandrade/sous/internal/plugins/messaging"
 	"github.com/osvaldoandrade/sous/internal/plugins/persistence"
 )
@@ -26,8 +26,8 @@ func TestFakePersistence_DefaultBehavior(t *testing.T) {
 		t.Fatalf("Ping default returned error: %v", err)
 	}
 
-	if _, err := f.GetFunction(ctx, "t", "n", "fn"); err == nil {
-		t.Fatal("GetFunction should return not implemented by default")
+	if rec, err := f.GetFunction(ctx, "t", "n", "fn"); err != nil || rec.Name != "fn" || rec.DeletedAtMS != nil {
+		t.Fatalf("GetFunction should answer a live function by default, got %+v, %v", rec, err)
 	}
 	if _, err := f.GetDraft(ctx, "t", "n", "fn", "drf"); err == nil {
 		t.Fatal("GetDraft should return not implemented by default")
@@ -54,10 +54,10 @@ func TestFakePersistence_DefaultBehavior(t *testing.T) {
 	if err := f.EndScheduleRun(ctx, "t", "n", "s", "holder"); err != nil {
 		t.Fatalf("EndScheduleRun default returned error: %v", err)
 	}
-	if err := f.RecordActivation(ctx, api.ActivationRecord{ActivationID: "act"}, []string{"line"}, time.Hour); err != nil {
+	if err := f.RecordActivation(ctx, domain.Activation{ActivationID: "act"}, []string{"line"}, time.Hour); err != nil {
 		t.Fatalf("RecordActivation default returned error: %v", err)
 	}
-	if err := f.SaveActivationLogs(ctx, "t", "act", []string{"line"}, time.Hour); err != nil {
+	if err := f.SaveActivationLogs(ctx, domain.Activation{Tenant: "t", ActivationID: "act"}, []string{"line"}, time.Hour); err != nil {
 		t.Fatalf("SaveActivationLogs default returned error: %v", err)
 	}
 	v, err := f.ResolveVersion(ctx, "t", "n", "fn", "", 9)
@@ -94,17 +94,17 @@ func TestFakePersistence_ActivationAndScheduleRunDelegation(t *testing.T) {
 	want := errors.New("boom")
 	var recorded, saved, begun, ended, read string
 	f := &FakePersistence{
-		RecordActivationFn: func(_ context.Context, rec api.ActivationRecord, logs []string, ttl time.Duration) error {
+		RecordActivationFn: func(_ context.Context, rec domain.Activation, logs []string, ttl time.Duration) error {
 			recorded = strings.Join([]string{rec.Tenant, rec.ActivationID, strings.Join(logs, "+"), ttl.String()}, " ")
 			return want
 		},
-		SaveActivationLogsFn: func(_ context.Context, tenant, activationID string, logs []string, ttl time.Duration) error {
-			saved = strings.Join([]string{tenant, activationID, strings.Join(logs, "+"), ttl.String()}, " ")
+		SaveActivationLogsFn: func(_ context.Context, rec domain.Activation, logs []string, ttl time.Duration) error {
+			saved = strings.Join([]string{rec.Tenant, rec.ActivationID, strings.Join(logs, "+"), ttl.String()}, " ")
 			return want
 		},
-		GetScheduleFn: func(_ context.Context, tenant, namespace, name string) (api.ScheduleRecord, error) {
+		GetScheduleFn: func(_ context.Context, tenant, namespace, name string) (domain.Schedule, error) {
 			read = strings.Join([]string{tenant, namespace, name}, " ")
-			return api.ScheduleRecord{Tenant: tenant, Namespace: namespace, Name: name, EverySeconds: 60}, nil
+			return domain.Schedule{Tenant: tenant, Namespace: namespace, Name: name, EverySeconds: 60}, nil
 		},
 		BeginScheduleRunFn: func(_ context.Context, tenant, namespace, name, holder string, ttl time.Duration) (bool, error) {
 			begun = strings.Join([]string{tenant, namespace, name, holder, ttl.String()}, " ")
@@ -115,10 +115,10 @@ func TestFakePersistence_ActivationAndScheduleRunDelegation(t *testing.T) {
 			return want
 		},
 	}
-	if err := f.RecordActivation(ctx, api.ActivationRecord{Tenant: "t", ActivationID: "act"}, []string{"a", "b"}, time.Hour); !errors.Is(err, want) || recorded != "t act a+b 1h0m0s" {
+	if err := f.RecordActivation(ctx, domain.Activation{Tenant: "t", ActivationID: "act"}, []string{"a", "b"}, time.Hour); !errors.Is(err, want) || recorded != "t act a+b 1h0m0s" {
 		t.Fatalf("RecordActivation got %v with %q", err, recorded)
 	}
-	if err := f.SaveActivationLogs(ctx, "t", "act", []string{"a", "b"}, time.Hour); !errors.Is(err, want) || saved != "t act a+b 1h0m0s" {
+	if err := f.SaveActivationLogs(ctx, domain.Activation{Tenant: "t", ActivationID: "act"}, []string{"a", "b"}, time.Hour); !errors.Is(err, want) || saved != "t act a+b 1h0m0s" {
 		t.Fatalf("SaveActivationLogs got %v with %q", err, saved)
 	}
 	if rec, err := f.GetSchedule(ctx, "t", "n", "s"); err != nil || rec.Name != "s" || rec.EverySeconds != 60 || read != "t n s" {
@@ -205,7 +205,7 @@ func TestFakeMessaging_ConsumeBlocksUntilTheContextEnds(t *testing.T) {
 		"ConsumeTopic":    func(ctx context.Context) error { return f.ConsumeTopic(ctx, "tenant", "topic", handled) },
 		"ConsumePlatform": func(ctx context.Context) error { return f.ConsumePlatform(ctx, "topic", handled) },
 		"ConsumeInvocations": func(ctx context.Context) error {
-			return f.ConsumeInvocations(ctx, func(ctx context.Context, d messaging.Delivery, _ api.InvocationRequest) (messaging.Outcome, error) {
+			return f.ConsumeInvocations(ctx, func(ctx context.Context, d messaging.Delivery, _ domain.InvocationRequest) (messaging.Outcome, error) {
 				return handled(ctx, d)
 			})
 		},
@@ -361,7 +361,7 @@ func TestFakeMessagingConsumeFunctionsDriveTheHandler(t *testing.T) {
 		},
 		ConsumeInvocationsFn: func(ctx context.Context, h messaging.InvocationHandler) error {
 			return feed(ctx, func(ctx context.Context, d messaging.Delivery) (messaging.Outcome, error) {
-				return h(ctx, d, api.InvocationRequest{RequestID: "req_1"})
+				return h(ctx, d, domain.InvocationRequest{RequestID: "req_1"})
 			})
 		},
 	}
@@ -376,7 +376,7 @@ func TestFakeMessagingConsumeFunctionsDriveTheHandler(t *testing.T) {
 		"ConsumeTopic":     f.ConsumeTopic(ctx, "t", "topic", handler),
 		"ConsumePlatform":  f.ConsumePlatform(ctx, "topic", handler),
 		"ConsumeSchedules": f.ConsumeSchedules(ctx, handler),
-		"ConsumeInvocations": f.ConsumeInvocations(ctx, func(ctx context.Context, d messaging.Delivery, req api.InvocationRequest) (messaging.Outcome, error) {
+		"ConsumeInvocations": f.ConsumeInvocations(ctx, func(ctx context.Context, d messaging.Delivery, req domain.InvocationRequest) (messaging.Outcome, error) {
 			if req.RequestID != "req_1" {
 				t.Errorf("invocation = %+v", req)
 			}

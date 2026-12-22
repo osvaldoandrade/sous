@@ -30,9 +30,9 @@ logs `bin/cs` in as a development tenant, then publishes and invokes
 several minutes. Then:
 
 ```bash
-bin/cs help                    # every command; each one takes -o json
+bin/cs --help                  # every command; each one takes -o json, yaml or table
 bin/cs fn init myfn            # a new function from a template
-bin/cs fn test --path myfn     # run it on this machine
+bin/cs fn test myfn            # run it on this machine
 make compose-down              # stop
 ```
 

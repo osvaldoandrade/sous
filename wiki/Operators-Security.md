@@ -10,7 +10,7 @@ Sous is designed against the following adversaries, ordered by how often they ap
 
 **Malicious tenant code.** A tenant publishes a function that attempts to read another tenant's stored data, dial an internal-only service, exfiltrate the platform's signing key, or escape the sandbox into the host process. Mitigation: a process for each function, the runtime sandbox, capability allowlists, the per-tenant inflight semaphore, and the private-IP block.
 
-**Credential exfiltration.** A function captures the secret material the invoker injects, then leaks it through a response body, a log line, an outbound HTTP call, or a side-channel encoded into a deliberate timing pattern. Mitigation: the invoker replaces the values of a version's secrets by `[redacted]` in the activation's log and in its error; the egress allowlist limits where leaked material can travel; the per-version egress policy default-denies new tenants. The result a function returns is not searched: a function can hand a secret to its caller.
+**Credential exfiltration.** A function captures the secret material the invoker injects, then leaks it through a response body, a log line, an outbound HTTP call, or a side-channel encoded into a deliberate timing pattern. Mitigation: the invoker replaces the values of a version's secrets by `[redacted]` in the activation's log and in its error; the egress allowlists limit where leaked material can travel: a function reaches only the hosts its manifest lists, and a tenant's egress policy, when the tenant has one, narrows that further. The result a function returns is not searched: a function can hand a secret to its caller.
 
 **Supply-chain forgery.** An attacker who compromised a tenant's deploy pipeline pushes a tampered bundle. The bundle SHA matches what the publisher uploaded, but the bundle did not originate from the tenant. Mitigation: Ed25519 publish-time signatures pinned to the tenant's active public key, plus invoke-time re-verification.
 
@@ -97,7 +97,9 @@ The manifest list is the per-version contract. Operators run a per-tenant policy
 
 The matcher evaluates `denied_hosts` first, then `allowed_hosts` (case-insensitive), then `allowed_cidrs` (when the host parses as a literal IP). With `default_deny: true` the matcher rejects any destination that does not match, returning `CS_EGRESS_DENIED` (HTTP 403) with a reason naming the rule that fired. With `default_deny: false` the matcher permits everything not on the deny list, suitable only for trusted internal tenants.
 
-The control plane CRUD endpoints (`GET /v1/tenants/{tenant}/egress-policy`, `PUT .../egress-policy`) gate writes through the Tikti actions `cs:egress:policy:read` and `cs:egress:policy:write`.
+A tenant without a policy has no tenant-level limit: its functions reach the hosts their manifests list, and the private-IP block below still applies. A new tenant therefore starts without one; to deny what the tenant did not allow, put a policy with `default_deny: true`.
+
+The control plane CRUD endpoints (`GET /v1/tenants/{tenant}/egress-policy`, `PUT .../egress-policy`) gate reads and writes through the Tikti actions `cs:egress:policy:read` and `cs:egress:policy:write`. The GET answers the policy that applies, with `configured` saying whether the tenant has one of its own; for a tenant without one, that is `{"default_deny": false, "configured": false}`.
 
 ### The private-IP block
 
@@ -131,7 +133,7 @@ The capability declarations are immutable per version: changing the allowlist re
 
 ## Authentication and authorization
 
-Every external request to a Sous cluster carries a bearer token issued by [Tikti IAM](Enabled-Services-Tikti-IAM). The control plane and the HTTP gateway verify the token with the signing keys Tikti publishes and reject requests with invalid or expired tokens. They do not ask Tikti about each token, so a revoked one is accepted until it expires.
+Every external request to a Sous cluster but the public ones (health, metrics, the OpenAPI document, `GET /v1/info` and `GET /v1/auth/provider`) carries a bearer token issued by [Tikti IAM](Enabled-Services-Tikti-IAM). The control plane and the HTTP gateway verify the token with the signing keys Tikti publishes and reject requests with invalid or expired tokens. They do not ask Tikti about each token, so a revoked one is accepted until it expires.
 
 The token resolves to a `sub` (the subject identifier) and a list of roles. The control plane enforces Tikti actions on every mutation; the action name follows the colon-separated convention (`cs:function:create`, `cs:function:publish`, `cs:schedule:create`, `cs:egress:policy:write`, `cs:audit:read`). There is no central action map: each handler names its action when it calls `authorize` (`internal/roles/control/main.go`), and `authz.CheckAction` (`internal/authz/authz.go`) checks it against the principal's roles. A new endpoint names its action the same way.
 
@@ -163,7 +165,19 @@ A missing secret fails the activation with `CS_SECRET_NOT_FOUND` (HTTP 404) befo
 
 ## Signing and SBOM
 
-Every publish carries an Ed25519 signature over a canonical payload that binds the bundle digest to the (tenant, namespace, function) tuple. The publish handler verifies the signature against the tenant's active public key and persists the signature on the `VersionRecord`. The invoker re-verifies before every invocation. A tampered bundle, a rotated key, or a missing key all refuse to execute.
+Every publish carries an Ed25519 signature over a canonical payload that binds the bundle digest and the configuration of the version to the (tenant, namespace, function) tuple and the id of the key. The publish handler verifies the signature against the tenant's active public key and persists the signature on the `VersionRecord`. The invoker re-verifies before every invocation, with the key that signed the version. A tampered bundle, a changed configuration, an unknown key or a revoked key all refuse to execute; a key rotation does not stop the versions signed before it.
+
+### Revoking a signing key
+
+A rotation keeps the replaced public key so that the versions it signed go on running. A key whose private half leaked must not keep them running: whoever holds it could have signed other code. Revoke it with `POST /v1/tenants/{tenant}/signing-keys/{kid}:revoke`, which needs the action `cs:tenant:signing-key:revoke`. From then on:
+
+- every version the key signed fails the verification the invoker runs before every invocation, with `CS_SIGNATURE_INVALID` (a caller that waits gets `400 CS_SIGNATURE_INVALID`, and queued work fails with it);
+- a publish signed with it is refused with `400 CS_SIGNATURE_INVALID`;
+- a revoked active key stays the active key, revoked, and signs nothing until the tenant rotates.
+
+The revocation is permanent: a key revoked again keeps the time of its first revocation, and no route takes a revocation back. It is stored in the key's row of the tenant's key history, and in the active slot when it is the active key, so the invoker learns it with the read it already makes before every invocation; a rotation that runs at the same time does not undo it. The first revocation is audited as `tenant.signing_key.revoke`.
+
+To recover from a leaked key: rotate to a new key, revoke the leaked one, and publish again, signed with the new key, the versions it signed that must go on running; point their aliases at the new versions. Between the revocation and the new publishes, those versions do not run.
 
 `plugins.signing.required` controls publish-time enforcement. The default is `false`, which records signatures when supplied but accepts unsigned publishes for backward compatibility. Operators flip the knob to `true` once every active tenant has rotated a signing key, after which unsigned publishes fail with `CS_SIGNATURE_MISSING`.
 
@@ -173,11 +187,11 @@ The end-to-end mechanics — canonical-payload format, key rotation endpoints, S
 
 ## Audit
 
-The control plane emits a structured audit event for every successful control-plane mutation: function create/delete/draft, version publish, alias set, schedule create/delete, Cadence worker create/delete, signing-key rotate, egress-policy write. Events are emitted **after** the mutation is stored — phantom mutations are never logged.
+The control plane emits a structured audit event for every successful control-plane mutation: function create/delete/draft, version publish, alias set, schedule create/delete, Cadence worker create/delete, signing-key rotate and revoke, egress-policy write. Events are emitted **after** the mutation is stored — phantom mutations are never logged.
 
 The audit stream is configured through `plugins.audit`. Three sinks ship in tree: `stdout`, `codeq`, and HMAC-signed `webhook`. Sink failures do not roll back the mutation; the recorder logs a warning through the structured logger.
 
-CefasDB also keeps each tenant's events for `cs_control.limits.activation_ttl_seconds`. The replay endpoint `GET /v1/tenants/{tenant}/audit?since=&actor=&action=&limit=` reads the latest `plugins.audit.history_limit` of them. The endpoint enforces `cs:audit:read` and rejects cross-tenant requests at the authorize() layer. For long-term retention, operators consume the configured codeq topic or forward the webhook to their SIEM. The event schema and the long-retention plan live in [ledgerDB Audit](Enabled-Services-ledgerDB-Audit).
+CefasDB also keeps each tenant's events for `cs_control.limits.activation_ttl_seconds`. The replay endpoint `GET /v1/tenants/{tenant}/audit?since=&actor=&action=&limit=&cursor=` pages over them, newest first. The endpoint enforces `cs:audit:read` and rejects cross-tenant requests at the authorize() layer. For long-term retention, operators consume the configured codeq topic or forward the webhook to their SIEM. The event schema and the long-retention plan live in [ledgerDB Audit](Enabled-Services-ledgerDB-Audit).
 
 ## Pre-deploy security checklist
 
@@ -255,6 +269,8 @@ The list below is the final gate operators run before opening a cluster to produ
 - [ ] Ed25519 publish-time signatures are recorded for every publish.
 - [ ] `plugins.signing.required` is `true` for production clusters once tenants have rotated.
 - [ ] The invoker re-verifies signatures before every invocation when `VersionRecord.Signature != nil`.
+- [ ] A signing key whose private half may have leaked is revoked (`POST /v1/tenants/{tenant}/signing-keys/{kid}:revoke`), and the versions it signed are published again with a new key.
+- [ ] `cs:tenant:signing-key:rotate` and `cs:tenant:signing-key:revoke` are granted to the tenant's administrators only.
 - [ ] Every published version has an associated CycloneDX SBOM.
 - [ ] Container images pin base-image digests in the Helm values.
 - [ ] `cs_control.publish.imports.allowed_mirrors` is either empty (no remote fetching) or restricted to operator-owned mirrors.

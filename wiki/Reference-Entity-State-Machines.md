@@ -4,16 +4,17 @@ This page is the canonical FSM reference for the entities Sous persists. The tra
 
 ## 1. Function
 
-A function exists in one of two states. The interesting invariant is that delete is one-way — a soft-deleted function cannot be revived through `POST .../functions`. The record stays for audit (`?include_deleted=true` reads it) and its versions and aliases remain on disk so historical traffic can still be reasoned about.
+A function exists, is being deleted, or is gone. A delete first marks the function (`deleted_at_ms`), and from then on no path runs it; then it removes the schedules, subscriptions and worker-binding activities that trigger it, and last the function's aliases, versions, drafts and record. Once it is gone the name is free: `POST .../functions` creates a new function, without aliases or versions, whose version numbers go on from the old ones. A delete that stopped midway leaves the function marked; deleting again finishes it.
 
 ```mermaid
 stateDiagram-v2
     [*] --> exists: POST /functions
-    exists --> deleted: DELETE /functions/{name}
-    deleted --> [*]
+    exists --> deleting: DELETE /functions/{name}
+    deleting --> [*]: the delete finishes
+    deleting --> deleting: DELETE again after an interruption
 ```
 
-Contract invariants for Function: a repeated `POST .../functions` with the same `(name, runtime, entry, handler)` returns the same record (idempotent create, 201 then 200); a `POST` that changes `runtime`, `entry`, or `handler` returns `409 CS_IDEMPOTENCY_CONFLICT`; a `POST` against a soft-deleted record also returns `409 CS_IDEMPOTENCY_CONFLICT`. Reads without `include_deleted=true` return `400 CS_VALIDATION_FAILED` after delete; with `include_deleted=true` they return the tombstoned record with a non-nil `deleted_at_ms`. See `TestLifecycleCreateReadDelete` and `TestLifecycleCreateIsIdempotent`.
+Contract invariants for Function: a repeated `POST .../functions` with the same `(name, runtime, entry, handler)` returns the same record (idempotent create, 201 then 200); a `POST` that changes `runtime`, `entry`, or `handler` returns `409 CS_ALREADY_EXISTS`; a `POST` while a delete has not finished also returns `409 CS_ALREADY_EXISTS`. Reads of a function that is gone, or being deleted, return `404 CS_NOT_FOUND`; with `include_deleted=true` a function being deleted is returned with a non-nil `deleted_at_ms`. A `DELETE` of a function that is gone returns `404 CS_NOT_FOUND`. Drafts, publishes and aliases need a function that exists and is not deleted. See `TestLifecycleCreateReadDelete`, `TestLifecycleCreateIsIdempotent`, `TestADeletedFunctionCanBeCreatedAgainFresh` and `TestDeletingAFunctionRemovesWhatTriggersIt`.
 
 ## 2. Draft
 
@@ -28,7 +29,7 @@ stateDiagram-v2
     published_as_version --> [*]
 ```
 
-Contract invariants for Draft: each `PUT .../draft` returns a fresh `draft_id` and `expires_at_ms`; concurrent uploads never collide on `draft_id`, and a later upload never shortens an earlier draft's TTL window. Identical bundle bytes yield identical `sha256` values. A `POST .../versions` against an expired draft returns `400 CS_VALIDATION_FAILED` with the message `draft expired` or `draft not found or expired`; against a consumed one, `draft already consumed`. The draft is marked as consumed last, after the version and the alias are written. A publish that fails before that can therefore be repeated with the same draft, and finishes under the same version number. See `TestLifecycleDraftUploadIsolation`, `TestLifecycleConcurrentDraftsAllPersist`, `TestLifecyclePublishRejectsExpiredDraft`, and `TestLifecyclePublishIsResumedWithTheSameDraft`.
+Contract invariants for Draft: each `PUT .../draft` returns a fresh `draft_id` and `expires_at_ms`; concurrent uploads never collide on `draft_id`, and a later upload never shortens an earlier draft's TTL window. Identical bundle bytes yield identical `sha256` values. A `POST .../versions` against an expired draft returns `400 CS_VALIDATION_FAILED` with the message `draft expired` while its record is kept, and `404 CS_NOT_FOUND` with `draft not found or expired` once it is gone; against a consumed one, `200` with the version its publish made, or `409 CS_IDEMPOTENCY_CONFLICT` when the request asks for another configuration. The draft is marked as consumed last, after the version and the alias are written. A publish that fails before that can therefore be repeated with the same draft, and finishes under the same version number. See `TestLifecycleDraftUploadIsolation`, `TestLifecycleConcurrentDraftsAllPersist`, `TestLifecyclePublishRejectsExpiredDraft`, and `TestLifecyclePublishIsResumedWithTheSameDraft`.
 
 ## 3. Version
 
@@ -71,16 +72,19 @@ Overlap semantics: when `overlap_policy` is `skip`, the invoker marks the schedu
 
 ## 6. WorkerBinding
 
-A worker binding is created by `POST /v1/tenants/{tenant}/namespaces/{namespace}/cadence/workers` and deleted by `DELETE .../cadence/workers/{name}`; there is no endpoint that changes one. While it exists, the Cadence poller (the `cadence` role of `cs-server`) long-polls the configured task list and dispatches every received task through `activity_map`. Once it is deleted, the poller stops polling that task list on its next refresh.
+A worker binding is created by `POST /v1/tenants/{tenant}/namespaces/{namespace}/cadence/workers`, changed by `PUT .../cadence/workers/{name}` and deleted by `DELETE .../cadence/workers/{name}` (see [REST API](Developers-REST-API#110-cadence-worker-bindings)). While it is enabled, the Cadence poller (the `cadence` role of `cs-server`) long-polls the configured task list, for activity tasks or, with `"kind": "workflow"`, for decision tasks, and dispatches every received task through `activity_map`. A `PUT` with `"enabled": false` pauses it, and one with `"enabled": true` resumes it. The poller follows each change, and a deletion, at its next refresh.
 
 ```mermaid
 stateDiagram-v2
     [*] --> active: POST .../cadence/workers
+    active --> paused: PUT with enabled false
+    paused --> active: PUT with enabled true
     active --> deleted: DELETE .../cadence/workers/{name}
+    paused --> deleted: DELETE .../cadence/workers/{name}
     deleted --> [*]
 ```
 
-The record also has an `enabled` flag, which the poller honours: a binding with `enabled: false` is not polled. The control plane sets it to `true` when it creates a binding and has no way to change it, so a binding cannot be paused through the API. Likewise the record's `kind` is always empty, an activity binding (see [Cadence workflows](Event-Sources-Cadence-Workflows)).
+A `POST` with `"enabled": false` creates a paused binding. A `PUT` replaces every setting of the binding, its `kind` and codecs included, and one that leaves `enabled` out enables the binding. The poller restarts the polls of a binding whose settings changed.
 
 Polling consequence: deleting a binding does not "lose" tasks from Cadence's perspective — Cadence retains them on the task list until a worker polls it again. Operators should ensure the Cadence task list has another worker before deleting.
 

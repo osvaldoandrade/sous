@@ -15,12 +15,12 @@ the control plane allocates a monotonic version number and writes the
 canonical sha256 of the bundle is fixed; the manifest is fixed; the
 signing record (if any) is fixed. Publishing the same bytes from a new
 draft allocates a new version number, not an in-place update. See
-`internal/api/types.go` for the `VersionRecord` shape and
-`publishVersion` in `internal/roles/control/main.go` for the publish path.
+`internal/domain/function.go` for the `Version` shape and
+`Service.Publish` in `internal/app/publish` for the publish path.
 
 An alias is a mutable named pointer at a version. The alias name is a
 short, lowercase token (regex `^[a-z][a-z0-9_-]{1,31}$`,
-`internal/api/types.go`); the platform reserves no aliases, so tenants
+`internal/domain/names.go`); the platform reserves no aliases, so tenants
 choose names that match their deploy story (`prod`, `staging`,
 `canary`, `green`). Setting an alias writes one record in CefasDB:
 readers observe either the pre or the post version, never a torn state.
@@ -74,10 +74,11 @@ sha at publish time and rejects any mismatch.
 
 `cs_control.limits.draft_ttl_seconds` in `config.example.yaml` sets
 the lifetime. The default is 86 400 seconds (24 hours). A draft whose
-`ExpiresAtMS` has passed cannot be published; the `draftExpired`
-helper in `internal/roles/control/lifecycle.go` rejects the publish with
+`ExpiresAtMS` has passed cannot be published; the `DraftExpired`
+helper in `internal/app/functions/drafts.go` rejects the publish with
 `CS_VALIDATION_FAILED` ("draft expired"). The stored record expires at
-the same time, after which the answer is "draft not found or expired".
+the same time, after which the answer is `404 CS_NOT_FOUND` ("draft not
+found or expired").
 
 The TTL exists because drafts are unsigned, unhashed-against-history
 upload buffers. Letting them live forever would amplify the attack
@@ -102,7 +103,8 @@ explicit.
 
 A draft write requires the `cs:function:draft:upload` action. A
 publish requires `cs:function:publish`. An alias write requires
-`cs:function:alias:set`. The action map is consulted by the
+`cs:function:alias:set`, and the delete of an alias
+`cs:function:alias:delete`. The action map is consulted by the
 `authorize` helper in `internal/roles/control/main.go` and resolved against
 the principal returned by [IAM with Tikti](Enabled-Services-Tikti-IAM).
 
@@ -114,7 +116,7 @@ without a separate human approval.
 ## Version semantics
 
 A version is an immutable record of a successful publish. The
-`VersionRecord` (see `internal/api/types.go`) holds:
+`Version` (see `internal/domain/function.go`) holds:
 
 - `Version` — an integer that `ReserveVersion` gives to the draft
   before anything is written. Numbers only grow, and allocation is per
@@ -141,15 +143,19 @@ is missing. A publish that stops before that moment leaves only content
 that nothing refers to.
 
 A publish that was interrupted is completed by repeating it with the
-same draft, and finishes under the same version number. Repeating it
-with other configuration fails with `CS_IDEMPOTENCY_CONFLICT` if the
-version already exists.
+same draft, and finishes under the same version number. A publish that
+ended but whose answer was lost, repeated with the same draft, answers
+`200` with the version it made, without moving the alias again.
+Repeating it with other configuration fails with
+`CS_IDEMPOTENCY_CONFLICT` if the version already exists.
 
 ### Immutability
 
 There is no `PATCH /versions/{v}` and no `DELETE /versions/{v}` in
 v0.1. The only way to influence an already-published version is to
-point its aliases elsewhere. This is deliberate: the audit ledger
+point its aliases elsewhere, or to delete an alias
+(`DELETE .../aliases/{alias}`), after which what runs the function through
+it is not found. This is deliberate: the audit ledger
 ([ledgerDB Audit](Enabled-Services-ledgerDB-Audit)) records every alias move, and a
 post-incident investigation can replay exactly which bytes served
 which window of time.
@@ -191,7 +197,7 @@ version" and skips re-verification. See
 An alias is a single record that holds the version number it currently
 points at, plus the millis timestamp of the last update.
 
-The `AliasRecord` shape lives in `internal/api/types.go`:
+The `Alias` shape lives in `internal/domain/function.go`:
 
 - `Alias` — the alias name (e.g. `prod`).
 - `Version` — the version number this alias currently resolves to.
@@ -248,12 +254,13 @@ The simplest topology has two aliases:
   traffic.
 
 A publish updates `staging` (the publisher passes `alias: "staging"`
-to the publish body, or `--alias staging` to `cs fn publish`, which
+to the publish body, or `--alias staging` to `cs publish`, which
 causes the control plane to set the alias once the version exists). A
 manual promotion is a separate `PUT /aliases/prod` call that names the
 version `staging` currently resolves to; with the CLI it is
-`cs fn alias set <name> prod --version <n>`. `GET .../aliases` lists the
-version each alias points at. Traffic flips on the next invocation.
+`cs alias set <name> prod <n>`. `GET .../aliases` lists the
+version each alias points at, a page at a time, and `GET .../versions`
+the versions a promotion can name. Traffic flips on the next invocation.
 
 ### Canary by alias mirroring
 
@@ -284,9 +291,8 @@ a naming convention; nothing else changes.
 
 Rollback is "point the alias back". The control plane records every
 version's metadata indefinitely, so a rollback target older than the
-current pointer is always available. A signed version also needs the
-tenant's signing key to be the one it was signed with; a key rotation
-stops it until it is published again.
+current pointer is always available. A signed version keeps verifying
+after a key rotation, with the key it was signed with.
 
 The flow:
 
@@ -294,7 +300,7 @@ The flow:
    [Observability](Operators-Observability), the activation log, or the audit
    trail.
 2. `PUT /aliases/prod` with that version number
-   (`cs fn alias set <name> prod --version <n>`).
+   (`cs alias set <name> prod <n>`).
 3. Verify that a synthetic invocation ran the rolled-back version: the
    invoke answer does not name the version, but its activation does
    (`resolved_version` in `GET /v1/tenants/{tenant}/activations/{id}`;
@@ -314,11 +320,11 @@ A rollback must target an already-published version. This avoids the
 
 Three of the lifecycle handlers carry explicit idempotency guarantees.
 
-`createFunctionIdempotent` in `internal/roles/control/lifecycle.go` makes
+`Service.Create` in `internal/app/functions/create.go` makes
 `POST /functions` safe to retry: a second create of the same logical
 function (same tenant, namespace, name, runtime, entry, handler) is a
 no-op that returns the existing record. A second create with
-conflicting identity fails with `CS_IDEMPOTENCY_CONFLICT` so a buggy
+conflicting identity fails with `CS_ALREADY_EXISTS` so a buggy
 client cannot accidentally rewire an existing function under a
 different runtime.
 

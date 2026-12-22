@@ -21,7 +21,7 @@ cefasdb -data /var/lib/cefasdb -fsync \
 - **`-identity-jwks-url`** turns authentication on. Without it, CefasDB accepts every caller, and whoever reaches the port can read and change the functions of all tenants.
 - **`-storage-ttl-reaper-enabled`** lets CefasDB delete expired rows. Sous never shows an expired row, but without the reaper they stay on disk. One sweep deletes at most the batch size per table, so interval and batch size have to keep up with the rows that expire: about four for every activation.
 
-Sous keeps working when the node restarts. While it is down, calls fail with `503 CS_STORAGE_UNAVAILABLE`, queued work goes back to codeQ and is delivered again after waits that grow up to five minutes, for up to twenty deliveries, which covers an outage of half an hour or more, and everything resumes without restarting Sous. A single node is also a single point of failure: CefasDB v0.9.4 in its multi-node modes does not give the guarantees Sous relies on, so plan for its restart time and back up its data directory.
+Sous keeps working when the node restarts. While it is down, calls fail with `503 CS_STORAGE_UNAVAILABLE`, queued work goes back to codeQ and is delivered again after waits that grow up to five minutes, for up to fifty deliveries, which covers an outage of several hours, and everything resumes without restarting Sous. A single node is also a single point of failure: CefasDB v0.9.4 in its multi-node modes does not give the guarantees Sous relies on, so plan for its restart time and back up its data directory.
 
 Sous is tested with the CefasDB release pinned in `hack/stack/versions.env`.
 
@@ -80,6 +80,8 @@ Every table has the keys `pk` and `sk` and the TTL attribute `ttl`. A partition 
 
 The repetition is deliberate. CefasDB places rows by a 64-bit hash of the partition key, which is not enough to keep tenants apart. The complete name in the sort key is.
 
+The lists of the API read one partition each, by range of sort keys, a page at a time. The record of a function lives in the function's own partition, so each function also has a row in `functions/<tenant>`, a copy of its record that the create writes after the record and that a delete changes or removes with it. The finished activations of a tenant are listed in `activations/<tenant>`, and those of one function in `function-activations/<tenant>/<namespace>/<function>`, a summary of the record without its result; the batch that records the activation, or its log for queued work, writes them, and they expire with the record. CefasDB reads in ascending order only, so these rows and those of the audit history are named by the time left until a distant date, which lists them newest first.
+
 Treat the rows as internal to Sous. Their layout can change between releases.
 
 ## What Sous relies on
@@ -92,7 +94,7 @@ Bundles and drafts larger than CefasDB's 4 MiB message limit are stored in parts
 
 ## Capacity
 
-An invocation whose caller waits makes one write that waits for the disk: the final state of the activation and its log together, after the function returned. The activation is not recorded before the function runs, so there is no `running` record for such an invocation, and the caller is answered only after that write, so the activation and its log can be read back at once. A log too large for one batch takes more than one write. Work that comes from a queue makes three writes: the start, the final state, and the log. The cost of each is the time the disk takes to sync, so prefer storage with fast syncs. CefasDB groups the syncs of concurrent writes.
+An invocation whose caller waits makes one write that waits for the disk: the final state of the activation and its log together, after the function returned. The activation is not recorded before the function runs, so there is no `running` record for such an invocation, and the caller is answered only after that write, so the activation and its log can be read back at once. A log too large for one batch takes more than one write. Work that comes from a queue makes three writes: the start, the final state, and the log. The rows that list an activation travel in the last write in both cases. Creating a function makes two writes: its record, under its condition, and its row in the list of the tenant. The cost of each is the time the disk takes to sync, so prefer storage with fast syncs. CefasDB groups the syncs of concurrent writes.
 
 On the development machine where Sous was measured, that one write is most of the latency of a synchronous call through the gateway. The figures, for the write and for the whole call, are in [Capacity and Limits](Operators-Capacity-and-Limits#latency-of-a-synchronous-call). They are measurements of one machine, not guarantees. `make bench-sync` repeats them on the running stack.
 

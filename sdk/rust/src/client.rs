@@ -1,0 +1,817 @@
+//! The client and the execution of its calls.
+
+use std::fmt;
+use std::future::IntoFuture;
+use std::marker::PhantomData;
+use std::sync::Arc;
+use std::time::Duration;
+
+use bytes::Bytes;
+use futures::future::BoxFuture;
+use reqwest::header::{
+    ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, USER_AGENT,
+};
+use reqwest::{Method, StatusCode};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use url::Url;
+
+use crate::error::{Error, Result};
+use crate::path::PathBuilder;
+use crate::retry::RetryPolicy;
+use crate::token::{ApiKey, StaticToken, TokenSource, http_url};
+
+/// The user agent of this crate, after the caller's own.
+const SDK_USER_AGENT: &str = concat!("sous-rust/", env!("CARGO_PKG_VERSION"));
+
+/// The namespace of namespaced calls when none is given.
+pub const DEFAULT_NAMESPACE: &str = "default";
+
+/// The HTTP client of the crate's own, when none is injected: rustls, and no
+/// redirects, since calls carry a bearer token.
+pub(crate) fn default_http_client() -> Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(Error::Http)
+}
+
+/// What every copy of a client shares.
+struct Shared {
+    base_url: Url,
+    gateway_url: Url,
+    http: reqwest::Client,
+    tokens: Option<Arc<dyn TokenSource>>,
+    retry: RetryPolicy,
+    user_agent: HeaderValue,
+}
+
+/// A client of the Sous API v1.
+///
+/// It is cheap to clone: copies share the HTTP client, the token source and
+/// the options, through an `Arc`. [`with_namespace`](Client::with_namespace)
+/// and [`with_tenant`](Client::with_tenant) return a copy that differs in one
+/// field. The client is `Send + Sync`; its calls need a Tokio runtime, as
+/// `reqwest` does.
+///
+/// ```no_run
+/// # async fn run() -> sous_client::Result<()> {
+/// use sous_client::Client;
+///
+/// let client = Client::builder()
+///     .base_url("http://localhost:8080")
+///     .tenant("acme")
+///     .api_key(std::env::var("SOUS_API_KEY").unwrap_or_default())
+///     .build()?;
+/// let info = client.info().get().await?;
+/// println!("Sous {} speaks {}", info.version, info.api_version);
+/// # Ok(())
+/// # }
+/// ```
+#[derive(Clone)]
+pub struct Client {
+    shared: Arc<Shared>,
+    tenant: Arc<str>,
+    namespace: Arc<str>,
+}
+
+impl fmt::Debug for Client {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Client")
+            .field("base_url", &self.shared.base_url.as_str())
+            .field("gateway_url", &self.shared.gateway_url.as_str())
+            .field("tenant", &self.tenant)
+            .field("namespace", &self.namespace)
+            .field(
+                "token_source",
+                &self.shared.tokens.as_ref().map(|_| "<set>"),
+            )
+            .field("retry", &self.shared.retry)
+            .finish()
+    }
+}
+
+impl Client {
+    /// A builder of a client.
+    pub fn builder() -> ClientBuilder {
+        ClientBuilder::default()
+    }
+
+    /// A copy of this client for namespace `namespace`.
+    pub fn with_namespace(&self, namespace: impl AsRef<str>) -> Client {
+        Client {
+            namespace: Arc::from(namespace.as_ref()),
+            ..self.clone()
+        }
+    }
+
+    /// A copy of this client for tenant `tenant`.
+    pub fn with_tenant(&self, tenant: impl AsRef<str>) -> Client {
+        Client {
+            tenant: Arc::from(tenant.as_ref()),
+            ..self.clone()
+        }
+    }
+
+    /// The tenant of every call that names one; empty for a client without a
+    /// tenant, whose calls that name one fail with [`Error::NoTenant`].
+    pub fn tenant(&self) -> &str {
+        &self.tenant
+    }
+
+    /// The namespace of namespaced calls.
+    pub fn namespace(&self) -> &str {
+        &self.namespace
+    }
+
+    /// The control plane.
+    pub fn base_url(&self) -> &Url {
+        &self.shared.base_url
+    }
+
+    /// The HTTP gateway.
+    pub fn gateway_url(&self) -> &Url {
+        &self.shared.gateway_url
+    }
+
+    /// A path below the control plane.
+    pub(crate) fn path(&self) -> PathBuilder {
+        PathBuilder::new()
+    }
+
+    /// `/v1/tenants/{tenant}`, or [`Error::NoTenant`] for a client without a
+    /// tenant.
+    pub(crate) fn tenant_path(&self) -> PathBuilder {
+        if self.tenant.is_empty() {
+            return PathBuilder::failed(Error::NoTenant);
+        }
+        PathBuilder::new()
+            .lit("v1/tenants")
+            .param("tenant", &self.tenant)
+    }
+
+    /// `/v1/tenants/{tenant}/namespaces/{namespace}`.
+    pub(crate) fn namespace_path(&self) -> PathBuilder {
+        self.tenant_path()
+            .lit("namespaces")
+            .param("namespace", &self.namespace)
+    }
+
+    /// A call of the control plane.
+    pub(crate) fn call<T>(
+        &self,
+        operation: &'static str,
+        method: Method,
+        path: PathBuilder,
+    ) -> Call<T>
+    where
+        T: DeserializeOwned + Send + 'static,
+    {
+        Call::new(
+            self,
+            operation,
+            method,
+            path.build(&self.shared.base_url),
+            decode_json::<T>,
+        )
+    }
+
+    /// A call of the control plane answered without a body.
+    pub(crate) fn call_empty(
+        &self,
+        operation: &'static str,
+        method: Method,
+        path: PathBuilder,
+    ) -> Call<()> {
+        Call::new(
+            self,
+            operation,
+            method,
+            path.build(&self.shared.base_url),
+            decode_nothing,
+        )
+    }
+
+    /// A call of the control plane whose answer is the bytes of the body.
+    pub(crate) fn call_bytes(
+        &self,
+        operation: &'static str,
+        method: Method,
+        path: PathBuilder,
+    ) -> Call<Bytes> {
+        Call::new(
+            self,
+            operation,
+            method,
+            path.build(&self.shared.base_url),
+            decode_bytes,
+        )
+    }
+
+    /// A URL of the gateway.
+    pub(crate) fn gateway(&self, path: PathBuilder) -> Result<Url> {
+        path.build(&self.shared.gateway_url)
+    }
+
+    /// Sends a request, with its token and retries, and returns the answer
+    /// whatever its status.
+    pub(crate) async fn send_raw(&self, request: &Request) -> Result<reqwest::Response> {
+        let shared = &*self.shared;
+        let policy = &shared.retry;
+        let tokens = if request.authenticated {
+            shared.tokens.as_ref()
+        } else {
+            None
+        };
+        let repeatable = request.repeatable();
+
+        let mut token = match tokens {
+            Some(source) => Some(source.token().await?),
+            None => None,
+        };
+        let mut attempt: u32 = 1;
+        let mut renewed = false;
+        loop {
+            let built = self.build(request, token.as_deref())?;
+            match shared.http.execute(built).await {
+                Err(err) => {
+                    if repeatable && attempt < policy.max_attempts() && no_answer(&err) {
+                        sleep(policy.backoff(attempt)).await;
+                        attempt += 1;
+                        continue;
+                    }
+                    return Err(Error::Http(err));
+                }
+                Ok(answer) => {
+                    let status = answer.status();
+                    if status == StatusCode::UNAUTHORIZED && !renewed {
+                        if let (Some(source), Some(rejected)) = (tokens, token.as_deref()) {
+                            renewed = true;
+                            if let Some(fresh) = source.renew(rejected).await? {
+                                token = Some(fresh);
+                                continue;
+                            }
+                        }
+                    }
+                    // The answer to a HEAD through the gateway has no body,
+                    // so its 429 or 503 may be the function's: it is not
+                    // repeated.
+                    let head_through_gateway = request.gateway && request.method == Method::HEAD;
+                    if matches!(
+                        status,
+                        StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE
+                    ) && repeatable
+                        && !head_through_gateway
+                        && attempt < policy.max_attempts()
+                    {
+                        let Some(wait) =
+                            policy.wait_after(crate::error::retry_after(answer.headers()), attempt)
+                        else {
+                            return Ok(answer);
+                        };
+                        // Through the gateway only its own error counts: any
+                        // other answer is the function's, returned as it is.
+                        if request.gateway {
+                            let (answer, envelope) = buffer(answer).await?;
+                            if !envelope {
+                                return Ok(answer);
+                            }
+                        } else {
+                            drop(answer);
+                        }
+                        sleep(wait).await;
+                        attempt += 1;
+                        continue;
+                    }
+                    return Ok(answer);
+                }
+            }
+        }
+    }
+
+    /// Sends a request and returns an answer in 2xx, or the error of any
+    /// other.
+    pub(crate) async fn send(&self, request: &Request) -> Result<reqwest::Response> {
+        let answer = self.send_raw(request).await?;
+        if answer.status().is_success() {
+            Ok(answer)
+        } else {
+            Err(Error::from_response(answer).await)
+        }
+    }
+
+    fn build(&self, request: &Request, token: Option<&str>) -> Result<reqwest::Request> {
+        let shared = &*self.shared;
+        let mut builder = shared
+            .http
+            .request(request.method.clone(), request.url.clone())
+            .header(USER_AGENT, shared.user_agent.clone());
+        if let Some(accept) = request.accept {
+            builder = builder.header(ACCEPT, accept);
+        }
+        if let Some(token) = token {
+            let mut value = HeaderValue::try_from(format!("Bearer {token}")).map_err(|_| {
+                Error::InvalidArgument("the token holds characters a header cannot".into())
+            })?;
+            value.set_sensitive(true);
+            builder = builder.header(AUTHORIZATION, value);
+        }
+        if let Some(key) = &request.idempotency_key {
+            let value = HeaderValue::from_str(key).map_err(|_| {
+                Error::InvalidArgument(format!("the Idempotency-Key {key:?} cannot be a header"))
+            })?;
+            builder = builder.header("idempotency-key", value);
+        }
+        for (name, value) in &request.headers {
+            builder = builder.header(name, value);
+        }
+        if let Some(body) = &request.body {
+            if let Some(content_type) = &body.content_type {
+                builder = builder.header(CONTENT_TYPE, content_type.clone());
+            }
+            builder = builder.body(body.bytes.clone());
+        }
+        builder.build().map_err(Error::Http)
+    }
+}
+
+/// Reads the body of an answer, and returns the answer again with whether
+/// its body is an error envelope of the API.
+async fn buffer(answer: reqwest::Response) -> Result<(reqwest::Response, bool)> {
+    let status = answer.status();
+    let version = answer.version();
+    let headers = answer.headers().clone();
+    let body = answer.bytes().await?;
+    let envelope = crate::error::is_envelope(&body);
+    let mut rebuilt = http::Response::new(body);
+    *rebuilt.status_mut() = status;
+    *rebuilt.version_mut() = version;
+    *rebuilt.headers_mut() = headers;
+    Ok((reqwest::Response::from(rebuilt), envelope))
+}
+
+/// Whether a failure of `reqwest` got no answer from the server, so that the
+/// request may be repeated.
+fn no_answer(err: &reqwest::Error) -> bool {
+    !err.is_builder()
+        && !err.is_redirect()
+        && !err.is_status()
+        && !err.is_decode()
+        && !err.is_body()
+}
+
+/// The body of a request.
+#[derive(Clone, Debug)]
+pub(crate) struct Body {
+    pub(crate) bytes: Bytes,
+    pub(crate) content_type: Option<HeaderValue>,
+}
+
+/// A request of the API, built once and sent as often as it is tried.
+#[derive(Clone, Debug)]
+pub(crate) struct Request {
+    pub(crate) operation: &'static str,
+    pub(crate) method: Method,
+    pub(crate) url: Url,
+    pub(crate) accept: Option<&'static str>,
+    pub(crate) headers: HeaderMap,
+    pub(crate) body: Option<Body>,
+    pub(crate) idempotency_key: Option<String>,
+    /// Whether the call carries a token. The health checks, `/v1/info` and
+    /// `/v1/auth/provider` need none.
+    pub(crate) authenticated: bool,
+    /// Whether the server honours an `Idempotency-Key` on this call: not on
+    /// the rotation of a signing key, whose answer it never stores.
+    pub(crate) honours_key: bool,
+    /// Whether the request goes through the gateway to a function.
+    pub(crate) gateway: bool,
+}
+
+impl Request {
+    pub(crate) fn new(operation: &'static str, method: Method, url: Url) -> Self {
+        Request {
+            operation,
+            method,
+            url,
+            accept: Some("application/json"),
+            headers: HeaderMap::new(),
+            body: None,
+            idempotency_key: None,
+            authenticated: true,
+            honours_key: true,
+            gateway: false,
+        }
+    }
+
+    /// Whether repeating the request cannot do its work twice: a request with
+    /// an `Idempotency-Key` the server honours, a GET, PUT or DELETE of the
+    /// control plane, or a GET or HEAD through the gateway, since the function
+    /// behind the other methods may not be idempotent. The rotation of a
+    /// signing key is never repeated.
+    fn repeatable(&self) -> bool {
+        if !self.honours_key {
+            return false;
+        }
+        if self.idempotency_key.is_some() {
+            return true;
+        }
+        if self.gateway {
+            matches!(self.method, Method::GET | Method::HEAD)
+        } else {
+            matches!(self.method, Method::GET | Method::PUT | Method::DELETE)
+        }
+    }
+
+    pub(crate) fn json_body<B: Serialize + ?Sized>(&mut self, body: &B) -> Result<()> {
+        let bytes = serde_json::to_vec(body).map_err(|source| Error::Encode {
+            operation: self.operation,
+            source,
+        })?;
+        self.body = Some(Body {
+            bytes: Bytes::from(bytes),
+            content_type: Some(HeaderValue::from_static("application/json")),
+        });
+        Ok(())
+    }
+
+    pub(crate) fn query(&mut self, key: &str, value: &str) {
+        self.url.query_pairs_mut().append_pair(key, value);
+    }
+}
+
+/// One call of the API, sent when it is awaited.
+///
+/// Before it is awaited, options can be added to it, such as an
+/// [`Idempotency-Key`](Call::idempotency_key):
+///
+/// ```no_run
+/// # async fn run(client: sous_client::Client) -> sous_client::Result<()> {
+/// use sous_client::types::CreateFunctionRequest;
+///
+/// let function = client
+///     .functions()
+///     .create(&CreateFunctionRequest::new("hello"))
+///     .idempotency_key("create-hello-0001")
+///     .await?;
+/// # Ok(())
+/// # }
+/// ```
+#[must_use = "a call does nothing until it is awaited"]
+pub struct Call<T> {
+    client: Client,
+    request: Result<Request>,
+    decode: fn(&'static str, Bytes) -> Result<T>,
+    answer: PhantomData<fn() -> T>,
+}
+
+impl<T> fmt::Debug for Call<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.request {
+            Ok(request) => f
+                .debug_struct("Call")
+                .field("operation", &request.operation)
+                .field("method", &request.method)
+                .field("url", &request.url.as_str())
+                .finish_non_exhaustive(),
+            Err(err) => f
+                .debug_struct("Call")
+                .field("error", err)
+                .finish_non_exhaustive(),
+        }
+    }
+}
+
+impl<T> Call<T> {
+    fn new(
+        client: &Client,
+        operation: &'static str,
+        method: Method,
+        url: Result<Url>,
+        decode: fn(&'static str, Bytes) -> Result<T>,
+    ) -> Self {
+        Call {
+            client: client.clone(),
+            request: url.map(|url| Request::new(operation, method, url)),
+            decode,
+            answer: PhantomData,
+        }
+    }
+
+    /// Sends an `Idempotency-Key`: the same request with the same key takes
+    /// effect once, and the server answers a repeat with the stored answer. A
+    /// call of any method with a key is repeated by the
+    /// [`RetryPolicy`](crate::RetryPolicy); the rotation of a signing key, whose
+    /// server ignores the key, is the exception.
+    ///
+    /// The key must match `^[A-Za-z0-9_-]{8,128}$`.
+    pub fn idempotency_key(mut self, key: impl Into<String>) -> Self {
+        if let Ok(request) = &mut self.request {
+            request.idempotency_key = Some(key.into());
+        }
+        self
+    }
+
+    /// Sends `X-Request-Id`, which the server logs the call under and echoes in
+    /// its errors.
+    pub fn request_id(self, id: impl AsRef<str>) -> Self {
+        self.header("x-request-id", id.as_ref())
+    }
+
+    /// Makes the call fail with `err` when it is awaited.
+    pub(crate) fn fail(mut self, err: Error) -> Self {
+        self.request = Err(err);
+        self
+    }
+
+    /// Adds a JSON body.
+    pub(crate) fn json<B: Serialize + ?Sized>(mut self, body: &B) -> Self {
+        if let Ok(request) = &mut self.request {
+            if let Err(err) = request.json_body(body) {
+                self.request = Err(err);
+            }
+        }
+        self
+    }
+
+    /// Adds a body of raw bytes.
+    pub(crate) fn body(mut self, bytes: Bytes, content_type: &'static str) -> Self {
+        if let Ok(request) = &mut self.request {
+            request.body = Some(Body {
+                bytes,
+                content_type: Some(HeaderValue::from_static(content_type)),
+            });
+        }
+        self
+    }
+
+    /// Adds a query parameter.
+    pub(crate) fn query(mut self, key: &str, value: impl AsRef<str>) -> Self {
+        if let Ok(request) = &mut self.request {
+            request.query(key, value.as_ref());
+        }
+        self
+    }
+
+    /// Adds a query parameter when it is set.
+    pub(crate) fn query_opt<V: ToString>(self, key: &str, value: Option<V>) -> Self {
+        match value {
+            Some(value) => self.query(key, value.to_string()),
+            None => self,
+        }
+    }
+
+    /// Adds a header.
+    pub(crate) fn header(mut self, name: &'static str, value: &str) -> Self {
+        if let Ok(request) = &mut self.request {
+            match HeaderValue::from_str(value) {
+                Ok(value) => {
+                    request.headers.insert(HeaderName::from_static(name), value);
+                }
+                Err(_) => {
+                    self.request = Err(Error::InvalidArgument(format!(
+                        "{name} holds characters a header cannot"
+                    )));
+                }
+            }
+        }
+        self
+    }
+
+    /// Sends the call without a token.
+    pub(crate) fn anonymous(mut self) -> Self {
+        if let Ok(request) = &mut self.request {
+            request.authenticated = false;
+        }
+        self
+    }
+
+    /// Marks the call as one whose server ignores an `Idempotency-Key`.
+    pub(crate) fn ignores_idempotency_key(mut self) -> Self {
+        if let Ok(request) = &mut self.request {
+            request.honours_key = false;
+        }
+        self
+    }
+
+    /// Sets the Accept header.
+    pub(crate) fn accept(mut self, accept: Option<&'static str>) -> Self {
+        if let Ok(request) = &mut self.request {
+            request.accept = accept;
+        }
+        self
+    }
+
+    /// Sends the call and returns its answer, whatever its status: used by the
+    /// streams, which read the body as it comes.
+    pub(crate) async fn response(self) -> Result<reqwest::Response> {
+        let request = self.request?;
+        self.client.send(&request).await
+    }
+}
+
+impl<T: Send + 'static> IntoFuture for Call<T> {
+    type Output = Result<T>;
+    type IntoFuture = BoxFuture<'static, Result<T>>;
+
+    fn into_future(self) -> Self::IntoFuture {
+        Box::pin(async move {
+            let request = self.request?;
+            let answer = self.client.send(&request).await?;
+            let body = answer.bytes().await?;
+            (self.decode)(request.operation, body)
+        })
+    }
+}
+
+fn decode_json<T: DeserializeOwned>(operation: &'static str, body: Bytes) -> Result<T> {
+    serde_json::from_slice(&body).map_err(|source| Error::Decode { operation, source })
+}
+
+fn decode_nothing(_: &'static str, _: Bytes) -> Result<()> {
+    Ok(())
+}
+
+fn decode_bytes(_: &'static str, body: Bytes) -> Result<Bytes> {
+    Ok(body)
+}
+
+/// Builds a [`Client`].
+///
+/// A base URL is required; everything else has a default:
+///
+/// | Option | Default |
+/// |---|---|
+/// | [`base_url`](ClientBuilder::base_url) | none, required |
+/// | [`gateway_url`](ClientBuilder::gateway_url) | the base URL |
+/// | [`tenant`](ClientBuilder::tenant) | none: empty until [`Client::with_tenant`] |
+/// | [`namespace`](ClientBuilder::namespace) | `default` |
+/// | [`token_source`](ClientBuilder::token_source) | none: calls go without a token |
+/// | [`http_client`](ClientBuilder::http_client) | a client of the crate's own |
+/// | [`retry`](ClientBuilder::retry) | [`RetryPolicy::default`], 3 attempts |
+/// | [`user_agent`](ClientBuilder::user_agent) | `sous-rust/<version>` alone |
+#[derive(Default)]
+#[must_use]
+pub struct ClientBuilder {
+    base_url: Option<String>,
+    gateway_url: Option<String>,
+    tenant: Option<String>,
+    namespace: Option<String>,
+    tokens: Option<Arc<dyn TokenSource>>,
+    api_key: Option<String>,
+    http: Option<reqwest::Client>,
+    retry: Option<RetryPolicy>,
+    user_agent: Option<String>,
+}
+
+impl fmt::Debug for ClientBuilder {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ClientBuilder")
+            .field("base_url", &self.base_url)
+            .field("gateway_url", &self.gateway_url)
+            .field("tenant", &self.tenant)
+            .field("namespace", &self.namespace)
+            .field(
+                "token_source",
+                &(self.tokens.is_some() || self.api_key.is_some()),
+            )
+            .field("retry", &self.retry)
+            .field("user_agent", &self.user_agent)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ClientBuilder {
+    /// The control plane, `cs_control.http.addr`, such as
+    /// `http://localhost:8080`. Required.
+    pub fn base_url(mut self, url: impl Into<String>) -> Self {
+        self.base_url = Some(url.into());
+        self
+    }
+
+    /// The HTTP gateway, for [`Invocations::http`](crate::services::Invocations::http),
+    /// such as `http://localhost:8081`. The base URL by default.
+    pub fn gateway_url(mut self, url: impl Into<String>) -> Self {
+        self.gateway_url = Some(url.into());
+        self
+    }
+
+    /// The tenant of every call that names one. A client may start without
+    /// one, to learn it from [`Auth::whoami`](crate::services::Auth::whoami)
+    /// and take it with [`Client::with_tenant`]; until then the calls that
+    /// name the tenant fail with [`Error::NoTenant`] before they are sent.
+    /// The health checks, [`info`](Client::info) and [`auth`](Client::auth)
+    /// need none.
+    pub fn tenant(mut self, tenant: impl Into<String>) -> Self {
+        self.tenant = Some(tenant.into());
+        self
+    }
+
+    /// The namespace of namespaced calls; `default` by default.
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+
+    /// Where the bearer token of each call comes from.
+    pub fn token_source(mut self, source: impl TokenSource + 'static) -> Self {
+        self.tokens = Some(Arc::new(source));
+        self.api_key = None;
+        self
+    }
+
+    /// A fixed bearer token: [`StaticToken`].
+    pub fn token(self, token: impl Into<String>) -> Self {
+        self.token_source(StaticToken::new(token))
+    }
+
+    /// A Tikti API key of the tenant, exchanged where the control plane's
+    /// `GET /v1/auth/provider` says: [`ApiKey::from_provider`] with the base
+    /// URL and the HTTP client of this builder. Build an [`ApiKey`] and pass
+    /// it to [`token_source`](ClientBuilder::token_source) to name the token
+    /// URL yourself.
+    pub fn api_key(mut self, api_key: impl Into<String>) -> Self {
+        self.api_key = Some(api_key.into());
+        self.tokens = None;
+        self
+    }
+
+    /// The HTTP client to send the calls with, instead of one of the crate's
+    /// own. Its own timeouts, proxies and TLS settings apply. The crate's own
+    /// client does not follow redirects, since calls carry a bearer token.
+    pub fn http_client(mut self, http: reqwest::Client) -> Self {
+        self.http = Some(http);
+        self
+    }
+
+    /// The retry policy; [`RetryPolicy::default`] by default.
+    pub fn retry(mut self, policy: RetryPolicy) -> Self {
+        self.retry = Some(policy);
+        self
+    }
+
+    /// A user agent put before the crate's own `sous-rust/<version>`.
+    pub fn user_agent(mut self, user_agent: impl Into<String>) -> Self {
+        self.user_agent = Some(user_agent.into());
+        self
+    }
+
+    /// The client.
+    ///
+    /// It fails with [`Error::InvalidArgument`] without a base URL, or with a
+    /// URL that is not http or https or that has a query or a fragment.
+    pub fn build(self) -> Result<Client> {
+        let base = self.base_url.ok_or_else(|| {
+            Error::InvalidArgument("the base URL of the control plane is required".into())
+        })?;
+        let base_url = http_url("base_url", &base)?;
+        let gateway_url = match &self.gateway_url {
+            Some(url) => http_url("gateway_url", url)?,
+            None => base_url.clone(),
+        };
+        let tenant = self.tenant.unwrap_or_default();
+        let namespace = self
+            .namespace
+            .unwrap_or_else(|| DEFAULT_NAMESPACE.to_owned());
+        let http = match self.http {
+            Some(http) => http,
+            None => default_http_client()?,
+        };
+        let tokens = match (self.tokens, self.api_key) {
+            (Some(tokens), _) => Some(tokens),
+            (None, Some(key)) => {
+                let source = ApiKey::from_provider(base_url.as_str(), key)?.http_client_or(&http);
+                Some(Arc::new(source) as Arc<dyn TokenSource>)
+            }
+            (None, None) => None,
+        };
+        let user_agent = match self.user_agent.filter(|ua| !ua.trim().is_empty()) {
+            Some(prefix) => format!("{} {SDK_USER_AGENT}", prefix.trim()),
+            None => SDK_USER_AGENT.to_owned(),
+        };
+        let user_agent = HeaderValue::try_from(user_agent).map_err(|_| {
+            Error::InvalidArgument("the user agent holds characters a header cannot".into())
+        })?;
+        Ok(Client {
+            shared: Arc::new(Shared {
+                base_url,
+                gateway_url,
+                http,
+                tokens,
+                retry: self.retry.unwrap_or_default(),
+                user_agent,
+            }),
+            tenant: Arc::from(tenant),
+            namespace: Arc::from(namespace),
+        })
+    }
+}
+
+/// Sleeps for `duration`, ending early when it is zero.
+pub(crate) async fn sleep(duration: Duration) {
+    if !duration.is_zero() {
+        tokio::time::sleep(duration).await;
+    }
+}
+
+/// The boxed future of a call, for those that name it.
+pub type CallFuture<T> = BoxFuture<'static, Result<T>>;

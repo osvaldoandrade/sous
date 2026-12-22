@@ -55,7 +55,7 @@ When `handle` is absent and only `_start` is exported, the runtime synthesises a
 
 Allocations are guest-side. The host owns no heap inside guest memory. When the host needs to hand bytes to the guest — the initial request, or a value returned from `cs_kv_get`, or an envelope returned from `cs_http_fetch` — it calls the guest's exported `cs_alloc(size)` and writes the bytes into the returned pointer. This keeps the ABI symmetric and the host stateless with respect to guest memory: the guest controls its own allocator (typically the language's default allocator: Rust's `alloc::alloc`, AssemblyScript's `__new`, TinyGo's runtime allocator).
 
-The maximum payload size that can cross the boundary in either direction is `math.MaxUint32` (4 GiB) because the ABI uses i32 pointers and lengths. In practice, the runtime caps result bytes via `maxResultBytes` (default 256 KiB), error bytes via `maxErrorBytes` (default 64 KiB), and log bytes via `maxLogBytes` (default 1 MiB).
+The maximum payload size that can cross the boundary in either direction is `math.MaxUint32` (4 GiB) because the ABI uses i32 pointers and lengths. In practice, the runtime caps the result via `maxResultBytes` (default 256 KiB; the end of the body is cut until the response, encoded as JSON, fits), error bytes via `maxErrorBytes` (default 64 KiB), and log bytes via `maxLogBytes` (default 1 MiB).
 
 Linear memory is limited exactly, in both isolation modes (`internal/runtime/wasm/memory.go`). The limit is the version's `memory_mb`, which publish takes from `manifest.limits.memoryMb` (16..4096) unless the publish request sets it. The host hands the module its memory and no more than the limit: a `memory.grow` beyond it answers -1, as the WebAssembly specification allows a host to do. What happens then is up to the module's code:
 
@@ -137,7 +137,7 @@ The TTL is in seconds, not milliseconds, to match the cs-js `ttlSeconds` field. 
 }
 ```
 
-The host parses the URL, checks the hostname against `manifest.capabilities.http.allowHosts`, and refuses RFC1918 / loopback addresses unless the runner's `allowPrivateIPCheck` is turned off, which only Go code that builds a runner (tests) can do. The effective timeout is `min(req.timeoutMs, manifest.capabilities.http.timeoutMs)`. The response envelope follows the cs-js shape verbatim:
+The host parses the URL, checks the hostname against `manifest.capabilities.http.allowHosts`, and refuses RFC1918 / loopback addresses unless the runner's `allowPrivateIPCheck` is turned off, which only Go code that builds a runner (tests) can do. The effective timeout is `min(req.timeoutMs, manifest.capabilities.http.timeoutMs)`, and the request ends at the function's deadline in any case; the HTTP client has no timeout of its own. The response envelope follows the cs-js shape verbatim:
 
 ```json
 {
@@ -453,14 +453,13 @@ cp target/wasm32-unknown-unknown/release/counter_reader.wasm module.wasm
 The `cs` CLI handles cs-wasm functions as it does the other runtimes, and builds the bundle itself from `manifest.json` and `module.wasm`; nothing else in the directory goes into it:
 
 ```sh
-cs fn test --path .
-cs fn create counter-reader --runtime cs-wasm
-cs fn draft upload counter-reader --path .
-cs fn publish counter-reader --draft <draft_id> --alias prod --invoke-http-roles cs:function:invoke:http
-cs fn invoke counter-reader@prod
+cs fn test .
+cs fn create counter-reader --runtime wasm
+cs publish counter-reader . --alias prod --invoke-http-roles cs:function:invoke:http
+cs invoke counter-reader@prod
 ```
 
-`cs fn test` runs the module through the same `wasm.Runner` the invoker uses, under the deadline of the manifest's `limits.timeoutMs` (3 seconds without one), as tenant `local` and namespace `local`. Its `cs_kv_*` calls go to an in-memory store that lasts as long as the command, so `cs_kv_get` returns `0` here and the body is `hits=0`; its `cs_codeq_publish` calls send nothing. After the publish, the activation log of an invocation will contain `[info] reading counter` and the response body will be `hits=<value>`.
+`cs fn test` runs the module through the same `wasm.Runner` the invoker uses, under the deadline of the manifest's `limits.timeoutMs` (3 seconds without one), as tenant `local` and namespace `local`. It has none of the services of the platform: its `cs_kv_*`, `cs_codeq_publish` and `cs_http_fetch` calls fail, so `cs_kv_get` reports a failure here and the run says that the store is not available. After the publish, the activation log of an invocation will contain `[info] reading counter` and the response body will be `hits=<value>`.
 
 ### AssemblyScript variant
 
@@ -564,7 +563,7 @@ A short field guide for the most common failure modes.
 
 **KV writes silently disappear** — The guest receives `StatusOK` but the value is gone on the next invocation. Two common causes: `ttl_seconds` was set to a small positive value (the entry expired between calls), or the guest is writing to a key whose prefix is not declared in the manifest. Inspect the activation log for `kv prefix not allowed`; a denied `set` returns `StatusErrCapDenied`, not `StatusOK`.
 
-**HTTP fetch returns 0 for an allowlisted host** — The hostname resolves to an RFC1918 address. This is the private-IP guard at work, under `cs fn test` as in the cluster; the CLI has no flag to disable it. Route the request through a proxy on a public address.
+**HTTP fetch returns 0 for an allowlisted host** — The hostname resolves to an RFC1918 address. This is the private-IP guard of the cluster, which nothing disables; under `cs fn test` every fetch fails, since a local run has no network. Route the request through a proxy on a public address.
 
 **Response decoded as a 200 with raw body** — The guest returned bytes that did not match the `FunctionResponse` envelope shape. This is the documented fallback: any non-JSON bytes (or JSON with `statusCode=0`) are wrapped as `200 OK` with the bytes as `body`. To return a specific status, emit a full envelope: `{"statusCode":418,"headers":{},"body":"teapot"}`.
 

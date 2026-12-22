@@ -52,7 +52,7 @@ func (m Module) Build() []byte {
 	// Functions: cs_alloc has type 0, handle type 1.
 	section(&out, 0x03, []byte{0x02, 0x00, 0x01})
 	// Memory: one, with a minimum and no maximum.
-	section(&out, 0x05, append([]byte{0x01, 0x00}, uleb(max(1, m.MinPages))...))
+	section(&out, 0x05, append([]byte{0x01, 0x00}, uleb(int(max(1, m.MinPages)))...))
 	// Exports.
 	var exports bytes.Buffer
 	exports.WriteByte(0x03)
@@ -71,12 +71,12 @@ func (m Module) Build() []byte {
 
 func section(out *bytes.Buffer, id byte, body []byte) {
 	out.WriteByte(id)
-	out.Write(uleb(uint32(len(body))))
+	out.Write(uleb(len(body)))
 	out.Write(body)
 }
 
-func export(out *bytes.Buffer, name string, kind byte, index uint32) {
-	out.Write(uleb(uint32(len(name))))
+func export(out *bytes.Buffer, name string, kind byte, index int) {
+	out.Write(uleb(len(name)))
 	out.WriteString(name)
 	out.WriteByte(kind)
 	out.Write(uleb(index))
@@ -84,13 +84,14 @@ func export(out *bytes.Buffer, name string, kind byte, index uint32) {
 
 func function(out *bytes.Buffer, body []byte) {
 	// No locals, the body, end.
-	out.Write(uleb(uint32(len(body) + 2)))
+	out.Write(uleb(len(body) + 2))
 	out.WriteByte(0x00)
 	out.Write(body)
 	out.WriteByte(0x0b)
 }
 
-func uleb(v uint32) []byte {
+// uleb encodes v, which is never negative, as an unsigned LEB128 number.
+func uleb(v int) []byte {
 	var out []byte
 	for {
 		b := byte(v & 0x7f)

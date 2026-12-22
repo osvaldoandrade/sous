@@ -55,9 +55,9 @@ Action: `function.delete`.
 
 Resource: `fn://{tenant}/{namespace}/{name}`.
 
-Detail: empty.
+Detail: what the delete removed with the function, when it removed anything: `schedules` and `subscriptions`, the names of those that ran it, and `worker_bindings`, the names of the bindings that lost activities or were deleted.
 
-A soft delete marks `deleted_at_ms` on the function record; readers that pass `?include_deleted=true` can still observe the tombstone. The audit line is the only place where the delete is reliably visible to compliance pipelines.
+The delete removes the function record, its aliases and its versions, and frees the name. The audit line is the only place where the delete stays visible to compliance pipelines.
 
 ### DraftUploaded
 
@@ -127,6 +127,23 @@ Detail on create:
 - `tasklist` — the tasklist the poller serves
 
 See [Cadence activities](Event-Sources-Cadence-Activities) for the surrounding lifecycle.
+
+### SubscriptionCreated / SubscriptionUpdated / SubscriptionEnabled / SubscriptionDisabled / SubscriptionDeleted
+
+Actions: `subscription.create`, `subscription.update`, `subscription.enable`, `subscription.disable`, `subscription.delete`.
+
+Resource: `subscription://{tenant}/{namespace}/{name}`.
+
+Detail on create and update:
+
+- `topic` — the codeQ topic of the tenant that the subscription consumes
+- `function` — the function it runs for each message
+- `mode` — `ordered` or `unordered`
+- `previous_topic` — on an update that moved the subscription, the topic it left
+
+Detail on enable and disable: `topic`. An `:enable` or `:disable` of a subscription that is already in that state changes nothing and is not audited.
+
+A create that replaces a subscription of the same name is also `subscription.create`. A subscription removed by the delete of its function is listed in the `function.delete` event instead.
 
 ### SigningKeyRotated
 
@@ -247,7 +264,7 @@ The replay endpoint covers a recent window even when the sink is down: the recor
 
 ## Retention
 
-Sous itself does not retain audit events beyond the sink's responsibility. The history in CefasDB keeps each event for the activation TTL (`cs_control.limits.activation_ttl_seconds`, 7 days by default), and the replay endpoint looks only at a tenant's latest `plugins.audit.history_limit` events (default 1000). It is meant for incident triage, not compliance retention. Operators configure long-term retention at the sink:
+Sous itself does not retain audit events beyond the sink's responsibility. The history in CefasDB keeps each event for the activation TTL (`cs_control.limits.activation_ttl_seconds`, 7 days by default), and the replay endpoint pages over them with a cursor, looking at no more than `plugins.audit.history_limit` stored events (default 1000) for each page. It is meant for incident triage, not compliance retention. Operators configure long-term retention at the sink:
 
 - For the `stdout` sink, the log-shipper pipeline's storage policy (Elasticsearch ILM, Loki retention, S3 lifecycle).
 - For the `codeq` sink, the store the ingestor writes to. codeQ is a queue, not an archive: it keeps an event until it is consumed and drops it 24 hours after that. Without a consumer the topic only grows.

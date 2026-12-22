@@ -26,20 +26,46 @@ Topics starting with `cs.` belong to the platform and are refused.
 curl -X POST "$API/v1/tenants/acme/namespaces/default/subscriptions" \
   -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
   -d '{"name":"ship-orders","topic":"orders.created","filter":"body.priority == \"high\"",
-       "function_ref":{"function":"ship","alias":"prod"},"mode":"ordered"}'
+       "ref":{"function":"ship","alias":"prod"},"mode":"ordered"}'
 ```
 
 The control plane stores the subscription. The invoker (the `invoker` role of `cs-server`) reads the enabled subscriptions when it starts and then every `cs_control.subscriptions.refresh_seconds` (10 seconds by default), and consumes the topic of each one from its tenant's queue. The function bound to a topic is the worker of that topic: the invoker runs it once for each matching message, and what the function returns answers the codeQ task of the message.
 
 The function receives the message as its event: the decoded JSON of the message body, or a string when the body is not JSON. `trigger.type` is `subscription`, and `trigger.source` carries `binding` (the name of the subscription), `topic`, `envelope_id` (the ID of the codeQ task), `delivery` (how often codeQ has handed the message out, 1 the first time) and `attempt`. The message can come from a function or from any other codeQ producer of the tenant; a payload without the Sous envelope is delivered as it is.
 
-- **One subscription per topic.** Two would split the messages between them, so a second one on the same topic is refused.
+- **One subscription per topic.** Two would split the messages between them, so a second one on the same topic is refused with `409 CS_ALREADY_EXISTS`, also when both are created at the same time.
 - **Filter.** `<path> == "<value>"` or `<path> != "<value>"`, where the path looks into the body (`body.kind`, or just `kind`) or the envelope (`event.type`). A message that does not match is not handed to the function. Its task is answered with `{"skipped":"filter"}`, so that it does not come back. An empty filter matches everything.
 - **Mode.** `ordered` handles one message at a time in each invoker process. `unordered` handles up to `max_concurrency` in each. Neither guarantees a global order: several invoker processes consume at once, and a message that failed comes back later.
 - **Answer.** Whoever created the task reads, as the result of the task on codeQ, an object with `activation_id`, `request_id`, `status`, `duration_ms`, `result` (`statusCode`, `headers`, `body`) and `error`. A task whose function succeeded is completed. A task whose function failed for good is marked failed, with the same object as its result.
 - **Delivery.** Delivery is at least once. The activation ID follows from the subscription and the ID of the task, so a message that is delivered again, for example because the invoker died before codeQ learned the answer, continues the same invocation: if it had finished, the stored outcome answers the task and the function does not run a second time. The lease of the message is renewed while the function runs, so a function that runs longer than the lease (60 seconds) still runs once.
 - **Failures.** A function that fails is run again only if the installation's retry policy says so. See "Retries and dead letters" below.
 - **Identity.** The function runs as the principal `subscription:<name>` with the role `role:subscription`.
+
+### Changing, disabling and deleting a subscription
+
+A subscription is changed in place, so that it keeps its name, its time of creation and its state:
+
+```bash
+# Point the subscription at another function, or another topic, filter or mode.
+curl -X PUT "$API/v1/tenants/acme/namespaces/default/subscriptions/ship-orders" \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"topic":"orders.created","ref":{"function":"ship-v2","alias":"prod"},"mode":"ordered"}'
+
+# Stop and start it without losing it.
+curl -X POST "$API/v1/tenants/acme/namespaces/default/subscriptions/ship-orders:disable" -H "Authorization: Bearer $TOKEN"
+curl -X POST "$API/v1/tenants/acme/namespaces/default/subscriptions/ship-orders:enable" -H "Authorization: Bearer $TOKEN"
+
+# Remove it: 204, no body.
+curl -X DELETE "$API/v1/tenants/acme/namespaces/default/subscriptions/ship-orders" -H "Authorization: Bearer $TOKEN"
+```
+
+- **Update.** `PUT` replaces `topic`, `filter`, `mode`, `ref` and `max_concurrency`, checked as on create; a field left out takes its default (no filter, `ordered`). A new topic is claimed like a new subscription's: one that another subscription consumes is `409 CS_ALREADY_EXISTS`, and the topic the subscription leaves is free for others at once.
+- **Disable and enable.** `:disable` stops the subscription without deleting it, and `:enable` starts it again. The messages that arrive meanwhile wait on the topic, and the consumer takes them when it is back. A disabled subscription keeps its settings but not its topic: a minute after it was disabled, another subscription may take the topic, and `:enable` is then `409 CS_ALREADY_EXISTS` and leaves the subscription disabled. Asking for the state a subscription is already in changes nothing.
+- **When it takes effect.** The invoker picks up every change at its next refresh (`cs_control.subscriptions.refresh_seconds`). A consumer that stops or restarts first answers the message in hand, so a message sent just before a change may still reach the old function; the ones after the refresh reach the new one.
+- **Permissions and audit.** `PUT`, `:enable` and `:disable` take the action `cs:subscription:update`, which installations grant like the other actions (see [Tikti IAM](Enabled-Services-Tikti-IAM)). Every change is in the audit log: `subscription.create`, `subscription.update`, `subscription.enable`, `subscription.disable` and `subscription.delete`.
+- **Listing.** `GET .../subscriptions` answers `{"items": [...], "next_cursor": "..."}`, by name, a page at a time: pass `next_cursor` as `?cursor=` for the next page, with `?limit=` from 1 to 500 (100 by default).
+
+The [REST API](Developers-REST-API#111-codeq-subscription-bindings) lists the routes, bodies and answers.
 
 ## Platform topics
 
@@ -51,7 +77,6 @@ These live on the installation's own queues. Tenants can neither read nor write 
 | `cs.schedule` | `ScheduleTick`, one per slot of a schedule | codeQ's cron, by the rules the control plane registers | invoker |
 | `cs.dlq.invoke` | `DeadLetter`, the envelope `cs.dlq.invoke.v1` | invoker | operators |
 | `cs.audit.<tenant>` | `AuditEvent` | control plane, when `plugins.audit.sink` is `codeq` | operators |
-| `cs.cadence.heartbeat` | heartbeat of a Cadence activity | nothing in Sous; see [Heartbeats](Event-Sources-Cadence-Activities#heartbeats) | Cadence poller |
 
 The names of the first three come from `plugins.messaging.codeq.topics` (`invoke`, `schedule`, `dlq_invoke`); the table shows the defaults.
 
@@ -94,7 +119,7 @@ Sous wraps what it publishes in an envelope, defined by `Envelope` in `internal/
 
 ## InvocationRequest
 
-The `InvocationRequest` is described by `spec/cs.invoke.v1.json` (`$id: cs.invoke.v1`). It is the unit of work the invoker runs, whether it arrives directly from a role with a caller waiting or as the body of a message on `cs.invoke`. Every field below is part of the schema; required fields are flagged in the JSON Schema document.
+The `InvocationRequest` is the struct of that name in `internal/domain/invocation.go`, whose JSON shape, named `cs.invoke.v1`, [Reference: Schemas](Reference-Schemas#2-invocationrequest) transcribes. It is the unit of work the invoker runs, whether it arrives directly from a role with a caller waiting or as the body of a message on `cs.invoke`. Every field below is part of the shape; the reference marks the required ones.
 
 Required fields:
 
@@ -119,7 +144,7 @@ For the full machine-readable schema and a side-by-side reference of all platfor
 
 ## InvocationResult
 
-The `InvocationResult` is described by `spec/cs.results.v1.json` (`$id: cs.results.v1`). A caller that waits gets it as the answer of its call. For work from a queue, the invoker submits it to codeQ as the result of the task: codeQ marks the task `COMPLETED` when the function succeeded and `FAILED` when it failed for good, and the whole body travels in both cases. A failed attempt that will be repeated does not answer the task; the task returns to the queue instead.
+The `InvocationResult` is the struct of that name in `internal/domain/invocation.go`, whose JSON shape, named `cs.results.v1`, [Reference: Schemas](Reference-Schemas#3-invocationresult) transcribes. A caller that waits gets it as the answer of its call. For work from a queue, the invoker submits it to codeQ as the result of the task: codeQ marks the task `COMPLETED` when the function succeeded and `FAILED` when it failed for good, and the whole body travels in both cases. A failed attempt that will be repeated does not answer the task; the task returns to the queue instead.
 
 Required fields:
 
@@ -137,7 +162,7 @@ Optional fields:
 
 Two mechanisms are involved, and they answer different failures.
 
-**codeQ redelivers.** If work from a queue could not be carried out or answered for a reason that is not the function's, for example because storage was down, its task goes back to the queue and is delivered again after a pause that grows from 1 second (1 s, 4 s, 16 s, and so on) up to 5 minutes. Such deliveries do not count as attempts of the function. After 20 deliveries codeQ moves a task of a platform topic to its own dead-letter queue.
+**codeQ redelivers.** If work from a queue could not be carried out or answered for a reason that is not the function's, for example because storage was down, its task goes back to the queue and is delivered again after a pause that grows from 1 second (1 s, 4 s, 16 s, and so on) up to 5 minutes. Such deliveries do not count as attempts of the function. Work that finds no room in the invoker goes back the same way, after a pause that doubles from about a second up to 5 minutes, and does not count as an attempt either; a subscription's message waits for room in its consumer instead. After 50 deliveries codeQ moves a task of a platform topic to its own dead-letter queue.
 
 **The invoker applies a retry policy** to functions that ran and failed, for API calls in async mode, ticks of schedules and messages of subscriptions. `cs_invoker_pool.retry` sets the policy. The default is `max_attempts: 1`, which means no retry; the most is 10. A failed attempt that the policy repeats returns the message to codeQ with the wait of the policy, and each attempt is an activation of its own. When no attempt is left, or the failure is not one the policy repeats, the task is answered as failed with the function's result, and a dead-letter envelope (`cs.dlq.invoke.v1`) with the original invocation, the last error and the history of the attempts goes to the dead-letter topic (`cs.dlq.invoke` unless `dlq_topic` names another). With the default policy that is after the first failed run.
 
@@ -147,7 +172,7 @@ Callers that wait are never retried by Sous. An HTTP client or the caller of a s
 
 ## Schema evolution
 
-The `schema` field on every envelope and the `$id` on every JSON Schema document together enable forward-compatible additions. Adding an optional field to `cs.invoke.v1` does not bump the version: producers emit the new field, consumers that do not understand it ignore it, and `additionalProperties: false` in the schema is relaxed only at validation boundaries that the platform controls (the invoker is the strict validator; pass-through paths are tolerant).
+The `schema` field on every envelope and the name of every shape (`cs.invoke.v1`, `cs.results.v1`) together enable forward-compatible additions. Adding an optional field to `cs.invoke.v1` does not bump the version: producers emit the new field, and consumers that do not understand it ignore it, as `encoding/json` does when the invoker decodes a request.
 
 Removing a field, renaming a field, or changing a field's type requires a new major version. The protocol then operates in a migration window: producers emit the new schema string on a new topic version (`cs.invoke.v2`, or a new envelope `schema` value), consumers support both schema strings during the window, and the old version is retired once the lag-monitoring evidence shows no live producers remain.
 

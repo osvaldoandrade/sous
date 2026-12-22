@@ -1,0 +1,101 @@
+//go:build unix
+
+package worker
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/osvaldoandrade/sous/internal/bundle"
+	"github.com/osvaldoandrade/sous/internal/domain"
+	"github.com/osvaldoandrade/sous/internal/runtime"
+	"github.com/osvaldoandrade/sous/internal/runtime/python"
+	"github.com/osvaldoandrade/sous/internal/runtime/wasm"
+)
+
+// testRuntimes are the runtimes of the test binary when a Pool starts it to
+// run a function: those of cs-server.
+func testRuntimes(w runtime.Wiring) *runtime.Registry {
+	return runtime.NewRegistry(append(runtime.Placeholders(), wasm.New(w), python.New(w))...)
+}
+
+// A process builds its runtimes for its first invocation and runs the next
+// ones on them: the runners, their registry and the transport they share.
+func TestAProcessBuildsItsRuntimesOnce(t *testing.T) {
+	var wirings []runtime.Wiring
+	c := &child{assemble: func(w runtime.Wiring) *runtime.Registry {
+		wirings = append(wirings, w)
+		return testRuntimes(w)
+	}}
+	run := runMessage{MaxResultBytes: 256 << 10, MaxErrorBytes: 64 << 10, MaxLogBytes: 1 << 20}
+	first := c.runner(run)
+	if second := c.runner(run); second != first {
+		t.Fatal("the second invocation of a process built its runners again")
+	}
+	if len(wirings) != 1 {
+		t.Fatalf("the runtimes of a process were assembled %d times for two invocations", len(wirings))
+	}
+	w := wirings[0]
+	if w.HTTPClient == nil || w.MaxResultBytes != run.MaxResultBytes || w.MaxErrorBytes != run.MaxErrorBytes || w.MaxLogBytes != run.MaxLogBytes {
+		t.Fatalf("the runtimes were wired with %+v", w)
+	}
+	if _, ok := w.KV.(remoteKV); !ok {
+		t.Fatalf("the keys of functions are kept by %T, not by the invoker", w.KV)
+	}
+	if _, ok := w.CodeQ.(remoteCodeQ); !ok {
+		t.Fatalf("the messages of functions go to %T, not to the invoker", w.CodeQ)
+	}
+
+	// Settings no Pool sends build them anew rather than run on wrong ones.
+	run.AllowPrivateHosts = true
+	if c.runner(run) == first || len(wirings) != 2 || !wirings[1].AllowPrivateHosts {
+		t.Fatalf("other settings ran on the runtimes of the first: %d assemblies", len(wirings))
+	}
+}
+
+// The requests of a kept process's next invocation go over the connections
+// of the last one: the process keeps one transport for all its invocations.
+func TestAKeptProcessReusesItsConnections(t *testing.T) {
+	var (
+		mu      sync.Mutex
+		callers []string
+	)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		callers = append(callers, r.RemoteAddr)
+		mu.Unlock()
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer server.Close()
+	manifest := manifestFor(domain.RuntimeCSJS, 64)
+	manifest.Capabilities.HTTP.AllowHosts = []string{"127.0.0.1"}
+	manifestRaw, _ := json.Marshal(manifest)
+	source := `export default function(event) { const r = cs.http.fetch(event.url); return { statusCode: 200, body: r.body } }`
+	raw, _, _, err := bundle.BuildCanonical(map[string][]byte{"function.js": []byte(source), "manifest.json": manifestRaw})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := newHarness(t, func(c *Config) {
+		c.Spare, c.Keep = 1, 2
+		c.AllowPrivateHosts = true // the test server listens on loopback
+	})
+	for i := range 2 {
+		job := named("acme/fn@1", jobFor("acme", raw, 64, 10*time.Second))
+		job.Request.Event = map[string]any{"url": server.URL}
+		if out := h.run(t.Context(), t, job); out.Status != "success" {
+			t.Fatalf("run %d = %s %+v", i, out.Status, out.Error)
+		}
+	}
+	if starts := h.starts(); len(starts) != 2 || starts[1] != StartKept {
+		t.Fatalf("the two runs started as %v", starts)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(callers) != 2 || callers[0] != callers[1] {
+		t.Fatalf("the two runs of a kept process called from %v, not over one connection", callers)
+	}
+}

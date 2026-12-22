@@ -9,8 +9,8 @@ import (
 	"github.com/go-chi/chi/v5"
 	"gopkg.in/yaml.v3"
 
-	"github.com/osvaldoandrade/sous/internal/api/openapi/openapitest"
 	"github.com/osvaldoandrade/sous/internal/config"
+	"github.com/osvaldoandrade/sous/internal/openapitest"
 	"github.com/osvaldoandrade/sous/internal/testutil"
 )
 
@@ -28,6 +28,11 @@ func openAPIRouter(t *testing.T) chi.Router {
 
 func TestTheOpenAPIDocumentDescribesEveryGatewayRoute(t *testing.T) {
 	openapitest.CheckRoutes(t, openAPIRouter(t), openapitest.GatewayServer)
+}
+
+// The gateway reads no query parameter: the query goes to the function.
+func TestTheOpenAPIDocumentDeclaresTheQueryParametersOfTheGatewayHandlers(t *testing.T) {
+	openapitest.CheckQueryParameters(t, openAPIRouter(t), openapitest.GatewayServer, ".")
 }
 
 func TestTheGatewayServesTheOpenAPIDocumentWithoutAToken(t *testing.T) {

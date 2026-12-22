@@ -37,7 +37,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/osvaldoandrade/sous/internal/api"
+	"github.com/osvaldoandrade/sous/internal/domain"
 )
 
 // ImportMapFileName is the canonical filename inside the bundle that
@@ -144,7 +144,7 @@ type ResolveResult struct {
 // disallowed mirror, an SRI mismatch, or a missing local path each
 // produce a distinct error suitable for surfacing to the publishing
 // agent.
-func (r *Resolver) Resolve(ctx context.Context, manifest api.FunctionManifest, files map[string][]byte) (ResolveResult, error) {
+func (r *Resolver) Resolve(ctx context.Context, manifest domain.Manifest, files map[string][]byte) (ResolveResult, error) {
 	out := ResolveResult{
 		Files:     copyFiles(files),
 		ImportMap: FrozenImportMap{Schema: importMapSchema, Imports: map[string]FrozenImport{}},
@@ -196,7 +196,7 @@ func (r *Resolver) Resolve(ctx context.Context, manifest api.FunctionManifest, f
 // fetchOne resolves a single import entry into raw bytes. URL entries are
 // fetched over HTTP from an allowlisted host; Path entries are pulled
 // from the uploaded files.
-func (r *Resolver) fetchOne(ctx context.Context, spec string, imp api.ManifestImport, files map[string][]byte) ([]byte, error) {
+func (r *Resolver) fetchOne(ctx context.Context, spec string, imp domain.ManifestImport, files map[string][]byte) ([]byte, error) {
 	hasURL := strings.TrimSpace(imp.URL) != ""
 	hasPath := strings.TrimSpace(imp.Path) != ""
 	if hasURL == hasPath {
@@ -237,7 +237,7 @@ func (r *Resolver) fetchOne(ctx context.Context, spec string, imp api.ManifestIm
 	if err != nil {
 		return nil, fmt.Errorf("imports[%q]: fetch %s: %w", spec, imp.URL, err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("imports[%q]: mirror returned status %d", spec, resp.StatusCode)
 	}

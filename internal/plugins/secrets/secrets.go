@@ -1,9 +1,8 @@
 // Package secrets defines the pluggable secret-provider extension point used
 // by the cs-invoker-pool to resolve function-level secret references at
-// activation start. Drivers live under sub-packages (memory, vault) and
-// register themselves with internal/plugins/registry through their package
-// init() functions, mirroring the authn/persistence/messaging plugin pattern
-// described in internal/plugins/registry/registry.go.
+// activation start. Drivers live under sub-packages (memory, vault); cs-server
+// builds the one plugins.secrets.driver names, as it does for authn,
+// persistence and messaging (cmd/cs-server/plugins.go).
 //
 // The provider model intentionally avoids any persistence layer: secret
 // material is fetched on demand for each activation, handed to the runtime

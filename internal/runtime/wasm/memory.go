@@ -27,6 +27,14 @@ type memoryLimiter struct {
 	exceeded atomic.Bool
 }
 
+// newMemoryLimiter gives a module at most memoryMB mebibytes.
+func newMemoryLimiter(memoryMB int) *memoryLimiter {
+	if memoryMB < 0 {
+		memoryMB = 0
+	}
+	return &memoryLimiter{limit: uint64(memoryMB) << 20}
+}
+
 // Allocate implements experimental.MemoryAllocator.
 func (l *memoryLimiter) Allocate(capacity, _ uint64) experimental.LinearMemory {
 	return &limitedMemory{owner: l, buf: make([]byte, 0, min(capacity, l.limit))}

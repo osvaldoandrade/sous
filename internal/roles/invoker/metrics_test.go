@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/osvaldoandrade/sous/internal/api"
 	"github.com/osvaldoandrade/sous/internal/config"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	"github.com/osvaldoandrade/sous/internal/observability"
 	"github.com/osvaldoandrade/sous/internal/plugins/messaging"
 )
@@ -48,7 +48,7 @@ func TestTheInvokerMeasuresWhatItDoes(t *testing.T) {
 	for n := 1; n <= 3; n++ {
 		b.deliver(req, n)
 	}
-	b.exec.tenantInflight = newTenantInflight(1)
+	b.shareTenants(1)
 	b.publish("slow", busy(200), 4, 2000)
 	refusedWhileBusy(t, b, "slow", "CS_TENANT_INFLIGHT_LIMIT")
 
@@ -87,7 +87,7 @@ func TestTicksAndQueueLagAreMeasured(t *testing.T) {
 	b, scrape := measured(t, nil)
 	b.publish("job", counting("ctr:job", 0), 1, 1000)
 	ran := b.schedule("nightly", "job", nil)
-	off := b.schedule("off", "job", func(r *api.ScheduleRecord) { r.Enabled = false })
+	off := b.schedule("off", "job", func(r *domain.Schedule) { r.Enabled = false })
 	orphan := b.schedule("orphan", "missing", nil)
 	for _, d := range []messaging.Delivery{ran("t1", 1), ran("t2", 1), off("t1", 1), orphan("t1", 1)} {
 		if _, err := b.exec.handleScheduleTick(context.Background(), d); err != nil {

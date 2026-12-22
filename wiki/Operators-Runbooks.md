@@ -25,7 +25,7 @@ For non-incident procedures — credential rotation, scheduled key rolls, backup
 - **CefasDB slow or unavailable.** The gateway resolves functions in CefasDB, and the invoker loads bundles and records activations there. When it is down, the gateway answers `503 CS_STORAGE_UNAVAILABLE`. A function that ran but whose activation could not be written is answered with the storage error too, not with the function's answer. Remediation: see runbook 7.
 - **codeQ unavailable.** Every pod reports not ready, Kubernetes takes it out of its Service, and callers get the load balancer's `503`. Remediation: see runbook 8.
 - **No function process for the call: `503 CS_INVOKER_UNAVAILABLE`** with the message `the invoker could not give the invocation to a process`. The invoker could not start a function process, or three processes in a row did not take the invocation; when it cannot start processes, its log repeats `cannot start a process for functions` with the reason. The function did not run. Remediation: see runbooks 9 and 13.
-- **Tenant-specific runtime regression.** A recently published version throws, times out or passes its memory limit, and the gateway answers `500 CS_RUNTIME_EXCEPTION`, `500 CS_RUNTIME_TIMEOUT` or `500 CS_RUNTIME_MEMORY_LIMIT` for it. The breakdown by `function` on `cs_invocations_total{status!="success"}` isolates the offender. Remediation: instruct the tenant to roll back through `PUT .../aliases/prod`; alias updates are atomic. See runbook 12 for functions that end at their limits.
+- **Tenant-specific runtime regression.** A recently published version throws, times out or passes its memory limit, and the gateway answers `500 CS_RUNTIME_EXCEPTION`, `504 CS_RUNTIME_TIMEOUT` or `500 CS_RUNTIME_MEMORY_LIMIT` for it. The breakdown by `function` on `cs_invocations_total{status!="success"}` isolates the offender. Remediation: instruct the tenant to roll back through `PUT .../aliases/prod`; alias updates are atomic. See runbook 12 for functions that end at their limits.
 
 A saturated invoker does not show here: it answers `429`, not `5xx`. See runbook 11.
 
@@ -73,16 +73,16 @@ Sous has no scheduler process. codeQ's cron produces one tick per slot of a sche
 
 - **Invoker full or unreachable.** The poller hands an activity straight to an invoker. An invoker without room refuses it at once, and an invoker that cannot be reached does not answer; in both cases the poller fails the activity, and Cadence retries it by the activity's own retry policy. Sous does not retry activities itself. Remediation: scale `cs-invoker-pool`, or restore it; give the activities a retry policy in the workflow.
 - **Cadence frontend slow.** Polls succeed but completion responses time out. Remediation: scale `cs-cadence-poller` replicas; check Cadence frontend health.
-- **A heartbeat timeout on the activity.** No heartbeat of a Sous activity reaches Cadence (see [Heartbeats](Event-Sources-Cadence-Activities#heartbeats)), so an activity whose workflow sets a `HeartbeatTimeout` shorter than its run is timed out by Cadence as unresponsive. Raising `heartbeat.max_per_second` changes nothing. Remediation: the tenant removes the `HeartbeatTimeout` from the activity options, or makes it longer than the activity runs.
+- **A heartbeat timeout on the activity.** An activity whose workflow sets a heartbeat timeout must call `cs.cadence.heartbeat` more often than that, or Cadence times it out (timeout type `HEARTBEAT`). Heartbeats are recorded by the invoker, so an invoker without `cs_cadence_poller.cadence.addr` fails every heartbeat with `CS_CADENCE_HEARTBEAT_FAILED` (see [Heartbeats](Event-Sources-Cadence-Activities#heartbeats)). Remediation: give the invoker processes the Cadence address; the tenant sends heartbeats more often, or lengthens the heartbeat timeout.
 - **Tenant activity exceeds its declared timeout.** The function runs past its version's `timeout_ms`; a binding has no timeout of its own. Remediation: the tenant publishes a version with a longer timeout, below the activity's `StartToCloseTimeout`.
 
 **Escalation.** If Cadence frontend latency drives the symptom, engage whoever runs the Cadence cluster.
 
 ## 4. Cadence DecisionTask determinism violations
 
-This applies only to a workflow binding that exists in storage: the API cannot create one today (see [Cadence workflows](Event-Sources-Cadence-Workflows)).
+This applies to workflow bindings (`"kind": "workflow"`; see [Cadence workflows](Event-Sources-Cadence-Workflows)).
 
-**Symptoms.** Cadence frontend logs `NonDeterministicWorkflowPolicyError` against workflows that previously ran clean. The log of `cs-cadence-poller` shows `workflow executor error: workflow: nondeterministic activity at ...` when the executor catches the mismatch itself.
+**Symptoms.** Runs of a workflow that previously ran clean stay open, and their history shows `DecisionTaskFailed`. When the executor catches the mismatch itself, the log of `cs-cadence-poller` shows `workflow <type> of run <id> could not decide: workflow: nondeterministic activity at ...`, and the same text is in the details of the failed decision.
 
 **Triage.**
 
@@ -116,9 +116,9 @@ This applies only to a workflow binding that exists in storage: the API cannot c
 - **HMAC secret out of sync.** The receiver rotated its key but the operator did not update `plugins.audit.hmac_secret`. Remediation: align the keys and restart `cs-control`.
 - **codeQ offline.** See runbook 8.
 
-**Remediation.** The mutations themselves were not affected, and their events are in the history. After restoring the sink, tenants who need to backfill read them with `GET /v1/tenants/{tenant}/audit?since=<incident_start_ms>&limit=500`. One answer holds the latest 500 matching events; the filters `actor` and `action` narrow them down.
+**Remediation.** The mutations themselves were not affected, and their events are in the history. After restoring the sink, tenants who need to backfill read them with `GET /v1/tenants/{tenant}/audit?since=<incident_start_ms>&limit=500`, newest first, and follow `next_cursor` until it is empty to reach every event since the start of the incident; the filters `actor` and `action` narrow them down.
 
-**Escalation.** The endpoint looks at a tenant's latest `plugins.audit.history_limit` events. If the outage produced more, raise the setting and restart `cs-control`: older events stay stored until they expire after `cs_control.limits.activation_ttl_seconds`. Engage the platform owner to assess the compliance impact of events that have expired.
+**Escalation.** The endpoint pages over every event the history keeps: follow `next_cursor` until it is empty, which walks back to the events of the outage. They stay stored until they expire after `cs_control.limits.activation_ttl_seconds`. Engage the platform owner to assess the compliance impact of events that have expired.
 
 ## 6. Signing-key compromise: emergency rotation
 
@@ -158,7 +158,7 @@ This applies only to a workflow binding that exists in storage: the API cannot c
 - **Network partition.** A NetworkPolicy or service-mesh change cut off the Sous pods from CefasDB. Remediation: roll back the network change.
 - **Credential expired or rotated.** The Secret behind `CS_CEFASDB_CREDENTIAL` still holds a key that Tikti no longer accepts. Remediation: store the current key and restart the deployments (see [CefasDB credential rotation](Operators-Administrative-Operations#cefasdb-credential-rotation)).
 
-**Remediation.** Bring the node back; there is no replica to fail over to. The Sous pods reconnect on their own. HTTP requests and synchronous API calls fail with `503` during the outage; nothing of them is queued, so their callers repeat them. Work that was already queued — asynchronous API calls, the ticks codeQ goes on producing, subscription messages — goes back to the queue each time an invoker fails to handle it, with pauses that grow (1 s, 4 s, 16 s, up to five minutes), and runs after the recovery. Such a failure does not count as an attempt of the function. An outage of more than an hour uses up the 20 deliveries of a message that was queued at its start; then requeue the ones that still matter from codeQ's dead-letter queue of the topic, or trigger the work again. codeQ drops them 24 hours after they were queued.
+**Remediation.** Bring the node back; there is no replica to fail over to. The Sous pods reconnect on their own. HTTP requests and synchronous API calls fail with `503` during the outage; nothing of them is queued, so their callers repeat them. Work that was already queued — asynchronous API calls, the ticks codeQ goes on producing, subscription messages — goes back to the queue each time an invoker fails to handle it, with pauses that grow (1 s, 4 s, 16 s, up to five minutes), and runs after the recovery. Such a failure does not count as an attempt of the function. An outage of several hours uses up the 50 deliveries of a message that was queued at its start; then requeue the ones that still matter from codeQ's dead-letter queue of the topic, or trigger the work again. codeQ drops them 24 hours after they were queued.
 
 **Escalation.** If CefasDB's data is lost or corrupted, restore from the most recent backup (see [CefasDB backup and restore](Operators-Administrative-Operations#cefasdb-backup-and-restore)).
 
@@ -213,7 +213,7 @@ With `cs_invoker_pool.isolation.mode: process` the function processes run in the
 
 **Triage.**
 
-1. Compute the per-tenant log volume: `sum by (tenant) (rate(cs_invocations_total[5m])) * <average log bytes per activation>`. Operators that have not instrumented average log bytes can sample with `cs fn logs --activation <id>` against a few activations of each tenant.
+1. Compute the per-tenant log volume: `sum by (tenant) (rate(cs_invocations_total[5m])) * <average log bytes per activation>`. Operators that have not instrumented average log bytes can sample with `cs logs <id>` against a few activations of each tenant.
 2. Confirm that CefasDB runs with its TTL reaper on. Without it, or when its batch size is too small, expired rows stay on disk (see [CefasDB](Enabled-Services-CefasDB)).
 
 **Likely causes.**

@@ -1,0 +1,70 @@
+# yaml-language-server: $schema=../scenario.schema.json
+name: cleanup-deletes
+description: >-
+  What the deletes leave. A deleted alias is not found and its version stays;
+  a deleted subscription is not found; a deleted function is not found, not
+  listed, and deleting it again is 404.
+vars:
+  fn: "conf-${run}-doomed"
+  sub: "conf-${run}-doomed-sub"
+steps:
+  - name: deploy the function
+    call: functions.deploy
+    args:
+      fixture: hello
+      function: "${fn}"
+      alias: live
+      config: {authz: {invoke_http_roles: ["cs:function:invoke:api"]}}
+  - name: subscribe it to a topic
+    call: subscriptions.create
+    args:
+      body:
+        name: "${sub}"
+        topic: "conformance.${run}.doomed"
+        ref: {function: "${fn}", alias: live}
+        mode: unordered
+  - name: delete the alias
+    call: aliases.delete
+    args: {function: "${fn}", alias: live}
+  - name: the alias is gone
+    call: aliases.get
+    args: {function: "${fn}", alias: live}
+    expect:
+      error: {status: 404, code: CS_NOT_FOUND}
+  - name: its version stays
+    call: versions.get
+    args: {function: "${fn}", version: 1}
+    expect:
+      result: {version: 1}
+  - name: delete the subscription
+    call: subscriptions.delete
+    args: {name: "${sub}"}
+  - name: the subscription is gone
+    call: subscriptions.get
+    args: {name: "${sub}"}
+    expect:
+      error: {status: 404, code: CS_NOT_FOUND}
+  - name: delete the function
+    call: functions.delete
+    args: {function: "${fn}"}
+  - name: the function is gone
+    call: functions.get
+    args: {function: "${fn}"}
+    expect:
+      error: {status: 404, code: CS_NOT_FOUND}
+  - name: and no longer listed, read in pages of 500
+    call: functions.list
+    args: {query: {limit: 500}}
+    expect:
+      list:
+        excludes: [{name: "${fn}"}]
+  - name: deleting it again is 404
+    call: functions.delete
+    args: {function: "${fn}"}
+    expect:
+      error: {status: 404, code: CS_NOT_FOUND}
+cleanup:
+  - call: subscriptions.delete
+    args: {name: "${sub}"}
+  - call: functions.delete
+    args: {function: "${fn}"}

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math/bits"
 	"math/rand/v2"
+	"net/http"
 	"reflect"
 	"strings"
 	"sync"
@@ -17,8 +18,8 @@ import (
 	"github.com/cespare/xxhash/v2"
 	"github.com/google/uuid"
 
-	"github.com/osvaldoandrade/sous/internal/api"
 	"github.com/osvaldoandrade/sous/internal/config"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/idempotency"
 	"github.com/osvaldoandrade/sous/internal/plugins/persistence"
@@ -32,23 +33,37 @@ func runSuite(t *testing.T, open func(t *testing.T) *Store) {
 	ctx := context.Background()
 	for name, test := range map[string]func(*testing.T, *Store, *Store){
 		"functions are created once":                  testFunctions,
+		"a deleted function is purged":                testPurge,
 		"drafts of any size":                          testDrafts,
 		"a draft keeps its version number":            testReserveVersion,
 		"publishing":                                  testPublish,
 		"a publish cannot change a version":           testPublishTwice,
 		"activations complete once":                   testActivations,
+		"a queued activation starts once":             testQueuedActivations,
 		"an activation recorded in one write":         testRecordActivation,
 		"logs":                                        testLogs,
+		"a log says where it ends":                    testLogEnds,
 		"children of an activation":                   testChildren,
 		"bindings are listed by exact namespace":      testBindings,
+		"a topic has one subscription":                testTopicClaims,
+		"a disabled subscription lets its topic go":   testDisabledSubscriptionTopics,
 		"schedules":                                   testSchedules,
 		"a schedule runs for one holder at a time":    testScheduleRuns,
 		"function data is separate per tenant":        testKV,
 		"colliding partition keys do not mix tenants": testPartitionCollision,
-		"leases":         testLeases,
-		"audit history":  testAudit,
-		"idempotency":    testIdempotency,
-		"tenant records": testTenantRecords,
+		"leases":                          testLeases,
+		"audit history":                   testAudit,
+		"functions are listed":            testListFunctions,
+		"namespaces are listed":           testListNamespaces,
+		"versions are listed":             testListVersions,
+		"an alias is deleted":             testDeleteAlias,
+		"schedules are listed":            testListSchedules,
+		"activations are listed":          testListActivations,
+		"idempotency":                     testIdempotency,
+		"an idempotent request runs once": testIdempotentRuns,
+		"tenant records":                  testTenantRecords,
+		"key history":                     testSigningKeyHistory,
+		"key revocation":                  testSigningKeyRevocation,
 	} {
 		t.Run(name, func(t *testing.T) {
 			a, b := open(t), open(t)
@@ -89,10 +104,12 @@ func check(t *testing.T, err error) {
 	}
 }
 
+// wantNotFound requires the error of a missing record: one that code tests
+// for with errors.Is and that a client receives as 404.
 func wantNotFound(t *testing.T, err error) {
 	t.Helper()
-	if !errors.Is(err, persistence.ErrNotFound) {
-		t.Fatalf("err = %v, want not found", err)
+	if !errors.Is(err, persistence.ErrNotFound) || codeOf(err) != cserrors.CSNotFound {
+		t.Fatalf("err = %v, want %s", err, cserrors.CSNotFound)
 	}
 }
 
@@ -141,12 +158,12 @@ func race(t *testing.T, n int, a, b *Store, fn func(s *Store, i int) (bool, erro
 
 func testFunctions(t *testing.T, a, b *Store) {
 	ctx, tenant := context.Background(), newTenant()
-	rec := api.FunctionRecord{Tenant: tenant, Namespace: "default", Name: "pay", Runtime: "cs-js", CreatedAtMS: 1}
+	rec := domain.Function{Tenant: tenant, Namespace: "default", Name: "pay", Runtime: "cs-js", CreatedAtMS: 1}
 	_, err := a.GetFunction(ctx, tenant, "default", "pay")
 	wantNotFound(t, err)
 	created := race(t, 16, a, b, func(s *Store, _ int) (bool, error) {
 		err := s.CreateFunction(ctx, rec)
-		if errors.Is(err, persistence.ErrExists) {
+		if errors.Is(err, persistence.ErrExists) && codeOf(err) == cserrors.CSAlreadyExists {
 			return false, nil
 		}
 		return err == nil, err
@@ -154,12 +171,60 @@ func testFunctions(t *testing.T, a, b *Store) {
 	if created != 1 {
 		t.Fatalf("%d of 16 concurrent creates succeeded, want 1", created)
 	}
+	if err := a.PurgeFunction(ctx, tenant, "default", "pay"); err == nil {
+		t.Fatal("a function that is not marked deleted was purged")
+	}
 	check(t, a.SoftDeleteFunction(ctx, tenant, "default", "pay", 42))
 	got := must(b.GetFunction(ctx, tenant, "default", "pay"))
 	if got.DeletedAtMS == nil || *got.DeletedAtMS != 42 || got.Runtime != "cs-js" {
 		t.Fatalf("function after delete = %+v", got)
 	}
+	// Marking it again succeeds, so that an interrupted delete can be
+	// repeated. Until it is purged, the name stays taken.
+	check(t, b.SoftDeleteFunction(ctx, tenant, "default", "pay", 43))
+	if err := b.CreateFunction(ctx, rec); !errors.Is(err, persistence.ErrExists) {
+		t.Fatalf("creating a function marked deleted: err = %v", err)
+	}
 	wantNotFound(t, a.SoftDeleteFunction(ctx, tenant, "default", "other", 42))
+}
+
+// Purging a deleted function removes its aliases, versions and drafts and
+// frees its name. A function created again under the name starts without
+// them, and its version numbers go on from the old ones.
+func testPurge(t *testing.T, a, b *Store) {
+	ctx, tenant := context.Background(), newTenant()
+	rec := domain.Function{Tenant: tenant, Namespace: "default", Name: "pay"}
+	check(t, a.CreateFunction(ctx, rec))
+	for _, draft := range []string{"d1", "d2"} {
+		n := must(a.ReserveVersion(ctx, tenant, "default", "pay", draft))
+		check(t, a.PublishVersion(ctx, publication(tenant, draft, n, []byte(draft), "prod")))
+	}
+	check(t, a.PutDraft(ctx, tenant, "default", "pay", domain.Draft{DraftID: "d3", Files: map[string]string{"f": "x"}}, time.Hour))
+	check(t, a.SoftDeleteFunction(ctx, tenant, "default", "pay", 1))
+	check(t, b.PurgeFunction(ctx, tenant, "default", "pay"))
+	// Purging again, as a repeated delete does, finds nothing to do.
+	check(t, a.PurgeFunction(ctx, tenant, "default", "pay"))
+
+	_, err := a.GetFunction(ctx, tenant, "default", "pay")
+	wantNotFound(t, err)
+	for _, v := range []int64{1, 2} {
+		_, err := b.GetVersion(ctx, tenant, "default", "pay", v)
+		wantNotFound(t, err)
+	}
+	_, err = b.GetLatestVersion(ctx, tenant, "default", "pay")
+	wantNotFound(t, err)
+	_, err = b.GetDraft(ctx, tenant, "default", "pay", "d3")
+	wantNotFound(t, err)
+
+	check(t, b.CreateFunction(ctx, rec))
+	if aliases := must(a.ListAliases(ctx, tenant, "default", "pay")); len(aliases) != 0 {
+		t.Fatalf("the function created again has the aliases %+v", aliases)
+	}
+	// The draft of the old function published once more does not come back
+	// under its old number.
+	if n := must(a.ReserveVersion(ctx, tenant, "default", "pay", "d1")); n != 3 {
+		t.Fatalf("the first version of the function created again is %d, want 3", n)
+	}
 }
 
 func testDrafts(t *testing.T, a, b *Store) {
@@ -167,7 +232,7 @@ func testDrafts(t *testing.T, a, b *Store) {
 	// Two files whose JSON spans several rows.
 	big := strings.Repeat("0123456789abcdef", 5<<20/16)
 	for _, files := range []map[string]string{{}, {"function.js": "YQ=="}, {"a.js": big, "b.js": big}} {
-		draft := api.DraftRecord{DraftID: uuid.NewString(), SHA256: "x", Files: files, ExpiresAtMS: 7}
+		draft := domain.Draft{DraftID: uuid.NewString(), SHA256: "x", Files: files, ExpiresAtMS: 7}
 		check(t, a.PutDraft(ctx, tenant, "default", "pay", draft, time.Hour))
 		got := must(b.GetDraft(ctx, tenant, "default", "pay", draft.DraftID))
 		if len(got.Files) != len(files) || got.SHA256 != "x" || got.Consumed || got.ExpiresAtMS != 7 {
@@ -228,7 +293,7 @@ func testReserveVersion(t *testing.T, a, b *Store) {
 func publication(tenant, draft string, version int64, bundle []byte, alias string) persistence.Publication {
 	return persistence.Publication{
 		Tenant: tenant, Namespace: "default", Function: "pay", DraftID: draft, Alias: alias, Bundle: bundle, SBOM: []byte(`{"v":` + fmt.Sprint(version) + `}`),
-		Version: api.VersionRecord{Version: version, SHA256: digest(bundle), Config: api.VersionConfig{TimeoutMS: 1000}, PublishedAtMS: time.Now().UnixMilli()},
+		Version: domain.Version{Version: version, SHA256: digest(bundle), Config: domain.VersionConfig{TimeoutMS: 1000}, PublishedAtMS: time.Now().UnixMilli()},
 	}
 }
 
@@ -321,12 +386,12 @@ func testPublishTwice(t *testing.T, a, b *Store) {
 	}
 }
 
-func running(tenant, id string) api.ActivationRecord {
-	return api.ActivationRecord{ActivationID: id, Tenant: tenant, Namespace: "default", Function: "pay", Status: "running", StartMS: 1}
+func running(tenant, id string) domain.Activation {
+	return domain.Activation{ActivationID: id, Tenant: tenant, Namespace: "default", Function: "pay", Status: "running", StartMS: 1}
 }
 
 // finished is the final state of an activation.
-func finished(tenant, id string) api.ActivationRecord {
+func finished(tenant, id string) domain.Activation {
 	rec := running(tenant, id)
 	rec.Status, rec.DurationMS = "success", 7
 	return rec
@@ -351,7 +416,7 @@ func testActivations(t *testing.T, a, b *Store) {
 	completed := race(t, 12, a, b, func(s *Store, i int) (bool, error) {
 		rec := running(tenant, "a1")
 		rec.Status, rec.DurationMS = "success", int64(i)
-		rec.Result = &api.FunctionResponse{StatusCode: 200, Body: strings.Repeat("é", s.limits.MaxResultBytes)}
+		rec.Result = &domain.FunctionResponse{StatusCode: 200, Body: strings.Repeat("é", s.limits.MaxResultBytes)}
 		return s.CompleteActivation(ctx, rec, time.Hour)
 	})
 	if completed != 1 {
@@ -370,7 +435,7 @@ func testActivations(t *testing.T, a, b *Store) {
 	}
 
 	// The log, here an empty one, brings the tombstone.
-	check(t, a.SaveActivationLogs(ctx, tenant, "a1", nil, time.Hour))
+	check(t, a.SaveActivationLogs(ctx, finished(tenant, "a1"), nil, time.Hour))
 	_, err = later(b, 2*time.Hour).GetActivation(ctx, tenant, "a1")
 	if codeOf(err) != cserrors.CSActivationTTLExpired {
 		t.Fatalf("expired activation: err = %v", err)
@@ -395,7 +460,7 @@ func testLogs(t *testing.T, a, b *Store) {
 		t.Helper()
 		check(t, wantTrue(a.StartActivation(ctx, running(tenant, id), time.Hour)))
 		check(t, wantTrue(a.CompleteActivation(ctx, finished(tenant, id), time.Hour)))
-		check(t, a.SaveActivationLogs(ctx, tenant, id, lines, time.Hour))
+		check(t, a.SaveActivationLogs(ctx, finished(tenant, id), lines, time.Hour))
 	}
 	var lines []string
 	for i := 0; i < 1000; i++ {
@@ -454,12 +519,12 @@ func testRecordActivation(t *testing.T, a, b *Store) {
 	// Control characters take six bytes each in JSON: the worst case for a
 	// result next to a full log.
 	rec := finished(tenant, "a1")
-	rec.Result = &api.FunctionResponse{StatusCode: 201, Body: strings.Repeat("\x01", a.limits.MaxResultBytes)}
+	rec.Result = &domain.FunctionResponse{StatusCode: http.StatusCreated, Body: strings.Repeat("\x01", a.limits.MaxResultBytes)}
 	lines := []string{"first", "", "\x00\xff not text é", strings.Repeat("x", a.limits.MaxLogBytes-32)}
 	check(t, a.RecordActivation(ctx, rec, lines, time.Hour))
 
 	got := must(b.GetActivation(ctx, tenant, "a1"))
-	if got.Status != "success" || got.DurationMS != 7 || got.Function != "pay" || got.ResultTruncated || got.Result == nil || got.Result.StatusCode != 201 || got.Result.Body != rec.Result.Body {
+	if got.Status != "success" || got.DurationMS != 7 || got.Function != "pay" || got.ResultTruncated || got.Result == nil || got.Result.StatusCode != http.StatusCreated || got.Result.Body != rec.Result.Body {
 		t.Fatalf("record = %s of %s after %d ms, truncated = %v", got.Status, got.Function, got.DurationMS, got.ResultTruncated)
 	}
 	if terminal, seen, err := b.IsActivationTerminal(ctx, tenant, "a1"); err != nil || !terminal || seen.Status != "success" {
@@ -490,7 +555,7 @@ func testRecordActivation(t *testing.T, a, b *Store) {
 
 	// The limits on the result and on the log hold here as well.
 	capped := finished(tenant, "capped")
-	capped.Result = &api.FunctionResponse{StatusCode: 200, Body: strings.Repeat("é", a.limits.MaxResultBytes)}
+	capped.Result = &domain.FunctionResponse{StatusCode: 200, Body: strings.Repeat("é", a.limits.MaxResultBytes)}
 	check(t, a.RecordActivation(ctx, capped, []string{strings.Repeat("a", a.limits.MaxLogBytes), "never"}, time.Hour))
 	got = must(b.GetActivation(ctx, tenant, "capped"))
 	if n := len(got.Result.Body); !got.ResultTruncated || n > a.limits.MaxResultBytes || n < a.limits.MaxResultBytes-1 || strings.Trim(got.Result.Body, "é") != "" {
@@ -550,9 +615,9 @@ func testBindings(t *testing.T, a, b *Store) {
 	ctx, tenant := context.Background(), newTenant()
 	for _, name := range []string{"pay/one", "pay/two", "payments/one", "pa/one"} {
 		ns, n, _ := strings.Cut(name, "/")
-		check(t, a.PutSubscriptionBinding(ctx, api.SubscriptionBinding{Tenant: tenant, Namespace: ns, Name: n, Topic: name}))
+		check(t, a.PutSubscriptionBinding(ctx, domain.Subscription{Tenant: tenant, Namespace: ns, Name: n, Topic: name}))
 	}
-	names := func(list []api.SubscriptionBinding) string {
+	names := func(list []domain.Subscription) string {
 		var out []string
 		for _, rec := range list {
 			if rec.Tenant == tenant {
@@ -570,11 +635,26 @@ func testBindings(t *testing.T, a, b *Store) {
 	check(t, b.DeleteSubscriptionBinding(ctx, tenant, "pay", "one"))
 	_, err := a.GetSubscriptionBinding(ctx, tenant, "pay", "one")
 	wantNotFound(t, err)
+	wantNotFound(t, a.DeleteSubscriptionBinding(ctx, tenant, "pay", "one"))
 	if got := must(a.GetSubscriptionBinding(ctx, tenant, "pay", "two")); got.Topic != "pay/two" {
 		t.Fatalf("binding = %+v", got)
 	}
 
-	check(t, a.PutWorkerBinding(ctx, api.WorkerBinding{Tenant: tenant, Namespace: "pay", Name: "w", Domain: "d"}))
+	check(t, a.PutWorkerBinding(ctx, domain.WorkerBinding{Tenant: tenant, Namespace: "pay", Name: "w", Domain: "d", Kind: "workflow", InputCodec: "msgpack", OutputCodec: "raw"}))
+	check(t, a.PutWorkerBinding(ctx, domain.WorkerBinding{Tenant: tenant, Namespace: "pay", Name: "v", Domain: "e"}))
+	check(t, a.PutWorkerBinding(ctx, domain.WorkerBinding{Tenant: tenant, Namespace: "payments", Name: "u", Domain: "e"}))
+	if got := must(b.GetWorkerBinding(ctx, tenant, "pay", "w")); got.Domain != "d" || got.Kind != "workflow" || got.InputCodec != "msgpack" || got.OutputCodec != "raw" {
+		t.Fatalf("worker binding = %+v", got)
+	}
+	var listed []string
+	for _, rec := range must(b.ListWorkerBindings(ctx, tenant, "pay")) {
+		listed = append(listed, rec.Namespace+"/"+rec.Name)
+	}
+	if strings.Join(listed, " ") != "pay/v pay/w" {
+		t.Fatalf("worker bindings of pay = %q", listed)
+	}
+	check(t, b.DeleteWorkerBinding(ctx, tenant, "pay", "v"))
+	check(t, b.DeleteWorkerBinding(ctx, tenant, "payments", "u"))
 	found := func() (n int) {
 		for _, rec := range must(b.ListAllWorkerBindings(ctx)) {
 			if rec.Tenant == tenant && rec.Domain == "d" {
@@ -590,15 +670,65 @@ func testBindings(t *testing.T, a, b *Store) {
 	if found() != 0 {
 		t.Fatal("a deleted worker binding is still listed")
 	}
+	wantNotFound(t, a.DeleteWorkerBinding(ctx, tenant, "pay", "w"))
+	_, err = a.GetWorkerBinding(ctx, tenant, "pay", "w")
+	wantNotFound(t, err)
+}
+
+// codeQ gives each message of a topic to one consumer, so a tenant's topic has
+// one subscription at most, also when several are created at once. A topic is
+// free again once its subscription is deleted or moves to another topic.
+func testTopicClaims(t *testing.T, a, b *Store) {
+	ctx, tenant := context.Background(), newTenant()
+	binding := func(name, topic string) domain.Subscription {
+		return domain.Subscription{Tenant: tenant, Namespace: "default", Name: name, Topic: topic, Enabled: true}
+	}
+	created := race(t, 16, a, b, func(s *Store, i int) (bool, error) {
+		err := s.PutSubscriptionBinding(ctx, binding(fmt.Sprint("sub", i), "orders"))
+		if errors.Is(err, persistence.ErrExists) && codeOf(err) == cserrors.CSAlreadyExists {
+			return false, nil
+		}
+		return err == nil, err
+	})
+	if created != 1 {
+		t.Fatalf("%d of 16 subscriptions to one topic were created, want 1", created)
+	}
+	var owner string
+	for _, rec := range must(a.ListSubscriptionBindings(ctx, tenant, "default")) {
+		owner = rec.Name
+	}
+	// Its own subscription may be put again; another tenant has topics of
+	// its own.
+	check(t, b.PutSubscriptionBinding(ctx, binding(owner, "orders")))
+	check(t, a.PutSubscriptionBinding(ctx, domain.Subscription{Tenant: newTenant(), Namespace: "default", Name: "sub", Topic: "orders", Enabled: true}))
+	// Moving the subscription frees its old topic.
+	check(t, a.PutSubscriptionBinding(ctx, binding(owner, "invoices")))
+	check(t, b.PutSubscriptionBinding(ctx, binding("next", "orders")))
+	if err := a.PutSubscriptionBinding(ctx, binding("late", "invoices")); !errors.Is(err, persistence.ErrExists) {
+		t.Fatalf("a second subscription to the moved topic: err = %v", err)
+	}
+	// Deleting it frees the topic.
+	check(t, b.DeleteSubscriptionBinding(ctx, tenant, "default", owner))
+	check(t, a.PutSubscriptionBinding(ctx, binding("late", "invoices")))
+
+	// A delete that stopped before it freed the topic leaves a claim without
+	// its subscription. It holds for a while, the time a create takes, and
+	// then no longer.
+	check(t, a.PutSubscriptionBinding(ctx, binding("crashed", "refunds")))
+	check(t, a.db.remove(ctx, subscriptions.row(tenant, "default", "crashed")))
+	if err := b.PutSubscriptionBinding(ctx, binding("heir", "refunds")); !errors.Is(err, persistence.ErrExists) {
+		t.Fatalf("a recent claim without its subscription: err = %v, want it to hold", err)
+	}
+	check(t, later(b, 2*topicClaimGrace).PutSubscriptionBinding(ctx, binding("heir", "refunds")))
 }
 
 func testSchedules(t *testing.T, a, b *Store) {
 	ctx, tenant := context.Background(), newTenant()
 	_, err := a.GetSchedule(ctx, tenant, "default", "s")
 	wantNotFound(t, err)
-	rec := api.ScheduleRecord{
+	rec := domain.Schedule{
 		Tenant: tenant, Namespace: "default", Name: "s", Kind: "cron", Cron: "*/5 * * * *", TZ: "America/Sao_Paulo", Enabled: true,
-		OverlapPolicy: "skip", Ref: api.ScheduleRef{Function: "pay", Alias: "prod"}, CreatedAtMS: 5,
+		OverlapPolicy: "skip", Ref: domain.Ref{Function: "pay", Alias: "prod"}, CreatedAtMS: 5,
 	}
 	check(t, a.PutSchedule(ctx, rec))
 	if got := must(b.GetSchedule(ctx, tenant, "default", "s")); !reflect.DeepEqual(got, rec) {
@@ -630,8 +760,8 @@ func testSchedules(t *testing.T, a, b *Store) {
 	if _, err := a.GetSchedule(ctx, tenant, "default", "s"); listed() != 0 || !errors.Is(err, persistence.ErrNotFound) {
 		t.Fatalf("after the delete: %d listed, err = %v", listed(), err)
 	}
-	// Deleting what is not there is no error.
-	check(t, a.DeleteSchedule(ctx, tenant, "default", "s"))
+	// Deleting what is not there says so.
+	wantNotFound(t, a.DeleteSchedule(ctx, tenant, "default", "s"))
 }
 
 // A tick marks its schedule as running, so that the next tick can tell that
@@ -691,7 +821,7 @@ func testScheduleRuns(t *testing.T, a, b *Store) {
 	}
 
 	// A schedule deleted while it runs and created again starts unmarked.
-	check(t, a.PutSchedule(ctx, api.ScheduleRecord{Tenant: tenant, Namespace: "default", Name: "s", EverySeconds: 60, Enabled: true}))
+	check(t, a.PutSchedule(ctx, domain.Schedule{Tenant: tenant, Namespace: "default", Name: "s", EverySeconds: 60, Enabled: true}))
 	if begin(a, "s", "tick-4") {
 		t.Fatal("two ticks run the schedule")
 	}
@@ -837,7 +967,7 @@ func forge(victim [3]string, tenant string) ([3]string, bool) {
 		}
 	}
 	parts := strings.Split(string(forged), "/")
-	return [3]string{parts[1], parts[2], parts[3]}, len(parts) == 4 && api.ValidateNamespace(parts[2]) == nil && api.ValidateFunction(parts[3]) == nil
+	return [3]string{parts[1], parts[2], parts[3]}, len(parts) == 4 && domain.ValidateNamespace(parts[2]) == nil && domain.ValidateFunction(parts[3]) == nil
 }
 
 func testLeases(t *testing.T, a, b *Store) {
@@ -866,30 +996,6 @@ func testLeases(t *testing.T, a, b *Store) {
 	}
 	if ok := must(later(a, 112*time.Second).AcquireLease(ctx, other, "a", time.Minute)); ok {
 		t.Fatal("the former holder still renews")
-	}
-}
-
-func testAudit(t *testing.T, a, b *Store) {
-	ctx, tenant, now := context.Background(), newTenant(), time.Now()
-	// The newest three expire first, and must not use up the limit.
-	for i := 0; i < 10; i++ {
-		ttl := time.Hour
-		if i >= 7 {
-			ttl = time.Minute
-		}
-		check(t, a.AppendAuditEvent(ctx, tenant, fmt.Sprint("e", i), now.Add(time.Duration(i)*time.Second), []byte(fmt.Sprint(i)), ttl))
-	}
-	list := func(s *Store, limit int) string {
-		return string(bytes.Join(must(s.ListAuditEvents(ctx, tenant, limit)), nil))
-	}
-	if got := list(b, 4); got != "9876" {
-		t.Fatalf("the newest events are %q", got)
-	}
-	if got := list(later(b, 2*time.Minute), 4); got != "6543" {
-		t.Fatalf("the newest events after some expired are %q", got)
-	}
-	if got := list(later(b, 2*time.Minute), 100); got != "6543210" {
-		t.Fatalf("all events = %q", got)
 	}
 }
 
@@ -925,22 +1031,115 @@ func testIdempotency(t *testing.T, a, b *Store) {
 	}
 }
 
+// Of the requests with one key that start at once, from any process, one
+// runs. Its run holds the key until it answers, gives the key up, or its hold
+// ends because its process stopped.
+func testIdempotentRuns(t *testing.T, a, b *Store) {
+	ctx, key := context.Background(), newTenant()
+	var runner string
+	ran := race(t, 12, a, b, func(s *Store, i int) (bool, error) {
+		got, err := s.Idempotency().Start(ctx, key, "act", "body", time.Hour, time.Minute)
+		if err == nil && (got.Record.ActivationID != "act" || got.Record.Terminal || !got.Record.Running(time.Now())) {
+			err = fmt.Errorf("record = %+v", got.Record)
+		}
+		if got.Run {
+			runner = got.Record.Runner
+		}
+		return got.Run, err
+	})
+	if ran != 1 {
+		t.Fatalf("%d of 12 requests run, want 1", ran)
+	}
+	if _, err := b.Idempotency().Start(ctx, key, "act", "other body", time.Hour, time.Minute); !errors.Is(err, idempotency.ErrConflict) {
+		t.Fatalf("another body: err = %v", err)
+	}
+	start := func(s *Store) idempotency.Started {
+		t.Helper()
+		got, err := s.Idempotency().Start(ctx, key, "act", "body", time.Hour, time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+
+	check(t, b.Idempotency().Release(ctx, key, "another run"))
+	if got := start(a); got.Run {
+		t.Fatal("a request ran after another run released a key it did not hold")
+	}
+	check(t, b.Idempotency().Release(ctx, key, runner))
+	second := start(b)
+	if !second.Run || second.Record.Runner == runner {
+		t.Fatalf("after the release: %+v", second)
+	}
+
+	// The process of the second run stops: its hold ends, and then the key
+	// goes to the next request, once.
+	if got := start(later(a, 50*time.Second)); got.Run {
+		t.Fatal("a request ran while the hold lasted")
+	}
+	third := race(t, 6, later(a, 70*time.Second), later(b, 70*time.Second), func(s *Store, _ int) (bool, error) {
+		got, err := s.Idempotency().Start(ctx, key, "act", "body", time.Hour, time.Minute)
+		return got.Run, err
+	})
+	if third != 1 {
+		t.Fatalf("%d of 6 requests ran after the hold ended, want 1", third)
+	}
+
+	check(t, a.Idempotency().Commit(ctx, key, "body", []byte("answer"), ""))
+	if got := start(later(b, 3*time.Minute)); got.Run || !got.Record.Terminal || string(got.Record.Result) != "answer" {
+		t.Fatalf("after the answer: %+v", got)
+	}
+	// A key that is held lives at least as long as its hold.
+	short := newTenant()
+	if got, err := a.Idempotency().Start(ctx, short, "act", "body", time.Second, time.Minute); err != nil || !got.Run {
+		t.Fatalf("a key with a short life: %+v, %v", got, err)
+	}
+	if got, err := later(b, 30*time.Second).Idempotency().Start(ctx, short, "act", "body", time.Second, time.Minute); err != nil || got.Run {
+		t.Fatalf("a held key outlived by its hold: %+v, %v", got, err)
+	}
+}
+
 func testTenantRecords(t *testing.T, a, b *Store) {
 	ctx, tenant := context.Background(), newTenant()
 	_, err := a.GetEgressPolicy(ctx, tenant)
-	if codeOf(err) != cserrors.CSValidationFailed {
-		t.Fatalf("no policy: err = %v", err)
-	}
-	check(t, a.PutEgressPolicy(ctx, tenant, api.EgressPolicy{AllowedHosts: []string{"example.com"}, DefaultDeny: true}))
+	wantNotFound(t, err)
+	check(t, a.PutEgressPolicy(ctx, tenant, domain.EgressPolicy{AllowedHosts: []string{"example.com"}, DefaultDeny: true}))
 	if got := must(b.GetEgressPolicy(ctx, tenant)); !got.DefaultDeny || len(got.AllowedHosts) != 1 || got.UpdatedAtMS == 0 {
 		t.Fatalf("policy = %+v", got)
 	}
 	_, err = a.GetSigningKey(ctx, tenant)
 	wantNotFound(t, err)
-	check(t, a.PutSigningKey(ctx, tenant, api.TenantSigningKey{KID: "k1", PublicKey: []byte{1, 2}}))
+	check(t, a.PutSigningKey(ctx, tenant, domain.SigningKey{KID: "k1", PublicKey: []byte{1, 2}}))
 	if got := must(b.GetSigningKey(ctx, tenant)); got.KID != "k1" || !bytes.Equal(got.PublicKey, []byte{1, 2}) {
 		t.Fatalf("key = %+v", got)
 	}
+}
+
+// A rotation makes a new key active, and every key the tenant had stays
+// readable by its id, for the versions it signed.
+func testSigningKeyHistory(t *testing.T, a, b *Store) {
+	ctx, tenant := context.Background(), newTenant()
+	_, err := a.GetSigningKeyByKID(ctx, tenant, "k0")
+	wantNotFound(t, err)
+	// A key stored before the history was kept is only in the active slot.
+	check(t, a.putJSON(ctx, "signing key", tenantPartition(tenant).row(signingKeyRow), domain.SigningKey{KID: "k0", PublicKey: []byte{0}}, 0))
+	if got := must(b.GetSigningKeyByKID(ctx, tenant, "k0")); got.KID != "k0" {
+		t.Fatalf("key k0 = %+v", got)
+	}
+	check(t, a.PutSigningKey(ctx, tenant, domain.SigningKey{KID: "k1", PublicKey: []byte{1}}))
+	check(t, a.PutSigningKey(ctx, tenant, domain.SigningKey{KID: "k2", PublicKey: []byte{2}}))
+	if got := must(b.GetSigningKey(ctx, tenant)); got.KID != "k2" {
+		t.Fatalf("active key = %+v, want k2", got)
+	}
+	for kid, public := range map[string]byte{"k0": 0, "k1": 1, "k2": 2} {
+		if got := must(b.GetSigningKeyByKID(ctx, tenant, kid)); got.KID != kid || !bytes.Equal(got.PublicKey, []byte{public}) {
+			t.Fatalf("key %s = %+v", kid, got)
+		}
+	}
+	_, err = b.GetSigningKeyByKID(ctx, tenant, "k3")
+	wantNotFound(t, err)
+	_, err = b.GetSigningKeyByKID(ctx, newTenant(), "k1")
+	wantNotFound(t, err)
 }
 
 // testLargestOutput stores what an invocation may leave behind at most: with
@@ -951,7 +1150,7 @@ func testLargestOutput(t *testing.T, cfg config.Config) {
 	cfg.CSInvokerPool.Limits.MaxLogBytes = maxLogLimit
 	cfg.CSInvokerPool.Limits.MaxResultBytes = maxResultLimit
 	s := openStore(t, cfg)
-	result := &api.FunctionResponse{StatusCode: 200, Body: strings.Repeat("\x01", maxResultLimit)}
+	result := &domain.FunctionResponse{StatusCode: 200, Body: strings.Repeat("\x01", maxResultLimit)}
 	lines := make([]string, 3000)
 	for i := range lines {
 		lines[i] = strings.Repeat("\x02", maxLogLimit/len(lines))
@@ -961,7 +1160,7 @@ func testLargestOutput(t *testing.T, cfg config.Config) {
 	rec := running(tenant, "a1")
 	rec.Status, rec.Result = "success", result
 	check(t, wantTrue(s.CompleteActivation(ctx, rec, time.Hour)))
-	check(t, s.SaveActivationLogs(ctx, tenant, "a1", lines, time.Hour))
+	check(t, s.SaveActivationLogs(ctx, rec, lines, time.Hour))
 	// Recorded in one call when it was over, as work whose caller waits is.
 	rec.ActivationID = "a2"
 	check(t, s.RecordActivation(ctx, rec, lines, time.Hour))

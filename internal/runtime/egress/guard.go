@@ -1,6 +1,7 @@
 package egress
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net"
@@ -69,12 +70,12 @@ func IsBlockedIP(ip net.IP) bool {
 // HostBlocked resolves hostname and reports whether any of its addresses
 // is blocked. It is a pre-flight check that gives the function a clear
 // error; the authoritative check is DialControl, which runs on the
-// address the connection is actually made to.
-func HostBlocked(hostname string) (bool, error) {
+// address the connection is actually made to. The lookup ends with ctx.
+func HostBlocked(ctx context.Context, hostname string) (bool, error) {
 	if ip := net.ParseIP(hostname); ip != nil {
 		return IsBlockedIP(ip), nil
 	}
-	ips, err := net.LookupIP(hostname)
+	ips, err := net.DefaultResolver.LookupIP(ctx, "ip", hostname)
 	if err != nil {
 		return false, err
 	}
@@ -93,7 +94,7 @@ func HostBlocked(hostname string) (bool, error) {
 func DialControl(_ string, address string, _ syscall.RawConn) error {
 	host, _, err := net.SplitHostPort(address)
 	if err != nil {
-		return fmt.Errorf("%w: %v", ErrBlockedAddress, err)
+		return fmt.Errorf("%w: %w", ErrBlockedAddress, err)
 	}
 	ip := net.ParseIP(host)
 	if ip == nil || IsBlockedIP(ip) {
@@ -107,9 +108,13 @@ func DialControl(_ string, address string, _ syscall.RawConn) error {
 // environment proxies are ignored because a proxy would hide the real
 // destination from the check.
 //
+// The client has no timeout of its own: each request carries its deadline
+// in its context, from the function's http.timeoutMs and its own deadline
+// (see runtime.FetchTimeout).
+//
 // guardEnabled is consulted on each connection; nil means always enabled.
 // Tests that target a loopback server return false from it.
-func NewHTTPClient(timeout time.Duration, guardEnabled func() bool) *http.Client {
+func NewHTTPClient(guardEnabled func() bool) *http.Client {
 	dialer := &net.Dialer{
 		Timeout:   10 * time.Second,
 		KeepAlive: 30 * time.Second,
@@ -121,7 +126,6 @@ func NewHTTPClient(timeout time.Duration, guardEnabled func() bool) *http.Client
 		},
 	}
 	return &http.Client{
-		Timeout: timeout,
 		Transport: &http.Transport{
 			DialContext:           dialer.DialContext,
 			ForceAttemptHTTP2:     true,

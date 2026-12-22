@@ -10,32 +10,32 @@ import (
 	"testing"
 	"time"
 
-	"github.com/osvaldoandrade/sous/internal/api"
 	"github.com/osvaldoandrade/sous/internal/bundle"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	"github.com/osvaldoandrade/sous/internal/runtime"
 	"github.com/osvaldoandrade/sous/internal/runtime/python"
 )
 
 func manifest(runtimeName, entry string) []byte {
-	m := api.FunctionManifest{
+	m := domain.Manifest{
 		Schema: "cs.function.script.v1", Runtime: runtimeName, Entry: entry, Handler: "default",
-		Limits: api.ManifestLimits{TimeoutMS: 3000, MemoryMB: 64, MaxConcurrency: 1},
-		Capabilities: api.ManifestCapabilities{
-			KV:    api.ManifestKVCaps{Prefixes: []string{"x:"}, Ops: []string{"get"}},
-			CodeQ: api.ManifestCodeQCaps{PublishTopics: []string{}},
-			HTTP:  api.ManifestHTTPCaps{AllowHosts: []string{}, TimeoutMS: 1000},
+		Limits: domain.ManifestLimits{TimeoutMS: 3000, MemoryMB: 64, MaxConcurrency: 1},
+		Capabilities: domain.ManifestCapabilities{
+			KV:    domain.ManifestKVCaps{Prefixes: []string{"x:"}, Ops: []string{"get"}},
+			CodeQ: domain.ManifestCodeQCaps{PublishTopics: []string{}},
+			HTTP:  domain.ManifestHTTPCaps{AllowHosts: []string{}, TimeoutMS: 1000},
 		},
 	}
 	raw, _ := json.Marshal(m)
 	return raw
 }
 
-func request() api.InvocationRequest {
-	return api.InvocationRequest{
+func request() domain.InvocationRequest {
+	return domain.InvocationRequest{
 		ActivationID: "act-1", RequestID: "req-1", Tenant: "acme", Namespace: "default",
-		Ref:        api.FunctionRef{Function: "probe", Version: 1},
-		Trigger:    api.Trigger{Type: "api", Source: map[string]any{}},
-		Principal:  api.Principal{Sub: "user:1", Roles: []string{"role:app"}},
+		Ref:        domain.Ref{Function: "probe", Version: 1},
+		Trigger:    domain.Trigger{Type: "api", Source: map[string]any{}},
+		Principal:  domain.Principal{Sub: "user:1", Roles: []string{"role:app"}},
 		DeadlineMS: time.Now().Add(3 * time.Second).UnixMilli(),
 		Event:      map[string]any{},
 	}

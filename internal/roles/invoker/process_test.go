@@ -16,9 +16,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/osvaldoandrade/sous/internal/api"
 	"github.com/osvaldoandrade/sous/internal/config"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
+	"github.com/osvaldoandrade/sous/internal/httpx"
+	"github.com/osvaldoandrade/sous/internal/invoke"
 	"github.com/osvaldoandrade/sous/internal/observability"
 	"github.com/osvaldoandrade/sous/internal/plugins/persistence"
 	secretsmemory "github.com/osvaldoandrade/sous/internal/plugins/secrets/memory"
@@ -32,7 +34,7 @@ import (
 // The test binary is also the program an invoker starts for each function,
 // when a test runs functions in processes of their own.
 func TestMain(m *testing.M) {
-	worker.RunIfChild()
+	worker.RunIfChild(testRuntimes)
 	os.Exit(m.Run())
 }
 
@@ -57,22 +59,23 @@ func (b *bench) inProcesses() {
 
 // publishFor stores a function of any tenant, with the limits and secrets
 // of its version.
-func (b *bench) publishFor(tenant, name, script string, cfg api.VersionConfig) {
+func (b *bench) publishFor(tenant, name, script string, cfg domain.VersionConfig) {
 	b.t.Helper()
 	manifest := defaultInvokerManifest()
 	manifest.Limits.TimeoutMS = cfg.TimeoutMS
 	raw, sha := buildInvokerBundleWithManifest(b.t, manifest, script)
 	cfg.MaxConcurrency = max(1, cfg.MaxConcurrency)
+	b.createFunction(tenant, name)
 	err := b.store.PublishVersion(context.Background(), persistence.Publication{
 		Tenant: tenant, Namespace: "default", Function: name, DraftID: "d-" + name, Alias: "prod", Bundle: raw,
-		Version: api.VersionRecord{Version: 1, SHA256: sha, Config: cfg},
+		Version: domain.Version{Version: 1, SHA256: sha, Config: cfg},
 	})
 	if err != nil {
 		b.t.Fatal(err)
 	}
 }
 
-func waitingFor(tenant, function string, timeout time.Duration) api.InvocationRequest {
+func waitingFor(tenant, function string, timeout time.Duration) domain.InvocationRequest {
 	req := waiting(function, timeout)
 	req.Tenant = tenant
 	return req
@@ -128,11 +131,11 @@ func TestAFunctionOverItsMemoryLimitDoesNotDisturbAnotherTenant(t *testing.T) {
   cs.log.info("about to grow");
   const keep = [];
   for (;;) { keep.push(new Array(100000).fill(7)) }
-}`, api.VersionConfig{TimeoutMS: 20000, MemoryMB: 32})
-	b.publishFor("tenant-b", "steady", busy(500), api.VersionConfig{TimeoutMS: 20000, MemoryMB: 64})
+}`, domain.VersionConfig{TimeoutMS: 20000, MemoryMB: 32})
+	b.publishFor("tenant-b", "steady", busy(500), domain.VersionConfig{TimeoutMS: 20000, MemoryMB: 64})
 
 	var wg sync.WaitGroup
-	var steady api.InvocationResult
+	var steady domain.InvocationResult
 	var steadyErr error
 	wg.Add(1)
 	go func() {
@@ -169,7 +172,7 @@ func TestAFunctionOverItsMemoryLimitDoesNotDisturbAnotherTenant(t *testing.T) {
 		t.Fatalf("cs_invocations_total of the ended function, by runtime = %v", got)
 	}
 	// The place it held is free again, and the invoker serves on.
-	if len(b.exec.inflight) != 0 {
+	if b.exec.gate.Running() != 0 {
 		t.Fatal("the ended invocation kept its place")
 	}
 	if again, err := b.exec.Invoke(t.Context(), waitingFor("tenant-b", "steady", 20*time.Second)); err != nil || again.Status != "success" {
@@ -190,7 +193,7 @@ func TestSecretsAreKeptOutOfLogsAndErrors(t *testing.T) {
 			secrets.Set(testTenant+"/TOKEN", `tok-"quoted"-9f8e7d`)
 			secrets.Set(testTenant+"/PIN", "12")
 			b.exec.secretsProvider = secrets
-			cfg := api.VersionConfig{TimeoutMS: 5000, MemoryMB: 64, Secrets: []string{"TOKEN", "PIN"}}
+			cfg := domain.VersionConfig{TimeoutMS: 5000, MemoryMB: 64, Secrets: []string{"TOKEN", "PIN"}}
 			b.publishFor(testTenant, "leaky", `export default function() {
   const token = cs.env.get("TOKEN");
   cs.log.info("calling with " + token);
@@ -236,7 +239,7 @@ func TestSecretsAreKeptOutOfLogsAndErrors(t *testing.T) {
 
 func TestTheRuntimeOfABundle(t *testing.T) {
 	raw, _ := buildInvokerBundleWithManifest(t, defaultInvokerManifest(), `export default function() {}`)
-	if got := runtimeOfBundle(raw); got != api.RuntimeCSJS {
+	if got := runtimeOfBundle(raw); got != domain.RuntimeCSJS {
 		t.Fatalf("the runtime of a cs-js bundle = %q", got)
 	}
 	for name, broken := range map[string][]byte{"nothing": nil, "not a bundle": []byte("not a tar archive at all, just some bytes"), "cut short": raw[:100]} {
@@ -253,7 +256,7 @@ func TestTenantsNeverShareAProcess(t *testing.T) {
 	b := newBench(t, nil)
 	b.inProcesses()
 	same := `export default function(event, ctx) { return { statusCode: 200, body: ctx.tenant } }`
-	cfg := api.VersionConfig{TimeoutMS: 5000, MemoryMB: 64}
+	cfg := domain.VersionConfig{TimeoutMS: 5000, MemoryMB: 64}
 	b.publishFor("tenant-a", "same", same, cfg)
 	b.publishFor("tenant-b", "same", same, cfg)
 	kept := func() float64 {
@@ -283,7 +286,7 @@ func TestTenantsNeverShareAProcess(t *testing.T) {
 func TestTheVersionsMemoryLimitHoldsInsideTheInvoker(t *testing.T) {
 	b := newBench(t, nil)
 	manifest := defaultInvokerManifest()
-	manifest.Runtime, manifest.Entry = api.RuntimeCSWASM, "module.wasm"
+	manifest.Runtime, manifest.Entry = domain.RuntimeCSWASM, "module.wasm"
 	manifest.Limits.MemoryMB, manifest.Limits.TimeoutMS = 1024, 5000
 	rawManifest, err := json.Marshal(manifest)
 	if err != nil {
@@ -303,9 +306,10 @@ func TestTheVersionsMemoryLimitHoldsInsideTheInvoker(t *testing.T) {
 	_ = tw.Close()
 	digest := sha256.Sum256(buf.Bytes())
 	for name, memoryMB := range map[string]int{"roomy": 64, "tight": 16} {
+		b.createFunction(testTenant, name)
 		err := b.store.PublishVersion(t.Context(), persistence.Publication{
 			Tenant: testTenant, Namespace: "default", Function: name, DraftID: "d-" + name, Alias: "prod", Bundle: buf.Bytes(),
-			Version: api.VersionRecord{Version: 1, SHA256: hex.EncodeToString(digest[:]), Config: api.VersionConfig{TimeoutMS: 5000, MemoryMB: memoryMB, MaxConcurrency: 1}},
+			Version: domain.Version{Version: 1, SHA256: hex.EncodeToString(digest[:]), Config: domain.VersionConfig{TimeoutMS: 5000, MemoryMB: memoryMB, MaxConcurrency: 1}},
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -323,7 +327,7 @@ func TestTheVersionsMemoryLimitHoldsInsideTheInvoker(t *testing.T) {
 func TestRedactingSecrets(t *testing.T) {
 	out := runtime.ExecutionOutput{
 		Logs:  []string{"key abcdef and abcdefgh", "nothing here", "short xy stays"},
-		Error: &api.InvocationError{Type: "Exception", Message: "failed with abcdefgh", Stack: "at f (abcdef)"},
+		Error: &domain.InvocationError{Type: "Exception", Message: "failed with abcdefgh", Stack: "at f (abcdef)"},
 	}
 	original := out.Error
 	redactSecrets(&out, map[string]string{"A": "abcdef", "B": "abcdefgh", "C": "xy", "D": ""})
@@ -371,7 +375,11 @@ func TestNewFollowsTheIsolationMode(t *testing.T) {
 		cfg.CSInvokerPool.Isolation.Spare = 1
 		cfg.Plugins.Messaging.CodeQ.Credential = "key"
 		cfg.Plugins.Messaging.CodeQ.TokenURL = "http://127.0.0.1:1/v1/oauth2/token"
-		return roles.Deps{Config: cfg, Store: &testutil.FakePersistence{}, Broker: &testutil.FakeMessaging{}, Secrets: secretsmemory.New(nil), Metrics: observability.NewMetrics()}
+		installation, err := invoke.NewInstallation(cfg, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return roles.Deps{Config: cfg, Store: &testutil.FakePersistence{}, Broker: &testutil.FakeMessaging{}, Secrets: secretsmemory.New(nil), Metrics: observability.NewMetrics(), Installation: installation}
 	}
 	for mode, wantPool := range map[string]bool{config.IsolationProcess: true, config.IsolationNone: false, "": false} {
 		e, err := New(deps(mode))
@@ -386,7 +394,7 @@ func TestNewFollowsTheIsolationMode(t *testing.T) {
 	}
 	// What cannot be given to a process did not run, and is the invoker's
 	// failure, not the function's.
-	if code := cserrors.StatusCode(cserrors.CSInvokerUnavailable); code != 503 {
+	if code := httpx.StatusCode(cserrors.CSInvokerUnavailable); code != 503 {
 		t.Fatalf("CS_INVOKER_UNAVAILABLE is HTTP %d", code)
 	}
 }

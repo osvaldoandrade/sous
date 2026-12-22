@@ -1,113 +1,72 @@
 # Sample App: Cadence Workflow
 
-This sample builds a Cadence workflow that orchestrates two activities and
-returns a combined result. The workflow schedules a `validate` activity,
-waits for the result, schedules a `process` activity based on the validated
-input, waits again, then returns a single response that combines both
-outputs. The example demonstrates the workflow executor's deterministic
-replay model and the publish-time guard that catches nondeterministic code
-before it can corrupt history.
+This sample is an order workflow written in cs-js and run by Sous on Cadence. It reserves the stock and prices the order at the same time, waits for a person to approve the order with a signal, waits out a cooling-off period on a durable timer, charges the order and returns a summary. The workflow and its activities are Sous functions; one task list carries both, with a workflow binding for the decision tasks and an activity binding for the activity tasks.
 
-What runs today: the two activities run in SOUS, behind a WorkerBinding,
-and the workflow bundle publishes and is checked by the determinism linter.
-The workflow bundle does not run. The Cadence poller runs a workflow only
-for a WorkerBinding whose `kind` is `workflow`, and no binding can have that
-kind: neither `cs cadence worker create` nor the request body of the API has
-a `kind` field, and the control plane stores every binding as an activity
-binding. Until that changes, the workflow logic runs in a Cadence worker
-written with a Cadence client library, as in
-[Tutorial: Building a Workflow](Tutorial-Building-a-Workflow), and the
-workflow handler below shows what the SOUS executor expects.
+It runs on the local Cadence of `make cadence-up`, whose domain is `sous-test`. [Tutorial: Building a Workflow](Tutorial-Building-a-Workflow) walks through starting it; [Programming Model: Workflows](Programming-Model-Workflows) describes the API.
 
-The workflow executor lives under `internal/cadence/workflow/executor.go`
-and the publish-time determinism linter lives under
-`internal/cadence/determinism/`. The executor gives the workflow handler
-one platform API, `cs.cadence.scheduleActivity`, and a `console` whose
-lines it keeps but does not publish. Nothing else of the `cs-js` capability
-set is bound: there is no `cs.log`, `cs.kv`, `cs.codeq` or `cs.http` in a
-workflow.
-
-## Workflow handler
-
-The workflow handler is an ESM module that schedules activities through
-`cs.cadence.scheduleActivity(type, input)` and uses their return values.
-The executor implements a "single-await" model: a call to `scheduleActivity`
-whose activity is not yet in the history records a `ScheduleActivityTask`
-decision and suspends the workflow until the next DecisionTask delivers the
-activity's outcome. On replay, the executor walks the same call sequence and
-returns the already-recorded outcomes from history; the workflow's own logic
-is run again from the top, so it must produce the same call sequence for the
-same inputs.
-
-The handler is called with `(input, ctx)`. `input` is the workflow's start
-input, decoded from JSON, and `ctx` is `{ workflow_id, run_id,
-workflow_type }`. An activity's outcome is what the activity function
-returned, which for a SOUS activity is `{ statusCode, headers, body }`; the
-data is in `body`.
+## Workflow
 
 ```javascript
-// function.js — the workflow
-export default function workflow(input, ctx) {
-  console.log("start", ctx.workflow_id)
+// order-workflow/function.js
+export default async function order(input, ctx) {
+  const receivedAt = cs.workflow.now()
 
-  // First step: validate the input. The executor records this call as
-  // a ScheduleActivityTask decision and suspends. On the next
-  // DecisionTask the activity's return value is supplied here.
-  const validated = JSON.parse(cs.cadence.scheduleActivity("ValidateActivity", {
-    order_id: input.order_id,
-    payload:  input.payload,
-  }).body)
+  // Two activities at once: both are scheduled in the same decision task.
+  const [reserved, priced] = await Promise.all([
+    step("ReserveStock", { orderId: input.orderId, items: input.items }),
+    step("PriceOrder", { orderId: input.orderId, items: input.items }),
+  ])
 
-  if (!validated.ok) {
-    return { order_id: input.order_id, error: "validation_failed", reason: validated.reason }
+  // The run waits, for as long as it takes, for the signal "approve".
+  const approval = await cs.workflow.waitForSignal("approve")
+  if (!approval.approved) {
+    cs.workflow.fail("not_approved", { orderId: input.orderId, by: approval.by })
   }
 
-  // Second step: process the validated input. Same shape, different
-  // activity type. The executor records a second decision and suspends
-  // again.
-  const processed = JSON.parse(cs.cadence.scheduleActivity("ProcessActivity", {
-    order_id: input.order_id,
-    fields:   validated.fields,
-  }).body)
+  // A durable timer: no process holds the run while it waits.
+  await cs.workflow.sleep(input.coolingOffMs || 10000)
+
+  const charged = await step("ChargeOrder", { orderId: input.orderId, amount: priced.total })
 
   return {
-    order_id:     input.order_id,
-    validated_at: validated.validated_at_history_ms,
-    processed_at: processed.processed_at_history_ms,
-    result:       processed.result,
+    orderId: input.orderId,
+    reservationId: reserved.reservationId,
+    total: priced.total,
+    chargeId: charged.chargeId,
+    approvedBy: approval.by,
+    tookMs: cs.workflow.now() - receivedAt,
   }
+}
+
+// step runs an activity and returns the data its function put in body.
+async function step(activityType, input) {
+  const response = await cs.workflow.scheduleActivity(activityType, input, {
+    startToCloseTimeoutSeconds: 30,
+    retryPolicy: { initialIntervalSeconds: 1, backoffCoefficient: 2, maximumAttempts: 3 },
+  })
+  return JSON.parse(response.body)
 }
 ```
 
-The value the handler returns becomes the workflow's result: the executor
-encodes it as JSON in a `CompleteWorkflowExecution` decision. Unlike an
-activity's result, it is not reduced to an HTTP response.
+How it maps to Cadence:
 
-The two timestamps the workflow returns deserve a closer look. The handler
-does not call `Date.now()`; both `validated_at_history_ms` and
-`processed_at_history_ms` come from the activity's return value, which was
-recorded in Cadence history at the time the activity actually ran. That
-distinction is what makes the workflow deterministic: a replay running an
-hour after the original run reads the same numbers from history, even
-though wall-clock time has moved on. A handler that called `Date.now()`
-directly would get a fresh value on every replay and silently corrupt
-state — which is exactly what the determinism linter is built to catch
-(see [Determinism Linter](Development-Tools-Determinism-Linter)).
+- `Promise.all` makes both `scheduleActivity` calls before anything waits, so the first decision task schedules `act-0` (`ReserveStock`) and `act-1` (`PriceOrder`) together.
+- `waitForSignal("approve")` makes no decision. The run idles until a `WorkflowExecutionSignaled` event named `approve` arrives; its input, decoded from JSON, is the value of the promise. A signal sent before the workflow waits for it is kept.
+- `sleep` starts the timer `timer-0`, for the duration rounded up to whole seconds.
+- `cs.workflow.now()` is the time of the decision task in which the workflow reached that line, the same in every replay. `tookMs` is the time from the first decision task to the one that saw the charge complete.
+- `cs.workflow.fail` closes the run as failed, with the reason `not_approved`. Without it, the workflow would go on.
+- The activities are not given a task list, so they go to the workflow's own.
+- An activity that fails all three attempts rejects its promise. This workflow does not catch it, so the decision task fails and Cadence tries it again, which keeps failing the same way: a real workflow catches such failures and decides (see [Failures](Programming-Model-Workflows#failures)).
 
-## Activity handlers
+The workflow is a single file. The executor loads only the entry file of the bundle, and binds no capability API.
 
-The two activities are ordinary `cs-js` functions, identical in shape to
-the activity in [Sample App: Cadence Activity](Sample-Apps-Cadence-Activity).
-Each lives in its own bundle and is published independently. The `validate`
-activity is allowed to call `Date.now()` because activities are not
-replayed; only the activity's return value lands in history.
+## Activities
 
-The Cadence poller hands an activity its input as `event.input`, an object
-`{ raw_base64, codec, content_type }` that carries the bytes Cadence holds,
-encoded in base64. The cs-js runtime has no `atob`, so each activity starts
-with a small decoder:
+One function serves the three activity types; the binding maps each type to it, and the function tells them apart by `event.cadence.activityType`. These are stubs: a real one would reach a stock service, a price list and a payment provider through `cs.http.fetch`.
 
 ```javascript
+// order-steps/function.js
+
 // cs-js has no atob: this turns base64 into a string.
 function fromBase64(s) {
   const abc = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
@@ -124,88 +83,45 @@ function fromBase64(s) {
   }
   return decodeURIComponent(out)
 }
-```
 
-```javascript
-// validate/function.js (after fromBase64)
+const PRICES = { "sku-1": 1200, "sku-2": 800 }
+
 export default async function handle(event, ctx) {
   const input = JSON.parse(fromBase64(event.input.raw_base64))
-  const order_id = input.order_id
-  const fields = input.payload || {}
-
-  if (!order_id || !fields.amount) {
-    return {
-      statusCode: 200,
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        ok: false,
-        reason: "missing_required_fields",
-      }),
-      isBase64Encoded: false,
-    }
+  let data
+  switch (event.cadence.activityType) {
+    case "ReserveStock":
+      data = { reservationId: "res-" + input.orderId }
+      break
+    case "PriceOrder":
+      data = { total: input.items.reduce((sum, sku) => sum + (PRICES[sku] || 0), 0) }
+      break
+    case "ChargeOrder":
+      data = { chargeId: "ch-" + input.orderId + "-" + input.amount }
+      break
+    default:
+      throw new Error("unknown activity type " + event.cadence.activityType)
   }
-
   return {
     statusCode: 200,
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({
-      ok: true,
-      fields,
-      validated_at_history_ms: Date.now(),
-    }),
-    isBase64Encoded: false,
+    body: JSON.stringify(data),
   }
 }
 ```
 
-```javascript
-// process/function.js (after fromBase64)
-export default async function handle(event, ctx) {
-  const { order_id, fields } = JSON.parse(fromBase64(event.input.raw_base64))
-
-  // Real work would happen here; for the sample, the result is a
-  // canonical receipt with a deterministic shape.
-  const receipt = {
-    order_id,
-    amount: fields.amount,
-    state:  "processed",
-  }
-
-  return {
-    statusCode: 200,
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({
-      result:                   receipt,
-      processed_at_history_ms:  Date.now(),
-    }),
-    isBase64Encoded: false,
-  }
-}
-```
-
-Both activities return their data in `body` because the cs-js runner keeps
-only `statusCode`, `headers`, `body` and `isBase64Encoded` of a returned
-object. `validate` reports invalid input with `ok: false` rather than an
-error status: only a thrown error or a timeout fails an activity in
-Cadence, and a `statusCode` of 400 or 500 still completes it.
+The workflow's `scheduleActivity` input reaches the function as JSON in `event.input.raw_base64`. The function's response reaches the workflow as `{ statusCode, headers, body }`, which is why `step` parses `body`.
 
 ## Manifests
 
-The three bundles share most of the manifest. The workflow bundle declares
-`cadence.kind: "workflow"`, which is the publish-time signal that the
-determinism linter must run; the two activity bundles declare
-`cadence.kind: "activity"` (or omit the field, which defaults to activity)
-so they skip the linter.
-
 ```json
-// workflow manifest
 {
   "name": "order-workflow",
   "schema": "cs.function.script.v1",
   "runtime": "cs-js",
   "entry": "function.js",
   "handler": "default",
-  "limits": { "timeoutMs": 60000, "memoryMb": 64, "maxConcurrency": 1 },
+  "limits": { "timeoutMs": 5000, "memoryMb": 64, "maxConcurrency": 1 },
   "capabilities": {
     "kv":    { "prefixes": [], "ops": [] },
     "codeq": { "publishTopics": [] },
@@ -216,9 +132,8 @@ so they skip the linter.
 ```
 
 ```json
-// validate manifest (process manifest is identical except for the name)
 {
-  "name": "validate",
+  "name": "order-steps",
   "schema": "cs.function.script.v1",
   "runtime": "cs-js",
   "entry": "function.js",
@@ -227,179 +142,129 @@ so they skip the linter.
   "capabilities": {
     "kv":    { "prefixes": [], "ops": [] },
     "codeq": { "publishTopics": [] },
-    "http":  { "allowHosts": [], "timeoutMs": 5000 }
-  },
-  "cadence": { "kind": "activity" }
-}
-```
-
-The workflow's capability arrays are empty because the workflow handler
-must not reach the network or any store; network IO is non-deterministic
-by nature, so the workflow delegates every external call to an activity.
-The entries must still be present, because every manifest is validated
-against the same schema. They grant nothing to the workflow in any case:
-the executor does not bind `cs.http` or the other capability APIs, so a
-call to `cs.http.fetch` in a workflow throws a `TypeError`. The linter
-refuses such a call before that: its `fetch` pattern matches
-`cs.http.fetch(` as well as a bare `fetch(`.
-
-## WorkerBindings
-
-The activities need one binding that maps both activity types of their
-task list to the functions. Both types must be in the same binding: a
-poller that receives an activity type its binding does not map fails the
-task with `mapping_not_found`, so two bindings on one task list would fail
-each other's activities. `cs cadence worker create` maps a single type, so
-this binding is posted to the API:
-
-```json
-{
-  "name":      "order-activities",
-  "domain":    "orders",
-  "tasklist":  "orders-activities",
-  "worker_id": "cs-orders-act-01",
-  "pollers":   { "activity": 8 },
-  "limits":    { "max_inflight_tasks": 256 },
-  "activity_map": {
-    "ValidateActivity": { "function": "validate", "alias": "prod" },
-    "ProcessActivity":  { "function": "process",  "alias": "prod" }
+    "http":  { "allowHosts": [], "timeoutMs": 1000 }
   }
 }
 ```
 
-```bash
-./bin/cs http invoke /v1/tenants/acme-dev/namespaces/default/cadence/workers -d @order-activities.json
-```
-
-A binding for the workflow itself cannot be created. The stored binding
-record has a `kind` field, which the poller reads to start a DecisionTask
-loop instead of an ActivityTask loop, but the API does not accept it and
-the control plane never sets it. For a binding of that kind the poller
-looks the `WorkflowType` up in the same `activity_map`; there is no
-`workflow_map`, no `codec` field and no `pollers.decision`. The request
-fields `input_codec` and `output_codec` are accepted but not stored, so
-activity input and output are always JSON.
+`"cadence": { "kind": "workflow" }` makes the control plane run the determinism linter at publish, and is what the poller requires of a function it runs as a workflow. The workflow's capability arrays must be present and grant nothing.
 
 ## Publish
 
-The publish path looks the same for all three bundles. The workflow bundle
-goes through the additional determinism check; if the handler reaches for
-a banned API the publish endpoint returns `422` with
-`CS_WORKFLOW_NON_DETERMINISTIC` and a populated `violations[]` array
-naming the offending file, line, column, and pattern.
-
 ```bash
-# Three independent publishes.
 ./bin/cs fn create order-workflow
-./bin/cs fn draft upload order-workflow --path ./workflow
-./bin/cs fn publish order-workflow --draft <id> --timeout-ms 60000 --memory-mb 64 \
+./bin/cs publish order-workflow order-workflow --alias prod \
   --invoke-cadence-roles role:cadence
-./bin/cs fn alias set order-workflow prod --version 1
 
-./bin/cs fn create validate
-./bin/cs fn draft upload validate --path ./validate
-./bin/cs fn publish validate --draft <id> --timeout-ms 10000 --memory-mb 64 \
+./bin/cs fn create order-steps
+./bin/cs publish order-steps order-steps --alias prod \
   --invoke-cadence-roles role:cadence
-./bin/cs fn alias set validate prod --version 1
-
-./bin/cs fn create process
-./bin/cs fn draft upload process --path ./process
-./bin/cs fn publish process --draft <id> --timeout-ms 10000 --memory-mb 64 \
-  --invoke-cadence-roles role:cadence
-./bin/cs fn alias set process prod --version 1
 ```
 
-The poller invokes activities as `sp:cs-cadence-poller`, with the roles
-`role:cadence` and `sp:cs-cadence-poller`, which is why each version names
-`role:cadence` in its cadence roles.
+Both versions name `role:cadence` in their cadence roles: the poller resolves workflows and activities alike as `sp:cs-cadence-poller`. A workflow that called `Date.now()` instead of `cs.workflow.now()` would be refused here with `422 CS_WORKFLOW_NON_DETERMINISTIC`.
 
-## Determinism in action
+## Bindings
 
-The linter runs at publish time against the workflow bundle only. The two
-patterns that matter for this sample are `Date.now` and inline randomness.
-If the workflow handler is rewritten to read wall-clock time directly:
-
-```javascript
-// BAD — workflow handler that reads wall-clock time.
-export default function workflow(input, ctx) {
-  const start = Date.now()  // determinism violation
-  const validated = cs.cadence.scheduleActivity("ValidateActivity", input)
-  return { statusCode: 200, body: String(Date.now() - start) }
-}
-```
-
-the publish call returns `422` with (the per-violation `message` fields
-are shortened here):
+The workflow binding takes the decision tasks of the task list `orders` and maps the workflow type `OrderWorkflow` to the workflow function:
 
 ```json
 {
-  "error": {
-    "code": "CS_WORKFLOW_NON_DETERMINISTIC",
-    "message": "workflow function contains 2 nondeterministic call(s); see violations[]",
-    "request_id": "req_...",
-    "violations": [
-      { "file": "function.js", "line": 2, "column": 17, "pattern": "Date.now", "message": "Date.now() reads the wall clock; ..." },
-      { "file": "function.js", "line": 4, "column": 42, "pattern": "Date.now", "message": "Date.now() reads the wall clock; ..." }
-    ]
-  }
+  "name": "orders-workflows",
+  "kind": "workflow",
+  "domain": "sous-test",
+  "tasklist": "orders",
+  "worker_id": "sous-orders-workflows",
+  "activity_map": {
+    "OrderWorkflow": { "function": "order-workflow", "alias": "prod" }
+  },
+  "pollers": { "activity": 2 }
 }
 ```
 
-and no version is created. The same guard catches `Math.random`,
-`setTimeout`, `setInterval`, `setImmediate`, `new Date()` with no
-arguments, `fetch(`, `performance.now` and `crypto.getRandomValues`. See
-[Determinism Linter](Development-Tools-Determinism-Linter) for the full
-pattern list and how to add new ones.
+The activity binding takes the activity tasks of the same task list:
+
+```json
+{
+  "name": "orders-activities",
+  "domain": "sous-test",
+  "tasklist": "orders",
+  "worker_id": "sous-orders-activities",
+  "activity_map": {
+    "ReserveStock": { "function": "order-steps", "alias": "prod" },
+    "PriceOrder":   { "function": "order-steps", "alias": "prod" },
+    "ChargeOrder":  { "function": "order-steps", "alias": "prod" }
+  },
+  "pollers": { "activity": 4 }
+}
+```
+
+```bash
+./bin/cs worker create orders-workflows --kind workflow \
+  --domain sous-test --tasklist orders --worker-id sous-orders-workflows \
+  --activity OrderWorkflow=order-workflow@prod --pollers 2
+./bin/cs worker create orders-activities \
+  --domain sous-test --tasklist orders --worker-id sous-orders-activities \
+  --activity ReserveStock=order-steps@prod --activity PriceOrder=order-steps@prod \
+  --activity ChargeOrder=order-steps@prod --pollers 4
+./bin/cs worker list
+```
+
+## Start it and signal it
+
+Any Cadence client starts and signals a workflow. With the Cadence CLI, against the local Cadence (an example; the flags differ between CLI versions, so check them with `cadence workflow start --help`):
+
+```bash
+cadence --address 127.0.0.1:7833 --transport grpc --domain sous-test \
+  workflow start --tasklist orders --workflow_type OrderWorkflow \
+  --workflow_id order-42 --execution_timeout 600 \
+  --input '{"orderId":"o-42","items":["sku-1","sku-2"]}'
+
+cadence --address 127.0.0.1:7833 --transport grpc --domain sous-test \
+  workflow signal --workflow_id order-42 --name approve \
+  --input '{"approved":true,"by":"ana"}'
+
+cadence --address 127.0.0.1:7833 --transport grpc --domain sous-test \
+  workflow show --workflow_id order-42
+```
+
+The run's decision task timeout (the CLI's `--decision_timeout`, in seconds) must stay above the 5 seconds the executor allows a run of the function. Once the timer has fired and the charge completed, `workflow show` ends with `WorkflowExecutionCompleted` and the summary as its result, with its keys in alphabetical order:
+
+```json
+{"approvedBy":"ana","chargeId":"ch-o-42-2000","orderId":"o-42","reservationId":"res-o-42","tookMs":12000,"total":2000}
+```
+
+`tookMs` depends on when the signal came. A signal with `"approved": false` ends the run with `WorkflowExecutionFailed` and the reason `not_approved`.
 
 ## End-to-end flow
 
-With the workflow running in a Cadence worker of the reader's own, one
-execution goes as follows. A workflow client starts `OrderWorkflow` on the
-worker's task list; the worker's workflow code schedules
-`ValidateActivity` on `orders-activities`; the SOUS poller, which
-long-polls that task list for the `order-activities` binding, picks the
-task up and hands the invocation straight to an invoker, with no queue in
-between; the invoker runs `validate`; the poller reports the result to
-Cadence, which records an `ActivityTaskCompleted` event and hands the
-worker a new DecisionTask; and the cycle repeats for `process`. The third
-DecisionTask runs the workflow to completion.
-
 ```mermaid
 sequenceDiagram
-  participant W as Workflow Client
+  participant K as Cadence client
   participant C as Cadence
-  participant WW as Workflow worker
-  participant P as Cadence poller
+  participant WB as workflow binding
+  participant AB as activity binding
   participant I as Invoker
 
-  W->>C: StartWorkflowExecution(OrderWorkflow)
-  C-->>WW: DecisionTask #1
-  WW->>C: ScheduleActivityTask ValidateActivity
-  C-->>P: ActivityTask(ValidateActivity)
-  P->>I: Invoke(InvocationRequest)
-  I-->>P: InvocationResult(validated)
-  P->>C: respond activity completed
-  C-->>WW: DecisionTask #2
-  WW->>C: ScheduleActivityTask ProcessActivity
-  C-->>P: ActivityTask(ProcessActivity)
-  P->>I: Invoke(InvocationRequest)
-  I-->>P: InvocationResult(processed)
-  P->>C: respond activity completed
-  C-->>WW: DecisionTask #3
-  WW->>C: CompleteWorkflowExecution
+  K->>C: StartWorkflowExecution(OrderWorkflow, orders)
+  C-->>WB: decision task 1
+  WB->>C: ScheduleActivityTask act-0, act-1
+  C-->>AB: ReserveStock, PriceOrder
+  AB->>I: two invocations
+  AB->>C: RespondActivityTaskCompleted x2
+  C-->>WB: decision task (replay: both resolve; waits for the signal)
+  WB->>C: RespondDecisionTaskCompleted, no decision
+  K->>C: SignalWorkflowExecution(approve)
+  C-->>WB: decision task (replay: the signal resolves)
+  WB->>C: StartTimer timer-0
+  C-->>WB: decision task (TimerFired)
+  WB->>C: ScheduleActivityTask act-2 (ChargeOrder)
+  C-->>AB: ChargeOrder
+  AB->>I: invocation
+  AB->>C: RespondActivityTaskCompleted
+  C-->>WB: decision task (replay to the end)
+  WB->>C: CompleteWorkflowExecution(summary)
 ```
 
-For a binding of kind `workflow`, the poller code takes the place of the
-workflow worker: it runs the workflow handler above inside the Cadence
-poller (the `cadence` role of `cs-server`), replaying it against the
-history of each DecisionTask, and only the activities go to an invoker.
-No such binding can be created today.
+Each decision task replays the function from the start against the history so far; the diagram names only what is new in each. The two activities may complete in either order, and Cadence may send a decision task after each of them. Every run of the workflow function happens in the poller process; only the activities go to an invoker.
 
-A workflow handler can schedule any number of activities, one at a time,
-branch on their results, and run for hours or days; the only constraint is
-determinism across replays. For the activity-only case (a single
-side-effecting step that does not coordinate further work), use the
-simpler shape in [Sample App: Cadence Activity](Sample-Apps-Cadence-Activity).
-For the workflow runtime contract and the full banned-API list, see
-[Event Sources: Cadence Workflows](Event-Sources-Cadence-Workflows) and
-[Determinism Linter](Development-Tools-Determinism-Linter).
+For a single activity with heartbeats and cancellation, see [Sample App: Cadence Activity](Sample-Apps-Cadence-Activity). For the decision loop and its failure answers, see [Event Sources: Cadence Workflows](Event-Sources-Cadence-Workflows).

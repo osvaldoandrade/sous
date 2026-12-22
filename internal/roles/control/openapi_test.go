@@ -4,14 +4,13 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"reflect"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
 	"gopkg.in/yaml.v3"
 
-	"github.com/osvaldoandrade/sous/internal/api/openapi/openapitest"
 	"github.com/osvaldoandrade/sous/internal/authz"
+	"github.com/osvaldoandrade/sous/internal/openapitest"
 	"github.com/osvaldoandrade/sous/internal/testutil"
 )
 
@@ -31,10 +30,11 @@ func TestTheOpenAPIDocumentDescribesEveryControlRoute(t *testing.T) {
 	openapitest.CheckRoutes(t, openAPIRouter(t), openapitest.ControlServer)
 }
 
-// The types here are not visible from internal/api/openapi.
-func TestTheOpenAPISchemasMirrorTheControlTypes(t *testing.T) {
-	openapitest.CheckSchema(t, "RotatedSigningKey", reflect.TypeFor[rotateSigningKeyResponse]())
-	openapitest.CheckSchema(t, "ActivationTreeNode", reflect.TypeFor[activationTreeNode]())
+// The query parameters the handlers read are the ones the document declares.
+// The schemas of the answers are checked against the types of package api in
+// api/openapi, and the handlers write those types (see wire.go).
+func TestTheOpenAPIDocumentDeclaresTheQueryParametersOfTheControlHandlers(t *testing.T) {
+	openapitest.CheckQueryParameters(t, openAPIRouter(t), openapitest.ControlServer, ".")
 }
 
 func TestTheControlPlaneServesTheOpenAPIDocumentWithoutAToken(t *testing.T) {

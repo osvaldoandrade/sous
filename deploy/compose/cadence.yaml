@@ -1,0 +1,79 @@
+# Cadence for the tests of the Cadence integration: the official Cadence
+# server image on Postgres. The image sets up the schema of its database on
+# the first start (auto-setup), and the cadence-domain service registers the
+# domain the tests use, sous-test. Only the gRPC API of the frontend is open,
+# on the loopback interface: the address Sous takes in
+# cs_cadence_poller.cadence.addr (or CS_CADENCE_ADDR).
+#
+#   make cadence-up      start it and wait until the domain is registered
+#   make test-cadence    run Sous against it, on the running stack
+#   make cadence-down    stop it and delete its database
+#
+# Without make: docker compose -f deploy/compose/cadence.yaml up --detach,
+# then the same with --wait cadence. Waiting for every service fails, since
+# cadence-domain exits once it registered the domain.
+#
+# It is apart from compose.yaml and from the process stack (`make stack-up`),
+# which run without Cadence, and uses none of their ports.
+name: sous-cadence
+
+x-cadence-image: &cadence-image
+  # The release whose IDL internal/cadence/apiv1 is generated from.
+  image: ubercadence/server:${CADENCE_VERSION:-v1.4.6}-auto-setup
+
+services:
+  cadence-postgres:
+    image: postgres:17.4
+    environment:
+      POSTGRES_USER: cadence
+      POSTGRES_PASSWORD: cadence
+    volumes:
+      - cadence-postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U cadence"]
+      interval: 2s
+      timeout: 2s
+      retries: 60
+
+  # History, matching, frontend and worker in one process. The frontend
+  # listens on the address of the container (BIND_ON_IP defaults to it), so
+  # the checks below name it.
+  cadence:
+    <<: *cadence-image
+    environment:
+      DB: postgres
+      DB_PORT: "5432"
+      POSTGRES_USER: cadence
+      POSTGRES_PWD: cadence
+      POSTGRES_SEEDS: cadence-postgres
+      DYNAMIC_CONFIG_FILE_PATH: dynamicconfig/development.yaml
+    ports:
+      - 127.0.0.1:${SOUS_CADENCE_PORT:-7833}:7833
+    depends_on:
+      cadence-postgres:
+        condition: service_healthy
+    # Healthy once the domain of the tests is there, so that `up --wait`
+    # returns when the tests can start.
+    healthcheck:
+      test: ["CMD-SHELL", "cadence --address $$(hostname -i):7833 --transport grpc --domain sous-test domain describe >/dev/null 2>&1"]
+      interval: 3s
+      timeout: 10s
+      retries: 100
+      start_period: 15s
+
+  # Registers the domain sous-test (one day of retention) once the frontend
+  # answers, and leaves it as it is when it exists already.
+  cadence-domain:
+    <<: *cadence-image
+    entrypoint: ["/bin/bash", "-c"]
+    command:
+      - >-
+        cadence --address cadence:7833 --transport grpc --domain sous-test domain describe >/dev/null 2>&1 ||
+        cadence --address cadence:7833 --transport grpc --domain sous-test domain register --retention 1
+    restart: on-failure
+    depends_on:
+      cadence:
+        condition: service_started
+
+volumes:
+  cadence-postgres:

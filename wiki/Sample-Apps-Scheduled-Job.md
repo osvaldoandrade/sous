@@ -10,7 +10,7 @@ and logs that show the resulting activations. It runs under `cs-js`, whose
 surface the bundle needs.
 
 The scaffold for this template lives under
-`internal/cli/templates/files/scheduled-job/` and is written with
+`internal/cli/templates/files/cs-js/scheduled-job/` and is written with
 `cs fn init reconcile --template scheduled-job`. This walk-through replaces
 its handler and tightens the manifest so the only capabilities granted are
 HTTP egress to the upstream API and KV under one prefix. The sample cannot
@@ -102,7 +102,7 @@ policy. The platform can repeat a failed tick instead when the
 installation's retry policy allows it; see
 [Retries and dead letters](Managing-Functions-Retries).
 
-`cs fn test --path .` runs the handler on the developer's machine. There the
+`cs fn test .` runs the handler on the developer's machine. There the
 trigger is `api`, `ctx.trigger.source` is empty, `cs.kv` starts empty and
 lasts only as long as the command, and the fetch really goes to the host, so
 it fails unless `api.example.com` answers.
@@ -148,23 +148,21 @@ The publish step is the same shape as any other function: create the
 function once, upload a draft, publish a version, point an alias at it. The
 schedule itself is a separate control-plane object, created either through
 the CLI or directly through the REST endpoint. The CLI form below uses
-`./bin/cs schedule create` (see `cmd/cs-cli/main.go` for the wiring); the
+`./bin/cs schedule create` (see [Reference: CLI](Reference-CLI#cs-schedule-create)); the
 REST form posts the same body to
 `/v1/tenants/{tenant}/namespaces/{namespace}/schedules`.
 
 ```bash
 ./bin/cs fn create reconcile
-./bin/cs fn draft upload reconcile --path .
-./bin/cs fn publish reconcile \
-  --draft <draft_id> \
+./bin/cs publish reconcile . \
   --timeout-ms 60000 \
   --memory-mb 128 \
   --invoke-schedule-roles role:worker
-./bin/cs fn alias set reconcile prod --version 1
+./bin/cs alias set reconcile prod 1
 
 ./bin/cs schedule create reconcile_5m \
-  --every 300 \
-  --fn reconcile@prod
+  --every 5m \
+  --function reconcile@prod
 ```
 
 The equivalent REST call:
@@ -207,12 +205,12 @@ A schedule whose ticks are all `skipped` is usually missing the
 `--invoke-schedule-roles` allowlist.
 
 The logs of one activation, the `cs.log` lines of the handler, are printed
-by `cs fn logs` once its id is known. A run started by hand gives one,
+by `cs logs` once its id is known. A run started by hand gives one,
 which is the quickest way to see the handler's log line from the cluster:
 
 ```bash
-./bin/cs fn invoke reconcile@prod
-./bin/cs fn logs --activation <activation_id> --format compact
+./bin/cs invoke reconcile@prod
+./bin/cs logs <activation_id>
 ```
 
 The invocation by hand runs with the trigger `api`, so `schedule` and

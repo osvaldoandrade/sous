@@ -2,112 +2,64 @@ package runtime
 
 import (
 	"context"
-	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"net"
 	"net/http"
-	"net/url"
-	"regexp"
-	"sort"
-	"strings"
-	"sync"
 	"time"
 
 	"github.com/dop251/goja"
 
-	"github.com/osvaldoandrade/sous/internal/api"
 	"github.com/osvaldoandrade/sous/internal/bundle"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
-	"github.com/osvaldoandrade/sous/internal/observability"
 	"github.com/osvaldoandrade/sous/internal/runtime/egress"
 )
 
-var (
-	exportDefaultNamedRegex = regexp.MustCompile(`export\s+default\s+(async\s+)?function\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(`)
-	exportDefaultAnonRegex  = regexp.MustCompile(`export\s+default\s+(async\s+)?function\s*\(`)
-)
-
+// Runner is the cs-js runtime. It is reusable across invocations and safe
+// for concurrent use: no state of an invocation lives on it.
 type Runner struct {
 	kv                  KVProvider
 	codeq               CodeQProvider
+	cadence             CadenceProvider
 	httpClient          *http.Client
 	maxResultBytes      int
 	maxErrorBytes       int
 	maxLogBytes         int
 	allowPrivateIPCheck bool
+	// runtimes holds the Executors of the other runtimes. Nil holds none.
+	runtimes *Registry
 }
 
-type ExecutionOutput struct {
-	Status       string
-	Result       *api.FunctionResponse
-	Error        *api.InvocationError
-	Logs         []string
-	Truncated    bool
-	DurationMS   int64
-	ResolvedCode cserrors.Code
-	// Runtime names the runtime that ran the function, once the manifest
-	// was read.
-	Runtime string
-}
-
+// NewRunner returns a cs-js runtime that serves cs.kv from kv and cs.codeq
+// from codeq, and cuts results, errors and logs to the given sizes. A nil
+// provider is replaced by one in memory, or one that drops what it is given;
+// a size of zero or less by its default. It runs cs-js functions alone: one
+// of another runtime fails with CS_RUNTIME_UNSUPPORTED (see New).
 func NewRunner(kv KVProvider, codeq CodeQProvider, maxResultBytes, maxErrorBytes, maxLogBytes int) *Runner {
-	if kv == nil {
-		kv = NewMemoryKV()
-	}
-	if codeq == nil {
-		codeq = NopCodeQ{}
-	}
-	if maxResultBytes <= 0 {
-		maxResultBytes = 256 * 1024
-	}
-	if maxErrorBytes <= 0 {
-		maxErrorBytes = 64 * 1024
-	}
-	if maxLogBytes <= 0 {
-		maxLogBytes = 1 * 1024 * 1024
-	}
+	return New(Wiring{KV: kv, CodeQ: codeq, MaxResultBytes: maxResultBytes, MaxErrorBytes: maxErrorBytes, MaxLogBytes: maxLogBytes}, nil)
+}
+
+// New returns the cs-js runtime wired as w says. A function whose manifest
+// names another runtime goes to the Executor that runtimes holds for it; a
+// nil registry, or a slot without an Executor, fails such a function with
+// CS_RUNTIME_UNSUPPORTED.
+func New(w Wiring, runtimes *Registry) *Runner {
+	w = w.WithDefaults()
 	r := &Runner{
-		kv:                  kv,
-		codeq:               codeq,
-		maxResultBytes:      maxResultBytes,
-		maxErrorBytes:       maxErrorBytes,
-		maxLogBytes:         maxLogBytes,
-		allowPrivateIPCheck: true,
+		kv:                  w.KV,
+		codeq:               w.CodeQ,
+		cadence:             w.Cadence,
+		httpClient:          w.HTTPClient,
+		maxResultBytes:      w.MaxResultBytes,
+		maxErrorBytes:       w.MaxErrorBytes,
+		maxLogBytes:         w.MaxLogBytes,
+		allowPrivateIPCheck: !w.AllowPrivateHosts,
+		runtimes:            runtimes,
 	}
-	r.httpClient = egress.NewHTTPClient(5*time.Second, func() bool { return r.allowPrivateIPCheck })
+	if r.httpClient == nil {
+		r.httpClient = egress.NewHTTPClient(func() bool { return r.allowPrivateIPCheck })
+	}
 	return r
-}
-
-// egressCtxKey is the context key the runner uses to thread a
-// per-activation egress.Matcher into bindHTTP without changing the
-// Execute signature. cs-invoker-pool tags the context after loading
-// the tenant policy; bindHTTP reads it during binding setup.
-type egressCtxKey struct{}
-
-// WithEgressMatcher returns ctx tagged with m. Passing a nil matcher
-// is a no-op so callers can safely defer to the legacy
-// "manifest http.allowHosts + private-IP block" guardrails when no
-// policy is loaded.
-func WithEgressMatcher(ctx context.Context, m *egress.Matcher) context.Context {
-	if m == nil {
-		return ctx
-	}
-	return context.WithValue(ctx, egressCtxKey{}, m)
-}
-
-func egressMatcherFromContext(ctx context.Context) *egress.Matcher {
-	m, _ := ctx.Value(egressCtxKey{}).(*egress.Matcher)
-	return m
-}
-
-// EgressMatcherFromContext returns the tenant egress matcher stamped by
-// WithEgressMatcher, or nil. Runtime adapters outside this package use it
-// to apply the same tenant policy as cs-js.
-func EgressMatcherFromContext(ctx context.Context) *egress.Matcher {
-	return egressMatcherFromContext(ctx)
 }
 
 // SetAllowPrivateIPCheck toggles the runner-level private-IP guard.
@@ -119,68 +71,74 @@ func (r *Runner) SetAllowPrivateIPCheck(enabled bool) {
 	r.allowPrivateIPCheck = enabled
 }
 
-// errInvocationCanceled is what interrupts a function whose invocation was
-// canceled. It is a value of its own, so that nothing a function throws can
-// pass for it.
-var errInvocationCanceled = errors.New("invocation canceled")
+// jsFailure names the failures goja reports by their type: a stack overflow
+// is a limit of the function, and an interrupt carries the Error it was given
+// (ErrDeadlineExceeded or ErrCanceled), which nothing a function throws can
+// pass for. A cancellation is reported without the line it stopped at.
+func jsFailure(err error) error {
+	var overflow *goja.StackOverflowError
+	switch {
+	case errors.As(err, &overflow):
+		return &Error{Code: cserrors.CSRuntimeException, Type: ErrorTypeStackOverflow, Err: fmt.Errorf("the function nested more than %d calls", MaxCallStackSize)}
+	case errors.Is(err, ErrCanceled):
+		return ErrCanceled
+	}
+	return err
+}
 
-func (r *Runner) Execute(ctx context.Context, bundleBytes []byte, request api.InvocationRequest) (out ExecutionOutput) {
+// jsCall is one invocation of a cs-js function: what its bundle holds, what
+// it is called with, and where what it logs goes.
+type jsCall struct {
+	manifest  domain.Manifest
+	request   domain.InvocationRequest
+	files     map[string][]byte
+	importMap bundle.FrozenImportMap
+	logs      *logCollector
+}
+
+// Execute runs the function of bundleBytes for request and returns its
+// outcome. The outcome names the runtime that ran it.
+//
+// Dispatch is on manifest.runtime. cs-js, also the implicit default of an
+// empty runtime field, runs here. Any other runtime goes to the Executor the
+// runner's registry holds for it, which the composition root of the program
+// wired (see New). When the registry holds none, as for a runner of
+// NewRunner, the outcome is an explicit CS_RUNTIME_UNSUPPORTED, so that the
+// wrong runtime never runs the function silently.
+func (r *Runner) Execute(ctx context.Context, bundleBytes []byte, request domain.InvocationRequest) (out ExecutionOutput) {
 	start := time.Now()
-	out = ExecutionOutput{Status: "error"}
-
 	files, err := bundle.ExtractTar(bundleBytes)
 	if err != nil {
-		out.Error = &api.InvocationError{Type: "BundleError", Message: err.Error()}
-		out.ResolvedCode = cserrors.CSValidationManifest
-		out.DurationMS = time.Since(start).Milliseconds()
-		return out
+		return Failed("BundleError", err.Error(), cserrors.CSValidationManifest, start)
 	}
-	manifest, err := api.ParseManifest(files["manifest.json"])
+	manifest, err := domain.ParseManifest(files["manifest.json"])
 	if err != nil {
-		out.Error = &api.InvocationError{Type: "ManifestError", Message: err.Error()}
-		out.ResolvedCode = cserrors.CSValidationManifest
-		out.DurationMS = time.Since(start).Milliseconds()
-		return out
+		return Failed("ManifestError", err.Error(), cserrors.CSValidationManifest, start)
 	}
 	// Whichever runtime runs the function, the outcome says which it was.
-	defer func() { out.Runtime = api.NormalizeRuntime(manifest.Runtime) }()
-	// Dispatch on manifest.runtime. The cs-js fast path falls through
-	// unchanged: every byte that follows in this function is the v0.1
-	// behaviour, only reached when the manifest targets cs-js (the
-	// implicit default for an empty runtime field). Non-cs-js runtimes
-	// resolve to a registered Executor in DefaultRegistry — wasm and
-	// python install themselves via init() functions, so importing
-	// those packages is enough to wire them in. When the adapter
-	// package is not imported (typical of unit-test binaries that
-	// only exercise the JS path), selectRunner returns nil and we
-	// return an explicit CS_RUNTIME_UNSUPPORTED so the caller does
-	// not silently run the wrong runtime.
-	if adapter := selectRunner(manifest.Runtime); adapter != nil {
+	defer func() { out.Runtime = domain.NormalizeRuntime(manifest.Runtime) }()
+	if adapter := r.selectRunner(manifest.Runtime); adapter != nil {
 		return adapter.Execute(ctx, bundleBytes, request)
 	}
 	if !isCSJS(manifest.Runtime) {
-		out.Error = &api.InvocationError{
-			Type:    "RuntimeUnsupported",
-			Message: "runtime not installed in this binary: " + manifest.Runtime,
-		}
-		out.ResolvedCode = cserrors.CSRuntimeUnsupported
-		out.DurationMS = time.Since(start).Milliseconds()
-		return out
+		return Failed("RuntimeUnsupported", "runtime not installed in this binary: "+manifest.Runtime, cserrors.CSRuntimeUnsupported, start)
 	}
-	// E5.01: load the frozen import map (if any) so the runtime can
-	// satisfy bare specifiers locally. LoadImportMap returns an empty
-	// map when import-map.json is absent — the v0.1 single-file path.
+	// E5.01: the frozen import map, if any, lets the runtime satisfy bare
+	// specifiers locally. LoadImportMap returns an empty map when
+	// import-map.json is absent — the v0.1 single-file path.
 	importMap, err := bundle.LoadImportMap(files)
 	if err != nil {
-		out.Error = &api.InvocationError{Type: "ImportMapError", Message: err.Error()}
-		out.ResolvedCode = cserrors.CSValidationManifest
-		out.DurationMS = time.Since(start).Milliseconds()
-		return out
+		return Failed("ImportMapError", err.Error(), cserrors.CSValidationManifest, start)
 	}
+	call := &jsCall{manifest: manifest, request: request, files: files, importMap: importMap}
+	return r.executeJS(ctx, call, start)
+}
 
-	deadline := time.UnixMilli(request.DeadlineMS)
+// executeJS runs a cs-js function until its deadline and reports its outcome.
+func (r *Runner) executeJS(ctx context.Context, call *jsCall, start time.Time) ExecutionOutput {
+	deadline := time.UnixMilli(call.request.DeadlineMS)
 	if deadline.IsZero() || deadline.Before(time.Now()) {
-		deadline = time.Now().Add(time.Duration(manifest.Limits.TimeoutMS) * time.Millisecond)
+		deadline = time.Now().Add(time.Duration(call.manifest.Limits.TimeoutMS) * time.Millisecond)
 	}
 	runCtx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
@@ -189,737 +147,133 @@ func (r *Runner) Execute(ctx context.Context, bundleBytes []byte, request api.In
 	// either is cut to its limit: a cut could leave part of a secret behind,
 	// which nothing would recognize afterwards.
 	secrets := EnvFromContext(ctx)
-	collector := &logCollector{maxBytes: r.maxLogBytes, sink: LogSink(ctx), secrets: secrets}
+	call.logs = &logCollector{maxBytes: r.maxLogBytes, sink: LogSink(ctx), secrets: secrets}
 
 	// From here on the memory the process takes is the function's.
-	memoryMB := MemoryLimitMB(ctx, manifest)
+	memoryMB := MemoryLimitMB(ctx, call.manifest)
 	ArmMemoryGuard(ctx, int64(memoryMB)<<20)
 
-	res, execErr := r.runJS(runCtx, files["function.js"], manifest, request, collector, importMap, files)
-	out.Logs = collector.Logs()
-	out.Truncated = collector.Truncated()
+	res, execErr := r.runJS(runCtx, call)
+	out := ExecutionOutput{Status: "error", Logs: call.logs.Logs(), Truncated: call.logs.Truncated()}
 	if execErr != nil {
-		mappedCode := cserrors.CSRuntimeException
-		status := "error"
-		errType := "Exception"
-		if errors.Is(execErr, context.DeadlineExceeded) || strings.Contains(execErr.Error(), "timeout") {
-			mappedCode = cserrors.CSRuntimeTimeout
-			status = "timeout"
-			errType = "Timeout"
-		}
-		var interrupted *goja.InterruptedError
-		if errors.As(execErr, &interrupted) && interrupted.Value() == errInvocationCanceled {
-			errType = "Canceled"
-			execErr = errors.New("the invocation was canceled: its caller stopped waiting")
-		}
-		var overflow *goja.StackOverflowError
-		if errors.As(execErr, &overflow) {
-			errType = ErrorTypeStackOverflow
-			execErr = fmt.Errorf("the function nested more than %d calls", MaxCallStackSize)
-		}
-		// goja wraps host errors in GoError; the original CS_* code
-		// shows up inside the error message ("CS_IMPORT_NOT_FOUND: ...").
-		// Surface it as ResolvedCode so cs-invoker-pool returns the
-		// correct typed error / HTTP status.
-		if strings.Contains(execErr.Error(), string(cserrors.CSImportNotFound)) {
-			mappedCode = cserrors.CSImportNotFound
-			errType = "ImportError"
-		}
-		// E6.02: an egress allowlist denial bubbles up the same way.
-		// Map it so the synchronous caller (gateway / API invoke) sees
-		// a 403 with CS_EGRESS_DENIED rather than a generic 500.
-		if strings.Contains(execErr.Error(), string(cserrors.CSEgressDenied)) {
-			mappedCode = cserrors.CSEgressDenied
-			errType = "EgressDenied"
-		}
-		msg := Redact(execErr.Error(), secrets)
-		if len(msg) > r.maxErrorBytes {
-			msg = msg[:r.maxErrorBytes]
-			out.Truncated = true
-		}
-		out.Status = status
-		out.Error = &api.InvocationError{Type: errType, Message: msg}
-		out.ResolvedCode = mappedCode
-		out.DurationMS = time.Since(start).Milliseconds()
-		return out
+		// What goja reports is classified by its type and by what the host
+		// functions threw, never by its text: see Classify.
+		failure := Classify(runCtx, jsFailure(execErr))
+		out.SetFailure(failure, Redact(failure.Error(), secrets), r.maxErrorBytes)
+	} else {
+		out.SetResult(res, r.maxResultBytes)
 	}
-
-	if err := api.ValidateResultShape(res); err != nil {
-		out.Status = "error"
-		out.Error = &api.InvocationError{Type: "ValidationError", Message: err.Error()}
-		out.ResolvedCode = cserrors.CSRuntimeException
-		out.DurationMS = time.Since(start).Milliseconds()
-		return out
-	}
-	resultRaw, _ := json.Marshal(res)
-	if len(resultRaw) > r.maxResultBytes {
-		resultRaw = resultRaw[:r.maxResultBytes]
-		out.Truncated = true
-		var truncated api.FunctionResponse
-		if err := json.Unmarshal(resultRaw, &truncated); err == nil {
-			res = &truncated
-		}
-	}
-	out.Status = "success"
-	out.Result = res
-	out.ResolvedCode = ""
 	out.DurationMS = time.Since(start).Milliseconds()
 	return out
 }
 
-// TriggerSource is what a function sees, as ctx.trigger.source, of where its
-// invocation came from. Every runtime passes it.
-func TriggerSource(trigger api.Trigger) map[string]any {
-	source := make(map[string]any, len(trigger.Source))
-	for k, v := range trigger.Source {
-		// The retry policy is the platform's business.
-		if k != "retry_policy" {
-			source[k] = v
+// runJS executes the publisher's function.js in a fresh goja isolate,
+// interrupted at the deadline or when the caller goes away.
+//
+// Nothing the function does ends the process or outlives the call: what
+// its code throws where goja does not catch it, such as a getter of the
+// result, fails the function; the error is read while the interrupt still
+// holds (see settle); a panic of a host function or of the engine fails the
+// invocation with ErrRuntimePanic; and an interrupt that reached Go code
+// unwrapped is returned as the error it is.
+func (r *Runner) runJS(ctx context.Context, call *jsCall) (res *domain.FunctionResponse, err error) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			if interrupted, ok := rec.(*goja.InterruptedError); ok {
+				res, err = nil, interrupted
+				return
+			}
+			res, err = nil, Recovered(ctx, rec)
 		}
-	}
-	return source
-}
-
-// runJS executes the publisher's function.js in a fresh goja isolate.
-// importMap and files come from the bundle and let bare-specifier
-// imports resolve against the frozen deps/ subtree; both are zero
-// values for bundles without imports, in which case the runtime
-// behaves exactly like the v0.1 single-file path.
-func (r *Runner) runJS(ctx context.Context, code []byte, manifest api.FunctionManifest, request api.InvocationRequest, logs *logCollector, importMap bundle.FrozenImportMap, files map[string][]byte) (*api.FunctionResponse, error) {
+	}()
 	rt := goja.New()
 	// A function that recurses without end stops here, with an error of its
 	// own, instead of growing the stack of the process until it dies.
 	rt.SetMaxCallStackSize(MaxCallStackSize)
 
-	timeout := time.Until(time.UnixMilli(request.DeadlineMS))
+	timeout := time.Until(time.UnixMilli(call.request.DeadlineMS))
 	if timeout <= 0 {
-		timeout = time.Duration(manifest.Limits.TimeoutMS) * time.Millisecond
+		timeout = time.Duration(call.manifest.Limits.TimeoutMS) * time.Millisecond
 	}
 	timer := time.AfterFunc(timeout, func() {
-		rt.Interrupt("runtime timeout")
+		rt.Interrupt(ErrDeadlineExceeded)
 	})
 	defer timer.Stop()
 	// Whoever waited for this invocation went away: the function stops too.
 	stopOnCancel := context.AfterFunc(ctx, func() {
 		if errors.Is(context.Cause(ctx), context.Canceled) {
-			rt.Interrupt(errInvocationCanceled)
+			rt.Interrupt(ErrCanceled)
 		}
 	})
 	defer stopOnCancel()
 	defer rt.ClearInterrupt()
 
-	csObj := rt.NewObject()
-	if err := r.bindLog(rt, csObj, logs); err != nil {
-		return nil, err
+	if thrown := rt.Try(func() { res, err = r.callHandler(ctx, rt, call) }); thrown != nil {
+		res, err = nil, thrown
 	}
-	if err := r.bindKV(ctx, rt, csObj, manifest.Capabilities.KV, ScopeKV(r.kv, request.Tenant)); err != nil {
-		return nil, err
+	if err != nil {
+		return nil, settle(rt, err)
 	}
-	if err := r.bindCodeQ(ctx, rt, csObj, manifest.Capabilities.CodeQ, request.Tenant); err != nil {
-		return nil, err
-	}
-	if err := r.bindHTTP(ctx, rt, csObj, manifest.Capabilities.HTTP); err != nil {
-		return nil, err
-	}
-	if err := r.bindCadence(rt, csObj, request); err != nil {
-		return nil, err
-	}
-	if err := r.bindEnv(ctx, rt, csObj); err != nil {
-		return nil, err
-	}
-	if err := rt.Set("cs", csObj); err != nil {
-		return nil, err
-	}
-	if err := rt.Set("exports", map[string]any{}); err != nil {
-		return nil, err
-	}
-	// E5.01: wire the frozen import map so `import` statements in the
-	// publisher's function.js resolve against the bundle's deps/ subtree
-	// instead of failing to parse. bindImports is a no-op when the map
-	// is empty so v0.1 single-file bundles keep their fast path.
-	if err := bindImports(rt, importMap, files); err != nil {
-		return nil, err
-	}
+	return res, nil
+}
 
-	compiled := transformESModule(rewriteImportStatements(string(code)))
-	if _, err := rt.RunString(compiled); err != nil {
+// callHandler sets up the cs.* surface and the imports of the bundle in rt,
+// runs function.js and calls its default handler with the event and the
+// ctx of the invocation.
+func (r *Runner) callHandler(ctx context.Context, rt *goja.Runtime, call *jsCall) (*domain.FunctionResponse, error) {
+	if err := r.bindSurface(ctx, rt, call); err != nil {
 		return nil, err
 	}
-
-	h := rt.Get("__cs_default")
-	if goja.IsUndefined(h) || goja.IsNull(h) {
-		exportsObj := rt.Get("exports")
-		if obj := exportsObj.ToObject(rt); obj != nil {
-			h = obj.Get("default")
-		}
-	}
-	handler, ok := goja.AssertFunction(h)
-	if !ok {
-		return nil, fmt.Errorf("default handler not found")
-	}
-
-	ctxObj := map[string]any{
-		"activation_id": request.ActivationID,
-		"deadline_ms":   request.DeadlineMS,
-		"tenant":        request.Tenant,
-		"namespace":     request.Namespace,
-		"function":      request.Ref.Function,
-		"ref": map[string]any{
-			"alias":   request.Ref.Alias,
-			"version": request.Ref.Version,
-		},
-		// What started the invocation: for example the schedule and tick, the
-		// topic of a subscription, and "attempt" for work that is retried.
-		"trigger": map[string]any{"type": request.Trigger.Type, "source": TriggerSource(request.Trigger)},
-		"principal": map[string]any{
-			"sub":   request.Principal.Sub,
-			"roles": request.Principal.Roles,
-		},
-	}
-
-	val, err := handler(goja.Undefined(), rt.ToValue(request.Event), rt.ToValue(ctxObj))
+	handler, err := loadHandler(rt, call.files["function.js"], call.importMap, call.files)
 	if err != nil {
 		return nil, err
 	}
-
+	val, err := handler(goja.Undefined(), rt.ToValue(call.request.Event), rt.ToValue(ContextDoc(call.request)))
+	if err != nil {
+		return nil, err
+	}
 	resolved, err := r.awaitValue(ctx, rt, val)
 	if err != nil {
 		return nil, err
 	}
-
-	if goja.IsUndefined(resolved) || goja.IsNull(resolved) {
-		return &api.FunctionResponse{StatusCode: 200, Headers: map[string]string{}, Body: ""}, nil
-	}
-
-	if obj := resolved.ToObject(rt); obj != nil && obj.ClassName() == "Object" {
-		exported := resolved.Export()
-		raw, err := json.Marshal(exported)
-		if err != nil {
-			return nil, err
-		}
-		var res api.FunctionResponse
-		if err := json.Unmarshal(raw, &res); err != nil {
-			return nil, err
-		}
-		if res.StatusCode == 0 {
-			res.StatusCode = 200
-		}
-		if res.Headers == nil {
-			res.Headers = map[string]string{}
-		}
-		return &res, nil
-	}
-
-	body := JSONString(resolved.Export())
-	return &api.FunctionResponse{StatusCode: 200, Headers: map[string]string{}, Body: body}, nil
+	return toResponse(rt, resolved)
 }
 
-func (r *Runner) awaitValue(ctx context.Context, rt *goja.Runtime, val goja.Value) (goja.Value, error) {
-	prom, ok := val.Export().(*goja.Promise)
-	if !ok {
-		return val, nil
+// bindSurface installs the global cs, with what the manifest grants the
+// function, and an empty exports object.
+func (r *Runner) bindSurface(ctx context.Context, rt *goja.Runtime, call *jsCall) error {
+	csObj := rt.NewObject()
+	caps, tenant := call.manifest.Capabilities, call.request.Tenant
+	binds := []func() error{
+		func() error { return r.bindLog(rt, csObj, call.logs) },
+		func() error { return r.bindKV(ctx, rt, csObj, caps.KV, ScopeKV(r.kv, tenant)) },
+		func() error { return r.bindCodeQ(ctx, rt, csObj, caps.CodeQ, tenant) },
+		func() error { return r.bindHTTP(ctx, rt, csObj, caps.HTTP) },
+		func() error { return r.bindCadence(ctx, rt, csObj, call.request) },
+		func() error { return r.bindEnv(ctx, rt, csObj) },
+		func() error { return rt.Set("cs", csObj) },
+		func() error { return rt.Set("exports", map[string]any{}) },
 	}
-	if prom.State() == goja.PromiseStatePending {
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		default:
-			return nil, fmt.Errorf("pending promise is not supported")
-		}
-	}
-	if prom.State() == goja.PromiseStateRejected {
-		// Export() for JS Error objects tends to lose the meaningful message (often ends up as an empty map),
-		// so prefer extracting stack/message/name or falling back to JS stringification.
-		return nil, fmt.Errorf("%s", formatPromiseRejection(rt, prom.Result()))
-	}
-	return prom.Result(), nil
-}
-
-func formatPromiseRejection(rt *goja.Runtime, reason goja.Value) string {
-	isNilish := func(v goja.Value) bool {
-		return v == nil || goja.IsUndefined(v) || goja.IsNull(v)
-	}
-
-	if isNilish(reason) {
-		return "promise rejected"
-	}
-
-	// Error-like objects: prefer stack, then name/message.
-	if obj := reason.ToObject(rt); obj != nil {
-		stack := obj.Get("stack")
-		if !isNilish(stack) {
-			if s := strings.TrimSpace(stack.String()); s != "" && s != "[object Object]" && s != "undefined" {
-				return s
-			}
-		}
-
-		msg := obj.Get("message")
-		if !isNilish(msg) {
-			m := strings.TrimSpace(msg.String())
-			if m != "" && m != "[object Object]" && m != "undefined" {
-				name := obj.Get("name")
-				if !isNilish(name) {
-					n := strings.TrimSpace(name.String())
-					if n != "" && n != "[object Object]" && n != "undefined" {
-						return fmt.Sprintf("%s: %s", n, m)
-					}
-				}
-				return m
-			}
-		}
-	}
-
-	// JS stringification is usually meaningful for errors ("Error: boom").
-	if s := strings.TrimSpace(reason.String()); s != "" && s != "[object Object]" && s != "undefined" {
-		return s
-	}
-
-	// Last resort: JSON encoding of the exported value.
-	exported := reason.Export()
-	if exported == nil {
-		return "promise rejected"
-	}
-	if raw, err := json.Marshal(exported); err == nil && len(raw) > 0 {
-		return string(raw)
-	}
-	return fmt.Sprintf("%v", exported)
-}
-
-func (r *Runner) bindLog(rt *goja.Runtime, csObj *goja.Object, logs *logCollector) error {
-	logObj := rt.NewObject()
-	for _, level := range []string{"info", "warn", "error"} {
-		lvl := level
-		if err := logObj.Set(level, func(call goja.FunctionCall) goja.Value {
-			var v any
-			if len(call.Arguments) > 0 {
-				v = call.Argument(0).Export()
-			}
-			logs.Append(lvl, v)
-			return goja.Undefined()
-		}); err != nil {
+	for _, bind := range binds {
+		if err := bind(); err != nil {
 			return err
 		}
 	}
-	return csObj.Set("log", logObj)
+	return nil
 }
 
-// bindKV exposes cs.kv. kv is already confined to the invoking tenant (see
-// ScopeKV); the manifest prefixes only narrow access inside that tenant.
-func (r *Runner) bindKV(ctx context.Context, rt *goja.Runtime, csObj *goja.Object, caps api.ManifestKVCaps, kv TenantKV) error {
-	ops := map[string]struct{}{}
-	for _, op := range caps.Ops {
-		ops[op] = struct{}{}
-	}
-	allowedPrefixes := append([]string(nil), caps.Prefixes...)
-	sort.Strings(allowedPrefixes)
-
-	check := func(op, key string) error {
-		if _, ok := ops[op]; !ok {
-			return cserrors.New(cserrors.CSRuntimeCapDenied, "kv op not allowed")
-		}
-		for _, p := range allowedPrefixes {
-			if strings.HasPrefix(key, p) {
-				return nil
-			}
-		}
-		return cserrors.New(cserrors.CSRuntimeCapDenied, "kv prefix not allowed")
-	}
-
-	kvObj := rt.NewObject()
-	if err := kvObj.Set("get", func(call goja.FunctionCall) goja.Value {
-		key := call.Argument(0).String()
-		if err := check("get", key); err != nil {
-			panic(rt.NewGoError(err))
-		}
-		value, err := kv.Get(ctx, key)
-		if err != nil {
-			panic(rt.NewGoError(err))
-		}
-		if value == "" {
-			return goja.Null()
-		}
-		var decoded any
-		if json.Unmarshal([]byte(value), &decoded) == nil {
-			return rt.ToValue(decoded)
-		}
-		return rt.ToValue(value)
-	}); err != nil {
-		return err
-	}
-	if err := kvObj.Set("set", func(call goja.FunctionCall) goja.Value {
-		key := call.Argument(0).String()
-		if err := check("set", key); err != nil {
-			panic(rt.NewGoError(err))
-		}
-		value := JSONString(call.Argument(1).Export())
-		ttl := 0
-		if len(call.Arguments) >= 3 {
-			if opt, ok := call.Argument(2).(*goja.Object); ok {
-				if seconds := opt.Get("ttlSeconds"); seconds != nil {
-					ttl = int(seconds.ToInteger())
-				}
-			}
-		}
-		if err := kv.Set(ctx, key, value, ttl); err != nil {
-			panic(rt.NewGoError(err))
-		}
-		return goja.Undefined()
-	}); err != nil {
-		return err
-	}
-	if err := kvObj.Set("del", func(call goja.FunctionCall) goja.Value {
-		key := call.Argument(0).String()
-		if err := check("del", key); err != nil {
-			panic(rt.NewGoError(err))
-		}
-		if err := kv.Del(ctx, key); err != nil {
-			panic(rt.NewGoError(err))
-		}
-		return goja.Undefined()
-	}); err != nil {
-		return err
-	}
-	return csObj.Set("kv", kvObj)
-}
-
-func (r *Runner) bindCodeQ(ctx context.Context, rt *goja.Runtime, csObj *goja.Object, caps api.ManifestCodeQCaps, tenant string) error {
-	codeqObj := rt.NewObject()
-	allowed := append([]string(nil), caps.PublishTopics...)
-	sort.Strings(allowed)
-
-	matches := func(topic string) bool {
-		for _, allow := range allowed {
-			if strings.HasSuffix(allow, "*") {
-				if strings.HasPrefix(topic, strings.TrimSuffix(allow, "*")) {
-					return true
-				}
-				continue
-			}
-			if topic == allow {
-				return true
-			}
-		}
-		return false
-	}
-
-	if err := codeqObj.Set("publish", func(call goja.FunctionCall) goja.Value {
-		topic := call.Argument(0).String()
-		// The platform namespace is checked before the manifest list so a
-		// wildcard such as "*" can never open it.
-		if IsReservedTopic(topic) {
-			panic(rt.NewGoError(cserrors.New(cserrors.CSRuntimeCapDenied, "codeq topic is reserved for the platform")))
-		}
-		if !matches(topic) {
-			panic(rt.NewGoError(cserrors.New(cserrors.CSRuntimeCapDenied, "codeq topic not allowed")))
-		}
-		var payload any
-		if len(call.Arguments) > 1 {
-			payload = call.Argument(1).Export()
-		}
-		if err := r.codeq.Publish(ctx, tenant, topic, payload); err != nil {
-			panic(rt.NewGoError(err))
-		}
-		return goja.Undefined()
-	}); err != nil {
-		return err
-	}
-	return csObj.Set("codeq", codeqObj)
-}
-
-func (r *Runner) bindHTTP(ctx context.Context, rt *goja.Runtime, csObj *goja.Object, caps api.ManifestHTTPCaps) error {
-	httpObj := rt.NewObject()
-	allow := append([]string(nil), caps.AllowHosts...)
-	sort.Strings(allow)
-
-	// matcher is captured per-activation: bindHTTP runs once per
-	// invocation so the closure sees the policy that was current at
-	// dispatch time. A nil matcher means "no tenant policy" and the
-	// runner falls back to the manifest http.allowHosts list — that
-	// preserves the legacy v0.1 behaviour for tenants who have not
-	// uploaded an EgressPolicy yet (roadmap E6.02).
-	matcher := egressMatcherFromContext(ctx)
-
-	isAllowedHost := func(host string) bool {
-		for _, h := range allow {
-			if strings.EqualFold(host, h) {
-				return true
-			}
-		}
-		return false
-	}
-
-	if err := httpObj.Set("fetch", func(call goja.FunctionCall) goja.Value {
-		rawURL := call.Argument(0).String()
-		u, err := url.Parse(rawURL)
-		if err != nil {
-			panic(rt.NewGoError(err))
-		}
-		// checkHost is applied to the requested URL and again to every
-		// redirect target. The per-tenant egress allowlist runs FIRST so
-		// a denial surfaces as CS_EGRESS_DENIED (403) rather than the
-		// generic capability-denied 403. The manifest http.allowHosts
-		// list and the blocked-address check still run afterwards; the
-		// egress matcher only widens the denial surface, never the allow
-		// surface. The connection itself is checked again at dial time
-		// (egress.DialControl).
-		checkHost := func(hostname string) error {
-			if matcher != nil && !matcher.Allowed(hostname) {
-				return cserrors.New(cserrors.CSEgressDenied, "egress denied: "+matcher.DenyReason(hostname))
-			}
-			if !isAllowedHost(hostname) {
-				return cserrors.New(cserrors.CSRuntimeCapDenied, "http host not allowed")
-			}
-			if r.allowPrivateIPCheck {
-				denied, err := egress.HostBlocked(hostname)
-				if err != nil {
-					return err
-				}
-				if denied {
-					return cserrors.New(cserrors.CSRuntimeCapDenied, "private ip denied")
-				}
-			}
-			return nil
-		}
-		if err := checkHost(u.Hostname()); err != nil {
-			panic(rt.NewGoError(err))
-		}
-		if u.Scheme != "http" && u.Scheme != "https" {
-			panic(rt.NewGoError(cserrors.New(cserrors.CSRuntimeCapDenied, "http scheme not allowed")))
-		}
-
-		method := http.MethodGet
-		headers := map[string]string{}
-		body := ""
-		timeoutMS := caps.TimeoutMS
-		if len(call.Arguments) > 1 {
-			opt := call.Argument(1).ToObject(rt)
-			if opt != nil {
-				if m := opt.Get("method"); !goja.IsUndefined(m) {
-					method = strings.ToUpper(m.String())
-				}
-				if b := opt.Get("body"); !goja.IsUndefined(b) && !goja.IsNull(b) {
-					body = b.String()
-				}
-				if h := opt.Get("headers"); !goja.IsUndefined(h) && !goja.IsNull(h) {
-					if exported, ok := h.Export().(map[string]any); ok {
-						for k, v := range exported {
-							headers[k] = fmt.Sprintf("%v", v)
-						}
-					}
-				}
-				if t := opt.Get("timeoutMs"); !goja.IsUndefined(t) && !goja.IsNull(t) {
-					value := int(t.ToInteger())
-					if value > 0 && value < timeoutMS {
-						timeoutMS = value
-					}
-				}
-			}
-		}
-
-		reqCtx, cancel := context.WithTimeout(ctx, time.Duration(timeoutMS)*time.Millisecond)
-		defer cancel()
-		req, err := http.NewRequestWithContext(reqCtx, method, rawURL, strings.NewReader(body))
-		if err != nil {
-			panic(rt.NewGoError(err))
-		}
-		for k, v := range headers {
-			req.Header.Set(k, v)
-		}
-		// Inject X-CS-Parent-Activation so a downstream cs-http-gateway can
-		// link the child activation back to this one. The invoker stamps
-		// the current activation ID onto ctx via observability.WithParent
-		// before running user code; if it's missing this is a no-op. See
-		// wiki/Operators-Observability.md.
-		observability.InjectParentHeader(req, ctx)
-		resp, err := egress.WithRedirectCheck(r.httpClient, checkHost).Do(req)
-		if err != nil {
-			panic(rt.NewGoError(err))
-		}
-		defer resp.Body.Close()
-		bytes, _ := io.ReadAll(io.LimitReader(resp.Body, egress.MaxResponseBodyBytes+1))
-		if len(bytes) > egress.MaxResponseBodyBytes {
-			panic(rt.NewGoError(cserrors.New(cserrors.CSRuntimeCapDenied, "http response body exceeds the host limit")))
-		}
-		hdr := map[string]string{}
-		for k, values := range resp.Header {
-			if len(values) > 0 {
-				hdr[strings.ToLower(k)] = strings.Join(values, ",")
-			}
-		}
-		ret := map[string]any{
-			"status":          resp.StatusCode,
-			"headers":         hdr,
-			"body":            base64.StdEncoding.EncodeToString(bytes),
-			"isBase64Encoded": true,
-		}
-		return rt.ToValue(ret)
-	}); err != nil {
-		return err
-	}
-
-	return csObj.Set("http", httpObj)
-}
-
-func (r *Runner) bindCadence(rt *goja.Runtime, csObj *goja.Object, req api.InvocationRequest) error {
-	cad := rt.NewObject()
-	if err := cad.Set("heartbeat", func(call goja.FunctionCall) goja.Value {
-		if req.Trigger.Type != "cadence" {
-			panic(rt.NewGoError(cserrors.New(cserrors.CSRuntimeCapDenied, "cadence heartbeat only for cadence trigger")))
-		}
-		return goja.Undefined()
-	}); err != nil {
-		return err
-	}
-	// E8.01: cs.cadence.scheduleActivity is a workflow-only API. A
-	// cs function running under cs-invoker-pool (i.e., an Activity)
-	// must never reach the workflow host's decision recorder; if it
-	// tried, the call would have no DecisionTask to attach a
-	// decision to and the workflow execution would silently drift
-	// from history. Surface a typed capability-denied error so the
-	// author gets a clear "this is the wrong runtime" hint instead
-	// of an undefined-method TypeError. The real binding (the one
-	// that records ScheduleActivityTask decisions) lives in
-	// internal/cadence/workflow/executor.go and runs inside the
-	// workflow executor's own goja runtime.
-	if err := cad.Set("scheduleActivity", func(call goja.FunctionCall) goja.Value {
-		panic(rt.NewGoError(cserrors.New(cserrors.CSRuntimeCapDenied, "cs.cadence.scheduleActivity is available only inside Cadence workflows (manifest cadence.kind == \"workflow\")")))
-	}); err != nil {
-		return err
-	}
-	return csObj.Set("cadence", cad)
-}
-
-// bindEnv exposes the per-activation secret env to user code as
-// cs.env.get(name). The map is populated by cs-invoker-pool from the
-// configured external secret provider (E6.01) and stamped onto the
-// context via runtime.WithEnv. Missing names return null so a function
-// can distinguish "unconfigured" from an empty-string value, and
-// cs.env.list() returns the declared names (not the values) so a
-// function can introspect without leaking material into a result.
-func (r *Runner) bindEnv(ctx context.Context, rt *goja.Runtime, csObj *goja.Object) error {
-	env := EnvFromContext(ctx)
-	envObj := rt.NewObject()
-	if err := envObj.Set("get", func(call goja.FunctionCall) goja.Value {
-		name := call.Argument(0).String()
-		if name == "" {
-			return goja.Null()
-		}
-		v, ok := env[name]
-		if !ok {
-			return goja.Null()
-		}
-		return rt.ToValue(v)
-	}); err != nil {
-		return err
-	}
-	if err := envObj.Set("list", func(call goja.FunctionCall) goja.Value {
-		names := make([]string, 0, len(env))
-		for k := range env {
-			names = append(names, k)
-		}
-		sort.Strings(names)
-		return rt.ToValue(names)
-	}); err != nil {
-		return err
-	}
-	return csObj.Set("env", envObj)
-}
-
-func transformESModule(src string) string {
-	trimmed := strings.TrimSpace(src)
-	if !strings.Contains(trimmed, "export default") {
-		return src + "\nif (typeof exports !== 'undefined' && exports.default) { globalThis.__cs_default = exports.default; }\n"
-	}
-	if match := exportDefaultNamedRegex.FindStringSubmatch(src); len(match) > 2 {
-		name := match[2]
-		replaced := exportDefaultNamedRegex.ReplaceAllString(src, "${1}function "+name+"(")
-		return replaced + "\nglobalThis.__cs_default = " + name + ";\n"
-	}
-	if exportDefaultAnonRegex.MatchString(src) {
-		replaced := exportDefaultAnonRegex.ReplaceAllString(src, "const __cs_default = ${1}function(")
-		return replaced + "\nglobalThis.__cs_default = __cs_default;\n"
-	}
-	replaced := strings.Replace(src, "export default", "const __cs_default =", 1)
-	return replaced + "\nglobalThis.__cs_default = __cs_default;\n"
-}
-
-type logCollector struct {
-	mu        sync.Mutex
-	maxBytes  int
-	bytesUsed int
-	truncated bool
-	lines     []string
-	// sink, when set, gets each line as it is written.
-	sink func(line string)
-	// secrets are taken out of each line before it is measured.
-	secrets map[string]string
-}
-
-func (l *logCollector) keep(line string) {
-	l.lines = append(l.lines, line)
-	l.bytesUsed += len(line)
-	if l.sink != nil {
-		l.sink(line)
-	}
-}
-
-func (l *logCollector) Append(level string, value any) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	line := Redact(fmt.Sprintf("[%s] %s", level, JSONString(value)), l.secrets)
-	if l.bytesUsed+len(line) > l.maxBytes {
-		remaining := l.maxBytes - l.bytesUsed
-		if remaining > 0 {
-			l.keep(line[:remaining])
-		}
-		l.truncated = true
-		return
-	}
-	l.keep(line)
-}
-
-func (l *logCollector) Logs() []string {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	out := make([]string, len(l.lines))
-	copy(out, l.lines)
-	return out
-}
-
-func (l *logCollector) Truncated() bool {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.truncated
-}
-
-func denyPrivateHost(hostname string) (bool, error) {
-	return egress.HostBlocked(hostname)
-}
-
-// selectRunner returns the registered Executor for a non-cs-js
-// runtime, or nil to indicate the caller should use the cs-js fast
-// path. The cs-js runtime is the implicit default and lives on
-// *Runner itself, so we deliberately skip the registry lookup for
-// it — there is no SimpleHandler-to-Executor coercion to do, and
-// returning *Runner here would cause an infinite recursion on
-// Execute. Adapter packages (internal/runtime/wasm, internal/runtime/
-// python) register their Executor with DefaultRegistry via init()
-// functions, so a blank import of the package is enough to wire in
-// the runtime.
-func selectRunner(runtime string) Executor {
+// selectRunner returns the Executor of the runner's registry for a non-cs-js
+// runtime, or nil to indicate the caller should use the cs-js fast path. The
+// cs-js runtime is the implicit default and lives on *Runner itself, so the
+// registry is not asked for it: its entry is a slot, and returning *Runner
+// here would recurse into Execute. A runtime whose entry is a slot, or that
+// has none, also returns nil; the caller answers CS_RUNTIME_UNSUPPORTED.
+func (r *Runner) selectRunner(runtime string) Executor {
 	if isCSJS(runtime) {
 		return nil
 	}
-	handler, ok := DefaultRegistry.Lookup(runtime)
-	if !ok || handler == nil {
-		return nil
-	}
-	exec, ok := handler.(Executor)
+	exec, ok := r.runtimes.Executor(runtime)
 	if !ok {
-		// A SimpleHandler is registered for the runtime name (so the
-		// control plane accepts publishes) but no concrete Executor
-		// is installed in this binary. Caller surfaces this as
-		// CS_RUNTIME_UNSUPPORTED.
 		return nil
 	}
 	return exec
@@ -930,9 +284,5 @@ func selectRunner(runtime string) Executor {
 // implicit default and resolves to cs-js (manifests pre-dating the
 // runtime discriminator round-trip unchanged).
 func isCSJS(runtime string) bool {
-	return runtime == "" || runtime == api.RuntimeCSJS
-}
-
-func isPrivateIP(ip net.IP) bool {
-	return egress.IsBlockedIP(ip)
+	return runtime == "" || runtime == domain.RuntimeCSJS
 }

@@ -118,27 +118,22 @@ harness — is documented under
 
 ## Does Sous support child workflows or signals?
 
-No. What works today is activity execution. The Cadence poller (the
-`cadence` role of `cs-server`) polls a Cadence service for activity
-tasks, hands each task straight to an invoker as a normal
-`InvocationRequest`, waits for the outcome, and reports it back. The
-workflow itself is written with a Cadence client library and runs in a
-Cadence worker of its own; it calls Sous functions as activities.
+Signals, yes; child workflows, no. Sous runs Cadence workflows written as
+cs-js functions: the Cadence poller (the `cadence` role of `cs-server`)
+replays a workflow against the history of its run for each decision task
+of a workflow binding, and runs the activities it schedules, through an
+activity binding, on an invoker. The workflow API, `cs.workflow`, schedules activities (with
+timeouts and retry policies, one at a time or several with
+`Promise.all`), starts durable timers, waits for signals, records side
+effects, and completes or fails the run. Activities can send heartbeats
+and learn of their cancellation. A workflow written with a Cadence
+client library can also call Sous functions as activities.
 
-The poller also contains a decision-task path for workflows written as
-Sous functions (E8.01), and the control plane runs the determinism
-linter described in
-[Development Tools: Determinism Linter](Development-Tools-Determinism-Linter)
-when a manifest declares a workflow. But a worker binding of kind
-`workflow` cannot be created: the API and `cs cadence worker create` do
-not set a binding's kind, so every binding polls activity tasks. Until
-that changes, a Cadence workflow cannot be run as a Sous function.
-
-Child workflow invocation, external signals, queries, continue-as-new,
-and cancellation propagation are not implemented on either path; they
-are tracked under the E8 epic in [Reference Roadmap](Reference-Roadmap).
-[Building a Workflow](Tutorial-Building-a-Workflow) shows what can be
-built today.
+Child workflows, continue-as-new, queries, cancelling an activity or a
+timer from a Sous workflow, search attributes and local activities are
+not implemented. [Programming Model: Workflows](Programming-Model-Workflows)
+describes what exists, and [Building a Workflow](Tutorial-Building-a-Workflow)
+runs a workflow end to end on a local Cadence.
 
 ## How is the supply chain hardened?
 
@@ -155,14 +150,15 @@ verify against the tenant's active key is refused with
 
 At invocation time, the invoker checks the bytes it loads against the
 version's SHA-256, and re-verifies the signature of a signed version
-against the tenant's active key when it loads the bundle. This catches
+with the tenant's key that signed it when it loads the bundle. This catches
 storage corruption and tampering between publish and execute. The
 capability model layers on top: even if a signed bundle is loaded, the
 runtime refuses to execute any capability the manifest did not declare.
 
 The implementation lives under E5 (Packaging, dependencies and supply
 chain) on the roadmap. The signing keys of E5.02 are kept per tenant,
-one active key at a time; the SBOM of E5.03 is generated at publish and
+one active key at a time, with the earlier ones kept to verify the
+versions they signed; the SBOM of E5.03 is generated at publish and
 read back with `GET .../versions/{version}/sbom`. Operators who need a deeper walkthrough
 of the threat model and the verification path should read
 [Operators: Security](Operators-Security) and
@@ -279,7 +275,7 @@ delivers the message again. If the work could not be carried out because
 storage or codeQ did not answer, the message goes back to the queue with
 a growing pause (1 s, 4 s, 16 s and so on, up to five minutes); this
 does not count as an attempt of the retry policy. codeQ dead-letters a
-message of the installation's own topics after twenty deliveries; a
+message of the installation's own topics after fifty deliveries; a
 message on a tenant's topic follows the limit codeQ itself is configured
 with. A message that is delivered again
 after its work finished is answered with the stored outcome, without
@@ -314,8 +310,8 @@ activity) does not pass through codeQ: it goes straight to an invoker.
 codeQ is also what lets user functions emit events for downstream
 consumers under the `codeq.publish` capability.
 
-The message format is documented under `spec/cs.invoke.v1.json` and the
-related schemas; the topics are described in
+The message format is documented in
+[Reference: Schemas](Reference-Schemas#2-invocationrequest); the topics are described in
 [Event Sources: codeQ Topics](Event-Sources-codeQ-Topics) and the setup in
 [Enabled Services: codeQ](Enabled-Services-codeQ). A topic is a work
 queue: each message goes to one consumer, at least once. There are no
@@ -333,7 +329,7 @@ tenant that neither publishes nor subscribes needs none.
 ## How is local development kept in parity with the cluster?
 
 The `cs` CLI links against the same runtime libraries that
-the invoker uses, so `cs fn test --path mine` exercises the
+the invoker uses, so `cs fn test mine` exercises the
 function under the same `goja` (or Python, or `wazero`) host that the
 cluster will use. Capability enforcement, host APIs, timeout handling,
 and error mapping are identical because they are the same code. The
@@ -374,7 +370,7 @@ Versions are addressed by a monotonically increasing integer per
 function; each also records the SHA-256 of its bundle. Once a version is
 published, neither its code nor its manifest can change — a new version
 must be published instead. Aliases can be moved between versions freely
-with `cs fn alias set`, and each move is a `function.alias.set` audit event, so
+with `cs alias set`, and each move is a `function.alias.set` audit event, so
 the alias's history can be read back from the audit stream.
 
 Promotion workflows — for example, promoting a function from `dev` to

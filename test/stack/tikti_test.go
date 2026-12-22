@@ -15,8 +15,7 @@ import (
 	"github.com/osvaldoandrade/sous/internal/authz"
 	"github.com/osvaldoandrade/sous/internal/config"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
-	_ "github.com/osvaldoandrade/sous/internal/plugins/drivers"
-	"github.com/osvaldoandrade/sous/internal/plugins/registry"
+	"github.com/osvaldoandrade/sous/internal/plugins/authn/tikti"
 )
 
 func stackEnv(t *testing.T, name string) string {
@@ -37,9 +36,9 @@ func TestTiktiAccessTokenIsAccepted(t *testing.T) {
 	cfg.Plugins.AuthN.Tikti.IssuerURL = stackEnv(t, "SOUS_STACK_TIKTI_URL")
 	cfg.Plugins.AuthN.Tikti.Audience = stackEnv(t, "SOUS_STACK_AUDIENCE")
 	tenant := stackEnv(t, "SOUS_STACK_TENANT")
-	provider, err := registry.NewAuthN(cfg)
+	provider, err := tikti.NewFromConfig(cfg)
 	if err != nil {
-		t.Fatalf("registry.NewAuthN: %v", err)
+		t.Fatalf("tikti.NewFromConfig: %v", err)
 	}
 
 	principal, err := provider.Introspect(context.Background(), stackEnv(t, "SOUS_STACK_ACCESS_TOKEN"))
@@ -72,7 +71,7 @@ func TestTiktiAccessTokenIsAccepted(t *testing.T) {
 
 	// A token for another audience of the same Tikti is refused.
 	cfg.Plugins.AuthN.Tikti.Audience = "not-sous"
-	other, err := registry.NewAuthN(cfg)
+	other, err := tikti.NewFromConfig(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}

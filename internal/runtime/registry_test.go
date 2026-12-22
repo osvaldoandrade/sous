@@ -7,9 +7,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/osvaldoandrade/sous/internal/api"
 	"github.com/osvaldoandrade/sous/internal/bundle"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
+	"github.com/osvaldoandrade/sous/internal/httpx"
 )
 
 func TestRegistryRegisterLookup(t *testing.T) {
@@ -79,7 +80,7 @@ func TestRegistryEnsureSupported(t *testing.T) {
 	if csErr.Code != cserrors.CSRuntimeUnsupported {
 		t.Fatalf("code = %s, want %s", csErr.Code, cserrors.CSRuntimeUnsupported)
 	}
-	if got := cserrors.StatusCode(csErr.Code); got != 400 {
+	if got := httpx.StatusCode(csErr.Code); got != 400 {
 		t.Fatalf("status = %d, want 400", got)
 	}
 }
@@ -99,9 +100,20 @@ func TestRegistryNilSafe(t *testing.T) {
 	r.Register(SimpleHandler{N: "cs-js"})
 }
 
-func TestDefaultRegistryHasCSJS(t *testing.T) {
-	if !DefaultRegistry.Has(api.RuntimeCSJS) {
-		t.Fatal("DefaultRegistry must include cs-js out of the box")
+// The slots of Placeholders hold every runtime the manifest accepts, and run
+// none of them.
+func TestPlaceholdersHaveCSJS(t *testing.T) {
+	placeholders := NewRegistry(Placeholders()...)
+	if !placeholders.Has(domain.RuntimeCSJS) {
+		t.Fatal("the placeholders must include cs-js out of the box")
+	}
+	for _, name := range domain.SupportedManifestRuntimes {
+		if !placeholders.Has(name) {
+			t.Errorf("the placeholders lack %s", name)
+		}
+		if _, ok := placeholders.Executor(name); ok {
+			t.Errorf("the placeholder of %s runs functions", name)
+		}
 	}
 }
 
@@ -109,36 +121,31 @@ func TestDefaultRegistryHasCSJS(t *testing.T) {
 // helper inside Runner.Execute routes a non-cs-js bundle to the
 // adapter registered for that runtime. We borrow the cs-python slot
 // (the validator accepts the runtime name) and replace it with a
-// fakeExecutor for the duration of the test, then assert the fake's
-// Execute produced the response instead of the cs-js runJS path.
-// This is the seam that lets internal/runtime/python and
+// fakeExecutor in the registry the runner is wired with, then assert
+// the fake's Execute produced the response instead of the cs-js runJS
+// path. This is the seam that lets internal/runtime/python and
 // internal/runtime/wasm take over without cs-invoker-pool growing
 // dispatch logic.
 func TestRunnerDispatchesToRegisteredExecutor(t *testing.T) {
-	original, hadOriginal := DefaultRegistry.Lookup(api.RuntimeCSPython)
-	DefaultRegistry.Register(&fakeExecutor{name: api.RuntimeCSPython, body: "from-fake"})
-	t.Cleanup(func() {
-		if hadOriginal && original != nil {
-			DefaultRegistry.Register(original)
-		}
-	})
+	runtimes := NewRegistry(Placeholders()...)
+	runtimes.Register(&fakeExecutor{name: domain.RuntimeCSPython, body: "from-fake"})
 
-	r := NewRunner(nil, nil, 0, 0, 0)
+	r := New(Wiring{}, runtimes)
 
-	manifest := api.FunctionManifest{
+	manifest := domain.Manifest{
 		Schema:  "cs.function.script.v1",
-		Runtime: api.RuntimeCSPython,
+		Runtime: domain.RuntimeCSPython,
 		Entry:   "function.py",
 		Handler: "default",
-		Limits: api.ManifestLimits{
+		Limits: domain.ManifestLimits{
 			TimeoutMS:      3000,
 			MemoryMB:       64,
 			MaxConcurrency: 1,
 		},
-		Capabilities: api.ManifestCapabilities{
-			KV:    api.ManifestKVCaps{Prefixes: []string{"ctr:"}, Ops: []string{"get"}},
-			CodeQ: api.ManifestCodeQCaps{PublishTopics: []string{"jobs.*"}},
-			HTTP:  api.ManifestHTTPCaps{AllowHosts: []string{"example.com"}, TimeoutMS: 1500},
+		Capabilities: domain.ManifestCapabilities{
+			KV:    domain.ManifestKVCaps{Prefixes: []string{"ctr:"}, Ops: []string{"get"}},
+			CodeQ: domain.ManifestCodeQCaps{PublishTopics: []string{"jobs.*"}},
+			HTTP:  domain.ManifestHTTPCaps{AllowHosts: []string{"example.com"}, TimeoutMS: 1500},
 		},
 	}
 	mraw, err := json.Marshal(manifest)
@@ -153,13 +160,13 @@ func TestRunnerDispatchesToRegisteredExecutor(t *testing.T) {
 		t.Fatalf("BuildCanonical: %v", err)
 	}
 
-	out := r.Execute(context.Background(), tarBytes, api.InvocationRequest{
+	out := r.Execute(context.Background(), tarBytes, domain.InvocationRequest{
 		ActivationID: "act-1",
 		Tenant:       "t_abc123",
 		Namespace:    "payments",
-		Ref:          api.FunctionRef{Function: "fn", Version: 1},
-		Trigger:      api.Trigger{Type: "api", Source: map[string]any{}},
-		Principal:    api.Principal{Sub: "user:1", Roles: []string{"role:app"}},
+		Ref:          domain.Ref{Function: "fn", Version: 1},
+		Trigger:      domain.Trigger{Type: "api", Source: map[string]any{}},
+		Principal:    domain.Principal{Sub: "user:1", Roles: []string{"role:app"}},
 		DeadlineMS:   time.Now().Add(2 * time.Second).UnixMilli(),
 		Event:        map[string]any{},
 	})
@@ -178,60 +185,55 @@ func TestRunnerDispatchesToRegisteredExecutor(t *testing.T) {
 // Execute method) for a synthetic runtime name and asserting the
 // invocation returns the typed error code.
 func TestRunnerRejectsUnregisteredExecutor(t *testing.T) {
-	// Replace the cs-wasm slot temporarily with a SimpleHandler so
-	// the dispatch helper sees a Handler-without-Executor. We pick
-	// cs-wasm because (a) Validate accepts it, and (b) when the wasm
-	// package is not imported by this test binary, DefaultRegistry
-	// already holds a SimpleHandler placeholder per init() in
-	// registry.go. We assert the placeholder behaviour is preserved.
-	original, hadOriginal := DefaultRegistry.Lookup(api.RuntimeCSWASM)
-	DefaultRegistry.Register(SimpleHandler{N: api.RuntimeCSWASM})
-	t.Cleanup(func() {
-		if hadOriginal && original != nil {
-			DefaultRegistry.Register(original)
-		}
-	})
+	// The cs-wasm slot of the placeholders is a SimpleHandler, so the
+	// dispatch helper sees a Handler-without-Executor. We pick cs-wasm
+	// because (a) Validate accepts it, and (b) a program that does not
+	// wire the wasm adapter keeps that placeholder. We assert the
+	// placeholder behaviour is preserved, for a runner wired with the
+	// placeholders and for one wired with no registry at all.
+	runtimes := NewRegistry(Placeholders()...)
 
-	manifest := api.FunctionManifest{
+	manifest := domain.Manifest{
 		Schema:  "cs.function.script.v1",
-		Runtime: api.RuntimeCSWASM,
+		Runtime: domain.RuntimeCSWASM,
 		Entry:   "module.wasm",
 		Handler: "default",
-		Limits: api.ManifestLimits{
+		Limits: domain.ManifestLimits{
 			TimeoutMS:      3000,
 			MemoryMB:       64,
 			MaxConcurrency: 1,
 		},
-		Capabilities: api.ManifestCapabilities{
-			KV:    api.ManifestKVCaps{Prefixes: []string{"ctr:"}, Ops: []string{"get"}},
-			CodeQ: api.ManifestCodeQCaps{PublishTopics: []string{"jobs.*"}},
-			HTTP:  api.ManifestHTTPCaps{AllowHosts: []string{"example.com"}, TimeoutMS: 1500},
+		Capabilities: domain.ManifestCapabilities{
+			KV:    domain.ManifestKVCaps{Prefixes: []string{"ctr:"}, Ops: []string{"get"}},
+			CodeQ: domain.ManifestCodeQCaps{PublishTopics: []string{"jobs.*"}},
+			HTTP:  domain.ManifestHTTPCaps{AllowHosts: []string{"example.com"}, TimeoutMS: 1500},
 		},
 	}
 	mraw, _ := json.Marshal(manifest)
 	tarBytes, _, _, err := bundle.BuildCanonical(map[string][]byte{
 		"manifest.json": mraw,
-		"module.wasm":   []byte{0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00},
+		"module.wasm":   {0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00},
 	})
 	if err != nil {
 		t.Fatalf("BuildCanonical: %v", err)
 	}
-	r := NewRunner(nil, nil, 0, 0, 0)
-	out := r.Execute(context.Background(), tarBytes, api.InvocationRequest{
-		ActivationID: "act-1",
-		Tenant:       "t_abc123",
-		Namespace:    "payments",
-		Ref:          api.FunctionRef{Function: "fn", Version: 1},
-		Trigger:      api.Trigger{Type: "api", Source: map[string]any{}},
-		Principal:    api.Principal{Sub: "user:1", Roles: []string{"role:app"}},
-		DeadlineMS:   time.Now().Add(2 * time.Second).UnixMilli(),
-		Event:        map[string]any{},
-	})
-	if out.Status != "error" {
-		t.Fatalf("status = %q, want error", out.Status)
-	}
-	if out.ResolvedCode != cserrors.CSRuntimeUnsupported {
-		t.Fatalf("resolved code = %q, want %q (err=%+v)", out.ResolvedCode, cserrors.CSRuntimeUnsupported, out.Error)
+	for name, r := range map[string]*Runner{"placeholders": New(Wiring{}, runtimes), "no registry": NewRunner(nil, nil, 0, 0, 0)} {
+		out := r.Execute(context.Background(), tarBytes, domain.InvocationRequest{
+			ActivationID: "act-1",
+			Tenant:       "t_abc123",
+			Namespace:    "payments",
+			Ref:          domain.Ref{Function: "fn", Version: 1},
+			Trigger:      domain.Trigger{Type: "api", Source: map[string]any{}},
+			Principal:    domain.Principal{Sub: "user:1", Roles: []string{"role:app"}},
+			DeadlineMS:   time.Now().Add(2 * time.Second).UnixMilli(),
+			Event:        map[string]any{},
+		})
+		if out.Status != "error" {
+			t.Fatalf("%s: status = %q, want error", name, out.Status)
+		}
+		if out.ResolvedCode != cserrors.CSRuntimeUnsupported {
+			t.Fatalf("%s: resolved code = %q, want %q (err=%+v)", name, out.ResolvedCode, cserrors.CSRuntimeUnsupported, out.Error)
+		}
 	}
 }
 
@@ -246,14 +248,14 @@ type fakeExecutor struct {
 
 func (f *fakeExecutor) Name() string { return f.name }
 
-func (f *fakeExecutor) Execute(_ context.Context, _ []byte, _ api.InvocationRequest) ExecutionOutput {
+func (f *fakeExecutor) Execute(_ context.Context, _ []byte, _ domain.InvocationRequest) ExecutionOutput {
 	body := f.body
 	if body == "" {
 		body = "ok"
 	}
 	return ExecutionOutput{
 		Status: "success",
-		Result: &api.FunctionResponse{
+		Result: &domain.FunctionResponse{
 			StatusCode: 200,
 			Headers:    map[string]string{},
 			Body:       body,

@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"path/filepath"
@@ -55,6 +56,12 @@ func peekRuntime(files map[string][]byte) string {
 	return probe.Runtime
 }
 
+// BuildCanonical packs files into the canonical bundle of a function: a tar
+// of the files in path order, with fixed modes and no timestamps, so that
+// the same files always make the same bytes. It returns the bundle, its
+// hex SHA-256 and its size. The files must hold manifest.json and the entry
+// file of the manifest's runtime, and every path must stay inside the
+// bundle.
 func BuildCanonical(files map[string][]byte) ([]byte, string, int, error) {
 	if len(files) == 0 {
 		return nil, "", 0, fmt.Errorf("files cannot be empty")
@@ -120,17 +127,21 @@ func validFilePath(name string) bool {
 	return true
 }
 
+// VerifySHA256 reports whether expected is the hex SHA-256 of data.
 func VerifySHA256(data []byte, expected string) bool {
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:]) == expected
 }
 
+// ExtractTar unpacks a bundle into its regular files by path. It refuses a
+// path that leaves the bundle and a bundle without manifest.json or the entry
+// file of the manifest's runtime.
 func ExtractTar(data []byte) (map[string][]byte, error) {
 	tr := tar.NewReader(bytes.NewReader(data))
 	out := make(map[string][]byte)
 	for {
 		hdr, err := tr.Next()
-		if err == io.EOF {
+		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {

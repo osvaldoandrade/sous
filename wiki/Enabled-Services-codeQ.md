@@ -10,7 +10,7 @@ codeQ takes the tenant of a request only from its access token. Sous uses that t
 
 | Queue | Whose credential reaches it | What it carries |
 | --- | --- | --- |
-| Platform queues | The installation's | `cs.invoke`, `cs.schedule`, `cs.dlq.invoke`, `cs.audit.<tenant>`, `cs.cadence.heartbeat` |
+| Platform queues | The installation's | `cs.invoke`, `cs.schedule`, `cs.dlq.invoke`, `cs.audit.<tenant>` |
 | Tenant queues | The tenant's own | Topics the tenant's functions publish to and subscribe to |
 
 The platform topics that carry work are three:
@@ -115,6 +115,17 @@ Sous has no scheduler of its own. The ticks of a schedule are produced by codeQ'
 
 Ticks produced while Sous is down wait on the queue and run when it is back. [Schedule](Event-Sources-Schedule) describes what this means for a function.
 
+## Subscriptions
+
+A subscription makes a function the worker of a topic on the tenant's own queues. The control plane only stores it; the invoker does the work with codeQ, with the tenant's key:
+
+- Every invoker process lists the subscriptions when it starts and then every `cs_control.subscriptions.refresh_seconds` (10 seconds by default), and runs a consumer for each enabled one. A consumer claims the tasks of the topic like any codeQ worker, runs the function for each, and answers the task with the function's outcome, which is what the producer of the task reads back.
+- What is done to a subscription through the API reaches codeQ at the next refresh. A changed topic, filter, mode, function or concurrency restarts the consumer with the new settings; `:disable` and a delete stop it; `:enable` starts it again. A consumer that stops answers the task in hand first, so the old and the new consumer never hold tasks of the topic at once.
+- While a subscription is disabled, nothing claims its topic for it, and the tasks wait on the tenant's queue as codeQ keeps any unclaimed task. They run when the subscription is enabled again, or when another subscription takes the topic, which it may a minute after the first was disabled.
+- A topic has one subscription at most, because codeQ gives each task to one worker. Sous keeps the claim of the topic in its storage, not in codeQ, and holds it while the subscription is enabled; a worker outside Sous that claims the same topic shares its tasks with the subscription.
+
+[codeQ Topics](Event-Sources-codeQ-Topics#changing-disabling-and-deleting-a-subscription) shows the calls.
+
 ## Delivery
 
 - **At least once.** An invoker leases a message for 60 seconds and renews the lease while the function runs, so a function that runs longer than the lease still runs once. If the invoker dies, the lease runs out and another invoker takes the message.
@@ -122,7 +133,8 @@ Ticks produced while Sous is down wait on the queue and run when it is back. [Sc
 - **The outcome answers the task.** Work that succeeded completes its codeQ task with the function's result, and work that failed for good fails the task with that result and a reason. For a subscription this is what the producer of the message reads back from codeQ.
 - **Idempotent publishing.** The codeQ task ID of an invocation is its `request_id`, so a publish that is repeated after a network error does not create a second invocation.
 - **Retries use deliveries.** A failed attempt that the retry policy repeats returns the message to codeQ with the wait of the policy, and codeQ, not an invoker, holds it meanwhile. codeQ counts waits in whole seconds, with a minimum of one. See [Retries and dead letters](Managing-Functions-Retries).
-- **Failures that are not the function's stay local.** A message that could not be handled because the storage or codeQ did not answer goes back to its queue, and the consumer continues with the next one. It waits 1 s, 4 s, 16 s and so on, up to five minutes. Such deliveries do not count as attempts of the retry policy. codeQ dead-letters a platform message after twenty deliveries, which leaves room for the attempts of a retry policy, at most ten, and for an outage of the storage of half an hour or more. Messages on a tenant's queue follow codeQ's `maxAttemptsDefault`. codeQ counts a delivery and its return separately, so its default of five means three deliveries, and that bounds the retries of a subscription as well.
+- **Failures that are not the function's stay local.** A message that could not be handled because the storage or codeQ did not answer goes back to its queue, and the consumer continues with the next one. It waits 1 s, 4 s, 16 s and so on, up to five minutes. Such deliveries do not count as attempts of the retry policy. codeQ dead-letters a platform message after fifty deliveries, which leaves room for the attempts of a retry policy, at most ten, for an outage of the storage of half an hour or more, and for an hour or more of waiting for room in the invoker. Messages on a tenant's queue follow codeQ's `maxAttemptsDefault`. codeQ counts a delivery and its return separately, so its default of five means three deliveries, and that bounds the retries of a subscription as well.
+- **Work without room goes back.** Work from the installation's queues (`cs.invoke`, `cs.schedule`) that finds no room — its tenant runs its share of the invoker, or its function runs `max_concurrency` times — goes back to the queue at once for a wait that grows from about a second, doubling with each delivery up to five minutes, and the consumer takes the next message, of any tenant. Nothing ran, so this is not an attempt of the retry policy. Work from a subscription waits for room in the subscription's own consumer instead, holding no place in the invoker. codeQ counts each return as a delivery.
 - **Callers that wait are not queued.** A synchronous call or a Cadence activity never reaches codeQ. A message for such a caller that an earlier version of Sous left on `cs.invoke` is answered as failed without running the function, because its caller gave up long ago; see [Migrations](Operators-Migrations).
 - **Outages are waited out.** When codeQ is down, consumers retry with increasing pauses of up to ten seconds, publishing fails with `503 CS_CODEQ_UNAVAILABLE`, and everything resumes without a restart.
 - **Stopping finishes the message in hand.** When the server is asked to stop, its consumers take no new messages and the one in hand runs to its end and is settled.
@@ -131,7 +143,7 @@ codeQ checks for new work four times per second on behalf of each waiting consum
 
 ## Capacity
 
-The number of queued invocations one invoker process takes at a time is `cs_invoker_pool.workers.threads`. Each thread keeps one request to codeQ open while it waits. The ticks of schedules have consumers of their own, at most four per process, and every enabled subscription has, in each invoker process, one consumer, or as many as its `max_concurrency` when it is unordered. Queued work shares the limit `cs_invoker_pool.workers.max_inflight` with the synchronous invocations; it waits for a place instead of being refused. Add invoker processes to drain the queues faster; there is nothing to configure in codeQ when their number changes.
+The number of queued invocations one invoker process takes at a time is `cs_invoker_pool.workers.threads`. Each thread keeps one request to codeQ open while it waits. The ticks of schedules have consumers of their own, at most four per process, and every enabled subscription has, in each invoker process, one consumer, or as many as its `max_concurrency` when it is unordered. Queued work shares the limit `cs_invoker_pool.workers.max_inflight` with the synchronous invocations; it waits for a place in the invoker instead of being refused. It does not wait for its tenant's share or its function's `max_concurrency`: without room there, it goes back to the queue, or waits in a subscription's own consumer, so that the consumers keep serving the other tenants. Add invoker processes to drain the queues faster; there is nothing to configure in codeQ when their number changes.
 
 codeQ v0.5.14 keeps finished tasks, with payload and result, for 24 hours. Size its disk for that, and treat it as a place where the bodies of requests are stored.
 
@@ -145,9 +157,14 @@ codeQ v0.5.14 keeps finished tasks, with payload and result, for 24 hours. Size 
 | A function fails with `CS_CODEQ_NOT_CONNECTED` | The tenant has no `codeq/credential` secret, or stored a key of another tenant. |
 | Creating a schedule fails with `503 CS_CODEQ_UNAVAILABLE` and names `codeq:admin` | The installation's key lacks the scope. Create a client and a key that have it. |
 | Creating a schedule fails with `400 CS_VALIDATION_FAILED` and codeQ's message | codeQ refused the rule. It does not accept `7` for Sunday, for example; use `0`. |
-| A subscription never fires | Subscriptions are consumed by the invoker. Look for `cannot consume topic` in the log of the process that has the `invoker` role; it is written once per cause. Without it, check the filter: a message that does not match is answered `{"skipped":"filter"}` and the function does not run. |
+| A subscription never fires | Check that it is enabled: `GET .../subscriptions/{name}` answers `"enabled": false` after `:disable`, and a change waits for the invoker's next refresh. Subscriptions are consumed by the invoker. Look for `cannot consume topic` in the log of the process that has the `invoker` role; it is written once per cause. Without it, check the filter: a message that does not match is answered `{"skipped":"filter"}` and the function does not run. |
 | The same task is logged as `returned to the queue` several times | Its handling keeps failing for a reason that is not the function's, such as storage that does not answer. After the last delivery it is in codeQ's dead-letter queue of that topic. |
 
 ## Local development
 
-`make stack-up` builds the pinned Tikti and codeQ from source, runs them, and creates a platform tenant and two development tenants with their credentials. The platform's key is created with `codeq:admin`; a local stack that was created before schedules moved to codeQ has a key without it and needs `make stack-reset` followed by `make stack-up`. `make stack-config` prints the path of a Sous configuration that uses them, and `make test-stack` runs the tests of this integration against them.
+`make stack-up` builds the pinned Tikti and codeQ from source, runs them, and creates a platform tenant and two development tenants with their credentials. The platform's key is created with `codeq:admin`; a local stack that was created before schedules moved to codeQ has a key without it and needs `make stack-reset` followed by `make stack-up`. `make stack-config` prints the path of a Sous configuration that uses them, and `make test-stack` runs the tests of this integration against them:
+
+- `internal/plugins/messaging/codeq` drives the codeQ driver directly: publishing and consuming, isolation of the tenants' queues, redelivery, leases and their renewal, attempts, and the schedules' rules and ticks.
+- `test/stack` runs the real `cs-server` against the stack. `TestASubscriptionFollowsItsChangesOnTheRealQueue` has a function publish to a topic and a subscription run another function for each message, then moves the subscription to a third function, disables it so that no more runs happen while the message waits, and enables it again. `TestAFunctionAnswersTheTaskOfAnotherProducer` puts a task on the tenant's queue with codeQ's own API and reads the function's result back from codeQ. `TestAsynchronousWorkSurvivesKilledServices` covers asynchronous invocations, a message from one function to another and a schedule while the services are killed, and `TestAScheduleTicksAcrossARestart` the ticks of the time Sous was down.
+
+The token of the development user carries every action that the stack lists in `hack/stack/stack.sh`. Tikti takes them when the stack is created, so after an action is added, such as `cs:subscription:update`, an existing stack needs `make stack-reset` and `make stack-up`.

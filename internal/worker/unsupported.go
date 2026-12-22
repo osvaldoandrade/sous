@@ -7,7 +7,7 @@ import (
 	"errors"
 	"time"
 
-	"github.com/osvaldoandrade/sous/internal/api"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	"github.com/osvaldoandrade/sous/internal/observability"
 	"github.com/osvaldoandrade/sous/internal/runtime"
 	"github.com/osvaldoandrade/sous/internal/runtime/egress"
@@ -23,34 +23,35 @@ var errUnsupported = errors.New("worker: this system cannot run functions in pro
 func Protect() {}
 
 // RunIfChild does nothing on this system.
-func RunIfChild() {}
+func RunIfChild(runtime.Assembler) {}
 
 // IsChild reports false on this system.
 func IsChild() bool { return false }
 
 // Config is what a Pool needs.
 type Config struct {
-	Command           []string
-	Spare             int
-	Keep              int
-	KeptIdle          time.Duration
-	MaxUses           int
-	KV                runtime.KVProvider
-	CodeQ             runtime.CodeQProvider
-	MaxResultBytes    int
-	MaxErrorBytes     int
-	MaxLogBytes       int
-	AllowPrivateHosts bool
-	Logger            *observability.Logger
-	Started           func(how string)
-	Stopped           func(reason string)
+	Command               []string
+	Spare                 int
+	Keep                  int
+	KeptIdle              time.Duration
+	MaxUses               int
+	KV                    runtime.KVProvider
+	CodeQ                 runtime.CodeQProvider
+	MaxResultBytes        int
+	MaxErrorBytes         int
+	MaxLogBytes           int
+	AllowPrivateHosts     bool
+	ParentActivationHosts []string
+	Logger                *observability.Logger
+	Started               func(how string)
+	Stopped               func(reason string)
 }
 
 // Job is one invocation.
 type Job struct {
 	Function string
 	Bundle   []byte
-	Request  api.InvocationRequest
+	Request  domain.InvocationRequest
 	Env      map[string]string
 	Egress   *egress.Policy
 	MemoryMB int

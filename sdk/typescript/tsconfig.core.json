@@ -1,0 +1,11 @@
+{
+  // The core must build without the types of Node: it may use web standard
+  // APIs only, so that it runs on Deno and Bun as well. Checked, not emitted.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "types": [],
+    "noEmit": true
+  },
+  "include": ["src"],
+  "exclude": ["src/node"]
+}

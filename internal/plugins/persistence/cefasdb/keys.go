@@ -101,6 +101,22 @@ func activationPartition(tenant, activationID string) partition {
 	return newPartition(activationsTable, "activation", tenant, activationID)
 }
 
+// functionIndex lists the functions of a tenant, a row namespace/name each
+// that holds a copy of the function's record.
+func functionIndex(tenant string) partition {
+	return newPartition(registryTable, "functions", tenant)
+}
+
+// activationIndex lists the finished activations of a tenant, newest first,
+// and functionActivations those of one function.
+func activationIndex(tenant string) partition {
+	return newPartition(activationsTable, "activations", tenant)
+}
+
+func functionActivations(tenant, namespace, function string) partition {
+	return newPartition(activationsTable, "function-activations", tenant, namespace, function)
+}
+
 func kvKey(tenant, key string) rowKey {
 	return newPartition(kvTable, "kv", tenant).row(key)
 }
@@ -112,5 +128,8 @@ var (
 	scheduleInflight = newPartition(registryTable, "schedule-inflight")
 	workerBindings   = newPartition(registryTable, "worker-bindings")
 	subscriptions    = newPartition(registryTable, "subscriptions")
-	leases           = newPartition(registryTable, "leases")
+	// subscriptionTopics holds, for a topic of a tenant, the subscription
+	// that consumes it.
+	subscriptionTopics = newPartition(registryTable, "subscription-topics")
+	leases             = newPartition(registryTable, "leases")
 )

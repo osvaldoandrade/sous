@@ -26,7 +26,6 @@ import (
 
 	"github.com/osvaldoandrade/sous/internal/config"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
-	"github.com/osvaldoandrade/sous/internal/plugins/registry"
 	"github.com/osvaldoandrade/sous/internal/plugins/secrets"
 )
 
@@ -45,10 +44,6 @@ type Provider struct {
 // <mount>/data/sous/<tenant>/<name>. The platform token only needs read
 // access below it.
 const tenantRoot = "sous"
-
-func init() {
-	registry.RegisterSecrets("vault", NewFromConfig)
-}
 
 // NewFromConfig hydrates a Provider from cfg.Plugins.Secrets.Vault. Token
 // resolution prefers the static YAML value when present so a deployment
@@ -152,7 +147,7 @@ func (p *Provider) Get(ctx context.Context, tenant string, ref secrets.SecretRef
 	if err != nil {
 		return "", cserrors.Wrap(cserrors.CSSecretUnavailable, "vault request failed", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
 		return "", cserrors.Wrap(cserrors.CSSecretUnavailable, "read vault response", err)

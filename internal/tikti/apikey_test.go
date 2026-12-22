@@ -114,7 +114,7 @@ func TestTokenIsRenewedInTheBackground(t *testing.T) {
 		}
 		return token
 	}
-	if get() != "token-1" || get() != "token-1" {
+	if first, second := get(), get(); first != "token-1" || second != "token-1" {
 		t.Fatal("the token is not cached")
 	}
 	// Tikti accepts the connection and does not answer.

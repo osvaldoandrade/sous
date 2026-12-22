@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/osvaldoandrade/sous/internal/api"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 )
 
@@ -74,7 +74,7 @@ func TestTheRunnerArmsTheMemoryGuard(t *testing.T) {
 	}
 	// Without a guard, and without limits, nothing happens.
 	ArmMemoryGuard(t.Context(), 1)
-	if got := MemoryLimitMB(t.Context(), api.FunctionManifest{Limits: api.ManifestLimits{MemoryMB: 32}}); got != 32 {
+	if got := MemoryLimitMB(t.Context(), domain.Manifest{Limits: domain.ManifestLimits{MemoryMB: 32}}); got != 32 {
 		t.Fatalf("MemoryLimitMB without limits = %d", got)
 	}
 }

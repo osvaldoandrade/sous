@@ -13,9 +13,12 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"github.com/osvaldoandrade/sous/internal/api"
+	"github.com/osvaldoandrade/sous/api"
+	"github.com/osvaldoandrade/sous/internal/app/subscriptions"
 	"github.com/osvaldoandrade/sous/internal/authz"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
+	"github.com/osvaldoandrade/sous/internal/httpx"
 	"github.com/osvaldoandrade/sous/internal/observability"
 	"github.com/osvaldoandrade/sous/internal/testutil"
 )
@@ -26,32 +29,32 @@ type subStoreFake struct {
 	*testutil.FakePersistence
 
 	mu    sync.Mutex
-	items map[string]api.SubscriptionBinding
+	items map[string]domain.Subscription
 }
 
 func newSubStore() *subStoreFake {
 	s := &subStoreFake{
 		FakePersistence: &testutil.FakePersistence{},
-		items:           map[string]api.SubscriptionBinding{},
+		items:           map[string]domain.Subscription{},
 	}
-	s.PutSubscriptionBindingFn = func(_ context.Context, rec api.SubscriptionBinding) error {
+	s.PutSubscriptionBindingFn = func(_ context.Context, rec domain.Subscription) error {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		s.items[rec.Tenant+"/"+rec.Namespace+"/"+rec.Name] = rec
 		return nil
 	}
-	s.GetSubscriptionBindingFn = func(_ context.Context, tenant, namespace, name string) (api.SubscriptionBinding, error) {
+	s.GetSubscriptionBindingFn = func(_ context.Context, tenant, namespace, name string) (domain.Subscription, error) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		if v, ok := s.items[tenant+"/"+namespace+"/"+name]; ok {
 			return v, nil
 		}
-		return api.SubscriptionBinding{}, cserrors.New(cserrors.CSValidationFailed, "subscription binding not found")
+		return domain.Subscription{}, domain.NotFound("subscription")
 	}
-	s.ListSubscriptionBindingsFn = func(_ context.Context, tenant, namespace string) ([]api.SubscriptionBinding, error) {
+	s.ListSubscriptionBindingsFn = func(_ context.Context, tenant, namespace string) ([]domain.Subscription, error) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		var out []api.SubscriptionBinding
+		var out []domain.Subscription
 		prefix := tenant + "/" + namespace + "/"
 		for k, v := range s.items {
 			if strings.HasPrefix(k, prefix) {
@@ -60,10 +63,10 @@ func newSubStore() *subStoreFake {
 		}
 		return out, nil
 	}
-	s.ListAllSubscriptionBindingsFn = func(context.Context) ([]api.SubscriptionBinding, error) {
+	s.ListAllSubscriptionBindingsFn = func(context.Context) ([]domain.Subscription, error) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		var out []api.SubscriptionBinding
+		var out []domain.Subscription
 		for _, v := range s.items {
 			out = append(out, v)
 		}
@@ -104,9 +107,9 @@ func subPrincipal(tenant string, roles ...string) *authz.Principal {
 	return &authz.Principal{Sub: "u_sub", Tenant: tenant, Roles: roles}
 }
 
-func decodeBinding(t *testing.T, body []byte) api.SubscriptionBinding {
+func decodeBinding(t *testing.T, body []byte) api.Subscription {
 	t.Helper()
-	var b api.SubscriptionBinding
+	var b api.Subscription
 	if err := json.Unmarshal(body, &b); err != nil {
 		t.Fatalf("decode binding: %v body=%s", err, string(body))
 	}
@@ -121,7 +124,7 @@ func TestCreateSubscriptionAppliesDefaults(t *testing.T) {
 		"name":"sub1",
 		"topic":"orders.created",
 		"filter":"body.kind == \"premium\"",
-		"function_ref":{"function":"fn1","alias":"prod"},
+		"ref":{"function":"fn1","alias":"prod"},
 		"mode":"ordered"
 	}`
 	w := httptest.NewRecorder()
@@ -151,7 +154,7 @@ func TestCreateSubscriptionUnorderedClampsConcurrency(t *testing.T) {
 	body := `{
 		"name":"sub2",
 		"topic":"orders.created",
-		"function_ref":{"function":"fn1"},
+		"ref":{"function":"fn1"},
 		"mode":"unordered",
 		"max_concurrency": 999
 	}`
@@ -164,8 +167,8 @@ func TestCreateSubscriptionUnorderedClampsConcurrency(t *testing.T) {
 		t.Fatalf("createSubscription status=%d body=%s", w.Code, w.Body.String())
 	}
 	got := decodeBinding(t, w.Body.Bytes())
-	if got.MaxConcurrency != subscriptionMaxConcurrencyCap {
-		t.Fatalf("expected clamped concurrency=%d, got %d", subscriptionMaxConcurrencyCap, got.MaxConcurrency)
+	if got.MaxConcurrency != subscriptions.MaxConcurrencyCap {
+		t.Fatalf("expected clamped concurrency=%d, got %d", subscriptions.MaxConcurrencyCap, got.MaxConcurrency)
 	}
 }
 
@@ -177,7 +180,7 @@ func TestCreateSubscriptionRejectsInvalidFilter(t *testing.T) {
 		"name":"sub_bad",
 		"topic":"orders.created",
 		"filter":"this is not a valid filter",
-		"function_ref":{"function":"fn1"},
+		"ref":{"function":"fn1"},
 		"mode":"ordered"
 	}`
 	w := httptest.NewRecorder()
@@ -188,7 +191,7 @@ func TestCreateSubscriptionRejectsInvalidFilter(t *testing.T) {
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400, got %d body=%s", w.Code, w.Body.String())
 	}
-	var env cserrors.HTTPErrorEnvelope
+	var env httpx.ErrorEnvelope
 	if err := json.Unmarshal(w.Body.Bytes(), &env); err != nil {
 		t.Fatalf("unmarshal error: %v", err)
 	}
@@ -205,12 +208,12 @@ func TestCreateSubscriptionRejectsBadInputs(t *testing.T) {
 		name string
 		body string
 	}{
-		{"missing name", `{"topic":"x","function_ref":{"function":"fn1"}}`},
-		{"short name", `{"name":"a","topic":"x","function_ref":{"function":"fn1"}}`},
-		{"missing topic", `{"name":"sub1","function_ref":{"function":"fn1"}}`},
+		{"missing name", `{"topic":"x","ref":{"function":"fn1"}}`},
+		{"short name", `{"name":"a","topic":"x","ref":{"function":"fn1"}}`},
+		{"missing topic", `{"name":"sub1","ref":{"function":"fn1"}}`},
 		{"missing function", `{"name":"sub1","topic":"x"}`},
-		{"bad mode", `{"name":"sub1","topic":"x","function_ref":{"function":"fn1"},"mode":"weird"}`},
-		{"negative version", `{"name":"sub1","topic":"x","function_ref":{"function":"fn1","version":-1}}`},
+		{"bad mode", `{"name":"sub1","topic":"x","ref":{"function":"fn1"},"mode":"weird"}`},
+		{"negative version", `{"name":"sub1","topic":"x","ref":{"function":"fn1","version":-1}}`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -248,7 +251,7 @@ func TestCreateReadListDeleteSubscription_EndToEnd(t *testing.T) {
 	ts := httptest.NewServer(r)
 	defer ts.Close()
 
-	create := `{"name":"sub_1","topic":"t","function_ref":{"function":"fn1"},"mode":"ordered"}`
+	create := `{"name":"sub_1","topic":"t","ref":{"function":"fn1"},"mode":"ordered"}`
 	resp, err := http.Post(ts.URL+"/v1/tenants/t_abc123/namespaces/ns1/subscriptions", "application/json", strings.NewReader(create))
 	if err != nil {
 		t.Fatalf("create: %v", err)
@@ -284,13 +287,11 @@ func TestCreateReadListDeleteSubscription_EndToEnd(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("list status=%d body=%s", resp.StatusCode, string(raw))
 	}
-	var listOut struct {
-		Subscriptions []api.SubscriptionBinding `json:"subscriptions"`
-	}
+	var listOut api.List[api.Subscription]
 	if err := json.Unmarshal(raw, &listOut); err != nil {
 		t.Fatalf("decode list: %v body=%s", err, string(raw))
 	}
-	if len(listOut.Subscriptions) != 1 || listOut.Subscriptions[0].Name != "sub_1" {
+	if len(listOut.Items) != 1 || listOut.Items[0].Name != "sub_1" || listOut.NextCursor != "" {
 		t.Fatalf("list mismatch: %+v", listOut)
 	}
 
@@ -301,7 +302,7 @@ func TestCreateReadListDeleteSubscription_EndToEnd(t *testing.T) {
 		t.Fatalf("delete: %v", err)
 	}
 	resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
+	if resp.StatusCode != http.StatusNoContent {
 		t.Fatalf("delete status=%d", resp.StatusCode)
 	}
 
@@ -330,12 +331,12 @@ func TestDeleteSubscriptionMissingNameReturns400(t *testing.T) {
 func TestCreateSubscriptionStoreError(t *testing.T) {
 	store := newSubStore()
 	wantErr := errors.New("disk full")
-	store.PutSubscriptionBindingFn = func(context.Context, api.SubscriptionBinding) error {
+	store.PutSubscriptionBindingFn = func(context.Context, domain.Subscription) error {
 		return cserrors.Wrap(cserrors.CSStorageWriteFailed, "put failed", wantErr)
 	}
 	s := subServer(store)
 
-	body := `{"name":"sub_err","topic":"x","function_ref":{"function":"fn1"},"mode":"ordered"}`
+	body := `{"name":"sub_err","topic":"x","ref":{"function":"fn1"},"mode":"ordered"}`
 	w := httptest.NewRecorder()
 	req := subRequest(http.MethodPost, "/subscriptions", body, map[string]string{
 		"tenant": "t_abc123", "namespace": "ns1",
@@ -361,13 +362,13 @@ func TestCreateSubscriptionInvalidJSON(t *testing.T) {
 }
 
 // A tenant must not read the installation's queues, and two subscriptions on
-// one topic would split its messages between them.
+// one topic would split its messages between them. The storage keeps the
+// second one out, so this runs on the real one.
 func TestCreateSubscriptionGuardsTopics(t *testing.T) {
-	store := newSubStore()
-	s := subServer(store)
+	s := &server{store: newStorage(t), broker: &testutil.FakeMessaging{}, logger: observability.NewLoggerWithWriter("test", io.Discard)}
 	create := func(tenant, name, topic string) (int, string) {
 		w := httptest.NewRecorder()
-		body := `{"name":"` + name + `","topic":"` + topic + `","function_ref":{"function":"fn1","alias":"prod"}}`
+		body := `{"name":"` + name + `","topic":"` + topic + `","ref":{"function":"fn1","alias":"prod"}}`
 		s.createSubscription(w, subRequest(http.MethodPost, "/subscriptions", body, map[string]string{
 			"tenant": tenant, "namespace": "ns1",
 		}, subPrincipal(tenant, "cs:subscription:create")))
@@ -383,8 +384,8 @@ func TestCreateSubscriptionGuardsTopics(t *testing.T) {
 		want         int
 	}{
 		{"t_abc123", "first", http.StatusCreated},
-		{"t_abc123", "first", http.StatusCreated},
-		{"t_abc123", "second", http.StatusBadRequest},
+		{"t_abc123", "first", http.StatusConflict}, // the name is taken: PUT changes it
+		{"t_abc123", "second", http.StatusConflict},
 		{"t_other1", "second", http.StatusCreated},
 	} {
 		if code, body := create(step.tenant, step.name, "orders"); code != step.want {

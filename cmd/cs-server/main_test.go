@@ -6,20 +6,26 @@ import (
 	"testing"
 
 	"github.com/osvaldoandrade/sous/internal/config"
+	"github.com/osvaldoandrade/sous/internal/invoke"
 )
 
 func TestParseRoles(t *testing.T) {
-	for flag, want := range map[string][]string{
-		defaultRoles:               {"control", "gateway", "invoker"},
-		"invoker":                  {"invoker"},
-		" Gateway , control ,":     {"gateway", "control"},
-		"control,control,gateway":  {"control", "gateway"},
-		"control,gateway,cadence":  {"control", "gateway", "cadence"},
-		"invoker,cadence,gateway,": {"invoker", "cadence", "gateway"},
+	// A slice, not a map: the spaces and capitals of a flag are what is
+	// tested.
+	for _, tc := range []struct {
+		flag string
+		want []string
+	}{
+		{defaultRoles, []string{"control", "gateway", "invoker"}},
+		{"invoker", []string{"invoker"}},
+		{" Gateway , control ,", []string{"gateway", "control"}},
+		{"control,control,gateway", []string{"control", "gateway"}},
+		{"control,gateway,cadence", []string{"control", "gateway", "cadence"}},
+		{"invoker,cadence,gateway,", []string{"invoker", "cadence", "gateway"}},
 	} {
-		got, err := parseRoles(flag)
-		if err != nil || !slices.Equal(got, want) {
-			t.Errorf("parseRoles(%q) = %v, %v; want %v", flag, got, err, want)
+		got, err := parseRoles(tc.flag)
+		if err != nil || !slices.Equal(got, tc.want) {
+			t.Errorf("parseRoles(%q) = %v, %v; want %v", tc.flag, got, err, tc.want)
 		}
 	}
 	for _, flag := range []string{"", " , ", "scheduler", "control,all", "cs-control"} {
@@ -30,19 +36,23 @@ func TestParseRoles(t *testing.T) {
 }
 
 // A process that does not run functions itself has to be told where the
-// ones that do are.
+// ones that do are, and needs the installation's credential to reach them.
 func TestWithoutTheInvokerRoleTheAddressOfOneIsRequired(t *testing.T) {
 	cfg := config.Config{}
-	if _, err := remoteInvoker(cfg); err == nil || !strings.Contains(err.Error(), "cs_invoker_pool.url") {
+	if _, err := remoteInvoker(cfg, nil); err == nil || !strings.Contains(err.Error(), "cs_invoker_pool.url") {
 		t.Fatalf("remoteInvoker without an address = %v", err)
 	}
 	cfg.CSInvokerPool.URL = "http://invoker:8082"
-	if _, err := remoteInvoker(cfg); err == nil || !strings.Contains(err.Error(), "credential") {
-		t.Fatalf("remoteInvoker without the installation's credential = %v", err)
+	if _, err := invoke.NewInstallation(cfg, newAuthN); err == nil || !strings.Contains(err.Error(), "credential") {
+		t.Fatalf("the installation without its credential = %v", err)
 	}
 	cfg.Plugins.Messaging.CodeQ.Credential = "key"
 	cfg.Plugins.Messaging.CodeQ.TokenURL = "http://tikti/v1/oauth2/token"
-	if inv, err := remoteInvoker(cfg); err != nil || inv == nil {
+	installation, err := invoke.NewInstallation(cfg, newAuthN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if inv, err := remoteInvoker(cfg, installation); err != nil || inv == nil {
 		t.Fatalf("remoteInvoker = %v, %v", inv, err)
 	}
 }

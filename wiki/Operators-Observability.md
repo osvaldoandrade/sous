@@ -143,7 +143,7 @@ Every trigger type (HTTP, codeQ, schedule, Cadence) shares the same series becau
 
 ### data_plane_latency_http
 
-Tier `data-plane`, objective `99.0%`, window `30d`, owner `cs-http-gateway` (the gateway). The SLI is the fraction of HTTP invocations whose function ran in less than 3000 ms, the default timeout that `cs fn publish` gives a version:
+Tier `data-plane`, objective `99.0%`, window `30d`, owner `cs-http-gateway` (the gateway). The SLI is the fraction of HTTP invocations whose function ran in less than 3000 ms, the timeout in the manifest of the `http-handler` template:
 
 ```
 sum(rate(cs_invocation_duration_ms_bucket{trigger="http",le="3000"}[5m]))
@@ -255,7 +255,7 @@ Every persisted activation record carries the `sampling_decision` field (`always
 
 Sous does not export spans. The gateway accepts a `traceparent` header and records it in `InvocationRequest.trigger.source.traceparent`, which the activation record keeps and the function sees as `ctx.trigger.source.traceparent`, so an activation can be matched with the trace of its caller.
 
-The runtime egress shim (`cs.http.fetch`) injects `X-CS-Parent-Activation: <current_activation_id>` on every outbound HTTP call, so a downstream Sous function automatically becomes a child node. The invoker stamps `parent_activation_id` and `root_activation_id` onto every `ActivationRecord`; `GET /v1/tenants/{tenant}/activations/{id}/tree` returns a bounded BFS of the call graph rooted at `id`, capped at `max_depth = 10` levels and `max_nodes = 1000` nodes. Operators reconstructing an agent's decision tree from an incident bookmark this endpoint. The same tree lists the retries of queued work: each attempt after the first is an activation of its own and a child of the first attempt.
+The runtime egress shim (`cs.http.fetch`) adds `X-CS-Parent-Activation: <current_activation_id>` to the calls that go to the installation's own gateway, the hosts named in `cs_invoker_pool.parent_activation_hosts`, so a downstream Sous function automatically becomes a child node. No other host gets the header, and with no hosts set no call carries it. The invoker stamps `parent_activation_id` and `root_activation_id` onto every `ActivationRecord`; `GET /v1/tenants/{tenant}/activations/{id}/tree` returns a bounded BFS of the call graph rooted at `id`, capped at `max_depth = 10` levels and `max_nodes = 1000` nodes. Operators reconstructing an agent's decision tree from an incident bookmark this endpoint. The same tree lists the retries of queued work: each attempt after the first is an activation of its own and a child of the first attempt.
 
 The W3C trace context is opaque to Sous beyond that; there is no OTLP exporter in the server.
 

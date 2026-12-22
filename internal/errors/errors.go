@@ -1,15 +1,20 @@
+// Package errors is the error vocabulary of Sous: the codes clients see,
+// such as CS_NOT_FOUND or CS_RUNTIME_TIMEOUT, and the error type that carries
+// one. It depends on the standard library alone; internal/httpx gives each
+// code its HTTP status.
 package errors
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
-	"strings"
 )
 
+// Code identifies an error for clients. Its values never change meaning:
+// clients branch on them.
 type Code string
 
+// The codes of Sous. wiki/Reference-Error-Codes.md says what each means and
+// what a client does about it.
 const (
 	CSAuthnMissingToken Code = "CS_AUTHN_MISSING_TOKEN"
 	CSAuthnInvalidToken Code = "CS_AUTHN_INVALID_TOKEN"
@@ -27,11 +32,13 @@ const (
 	CSValidationName      Code = "CS_VALIDATION_NAME_INVALID"
 	// Size-limit errors carry HTTP 413 semantics. See wiki/Reference-Error-Codes.md and
 	// wiki/Operators-Capacity-and-Limits.md.
+
 	CSBundleTooLarge   Code = "CS_BUNDLE_TOO_LARGE"
 	CSBodyTooLarge     Code = "CS_BODY_TOO_LARGE"
 	CSResultTooLarge   Code = "CS_RESULT_TOO_LARGE"
 	CSLogLimitExceeded Code = "CS_LOG_LIMIT_EXCEEDED"
 	// Quota errors carry HTTP 429 semantics.
+
 	CSRateLimited       Code = "CS_RATE_LIMITED"
 	CSTenantInflightLim Code = "CS_TENANT_INFLIGHT_LIMIT"
 	// CSConcurrencyLimit refuses an invocation whose caller waits because
@@ -41,9 +48,20 @@ const (
 	// CSInvokerUnavailable means no invoker could be reached to run a
 	// function for a caller that waits.
 	CSInvokerUnavailable Code = "CS_INVOKER_UNAVAILABLE"
-	// Idempotency conflict carries HTTP 409 semantics.
+	// CSIdempotencyConflict refuses a request whose Idempotency-Key was
+	// used with another request, or whose first request with the same key
+	// is still in progress. HTTP 409.
 	CSIdempotencyConflict Code = "CS_IDEMPOTENCY_CONFLICT"
+	// CSAlreadyExists refuses to create a record whose place another one
+	// holds: a function of the same name with another runtime, or whose
+	// delete has not finished, or a topic another subscription consumes.
+	// HTTP 409.
+	CSAlreadyExists Code = "CS_ALREADY_EXISTS"
+	// CSMethodNotAllowed answers a route that exists with a method it does
+	// not serve. The answer lists the methods it serves in Allow. HTTP 405.
+	CSMethodNotAllowed Code = "CS_METHOD_NOT_ALLOWED"
 	// Activation TTL expiry carries HTTP 410 semantics.
+
 	CSActivationTTLExpired Code = "CS_ACTIVATION_TTL_EXPIRED"
 	CSStorageUnavailable   Code = "CS_STORAGE_UNAVAILABLE"
 	CSStorageWriteFailed   Code = "CS_STORAGE_WRITE_FAILED"
@@ -56,14 +74,17 @@ const (
 	// was refused, so its queues cannot be used.
 	CSCodeQNotConnected Code = "CS_CODEQ_NOT_CONNECTED"
 	// CSCodeQUnavailable means codeQ could not be reached or is not ready.
-	CSCodeQUnavailable    Code = "CS_CODEQ_UNAVAILABLE"
-	CSRuntimeTimeout      Code = "CS_RUNTIME_TIMEOUT"
-	CSRuntimeMemory       Code = "CS_RUNTIME_MEMORY_LIMIT"
-	CSRuntimeException    Code = "CS_RUNTIME_EXCEPTION"
-	CSRuntimeCapDenied    Code = "CS_RUNTIME_CAPABILITY_DENIED"
-	CSCadencePollFailed   Code = "CS_CADENCE_POLL_FAILED"
-	CSCadenceRespFailed   Code = "CS_CADENCE_RESPOND_FAILED"
-	CSCadenceHBFailed     Code = "CS_CADENCE_HEARTBEAT_FAILED"
+	CSCodeQUnavailable  Code = "CS_CODEQ_UNAVAILABLE"
+	CSRuntimeTimeout    Code = "CS_RUNTIME_TIMEOUT"
+	CSRuntimeMemory     Code = "CS_RUNTIME_MEMORY_LIMIT"
+	CSRuntimeException  Code = "CS_RUNTIME_EXCEPTION"
+	CSRuntimeCapDenied  Code = "CS_RUNTIME_CAPABILITY_DENIED"
+	CSCadencePollFailed Code = "CS_CADENCE_POLL_FAILED"
+	CSCadenceRespFailed Code = "CS_CADENCE_RESPOND_FAILED"
+	CSCadenceHBFailed   Code = "CS_CADENCE_HEARTBEAT_FAILED"
+	// CSCadenceCanceled is what a heartbeat of an activity throws when the
+	// workflow requested the activity's cancellation.
+	CSCadenceCanceled     Code = "CS_CADENCE_CANCELED"
 	CSSchedulerStateWrite Code = "CS_SCHEDULER_STATE_WRITE_FAILED"
 	// CSRuntimeUnsupported is returned when a manifest declares a runtime
 	// that has no registered handler in the control plane. Carries HTTP 400
@@ -122,18 +143,37 @@ const (
 	// semantics. See wiki/Operators-Security.md "Network egress".
 	CSEgressDenied Code = "CS_EGRESS_DENIED"
 	// E5.02 signed-bundle errors. See wiki/Operators-Security.md "Signing".
+
 	CSSignatureMissing     Code = "CS_SIGNATURE_MISSING"
 	CSSignatureInvalid     Code = "CS_SIGNATURE_INVALID"
 	CSSignatureKeyNotFound Code = "CS_SIGNATURE_KEY_NOT_FOUND"
+	// CSNotFound is the resource named by the request (a function, an
+	// alias, a schedule, a binding...) that does not exist. HTTP 404.
+	CSNotFound Code = "CS_NOT_FOUND"
+	// CSInternal is a failure of the server itself. Its message never
+	// carries the internal cause, which stays in the server's log. HTTP 500.
+	CSInternal Code = "CS_INTERNAL"
 )
 
+// CSError is an error with a code. Message is what a client may read;
+// Cause, when set, stays on the server. Details, when set, name the fields of
+// the request that are at fault.
 type CSError struct {
 	Code      Code
 	Message   string
 	RequestID string
 	Cause     error
+	Details   []FieldError
 }
 
+// FieldError is what is wrong with one field of a request. Field is its
+// path in the request, such as name or config.timeout_ms.
+type FieldError struct {
+	Field   string
+	Message string
+}
+
+// Error returns the code, the message and the cause.
 func (e *CSError) Error() string {
 	if e == nil {
 		return ""
@@ -144,6 +184,7 @@ func (e *CSError) Error() string {
 	return fmt.Sprintf("%s: %s", e.Code, e.Message)
 }
 
+// Unwrap returns the cause.
 func (e *CSError) Unwrap() error {
 	if e == nil {
 		return nil
@@ -151,14 +192,32 @@ func (e *CSError) Unwrap() error {
 	return e.Cause
 }
 
+// New returns an error with code and message.
 func New(code Code, message string) *CSError {
 	return &CSError{Code: code, Message: message}
 }
 
+// Wrap returns an error with code and message, caused by err.
 func Wrap(code Code, message string, err error) *CSError {
 	return &CSError{Code: code, Message: message, Cause: err}
 }
 
+// Invalid returns the CS_VALIDATION_FAILED error of a request whose field is
+// at fault: its message is the field and what is wrong with it, and its
+// details name them.
+func Invalid(field, message string) *CSError {
+	return &CSError{Code: CSValidationFailed, Message: field + ": " + message, Details: []FieldError{{Field: field, Message: message}}}
+}
+
+// WithDetails returns a copy of e that names the fields at fault.
+func (e *CSError) WithDetails(details ...FieldError) *CSError {
+	clone := *e
+	clone.Details = append(append([]FieldError(nil), e.Details...), details...)
+	return &clone
+}
+
+// WithRequestID returns a copy of the CSError in err's chain that carries
+// requestID, or err itself when it has none. err is not changed.
 func WithRequestID(err error, requestID string) error {
 	var csErr *CSError
 	if errors.As(err, &csErr) {
@@ -167,82 +226,4 @@ func WithRequestID(err error, requestID string) error {
 		return &clone
 	}
 	return err
-}
-
-func StatusCode(code Code) int {
-	switch code {
-	case CSBundleTooLarge, CSBodyTooLarge, CSResultTooLarge, CSLogLimitExceeded:
-		return http.StatusRequestEntityTooLarge // 413
-	case CSRateLimited, CSTenantInflightLim, CSConcurrencyLimit:
-		return http.StatusTooManyRequests // 429
-	case CSIdempotencyConflict, CSCodeQNotConnected:
-		return http.StatusConflict // 409
-	case CSActivationTTLExpired:
-		return http.StatusGone // 410
-	case CSCodeQTimeout:
-		return http.StatusGatewayTimeout
-	case CSRuntimeUnsupported:
-		return http.StatusBadRequest // 400
-	case CSRetryExhausted:
-		return http.StatusBadGateway // 502
-	case CSImportNotFound:
-		return http.StatusUnprocessableEntity // 422
-	case CSWorkflowNonDeterministic:
-		return http.StatusUnprocessableEntity // 422
-	case CSSecretNotFound:
-		return http.StatusNotFound // 404
-	case CSEgressDenied:
-		return http.StatusForbidden // 403
-	case CSSignatureMissing, CSSignatureInvalid:
-		return http.StatusBadRequest // 400
-	case CSSignatureKeyNotFound:
-		return http.StatusNotFound // 404
-	}
-	switch {
-	case strings.HasPrefix(string(code), "CS_AUTHN_"):
-		return http.StatusUnauthorized
-	case strings.HasPrefix(string(code), "CS_AUTHZ_"):
-		return http.StatusForbidden
-	case strings.HasPrefix(string(code), "CS_VALIDATION_"):
-		return http.StatusBadRequest
-	case strings.HasSuffix(string(code), "_UNAVAILABLE"):
-		return http.StatusServiceUnavailable
-	default:
-		return http.StatusInternalServerError
-	}
-}
-
-type HTTPErrorEnvelope struct {
-	Error struct {
-		Code      Code   `json:"code"`
-		Message   string `json:"message"`
-		RequestID string `json:"request_id,omitempty"`
-	} `json:"error"`
-}
-
-func Encode(err error, requestID string) (int, []byte) {
-	var csErr *CSError
-	if !errors.As(err, &csErr) {
-		csErr = Wrap(CSValidationFailed, err.Error(), err)
-	}
-	if csErr.RequestID == "" {
-		csErr.RequestID = requestID
-	}
-	env := HTTPErrorEnvelope{}
-	env.Error.Code = csErr.Code
-	env.Error.Message = csErr.Message
-	env.Error.RequestID = csErr.RequestID
-	b, marshalErr := json.Marshal(env)
-	if marshalErr != nil {
-		fallback := []byte(`{"error":{"code":"CS_VALIDATION_FAILED","message":"failed to encode error"}}`)
-		return http.StatusInternalServerError, fallback
-	}
-	return StatusCode(csErr.Code), b
-}
-
-func WriteHTTP(w http.ResponseWriter, err error, requestID string) {
-	status, body := Encode(err, requestID)
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_, _ = w.Write(body)
 }

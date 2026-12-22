@@ -16,7 +16,7 @@ import (
 
 	"github.com/osvaldoandrade/sous/internal/config"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
-	_ "github.com/osvaldoandrade/sous/internal/plugins/authn/tikti"
+	authntikti "github.com/osvaldoandrade/sous/internal/plugins/authn/tikti"
 )
 
 // fakeTikti issues and signs tokens for API keys, each key with its tenant
@@ -90,7 +90,7 @@ func (f *fakeTikti) installation(t *testing.T, credential string) *Installation 
 	cfg.Plugins.AuthN.Tikti.Audience = "sous"
 	cfg.Plugins.Messaging.CodeQ.TokenURL = f.URL + "/v1/oauth2/token"
 	cfg.Plugins.Messaging.CodeQ.Credential = credential
-	installation, err := NewInstallation(cfg)
+	installation, err := NewInstallation(cfg, authntikti.NewFromConfig)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -166,7 +166,7 @@ func TestWithoutTiktiNobodyIsRecognizedYet(t *testing.T) {
 func TestAnInstallationNeedsItsCredential(t *testing.T) {
 	cfg := config.Config{}
 	cfg.Plugins.Messaging.CodeQ.TokenURL = "http://127.0.0.1:1/v1/oauth2/token"
-	if _, err := NewInstallation(cfg); err == nil {
+	if _, err := NewInstallation(cfg, authntikti.NewFromConfig); err == nil {
 		t.Fatal("an installation without a credential was accepted")
 	}
 }

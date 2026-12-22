@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/osvaldoandrade/sous/internal/api"
+	"github.com/osvaldoandrade/sous/internal/domain"
 )
 
 // TestBuildEmitsCanonicalCycloneDX verifies that the SBOM emitter
@@ -247,7 +247,7 @@ func TestBuildRequiresBundleSHA256(t *testing.T) {
 // "cs-js" when the manifest is missing a runtime so the SBOM still
 // reports the platform default.
 func TestRuntimeFromManifestDefaults(t *testing.T) {
-	m := api.FunctionManifest{Schema: "cs.function.script.v1"}
+	m := domain.Manifest{Schema: "cs.function.script.v1"}
 	if rt, _ := RuntimeFromManifest(m); rt != "cs-js" {
 		t.Fatalf("default runtime=%q want=cs-js", rt)
 	}

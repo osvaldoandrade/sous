@@ -12,13 +12,42 @@ Sous follows semantic versioning at the release level. The version applies to th
 
 Deprecated surfaces remain functional for at least one minor release after the deprecation note lands in the release notes. The release notes name the replacement and the target removal release. The pre-deprecation cycle gives tenants and operators a window long enough to plan a migration without scheduling pressure.
 
+## Every list pages with a cursor
+
+The control plane lists functions, namespaces, versions, aliases, schedules and activations, reads one version, alias or schedule, and deletes an alias. Every list takes `limit` (1 to 500, 100 by default) and `cursor`, and answers `{"items": [...], "next_cursor": "..."}`; see [REST API](Developers-REST-API#32-pagination-model). Two answers change shape, and so does the audit history:
+
+- **`GET .../functions/{name}/aliases`** answered `{"aliases": [...]}`. It answers a page, sorted by name, and a function that does not exist, or whose delete has started, is `404 CS_NOT_FOUND`.
+- **`GET /v1/tenants/{tenant}/audit`** answered `{"events": [...]}`, the latest `limit` matches oldest first, and left out the events between `since` and them. It answers a page, newest first, whose cursor reaches every event the history keeps. `plugins.audit.history_limit` now bounds how many stored events one page looks at, not which events can be read. A stored event that cannot be decoded is left out instead of failing the request.
+- **A bad `limit`, `since` or `cursor` is `400 CS_VALIDATION_FAILED`.** The audit history used to ignore an invalid `since` or `limit`.
+
+The new actions `cs:function:alias:delete` and `cs:schedule:read` guard the delete of an alias and the reads of schedules. Add them to the `defaultScopes` of the `sous` client in Tikti for the people who need them ([Tikti IAM](Enabled-Services-Tikti-IAM#api-keys-for-the-cli)); `role:admin` grants them already.
+
+What is stored stays as it is, but the lists need rows that earlier releases did not write:
+
+1. Functions created by an earlier release are not listed until their create is repeated: `POST .../functions` with the same name, runtime, entry and handler answers 200 and lists the function. A script that creates every function of a project, as a deploy does, lists them all.
+2. Activations recorded by an earlier release are not listed. They expire after `cs_control.limits.activation_ttl_seconds`, and the list is complete from then on.
+
+## The error model, idempotency and key revocation of API v1
+
+Sous is not in production yet, so these changes to the API v1 land without a deprecation window. Nothing changes in storage: stored records keep their format, and keys and versions stored before keep working. What clients see:
+
+- **A record that holds the place of another is `409 CS_ALREADY_EXISTS`.** Creating a function of an existing name with another runtime, entry or handler, or while its delete has not finished, and a subscription to a topic another one consumes, answered `409 CS_IDEMPOTENCY_CONFLICT`. `CS_IDEMPOTENCY_CONFLICT` is now for an `Idempotency-Key` used with another request or in progress, and for a draft published before with other code or configuration. Clients that branched on it for an existing record branch on `CS_ALREADY_EXISTS`.
+- **A function that does not end by its deadline is `504 CS_RUNTIME_TIMEOUT`** at the gateway, which answered `500 CS_RUNTIME_TIMEOUT`, and on a synchronous `:invoke` of the control plane, which answered `200` with `status: timeout`. The message names the activation.
+- **A delete of a function or a schedule answers `204 No Content`**, without the body `{"status": "deleted"}`. `cs schedule delete` prints an empty line.
+- **A JSON body of the control plane larger than 32 MiB is `413 CS_BODY_TOO_LARGE`**; it was cut and refused as `400 CS_VALIDATION_FAILED`. An invalid request names the fields at fault in the new `details` of the error envelope.
+- **A path that no route has is `404 CS_NOT_FOUND`, and a method a path does not serve `405 CS_METHOD_NOT_ALLOWED`**, in the error envelope, on both roles, instead of a text answer.
+- **A publish repeated with a consumed draft answers `200` with the version it made**, instead of `400 CS_VALIDATION_FAILED` ("draft already consumed").
+- **Every `POST` and `PUT` of the control plane takes an `Idempotency-Key`**, but the rotation of a signing key. Requests without one behave as before.
+- **`GET /v1/info`**, without a token, tells the release, the API version, the limits and the features.
+- **A signing key can be revoked**, with `POST /v1/tenants/{tenant}/signing-keys/{kid}:revoke` and the new action `cs:tenant:signing-key:revoke`; grant it to the administrators of a tenant. The versions a revoked key signed stop running. See [Security](Operators-Security#revoking-a-signing-key).
+
 ## Functions in processes of their own, with memory and processor-time limits
 
 The invoker runs every function in a process of its own unless the configuration says otherwise. The process is `cs-server` started again by the invoker, and it runs one version of one function of one tenant. The memory of a version (`memory_mb`, from the manifest's `limits.memoryMb`) is now a limit, functions have a limit of processor time, a cs-js function may nest at most 10,000 calls, and the values of a version's secrets are replaced by `[redacted]` in activation logs and errors. Stored functions, versions, activations and the rest are kept as they are. [Capacity and Limits](Operators-Capacity-and-Limits#limits-of-a-running-function) describes the limits; [Security](Operators-Security#a-process-for-each-function) describes what the process isolates and what it does not.
 
 1. Install nothing. The function processes are the server's own program, started from the path of the running `cs-server`, as children of the invoker in the same machine or container. The server image needs no change. A configuration file without `cs_invoker_pool.isolation` runs functions in processes of their own (on Windows, where that is not available, inside the invoker). To keep functions inside the invoker, as before, set `cs_invoker_pool.isolation.mode: none`.
 2. Size the memory of every process with the `invoker` role. Each running function holds a process, with up to its version's `memory_mb`, and `isolation.spare` (default 4) and `isolation.keep` (default 32) add processes that wait. Lower `workers.max_inflight` or raise the memory limit of the container until the bound in [Capacity and Limits](Operators-Capacity-and-Limits#sizing-with-a-process-per-running-function) fits. The example configuration and the Helm chart keep `max_inflight: 2048`, which is a number of places, not an amount of memory.
-3. Check the `memory_mb` of the versions in use. It used to be stored and not enforced, and `cs fn publish` gives a version 64 MB unless `--memory-mb` says otherwise. A cs-js or cs-wasm function that needs more now fails with `MemoryLimitExceeded`, and so does a cs-python function on Linux. A version's limit cannot be changed: tenants whose functions need more publish a new version with a larger `memoryMb` and move their aliases to it.
+3. Check the `memory_mb` of the versions in use. It used to be stored and not enforced, and the publish of the CLI gave a version 64 MB unless `--memory-mb` said otherwise; it now leaves the limit to the manifest unless the flag is given. A cs-js or cs-wasm function that needs more now fails with `MemoryLimitExceeded`, and so does a cs-python function on Linux. A version's limit cannot be changed: tenants whose functions need more publish a new version with a larger `memoryMb` and move their aliases to it.
 4. Leave `SOUS_FUNCTION_PROCESS` unset in every environment. The invoker sets it for the processes it starts; a `cs-server` started with it does not become a server.
 5. Review `cs_invoker_pool.retry.retryable_errors`. Queued work that fails with one of the new error types is repeated only if the list names it, or names `CS_RUNTIME_EXCEPTION`, which covers every failure with status `error`.
 6. Update monitoring. `cs_invoker_function_processes_total{start}` and `cs_invoker_functions_stopped_total{reason}` are new, and the bundled dashboards do not show them; see [Observability](Operators-Observability#invocations) and runbooks 12 and 13 in [Runbooks](Operators-Runbooks). Alerts or clients that read `CS_RUNTIME_EXCEPTION` as "the function timed out" now get `CS_RUNTIME_TIMEOUT` for that.
@@ -113,9 +142,29 @@ One release closes several ways a function could reach outside its own tenant. T
 
 **Bundle file paths must stay inside the bundle.** Absolute paths, `.`/`..` segments and backslashes are rejected when a bundle is built and when it is unpacked.
 
+## The CLI follows the services of the SDK
+
+`cs` is now a shell over the Go SDK, on cobra, with a command for each service of the SDK. Scripts that call it change as follows:
+
+| Before | Now |
+| --- | --- |
+| `cs fn draft upload <name> --path <dir>`, then `cs fn publish <name> --draft <id>` | `cs publish <name> <dir>`, or `cs fn deploy <dir>`, which also creates the function |
+| `cs fn invoke <ref> --mode async` | `cs invoke <ref> --async`, with `--wait` to wait for the activation |
+| `cs fn logs --activation <id>` | `cs logs <id>`, with `--follow` that ends when the activation does |
+| `cs fn alias set <name> <alias> --version <n>` | `cs alias set <name> <alias> <n>` |
+| `cs fn test --path <dir>` | `cs fn test <dir>` |
+| `cs schedule create <name> --fn <ref> --every 30` | `cs schedule create <name> --function <ref> --every 30s` |
+| `cs cadence worker create` | `cs worker create`; the old name stays |
+| `cs http invoke <path>` | the command of the route, or `curl` with `cs auth token`; `cs http` now sends a request to a function through the gateway |
+| `--format json`, `--json`, `cs help -o json` | `-o json` on every command; `cs <command> --help` and [Reference: CLI](Reference-CLI) describe the commands |
+
+The exit statuses keep their meaning, with one change: an answer of the API with a `4xx` status now exits `1`, as a request the API refused, and `2` is kept for what may work if repeated: a `5xx`, a `429` and no answer.
+
+The session of `code-sous/auth.json` becomes the profile `default`, in `sous/config.json` and `sous/credentials.json` of the same configuration directory, the first time the new `cs` runs, and the old file is removed. `cs fn test` no longer gives a function an in-memory `cs.kv` and a `cs.codeq` that sends nothing: a call to either, or to `cs.http`, fails and says so.
+
 ## The CLI logs in with a Tikti API key
 
-`cs auth login` used to store whatever token it was given and check nothing. It now takes a Tikti API key of the tenant, asks the control plane where Tikti is and whether it accepts the token, and renews the token while the key is valid. See [Developers: CLI](Developers-CLI#cs-auth-login).
+`cs auth login` used to store whatever token it was given and check nothing. It now takes a Tikti API key of the tenant, asks the control plane where Tikti is and whether it accepts the token, and renews the token while the key is valid. See [Developers: CLI](Developers-CLI#logging-in).
 
 1. In Tikti, give each tenant a `sous` client that accepts API keys, and create a key for every person or job that uses the CLI, as described in [Tikti IAM](Enabled-Services-Tikti-IAM#api-keys-for-the-cli). A `sous` client created by `tikti-bootstrap` does not accept API keys and cannot be changed.
 2. Make sure `plugins.authn.tikti.issuer_url` is an address that the users of the CLI reach: the control plane now hands it to them.
@@ -163,7 +212,7 @@ The same order applies to the calls that do not use the queue. When the invoker 
 
 ## Manifest and trigger schemas
 
-Function manifests carry a `schema` string. The only one accepted is `cs.function.script.v1`; it is fixed in the code (`FunctionManifest.Validate` in `internal/api/types.go`), not listed in the configuration. A manifest with another schema is refused at publish time with `400 CS_VALIDATION_MANIFEST_INVALID`, and a stored bundle whose manifest is refused at invoke time fails its activation with error type `ManifestError` and the same code. A future schema needs a release whose code accepts it.
+Function manifests carry a `schema` string. The only one accepted is `cs.function.script.v1`; it is fixed in the code (`Manifest.Validate` in `internal/domain/manifest.go`), not listed in the configuration. A manifest with another schema is refused at publish time with `400 CS_VALIDATION_MANIFEST_INVALID`, and a stored bundle whose manifest is refused at invoke time fails its activation with error type `ManifestError` and the same code. A future schema needs a release whose code accepts it.
 
 The trigger of an invocation has no schema version of its own. The most recent additive change to it introduced the `sampling` block (E7.02). A trigger without `sampling` records every activation, as `mode: always`; one with a `sampling` block flows through the per-mode `Decider`.
 
@@ -200,7 +249,7 @@ Operators preparing a custom build run the three suites in CI before any cluster
 
 ```bash
 go test ./internal/runtime/parity/...
-go test ./internal/api/...
+go test ./internal/domain/... ./api/...
 make stack-up && make test-stack
 ```
 

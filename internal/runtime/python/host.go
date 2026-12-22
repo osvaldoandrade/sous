@@ -60,9 +60,18 @@ _CS_BLOCKED_EVENTS = frozenset({
 })
 
 
+class CapabilityDenied(PermissionError):
+    """What the hook raises. The bootstrap ends the interpreter with a code
+    of its own when one reaches it, which is how the runner knows that a
+    refusal ended the function."""
+
+
+CapabilityDenied.__module__ = "cs"
+
+
 def _cs_audit_hook(event, args):
     if event in _CS_BLOCKED_EVENTS:
-        raise PermissionError(
+        raise CapabilityDenied(
             "CS_RUNTIME_CAPABILITY_DENIED: cs-python blocks event %r" % event
         )
 

@@ -6,6 +6,9 @@ npm/cs/bin/cs-bin*
 __pycache__/
 dist/
 npm/**/node_modules/
+sdk/**/node_modules/
+# The tests of the TypeScript SDK, compiled.
+sdk/**/dist-test/
 # Local configuration copied from config.example.yaml; may hold credentials.
 config.yaml
 # Go test artifacts.
@@ -15,3 +18,5 @@ coverage.out
 .claude/
 # Local stack state: sources, binaries, logs and generated secrets.
 .stack/
+# Build output of the Rust SDK.
+sdk/rust/target/

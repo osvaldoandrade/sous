@@ -50,8 +50,47 @@ jobs:
         run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
 
   # The tests that run against the real Tikti and codeQ, built from the
-  # releases pinned in hack/stack/versions.env.
+  # releases pinned in hack/stack/versions.env, and the conformance suite of
+  # the SDKs in Go, TypeScript and Rust on the same stack.
   stack:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install stable Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - name: Install Redis
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y redis-server
+          sudo systemctl stop redis-server
+      - name: Start the stack
+        run: make stack-up
+      - name: Test against the stack
+        run: make test-stack
+      # Every scenario of sdk/conformance through each SDK, against a Sous
+      # of its own on the stack.
+      - name: Conformance of the SDKs
+        run: make test-conformance
+      # A measurement, printed for the record. SOUS_BENCH_MAX_P95_MS would
+      # turn it into a gate.
+      - name: Latency of a synchronous invocation
+        run: make bench-sync
+      - name: Service logs
+        if: failure()
+        run: tail -n 100 .stack/run/*.log
+
+  # Sous against a real Cadence: the process stack for Tikti, CefasDB and
+  # codeQ, and the Cadence server of deploy/compose/cadence.yaml, with its
+  # schema set up and the domain of the tests registered.
+  cadence:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -63,17 +102,17 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y redis-server
           sudo systemctl stop redis-server
+      - name: Start Cadence
+        run: make cadence-up
       - name: Start the stack
         run: make stack-up
-      - name: Test against the stack
-        run: make test-stack
-      # A measurement, printed for the record. SOUS_BENCH_MAX_P95_MS would
-      # turn it into a gate.
-      - name: Latency of a synchronous invocation
-        run: make bench-sync
+      - name: Test against Cadence
+        run: make test-cadence
       - name: Service logs
         if: failure()
-        run: tail -n 100 .stack/run/*.log
+        run: |
+          tail -n 100 .stack/run/*.log
+          docker compose -f deploy/compose/cadence.yaml logs --tail 200
 
   # The same services and Sous itself as containers, built from the same
   # pinned releases.
@@ -91,6 +130,76 @@ jobs:
       - name: Service logs
         if: failure()
         run: docker compose --env-file hack/stack/versions.env -f deploy/compose/compose.yaml logs --tail 100
+
+  # The TypeScript SDK on the oldest Node it supports and on the current LTS.
+  sdk-ts:
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ["18", "lts/*"]
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: sdk/typescript
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+          cache-dependency-path: sdk/typescript/package-lock.json
+      - name: Install
+        run: npm ci
+      # The committed types are what api/openapi/openapi.yaml gives.
+      - name: Check the generated types
+        run: npm run check:generated
+      - name: Build
+        run: npm run build
+      - name: Test
+        run: npm test
+
+  # The Rust SDK, sdk/rust: format, lints, tests and docs on stable Rust, with
+  # its default features and with all of them (ed25519), and a build of the
+  # library on the oldest Rust it supports, its rust-version.
+  sdk-rust:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: sdk/rust
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install stable Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy
+          rustup default stable
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            sdk/rust/target
+          key: sdk-rust-${{ runner.os }}-${{ hashFiles('sdk/rust/Cargo.lock') }}
+      - name: Format
+        run: cargo fmt --check
+      - name: Lint
+        run: |
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo clippy --locked --all-targets --all-features -- -D warnings
+      - name: Test
+        run: |
+          cargo test --locked
+          cargo test --locked --all-features
+      - name: Docs
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: |
+          cargo doc --locked --no-deps
+          cargo doc --locked --no-deps --all-features
+      - name: Build on the MSRV
+        run: |
+          msrv="$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' Cargo.toml)"
+          rustup toolchain install "$msrv" --profile minimal
+          cargo "+$msrv" build --locked --all-features
 
   govulncheck:
     runs-on: ubuntu-latest

@@ -28,7 +28,7 @@ Each has its own `main.go` under `cmd/`.
   The code of the roles is not here; it lives in `internal/roles/`, described below.
 
 - **`cmd/cs-cli`** is the CLI (`cs`).
-  It owns the developer-facing surface: `cs auth login`, `cs fn init`, `cs fn publish`, `cs fn invoke`, `cs fn logs`, `cs schedule create`, `cs doctor`, and the typed error model documented in [Error Codes](Reference-Error-Codes).
+  It owns the developer-facing surface: `cs auth login`, `cs fn init`, `cs publish`, `cs invoke`, `cs logs`, `cs schedule create`, `cs doctor`, and the typed error model documented in [Error Codes](Reference-Error-Codes).
   The CLI is the same binary distributed via the npm wrapper.
 
 `make build` builds both, as `bin/cs-server` and `bin/cs`, and so does the build step in `.github/workflows/ci.yml`.
@@ -79,9 +79,9 @@ Tests live next to the package they test — for example, `internal/roles/contro
 ### Runtime layer
 
 - **`internal/runtime`** is the runtime execution layer.
-  `runtime/registry.go` declares the `Handler` and `Executor` interfaces and the process-wide `DefaultRegistry`.
-  Adapters register themselves through `init()`, so a blank import is enough to advertise a runtime.
-  The cs-js path is implemented directly on `*Runner` in `runtime/runner.go` and uses Goja for in-process JS evaluation.
+  `runtime/registry.go` declares the `Handler` and `Executor` interfaces and the `Registry` that holds the runtimes of a program by name, with `Placeholders` for a slot of every runtime the manifest accepts.
+  No runtime registers itself: `runtime/wiring.go` declares the `Wiring` every runtime is built from and the `Assembler` that builds a registry from one, and the composition root of each program provides the Assembler (`cmd/cs-server/runtimes.go`) or builds the registry (`cs fn test` in `cmd/cs-cli`).
+  The cs-js path is implemented directly on `*Runner` in `runtime/runner.go` and uses Goja for in-process JS evaluation; `runtime.New` wires it with the registry it hands the functions of other runtimes to.
   Egress policy, environment binding, and the import-map enforcement helpers all live here.
   `runtime/limits.go` holds the error types of the limits (`MemoryLimitExceeded`, `CPULimitExceeded`, `StackOverflow`, `RuntimeCrashed`), the call depth of cs-js, and the hooks through which a runtime learns its memory limit, arms the memory guard of its process and streams its log lines.
 
@@ -95,21 +95,24 @@ Tests live next to the package they test — for example, `internal/roles/contro
 
 - **`internal/worker`** runs functions in processes of their own.
   The invoker's `Executor` uses its `Pool` when `cs_invoker_pool.isolation.mode` is `process`: it keeps spare processes ready, keeps processes that ran a function for the next invocation of the same version, and serves the `cs.kv` and `cs.codeq` calls of the function as the tenant of the invocation.
-  `child_unix.go` is the side that runs in the function process, `guard_unix.go` its memory guard, and `limits_unix.go` its limit of processor time; the two sides talk in frames over two pipes (`protocol.go`).
+  `child_unix.go` is the side that runs in the function process, `runtimes_unix.go` the runtimes it builds once, for its first invocation, with the Assembler the program passed to `RunIfChild`, `guard_unix.go` its memory guard, and `limits_unix.go` its limit of processor time; the two sides talk in frames over two pipes (`protocol.go`).
   On systems other than Unix the package reports that it is not supported.
 
 - **`internal/runtime/parity`** is the cross-runtime parity harness.
-  It loads JSON fixtures from `test/parity/fixtures/`, dispatches each fixture against every adapter registered with `runtime.DefaultRegistry` for which the fixture carries code, and fails the build if a runtime drifts from the expected result. The fixtures carry code for cs-js only today.
+  It loads JSON fixtures from `test/parity/fixtures/`, dispatches each fixture against every runtime the manifest accepts for which the fixture carries code, and fails the build if a runtime drifts from the expected result. The fixtures carry code for cs-js only today.
   See [Parity Harness](Development-Tools-Parity-Harness) for the fixture format.
 
 ### Cadence layer
 
-- **`internal/cadence`** is the Cadence client wrapper.
-  `cadence/client.go` wraps the gRPC client.
-  `cadence/codec.go` implements the per-tasklist payload codec (JSON, msgpack, raw).
+- **`internal/cadence`** holds what the poller and the invoker share about Cadence.
+  `cadence/frontend.go` is the port, `cadence.Frontend`: the long polls, the answers and the heartbeats.
+  `cadence/codec.go` implements the per-binding payload codecs (JSON, msgpack, raw), and `cadence/heartbeats.go` the per-task rate limit of heartbeats.
 
-- **`internal/cadence/workflow`** holds the workflow executor and replay history machinery.
-  The `DecisionTask` MVP that the poller dispatches lives here.
+- **`internal/cadence/frontend`** is the gRPC client of the Cadence frontend, which implements `cadence.Frontend`.
+
+- **`internal/cadence/apiv1`** is the Go code of the Cadence API (`uber.cadence.api.v1`), generated by `make proto` from the IDL vendored in `internal/cadence/apiv1/idl`.
+
+- **`internal/cadence/workflow`** holds the workflow executor: the workflow API `cs.workflow` and the replay of a run's history for each decision task the poller hands it.
 
 - **`internal/cadence/determinism`** holds the publish-time determinism linter.
   It scans workflow handlers for non-deterministic constructs (random, time, network) and rejects publishes that would replay incorrectly.
@@ -131,7 +134,8 @@ Tests live next to the package they test — for example, `internal/roles/contro
 - **`internal/plugins/secrets`** ships an in-memory implementation for tests and a Vault adapter for production.
   The secrets resolver is invoked from the invoker before the runtime starts.
 
-- **`internal/plugins/registry`** wires the four plugin namespaces into a single boot-time registry consumed by the server.
+- **`cmd/cs-server/plugins.go`** builds the adapter that each `plugins.*.driver` setting names; no package registers itself, and `internal/archtest` holds every import of a concrete adapter to the commands.
+  **`cmd/cs-server/runtimes.go`** does the same for the runtimes: it wires the cs-wasm and cs-python adapters for the invoker role and for the function processes.
 
 ### Cross-cutting concerns
 
@@ -147,7 +151,8 @@ Tests live next to the package they test — for example, `internal/roles/contro
 ### Smaller helpers
 
 Other packages under `internal/` follow the same one-concern rule.
-`internal/api` holds the wire types and manifest parser.
+`internal/domain` holds the records of the domain (functions, versions, aliases, activations, schedules, bindings), the manifest and its validation, with no dependency outside the standard library and `internal/errors`.
+`internal/httpx` holds the error envelope, the HTTP status of each error code and the JSON helpers of the handlers.
 `internal/bundle` handles tar extraction and the frozen import map.
 `internal/idempotency` carries the dedup machinery.
 `internal/limits` holds the per-tenant rate-limit and inflight-semaphore primitives.
@@ -156,20 +161,25 @@ Other packages under `internal/` follow the same one-concern rule.
 `internal/cli` hosts CLI shared types.
 `internal/config` parses the YAML configuration.
 `internal/errors` defines the typed `CSError` and the canonical code table.
-`internal/scheduler` carries the cron parser that validates schedule expressions, and `queue.go`, which turns a schedule record into the rule by which codeQ produces its ticks; there is no scheduler loop in Sous.
+`internal/scheduler` carries the cron parser that validates schedule expressions, and `queue.go`, which turns a schedule record into the rule by which codeQ produces its ticks; it depends on the domain alone, and the control plane turns the rule into a schedule of the broker. There is no scheduler loop in Sous.
 `internal/tikti` gets the access tokens with which Sous calls CefasDB and codeQ.
 `internal/testutil` collects shared test helpers.
 
-## `spec/` — wire-format JSON Schemas
+## `api/` — the public wire contract
 
-`spec/` carries the JSON Schemas that pin the public wire format.
-Today it holds three files.
+`api/` is the v1 contract of the HTTP API, a public package that the SDKs and the CLI import.
+It depends on the standard library alone, which `internal/archtest` enforces.
+It holds a type for the body of every request and answer of the control plane and the gateway, `api.ErrorCode` with the error codes, the error envelope and `api.List`.
+The records of the domain stay internal: the handlers map them to these types in the `wire*.go` files of `internal/roles/control`.
+Within v1 the package changes additively only.
 
-`cs.function.script.v1.json` is the bundle script envelope.
-`cs.invoke.v1.json` is the invocation request envelope.
-`cs.results.v1.json` is the activation result.
+`api/openapi` holds `openapi.yaml`, the OpenAPI document of the same contract, its JSON form, and the handler that serves both.
+Its tests, with `internal/openapitest`, check every schema against its Go type, every answer of every operation against the type and the statuses its handler answers, every `operationId`, and, in the roles, the routes and the query parameters the handlers read.
 
-The schemas are referenced by integration tests and by the schema-rendering page.
+## `spec/` — the JSON Schema of the manifest
+
+`spec/cs.function.script.v1.json` is the JSON Schema of `manifest.json`, for authors and their editors.
+`spec/spec_test.go` validates the manifests of `examples/` and of the `cs fn init` scaffolds against it, checks that it and `Manifest.Validate` accept and refuse the same variants of them, and that it has every field of `domain.Manifest`.
 See [Schemas](Reference-Schemas) for the rendered view.
 
 ## `deploy/` — deployment artifacts
@@ -209,7 +219,7 @@ The suite runs only under `-tags=integration`, so the default `go test ./...` st
 
 `test/parity/fixtures` carries the JSON fixtures consumed by the runtime parity harness.
 The current corpus is `simple-echo.json`, `kv-roundtrip.json`, `log-emission.json`, `capability-denied.json`, and `timeout.json`.
-`make test-parity` exercises every registered runtime against every fixture that carries code for it; today that is cs-js alone.
+`make test-parity` exercises every runtime against every fixture that carries code for it; today that is cs-js alone.
 See [Parity Harness](Development-Tools-Parity-Harness) for the fixture format.
 
 `test/stack` holds the tests that need the real Tikti, CefasDB and codeQ.
@@ -240,7 +250,7 @@ The supply-chain story shows up as `internal/signing`, `internal/sbom`, and the 
 
 A contributor who needs to make a change does not usually need to touch more than one or two directories.
 The exception is a change that crosses the wire — adding a manifest field, changing an envelope schema, introducing a new error code.
-Those changes touch `internal/api`, `internal/errors`, the relevant role, the parity fixtures, and the corresponding wiki page.
+Those changes touch `internal/domain`, `internal/errors`, the relevant role, the parity fixtures, and the corresponding wiki page.
 The single-module layout makes that fan-out cheap.
 
 For the day-to-day flow — branches, tests, CI, releases — see [Contributors: Resources](Contributors-Resources).

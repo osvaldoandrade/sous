@@ -17,8 +17,8 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/osvaldoandrade/sous/internal/api"
 	"github.com/osvaldoandrade/sous/internal/config"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/plugins/messaging"
 	_ "github.com/osvaldoandrade/sous/internal/plugins/secrets/memory"
@@ -58,7 +58,7 @@ func stackProvider(t *testing.T, change ...func(*config.Config)) *Provider {
 	for _, c := range change {
 		c(&cfg)
 	}
-	built, err := NewFromConfig(cfg)
+	built, err := newFromTestConfig(cfg)
 	if err != nil {
 		t.Fatalf("NewFromConfig: %v", err)
 	}
@@ -66,13 +66,13 @@ func stackProvider(t *testing.T, change ...func(*config.Config)) *Provider {
 	return built.(*Provider)
 }
 
-func stackInvocation(t *testing.T) api.InvocationRequest {
-	return api.InvocationRequest{
+func stackInvocation(t *testing.T) domain.InvocationRequest {
+	return domain.InvocationRequest{
 		ActivationID: uuid.NewString(),
 		RequestID:    "req_" + uuid.NewString(),
 		Tenant:       stackEnv(t, "SOUS_STACK_TENANT"),
 		Namespace:    "default",
-		Ref:          api.FunctionRef{Function: "hello", Version: 1},
+		Ref:          domain.Ref{Function: "hello", Version: 1},
 	}
 }
 
@@ -178,12 +178,12 @@ func TestStackInvocationRoundTrip(t *testing.T) {
 	var runs atomic.Int32
 	delivered := make(chan messaging.Delivery, 4)
 	run(t, func(ctx context.Context) error {
-		return executor.ConsumeInvocations(ctx, func(_ context.Context, d messaging.Delivery, req api.InvocationRequest) (messaging.Outcome, error) {
+		return executor.ConsumeInvocations(ctx, func(_ context.Context, d messaging.Delivery, req domain.InvocationRequest) (messaging.Outcome, error) {
 			runs.Add(1)
 			delivered <- d
-			return messaging.Outcome{Failed: true, Reason: "it broke", Result: api.InvocationResult{
+			return messaging.Outcome{Failed: true, Reason: "it broke", Result: domain.InvocationResult{
 				ActivationID: req.ActivationID, RequestID: req.RequestID, Status: "error", DurationMS: 7,
-				Error: &api.InvocationError{Type: "Boom", Message: "it broke"},
+				Error: &domain.InvocationError{Type: "Boom", Message: "it broke"},
 			}}, nil
 		})
 	})
@@ -200,7 +200,7 @@ func TestStackInvocationRoundTrip(t *testing.T) {
 		t.Fatalf("delivery = %+v", d)
 	}
 	status, raw, message := stackResult(t, gateway, req.RequestID)
-	var res api.InvocationResult
+	var res domain.InvocationResult
 	if err := json.Unmarshal(raw, &res); err != nil {
 		t.Fatalf("the answer %s is not a result: %v", raw, err)
 	}
@@ -230,7 +230,7 @@ func TestStackAnswerIsKeptByCodeQ(t *testing.T) {
 			if string(d.Body) == `"silent"` {
 				return messaging.Outcome{}, nil
 			}
-			return messaging.Outcome{Result: map[string]any{"echo": json.RawMessage(d.Body), "delivery": d.Number}}, nil
+			return messaging.Outcome{Result: map[string]any{"echo": d.Body, "delivery": d.Number}}, nil
 		})
 	})
 	ctx := context.Background()
@@ -355,7 +355,7 @@ func TestStackLeaseIsRenewedWhileRunning(t *testing.T) {
 	finished := make(chan struct{}, 4)
 	for range 2 {
 		run(t, func(ctx context.Context) error {
-			return p.ConsumeInvocations(ctx, func(context.Context, messaging.Delivery, api.InvocationRequest) (messaging.Outcome, error) {
+			return p.ConsumeInvocations(ctx, func(context.Context, messaging.Delivery, domain.InvocationRequest) (messaging.Outcome, error) {
 				deliveries.Add(1)
 				time.Sleep(6 * time.Second)
 				finished <- struct{}{}
@@ -386,7 +386,7 @@ func TestStackAbandonedLeaseIsTakenOver(t *testing.T) {
 	}
 	taken := make(chan string, 1)
 	run(t, func(ctx context.Context) error {
-		return p.ConsumeInvocations(ctx, func(_ context.Context, _ messaging.Delivery, r api.InvocationRequest) (messaging.Outcome, error) {
+		return p.ConsumeInvocations(ctx, func(_ context.Context, _ messaging.Delivery, r domain.InvocationRequest) (messaging.Outcome, error) {
 			taken <- r.RequestID
 			return messaging.Outcome{}, nil
 		})

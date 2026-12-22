@@ -23,8 +23,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/osvaldoandrade/sous/internal/api"
 	"github.com/osvaldoandrade/sous/internal/bundle"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/plugins/persistence"
 	"github.com/osvaldoandrade/sous/internal/testutil"
@@ -33,22 +33,22 @@ import (
 // manifestWithImports returns a baseline cs-js manifest with the
 // supplied imports map already attached. Limits and capabilities match
 // the fixture used elsewhere in main_test.go.
-func manifestWithImports(t *testing.T, imports map[string]api.ManifestImport) []byte {
+func manifestWithImports(t *testing.T, imports map[string]domain.ManifestImport) []byte {
 	t.Helper()
-	m := api.FunctionManifest{
+	m := domain.Manifest{
 		Schema:  "cs.function.script.v1",
 		Runtime: "cs-js",
 		Entry:   "function.js",
 		Handler: "default",
-		Limits: api.ManifestLimits{
+		Limits: domain.ManifestLimits{
 			TimeoutMS:      1000,
 			MemoryMB:       64,
 			MaxConcurrency: 1,
 		},
-		Capabilities: api.ManifestCapabilities{
-			KV:    api.ManifestKVCaps{Prefixes: []string{"ctr:"}, Ops: []string{"get", "set", "del"}},
-			CodeQ: api.ManifestCodeQCaps{PublishTopics: []string{"jobs.*"}},
-			HTTP:  api.ManifestHTTPCaps{AllowHosts: []string{"example.com"}, TimeoutMS: 1000},
+		Capabilities: domain.ManifestCapabilities{
+			KV:    domain.ManifestKVCaps{Prefixes: []string{"ctr:"}, Ops: []string{"get", "set", "del"}},
+			CodeQ: domain.ManifestCodeQCaps{PublishTopics: []string{"jobs.*"}},
+			HTTP:  domain.ManifestHTTPCaps{AllowHosts: []string{"example.com"}, TimeoutMS: 1000},
 		},
 		Imports: imports,
 	}
@@ -63,7 +63,7 @@ func manifestWithImports(t *testing.T, imports map[string]api.ManifestImport) []
 // computation: it base64-encodes the uploaded files and recomputes the
 // canonical sha256 over the raw bytes so the handler's
 // "sha256 mismatch with draft" check passes.
-func freezeDraftBundle(t *testing.T, files map[string][]byte) (api.DraftRecord, string) {
+func freezeDraftBundle(t *testing.T, files map[string][]byte) (domain.Draft, string) {
 	t.Helper()
 	encoded := make(map[string]string, len(files))
 	for name, body := range files {
@@ -73,7 +73,7 @@ func freezeDraftBundle(t *testing.T, files map[string][]byte) (api.DraftRecord, 
 	if err != nil {
 		t.Fatalf("build draft sha: %v", err)
 	}
-	return api.DraftRecord{
+	return domain.Draft{
 		DraftID:     "drf_1",
 		SHA256:      sha,
 		Files:       encoded,
@@ -92,13 +92,13 @@ func freezeDraftBundle(t *testing.T, files map[string][]byte) (api.DraftRecord, 
 func TestPublishVersionWithLocalPathImport(t *testing.T) {
 	files := map[string][]byte{
 		"function.js":   []byte(`import { z } from "zod"; export default function(){ return { statusCode: 200, body: "ok" } }`),
-		"manifest.json": manifestWithImports(t, map[string]api.ManifestImport{"zod": {Path: "lib/zod.js"}}),
+		"manifest.json": manifestWithImports(t, map[string]domain.ManifestImport{"zod": {Path: "lib/zod.js"}}),
 		"lib/zod.js":    []byte("export const z = 1;"),
 	}
 	draft, _ := freezeDraftBundle(t, files)
 	var capturedBundle []byte
 	store := &testutil.FakePersistence{
-		GetDraftFn: func(context.Context, string, string, string, string) (api.DraftRecord, error) {
+		GetDraftFn: func(context.Context, string, string, string, string) (domain.Draft, error) {
 			return draft, nil
 		},
 		PublishVersionFn: func(_ context.Context, pub persistence.Publication) error {
@@ -150,13 +150,13 @@ func TestPublishVersionWithLocalPathImport(t *testing.T) {
 func TestPublishVersionRejectsDisallowedMirror(t *testing.T) {
 	files := map[string][]byte{
 		"function.js": []byte(`import { z } from "zod"; export default function(){ return { statusCode: 200, body: "ok" } }`),
-		"manifest.json": manifestWithImports(t, map[string]api.ManifestImport{
+		"manifest.json": manifestWithImports(t, map[string]domain.ManifestImport{
 			"zod": {URL: "https://denied.example.com/zod.js"},
 		}),
 	}
 	draft, _ := freezeDraftBundle(t, files)
 	store := &testutil.FakePersistence{
-		GetDraftFn: func(context.Context, string, string, string, string) (api.DraftRecord, error) {
+		GetDraftFn: func(context.Context, string, string, string, string) (domain.Draft, error) {
 			return draft, nil
 		},
 	}
@@ -197,12 +197,12 @@ func TestPublishVersionEnforcesBundleSizeAfterFreeze(t *testing.T) {
 	}
 	files := map[string][]byte{
 		"function.js":   []byte(`import { z } from "zod"; export default function(){ return { statusCode: 200, body: "ok" } }`),
-		"manifest.json": manifestWithImports(t, map[string]api.ManifestImport{"zod": {Path: "lib/zod.js"}}),
+		"manifest.json": manifestWithImports(t, map[string]domain.ManifestImport{"zod": {Path: "lib/zod.js"}}),
 		"lib/zod.js":    big,
 	}
 	draft, _ := freezeDraftBundle(t, files)
 	store := &testutil.FakePersistence{
-		GetDraftFn: func(context.Context, string, string, string, string) (api.DraftRecord, error) {
+		GetDraftFn: func(context.Context, string, string, string, string) (domain.Draft, error) {
 			return draft, nil
 		},
 	}
@@ -230,14 +230,14 @@ func TestPublishVersionEnforcesBundleSizeAfterFreeze(t *testing.T) {
 func TestPublishVersionIntegrityMismatch(t *testing.T) {
 	files := map[string][]byte{
 		"function.js": []byte(`import { z } from "zod"; export default function(){ return { statusCode: 200, body: "ok" } }`),
-		"manifest.json": manifestWithImports(t, map[string]api.ManifestImport{
+		"manifest.json": manifestWithImports(t, map[string]domain.ManifestImport{
 			"zod": {Path: "lib/zod.js", Integrity: "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="},
 		}),
 		"lib/zod.js": []byte("export const z = 1;"),
 	}
 	draft, _ := freezeDraftBundle(t, files)
 	store := &testutil.FakePersistence{
-		GetDraftFn: func(context.Context, string, string, string, string) (api.DraftRecord, error) {
+		GetDraftFn: func(context.Context, string, string, string, string) (domain.Draft, error) {
 			return draft, nil
 		},
 	}
@@ -265,12 +265,12 @@ func TestPublishVersionIntegrityMismatch(t *testing.T) {
 func TestPublishVersionSHA256RoundTrip(t *testing.T) {
 	files := map[string][]byte{
 		"function.js":   []byte(`import { z } from "zod"; export default function(){ return { statusCode: 200, body: "ok" } }`),
-		"manifest.json": manifestWithImports(t, map[string]api.ManifestImport{"zod": {Path: "lib/zod.js"}}),
+		"manifest.json": manifestWithImports(t, map[string]domain.ManifestImport{"zod": {Path: "lib/zod.js"}}),
 		"lib/zod.js":    []byte("export const z = 1;"),
 	}
 	draft, _ := freezeDraftBundle(t, files)
 	store := &testutil.FakePersistence{
-		GetDraftFn: func(context.Context, string, string, string, string) (api.DraftRecord, error) {
+		GetDraftFn: func(context.Context, string, string, string, string) (domain.Draft, error) {
 			return draft, nil
 		},
 		PublishVersionFn: func(_ context.Context, _ persistence.Publication) error {
@@ -315,7 +315,7 @@ func TestPublishVersionWithoutImportsUnchanged(t *testing.T) {
 	draft, _ := freezeDraftBundle(t, files)
 	var captured []byte
 	store := &testutil.FakePersistence{
-		GetDraftFn: func(context.Context, string, string, string, string) (api.DraftRecord, error) {
+		GetDraftFn: func(context.Context, string, string, string, string) (domain.Draft, error) {
 			return draft, nil
 		},
 		PublishVersionFn: func(_ context.Context, pub persistence.Publication) error {

@@ -10,8 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/osvaldoandrade/sous/internal/api"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
+	"github.com/osvaldoandrade/sous/internal/httpx"
 )
 
 const installationToken = "token-of-the-installation"
@@ -33,12 +34,12 @@ func link(t *testing.T, inv Invoker) *Remote {
 	return &Remote{URL: server.URL + "/", Client: server.Client(), Token: func(context.Context) (string, error) { return installationToken, nil }}
 }
 
-func request() api.InvocationRequest {
-	return api.InvocationRequest{
+func request() domain.InvocationRequest {
+	return domain.InvocationRequest{
 		ActivationID: "act-1", RequestID: "req-1", Tenant: "acme-dev", Namespace: "default",
-		Ref:        api.FunctionRef{Function: "pay", Alias: "prod", Version: 3},
-		Trigger:    api.Trigger{Type: "http", Source: map[string]any{"path": "/v1/web/x"}},
-		Principal:  api.Principal{Sub: "ana", Roles: []string{"payer"}},
+		Ref:        domain.Ref{Function: "pay", Alias: "prod", Version: 3},
+		Trigger:    domain.Trigger{Type: "http", Source: map[string]any{"path": "/v1/web/x"}},
+		Principal:  domain.Principal{Sub: "ana", Roles: []string{"payer"}},
 		DeadlineMS: time.Now().Add(5 * time.Second).UnixMilli(),
 		Event:      map[string]any{"body": "e30="},
 	}
@@ -56,16 +57,18 @@ func code(err error) cserrors.Code {
 // one in its own process: the same invocation goes in, the same result or
 // the same error comes out.
 func TestARemoteInvokerAnswersLikeALocalOne(t *testing.T) {
-	var got api.InvocationRequest
-	want := api.InvocationResult{ActivationID: "act-1", RequestID: "req-1", Status: "success", DurationMS: 7,
-		Result: &api.FunctionResponse{StatusCode: 201, Headers: map[string]string{"x-a": "b"}, Body: "paid"}}
-	remote := link(t, Func(func(_ context.Context, req api.InvocationRequest) (api.InvocationResult, error) {
+	var got domain.InvocationRequest
+	want := domain.InvocationResult{
+		ActivationID: "act-1", RequestID: "req-1", Status: "success", DurationMS: 7,
+		Result: &domain.FunctionResponse{StatusCode: 201, Headers: map[string]string{"x-a": "b"}, Body: "paid"},
+	}
+	remote := link(t, Func(func(_ context.Context, req domain.InvocationRequest) (domain.InvocationResult, error) {
 		got = req
 		return want, nil
 	}))
 	sent := request()
 	result, err := remote.Invoke(t.Context(), sent)
-	if err != nil || result.Status != want.Status || result.DurationMS != 7 || result.Result.StatusCode != 201 || result.Result.Body != "paid" || result.Result.Headers["x-a"] != "b" {
+	if err != nil || result.Status != want.Status || result.DurationMS != 7 || result.Result.StatusCode != http.StatusCreated || result.Result.Body != "paid" || result.Result.Headers["x-a"] != "b" {
 		t.Fatalf("Invoke = %+v, %v", result, err)
 	}
 	if got.ActivationID != sent.ActivationID || got.Tenant != sent.Tenant || got.Ref != sent.Ref || got.Trigger.Type != "http" ||
@@ -74,8 +77,8 @@ func TestARemoteInvokerAnswersLikeALocalOne(t *testing.T) {
 	}
 
 	// A function that failed is a result, not an error.
-	failed := link(t, Func(func(context.Context, api.InvocationRequest) (api.InvocationResult, error) {
-		return api.InvocationResult{Status: "error", Error: &api.InvocationError{Type: "Exception", Message: "boom"}}, nil
+	failed := link(t, Func(func(context.Context, domain.InvocationRequest) (domain.InvocationResult, error) {
+		return domain.InvocationResult{Status: "error", Error: &domain.InvocationError{Type: "Exception", Message: "boom"}}, nil
 	}))
 	if result, err := failed.Invoke(t.Context(), request()); err != nil || result.Status != "error" || result.Error.Message != "boom" {
 		t.Fatalf("a failed function = %+v, %v", result, err)
@@ -84,8 +87,8 @@ func TestARemoteInvokerAnswersLikeALocalOne(t *testing.T) {
 
 func TestARefusalKeepsItsCodeAcrossTheLink(t *testing.T) {
 	for _, refusal := range []cserrors.Code{cserrors.CSConcurrencyLimit, cserrors.CSTenantInflightLim, cserrors.CSStorageUnavailable, cserrors.CSValidationFailed, cserrors.CSSecretNotFound} {
-		remote := link(t, Func(func(context.Context, api.InvocationRequest) (api.InvocationResult, error) {
-			return api.InvocationResult{}, cserrors.New(refusal, "why it was refused")
+		remote := link(t, Func(func(context.Context, domain.InvocationRequest) (domain.InvocationResult, error) {
+			return domain.InvocationResult{}, cserrors.New(refusal, "why it was refused")
 		}))
 		_, err := remote.Invoke(t.Context(), request())
 		if code(err) != refusal || !strings.Contains(err.Error(), "why it was refused") {
@@ -99,9 +102,9 @@ func TestARefusalKeepsItsCodeAcrossTheLink(t *testing.T) {
 // caller did something wrong.
 func TestTheInvokerTakesInvocationsOnlyFromItsInstallation(t *testing.T) {
 	ran := false
-	remote := link(t, Func(func(context.Context, api.InvocationRequest) (api.InvocationResult, error) {
+	remote := link(t, Func(func(context.Context, domain.InvocationRequest) (domain.InvocationResult, error) {
 		ran = true
-		return api.InvocationResult{Status: "success"}, nil
+		return domain.InvocationResult{Status: "success"}, nil
 	}))
 	remote.Token = func(context.Context) (string, error) { return "token-of-somebody-else", nil }
 	if _, err := remote.Invoke(t.Context(), request()); code(err) != cserrors.CSInvokerUnavailable || ran {
@@ -141,7 +144,7 @@ func TestTheInvokerTakesInvocationsOnlyFromItsInstallation(t *testing.T) {
 // too, which is what interrupts the function there.
 func TestCancelingReachesTheInvoker(t *testing.T) {
 	started, ended := make(chan struct{}), make(chan error, 1)
-	remote := link(t, Func(func(ctx context.Context, _ api.InvocationRequest) (api.InvocationResult, error) {
+	remote := link(t, Func(func(ctx context.Context, _ domain.InvocationRequest) (domain.InvocationResult, error) {
 		close(started)
 		select {
 		case <-ctx.Done():
@@ -149,7 +152,7 @@ func TestCancelingReachesTheInvoker(t *testing.T) {
 		case <-time.After(10 * time.Second):
 			ended <- nil
 		}
-		return api.InvocationResult{}, ctx.Err()
+		return domain.InvocationResult{}, ctx.Err()
 	}))
 	ctx, cancel := context.WithCancel(t.Context())
 	go func() {
@@ -173,9 +176,9 @@ func TestCancelingReachesTheInvoker(t *testing.T) {
 // The caller does not wait for ever on an invoker that hangs: a little past
 // the deadline of the invocation it gives up.
 func TestTheCallerGivesUpALittleAfterTheDeadline(t *testing.T) {
-	remote := link(t, Func(func(ctx context.Context, _ api.InvocationRequest) (api.InvocationResult, error) {
+	remote := link(t, Func(func(ctx context.Context, _ domain.InvocationRequest) (domain.InvocationResult, error) {
 		<-ctx.Done()
-		return api.InvocationResult{}, ctx.Err()
+		return domain.InvocationResult{}, ctx.Err()
 	}))
 	req := request()
 	req.DeadlineMS = time.Now().Add(-deadlineGrace + 150*time.Millisecond).UnixMilli()
@@ -188,7 +191,7 @@ func TestTheCallerGivesUpALittleAfterTheDeadline(t *testing.T) {
 
 func TestAnInvokerOutOfReachIsUnavailable(t *testing.T) {
 	remote := &Remote{URL: "http://127.0.0.1:1", Client: http.DefaultClient, Token: func(context.Context) (string, error) { return installationToken, nil }}
-	if _, err := remote.Invoke(t.Context(), request()); code(err) != cserrors.CSInvokerUnavailable || cserrors.StatusCode(code(err)) != http.StatusServiceUnavailable {
+	if _, err := remote.Invoke(t.Context(), request()); code(err) != cserrors.CSInvokerUnavailable || httpx.StatusCode(code(err)) != http.StatusServiceUnavailable {
 		t.Fatalf("Invoke without an invoker = %v", err)
 	}
 	// Without a token nothing is sent.
@@ -209,9 +212,9 @@ func TestAnInvokerOutOfReachIsUnavailable(t *testing.T) {
 
 func TestAnInvocationTooLargeForTheLinkIsRefused(t *testing.T) {
 	ran := false
-	remote := link(t, Func(func(context.Context, api.InvocationRequest) (api.InvocationResult, error) {
+	remote := link(t, Func(func(context.Context, domain.InvocationRequest) (domain.InvocationResult, error) {
 		ran = true
-		return api.InvocationResult{}, nil
+		return domain.InvocationResult{}, nil
 	}))
 	req := request()
 	req.Event = strings.Repeat("x", maxRequestBytes)

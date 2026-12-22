@@ -69,12 +69,13 @@ no `..` segments, no path-traversal sequences. The tar writer in
 `internal/bundle/bundle.go` rejects any file whose canonical path does
 not equal its declared path.
 
-The `cs` CLI uploads only the two mandatory files: `cs fn draft upload`
-reads `manifest.json` and the runtime's entry file from the directory
-and nothing else. A bundle with additional files (vendored modules,
-`path:` imports) is uploaded with the REST API's draft endpoint, whose
-`files` map takes any number of files; see
-[REST API](Developers-REST-API).
+The `cs` CLI uploads the two mandatory files and the files that the
+manifest's imports name by path: `cs publish` and `cs fn deploy` read
+`manifest.json`, the runtime's entry file and those files from the
+directory, none of them outside it, and nothing else. A bundle with
+other files (vendored modules no import names) is uploaded with the
+REST API's draft endpoint, whose `files` map takes any number of files;
+see [REST API](Developers-REST-API).
 
 Dependencies, when the runtime supports them, live in a reserved
 subtree:
@@ -222,8 +223,8 @@ tenant-controlled.
 
 ## Publish-time hash
 
-When a publish call reaches the control plane, the `publishVersion`
-handler in `internal/roles/control/main.go` rebuilds the canonical bundle from the draft files,
+When a publish call reaches the control plane, the publish use case
+(`internal/app/publish/draft.go`) rebuilds the canonical bundle from the draft files,
 computes its sha256, and compares the result against the sha256 the
 control plane computed when the draft was uploaded. A mismatch fails
 the publish with `CS_VALIDATION_FAILED` ("sha256 mismatch with draft").
@@ -245,7 +246,7 @@ The sha256 is what every other piece of the platform refers to:
   run one that does not match the version.
 
 The draft upload answers with the sha256 the control plane computed
-(`cs fn draft upload` prints it). A publisher that signs computes the
+(`cs publish -o json` prints it). A publisher that signs computes the
 same sha locally and uses it as the canonical signing input — see
 `internal/signing/payload.go`. Determinism in `BuildCanonical` is what
 makes the agent's sha and the control plane's sha agree without
@@ -317,7 +318,7 @@ summary for the package context:
   supported runtime. The runtime discriminator is `runtime`, not the
   schema name.
 - `runtime` — one of `cs-js`, `cs-python`, `cs-wasm` (the runtime
-  catalogue lives in `internal/api/types.go`).
+  catalogue lives in `internal/domain/runtime.go`).
 - `entry` — required. The file the bundle must contain is the
   runtime's entry file (`entryFileForRuntime` in
   `internal/bundle/bundle.go`).
@@ -331,7 +332,7 @@ summary for the package context:
 The draft upload reads only the manifest's `runtime`, to know which
 entry file the bundle must have; a manifest that is not valid JSON is
 not refused there. The manifest is parsed and validated at publish
-(`api.ParseManifest` in `publishVersion`): an invalid one fails the
+(`domain.ParseManifest` in `internal/app/publish`): an invalid one fails the
 publish with `CS_VALIDATION_MANIFEST_INVALID`. The publish then runs
 the determinism linter (for Cadence workflows; see
 [Cadence Integration](Event-Sources-Cadence-Workflows)), the import
@@ -349,13 +350,14 @@ Concurrent uploads against the same `(tenant, namespace, function)`
 each receive a distinct `draft_id`. There is no "one draft per
 function" rule, because the platform does not promise that drafts are
 exclusive. The publisher chooses which `draft_id` to publish; the
-others expire on their TTL. See `internal/roles/control/lifecycle.go` for the
-`createFunctionIdempotent` and `draftExpired` helpers.
+others expire on their TTL. See `internal/app/functions` for the
+idempotent create and the `DraftExpired` helper.
 
 The draft → version transition is irreversible. Once a draft is
 published, `MarkDraftConsumed` sets `Consumed=true` on the record, and
-any subsequent publish attempt against the same `draft_id` fails with
-`CS_VALIDATION_FAILED` ("draft already consumed"). See
+any subsequent publish against the same `draft_id` answers `200` with the
+version the draft became, so that a publisher that lost the answer gets it;
+a new version needs a new draft. See
 [Managing Functions: Versioning and Aliases](Managing-Functions-Versioning-and-Aliases)
 for the full lifecycle and the FSM.
 
@@ -376,9 +378,10 @@ Every publish failure surfaces a typed `CS_*` code from
 - `CS_VALIDATION_FAILED` ("draft expired") — the publisher waited
   longer than `draft_ttl_seconds` between upload and publish.
   Re-upload the draft.
-- `CS_VALIDATION_FAILED` ("draft already consumed") — a second
-  publish call against the same `draft_id`. Drafts are
-  single-redeem; allocate a new one.
+- `CS_IDEMPOTENCY_CONFLICT` ("the draft was already published as
+  version N with another configuration") — a second publish call
+  against the same `draft_id` that asks for another configuration.
+  Drafts are single-redeem; allocate a new one.
 - `CS_BUNDLE_TOO_LARGE` ("bundle too large", or "bundle too large
   after freezing imports" at publish) — the bundle tripped the
   bundle-size cap. Prune deps, split the function, or talk to
@@ -389,10 +392,10 @@ Every publish failure surfaces a typed `CS_*` code from
   target.
 - `CS_VALIDATION_MANIFEST_INVALID` ("unsupported runtime") — the
   manifest declares a runtime outside the catalogue in
-  `internal/api/types.go`: `cs-js`, `cs-python`, and `cs-wasm`.
+  `internal/domain/runtime.go`: `cs-js`, `cs-python`, and `cs-wasm`.
   (`CS_RUNTIME_UNSUPPORTED` is what an invocation reports when the
   invoker has no runner for the runtime.)
-- `CS_IDEMPOTENCY_CONFLICT` — a `POST /functions` call against an
+- `CS_ALREADY_EXISTS` — a `POST /functions` call against an
   existing function with a different runtime, entry, or handler.
   Resolve the conflict explicitly (rename, delete, or amend); the
   platform does not silently rewire identities.

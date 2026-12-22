@@ -3,13 +3,15 @@ package control
 // Signing-key management surface for E5.02. Tenants rotate an Ed25519
 // public key that the publish handler verifies signatures against. The
 // private half is returned exactly once on rotate; the control plane
-// keeps only the public material.
+// keeps only the public material, of the active key and of every key a
+// rotation replaced, which still verifies the versions it signed until
+// the tenant revokes it.
 //
 // See wiki/Operators-Security.md ("Signing") and wiki/Developers-REST-API.md
 // ("Signing keys").
 
 import (
-	"encoding/base64"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -18,116 +20,98 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
-	"github.com/osvaldoandrade/sous/internal/api"
+	appsigning "github.com/osvaldoandrade/sous/internal/app/signing"
 	"github.com/osvaldoandrade/sous/internal/authz"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
+	"github.com/osvaldoandrade/sous/internal/httpx"
 	"github.com/osvaldoandrade/sous/internal/plugins/persistence"
 	"github.com/osvaldoandrade/sous/internal/signing"
 )
 
-// SignatureHeader is the canonical HTTP header the publishing agent
-// stamps with the base64-encoded detached signature. Documented in
-// wiki/Developers-REST-API.md "Publish".
+// SignatureHeader is the HTTP header the publishing agent stamps with
+// <kid>:<base64 detached signature> (signing.Header). Documented in
+// wiki/Managing-Functions-Signing-and-SBOM.md.
 const SignatureHeader = "X-CS-Signature"
 
-// publishSignedVersion is the contract-bearing version stamped into
-// CanonicalPayload at publish time. The publisher cannot know the
-// monotonically-allocated version yet, so we sign with the sentinel
-// value 0; the persisted (sha256, tenant, namespace, function) tuple
-// is itself unique once stored. Documented in wiki/Operators-Security.md.
-const publishSignedVersion = int64(0)
-
-// rotateSigningKeyResponse is the rotate-endpoint return shape. The
-// PrivateKey field is the *only* place the private bytes are ever
-// returned by the control plane; subsequent GETs return the public
-// half only. Callers must persist PrivateKey before discarding the
-// response. See wiki/Operators-Security.md "Key lifecycle".
-type rotateSigningKeyResponse struct {
-	KID         string `json:"kid"`
-	Algorithm   string `json:"algorithm"`
-	PublicKey   []byte `json:"public_key"`
-	PrivateKey  []byte `json:"private_key"`
-	CreatedAtMS int64  `json:"created_at_ms"`
+// signingKeys is the use case of signing keys, over the storage of the
+// server. The storage revokes keys when it can: the CefasDB store does.
+func (s *server) signingKeys() *appsigning.Service {
+	revoker, _ := s.store.(appsigning.KeyRevoker)
+	return appsigning.New(s.store, s.trail(), appsigning.Options{NewKID: shortKID, Now: time.Now, Revoker: revoker})
 }
 
 // rotateSigningKey generates a fresh Ed25519 key pair, persists the
 // public half (and metadata), and returns the private half to the caller
 // once.
 func (s *server) rotateSigningKey(w http.ResponseWriter, r *http.Request) {
-	principal, tenant, ok := s.authorizeTenantOnly(w, r, "cs:tenant:signing-key:rotate")
+	tenant, ok := s.authorizeTenantOnly(w, r, "cs:tenant:signing-key:rotate")
 	if !ok {
 		return
 	}
-	if err := api.ValidateTenant(tenant); err != nil {
-		cserrors.WriteHTTP(w, cserrors.New(cserrors.CSValidationName, err.Error()), requestID(r))
+	rotated, err := s.signingKeys().Rotate(r.Context(), tenant)
+	if err != nil {
+		httpx.WriteHTTP(w, err, requestID(r))
 		return
 	}
-
-	pair := signing.Generate()
-	rec := api.TenantSigningKey{
-		KID:         shortKID(),
-		Algorithm:   signing.Algorithm,
-		PublicKey:   pair.Public,
-		CreatedAtMS: time.Now().UnixMilli(),
-	}
-	// Rotation overwrites the active slot.
-	if err := s.store.PutSigningKey(r.Context(), tenant, rec); err != nil {
-		cserrors.WriteHTTP(w, err, requestID(r))
-		return
-	}
-	s.auditAfterCommit(r, principal, "tenant.signing_key.rotate",
-		fmt.Sprintf("tenant://%s/signing-keys/%s", tenant, rec.KID),
-		map[string]any{"kid": rec.KID, "algorithm": rec.Algorithm})
-
-	api.WriteJSON(w, http.StatusOK, rotateSigningKeyResponse{
-		KID:         rec.KID,
-		Algorithm:   rec.Algorithm,
-		PublicKey:   rec.PublicKey,
-		PrivateKey:  pair.Private,
-		CreatedAtMS: rec.CreatedAtMS,
-	})
+	// The private half is returned here and nowhere else; callers must
+	// keep it. See wiki/Operators-Security.md "Key lifecycle".
+	httpx.WriteJSON(w, http.StatusOK, rotatedSigningKeyOf(rotated))
 }
 
 // getActiveSigningKey returns the active public-key metadata for the
 // tenant. The private half is never returned — the caller had its one
 // shot at rotate time.
 func (s *server) getActiveSigningKey(w http.ResponseWriter, r *http.Request) {
-	_, tenant, ok := s.authorizeTenantOnly(w, r, "cs:tenant:signing-key:read")
+	tenant, ok := s.authorizeTenantOnly(w, r, "cs:tenant:signing-key:read")
 	if !ok {
 		return
 	}
-	if err := api.ValidateTenant(tenant); err != nil {
-		cserrors.WriteHTTP(w, cserrors.New(cserrors.CSValidationName, err.Error()), requestID(r))
-		return
-	}
-	rec, err := signing.LoadActiveTenantKey(r.Context(), s.store, tenant, cserrors.CSSignatureKeyNotFound)
+	key, err := s.signingKeys().Active(r.Context(), tenant)
 	if err != nil {
-		cserrors.WriteHTTP(w, err, requestID(r))
+		httpx.WriteHTTP(w, err, requestID(r))
 		return
 	}
-	api.WriteJSON(w, http.StatusOK, rec)
+	httpx.WriteJSON(w, http.StatusOK, signingKeyOf(key))
+}
+
+// revokeSigningKey revokes a key of the tenant, active or replaced: the
+// versions it signed stop running and a publish signed with it is refused.
+// It answers the public half of the key, with the time of its revocation.
+func (s *server) revokeSigningKey(w http.ResponseWriter, r *http.Request) {
+	tenant, ok := s.authorizeTenantOnly(w, r, "cs:tenant:signing-key:revoke")
+	if !ok {
+		return
+	}
+	key, err := s.signingKeys().Revoke(r.Context(), tenant, chi.URLParam(r, "kid"))
+	if err != nil {
+		httpx.WriteHTTP(w, err, requestID(r))
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, signingKeyOf(key))
 }
 
 // authorizeTenantOnly is the signing-keys variant of authorize(). The
 // existing authorize() reads {namespace} and {name} URL params which
 // the signing endpoints do not carry — we extract only the tenant and
-// run the same principal/role checks.
-func (s *server) authorizeTenantOnly(w http.ResponseWriter, r *http.Request, action string) (authz.Principal, string, bool) {
+// run the same principal/role checks. The use cases read the principal
+// from the context of the request.
+func (s *server) authorizeTenantOnly(w http.ResponseWriter, r *http.Request, action string) (string, bool) {
 	principal, ok := authz.PrincipalFromContext(r.Context())
 	if !ok {
-		cserrors.WriteHTTP(w, cserrors.New(cserrors.CSAuthnInvalidToken, "principal missing"), requestID(r))
-		return authz.Principal{}, "", false
+		httpx.WriteHTTP(w, cserrors.New(cserrors.CSAuthnInvalidToken, "principal missing"), requestID(r))
+		return "", false
 	}
 	tenant := chi.URLParam(r, "tenant")
 	if !authz.TenantMatches(principal, tenant) {
-		cserrors.WriteHTTP(w, cserrors.New(cserrors.CSAuthzResourceMis, "tenant mismatch"), requestID(r))
-		return authz.Principal{}, "", false
+		httpx.WriteHTTP(w, cserrors.New(cserrors.CSAuthzResourceMis, "tenant mismatch"), requestID(r))
+		return "", false
 	}
 	if !authz.CheckAction(principal, action) {
-		cserrors.WriteHTTP(w, cserrors.New(cserrors.CSAuthzDenied, "action denied"), requestID(r))
-		return authz.Principal{}, "", false
+		httpx.WriteHTTP(w, cserrors.New(cserrors.CSAuthzDenied, "action denied"), requestID(r))
+		return "", false
 	}
-	return principal, tenant, true
+	return tenant, true
 }
 
 // shortKID returns the opaque key identifier the rotate endpoint stamps
@@ -138,15 +122,19 @@ func shortKID() string {
 }
 
 // verifyPublishSignature centralises the publish-time signature check.
+// cfg is the configuration the version is stored with, the manifest's
+// defaults filled in; the signature covers it (signing.VersionPayload).
 // Returns the BundleSignature record to persist (nil when the caller
 // did not supply one and required=false), or a typed CSError.
 //
 //   - Missing header + required=true  -> CS_SIGNATURE_MISSING (400)
 //   - Missing header + required=false -> (nil, nil) — backwards compat
-//   - Malformed base64 / wrong length -> CS_SIGNATURE_INVALID (400)
+//   - Not <kid>:<base64 signature>    -> CS_SIGNATURE_INVALID (400)
 //   - No tenant key registered        -> CS_SIGNATURE_KEY_NOT_FOUND (404)
+//   - kid is not the active key       -> CS_SIGNATURE_INVALID (400)
+//   - the active key is revoked       -> CS_SIGNATURE_INVALID (400)
 //   - Signature does not verify       -> CS_SIGNATURE_INVALID (400)
-func verifyPublishSignature(r *http.Request, store persistence.Provider, required bool, shaHex, tenant, namespace, function string) (*api.BundleSignature, error) {
+func verifyPublishSignature(r *http.Request, store persistence.Provider, required bool, shaHex, tenant, namespace, function string, cfg domain.VersionConfig) (*domain.BundleSignature, error) {
 	hdr := strings.TrimSpace(r.Header.Get(SignatureHeader))
 	if hdr == "" {
 		if required {
@@ -155,50 +143,44 @@ func verifyPublishSignature(r *http.Request, store persistence.Provider, require
 		}
 		return nil, nil
 	}
-	sig, err := decodeBase64Signature(hdr)
+	kid, sig, err := signing.ParseHeader(hdr)
 	if err != nil {
 		return nil, cserrors.Wrap(cserrors.CSSignatureInvalid,
-			"X-CS-Signature is not valid base64", err)
+			"X-CS-Signature must be <kid>:<base64 signature>", err)
 	}
 	key, err := signing.LoadActiveTenantKey(r.Context(), store, tenant, cserrors.CSSignatureKeyNotFound)
 	if err != nil {
 		return nil, err
 	}
+	// A key that a rotation replaced verifies the versions it signed, but
+	// signs no new ones.
+	if kid != key.KID {
+		return nil, cserrors.New(cserrors.CSSignatureInvalid,
+			fmt.Sprintf("the signature names the key %s; the active key of the tenant is %s", kid, key.KID))
+	}
+	if key.Revoked() {
+		return nil, cserrors.New(cserrors.CSSignatureInvalid,
+			fmt.Sprintf("the signing key %s was revoked; rotate to a new key and sign with it", kid))
+	}
 	if key.Algorithm != signing.Algorithm {
 		return nil, cserrors.New(cserrors.CSSignatureInvalid,
 			fmt.Sprintf("tenant key uses unsupported algorithm %q", key.Algorithm))
 	}
-	payload, err := signing.CanonicalPayloadFromHexSHA(shaHex, tenant, namespace, function, publishSignedVersion)
-	if err != nil {
-		return nil, cserrors.Wrap(cserrors.CSValidationFailed,
-			"cannot decode bundle sha256", err)
+	payload, err := signing.VersionPayload(kid, shaHex, tenant, namespace, function, cfg)
+	switch {
+	case errors.Is(err, signing.ErrNotCanonicalizable):
+		return nil, cserrors.Wrap(cserrors.CSValidationFailed, "the configuration cannot be signed", err)
+	case err != nil:
+		return nil, cserrors.Wrap(cserrors.CSInternal, "cannot build the signed payload", err)
 	}
 	if !signing.Verify(payload, sig, key.PublicKey) {
 		return nil, cserrors.New(cserrors.CSSignatureInvalid,
-			"signature did not verify against tenant active key")
+			"the signature does not verify for this bundle and configuration with the active key of the tenant")
 	}
-	return &api.BundleSignature{
+	return &domain.BundleSignature{
 		KID:       key.KID,
 		Algorithm: signing.Algorithm,
 		Sig:       sig,
 		SignedAt:  time.Now().UnixMilli(),
 	}, nil
-}
-
-// decodeBase64Signature accepts both standard and URL-safe base64 with
-// or without padding so an agent stamped from any of the common JS/Go
-// helpers round-trips. Returns the raw bytes on success.
-func decodeBase64Signature(s string) ([]byte, error) {
-	s = strings.TrimSpace(s)
-	for _, dec := range []func(string) ([]byte, error){
-		base64.StdEncoding.DecodeString,
-		base64.RawStdEncoding.DecodeString,
-		base64.URLEncoding.DecodeString,
-		base64.RawURLEncoding.DecodeString,
-	} {
-		if b, err := dec(s); err == nil {
-			return b, nil
-		}
-	}
-	return nil, fmt.Errorf("invalid base64 signature")
 }

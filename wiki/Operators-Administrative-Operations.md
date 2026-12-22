@@ -8,22 +8,22 @@ The operations below are written as runnable procedures with a short rationale, 
 
 ## Signing key rotation
 
-Tenant signing keys (Ed25519) sign published bundle versions. The publish handler of the control plane verifies the signature on every publish against the tenant's active public key (cited at internal/roles/control/signing_keys.go). The private half exists only on the publisher's machine; the public half is stored in CefasDB. Rotation creates a new key pair, returns the new private key once, and overwrites the active slot.
+Tenant signing keys (Ed25519) sign published bundle versions. The publish handler of the control plane verifies the signature on every publish against the tenant's active public key (cited at internal/roles/control/signing_keys.go). The private half exists only on the publisher's machine; the public half is stored in CefasDB. Rotation creates a new key pair, returns the new private key once, and makes it the active key; the store keeps the public key it replaces.
 
-The invoker checks the signature of a signed version again before every invocation, against the key that is active then. **Rotation therefore stops every version signed with the old key** until it is published again. Versions without a signature are not affected.
+The invoker checks the signature of a signed version again before every invocation, with the key that signed it. Rotation therefore leaves every published version running; from then on, publishes must be signed with the new key. Rotation does not undo what the old key published: after a suspected compromise, review the versions published since then and publish again those that are kept (see [Signing and SBOM](Managing-Functions-Signing-and-SBOM)).
 
 When to rotate: scheduled rotation per the operator's key-lifecycle policy (typically annually), suspected private-key compromise, or before a publisher's machine changes hands.
 
 **Procedure**:
 
-1. Notify the publisher (the agent or human that signs bundles) that a rotation is imminent. They will need to switch to the new private key before their next publish, and to publish the signed versions in use again right after the rotation.
+1. Notify the publisher (the agent or human that signs bundles) that a rotation is imminent. They will need to switch to the new private key, and its `kid` in `X-CS-Signature`, before their next publish.
 2. Call the rotation endpoint as the tenant admin: `POST /v1/tenants/{tenant}/signing-keys/rotate`. The response body contains `kid`, `algorithm`, `public_key`, `private_key`, and `created_at_ms`. The `private_key` field is the only place the private bytes are ever exposed — capture it immediately.
 3. Hand the new private key to the publisher via the operator's secret-distribution channel. Confirm the publisher persisted it.
 4. Verify the active key has changed: `GET /v1/tenants/{tenant}/signing-keys/active`. The response should show the new `kid` and `created_at_ms`.
-5. Publish every signed version that is still in use again, signed with the new key, and move its aliases to the new version. Until then, its invocations do not run: the invoker refuses them with `CS_SIGNATURE_INVALID`, which a caller that waits gets as a `400` with that code.
+5. Check that a publish signed with the new key succeeds. A publish still signed with the old key fails with `CS_SIGNATURE_INVALID`; the versions it signed before the rotation keep running.
 6. Audit verification: `GET /v1/tenants/{tenant}/audit?action=tenant.signing_key.rotate` confirms a single `tenant.signing_key.rotate` event with the new `kid` in the detail map.
 
-The rotation overwrites the active slot — there is no key-history surface in v0.1. If a publisher loses the new private key before persisting it, the operator must rotate again. The previously-rotated public key is overwritten and cannot be recovered.
+The rotation replaces the active key; the earlier public keys stay in CefasDB for the invoker, and the API returns only the active one. If a publisher loses the new private key before persisting it, the operator must rotate again. The private half of a key cannot be recovered.
 
 ## Tikti token rotation
 
@@ -60,7 +60,7 @@ When to switch: production cutover, sink-provider change (new ledgerDB endpoint,
 5. Resume control-plane mutations. Verify the new sink is receiving events: for codeq, confirm that the consumer of `cs.audit.{tenant}` receives them; for webhook, check the receiver's logs.
 6. Fill gaps from the audit history. `GET /v1/tenants/{tenant}/audit?since=<ms>&limit=500` returns a tenant's latest events since then, at most 500 in one answer. Export the missing events and post them to the new sink out-of-band.
 
-The history looks back over a tenant's latest `plugins.audit.history_limit` events (default 1000), which are kept for `cs_control.limits.activation_ttl_seconds`.
+The history pages back, newest first, over every event of the tenant, each kept for `cs_control.limits.activation_ttl_seconds`; follow `next_cursor` until it is empty. A page looks at no more than `plugins.audit.history_limit` stored events (default 1000).
 
 ## Alias snapshots
 

@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func validConfigForTests() Config {
@@ -66,6 +67,9 @@ func TestValidateBranches(t *testing.T) {
 		{"missing cs_control addr", func(c *Config) { c.CSControl.HTTP.Addr = "" }, "cs_control.http.addr is required"},
 		{"missing cs_http_gateway addr", func(c *Config) { c.CSHTTPGateway.HTTP.Addr = "" }, "cs_http_gateway.http.addr is required"},
 		{"missing cs_invoker_pool addr", func(c *Config) { c.CSInvokerPool.HTTP.Addr = "" }, "cs_invoker_pool.http.addr is required"},
+		{"negative cs_control write timeout", func(c *Config) { c.CSControl.HTTP.WriteTimeoutMS = -1 }, "cs_control.http.write_timeout_ms must not be negative"},
+		{"negative cs_http_gateway read timeout", func(c *Config) { c.CSHTTPGateway.HTTP.ReadTimeoutMS = -1 }, "cs_http_gateway.http.read_timeout_ms must not be negative"},
+		{"negative cs_http_gateway idle timeout", func(c *Config) { c.CSHTTPGateway.HTTP.IdleTimeoutMS = -1 }, "cs_http_gateway.http.idle_timeout_ms must not be negative"},
 		{"invalid max bundle", func(c *Config) { c.CSControl.Limits.MaxBundleBytes = 0 }, "max_bundle_bytes must be > 0"},
 		{"invalid draft ttl", func(c *Config) { c.CSControl.Limits.DraftTTLSeconds = 0 }, "draft_ttl_seconds must be > 0"},
 		{"invalid act ttl", func(c *Config) { c.CSControl.Limits.ActTTLSeconds = 0 }, "activation_ttl_seconds must be > 0"},
@@ -184,6 +188,9 @@ func TestInvokerSettingsAreChecked(t *testing.T) {
 		"more spare processes than is sane":     {func(c *Config) { c.CSInvokerPool.Isolation.Spare = MaxIsolationSpare + 1 }, "cs_invoker_pool.isolation.spare"},
 		"more kept processes than is sane":      {func(c *Config) { n := MaxIsolationKeep + 1; c.CSInvokerPool.Isolation.Keep = &n }, "cs_invoker_pool.isolation.keep"},
 		"a negative number of kept processes":   {func(c *Config) { n := -1; c.CSInvokerPool.Isolation.Keep = &n }, "cs_invoker_pool.isolation.keep"},
+		"a gateway host given as a URL":         {func(c *Config) { c.CSInvokerPool.ParentActivationHosts = []string{"https://gw.example.com"} }, "cs_invoker_pool.parent_activation_hosts"},
+		"a gateway host with a port":            {func(c *Config) { c.CSInvokerPool.ParentActivationHosts = []string{"gw.example.com:443"} }, "cs_invoker_pool.parent_activation_hosts"},
+		"an empty gateway host":                 {func(c *Config) { c.CSInvokerPool.ParentActivationHosts = []string{""} }, "cs_invoker_pool.parent_activation_hosts"},
 	} {
 		cfg := validConfigForTests()
 		tc.change(&cfg)
@@ -197,6 +204,7 @@ func TestInvokerSettingsAreChecked(t *testing.T) {
 	cfg.CSInvokerPool.Isolation.Spare = MaxIsolationSpare
 	none := 0
 	cfg.CSInvokerPool.Isolation.Keep = &none
+	cfg.CSInvokerPool.ParentActivationHosts = []string{"gw.example.com", "203.0.113.7", "::1"}
 	for _, mode := range []string{"", IsolationProcess, IsolationNone} {
 		cfg.CSInvokerPool.Isolation.Mode = mode
 		if err := cfg.Validate(); err != nil {
@@ -213,5 +221,92 @@ func TestSettingsOfTheFormerSchedulerAreIgnored(t *testing.T) {
 	cfg.CSScheduler.LeaderElection.Enabled = true
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("Validate() = %v", err)
+	}
+}
+
+// The listeners of the control plane and the gateway take the timeouts a file
+// sets, and their defaults for those it leaves out.
+func TestServerTimeouts(t *testing.T) {
+	example, err := os.ReadFile(filepath.Join("..", "..", "config.example.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const gateway = "\ncs_http_gateway:\n  http:\n    addr: :8081\n"
+	if !strings.Contains(string(example), gateway) {
+		t.Fatal("config.example.yaml no longer has the cs_http_gateway block this test edits")
+	}
+	for name, tc := range map[string]struct {
+		block            string
+		control, gateway ServerTimeouts
+	}{
+		"left out": {
+			block:   gateway,
+			control: ServerTimeouts{Read: 10 * time.Second, Write: 30 * time.Second, Idle: time.Minute},
+			gateway: ServerTimeouts{Read: 15 * time.Second, Write: time.Minute, Idle: time.Minute},
+		},
+		"set": {
+			block:   gateway + "    read_timeout_ms: 5000\n    write_timeout_ms: 960000\n    idle_timeout_ms: 0\n",
+			control: ServerTimeouts{Read: 10 * time.Second, Write: 30 * time.Second, Idle: time.Minute},
+			gateway: ServerTimeouts{Read: 5 * time.Second, Write: 16 * time.Minute, Idle: time.Minute},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			if err := os.WriteFile(path, []byte(strings.Replace(string(example), gateway, tc.block, 1)), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := Load(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := cfg.ControlTimeouts(); got != tc.control {
+				t.Errorf("control: %+v, want %+v", got, tc.control)
+			}
+			if got := cfg.GatewayTimeouts(); got != tc.gateway {
+				t.Errorf("gateway: %+v, want %+v", got, tc.gateway)
+			}
+		})
+	}
+}
+
+// server.shutdown_grace_ms sets how long requests in flight get when the
+// process stops; left out it is 10 s, and a negative value is refused.
+func TestShutdownGrace(t *testing.T) {
+	example, err := os.ReadFile(filepath.Join("..", "..", "config.example.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const line = "\n  shutdown_grace_ms: 10000\n"
+	if !strings.Contains(string(example), line) {
+		t.Fatal("config.example.yaml no longer has the server.shutdown_grace_ms line this test edits")
+	}
+	for name, tc := range map[string]struct {
+		line    string
+		want    time.Duration
+		invalid bool
+	}{
+		"left out": {line: "\n", want: DefaultShutdownGrace},
+		"set":      {line: "\n  shutdown_grace_ms: 45000\n", want: 45 * time.Second},
+		"negative": {line: "\n  shutdown_grace_ms: -1\n", invalid: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			if err := os.WriteFile(path, []byte(strings.Replace(string(example), line, tc.line, 1)), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := Load(path)
+			if tc.invalid {
+				if err == nil {
+					t.Fatal("a negative grace was accepted")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := cfg.ShutdownGrace(); got != tc.want {
+				t.Errorf("ShutdownGrace() = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }

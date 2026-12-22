@@ -1,0 +1,5 @@
+200
+Content-Type: application/json
+X-CS-Truncated: logs
+
+{"chunks":["{\"level\":\"warn\",\"msg\":\"three\"}"],"cursor":"3","next_cursor":"","truncated":true}

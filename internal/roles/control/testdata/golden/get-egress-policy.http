@@ -1,0 +1,4 @@
+200
+Content-Type: application/json
+
+{"allowed_hosts":["api.example.com"],"allowed_cidrs":["203.0.113.0/24"],"denied_hosts":["bad.example.com"],"default_deny":true,"updated_at_ms":1700000000900,"configured":true}

@@ -28,11 +28,11 @@ Sous defines three trigger families today. Each one solves a different problem a
 
 - **HTTP triggers** serve synchronous request/response traffic. They are low-latency and the caller blocks on the result. The boundary is the HTTP gateway (the `gateway` role of `cs-server`), which calls the invoker directly. The caller's identity is the Tikti bearer token on the request.
 - **Schedule triggers** fire periodically without a caller. They are fire-and-forget: codeQ's cron produces a tick at every slot of the schedule, the invoker takes the tick from the queue and runs the function, and nobody awaits the result. There is no scheduler process. The identity on the envelope is a fixed service principal, `sp:cs-scheduler`.
-- **Cadence triggers** drive activities inside durable workflows. They are owned by the Cadence poller, which speaks a JSON-over-HTTP protocol (`internal/cadence/client.go`) to the address of the Cadence service it is configured with; the workflow itself runs in a Cadence worker outside Sous. The boundary is the Cadence poller (the `cadence` role of `cs-server`), which calls the invoker directly while Cadence waits. The identity on the envelope is the poller's service principal, `sp:cs-cadence-poller`.
+- **Cadence triggers** drive activities inside durable workflows. They are owned by the Cadence poller, which speaks the gRPC API of the Cadence frontend (`internal/cadence/frontend`) at the address it is configured with; the workflow is a Sous workflow, which the same poller runs, or runs in a Cadence worker outside Sous. The boundary is the Cadence poller (the `cadence` role of `cs-server`), which calls the invoker directly while Cadence waits. The identity on the envelope is the poller's service principal, `sp:cs-cadence-poller`.
 
-A fourth shape — `api` — appears in the invocation schema's `trigger.type` enum (see `spec/cs.invoke.v1.json`).
+A fourth shape — `api` — appears in the invocation schema's `trigger.type` enum (see [Reference: Schemas](Reference-Schemas#2-invocationrequest)).
 
-It marks invocations made through the control plane's invoke endpoint (`POST .../functions/{name}:invoke`, the endpoint behind `cs fn invoke`), for example a runbook step that runs a specific version by hand.
+It marks invocations made through the control plane's invoke endpoint (`POST .../functions/{name}:invoke`, the endpoint behind `cs invoke`), for example a runbook step that runs a specific version by hand.
 
 In sync mode the control plane calls the invoker directly and returns the result; with `"mode":"async"` it queues the invocation on codeQ and answers `202` with the activation ID.
 
@@ -80,7 +80,7 @@ Because all three converge on the same invocation envelope and the same version-
 
 ## A uniform envelope
 
-Every trigger family ultimately produces the same shape: an `InvocationRequest` conforming to `spec/cs.invoke.v1.json`. It is encoded as JSON whenever it leaves a process: on the `cs.invoke` topic for an async API call, and on the way to an invoker that runs in another process.
+Every trigger family ultimately produces the same shape: an `InvocationRequest` of the shape `cs.invoke.v1` (see [Reference: Schemas](Reference-Schemas#2-invocationrequest)). It is encoded as JSON whenever it leaves a process: on the `cs.invoke` topic for an async API call, and on the way to an invoker that runs in another process.
 
 The schema's required fields are:
 
@@ -97,7 +97,7 @@ The invoker treats this envelope as the ground truth for the invocation.
 
 It does not consult the trigger that produced the envelope.
 
-It runs the function the same way for every family. What differs is admission: an invocation whose caller waits (`http`, `cadence`, synchronous `api`) is refused at once when the invoker has no room, while work from a queue waits for a place and, when it fails, is repeated if the installation's retry policy says so.
+It runs the function the same way for every family. What differs is admission: an invocation whose caller waits (`http`, `cadence`, synchronous `api`) is refused at once when the invoker has no room, while work from a queue waits for room, in the queue or in a subscription's own consumer, and, when it fails, is repeated if the installation's retry policy says so.
 
 This is what enables triggers to evolve independently: as long as the envelope is well-formed and the principal is honest, the invoker does not care which boundary produced it.
 

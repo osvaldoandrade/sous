@@ -10,8 +10,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/osvaldoandrade/sous/internal/api"
+	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
+	"github.com/osvaldoandrade/sous/internal/httpx"
 )
 
 const (
@@ -23,8 +24,10 @@ const (
 	maxRequestBytes = 32 << 20
 	maxAnswerBytes  = 8 << 20
 	// deadlineGrace is how long after the function's deadline the caller
-	// still waits for the invoker to answer.
-	deadlineGrace = 2 * time.Second
+	// still waits for the invoker to answer. The invoker stops the function
+	// at its deadline and then records the outcome, which may take up to
+	// 10 seconds, before it answers.
+	deadlineGrace = 15 * time.Second
 )
 
 // Remote runs invocations on an invoker in another process. It is what the
@@ -40,8 +43,8 @@ type Remote struct {
 
 // Invoke sends the invocation and returns the invoker's answer. When ctx
 // ends the request is abandoned, and the invoker interrupts the function.
-func (r *Remote) Invoke(ctx context.Context, req api.InvocationRequest) (api.InvocationResult, error) {
-	var result api.InvocationResult
+func (r *Remote) Invoke(ctx context.Context, req domain.InvocationRequest) (domain.InvocationResult, error) {
+	var result domain.InvocationResult
 	body, err := json.Marshal(req)
 	if err != nil {
 		return result, cserrors.Wrap(cserrors.CSValidationFailed, "encode the invocation", err)
@@ -55,17 +58,17 @@ func (r *Remote) Invoke(ctx context.Context, req api.InvocationRequest) (api.Inv
 		ctx, cancel = context.WithDeadline(ctx, time.UnixMilli(req.DeadlineMS).Add(deadlineGrace))
 		defer cancel()
 	}
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(r.URL, "/")+Path, bytes.NewReader(body))
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(r.URL, "/")+Path, bytes.NewReader(body)) //nolint:gosec // G704: the address comes from the operator's configuration, not from a request
 	if err != nil {
 		return result, cserrors.Wrap(cserrors.CSInvokerUnavailable, "the address of the invoker is not valid", err)
 	}
 	httpReq.Header.Set("Authorization", "Bearer "+token)
 	httpReq.Header.Set("Content-Type", "application/json")
-	resp, err := r.Client.Do(httpReq)
+	resp, err := r.Client.Do(httpReq) //nolint:gosec // G704: the address comes from the operator's configuration, not from a request
 	if err != nil {
 		return result, cserrors.Wrap(cserrors.CSInvokerUnavailable, "the invoker did not answer", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxAnswerBytes))
 	if err != nil {
 		return result, cserrors.Wrap(cserrors.CSInvokerUnavailable, "the answer of the invoker was cut short", err)
@@ -82,7 +85,7 @@ func (r *Remote) Invoke(ctx context.Context, req api.InvocationRequest) (api.Inv
 // refusal turns the invoker's error answer back into the error it stands
 // for, so that the caller answers as if the invoker were in its process.
 func refusal(status int, raw []byte) error {
-	var envelope cserrors.HTTPErrorEnvelope
+	var envelope httpx.ErrorEnvelope
 	if err := json.Unmarshal(raw, &envelope); err != nil || envelope.Error.Code == "" {
 		return cserrors.New(cserrors.CSInvokerUnavailable, "the invoker answered "+http.StatusText(status))
 	}
@@ -106,29 +109,29 @@ func Handler(inv Invoker, verify func(ctx context.Context, bearer string) error)
 		}
 		bearer, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 		if !ok || strings.TrimSpace(bearer) == "" {
-			cserrors.WriteHTTP(w, cserrors.New(cserrors.CSAuthnMissingToken, "missing bearer token"), "")
+			httpx.WriteHTTP(w, cserrors.New(cserrors.CSAuthnMissingToken, "missing bearer token"), "")
 			return
 		}
 		if err := verify(r.Context(), strings.TrimSpace(bearer)); err != nil {
-			cserrors.WriteHTTP(w, err, "")
+			httpx.WriteHTTP(w, err, "")
 			return
 		}
-		var req api.InvocationRequest
+		var req domain.InvocationRequest
 		body := http.MaxBytesReader(w, r.Body, maxRequestBytes)
 		if err := json.NewDecoder(body).Decode(&req); err != nil {
 			var tooLarge *http.MaxBytesError
 			if errors.As(err, &tooLarge) {
-				cserrors.WriteHTTP(w, cserrors.New(cserrors.CSBodyTooLarge, "the invocation is too large"), "")
+				httpx.WriteHTTP(w, cserrors.New(cserrors.CSBodyTooLarge, "the invocation is too large"), "")
 				return
 			}
-			cserrors.WriteHTTP(w, cserrors.Wrap(cserrors.CSValidationFailed, "the invocation is not valid JSON", err), "")
+			httpx.WriteHTTP(w, cserrors.Wrap(cserrors.CSValidationFailed, "the invocation is not valid JSON", err), "")
 			return
 		}
 		result, err := inv.Invoke(r.Context(), req)
 		if err != nil {
-			cserrors.WriteHTTP(w, err, req.RequestID)
+			httpx.WriteHTTP(w, err, req.RequestID)
 			return
 		}
-		api.WriteJSON(w, http.StatusOK, result)
+		httpx.WriteJSON(w, http.StatusOK, result)
 	})
 }

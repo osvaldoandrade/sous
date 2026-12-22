@@ -1,0 +1,111 @@
+package cefasdb
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
+	cserrors "github.com/osvaldoandrade/sous/internal/errors"
+	"github.com/osvaldoandrade/sous/internal/plugins/persistence"
+	"github.com/osvaldoandrade/sous/internal/tikti"
+)
+
+// failure turns an error of the client into the one Sous reports. Errors that
+// already carry a code, such as those of the token, keep it.
+func failure(code cserrors.Code, what string, err error) error {
+	if err == nil {
+		return nil
+	}
+	var cserr *cserrors.CSError
+	if errors.As(err, &cserr) {
+		return err
+	}
+	var refused *tikti.RefusedError
+	if errors.As(err, &refused) {
+		return cserrors.Wrap(cserrors.CSStorageUnavailable, what+": Tikti refused the CefasDB credential", err)
+	}
+	rpcCode := status.Code(err)
+	switch {
+	case rpcCode == codes.Unauthenticated, rpcCode == codes.PermissionDenied:
+		return cserrors.Wrap(cserrors.CSStorageUnavailable, what+": CefasDB refused the credential of this installation", err)
+	case transient(err), rpcCode == codes.Canceled, errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		return cserrors.Wrap(cserrors.CSStorageUnavailable, what, err)
+	default:
+		return cserrors.Wrap(code, what, err)
+	}
+}
+
+// readFailure is the failure to read what.
+func readFailure(what string, err error) error {
+	return failure(cserrors.CSStorageReadFailed, "failed to read "+what, err)
+}
+
+// writeFailure is the failure to write what.
+func writeFailure(what string, err error) error {
+	return failure(cserrors.CSStorageWriteFailed, "failed to write "+what, err)
+}
+
+// putJSON stores a record unconditionally.
+func (s *Store) putJSON(ctx context.Context, what string, key rowKey, value any, ttl time.Duration) error {
+	doc, err := json.Marshal(value)
+	if err != nil {
+		return cserrors.Wrap(cserrors.CSInternal, "failed to encode "+what, err)
+	}
+	_, err = s.db.put(ctx, row{key: key, doc: doc, expires: s.db.expiry(ttl)}, condition{})
+	return writeFailure(what, err)
+}
+
+// getJSON reads a record into value and returns its row. A missing one is
+// persistence.NotFound(what).
+func (s *Store) getJSON(ctx context.Context, what string, key rowKey, value any) (row, error) {
+	r, found, err := s.db.get(ctx, key)
+	if err != nil {
+		return row{}, readFailure(what, err)
+	}
+	if !found {
+		return row{}, persistence.NotFound(what)
+	}
+	if err := json.Unmarshal(r.doc, value); err != nil {
+		return row{}, cserrors.Wrap(cserrors.CSStorageReadFailed, "failed to decode "+what, err)
+	}
+	return r, nil
+}
+
+// removeRecord deletes the record at key and the rows of extra, which belong to
+// it. A record that is not there is persistence.NotFound(what). Two deletes of
+// one record at the same time may both succeed.
+func (s *Store) removeRecord(ctx context.Context, what string, key rowKey, extra ...rowKey) error {
+	_, found, err := s.db.get(ctx, key)
+	if err != nil {
+		return readFailure(what, err)
+	}
+	if !found {
+		return persistence.NotFound(what)
+	}
+	return writeFailure(what, s.db.remove(ctx, append([]rowKey{key}, extra...)...))
+}
+
+// listJSON reads the records whose names start with parts. One that cannot be
+// decoded is reported and left out, so that it does not take the others down.
+func listJSON[T any](ctx context.Context, s *Store, what string, p partition, parts ...string) ([]T, error) {
+	low, high := p.under(parts...)
+	rows, err := s.db.list(ctx, p, low, high, 0)
+	if err != nil {
+		return nil, readFailure(what, err)
+	}
+	out := make([]T, 0, len(rows))
+	for _, r := range rows {
+		var value T
+		if err := json.Unmarshal(r.doc, &value); err != nil {
+			s.logger.Warn(ctx, fmt.Sprintf("skipped an unreadable record of %s at %s: %v", what, r.key.sort, err))
+			continue
+		}
+		out = append(out, value)
+	}
+	return out, nil
+}
