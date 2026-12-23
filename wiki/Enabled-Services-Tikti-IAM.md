@@ -89,7 +89,7 @@ POST /v1/admin/tenants/{tenant}/api-keys
  "scopes": ["cs:function:create", "cs:function:read"], "ttlDays": 365}
 ```
 
-The answer carries the key in the field `credential` and shows it only this once. `scopes` are the actions the key grants. Both calls need Tikti's installation key in the `X-API-Key` header and the access token of an administrator in `Authorization: Bearer`. The function `api_key` in `hack/stack/stack.sh` makes both calls for the local stack.
+The answer carries the key in the field `credential` and shows it only this once. `cs auth login` keeps it in `credentials.json`, readable by the user alone, or in the keychain of the system with `--credential-store keychain` ([CLI](Developers-CLI#the-credential-in-the-system-keychain)). `scopes` are the actions the key grants. Both calls need Tikti's installation key in the `X-API-Key` header and the access token of an administrator in `Authorization: Bearer`. The function `api_key` in `hack/stack/stack.sh` makes both calls for the local stack.
 
 The CLI exchanges the key at `<issuer_url>/v1/oauth2/token` with the OAuth 2.0 `client_credentials` grant. A token of a key carries `sub` = `apikey:<key id>`, `tid` = the tenant of the key, `aud` = `sous` and `scope` = the scopes of the key, so Sous reads it like any other access token: the subject is the key and the roles are its scopes. Such a token lasts ten minutes by default. The CLI asks for a new one when the current one has less than a minute left, so a login lasts as long as the key; `ttlDays` sets how long that is.
 

@@ -75,6 +75,14 @@ func (f *FakePersistence) SaveActivationLogs(ctx context.Context, rec domain.Act
 	return nil
 }
 
+// AppendLiveLog calls AppendLiveLogFn; without it, it succeeds.
+func (f *FakePersistence) AppendLiveLog(ctx context.Context, part domain.LiveLogPart) error {
+	if f.AppendLiveLogFn != nil {
+		return f.AppendLiveLogFn(ctx, part)
+	}
+	return nil
+}
+
 // ListLogs calls ListLogsFn; without it, the log is empty.
 func (f *FakePersistence) ListLogs(ctx context.Context, tenant string, activationID string, offset int64, limit int64) (persistence.LogPage, error) {
 	if f.ListLogsFn != nil {

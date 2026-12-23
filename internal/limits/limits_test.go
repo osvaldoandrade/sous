@@ -62,3 +62,18 @@ func TestFromConfigRejectsNegative(t *testing.T) {
 		t.Errorf("negative TenantRPS should fall back to default, got %d", l.TenantRPS)
 	}
 }
+
+// function_rps is off unless it is set: without a rate per function, the
+// rate of a function is bounded by its tenant's alone.
+func TestTheFunctionRateIsOffUnlessSet(t *testing.T) {
+	if d := Defaults(); d.FunctionRPS != 0 {
+		t.Fatalf("the default function_rps = %d, want 0", d.FunctionRPS)
+	}
+	for set, want := range map[int]int{0: 0, -5: 0, 30: 30} {
+		cfg := &config.Config{}
+		cfg.CSHTTPGateway.RateLimits.FunctionRPS = set
+		if got := FromConfig(cfg).FunctionRPS; got != want {
+			t.Errorf("function_rps %d gives %d, want %d", set, got, want)
+		}
+	}
+}

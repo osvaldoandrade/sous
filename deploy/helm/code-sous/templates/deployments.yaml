@@ -10,8 +10,30 @@ out, which is how an installation without Cadence leaves out its poller.
   (dict "name" "cs-invoker-pool" "role" "invoker" "port" .Values.service.invokerPool "replicas" .Values.replicas.invokerPool)
   (dict "name" "cs-cadence-poller" "role" "cadence" "port" .Values.service.cadencePoller "replicas" .Values.replicas.cadencePoller)
 -}}
+{{- /*
+The invoker's container may take an AppArmor profile of its own
+(appArmorProfile.invokerPool): through the field of its securityContext on
+Kubernetes 1.30 and later, through the annotation of its pod before.
+*/ -}}
+{{- $appArmorField := semverCompare ">=1.30-0" .Capabilities.KubeVersion.Version }}
 {{- range $svc := $services }}
 {{- if gt (int $svc.replicas) 0 }}
+{{- $appArmor := "" }}
+{{- if eq $svc.role "invoker" }}
+{{- $appArmor = dig "invokerPool" "" ($.Values.appArmorProfile | default dict) }}
+{{- end }}
+{{- $appArmorType := $appArmor }}
+{{- $appArmorLocal := "" }}
+{{- if hasPrefix "Localhost/" $appArmor }}
+{{- $appArmorType = "Localhost" }}
+{{- $appArmorLocal = trimPrefix "Localhost/" $appArmor }}
+{{- end }}
+{{- if and $appArmor (not (has $appArmorType (list "Unconfined" "RuntimeDefault" "Localhost"))) }}
+{{- fail (printf "appArmorProfile.invokerPool is Unconfined, RuntimeDefault or Localhost/<profile>, not %q" $appArmor) }}
+{{- end }}
+{{- if and (eq $appArmorType "Localhost") (not $appArmorLocal) }}
+{{- fail "appArmorProfile.invokerPool: Localhost/ names no profile" }}
+{{- end }}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -27,6 +49,10 @@ spec:
     metadata:
       labels:
         app: {{ $svc.name }}
+      {{- if and $appArmor (not $appArmorField) }}
+      annotations:
+        container.apparmor.security.beta.kubernetes.io/{{ $svc.name }}: {{ get (dict "Unconfined" "unconfined" "RuntimeDefault" "runtime/default" "Localhost" (printf "localhost/%s" $appArmorLocal)) $appArmorType | quote }}
+      {{- end }}
     spec:
       terminationGracePeriodSeconds: {{ $.Values.terminationGracePeriodSeconds }}
       containers:
@@ -34,6 +60,14 @@ spec:
           image: "{{ $.Values.image.repository }}/cs-server:{{ $.Values.image.tag }}"
           imagePullPolicy: {{ $.Values.image.pullPolicy }}
           args: ["--config", "/etc/code-sous/config.yaml", "--roles", "{{ $svc.role }}"]
+          {{- if and $appArmor $appArmorField }}
+          securityContext:
+            appArmorProfile:
+              type: {{ $appArmorType }}
+              {{- if $appArmorLocal }}
+              localhostProfile: {{ $appArmorLocal | quote }}
+              {{- end }}
+          {{- end }}
           env:
             - name: CS_CODEQ_CREDENTIAL
               valueFrom:

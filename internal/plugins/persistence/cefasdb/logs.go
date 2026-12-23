@@ -72,8 +72,10 @@ func (s *Store) logRows(p partition, lines []string, expires time.Time) ([]row, 
 }
 
 // ListLogs reads up to limit lines of an activation's log from offset on. A
-// log that is not there, because its activation has not finished, reads as
-// empty; End tells a page that reaches the end of a whole log.
+// log that is not stored whole, because its activation has not finished,
+// reads as the lines written while it runs, if its function writes them
+// (liveLogs), and as empty otherwise; End tells a page that reaches the end
+// of a whole log.
 func (s *Store) ListLogs(ctx context.Context, tenant, activationID string, offset, limit int64) (persistence.LogPage, error) {
 	p := activationPartition(tenant, activationID)
 	offset = max(0, offset)
@@ -84,7 +86,7 @@ func (s *Store) ListLogs(ctx context.Context, tenant, activationID string, offse
 	var summary logSummary
 	if _, err := s.getJSON(ctx, "log", p.row(logRow), &summary); err != nil {
 		if errors.Is(err, persistence.ErrNotFound) {
-			return page, nil
+			return s.liveLogs(ctx, p, offset, limit, page)
 		}
 		return page, err
 	}

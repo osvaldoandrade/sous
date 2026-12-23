@@ -16,6 +16,12 @@ import (
 var cpuLimit struct {
 	once    sync.Once
 	seconds atomic.Int64
+
+	mu sync.Mutex
+	// set is the limit in force, which only this process changes: read
+	// once (read), and then as setCPULimit set it last.
+	set  syscall.Rlimit
+	read bool
 }
 
 // setCPULimit has the operating system stop this process once the function
@@ -45,17 +51,24 @@ func setCPULimit(seconds int) {
 	var used syscall.Rusage
 	_ = syscall.Getrusage(syscall.RUSAGE_SELF, &used)
 	soFar := wholeSeconds(used.Utime) + wholeSeconds(used.Stime) + 1
-	var limit syscall.Rlimit
-	if err := syscall.Getrlimit(syscall.RLIMIT_CPU, &limit); err != nil {
-		return
+	cpuLimit.mu.Lock()
+	defer cpuLimit.mu.Unlock()
+	if !cpuLimit.read {
+		if err := syscall.Getrlimit(syscall.RLIMIT_CPU, &cpuLimit.set); err != nil {
+			return
+		}
+		cpuLimit.read = true
 	}
 	// Only the soft limit moves. A hard limit could never be raised again
 	// for the next function.
-	limit.Cur = soFar + uint64(seconds)
-	if limit.Cur > limit.Max {
-		limit.Cur = limit.Max
+	limit := cpuLimit.set
+	limit.Cur = min(soFar+uint64(seconds), limit.Max)
+	if limit == cpuLimit.set {
+		return // so already, as the invocation before left it
 	}
-	_ = syscall.Setrlimit(syscall.RLIMIT_CPU, &limit)
+	if syscall.Setrlimit(syscall.RLIMIT_CPU, &limit) == nil {
+		cpuLimit.set = limit
+	}
 }
 
 // wholeSeconds is the whole seconds of a span of processor time.

@@ -5,13 +5,14 @@ image:
   pullPolicy: IfNotPresent
 
 # Every Deployment runs the image <repository>/cs-server with one role of the
-# server. A role with no replicas is left out; an installation without
-# Cadence sets cadencePoller to 0.
+# server. A role with no replicas is left out. The Cadence poller is left out
+# by default: an installation with Cadence sets cadencePoller (2 is a good
+# start) together with config.cs_cadence_poller.cadence.addr.
 replicas:
   control: 2
   httpGateway: 3
   invokerPool: 10
-  cadencePoller: 2
+  cadencePoller: 0
 
 service:
   control: 8080
@@ -20,6 +21,23 @@ service:
   cadencePoller: 8084
 
 resources: {}
+
+# The AppArmor profile of the invoker's container, on nodes that run AppArmor.
+# cs-python runs each interpreter in Linux namespaces of its own and mounts in
+# them (cs_invoker_pool.isolation.python: namespaces), which the default
+# AppArmor profile of the container runtime refuses. The invoker then says so
+# as it starts, in its log, its /readyz and cs_python_isolation_available, and
+# cs-python functions fail with IsolationUnavailable; cs-js and cs-wasm
+# functions are not affected. Empty, the default, keeps the runtime's profile.
+# Unconfined lifts AppArmor from the container; Localhost/<name> applies a
+# profile of your own, loaded on every node, that allows the namespaces and
+# the mounts; RuntimeDefault names the runtime's. On Kubernetes 1.30 and later
+# the chart sets the container's securityContext.appArmorProfile, before that
+# the annotation container.apparmor.security.beta.kubernetes.io/<container>
+# (helm template takes the version from --kube-version). See the wiki page
+# Operators-Deployment-Kubernetes.
+appArmorProfile:
+  invokerPool: ""
 
 # How long Kubernetes waits for a pod that was told to stop before it kills
 # it. Keep it above config's server.shutdown_grace_ms, which is how long the
@@ -94,7 +112,9 @@ config: |
       max_query_bytes: 16384
     rate_limits:
       tenant_rps: 200
-      function_rps: 20
+      # The rate of one function of a tenant, on top of tenant_rps. 0 sets
+      # no rate per function.
+      function_rps: 0
   cs_invoker_pool:
     http:
       addr: :8082
@@ -135,10 +155,11 @@ config: |
   # The gRPC API of the Cadence frontend (uber.cadence.api.v1, port 7833).
   # cs-cadence-poller takes the tasks of the worker bindings from it, and
   # cs-invoker-pool records there the heartbeats of the activities it runs, so
-  # both need to reach it. Leave addr empty without Cadence.
+  # both need to reach it. Empty means no Cadence; with Cadence set it, for
+  # example to cadence-frontend:7833, and replicas.cadencePoller.
   cs_cadence_poller:
     cadence:
-      addr: cadence-frontend:7833
+      addr: ""
       # identity: ""      # how the pods name themselves to Cadence; default sous@<pod name>
       tls:
         enabled: false

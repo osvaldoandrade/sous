@@ -1,19 +1,20 @@
 // Package profile keeps the profiles of cs. A profile is where cs sends its
-// requests, kept in config.json, and how it proves who it is, kept apart in
-// credentials.json, which only its user can read. Both files are in the
+// requests, kept in config.json, and how it proves who it is, kept apart: in
+// credentials.json, which only its user can read, or, for a profile that
+// asks for it, in the keychain of the system. Both files are in the
 // directory sous of the user's configuration directory (os.UserConfigDir),
 // and both are replaced in one step, so that a command that runs at the
 // same time reads either the old file or the new one.
 package profile
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
-	"sort"
 )
 
 // The names of the directory and the files of cs, and of the profile used
@@ -37,6 +38,9 @@ type Profile struct {
 	// TokenURL is where Tikti exchanges the API key of the profile for
 	// access tokens.
 	TokenURL string `json:"token_url,omitempty"`
+	// CredentialStore is where the profile keeps its credential; FileStore
+	// when empty (KeptIn).
+	CredentialStore CredentialStore `json:"credential_store,omitempty"`
 }
 
 // Credential is how a profile proves who it is.
@@ -68,15 +72,24 @@ type Credentials struct {
 	Profiles map[string]Credential `json:"profiles"`
 }
 
-// Store keeps the files of cs in a configuration directory.
+// Store keeps the files of cs in a configuration directory, and the
+// credentials of the profiles of KeychainStore in its keychain.
 type Store struct {
-	root string
+	root     string
+	keychain Keychain
 }
+
+// Option is an option of NewStore.
+type Option func(*Store)
 
 // NewStore returns the store of the configuration directory root, which
 // os.UserConfigDir gives. An empty root is refused at the first use.
-func NewStore(root string) *Store {
-	return &Store{root: root}
+func NewStore(root string, opts ...Option) *Store {
+	s := &Store{root: root}
+	for _, o := range opts {
+		o(s)
+	}
+	return s
 }
 
 // ErrNoConfigDir is the error of a store without a configuration directory.
@@ -91,41 +104,15 @@ func (s *Store) ConfigPath() string { return filepath.Join(s.Dir(), ConfigFile) 
 // CredentialsPath is the path of credentials.json.
 func (s *Store) CredentialsPath() string { return filepath.Join(s.Dir(), CredentialsFile) }
 
-// Get returns the profile name and its credential, and whether the profile
+// Profile returns the profile name without its credential, and whether it
 // exists.
-func (s *Store) Get(name string) (Profile, Credential, bool, error) {
+func (s *Store) Profile(name string) (Profile, bool, error) {
 	cfg, err := s.readConfig()
 	if err != nil {
-		return Profile{}, Credential{}, false, err
+		return Profile{}, false, err
 	}
 	p, ok := cfg.Profiles[name]
-	if !ok {
-		return Profile{}, Credential{}, false, nil
-	}
-	creds, err := s.readCredentials()
-	if err != nil {
-		return Profile{}, Credential{}, false, err
-	}
-	return p, creds.Profiles[name], true, nil
-}
-
-// Load returns what the two files hold, and the names of the profiles,
-// sorted.
-func (s *Store) Load() (Config, Credentials, []string, error) {
-	cfg, err := s.readConfig()
-	if err != nil {
-		return cfg, Credentials{}, nil, err
-	}
-	creds, err := s.readCredentials()
-	if err != nil {
-		return cfg, creds, nil, err
-	}
-	names := make([]string, 0, len(cfg.Profiles))
-	for name := range cfg.Profiles {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	return cfg, creds, names, nil
+	return p, ok, nil
 }
 
 // Current returns the profile used when no flag or variable names one: the
@@ -160,7 +147,7 @@ func (s *Store) Use(name string) error {
 // Delete removes the profile name and its credential: the credential
 // first, so that no secret outlives its profile. The profile used without a
 // flag goes back to DefaultName when it was name.
-func (s *Store) Delete(name string) error {
+func (s *Store) Delete(ctx context.Context, name string) error {
 	cfg, err := s.readConfig()
 	if err != nil {
 		return err
@@ -168,7 +155,7 @@ func (s *Store) Delete(name string) error {
 	if _, ok := cfg.Profiles[name]; !ok {
 		return fmt.Errorf("%w: %s", ErrNoProfile, name)
 	}
-	if _, err := s.Logout(name); err != nil {
+	if _, err := s.Logout(ctx, name); err != nil {
 		return err
 	}
 	delete(cfg.Profiles, name)
@@ -176,47 +163,6 @@ func (s *Store) Delete(name string) error {
 		cfg.Current = ""
 	}
 	return s.write(s.ConfigPath(), cfg)
-}
-
-// Save stores the profile name with its credential, as a login does: the
-// credential first, so that a profile is never left with the credential of
-// an earlier login.
-func (s *Store) Save(name string, p Profile, c Credential) error {
-	if err := s.SaveCredential(name, c); err != nil {
-		return err
-	}
-	cfg, err := s.readConfig()
-	if err != nil {
-		return err
-	}
-	cfg.Profiles[name] = p
-	return s.write(s.ConfigPath(), cfg)
-}
-
-// SaveCredential stores the credential of the profile name, as the renewal
-// of a token does.
-func (s *Store) SaveCredential(name string, c Credential) error {
-	creds, err := s.readCredentials()
-	if err != nil {
-		return err
-	}
-	creds.Profiles[name] = c
-	return s.write(s.CredentialsPath(), creds)
-}
-
-// Logout removes the credential of the profile name and keeps where it
-// sends its requests, for the next login. It reports whether there was a
-// credential to remove.
-func (s *Store) Logout(name string) (bool, error) {
-	creds, err := s.readCredentials()
-	if err != nil {
-		return false, err
-	}
-	if _, ok := creds.Profiles[name]; !ok {
-		return false, nil
-	}
-	delete(creds.Profiles, name)
-	return true, s.write(s.CredentialsPath(), creds)
 }
 
 func (s *Store) readConfig() (Config, error) {

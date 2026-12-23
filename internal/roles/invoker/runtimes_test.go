@@ -4,7 +4,6 @@ import (
 	"archive/tar"
 	"bytes"
 	"encoding/json"
-	"strings"
 	"testing"
 	"time"
 
@@ -97,23 +96,20 @@ func TestTheInvokerWiresItsRuntimes(t *testing.T) {
 }
 
 // The invoker runs each cs-python interpreter in namespaces of its own, as a
-// configuration file does by default, and warns when the file says none. A
-// Config built in code without a word on it, as tests build them, runs them
-// as the user of the invoker.
+// configuration file does by default (what it says of that at start is
+// TestWhatTheInvokerSaysOfThePythonIsolation). A Config built in code
+// without a word on it, as tests build them, runs them as the user of the
+// invoker.
 func TestTheInvokerIsolatesPythonAsItsConfigurationSays(t *testing.T) {
-	for python, want := range map[string]struct {
-		isolate bool
-		warning string
-	}{
-		config.PythonIsolationNamespaces: {isolate: true},
-		config.PythonIsolationNone:       {warning: "cs_invoker_pool.isolation.python is none"},
-		"":                               {},
+	for python, want := range map[string]bool{
+		config.PythonIsolationNamespaces: true,
+		config.PythonIsolationNone:       false,
+		"":                               false,
 	} {
 		var pool config.InvokerPool
 		pool.Isolation.Python = python
-		isolate, warning := pythonIsolation(pool)
-		if isolate != want.isolate || (want.warning == "") != (warning == "") || !strings.Contains(warning, want.warning) {
-			t.Errorf("python isolation %q = %v %q, want %v and a warning with %q", python, isolate, warning, want.isolate, want.warning)
+		if isolate := isolatesPython(pool); isolate != want {
+			t.Errorf("python isolation %q isolates %v, want %v", python, isolate, want)
 		}
 	}
 

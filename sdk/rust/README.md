@@ -187,7 +187,7 @@ let answer = client
 
 ### Logs
 
-`logs().list_page` reads one page as JSON. `logs().list` and `logs().follow` read NDJSON and yield each `LogEntry` with its offset: `list` ends at the trailer that says `eof` or at a page that is not full; `follow` waits for the activation while it runs, and ends at `eof` or once the activation is final and its log is read.
+`logs().list_page` reads one page as JSON. `logs().list` and `logs().follow` read NDJSON and yield each `LogEntry` with its offset: `list` ends at the trailer that says `eof` or at a page that is not full; `follow` waits while the activation runs, each read held by the server until there is a line, so that the lines of a function whose log is live come as they are written, and ends at `eof` or once the activation is final and its log is read.
 
 ```rust,no_run
 # async fn run(client: sous_client::Client, id: &str) -> sous_client::Result<()> {
@@ -211,7 +211,7 @@ while let Some(entry) = lines.try_next().await? {
 3. It uploads a draft of `manifest.json`, the entry file of the runtime (`function.js`, `function.py` or `module.wasm`) and the files that the manifest's imports name by `path`, none of which may be outside the directory.
 4. It publishes the draft and points the alias of the options at the new version with `setAlias`.
 
-The publish sends the whole configuration the version is stored with, every field explicit: the configuration of the options, with what the server would fill in from the manifest. A `timeout_ms`, `memory_mb` or `max_concurrency` left at `None` or 0 takes `limits.timeoutMs`, `limits.memoryMb` or `limits.maxConcurrency`, and capabilities left out take the manifest's, as `{"kv": {"prefixes", "ops"}, "codeq": {"publish_topics"}, "http": {"allow_hosts", "timeout_ms"}}`. `Deployment::config` is what was sent.
+The publish sends the whole configuration the version is stored with, every field explicit: the configuration of the options, with what the server would fill in from the manifest. A `timeout_ms`, `memory_mb` or `max_concurrency` left at `None` or 0 takes `limits.timeoutMs`, `limits.memoryMb` or `limits.maxConcurrency`, a `durability` or a `sampling` policy left at `None` takes the manifest's, and capabilities left out take the manifest's, as `{"kv": {"prefixes", "ops"}, "codeq": {"publish_topics"}, "http": {"allow_hosts", "timeout_ms"}}`. The server refuses other capabilities with `400 CS_VALIDATION_FAILED` for `config.capabilities`: the runtimes apply the manifest's and no others, so leave them out. `Deployment::config` is what was sent.
 
 ```rust,no_run
 # async fn run(client: sous_client::Client) -> sous_client::Result<()> {

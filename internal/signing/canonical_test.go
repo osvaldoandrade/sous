@@ -105,6 +105,33 @@ func TestConfigDigestNamesTheDurabilityOnlyWhenItIsNotTheDefault(t *testing.T) {
 	}
 }
 
+// The logs are in the canonical form when they are live, the way that is
+// not the default. A configuration with the default, named or not, has the
+// form it had before versions said how their log is written, so that the
+// signatures made then still verify.
+func TestConfigDigestNamesTheLogsOnlyWhenTheyAreLive(t *testing.T) {
+	base := mustDigest(t, goldenConfig())
+	named := goldenConfig()
+	named.Logs = domain.LogsEnd
+	if mustDigest(t, named) != base {
+		t.Fatal("the default logs, named, change the digest")
+	}
+	live := goldenConfig()
+	live.Logs = domain.LogsLive
+	canonical, err := CanonicalConfigJSON(live)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(canonical), `,"env":{"GREETING":"olá <world>","MODE":"prod"},"logs":"live","max_concurrency":`) {
+		t.Fatalf("canonical form %s has no logs in their place", canonical)
+	}
+	// The SDKs pin the same digest.
+	const wantDigest = "830a13812e7a651fbf312ac254b51dc358a1af7610fb17e030430d6ea0ebe761"
+	if got := mustDigest(t, live); hex.EncodeToString(got[:]) != wantDigest {
+		t.Fatalf("digest %x, want %s", got, wantDigest)
+	}
+}
+
 // The configuration the invoker reads back from storage has float64 numbers
 // and []any lists where the published one may have int and []string; both
 // have one digest.
@@ -145,6 +172,7 @@ func TestConfigDigestChangesWithEveryField(t *testing.T) {
 		{"cadence roles", func(c *domain.VersionConfig) { c.Authz.InvokeCadenceRoles = []string{"role:cadence"} }},
 		{"secrets", func(c *domain.VersionConfig) { c.Secrets = nil }},
 		{"durability", func(c *domain.VersionConfig) { c.Durability = domain.DurabilityAsync }},
+		{"logs", func(c *domain.VersionConfig) { c.Logs = domain.LogsLive }},
 		{"order of a list", func(c *domain.VersionConfig) {
 			c.Capabilities["kv"].(map[string]any)["ops"] = []any{"set", "get"}
 		}},

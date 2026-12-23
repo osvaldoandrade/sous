@@ -40,8 +40,10 @@ const (
 type Service struct {
 	store   Store
 	watcher Watcher
-	// pollMin and pollMax bound the waits between the reads of Await.
-	pollMin, pollMax time.Duration
+	// pollMin and pollMax bound the waits between the reads of Await, and
+	// logPollMin and logPollMax those of AwaitLogs.
+	pollMin, pollMax       time.Duration
+	logPollMin, logPollMax time.Duration
 }
 
 // Option changes how the Service reads.
@@ -59,7 +61,7 @@ func WithPolling(first, maxWait time.Duration) Option {
 
 // New returns the service over store.
 func New(store Store, opts ...Option) *Service {
-	s := &Service{store: store, watcher: (*Hub)(nil), pollMin: PollMin, pollMax: PollMax}
+	s := &Service{store: store, watcher: (*Hub)(nil), pollMin: PollMin, pollMax: PollMax, logPollMin: LogPollMin, logPollMax: LogPollMax}
 	for _, opt := range opts {
 		opt(s)
 	}

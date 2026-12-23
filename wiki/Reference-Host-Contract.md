@@ -439,7 +439,7 @@ Source: `spec/cs.host.v1.json`.
           "names": ["cs.CsError"],
           "description": "raise cs.CsError(code, message, retryable=None), an Exception with the fields code, message and retryable; retryable is None when it is not given. A code the schema refuses fails the invocation as an Exception without it. The cs.HostError a host call raises is a subclass of it, whose code is one of the platform."
         },
-        "cs-wasm@1": { "offered": false }
+        "cs-wasm@1": { "offered": true, "names": ["cs_fail"], "description": "cs_fail(ptr, len) takes the failure as JSON in this shape and fails the invocation with it; it does not return. A code the schema refuses, or bytes that are not JSON, end the invocation with CS_VALIDATION_FAILED instead. The Rust crate sous-function wraps it as CsError." }
       }
     },
     "hostCalls": {

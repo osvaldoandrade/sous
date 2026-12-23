@@ -17,6 +17,7 @@ func TestARefusedRequestNamesItsField(t *testing.T) {
 		"config.max_concurrency": {DraftID: "d", Config: domain.VersionConfig{MaxConcurrency: MaxConcurrency + 1}},
 		"config.secrets":         {DraftID: "d", Config: domain.VersionConfig{Secrets: []string{"K=../x"}}},
 		"config.durability":      {DraftID: "d", Config: domain.VersionConfig{Durability: "later"}},
+		"config.logs":            {DraftID: "d", Config: domain.VersionConfig{Logs: "stream"}},
 	} {
 		var csErr *cserrors.CSError
 		err := validateRequest(req, secretRefs{})

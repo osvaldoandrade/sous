@@ -207,7 +207,7 @@ console.log(response.status, await response.json());
 
 ## Logs
 
-The log of an activation pages by line offsets. `logs.listPage` returns one page as the operation answers it, `ActivationLogs`: `chunks`, `next_cursor`, empty after the last page, and `truncated`. `logs.list` and `logs.follow` read the NDJSON form of the log and yield `LogEntry` items, each with its `offset` and `line`, as they arrive. `list` ends at the end of the log there is now. `follow` also waits while the activation runs, then reads the log to its end: the server stores a log whole once the function returned.
+The log of an activation pages by line offsets. `logs.listPage` returns one page as the operation answers it, `ActivationLogs`: `chunks`, `next_cursor`, empty after the last page, and `truncated`. `logs.list` and `logs.follow` read the NDJSON form of the log and yield `LogEntry` items, each with its `offset` and `line`, as they arrive. `list` ends at the end of the log there is now. `follow` also waits while the activation runs, each read held by the server until there is a line, and reads the log to its end: the server stores a log whole once the function returned, and the lines of a function whose log is live (`"logs": "live"`) as they are written.
 
 ```ts
 for await (const entry of sous.logs.follow(activation_id)) {
@@ -247,7 +247,7 @@ console.log(result.created, result.version.version);
 
 The name of the function is the `name` of the manifest, or the `name` option. Without `invoke_http_roles`, nobody may invoke the version through the API or the gateway.
 
-The publish sends the whole configuration the version is stored with, every field explicit: `config`, with the defaults the control plane fills in from the manifest. A `timeout_ms`, `memory_mb` or `max_concurrency` left out or at 0 takes the manifest's limit, and capabilities left out take the manifest's, as `{"kv": {"prefixes", "ops"}, "codeq": {"publish_topics"}, "http": {"allow_hosts", "timeout_ms"}}`.
+The publish sends the whole configuration the version is stored with, every field explicit: `config`, with the defaults the control plane fills in from the manifest. A `timeout_ms`, `memory_mb` or `max_concurrency` left out or at 0 takes the manifest's limit, a `durability` or a `sampling` policy left out takes the manifest's (its `sampling` in camelCase becomes `{"mode", "head_per_minute", "tail_on_error", "tail_on_slow_ms", "probability"}`), and capabilities left out take the manifest's, as `{"kv": {"prefixes", "ops"}, "codeq": {"publish_topics"}, "http": {"allow_hosts", "timeout_ms"}}`. The server refuses other capabilities with `400 CS_VALIDATION_FAILED` for `config.capabilities`: the runtimes apply the manifest's and no others, so leave them out.
 
 `sous.functions.deploy({ files })` does the same with files already read, on any runtime.
 

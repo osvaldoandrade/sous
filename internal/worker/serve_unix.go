@@ -43,7 +43,9 @@ func (p *Pool) serve(ctx context.Context, w *process, job Job) (end served) {
 		}
 		switch kind {
 		case frameLog:
-			end.log(payload, p.cfg.MaxLogBytes)
+			if line, kept := end.log(payload, p.cfg.MaxLogBytes); kept && job.Log != nil {
+				job.Log(line)
+			}
 		case frameCall:
 			if err := p.reply(ctx, w, job, payload); err != nil {
 				end.err = err
@@ -59,18 +61,21 @@ func (p *Pool) serve(ctx context.Context, w *process, job Job) (end served) {
 	}
 }
 
-// log keeps a line the function logged, unless it passes limit. The runtime
-// in the process keeps to the limit already; this side does not rely on it.
-func (s *served) log(line []byte, limit int) {
+// log keeps a line the function logged, unless it passes limit, and returns
+// it and whether it kept it. The runtime in the process keeps to the limit
+// already; this side does not rely on it.
+func (s *served) log(line []byte, limit int) (string, bool) {
 	// An empty line costs a byte, or lines of nothing would be kept without
 	// end.
 	cost := max(len(line), 1)
 	if limit > 0 && s.logBytes+cost > limit {
 		s.truncated = true
-		return
+		return "", false
 	}
 	s.logBytes += cost
-	s.logs = append(s.logs, string(line))
+	kept := string(line)
+	s.logs = append(s.logs, kept)
+	return kept, true
 }
 
 // readDone reads the outcome the process sent.

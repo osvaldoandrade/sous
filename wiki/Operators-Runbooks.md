@@ -17,13 +17,12 @@ For non-incident procedures — credential rotation, scheduled key rolls, backup
 3. Read the error code of a failing answer. The body is `{"error":{"code":...,"message":...}}`, and the code names the cause.
 4. Check that the invoker is up and reachable: `/readyz` of the `cs-invoker-pool` pods, and the endpoints of its Service.
 5. Check CefasDB: `/readyz` of any pod, and the latency of its disk.
-6. Check codeQ: `/readyz` of any pod. A synchronous call does not use codeQ, but a pod is not ready while codeQ does not answer.
+6. Check codeQ: `/readyz` of a `cs-control` pod. A synchronous call does not use codeQ, and the gateway and the invoker stay ready while codeQ does not answer.
 
 **Likely causes, ordered by frequency.**
 
 - **No invoker reachable: `503 CS_INVOKER_UNAVAILABLE`.** The gateway hands every call to an invoker at `cs_invoker_pool.url` and answers this at once when none answers. The `cs-invoker-pool` pods are down or not ready, the address is wrong, a NetworkPolicy cuts port 8082, or the invoker refuses the gateway's token because the two Deployments do not hold the same codeQ key (the message then starts with `the invoker refused this process`). Remediation: restore the invoker Deployment; make every Deployment read the same config and the same `cs-codeq` Secret.
 - **CefasDB slow or unavailable.** The gateway resolves functions in CefasDB, and the invoker loads bundles and records activations there. When it is down, the gateway answers `503 CS_STORAGE_UNAVAILABLE`. A function that ran but whose activation could not be written is answered with the storage error too, not with the function's answer. Remediation: see runbook 7.
-- **codeQ unavailable.** Every pod reports not ready, Kubernetes takes it out of its Service, and callers get the load balancer's `503`. Remediation: see runbook 8.
 - **No function process for the call: `503 CS_INVOKER_UNAVAILABLE`** with the message `the invoker could not give the invocation to a process`. The invoker could not start a function process, or three processes in a row did not take the invocation; when it cannot start processes, its log repeats `cannot start a process for functions` with the reason. The function did not run. Remediation: see runbooks 9 and 13.
 - **Tenant-specific runtime regression.** A recently published version throws, times out or passes its memory limit, and the gateway answers `500 CS_RUNTIME_EXCEPTION`, `504 CS_RUNTIME_TIMEOUT` or `500 CS_RUNTIME_MEMORY_LIMIT` for it. The breakdown by `function` on `cs_invocations_total{status!="success"}` isolates the offender. Remediation: instruct the tenant to roll back through `PUT .../aliases/prod`; alias updates are atomic. See runbook 12 for functions that end at their limits.
 
@@ -164,11 +163,11 @@ This applies to workflow bindings (`"kind": "workflow"`; see [Cadence workflows]
 
 ## 8. codeQ unavailable
 
-**Symptoms.** `/readyz` of every pod fails with `CS_CODEQ_UNAVAILABLE`. Asynchronous `:invoke` calls and the creation and deletion of schedules fail with a `CS_CODEQ_*` error. `cs_schedule_ticks_total` stops growing, and no queued work reaches the invoker. In Kubernetes the pods are taken out of their Services while they are not ready, so HTTP callers get the load balancer's `503` although a synchronous call does not use codeQ.
+**Symptoms.** `/readyz` of the `cs-control` and `cs-cadence-poller` pods fails with `CS_CODEQ_UNAVAILABLE`. Asynchronous `:invoke` calls and the creation and deletion of schedules fail with a `CS_CODEQ_*` error. `cs_schedule_ticks_total` stops growing, and no queued work reaches the invoker. The gateway and the invoker stay ready, because a synchronous call does not use codeQ: HTTP callers are served as before. Kubernetes takes the control plane out of its Service while it is not ready.
 
 **Triage.**
 
-1. Read the error of `/readyz` on any pod. `CS_CODEQ_UNAVAILABLE` points to codeQ, `CS_CODEQ_NOT_CONNECTED` to the installation's credential, and `CS_IDENTITY_UNAVAILABLE` to Tikti.
+1. Read the error of `/readyz` on a `cs-control` pod. `CS_CODEQ_UNAVAILABLE` points to codeQ, `CS_CODEQ_NOT_CONNECTED` to the installation's credential, and `CS_IDENTITY_UNAVAILABLE` to Tikti.
 2. Check the codeQ pod state, its logs and its disk.
 3. From inside the cluster: `curl -fsS <plugins.messaging.codeq.base_url>/metrics`.
 
@@ -178,7 +177,7 @@ This applies to workflow bindings (`"kind": "workflow"`; see [Cadence workflows]
 - **Credential expired or rotated.** The Secret behind `CS_CODEQ_CREDENTIAL` still holds a key that Tikti no longer accepts. Remediation: store the current key and restart the deployments (see [codeQ credential rotation](Operators-Administrative-Operations#codeq-credential-rotation)).
 - **Tikti down.** Sous cannot obtain access tokens for codeQ once the current ones expire. Remediation: restore Tikti.
 
-**Remediation.** Once codeQ recovers, the Sous pods reconnect without a restart, become ready again, and the queued work drains at the rate the invoker's consumers take it. Asynchronous API calls that could not be published during the outage were refused, not buffered: their callers repeat them. codeQ does not make up for the schedule slots it missed one by one; it fires one tick per schedule and resumes. The control plane's reconciliation restores, within a minute, the schedule rules that codeQ may have lost.
+**Remediation.** Once codeQ recovers, the Sous pods reconnect without a restart, the control plane becomes ready again, and the queued work drains at the rate the invoker's consumers take it. Asynchronous API calls that could not be published during the outage were refused, not buffered: their callers repeat them. codeQ does not make up for the schedule slots it missed one by one; it fires one tick per schedule and resumes. The control plane's reconciliation restores, within a minute, the schedule rules that codeQ may have lost.
 
 **Escalation.** If codeQ data loss is suspected, engage the codeQ on-call to recover its volume.
 
@@ -290,6 +289,26 @@ With `cs_invoker_pool.isolation.mode: process` the function processes run in the
 **Remediation.** Raise `spare` first; each spare or kept process holds memory while it waits, so check the bound in [Capacity and Limits](Operators-Capacity-and-Limits#sizing-with-a-process-per-running-function) before raising either setting.
 
 **Escalation.** If `on_demand` stays high after `spare` was raised, compare the settings the pods actually run with against the intended ones.
+
+## 14. cs-python functions fail with IsolationUnavailable
+
+**Symptoms.** cs-python activations fail with error type `IsolationUnavailable` and their code does not run, while cs-js and cs-wasm functions on the same invokers succeed. `cs_python_isolation_available` is 0 on the invokers that run them, and their `/readyz`, still `200`, ends with a line that begins `cs-python: isolation unavailable`.
+
+**Triage.**
+
+1. Read the start log of an invoker for its line about cs-python: `kubectl -n code-sous-system logs deploy/cs-invoker-pool | grep cs-python`. At level `error` it says what the system refused, after `Why:`.
+2. Compare the reason with the causes below.
+3. Check which nodes the failing pods run on: `min by (instance) (cs_python_isolation_available)`. Nodes of one kind, or of one OS image, point to the node's policy.
+
+**Likely causes.**
+
+- **`making the mounts private: permission denied`.** AppArmor's default container profile refuses the mounts, as on most Kubernetes nodes that run AppArmor. Remediation: give the invoker's container another profile, `Unconfined` or a profile of your own (the chart's `appArmorProfile.invokerPool`; see [cs-python and its namespaces](Operators-Deployment-Kubernetes#cs-python-and-its-namespaces)).
+- **`starting the sandbox: fork/exec /proc/self/exe: operation not permitted`.** The kernel or the seccomp profile refuses the namespaces themselves: user namespaces off (`user.max_user_namespaces=0`), restricted to the programs AppArmor names (`kernel.apparmor_restrict_unprivileged_userns=1`, as on Ubuntu 24.04), or a seccomp profile without `clone` and `unshare` of namespaces. Remediation: allow them on the node, or in the pod's seccomp profile.
+- **Another reason.** The sandbox could not be built for something else the message names, such as a missing directory or a full temporary file system. Remediation: as the message says.
+
+**Remediation.** Change the pod or the node, then restart the invokers: an invoker tries the isolation once, as it starts. An installation that runs only code it trusts may set `cs_invoker_pool.isolation.python: none` instead.
+
+**Escalation.** If the start log of the restarted invoker says `cs-python: each interpreter runs in Linux namespaces of its own` and functions still fail with `IsolationUnavailable`, the policy of the node changed after the start, or a function process runs under another policy than the invoker: compare the pod's security context and the node.
 
 ## Cross-references
 

@@ -207,6 +207,12 @@ func (c *CountingPersistence) SaveActivationLogs(ctx context.Context, rec domain
 	return c.Provider.SaveActivationLogs(ctx, rec, logs, ttl)
 }
 
+// AppendLiveLog counts the call and passes it on.
+func (c *CountingPersistence) AppendLiveLog(ctx context.Context, part domain.LiveLogPart) error {
+	c.count("AppendLiveLog")
+	return c.Provider.AppendLiveLog(ctx, part)
+}
+
 // ListLogs counts the call and passes it on.
 func (c *CountingPersistence) ListLogs(ctx context.Context, tenant, activationID string, offset, limit int64) (persistence.LogPage, error) {
 	c.count("ListLogs")

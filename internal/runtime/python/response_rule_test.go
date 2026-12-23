@@ -42,7 +42,8 @@ func contractResponseExamples(t *testing.T) []responseExample {
 }
 
 // A cs-python handler that returns each example of the contract gets the
-// response, or fails with the error type, the contract says.
+// response, or fails with the error type, the contract says, whether its
+// interpreter is kept or not.
 func TestCsPythonKeepsTheResponseRule(t *testing.T) {
 	skipIfNoPython3(t)
 	r := NewRunner(rt.NewMemoryKV(), rt.NopCodeQ{}, 0, 0, 0)
@@ -53,17 +54,23 @@ func TestCsPythonKeepsTheResponseRule(t *testing.T) {
 				// The value is the JSON of the contract, decoded.
 				source = "import json\ndef handler(event, ctx):\n    return json.loads(bytes.fromhex('" + hex.EncodeToString(ex.Value) + "'))\n"
 			}
-			out := r.Execute(t.Context(), buildPyBundle(t, defaultManifest(), source), defaultInvocation(3*time.Second))
-			if ex.Error != "" {
-				if out.Status != "error" || out.Error == nil || out.Error.Type != ex.Error {
-					t.Fatalf("got %s %+v %+v, want the error %s", out.Status, out.Result, out.Error, ex.Error)
+			bundle := buildPyBundle(t, defaultManifest(), source)
+			// A runner that keeps its interpreter answers each invocation by
+			// the same rule, the second in the interpreter of the first.
+			outs := append([]rt.ExecutionOutput{r.Execute(t.Context(), bundle, defaultInvocation(3*time.Second))},
+				keptOutcomes(t, t.Context(), keptRunner(t, newDoubles(t), 0), bundle, 3*time.Second)...)
+			for _, out := range outs {
+				if ex.Error != "" {
+					if out.Status != "error" || out.Error == nil || out.Error.Type != ex.Error {
+						t.Fatalf("got %s %+v %+v, want the error %s", out.Status, out.Result, out.Error, ex.Error)
+					}
+					continue
 				}
-				return
-			}
-			got, want := out.Result, ex.Response
-			if out.Status != "success" || got == nil || got.StatusCode != want.StatusCode || got.Body != want.Body ||
-				got.IsBase64Encoded != want.IsBase64Encoded || !maps.Equal(got.Headers, want.Headers) {
-				t.Fatalf("got %s %+v %+v, want %+v", out.Status, got, out.Error, want)
+				got, want := out.Result, ex.Response
+				if out.Status != "success" || got == nil || got.StatusCode != want.StatusCode || got.Body != want.Body ||
+					got.IsBase64Encoded != want.IsBase64Encoded || !maps.Equal(got.Headers, want.Headers) {
+					t.Fatalf("got %s %+v %+v, want %+v", out.Status, got, out.Error, want)
+				}
 			}
 		})
 	}

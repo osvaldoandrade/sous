@@ -22,6 +22,7 @@ func consumedHarness(t *testing.T) *harness {
 			Capabilities: map[string]any{"kv": map[string]any{"prefixes": []any{"ctr:"}}},
 			Authz:        domain.VersionAuthz{InvokeHTTPRoles: []string{"payer"}},
 			Durability:   domain.DurabilityAsync,
+			Logs:         domain.LogsLive,
 		},
 	}}
 	return h
@@ -34,6 +35,7 @@ func TestARepeatedPublishGetsTheVersionItMade(t *testing.T) {
 		"the same configuration":          {TimeoutMS: 500, MemoryMB: 64, MaxConcurrency: 2, Authz: domain.VersionAuthz{InvokeHTTPRoles: []string{"payer"}}},
 		"the limits left to the manifest": {TimeoutMS: 500, Authz: domain.VersionAuthz{InvokeHTTPRoles: []string{"payer"}}},
 		"the same durability":             {TimeoutMS: 500, Authz: domain.VersionAuthz{InvokeHTTPRoles: []string{"payer"}}, Durability: domain.DurabilityAsync},
+		"the same logs":                   {TimeoutMS: 500, Authz: domain.VersionAuthz{InvokeHTTPRoles: []string{"payer"}}, Logs: domain.LogsLive},
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := consumedHarness(t)
@@ -59,6 +61,9 @@ func TestARepeatedPublishWithAnotherConfigurationIsAConflict(t *testing.T) {
 		"other roles":     {TimeoutMS: 500},
 		"another durability": {
 			TimeoutMS: 500, Authz: domain.VersionAuthz{InvokeHTTPRoles: []string{"payer"}}, Durability: domain.DurabilitySync,
+		},
+		"other logs": {
+			TimeoutMS: 500, Authz: domain.VersionAuthz{InvokeHTTPRoles: []string{"payer"}}, Logs: domain.LogsEnd,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

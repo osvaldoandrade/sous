@@ -95,9 +95,47 @@ func (p *SamplingPolicy) Normalize() (SamplingPolicy, error) {
 	}
 }
 
+// Check reports why p cannot be the sampling policy of a manifest or of a
+// version: a mode that is neither empty nor one of the four modes as they
+// are written, in lowercase, or a policy that Normalize refuses. Normalize
+// alone also takes a mode in capitals or with spaces around it, as a policy
+// that a trigger carries may have.
+func (p SamplingPolicy) Check() error {
+	switch p.Mode {
+	case "", SamplingModeAlways, SamplingModeHead, SamplingModeTail, SamplingModeProbabilistic:
+	default:
+		return fmt.Errorf("sampling mode %q not supported", p.Mode)
+	}
+	_, err := p.Normalize()
+	return err
+}
+
 // DefaultSamplingPolicy returns the policy used when no per-trigger
 // override is configured. It records every activation in full so the
 // platform stays backward-compatible with existing deployments.
 func DefaultSamplingPolicy() SamplingPolicy {
 	return SamplingPolicy{Mode: SamplingModeAlways}
+}
+
+// ManifestSampling is the sampling policy a manifest declares for the
+// activations of its function, in the camelCase of the manifest. A publish
+// whose configuration names no sampling takes it (Policy).
+type ManifestSampling struct {
+	Mode          string  `json:"mode,omitempty"`
+	HeadPerMinute int     `json:"headPerMinute,omitempty"`
+	TailOnError   bool    `json:"tailOnError,omitempty"`
+	TailOnSlowMs  int     `json:"tailOnSlowMs,omitempty"`
+	Probability   float64 `json:"probability,omitempty"`
+}
+
+// Policy is s as the sampling policy of a version's configuration: nil when
+// the manifest declares none.
+func (s *ManifestSampling) Policy() *SamplingPolicy {
+	if s == nil {
+		return nil
+	}
+	return &SamplingPolicy{
+		Mode: s.Mode, HeadPerMinute: s.HeadPerMinute, TailOnError: s.TailOnError,
+		TailOnSlowMs: s.TailOnSlowMs, Probability: s.Probability,
+	}
 }

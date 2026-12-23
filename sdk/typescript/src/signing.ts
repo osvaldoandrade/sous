@@ -22,8 +22,10 @@ const payloadMagic = "cs.bundle.signature.v2\u0000";
 /**
  * The canonical form of a configuration that the signature covers: every
  * member present, a list or an object it leaves out or sets to null empty,
- * and the durability only when it is not the default, sync, serialized with
- * the JSON Canonicalization Scheme of RFC 8785.
+ * the durability only when it is not the default, sync, the logs only when
+ * they are not the default, end, and the sampling only when there is a
+ * policy, with every member of it, serialized with the JSON Canonicalization
+ * Scheme of RFC 8785.
  */
 export function canonicalConfigJson(config: VersionConfig): string {
   const authz = config.authz ?? {};
@@ -37,11 +39,24 @@ export function canonicalConfigJson(config: VersionConfig): string {
     capabilities: config.capabilities ?? {},
     ...(config.durability !== undefined && config.durability !== "sync" ? { durability: config.durability } : {}),
     env: config.env ?? {},
+    ...(config.logs !== undefined && config.logs !== "end" ? { logs: config.logs } : {}),
     max_concurrency: config.max_concurrency ?? 0,
     memory_mb: config.memory_mb ?? 0,
+    ...(config.sampling === undefined || config.sampling === null ? {} : { sampling: canonicalSampling(config.sampling) }),
     secrets: config.secrets ?? [],
     timeout_ms: config.timeout_ms ?? 0,
   });
+}
+
+/** A sampling policy as the canonical form has it: every member present. */
+function canonicalSampling(policy: NonNullable<VersionConfig["sampling"]>): Record<string, unknown> {
+  return {
+    head_per_minute: policy.head_per_minute ?? 0,
+    mode: policy.mode ?? "",
+    probability: policy.probability ?? 0,
+    tail_on_error: policy.tail_on_error ?? false,
+    tail_on_slow_ms: policy.tail_on_slow_ms ?? 0,
+  };
 }
 
 /**

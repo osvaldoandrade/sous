@@ -63,9 +63,14 @@ func (s *Store) Migrate() (Migration, error) {
 	if old.APIURL == "" || old.Tenant == "" {
 		return Migration{}, &InvalidFileError{Path: path, Err: errors.New("it names no api_url or no tenant")}
 	}
+	// The profile keeps its credential in a file, as the session did: the
+	// credential first, then the profile, as a login stores them.
 	p := Profile{APIURL: old.APIURL, Tenant: old.Tenant, TokenURL: old.TokenURL}
 	c := Credential{APIKey: old.Credential, Token: old.Token, TokenExpiresAt: old.TokenExpiresAt}
-	if err := s.Save(DefaultName, p, c); err != nil {
+	if err := s.putFile(DefaultName, c); err != nil {
+		return Migration{}, err
+	}
+	if err := s.write(s.ConfigPath(), Config{Profiles: map[string]Profile{DefaultName: p}}); err != nil {
 		return Migration{}, err
 	}
 	if err := os.Remove(path); err != nil {

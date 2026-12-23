@@ -70,7 +70,8 @@ type LogPage struct {
 	Truncated bool
 	// End says that the log is complete and the page reaches its last
 	// line. A log is stored whole once its activation finished; before that
-	// it reads as empty, without End.
+	// it reads as the lines written while the function runs, if its log is
+	// live, and as empty otherwise, without End.
 	End bool
 }
 
@@ -172,6 +173,13 @@ type Provider interface {
 	// no more than filter.Scan of them, or limit+1 when that is more, so a
 	// page may hold fewer than limit and still have a next.
 	ListActivations(ctx context.Context, tenant string, filter domain.ActivationFilter, after string, limit int) (activations []domain.Activation, next string, err error)
+	// AppendLiveLog stores lines of the log of an activation that runs, in
+	// one write: those of a function whose log is live (domain.LogsLive).
+	// ListLogs reads them while the log is not stored whole.
+	AppendLiveLog(ctx context.Context, part domain.LiveLogPart) error
+	// ListLogs reads a page of the log of an activation: the log stored
+	// whole once the activation finished, or else the lines written while
+	// it runs, if any, in pages that never say End.
 	ListLogs(ctx context.Context, tenant, activationID string, offset, limit int64) (LogPage, error)
 	// AppendActivationChild links an activation to the one that triggered
 	// it. GetActivationChildren lists the children, oldest first.

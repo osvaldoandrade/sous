@@ -94,12 +94,14 @@ The invoker counts the function runs and its own state:
 - `cs_invocation_duration_seconds{tenant,trigger}` — histogram of how long function runs took in their runtime, in seconds, in the buckets of [Durations](#durations); with `server.metrics.function_labels: true`, `{tenant,namespace,function,trigger}`. Drives the data-plane latency SLO and the per-trigger latency panels.
 - `cs_invoker_inflight{tenant}` — gauge of the invocations the invoker holds a place for right now. Watch this against `cs_invoker_pool.workers.max_inflight` and the tenant's share (64 by default).
 - `cs_invoker_refused_total{reason}` — counter of invocations with a caller waiting that the invoker refused for lack of room. `reason` is `invoker` (the process is at `max_inflight`), `tenant` (the tenant is at its share) or `function` (the caller's deadline came while it waited for the function's `max_concurrency`). Each is a `429` to a caller. A non-zero rate indicates load-shedding.
-- `cs_invoker_queue_lag_ms{topic}` — gauge of how long the message last taken from a queue had waited there, in milliseconds. It is reported for the invoke topic (`cs.invoke`), at the first delivery of a message. Sustained growth means that queued work arrives faster than it is run.
+- `cs_invoker_queue_lag_seconds{topic}` — gauge of how long the message last taken from a queue had waited there, in seconds. It is reported for the invoke topic (`cs.invoke`), at the first delivery of a message. Sustained growth means that queued work arrives faster than it is run.
 - `cs_invoker_activation_queue_depth` — gauge of the activations of functions with `durability: async` whose callers were answered and that the invoker holds, not yet written. It holds at most 1024 of them, and 32 MiB.
-- `cs_invoker_activation_lag_ms` — gauge of how long the oldest activation of the last such write had waited since its caller was answered, in milliseconds: how long a read of an activation may not find it. A few milliseconds is normal, one write of the storage; sustained growth means the storage writes slower than the invoker answers.
+- `cs_invoker_activation_lag_seconds` — gauge of how long the oldest activation of the last such write had waited since its caller was answered, in seconds: how long a read of an activation may not find it. A few milliseconds is normal, one write of the storage; sustained growth means the storage writes slower than the invoker answers.
 - `cs_invoker_activation_batches_total` and `cs_invoker_activation_batch_records_total` — counters of those writes and of the activations they wrote. Their ratio is the size of a batch: 1 under light load, up to 64 as the load grows.
 - `cs_invoker_activation_sync_fallbacks_total{reason}` — counter of activations of functions with `durability: async` that were written before their callers were answered, because the queue was full (`full`) or the invoker was stopping (`closed`). A steady rate of `full` means the writer is behind; the callers then wait for their write, as with `sync`.
 - `cs_invoker_activation_write_failures_total` — counter of activations whose callers were answered that were not written after their attempts (three for a batch, then one for each activation of it, unless the storage was unavailable), or that were still held when the invoker stopped and could not be written within 5 seconds. Each is also in the log, by tenant and activation ID. It should stay at zero; see [Durability of activations](Programming-Model-Functions#durability-of-activations).
+- `cs_invoker_live_log_writes_total` and `cs_invoker_live_log_lines_total` — counters of the parts of live logs written while their functions ran (`logs: live`) and of the lines they held. Their ratio is the size of a part: up to 64, more for a function that logs faster than the storage writes.
+- `cs_invoker_live_log_write_failures_total` — counter of writes of parts of live logs that failed. The function is not affected: the lines go out again with the next part, and the whole log is stored with the activation. A steady rate means readers that follow a log see its lines late, at the end; see [Live logs](Programming-Model-Functions#live-logs).
 - `cs_invoker_cache_items` — gauge of bundles the invoker keeps in its cache.
 - `cs_invoker_cache_bytes` — gauge of the bytes of those bundles. Watch against `cs_invoker_pool.cache.bytes_max`.
 - `cs_invoker_cold_starts_total{runtime}` — counter of runs that had to read the function's bundle from storage first because it was not in the cache.
@@ -108,6 +110,7 @@ The invoker counts the function runs and its own state:
 - `cs_invoke_retry_total` — counter of failed attempts of queued work that will be repeated.
 - `cs_invoke_retry_success_total` — counter of queued work that succeeded after a failed attempt. Pair with `cs_invoke_retry_total` to compute retry effectiveness.
 - `cs_invoke_dlq_total` — counter of queued work that failed for good and was dead-lettered.
+- `cs_python_isolation_available` — gauge, 1 when the invoker's cs-python interpreters run in Linux namespaces of their own, as the invoker found by trying one as it started, and 0 when they do not: the system refused the namespaces, the image has no `python3`, `cs_invoker_pool.isolation.python` is `none`, or the system is not Linux. The invoker's start log and the last line of its `/readyz` say which (see [cs-python and its namespaces](Operators-Deployment-Kubernetes#cs-python-and-its-namespaces)). An installation that runs cs-python functions with the namespaces alerts on `min(cs_python_isolation_available) == 0`.
 
 The three retry counters have no labels. [Retries and dead letters](Managing-Functions-Retries) describes what they count.
 
@@ -130,7 +133,7 @@ The invoker times where the time of each invocation goes, in stages that do not 
 | `execute` | The rest of the time of the runtime: running the function. A process that was ended without an answer counts all its time here. |
 | `record` | Making the outcome durable: writing the activation (`durability: sync`, queued work), or handing it to the writer of the activations (`durability: async`). |
 
-The mean of a stage is `rate(cs_invocation_stage_seconds_sum[5m]) / rate(cs_invocation_stage_seconds_count[5m])`. On a warm synchronous call of a small cs-js function, with a store that answers at once, the stages take about 1–2 µs (`admission`), 0.5 µs (`resolve`), 7.5–8 µs (`code`), 0.5 µs (`prepare`), 0.2–0.3 µs (`compile`), 30 µs (`execute`) and 1.2–1.5 µs (`record`) each, and about 45 µs of `handover` in a process kept for the function (`BenchmarkWarmCallStages` in `internal/roles/invoker`). On the real stack, `record` is the durable write of CefasDB, about 6 ms, unless the function has `durability: async`.
+The mean of a stage is `rate(cs_invocation_stage_seconds_sum[5m]) / rate(cs_invocation_stage_seconds_count[5m])`. On a warm synchronous call of a small cs-js function, with a store that answers at once, the stages take about 1–2 µs (`admission`), 0.5 µs (`resolve`), 1–1.5 µs (`code`), 0.5 µs (`prepare`), 0.2–0.3 µs (`compile`), 30 µs (`execute`) and 1.2–1.5 µs (`record`) each, and about 45 µs of `handover` in a process kept for the function, less a quarter since the invoker serves the process on the goroutine of the invocation (`BenchmarkWarmCallStages` in `internal/roles/invoker`). `code` took 7.5–8 µs while the configuration of a signed version went through JSON to be canonicalized at every invocation. On the real stack, `record` is the durable write of CefasDB, about 6 ms, unless the function has `durability: async`.
 
 ### Caches
 
@@ -246,7 +249,7 @@ Sous bundles two Grafana dashboards under `deploy/observability/`. Both target G
 | File | Title | UID | Focus |
 |------|-------|-----|-------|
 | `control-plane.json` | code-sous / Control plane | `cs-control-plane` | API request rate, p50/p95/p99 latency, publish latency, alias-swap rate, function-create rate, version growth, draft uploads, control-plane error rate, 30-day error-budget burn, schedule ticks by outcome and the ticks that failed (`cs_schedule_ticks_total`). Dashboard version 2.0.0, which reads the durations in seconds. |
-| `execution.json` | code-sous / Execution plane | `cs-execution-plane` | Per-tenant invocations/s by trigger, success vs error split, p50/p95/p99 invocation latency by trigger, error rate by status, rate of `429` answers, invoker inflight, queue lag, cold-start rate, bundle cache occupancy, top-N functions, the mean time of each stage of an invocation, the hit ratio of each cache. Dashboard version 2.1.0, which reads the durations in seconds. |
+| `execution.json` | code-sous / Execution plane | `cs-execution-plane` | Per-tenant invocations/s by trigger, success vs error split, p50/p95/p99 invocation latency by trigger, error rate by status, rate of `429` answers, invoker inflight, queue lag, cold-start rate, bundle cache occupancy, top-N functions, the mean time of each stage of an invocation, the hit ratio of each cache. Dashboard version 3.0.0, which reads the durations and the queue lag in seconds. |
 
 Both dashboards expose `$datasource` and `$tenant` template variables. `$tenant` is multi-select and derived from `label_values(cs_invocations_total, tenant)`; choosing `All` keeps every tenant in view, while picking a subset filters every per-tenant panel without manual editing.
 
@@ -260,9 +263,18 @@ which JSON-parses every `.json` under `deploy/observability/`.
 
 ## Activation sampling
 
-Busy clusters write many activation records, logs, and results to CefasDB. Sampling caps the volume on a per-trigger basis. Sampling is opt-in: without a `sampling` block, everything is recorded. At present nothing sets that block: the API and the CLI have no field for it, so every activation is recorded in full. This section describes what the invoker does with it.
+Busy clusters write many activation records, logs, and results to CefasDB. Sampling caps the volume per function. Sampling is opt-in: a version without a sampling policy records every activation in full.
 
-The invoker reads the policy from the trigger of the invocation and dispatches the activation through the matching `Decider` defined in `internal/observability/sampling.go`. Four modes are supported. Queued work whose retry policy allows more than one attempt is always recorded in full, whatever the policy says: the attempts are counted by their records.
+A function declares its policy in its manifest, as `sampling` in camelCase, and a publish may give another as `config.sampling`, in snake case, which wins; the version keeps the policy it was published with, and `cs fn versions` shows it. The invoker reads the policy of the trigger of an invocation, when the trigger carries one, and otherwise the version's (`invocation.SamplingPolicyOf`), and dispatches the activation through the matching `Decider` defined in `internal/observability/sampling.go`. No API sets the policy of a trigger today.
+
+The record of an invocation that is read back as its outcome is kept in full whatever the policies say:
+
+- a call with an `Idempotency-Key`, whose repeat is answered with the outcome of the first run;
+- a Cadence activity, which Cadence may deliver again;
+- an asynchronous API call, whose caller reads its outcome from the activation, which the control plane records as `queued` when it accepts the call;
+- queued work whose retry policy allows more than one attempt: the attempts are counted by their records.
+
+Four modes are supported. A caller that waits gets its answer whatever the mode keeps: the invoker hands it the outcome directly.
 
 ### always
 
@@ -270,7 +282,7 @@ Default when the policy is unset. Records every activation in full — metadata 
 
 ### head
 
-Records the first `head_per_minute` activations per (tenant, function-ref) per rolling minute. Once the cap fires, subsequent activations in that window are dropped entirely: no metadata row and no logs. A caller that waits still gets its answer, because the invoker hands it the outcome directly; nothing of it is stored. `GET /v1/tenants/{tenant}/activations/{id}` answers `400 CS_VALIDATION_FAILED` ("activation not found") for dropped activations. Use head sampling when a flood of identical activations would otherwise dominate retention.
+Records the first `head_per_minute` activations per (tenant, function-ref) per rolling minute. Once the cap fires, subsequent activations in that window are dropped entirely: no metadata row and no logs. `GET /v1/tenants/{tenant}/activations/{id}` answers `404 CS_NOT_FOUND` for dropped activations. Use head sampling when a flood of identical activations would otherwise dominate retention.
 
 ### tail
 
@@ -287,30 +299,41 @@ Hashes the activation id with FNV-1a and keeps the activation if and only if `ha
 
 ### Configuration
 
-The block lives on the trigger record. The full example pasted in `config.example.yaml` (commented because it is not a YAML knob but a trigger field):
+The policy lives in the manifest of the function:
 
-```yaml
-trigger:
-  type: http
-  source:
-    method: POST
-    path: /webhook
-  sampling:
-    mode: tail            # always (default) | head | tail | probabilistic
-    head_per_minute: 50   # required when mode == head
-    tail_on_error: true   # required (with tail_on_slow_ms) when mode == tail
-    tail_on_slow_ms: 250
-    probability: 0.05     # required when mode == probabilistic, in [0,1]
+```json
+{
+  "schema": "cs.function.script.v1",
+  "runtime": "cs-js",
+  "entry": "function.js",
+  "handler": "default",
+  "sampling": { "mode": "tail", "tailOnError": true, "tailOnSlowMs": 250 }
+}
 ```
 
-Validation lives in `api.SamplingPolicy.Normalize`:
+or in the configuration of a publish, `POST .../functions/{name}/versions`:
 
+```json
+{
+  "draft_id": "drf_01h7c...",
+  "config": {
+    "sampling": { "mode": "head", "head_per_minute": 50 }
+  }
+}
+```
+
+The fields are `mode` (`always`, the default, `head`, `tail` or `probabilistic`), `head_per_minute` (`headPerMinute` in the manifest), `tail_on_error` (`tailOnError`), `tail_on_slow_ms` (`tailOnSlowMs`) and `probability`. The publish checks the policy with `domain.SamplingPolicy.Check`:
+
+- `mode` is empty or one of the four modes, in lowercase.
 - `mode: head` requires `head_per_minute > 0`.
 - `mode: tail` requires `tail_on_error: true` or `tail_on_slow_ms > 0`.
 - `mode: probabilistic` requires `probability ∈ [0, 1]`.
-- An unparseable or unknown policy falls back to `always` so a misconfigured trigger never silently drops production traffic.
+
+A policy that breaks a rule fails the publish: `400 CS_VALIDATION_MANIFEST_INVALID` in the manifest, `400 CS_VALIDATION_FAILED` naming `config.sampling` in the configuration. A policy that reaches the invoker and does not normalize, as a trigger's could, falls back to `always`, so that a broken policy never silently drops production traffic. A signature covers the policy of a version when it has one ([Signing and SBOM](Managing-Functions-Signing-and-SBOM)).
 
 Every persisted activation record carries the `sampling_decision` field (`always`, `head`, `tail`, `probabilistic`, `skipped`) so operators can audit the choice through the activation read API.
+
+A function whose log is live (`logs: live`) has its lines written while it runs, before the sampling knows the outcome. Its log is kept whenever its activation is recorded, a skeleton of tail sampling included, whatever the sampling says of the log: lines a reader may have read are not taken back. An activation that the sampling does not record, as a head sampler past its cap drops it, writes nothing live. See [Live logs](Programming-Model-Functions#live-logs).
 
 ## Tracing
 

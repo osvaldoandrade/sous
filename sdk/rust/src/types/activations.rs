@@ -98,12 +98,15 @@ pub struct Trigger {
     pub sampling: Option<SamplingPolicy>,
 }
 
-/// Schema `SamplingPolicy`.
+/// Schema `SamplingPolicy`: which activations of a version, or of a trigger,
+/// are kept in full.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
-#[non_exhaustive]
 pub struct SamplingPolicy {
-    /// `always` (also when empty), `head`, `tail` or `probabilistic`.
+    /// `always` (also when empty) keeps every activation; `head` keeps the
+    /// first `head_per_minute` of a function a minute; `tail` keeps the
+    /// result and the log of those that failed or were slow; `probabilistic`
+    /// keeps the share `probability` of them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
     /// Activations kept per minute, for `head`.
@@ -243,8 +246,8 @@ pub struct LogOptions {
     pub cursor: Option<String>,
     /// The number of lines of a page, 1 to 500; 100 when `None`.
     pub limit: Option<u32>,
-    /// For [`Logs::follow`](crate::services::Logs::follow): how long each
-    /// wait for the activation holds, at most 60 seconds, which is the
-    /// default.
+    /// For [`Logs::follow`](crate::services::Logs::follow): how long the
+    /// server holds each read of the log while there is no line, at most 60
+    /// seconds, which is the default.
     pub wait: Option<std::time::Duration>,
 }

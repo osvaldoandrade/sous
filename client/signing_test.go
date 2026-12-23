@@ -177,15 +177,42 @@ func TestTheCanonicalFormCoversEveryField(t *testing.T) {
 	}
 }
 
+// A configuration with a sampling policy has, in every SDK, the digest that
+// internal/signing pins for it; one without has the digest it had before
+// versions had a sampling policy.
+func TestTheCanonicalFormNamesTheSamplingWhenThereIsOne(t *testing.T) {
+	cfg := wikiRequest(t).Config
+	cfg.Sampling = &api.SamplingPolicy{Mode: api.SamplingTail, TailOnError: true, TailOnSlowMs: 250}
+	canonical, err := canonicalConfig(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = "62a6123ad62829dd4d6d45ff5b7ea8cfd3fe72a94f7e9e711c64662523235220"
+	if got := sha256.Sum256(canonical); hex.EncodeToString(got[:]) != want {
+		t.Fatalf("digest %x of %s, want %s", got, canonical, want)
+	}
+}
+
 // domainConfig is cfg as the server holds it.
 func domainConfig(cfg api.VersionConfig) domain.VersionConfig {
 	return domain.VersionConfig{
 		TimeoutMS: cfg.TimeoutMS, MemoryMB: cfg.MemoryMB, MaxConcurrency: cfg.MaxConcurrency,
-		Env: cfg.Env, Capabilities: cfg.Capabilities, Secrets: cfg.Secrets, Durability: cfg.Durability,
+		Env: cfg.Env, Capabilities: cfg.Capabilities, Secrets: cfg.Secrets, Durability: cfg.Durability, Logs: cfg.Logs,
+		Sampling: domainSampling(cfg.Sampling),
 		Authz: domain.VersionAuthz{
 			InvokeHTTPRoles: cfg.Authz.InvokeHTTPRoles, InvokeScheduleRoles: cfg.Authz.InvokeScheduleRoles,
 			InvokeCadenceRoles: cfg.Authz.InvokeCadenceRoles,
 		},
+	}
+}
+
+func domainSampling(p *api.SamplingPolicy) *domain.SamplingPolicy {
+	if p == nil {
+		return nil
+	}
+	return &domain.SamplingPolicy{
+		Mode: p.Mode, HeadPerMinute: p.HeadPerMinute, TailOnError: p.TailOnError,
+		TailOnSlowMs: p.TailOnSlowMs, Probability: p.Probability,
 	}
 }
 
@@ -211,6 +238,14 @@ func FuzzThePayloadIsTheServers(f *testing.F) {
 			Secrets: []string{secret},
 			// The durabilities there are, and one there is not.
 			Durability: [...]string{"", api.DurabilitySync, api.DurabilityAsync, topic}[uint(limit)%4],
+			// The ways of writing logs there are, and one there is not.
+			Logs: [...]string{"", api.LogsEnd, api.LogsLive, topic, prefix}[uint(limit/4)%5],
+		}
+		// No sampling, or one with what the fuzzer gives.
+		if limit%3 != 0 {
+			cfg.Sampling = &api.SamplingPolicy{
+				Mode: topic, HeadPerMinute: limit, TailOnError: limit%2 == 0, TailOnSlowMs: -limit, Probability: number,
+			}
 		}
 		ours, ourErr := canonicalConfig(cfg)
 		theirs, theirErr := signing.CanonicalConfigJSON(domainConfig(cfg))

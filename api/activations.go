@@ -51,15 +51,40 @@ type Trigger struct {
 	Sampling *SamplingPolicy `json:"sampling,omitempty"`
 }
 
-// SamplingPolicy says which activations of a trigger are kept in full.
+// SamplingPolicy says which activations of a version or a trigger are kept
+// in full.
 type SamplingPolicy struct {
-	// Mode is always (also when empty), head, tail or probabilistic.
-	Mode          string  `json:"mode,omitempty"`
-	HeadPerMinute int     `json:"head_per_minute,omitempty"`
-	TailOnError   bool    `json:"tail_on_error,omitempty"`
-	TailOnSlowMs  int     `json:"tail_on_slow_ms,omitempty"`
-	Probability   float64 `json:"probability,omitempty"`
+	// Mode is SamplingAlways (also when empty), SamplingHead, SamplingTail
+	// or SamplingProbabilistic.
+	Mode string `json:"mode,omitempty"`
+	// HeadPerMinute is how many activations of a function are kept a
+	// minute, for SamplingHead; the others are not recorded.
+	HeadPerMinute int `json:"head_per_minute,omitempty"`
+	// TailOnError keeps in full an activation that did not succeed, for
+	// SamplingTail.
+	TailOnError bool `json:"tail_on_error,omitempty"`
+	// TailOnSlowMs keeps in full an activation that ran at least this long,
+	// for SamplingTail.
+	TailOnSlowMs int `json:"tail_on_slow_ms,omitempty"`
+	// Probability is the share of activations kept, from 0 to 1, for
+	// SamplingProbabilistic.
+	Probability float64 `json:"probability,omitempty"`
 }
+
+// The values of SamplingPolicy.Mode.
+const (
+	// SamplingAlways keeps every activation in full. It is the default.
+	SamplingAlways = "always"
+	// SamplingHead keeps the first HeadPerMinute activations of a function
+	// each minute and does not record the others.
+	SamplingHead = "head"
+	// SamplingTail records every activation, and keeps the result and the
+	// log of those that failed (TailOnError) or were slow (TailOnSlowMs).
+	SamplingTail = "tail"
+	// SamplingProbabilistic keeps the share Probability of the activations,
+	// chosen by their IDs, and does not record the others.
+	SamplingProbabilistic = "probabilistic"
+)
 
 // ActivationLogs is a page of the log of an activation, the JSON answer of
 // GET .../activations/{activation_id}/logs.

@@ -21,13 +21,13 @@ import (
 // other entry name at publish time (see manifest validation).
 const entryFile = "module.wasm"
 
-// Runner is the cs-wasm execution adapter. Each call to Execute spins
-// up a fresh wazero runtime, instantiates the publisher's module
-// against the cs.* host module, calls the exported handler, and
-// tears the runtime down again. The module is compiled once and kept
-// compiled for the next calls (see modules). The Runner itself is
-// reusable across invocations and safe for concurrent use because no
-// per-invocation state lives on it.
+// Runner is the cs-wasm execution adapter. Each call to Execute
+// instantiates the publisher's module afresh against the cs.* host module,
+// calls the exported handler, and closes the instance again. The wazero
+// runtime and the host module outlive invocations, and the module is
+// compiled once and kept compiled for the next calls (see modules). The
+// Runner itself is reusable across invocations and safe for concurrent use
+// because no per-invocation state lives on it.
 type Runner struct {
 	kv                  rt.KVProvider
 	codeq               rt.CodeQProvider

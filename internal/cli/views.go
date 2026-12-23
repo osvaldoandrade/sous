@@ -65,12 +65,27 @@ func functionDetailView() output.View[api.FunctionDetail] {
 			}
 			return num(d.LatestVersion.Version)
 		}},
+		// How the latest version writes its log: one that names no way has
+		// the default.
+		{Name: "logs", Value: func(d api.FunctionDetail) string {
+			if d.LatestVersion == nil {
+				return ""
+			}
+			return cmp.Or(d.LatestVersion.Config.Logs, api.LogsEnd)
+		}},
 		{Name: "aliases", Value: func(d api.FunctionDetail) string {
 			out := make([]string, 0, len(d.Aliases))
 			for _, a := range d.Aliases {
 				out = append(out, a.Alias+"="+num(a.Version))
 			}
 			return list(out)
+		}},
+		// The sampling of the latest version.
+		{Name: "sampling", Value: func(d api.FunctionDetail) string {
+			if d.LatestVersion == nil {
+				return ""
+			}
+			return samplingText(d.LatestVersion.Config.Sampling)
 		}},
 	}}
 }
@@ -84,6 +99,8 @@ func versionView() output.View[api.Version] {
 		{Name: "memory mb", Value: func(v api.Version) string { return num(int64(v.Config.MemoryMB)) }},
 		// A version that names no durability has the default.
 		{Name: "durability", Value: func(v api.Version) string { return cmp.Or(v.Config.Durability, api.DurabilitySync) }},
+		{Name: "sampling", Value: func(v api.Version) string { return samplingText(v.Config.Sampling) }},
+		{Name: "logs", Value: func(v api.Version) string { return cmp.Or(v.Config.Logs, api.LogsEnd) }},
 		{Name: "signed by", Value: func(v api.Version) string {
 			if v.Signature == nil {
 				return ""

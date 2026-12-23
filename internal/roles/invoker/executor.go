@@ -14,10 +14,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync/atomic"
 	"time"
 
 	"github.com/osvaldoandrade/sous/internal/app/activations"
 	"github.com/osvaldoandrade/sous/internal/app/invocation"
+	"github.com/osvaldoandrade/sous/internal/app/invocation/livelog"
 	"github.com/osvaldoandrade/sous/internal/config"
 	"github.com/osvaldoandrade/sous/internal/domain"
 	"github.com/osvaldoandrade/sous/internal/invoke"
@@ -64,6 +66,10 @@ type Executor struct {
 	// recorder makes the activations durable (roles.Deps.Recorder); nil
 	// writes each one to the store before the invocation is answered.
 	recorder invocation.Recorder
+	// liveLogs are the settings of the writers of the logs that are live
+	// (domain.LogsLive): the log limit and the metrics, and else the
+	// defaults of package livelog.
+	liveLogs livelog.Options
 
 	// flights holds the activations this process is running, so that the
 	// same invocation arriving twice at once runs once.
@@ -85,6 +91,13 @@ type Executor struct {
 	// defaultRetryPolicy applies to the invocations that nobody waits for.
 	// It comes from cs_invoker_pool.retry.
 	defaultRetryPolicy domain.RetryPolicy
+
+	// pythonProbe tries the isolation of cs-python at start; nil when the
+	// runtimes have no cs-python to try. platform is what that isolation
+	// depends on besides the configuration, and python what the try found.
+	pythonProbe pythonProbe
+	platform    pythonPlatform
+	python      atomic.Pointer[pythonIsolation]
 }
 
 var _ invoke.Invoker = (*Executor)(nil)
@@ -116,22 +129,22 @@ func New(deps roles.Deps) (*Executor, error) {
 		defaultRetryPolicy: defaultRetryPolicyFromConfig(cfg),
 		watchers:           &activations.Hub{},
 		recorder:           deps.Recorder,
+		platform:           currentPlatform(),
+		liveLogs:           livelog.Options{MaxBytes: cfg.CSInvokerPool.Limits.MaxLogBytes, Metrics: deps.Metrics},
 	}
 	e.exposeCounts()
 	functionKV := runtimeKV{store: deps.Store}
 	functionPublisher := newRuntimePublisher(deps.Broker, cfg)
 	caps := cfg.CSInvokerPool.Limits
-	isolatePython, warning := pythonIsolation(cfg.CSInvokerPool)
-	if warning != "" {
-		e.logger.Warn(context.Background(), warning)
-	}
 	wiring := runtime.Wiring{
 		KV: functionKV, CodeQ: functionPublisher, Cadence: deps.CadenceHeartbeats, Invoker: e.functionCalls(),
 		MaxResultBytes: caps.MaxResultBytes, MaxErrorBytes: caps.MaxErrorBytes, MaxLogBytes: caps.MaxLogBytes,
-		IsolatePython: isolatePython,
+		IsolatePython: isolatesPython(cfg.CSInvokerPool),
 		Code:          runtime.NewCodeCache(cmp.Or(cfg.CSInvokerPool.Cache.CodeBytesMax, runtime.DefaultCodeCacheBytes)),
 	}
-	e.runner = runtime.New(wiring, deps.Runtimes.Build(wiring))
+	runtimes := deps.Runtimes.Build(wiring)
+	e.runner = runtime.New(wiring, runtimes)
+	e.pythonProbe = probeOf(runtimes)
 	if cfg.CSInvokerPool.Isolation.Mode == config.IsolationProcess {
 		workers, err := e.newWorkers(wiring)
 		if err != nil {
@@ -160,22 +173,6 @@ func (e *Executor) newWorkers(wiring runtime.Wiring) (*worker.Pool, error) {
 		Started: e.metrics.FunctionProcess,
 		Stopped: e.metrics.FunctionStopped,
 	})
-}
-
-// pythonIsolation says whether the invoker runs each cs-python interpreter in
-// namespaces of its own, as cs_invoker_pool.isolation.python says, and what
-// it warns of at start when it does not. A Config built in code that says
-// nothing runs them as the user of the invoker; Load gives a configuration
-// file that says nothing the namespaces.
-func pythonIsolation(pool config.InvokerPool) (isolate bool, warning string) {
-	switch pool.Isolation.Python {
-	case config.PythonIsolationNamespaces:
-		return true, ""
-	case config.PythonIsolationNone:
-		return false, "cs_invoker_pool.isolation.python is none: cs-python functions run as the user of the server, " +
-			"and read what it reads, the processes of other functions among it; for installations that run only code they trust"
-	}
-	return false, ""
 }
 
 // Close ends what the executor keeps running besides its invocations: the
@@ -258,7 +255,12 @@ func (e *Executor) runAdmitted(ctx context.Context, inv *observability.Invocatio
 	if done || err != nil {
 		return stored, false, err
 	}
-	out, err := e.run(e.functionContext(ctx, j), inv, j.code.Bundle, j.req, j.target.Version, j.env, j.egress)
+	// A function whose log is live has its lines written while it runs;
+	// the writer stops with the function, before the record, which holds
+	// the whole log.
+	live := e.startLiveLog(ctx, j)
+	out, err := e.run(e.functionContext(ctx, j), inv, j.code.Bundle, j.req, j.target.Version, j.env, j.egress, liveSink(live, j.env))
+	live.Close()
 	if err != nil {
 		return domain.InvocationResult{}, false, err
 	}

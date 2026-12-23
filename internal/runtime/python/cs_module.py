@@ -13,6 +13,20 @@ import json as _json
 # and log(level, values).
 _transport = None
 _MISSING = object()
+# The functions handler marked, in the order function.py marked them, which
+# the runtime reads once function.py loaded.
+_marked = []
+
+
+def handler(function):
+    """Marks function as the handler, which the runtime calls with the event
+    and the ctx of each invocation in place of a function named handler, and
+    returns it as it is: @cs.handler on the line above its def. function.py
+    marks one function at most."""
+    if not callable(function):
+        raise TypeError("cs.handler marks a function: write @cs.handler on the line above its def, not %s" % type(function).__name__)
+    _marked.append(function)
+    return function
 
 
 class CsError(Exception):
@@ -231,4 +245,4 @@ class Response(dict):
 
 
 __all__ = ["CapabilityDenied", "Context", "CsError", "FetchResponse", "HostError", "InvokeResponse", "Principal", "Ref",
-           "Response", "Trigger", "cadence", "codeq", "env", "http", "invoke", "kv", "log"]
+           "Response", "Trigger", "cadence", "codeq", "env", "handler", "http", "invoke", "kv", "log"]

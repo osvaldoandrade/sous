@@ -124,7 +124,8 @@ func declaredFields(t *testing.T, source []byte, opening string) []string {
 
 // declaredPythonCalls reads the host calls cs_python.pyi declares: the
 // functions of the module cs, as "cs.invoke", and the methods of its classes
-// in lower case, which are its namespaces, as "cs.kv.get".
+// in lower case, which are its namespaces, as "cs.kv.get". cs.handler, the
+// decorator that marks the handler, calls nothing.
 func declaredPythonCalls() []string {
 	namespaceRe := regexp.MustCompile(`^class ([a-z]\w*):`)
 	functionRe := regexp.MustCompile(`^def ([a-zA-Z]\w*)\(`)
@@ -141,7 +142,9 @@ func declaredPythonCalls() []string {
 		}
 		if m := functionRe.FindStringSubmatch(line); m != nil {
 			namespace = ""
-			out = append(out, "cs."+m[1])
+			if m[1] != "handler" {
+				out = append(out, "cs."+m[1])
+			}
 			continue
 		}
 		if m := methodRe.FindStringSubmatch(line); m != nil && namespace != "" {

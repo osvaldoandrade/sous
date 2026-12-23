@@ -101,8 +101,9 @@ func (c *cli) logsCommand() *cobra.Command {
 		Use:   "logs <activation>",
 		Short: "Print the log of an activation",
 		Long: "Print the log of an activation, every page of it. With --follow, wait for the lines\n" +
-			"of an activation that has not ended yet, and stop when it ends or at Ctrl-C. With\n" +
-			"-o json each line is a JSON object {offset, line} of its own.",
+			"of an activation that has not ended yet, which come as they are written when its\n" +
+			"function's log is live, and stop when it ends or at Ctrl-C. With -o json each line\n" +
+			"is a JSON object {offset, line} of its own.",
 		Example: "  cs logs 6f1c0d9e-8a1b-4a4e-9d55-2f8f3c4b9a10\n  cs logs 6f1c0d9e-8a1b-4a4e-9d55-2f8f3c4b9a10 --follow",
 		Args:    positional("<activation>"),
 		RunE: func(cmd *cobra.Command, args []string) error {

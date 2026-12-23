@@ -43,7 +43,7 @@ The Sous server is one binary, `cs-server`, and a process does the roles it is s
 
 Each role keeps its own listener. The control plane binds `:8080` and exposes the lifecycle REST API documented under [Developers REST API](Developers-REST-API). The HTTP gateway binds `:8081` and serves the public invoke surface defined in `internal/roles/gateway/main.go`. The invoker binds `:8082` for health and metrics; it runs the invocations that the control plane and the gateway hand to it, and it takes from codeQ the work that nobody waits for: API calls in async mode, the ticks of schedules and the messages of subscriptions. There is no scheduler process: codeQ produces the ticks of schedules, and the invoker runs the function for each tick.
 
-To confirm that the server reaches CefasDB, Tikti and codeQ, ask each listener:
+To confirm that the server reaches CefasDB, Tikti and codeQ, ask each listener. The control plane checks all three; the gateway and the invoker check CefasDB and Tikti, since the calls whose callers wait do not use codeQ:
 
 ```bash
 for port in 8080 8081 8082; do curl -s "http://localhost:$port/readyz"; echo; done
@@ -277,7 +277,7 @@ A small number of failure modes are common during the first walkthrough.
 - **The publish call returns `CS_VALIDATION_MANIFEST_INVALID`.** The manifest is validated at publish and the rules are strict; the message identifies the offending field (for example `timeoutMs out of range`). The reference is in [Schemas](Reference-Schemas).
 - **The `curl` returns `404 CS_NOT_FOUND`.** The function, the alias or the version it points at does not exist. Confirm the alias with `cs alias list reconcile`.
 - **The `curl` returns `403 CS_AUTHZ_ROLE_MISSING`.** The principal's roles do not intersect `authz.invoke_http_roles[]`. Republish with the correct `--invoke-http-roles` flag, or re-issue the token with the missing role.
-- **`cs logs` exits immediately with no output.** The activation has not ended yet, so its log is not stored yet, or it logged nothing; `--follow` waits for it to end. The CLI flag set is described in [Developers CLI](Developers-CLI).
+- **`cs logs` exits immediately with no output.** The activation has not ended yet, so its log is not stored yet, or it logged nothing; `--follow` waits for it to end. A function whose manifest says `"logs": "live"` has its lines shown while it runs (see [Live logs](Programming-Model-Functions#live-logs)). The CLI flag set is described in [Developers CLI](Developers-CLI).
 
 The platform's full error model, including the meaning of every `CS_*` code, lives under [Error Model](Reference-Error-Codes).
 

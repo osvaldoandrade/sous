@@ -9,6 +9,7 @@ import (
 
 	"github.com/osvaldoandrade/sous/internal/cli/clidoc"
 	"github.com/osvaldoandrade/sous/internal/cli/failure"
+	"github.com/osvaldoandrade/sous/internal/cli/keychain"
 	"github.com/osvaldoandrade/sous/internal/cli/profile"
 )
 
@@ -23,10 +24,13 @@ func Reference(w io.Writer, a App) error {
 	pre.WriteString("## Profiles\n\n")
 	fmt.Fprintf(&pre, "`cs auth login` stores a profile, `%s` unless `--profile`, `$%s` or `cs profile use` names another, in the directory `%s` "+
 		"of the user's configuration directory (`os.UserConfigDir`). `%s` keeps where the profile sends its requests: "+
-		"`api_url`, `gateway_url`, `tenant`, `namespace` and `token_url`. `%s`, readable by the user alone, keeps how "+
-		"it proves who it is: `api_key`, `token` and `token_expires_at`. Both files are replaced in one step. "+
+		"`api_url`, `gateway_url`, `tenant`, `namespace` and `token_url`, and `credential_store` when it is `%s`. `%s`, readable by the user alone, keeps how "+
+		"it proves who it is: `api_key`, `token` and `token_expires_at`. A profile logged in with `--credential-store %s` keeps them "+
+		"in the keychain of the system instead, the macOS keychain or the Secret Service of Linux, as the item of service `%s` "+
+		"whose account is the name of the profile. Both files are replaced in one step. "+
 		"The session of earlier versions of `cs`, `code-sous/auth.json`, becomes the profile `%s` the first time.\n\n",
-		profile.DefaultName, EnvProfile, profile.DirName, profile.ConfigFile, profile.CredentialsFile, profile.DefaultName)
+		profile.DefaultName, EnvProfile, profile.DirName, profile.ConfigFile, profile.KeychainStore, profile.CredentialsFile,
+		profile.KeychainStore, keychain.Service, profile.DefaultName)
 	pre.WriteString("Each field of a command's target comes from the first of: its flag, its variable, the profile, its default. " +
 		"The credential comes from `$" + EnvCredential + "`, then `$" + EnvToken + "`, then the profile: a credential of the environment " +
 		"overrides the profile's and is never stored, so that `cs` runs on variables alone, with no file. Without a tenant, " +

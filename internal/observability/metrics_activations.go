@@ -24,8 +24,8 @@ func newActivationWrites() *activationWrites {
 			Help: "Activations whose callers were answered that the invoker holds, not yet written.",
 		}),
 		lag: prometheus.NewGauge(prometheus.GaugeOpts{
-			Name: "cs_invoker_activation_lag_ms",
-			Help: "How long the oldest activation of the last write had waited since its caller was answered, in milliseconds: how long a read may not find it.",
+			Name: "cs_invoker_activation_lag_seconds",
+			Help: "How long the oldest activation of the last write had waited since its caller was answered, in seconds: how long a read may not find it.",
 		}),
 		batches: prometheus.NewCounter(prometheus.CounterOpts{
 			Name: "cs_invoker_activation_batches_total",
@@ -66,7 +66,7 @@ func (m *Metrics) ActivationsWritten(records int, lag time.Duration) {
 	}
 	m.activations.batches.Inc()
 	m.activations.records.Add(float64(records))
-	m.activations.lag.Set(float64(max(lag, 0).Milliseconds()))
+	m.activations.lag.Set(max(lag, 0).Seconds())
 }
 
 // ActivationFallback counts an activation that could have been written after

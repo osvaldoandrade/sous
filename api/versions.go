@@ -29,17 +29,20 @@ type Version struct {
 }
 
 // VersionConfig is how a version runs. In a publish request, limits left at
-// 0 take the values of the manifest, and missing capabilities and durability
-// the manifest's.
+// 0 take the values of the manifest, and missing durability, logs and
+// sampling the manifest's. The capabilities are always the manifest's.
 type VersionConfig struct {
 	TimeoutMS      int               `json:"timeout_ms"`
 	MemoryMB       int               `json:"memory_mb"`
 	MaxConcurrency int               `json:"max_concurrency"`
 	Env            map[string]string `json:"env"`
-	// Capabilities are the kv, codeq and http capabilities, in the shape of
-	// the manifest's, and invoke, {"functions": [...]}, the functions of the
-	// tenant the function may call with cs.invoke, when the manifest lists
-	// any. The runtime enforces those of the manifest in the bundle.
+	// Capabilities are those of the manifest in the bundle, which the
+	// runtime enforces: kv, codeq and http in the shape of the manifest's,
+	// and invoke, {"functions": [...]}, the functions of the tenant the
+	// function may call with cs.invoke, when the manifest lists any. A
+	// publish request may leave them out and gets the manifest's; one that
+	// names others is refused with CS_VALIDATION_FAILED for
+	// config.capabilities.
 	Capabilities map[string]any `json:"capabilities"`
 	Authz        VersionAuthz   `json:"authz"`
 	// Secrets are references to secrets: NAME, NAME=provider/path or
@@ -48,6 +51,12 @@ type VersionConfig struct {
 	// Durability is when the activation of a call whose caller waits is
 	// written: DurabilitySync, also when empty, or DurabilityAsync.
 	Durability string `json:"durability,omitempty"`
+	// Sampling is which activations of the version are kept in full, when
+	// their trigger carries no policy of its own. Nil keeps every one.
+	Sampling *SamplingPolicy `json:"sampling,omitempty"`
+	// Logs is when the lines a function logs are written: LogsEnd, also
+	// when empty, or LogsLive.
+	Logs string `json:"logs,omitempty"`
 }
 
 // The values of VersionConfig.Durability.
@@ -63,6 +72,20 @@ const (
 	// and queued work are written before the answer whatever the version
 	// says.
 	DurabilityAsync = "async"
+)
+
+// The values of VersionConfig.Logs.
+const (
+	// LogsEnd writes the log of an activation whole with its final state:
+	// until the function returns, the log reads as empty. It is the
+	// default.
+	LogsEnd = "end"
+	// LogsLive also writes the lines while the function runs, a few at a
+	// time, so that a reader that follows the log sees them within about a
+	// second of their writing. The log is written whole at the end all the
+	// same, and is kept whenever the activation is recorded, whatever its
+	// sampling says of the log.
+	LogsLive = "live"
 )
 
 // VersionAuthz are the roles that may run a version, by the way it is run.

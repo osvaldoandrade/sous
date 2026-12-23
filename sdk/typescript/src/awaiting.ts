@@ -15,9 +15,9 @@ export const holdFor = "60s";
 // A server holds a read with ?wait= until the activation is final or the
 // wait is over. One that answers a pending activation sooner did not hold
 // it, and is asked again only after a pause.
-const heldAtLeastMs = 1000;
-const firstPauseMs = 100;
-const longestPauseMs = 2000;
+export const heldAtLeastMs = 1000;
+export const firstPauseMs = 100;
+export const longestPauseMs = 2000;
 
 /**
  * Reads an activation until it is final, with read, a read that the server

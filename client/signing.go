@@ -104,8 +104,9 @@ func Ed25519Signer(kid string, key ed25519.PrivateKey) func(context.Context, Sig
 }
 
 // canonicalAuthz and canonicalVersionConfig are the configuration a signature
-// covers, with every member always present but durability, which is there
-// when it is not the default, sync.
+// covers, with every member always present but durability and logs, which
+// are there when they are not the defaults, sync and end, and sampling, which
+// is there, with every member of the policy, when the configuration has one.
 type canonicalAuthz struct {
 	InvokeCadenceRoles  []string `json:"invoke_cadence_roles"`
 	InvokeHTTPRoles     []string `json:"invoke_http_roles"`
@@ -113,19 +114,30 @@ type canonicalAuthz struct {
 }
 
 type canonicalVersionConfig struct {
-	Authz          canonicalAuthz    `json:"authz"`
-	Capabilities   map[string]any    `json:"capabilities"`
-	Durability     string            `json:"durability,omitempty"`
-	Env            map[string]string `json:"env"`
-	MaxConcurrency int               `json:"max_concurrency"`
-	MemoryMB       int               `json:"memory_mb"`
-	Secrets        []string          `json:"secrets"`
-	TimeoutMS      int               `json:"timeout_ms"`
+	Authz          canonicalAuthz     `json:"authz"`
+	Capabilities   map[string]any     `json:"capabilities"`
+	Durability     string             `json:"durability,omitempty"`
+	Env            map[string]string  `json:"env"`
+	Logs           string             `json:"logs,omitempty"`
+	MaxConcurrency int                `json:"max_concurrency"`
+	MemoryMB       int                `json:"memory_mb"`
+	Sampling       *canonicalSampling `json:"sampling,omitempty"`
+	Secrets        []string           `json:"secrets"`
+	TimeoutMS      int                `json:"timeout_ms"`
+}
+
+type canonicalSampling struct {
+	HeadPerMinute int     `json:"head_per_minute"`
+	Mode          string  `json:"mode"`
+	Probability   float64 `json:"probability"`
+	TailOnError   bool    `json:"tail_on_error"`
+	TailOnSlowMs  int     `json:"tail_on_slow_ms"`
 }
 
 // canonicalConfig returns the canonical form of cfg: every member present, a
 // list or an object it leaves out empty, the durability only when it is not
-// sync, serialized with the JSON
+// sync, the logs only when they are not end, the sampling only when there is
+// a policy, serialized with the JSON
 // Canonicalization Scheme of RFC 8785. The capabilities are taken as they
 // are, nulls inside them included.
 func canonicalConfig(cfg api.VersionConfig) ([]byte, error) {
@@ -138,8 +150,10 @@ func canonicalConfig(cfg api.VersionConfig) ([]byte, error) {
 		Capabilities:   cfg.Capabilities,
 		Durability:     cfg.Durability,
 		Env:            cfg.Env,
+		Logs:           cfg.Logs,
 		MaxConcurrency: cfg.MaxConcurrency,
 		MemoryMB:       cfg.MemoryMB,
+		Sampling:       canonicalSamplingOf(cfg.Sampling),
 		Secrets:        orEmpty(cfg.Secrets),
 		TimeoutMS:      cfg.TimeoutMS,
 	}
@@ -151,6 +165,9 @@ func canonicalConfig(cfg api.VersionConfig) ([]byte, error) {
 	}
 	if normalized.Durability == api.DurabilitySync {
 		normalized.Durability = ""
+	}
+	if normalized.Logs == api.LogsEnd {
+		normalized.Logs = ""
 	}
 	// Through JSON first, so that the capabilities of any Go type have the
 	// form the server reads them in.
@@ -165,6 +182,18 @@ func canonicalConfig(cfg api.VersionConfig) ([]byte, error) {
 		return nil, fmt.Errorf("%w: %w", ErrNotSignable, err)
 	}
 	return appendCanonical(nil, tree)
+}
+
+// canonicalSamplingOf is the sampling policy as the canonical form has it:
+// nothing for none, every member otherwise.
+func canonicalSamplingOf(p *api.SamplingPolicy) *canonicalSampling {
+	if p == nil {
+		return nil
+	}
+	return &canonicalSampling{
+		HeadPerMinute: p.HeadPerMinute, Mode: p.Mode, Probability: p.Probability,
+		TailOnError: p.TailOnError, TailOnSlowMs: p.TailOnSlowMs,
+	}
 }
 
 func orEmpty(list []string) []string {

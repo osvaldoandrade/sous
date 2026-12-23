@@ -102,7 +102,7 @@ Every list route pages with `?limit=&cursor=` and answers `{items, next_cursor}`
 
 `ListPage` returns the answer of its operation. The log of an activation pages by line offsets instead, so its methods differ:
 - `Logs.ListPage` returns the operation's JSON answer, `ActivationLogs`: `chunks`, `next_cursor` and `truncated`;
-- `Logs.List` and `Logs.Follow` yield `LogEntry` items, each with its `offset` and `line`, from the NDJSON form of the log. `List` ends at the end of the log, and `Follow` also waits while the activation runs.
+- `Logs.List` and `Logs.Follow` yield `LogEntry` items, each with its `offset` and `line`, from the NDJSON form of the log. `List` ends at the end of the log, and `Follow` also waits while the activation runs, each read of the log held by the server until there is a line (`wait`), and reads the activation after a page without one.
 
 ## Services and methods
 
@@ -180,7 +180,8 @@ The coverage tests list them as exclusions, by name.
 
 The publish sends the whole configuration the version is stored with, every field explicit: the configuration of the options, with the server's defaults filled in.
 - A `timeout_ms`, `memory_mb` or `max_concurrency` left at 0 takes `limits.timeoutMs`, `limits.memoryMb` or `limits.maxConcurrency` of the manifest.
-- Capabilities left out take the manifest's, as `{"kv": {"prefixes", "ops"}, "codeq": {"publish_topics"}, "http": {"allow_hosts", "timeout_ms"}}`.
+- A `durability` or a `sampling` policy left out takes the manifest's; the `sampling` of the manifest, in camelCase, becomes `{"mode", "head_per_minute", "tail_on_error", "tail_on_slow_ms", "probability"}`. The signature covers the sampling, with every member, when there is a policy.
+- Capabilities left out take the manifest's, as `{"kv": {"prefixes", "ops"}, "codeq": {"publish_topics"}, "http": {"allow_hosts", "timeout_ms"}}`. The server refuses other capabilities with `400 CS_VALIDATION_FAILED` for `config.capabilities`: the runtimes apply the manifest's and no others, so leave them out.
 
 ## Signing
 

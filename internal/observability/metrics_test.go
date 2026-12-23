@@ -127,7 +127,7 @@ func TestInvokerLevelsAndCounts(t *testing.T) {
 		`cs_invoker_inflight{tenant="globex-dev"} 1`,
 		`cs_invoker_refused_total{reason="tenant"} 2`,
 		`cs_invoker_cold_starts_total{runtime="cs-js"} 1`,
-		`cs_invoker_queue_lag_ms{topic="cs.invoke"} 0`,
+		`cs_invoker_queue_lag_seconds{topic="cs.invoke"} 0`,
 		`cs_schedule_ticks_total{outcome="ran"} 1`,
 		`cs_invoker_cache_items 3`,
 		`cs_invoke_retry_total 7`,
@@ -150,12 +150,26 @@ func TestTheWriterOfActivationsIsMeasured(t *testing.T) {
 	m.ActivationsFailed(2)
 	wantLines(t, scrape(t, m),
 		`cs_invoker_activation_queue_depth 12`,
-		`cs_invoker_activation_lag_ms 8`,
+		`cs_invoker_activation_lag_seconds 0.008`,
 		`cs_invoker_activation_batches_total 2`,
 		`cs_invoker_activation_batch_records_total 8`,
 		`cs_invoker_activation_sync_fallbacks_total{reason="full"} 2`,
 		`cs_invoker_activation_sync_fallbacks_total{reason="closed"} 1`,
 		`cs_invoker_activation_write_failures_total 2`,
+	)
+}
+
+// The writes of the logs that are live say how many parts and lines were
+// written, and how many writes failed.
+func TestTheWritesOfLiveLogsAreMeasured(t *testing.T) {
+	m := NewMetrics()
+	m.LiveLogWritten(64)
+	m.LiveLogWritten(3)
+	m.LiveLogFailed(5)
+	wantLines(t, scrape(t, m),
+		`cs_invoker_live_log_writes_total 2`,
+		`cs_invoker_live_log_lines_total 67`,
+		`cs_invoker_live_log_write_failures_total 1`,
 	)
 }
 
@@ -227,6 +241,8 @@ func TestNoMetricsIsNotAnError(t *testing.T) {
 	m.ActivationsWritten(1, time.Millisecond)
 	m.ActivationFallback("full")
 	m.ActivationsFailed(1)
+	m.LiveLogWritten(1)
+	m.LiveLogFailed(1)
 	m.Observe("x", "x", true, func() float64 { return 1 })
 	m.Cache("code", func() (uint64, uint64) { return 1, 1 })
 	called := false

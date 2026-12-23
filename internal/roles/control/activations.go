@@ -61,16 +61,25 @@ func (s *server) getActivation(w http.ResponseWriter, r *http.Request) {
 }
 
 // getActivationLogs serves GET .../activations/{id}/logs: a page of the log,
-// as JSON, as NDJSON or as Server-Sent Events.
+// as JSON, as NDJSON or as Server-Sent Events. With ?wait= the request is
+// held until the page holds a line or ends the log, or the wait is over, so
+// that a reader that follows a log does not ask again and again while the
+// function runs.
 func (s *server) getActivationLogs(w http.ResponseWriter, r *http.Request) {
 	_, tenant, _, _, ok := s.authorize(w, r, "cs:activation:read")
 	if !ok {
 		return
 	}
 	query := r.URL.Query()
+	wait, err := waitOf(query.Get("wait"))
+	if err != nil {
+		httpx.WriteHTTP(w, err, requestID(r))
+		return
+	}
+	s.allowWait(w, r, wait)
 	// A limit that is not a number asks for the default page.
 	limit, _ := strconv.ParseInt(query.Get("limit"), 10, 64)
-	page, err := s.activationReads().Logs(r.Context(), tenant, chi.URLParam(r, "activation_id"), parseCursor(query.Get("cursor")), limit)
+	page, err := s.activationReads().AwaitLogs(r.Context(), tenant, chi.URLParam(r, "activation_id"), parseCursor(query.Get("cursor")), limit, wait)
 	if err != nil {
 		httpx.WriteHTTP(w, err, requestID(r))
 		return

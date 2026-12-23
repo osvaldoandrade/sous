@@ -24,6 +24,16 @@ export interface ManifestCapabilities {
   invoke?: { functions?: string[] | null };
 }
 
+/** The sampling policy a manifest declares, in the camelCase of the manifest. */
+export interface ManifestSampling {
+  /** always (the default), head, tail or probabilistic. */
+  mode?: string;
+  headPerMinute?: number;
+  tailOnError?: boolean;
+  tailOnSlowMs?: number;
+  probability?: number;
+}
+
 /** A dependency of the function: a URL the control plane fetches, or a file of the bundle. */
 export interface ManifestImport {
   url?: string;
@@ -50,6 +60,18 @@ export interface FunctionManifest {
    * configuration names none publishes this one.
    */
   durability?: string;
+  /**
+   * Which activations of the function are kept in full when their trigger
+   * carries no policy of its own. A deploy whose configuration names none
+   * publishes this one, as a policy of the configuration.
+   */
+  sampling?: ManifestSampling;
+  /**
+   * When the lines the function logs are written: end (the default) with the
+   * final state of the activation, live also while it runs. A deploy whose
+   * configuration names none publishes this one.
+   */
+  logs?: string;
   [field: string]: unknown;
 }
 

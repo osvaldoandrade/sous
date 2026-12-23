@@ -142,7 +142,7 @@ func (e *Executor) enterVersion(ctx context.Context, j *job) (leave func(), err 
 func (e *Executor) begin(ctx context.Context, j *job) (stored domain.InvocationResult, done bool, err error) {
 	j.activation = invocation.Running(j.req, e.clock().UnixMilli())
 	invocation.Lineage(ctx, e.store, &j.activation)
-	j.sampling = e.startSampling(j.req)
+	j.sampling = e.startSampling(j.req, j.target.Version.Config)
 	j.activation.SamplingDecision = j.sampling.initial.Reason
 	j.recorded = j.sampling.initial.PersistFull || j.sampling.initial.Skeleton
 	if j.recorded && !j.waits {
@@ -206,6 +206,9 @@ func (e *Executor) record(ctx context.Context, j *job, out runtime.ExecutionOutp
 	}
 	output := outputOf(out).Marked()
 	keep := j.sampling.keep(output)
+	if invocation.LiveLogged(j.target.Version.Config, j.recorded) {
+		keep = invocation.KeepLive(keep)
+	}
 	if j.recorded {
 		terminal, logs := invocation.Finished(j.activation, output, keep, e.clock().UnixMilli())
 		rec := invocation.Record{

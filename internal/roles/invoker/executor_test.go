@@ -34,6 +34,13 @@ type countingStore struct {
 	starts, completes, records, logWrites, bundleReads atomic.Int64
 	failWrites                                         atomic.Bool
 	tamperBundle                                       atomic.Bool
+	// liveWrites counts the writes of live logs, and failLive fails them.
+	liveWrites atomic.Int64
+	failLive   atomic.Bool
+	liveMu     sync.Mutex
+	liveLines  map[string][]string
+	// gate, when set, holds a read of gateKey until it is closed.
+	gate chan struct{}
 }
 
 var errStorageDown = cserrors.New(cserrors.CSStorageUnavailable, "the storage does not answer")
@@ -88,6 +95,8 @@ type bench struct {
 	// dead holds the dead letters the executor published, by message ID.
 	mu   sync.Mutex
 	dead map[string]domain.DLQEnvelope
+	// gateOnce opens the gate of the store once (openGate).
+	gateOnce sync.Once
 }
 
 func newBench(t *testing.T, change func(*config.Config)) *bench {

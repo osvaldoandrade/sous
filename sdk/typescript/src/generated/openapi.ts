@@ -439,7 +439,7 @@ export interface paths {
         put?: never;
         /**
          * Run a function
-         * @description Requires the action cs:function:invoke:api, and a role that the version's authz.invoke_http_roles lists (403 CS_AUTHZ_ROLE_MISSING). In sync mode the function runs now and the answer is its outcome, also when the function failed, but a function that does not end by its deadline is 504 CS_RUNTIME_TIMEOUT, whose message names the activation. In async mode the activation is recorded as queued, the invocation is queued on codeQ, and the answer is 202 at once, with the activation at Location: GET it, with ?wait= to hold until it finished. A mode other than sync or async is 400 CS_VALIDATION_FAILED. A tenant over its request rate (the per-tenant token bucket of the gateway, of cs_http_gateway.rate_limits.tenant_rps, 429 CS_RATE_LIMITED), or a function or invoker at its concurrency limit, is 429 with Retry-After. A function that is deleted, or whose alias or version does not exist, is 404 CS_NOT_FOUND, and nothing runs or is queued.
+         * @description Requires the action cs:function:invoke:api, and a role that the version's authz.invoke_http_roles lists (403 CS_AUTHZ_ROLE_MISSING). In sync mode the function runs now and the answer is its outcome, also when the function failed, but a function that does not end by its deadline is 504 CS_RUNTIME_TIMEOUT, whose message names the activation. In async mode the activation is recorded as queued, the invocation is queued on codeQ, and the answer is 202 at once, with the activation at Location: GET it, with ?wait= to hold until it finished. A mode other than sync or async is 400 CS_VALIDATION_FAILED. A tenant over its request rate (the per-tenant token bucket of the gateway, of cs_http_gateway.rate_limits.tenant_rps, 429 CS_RATE_LIMITED), a function over its own (of function_rps, when the installation sets it), or a function or invoker at its concurrency limit, is 429 with Retry-After. A function that is deleted, or whose alias or version does not exist, is 404 CS_NOT_FOUND, and nothing runs or is queued.
          */
         post: operations["invokeFunction"];
         delete?: never;
@@ -510,7 +510,7 @@ export interface paths {
         };
         /**
          * Read the log of an activation
-         * @description Requires the action cs:activation:read. A page of log lines from cursor on. The answer is JSON by default; format=ndjson or an Accept header with application/x-ndjson answers NDJSON, a LogEntry per line of the log followed by a LogTrailer, and format=sse or text/event-stream answers Server-Sent Events, an event "log" whose data is a LogEntry for each line of the log, then an event "trailer" whose data is a LogTrailer. The format parameter wins over Accept. The log is stored whole when its activation finished; before that it reads as an empty page. The eof of the trailer is true only when the log is complete and the page reaches its end: a client that follows the log asks again from next_cursor until then. The JSON answer has no eof.
+         * @description Requires the action cs:activation:read. A page of log lines from cursor on. The answer is JSON by default; format=ndjson or an Accept header with application/x-ndjson answers NDJSON, a LogEntry per line of the log followed by a LogTrailer, and format=sse or text/event-stream answers Server-Sent Events, an event "log" whose data is a LogEntry for each line of the log, then an event "trailer" whose data is a LogTrailer. The format parameter wins over Accept. The log is stored whole when its activation finished; before that it reads as the lines written while the function runs, when the version's logs are live, and as an empty page otherwise. Both have the same lines at the same offsets. The eof of the trailer is true only when the log is complete and the page reaches its end: a client that follows the log asks again from next_cursor until then, with wait so that the answer is held until there is a line. The JSON answer has no eof.
          */
         get: operations["getActivationLogs"];
         put?: never;
@@ -1150,7 +1150,7 @@ export interface components {
             /** @description An alias to point at the new version. */
             alias?: string;
         };
-        /** @description How a version runs. In a publish request, limits left at 0 take the values of the manifest, and missing capabilities and durability the manifest's. */
+        /** @description How a version runs. In a publish request, limits left at 0 take the values of the manifest, and missing durability, logs and sampling the manifest's. The capabilities are always the manifest's. */
         VersionConfig: {
             /** @description 0, or 1 to 900000. */
             timeout_ms?: number;
@@ -1161,16 +1161,23 @@ export interface components {
             env?: {
                 [key: string]: string;
             } | null;
-            /** @description The kv, codeq and http capabilities, in the shape of the manifest's, and invoke, {"functions": [...]}, the functions of the tenant the function may call with cs.invoke, when the manifest lists any. The runtime enforces those of the manifest in the bundle. */
+            /** @description The capabilities of the manifest in the bundle, the ones the runtime enforces: kv {"prefixes", "ops"}, codeq {"publish_topics"}, http {"allow_hosts", "timeout_ms"}, and invoke {"functions"}, the functions of the tenant the function may call with cs.invoke, only when the manifest lists any. A publish request may leave them out, and the version gets the manifest's; one that names others is 400 CS_VALIDATION_FAILED with a detail for config.capabilities. A version stores and signs the manifest's. */
             capabilities?: Record<string, unknown> | null;
             authz?: components["schemas"]["VersionAuthz"];
             /** @description Secret references: NAME, NAME=provider/path or NAME=provider/path#json-field:key. A path may not leave the tenant. */
             secrets?: string[];
             /**
-             * @description When the activation of a call whose caller waits (a web call or a synchronous invoke) is written. sync, the default and what a version without the member has, writes it before the call is answered, so a read of the activation right after the answer finds it. async answers first and writes it afterwards, with the activations of other calls in one write: GET /v1/tenants/{tenant}/activations/{id}, its logs and the lists of activations may not find it until it is written, usually a few milliseconds after the answer and at most for the lag that cs_invoker_activation_lag_ms shows. When the invoker cannot hold the activation it is written before the answer, as with sync. Calls with an Idempotency-Key, Cadence activities and queued work are written before the answer whatever this says, so that a repeat finds the outcome of the first run. In a publish request, left out takes the durability of the manifest. A signature covers it when it is async.
+             * @description When the activation of a call whose caller waits (a web call or a synchronous invoke) is written. sync, the default and what a version without the member has, writes it before the call is answered, so a read of the activation right after the answer finds it. async answers first and writes it afterwards, with the activations of other calls in one write: GET /v1/tenants/{tenant}/activations/{id}, its logs and the lists of activations may not find it until it is written, usually a few milliseconds after the answer and at most for the lag that cs_invoker_activation_lag_seconds shows. When the invoker cannot hold the activation it is written before the answer, as with sync. Calls with an Idempotency-Key, Cadence activities and queued work are written before the answer whatever this says, so that a repeat finds the outcome of the first run. In a publish request, left out takes the durability of the manifest. A signature covers it when it is async.
              * @enum {string}
              */
             durability?: "sync" | "async";
+            /**
+             * @description When the lines a function logs are written. end, the default and what a version without the member has, writes the log whole with the final state of the activation, so GET /v1/tenants/{tenant}/activations/{id}/logs reads an empty log until the function returns. live also writes the lines while the function runs, every 64 lines or half a second, whichever comes first, so that a reader that follows the log (wait on the logs operation) sees them within about a second; the log is written whole at the end all the same, with the same lines at the same offsets. A live log is kept whenever the activation is recorded, whatever its sampling says of the log. In a publish request, left out takes the logs of the manifest. A signature covers them when they are live.
+             * @enum {string}
+             */
+            logs?: "end" | "live";
+            /** @description Which activations of the version are kept in full, when their trigger carries no policy of its own. A version without it keeps every activation. A policy that its mode refuses (head without head_per_minute above 0, tail without tail_on_error or tail_on_slow_ms above 0, a probability outside [0, 1], an unknown mode) is 400 CS_VALIDATION_FAILED naming config.sampling. The record of an activation that is read back as its outcome is kept in full whatever the policy says: a call with an Idempotency-Key, a Cadence activity, an asynchronous API call, and queued work whose retry policy allows more than one attempt. In a publish request, left out takes the sampling of the manifest. A signature covers it when it is set. */
+            sampling?: components["schemas"]["SamplingPolicy"];
         };
         /** @description The roles that may run a version, by trigger. */
         VersionAuthz: {
@@ -1343,13 +1350,17 @@ export interface components {
             source: Record<string, unknown>;
             sampling?: components["schemas"]["SamplingPolicy"];
         };
-        /** @description api.SamplingPolicy. */
+        /** @description Which activations are kept in full: those of a version, or of a trigger, whose policy wins over its version's. api.SamplingPolicy. */
         SamplingPolicy: {
-            /** @description always (also when empty), head, tail or probabilistic. */
+            /** @description always (also when empty) keeps every activation; head keeps the first head_per_minute activations of a function a minute and does not record the others; tail records every activation and keeps the result and the log of those that failed (tail_on_error) or ran at least tail_on_slow_ms; probabilistic keeps the share probability of them, chosen by their activation IDs, and does not record the others. */
             mode?: string;
+            /** @description For head, above 0. */
             head_per_minute?: number;
+            /** @description For tail. */
             tail_on_error?: boolean;
+            /** @description For tail, in milliseconds; 0 for no rule on the duration. */
             tail_on_slow_ms?: number;
+            /** @description For probabilistic. */
             probability?: number;
         };
         ActivationLogs: {
@@ -2711,6 +2722,8 @@ export interface operations {
                 limit?: number;
                 /** @description ndjson or sse streams the log; anything else answers JSON. */
                 format?: "ndjson" | "sse";
+                /** @description How long to hold the answer while the page from cursor holds no line and the log is not complete: a duration such as 30s or 1m, or a number of seconds. It is cut to 60s. The answer comes as soon as a line is there or the log is complete, and else at the end of the wait, with no line and eof false. Anything else is 400 CS_VALIDATION_FAILED. */
+                wait?: string;
             };
             header?: never;
             path: {
@@ -2736,6 +2749,7 @@ export interface operations {
                     "text/event-stream": string;
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             500: components["responses"]["InternalError"];

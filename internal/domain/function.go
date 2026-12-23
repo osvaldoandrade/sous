@@ -36,6 +36,14 @@ type VersionConfig struct {
 	// written: DurabilitySync, also when empty, or DurabilityAsync. The
 	// signature of a version covers it when it is DurabilityAsync.
 	Durability string `json:"durability,omitempty"`
+	// Sampling is which activations of the version are kept in full, when
+	// their trigger carries no policy of its own: nil keeps every one. The
+	// signature of a version covers it when it is set.
+	Sampling *SamplingPolicy `json:"sampling,omitempty"`
+	// Logs is when the lines of the log of an invocation are written:
+	// LogsEnd, also when empty, or LogsLive. The signature of a version
+	// covers it when it is LogsLive.
+	Logs string `json:"logs,omitempty"`
 }
 
 // Function is a function of a namespace: its name, runtime, entry and
@@ -86,15 +94,22 @@ type Alias struct {
 	UpdatedAtMS int64  `json:"updated_at_ms"`
 }
 
-// WithManifestDefaults returns c with the limits, the capabilities and the
-// durability it leaves out taken from m: the configuration a version is
-// published, stored and signed with. The capabilities of a manifest have
-// invoke only when the manifest lists functions under it, so that the
-// configuration of one that lists none has the form it had before functions
-// could call functions, and the signatures made then still verify.
+// WithManifestDefaults returns c with the limits, the capabilities, the
+// durability, the logs and the sampling it leaves out taken from m: the
+// configuration a version is published, stored and signed with. The
+// capabilities of a manifest have invoke only when the manifest lists
+// functions under it, so that the configuration of one that lists none has
+// the form it had before functions could call functions, and the signatures
+// made then still verify.
 func (c VersionConfig) WithManifestDefaults(m Manifest) VersionConfig {
 	if c.Durability == "" {
 		c.Durability = m.Durability
+	}
+	if c.Sampling == nil {
+		c.Sampling = m.Sampling.Policy()
+	}
+	if c.Logs == "" {
+		c.Logs = m.Logs
 	}
 	if c.TimeoutMS == 0 {
 		c.TimeoutMS = m.Limits.TimeoutMS
@@ -106,14 +121,24 @@ func (c VersionConfig) WithManifestDefaults(m Manifest) VersionConfig {
 		c.MaxConcurrency = m.Limits.MaxConcurrency
 	}
 	if c.Capabilities == nil {
-		c.Capabilities = map[string]any{
-			"kv":    map[string]any{"prefixes": m.Capabilities.KV.Prefixes, "ops": m.Capabilities.KV.Ops},
-			"codeq": map[string]any{"publish_topics": m.Capabilities.CodeQ.PublishTopics},
-			"http":  map[string]any{"allow_hosts": m.Capabilities.HTTP.AllowHosts, "timeout_ms": m.Capabilities.HTTP.TimeoutMS},
-		}
-		if invoke := m.Capabilities.Invoke; invoke != nil && len(invoke.Functions) > 0 {
-			c.Capabilities["invoke"] = map[string]any{"functions": invoke.Functions}
-		}
+		c.Capabilities = m.Capabilities.Config()
 	}
 	return c
+}
+
+// Config returns the capabilities in the shape a version's configuration has
+// them: kv with prefixes and ops, codeq with publish_topics, http with
+// allow_hosts and timeout_ms, and invoke with functions only when it lists
+// any. They are the capabilities a runtime applies, read from the manifest
+// in the bundle; the configuration repeats them.
+func (c ManifestCapabilities) Config() map[string]any {
+	caps := map[string]any{
+		"kv":    map[string]any{"prefixes": c.KV.Prefixes, "ops": c.KV.Ops},
+		"codeq": map[string]any{"publish_topics": c.CodeQ.PublishTopics},
+		"http":  map[string]any{"allow_hosts": c.HTTP.AllowHosts, "timeout_ms": c.HTTP.TimeoutMS},
+	}
+	if c.Invoke != nil && len(c.Invoke.Functions) > 0 {
+		caps["invoke"] = map[string]any{"functions": c.Invoke.Functions}
+	}
+	return caps
 }

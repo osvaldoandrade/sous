@@ -101,9 +101,11 @@ Capability families the manifest must declare:
 One capability family is optional, and a manifest without it grants nothing of it:
 
 - `invoke` — `{"functions": [...]}`, the functions of the tenant the function may call: each the name of a function in the namespace the caller runs in, or `namespace/function`, at most 64. The configuration of a version names it as `capabilities.invoke` only when the manifest lists at least one function, so that a manifest without it keeps the configuration, and the signature, it had.
-The manifest has one more optional field:
+The manifest has two more optional fields:
 
 - `durability` — `sync` (the default) or `async`: when the activation of a call whose caller waits is written. See [Durability of activations](#durability-of-activations).
+- `sampling` — which activations are kept in full, such as `{"mode": "tail", "tailOnError": true, "tailOnSlowMs": 250}`. See [Sampling of activations](#sampling-of-activations).
+- `logs` — `end` (the default) or `live`: whether the lines the function logs are also written while it runs, for a reader that follows them. See [Live logs](#live-logs).
 
 The `cs-js` and `cs-wasm` runtimes treat user code as untrusted.
 
@@ -252,7 +254,7 @@ It is also the place where the manifest's promises are checked.
 The control plane runs the following steps, in order:
 
 1. **Resolve the draft.** The publish call names a draft ID. The control plane fetches the draft record; an expired, missing or already published draft fails the publish with `CS_VALIDATION_FAILED`.
-2. **Validate the manifest.** The control plane parses the manifest and validates it (`Manifest.Validate` in `internal/domain/manifest.go`, which follows `spec/cs.function.script.v1.json`): the schema name, a runtime among `cs-js`, `cs-python` and `cs-wasm`, the entry, a `handler` of `default`, the ranges of the limits, and the capability blocks. A violation fails with `CS_VALIDATION_MANIFEST_INVALID` and a message that names the field, for example `unsupported runtime` or `timeoutMs out of range`.
+2. **Validate the manifest.** The control plane parses the manifest and validates it (`Manifest.Validate` in `internal/domain/manifest.go`, which follows `spec/cs.function.script.v1.json`): the schema name, a runtime among `cs-js`, `cs-python` and `cs-wasm`, the entry, a `handler` of `default`, the ranges of the limits, and the capability blocks. A violation fails with `CS_VALIDATION_MANIFEST_INVALID` and a message that names the field, for example `unsupported runtime` or `timeoutMs out of range`. The manifest is the only source of the capabilities: the version's `config.capabilities` repeats them, and a publish whose configuration names other capabilities fails with `CS_VALIDATION_FAILED` for `config.capabilities`.
 3. **Check a workflow for determinism.** When the manifest declares `cadence.kind: "workflow"`, the determinism linter scans the code for forbidden APIs and refuses the publish with `CS_WORKFLOW_NON_DETERMINISTIC` and the list of violations. Other functions skip this step.
 4. **Freeze the imports and check the size.** Declared imports are fetched from the allowed mirrors and frozen into the bundle; the bundle that results must fit `cs_control.limits.max_bundle_bytes`, or the publish fails with `CS_BUNDLE_TOO_LARGE`. When the installation requires signatures (`plugins.signing.required: true`), the bundle's signature is checked against the tenant's active key here; by default an unsigned publish is accepted. No check loads the code: a `cs-wasm` module that does not instantiate, or JavaScript that does not parse, fails at its first invocation.
 5. **Reserve the version number.** The control plane gives the draft the function's next number. Two concurrent publishes of different drafts get different numbers; publishing the same draft again gets the same one.
@@ -439,7 +441,7 @@ A version's `durability` says when the activation of a call whose caller waits i
 - **`sync`** (the default) writes the activation, its log and its entries in the lists of activations in one durable write, and answers the caller after it. A read of the activation right after the answer finds it.
 - **`async`** answers the caller as soon as the function returned, and writes the activation afterwards. The invoker holds the activations of such calls in a bounded queue and writes them in batches, many activations in one write of CefasDB, which makes them durable at once: the write that a `sync` call waits for, about 7 ms on the reference machine, is taken out of the answer and shared.
 
-The cost of `async` is consistency for readers: **a read of the activation right after the answer may not find it**. `GET /v1/tenants/{tenant}/activations/{id}`, its logs and the lists of activations answer `404` (or leave it out) until the invoker has written it, usually a few milliseconds after the answer and at most for the lag of the queue, which `cs_invoker_activation_lag_ms` shows (see [Observability](Operators-Observability)). A client that needs to read the activation right away keeps `sync`.
+The cost of `async` is consistency for readers: **a read of the activation right after the answer may not find it**. `GET /v1/tenants/{tenant}/activations/{id}`, its logs and the lists of activations answer `404` (or leave it out) until the invoker has written it, usually a few milliseconds after the answer and at most for the lag of the queue, which `cs_invoker_activation_lag_seconds` shows (see [Observability](Operators-Observability)). A client that needs to read the activation right away keeps `sync`.
 
 What stays `sync` whatever the version says:
 
@@ -448,6 +450,40 @@ What stays `sync` whatever the version says:
 - work from a queue (an asynchronous invoke, a tick of a schedule, a message of a subscription): it is recorded when it starts, so that a second delivery finds it.
 
 The invoker also writes the activation before the answer when its queue is full (1024 activations or 32 MiB; `cs_invoker_activation_sync_fallbacks_total` counts these calls). When it stops, it writes what the queue holds once its roles stopped and before the process ends, for up to 5 seconds. A write that fails is tried again a few times, and an activation that still could not be written is logged and counted in `cs_invoker_activation_write_failures_total`. So with `async`, an invoker that is killed rather than stopped, or a storage that is down when the invoker writes, loses the activations of calls whose callers already had their answers.
+
+### Sampling of activations
+
+A version's sampling policy says which of its activations are kept in full. It is `sampling` in the manifest, in camelCase (`mode`, `headPerMinute`, `tailOnError`, `tailOnSlowMs`, `probability`), or `config.sampling` of the publish, in snake case, which wins; a version that names it nowhere keeps every activation, and the version keeps what it was published with. The modes are `always`, `head` (the first `headPerMinute` activations of the function a minute, the others not recorded), `tail` (every activation recorded, the result and the log kept only for those that failed or were slow) and `probabilistic` (a share of the activations, chosen by their IDs). A policy that its mode refuses fails the publish: `CS_VALIDATION_MANIFEST_INVALID` in the manifest, `CS_VALIDATION_FAILED` naming `config.sampling` in the configuration. A signature covers the policy when the version has one.
+
+The caller is answered whatever the policy keeps. What is kept in full whatever it says:
+
+- a call with an `Idempotency-Key`, whose repeat is answered with the outcome on record;
+- a Cadence activity, which Cadence may deliver again;
+- an asynchronous invoke, whose caller reads its outcome from the activation;
+- work from a queue whose retry policy allows more than one attempt, whose attempts are counted by their records.
+
+The modes, and what each keeps of an activation, are described in [Observability](Operators-Observability#activation-sampling).
+
+### Live logs
+
+A version's `logs` says when the lines its function logs are written. It is `logs` in the manifest, or `config.logs` of the publish, which wins; a version that names it nowhere has `end`, and the version keeps what it was published with. A signature covers it when it is `live`, so the configurations of the default keep the canonical form they had and their signatures still verify.
+
+- **`end`** (the default) writes the log whole with the final state of the activation. Until the function returns, the log reads as empty.
+- **`live`** also writes the lines while the function runs, so that `cs logs --follow` and the `Follow` of the SDKs show them as they come.
+
+With `live`, the invoker hands each line the function logs, in any runtime, inside the invoker or from the process of the function, to a writer of its own, which never makes the function wait. The writer stores a part once **64 lines** wait or **half a second** after the first of them came, whichever is first, one write at a time and at least 100 ms apart. Half a second is what a person who follows a log takes for live: with the reads of a follower, held until there is a line and polled every half second at most, a line shows within about a second. 64 lines write a burst at once, in parts no larger than a quarter of a row of the storage. The gap bounds a function that logs without pause to about ten writes a second, whose parts grow instead.
+
+The rules of the log hold for the lines written live:
+
+- **Format and secrets.** A line is `[level] message`, with the values of the version's secrets taken out, as in the log stored at the end.
+- **Limit.** The lines stop where the runtime cut the log at `cs_invoker_pool.limits.max_log_bytes`. The truncation marker comes at the end of the log, when it is stored whole.
+- **The same log.** When the activation ends, the log is stored whole with its record, with the same lines at the same offsets. A reader that followed it reads on from its cursor without a line twice; the lines written live and not read stay until they expire with the activation.
+- **Sampling.** A live log is written when the activation is recorded at all, and then it is kept whatever the sampling says of the log: lines a reader may have read are not taken back. An activation that the sampling does not record writes nothing.
+- **Durability.** With `durability: async`, the lines are written while the function runs as with `sync`; the whole log comes with the record, after the answer.
+- **Runs.** Each run of an activation writes its live log under a name of its own. A second delivery of queued work whose first run was lost starts the log over: readers see the lines of the run that wrote last, and once the activation ends, the log of the run that ended it.
+- **Failures.** A write that fails fails nothing: the function goes on, `cs_invoker_live_log_write_failures_total` counts it (see [Observability](Operators-Observability)), its lines go out again with the next part, and the whole log is stored at the end all the same.
+
+A call whose caller waits is on record only once it ended, so its live log can be read before its activation can; `Follow` goes on while the activation is not found once it read lines of it. Writing a log live costs a few writes of the storage per activation and about 8% on a warm call that logs three lines, measured by `BenchmarkLogWriting`; the default, `end`, costs what it cost before.
 
 ## Resource budgets
 

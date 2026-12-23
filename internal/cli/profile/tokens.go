@@ -89,7 +89,7 @@ func (t *Tokens) renew(ctx context.Context) (string, error) {
 	} else if exp := TokenExpiry(token); exp > 0 {
 		t.cred.TokenExpiresAt = exp
 	}
-	if err := t.store.SaveCredential(t.name, t.cred); err != nil && t.renewal.Warn != nil {
+	if err := t.store.SaveCredential(ctx, t.name, t.cred); err != nil && t.renewal.Warn != nil {
 		t.renewal.Warn(err)
 	}
 	return token, nil

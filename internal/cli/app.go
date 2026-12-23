@@ -67,6 +67,10 @@ type App struct {
 	ReadSecret func(prompt string) (secret []byte, ok bool, err error)
 	// LookPath finds a program on the PATH, as exec.LookPath does.
 	LookPath func(file string) (string, error)
+	// Keychain keeps the credentials of the profiles of the keychain store
+	// (cs auth login --credential-store keychain); nil for none, and such a
+	// profile cannot be used.
+	Keychain profile.Keychain
 }
 
 // Run runs cs with args, the arguments after the name of the program, and

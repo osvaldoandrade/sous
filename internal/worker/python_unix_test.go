@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os/exec"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -83,5 +84,84 @@ def handler(event, ctx):
 	h.codeq.mu.Unlock()
 	if !reflect.DeepEqual(keys, []string{"get acme app:a"}) || len(published) != 1 || len(invoker.calls) != 1 || invoker.calls[0].Ref.Function != "charge" {
 		t.Fatalf("the services were reached with keys %q, messages %q, calls %+v", keys, published, invoker.calls)
+	}
+}
+
+// A kept process keeps the interpreter of its cs-python function too: the
+// next invocation of the version finds its module loaded, with the globals
+// the last one left. An invocation with other secrets, which the process
+// still runs, gets an interpreter of its own, and so does the function of
+// another tenant, in a process of its own.
+func TestAKeptProcessKeepsItsPythonInterpreter(t *testing.T) {
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skipf("python3 not on PATH: %v", err)
+	}
+	h := newHarness(t, func(c *Config) { c.Spare, c.Keep, c.IsolatePython = 1, 4, true })
+	raw := pyBundle(t, 64, `
+import cs
+runs = 0
+def handler(event, ctx):
+    global runs
+    runs += 1
+    return {"statusCode": 200, "headers": {}, "body": "%d %s %s %s" % (runs, event["n"], cs.env.get("TOKEN"), ctx["tenant"])}
+`)
+	for i, tc := range []struct {
+		function, tenant, token, want, start string
+	}{
+		{"acme/fn@1", "acme", "first", "1 0 first acme", StartSpare},
+		{"acme/fn@1", "acme", "first", "2 1 first acme", StartKept},
+		{"acme/fn@1", "acme", "first", "3 2 first acme", StartKept},
+		{"acme/fn@1", "acme", "second", "1 3 second acme", StartKept},
+		{"globex/fn@1", "globex", "second", "1 4 second globex", ""},
+	} {
+		job := named(tc.function, jobFor(tc.tenant, raw, 64, 20*time.Second))
+		job.Request.Event = map[string]any{"n": i}
+		job.Env = map[string]string{"TOKEN": tc.token}
+		out := h.run(t.Context(), t, job)
+		if out.Status != "success" || out.Result == nil || out.Result.Body != tc.want {
+			t.Fatalf("run %d = %s %+v %+v, want %q", i, out.Status, out.Error, out.Result, tc.want)
+		}
+		if how := h.starts()[i]; (tc.start != "" && how != tc.start) || (tc.start == "" && how == StartKept) {
+			t.Fatalf("run %d started as %s", i, how)
+		}
+	}
+}
+
+// The interpreter a kept process keeps is held to the deadline of each
+// invocation: one that does not answer in time is ended, the process is not
+// kept, and the next invocation runs in an interpreter of its own.
+func TestAKeptPythonInterpreterIsHeldToEachDeadline(t *testing.T) {
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skipf("python3 not on PATH: %v", err)
+	}
+	h := newHarness(t, func(c *Config) { c.Spare, c.Keep, c.IsolatePython = 1, 4, true })
+	raw := pyBundle(t, 64, `
+import time
+runs = 0
+def handler(event, ctx):
+    global runs
+    runs += 1
+    print("run", runs)
+    if event.get("sleep"):
+        time.sleep(30)
+    return {"statusCode": 200, "headers": {}, "body": str(runs)}
+`)
+	run := func(sleep bool) (status, body, logs string) {
+		job := named("acme/fn@1", jobFor("acme", raw, 64, 2*time.Second))
+		job.Request.Event = map[string]any{"sleep": sleep}
+		out := h.run(t.Context(), t, job)
+		if out.Result != nil {
+			body = out.Result.Body
+		}
+		return out.Status, body, strings.Join(out.Logs, ",")
+	}
+	if status, body, _ := run(false); status != "success" || body != "1" {
+		t.Fatalf("the first run = %s %q", status, body)
+	}
+	if status, _, logs := run(true); status != "timeout" || logs != "[info] run 2" {
+		t.Fatalf("the run past its deadline = %s, logs %q", status, logs)
+	}
+	if status, body, _ := run(false); status != "success" || body != "1" {
+		t.Fatalf("the run after a timeout = %s %q", status, body)
 	}
 }

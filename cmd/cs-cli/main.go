@@ -10,12 +10,14 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	goruntime "runtime"
 	"syscall"
 	"time"
 
 	"golang.org/x/term"
 
 	"github.com/osvaldoandrade/sous/internal/cli"
+	"github.com/osvaldoandrade/sous/internal/cli/keychain"
 	"github.com/osvaldoandrade/sous/internal/runtime"
 	"github.com/osvaldoandrade/sous/internal/runtime/python"
 	"github.com/osvaldoandrade/sous/internal/runtime/wasm"
@@ -50,6 +52,8 @@ func app() cli.App {
 		Runtimes:   runtimes,
 		ReadSecret: readSecret,
 		LookPath:   exec.LookPath,
+		// The keychain of this system, for the profiles that ask for it.
+		Keychain: keychain.New(goruntime.GOOS, keychain.Exec{}),
 	}
 }
 

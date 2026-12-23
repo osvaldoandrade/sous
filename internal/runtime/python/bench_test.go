@@ -78,6 +78,28 @@ func BenchmarkAnInvocation(b *testing.B) {
 	}
 }
 
+// BenchmarkAnInvocationOfAKeptInterpreter measures what BenchmarkAnInvocation
+// does with a runner that keeps the interpreter, as that of a function's
+// process does: after the first, every invocation is a request and an answer
+// over the bridge of the interpreter kept from the last one.
+func BenchmarkAnInvocationOfAKeptInterpreter(b *testing.B) {
+	if _, err := exec.LookPath("python3"); err != nil {
+		b.Skip(err)
+	}
+	r := New(rt.Wiring{IsolatePython: isolation() == nil, KeepPython: true})
+	b.Cleanup(r.Close)
+	bundle := probeBundle("def handler(event, ctx):\n    return {\"statusCode\": 200, \"body\": \"ok\"}\n")
+	if out := r.Execute(b.Context(), bundle, defaultInvocation(time.Hour)); out.Status != "success" {
+		b.Fatalf("%s %+v", out.Status, out.Error)
+	}
+	for b.Loop() {
+		out := r.Execute(b.Context(), bundle, defaultInvocation(time.Hour))
+		if out.Status != "success" {
+			b.Fatalf("%s %+v", out.Status, out.Error)
+		}
+	}
+}
+
 // discard is an io.WriteCloser that keeps nothing.
 type discard struct{}
 
@@ -90,7 +112,7 @@ func (discard) Close() error                { return nil }
 // bridge is the interpreter's side and the pipes between them.
 func BenchmarkTheRunnersSideOfAHostCall(b *testing.B) {
 	h := (&doubles{kv: rt.NewMemoryKV(), codeq: &recordingCodeQ{}, cadence: &heartbeats{}}).host(defaultInvocation(time.Minute), nil)
-	s, err := newSession(b.Context(), h, nil, discard{}, []byte(`{}`))
+	s, err := newSession(b.Context(), h, nil, discard{}, []byte(`{}`), 1, false)
 	if err != nil {
 		b.Fatal(err)
 	}

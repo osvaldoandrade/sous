@@ -327,11 +327,18 @@ def handler(event, ctx):
 			if tc.egress {
 				ctx = rt.WithEgressMatcher(ctx, denyAll)
 			}
-			out := bridgeRunner(newDoubles(t), 0).Execute(ctx, buildPyBundle(t, defaultManifest(), tc.src), defaultInvocation(5*time.Second))
-			e := out.Error
-			if out.Status != "error" || e == nil || e.Type != tc.errType || out.ResolvedCode != tc.code || e.Code != tc.chosen ||
-				!reflect.DeepEqual(e.Retryable, tc.retryable) || !strings.Contains(e.Message, tc.says) {
-				t.Fatalf("outcome = %s %+v (%s), logs %q", out.Status, e, out.ResolvedCode, out.Logs)
+			bundle := buildPyBundle(t, defaultManifest(), tc.src)
+			// A runner that keeps its interpreter fails each invocation as
+			// one that does not, the second in the interpreter of the first
+			// when it is kept.
+			outs := append([]rt.ExecutionOutput{bridgeRunner(newDoubles(t), 0).Execute(ctx, bundle, defaultInvocation(5*time.Second))},
+				keptOutcomes(t, ctx, keptRunner(t, newDoubles(t), 0), bundle, 5*time.Second)...)
+			for _, out := range outs {
+				e := out.Error
+				if out.Status != "error" || e == nil || e.Type != tc.errType || out.ResolvedCode != tc.code || e.Code != tc.chosen ||
+					!reflect.DeepEqual(e.Retryable, tc.retryable) || !strings.Contains(e.Message, tc.says) {
+					t.Fatalf("outcome = %s %+v (%s), logs %q", out.Status, e, out.ResolvedCode, out.Logs)
+				}
 			}
 		})
 	}

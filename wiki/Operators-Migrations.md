@@ -12,6 +12,10 @@ Sous follows semantic versioning at the release level. The version applies to th
 
 Deprecated surfaces remain functional for at least one minor release after the deprecation note lands in the release notes. The release notes name the replacement and the target removal release. The pre-deprecation cycle gives tenants and operators a window long enough to plan a migration without scheduling pressure.
 
+## The Helm chart has no Cadence by default
+
+The chart used to start two `cs-cadence-poller` replicas pointed at `cadence-frontend:7833`, so an installation without Cadence ran pollers that could not connect until it set `replicas.cadencePoller` to 0. Now the defaults are `replicas.cadencePoller: 0` and an empty `config.cs_cadence_poller.cadence.addr`. An installation with Cadence that relied on the old defaults sets both in its values before it upgrades, for example `replicas.cadencePoller: 2` and `cadence.addr: cadence-frontend:7833`; without the address, the poller Deployment is left out and the invokers fail heartbeats with `CS_CADENCE_HEARTBEAT_FAILED` (see [Kubernetes](Operators-Deployment-Kubernetes#cs-cadence-poller)).
+
 ## cs-python functions are handlers
 
 Sous is not in production yet, so this change to cs-python lands without a deprecation window. A cs-python function was a script: `function.py` read `{"event", "ctx"}` from standard input and printed its response on the last line of standard output, so a `print` left at the end could break it, and it had no host calls but the builtin `cs_log`. It is now `handler(event, ctx)`, a function at the top level of `function.py`, and the runtime talks to it over a bridge of its own ([Creating Functions: Python](Creating-Functions-Python#handler-contract)):
@@ -24,14 +28,16 @@ Sous is not in production yet, so this change to cs-python lands without a depre
 To move a function, put the body of its script in `def handler(event, ctx):`, take the event and the ctx from the arguments instead of `json.load(sys.stdin)`, return the dict it printed instead of printing it, and replace `cs_log(level, message)` with `cs.log.info(message)`, `cs.log.warn(message)` or `cs.log.error(message)`; then publish a new version and move its aliases. Versions published before keep their code, and fail until they are replaced. `cs fn init --runtime python` writes the new shape, with `cs.pyi` for an editor.
 ## Durations in seconds
 
-The histograms of durations are in seconds, with buckets down to a quarter of a millisecond (see [Durations](Operators-Observability#durations)), and their names say so:
+The histograms of durations are in seconds, with buckets down to a quarter of a millisecond (see [Durations](Operators-Observability#durations)), and so are the two gauges of the invoker's lag. Their names say so:
 
 | Before | Now |
 | --- | --- |
 | `cs_invocation_duration_ms` | `cs_invocation_duration_seconds` |
 | `cs_api_request_duration_ms` | `cs_api_request_duration_seconds` |
+| `cs_invoker_queue_lag_ms{topic}` | `cs_invoker_queue_lag_seconds{topic}` |
+| `cs_invoker_activation_lag_ms` | `cs_invoker_activation_lag_seconds` |
 
-A query of a bucket changes its bound with the unit: `le="3000"` becomes `le="3"`.
+A query of a bucket changes its bound with the unit: `le="3000"` becomes `le="3"`. So does a threshold on a lag: `cs_invoker_queue_lag_ms > 5000` becomes `cs_invoker_queue_lag_seconds > 5`. The lag gauges now keep fractions of a second, where they were whole milliseconds. The execution dashboard (version 3.0.0) reads the new names.
 
 New series: `cs_invocation_stage_seconds{stage}`, `cs_cache_hits_total{cache}` and `cs_cache_misses_total{cache}`. New settings: `server.metrics.function_labels` and `server.tracing`, off by default; with tracing on, the envelopes of the platform's codeQ messages carry an optional `trace` field, which consumers of an earlier version ignore.
 
@@ -239,7 +245,7 @@ The same order applies to the calls that do not use the queue. When the invoker 
 
 Function manifests carry a `schema` string. The only one accepted is `cs.function.script.v1`; it is fixed in the code (`Manifest.Validate` in `internal/domain/manifest.go`), not listed in the configuration. A manifest with another schema is refused at publish time with `400 CS_VALIDATION_MANIFEST_INVALID`, and a stored bundle whose manifest is refused at invoke time fails its activation with error type `ManifestError` and the same code. A future schema needs a release whose code accepts it.
 
-The trigger of an invocation has no schema version of its own. The most recent additive change to it introduced the `sampling` block (E7.02). A trigger without `sampling` records every activation, as `mode: always`; one with a `sampling` block flows through the per-mode `Decider`.
+The trigger of an invocation has no schema version of its own. The most recent additive change to it introduced the `sampling` block (E7.02). A trigger without `sampling` takes the sampling policy of its version, and a version without one records every activation, as `mode: always`; a policy flows through the per-mode `Decider`. The manifest and the configuration of a version gained an optional `sampling` the same way: versions published before have none and keep every activation, and their signatures still verify, since the canonical form names `sampling` only when a version has one. Asynchronous API calls are kept in full whatever a policy says, as calls with an `Idempotency-Key`, Cadence activities and queued work that may be retried are.
 
 ## Rollback rules
 

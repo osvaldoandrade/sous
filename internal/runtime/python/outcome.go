@@ -25,7 +25,7 @@ const ErrorTypeResponseDecode = "ResponseDecodeError"
 func (r *Runner) settle(runCtx context.Context, out *rt.ExecutionOutput, h *rt.Host, run *interpreterRun, ended *ending) {
 	s := ended.session
 	if s.ending != nil {
-		r.settleAnswer(runCtx, out, h, s)
+		r.settleAnswer(runCtx, out, h, run, s)
 		return
 	}
 	switch {
@@ -58,8 +58,15 @@ func (r *Runner) settle(runCtx context.Context, out *rt.ExecutionOutput, h *rt.H
 
 // settleAnswer makes out the outcome of the answer the interpreter sent: the
 // response the handler's value makes, by the rule of every runtime, or the
-// failure it reported.
-func (r *Runner) settleAnswer(runCtx context.Context, out *rt.ExecutionOutput, h *rt.Host, s *session) {
+// failure it reported; unless the request used more processor time than it
+// may, which only a kept interpreter lets it do before the system ends it.
+func (r *Runner) settleAnswer(runCtx context.Context, out *rt.ExecutionOutput, h *rt.Host, run *interpreterRun, s *session) {
+	if s.ending.Spent > float64(run.allowance) {
+		out.Status = "error"
+		out.Error = &domain.InvocationError{Type: rt.ErrorTypeCPULimit, Message: cpuLimitMessage(run.allowance)}
+		out.ResolvedCode = cserrors.CSRuntimeException
+		return
+	}
 	if s.ending.Type == frameResult {
 		res, err := rt.ResponseOfJSON(s.ending.Value)
 		var invalid *rt.Error
@@ -121,9 +128,15 @@ func (r *Runner) exitFailure(run *interpreterRun, execErr error) (*domain.Invoca
 	// the limit it enforced.
 	if state := run.cmd.ProcessState; state != nil && state.UserTime()+state.SystemTime() >= time.Duration(run.cpuSeconds)*time.Second-rt.CPUTimeSlack {
 		errType = rt.ErrorTypeCPULimit
-		tail = fmt.Sprintf("the function used more than %d seconds of processor time", run.cpuSeconds)
+		tail = cpuLimitMessage(run.allowance)
 	}
 	return &domain.InvocationError{Type: errType, Message: tail}, mapped
+}
+
+// cpuLimitMessage is the message of an invocation that used more than its
+// allowance of processor time, in seconds.
+func cpuLimitMessage(allowance int) string {
+	return fmt.Sprintf("the function used more than %d seconds of processor time", allowance)
 }
 
 // memoryLimited says whether the interpreter is held to the function's

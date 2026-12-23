@@ -219,6 +219,18 @@ function signingControlPlane(publicKey: KeyObject): Handler {
       config["memory_mb"] ||= limits.memoryMb ?? 0;
       config["max_concurrency"] ||= limits.maxConcurrency ?? 0;
       config["durability"] ||= manifest["durability"];
+      const sampling = manifest["sampling"] as Record<string, unknown> | undefined;
+      config["sampling"] ??=
+        sampling === undefined
+          ? undefined
+          : {
+              mode: sampling["mode"],
+              head_per_minute: sampling["headPerMinute"],
+              tail_on_error: sampling["tailOnError"],
+              tail_on_slow_ms: sampling["tailOnSlowMs"],
+              probability: sampling["probability"],
+            };
+      config["logs"] ||= manifest["logs"];
       config["capabilities"] ??= {
         kv: { prefixes: caps.kv?.prefixes ?? null, ops: caps.kv?.ops ?? null },
         codeq: { publish_topics: caps.codeq?.publishTopics ?? null },
@@ -234,7 +246,11 @@ function signingControlPlane(publicKey: KeyObject): Handler {
         capabilities: config["capabilities"] ?? {},
         // The canonical form names the durability only when it is async.
         ...(config["durability"] === "async" ? { durability: "async" } : {}),
+        // And the sampling, with every member, when there is a policy.
+        ...(config["sampling"] === undefined ? {} : { sampling: canonicalSampling(config["sampling"] as Record<string, unknown>) }),
         env: config["env"] ?? {},
+        // and the logs only when they are live.
+        ...(config["logs"] === "live" ? { logs: "live" } : {}),
         max_concurrency: config["max_concurrency"],
         memory_mb: config["memory_mb"],
         secrets: config["secrets"] ?? [],
@@ -313,6 +329,59 @@ test("a signed deploy covers the durability, from the options or else from the m
     assert.equal(result.version.version, 7);
     const sent = server.requests.at(-1)?.json() as { config: { durability?: unknown } };
     assert.equal(sent.config.durability, published, manifest);
+  }
+});
+
+function canonicalSampling(policy: Record<string, unknown>): Record<string, unknown> {
+  return {
+    head_per_minute: policy["head_per_minute"] ?? 0,
+    mode: policy["mode"] ?? "",
+    probability: policy["probability"] ?? 0,
+    tail_on_error: policy["tail_on_error"] ?? false,
+    tail_on_slow_ms: policy["tail_on_slow_ms"] ?? 0,
+  };
+}
+
+test("a signed deploy covers the sampling, from the options or else from the manifest", async (t) => {
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  const seed = privateKey.export({ format: "der", type: "pkcs8" }).subarray(-32);
+  const server = await serve(t, signingControlPlane(publicKey));
+  const sous = clientOf(server);
+  const sign = ed25519Signer("kid_0123456789ab", seed);
+  const head = { mode: "head", head_per_minute: 10 };
+  const cases: Array<[string, VersionConfig["sampling"], unknown]> = [
+    ['{"name":"hello","sampling":{"mode":"tail","tailOnError":true,"tailOnSlowMs":250}}', undefined, { mode: "tail", tail_on_error: true, tail_on_slow_ms: 250 }],
+    ['{"name":"hello"}', head, head],
+    ['{"name":"hello","sampling":{"mode":"tail","tailOnError":true}}', head, head],
+    ['{"name":"hello"}', undefined, undefined],
+  ];
+  for (const [manifest, sampling, published] of cases) {
+    const config: VersionConfig = sampling === undefined ? {} : { sampling };
+    const result = await sous.functions.deploy({ files: { "manifest.json": manifest, "function.js": "x" } }, { config, sign });
+    assert.equal(result.version.version, 7);
+    const sent = server.requests.at(-1)?.json() as { config: { sampling?: unknown } };
+    assert.deepEqual(sent.config.sampling, published, manifest);
+  }
+});
+
+test("a signed deploy covers the logs, from the options or else from the manifest", async (t) => {
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  const seed = privateKey.export({ format: "der", type: "pkcs8" }).subarray(-32);
+  const server = await serve(t, signingControlPlane(publicKey));
+  const sous = clientOf(server);
+  const sign = ed25519Signer("kid_0123456789ab", seed);
+  const cases: Array<[string, VersionConfig["logs"], unknown]> = [
+    ['{"name":"hello","logs":"live"}', undefined, "live"],
+    ['{"name":"hello"}', "live", "live"],
+    ['{"name":"hello","logs":"live"}', "end", "end"],
+    ['{"name":"hello"}', undefined, undefined],
+  ];
+  for (const [manifest, logs, published] of cases) {
+    const config: VersionConfig = logs === undefined ? {} : { logs };
+    const result = await sous.functions.deploy({ files: { "manifest.json": manifest, "function.js": "x" } }, { config, sign });
+    assert.equal(result.version.version, 7);
+    const sent = server.requests.at(-1)?.json() as { config: { logs?: unknown } };
+    assert.equal(sent.config.logs, published, manifest);
   }
 });
 

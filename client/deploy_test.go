@@ -59,8 +59,10 @@ func (p *controlPlane) verify(name string, r request, req api.PublishVersionRequ
 }
 
 // serverDefaults fills cfg in with the manifest as the publish of the server
-// does.
+// does, which stores the capabilities of the manifest whatever the request
+// says of them, and refuses a request that names others.
 func serverDefaults(cfg domain.VersionConfig, m domain.Manifest) domain.VersionConfig {
+	cfg.Capabilities = nil
 	return cfg.WithManifestDefaults(m)
 }
 
@@ -328,11 +330,14 @@ func TestDeploySignsWhatTheServerVerifies(t *testing.T) {
 		config api.VersionConfig
 	}{
 		{"the manifest's capabilities", api.VersionConfig{Authz: api.VersionAuthz{InvokeHTTPRoles: []string{"role:app"}}}},
-		{"capabilities of the options", api.VersionConfig{
-			MaxConcurrency: 3, Env: map[string]string{"MODE": "olá"},
-			Capabilities: map[string]any{"kv": map[string]any{"prefixes": []string{"x:"}, "ops": []string{"get"}}}, Secrets: []string{"DB=vault/db#url"},
+		{"the manifest's capabilities repeated by the options", api.VersionConfig{
+			MaxConcurrency: 3, Env: map[string]string{"MODE": "olá"}, Secrets: []string{"DB=vault/db#url"},
+			Capabilities: map[string]any{
+				"kv":    map[string]any{"prefixes": []any{"ctr:"}, "ops": nil},
+				"codeq": map[string]any{"publish_topics": nil},
+				"http":  map[string]any{"allow_hosts": []any{"api.example.com"}, "timeout_ms": 1500.0},
+			},
 		}},
-		{"no capabilities at all", api.VersionConfig{Capabilities: map[string]any{}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := &controlPlane{functions: map[string]api.Function{}, publicKey: pair.Public}
@@ -435,6 +440,79 @@ func TestDeploySignsTheDurability(t *testing.T) {
 			}
 			if got := p.published[0].Config.Durability; got != tc.want {
 				t.Fatalf("published the durability %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// A signature covers a sampling policy, which the publish takes from the
+// manifest when the options name none: what Deploy signs is what the server
+// verifies, wherever the policy comes from.
+func TestDeploySignsTheSampling(t *testing.T) {
+	pair := signing.Generate()
+	manifest := func(sampling string) string {
+		return `{"runtime":"cs-js","limits":{"timeoutMs":3000,"memoryMb":64},` + sampling +
+			`"capabilities":{"kv":{"prefixes":["ctr:"]},"http":{"allowHosts":["api.example.com"],"timeoutMs":1500}}}`
+	}
+	tail := &api.SamplingPolicy{Mode: api.SamplingTail, TailOnError: true, TailOnSlowMs: 250}
+	head := &api.SamplingPolicy{Mode: api.SamplingHead, HeadPerMinute: 10}
+	for _, tc := range []struct {
+		name, manifest string
+		given, want    *api.SamplingPolicy
+	}{
+		{"named nowhere", manifest(""), nil, nil},
+		{"named by the manifest", manifest(`"sampling":{"mode":"tail","tailOnError":true,"tailOnSlowMs":250},`), nil, tail},
+		{"named by the options", manifest(""), head, head},
+		{"the options have the say", manifest(`"sampling":{"mode":"tail","tailOnError":true},`), head, head},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &controlPlane{functions: map[string]api.Function{}, publicKey: pair.Public}
+			h := newHarness(t, p.answer)
+			files := map[string]string{"manifest.json": tc.manifest, "function.js": "export default () => ({statusCode: 200})"}
+			_, err := h.c.Functions.Deploy(context.Background(), functionDir(t, "reconcile", files), DeployOptions{
+				Config: api.VersionConfig{Sampling: tc.given},
+				Sign:   Ed25519Signer("kid_test", pair.Private),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := p.published[0].Config.Sampling; !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("published the sampling %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+// A signature covers live logs, which the publish takes from the manifest
+// when the options name none: what Deploy signs is what the server verifies,
+// wherever the logs come from.
+func TestDeploySignsTheLogs(t *testing.T) {
+	pair := signing.Generate()
+	manifest := func(logs string) string {
+		return `{"runtime":"cs-js","limits":{"timeoutMs":3000,"memoryMb":64},` + logs +
+			`"capabilities":{"kv":{"prefixes":["ctr:"]},"http":{"allowHosts":["api.example.com"],"timeoutMs":1500}}}`
+	}
+	for _, tc := range []struct {
+		name, manifest, given, want string
+	}{
+		{"named nowhere", manifest(""), "", ""},
+		{"named by the manifest", manifest(`"logs":"live",`), "", api.LogsLive},
+		{"named by the options", manifest(""), api.LogsLive, api.LogsLive},
+		{"the options have the say", manifest(`"logs":"live",`), api.LogsEnd, api.LogsEnd},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &controlPlane{functions: map[string]api.Function{}, publicKey: pair.Public}
+			h := newHarness(t, p.answer)
+			files := map[string]string{"manifest.json": tc.manifest, "function.js": "export default () => ({statusCode: 200})"}
+			_, err := h.c.Functions.Deploy(context.Background(), functionDir(t, "reconcile", files), DeployOptions{
+				Config: api.VersionConfig{Logs: tc.given},
+				Sign:   Ed25519Signer("kid_test", pair.Private),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := p.published[0].Config.Logs; got != tc.want {
+				t.Fatalf("published the logs %q, want %q", got, tc.want)
 			}
 		})
 	}

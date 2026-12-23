@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -23,6 +24,7 @@ func (f *fakeAPI) whoami(token string) {
 }
 
 func TestLoginWithAnAPIKeyStoresAVerifiedProfile(t *testing.T) {
+	ctx := context.Background()
 	fake := newFakeAPI(t)
 	h := newHarness(t)
 	token := jwt("apikey:1", h.now.Add(10*time.Minute))
@@ -34,7 +36,7 @@ func TestLoginWithAnAPIKeyStoresAVerifiedProfile(t *testing.T) {
 	if !strings.Contains(out, "logged in to "+fake.srv.URL+" as apikey:1 (tenant acme), profile default") {
 		t.Fatalf("printed %q", out)
 	}
-	p, cred, ok, err := profile.NewStore(h.config).Get(profile.DefaultName)
+	p, cred, ok, err := profile.NewStore(h.config).Get(ctx, profile.DefaultName)
 	wantP := profile.Profile{APIURL: fake.srv.URL, Tenant: "acme", Namespace: "payments", TokenURL: fake.srv.URL + "/v1/oauth2/token"}
 	if err != nil || !ok || p != wantP {
 		t.Fatalf("profile %+v %v %v", p, ok, err)
@@ -117,6 +119,7 @@ func TestLoginStoresNothingThatWasNotAccepted(t *testing.T) {
 }
 
 func TestLoginWithATokenFromTheEnvironment(t *testing.T) {
+	ctx := context.Background()
 	fake := newFakeAPI(t)
 	h := newHarness(t)
 	token := jwt("user:1", h.now.Add(5*time.Minute))
@@ -125,11 +128,11 @@ func TestLoginWithATokenFromTheEnvironment(t *testing.T) {
 	if out := h.ok("auth", "login", "--api-url", fake.srv.URL, "--profile", "prod"); !strings.Contains(out, "the token expires at 2026-12-21T10:05:00Z") {
 		t.Fatalf("printed %q", out)
 	}
-	_, cred, ok, _ := profile.NewStore(h.config).Get("prod")
+	_, cred, ok, _ := profile.NewStore(h.config).Get(ctx, "prod")
 	if !ok || cred.APIKey != "" || cred.Token != token {
 		t.Fatalf("credential %+v", cred)
 	}
-	if _, _, ok, _ := profile.NewStore(h.config).Get(profile.DefaultName); ok {
+	if _, _, ok, _ := profile.NewStore(h.config).Get(ctx, profile.DefaultName); ok {
 		t.Fatal("the login stored the default profile")
 	}
 }
@@ -148,13 +151,14 @@ func TestLoginWarnsOfWhatTravelsWithoutTLS(t *testing.T) {
 // A token about to expire is renewed with the API key before the call, and
 // stored for the next command.
 func TestAnExpiringTokenIsRenewedAndStored(t *testing.T) {
+	ctx := context.Background()
 	fake := newFakeAPI(t)
 	h := newHarness(t)
 	h.login(fake)
 	store := profile.NewStore(h.config)
-	p, cred, _, _ := store.Get(profile.DefaultName)
+	p, cred, _, _ := store.Get(ctx, profile.DefaultName)
 	cred.Token, cred.TokenExpiresAt = "old", h.now.Add(30*time.Second).Unix()
-	if err := store.Save(profile.DefaultName, p, cred); err != nil {
+	if err := store.Save(ctx, profile.DefaultName, p, cred); err != nil {
 		t.Fatal(err)
 	}
 	fresh := jwt("apikey:1", h.now.Add(10*time.Minute))
@@ -164,7 +168,7 @@ func TestAnExpiringTokenIsRenewedAndStored(t *testing.T) {
 	if got := fake.only("GET", nsPath+"/functions").bearer(); got != fresh {
 		t.Fatalf("the call carried %q", got)
 	}
-	_, stored, _, _ := store.Get(profile.DefaultName)
+	_, stored, _, _ := store.Get(ctx, profile.DefaultName)
 	if stored.Token != fresh || stored.TokenExpiresAt != h.now.Add(10*time.Minute).Unix() {
 		t.Fatalf("stored %+v", stored)
 	}
@@ -194,10 +198,11 @@ func TestARefusedTokenIsReplacedOnce(t *testing.T) {
 }
 
 func TestATokenWithoutAKeyEnds(t *testing.T) {
+	ctx := context.Background()
 	fake := newFakeAPI(t)
 	h := newHarness(t)
 	store := profile.NewStore(h.config)
-	_ = store.Save(profile.DefaultName, profile.Profile{APIURL: fake.srv.URL, Tenant: "acme"},
+	_ = store.Save(ctx, profile.DefaultName, profile.Profile{APIURL: fake.srv.URL, Tenant: "acme"},
 		profile.Credential{Token: "t", TokenExpiresAt: h.now.Add(-time.Minute).Unix()})
 	r := h.run("fn", "list")
 	if r.code != failure.ExitUsage || !strings.Contains(r.stderr, "the access token of profile default expired at 2026-12-21T09:59:00Z") {
@@ -206,14 +211,15 @@ func TestATokenWithoutAKeyEnds(t *testing.T) {
 }
 
 func TestTiktiOutOfReachIsNotARefusedKey(t *testing.T) {
+	ctx := context.Background()
 	fake := newFakeAPI(t)
 	h := newHarness(t)
 	h.login(fake)
 	store := profile.NewStore(h.config)
-	p, cred, _, _ := store.Get(profile.DefaultName)
+	p, cred, _, _ := store.Get(ctx, profile.DefaultName)
 	cred.TokenExpiresAt = h.now.Add(-time.Minute).Unix()
 	p.TokenURL = "http://127.0.0.1:1/v1/oauth2/token"
-	_ = store.Save(profile.DefaultName, p, cred)
+	_ = store.Save(ctx, profile.DefaultName, p, cred)
 	r := h.run("fn", "list")
 	if r.code != failure.ExitRetry || !strings.Contains(r.stderr, "could not get an access token from Tikti at http://127.0.0.1:1") {
 		t.Fatalf("exit %d: %q", r.code, r.stderr)
@@ -237,9 +243,14 @@ func TestLogs(t *testing.T) {
 	if q := fake.requests("GET", logs)[0].Query; !strings.Contains(q, "format=ndjson") {
 		t.Fatalf("query %q", q)
 	}
-	// Followed, the log ends with its trailer.
+	// Followed, the log ends with its trailer, and each read asks the
+	// server to hold it until there is a line, as the lines of a live log
+	// come while the function runs.
 	if out := h.ok("logs", "a1", "--follow"); !strings.Contains(out, "[info] one") {
 		t.Fatalf("follow %q", out)
+	}
+	if reads := fake.requests("GET", logs); !strings.Contains(reads[len(reads)-1].Query, "wait=") {
+		t.Fatalf("the follow read the log with %q", reads[len(reads)-1].Query)
 	}
 }
 

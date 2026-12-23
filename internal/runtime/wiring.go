@@ -39,6 +39,12 @@ type Wiring struct {
 	// (cs_invoker_pool.isolation.python). False runs it as the user of the
 	// program. Other systems have no such namespaces and ignore it.
 	IsolatePython bool
+	// KeepPython keeps the cs-python interpreter of an invocation alive for
+	// the next invocation of the same version of the same function, with the
+	// same secrets, which then finds the handler imported. A function's
+	// process of the invoker sets it: it runs one function, one invocation
+	// at a time. False starts an interpreter for each invocation.
+	KeepPython bool
 	// Invoker runs the functions that functions call (cs.invoke). Nil makes
 	// such a call fail with CS_INVOKER_UNAVAILABLE.
 	Invoker FunctionInvoker

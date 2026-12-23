@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -129,13 +130,14 @@ func TestARefusedCredentialOfTheEnvironment(t *testing.T) {
 // Without the URL of a control plane, a credential of the environment is
 // not a login.
 func TestACredentialWithoutAControlPlane(t *testing.T) {
+	ctx := context.Background()
 	h := newHarness(t)
 	h.env[EnvToken] = "t"
 	r := h.run("fn", "list")
 	if r.code != failure.ExitUsage || !strings.Contains(r.stderr, "error: not logged in\nnext step: "+loginHint) {
 		t.Fatalf("exit %d: %q", r.code, r.stderr)
 	}
-	if _, _, ok, _ := profile.NewStore(h.config).Get(profile.DefaultName); ok {
+	if _, _, ok, _ := profile.NewStore(h.config).Get(ctx, profile.DefaultName); ok {
 		t.Fatal("a profile was stored")
 	}
 }

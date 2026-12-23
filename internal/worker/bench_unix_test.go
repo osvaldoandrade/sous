@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os/exec"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/osvaldoandrade/sous/internal/bundle"
 	"github.com/osvaldoandrade/sous/internal/domain"
+	"github.com/osvaldoandrade/sous/internal/testutil/wasmmod"
 )
 
 // benchSource is a cs-js function whose helpers take at least size bytes,
@@ -58,24 +60,61 @@ func BenchmarkPoolExecute(b *testing.B) {
 	for _, start := range starts {
 		for _, size := range sizes {
 			b.Run(start.how+"/"+size.name, func(b *testing.B) {
-				benchmarkPool(b, start.how, start.function, start.spare, start.keep, size.bytes)
+				benchmarkPool(b, start.how, start.function, start.spare, start.keep, benchBundle(b, size.bytes))
 			})
 		}
 	}
 }
 
-func benchmarkPool(b *testing.B, how, function string, spare, keep, size int) {
-	var last atomic.Value
-	pool, err := New(Config{
-		// A kept process runs every invocation of the benchmark.
-		Spare: spare, Keep: keep, MaxUses: 1 << 30,
-		MaxResultBytes: 256 << 10, MaxErrorBytes: 64 << 10, MaxLogBytes: 1 << 20,
-		Started: func(how string) { last.Store(how) },
-	})
+// BenchmarkPoolExecuteWasm measures an invocation of a cs-wasm function, a
+// small one and one of about 215 KB, in a process kept from the last
+// invocation of the function.
+func BenchmarkPoolExecuteWasm(b *testing.B) {
+	for _, size := range []struct {
+		name    string
+		fillers int
+	}{{"small", 0}, {"large", 1100}} {
+		b.Run(StartKept+"/"+size.name, func(b *testing.B) {
+			benchmarkPool(b, StartKept, "acme/bench-wasm@1", 1, 1, benchWasmBundle(b, size.fillers))
+		})
+	}
+}
+
+// BenchmarkPoolExecutePython measures an invocation of a cs-python function
+// that answers at once through a Pool, as an invoker runs it, its interpreter
+// in namespaces of its own where the system has them: in a process kept from
+// the last invocation of the function, and in a spare process that was ready.
+func BenchmarkPoolExecutePython(b *testing.B) {
+	if _, err := exec.LookPath("python3"); err != nil {
+		b.Skip(err)
+	}
+	manifest, err := json.Marshal(manifestFor(domain.RuntimeCSPython, 128))
 	if err != nil {
 		b.Fatal(err)
 	}
-	b.Cleanup(pool.Close)
+	source := "def handler(event, ctx):\n    return {\"statusCode\": 200, \"headers\": {}, \"body\": \"ok\"}\n"
+	raw, _, _, err := bundle.BuildCanonical(map[string][]byte{"function.py": []byte(source), "manifest.json": manifest})
+	if err != nil {
+		b.Fatal(err)
+	}
+	for _, start := range []struct {
+		how         string
+		function    string
+		spare, keep int
+	}{
+		{StartKept, "acme/bench@1", 1, 1},
+		{StartSpare, "", 1, 0},
+	} {
+		b.Run(start.how, func(b *testing.B) {
+			benchmarkPool(b, start.how, start.function, start.spare, start.keep, raw, func(c *Config) { c.IsolatePython = true })
+		})
+	}
+}
+
+// benchBundle is the bundle of a cs-js function of about size bytes
+// (benchSource).
+func benchBundle(b *testing.B, size int) []byte {
+	b.Helper()
 	manifest, err := json.Marshal(manifestFor(domain.RuntimeCSJS, 128))
 	if err != nil {
 		b.Fatal(err)
@@ -84,6 +123,43 @@ func benchmarkPool(b *testing.B, how, function string, spare, keep, size int) {
 	if err != nil {
 		b.Fatal(err)
 	}
+	return raw
+}
+
+// benchWasmBundle is the bundle of a cs-wasm function whose handle answers a
+// static response and whose module carries fillers functions besides
+// (wasmmod.Module.Fillers).
+func benchWasmBundle(b *testing.B, fillers int) []byte {
+	b.Helper()
+	response := []byte(`{"statusCode":200,"headers":{},"body":"ok"}`)
+	module := wasmmod.Module{Data: response, Handle: wasmmod.Answer(0, uint32(len(response))), Fillers: fillers}.Build()
+	manifest, err := json.Marshal(manifestFor(domain.RuntimeCSWASM, 128))
+	if err != nil {
+		b.Fatal(err)
+	}
+	raw, _, _, err := bundle.BuildCanonical(map[string][]byte{"module.wasm": module, "manifest.json": manifest})
+	if err != nil {
+		b.Fatal(err)
+	}
+	return raw
+}
+
+func benchmarkPool(b *testing.B, how, function string, spare, keep int, raw []byte, change ...func(*Config)) {
+	var last atomic.Value
+	cfg := Config{
+		// A kept process runs every invocation of the benchmark.
+		Spare: spare, Keep: keep, MaxUses: 1 << 30,
+		MaxResultBytes: 256 << 10, MaxErrorBytes: 64 << 10, MaxLogBytes: 1 << 20,
+		Started: func(how string) { last.Store(how) },
+	}
+	for _, c := range change {
+		c(&cfg)
+	}
+	pool, err := New(cfg)
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.Cleanup(pool.Close)
 	deadline := time.Now().Add(time.Hour)
 	job := Job{
 		Function: function,

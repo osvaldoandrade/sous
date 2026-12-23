@@ -63,6 +63,7 @@ type Job struct {
 	MemoryMB     int
 	Deadline     time.Time
 	Trace        map[string]string
+	Log          func(line string)
 }
 
 // Pool cannot be had on this system.

@@ -31,6 +31,7 @@ type Metrics struct {
 	processes          *prometheus.CounterVec
 	stopped            *prometheus.CounterVec
 	activations        *activationWrites
+	liveLogs           *liveLogWrites
 	caches             *cacheLookups
 	stages             *prometheus.HistogramVec
 	// byFunction says that the invocation series carry the namespace and
@@ -84,8 +85,8 @@ func NewMetrics(opts ...MetricsOption) *Metrics {
 		Help: "Invocations with a caller waiting that the invoker refused for lack of room.",
 	}, []string{"reason"})
 	m.queueLag = prometheus.NewGaugeVec(prometheus.GaugeOpts{
-		Name: "cs_invoker_queue_lag_ms",
-		Help: "How long the message last taken from a queue had waited there, in milliseconds.",
+		Name: "cs_invoker_queue_lag_seconds",
+		Help: "How long the message last taken from a queue had waited there, in seconds.",
 	}, []string{"topic"})
 	m.coldStarts = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "cs_invoker_cold_starts_total",
@@ -106,6 +107,8 @@ func NewMetrics(opts ...MetricsOption) *Metrics {
 	m.registry.MustRegister(m.invocations, m.invocationDuration, m.apiRequests, m.apiDuration, m.inflight, m.refused, m.queueLag, m.coldStarts, m.scheduleTicks, m.processes, m.stopped)
 	m.activations = newActivationWrites()
 	m.registry.MustRegister(m.activations.collectors()...)
+	m.liveLogs = newLiveLogWrites()
+	m.registry.MustRegister(m.liveLogs.collectors()...)
 	m.caches = newCacheLookups()
 	m.stages = newStageHistogram()
 	m.registry.MustRegister(m.caches, m.stages)
@@ -182,7 +185,7 @@ func (m *Metrics) Refused(reason string) {
 // QueueLag records how long the message just taken had waited on its topic.
 func (m *Metrics) QueueLag(topic string, waited time.Duration) {
 	if m != nil {
-		m.queueLag.WithLabelValues(topic).Set(float64(max(waited, 0).Milliseconds()))
+		m.queueLag.WithLabelValues(topic).Set(max(waited, 0).Seconds())
 	}
 }
 

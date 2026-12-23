@@ -64,6 +64,7 @@ type logServer struct {
 	pages      []string
 	statuses   []string
 	logReads   []string
+	logWaits   []string
 	waitsAsked []string
 }
 
@@ -88,6 +89,7 @@ func (s *logServer) answer(w http.ResponseWriter, r request) {
 		}
 		page := s.pages[min(len(s.logReads), len(s.pages)-1)]
 		s.logReads = append(s.logReads, r.Query.Get("cursor"))
+		s.logWaits = append(s.logWaits, r.Query.Get("wait"))
 		if page == "fail" {
 			writeError(w, 503, "CS_STORAGE_UNAVAILABLE", "down")
 			return
@@ -97,6 +99,10 @@ func (s *logServer) answer(w http.ResponseWriter, r request) {
 	case "/v1/tenants/acme/activations/act-1":
 		status := s.statuses[min(len(s.waitsAsked), len(s.statuses)-1)]
 		s.waitsAsked = append(s.waitsAsked, r.Query.Get("wait"))
+		if status == "missing" {
+			writeError(w, 404, "CS_NOT_FOUND", "activation")
+			return
+		}
 		writeJSON(w, http.StatusOK, api.Activation{ActivationID: "act-1", Status: status})
 	default:
 		writeError(w, 404, "CS_NOT_FOUND", r.Path)
@@ -138,8 +144,67 @@ func TestFollowWaitsForTheActivationAndReadsItsLogToTheEnd(t *testing.T) {
 	if want := []string{"", "0", "0", "2"}; !reflect.DeepEqual(s.logReads, want) {
 		t.Errorf("cursors %q, want %q", s.logReads, want)
 	}
-	if want := []string{"60s", "60s"}; !reflect.DeepEqual(s.waitsAsked, want) {
-		t.Errorf("waits %q, want %q", s.waitsAsked, want)
+	// The reads of the log are held while the activation runs, and the
+	// reads of the activation, after an empty page, are not.
+	if want := []string{"60s", "60s", "", ""}; !reflect.DeepEqual(s.logWaits, want) {
+		t.Errorf("waits of the log %q, want %q", s.logWaits, want)
+	}
+	if want := []string{"", ""}; !reflect.DeepEqual(s.waitsAsked, want) {
+		t.Errorf("waits of the activation %q, want %q", s.waitsAsked, want)
+	}
+}
+
+// A live log is read as it is written: each page as the server answers it,
+// in order and once, while the activation runs, until the trailer ends it.
+func TestFollowReadsALiveLogAsItIsWritten(t *testing.T) {
+	s := &logServer{
+		pages: []string{
+			stream(entry(0, "[info] a"), trailer(false, 1)),
+			stream(trailer(false, 1)),
+			stream(entry(1, "[info] b"), trailer(false, 2)),
+			stream(trailer(true, 2)),
+		},
+		statuses: []string{api.ActivationRunning},
+	}
+	h := newHarness(t, s.answer)
+	lines, err := collect(t, h.c.Logs.Follow(context.Background(), "act-1", ListOptions{}))
+	if err != nil || !reflect.DeepEqual(lines, []string{"0:[info] a", "1:[info] b"}) {
+		t.Fatalf("lines %q, error %v", lines, err)
+	}
+	if want := []string{"", "1", "1", "2"}; !reflect.DeepEqual(s.logReads, want) {
+		t.Errorf("cursors %q, want %q", s.logReads, want)
+	}
+	if want := []string{"60s", "60s", "60s", "60s"}; !reflect.DeepEqual(s.logWaits, want) {
+		t.Errorf("waits of the log %q, want %q", s.logWaits, want)
+	}
+	// One read of the activation, after the empty page, which the server
+	// answered at once: a pause before the next read of the log.
+	if len(s.waitsAsked) != 1 || !equalDurations(h.waits(), []time.Duration{100 * time.Millisecond}) {
+		t.Errorf("%d reads of the activation, pauses %v", len(s.waitsAsked), h.waits())
+	}
+}
+
+// A call whose caller waits is on record once it ended. Its live log can be
+// read before: a follower that read lines of it goes on while the activation
+// is not found, and one that read none fails as before.
+func TestFollowGoesOnWithALiveLogOfAnActivationNotYetOnRecord(t *testing.T) {
+	s := &logServer{
+		pages: []string{
+			stream(entry(0, "a"), trailer(false, 1)),
+			stream(trailer(false, 1)),
+			stream(entry(1, "b"), trailer(true, 2)),
+		},
+		statuses: []string{"missing"},
+	}
+	h := newHarness(t, s.answer)
+	lines, err := collect(t, h.c.Logs.Follow(context.Background(), "act-1", ListOptions{}))
+	if err != nil || !reflect.DeepEqual(lines, []string{"0:a", "1:b"}) {
+		t.Fatalf("lines %q, error %v", lines, err)
+	}
+	none := &logServer{pages: []string{stream(trailer(false, 0))}, statuses: []string{"missing"}}
+	h = newHarness(t, none.answer)
+	if _, err := collect(t, h.c.Logs.Follow(context.Background(), "act-1", ListOptions{})); ErrorCodeOf(err) != api.CodeNotFound {
+		t.Fatalf("a follower of an activation that is nowhere: %v", err)
 	}
 }
 

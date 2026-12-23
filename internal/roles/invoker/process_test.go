@@ -27,6 +27,7 @@ import (
 	secretsmemory "github.com/osvaldoandrade/sous/internal/plugins/secrets/memory"
 	"github.com/osvaldoandrade/sous/internal/roles"
 	"github.com/osvaldoandrade/sous/internal/runtime"
+	"github.com/osvaldoandrade/sous/internal/runtime/python"
 	"github.com/osvaldoandrade/sous/internal/testutil"
 	"github.com/osvaldoandrade/sous/internal/testutil/wasmmod"
 	"github.com/osvaldoandrade/sous/internal/worker"
@@ -35,6 +36,9 @@ import (
 // The test binary is also the program an invoker starts for each function,
 // when a test runs functions in processes of their own.
 func TestMain(m *testing.M) {
+	// It also builds the sandbox of a cs-python interpreter that an
+	// invoker that isolates them starts, as cs-server does.
+	python.RunIfSandbox()
 	worker.RunIfChild(testRuntimes)
 	os.Exit(m.Run())
 }
@@ -253,6 +257,37 @@ func TestTheRuntimeOfABundle(t *testing.T) {
 		if got := capabilitiesOfBundle(broken); !reflect.DeepEqual(got, domain.ManifestCapabilities{}) {
 			t.Fatalf("the capabilities of %s = %+v, want none", name, got)
 		}
+	}
+}
+
+// The capabilities of a bundle the invoker holds are read once, for as long
+// as it holds the bundle, and are those of its manifest; those of a bundle
+// it does not hold are read every time.
+func TestTheCapabilitiesOfAHeldBundleAreReadOnce(t *testing.T) {
+	manifest := defaultInvokerManifest()
+	raw, sha := buildInvokerBundleWithManifest(t, manifest, `export default function() {}`)
+	manifest.Capabilities.KV.Prefixes = []string{"other:"}
+	other, otherSHA := buildInvokerBundleWithManifest(t, manifest, `export default function() {}`)
+	cache := newBundleCache(1, 1<<20)
+	cache.Put(sha, raw)
+	if got, want := cache.capabilitiesOf(sha, raw), capabilitiesOfBundle(raw); !reflect.DeepEqual(got, want) {
+		t.Fatalf("the capabilities of a held bundle = %+v, want %+v", got, want)
+	}
+	if len(cache.capabilities) != 1 {
+		t.Fatalf("the capabilities of a held bundle were not kept: %v", cache.capabilities)
+	}
+	if got, want := cache.capabilitiesOf(otherSHA, other), capabilitiesOfBundle(other); !reflect.DeepEqual(got, want) {
+		t.Fatalf("the capabilities of a bundle not held = %+v, want %+v", got, want)
+	}
+	// The other bundle takes the only place, and the first goes with what was
+	// read of it.
+	cache.Put(otherSHA, other)
+	if _, kept := cache.capabilities[sha]; kept || len(cache.capabilities) != 0 {
+		t.Fatalf("the capabilities of a bundle let go of are kept: %v", cache.capabilities)
+	}
+	var none *bundleCache
+	if got, want := none.capabilitiesOf(sha, raw), capabilitiesOfBundle(raw); !reflect.DeepEqual(got, want) {
+		t.Fatalf("without a cache the capabilities = %+v, want %+v", got, want)
 	}
 }
 

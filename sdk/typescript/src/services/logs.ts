@@ -1,5 +1,5 @@
-import { holdFor, untilFinal } from "../awaiting.js";
-import { SousError, SousNetworkError } from "../errors.js";
+import { firstPauseMs, heldAtLeastMs, holdFor, isPending, longestPauseMs } from "../awaiting.js";
+import { SousApiError, SousError, SousNetworkError } from "../errors.js";
 import { isRecord, parseJson } from "../json.js";
 import { linesOf } from "../lines.js";
 import type { ActivationLogs, LogEntry, LogTrailer } from "../models.js";
@@ -40,8 +40,9 @@ export class LogsService extends Service {
   /**
    * One page of the log, as the operation answers it (getActivationLogs):
    * `chunks`, `next_cursor`, empty after the last page, and `truncated`.
-   * While the activation is queued or running its log reads as empty: it is
-   * stored whole when the function returns.
+   * While the activation is queued or running its log reads as the lines
+   * written so far, when the version's logs are live, and as empty
+   * otherwise: it is stored whole when the function returns.
    */
   async listPage(activationId: string, options: PageOptions = {}): Promise<ActivationLogs> {
     return this.transport.json({
@@ -54,8 +55,8 @@ export class LogsService extends Service {
 
   /**
    * Every line of the log there is now, page after page, with its offset
-   * (getActivationLogs as NDJSON). It ends at the end of the log, and does
-   * not wait for an activation that runs: `follow` does.
+   * (getActivationLogs as NDJSON). It ends at the end of what is stored, and
+   * does not wait for an activation that runs: `follow` does.
    */
   async *list(activationId: string, options: LogReadOptions = {}): AsyncIterable<LogEntry> {
     let cursor = options.cursor === "" ? undefined : options.cursor;
@@ -71,17 +72,25 @@ export class LogsService extends Service {
   /**
    * Every line of the log, as it becomes readable, until the log is whole
    * (getActivationLogs as NDJSON). Each page streams through the body of its
-   * answer and ends with its trailer. While the activation runs, the follower
-   * waits for it to be final, then reads its log to the end. The signal, or
-   * leaving the loop, stops it.
+   * answer and ends with its trailer. While the activation runs, each read
+   * asks the server to hold its answer until there is a line (`wait`), so
+   * that the lines of a function whose log is live come as they are written;
+   * after a page without one, the follower reads the activation to learn
+   * whether it ended, and once it did, reads its log to the end. A follower
+   * that read lines goes on while the activation is not on record yet, as a
+   * call whose caller waits is not until it ends. The signal, or leaving the
+   * loop, stops it.
    */
   async *follow(activationId: string, options: LogReadOptions = {}): AsyncIterable<LogEntry> {
     const { signal } = options;
     let cursor = options.cursor === "" ? undefined : options.cursor;
+    let read = cursor !== undefined;
     let final = false;
     let settling = 0;
+    let pause = firstPauseMs;
     for (;;) {
-      const { trailer, entries } = yield* this.#page(activationId, cursor, options);
+      const started = Date.now();
+      const { trailer, entries } = yield* this.#page(activationId, cursor, options, final ? undefined : holdFor);
       if (trailer.eof) {
         return;
       }
@@ -89,18 +98,41 @@ export class LogsService extends Service {
         cursor = trailer.next_cursor;
       }
       if (entries > 0) {
+        read = true;
+        pause = firstPauseMs;
         continue;
       }
-      if (!final) {
-        await untilFinal(() => this.#activations.get(activationId, { wait: holdFor, signal }), signal);
-        final = true;
+      if (final) {
+        const settle = settlePausesMs[settling++];
+        if (settle === undefined) {
+          return;
+        }
+        await sleep(settle, signal);
         continue;
       }
-      const pause = settlePausesMs[settling++];
-      if (pause === undefined) {
-        return;
+      final = await this.#ended(activationId, read, signal);
+      // A server that answered at once, without holding the read, is not
+      // asked again at once.
+      if (final || Date.now() - started >= heldAtLeastMs) {
+        continue;
       }
       await sleep(pause, signal);
+      pause = Math.min(pause * 2, longestPauseMs);
+    }
+  }
+
+  /**
+   * Whether the activation ended, read at once. One that is not on record
+   * has not, when the follower already read lines of its log.
+   */
+  async #ended(activationId: string, read: boolean, signal: AbortSignal | undefined): Promise<boolean> {
+    try {
+      return !isPending((await this.#activations.get(activationId, { signal })).status);
+    } catch (error) {
+      if (read && error instanceof SousApiError && error.code === "CS_NOT_FOUND") {
+        return false;
+      }
+      throw error;
     }
   }
 
@@ -112,12 +144,13 @@ export class LogsService extends Service {
     activationId: string,
     cursor: string | undefined,
     options: LogReadOptions,
+    wait?: string,
   ): AsyncGenerator<LogEntry, { trailer: LogTrailer; entries: number }, undefined> {
     const { signal } = options;
     const call: Call = {
       method: "GET",
       path: path`/v1/tenants/${this.tenant}/activations/${activationId}/logs`,
-      query: { format: "ndjson", cursor, limit: options.limit },
+      query: { format: "ndjson", wait, cursor, limit: options.limit },
       accept: "application/x-ndjson",
       signal,
     };

@@ -259,7 +259,7 @@ cs_http_gateway:
     max_query_bytes: 16384
   rate_limits:
     tenant_rps: 200
-    function_rps: 20
+    function_rps: 0
 ```
 
 `cs_http_gateway` tunes the `gateway` role, the HTTP-invoke ingress.
@@ -272,9 +272,9 @@ cs_http_gateway:
 - `limits.max_header_bytes` — total header bytes per request. Above the cap, `400 CS_VALIDATION_FAILED`. Default `65536` (64 KiB).
 - `limits.max_query_bytes` — combined query-string size per request. Above the cap, `400 CS_VALIDATION_FAILED`. Default `16384` (16 KiB).
 - `rate_limits.tenant_rps` — steady-state per-tenant token-bucket rate enforced in-process per replica. When the bucket empties the gateway returns `429 CS_RATE_LIMITED` with a `Retry-After` header. Default `200`.
-- `rate_limits.function_rps` — reserved. Nothing limits the rate of a single function yet.
+- `rate_limits.function_rps` — steady-state token-bucket rate of each function of a tenant, on top of `tenant_rps`, enforced in-process per replica on the same routes. A function over it gets `429 CS_RATE_LIMITED` with a `Retry-After` header and the message `function rate limit exceeded`, while the other functions of its tenant go on: its refused requests do not count against `tenant_rps`. A function is named by its tenant, namespace and name, whatever alias or version a call names. Default `0`, which sets no rate per function.
 
-The burst of the bucket equals `tenant_rps`; there is no separate setting for it. The gateway has no timeout setting of its own for the invocation: a call waits for the invoker until the deadline of the invocation, which is the version's timeout, and 15 seconds more for the invoker to record the outcome and answer. A load balancer or proxy in front of the gateway or the control plane must allow a request as long: the longest `timeout_ms` of the functions it serves plus that margin. See [Operators Capacity and Limits](Operators-Capacity-and-Limits) for the throughput model.
+The burst of a tenant's bucket equals `tenant_rps`, and that of a function's bucket `function_rps`; there is no separate setting for them. The gateway has no timeout setting of its own for the invocation: a call waits for the invoker until the deadline of the invocation, which is the version's timeout, and 15 seconds more for the invoker to record the outcome and answer. A load balancer or proxy in front of the gateway or the control plane must allow a request as long: the longest `timeout_ms` of the functions it serves plus that margin. See [Operators Capacity and Limits](Operators-Capacity-and-Limits) for the throughput model.
 
 ## cs_invoker_pool
 
@@ -292,6 +292,7 @@ cs_invoker_pool:
     spare: 4
     spare_min: 1
     keep: 32
+    python: namespaces
   cache:
     bundles_max: 1000
     bytes_max: 536870912
@@ -325,8 +326,9 @@ cs_invoker_pool:
 - `isolation.spare` — how many fresh function processes wait ready, at the most, for functions that have none of their own. The invoker keeps as many ready as invocations took fresh processes (spare or started on demand) in the busiest second of the last minute, from `spare_min` to `spare`: a burst of such functions finds the next burst like it ready, and a minute without one ends the spares beyond `spare_min`. An invocation that finds none ready starts one, which takes a few milliseconds more and is counted in `cs_invoker_function_processes_total{start="on_demand"}`. Default `4`; a missing value or one below `1` means the default; a value above `256` fails the load of the file. Used only with `mode: process`.
 - `isolation.spare_min` — how many fresh function processes wait ready however few were taken lately. Default `1`, or `spare` when that is less; `0` keeps none ready while no invocation needs one, so that the first one after a quiet minute starts its own; a value below `0` or above `spare` fails the load of the file. Used only with `mode: process`.
 - `isolation.keep` — how many processes that ran a function are kept, in all, for the next invocation of the same version of that function. A kept process waits up to one minute and runs at most 1000 invocations; neither is configurable. Default `32`; `0` keeps none, so that every invocation runs in a process that nothing ran in before, at the cost of starting one each time; a value below `0` or above `4096` fails the load of the file. Used only with `mode: process`.
+- `isolation.python` — how cs-python interpreters run. `namespaces`: each interpreter runs in Linux namespaces of its own, as an unprivileged user that sees only its scratch directory and what `python3` needs, with no network; where the system or the container's policy refuses the namespaces, a cs-python function fails with `IsolationUnavailable` instead of running unisolated. The invoker tries one interpreter so as it starts, on Linux, and says what it found in its log, in the last line of its `/readyz` and in `cs_python_isolation_available` (see [Security](Operators-Security#the-runtimes) and [cs-python and its namespaces](Operators-Deployment-Kubernetes#cs-python-and-its-namespaces)). `none`: each interpreter runs as the user of the server, which the server warns of at start, for installations that run only code they trust; it also warns when that user is root. A file without the setting means `namespaces`; any other value fails the load of the file. Systems other than Linux have no such namespaces, and run every interpreter as the user of the server.
 - `cache.bundles_max`, `cache.bytes_max` — bounds of the invoker's bundle cache: how many bundles it keeps and how many bytes they may be together. Bundles are cached by their SHA-256, so an entry never goes stale; when a bound is passed, the bundle used longest ago is dropped. A bundle is verified against its digest when it is read from storage. A missing or zero value for either turns the cache off, and every invocation reads its bundle from the database.
-- `cache.code_bytes_max` — how much memory the compiled code of functions may take in one process, in bytes. The runtimes compile the code of a function once, the files of a cs-js function into goja programs and a cs-wasm module through wazero, and keep it for the next invocations, named by the SHA-256 digest of the code, so an entry never goes stale; when the bound is passed, the code used longest ago is dropped, and compiled again when it runs again. Every invocation still runs the compiled code in a runtime of its own, so nothing of one invocation reaches the next. The size of an entry is estimated from the size of its code: eight times the source of a cs-js file, three times a cs-wasm module, about what they take compiled. With `isolation.mode: process` each function process has this bound for the code of its own function; with `none` the invoker has it for all functions. Default `134217728` (128 MiB); a missing or zero value means the default, and a value below `0` fails the load of the file.
+- `cache.code_bytes_max` — how much memory the compiled code of functions may take in one process, in bytes. The runtimes compile the code of a function once, the files of a cs-js function into goja programs and a cs-wasm module through wazero, and keep it for the next invocations, named by the SHA-256 digest of the code, so an entry never goes stale; when the bound is passed, the code used longest ago is dropped, and compiled again when it runs again. Every invocation still runs the compiled code in a goja runtime or a wazero instance of its own, so nothing of one invocation reaches the next. The size of an entry is estimated from the size of its code: eight times the source of a cs-js file, about what it takes compiled, and four times a cs-wasm module, about what it takes compiled and its bytes, which the runtime keeps to find the module again without hashing them. With `isolation.mode: process` each function process has this bound for the code of its own function; with `none` the invoker has it for all functions. Default `134217728` (128 MiB); a missing or zero value means the default, and a value below `0` fails the load of the file.
 - `limits.max_result_bytes` — maximum size of the result a function returns, encoded as JSON as it is stored. The end of a longer body is cut until the result fits, and the answer carries `X-CS-Truncated`. Default `262144` (256 KiB), at most `524288`.
 - `limits.max_error_bytes` — maximum size of the error payload. Above the cap the error is truncated and `X-CS-Truncated: error` is stamped on the response. Default `65536` (64 KiB).
 - `limits.invoke_depth` — how many calls of `cs.invoke` deep a chain of functions may go from its first function: a function that an HTTP request, a schedule or any other trigger started is at depth 0, the function it calls at depth 1, and so on. The call that would go deeper fails with `CS_INVOKE_DEPTH_EXCEEDED` and runs nothing, so that functions that call each other, A to B to A, end. Default `8`; a missing value or `0` means the default; a value below `0` or above `32` fails the load of the file. See [Calling another function](Reference-Host-Contract#calling-another-function).
@@ -375,7 +377,7 @@ cs_cadence_poller:
 
 `cs_cadence_poller` says how the processes of an installation reach Cadence, and tunes the `cadence` role, the Cadence poller. The role starts only when `--roles` names it, and it listens on `:8084`, which is not configurable. Sous speaks the gRPC API of the Cadence frontend (`uber.cadence.api.v1`) directly; see [Cadence Activities](Event-Sources-Cadence-Activities#how-sous-reaches-cadence).
 
-- `cadence.addr` — `host:port` of the gRPC API of the Cadence frontend. A host without a port uses `7833`. The variable `CS_CADENCE_ADDR` overrides it. Empty means the installation has no Cadence: the `cadence` role then refuses to start, and a heartbeat of a function fails with `CS_CADENCE_HEARTBEAT_FAILED`. The poller needs it to take and answer tasks, and the invoker to record the heartbeats of the activities it runs, so every process with either role needs it; the Helm chart sets `cadence-frontend:7833` for all of them.
+- `cadence.addr` — `host:port` of the gRPC API of the Cadence frontend. A host without a port uses `7833`. The variable `CS_CADENCE_ADDR` overrides it. Empty means the installation has no Cadence: the `cadence` role then refuses to start, and a heartbeat of a function fails with `CS_CADENCE_HEARTBEAT_FAILED`. The poller needs it to take and answer tasks, and the invoker to record the heartbeats of the activities it runs, so every process with either role needs it. The Helm chart leaves it empty and the poller out; an installation with Cadence sets it once in the chart's values, and every Deployment gets it.
 - `cadence.identity` — how the process names itself to Cadence in its answers and heartbeats. Default `sous@<hostname>`. Polls carry the `worker_id` of their binding instead.
 - `cadence.tls.enabled` — connect with TLS. Without it the connection is plain gRPC.
 - `cadence.tls.ca_file` — PEM file of the authorities the frontend's certificate must come from. Empty means those of the system.
@@ -387,20 +389,10 @@ cs_cadence_poller:
 
 ## Activation sampling
 
-Activation sampling lives on the trigger of an invocation rather than in the YAML config. The invoker reads the `sampling` block of the trigger and dispatches every activation through the matching `Decider`. The block shape, validation rules, and retention impact are documented in [Operators Observability](Operators-Observability).
+Activation sampling is not a YAML knob: it is a policy of a function, declared as `sampling` in its manifest or given as `config.sampling` when a version is published, and the invoker applies it to the activations of that version. The block shape, validation rules, the invocations whose records are kept in full whatever the policy says, and the retention impact are documented in [Operators Observability](Operators-Observability#activation-sampling).
 
-```yaml
-trigger:
-  type: http
-  source:
-    method: POST
-    path: /webhook
-  sampling:
-    mode: tail
-    head_per_minute: 50
-    tail_on_error: true
-    tail_on_slow_ms: 250
-    probability: 0.05
+```json
+"sampling": { "mode": "tail", "tailOnError": true, "tailOnSlowMs": 250 }
 ```
 
 ## Environment variable overrides

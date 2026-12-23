@@ -64,8 +64,9 @@ func (s *Service) commit(ctx context.Context, c candidate) (Result, error) {
 
 // published answers a publish of a draft that an earlier publish consumed:
 // the version it became. What the request says of the configuration must be
-// what the version has, or it is 409 CS_IDEMPOTENCY_CONFLICT; the limits and
-// capabilities it leaves out are those the manifest gave. Nothing is stored
+// what the version has, or it is 409 CS_IDEMPOTENCY_CONFLICT; the limits,
+// capabilities, durability and sampling it leaves out are those the manifest
+// gave. Nothing is stored
 // and the alias does not move.
 func (s *Service) published(ctx context.Context, id functions.ID, draftID string, cfg domain.VersionConfig) (Result, error) {
 	// The draft has its number since its publish: this reads it.
@@ -89,8 +90,8 @@ func (s *Service) published(ctx context.Context, id functions.ID, draftID string
 }
 
 // asked is the stored configuration as a request that asked for it says it:
-// without the limits, capabilities and durability the request left to the
-// manifest.
+// without the limits, capabilities, durability, logs and sampling the request
+// left to the manifest.
 func asked(stored, req domain.VersionConfig) domain.VersionConfig {
 	if req.TimeoutMS == 0 {
 		stored.TimeoutMS = 0
@@ -106,6 +107,12 @@ func asked(stored, req domain.VersionConfig) domain.VersionConfig {
 	}
 	if req.Durability == "" {
 		stored.Durability = ""
+	}
+	if req.Sampling == nil {
+		stored.Sampling = nil
+	}
+	if req.Logs == "" {
+		stored.Logs = ""
 	}
 	return normalized(stored)
 }
