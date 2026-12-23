@@ -4,7 +4,8 @@ package python
 
 import (
 	"fmt"
-	"reflect"
+	"os"
+	"path/filepath"
 	"syscall"
 	"testing"
 	"time"
@@ -13,19 +14,21 @@ import (
 )
 
 // A descriptor the server holds without close-on-exec, as one its own parent
-// left it, does not reach the interpreter: the interpreter holds its standard
-// streams and the two ends of the bridge, and nothing else.
+// left it, does not reach the interpreter: the interpreter holds the two ends
+// of the bridge, and no descriptor of the file the server holds. Descriptors
+// the interpreter opens for itself, which some builds of Python do, are its
+// own.
 func TestTheInterpreterHoldsNoDescriptorItInherited(t *testing.T) {
 	skipIfNoPython3(t)
-	fd := inheritable(t)
+	fd, file := inheritable(t)
 	src := fmt.Sprintf(`
 import os
 def handler(event, ctx):
     found = []
     for fd in range(3, %d):
         try:
-            os.fstat(fd)
-            found.append(fd)
+            st = os.fstat(fd)
+            found.append([fd, st.st_dev, st.st_ino])
         except OSError:
             pass
     return found
@@ -35,22 +38,36 @@ def handler(event, ctx):
 	outs := append([]rt.ExecutionOutput{bridgeRunner(newDoubles(t), 0).Execute(t.Context(), bundle, defaultInvocation(10*time.Second))},
 		keptOutcomes(t, t.Context(), keptRunner(t, newDoubles(t), 0), bundle, 10*time.Second)...)
 	for _, out := range outs {
-		var found []int
+		var found [][3]uint64
 		body(t, out, &found)
-		if want := []int{bridgeReadFD, bridgeWriteFD}; !reflect.DeepEqual(found, want) {
-			t.Fatalf("the interpreter holds the descriptors %v above its standard streams, want %v (the server holds %d)", found, want, fd)
+		held := map[uint64]bool{}
+		for _, d := range found {
+			held[d[0]] = true
+			if d[0] == uint64(fd) || (d[1] == file.dev && d[2] == file.ino) {
+				t.Fatalf("the interpreter holds descriptor %d of the file the server holds at %d (all it holds above its standard streams: %v)", d[0], fd, found)
+			}
+		}
+		if !held[bridgeReadFD] || !held[bridgeWriteFD] {
+			t.Fatalf("the interpreter holds %v above its standard streams, without both ends of the bridge", found)
 		}
 	}
 }
 
-// inheritable opens /dev/null in the process of the test as a descriptor
+// fileID names a file by its device and inode.
+type fileID struct{ dev, ino uint64 }
+
+// inheritable opens a file of the test in its process as a descriptor
 // without close-on-exec, numbered 100 or above, as the descriptors a parent
-// leaves a server come, and closes it when the test ends. The number keeps it
-// clear of the bridge, which the interpreter gets at 3 and 4 over whatever
-// was there.
-func inheritable(t *testing.T) int {
+// leaves a server come, and closes it when the test ends. It returns the
+// descriptor and the file it names. The number keeps it clear of the bridge,
+// which the interpreter gets at 3 and 4 over whatever was there.
+func inheritable(t *testing.T) (int, fileID) {
 	t.Helper()
-	low, err := syscall.Open("/dev/null", syscall.O_RDONLY|syscall.O_CLOEXEC, 0)
+	path := filepath.Join(t.TempDir(), "held")
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	low, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_CLOEXEC, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,5 +79,9 @@ func inheritable(t *testing.T) int {
 		t.Fatal(errno)
 	}
 	t.Cleanup(func() { _ = syscall.Close(int(fd)) })
-	return int(fd)
+	var st syscall.Stat_t
+	if err := syscall.Fstat(int(fd), &st); err != nil {
+		t.Fatal(err)
+	}
+	return int(fd), fileID{dev: uint64(st.Dev), ino: st.Ino} //nolint:unconvert // Dev is int32 on darwin and uint64 on linux
 }
