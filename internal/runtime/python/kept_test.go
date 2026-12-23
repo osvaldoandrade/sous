@@ -287,16 +287,19 @@ func TestAKeptInterpreterIsReplacedBeforeItsProcessorTimeRunsShort(t *testing.T)
 	skipIfNoPython3(t)
 	r := keptRunner(t, newDoubles(t), 0)
 	bundle := buildPyBundle(t, defaultManifest(), counting)
-	// A deadline of 3 s allows 4 s of processor time.
+	// A deadline of 10 s allows 11 s of processor time, and the interpreter
+	// keeps a second more than that, so that after 1.5 s of an invocation
+	// the next one does not fit. The deadline is long enough for a loaded
+	// machine to give the burn its 1.5 s before it comes.
 	invoke := func(n int, burn float64) int {
-		req := invocationOf(n, "", 3*time.Second)
+		req := invocationOf(n, "", 10*time.Second)
 		if burn > 0 {
 			req.Event = map[string]any{"n": n, "mode": "burn", "seconds": burn}
 		}
 		return runs(t, r.Execute(t.Context(), bundle, req))
 	}
 	if got := []int{invoke(1, 0), invoke(2, 1.5), invoke(3, 0), invoke(4, 0)}; !slices.Equal(got, []int{1, 2, 1, 2}) {
-		t.Fatalf("the invocations counted %v: after 1.5 s of the 4 s an invocation may use, the next one needs an interpreter of its own", got)
+		t.Fatalf("the invocations counted %v: after 1.5 s of the 11 s an invocation may use, the next one needs an interpreter of its own", got)
 	}
 }
 
