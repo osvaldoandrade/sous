@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"os/exec"
 	goruntime "runtime"
 	"sync"
@@ -85,9 +84,7 @@ def handler(event, ctx):
     return {"statusCode": 200, "headers": {}, "body": "%d %d %d" % (os.getpid(), os.getuid(), len(others))}
 `)
 	out := h.run(t.Context(), t, jobFor("acme", raw, 64, 10*time.Second))
-	if out.Error != nil && out.Error.Type == python.ErrorTypeIsolationUnavailable && os.Getenv("SOUS_REQUIRE_PYTHON_ISOLATION") == "" {
-		t.Skipf("this system cannot run a cs-python interpreter in namespaces of its own: %s", out.Error.Message)
-	}
+	skipWithoutIsolation(t, out)
 	if out.Status != "success" || out.Result == nil || out.Result.Body != "1 1000 0" {
 		t.Fatalf("the interpreter of a function's process = %s %+v %+v", out.Status, out.Error, out.Result)
 	}

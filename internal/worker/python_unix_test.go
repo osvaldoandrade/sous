@@ -4,6 +4,7 @@ package worker
 
 import (
 	"encoding/json"
+	"os"
 	"os/exec"
 	"reflect"
 	"strings"
@@ -13,7 +14,19 @@ import (
 	"github.com/osvaldoandrade/sous/internal/bundle"
 	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
+	"github.com/osvaldoandrade/sous/internal/runtime"
+	"github.com/osvaldoandrade/sous/internal/runtime/python"
 )
+
+// skipWithoutIsolation skips a test whose interpreter this system could not
+// put in namespaces of its own, as out says, unless
+// SOUS_REQUIRE_PYTHON_ISOLATION says that it must.
+func skipWithoutIsolation(t *testing.T, out runtime.ExecutionOutput) {
+	t.Helper()
+	if out.Error != nil && out.Error.Type == python.ErrorTypeIsolationUnavailable && os.Getenv("SOUS_REQUIRE_PYTHON_ISOLATION") == "" {
+		t.Skipf("this system cannot run a cs-python interpreter in namespaces of its own: %s", out.Error.Message)
+	}
+}
 
 // A cs-python function in a process of its own makes its host calls through
 // the process, which serves its bridge, and the invoker, which checks each
@@ -118,6 +131,7 @@ def handler(event, ctx):
 		job.Request.Event = map[string]any{"n": i}
 		job.Env = map[string]string{"TOKEN": tc.token}
 		out := h.run(t.Context(), t, job)
+		skipWithoutIsolation(t, out)
 		if out.Status != "success" || out.Result == nil || out.Result.Body != tc.want {
 			t.Fatalf("run %d = %s %+v %+v, want %q", i, out.Status, out.Error, out.Result, tc.want)
 		}
@@ -150,6 +164,7 @@ def handler(event, ctx):
 		job := named("acme/fn@1", jobFor("acme", raw, 64, 2*time.Second))
 		job.Request.Event = map[string]any{"sleep": sleep}
 		out := h.run(t.Context(), t, job)
+		skipWithoutIsolation(t, out)
 		if out.Result != nil {
 			body = out.Result.Body
 		}
