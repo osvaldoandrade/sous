@@ -252,14 +252,17 @@ function fetchRepeats(): boolean {
  * The body of a request that must not be sent twice, as a stream, which Deno
  * cannot send again; a request without a body gets an empty one. A stream has
  * no type of its own, so the headers get the one fetch gives the body.
+ *
+ * The stream of a Response alone does not do: Deno knows it, takes the bytes
+ * it was made of and sends those. Hence the TransformStream.
  */
-function sentOnce(body: RequestBody | undefined, headers: Headers): { body: ReadableStream | null; duplex: "half" } {
+function sentOnce(body: RequestBody | undefined, headers: Headers): { body: ReadableStream | undefined; duplex: "half" } {
   const packed = new Response((body ?? new Uint8Array()) as BodyInit);
   const type = packed.headers.get("content-type");
   if (type !== null && !headers.has("content-type")) {
     headers.set("content-type", type);
   }
-  return { body: packed.body, duplex: "half" };
+  return { body: packed.body?.pipeThrough(new TransformStream()), duplex: "half" };
 }
 
 function queryOf(query: Readonly<Record<string, QueryValue>> | undefined): URLSearchParams {
