@@ -1906,6 +1906,155 @@
       ]
     },
     {
+      "name": "logs-live",
+      "description": "The log of a function whose log is live, read while it runs. The function logs a line and waits for a gate that the scenario opens only after it read that line. logs.follow then reads both lines to the end of the log, and the log stored at the end has each once.",
+      "vars": {
+        "fn": "conf-${run}-live"
+      },
+      "steps": [
+        {
+          "name": "deploy a function that logs, waits for its gate and logs again",
+          "call": "functions.deploy",
+          "args": {
+            "alias": "live",
+            "config": {
+              "authz": {
+                "invoke_http_roles": [
+                  "cs:function:invoke:api"
+                ]
+              }
+            },
+            "fixture": "live-logger",
+            "function": "${fn}"
+          }
+        },
+        {
+          "name": "run it without waiting",
+          "call": "invocations.async",
+          "args": {
+            "body": {
+              "event": {
+                "gate": "${run}"
+              },
+              "ref": {
+                "alias": "live"
+              }
+            },
+            "function": "${fn}"
+          },
+          "save": {
+            "act": "activation_id"
+          }
+        },
+        {
+          "name": "the first line, which the function logged before its gate opened",
+          "call": "logs.listPage",
+          "args": {
+            "activation_id": "${act}"
+          },
+          "eventually": {
+            "timeout_ms": 30000,
+            "interval_ms": 200
+          },
+          "expect": {
+            "result": {
+              "chunks": [
+                {
+                  "$contains": "before the gate"
+                }
+              ],
+              "truncated": false
+            }
+          }
+        },
+        {
+          "name": "the function still runs",
+          "call": "activations.get",
+          "args": {
+            "activation_id": "${act}"
+          },
+          "expect": {
+            "result": {
+              "activation_id": "${act}",
+              "status": "running"
+            }
+          }
+        },
+        {
+          "name": "open the gate",
+          "call": "invocations.sync",
+          "args": {
+            "body": {
+              "event": {
+                "gate": "${run}",
+                "open": true
+              },
+              "ref": {
+                "alias": "live"
+              }
+            },
+            "function": "${fn}"
+          },
+          "expect": {
+            "result": {
+              "result": {
+                "body": "opened"
+              },
+              "status": "success"
+            }
+          }
+        },
+        {
+          "name": "follow the log to its end",
+          "call": "logs.follow",
+          "args": {
+            "activation_id": "${act}"
+          },
+          "expect": {
+            "result": [
+              {
+                "line": {
+                  "$contains": "before the gate"
+                },
+                "offset": 0
+              },
+              {
+                "line": {
+                  "$contains": "after the gate"
+                },
+                "offset": 1
+              }
+            ]
+          }
+        },
+        {
+          "name": "the log stored at the end has each line once",
+          "call": "logs.list",
+          "args": {
+            "activation_id": "${act}"
+          },
+          "expect": {
+            "result": [
+              {
+                "$contains": "before the gate"
+              },
+              {
+                "$contains": "after the gate"
+              }
+            ]
+          }
+        }
+      ],
+      "cleanup": [
+        {
+          "call": "functions.delete",
+          "args": {
+            "function": "${fn}"
+          }
+        }
+      ]
+    },
+    {
       "name": "pagination",
       "description": "Five functions in a namespace of their own, read two at a time. The pages follow each other by next_cursor, in the order of the names, up to a page without one; functions.list walks every page by itself. The namespace is listed while it holds functions.",
       "namespace": "conf-${run}",

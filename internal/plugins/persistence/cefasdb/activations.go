@@ -60,6 +60,12 @@ func (s *Store) CompleteActivation(ctx context.Context, rec domain.Activation, t
 	return s.putActivation(ctx, rec, ttl, condition{expression: "status = :running", values: map[string]string{"running": statusRunning}})
 }
 
+// AbandonActivation records the final state of a queued activation that will
+// not run. It returns false when the activation is not queued.
+func (s *Store) AbandonActivation(ctx context.Context, rec domain.Activation, ttl time.Duration) (bool, error) {
+	return s.putActivation(ctx, rec, ttl, condition{expression: "status = :queued", values: map[string]string{"queued": statusQueued}})
+}
+
 // putActivation writes the record of an activation if cond holds.
 func (s *Store) putActivation(ctx context.Context, rec domain.Activation, ttl time.Duration, cond condition) (bool, error) {
 	s.capResult(&rec)
@@ -73,12 +79,24 @@ func (s *Store) putActivation(ctx context.Context, rec domain.Activation, ttl ti
 }
 
 // GetActivation reads an activation. One that expired, as its tombstone
-// tells, is CS_ACTIVATION_TTL_EXPIRED rather than not found.
+// tells, is CS_ACTIVATION_TTL_EXPIRED rather than not found. One without a
+// record whose function runs now and writes a live log (StartLiveLog) reads
+// as running.
 func (s *Store) GetActivation(ctx context.Context, tenant, activationID string) (domain.Activation, error) {
 	p := activationPartition(tenant, activationID)
 	var rec domain.Activation
 	_, err := s.getJSON(ctx, "activation", p.row(recordRow), &rec)
 	if !errors.Is(err, persistence.ErrNotFound) {
+		return rec, err
+	}
+	if run, started, runErr := s.liveRunOf(ctx, p); runErr != nil {
+		return rec, runErr
+	} else if started && !s.over(run) {
+		// The run may have ended between the two reads.
+		_, err = s.getJSON(ctx, "activation", p.row(recordRow), &rec)
+		if errors.Is(err, persistence.ErrNotFound) {
+			return run.Activation, nil
+		}
 		return rec, err
 	}
 	if _, existed, tombErr := s.db.get(ctx, p.row(tombstoneRow)); tombErr == nil && existed {

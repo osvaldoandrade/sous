@@ -49,6 +49,20 @@ func (s *countingStore) AppendLiveLog(ctx context.Context, part domain.LiveLogPa
 	return s.Provider.AppendLiveLog(ctx, part)
 }
 
+// StartLiveLog fails while failLiveStart says so.
+func (s *countingStore) StartLiveLog(ctx context.Context, run domain.LiveLogRun) error {
+	if s.failLiveStart.Load() {
+		return errStorageDown
+	}
+	return s.Provider.StartLiveLog(ctx, run)
+}
+
+// DropLiveLog counts the removals that are done.
+func (s *countingStore) DropLiveLog(ctx context.Context, tenant, activationID, run string) error {
+	defer s.drops.Add(1)
+	return s.Provider.DropLiveLog(ctx, tenant, activationID, run)
+}
+
 // liveOf returns the lines given to the live writes of an activation.
 func (s *countingStore) liveOf(activationID string) []string {
 	s.liveMu.Lock()

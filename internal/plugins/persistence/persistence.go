@@ -71,7 +71,8 @@ type LogPage struct {
 	// End says that the log is complete and the page reaches its last
 	// line. A log is stored whole once its activation finished; before that
 	// it reads as the lines written while the function runs, if its log is
-	// live, and as empty otherwise, without End.
+	// live, and as empty otherwise, without End. The lines of a run that is
+	// over and stored no log end with End too.
 	End bool
 }
 
@@ -149,8 +150,13 @@ type Provider interface {
 	// CompleteActivation records the final state. It returns false when the
 	// activation is not running, so only one execution can complete it.
 	CompleteActivation(ctx context.Context, rec domain.Activation, ttl time.Duration) (bool, error)
+	// AbandonActivation records the final state of a queued activation that
+	// will not run. It returns false, and writes nothing, when the
+	// activation is not queued, as when another delivery started it.
+	AbandonActivation(ctx context.Context, rec domain.Activation, ttl time.Duration) (bool, error)
 	// GetActivation fails with CS_ACTIVATION_TTL_EXPIRED for a while after a
-	// finished activation expired, and as not found otherwise.
+	// finished activation expired, and as not found otherwise. An activation
+	// without a record reads as running while a run of StartLiveLog lasts.
 	GetActivation(ctx context.Context, tenant, activationID string) (domain.Activation, error)
 	IsActivationTerminal(ctx context.Context, tenant, activationID string) (bool, domain.Activation, error)
 	// RecordActivation stores, in one write, an activation that was not
@@ -177,9 +183,19 @@ type Provider interface {
 	// one write: those of a function whose log is live (domain.LogsLive).
 	// ListLogs reads them while the log is not stored whole.
 	AppendLiveLog(ctx context.Context, part domain.LiveLogPart) error
+	// StartLiveLog records that a run of an activation that is on record
+	// only once it ended writes its log live. EndLiveLog says that such a
+	// run is over without an end on record, unless another one started
+	// since; without it, the run is over at run.Until.
+	StartLiveLog(ctx context.Context, run domain.LiveLogRun) error
+	EndLiveLog(ctx context.Context, run domain.LiveLogRun) error
+	// DropLiveLog removes the lines a run wrote with AppendLiveLog. It is
+	// called once the log of the activation is stored whole.
+	DropLiveLog(ctx context.Context, tenant, activationID, run string) error
 	// ListLogs reads a page of the log of an activation: the log stored
 	// whole once the activation finished, or else the lines written while
-	// it runs, if any, in pages that never say End.
+	// it runs, if any. Those pages say End only at the end of the lines of
+	// a run of StartLiveLog that is over: no more will come.
 	ListLogs(ctx context.Context, tenant, activationID string, offset, limit int64) (LogPage, error)
 	// AppendActivationChild links an activation to the one that triggered
 	// it. GetActivationChildren lists the children, oldest first.

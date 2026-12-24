@@ -53,7 +53,7 @@ conformance suite runs it through all three:
 | Aliases | `setAlias`, `getAlias`, `listAliases`, `deleteAlias` | `alias-rollback`, `cleanup-deletes` |
 | Invocations | `invokeFunction` (sync and async), `getActivation` with `?wait=`, and through the gateway `invokeWebGet`, `invokeWebPost`, `invokeWebPut`, `invokeWebPatch`, `invokeWebDelete`, `invokeWebPathGet`, `invokeWebPathPost`, `invokeWebPathPut`, `invokeWebPathPatch`, `invokeWebPathDelete` | `invoke-sync`, `invoke-async-wait`, `invoke-http`, `error-rate-limited` |
 | Activations | `listActivations`, `getActivation`, `getActivationTree` | `invoke-sync`, `invoke-async-wait` |
-| Logs | `getActivationLogs`: a page, every line, and followed | `logs` |
+| Logs | `getActivationLogs`: a page, every line, and followed | `logs`, `logs-live` |
 | Schedules | `createSchedule`, `listSchedules`, `getSchedule`, `deleteSchedule` | `schedules` |
 | Cadence worker bindings | `createWorkerBinding`, `listWorkerBindings`, `getWorkerBinding`, `updateWorkerBinding`, `deleteWorkerBinding` | `workers` |
 | codeQ subscriptions | `createSubscription`, `listSubscriptions`, `getSubscription`, `updateSubscription`, `deleteSubscription`, `enableSubscription`, `disableSubscription` | `subscriptions-lifecycle`, `error-conflict-subscription` |

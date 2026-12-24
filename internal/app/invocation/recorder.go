@@ -24,6 +24,17 @@ type Record struct {
 	// as Deferrable decides. A recorder that writes every record before it
 	// returns, as DurableRecorder does, writes this one too.
 	Deferred bool
+	// Written, when set, is called once the activation and its log are
+	// stored, by whichever goroutine stored them: it must not wait. It is
+	// not called for a record that could not be written.
+	Written func()
+}
+
+// Stored calls Written, if the record has it.
+func (r Record) Stored() {
+	if r.Written != nil {
+		r.Written()
+	}
 }
 
 // Recorder makes the activations of an invoker durable.
@@ -78,7 +89,11 @@ func (r DurableRecorder) Finish(ctx context.Context, rec Record) error {
 	defer cancel()
 	final := rec.Activation
 	if !rec.Started {
-		return r.store.RecordActivation(ctx, final, rec.Logs, rec.TTL)
+		if err := r.store.RecordActivation(ctx, final, rec.Logs, rec.TTL); err != nil {
+			return err
+		}
+		rec.Stored()
+		return nil
 	}
 	updated, err := r.store.CompleteActivation(ctx, final, rec.TTL)
 	if err != nil {
@@ -87,5 +102,9 @@ func (r DurableRecorder) Finish(ctx context.Context, rec Record) error {
 	if !updated {
 		return cserrors.New(cserrors.CSStorageCASFailed, "activation state changed concurrently")
 	}
-	return r.store.SaveActivationLogs(ctx, final, rec.Logs, rec.TTL)
+	if err := r.store.SaveActivationLogs(ctx, final, rec.Logs, rec.TTL); err != nil {
+		return err
+	}
+	rec.Stored()
+	return nil
 }

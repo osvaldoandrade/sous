@@ -26,6 +26,8 @@ type job struct {
 	sampling   sampling
 	// recorded says that the sampling keeps a record of the activation.
 	recorded bool
+	// live is the run whose log is written live; nil for another.
+	live *liveRun
 
 	env    map[string]string
 	egress *egress.Policy
@@ -214,6 +216,7 @@ func (e *Executor) record(ctx context.Context, j *job, out runtime.ExecutionOutp
 		rec := invocation.Record{
 			Activation: terminal, Logs: logs, TTL: j.ttl, Started: !j.waits,
 			Deferred: invocation.Deferrable(j.req, j.target.Version.Config),
+			Written:  e.dropLiveLog(ctx, j),
 		}
 		if err := e.recordTo().Finish(ctx, rec); err != nil {
 			return domain.InvocationResult{}, err

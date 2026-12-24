@@ -24,12 +24,111 @@ const (
 	// first line>, at most logLinesPerRow lines each. A part of the log is
 	// written in rows from its first line on, so that the rows of a run
 	// never overlap, whatever parts its writer gave.
+
+	// liveRunRow says that a run of an activation that is not on record
+	// writes its log live, and until when it may store its end.
+	liveRunRow = "log-run"
+	attrRun    = "run" // of the liveRunRow
 )
 
 // liveHead is what the liveLogRow of an activation holds.
 type liveHead struct {
 	Run   string `json:"run"`
 	Lines int64  `json:"lines"`
+}
+
+// liveRun is what the liveRunRow of an activation holds.
+type liveRun struct {
+	Activation domain.Activation `json:"activation"`
+	UntilMS    int64             `json:"until_ms"`
+}
+
+// StartLiveLog records that a run of an activation that is on record only
+// once it ended starts and writes its log live. Until run.Until, or
+// EndLiveLog, the activation reads as running; after it, the log ends where
+// the lines of the run do, unless it was stored whole. The latest run of an
+// activation takes the place of the one before.
+func (s *Store) StartLiveLog(ctx context.Context, run domain.LiveLogRun) error {
+	r, err := liveRunRowOf(run)
+	if err != nil {
+		return err
+	}
+	return writeFailure("live log", s.db.putAll(ctx, []row{r}))
+}
+
+// EndLiveLog says that a run StartLiveLog recorded is over and stores no
+// end, instead of letting its readers wait until run.Until. It changes
+// nothing when another run started since.
+func (s *Store) EndLiveLog(ctx context.Context, run domain.LiveLogRun) error {
+	run.Until = s.db.now()
+	r, err := liveRunRowOf(run)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.put(ctx, r, condition{expression: attrRun + " = :run", values: map[string]string{"run": run.Run}})
+	return writeFailure("live log", err)
+}
+
+// liveRunRowOf returns the row of a run. It outlives run.Until by the TTL, so
+// that whoever follows the log learns that it is over.
+func liveRunRowOf(run domain.LiveLogRun) (row, error) {
+	doc, err := json.Marshal(liveRun{Activation: run.Activation, UntilMS: run.Until.UnixMilli()})
+	if err != nil {
+		return row{}, err
+	}
+	return row{
+		key:     activationPartition(run.Activation.Tenant, run.Activation.ActivationID).row(liveRunRow),
+		doc:     doc,
+		attrs:   map[string]string{attrRun: run.Run},
+		expires: run.Until.Add(run.TTL),
+	}, nil
+}
+
+// liveRunOf reads the run that StartLiveLog recorded last, if any.
+func (s *Store) liveRunOf(ctx context.Context, p partition) (run liveRun, started bool, err error) {
+	_, err = s.getJSON(ctx, "live log", p.row(liveRunRow), &run)
+	if errors.Is(err, persistence.ErrNotFound) {
+		return run, false, nil
+	}
+	return run, err == nil, err
+}
+
+// over reports whether a run can no longer store its end.
+func (s *Store) over(run liveRun) bool { return s.db.now().UnixMilli() >= run.UntilMS }
+
+// neverStored reports whether the log of an activation, which was not there
+// a moment ago, will not come: the run that wrote it is over, and no other
+// one, of queued work, is on record as going on. A reader that finds the log
+// missing once more after that has read all there is.
+func (s *Store) neverStored(ctx context.Context, p partition) (bool, error) {
+	run, started, err := s.liveRunOf(ctx, p)
+	if err != nil || !started || !s.over(run) {
+		return false, err
+	}
+	var rec domain.Activation
+	_, err = s.getJSON(ctx, "activation", p.row(recordRow), &rec)
+	if errors.Is(err, persistence.ErrNotFound) {
+		return true, nil
+	}
+	return err == nil && rec.Finished(), err
+}
+
+// DropLiveLog removes the lines of a run once the log of its activation is
+// stored whole, which holds them too. A reader that finds them gone reads
+// the whole log (errLinesGone). The row that counts them stays until it
+// expires: another run may write it at any time.
+func (s *Store) DropLiveLog(ctx context.Context, tenant, activationID, run string) error {
+	p := activationPartition(tenant, activationID)
+	low, high := p.under(liveLogRow, run)
+	rows, err := s.db.list(ctx, p, low, high, 0)
+	if err != nil {
+		return readFailure("live log", err)
+	}
+	keys := make([]rowKey, len(rows))
+	for i, r := range rows {
+		keys[i] = r.key
+	}
+	return writeFailure("live log", s.db.removeAll(ctx, keys))
 }
 
 // AppendLiveLog stores, in one write, lines of the log of an activation that
@@ -90,7 +189,7 @@ func (s *Store) liveLogs(ctx context.Context, p partition, offset, limit int64, 
 }
 
 // errLinesGone comes with a page that lacks lines the run stored: they
-// expired.
+// expired, or were removed once the log was stored whole (DropLiveLog).
 var errLinesGone = errors.New("lines of the live log are gone")
 
 // liveLines returns the lines from offset to end of rows of a run, in order.

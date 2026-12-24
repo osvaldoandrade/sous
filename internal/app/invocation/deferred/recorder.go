@@ -170,6 +170,8 @@ type entry struct {
 	rec    domain.FinishedActivation
 	size   int
 	queued time.Time
+	// written is invocation.Record.Written.
+	written func()
 }
 
 // New returns a Recorder that writes to store, and starts its writer, which
@@ -219,6 +221,8 @@ func (r *Recorder) enqueue(rec invocation.Record) (fallback string) {
 		rec:    domain.FinishedActivation{Activation: rec.Activation, Logs: rec.Logs, TTL: rec.TTL},
 		size:   sizeOf(rec),
 		queued: r.opts.Now(),
+
+		written: rec.Stored,
 	}
 	r.gate.RLock()
 	defer r.gate.RUnlock()

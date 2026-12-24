@@ -34,6 +34,7 @@ type FakePersistence struct {
 	ResolveVersionFn              func(context.Context, string, string, string, string, int64) (int64, error)
 	StartActivationFn             func(context.Context, domain.Activation, time.Duration) (bool, error)
 	CompleteActivationFn          func(context.Context, domain.Activation, time.Duration) (bool, error)
+	AbandonActivationFn           func(context.Context, domain.Activation, time.Duration) (bool, error)
 	GetActivationFn               func(context.Context, string, string) (domain.Activation, error)
 	IsActivationTerminalFn        func(context.Context, string, string) (bool, domain.Activation, error)
 	RecordActivationFn            func(context.Context, domain.Activation, []string, time.Duration) error

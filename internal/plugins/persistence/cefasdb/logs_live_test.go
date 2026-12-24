@@ -138,10 +138,11 @@ func TestAReadWhoseLiveLinesGo(t *testing.T) {
 		offset, limit int64
 		want          []string
 		end           bool
-		reads         int // of single rows: the log, the live head, the log again
+		reads         int // of single rows: the log, the live head, the log again,
+		// and whether the run is over when there is no line to give
 	}{
 		"all, stored whole":      {2, 0, true, 0, 10, numbered("final", 0, 3), true, 3},
-		"all, expired":           {2, 0, false, 0, 10, []string{}, false, 3},
+		"all, expired":           {2, 0, false, 0, 10, []string{}, false, 4},
 		"a part, stored whole":   {600, 256, true, 200, 200, numbered("final", 200, 200), false, 3},
 		"a part, expired":        {600, 256, false, 200, 200, numbered("line", 200, 56), false, 3},
 		"none that the page has": {600, 512, true, 200, 200, numbered("line", 200, 200), false, 2},

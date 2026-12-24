@@ -27,6 +27,20 @@ func IsLogsMode(s string) bool {
 // while they run.
 func (c VersionConfig) LiveLogs() bool { return c.Logs == LogsLive }
 
+// LiveLogRun is a run of an activation that writes its log live and is on
+// record only once it ended, as a call whose caller waits is.
+type LiveLogRun struct {
+	// Activation is the activation as it runs.
+	Activation Activation
+	// Run names the run, as LiveLogPart.Run does.
+	Run string
+	// Until is when the run is over for certain: its function ended, and its
+	// final state was stored if it ever will be.
+	Until time.Time
+	// TTL is how long the lines of the run live.
+	TTL time.Duration
+}
+
 // LiveLogPart is a part of the log of an activation that runs: lines its
 // function logged, written while it runs (LogsLive).
 type LiveLogPart struct {

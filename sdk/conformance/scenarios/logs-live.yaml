@@ -1,0 +1,58 @@
+# yaml-language-server: $schema=../scenario.schema.json
+name: logs-live
+description: >-
+  The log of a function whose log is live, read while it runs. The function
+  logs a line and waits for a gate that the scenario opens only after it read
+  that line. logs.follow then reads both lines to the end of the log, and the
+  log stored at the end has each once.
+vars:
+  fn: "conf-${run}-live"
+steps:
+  - name: deploy a function that logs, waits for its gate and logs again
+    call: functions.deploy
+    args:
+      fixture: live-logger
+      function: "${fn}"
+      alias: live
+      config: {authz: {invoke_http_roles: ["cs:function:invoke:api"]}}
+  - name: run it without waiting
+    call: invocations.async
+    args:
+      function: "${fn}"
+      body: {ref: {alias: live}, event: {gate: "${run}"}}
+    save: {act: activation_id}
+  - name: the first line, which the function logged before its gate opened
+    call: logs.listPage
+    args: {activation_id: "${act}"}
+    eventually: {timeout_ms: 30000, interval_ms: 200}
+    expect:
+      result:
+        chunks: [{$contains: before the gate}]
+        truncated: false
+  - name: the function still runs
+    call: activations.get
+    args: {activation_id: "${act}"}
+    expect:
+      result: {activation_id: "${act}", status: running}
+  - name: open the gate
+    call: invocations.sync
+    args:
+      function: "${fn}"
+      body: {ref: {alias: live}, event: {gate: "${run}", open: true}}
+    expect:
+      result: {status: success, result: {body: opened}}
+  - name: follow the log to its end
+    call: logs.follow
+    args: {activation_id: "${act}"}
+    expect:
+      result:
+        - {offset: 0, line: {$contains: before the gate}}
+        - {offset: 1, line: {$contains: after the gate}}
+  - name: the log stored at the end has each line once
+    call: logs.list
+    args: {activation_id: "${act}"}
+    expect:
+      result: [{$contains: before the gate}, {$contains: after the gate}]
+cleanup:
+  - call: functions.delete
+    args: {function: "${fn}"}
