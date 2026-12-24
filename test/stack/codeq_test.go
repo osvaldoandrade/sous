@@ -148,7 +148,8 @@ func TestASubscriptionFollowsItsChangesOnTheRealQueue(t *testing.T) {
 	if disabled.Enabled {
 		t.Fatalf(":disable answered %+v", disabled)
 	}
-	time.Sleep(3 * subscriptionRefresh)
+	// The refresh, and the claim that the consumer waits for (two seconds).
+	time.Sleep(3*subscriptionRefresh + 2*time.Second)
 	send("held")
 	time.Sleep(5 * time.Second)
 	if by := readBy("held"); by != "" {
