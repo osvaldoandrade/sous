@@ -113,7 +113,7 @@ A call is repeated only when repeating it cannot do the work twice:
 
 `signing_keys().rotate()` is never repeated, even with a key: the server ignores the key of a rotation, so a repeat would rotate twice.
 
-A call is repeated after a network failure that got no answer, and after 429 or 503, waiting for `Retry-After` when the answer has one and otherwise for an exponential backoff with jitter. Through the gateway only the gateway's own 429 and 503 count, those in the error envelope; any other answer is the function's. The answer to a `HEAD` has no body to tell the two apart, so a `HEAD` through the gateway is repeated after a network failure only. Nothing is repeated after 500 or 504. The default is 3 attempts in all; `RetryPolicy::none()` turns retries off.
+A call is repeated after a network failure that got no answer, and after 429 or 503, waiting for `Retry-After` when the answer has one and otherwise for an exponential backoff with jitter. Through the gateway only the gateway's own 429 and 503 count; an answer marked `X-CS-Answer-From: function` is the function's, whatever its body, and without the mark so is any answer outside the error envelope. The answer to a `HEAD` has no body to tell the two apart, so a `HEAD` through the gateway is repeated after a network failure only. Nothing is repeated after 500 or 504. The default is 3 attempts in all; `RetryPolicy::none()` turns retries off.
 
 A `Retry-After` is waited for whole. One that asks for more than the policy's maximum backoff, 30 s by default, is not: the call is not repeated, and its `Error::Api` comes back at once with its `retry_after`, for the caller to decide. Dropping the call, or a `tokio::time::timeout` around it, ends a wait at once.
 
@@ -183,7 +183,7 @@ let answer = client
 # }
 ```
 
-`async` is a keyword of Rust, so the async invocation is `async_`. `http` returns the function's answer whatever its status, and `error_for_status` turns a status outside 2xx into `Error::Api`; the gateway's own errors, in the error envelope, are `Error::Api` at once.
+`async` is a keyword of Rust, so the async invocation is `async_`. `http` returns the function's answer whatever its status, and `error_for_status` turns a status outside 2xx into `Error::Api`; the gateway's own errors are `Error::Api` at once.
 
 ### Logs
 

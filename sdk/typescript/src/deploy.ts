@@ -1,4 +1,5 @@
 import { SousApiError, SousError } from "./errors.js";
+import { deployKey } from "./idempotency.js";
 import { isRecord } from "./json.js";
 import { entryFile, importPaths, manifestFile, parseManifest, runtimeOf, type FunctionManifest } from "./manifest.js";
 import type { Alias, DraftUploaded, FunctionRecord, VersionConfig, VersionPublished } from "./models.js";
@@ -81,7 +82,9 @@ interface Services {
 
 /**
  * The steps of `cs fn create`, `cs fn draft upload`, `cs fn publish` and
- * `cs fn alias set`, as the Deploy section of sdk/README.md lists them.
+ * `cs fn alias set`, as the Deploy section of sdk/README.md lists them. The
+ * creation and the publish carry Idempotency-Keys of their own, so that the
+ * client can repeat them.
  */
 export async function deployFunction(
   services: Services,
@@ -112,6 +115,11 @@ export async function deployFunction(
     );
   }
 
+  // Both before the first request, so that a runtime that cannot make them
+  // stops the deploy before it sends anything.
+  const createKey = await deployKey();
+  const publishKey = await deployKey();
+
   let record: FunctionRecord;
   let created = false;
   try {
@@ -120,7 +128,7 @@ export async function deployFunction(
     if (!(error instanceof SousApiError && error.status === 404)) {
       throw error;
     }
-    record = await services.functions.create({ name, runtime, entry, handler: "default" }, { signal });
+    record = await services.functions.create({ name, runtime, entry, handler: "default" }, { signal, idempotencyKey: createKey });
     created = true;
   }
 
@@ -134,7 +142,7 @@ export async function deployFunction(
   const version = await services.versions.publish(
     name,
     { draft_id: draft.draft_id, config },
-    { signal, signature },
+    { signal, signature, idempotencyKey: publishKey },
   );
   const alias =
     options.alias === undefined ? undefined : await services.aliases.set(name, options.alias, version.version, { signal });

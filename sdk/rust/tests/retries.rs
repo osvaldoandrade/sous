@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use common::*;
 use futures::future::BoxFuture;
 use serde_json::json;
+use sous_client::reqwest::Method;
 use sous_client::types::ErrorCode;
 use sous_client::{Client, Error, RetryPolicy, TokenSource};
 use wiremock::matchers::{any, header, method};
@@ -202,6 +203,51 @@ async fn a_post_with_an_idempotency_key_is_repeated_with_the_same_key() {
             Some(&b"create-hello-1"[..])
         );
         assert_eq!(request.body, br#"{"name":"hello"}"#);
+    }
+}
+
+/// The server takes a blank key for none, so a repeated POST could do its work
+/// twice. A PUT of the control plane is as repeatable as it is without a key.
+#[tokio::test]
+async fn a_blank_idempotency_key_is_none() {
+    for blank in ["", " ", " \t "] {
+        let server = MockServer::start().await;
+        Mock::given(any())
+            .respond_with(
+                ResponseTemplate::new(503)
+                    .set_body_json(envelope("CS_STORAGE_UNAVAILABLE", "down")),
+            )
+            .mount(&server)
+            .await;
+        let client = client(&server);
+        client
+            .functions()
+            .create(&sous_client::types::CreateFunctionRequest::new("hello"))
+            .idempotency_key(blank)
+            .await
+            .expect_err("503");
+        assert_eq!(count(&server).await, 1, "a POST, key {blank:?}");
+        client
+            .invocations()
+            .http(Method::POST, "hello", "prod")
+            .idempotency_key(blank)
+            .await
+            .expect_err("503");
+        assert_eq!(
+            count(&server).await,
+            2,
+            "through the gateway, key {blank:?}"
+        );
+        client
+            .aliases()
+            .set("hello", "prod", 2)
+            .idempotency_key(blank)
+            .await
+            .expect_err("503");
+        assert_eq!(count(&server).await, 5, "a PUT, key {blank:?}");
+        for request in server.received_requests().await.unwrap_or_default() {
+            assert!(!request.headers.contains_key("idempotency-key"));
+        }
     }
 }
 

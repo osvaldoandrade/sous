@@ -262,9 +262,24 @@ fn message_of(status: u16, body: &[u8]) -> String {
     text.to_owned()
 }
 
+/// Whether an answer of the gateway outside 2xx is the gateway's own error and
+/// not the function's answer. The gateway marks the answers of functions with
+/// `X-CS-Answer-From: function`; without the mark, as from a gateway older than
+/// it, an answer in the error envelope is the gateway's.
+pub(crate) fn is_gateway_error(headers: &HeaderMap, body: &[u8]) -> bool {
+    !is_marked_as_function(headers) && is_envelope(body)
+}
+
+/// Whether the gateway marked an answer as the function's.
+pub(crate) fn is_marked_as_function(headers: &HeaderMap) -> bool {
+    headers
+        .get("x-cs-answer-from")
+        .is_some_and(|v| v.as_bytes() == b"function")
+}
+
 /// Whether a body is an error envelope of the API: an object `error` with a
 /// `code`.
-pub(crate) fn is_envelope(body: &[u8]) -> bool {
+fn is_envelope(body: &[u8]) -> bool {
     #[derive(Deserialize)]
     struct Envelope {
         error: Code,

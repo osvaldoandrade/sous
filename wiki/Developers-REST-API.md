@@ -2009,7 +2009,12 @@ to follow the AWS Lambda HTTPv2 contract:
 }
 ```
 
-Error responses surface as the `CS_*` envelope at the gateway boundary:
+The gateway adds `X-CS-Answer-From: function` to every answer that a
+function returned, and replaces any value the function gave that header. Its
+own errors never carry it, so a function's body that looks like the error
+envelope is not taken for one of them.
+
+Errors of the gateway surface as the `CS_*` envelope, without that header:
 
 | Status | Code                           | When                                                        |
 |--------|--------------------------------|-------------------------------------------------------------|

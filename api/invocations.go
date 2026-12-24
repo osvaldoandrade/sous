@@ -64,3 +64,15 @@ type InvocationError struct {
 	// runs again; nil when it said nothing.
 	Retryable *bool `json:"retryable,omitempty"`
 }
+
+// HeaderAnswerFrom is the header of an answer of the HTTP gateway that says
+// who wrote it. The gateway sets it to AnswerFromFunction on every answer
+// that a function returned, stored answers included, over any value the
+// function gave it, and never on an error of its own. An answer without it is
+// the gateway's own, or comes from a gateway older than the header: there,
+// only a body in the error envelope tells an error of the gateway.
+const HeaderAnswerFrom = "X-CS-Answer-From"
+
+// AnswerFromFunction is the value of HeaderAnswerFrom on the answer of a
+// function.
+const AnswerFromFunction = "function"

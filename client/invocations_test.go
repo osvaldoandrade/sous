@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -180,6 +181,43 @@ func TestHTTPTellsTheGatewayFromTheFunction(t *testing.T) {
 				t.Fatalf("%+v, %v", resp, err)
 			}
 		})
+	}
+}
+
+// An answer the gateway marks as the function's is the function's, even in the
+// error envelope of Sous: it is no error, is not repeated, and renews no token.
+func TestHTTPReadsAMarkedAnswerAsTheFunctions(t *testing.T) {
+	const body = `{"error":{"code":"CS_RATE_LIMITED","message":"from the function"}}`
+	for _, status := range []int{400, 401, 429, 500, 503} {
+		t.Run(strconv.Itoa(status), func(t *testing.T) {
+			tokens := &refresher{}
+			h := newHarness(t, func(w http.ResponseWriter, _ request) {
+				w.Header().Set("X-CS-Answer-From", "function")
+				w.WriteHeader(status)
+				_, _ = w.Write([]byte(body))
+			}, func(o *Options) { o.TokenSource = tokens })
+			resp, err := h.c.Invocations.HTTP(context.Background(), WebRequest{Function: "fn", Ref: "prod"}, IdempotencyKey(key))
+			if err != nil || resp.StatusCode != status || string(resp.Body) != body {
+				t.Errorf("%+v, %v", resp, err)
+			}
+			if n := len(h.requests()); n != 1 {
+				t.Errorf("%d requests, want 1", n)
+			}
+			if n := tokens.refreshes.Load(); n != 0 {
+				t.Errorf("the token was renewed %d times", n)
+			}
+		})
+	}
+}
+
+// The mark means something on the answers of the gateway alone.
+func TestTheControlPlaneIgnoresTheMark(t *testing.T) {
+	h := newHarness(t, func(w http.ResponseWriter, _ request) {
+		w.Header().Set("X-CS-Answer-From", "function")
+		writeError(w, http.StatusNotFound, "CS_NOT_FOUND", "no")
+	})
+	if _, err := h.c.Activations.Get(context.Background(), "act-1"); !IsNotFound(err) {
+		t.Errorf("error %v", err)
 	}
 }
 

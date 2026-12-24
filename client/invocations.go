@@ -151,16 +151,20 @@ type WebResponse struct {
 
 // HTTP sends a request to a function through the HTTP gateway, at
 // /v1/web/{tenant}/{namespace}/{function}/{ref}/{path}, and returns the
-// function's answer, whatever its status. An answer that is an error envelope
-// came from the gateway, not from the function, and is an *APIError: the
-// function could not run, or failed without an answer (CS_RUNTIME_EXCEPTION,
-// CS_RUNTIME_MEMORY_LIMIT), or ran out of time (CS_RUNTIME_TIMEOUT).
+// function's answer, whatever its status. An error of the gateway itself is an
+// *APIError: the function could not run, or failed without an answer
+// (CS_RUNTIME_EXCEPTION, CS_RUNTIME_MEMORY_LIMIT), or ran out of time
+// (CS_RUNTIME_TIMEOUT).
+//
+// The gateway marks the answers of functions (api.HeaderAnswerFrom), so a
+// function may answer in the error envelope of Sous. Without the mark, as from
+// a gateway older than it, an answer in the error envelope is the gateway's.
 //
 // A request with an Idempotency-Key runs the function once, so the client
 // may repeat it, whatever its method. Without a key only a GET or a HEAD is
 // repeated: the function behind the other methods may not be idempotent. A
 // request is repeated after a network failure that left it without an
-// answer, and after the gateway's own 429 or 503, in the error envelope; a
+// answer, and after the gateway's own 429 or 503; a
 // status of the function is its answer, and never repeated. The answer to a
 // HEAD has no body to tell the two apart, so a HEAD is repeated after a
 // network failure alone.

@@ -1463,6 +1463,25 @@
           }
         },
         {
+          "name": "the function's own answer in the error envelope is a result",
+          "call": "invocations.http",
+          "args": {
+            "function": "${fn}",
+            "method": "GET",
+            "ref": "live",
+            "subpath": "lookalike"
+          },
+          "expect": {
+            "result": {
+              "body": "{\"error\":{\"code\":\"CS_RATE_LIMITED\",\"message\":\"from the function\"}}",
+              "headers": {
+                "x-cs-answer-from": "function"
+              },
+              "status": 429
+            }
+          }
+        },
+        {
           "name": "an alias the function does not have is the gateway's own 404",
           "call": "invocations.http",
           "args": {

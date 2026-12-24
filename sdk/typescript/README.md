@@ -157,7 +157,7 @@ A call is retried only when repeating it cannot do the work twice:
 - a `GET`, `PUT` or `DELETE` of the control plane;
 - a `GET` or `HEAD` through the gateway (`invocations.http`). Its other methods are retried only with a key, since the function behind them may not be idempotent.
 
-It is retried after a network failure before any answer, and after 429 and 503, waiting for `Retry-After` when the answer has one and otherwise for an exponential backoff with jitter. It is never retried after 500 or 504. A wait is never longer than `maxBackoffMs`, 30 s by default as in the Go SDK: an answer whose `Retry-After` asks for longer is not waited for, and its `SousApiError` carries the `retryAfter` for the caller to decide on. The call's signal ends a wait at once. Through the gateway, only the gateway's own 429 and 503 count, those in the error envelope: any other answer is the function's, and is returned as it is. The same holds for the 401 that renews the token. A `HEAD` through the gateway is retried after a network failure alone: its answer has no body, so the gateway's own 429 or 503 cannot be told from the function's.
+It is retried after a network failure before any answer, and after 429 and 503, waiting for `Retry-After` when the answer has one and otherwise for an exponential backoff with jitter. It is never retried after 500 or 504. A wait is never longer than `maxBackoffMs`, 30 s by default as in the Go SDK: an answer whose `Retry-After` asks for longer is not waited for, and its `SousApiError` carries the `retryAfter` for the caller to decide on. The call's signal ends a wait at once. Through the gateway, only the gateway's own 429 and 503 count: an answer marked `X-CS-Answer-From: function` is the function's, whatever its body, and without the mark so is any answer outside the error envelope. The function's answer is returned as it is. The same holds for the 401 that renews the token. A `HEAD` through the gateway is retried after a network failure alone: its answer has no body, so the gateway's own 429 or 503 cannot be told from the function's.
 
 The default policy is 3 attempts in all; `{ maxAttempts: 1 }` turns retries off. The calls that change something take an `idempotencyKey`, which makes them safe to retry:
 
@@ -168,6 +168,17 @@ const queued = await sous.invocations.async(
   { idempotencyKey: "reconcile-2026-12-21" },
 );
 ```
+
+The SDK sends no key of its own in these calls, and an empty key counts as none. `newIdempotencyKey()` makes a random one. Make it once for each operation, before its first attempt, and keep it to repeat the operation yourself: a new key runs the operation again.
+
+```ts
+import { newIdempotencyKey } from "@osvaldoandrade/sous";
+
+const idempotencyKey = newIdempotencyKey();
+await sous.invocations.sync("charge", { ref: { alias: "prod" }, event: { order: 42 } }, { idempotencyKey });
+```
+
+It takes its randomness from Web Crypto and throws a `SousError` without it. Scripts on Node 18 have no global `crypto`: set it first, with `import { webcrypto } from "node:crypto"` and `globalThis.crypto ??= webcrypto`.
 
 `signingKeys.rotate` is never retried and takes no Idempotency-Key, which the server ignores for a rotation: each call makes a new signing key.
 
@@ -234,6 +245,8 @@ await sous.functions.uploadDraft("hello", { archive: tarBytes, format: "tar" });
 2. It creates the function when it is missing.
 3. It uploads a draft of `manifest.json`, the entry file of the runtime (`function.js`, `function.py` or `module.wasm`) and the files that the manifest's imports name by `path`. None may be outside the directory.
 4. It publishes the draft, and points the alias at the new version.
+
+The creation and the publish each carry a random Idempotency-Key, so they are retried as the other steps are. The keys last for one `deploy`: calling it again makes new ones.
 
 ```ts
 import { deploy } from "@osvaldoandrade/sous/node";

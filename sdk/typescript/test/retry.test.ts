@@ -66,6 +66,31 @@ test("a POST with an Idempotency-Key is retried, with the same key each time", a
   );
 });
 
+test("an empty Idempotency-Key is none: a POST is sent once, without the header", async (t) => {
+  // The server takes an empty key for none, so a retry could do the work twice.
+  for (const idempotencyKey of ["", "  "]) {
+    for (const answer of [unavailable, dropped]) {
+      const server = await serve(t, (_req, res) => answer(res));
+      const sous = clientOf(server);
+      await assert.rejects(sous.functions.create({ name: "hello" }, { idempotencyKey }));
+      await assert.rejects(sous.invocations.http("hello", "prod", { method: "POST", body: "x", idempotencyKey }));
+      assert.deepEqual(
+        server.requests.map((r) => [r.method, r.headers["idempotency-key"]]),
+        [["POST", undefined], ["POST", undefined]],
+      );
+    }
+  }
+});
+
+test("an empty Idempotency-Key leaves a PUT of the control plane as repeatable as it is", async (t) => {
+  const server = await serve(t, inTurn(unavailable));
+  await clientOf(server).aliases.set("hello", "prod", 3, { idempotencyKey: "" });
+  assert.deepEqual(
+    server.requests.map((r) => [r.method, r.headers["idempotency-key"]]),
+    [["PUT", undefined], ["PUT", undefined]],
+  );
+});
+
 test("500 and 504 are never retried", async (t) => {
   for (const status of [500, 504]) {
     const server = await serve(t, (_req, res) => sendError(res, status, "CS_INTERNAL", "no"));

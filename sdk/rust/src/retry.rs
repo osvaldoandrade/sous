@@ -22,7 +22,7 @@ use std::time::Duration;
 /// It is repeated after a network failure that got no answer, and after an
 /// answer 429 or 503, waiting for the answer's `Retry-After` when it has one
 /// and otherwise for an exponential backoff with jitter. Through the gateway
-/// only the gateway's own 429 and 503 count, those in the error envelope; the
+/// only the gateway's own 429 and 503 count, not the function's; the
 /// answer to a `HEAD` has no body to tell them from the function's, so a
 /// `HEAD` is repeated after a network failure only. A call is never repeated
 /// after 500 or 504: 504 means that the function itself ran out of time.

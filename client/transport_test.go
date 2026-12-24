@@ -3,6 +3,7 @@ package client
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -256,6 +257,47 @@ func TestTheRepeatedPOSTCarriesTheSameKey(t *testing.T) {
 	for _, r := range got {
 		if r.Header.Get("Idempotency-Key") != "key-12345678" || !jsonEqual(t, r.Body, `{"name":"fn","runtime":"","entry":"","handler":""}`) {
 			t.Errorf("request %+v", r)
+		}
+	}
+}
+
+// The server takes a blank key for none, so a repeated POST could do its work
+// twice. A PUT of the control plane is as repeatable as it is without a key.
+func TestABlankKeyIsNone(t *testing.T) {
+	for _, blank := range []string{"", " ", " \t "} {
+		for _, tc := range []struct {
+			name     string
+			call     func(c *Client) error
+			requests int
+		}{
+			{"a POST", func(c *Client) error {
+				_, err := c.Functions.Create(context.Background(), api.CreateFunctionRequest{Name: "fn"}, IdempotencyKey(blank))
+				return err
+			}, 1},
+			{"a POST through the gateway", func(c *Client) error {
+				_, err := c.Invocations.HTTP(context.Background(), WebRequest{Method: http.MethodPost, Function: "fn", Ref: "prod"}, IdempotencyKey(blank))
+				return err
+			}, 1},
+			{"a PUT", func(c *Client) error {
+				_, err := c.Aliases.Set(context.Background(), "fn", "prod", 1, IdempotencyKey(blank))
+				return err
+			}, 3},
+		} {
+			t.Run(fmt.Sprintf("%s, key %q", tc.name, blank), func(t *testing.T) {
+				h := newHarness(t, answers("", 503))
+				if err := tc.call(h.c); StatusOf(err) != 503 {
+					t.Errorf("error %v, want status 503", err)
+				}
+				got := h.requests()
+				if len(got) != tc.requests {
+					t.Errorf("%d requests, want %d", len(got), tc.requests)
+				}
+				for _, r := range got {
+					if keys := r.Header.Values("Idempotency-Key"); len(keys) != 0 {
+						t.Errorf("sent the keys %q", keys)
+					}
+				}
+			})
 		}
 	}
 }

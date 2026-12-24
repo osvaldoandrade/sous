@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"net/http"
 	"net/url"
+	"strings"
 )
 
 // A CallOption changes one call: the headers it sends, or a parameter that
@@ -32,11 +33,15 @@ func applyOptions(opts []CallOption) callOptions {
 // client may repeat it after a failure (see RetryPolicy). The key matches
 // ^[A-Za-z0-9_-]{8,128}$; NewIdempotencyKey makes one. Every POST and PUT of
 // the control plane, and every request to the gateway, take one, but
-// SigningKeys.Rotate.
+// SigningKeys.Rotate. A key that is empty or only spaces counts as none, as it
+// does for the server.
 //
 // Make the key once for each operation, before its first attempt: a new key
 // on each attempt runs the operation again.
 func IdempotencyKey(key string) CallOption {
+	if strings.TrimSpace(key) == "" {
+		key = ""
+	}
 	return func(o *callOptions) { o.idempotencyKey = key }
 }
 
