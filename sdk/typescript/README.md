@@ -297,6 +297,8 @@ import { SousClient } from "npm:@osvaldoandrade/sous";
 bun add @osvaldoandrade/sous
 ```
 
+The `fetch` of Deno sends a request again on its own when a connection it had used before closes without an answer, although the server may have done the work. So on Deno the client sends a call it must not repeat, such as a `POST` without an `idempotencyKey`, with its body as a stream, which Deno does not send again.
+
 The helpers of `@osvaldoandrade/sous/node` read files with `node:fs/promises`, which Deno and Bun provide too. Or read the files yourself and call `sous.functions.deploy({ files })`.
 
 ## Development

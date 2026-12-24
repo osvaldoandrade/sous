@@ -85,7 +85,9 @@ A call is retried on:
 - a network failure before any answer;
 - 429 and 503, waiting for `Retry-After` when the answer has one, otherwise for an exponential backoff with jitter.
 
-Through the gateway, only the gateway's own 429 and 503 count: an answer in the error envelope. Any other answer is the function's, whatever its status, and is returned as it is.
+Through the gateway, only the gateway's own 429 and 503 count. Any other answer is the function's, whatever its status, and is returned as it is. The same rule decides which answers of the gateway are errors, and which 401 renews the token:
+- an answer with the header `X-CS-Answer-From: function` is the function's, also when its body is in the error envelope;
+- without the header, an answer in the error envelope is the gateway's own error, and any other is the function's. Gateways older than the header send it on no answer.
 
 It is never retried on 500 or 504: 504 means the function itself ran out of time.
 
@@ -102,7 +104,7 @@ Every list route pages with `?limit=&cursor=` and answers `{items, next_cursor}`
 
 `ListPage` returns the answer of its operation. The log of an activation pages by line offsets instead, so its methods differ:
 - `Logs.ListPage` returns the operation's JSON answer, `ActivationLogs`: `chunks`, `next_cursor` and `truncated`;
-- `Logs.List` and `Logs.Follow` yield `LogEntry` items, each with its `offset` and `line`, from the NDJSON form of the log. `List` ends at the end of the log, and `Follow` also waits while the activation runs, each read of the log held by the server until there is a line (`wait`), and reads the activation after a page without one.
+- `Logs.List` and `Logs.Follow` yield `LogEntry` items, each with its `offset` and `line`, from the NDJSON form of the log. `List` ends at the end of the log, and `Follow` also waits while the activation runs, each read of the log held by the server until there is a line (`wait`), and reads the activation after a page without one. An activation without a record (`CS_NOT_FOUND`) ends `Follow` with that error, unless it read a line or started from a cursor: then it goes on. The error proves neither that the activation does not exist nor that its function ended, and going on does not prove that it runs. `Follow` sets no limit of its own: the caller ends it, with the context in Go, the signal in TypeScript, or by dropping the stream in Rust.
 
 ## Services and methods
 
@@ -203,5 +205,7 @@ The SDKs follow the server's releases and are published under the same tag:
 - npm `@osvaldoandrade/sous`;
 - crates.io `sous-client`;
 - the Go module itself.
+
+The release publishes the npm package and the crate only when a variable of the repository says so: see [Publishing](function/README.md#publishing).
 
 Each SDK speaks API v1 and reads `GET /v1/info` to learn the server's limits and features.
