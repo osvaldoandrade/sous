@@ -30,10 +30,23 @@ const checks = {
     assert.deepEqual(keysOf(await receivedBy("post-keyed")), ["create-hello-1", "create-hello-1"]);
   },
 
-  // The fetch of a runtime must not send it again on its own either.
+  // The fetch of a runtime must not send it again on its own either. Deno's
+  // does so only on a connection it used before, which receivedBy leaves
+  // behind, though not always in time: hence several calls.
   "a POST without a key is sent once when its connection drops": async () => {
-    await assert.rejects(clientOf("post-dropped").functions.create({ name: "hello" }), SousNetworkError);
-    assert.deepEqual(keysOf(await receivedBy("post-dropped")), [undefined]);
+    for (let calls = 1; calls <= 10; calls++) {
+      await assert.rejects(clientOf("post-dropped").functions.create({ name: "hello" }), SousNetworkError);
+      const requests = await receivedBy("post-dropped");
+      assert.deepEqual(keysOf(requests), Array(calls).fill(undefined));
+      assert.equal(requests.at(-1).body, '{"name":"hello"}');
+    }
+  },
+
+  "a POST without a key or a body is sent once when its connection drops": async () => {
+    for (let calls = 1; calls <= 10; calls++) {
+      await assert.rejects(clientOf("rotate-dropped").signingKeys.rotate(), SousNetworkError);
+      assert.equal((await receivedBy("rotate-dropped")).length, calls);
+    }
   },
 
   "a POST without a key is sent once when it is refused": async () => {

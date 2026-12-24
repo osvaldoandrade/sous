@@ -53,6 +53,7 @@ const cases = {
   "get-retried": (_req, res, n) => (n === 1 ? unavailable(res) : sendJson(res, 200, detail)),
   "post-keyed": (_req, res, n) => (n === 1 ? drop(res) : sendJson(res, 201, record)),
   "post-dropped": (_req, res) => drop(res),
+  "rotate-dropped": (_req, res) => drop(res),
   "post-refused": (_req, res) => unavailable(res),
   "wait-aborted": (_req, res) => unavailable(res, { "retry-after": "30" }),
   "path-escaped": (_req, res) => sendJson(res, 200, detail),
@@ -82,7 +83,9 @@ const cases = {
 const received = new Map();
 const server = createServer(async (req, res) => {
   // The whole body is read first, so that a dropped call had been sent.
-  for await (const _ of req);
+  req.setEncoding("utf8");
+  let body = "";
+  for await (const chunk of req) body += chunk;
   const [, area, name] = req.url.split("?")[0].split("/");
   if (area === "received") {
     sendJson(res, 200, received.get(name) ?? []);
@@ -96,7 +99,7 @@ const server = createServer(async (req, res) => {
   const tenant = req.url.split("/")[3];
   const requests = received.get(tenant) ?? [];
   received.set(tenant, requests);
-  requests.push({ method: req.method, url: req.url, headers: req.headers });
+  requests.push({ method: req.method, url: req.url, headers: req.headers, body });
   if (!Object.hasOwn(cases, tenant)) {
     sendJson(res, 500, { unexpected: req.url });
     return;

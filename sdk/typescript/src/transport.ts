@@ -81,12 +81,13 @@ export class Transport {
       if (source !== undefined && token === undefined) {
         token = await source.token({ signal });
       }
+      const headers = this.#headers(call, token, idempotencyKey);
       let response: Response;
       try {
         response = await this.config.fetch(url, {
           method,
-          headers: this.#headers(call, token, idempotencyKey),
-          body: body as BodyInit | undefined,
+          headers,
+          ...(retryable || !fetchRepeats() ? { body: body as BodyInit | undefined } : sentOnce(body, headers)),
           redirect: "manual",
           signal,
         });
@@ -236,6 +237,29 @@ export async function discard(response: Response): Promise<void> {
  */
 function keyOf(call: Call): string | undefined {
   return call.idempotencyKey?.trim() === "" ? undefined : call.idempotencyKey;
+}
+
+/**
+ * Whether the fetch of this runtime may send a request again on its own. That
+ * of Deno does, once and whatever the method, when a connection it had used
+ * before closes without an answer, although the server may have done the work.
+ */
+function fetchRepeats(): boolean {
+  return "Deno" in globalThis;
+}
+
+/**
+ * The body of a request that must not be sent twice, as a stream, which Deno
+ * cannot send again; a request without a body gets an empty one. A stream has
+ * no type of its own, so the headers get the one fetch gives the body.
+ */
+function sentOnce(body: RequestBody | undefined, headers: Headers): { body: ReadableStream | null; duplex: "half" } {
+  const packed = new Response((body ?? new Uint8Array()) as BodyInit);
+  const type = packed.headers.get("content-type");
+  if (type !== null && !headers.has("content-type")) {
+    headers.set("content-type", type);
+  }
+  return { body: packed.body, duplex: "half" };
 }
 
 function queryOf(query: Readonly<Record<string, QueryValue>> | undefined): URLSearchParams {

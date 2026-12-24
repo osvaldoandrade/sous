@@ -56,6 +56,39 @@ test("a POST without an Idempotency-Key is not retried", async (t) => {
   assert.equal(server.requests.length, 1);
 });
 
+// Deno's fetch sends a request again on its own, unless its body is a stream.
+// That it then does not is checked on Deno itself, by runtimes/client.mjs.
+test("on Deno, a call that must not be repeated is sent as a stream, and arrives whole", async (t) => {
+  Object.defineProperty(globalThis, "Deno", { value: {}, configurable: true });
+  t.after(() => Reflect.deleteProperty(globalThis, "Deno"));
+  const server = await serve(t, (_req, res) => sendJson(res, 200, {}));
+  const streamed: boolean[] = [];
+  const sous = clientOf(server, {
+    fetch: (input, init) => {
+      streamed.push(init?.body instanceof ReadableStream);
+      return fetch(input, init);
+    },
+  });
+  await sous.functions.create({ name: "hello" });
+  await sous.signingKeys.rotate();
+  await sous.invocations.http("hello", "prod", { method: "POST", body: "olá" });
+  await sous.invocations.http("hello", "prod", { method: "POST", body: "a,b", headers: { "content-type": "text/csv" } });
+  await sous.functions.create({ name: "hello" }, { idempotencyKey: "create-hello-1" });
+  await sous.functions.get("hello");
+  assert.deepEqual(streamed, [true, true, true, true, false, false]);
+  assert.deepEqual(
+    server.requests.map((r) => [r.body.toString("utf8"), r.headers["content-type"]]),
+    [
+      ['{"name":"hello"}', "application/json"],
+      ["", undefined],
+      ["olá", "text/plain;charset=UTF-8"],
+      ["a,b", "text/csv"],
+      ['{"name":"hello"}', "application/json"],
+      ["", undefined],
+    ],
+  );
+});
+
 test("a POST with an Idempotency-Key is retried, with the same key each time", async (t) => {
   const server = await serve(t, inTurn(unavailable, limited, (res) => sendJson(res, 201, functionRecord("hello"))));
   const record = await clientOf(server).functions.create({ name: "hello" }, { idempotencyKey: "create-hello-1" });
