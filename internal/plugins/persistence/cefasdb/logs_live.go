@@ -83,8 +83,15 @@ func (s *Store) liveLogs(ctx context.Context, p partition, offset, limit int64, 
 	}
 	page.Lines = lines
 	page.Next = offset + int64(len(lines))
+	if page.Next < end {
+		return page, errLinesGone
+	}
 	return page, nil
 }
+
+// errLinesGone comes with a page that lacks lines the run stored: they
+// expired.
+var errLinesGone = errors.New("lines of the live log are gone")
 
 // liveLines returns the lines from offset to end of rows of a run, in order.
 // The rows of a run follow each other; a row that is not there yet ends what
