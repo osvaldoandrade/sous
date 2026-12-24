@@ -20,9 +20,14 @@ const (
 	apiPrefix = "/v1/codeq"
 	// requestTimeout bounds a call beyond the time it asked codeQ to wait.
 	requestTimeout = 15 * time.Second
-	// maxWait is the longest a single long-poll is held. codeQ caps a claim
-	// at 30 s; staying below it keeps proxies with 30 s idle limits happy.
-	maxWait          = 20 * time.Second
+	// defaultClaimWait is how long codeQ holds a claim when a topic has no
+	// task. A consumer that stops waits for the claim it made (claimTask), so
+	// this is also how long that may take: a longer wait would save requests
+	// and slow every change of a subscription and every stop of an invoker.
+	defaultClaimWait = 2 * time.Second
+	// claimMargin is how much later than its wait the answer to a claim is
+	// still waited for by a consumer that stops.
+	claimMargin      = 3 * time.Second
 	maxResponseBytes = 32 << 20
 
 	statusCompleted = "COMPLETED"

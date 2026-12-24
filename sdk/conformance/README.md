@@ -494,6 +494,7 @@ functions:
 |---|---|
 | `hello` | Answers `{"message":"hello, <event.name>"}` and logs `greeting <event.name>`. |
 | `logger` | Logs `line 1 of 3`, `line 2 of 3` and `line 3 of 3`, and answers `logged 3 lines`. |
+| `live-logger` | Its log is live. Logs `before the gate`, waits until the gate `event.gate` is open, logs `after the gate` and answers `done`. With `event.open` it opens the gate and answers `opened`. |
 | `answer-v1`, `answer-v2` | Answer `v1` and `v2`: two versions of one function for an alias to move between. |
 | `echo` | Answers a request through the gateway with its method, path, query and `x-greeting` header in the headers `x-echo-*`, and its body as the body: 201 for a `POST`, 404 for a path that ends in `/missing`, 200 otherwise. |
 

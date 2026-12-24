@@ -91,6 +91,9 @@ func (r *Recorder) writeAll(batch []entry) error {
 		cancel()
 		if err == nil {
 			r.opts.Metrics.ActivationsWritten(len(batch), r.opts.Now().Sub(batch[0].queued))
+			for _, e := range batch {
+				e.written()
+			}
 			return nil
 		}
 		if attempt >= r.opts.Attempts || r.ctx.Err() != nil {

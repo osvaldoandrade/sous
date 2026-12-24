@@ -37,8 +37,12 @@ type countingStore struct {
 	// liveWrites counts the writes of live logs, and failLive fails them.
 	liveWrites atomic.Int64
 	failLive   atomic.Bool
-	liveMu     sync.Mutex
-	liveLines  map[string][]string
+	// drops counts the removals of live lines that are done, and
+	// failLiveStart fails the record that a live run started.
+	drops         atomic.Int64
+	failLiveStart atomic.Bool
+	liveMu        sync.Mutex
+	liveLines     map[string][]string
 	// gate, when set, holds a read of gateKey until it is closed.
 	gate chan struct{}
 }

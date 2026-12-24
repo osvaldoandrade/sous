@@ -65,6 +65,8 @@ type Provider struct {
 	dlqInvokeTopic string
 	scheduleTopic  string
 	lease          time.Duration
+	// claimWait is how long a claim waits for a task (defaultClaimWait).
+	claimWait time.Duration
 
 	mu sync.Mutex
 	// failures holds the last failure logged per consumed queue, so that the
@@ -132,6 +134,7 @@ func NewFromConfig(cfg config.Config, tenantSecrets secrets.Provider, opts ...Op
 		dlqInvokeTopic: settings.Topics.DLQInvoke,
 		scheduleTopic:  cmp.Or(settings.Topics.Schedule, "cs.schedule"),
 		lease:          defaultLease,
+		claimWait:      defaultClaimWait,
 		failures:       map[string]string{},
 	}
 	for _, opt := range opts {

@@ -78,7 +78,7 @@ func (p *Provider) consume(ctx context.Context, o owner, topic string, handle ta
 // poll claims the next task of a topic and handles it. A claim that fails
 // waits backoff, and poll returns the wait after the next failure.
 func (p *Provider) poll(ctx context.Context, o owner, topic, queue string, backoff time.Duration, handle taskHandler) time.Duration {
-	t, ok, err := p.client.claim(ctx, o, topic, p.lease, maxWait)
+	t, ok, err := p.claimTask(ctx, o, topic)
 	if ctx.Err() != nil && err != nil {
 		return backoff // the consumer is being stopped
 	}
@@ -91,6 +91,22 @@ func (p *Provider) poll(ctx context.Context, o owner, topic, queue string, backo
 		p.process(ctx, o, topic, t, handle)
 	}
 	return minBackoff
+}
+
+// claimTask claims the next task of a topic. A claim is not given up when ctx
+// ends: codeQ leases a task before it answers, so a task whose answer nobody
+// reads stays leased, and undelivered, until the lease runs out. The consumer
+// that is being stopped waits for the answer instead, for the rest of the
+// claim's wait, and handles the task that comes with it.
+func (p *Provider) claimTask(ctx context.Context, o owner, topic string) (task, bool, error) {
+	claim, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	defer cancel()
+	// Only a codeQ that does not answer at all is given up.
+	defer context.AfterFunc(ctx, func() {
+		pause(claim, p.claimWait+claimMargin)
+		cancel()
+	})()
+	return p.client.claim(claim, o, topic, p.lease, p.claimWait)
 }
 
 // reportConsumer logs when consuming a queue starts to fail, fails for another

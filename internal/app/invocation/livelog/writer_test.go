@@ -128,6 +128,8 @@ func TestAFullPartIsWrittenAtOnce(t *testing.T) {
 	}
 	write(w, lines(8, 3))
 	s.none(t, 50*time.Millisecond)
+	// A part is counted after its write returned.
+	w.Close()
 	if written, failed, n := m.counts(); written != 2 || failed != 0 || n != 8 {
 		t.Fatalf("metrics: %d written, %d failed, %d lines", written, failed, n)
 	}
@@ -190,6 +192,7 @@ func TestAFailedWriteIsCountedAndItsLinesWrittenAgain(t *testing.T) {
 	if part.First != 0 || !slices.Equal(part.Lines, lines(0, 3)) {
 		t.Fatalf("part after the failure = %+v", part)
 	}
+	w.Close()
 	if written, failed, n := m.counts(); written != 1 || failed != 1 || n != 3 {
 		t.Fatalf("metrics: %d written, %d failed, %d lines", written, failed, n)
 	}

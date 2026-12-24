@@ -70,6 +70,8 @@ type Executor struct {
 	// (domain.LogsLive): the log limit and the metrics, and else the
 	// defaults of package livelog.
 	liveLogs livelog.Options
+	// liveWrites are the writes about live logs that nobody waits for.
+	liveWrites background
 
 	// flights holds the activations this process is running, so that the
 	// same invocation arriving twice at once runs once.
@@ -176,8 +178,9 @@ func (e *Executor) newWorkers(wiring runtime.Wiring) (*worker.Pool, error) {
 }
 
 // Close ends what the executor keeps running besides its invocations: the
-// spare processes for functions.
+// spare processes for functions, and the writes about live logs.
 func (e *Executor) Close() {
+	defer e.liveWrites.close()
 	if e.workers != nil {
 		e.workers.Close()
 	}
@@ -262,6 +265,7 @@ func (e *Executor) runAdmitted(ctx context.Context, inv *observability.Invocatio
 	out, err := e.run(e.functionContext(ctx, j), inv, j.code.Bundle, j.req, j.target.Version, j.env, j.egress, liveSink(live, j.env))
 	live.Close()
 	if err != nil {
+		e.endLiveLog(ctx, j)
 		return domain.InvocationResult{}, false, err
 	}
 	// A process that was ended did not say which runtime it ran. The bundle
@@ -277,6 +281,7 @@ func (e *Executor) runAdmitted(ctx context.Context, inv *observability.Invocatio
 	result, err := e.record(recordCtx, j, out)
 	recorded(err)
 	if err != nil {
+		e.endLiveLog(ctx, j)
 		return domain.InvocationResult{}, false, err
 	}
 	return result, true, nil

@@ -27,6 +27,15 @@ func (f *FakePersistence) CompleteActivation(ctx context.Context, rec domain.Act
 	return true, nil
 }
 
+// AbandonActivation calls AbandonActivationFn; without it, the activation
+// was queued and ends: it answers true.
+func (f *FakePersistence) AbandonActivation(ctx context.Context, rec domain.Activation, ttl time.Duration) (bool, error) {
+	if f.AbandonActivationFn != nil {
+		return f.AbandonActivationFn(ctx, rec, ttl)
+	}
+	return true, nil
+}
+
 // GetActivation calls GetActivationFn; without it, it fails as not
 // implemented.
 func (f *FakePersistence) GetActivation(ctx context.Context, tenant string, activationID string) (domain.Activation, error) {
@@ -82,6 +91,15 @@ func (f *FakePersistence) AppendLiveLog(ctx context.Context, part domain.LiveLog
 	}
 	return nil
 }
+
+// StartLiveLog succeeds.
+func (f *FakePersistence) StartLiveLog(context.Context, domain.LiveLogRun) error { return nil }
+
+// EndLiveLog succeeds.
+func (f *FakePersistence) EndLiveLog(context.Context, domain.LiveLogRun) error { return nil }
+
+// DropLiveLog succeeds.
+func (f *FakePersistence) DropLiveLog(context.Context, string, string, string) error { return nil }
 
 // ListLogs calls ListLogsFn; without it, the log is empty.
 func (f *FakePersistence) ListLogs(ctx context.Context, tenant string, activationID string, offset int64, limit int64) (persistence.LogPage, error) {

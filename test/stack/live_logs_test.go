@@ -8,10 +8,12 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -200,5 +202,86 @@ func TestALiveLogIsReadWhileItsFunctionRuns(t *testing.T) {
 	}
 	if n := metricValue(t, metrics, "cs_invoker_live_log_write_failures_total"); n != 0 {
 		t.Fatalf("%v writes of live logs failed", n)
+	}
+}
+
+// quietLiveLogger says in the function data which activation it is, waits
+// until its gate is open, and only then logs. With open in the event it opens
+// the gate, and with ask it answers with the activation.
+const quietLiveLogger = `export default function(event, ctx) {
+  const key = "e2e:quiet:" + event.gate;
+  if (event.ask) return { statusCode: 200, body: String(cs.kv.get(key) || "") };
+  if (event.open) { cs.kv.set(key + ":open", "1", { ttlSeconds: 600 }); return { statusCode: 200, body: "opened" }; }
+  cs.kv.set(key, "id:" + ctx.activation_id, { ttlSeconds: 600 });
+  while (cs.kv.get(key + ":open") === null) { const next = Date.now() + 100; while (Date.now() < next) {} }
+  cs.log.info("after the gate");
+  return { statusCode: 200, body: "done" };
+}`
+
+// A call whose caller waits has its log followed before its function logged
+// anything: the activation reads as running, and the follow goes on to the
+// end of the log.
+func TestTheLiveLogOfACallIsFollowedBeforeItsFirstLine(t *testing.T) {
+	in := install(t)
+	name := fmt.Sprintf("quiet_%d", time.Now().UnixNano())
+	in.createLive(name, quietLiveLogger)
+	sdk, err := client.New(client.Options{BaseURL: in.control, Tenant: in.tenant, TokenSource: client.StaticToken(in.token)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	call := func(event map[string]any) (string, error) {
+		event["gate"] = name
+		out, err := sdk.Invocations.Sync(ctx, name, api.InvokeRef{Alias: "prod"}, event)
+		if err != nil || out.Result == nil {
+			return "", fmt.Errorf("%+v, %w", out, err)
+		}
+		return out.Result.Body, nil
+	}
+	ended := make(chan error, 1)
+	go func() {
+		body, err := call(map[string]any{})
+		if err == nil && body != "done" {
+			err = fmt.Errorf("answered %q", body)
+		}
+		ended <- err
+	}()
+	id := ""
+	for id == "" {
+		body, err := call(map[string]any{"ask": true})
+		if err != nil {
+			t.Fatalf("ask for the activation: %v", err)
+		}
+		id, _ = strings.CutPrefix(body, "id:")
+		if id == "" {
+			time.Sleep(100 * time.Millisecond)
+		}
+	}
+	if status := in.statusOf(id); status != api.ActivationRunning {
+		t.Fatalf("the activation that runs is %q", status)
+	}
+	if entries, trailer := in.logPage(id, 0, "1s"); len(entries) != 0 || trailer.EOF {
+		t.Fatalf("its log before a line: %+v, %+v", entries, trailer)
+	}
+	opened := make(chan error, 1)
+	go func() {
+		// The follow is under way, and has read an empty log.
+		time.Sleep(time.Second)
+		_, err := call(map[string]any{"open": true})
+		opened <- err
+	}()
+	var followed []string
+	for entry, err := range sdk.Logs.Follow(ctx, id, client.ListOptions{}) {
+		if err != nil {
+			t.Fatalf("follow %s: %v after %q", id, err, followed)
+		}
+		followed = append(followed, entry.Line)
+	}
+	if err := errors.Join(<-opened, <-ended); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(followed, []string{"[info] after the gate"}) {
+		t.Fatalf("followed %q", followed)
 	}
 }

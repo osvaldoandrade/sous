@@ -1042,7 +1042,9 @@ with a `LogTrailer`, `{"eof": ..., "next_cursor": "...", "truncated": ...}`.
   ```
 
 `eof` is `true` only when there is nothing more to read: the log is complete,
-which it is once the activation finished, and the page reaches its last line.
+which it is once the activation finished, and the page reaches its last line;
+or the log is live, the call that wrote it is over without an end on record,
+and the page reaches the last line there is.
 A page of a log that goes on, and any page of an activation that is still
 `queued` or `running`, has `"eof": false`; a client that follows the log asks
 again with `cursor` set to `next_cursor` until it reads `"eof": true`. The

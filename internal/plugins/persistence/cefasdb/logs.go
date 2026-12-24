@@ -75,7 +75,8 @@ func (s *Store) logRows(p partition, lines []string, expires time.Time) ([]row, 
 // log that is not stored whole, because its activation has not finished,
 // reads as the lines written while it runs, if its function writes them
 // (liveLogs), and as empty otherwise; End tells a page that reaches the end
-// of a whole log.
+// of a whole log, or of the lines of a run that ended without storing its log
+// (neverStored).
 func (s *Store) ListLogs(ctx context.Context, tenant, activationID string, offset, limit int64) (persistence.LogPage, error) {
 	p := activationPartition(tenant, activationID)
 	offset = max(0, offset)
@@ -83,21 +84,32 @@ func (s *Store) ListLogs(ctx context.Context, tenant, activationID string, offse
 		limit = defaultLogPage
 	}
 	page := persistence.LogPage{Lines: []string{}, Next: offset}
-	var summary logSummary
-	if _, err := s.getJSON(ctx, "log", p.row(logRow), &summary); err != nil {
-		if !errors.Is(err, persistence.ErrNotFound) {
-			return page, err
-		}
+	summary, whole, err := s.logSummaryOf(ctx, p)
+	if err != nil {
+		return page, err
+	}
+	if !whole {
 		live, err := s.liveLogs(ctx, p, offset, limit, page)
-		if !errors.Is(err, errLinesGone) {
-			return live, err
-		}
-		_, err = s.getJSON(ctx, "log", p.row(logRow), &summary)
-		if errors.Is(err, persistence.ErrNotFound) {
-			return live, nil
+		if errors.Is(err, errLinesGone) {
+			// They go once the log is stored whole.
+			summary, whole, err = s.logSummaryOf(ctx, p)
 		}
 		if err != nil {
 			return page, err
+		}
+		if !whole && len(live.Lines) > 0 {
+			return live, nil
+		}
+		if !whole {
+			over, err := s.neverStored(ctx, p)
+			if err != nil || !over {
+				return live, err
+			}
+			// The log may have been stored since the first read.
+			if summary, whole, err = s.logSummaryOf(ctx, p); err != nil || !whole {
+				live.End = err == nil
+				return live, err
+			}
 		}
 	}
 	page.Truncated = summary.Truncated
@@ -114,6 +126,16 @@ func (s *Store) ListLogs(ctx context.Context, tenant, activationID string, offse
 	page.Lines = lines[offset-first : end-first]
 	page.Next = end
 	return page, nil
+}
+
+// logSummaryOf reads the summary of a log that is stored whole; whole is
+// false for one that is not.
+func (s *Store) logSummaryOf(ctx context.Context, p partition) (summary logSummary, whole bool, err error) {
+	_, err = s.getJSON(ctx, "log", p.row(logRow), &summary)
+	if errors.Is(err, persistence.ErrNotFound) {
+		return summary, false, nil
+	}
+	return summary, err == nil, err
 }
 
 // readLines reads the rows that hold the lines from first, which starts a

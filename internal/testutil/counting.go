@@ -177,6 +177,12 @@ func (c *CountingPersistence) CompleteActivation(ctx context.Context, rec domain
 	return c.Provider.CompleteActivation(ctx, rec, ttl)
 }
 
+// AbandonActivation counts the call and passes it on.
+func (c *CountingPersistence) AbandonActivation(ctx context.Context, rec domain.Activation, ttl time.Duration) (bool, error) {
+	c.count("AbandonActivation")
+	return c.Provider.AbandonActivation(ctx, rec, ttl)
+}
+
 // GetActivation counts the call and passes it on.
 func (c *CountingPersistence) GetActivation(ctx context.Context, tenant, activationID string) (domain.Activation, error) {
 	c.count("GetActivation")
@@ -211,6 +217,24 @@ func (c *CountingPersistence) SaveActivationLogs(ctx context.Context, rec domain
 func (c *CountingPersistence) AppendLiveLog(ctx context.Context, part domain.LiveLogPart) error {
 	c.count("AppendLiveLog")
 	return c.Provider.AppendLiveLog(ctx, part)
+}
+
+// StartLiveLog counts the call and passes it on.
+func (c *CountingPersistence) StartLiveLog(ctx context.Context, run domain.LiveLogRun) error {
+	c.count("StartLiveLog")
+	return c.Provider.StartLiveLog(ctx, run)
+}
+
+// EndLiveLog counts the call and passes it on.
+func (c *CountingPersistence) EndLiveLog(ctx context.Context, run domain.LiveLogRun) error {
+	c.count("EndLiveLog")
+	return c.Provider.EndLiveLog(ctx, run)
+}
+
+// DropLiveLog counts the call and passes it on.
+func (c *CountingPersistence) DropLiveLog(ctx context.Context, tenant, activationID, run string) error {
+	c.count("DropLiveLog")
+	return c.Provider.DropLiveLog(ctx, tenant, activationID, run)
 }
 
 // ListLogs counts the call and passes it on.
