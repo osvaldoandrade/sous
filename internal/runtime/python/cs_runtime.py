@@ -38,7 +38,8 @@ _MAX_LINE = 64 << 10
 # module cs once it is loaded.
 _HIDDEN = {(lambda: None).__code__.co_filename}
 # What the runtime measures the processor time of the interpreter with, taken
-# before any code of the function runs.
+# before any code of the function runs. The runner goes by it only where it
+# cannot measure the interpreter itself, on systems other than Linux.
 _getrusage = resource.getrusage
 _SELF = resource.RUSAGE_SELF
 

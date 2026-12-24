@@ -100,6 +100,23 @@ type session struct {
 	ending *message
 	// cut says the bridge ended in the middle of a frame.
 	cut bool
+	// measure, when set, reads the processor time the interpreter has used,
+	// in seconds; without it the session goes by what the interpreter says.
+	measure func() (float64, error)
+	// began is what the interpreter had used when the request went out, as
+	// measure read it, or why it could not.
+	began    float64
+	beganErr error
+	// cpu is the processor time of the request, once it is answered.
+	cpu cpuUse
+}
+
+// cpuUse is the processor time of a request: what its interpreter had used
+// when it answered, and what of it went to the request, in seconds; and
+// whether that is known, without which both are 0.
+type cpuUse struct {
+	used, spent float64
+	known       bool
 }
 
 // newSession serves request id, a document of runtime.EncodeRequest, over the
@@ -151,8 +168,28 @@ func (s *session) serve() error {
 
 // begin sends the request, to an interpreter that is ready.
 func (s *session) begin() {
+	if s.measure != nil {
+		s.began, s.beganErr = s.measure()
+	}
 	s.sent = true
 	s.send(s.invoke)
+}
+
+// use is the processor time of the request that m answers, as it is answered.
+// With measure, what m says of it does not count, also when measure fails:
+// then it is not known.
+func (s *session) use(m message) cpuUse {
+	if s.measure == nil {
+		return cpuUse{used: m.Used, spent: m.Spent, known: true}
+	}
+	if !s.sent || s.beganErr != nil {
+		return cpuUse{}
+	}
+	used, err := s.measure()
+	if err != nil || used < s.began {
+		return cpuUse{}
+	}
+	return cpuUse{used: used, spent: used - s.began, known: true}
 }
 
 // answered reports whether the interpreter answered the request: with what
@@ -191,6 +228,7 @@ func (s *session) handle(m message) error {
 			return fmt.Errorf("%w: it answered request %d, not %d", errBroken, m.ID, want)
 		}
 		s.ending = &m
+		s.cpu = s.use(m)
 		// The request is answered: closing the runner's side ends the
 		// interpreter, unless the runner keeps it for the next request.
 		if !s.keep {

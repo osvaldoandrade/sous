@@ -108,6 +108,9 @@ type Runner struct {
 	// invocation of the same version (Wiring.KeepPython), in kept.
 	keep bool
 	kept keptSlot
+	// meter measures the processor time of the interpreters: nil on systems
+	// where the runner goes by what they say (systemCPUMeter).
+	meter *cpuMeter
 }
 
 // NewRunner returns a Runner wired with the same provider surface as
@@ -138,6 +141,7 @@ func New(w rt.Wiring) *Runner {
 		maxLogBytes:         w.MaxLogBytes,
 		isolate:             w.IsolatePython,
 		keep:                w.KeepPython,
+		meter:               systemCPUMeter(),
 	}
 	if r.httpClient == nil {
 		r.httpClient = egress.NewHTTPClient(func() bool { return r.allowPrivateIPCheck })
@@ -274,7 +278,7 @@ func (r *Runner) interpreterFor(ctx context.Context, key, python3 string, files 
 		where.remove()
 		return nil, &startFailure{errType: "TempDirError", err: err}
 	}
-	p, err := startInterpreter(ctx, python3, where, run)
+	p, err := startInterpreter(ctx, python3, where, run, r.meter)
 	if err != nil {
 		where.remove()
 		return nil, &startFailure{errType: "BridgeError", err: err}

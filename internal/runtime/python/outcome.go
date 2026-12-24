@@ -59,9 +59,11 @@ func (r *Runner) settle(runCtx context.Context, out *rt.ExecutionOutput, h *rt.H
 // settleAnswer makes out the outcome of the answer the interpreter sent: the
 // response the handler's value makes, by the rule of every runtime, or the
 // failure it reported; unless the request used more processor time than it
-// may, which only a kept interpreter lets it do before the system ends it.
+// may, which only a kept interpreter lets it do before the system ends it. An
+// answer whose processor time is not known stands: the limit of the system
+// held the request, and the interpreter serves no other (fitForMore).
 func (r *Runner) settleAnswer(runCtx context.Context, out *rt.ExecutionOutput, h *rt.Host, run *interpreterRun, s *session) {
-	if s.ending.Spent > float64(run.allowance) {
+	if s.cpu.known && s.cpu.spent > float64(run.allowance) {
 		out.Status = "error"
 		out.Error = &domain.InvocationError{Type: rt.ErrorTypeCPULimit, Message: cpuLimitMessage(run.allowance)}
 		out.ResolvedCode = cserrors.CSRuntimeException

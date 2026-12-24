@@ -43,9 +43,12 @@ type interp struct {
 	kill   context.CancelFunc
 	exited chan struct{}
 	err    error
+	// child is its process, with what measures the processor time of it: nil
+	// where the runner cannot, and goes by what the interpreter says.
+	child *child
 	// ready says it loaded function.py and serves requests; sent counts the
-	// requests sent to it; used is the processor time it said, in its last
-	// answer, it had used, in seconds.
+	// requests sent to it; used is the processor time it had used at its last
+	// answer, in seconds.
 	ready bool
 	sent  uint64
 	used  float64
@@ -53,8 +56,9 @@ type interp struct {
 
 // startInterpreter starts the interpreter of run in where, which holds the
 // scratch of the bundle, and owns where from then on. The interpreter
-// outlives ctx: stop ends it.
-func startInterpreter(ctx context.Context, python3 string, where place, run *interpreterRun) (*interp, error) {
+// outlives ctx: stop ends it. meter measures its processor time; nil goes by
+// what the interpreter says.
+func startInterpreter(ctx context.Context, python3 string, where place, run *interpreterRun, meter *cpuMeter) (*interp, error) {
 	br, err := openBridge()
 	if err != nil {
 		return nil, err
@@ -64,16 +68,40 @@ func startInterpreter(ctx context.Context, python3 string, where place, run *int
 		where: where, br: br, frames: newFrameReader(br.runnerReads, maxFrameBytes), run: run,
 		stdout: newStreamLog(nil), stderr: newStreamLog(run.stderrTail),
 		kill: kill, exited: make(chan struct{}),
+		child: newChild(br.started),
 	}
+	p.child.meter = meter
 	run.cmd = interpreter(cmdCtx, python3, where.workDir(), run, p.stdout, p.stderr, br.interpreterFiles())
 	// The interpreter ends with the process that started it, even if it left
 	// that process's group: run holds the thread that starts it for as long
 	// as it lives.
 	go func() {
 		defer close(p.exited)
-		p.err = where.run(run.cmd, br.started)
+		p.err = where.run(run.cmd, p.child)
 	}()
 	return p, nil
+}
+
+// measure reads the processor time the interpreter has used, in seconds. A
+// meter that is not complete is not read: it fails with errNoMeter.
+func (p *interp) measure() (float64, error) {
+	if !p.child.meter.complete() {
+		return 0, errNoMeter
+	}
+	used, err := p.child.measure(p.exited, p.child.meter.clock)
+	return used.Seconds(), err
+}
+
+// usedNow is the processor time the interpreter has used, in seconds, and
+// whether it is known: measured now, with what its threads used since its
+// last answer, or, without a meter, as it said in that answer. A meter that
+// fails, or is not complete, leaves it unknown.
+func (p *interp) usedNow() (float64, bool) {
+	if p.child.meter == nil {
+		return p.used, true
+	}
+	used, err := p.measure()
+	return used, err == nil
 }
 
 // alive reports whether the interpreter still runs.
@@ -110,6 +138,9 @@ func (p *interp) call(runCtx context.Context, h *rt.Host, request []byte, keep b
 	if err != nil {
 		return nil, err
 	}
+	if p.child.meter != nil {
+		s.measure = p.measure
+	}
 	if p.ready {
 		// What it wrote on its standard error before is no reason this
 		// request fails.
@@ -128,7 +159,7 @@ func (p *interp) call(runCtx context.Context, h *rt.Host, request []byte, keep b
 		if err == nil && keep && s.answered() {
 			// It answered and waits for the next request.
 			p.ready = true
-			p.used = s.ending.Used
+			p.used = s.cpu.used
 			p.stdout.detach()
 			p.stderr.detach()
 			return end, nil
