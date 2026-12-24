@@ -178,7 +178,9 @@ Hand-edited co-author trailers should follow the same `Co-Authored-By: Name <ema
 
 A release is made on purpose, by pushing a version tag: `git tag -a v1.2.3 -m "Sous v1.2.3" && git push origin v1.2.3`. `.github/workflows/release.yml` runs on tags of the form `vX.Y.Z` and `vX.Y.Z-suffix`; a tag with a suffix, such as `v1.2.3-rc.1`, makes a prerelease.
 
-The workflow first runs `go test -race ./...`. It then builds, with `hack/release/build.sh`:
+Tag a commit whose `ci` run is green: the release does not wait for that workflow, nor look at it.
+
+The workflow checks that the tag is `v` and a semantic version without build metadata, and beside it runs `go test -race ./...`. For any other tag, such as `v1.2.3-01` or `v1.2.3+x`, no release artifacts are generated or published. It then builds, with `hack/release/build.sh`:
 
 - the `cs` CLI for `{linux, darwin, windows} × {amd64, arm64}`, named `cs-{GOOS}-{GOARCH}` (with `.exe` on Windows);
 - the server `cs-server` for `{linux, darwin} × {amd64, arm64}`, named `cs-server-{GOOS}-{GOARCH}`; Windows is left out because the server runs functions in processes of their own on Unix;
@@ -192,6 +194,9 @@ The wrapper version is rewritten to match the tag via `npm version`, and a prere
 The published package is a thin postinstall shim.
 The actual binary is downloaded from the GitHub Release artifacts on `npm install`.
 If `NPM_TOKEN` is not set, the publish step is skipped.
+
+The client SDKs and the packages for function authors are built and checked for every valid tag, and published to npm, crates.io and PyPI only when variables of the repository say so.
+`sdk/function/README.md` lists the variables, and says how to resume a release and what the checks cannot do.
 
 ## Where the CLI ends up
 

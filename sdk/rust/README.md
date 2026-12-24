@@ -278,4 +278,4 @@ cargo test --all-features
 cargo doc --no-deps --all-features
 ```
 
-The tests run against a mock server. CI also builds the crate with the Rust of `rust-version`. A release tag publishes the crate to crates.io under the tag's version.
+The tests run against a mock server. CI also builds the crate with the Rust of `rust-version`. A valid release tag tests and packages the crate under the tag's version, and publishes it to crates.io when the repository's variable `PUBLISH_CLIENT_CRATE` is `true`.

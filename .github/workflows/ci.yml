@@ -186,6 +186,50 @@ jobs:
       - name: Test
         run: npm test
 
+  # The TypeScript SDK on Deno and on Bun, as their users get it: packed,
+  # installed from the package, and called from a program that the runtime
+  # runs against a local HTTP server. Node builds the package and serves.
+  sdk-ts-runtimes:
+    strategy:
+      fail-fast: false
+      matrix:
+        runtime: [deno, bun]
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: sdk/typescript
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: npm
+          cache-dependency-path: sdk/typescript/package-lock.json
+      - uses: denoland/setup-deno@v2
+        if: matrix.runtime == 'deno'
+        with:
+          deno-version: v2.x
+      - uses: oven-sh/setup-bun@v2
+        if: matrix.runtime == 'bun'
+        with:
+          bun-version: 1.x
+      - name: Install
+        run: npm ci
+      # npm pack builds dist/ first (prepack). The program is copied beside the
+      # installed package, so that it imports that one and not the checkout.
+      - name: Install the package as a user does
+        run: |
+          mkdir "$RUNNER_TEMP/package" "$RUNNER_TEMP/consumer"
+          npm pack --pack-destination "$RUNNER_TEMP/package"
+          cp runtimes/client.mjs "$RUNNER_TEMP/consumer/"
+          cd "$RUNNER_TEMP/consumer"
+          npm init -y
+          npm install --ignore-scripts "$RUNNER_TEMP"/package/*.tgz
+      - name: Test
+        run: node runtimes/run.mjs "$RUNTIME" "$RUNNER_TEMP/consumer/client.mjs"
+        env:
+          RUNTIME: ${{ matrix.runtime }}
+
   # The Rust SDK, sdk/rust: format, lints, tests and docs on stable Rust, with
   # its default features and with all of them (ed25519), and a build of the
   # library on the oldest Rust it supports, its rust-version.
@@ -228,6 +272,43 @@ jobs:
           msrv="$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' Cargo.toml)"
           rustup toolchain install "$msrv" --profile minimal
           cargo "+$msrv" build --locked --all-features
+      # set_crate_version.py reads TOML, which Python has from 3.11.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      # The last step: it writes a version into the checkout.
+      - name: Package the crate as a release does
+        run: |
+          rustup toolchain install 1.94.0 --profile minimal
+          python3 ../../hack/release/set_crate_version.py --package . 9.9.9-rc.1
+          cargo +1.94.0 package --locked --allow-dirty
+
+  # The npm package of the cs CLI, npm/cs, on the oldest Node it supports and
+  # on the one a release packages it with: its tests, which reach no network,
+  # and the package as a release makes it.
+  npm-cs:
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ["18", "20.20.2"]
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: npm/cs
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - name: Test
+        run: npm test
+      - name: Package it as a release does
+        run: |
+          npm version 9.9.9-rc.1 --no-git-tag-version
+          commit="$(git rev-parse HEAD)"
+          npm pkg set gitHead="$commit"
+          mkdir "$RUNNER_TEMP/package"
+          npm pack --pack-destination "$RUNNER_TEMP/package"
 
   # The declarations of cs-js that the npm package @osvaldoandrade/sous-function
   # ships, sdk/function/typescript: the copy of internal/runtime/types/cs.d.ts
@@ -290,6 +371,49 @@ jobs:
           msrv="$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' Cargo.toml)"
           rustup toolchain install "$msrv" --profile minimal
           cargo "+$msrv" build --locked
+
+  # The function of cs fn init --runtime wasm, built against the crates of the
+  # checkout: as a CLI that is not a release writes it, for any version of the
+  # crate, and as the CLI of a release does, for the version of its tag.
+  wasm-template:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Install Rust
+        run: |
+          rustup toolchain install 1.94.0 --profile minimal --target wasm32-unknown-unknown
+          rustup default 1.94.0
+      - name: From a CLI that is not a release
+        run: |
+          go build -o "$RUNNER_TEMP/cs" ./cmd/cs-cli
+          bash hack/release/check_wasm_template.sh "$RUNNER_TEMP/cs" sdk/function/rust
+      - name: From the CLI of a release
+        run: |
+          go build -ldflags "-X github.com/osvaldoandrade/sous/internal/version.Version=v9.9.9-rc.1" \
+            -o "$RUNNER_TEMP/cs-release" ./cmd/cs-cli
+          cp -R sdk/function/rust "$RUNNER_TEMP/crates"
+          python3 hack/release/set_crate_version.py "$RUNNER_TEMP/crates" 9.9.9-rc.1
+          bash hack/release/check_wasm_template.sh "$RUNNER_TEMP/cs-release" "$RUNNER_TEMP/crates"
+      - name: Package the crates as a release does
+        working-directory: sdk/function/rust
+        run: cargo package --workspace --locked
+
+  # The tests of the scripts of the release, and the distribution
+  # sous-function, sdk/function/python, built and checked as a release does.
+  sdk-function-python:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Test the scripts of the release
+        run: python3 -m unittest hack/release/test_release.py
+      - name: Build and check the distribution
+        run: bash hack/release/python_package.sh "$RUNNER_TEMP/python-dist"
 
   govulncheck:
     runs-on: ubuntu-latest

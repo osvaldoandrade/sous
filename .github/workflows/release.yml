@@ -6,11 +6,21 @@ name: release
 #
 # It publishes the cs CLI and the cs-server binaries with their SBOMs and
 # checksums, the server image on ghcr.io (named by its digest in the release
-# notes), the npm package of the CLI when NPM_TOKEN is set, and the Rust SDK
-# on crates.io when CARGO_REGISTRY_TOKEN is set. Only the
-# newest release moves the image's latest tag and npm's latest: a tag with a
-# suffix, such as v1.2.3-rc.1, is a prerelease, and a fix released for an
-# older line (v1.1.5 after v1.2.0) is not the latest.
+# notes), and the npm package of the CLI when NPM_TOKEN is set. Only the newest
+# release moves the image's latest tag and npm's latest: a tag with a suffix,
+# such as v1.2.3-rc.1, is a prerelease, and a fix released for an older line
+# (v1.1.5 after v1.2.0) is not the latest.
+#
+# The other packages are built and checked for every tag, and published only
+# when a variable is "true": PUBLISH_NPM_SDKS for the TypeScript SDK and the
+# types for functions in JavaScript, PUBLISH_CLIENT_CRATE for the Rust SDK,
+# PUBLISH_FUNCTION_CRATES and PUBLISH_FUNCTION_PYPI for the packages for
+# functions in Rust and Python. See sdk/function/README.md, which also says how
+# to resume a release.
+#
+# NPM_TOKEN and CARGO_REGISTRY_TOKEN are in the environment of the steps that
+# publish, and of no other step. That does not isolate them: the steps before,
+# which install, build and test, run on the same machine.
 on:
   push:
     tags: ["v[0-9]+.[0-9]+.[0-9]+", "v[0-9]+.[0-9]+.[0-9]+-*"]
@@ -26,7 +36,10 @@ env:
   IMAGE: ghcr.io/${{ github.repository }}/cs-server
 
 jobs:
-  # Whether this tag is a prerelease, and whether it is the newest release.
+  # Whether this tag is a prerelease, and whether it is the newest release. It
+  # fails for a tag that is not v and a semantic version without build
+  # metadata. Every job that makes or publishes an artifact needs it, at once or
+  # through another one; test does not, and runs beside it.
   version:
     runs-on: ubuntu-latest
     outputs:
@@ -36,6 +49,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      - name: Check the tag
+        run: python3 hack/release/check_tag.py "$GITHUB_REF_NAME"
       - id: kind
         run: |
           prerelease=false
@@ -74,7 +89,7 @@ jobs:
           SOUS_REQUIRE_PYTHON_ISOLATION: "1"
 
   binaries:
-    needs: test
+    needs: [version, test]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -189,71 +204,444 @@ jobs:
             --notes-file notes.md --generate-notes \
             --prerelease="$PRERELEASE" --latest="$LATEST" dist/*
 
+  # The npm package of the cs CLI, @osvaldoandrade/cs, under the version of the
+  # tag. It is tested and packaged for every tag, and published whenever there
+  # is a token. It is held to one release at a time, as npm-sdk is.
   npm:
     needs: [version, publish]
     runs-on: ubuntu-latest
+    concurrency:
+      group: npm-osvaldoandrade-cs
+      cancel-in-progress: false
     env:
       # `secrets` cannot be read in `if:`; the environment can.
-      NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
-      PRERELEASE: ${{ needs.version.outputs.prerelease }}
+      HAS_NPM_TOKEN: ${{ secrets.NPM_TOKEN != '' }}
       LATEST: ${{ needs.version.outputs.latest }}
+    defaults:
+      run:
+        working-directory: npm/cs
     steps:
       - uses: actions/checkout@v4
+      # One version of Node, so that a run made again packages the same bytes.
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 20.20.2
           registry-url: https://registry.npmjs.org
+      # npm names the commit, gitHead, of a folder it publishes, and not of a
+      # package made before: that one has to name it itself.
       - name: Set the package version from the tag
-        working-directory: npm/cs
-        run: npm version "${GITHUB_REF_NAME#v}" --no-git-tag-version
-      - name: Publish
-        if: env.NPM_TOKEN != ''
-        working-directory: npm/cs
-        env:
-          NODE_AUTH_TOKEN: ${{ env.NPM_TOKEN }}
         run: |
-          # npm moves "latest" only for the newest release; an older line is
-          # published under its own tag, such as release-1.1.
-          version="${GITHUB_REF_NAME#v}"
-          tag=latest
-          if [[ "$PRERELEASE" == true ]]; then
-            tag=next
-          elif [[ "$LATEST" != true ]]; then
-            tag="release-${version%.*}"
-          fi
-          npm publish --access public --tag "$tag"
+          npm version "${GITHUB_REF_NAME#v}" --no-git-tag-version
+          commit="$(git rev-parse HEAD)"
+          npm pkg set gitHead="$commit"
+      - name: Test
+        run: npm test
+      - name: Package
+        run: mkdir "$RUNNER_TEMP/package" && npm pack --pack-destination "$RUNNER_TEMP/package"
+      # A release may be run again. The same package there already is left as it
+      # is, and another one, or no clear answer, fails.
+      - name: Compare with what npm has
+        id: npm
+        if: env.HAS_NPM_TOKEN == 'true'
+        run: |
+          tarball="$(ls "$RUNNER_TEMP"/package/*.tgz)"
+          action="$(python3 "$GITHUB_WORKSPACE/hack/release/same_artifact.py" npm @osvaldoandrade/cs \
+            "${GITHUB_REF_NAME#v}" "$tarball")"
+          echo "tarball=$tarball" >>"$GITHUB_OUTPUT"
+          echo "action=$action" >>"$GITHUB_OUTPUT"
+      # npm moves "latest" only for the newest release; an older line is
+      # published under its own tag, such as release-1.1.
+      - name: Choose the dist-tag
+        id: tag
+        if: steps.npm.outputs.action == 'publish'
+        run: |
+          tag="$(python3 "$GITHUB_WORKSPACE/hack/release/dist_tag.py" @osvaldoandrade/cs \
+            "${GITHUB_REF_NAME#v}" "$LATEST")"
+          echo "tag=$tag" >>"$GITHUB_OUTPUT"
+      - name: Publish the package compared
+        if: steps.npm.outputs.action == 'publish'
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          TARBALL: ${{ steps.npm.outputs.tarball }}
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: npm publish "$TARBALL" --ignore-scripts --access public --tag "$TAG"
+      # As in npm-sdk, also when an earlier run published it.
+      - name: Check the dist-tags
+        if: env.HAS_NPM_TOKEN == 'true'
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          python3 "$GITHUB_WORKSPACE/hack/release/dist_tag.py" --after @osvaldoandrade/cs \
+            "${GITHUB_REF_NAME#v}" ${TAG:+"$TAG"}
       - name: Skip (no NPM_TOKEN)
-        if: env.NPM_TOKEN == ''
+        if: env.HAS_NPM_TOKEN != 'true'
         run: echo "NPM_TOKEN is not set; the npm package is not published."
 
   # The Rust SDK, sdk/rust, on crates.io as sous-client, under the version of
-  # the tag. crates.io takes a version once; a prerelease tag makes a
-  # prerelease version, which `cargo add` does not pick by default.
+  # the tag. Every tag tests and packages it; it is published only when the
+  # variable PUBLISH_CLIENT_CRATE is "true". crates.io takes a version once; a
+  # prerelease tag makes a prerelease version, which `cargo add` does not pick
+  # by default.
   crates-io:
     needs: publish
     runs-on: ubuntu-latest
     env:
+      ENABLED: ${{ vars.PUBLISH_CLIENT_CRATE == 'true' }}
       # `secrets` cannot be read in `if:`; the environment can.
-      CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+      HAS_CARGO_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN != '' }}
     defaults:
       run:
         working-directory: sdk/rust
     steps:
       - uses: actions/checkout@v4
-      - name: Install stable Rust
+      - name: Check that there is a token
+        if: env.ENABLED == 'true' && env.HAS_CARGO_TOKEN != 'true'
         run: |
-          rustup toolchain install stable --profile minimal
-          rustup default stable
+          echo "::error::PUBLISH_CLIENT_CRATE is true, and CARGO_REGISTRY_TOKEN is not set."
+          exit 1
+      # set_crate_version.py reads TOML, which Python has from 3.11.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      # One version of Rust, so that a run made again packages the same bytes.
+      - name: Install Rust
+        run: |
+          rustup toolchain install 1.94.0 --profile minimal
+          rustup default 1.94.0
+      # In Cargo.lock too, where --locked refuses another one.
       - name: Set the crate version from the tag
+        run: python3 ../../hack/release/set_crate_version.py --package . "${GITHUB_REF_NAME#v}"
+      - name: Test
+        run: |
+          cargo test --locked
+          cargo test --locked --all-features
+      # The version written above leaves the checkout dirty; the dependencies
+      # stay those of Cargo.lock. The crate is built here, in a step without the
+      # token in its environment, and not again by the one that publishes.
+      - name: Package and build
+        run: cargo package --locked --allow-dirty
+      # A release may be run again. The same package there already is left as it
+      # is, and another one, a yanked one, or no clear answer, fails.
+      - name: Compare with what crates.io has
+        id: crate
+        if: env.ENABLED == 'true'
         run: |
           version="${GITHUB_REF_NAME#v}"
-          sed -i "0,/^version = \".*\"$/s//version = \"$version\"/" Cargo.toml
-          grep -m 1 '^version = ' Cargo.toml
+          action="$(python3 ../../hack/release/same_artifact.py crate sous-client "$version" \
+            "target/package/sous-client-$version.crate")"
+          cp "target/package/sous-client-$version.crate" "$RUNNER_TEMP/compared.crate"
+          echo "action=$action" >>"$GITHUB_OUTPUT"
+      # cargo publish takes no file: it packages again. So the crate compared
+      # is not, for certain, the one sent, and a difference is found only by
+      # the step after, once crates.io has it for good.
       - name: Publish
-        if: env.CARGO_REGISTRY_TOKEN != ''
-        # The version written above leaves the checkout dirty; the
-        # dependencies stay those of Cargo.lock.
-        run: cargo publish --allow-dirty
-      - name: Skip (no CARGO_REGISTRY_TOKEN)
-        if: env.CARGO_REGISTRY_TOKEN == ''
-        run: echo "CARGO_REGISTRY_TOKEN is not set; the crate is not published."
+        if: steps.crate.outputs.action == 'publish'
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: cargo publish --locked --allow-dirty --no-verify
+      - name: Check that crates.io has the crate compared
+        if: env.ENABLED == 'true'
+        run: |
+          python3 ../../hack/release/same_artifact.py crate sous-client "${GITHUB_REF_NAME#v}" \
+            "$RUNNER_TEMP/compared.crate" --wait 300
+      - name: Skip (PUBLISH_CLIENT_CRATE is not true)
+        if: env.ENABLED != 'true'
+        run: echo "::notice::The Rust SDK is checked and not published."
+
+  # The TypeScript SDK, @osvaldoandrade/sous, under the version of the tag.
+  # Every tag builds, tests and packages it; it is published only when the
+  # variable PUBLISH_NPM_SDKS is "true".
+  #
+  # Two releases of the package do not publish at the same time. That is not a
+  # queue: GitHub keeps one job waiting, in no promised order, and cancels it
+  # when another one comes. Run a job cancelled that way again; dist_tag.py
+  # then keeps an older release from taking a dist-tag back. Whoever publishes
+  # from elsewhere, or from the workflow of an older tag, is not held by this:
+  # the last step finds a dist-tag taken back, and does not undo it.
+  npm-sdk:
+    needs: [version, publish]
+    runs-on: ubuntu-latest
+    concurrency:
+      group: npm-osvaldoandrade-sous
+      cancel-in-progress: false
+    env:
+      ENABLED: ${{ vars.PUBLISH_NPM_SDKS == 'true' }}
+      HAS_NPM_TOKEN: ${{ secrets.NPM_TOKEN != '' }}
+      LATEST: ${{ needs.version.outputs.latest }}
+    defaults:
+      run:
+        working-directory: sdk/typescript
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check that there is a token
+        if: env.ENABLED == 'true' && env.HAS_NPM_TOKEN != 'true'
+        run: |
+          echo "::error::PUBLISH_NPM_SDKS is true, and NPM_TOKEN is not set."
+          exit 1
+      # One version of Node, so that a run made again packages the same bytes.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20.20.2
+          registry-url: https://registry.npmjs.org
+      - name: Install
+        run: npm ci
+      # npm version also writes the version into src/version.ts, which the
+      # User-Agent of the SDK names.
+      - name: Set the package version from the tag
+        run: npm version "${GITHUB_REF_NAME#v}" --no-git-tag-version
+      - name: Check the generated types and test
+        run: |
+          npm run check:generated
+          npm test
+      # npm pack builds dist/ first (prepack), in a step without the token in
+      # its environment.
+      - name: Package
+        run: mkdir "$RUNNER_TEMP/package" && npm pack --pack-destination "$RUNNER_TEMP/package"
+      # A version npm has already is compared with this package: the same is
+      # left as it is, and another one, or no clear answer, fails.
+      - name: Compare with what npm has
+        id: npm
+        if: env.ENABLED == 'true'
+        run: |
+          tarball="$(ls "$RUNNER_TEMP"/package/*.tgz)"
+          action="$(python3 "$GITHUB_WORKSPACE/hack/release/same_artifact.py" npm @osvaldoandrade/sous \
+            "${GITHUB_REF_NAME#v}" "$tarball")"
+          echo "tarball=$tarball" >>"$GITHUB_OUTPUT"
+          echo "action=$action" >>"$GITHUB_OUTPUT"
+      - name: Choose the dist-tag
+        id: tag
+        if: steps.npm.outputs.action == 'publish'
+        run: |
+          tag="$(python3 "$GITHUB_WORKSPACE/hack/release/dist_tag.py" @osvaldoandrade/sous \
+            "${GITHUB_REF_NAME#v}" "$LATEST")"
+          echo "tag=$tag" >>"$GITHUB_OUTPUT"
+      - name: Publish the package compared
+        if: steps.npm.outputs.action == 'publish'
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          TARBALL: ${{ steps.npm.outputs.tarball }}
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: npm publish "$TARBALL" --ignore-scripts --access public --tag "$TAG"
+      # Also when an earlier run published it, so that running a job again does
+      # not hide a dist-tag that was taken back. There is no TAG then: which one
+      # that run chose is not known, and those that npm has are checked.
+      - name: Check the dist-tags
+        if: env.ENABLED == 'true'
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          python3 "$GITHUB_WORKSPACE/hack/release/dist_tag.py" --after @osvaldoandrade/sous \
+            "${GITHUB_REF_NAME#v}" ${TAG:+"$TAG"}
+      - name: Skip (PUBLISH_NPM_SDKS is not true)
+        if: env.ENABLED != 'true'
+        run: echo "::notice::The npm package of the SDK is checked and not published."
+
+  # The types for functions in JavaScript, @osvaldoandrade/sous-function, under
+  # the version of the tag. A version npm has already is compared with the
+  # package of this run: the same is left as it is, and another one fails. It is
+  # published, and held to one release at a time, as npm-sdk is.
+  npm-function:
+    needs: [version, publish]
+    runs-on: ubuntu-latest
+    concurrency:
+      group: npm-osvaldoandrade-sous-function
+      cancel-in-progress: false
+    env:
+      ENABLED: ${{ vars.PUBLISH_NPM_SDKS == 'true' }}
+      HAS_NPM_TOKEN: ${{ secrets.NPM_TOKEN != '' }}
+      LATEST: ${{ needs.version.outputs.latest }}
+    defaults:
+      run:
+        working-directory: sdk/function/typescript
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check that there is a token
+        if: env.ENABLED == 'true' && env.HAS_NPM_TOKEN != 'true'
+        run: |
+          echo "::error::PUBLISH_NPM_SDKS is true, and NPM_TOKEN is not set."
+          exit 1
+      # One version of Node, so that a run made again packages the same bytes.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20.20.2
+          registry-url: https://registry.npmjs.org
+      - name: Install
+        run: npm ci
+      - name: Set the package version from the tag
+        run: npm version "${GITHUB_REF_NAME#v}" --no-git-tag-version
+      - name: Test
+        run: npm test
+      - name: Package
+        run: mkdir "$RUNNER_TEMP/package" && npm pack --pack-destination "$RUNNER_TEMP/package"
+      - name: Compare with what npm has
+        id: npm
+        if: env.ENABLED == 'true'
+        run: |
+          tarball="$(ls "$RUNNER_TEMP"/package/*.tgz)"
+          action="$(python3 "$GITHUB_WORKSPACE/hack/release/same_artifact.py" npm @osvaldoandrade/sous-function \
+            "${GITHUB_REF_NAME#v}" "$tarball")"
+          echo "tarball=$tarball" >>"$GITHUB_OUTPUT"
+          echo "action=$action" >>"$GITHUB_OUTPUT"
+      - name: Choose the dist-tag
+        id: tag
+        if: steps.npm.outputs.action == 'publish'
+        run: |
+          tag="$(python3 "$GITHUB_WORKSPACE/hack/release/dist_tag.py" @osvaldoandrade/sous-function \
+            "${GITHUB_REF_NAME#v}" "$LATEST")"
+          echo "tag=$tag" >>"$GITHUB_OUTPUT"
+      - name: Publish the package compared
+        if: steps.npm.outputs.action == 'publish'
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          TARBALL: ${{ steps.npm.outputs.tarball }}
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: npm publish "$TARBALL" --ignore-scripts --access public --tag "$TAG"
+      # As in npm-sdk, also when an earlier run published it.
+      - name: Check the dist-tags
+        if: env.ENABLED == 'true'
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          python3 "$GITHUB_WORKSPACE/hack/release/dist_tag.py" --after @osvaldoandrade/sous-function \
+            "${GITHUB_REF_NAME#v}" ${TAG:+"$TAG"}
+      - name: Skip (PUBLISH_NPM_SDKS is not true)
+        if: env.ENABLED != 'true'
+        run: echo "::notice::The npm package of the types for functions is checked and not published."
+
+  # The crates for functions in Rust, sous-function-macros and sous-function,
+  # which depends on the macros of exactly its own version. Every tag tests and
+  # packages them, and builds on them the function of cs fn init. They are
+  # published only when the variable PUBLISH_FUNCTION_CRATES is "true".
+  crates-function:
+    needs: publish
+    runs-on: ubuntu-latest
+    env:
+      ENABLED: ${{ vars.PUBLISH_FUNCTION_CRATES == 'true' }}
+      HAS_CARGO_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN != '' }}
+    defaults:
+      run:
+        working-directory: sdk/function/rust
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check that there is a token
+        if: env.ENABLED == 'true' && env.HAS_CARGO_TOKEN != 'true'
+        run: |
+          echo "::error::PUBLISH_FUNCTION_CRATES is true, and CARGO_REGISTRY_TOKEN is not set."
+          exit 1
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      # One version of Rust, so that a run made again packages the same bytes.
+      - name: Install Rust
+        run: |
+          rustup toolchain install 1.94.0 --profile minimal --target wasm32-unknown-unknown
+          rustup default 1.94.0
+      - name: Set the version of the crates from the tag
+        run: |
+          python3 ../../../hack/release/set_crate_version.py . "${GITHUB_REF_NAME#v}"
+          cargo update --workspace
+      - name: Test
+        run: cargo test --locked
+      # Both at once: the second is built against the first as it is packaged,
+      # which crates.io does not have yet.
+      - name: Package and build
+        run: cargo package --workspace --locked --allow-dirty
+      - name: Build the function of cs fn init
+        working-directory: .
+        run: |
+          go build -ldflags "-X github.com/osvaldoandrade/sous/internal/version.Version=$GITHUB_REF_NAME" \
+            -o "$RUNNER_TEMP/cs" ./cmd/cs-cli
+          bash hack/release/check_wasm_template.sh "$RUNNER_TEMP/cs" sdk/function/rust
+      - name: Compare the macros with what crates.io has
+        id: macros
+        if: env.ENABLED == 'true'
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          action="$(python3 ../../../hack/release/same_artifact.py crate sous-function-macros "$version" \
+            "target/package/sous-function-macros-$version.crate")"
+          cp "target/package/sous-function-macros-$version.crate" "$RUNNER_TEMP/macros.crate"
+          echo "action=$action" >>"$GITHUB_OUTPUT"
+      - name: Publish the macros
+        if: steps.macros.outputs.action == 'publish'
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: cargo publish --locked --allow-dirty --no-verify -p sous-function-macros
+      # cargo publish takes no file: it packages again. So the crate compared
+      # before is not, for certain, the one sent, and a difference is found
+      # only here, once crates.io has it for good. The run then stops before
+      # sous-function, which is packaged against the macros crates.io has.
+      - name: Wait for the macros, and compare sous-function
+        id: crate
+        if: env.ENABLED == 'true'
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          python3 ../../../hack/release/same_artifact.py crate sous-function-macros "$version" \
+            "$RUNNER_TEMP/macros.crate" --wait 300
+          cargo package --locked --allow-dirty -p sous-function
+          action="$(python3 ../../../hack/release/same_artifact.py crate sous-function "$version" \
+            "target/package/sous-function-$version.crate")"
+          cp "target/package/sous-function-$version.crate" "$RUNNER_TEMP/compared.crate"
+          echo "action=$action" >>"$GITHUB_OUTPUT"
+      - name: Publish sous-function
+        if: steps.crate.outputs.action == 'publish'
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: cargo publish --locked --allow-dirty --no-verify -p sous-function
+      - name: Check that crates.io has the crate compared
+        if: env.ENABLED == 'true'
+        run: |
+          python3 ../../../hack/release/same_artifact.py crate sous-function "${GITHUB_REF_NAME#v}" \
+            "$RUNNER_TEMP/compared.crate" --wait 300
+      - name: Skip (PUBLISH_FUNCTION_CRATES is not true)
+        if: env.ENABLED != 'true'
+        run: echo "::notice::The crates for functions are checked and not published."
+
+  # The stubs for functions in Python, the distribution sous-function. A tag
+  # that PEP 440 does not read as the same version fails here, and stops
+  # nothing but the distribution: only pypi-function waits for this job.
+  python-function:
+    needs: version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Set the version of the distribution from the tag
+        run: python3 hack/release/pep440.py "$GITHUB_REF_NAME" sdk/function/python/pyproject.toml
+      - name: Build and check
+        run: bash hack/release/python_package.sh python-dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: python-function
+          path: python-dist/
+          if-no-files-found: error
+
+  # Publishes the files python-function built, without building them again, as
+  # the trusted publisher of the project on PyPI: there is no token.
+  pypi-function:
+    needs: [publish, python-function]
+    if: vars.PUBLISH_FUNCTION_PYPI == 'true'
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: python-function
+          path: python-dist
+      # Not skip-existing, which takes any file of the same name for this one.
+      - name: Compare with what PyPI has
+        id: pypi
+        run: |
+          version="$(python3 hack/release/pep440.py "$GITHUB_REF_NAME")"
+          action="$(python3 hack/release/same_artifact.py pypi sous-function "$version" python-dist python-missing)"
+          echo "action=$action" >>"$GITHUB_OUTPUT"
+      - name: Publish
+        if: steps.pypi.outputs.action == 'publish'
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: python-missing
