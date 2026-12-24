@@ -30,8 +30,14 @@ import (
 // allowance of the invocation, so that the system never ends it before the
 // invocation used its share, and at most keptCPUSlack more, so that the system
 // ends an invocation that goes on past its share soon after. An invocation
-// that answers having used more than its share fails all the same (settle);
-// the interpreter reports what it used with each answer.
+// that answers having used more than its share fails all the same (settle).
+//
+// On Linux the runner measures what an interpreter used, from outside it
+// (cpu_linux.go): as a request goes out, as it is answered, and before the
+// interpreter serves the next one, so that what its threads used in between
+// counts. One it cannot measure is not kept. Elsewhere it goes by what the
+// interpreter reports with each answer, which the function, in the same
+// process, can change, and which misses what its threads use after it.
 
 // keptCPUSlack is how much processor time, beyond its allowance, an invocation
 // of a kept interpreter may use before the system ends the interpreter: what
@@ -62,11 +68,13 @@ func (s *keptSlot) take(key string, allowance int) *interp {
 	if p == nil {
 		return nil
 	}
-	if p.key != key || !p.alive() || !fits(p.run.cpuSeconds, p.used, allowance) {
-		p.stop()
-		return nil
+	if p.key == key && p.alive() {
+		if used, known := p.usedNow(); known && fits(p.run.cpuSeconds, used, allowance) {
+			return p
+		}
 	}
-	return p
+	p.stop()
+	return nil
 }
 
 // put keeps p for the next invocation. It ends p instead when the slot holds
@@ -107,14 +115,14 @@ func fits(limit int, used float64, allowance int) bool {
 
 // fitForMore reports whether the interpreter p, which served a request that
 // ended as ended says, may serve the next one: it is alive, it answered
-// within the processor time the request was allowed, and with what the
-// handler returned, or with a failure the function chose. After any other
-// exception the handler let through, what its module keeps may be half
+// within the processor time the request was allowed, which is known, and with
+// what the handler returned, or with a failure the function chose. After any
+// other exception the handler let through, what its module keeps may be half
 // changed, and the next invocation starts from a fresh import, as the first
 // did.
 func fitForMore(p *interp, ended *ending) bool {
 	s := ended.session
-	if ended.broken != nil || !s.answered() || !p.alive() || s.ending.Spent > float64(p.run.allowance) {
+	if ended.broken != nil || !s.answered() || !p.alive() || !s.cpu.known || s.cpu.spent > float64(p.run.allowance) {
 		return false
 	}
 	if s.ending.Type == frameResult {

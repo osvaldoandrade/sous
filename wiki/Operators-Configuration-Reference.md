@@ -43,6 +43,7 @@ server:
     endpoint: ""
     insecure: false
     sample_ratio: 1
+    tenant_topics: false
   invocation_reads:
     cache_entries: 10000
     cache_ttl_ms: 1000
@@ -56,6 +57,7 @@ server:
   - `endpoint` — `host:port` of the OTLP/gRPC receiver, with no scheme. Empty or left out, the process traces nothing, and neither reads nor sends the W3C trace context. A value that is not `host:port` fails the load of the file.
   - `insecure` — `true` sends the spans without TLS, as to a collector beside the process. Default `false`.
   - `sample_ratio` — the share of the traces that begin in the process that are kept, from 0 to 1; a trace a caller began is kept when the caller kept it. Default `1`. A value outside `[0, 1]` fails the load of the file.
+  - `tenant_topics` — `true` puts the `traceparent` of an invocation, and nothing else of its trace context, on the messages it publishes to its tenant's topics, and has the invocations of subscriptions link to the one their message carries. Whoever reads those topics then sees it. Only processes with the `invoker` role use it, and it does nothing without `endpoint`. Default `false`. See [Topics of tenants](Operators-Observability#topics-of-tenants).
 - `invocation_reads` — how the roles of a process read what an invocation names from CefasDB: the function, the version its alias points at, the record of the version, the signing key of a signed version and the egress policy of the tenant. The bundle is cached apart, by `cs_invoker_pool.cache`.
   - `cache_entries` — how many records of each kind the process keeps in memory for the invocations that follow, from 0 to 1000000. Default `10000`; `0` keeps none, and every invocation reads them all.
   - `cache_ttl_ms` — how long a record that can change is trusted after it was read: that a function is live, where an alias points, a signature that verified, the egress policy of a tenant. A version never changes and is kept until it is pushed out. A change made through the process itself (a delete, an alias set or deleted, a publish that moves an alias, an egress policy put, a key rotated or revoked) is seen by its invocations at once; one made through another process within this time, which bounds how long a function deleted elsewhere may still run here. At most 60000; left out or `0`, `1000`.

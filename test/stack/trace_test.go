@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -18,10 +19,11 @@ import (
 	"google.golang.org/grpc"
 )
 
-// receivedSpan is a span an installation exported: its trace, its name, and
-// the roles of the process that made it.
+// receivedSpan is a span an installation exported: its trace, its name, the
+// roles of the process that made it, and the traces it links to.
 type receivedSpan struct {
 	trace, name, roles string
+	links              []string
 }
 
 // spanReceiver is an OTLP/gRPC receiver, as an OpenTelemetry Collector is,
@@ -48,11 +50,28 @@ func (r *spanReceiver) Export(_ context.Context, req *collector.ExportTraceServi
 		}
 		for _, ss := range rs.GetScopeSpans() {
 			for _, span := range ss.GetSpans() {
-				r.spans = append(r.spans, receivedSpan{trace: hex.EncodeToString(span.GetTraceId()), name: span.GetName(), roles: roles})
+				var links []string
+				for _, link := range span.GetLinks() {
+					links = append(links, hex.EncodeToString(link.GetTraceId()))
+				}
+				r.spans = append(r.spans, receivedSpan{trace: hex.EncodeToString(span.GetTraceId()), name: span.GetName(), roles: roles, links: links})
 			}
 		}
 	}
 	return &collector.ExportTraceServiceResponse{}, nil
+}
+
+// linkedTo returns the traces of the spans named name that link to trace.
+func (r *spanReceiver) linkedTo(trace, name string) []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var traces []string
+	for _, span := range r.spans {
+		if span.name == name && slices.Contains(span.links, trace) {
+			traces = append(traces, span.trace)
+		}
+	}
+	return traces
 }
 
 // of returns the spans of trace, by name, with the roles of each.
@@ -159,6 +178,46 @@ func TestATraceCrossesTheGatewayTheInvokerAndAQueuedRetry(t *testing.T) {
 	in.wantSpans(receiver, asyncTrace, map[string][]string{
 		"POST /v1/tenants/{tenant}/namespaces/{namespace}/functions/{name}:invoke": {callers},
 		"cs.invocation": {invokers, invokers},
+	})
+}
+
+// linkingTopics has the installation link the invocations of subscriptions
+// to what published their messages. It goes after tracedTo.
+func linkingTopics(in *installation, config string) string {
+	const traced = "\n    insecure: true\n"
+	if !strings.Contains(config, traced) {
+		in.t.Fatal("the configuration does not trace")
+	}
+	return strings.Replace(config, traced, traced+"    tenant_topics: true\n", 1)
+}
+
+// With server.tracing.tenant_topics, the invocation a subscription runs for
+// a message links, from a trace of its own, to the trace of the function
+// that published the message to the topic of the tenant.
+func TestASubscriptionLinksToWhatPublishedItsMessage(t *testing.T) {
+	addr, receiver := receiveSpans(t)
+	in := install(t, refreshingSubscriptions, tracedTo(addr), linkingTopics)
+	suffix := fmt.Sprint(time.Now().UnixNano())
+	topic, producer, consumer := "e2e.linked"+suffix, "linking_"+suffix, "linked_"+suffix
+	in.create(producer, publishing(topic))
+	in.create(consumer, recording("e2e:linked:"+suffix+":", "linked"))
+	in.api(http.StatusCreated, http.MethodPost, "/namespaces/default/subscriptions", map[string]any{
+		"name": "sub_" + suffix, "topic": topic, "ref": map[string]any{"function": consumer, "alias": "prod"},
+	}, nil)
+
+	const published = "6bf92f3577b34da6a3ce929d0e0e4738"
+	if status, _, body := in.web(producer, "prod", map[string]any{"id": "m1"}, map[string]string{"traceparent": "00-" + published + "-00f067aa0ba902b9-01"}); status != http.StatusOK {
+		t.Fatalf("the web call: %d %s", status, body)
+	}
+	in.eventually("an invocation linked to the trace of the publisher", func() error {
+		traces := receiver.linkedTo(published, "cs.invocation")
+		if len(traces) == 0 {
+			return fmt.Errorf("no invocation links to %s", published)
+		}
+		if slices.Contains(traces, published) {
+			t.Fatal("the invocation of the subscription continues the trace of the publisher")
+		}
+		return nil
 	})
 }
 

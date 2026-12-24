@@ -10,6 +10,8 @@ import (
 	"net/url"
 	"strconv"
 	"time"
+
+	"github.com/osvaldoandrade/sous/api"
 )
 
 const (
@@ -57,8 +59,8 @@ type call struct {
 	// once sends the call once whatever it carries, for a call that the
 	// server does not make idempotent.
 	once bool
-	// web reads only error envelopes as errors: any other answer is the
-	// function's own.
+	// web reads only the gateway's own errors as errors: an answer marked as
+	// the function's, or that is not an error envelope, is the function's.
 	web bool
 	// public sends no token, for the routes that need none.
 	public bool
@@ -222,7 +224,7 @@ func (t *transport) send(ctx context.Context, c *call, target string, header htt
 // not one.
 func (t *transport) failure(c *call, a *answer) *APIError {
 	if c.web {
-		if a.status < 400 || !isEnvelope(a.body) {
+		if a.status < 400 || a.header.Get(api.HeaderAnswerFrom) == api.AnswerFromFunction || !isEnvelope(a.body) {
 			return nil
 		}
 	} else if a.status >= 200 && a.status < 300 {

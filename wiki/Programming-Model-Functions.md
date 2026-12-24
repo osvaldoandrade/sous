@@ -416,7 +416,7 @@ In every case the record never changes once it is final.
 
 A failed invocation produces an activation whose status is `error` or `timeout`.
 
-An invocation whose caller went away is interrupted and recorded with status `error`; on the cs-js runtime the error type is `Canceled`.
+A synchronous invocation that is still bound to its client's request is interrupted when that client goes away. If that stops its function and the activation is recorded, its status is `error`; on the cs-js runtime the error type is `Canceled`. Queued work is not bound to a client's request, and an `Idempotency-Key` on a call through the HTTP gateway detaches the run from it: a client that goes away interrupts neither, but either may still end early, as at its deadline or when the invoker stops.
 
 An invocation that is delivered again after it finished returns the same activation.
 
@@ -438,10 +438,10 @@ A later audit replay does not need to reconstruct the alias's history because th
 
 A version's `durability` says when the activation of a call whose caller waits is written. It is `durability` in the manifest, or `config.durability` of the publish, which wins; a version that names it nowhere has `sync`, and the version keeps what it was published with.
 
-- **`sync`** (the default) writes the activation, its log and its entries in the lists of activations in one durable write, and answers the caller after it. A read of the activation right after the answer finds it.
+- **`sync`** (the default) writes the activation, its log and its entries in the lists of activations in one durable write, and answers the caller after it. A read of the activation right after the answer finds it, when the sampling records it.
 - **`async`** answers the caller as soon as the function returned, and writes the activation afterwards. The invoker holds the activations of such calls in a bounded queue and writes them in batches, many activations in one write of CefasDB, which makes them durable at once: the write that a `sync` call waits for, about 7 ms on the reference machine, is taken out of the answer and shared.
 
-The cost of `async` is consistency for readers: **a read of the activation right after the answer may not find it**. `GET /v1/tenants/{tenant}/activations/{id}`, its logs and the lists of activations answer `404` (or leave it out) until the invoker has written it, usually a few milliseconds after the answer and at most for the lag of the queue, which `cs_invoker_activation_lag_seconds` shows (see [Observability](Operators-Observability)). A client that needs to read the activation right away keeps `sync`.
+The cost of `async` is consistency for readers: **a read of the activation right after the answer may not find it**. `GET /v1/tenants/{tenant}/activations/{id}` answers `404`, its log reads without its end (empty, or the lines written live), and the lists of activations leave it out until the invoker has written it, usually a few milliseconds after the answer; `cs_invoker_activation_lag_seconds` shows the lag of the records it wrote (see [Observability](Operators-Observability)). A record whose write fails for good never comes, although the caller was answered. A client that needs to read the activation right away keeps `sync`, with a sampling that records the activation: a record that `sync` cannot write fails the call, but one that the sampling leaves out does not.
 
 What stays `sync` whatever the version says:
 
@@ -484,6 +484,17 @@ The rules of the log hold for the lines written live:
 - **Failures.** A write that fails fails nothing: the function goes on, `cs_invoker_live_log_write_failures_total` counts it (see [Observability](Operators-Observability)), its lines go out again with the next part, and the whole log is stored at the end all the same.
 
 A call whose caller waits is on record only once it ended, so its live log can be read before its activation can; `Follow` goes on while the activation is not found once it read lines of it. Writing a log live costs a few writes of the storage per activation and about 8% on a warm call that logs three lines, measured by `BenchmarkLogWriting`; the default, `end`, costs what it cost before.
+
+### An activation that is not found
+
+`404 CS_NOT_FOUND` for an activation says that it has no record now, and nothing more. It proves neither that the activation never existed, nor that its function ended, nor that it did not run.
+
+- **A call whose caller waits** has no record while it runs. It may stay without one: when the invoker stopped before it wrote the final state, when that write failed, when the call was given up before its function started, or when the sampling keeps nothing of it. With `durability: sync`, a final state that cannot be written fails the call, although its function ran; with `async`, the caller may have had its answer already.
+- **An asynchronous invoke** is on record as `queued` before it is answered, and as `running` when its function starts. Neither status proves that a function runs now. When the invoker stops, or cannot write the final state, the queue may deliver the work again, and the function may then run again. If no delivery records an end, the record keeps its last status until it expires.
+- **A client that goes away** interrupts a synchronous call, whose record, if one is written, says `error` when that stopped the function. It does not interrupt a call through the HTTP gateway with an `Idempotency-Key`, nor work that is already queued; neither is sure to reach its end. A reader that stops following a log stops only its own reads.
+- **An activation that expired** is `410 CS_ACTIVATION_TTL_EXPIRED` for a time when its end was on record, and `404` otherwise.
+
+`Follow` works within these limits. Without a line read or a cursor to start from, it ends with `CS_NOT_FOUND` when the activation has no record, even while the function runs. With either, it goes on while there is no record, even when the invoker stopped and no end will ever be written: a reader that must not wait without limit sets its own.
 
 ## Resource budgets
 

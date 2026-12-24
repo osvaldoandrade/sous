@@ -8,6 +8,33 @@ import (
 	"github.com/osvaldoandrade/sous/internal/config"
 )
 
+// The messages of the tenants' topics are linked only where the process
+// traces and server.tracing.tenant_topics asks for it.
+func TestTheTopicsOfTenantsAreLinkedOnlyWhenAskedTo(t *testing.T) {
+	for name, tc := range map[string]struct {
+		endpoint string
+		topics   bool
+		want     int
+	}{
+		"off by default":         {endpoint: "127.0.0.1:4317"},
+		"asked for":              {endpoint: "127.0.0.1:4317", topics: true, want: 1},
+		"asked for, not tracing": {topics: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := config.Config{}
+			cfg.Server.Tracing = config.Tracing{Endpoint: tc.endpoint, Insecure: true, TenantTopics: tc.topics}
+			tracing, shutdown, err := newTracing(t.Context(), cfg, []string{"invoker"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer shutdown() // holds no span
+			if got := len(linkTenantTopics(tracing, cfg.Tracing())); got != tc.want {
+				t.Fatalf("%d options, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
 // A process traces only when server.tracing names an endpoint, and never
 // through the global provider of OpenTelemetry: the roles get the one the
 // process built.

@@ -63,7 +63,8 @@ type message struct {
 	Error *requestFailure `json:"error"`
 	// Used is the processor time the interpreter had used when it answered,
 	// in seconds, and Spent what of it went to the request, as the
-	// interpreter measured them.
+	// interpreter measured them. They count only where the runner has no
+	// clock of its own (session.use): the function can change them.
 	Used  float64 `json:"used"`
 	Spent float64 `json:"spent"`
 }

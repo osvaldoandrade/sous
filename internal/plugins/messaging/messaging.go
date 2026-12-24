@@ -25,7 +25,10 @@ type Envelope struct {
 	Body   json.RawMessage `json:"body"`
 	// Trace is the W3C trace context (traceparent, tracestate) of what
 	// queued the message, on the queues of the platform when it traces, so
-	// that its consumer continues the trace.
+	// that its consumer continues the trace. On the topics of a tenant it is
+	// the traceparent alone, only where server.tracing.tenant_topics is set,
+	// and the consumer links to it instead: any producer of the topic can
+	// write it.
 	Trace map[string]string `json:"trace,omitempty"`
 }
 

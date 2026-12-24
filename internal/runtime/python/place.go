@@ -35,11 +35,12 @@ type place interface {
 	// directory and TMPDIR.
 	workDir() string
 	// run runs cmd, an interpreter command built for workDir, and returns
-	// as exec.Cmd.Run does. It calls started, when it is not nil, once the
-	// process holds the descriptors cmd passes on, so that the caller can
-	// let go of its copies. An error that wraps ErrIsolationUnavailable
-	// means the interpreter did not start.
-	run(cmd *exec.Cmd, started func()) error
+	// as exec.Cmd.Run does. It tells c, when it is not nil, that the process
+	// runs once it holds the descriptors cmd passes on, so that the caller
+	// can let go of its copies, and collects it through c (child.reap). An
+	// error that wraps ErrIsolationUnavailable means the interpreter did not
+	// start.
+	run(cmd *exec.Cmd, c *child) error
 	// remove deletes what the run left behind.
 	remove()
 }
@@ -64,15 +65,25 @@ func (p *sharedPlace) workDir() string { return p.dir }
 
 // run runs the interpreter tied to the thread that starts it (see
 // runTiedToParent).
-func (p *sharedPlace) run(cmd *exec.Cmd, started func()) error {
-	return runTiedToParent(cmd, started)
+func (p *sharedPlace) run(cmd *exec.Cmd, c *child) error {
+	return runTiedToParent(cmd, c)
 }
 
-// startedNow calls started, when there is one.
-func startedNow(started func()) {
-	if started != nil {
-		started()
+// collect waits for cmd, which runs as c, to end, and collects it: what
+// exec.Cmd.Wait does, once nobody reads the processor time of the process any
+// more.
+func collect(cmd *exec.Cmd, c *child) error {
+	if c == nil {
+		// Nobody holds the process number.
+		return cmd.Wait()
 	}
+	if !c.meter.complete() {
+		// Its end cannot be awaited apart, or there is no clock to read:
+		// the number is taken away now, before the process is collected.
+		c.letGo()
+		return cmd.Wait()
+	}
+	return c.reap(func() error { return c.meter.awaitEnd(cmd.Process.Pid) }, cmd.Wait)
 }
 
 // remove deletes the scratch directory. The activation has its outcome by

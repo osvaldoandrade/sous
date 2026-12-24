@@ -244,6 +244,10 @@ impl Client {
                 }
                 Ok(answer) => {
                     let status = answer.status();
+                    // What the gateway marked as the function's is its answer.
+                    if request.gateway && crate::error::is_marked_as_function(answer.headers()) {
+                        return Ok(answer);
+                    }
                     if status == StatusCode::UNAUTHORIZED && !renewed {
                         if let (Some(source), Some(rejected)) = (tokens, token.as_deref()) {
                             renewed = true;
@@ -272,8 +276,8 @@ impl Client {
                         // Through the gateway only its own error counts: any
                         // other answer is the function's, returned as it is.
                         if request.gateway {
-                            let (answer, envelope) = buffer(answer).await?;
-                            if !envelope {
+                            let (answer, own_error) = buffer(answer).await?;
+                            if !own_error {
                                 return Ok(answer);
                             }
                         } else {
@@ -316,7 +320,7 @@ impl Client {
             value.set_sensitive(true);
             builder = builder.header(AUTHORIZATION, value);
         }
-        if let Some(key) = &request.idempotency_key {
+        if let Some(key) = request.key() {
             let value = HeaderValue::from_str(key).map_err(|_| {
                 Error::InvalidArgument(format!("the Idempotency-Key {key:?} cannot be a header"))
             })?;
@@ -336,18 +340,18 @@ impl Client {
 }
 
 /// Reads the body of an answer, and returns the answer again with whether
-/// its body is an error envelope of the API.
+/// it is the gateway's own error.
 async fn buffer(answer: reqwest::Response) -> Result<(reqwest::Response, bool)> {
     let status = answer.status();
     let version = answer.version();
     let headers = answer.headers().clone();
     let body = answer.bytes().await?;
-    let envelope = crate::error::is_envelope(&body);
+    let own_error = crate::error::is_gateway_error(&headers, &body);
     let mut rebuilt = http::Response::new(body);
     *rebuilt.status_mut() = status;
     *rebuilt.version_mut() = version;
     *rebuilt.headers_mut() = headers;
-    Ok((reqwest::Response::from(rebuilt), envelope))
+    Ok((reqwest::Response::from(rebuilt), own_error))
 }
 
 /// Whether a failure of `reqwest` got no answer from the server, so that the
@@ -403,6 +407,14 @@ impl Request {
         }
     }
 
+    /// The `Idempotency-Key` of the request. A key that is empty or only spaces
+    /// is none, as it is for the server.
+    fn key(&self) -> Option<&str> {
+        self.idempotency_key
+            .as_deref()
+            .filter(|key| !key.trim().is_empty())
+    }
+
     /// Whether repeating the request cannot do its work twice: a request with
     /// an `Idempotency-Key` the server honours, a GET, PUT or DELETE of the
     /// control plane, or a GET or HEAD through the gateway, since the function
@@ -412,7 +424,7 @@ impl Request {
         if !self.honours_key {
             return false;
         }
-        if self.idempotency_key.is_some() {
+        if self.key().is_some() {
             return true;
         }
         if self.gateway {
@@ -503,7 +515,8 @@ impl<T> Call<T> {
     /// [`RetryPolicy`](crate::RetryPolicy); the rotation of a signing key, whose
     /// server ignores the key, is the exception.
     ///
-    /// The key must match `^[A-Za-z0-9_-]{8,128}$`.
+    /// The key must match `^[A-Za-z0-9_-]{8,128}$`. One that is empty or only
+    /// spaces counts as none, as it does for the server.
     pub fn idempotency_key(mut self, key: impl Into<String>) -> Self {
         if let Ok(request) = &mut self.request {
             request.idempotency_key = Some(key.into());

@@ -5,15 +5,32 @@ mod common;
 use std::time::Duration;
 
 use common::*;
+use futures::future::BoxFuture;
 use serde_json::{Value, json};
-use sous_client::Client;
 use sous_client::reqwest::Method;
 use sous_client::types::{ActivationStatus, ErrorCode, InvokeRef};
+use sous_client::{Client, TokenSource};
 use wiremock::matchers::{body_json, header, method, path, query_param};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
 const INVOKE: &str = "/v1/tenants/acme/namespaces/default/functions/hello:invoke";
 const ACTIVATION: &str = "/v1/tenants/acme/activations/act-1";
+
+/// A token source that gives `old`, and `new` in its place once it is refused.
+struct Renewing;
+
+impl TokenSource for Renewing {
+    fn token(&self) -> BoxFuture<'_, sous_client::Result<String>> {
+        Box::pin(async { Ok("old".to_owned()) })
+    }
+
+    fn renew<'a>(
+        &'a self,
+        _rejected: &'a str,
+    ) -> BoxFuture<'a, sous_client::Result<Option<String>>> {
+        Box::pin(async { Ok(Some("new".to_owned())) })
+    }
+}
 
 #[tokio::test]
 async fn sync_sends_the_reference_the_mode_and_the_event() {
@@ -268,6 +285,60 @@ async fn through_the_gateway_the_functions_own_503_is_its_answer() {
     assert_eq!(answer.status, 503);
     assert_eq!(answer.text(), "the function is busy");
     assert_eq!(count(&gateway).await, 1);
+}
+
+#[tokio::test]
+async fn an_answer_marked_as_the_functions_is_its_answer_even_in_the_envelope() {
+    for status in [400, 401, 429, 500, 503] {
+        let gateway = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(
+                ResponseTemplate::new(status)
+                    .insert_header("x-cs-answer-from", "function")
+                    .set_body_json(envelope("CS_RATE_LIMITED", "from the function")),
+            )
+            .mount(&gateway)
+            .await;
+        let answer = common::builder(&gateway)
+            .token_source(std::sync::Arc::new(Renewing))
+            .build()
+            .expect("client")
+            .invocations()
+            .http(Method::POST, "hello", "prod")
+            .idempotency_key("web-call-0001")
+            .await
+            .expect("the function's answer");
+        assert_eq!(answer.status, status);
+        let body: Value = answer.json().expect("json");
+        assert_eq!(body["error"]["message"], "from the function");
+        // Neither repeated nor sent again with a renewed token.
+        assert_eq!(count(&gateway).await, 1, "{status}");
+    }
+}
+
+#[tokio::test]
+async fn the_gateways_own_401_still_renews_the_token() {
+    let gateway = MockServer::start().await;
+    Mock::given(header("authorization", "Bearer old"))
+        .respond_with(
+            ResponseTemplate::new(401).set_body_json(envelope("CS_AUTHN_EXPIRED_TOKEN", "expired")),
+        )
+        .mount(&gateway)
+        .await;
+    Mock::given(header("authorization", "Bearer new"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("done"))
+        .mount(&gateway)
+        .await;
+    let answer = common::builder(&gateway)
+        .token_source(std::sync::Arc::new(Renewing))
+        .build()
+        .expect("client")
+        .invocations()
+        .http(Method::POST, "hello", "prod")
+        .await
+        .expect("renewed");
+    assert_eq!(answer.text(), "done");
+    assert_eq!(count(&gateway).await, 2);
 }
 
 #[tokio::test]

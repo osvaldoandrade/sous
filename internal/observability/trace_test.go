@@ -112,6 +112,57 @@ func TestTheTraceContextIsCarriedAndContinued(t *testing.T) {
 	}
 }
 
+// A message of a tenant's topic carries the traceparent alone, whatever else
+// the trace context holds, and only where the process traces.
+func TestATenantsTopicCarriesTheTraceparentAlone(t *testing.T) {
+	tracing, _ := recorded(t)
+	caller := http.Header{"Traceparent": {callerTrace}, "Tracestate": {"vendor=secret"}}
+	ctx, span := tracing.Start(tracing.ExtractHTTP(context.Background(), caller), "cs.invocation")
+	defer span.End()
+	if tracing.Carry(ctx)["tracestate"] != "vendor=secret" {
+		t.Fatal("the trace context of the test has no tracestate to leave out")
+	}
+	carried := tracing.CarryParent(ctx)
+	if len(carried) != 1 || carried["traceparent"] != tracing.Carry(ctx)["traceparent"] {
+		t.Fatalf("carried %v", carried)
+	}
+	var off *Tracing
+	if off.CarryParent(ctx) != nil || tracing.CarryParent(context.Background()) != nil {
+		t.Fatal("a traceparent was carried without tracing, or without a trace")
+	}
+}
+
+// LinkTo makes nothing the parent of what comes next, and ignores what is
+// not a valid traceparent.
+func TestLinkToLeavesTheTraceOfTheContextAlone(t *testing.T) {
+	tracing, _ := recorded(t)
+	var off *Tracing
+	for name, tc := range map[string]struct {
+		tracing *Tracing
+		headers map[string]string
+		linked  bool
+	}{
+		"a traceparent":         {tracing, map[string]string{"traceparent": callerTrace}, true},
+		"with a tracestate":     {tracing, map[string]string{"traceparent": callerTrace, "tracestate": "vendor=secret", "baggage": "a=b"}, true},
+		"not a traceparent":     {tracing, map[string]string{"traceparent": "00-nonsense"}, false},
+		"a traceparent of zero": {tracing, map[string]string{"traceparent": "00-00000000000000000000000000000000-0000000000000000-01"}, false},
+		"a tracestate alone":    {tracing, map[string]string{"tracestate": "vendor=secret"}, false},
+		"nothing":               {tracing, nil, false},
+		"without tracing":       {off, map[string]string{"traceparent": callerTrace}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := tc.tracing.LinkTo(context.Background(), tc.headers)
+			if trace.SpanContextFromContext(ctx).IsValid() {
+				t.Fatal("the span linked to became the current one")
+			}
+			linked, _ := ctx.Value(linkKey{}).(trace.SpanContext)
+			if linked.IsValid() != tc.linked || linked.TraceState().Len() != 0 {
+				t.Fatalf("linked to %v, want a link: %v", linked, tc.linked)
+			}
+		})
+	}
+}
+
 // A function's request to the installation's gateway carries the trace of
 // its invocation, in place of what the function set; a request to anyone
 // else gets nothing from the platform, and keeps what the function set.

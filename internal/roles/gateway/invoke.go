@@ -11,6 +11,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/osvaldoandrade/sous/api"
 	"github.com/osvaldoandrade/sous/internal/app/invocation"
 	"github.com/osvaldoandrade/sous/internal/authz"
 	"github.com/osvaldoandrade/sous/internal/domain"
@@ -105,8 +106,10 @@ func (s *server) runInvocation(w http.ResponseWriter, r *http.Request, calls *in
 	writeAnswer(w, r, result)
 }
 
-// writeAnswer writes what the function answered as the HTTP response. A
-// function that failed, or answered nothing, is answered with an error.
+// writeAnswer writes what the function answered as the HTTP response, marked
+// as the function's (api.HeaderAnswerFrom), since its body may look like the
+// error envelope. A function that failed, or answered nothing, is answered
+// with an error, which has no mark.
 func writeAnswer(w http.ResponseWriter, r *http.Request, result domain.InvocationResult) {
 	if result.Result == nil {
 		if result.Error != nil {
@@ -119,6 +122,9 @@ func writeAnswer(w http.ResponseWriter, r *http.Request, result domain.Invocatio
 	for k, v := range result.Result.Headers {
 		w.Header().Set(k, v)
 	}
+	// After the function's headers: the mark is the gateway's to set. It is
+	// stored and replayed with them for a request with an Idempotency-Key.
+	w.Header().Set(api.HeaderAnswerFrom, api.AnswerFromFunction)
 	w.WriteHeader(result.Result.StatusCode)
 	if result.Result.IsBase64Encoded {
 		decoded, err := base64.StdEncoding.DecodeString(result.Result.Body)

@@ -57,6 +57,9 @@ type Provider struct {
 	// trace carries the trace context onto the messages of the platform's
 	// queues, and continues it in their consumers. Nil carries none.
 	trace Tracer
+	// tenantTrace does the same for the messages of the tenants' queues, by
+	// a link. Nil, the default, carries none and reads none.
+	tenantTrace TenantTracer
 
 	invokeTopic    string
 	dlqInvokeTopic string
@@ -83,8 +86,22 @@ type Option func(*Provider)
 
 // WithTracer has the messages of the installation's queues carry the trace
 // context of what queued them, and their consumers continue it. The
-// messages of a tenant's queues, which others may read, carry none.
+// messages of a tenant's queues, which others may read, carry none unless
+// WithTenantTracer says so.
 func WithTracer(t Tracer) Option { return func(p *Provider) { p.trace = t } }
+
+// TenantTracer carries the traceparent, and nothing else, of what publishes
+// a message to a tenant's topic onto the message, and has the work of its
+// consumer link to it. The consumer does not continue the trace: any
+// producer of the topic can write the traceparent.
+type TenantTracer interface {
+	CarryParent(ctx context.Context) map[string]string
+	LinkTo(ctx context.Context, headers map[string]string) context.Context
+}
+
+// WithTenantTracer has the messages of the tenants' queues carry the
+// traceparent of what published them, and their consumers link to it.
+func WithTenantTracer(t TenantTracer) Option { return func(p *Provider) { p.tenantTrace = t } }
 
 // NewFromConfig builds the provider. It does not contact codeQ: the services
 // report themselves ready only once Ping succeeds.
@@ -139,6 +156,24 @@ func (p *Provider) continueTrace(ctx context.Context, env messaging.Envelope) co
 		return ctx
 	}
 	return p.trace.Continue(ctx, env.Trace)
+}
+
+// carryParent returns the traceparent of ctx for a message of a tenant's
+// queues.
+func (p *Provider) carryParent(ctx context.Context) map[string]string {
+	if p.tenantTrace == nil {
+		return nil
+	}
+	return p.tenantTrace.CarryParent(ctx)
+}
+
+// linkTrace returns ctx whose work links to the traceparent a message of a
+// tenant's queues carries.
+func (p *Provider) linkTrace(ctx context.Context, env messaging.Envelope) context.Context {
+	if p.tenantTrace == nil || len(env.Trace) == 0 {
+		return ctx
+	}
+	return p.tenantTrace.LinkTo(ctx, env.Trace)
 }
 
 // Close releases nothing: the provider holds no connection of its own.

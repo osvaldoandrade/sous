@@ -67,11 +67,15 @@ config: |
     # terminationGracePeriodSeconds above it.
     shutdown_grace_ms: 30000
     # Traces of requests and invocations, exported over OTLP/gRPC to a
-    # collector in the cluster. Left out, nothing is traced.
+    # collector in the cluster. Left out, nothing is traced. tenant_topics:
+    # true also puts the traceparent of an invocation on the messages it
+    # publishes to its tenant's topics, where whoever reads them sees it. A
+    # change here reaches the pods once they restart.
     # tracing:
     #   endpoint: otel-collector.observability.svc.cluster.local:4317
     #   insecure: true
     #   sample_ratio: 0.1
+    #   tenant_topics: false
   plugins:
     authn:
       driver: tikti

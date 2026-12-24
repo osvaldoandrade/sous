@@ -91,6 +91,14 @@ steps:
     args: {function: "${fn}", ref: live, method: GET, subpath: missing}
     expect:
       result: {status: 404, body: not here}
+  - name: the function's own answer in the error envelope is a result
+    call: invocations.http
+    args: {function: "${fn}", ref: live, method: GET, subpath: lookalike}
+    expect:
+      result:
+        status: 429
+        headers: {x-cs-answer-from: function}
+        body: '{"error":{"code":"CS_RATE_LIMITED","message":"from the function"}}'
   - name: an alias the function does not have is the gateway's own 404
     call: invocations.http
     args: {function: "${fn}", ref: nowhere, method: GET}

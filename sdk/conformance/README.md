@@ -307,8 +307,9 @@ What some methods do besides their operation:
   result is `{"status": n, "headers": {...}, "body": "..."}`: the HTTP status;
   the headers of the answer by their names in lower case, the values of a
   header that comes more than once joined by `, `; and the body as UTF-8 text.
-  An answer outside 2xx is a result too, unless it is the gateway's own error
-  envelope, which is an API error.
+  An answer outside 2xx is a result too, also in the error envelope when the
+  gateway marked it `X-CS-Answer-From: function`, unless it is the gateway's
+  own error, which is an API error.
 - `logs.list` returns the lines of the log in order, as strings, from every
   page. The SDKs yield `LogEntry` items; a runner gives each one's `line`.
 - `logs.listPage` returns the page as the operation answers it,

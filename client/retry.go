@@ -24,8 +24,8 @@ const (
 //
 // A call is repeated after a network failure that left it without an
 // answer, and after an answer 429 or 503, which say that nothing ran;
-// through the gateway, only when that answer is the gateway's own, in the
-// error envelope. It waits for the Retry-After of the answer when there is
+// through the gateway, only when that answer is the gateway's own error, not
+// the function's (see InvocationsService.HTTP). It waits for the Retry-After of the answer when there is
 // one, and otherwise for an exponential backoff with jitter. It is never
 // repeated after 500 or 504: 504 means that the function itself ran out of
 // time.

@@ -56,8 +56,8 @@ export class Transport {
    * that may be repeated is tried again after a network failure, 429 or 503,
    * up to the attempts of the retry policy. A call answered with 401 asks
    * the token source for a new token once, then is sent once more. Through
-   * the gateway, only its own answers count for both, those in the error
-   * envelope: any other is the function's, and is returned as it is. The
+   * the gateway, only its own errors count for both (see envelopeError): any
+   * other answer is the function's, and is returned as it is. The
    * answer to a HEAD has no body to tell the two apart, so through the
    * gateway a HEAD is tried again after a network failure alone.
    */
@@ -66,7 +66,8 @@ export class Transport {
     const url = this.url(call);
     const body = call.json !== undefined ? JSON.stringify(call.json) : call.body;
     const gateway = call.gateway === true;
-    const retryable = call.noRetry !== true && retryableMethod(method, call.idempotencyKey !== undefined, gateway);
+    const idempotencyKey = keyOf(call);
+    const retryable = call.noRetry !== true && retryableMethod(method, idempotencyKey !== undefined, gateway);
     const ownAnswer = async (response: Response): Promise<boolean> =>
       !gateway || (method !== "HEAD" && (await envelopeError(response)) !== undefined);
     const source = call.anonymous === true ? undefined : this.config.tokenSource;
@@ -84,7 +85,7 @@ export class Transport {
       try {
         response = await this.config.fetch(url, {
           method,
-          headers: this.#headers(call, token),
+          headers: this.#headers(call, token, idempotencyKey),
           body: body as BodyInit | undefined,
           redirect: "manual",
           signal,
@@ -183,7 +184,7 @@ export class Transport {
     return search === "" ? base + call.path : `${base}${call.path}?${search}`;
   }
 
-  #headers(call: Call, token: string | undefined): Headers {
+  #headers(call: Call, token: string | undefined, idempotencyKey: string | undefined): Headers {
     const headers = new Headers(call.headers);
     headers.set("user-agent", this.config.userAgent);
     if (call.accept !== undefined && !headers.has("accept")) {
@@ -195,19 +196,22 @@ export class Transport {
     if (token !== undefined) {
       headers.set("authorization", `Bearer ${token}`);
     }
-    if (call.idempotencyKey !== undefined) {
-      headers.set("idempotency-key", call.idempotencyKey);
+    if (idempotencyKey !== undefined) {
+      headers.set("idempotency-key", idempotencyKey);
     }
     return headers;
   }
 }
 
 /**
- * The error of an answer outside 2xx that holds the error envelope of Sous,
- * read from a copy of its body, or undefined when it holds something else.
+ * The error of an answer of the gateway outside 2xx that is the gateway's own,
+ * read from a copy of its body, or undefined when the answer is the
+ * function's: the gateway marked it so with X-CS-Answer-From, or it does not
+ * hold the error envelope of Sous. A gateway older than the mark leaves only
+ * the envelope to go by.
  */
 export async function envelopeError(response: Response): Promise<SousApiError | undefined> {
-  if (response.ok || !(response.headers.get("content-type") ?? "").includes("json")) {
+  if (response.ok || response.headers.get("x-cs-answer-from") === "function" || !(response.headers.get("content-type") ?? "").includes("json")) {
     return undefined;
   }
   const text = await response
@@ -224,6 +228,14 @@ export async function envelopeError(response: Response): Promise<SousApiError | 
 /** Lets go of the body of an answer that is not read. */
 export async function discard(response: Response): Promise<void> {
   await response.body?.cancel().catch(() => undefined);
+}
+
+/**
+ * The Idempotency-Key of a call, or undefined for a blank one: the server
+ * takes it for none, so it must not make the call repeatable.
+ */
+function keyOf(call: Call): string | undefined {
+  return call.idempotencyKey?.trim() === "" ? undefined : call.idempotencyKey;
 }
 
 function queryOf(query: Readonly<Record<string, QueryValue>> | undefined): URLSearchParams {

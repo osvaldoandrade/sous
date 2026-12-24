@@ -1694,6 +1694,8 @@ export interface components {
         /** @description The function's response: its status code, its headers and its body, which is decoded from base64 when the function says it is encoded. The function may answer with any status code. */
         FunctionAnswer: {
             headers: {
+                /** @description Always function: the gateway sets it on every answer that a function returned, over any value the function gave it, and never on an error of its own. It tells a function's answer whose body looks like the error envelope from an error of the gateway. A gateway older than the header sends none. */
+                "X-CS-Answer-From"?: "function";
                 /** @description Set to 1 when the answer is the stored answer to an earlier request with the same Idempotency-Key. */
                 "X-CS-Idempotency-Replay"?: "1";
                 [name: string]: unknown;

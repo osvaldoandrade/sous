@@ -70,9 +70,18 @@ func TestTracingIsOffUnlessAnEndpointIsNamed(t *testing.T) {
 			block: "\n  tracing:\n    endpoint: localhost:4317\n    sample_ratio: 0\n",
 			want:  TracingSettings{Endpoint: "localhost:4317"},
 		},
-		"a ratio over 1":            {block: "\n  tracing:\n    endpoint: localhost:4317\n    sample_ratio: 1.5\n", invalid: "server.tracing.sample_ratio"},
-		"a negative ratio":          {block: "\n  tracing:\n    endpoint: localhost:4317\n    sample_ratio: -0.1\n", invalid: "server.tracing.sample_ratio"},
-		"an endpoint with a scheme": {block: "\n  tracing:\n    endpoint: http://localhost:4317\n", invalid: "server.tracing.endpoint"},
+		"tenant topics": {
+			block: "\n  tracing:\n    endpoint: localhost:4317\n    tenant_topics: true\n",
+			want:  TracingSettings{Endpoint: "localhost:4317", SampleRatio: 1, TenantTopics: true},
+		},
+		"tenant topics turned off": {
+			block: "\n  tracing:\n    endpoint: localhost:4317\n    tenant_topics: false\n",
+			want:  TracingSettings{Endpoint: "localhost:4317", SampleRatio: 1},
+		},
+		"tenant topics without an endpoint": {block: "\n  tracing:\n    endpoint: \"\"\n    tenant_topics: true\n"},
+		"a ratio over 1":                    {block: "\n  tracing:\n    endpoint: localhost:4317\n    sample_ratio: 1.5\n", invalid: "server.tracing.sample_ratio"},
+		"a negative ratio":                  {block: "\n  tracing:\n    endpoint: localhost:4317\n    sample_ratio: -0.1\n", invalid: "server.tracing.sample_ratio"},
+		"an endpoint with a scheme":         {block: "\n  tracing:\n    endpoint: http://localhost:4317\n", invalid: "server.tracing.endpoint"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			cfg, err := loadReplaced(t, "\n  tracing:\n    endpoint: \"\"\n", tc.block)

@@ -85,10 +85,20 @@ func (s *Store) ListLogs(ctx context.Context, tenant, activationID string, offse
 	page := persistence.LogPage{Lines: []string{}, Next: offset}
 	var summary logSummary
 	if _, err := s.getJSON(ctx, "log", p.row(logRow), &summary); err != nil {
-		if errors.Is(err, persistence.ErrNotFound) {
-			return s.liveLogs(ctx, p, offset, limit, page)
+		if !errors.Is(err, persistence.ErrNotFound) {
+			return page, err
 		}
-		return page, err
+		live, err := s.liveLogs(ctx, p, offset, limit, page)
+		if !errors.Is(err, errLinesGone) {
+			return live, err
+		}
+		_, err = s.getJSON(ctx, "log", p.row(logRow), &summary)
+		if errors.Is(err, persistence.ErrNotFound) {
+			return live, nil
+		}
+		if err != nil {
+			return page, err
+		}
 	}
 	page.Truncated = summary.Truncated
 	end := min(offset+limit, summary.Lines)

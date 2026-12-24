@@ -89,12 +89,14 @@ type Invocation struct {
 
 // Begin starts following the invocation req. The returned context carries
 // its span, of which the spans of its stages, and whatever the function
-// calls of the installation, are children.
+// calls of the installation, are children. The span links to the one that
+// LinkTo left in ctx, if any; those of the functions it calls do not.
 func (s *Stages) Begin(ctx context.Context, req domain.InvocationRequest) (context.Context, *Invocation) {
 	if s == nil {
 		return ctx, nil
 	}
-	ctx, span := s.tracing.Start(ctx, "cs.invocation", trace.WithAttributes(
+	ctx, opts := takeLink(ctx)
+	ctx, span := s.tracing.Start(ctx, "cs.invocation", append(opts, trace.WithAttributes(
 		attribute.String("cs.tenant", req.Tenant),
 		attribute.String("cs.namespace", req.Namespace),
 		attribute.String("cs.function", req.Ref.Function),
@@ -102,7 +104,7 @@ func (s *Stages) Begin(ctx context.Context, req domain.InvocationRequest) (conte
 		attribute.String("cs.activation_id", req.ActivationID),
 		attribute.String("cs.request_id", req.RequestID),
 		attribute.String("cs.trigger", req.Trigger.Type),
-	))
+	))...)
 	return ctx, &Invocation{stages: s, span: span}
 }
 

@@ -191,8 +191,8 @@ func run(ctx context.Context, c *client.Client) error {
 What the client does for its caller:
 
 - **Tokens.** `client.StaticToken` sends a token issued elsewhere. `client.NewAPIKeySource` exchanges a Tikti API key through `client_credentials` at the token URL, which it reads from `GET /v1/auth/provider` or is given, keeps the token, and renews it shortly before it expires; concurrent calls share one exchange. A call answered with `401` asks the source for a new token once, and is sent once more. A client may start without a tenant, call `c.Auth.Whoami`, and continue with `c.WithTenant(who.Tenant)`.
-- **Errors.** Every answer outside 2xx is a `*client.APIError` with the status, the `CS_*` code, the message, the request ID, `Retry-After` and the fields at fault, read from the error envelope. `client.IsNotFound`, `client.IsConflict` and `client.ErrorCodeOf` read it. An answer that is not an envelope, such as the HTML of a proxy, is an `APIError` with the code `CS_INTERNAL`. A network failure stays the error of `net/http`, wrapped. On the gateway an error envelope is the platform's, such as `500 CS_RUNTIME_EXCEPTION`, and any other answer is the function's.
-- **Retries.** A call is repeated only when repeating it cannot do its work twice: a call with `client.IdempotencyKey`, whatever its method; a `GET`, `PUT` or `DELETE` of the control plane; or a `GET` or `HEAD` through the gateway, since the function behind its other methods may not be idempotent. `c.SigningKeys.Rotate` is never repeated. A call is repeated after a network failure without an answer, and after `429` or `503` (through the gateway, only the gateway's own, in the error envelope), waiting for `Retry-After` or for an exponential backoff with jitter; never after `500` or `504`. `client.RetryPolicy` sets the number of attempts, 3 by default, and 1 turns retries off. Make the key once per operation, before its first attempt.
+- **Errors.** Every answer outside 2xx is a `*client.APIError` with the status, the `CS_*` code, the message, the request ID, `Retry-After` and the fields at fault, read from the error envelope. `client.IsNotFound`, `client.IsConflict` and `client.ErrorCodeOf` read it. An answer that is not an envelope, such as the HTML of a proxy, is an `APIError` with the code `CS_INTERNAL`. A network failure stays the error of `net/http`, wrapped. On the gateway only the platform's own errors, such as `500 CS_RUNTIME_EXCEPTION`, are an `APIError`: an answer marked `X-CS-Answer-From: function` is the function's, whatever its body. An answer without the mark, as from an older gateway, is the platform's when it is an error envelope.
+- **Retries.** A call is repeated only when repeating it cannot do its work twice: a call with `client.IdempotencyKey`, whatever its method; a `GET`, `PUT` or `DELETE` of the control plane; or a `GET` or `HEAD` through the gateway, since the function behind its other methods may not be idempotent. `c.SigningKeys.Rotate` is never repeated. A call is repeated after a network failure without an answer, and after `429` or `503` (through the gateway, only the gateway's own), waiting for `Retry-After` or for an exponential backoff with jitter; never after `500` or `504`. `client.RetryPolicy` sets the number of attempts, 3 by default, and 1 turns retries off. Make the key once per operation, before its first attempt.
 - **Lists.** Each list has `ListPage`, one page, and `List`, an `iter.Seq2` of every item, page after page. The log of an activation pages by line offsets: `c.Logs.ListPage` returns a page as the operation answers it, an `api.ActivationLogs`, and `c.Logs.List` yields its lines as `api.LogEntry`, each with its offset.
 - **Waiting.** `c.Invocations.Async` queues a run and returns its activation; `c.Invocations.Wait` reads it with `?wait=` until it ends. `c.Logs.Follow` reads the log of a running activation as NDJSON and waits for more, until the log ends: each read is held by the server until there is a line, so the lines of a function whose log is live come as they are written.
 - **Deploys and signatures.** `c.Functions.Deploy` sends the configuration the version is stored with, every field explicit: the configuration of the options, with the limits it leaves at 0 and the capabilities it leaves out taken from the manifest, as the server takes them. An installation that requires signatures verifies a publish over that configuration and the bundle (see [the configuration digest](Managing-Functions-Signing-and-SBOM#the-configuration-digest)). `DeployOptions.Sign` is given exactly what the publish sends; `client.Ed25519Signer(kid, key)` signs it with the private key that `c.SigningKeys.Rotate` returned, or its 32-byte seed, and `client.SigningPayload` writes the bytes to sign for a signer of your own. A manifest that declares imports cannot be signed before its publish, which adds them to the bundle, so `Deploy` refuses to sign one, before it sends anything.
@@ -323,9 +323,9 @@ def publish(tenant: str, ns: str, fn: str, draft_id: str) -> dict:
 def invoke_http(tenant: str, ns: str, fn: str, ref: str, event: dict) -> tuple:
     url = f"{GATEWAY}/v1/web/{tenant}/{ns}/{fn}/{ref}"
     r = requests.post(url, json=event, headers=HEADERS, timeout=10)
-    # The body is whatever the function answered, with its statusCode. A
-    # CS_* error envelope means the platform answered instead: see
-    # "Result-failure vs internal-error" below.
+    # The body is whatever the function answered, with its statusCode, when
+    # the header X-CS-Answer-From is "function". Otherwise the platform
+    # answered: see "Result-failure vs internal-error" below.
     return r.status_code, r.text
 
 if __name__ == "__main__":
@@ -418,7 +418,9 @@ A clean separation between platform failures and function failures is the most i
 
 The two invoke paths report a function's failure differently.
 
-The HTTP gateway answers with the function's own response when the function returned one: its `statusCode`, its headers and its body, whatever the status. A function that chooses `400` or `500` gets exactly that, with its own body. When the function failed instead, the gateway answers with a `CS_*` error envelope: `500 CS_RUNTIME_EXCEPTION` (it threw, or returned no valid result), `504 CS_RUNTIME_TIMEOUT` (it reached its timeout) or `500 CS_RUNTIME_MEMORY_LIMIT` (it held more than its memory). The body tells the two apart: a `{"error": {"code": "CS_..."}}` envelope came from the platform, anything else from the function.
+The HTTP gateway answers with the function's own response when the function returned one: its `statusCode`, its headers and its body, whatever the status. A function that chooses `400` or `500` gets exactly that, with its own body. When the function failed instead, the gateway answers with a `CS_*` error envelope: `500 CS_RUNTIME_EXCEPTION` (it threw, or returned no valid result), `504 CS_RUNTIME_TIMEOUT` (it reached its timeout) or `500 CS_RUNTIME_MEMORY_LIMIT` (it held more than its memory). The header `X-CS-Answer-From` tells the two apart: it is `function` on every answer that a function returned, and absent from the platform's errors. Do not decide by the body alone, since a function may answer with a `{"error": {"code": "CS_..."}}` envelope of its own. Only a gateway older than the header leaves the body as the one sign.
+
+In the table below, a `CS_*` envelope or code means one of the platform's, without the mark.
 
 The other `5xx` answers are infrastructure failures. The gateway or the control plane could not complete the request: CefasDB unreachable, no invoker reachable (`503 CS_INVOKER_UNAVAILABLE`), the write that records the activation failed, or, for an API call in async mode, the queue did not take the invocation. These are safe to retry with the same idempotency key: if the function finished in the meantime, the retry gets its result. After a `CS_RUNTIME_*` answer the function itself failed: a retry with the same key returns the same failure, and running the function again takes a new key.
 
@@ -432,10 +434,10 @@ Concretely, a robust client distinguishes these buckets:
 | `429` with `Retry-After`                                  | At a limit       | Nothing ran; wait, then repeat          |
 | Other `4xx` with a `CS_*` envelope                        | Client error     | Fix the request; do not retry           |
 | `500` or `504` with `CS_RUNTIME_*`; API `200` with `status` `error` | Function failure | Surface to caller; do not retry blindly |
-| Gateway answer without a `CS_*` envelope, status `>= 400` | Function HTTP    | Surface to caller; treat like upstream  |
-| Gateway answer without a `CS_*` envelope, status `< 400`; API `200` with `status` `success` | Success | Use the response |
+| Gateway answer marked `X-CS-Answer-From: function`, status `>= 400` | Function HTTP    | Surface to caller; treat like upstream  |
+| Gateway answer marked `X-CS-Answer-From: function`, status `< 400`; API `200` with `status` `success` | Success | Use the response |
 
-Treating any non-2xx status as a platform failure is wrong, and so is treating any 2xx as success. Clients must inspect the body.
+Treating any non-2xx status as a platform failure is wrong, and so is treating any 2xx as success. Clients must inspect the mark on the gateway, and the body on the API.
 
 ## How the SDKs are kept alike
 

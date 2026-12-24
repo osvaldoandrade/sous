@@ -20,6 +20,7 @@ export {
   type TokenRequest,
   type TokenSource,
 } from "./tokens.js";
+export { newIdempotencyKey } from "./idempotency.js";
 export type { RetryPolicy } from "./retry.js";
 export type { PageOptions, RequestOptions, WriteOptions } from "./options.js";
 export type { HeaderMap, QueryValue, RequestBody } from "./transport.js";

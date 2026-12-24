@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { SousApiError, StaticTokenSource } from "../src/index.js";
+import { SousApiError, StaticTokenSource, type TokenSource } from "../src/index.js";
 import { activation, clientOf, sendError, sendJson, serve } from "./helpers.js";
 
 test("sync runs the function with mode sync and returns its result", async (t) => {
@@ -89,6 +89,35 @@ test("http throws the errors of the gateway itself", async (t) => {
   assert.ok(error instanceof SousApiError);
   assert.equal(error.status, 403);
   assert.equal(error.code, "CS_AUTHZ_ROLE_MISSING");
+});
+
+test("http returns an answer marked as the function's as it is, even in the error envelope", async (t) => {
+  for (const status of [400, 401, 429, 500, 503]) {
+    const server = await serve(t, (_req, res) =>
+      sendError(res, status, "CS_RATE_LIMITED", "from the function", { headers: { "x-cs-answer-from": "function", "retry-after": "0" } }),
+    );
+    const refused: string[] = [];
+    const tokenSource: TokenSource = {
+      token: async (options) => {
+        if (options?.refused !== undefined) {
+          refused.push(options.refused);
+          return "new";
+        }
+        return "old";
+      },
+    };
+    const response = await clientOf(server, { tokenSource }).invocations.http("hello", "prod", { idempotencyKey: "web-key-0001" });
+    assert.equal(response.status, status);
+    const body = (await response.json()) as { error: { message: string } };
+    assert.equal(body.error.message, "from the function");
+    assert.equal(server.requests.length, 1, `${status} is not repeated`);
+    assert.deepEqual(refused, [], `${status} renews no token`);
+  }
+});
+
+test("the control plane's errors are errors whatever the mark of the gateway says", async (t) => {
+  const server = await serve(t, (_req, res) => sendError(res, 404, "CS_NOT_FOUND", "no", { headers: { "x-cs-answer-from": "function" } }));
+  await assert.rejects(clientOf(server).functions.get("hello"), { code: "CS_NOT_FOUND" });
 });
 
 test("http refuses a body on a GET or HEAD before sending anything", async (t) => {

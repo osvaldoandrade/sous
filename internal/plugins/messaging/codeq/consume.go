@@ -25,7 +25,8 @@ func (p *Provider) ConsumeTopic(ctx context.Context, tenant, topic string, handl
 		return cserrors.New(cserrors.CSCodeQSubFailed, "a tenant is required to consume topic "+topic)
 	}
 	return p.consume(ctx, tenantOwner(tenant), topic, func(ctx context.Context, t task) (messaging.Outcome, error) {
-		return handler(ctx, delivery(tenantEnvelope(tenant, t), t))
+		env := tenantEnvelope(tenant, t)
+		return handler(p.linkTrace(ctx, env), delivery(env, t))
 	})
 }
 

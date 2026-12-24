@@ -9,7 +9,9 @@ export interface WriteOptions extends RequestOptions {
   /**
    * The Idempotency-Key of the call (`[A-Za-z0-9_-]{8,128}`): the same
    * request again with the key gets the stored answer instead of running
-   * again. A POST is retried only when it carries one.
+   * again. A POST is retried only when it carries one. An empty key counts as
+   * none. `newIdempotencyKey` makes one: once for each operation, before its
+   * first attempt.
    */
   idempotencyKey?: string | undefined;
 }

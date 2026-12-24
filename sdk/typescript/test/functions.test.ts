@@ -105,6 +105,39 @@ test("deploy of a function that exists creates nothing, and moves no alias witho
   assert.equal(result.alias, undefined);
 });
 
+test("deploy retries its create and its publish, each under a key of its own", async (t) => {
+  const plane = controlPlane(false);
+  const failed = new Set<string>();
+  const server = await serve(t, (req, res) => {
+    if (req.method !== "POST" || failed.has(req.path)) {
+      return plane(req, res);
+    }
+    // The first create is refused, and the first publish gets no answer.
+    failed.add(req.path);
+    if (req.path === fns) {
+      sendError(res, 503, "CS_STORAGE_UNAVAILABLE", "CefasDB is out of reach");
+    } else {
+      res.socket?.destroy();
+    }
+  });
+  const sous = clientOf(server);
+  const source = { files: { "manifest.json": '{"name":"hello"}', "function.js": "x" } };
+  await sous.functions.deploy(source);
+  await sous.functions.deploy(source);
+  const posts = server.requests.filter((r) => r.method === "POST");
+  assert.deepEqual(
+    posts.map((r) => r.path),
+    [fns, fns, `${fns}/hello/versions`, `${fns}/hello/versions`, fns, `${fns}/hello/versions`],
+  );
+  const keys = posts.map((r) => String(r.headers["idempotency-key"]));
+  for (const key of keys) {
+    assert.match(key, /^[0-9a-f]{32}$/);
+  }
+  assert.equal(keys[0], keys[1]);
+  assert.equal(keys[2], keys[3]);
+  assert.equal(new Set(keys).size, 4);
+});
+
 test("a limit given to deploy wins over the manifest's", async (t) => {
   const server = await serve(t, controlPlane(true));
   await clientOf(server).functions.deploy(

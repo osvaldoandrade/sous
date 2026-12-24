@@ -31,7 +31,8 @@ function decode(encoded) {
 /**
  * Answers a request through the gateway with what it saw: its method, path,
  * query and x-greeting header in headers of the answer, and its body as the
- * body. A POST is answered 201, and a path that ends in /missing 404.
+ * body. A POST is answered 201, a path that ends in /missing 404, and one that
+ * ends in /lookalike 429 with a body in the error envelope of Sous.
  * @param {any} event
  * @returns {CsResponse}
  */
@@ -51,6 +52,9 @@ export default function echo(event) {
   }
   if (path.endsWith("/missing")) {
     return { statusCode: 404, headers, body: "not here" };
+  }
+  if (path.endsWith("/lookalike")) {
+    return { statusCode: 429, headers, body: '{"error":{"code":"CS_RATE_LIMITED","message":"from the function"}}' };
   }
   const body = event.isBase64Encoded ? decode(event.body || "") : event.body || "";
   return { statusCode: method === "POST" ? 201 : 200, headers, body };

@@ -125,9 +125,12 @@ impl Invocations {
     ///
     /// The answer of the function is a [`WebResponse`], whatever its status;
     /// [`WebResponse::error_for_status`] turns a status outside 2xx into an
-    /// error. The gateway's own errors, which come in the error envelope of
-    /// the API (a token refused, a rate limit, a function that does not
-    /// exist), are [`Error::Api`](crate::Error::Api).
+    /// error. The gateway's own errors (a token refused, a rate limit, a
+    /// function that does not exist) are [`Error::Api`](crate::Error::Api).
+    /// The gateway marks the answers of functions with `X-CS-Answer-From`, so
+    /// a function may answer in the error envelope of the API; without the
+    /// mark, as from an older gateway, an answer in the envelope is the
+    /// gateway's error.
     ///
     /// Without an `Idempotency-Key`, only a GET or HEAD is repeated, and only
     /// after the gateway's own 429 or 503: the function behind the other
@@ -393,7 +396,7 @@ impl IntoFuture for WebRequest {
             let status = answer.status().as_u16();
             let headers = answer.headers().clone();
             let body = answer.bytes().await?;
-            if !(200..300).contains(&status) && crate::error::is_envelope(&body) {
+            if !(200..300).contains(&status) && crate::error::is_gateway_error(&headers, &body) {
                 return Err(Error::from_answer(status, &headers, &body));
             }
             Ok(WebResponse {

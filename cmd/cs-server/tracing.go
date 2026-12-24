@@ -24,6 +24,17 @@ func carryTrace(tracing *observability.Tracing) []codeq.Option {
 	return []codeq.Option{codeq.WithTracer(tracing)}
 }
 
+// linkTenantTopics has the messages of the tenants' topics carry the
+// traceparent of what published them, and the invocations of their consumers
+// link to it, when the process traces and server.tracing.tenant_topics asks
+// for it.
+func linkTenantTopics(tracing *observability.Tracing, settings config.TracingSettings) []codeq.Option {
+	if tracing == nil || !settings.TenantTopics {
+		return nil
+	}
+	return []codeq.Option{codeq.WithTenantTracer(tracing)}
+}
+
 // tracingShutdownTimeout bounds the export of the spans the process still
 // holds as it ends.
 const tracingShutdownTimeout = 5 * time.Second

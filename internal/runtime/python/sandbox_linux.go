@@ -117,9 +117,9 @@ func (p *sandboxPlace) scratch() string { return p.work }
 func (p *sandboxPlace) workDir() string { return sandboxWork }
 func (p *sandboxPlace) remove()         { _ = os.RemoveAll(p.base) }
 
-// run starts cmd in the sandbox and waits for it. started is called once the
-// sandbox runs.
-func (p *sandboxPlace) run(cmd *exec.Cmd, started func()) error {
+// run starts cmd in the sandbox and waits for it. c is told once the sandbox
+// runs, as the process that becomes the interpreter.
+func (p *sandboxPlace) run(cmd *exec.Cmd, c *child) error {
 	if err := p.handOver(); err != nil {
 		return fmt.Errorf("%w: handing the scratch directory over: %w", ErrIsolationUnavailable, err)
 	}
@@ -132,7 +132,7 @@ func (p *sandboxPlace) run(cmd *exec.Cmd, started func()) error {
 		_ = report.Close()
 		return fmt.Errorf("%w: %w", ErrIsolationUnavailable, err)
 	}
-	return runConfined(cmd, status, report, started)
+	return runConfined(cmd, status, report, c)
 }
 
 // handOver gives the directories of the sandbox to the user the interpreter
@@ -200,13 +200,13 @@ func (p *sandboxPlace) confine(cmd *exec.Cmd, report *os.File) error {
 	return nil
 }
 
-// runConfined runs cmd, which confine made, and waits for it, and calls
-// started once the sandbox holds the descriptors cmd passes on. The system
+// runConfined runs cmd, which confine made, and waits for it, and tells c
+// once the sandbox holds the descriptors cmd passes on. The system
 // ends the sandbox, and the interpreter it became, when the thread that
 // starts it ends; the sandbox asks for that itself, since Go's own way of
 // asking for it does not work across a process namespace. That thread is
 // held for as long as the interpreter runs.
-func runConfined(cmd *exec.Cmd, status, report *os.File, started func()) error {
+func runConfined(cmd *exec.Cmd, status, report *os.File, c *child) error {
 	defer func() { _ = status.Close() }()
 	goruntime.LockOSThread()
 	defer goruntime.UnlockOSThread()
@@ -215,13 +215,13 @@ func runConfined(cmd *exec.Cmd, status, report *os.File, started func()) error {
 	if err != nil {
 		return fmt.Errorf("%w: starting the sandbox: %w", ErrIsolationUnavailable, err)
 	}
-	startedNow(started)
+	c.runs(cmd.Process.Pid)
 	said, _ := io.ReadAll(io.LimitReader(status, maxReport))
 	if len(said) == 1 && said[0] == statusReady {
-		return cmd.Wait()
+		return collect(cmd, c)
 	}
 	_ = cmd.Process.Kill()
-	waitErr := cmd.Wait()
+	waitErr := collect(cmd, c)
 	switch {
 	case len(said) == 0:
 		// Ended before it said anything: it was stopped, as at the
