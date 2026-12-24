@@ -298,6 +298,7 @@ The list below is the final gate operators run before opening a cluster to produ
 - [ ] Metrics expose error rate, refusals, queue lag, inflight, and retry/DLQ counters.
 - [ ] Logs include `request_id` and `activation_id` for correlation.
 - [ ] The `traceparent` of an HTTP request is recorded in the trigger of its activation.
+- [ ] `server.tracing.tenant_topics` is off, the default, unless the consumers of the tenants' topics may see the trace IDs of the invocations that publish to them.
 - [ ] Audit events are routed to a long-retention sink (a SIEM webhook, or the codeq topic with a consumer that stores the events) — not just stdout.
 - [ ] Audit events carry actor `sub`, action, resource, and outcome.
 - [ ] Burn-rate alerts from `deploy/observability/alerts.rules.yaml` are loaded into Prometheus.

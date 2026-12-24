@@ -117,7 +117,7 @@ Sous wraps what it publishes in an envelope, defined by `Envelope` in `internal/
 - `tenant` is the tenant the message is about. For a tenant's own queue, Sous sets it from the queue and ignores what the message says.
 - `type` says how to read `body`: `InvocationRequest`, `ScheduleTick`, `DeadLetter`, `RuntimePublish` or `AuditEvent`. Payloads without an envelope get `codeq.task`.
 - `ts_ms` is the publish time. It is informative and does not order messages.
-- `trace`, optional, is the W3C trace context of what queued the message, on the installation's queues only and only when the process that queued it traces (`server.tracing`). The invoker that takes the message continues the trace. Messages of a tenant's topics never carry it.
+- `trace`, optional, is the W3C trace context of what queued the message, when the process that queued it traces (`server.tracing`). On the installation's queues, the invoker that takes the message continues the trace. Messages of a tenant's topics carry none unless the operator sets `server.tracing.tenant_topics`: they then carry the `traceparent` alone, which every consumer of the topic can read, and the invocation of a subscription links to it from a trace of its own. The function does not receive it. See [Tracing](Operators-Observability#tracing).
 
 ## InvocationRequest
 

@@ -106,7 +106,8 @@ func run(configPath, rolesFlag string) error {
 		return err
 	}
 	defer closeOnExit("the secrets provider", deps.Secrets)
-	if deps.Broker, err = newMessaging(cfg, deps.Secrets, carryTrace(tracing)...); err != nil {
+	traced := append(carryTrace(tracing), linkTenantTopics(tracing, cfg.Tracing())...)
+	if deps.Broker, err = newMessaging(cfg, deps.Secrets, traced...); err != nil {
 		return err
 	}
 	defer closeOnExit("the queue", deps.Broker)

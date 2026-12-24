@@ -2,6 +2,7 @@ package invoker
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -11,11 +12,110 @@ import (
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 
+	"github.com/osvaldoandrade/sous/internal/config"
 	"github.com/osvaldoandrade/sous/internal/domain"
 	"github.com/osvaldoandrade/sous/internal/observability"
 	"github.com/osvaldoandrade/sous/internal/testutil"
 	"github.com/osvaldoandrade/sous/internal/worker"
 )
+
+// What a function publishes to a topic of its tenant leaves with the trace
+// of its invocation at hand, and each attempt of the subscription that
+// handles the message links to it from a trace of its own, without telling
+// the function. The queue is played here as its driver plays it with
+// server.tracing.tenant_topics (codeq.WithTenantTracer).
+func TestASubscriptionLinksToTheInvocationThatPublished(t *testing.T) {
+	twice := func(cfg *config.Config) { cfg.CSInvokerPool.Retry.MaxAttempts = 2 }
+	callsInBothModes(t, twice, func(t *testing.T, b *bench) {
+		recorder := tracetest.NewSpanRecorder()
+		provider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder))
+		t.Cleanup(func() { _ = provider.Shutdown(context.Background()) })
+		tracing := observability.NewTracing(provider)
+		b.exec.tracing, b.exec.stages = tracing, observability.NewStages(nil, tracing)
+
+		type published struct {
+			trace map[string]string
+			body  []byte
+		}
+		sent := make(chan published, 1)
+		b.broker.PublishFn = func(ctx context.Context, _, _, _ string, body any) error {
+			raw, err := json.Marshal(body)
+			sent <- published{trace: tracing.CarryParent(ctx), body: raw}
+			return err
+		}
+		b.publish("producer", `export default async function(){
+  cs.codeq.publish("jobs.new", { n: 21 });
+  return { statusCode: 200, body: "sent" };
+}`, 1, 5000)
+		b.publish("consumer", `export default async function(event, ctx){
+  const runs = (cs.kv.get("ctr:consumer") || 0) + 1;
+  cs.kv.set("ctr:consumer", runs);
+  if (runs === 1) throw new Error("the first run fails");
+  return { statusCode: 200, body: JSON.stringify({ event: event, trigger: ctx.trigger }) };
+}`, 1, 5000)
+
+		if result, err := b.exec.Invoke(t.Context(), waiting("producer", 5*time.Second)); err != nil || result.Status != "success" {
+			t.Fatalf("the producer: %+v, %v", result, err)
+		}
+		msg := awaitValue(t, sent, 5*time.Second, "the message of the producer")
+		handle := b.exec.subscriptionHandler(domain.Subscription{
+			Tenant: testTenant, Namespace: "default", Name: "jobs", Topic: "jobs.new",
+			Ref: domain.Ref{Function: "consumer", Alias: "prod"},
+		})
+		if outcome, err := handle(tracing.LinkTo(t.Context(), msg.trace), message("m1", string(msg.body), 1)); err != nil || outcome.RetryAfter <= 0 {
+			t.Fatalf("the first delivery = %+v, %v", outcome, err)
+		}
+		outcome, err := handle(tracing.LinkTo(t.Context(), msg.trace), message("m1", string(msg.body), 2))
+		result, ok := outcome.Result.(domain.InvocationResult)
+		if err != nil || !ok || outcome.Failed || result.Result == nil {
+			t.Fatalf("the second delivery = %+v, %v", outcome, err)
+		}
+		if body := result.Result.Body; !strings.Contains(body, `"event":{"n":21}`) || strings.Contains(body, "trace") {
+			t.Errorf("the function of the subscription got %s", body)
+		}
+
+		// The invocations, by function, and the trace of every span.
+		invocations := map[string][]sdktrace.ReadOnlySpan{}
+		traceOf := map[string]string{}
+		for _, span := range recorder.Ended() {
+			traceOf[span.SpanContext().SpanID().String()] = span.SpanContext().TraceID().String()
+			if span.Name() != "cs.invocation" {
+				continue
+			}
+			for _, kv := range span.Attributes() {
+				if string(kv.Key) == "cs.function" {
+					invocations[kv.Value.AsString()] = append(invocations[kv.Value.AsString()], span)
+				}
+			}
+		}
+		if len(invocations["producer"]) != 1 {
+			t.Fatalf("the producer has %d invocations", len(invocations["producer"]))
+		}
+		producer := invocations["producer"][0].SpanContext().TraceID().String()
+		traces := map[string]bool{producer: true}
+		linked := 0
+		for _, span := range invocations["consumer"] {
+			traces[span.SpanContext().TraceID().String()] = true
+			if span.Parent().IsValid() {
+				t.Errorf("an attempt is a child of %v", span.Parent())
+			}
+			if len(span.Links()) != 1 {
+				t.Errorf("an attempt has the links %v", span.Links())
+				continue
+			}
+			to := span.Links()[0].SpanContext
+			if to.TraceID().String() != producer || traceOf[to.SpanID().String()] != producer {
+				t.Errorf("an attempt links to %v, the producer is in %s", to, producer)
+			}
+			linked++
+		}
+		// The second delivery finds the record of the first attempt before
+		// it runs the second one, which may be an invocation as well.
+		if linked < 2 || len(traces) != 1+len(invocations["consumer"]) {
+			t.Errorf("%d linked attempts in the traces %v", linked, traces)
+		}
+	})
+}
 
 // A traced invocation is a span with a span for each of its stages and for
 // each read of the storage it made, and the requests its function makes to

@@ -23,7 +23,10 @@ var w3c = propagation.TraceContext{}
 // carries their W3C trace context (traceparent, tracestate) between the
 // processes of the installation: on the requests one sends another, into
 // the process of a function, and on the messages the platform queues for
-// itself. It never carries it anywhere else.
+// itself. It never carries it anywhere else, except that an installation set
+// up so (server.tracing.tenant_topics) puts the traceparent alone on the
+// messages of the tenants' topics (CarryParent), to which the invocations of
+// their consumers link (LinkTo).
 //
 // A nil *Tracing traces nothing and carries nothing: a process that does
 // not trace neither reads the trace context of what it receives nor sends
@@ -121,6 +124,49 @@ func ContinueTrace(ctx context.Context, headers map[string]string) context.Conte
 		return ctx
 	}
 	return w3c.Extract(ctx, propagation.MapCarrier(headers))
+}
+
+// CarryParent returns the traceparent of ctx alone, without its tracestate,
+// for a message of a tenant's topic, which others may read; nil when ctx
+// carries no trace context.
+func (t *Tracing) CarryParent(ctx context.Context) map[string]string {
+	parent := t.Carry(ctx)["traceparent"]
+	if parent == "" {
+		return nil
+	}
+	return map[string]string{"traceparent": parent}
+}
+
+type linkKey struct{}
+
+// LinkTo returns ctx with the span that the traceparent of headers names as
+// one the next invocation links to (Stages.Begin). Any producer of a
+// tenant's topic can write what it likes there, so the span does not become
+// the parent of the invocation: the trace of the invocation and whether it
+// is kept do not depend on it. Everything else in headers, tracestate
+// included, is ignored, and so is a traceparent that is not valid.
+func (t *Tracing) LinkTo(ctx context.Context, headers map[string]string) context.Context {
+	if t == nil {
+		return ctx
+	}
+	parent := propagation.MapCarrier{"traceparent": headers["traceparent"]}
+	linked := trace.SpanContextFromContext(w3c.Extract(context.Background(), parent))
+	if !linked.IsValid() {
+		return ctx
+	}
+	return context.WithValue(ctx, linkKey{}, linked)
+}
+
+// takeLink returns the options that link a span to the one LinkTo left in
+// ctx, and ctx without it, so that what the span's work begins in turn does
+// not link to it too.
+func takeLink(ctx context.Context) (context.Context, []trace.SpanStartOption) {
+	linked, _ := ctx.Value(linkKey{}).(trace.SpanContext)
+	if !linked.IsValid() {
+		return ctx, nil
+	}
+	link := trace.Link{SpanContext: linked, Attributes: []attribute.KeyValue{attribute.String("cs.link.source", "tenant_topic")}}
+	return context.WithValue(ctx, linkKey{}, trace.SpanContext{}), []trace.SpanStartOption{trace.WithLinks(link)}
 }
 
 // injectTrace writes the trace context of ctx into header, when ctx carries

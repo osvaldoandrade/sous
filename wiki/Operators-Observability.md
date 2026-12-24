@@ -367,10 +367,24 @@ The W3C trace context (`traceparent`, `tracestate`) goes only to the processes o
 
 - from a process with the `control` or `gateway` role to an invoker in another process (`cs_invoker_pool.url`), on the internal request;
 - into the process of a function (`isolation.mode: process`), with the invocation;
-- onto the messages the platform queues for itself on codeQ, in the `trace` field of the envelope: the asynchronous calls of the API on `cs.invoke`, so that the invocation continues the trace of the call that queued it, with each of its retries, and the dead letters. The messages of a tenant's own topics, which others may read, carry none, and the invocations of a subscription begin traces of their own;
+- onto the messages the platform queues for itself on codeQ, in the `trace` field of the envelope: the asynchronous calls of the API on `cs.invoke`, so that the invocation continues the trace of the call that queued it, with each of its retries, and the dead letters. The messages of a tenant's own topics, which others may read, carry none unless the installation asks for it ([Topics of tenants](#topics-of-tenants)), and the invocations of a subscription begin traces of their own;
 - from `cs.http.fetch` of a function to the installation's own gateway, the hosts named in `cs_invoker_pool.parent_activation_hosts`, beside `X-CS-Parent-Activation`, in place of what the function set. No other host gets it from the platform, also when the gateway redirects the request elsewhere; a `traceparent` the function sets itself for another host is left as it set it.
 
 The gateway also keeps the request's `traceparent` header in `InvocationRequest.trigger.source.traceparent`, which the activation record keeps and the function sees as `ctx.trigger.source.traceparent`, whether the process traces or not.
+
+### Topics of tenants
+
+By default a trace ends where a function publishes to a topic of its tenant. `server.tracing.tenant_topics: true` joins the two sides by a span link:
+
+- A message that a function publishes with `cs.codeq.publish` carries the `traceparent` of its invocation in the `trace` field of the envelope. It carries no `tracestate` and no baggage.
+- The `cs.invocation` of a subscription links to the span its message names, with the attribute `cs.link.source=tenant_topic` on the link. It stays in a trace of its own, which `sample_ratio` keeps or drops whatever the message says. Each retry has the link, and the functions it calls do not.
+
+Know before setting it:
+
+- Every consumer of the topic, inside or outside Sous, sees the trace and span IDs. They hold no data, but tell which messages belong together, and the trace ID may be one that a caller outside, or a function of another tenant, began.
+- Any producer of the topic can write a `traceparent`. A forged one makes a false link and nothing more: it changes neither the trace of the invocation, nor its sampling, identity or delivery.
+- A link may lead to a span that was not sampled or that the backend no longer keeps, and not every backend shows links.
+- The invokers read the setting as they start. The Helm chart does not restart the pods when its configuration changes: restart the invoker's Deployment.
 
 ### Activation trees
 

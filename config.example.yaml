@@ -125,10 +125,15 @@ server:
   # Empty traces nothing: the processes then neither read nor send the W3C
   # trace context. sample_ratio is the share of the traces that begin here
   # that are kept (default 1); a trace a caller began is kept as it says.
+  # tenant_topics: true puts the traceparent, and nothing else, of an
+  # invocation on the messages it publishes to its tenant's topics, and has
+  # the invocations of subscriptions link to it. Whoever reads those topics
+  # then sees it (default false). It does nothing without an endpoint.
   tracing:
     endpoint: ""
     # insecure: false
     # sample_ratio: 1
+    # tenant_topics: false
   invocation_reads:
     cache_entries: 10000
     cache_ttl_ms: 1000

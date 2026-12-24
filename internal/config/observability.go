@@ -32,13 +32,20 @@ type Tracing struct {
 	// that are kept, from 0 to 1. A trace that began with a caller is kept
 	// when the caller kept it. Nil means 1: every trace.
 	SampleRatio *float64 `yaml:"sample_ratio"`
+	// TenantTopics has the messages that functions publish to the topics of
+	// their tenant carry the traceparent of the invocation that published
+	// them, and the invocations of subscriptions link to the one their
+	// message carries. Whoever reads such a topic then sees the traceparent,
+	// so it is off unless the operator asks for it.
+	TenantTopics bool `yaml:"tenant_topics"`
 }
 
 // TracingSettings is server.tracing with its defaults in place.
 type TracingSettings struct {
-	Endpoint    string
-	Insecure    bool
-	SampleRatio float64
+	Endpoint     string
+	Insecure     bool
+	SampleRatio  float64
+	TenantTopics bool
 }
 
 // Enabled reports whether the process traces.
@@ -56,7 +63,7 @@ func (c Config) Tracing() TracingSettings {
 	if tracing.SampleRatio != nil {
 		ratio = *tracing.SampleRatio
 	}
-	return TracingSettings{Endpoint: endpoint, Insecure: tracing.Insecure, SampleRatio: ratio}
+	return TracingSettings{Endpoint: endpoint, Insecure: tracing.Insecure, SampleRatio: ratio, TenantTopics: tracing.TenantTopics}
 }
 
 // validate checks server.tracing.
