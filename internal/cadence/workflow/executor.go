@@ -13,6 +13,8 @@
 //   - sideEffect(fn): fn's value, recorded once in the history;
 //   - waitForSignal(name): a promise of the input of the next signal of that
 //     name;
+//   - setQueryHandler(queryType, fn): answers the queries of that type with
+//     what fn returns;
 //   - fail(reason, details): ends the run as failed.
 //
 // The promises of scheduleActivity and sleep have the method cancel(). A
@@ -35,6 +37,13 @@
 // Workflow code must give the same decisions for the same history; the
 // determinism linter (internal/cadence/determinism) refuses the usual
 // sources of nondeterminism at publish time.
+//
+// Queries are answered once the history is replayed: the query of a query
+// task, and the queries Cadence attached to a decision task. A handler runs
+// at once and may not decide or wait: in a handler, every call of cs.workflow
+// but now, random and setQueryHandler throws. A query without a handler, or
+// whose handler throws, is answered as failed. Every workflow answers
+// __stack_trace with what it waits for.
 package workflow
 
 import (
@@ -68,21 +77,28 @@ const (
 // errTooLong stops a workflow function that ran past the executor's Timeout.
 var errTooLong = errors.New("workflow: the function ran past its time limit")
 
-// Result is what a run of a workflow function decided.
+// Result is what a run of a workflow function decided, and what it answered.
 type Result struct {
 	// Decisions are the decisions to answer the decision task with, in the
 	// order the workflow made them: the closing of the run comes last.
 	Decisions []cadence.Decision
+	// QueryResult is the answer to the query of a query task (task.Query);
+	// the zero value for a decision task.
+	QueryResult cadence.QueryResult
+	// QueryResults are the answers to the queries Cadence attached to a
+	// decision task (task.Queries), by query ID.
+	QueryResults map[string]cadence.QueryResult
 	// Logs are what the function wrote with console.log.
 	Logs []string
 }
 
 // Execute replays the workflow function of functionSrc (the source of its
-// function.js) against the history of task and returns its decisions. An
-// error means the workflow could not decide: its source does not load, the
-// function threw, or the history contradicts what it does. The poller
-// answers such a task with RespondDecisionTaskFailed, and Cadence tries the
-// decision again.
+// function.js) against the history of task and returns its decisions, and the
+// answers to the queries of the task. An error means the workflow could not
+// decide: its source does not load, the function threw, or the history
+// contradicts what it does. The poller answers such a task with
+// RespondDecisionTaskFailed, and Cadence tries the decision again; a query
+// task it answers as failed.
 func (e *Executor) Execute(ctx context.Context, functionSrc []byte, task *cadence.DecisionTask) (Result, error) {
 	if task == nil {
 		return Result{}, errors.New("workflow executor: nil decision task")
@@ -103,7 +119,18 @@ func (e *Executor) Execute(ctx context.Context, functionSrc []byte, task *cadenc
 	if runErr == nil {
 		runErr = a.replay()
 	}
-	return a.finish(val, runErr)
+	res, err := a.finish(val, runErr)
+	if err == nil {
+		a.answerQueries(task, runErr != nil || settled(val), &res)
+	}
+	return res, err
+}
+
+// settled reports whether what the workflow function returned has settled:
+// a value, or a promise that resolved or rejected.
+func settled(val goja.Value) bool {
+	p, ok := val.Export().(*goja.Promise)
+	return !ok || p.State() != goja.PromiseStatePending
 }
 
 func (e *Executor) maxSteps() int {

@@ -71,7 +71,7 @@ func TestAWorkflowThatThrowsFailsItsDecisionTask(t *testing.T) {
 // invoker checks the bundles of activities.
 func TestTheBundleOfAWorkflowIsVerified(t *testing.T) {
 	raw := buildWorkflowBundle(t, `export default function() { return "ran" }`)
-	if decisions, _ := answered(t, workflowStore(raw, nil), &cadence.DecisionTask{}); len(decisions) != 1 {
+	if decisions, _ := answered(t, workflowStore(raw, nil), &cadence.DecisionTask{}); len(decisions) == 0 || decisions[len(decisions)-1].Type != cadence.DecisionCompleteWorkflowExecution {
 		t.Fatalf("a verified workflow decided %+v", decisions)
 	}
 	tampered := workflowStore(raw, func(v *domain.Version) { v.SHA256 = bundleSHA([]byte("another bundle")) })

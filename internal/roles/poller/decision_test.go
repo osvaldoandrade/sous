@@ -153,10 +153,14 @@ func TestPollDecisionLoopSchedulesActivity(t *testing.T) {
 	if string(respondedToken) != "decision-token-1" {
 		t.Fatalf("task token = %q, want decision-token-1", respondedToken)
 	}
-	if len(respondedDecisions) != 1 {
-		t.Fatalf("decisions = %d, want 1: %#v", len(respondedDecisions), respondedDecisions)
+	// The first decision of the run pins it to its version, then schedules.
+	if len(respondedDecisions) != 2 {
+		t.Fatalf("decisions = %d, want 2: %#v", len(respondedDecisions), respondedDecisions)
 	}
-	d := respondedDecisions[0]
+	if pin := respondedDecisions[0].RecordMarker; pin == nil || pin.MarkerName != cadence.VersionMarker || string(pin.Details) != `{"function":"echo-wf","version":1}` {
+		t.Fatalf("the first decision = %+v, want the pin of echo-wf at version 1", respondedDecisions[0])
+	}
+	d := respondedDecisions[1]
 	if d.Type != cadence.DecisionScheduleActivityTask {
 		t.Fatalf("decision type = %q, want ScheduleActivityTask", d.Type)
 	}

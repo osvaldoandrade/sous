@@ -19,7 +19,8 @@ import (
 // the workflow function the binding maps the workflow type to (in its
 // ActivityMap), replays it against the history of the run in process
 // (internal/cadence/workflow) and answers Cadence with its decisions, or with
-// RespondDecisionTaskFailed when it could not decide.
+// RespondDecisionTaskFailed when it could not decide. A query task, which
+// the same long poll takes, gets the answer to its query.
 func (p *poller) pollDecisionLoop(ctx context.Context, binding domain.WorkerBinding, sem chan struct{}) {
 	exec := &workflow.Executor{}
 	for takeSlot(ctx, sem) {
@@ -39,11 +40,17 @@ func (p *poller) pollDecisionLoop(ctx context.Context, binding domain.WorkerBind
 	}
 }
 
-// answerDecision runs the workflow of a decision task and answers Cadence:
-// completed with the workflow's decisions, or failed with why it could not
-// decide, which Cadence retries.
+// answerDecision runs the workflow of a task and answers Cadence. A decision
+// task is answered completed, with the workflow's decisions and the answers
+// to the queries Cadence attached to it, or failed with why the workflow
+// could not decide, which Cadence retries. A query task gets the answer to
+// its query (answerQuery).
 func (p *poller) answerDecision(ctx context.Context, binding domain.WorkerBinding, exec *workflow.Executor, task *cadence.DecisionTask) {
-	decisions, err := p.runWorkflowDecision(ctx, binding, exec, task)
+	if task.Query != nil {
+		p.answerQuery(ctx, binding, exec, task)
+		return
+	}
+	res, err := p.runWorkflow(ctx, binding, exec, task)
 	if err != nil {
 		p.logger.Warn(ctx, "workflow "+task.WorkflowType+" of run "+task.RunID+" could not decide: "+err.Error())
 		if respErr := p.client.RespondDecisionTaskFailed(ctx, task.TaskToken, []byte(err.Error())); respErr != nil {
@@ -51,30 +58,57 @@ func (p *poller) answerDecision(ctx context.Context, binding domain.WorkerBindin
 		}
 		return
 	}
-	if respErr := p.client.RespondDecisionTaskCompleted(ctx, task.TaskToken, decisions); respErr != nil {
+	if respErr := p.client.RespondDecisionTaskCompleted(ctx, task.TaskToken, res.Decisions, res.QueryResults); respErr != nil {
 		p.logger.Warn(ctx, "respond decision completed failed: "+respErr.Error())
 	}
 }
 
-// runWorkflowDecision resolves the workflow function, executes it against
-// the task's history, and returns the decisions to answer the task with. It
-// fails when the function cannot be resolved (no mapping, a deleted function,
-// no version, the poller's role missing), when its bundle does not verify,
-// and when the workflow fails to decide.
-func (p *poller) runWorkflowDecision(ctx context.Context, binding domain.WorkerBinding, exec *workflow.Executor, task *cadence.DecisionTask) ([]cadence.Decision, error) {
-	resolved, failure := p.resolveActivity(ctx, binding, task.WorkflowType, true)
-	if failure != nil {
-		return nil, failure
+// answerQuery answers a query task with what the workflow's handler answered,
+// or as failed with why the query has no answer, the workflow's own failure
+// to resolve or to replay included. Its decisions are dropped. A query task
+// is never failed as a decision: Cadence would not try it again, and the
+// client gets the message of the failed answer.
+func (p *poller) answerQuery(ctx context.Context, binding domain.WorkerBinding, exec *workflow.Executor, task *cadence.DecisionTask) {
+	res, err := p.runWorkflow(ctx, binding, exec, task)
+	result := res.QueryResult
+	if err != nil {
+		p.logger.Warn(ctx, "query "+task.Query.Type+" of workflow "+task.WorkflowType+" of run "+task.RunID+" could not be answered: "+err.Error())
+		result = cadence.QueryResult{Error: err.Error()}
+	}
+	if respErr := p.client.RespondQueryTaskCompleted(ctx, task.TaskToken, result); respErr != nil {
+		p.logger.Warn(ctx, "respond query task completed failed: "+respErr.Error())
+	}
+}
+
+// runWorkflow resolves the workflow function of a decision or query task (the
+// version its run is pinned to, or the binding's for a run not pinned),
+// replays it against the task's history, and returns what it decided and
+// answered. The first decision of a run pins the run to the version that
+// ran: its marker comes before the other decisions. It fails when the
+// function cannot be resolved (no mapping, a deleted function, no version,
+// the poller's role missing), when its bundle does not verify, and when the
+// workflow fails to decide.
+func (p *poller) runWorkflow(ctx context.Context, binding domain.WorkerBinding, exec *workflow.Executor, task *cadence.DecisionTask) (workflow.Result, error) {
+	resolved, pinned, err := p.resolveWorkflow(ctx, binding, task)
+	if err != nil {
+		return workflow.Result{}, err
 	}
 	source, err := p.workflowSource(ctx, resolved)
 	if err != nil {
-		return nil, err
+		return workflow.Result{}, err
 	}
 	res, err := exec.Execute(ctx, source, task)
-	if err != nil {
-		return nil, err
+	if err == nil && !pinned && firstDecision(task) {
+		pin := cadence.PinnedVersion{Function: resolved.Function, Version: resolved.Version.Version}
+		res.Decisions = append([]cadence.Decision{pin.Marker()}, res.Decisions...)
 	}
-	return res.Decisions, nil
+	return res, err
+}
+
+// firstDecision reports whether task is the first decision task of its run:
+// the run has completed no decision yet. A query task is no decision task.
+func firstDecision(task *cadence.DecisionTask) bool {
+	return task.Query == nil && task.PreviousStartedEventID == 0
 }
 
 // workflowSource reads the entry file of a resolved workflow function's

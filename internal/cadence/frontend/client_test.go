@@ -341,7 +341,7 @@ func TestTheDecisionsGoOnTheWire(t *testing.T) {
 		{Type: cadence.DecisionFailWorkflowExecution, FailWorkflowExecution: &cadence.FailWorkflowDecision{Reason: "no", Details: []byte("d")}},
 		{Type: cadence.DecisionCompleteWorkflowExecution, CompleteWorkflowExecution: &cadence.CompleteWorkflowDecision{Result: []byte("r")}},
 	}
-	if err := client.RespondDecisionTaskCompleted(context.Background(), []byte("dtok"), decisions); err != nil {
+	if err := client.RespondDecisionTaskCompleted(context.Background(), []byte("dtok"), decisions, nil); err != nil {
 		t.Fatal(err)
 	}
 	wire := f.last().(*apiv1.RespondDecisionTaskCompletedRequest).GetDecisions()
@@ -367,7 +367,7 @@ func TestTheDecisionsGoOnTheWire(t *testing.T) {
 	if done := wire[4].GetCompleteWorkflowExecutionDecisionAttributes(); string(done.GetResult().GetData()) != "r" {
 		t.Fatalf("complete = %+v", done)
 	}
-	if err := client.RespondDecisionTaskCompleted(context.Background(), []byte("dtok"), []cadence.Decision{{Type: cadence.DecisionStartTimer}}); err == nil {
+	if err := client.RespondDecisionTaskCompleted(context.Background(), []byte("dtok"), []cadence.Decision{{Type: cadence.DecisionStartTimer}}, nil); err == nil {
 		t.Fatal("a decision without its attributes was sent")
 	}
 }

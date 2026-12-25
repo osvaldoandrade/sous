@@ -244,7 +244,7 @@ The history ends with `WorkflowExecutionCompleted`, whose result is what the wor
 
 The history between start and end records what happened:
 
-1. **First decision task.** The history has only `WorkflowExecutionStarted`. The poller runs `provision` with the input `{ "tenant": "tenant-42" }`; it reaches `scheduleActivity("reserve_capacity", ...)` and waits. The answer is one decision, `ScheduleActivityTask` with the ID `act-0`.
+1. **First decision task.** The history has only `WorkflowExecutionStarted`. The poller runs `provision` with the input `{ "tenant": "tenant-42" }`; it reaches `scheduleActivity("reserve_capacity", ...)` and waits. The answer is two decisions: a `SousVersion` marker, which pins the run to the version of `provision` that ran, then `ScheduleActivityTask` with the ID `act-0`.
 2. **The first activity.** The activity binding's poll takes the task, the invoker runs `reserve_capacity`, and the poller completes the activity with the function's response: `ActivityTaskCompleted`.
 3. **Second decision task.** The poller runs `provision` from the start. `act-0` resolves from the history with the recorded response, and the function goes on to `bind_resources`: `ScheduleActivityTask` `act-1`.
 4. **The second activity**, as the first.
@@ -260,7 +260,7 @@ sequenceDiagram
 
   K->>C: start provision on provision
   C-->>W: decision task 1 (started)
-  W->>C: ScheduleActivityTask act-0 reserve_capacity
+  W->>C: SousVersion marker, ScheduleActivityTask act-0 reserve_capacity
   C-->>A: activity task act-0
   A->>I: run reserve_capacity
   A->>C: RespondActivityTaskCompleted
@@ -297,7 +297,7 @@ cadence --address 127.0.0.1:7833 --transport grpc --domain sous-test \
   --workflow_id provision-2 --execution_timeout 300 --input '{}'
 ```
 
-`reserve_capacity` throws `missing_tenant`, and the poller fails the activity with the reason `error` and the function's error as details. The activity has no retry policy, so Cadence does not try it again: `ActivityTaskFailed` reaches the workflow, and the promise of `act-0` rejects. `provision` does not catch the rejection, so the run cannot decide: the poller answers the decision task as failed, and the history of `provision-2` shows `DecisionTaskFailed`, with `activity act-0 failed: error` in its details. The run does not close. Cadence tries the decision task again, and the same history fails it the same way. A decision task failure means a bug in the workflow, and a new version of the workflow can fix it while the run waits.
+`reserve_capacity` throws `missing_tenant`, and the poller fails the activity with the reason `error` and the function's error as details. The activity has no retry policy, so Cadence does not try it again: `ActivityTaskFailed` reaches the workflow, and the promise of `act-0` rejects. `provision` does not catch the rejection, so the run cannot decide: the poller answers the decision task as failed, and the history of `provision-2` shows `DecisionTaskFailed`, with `activity act-0 failed: error` in its details. The run does not close. Cadence tries the decision task again, and the same history fails it the same way. A decision task failure means a bug in the workflow, which a new version fixes for the runs that start after it.
 
 A workflow decides what an activity failure means. Change `provision` to catch it and fail the run on purpose:
 
@@ -319,7 +319,17 @@ export default async function provision(input, ctx) {
 }
 ```
 
-Upload and publish it as above, with `--alias prod`. The binding resolves `prod` on every decision task, so the next attempt of `provision-2`'s decision task runs the new version against the same history: the rejection is caught, and the run closes with `WorkflowExecutionFailed`, the reason `reservation_failed`, and the details. `provision-1` keeps its result.
+Upload and publish it as above, with `--alias prod`. `provision-2` keeps failing: a run keeps the version it started with, which its first decision recorded in the `SousVersion` marker of its history, and the new version reaches the runs that start after it. Terminate `provision-2`, and start the run again as `provision-3`:
+
+```bash
+cadence --address 127.0.0.1:7833 --transport grpc --domain sous-test \
+  workflow terminate --workflow_id provision-2 --reason "fixed in a new version"
+cadence --address 127.0.0.1:7833 --transport grpc --domain sous-test \
+  workflow start --tasklist provision --workflow_type provision \
+  --workflow_id provision-3 --execution_timeout 300 --input '{}'
+```
+
+`provision-3` runs the new version: the rejection is caught, and the run closes with `WorkflowExecutionFailed`, the reason `reservation_failed`, and the details. `provision-1` keeps its result.
 
 Whether a failed activity is attempted again is up to the workflow: a `retryPolicy` in the options of `scheduleActivity` (for example `{ initialIntervalSeconds: 1, backoffCoefficient: 2, maximumAttempts: 3 }`) makes Cadence retry it, and the workflow sees only the last attempt. Sous never retries an activity by itself.
 
@@ -339,6 +349,7 @@ The poller stops the polls of a deleted binding at its next refresh. `make caden
 - A workflow binding (`"kind": "workflow"`) and an activity binding share one task list; the poller replays the workflow on each decision task and runs the activities on the invoker.
 - An activity's result is its function's response; its data is in `body`.
 - An uncaught failure fails the decision task and leaves the run open; `cs.workflow.fail` closes the run as failed.
+- A run keeps the version it started with; a new version under the alias reaches the runs that start after it.
 
 ## Next steps
 
