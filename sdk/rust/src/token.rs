@@ -2,7 +2,7 @@
 
 use std::fmt;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use futures::future::BoxFuture;
 use futures::lock::Mutex;
@@ -146,6 +146,43 @@ struct Cached {
     value: String,
     refresh_at: Instant,
     expires_at: Instant,
+    /// `expires_at` on the clock of the system, as an [`AccessToken`] gives
+    /// it.
+    system_expires_at: SystemTime,
+}
+
+impl Cached {
+    fn access_token(&self) -> AccessToken {
+        AccessToken {
+            token: self.value.clone(),
+            expires_at: self.system_expires_at,
+        }
+    }
+}
+
+/// The longest lifetime of a token, as in the Go SDK. With it, the times a
+/// token is renewed and expires at are times a clock can hold, whatever its
+/// `expires_in` says.
+const MAX_LIFETIME: Duration = Duration::from_secs(366 * 86_400);
+
+/// An access token, and when it expires: what [`ApiKey::access_token`] gives.
+#[derive(Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct AccessToken {
+    /// The bearer token.
+    pub token: String,
+    /// When the token expires: the `expires_in` of its exchange, counted from
+    /// the answer on the clock of the system.
+    pub expires_at: SystemTime,
+}
+
+impl fmt::Debug for AccessToken {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AccessToken")
+            .field("token", &"<redacted>")
+            .field("expires_at", &self.expires_at)
+            .finish()
+    }
 }
 
 /// A Tikti API key of the tenant, exchanged for access tokens through
@@ -154,6 +191,8 @@ struct Cached {
 /// The token is cached and renewed shortly before it expires: when less than
 /// a minute, or half its lifetime, is left. Calls that ask at the same time
 /// share one exchange. A token refused with 401 is replaced at once.
+/// [`access_token`](ApiKey::access_token) gives the token with when it
+/// expires.
 ///
 /// The token URL is given, or read from `GET /v1/auth/provider` of the control
 /// plane on first use. Requests to it do not follow redirects, since they
@@ -226,6 +265,39 @@ impl ApiKey {
         self
     }
 
+    /// The token that [`token`](TokenSource::token) gives, with when it
+    /// expires, for a caller that stores the token or shows how long it
+    /// lasts.
+    ///
+    /// ```no_run
+    /// # async fn run() -> sous_client::Result<()> {
+    /// use sous_client::ApiKey;
+    ///
+    /// let key = ApiKey::new("https://tikti.example.com/v1/oauth2/token", "sk_live")?;
+    /// let token = key.access_token().await?;
+    /// println!("a token until {:?}", token.expires_at);
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub async fn access_token(&self) -> Result<AccessToken> {
+        let mut state = self.state.lock().await;
+        let now = Instant::now();
+        if let Some(cached) = &state.token {
+            if now < cached.refresh_at {
+                return Ok(cached.access_token());
+            }
+        }
+        match self.exchange(&mut state).await {
+            Ok(token) => Ok(token),
+            // A token that has not expired keeps serving while Tikti is
+            // out of reach.
+            Err(err) => match &state.token {
+                Some(cached) if now < cached.expires_at => Ok(cached.access_token()),
+                _ => Err(err),
+            },
+        }
+    }
+
     fn http(&self) -> Result<reqwest::Client> {
         match &self.http {
             Some(http) => Ok(http.clone()),
@@ -271,7 +343,7 @@ impl ApiKey {
     }
 
     /// Exchanges the key for a new token and caches it.
-    async fn exchange(&self, state: &mut State) -> Result<String> {
+    async fn exchange(&self, state: &mut State) -> Result<AccessToken> {
         let http = self.http()?;
         let token_url = self.token_url(state, &http).await?;
         let form = url::form_urlencoded::Serializer::new(String::new())
@@ -316,38 +388,24 @@ impl ApiKey {
         if body.access_token.is_empty() || lifetime == 0 {
             return Err(token_error(ApiKeyError::NoToken));
         }
-        let lifetime = Duration::from_secs(lifetime);
+        let lifetime = Duration::from_secs(lifetime).min(MAX_LIFETIME);
         let now = Instant::now();
         let margin = self.renew_before.min(lifetime / 2);
-        state.token = Some(Cached {
-            value: body.access_token.clone(),
+        let cached = Cached {
+            value: body.access_token,
             refresh_at: now + (lifetime - margin),
             expires_at: now + lifetime,
-        });
-        Ok(body.access_token)
+            system_expires_at: SystemTime::now() + lifetime,
+        };
+        let token = cached.access_token();
+        state.token = Some(cached);
+        Ok(token)
     }
 }
 
 impl TokenSource for ApiKey {
     fn token(&self) -> BoxFuture<'_, Result<String>> {
-        Box::pin(async move {
-            let mut state = self.state.lock().await;
-            let now = Instant::now();
-            if let Some(cached) = &state.token {
-                if now < cached.refresh_at {
-                    return Ok(cached.value.clone());
-                }
-            }
-            match self.exchange(&mut state).await {
-                Ok(token) => Ok(token),
-                // A token that has not expired keeps serving while Tikti is
-                // out of reach.
-                Err(err) => match &state.token {
-                    Some(cached) if now < cached.expires_at => Ok(cached.value.clone()),
-                    _ => Err(err),
-                },
-            }
-        })
+        Box::pin(async move { Ok(self.access_token().await?.token) })
     }
 
     fn renew<'a>(&'a self, rejected: &'a str) -> BoxFuture<'a, Result<Option<String>>> {
@@ -360,7 +418,8 @@ impl TokenSource for ApiKey {
                 }
             }
             state.token = None;
-            self.exchange(&mut state).await.map(Some)
+            let renewed = self.exchange(&mut state).await?;
+            Ok(Some(renewed.token))
         })
     }
 }

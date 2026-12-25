@@ -168,7 +168,7 @@ pub mod types;
 pub use client::{Call, CallFuture, Client, ClientBuilder, DEFAULT_NAMESPACE};
 pub use error::{Error, Result};
 pub use retry::RetryPolicy;
-pub use token::{ApiKey, ApiKeyError, StaticToken, TokenSource};
+pub use token::{AccessToken, ApiKey, ApiKeyError, StaticToken, TokenSource};
 
 pub use bytes::Bytes;
 pub use reqwest;

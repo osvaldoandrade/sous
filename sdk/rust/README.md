@@ -62,6 +62,26 @@ A `TokenSource` gives the bearer token of each call. Two ship with the crate:
 - `StaticToken`, a fixed token: `.token("...")`.
 - `ApiKey`, a Tikti API key of the tenant, exchanged through OAuth 2.0 `client_credentials`. `.api_key("...")` reads the token URL from `GET /v1/auth/provider`; `ApiKey::new(token_url, key)` names it. The token is cached and renewed when less than a minute, or half its lifetime, is left.
 
+`ApiKey::access_token()` gives that token with when it expires, for a program that stores the token or shows how long it lasts: an `AccessToken { token, expires_at }`, whose `expires_at` is a `SystemTime`, the `expires_in` of the exchange counted from its answer. An `Arc<ApiKey>` is a `TokenSource` too, so the program and its client can share one source:
+
+```rust,no_run
+# async fn run() -> sous_client::Result<()> {
+use std::sync::Arc;
+use sous_client::{ApiKey, Client};
+
+let key = Arc::new(ApiKey::new("https://tikti.example.com/v1/oauth2/token", "sk_live")?);
+let client = Client::builder()
+    .base_url("http://localhost:8080")
+    .tenant("acme")
+    .token_source(key.clone())
+    .build()?;
+let token = key.access_token().await?;
+println!("a token until {:?}", token.expires_at);
+# let _ = client;
+# Ok(())
+# }
+```
+
 A call answered 401 asks the source for a new token once and repeats the call once. A static token cannot be renewed, so its 401 is returned. The health checks, `/v1/info` and `/v1/auth/provider` go without a token.
 
 ## Calls

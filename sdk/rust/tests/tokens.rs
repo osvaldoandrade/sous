@@ -4,7 +4,7 @@
 mod common;
 
 use std::error::Error as _;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use common::*;
 use serde_json::json;
@@ -116,6 +116,150 @@ async fn a_token_is_renewed_shortly_before_it_expires() {
     assert_eq!(source.token().await.expect("cached"), "tok-short");
     tokio::time::sleep(Duration::from_millis(1100)).await;
     assert_eq!(source.token().await.expect("renewed"), "tok-short");
+}
+
+/// A token URL that gives `tok-1`, then `tok-2` to every later exchange, each
+/// with a lifetime of `expires_in` seconds.
+async fn two_tokens(server: &MockServer, expires_in: u64) {
+    Mock::given(method("POST"))
+        .and(path("/oauth/token"))
+        .respond_with(token("tok-1", expires_in))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/oauth/token"))
+        .respond_with(token("tok-2", expires_in))
+        .with_priority(2)
+        .mount(server)
+        .await;
+}
+
+fn exchanges(requests: &[wiremock::Request]) -> usize {
+    requests
+        .iter()
+        .filter(|r| r.url.path() == "/oauth/token")
+        .count()
+}
+
+#[tokio::test]
+async fn access_token_gives_the_token_with_when_it_expires() {
+    let server = MockServer::start().await;
+    two_tokens(&server, 3600).await;
+    let source = ApiKey::new(&format!("{}/oauth/token", server.uri()), "sk").expect("source");
+    let lifetime = Duration::from_secs(3600);
+
+    let before = SystemTime::now();
+    let first = source.access_token().await.expect("first");
+    let after = SystemTime::now();
+    assert_eq!(first.token, "tok-1");
+    assert!(
+        before + lifetime <= first.expires_at && first.expires_at <= after + lifetime,
+        "{:?} is not an hour after the exchange, between {before:?} and {after:?}",
+        first.expires_at
+    );
+
+    // A token that is still valid comes with the expiry it had.
+    assert_eq!(source.access_token().await.expect("cached"), first);
+    assert_eq!(source.token().await.expect("token"), "tok-1");
+    let requests = server.received_requests().await.unwrap_or_default();
+    assert_eq!(exchanges(&requests), 1);
+    // It does not print its token.
+    assert!(!format!("{first:?}").contains("tok-1"), "{first:?}");
+}
+
+#[tokio::test]
+async fn a_renewed_token_comes_with_the_expiry_of_its_exchange() {
+    let server = MockServer::start().await;
+    two_tokens(&server, 2).await;
+    let source = ApiKey::new(&format!("{}/oauth/token", server.uri()), "sk").expect("source");
+    let first = source.access_token().await.expect("first");
+    assert_eq!(first.token, "tok-1");
+    // A lifetime of 2 s is renewed after half of it.
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    let renewed = source.access_token().await.expect("renewed");
+    assert_eq!(renewed.token, "tok-2");
+    assert!(
+        renewed.expires_at >= first.expires_at + Duration::from_secs(1),
+        "{:?} is not 2 s after a renewal a second after {:?}",
+        renewed.expires_at,
+        first.expires_at
+    );
+}
+
+#[tokio::test]
+async fn a_token_that_outlives_a_failed_renewal_keeps_its_expiry() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/oauth/token"))
+        .respond_with(token("tok-1", 4))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/oauth/token"))
+        .respond_with(ResponseTemplate::new(503))
+        .with_priority(2)
+        .mount(&server)
+        .await;
+    let source = ApiKey::new(&format!("{}/oauth/token", server.uri()), "sk").expect("source");
+    let first = source.access_token().await.expect("first");
+    // A lifetime of 4 s is renewed after half of it.
+    tokio::time::sleep(Duration::from_millis(2100)).await;
+    // The renewal fails, and the token has almost two seconds left.
+    assert_eq!(source.access_token().await.expect("kept"), first);
+    let requests = server.received_requests().await.unwrap_or_default();
+    assert_eq!(exchanges(&requests), 2);
+}
+
+#[tokio::test]
+async fn callers_that_ask_at_once_share_one_exchange_and_its_expiry() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/oauth/token"))
+        .respond_with(token("tok-shared", 3600).set_delay(Duration::from_millis(50)))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let source = ApiKey::new(&format!("{}/oauth/token", server.uri()), "sk").expect("source");
+    let (tokens, plain) = futures::future::join(
+        futures::future::join_all((0..20).map(|_| source.access_token())),
+        source.token(),
+    )
+    .await;
+    assert_eq!(plain.expect("token"), "tok-shared");
+    let first = tokens[0].as_ref().expect("first").clone();
+    assert_eq!(first.token, "tok-shared");
+    for token in tokens {
+        assert_eq!(token.expect("shared"), first);
+    }
+}
+
+/// An absurd `expires_in` must not take the expiry past what a clock can
+/// hold.
+#[tokio::test]
+async fn the_lifetime_of_a_token_is_a_year_at_most() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/oauth/token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "access_token": "tok-long", "token_type": "Bearer", "expires_in": i64::MAX
+        })))
+        .mount(&server)
+        .await;
+    let source = ApiKey::new(&format!("{}/oauth/token", server.uri()), "sk").expect("source");
+    let year = Duration::from_secs(366 * 86_400);
+    let before = SystemTime::now();
+    let token = source.access_token().await.expect("a token");
+    assert_eq!(token.token, "tok-long");
+    assert!(
+        before + year <= token.expires_at && token.expires_at <= SystemTime::now() + year,
+        "{:?} is not 366 days after {before:?}",
+        token.expires_at
+    );
+    assert_eq!(source.token().await.expect("cached"), "tok-long");
 }
 
 #[tokio::test]
