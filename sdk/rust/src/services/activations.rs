@@ -155,9 +155,11 @@ impl Logs {
     /// lines of a function whose log is live come as they are written; after
     /// a page without one, the activation is read to learn whether it ended.
     /// It ends at the trailer that says `eof`, or, once the activation is
-    /// final, at the end of its log. A follower that read lines goes on while
-    /// the activation is not on record yet, as a call whose caller waits is
-    /// not until it ends.
+    /// final, at the end of its log: a page without a line, read again three
+    /// times at most, 100 ms after it and twice as long before each next
+    /// read, since a log may be stored a moment after the record of its
+    /// activation. A follower that read lines goes on while the activation is
+    /// not on record yet, as a call whose caller waits is not until it ends.
     ///
     /// ```no_run
     /// # async fn run(client: sous_client::Client, id: &str) -> sous_client::Result<()> {
@@ -404,12 +406,13 @@ impl LogStream {
         } else {
             // The activation ended, and its log may be stored a moment after
             // its record: read it again a few times before taking the end of
-            // what is stored as the end of the log.
+            // what is stored as the end of the log, 100 ms after this page
+            // and twice as long before each next read.
             self.rereads += 1;
             if self.rereads > MAX_REREADS {
                 Phase::Done
             } else {
-                Phase::Pause(Duration::from_millis(250) * (1 << (self.rereads - 1)))
+                Phase::Pause(FIRST_PAUSE * (1 << (self.rereads - 1)))
             }
         };
     }
@@ -443,5 +446,24 @@ mod tests {
         stream.end_of_page(false, Some("2".into()));
         assert!(matches!(stream.phase, Phase::Fetch));
         assert_eq!(stream.cursor.as_deref(), Some("2"));
+    }
+
+    /// Once the activation ended, a page without a line is read again three
+    /// times at most, 100 ms after it and twice as long before each next
+    /// read, as the three SDKs do.
+    #[test]
+    fn after_the_end_an_empty_page_is_read_again_three_times_at_most() {
+        let mut stream = after_the_end();
+        let mut pauses = Vec::new();
+        for _ in 0..4 {
+            stream.end_of_page(false, Some("0".into()));
+            pauses.push(match stream.phase {
+                Phase::Pause(pause) => Some(pause),
+                Phase::Done => None,
+                _ => panic!("neither a pause nor the end"),
+            });
+        }
+        let ms = |ms| Some(Duration::from_millis(ms));
+        assert_eq!(pauses, [ms(100), ms(200), ms(400), None]);
     }
 }
