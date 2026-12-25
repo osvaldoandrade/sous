@@ -51,8 +51,9 @@ export interface ApiKeyTokenSourceOptions {
   /** The fetch of the exchanges. Default: the global fetch. */
   fetch?: typeof fetch;
   /**
-   * How long before it expires a token is replaced, in milliseconds.
-   * Default 60000, and never more than a fifth of the token's lifetime.
+   * How long before it expires a token is replaced, in milliseconds, half of
+   * the token's lifetime at most. Without it, or with 0, a fifth of the
+   * lifetime, a minute at most, as in the Go SDK.
    */
   renewBeforeMs?: number;
   /**
@@ -77,7 +78,9 @@ export interface AccessToken {
 const exchangeTimeoutMs = 15_000;
 // Spaces the attempts to renew a token that is still valid.
 const renewalPauseMs = 10_000;
-const defaultRenewBeforeMs = 60_000;
+// The longest time before its expiry that a token is renewed by default, as
+// in the Go SDK.
+const maxRenewBeforeMs = 60_000;
 // The longest lifetime of a token, as in the Go SDK. With it, the expiry of
 // a token is a date whatever its expires_in says.
 const maxLifetimeSeconds = 366 * 86_400;
@@ -121,7 +124,7 @@ export class ApiKeyTokenSource implements TokenSource {
     }
     this.#apiKey = apiKey;
     this.#fetch = options.fetch ?? globalThis.fetch.bind(globalThis);
-    this.#renewBeforeMs = options.renewBeforeMs ?? defaultRenewBeforeMs;
+    this.#renewBeforeMs = options.renewBeforeMs ?? 0;
     this.#now = options.now ?? Date.now;
     if (options.tokenUrl !== undefined) {
       this.#tokenUrl = Promise.resolve(httpUrl(String(options.tokenUrl), "tokenUrl"));
@@ -199,7 +202,11 @@ export class ApiKeyTokenSource implements TokenSource {
     try {
       const tokenUrl = await this.#resolveTokenUrl();
       const { token, lifetimeMs } = await this.#request(tokenUrl);
-      const ahead = Math.min(this.#renewBeforeMs, lifetimeMs / 5);
+      // A token is used for half its lifetime at least, as in the Go SDK, so
+      // that a renewBeforeMs longer than the lifetime does not exchange the
+      // key for every call.
+      const ahead =
+        this.#renewBeforeMs > 0 ? Math.min(this.#renewBeforeMs, lifetimeMs / 2) : Math.min(lifetimeMs / 5, maxRenewBeforeMs);
       const issued = { token, expiresAt: started + lifetimeMs, renewAt: started + lifetimeMs - ahead };
       this.#cached = issued;
       return issued;

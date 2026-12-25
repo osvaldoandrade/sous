@@ -197,6 +197,37 @@ test("a token is renewed a minute before it expires, and the caller waits for th
   assert.equal(issued, 3);
 });
 
+test("a token is renewed a fifth of its lifetime before it expires, a minute at most, and renewBeforeMs is half of it at most, as in Go", async (t) => {
+  let issued = 0;
+  let expiresIn = 100;
+  const server = await serve(t, (_req, res) => {
+    issued++;
+    sendJson(res, 200, { access_token: `tok-${issued}`, expires_in: expiresIn });
+  });
+  let now = 1_000_000;
+  // The token the source gives at each time, in seconds after its first exchange.
+  const tokensAt = async (options: { renewBeforeMs?: number }, ...seconds: number[]): Promise<string[]> => {
+    const source = new ApiKeyTokenSource({ apiKey: "k", tokenUrl: `${server.url}/token`, now: () => now, ...options });
+    const start = now;
+    const tokens = [await source.token()];
+    for (const second of seconds) {
+      now = start + second * 1000;
+      tokens.push(await source.token());
+    }
+    return tokens;
+  };
+  // 100 s of lifetime: a fifth of it, 20 s before it expires.
+  assert.deepEqual(await tokensAt({}, 79, 81), ["tok-1", "tok-1", "tok-2"]);
+  // renewBeforeMs above a fifth of the lifetime, and above half of it.
+  assert.deepEqual(await tokensAt({ renewBeforeMs: 40_000 }, 59, 61), ["tok-3", "tok-3", "tok-4"]);
+  assert.deepEqual(await tokensAt({ renewBeforeMs: 90_000 }, 49, 51), ["tok-5", "tok-5", "tok-6"]);
+  // 0 is the default, as in Go.
+  assert.deepEqual(await tokensAt({ renewBeforeMs: 0 }, 79, 81), ["tok-7", "tok-7", "tok-8"]);
+  // An hour of lifetime: a minute before it expires.
+  expiresIn = 3600;
+  assert.deepEqual(await tokensAt({}, 3539, 3541), ["tok-9", "tok-9", "tok-10"]);
+});
+
 test("callers that need a token while it is renewed share the exchange, and all get the new token", async (t) => {
   let issued = 0;
   const server = await serve(t, (_req, res) => {

@@ -95,7 +95,7 @@ const tokenSource = new ApiKeyTokenSource({
 });
 ```
 
-The token is cached and replaced shortly before it expires: a minute before, or a fifth of its lifetime for a short-lived token. Calls that need a token at once share one exchange and wait for it, also while the token it replaces is still valid, as in the Go and Rust SDKs. A renewal that fails gives them the token while it is valid, and the next renewal waits ten seconds. A key that Tikti refuses is a `TokenExchangeError` whose `refused` is true. Each request of an exchange may take 15 seconds and follows no redirect, and the source reads 64 KiB of its answer at most: a longer one is an error.
+The token is cached and replaced shortly before it expires: a fifth of its lifetime before, a minute at most, as in the Go SDK. The `renewBeforeMs` option says how long before instead, half of the lifetime at most; 0 is the default. Calls that need a token at once share one exchange and wait for it, also while the token it replaces is still valid, as in the Go and Rust SDKs. A renewal that fails gives them the token while it is valid, and the next renewal waits ten seconds. A key that Tikti refuses is a `TokenExchangeError` whose `refused` is true. Each request of an exchange may take 15 seconds and follows no redirect, and the source reads 64 KiB of its answer at most: a longer one is an error.
 
 `accessToken()` gives the same token with when it expires, for a program that stores the token or shows how long it lasts:
 
