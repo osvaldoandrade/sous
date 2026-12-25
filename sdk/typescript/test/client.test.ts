@@ -65,7 +65,23 @@ test("a client needs an http base URL", () => {
   assert.throws(() => new SousClient({ baseUrl: "http://h/?x=1", tenant: "acme" }), TypeError);
   assert.throws(() => new SousClient({ baseUrl: "http://h", tenant: "acme", namespace: "" }), TypeError);
   assert.throws(() => new SousClient({ baseUrl: "http://h", gatewayUrl: "nope", tenant: "acme" }), TypeError);
-  assert.throws(() => new SousClient({ baseUrl: "http://h" }).withTenant(""), TypeError);
+});
+
+test("withTenant with an empty tenant gives a copy without one, as in the Go and Rust SDKs", async (t) => {
+  const server = await serve(t, (req, res) => (req.path === "/healthz" ? sendJson(res, 200, { status: "ok" }) : sendJson(res, 200, whoami)));
+  const sous = clientOf(server, { namespace: "billing" });
+  const none = sous.withTenant("");
+  assert.equal(none.tenant, "");
+  assert.equal(none.namespace, "billing");
+  await assert.rejects(none.functions.listPage(), NoTenantError);
+  await assert.rejects(none.invocations.http("hello", "prod"), NoTenantError);
+  await none.health.live();
+  await none.auth.whoami();
+  assert.deepEqual(
+    server.requests.map((r) => r.path),
+    ["/healthz", "/v1/auth/whoami"],
+  );
+  assert.equal(none.withTenant("acme").tenant, "acme");
 });
 
 test("a client without a tenant refuses, unsent, the calls that name one until withTenant", async (t) => {

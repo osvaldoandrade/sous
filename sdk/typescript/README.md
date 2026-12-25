@@ -51,7 +51,7 @@ A client is immutable. `withNamespace(ns)` and `withTenant(t)` return a copy tha
 const billing = sous.withNamespace("billing");
 ```
 
-A client may start without a tenant, to learn it from `auth.whoami`. Until `withTenant` gives it one, a call that names the tenant rejects with a `NoTenantError`, and nothing is sent; `health`, `info` and `auth` need no tenant:
+A client may start without a tenant, to learn it from `auth.whoami`, and `withTenant("")` gives a copy without one, as in the Go and Rust SDKs. Until `withTenant` gives it one, a call that names the tenant rejects with a `NoTenantError`, and nothing is sent; `health`, `info` and `auth` need no tenant:
 
 ```ts
 const login = new SousClient({ baseUrl: "http://localhost:8080", tokenSource });
