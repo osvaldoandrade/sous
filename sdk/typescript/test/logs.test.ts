@@ -40,6 +40,29 @@ test("list does not wait for an activation that runs: an empty page ends it", as
   assert.equal(server.requests.length, 1);
 });
 
+test("list reads on after a page that is not full, and ends at a cursor that does not move", async (t) => {
+  // Two lines, one line, then a page that names its own cursor as the next.
+  const server = await serve(t, (req, res) => {
+    switch (req.query.get("cursor")) {
+      case null:
+        return ndjson(res, { offset: 0, line: "a" }, { offset: 1, line: "b" }, { eof: false, next_cursor: "2", truncated: false });
+      case "2":
+        return ndjson(res, { offset: 2, line: "c" }, { eof: false, next_cursor: "3", truncated: false });
+      default:
+        return ndjson(res, { offset: 3, line: "again" }, { eof: false, next_cursor: "3", truncated: false });
+    }
+  });
+  const lines: string[] = [];
+  for await (const entry of clientOf(server).logs.list("a1")) {
+    lines.push(entry.line);
+    if (lines.length > 8) {
+      break;
+    }
+  }
+  assert.deepEqual(lines, ["a", "b", "c", "again"]);
+  assert.equal(server.requests.length, 3);
+});
+
 test("follow streams a complete log as NDJSON and ends at its trailer", async (t) => {
   const server = await serve(t, (_req, res) =>
     ndjson(

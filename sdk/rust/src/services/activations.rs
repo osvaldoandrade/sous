@@ -141,8 +141,9 @@ impl Logs {
 
     /// `getActivationLogs` as NDJSON: every line of the log stored now, page
     /// after page, with its offset. It ends at the trailer that says `eof`, or
-    /// at a page that is not full; the log of an activation that still runs
-    /// reads as empty.
+    /// at a page without a line; the log of an activation that still runs
+    /// reads as the lines written so far when it is live, and as empty
+    /// otherwise.
     pub fn list(
         &self,
         activation_id: &str,
@@ -374,22 +375,30 @@ impl LogStream {
 
     /// What follows the trailer of a page.
     fn end_of_page(&mut self, eof: bool, next_cursor: Option<String>) {
-        match (next_cursor.filter(|c| !c.is_empty()), self.last_offset) {
-            (Some(next), _) => self.cursor = Some(next),
+        let read_from = self.cursor.take();
+        self.cursor = match (next_cursor.filter(|c| !c.is_empty()), self.last_offset) {
+            (Some(next), _) => Some(next),
             // A trailer without a cursor would read the page again: go on
             // after its last line.
-            (None, Some(last)) => self.cursor = Some((last + 1).to_string()),
-            (None, None) => {}
-        }
+            (None, Some(last)) => Some((last + 1).to_string()),
+            (None, None) => read_from.clone(),
+        };
         if self.entries > 0 {
             self.pause = FIRST_PAUSE;
         }
         self.phase = if eof {
             Phase::Done
+        } else if !self.follow {
+            // A list reads on while its pages hold lines, full or not: a
+            // page without one is the end of what is stored now. A cursor
+            // that does not move would read the same page for ever.
+            if self.entries > 0 && self.cursor != read_from {
+                Phase::Fetch
+            } else {
+                Phase::Done
+            }
         } else if self.entries >= self.limit {
             Phase::Fetch
-        } else if !self.follow {
-            Phase::Done
         } else if !self.terminal && self.entries > 0 {
             // Lines of a live log came: there may be more already.
             Phase::Fetch
