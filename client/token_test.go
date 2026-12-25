@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -441,6 +442,66 @@ func TestRefreshReplacesTheRefusedTokenOnce(t *testing.T) {
 	second, err := s.Refresh(ctx, "t1")
 	if err != nil || second != "t2" || k.exchanges.Load() != 2 {
 		t.Fatalf("Refresh(t1) again = %q, %v after %d exchanges", second, err, k.exchanges.Load())
+	}
+}
+
+// Each request of an exchange, the read of the token URL and the exchange of
+// the key, ends after 15 seconds, or sooner when the context of the call ends
+// sooner.
+func TestEachRequestOfAnExchangeEndsAfter15Seconds(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// deadline is the deadline of the context of the call, none when 0;
+		// sooner says that it comes before the 15 seconds.
+		deadline time.Duration
+		sooner   bool
+	}{
+		{"a context without a deadline", 0, false},
+		{"a context that ends later", time.Minute, false},
+		{"a context that ends sooner", 5 * time.Second, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			var deadlines []time.Time // of each request, zero for none
+			hc := &http.Client{Transport: roundTripper(func(r *http.Request) (*http.Response, error) {
+				deadline, _ := r.Context().Deadline()
+				mu.Lock()
+				deadlines = append(deadlines, deadline)
+				mu.Unlock()
+				body := `{"access_token":"t1","token_type":"Bearer","expires_in":3600}`
+				if r.URL.Path == "/v1/auth/provider" {
+					body = `{"provider":"tikti","token_url":"https://tikti.example.com/v1/oauth2/token"}`
+				}
+				return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+			})}
+			s, _ := newSource(t, "key", APIKeyOptions{BaseURL: "https://sous.example.com", HTTPClient: hc})
+			ctx := context.Background()
+			if tc.deadline > 0 {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithTimeout(ctx, tc.deadline)
+				defer cancel()
+			}
+			own, _ := ctx.Deadline()
+			before := time.Now()
+			if got, err := s.Token(ctx); err != nil || got != "t1" {
+				t.Fatalf("token %q, %v", got, err)
+			}
+			after := time.Now()
+			mu.Lock()
+			defer mu.Unlock()
+			if len(deadlines) != 2 {
+				t.Fatalf("%d requests, want the read of the token URL and the exchange", len(deadlines))
+			}
+			for i, deadline := range deadlines {
+				switch {
+				case tc.sooner && !deadline.Equal(own):
+					t.Errorf("request %d ends at %v, want the deadline of the call, %v", i+1, deadline, own)
+				case !tc.sooner && (deadline.Before(before.Add(15*time.Second)) || deadline.After(after.Add(15*time.Second))):
+					t.Errorf("request %d ends at %v, want 15 seconds after it started, between %v and %v",
+						i+1, deadline, before.Add(15*time.Second), after.Add(15*time.Second))
+				}
+			}
+		})
 	}
 }
 

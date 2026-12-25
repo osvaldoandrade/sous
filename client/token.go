@@ -55,6 +55,10 @@ const (
 	maxRenewBefore = time.Minute
 	// renewalPause spaces the attempts to renew a token that is still valid.
 	renewalPause = 10 * time.Second
+	// exchangeTimeout bounds each request of an exchange, the read of the
+	// token URL and the exchange of the key, besides the context of the call:
+	// callers that need a token wait for the exchange together.
+	exchangeTimeout = 15 * time.Second
 )
 
 // APIKeyOptions configure an APIKeySource.
@@ -98,7 +102,9 @@ type AccessToken struct {
 // APIKeySource is a TokenSource that exchanges a Tikti API key of the tenant
 // for access tokens (OAuth 2.0 client_credentials) and keeps the token until
 // shortly before it expires. It is safe for concurrent use: callers that need
-// a new token at once share one exchange.
+// a new token at once share one exchange. Each request of an exchange, the
+// read of the token URL and the exchange of the key, ends after 15 seconds,
+// or sooner when the context of the call ends sooner.
 type APIKeySource struct {
 	key         string
 	baseURL     string
@@ -227,6 +233,8 @@ func (s *APIKeySource) exchange(ctx context.Context) (string, error) {
 		}
 		s.tokenURL = tokenURL
 	}
+	ctx, cancel := context.WithTimeout(ctx, exchangeTimeout)
+	defer cancel()
 	form := url.Values{"grant_type": {"client_credentials"}, "client_secret": {s.key}}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.tokenURL, strings.NewReader(form.Encode()))
 	if err != nil {
@@ -280,6 +288,8 @@ func (s *APIKeySource) exchange(ctx context.Context) (string, error) {
 
 // providerTokenURL reads the token URL from GET /v1/auth/provider.
 func (s *APIKeySource) providerTokenURL(ctx context.Context) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, exchangeTimeout)
+	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.baseURL+"/v1/auth/provider", nil)
 	if err != nil {
 		return "", fmt.Errorf("sous: read the token URL: %w", err)
