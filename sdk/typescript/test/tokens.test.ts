@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ApiKeyTokenSource, SousError, StaticTokenSource, TokenExchangeError, type TokenRequest, type TokenSource } from "../src/index.js";
+import { ApiKeyTokenSource, SousError, StaticTokenSource, TokenExchangeError, VERSION, type TokenRequest, type TokenSource } from "../src/index.js";
 import { clientOf, sendError, sendJson, serve } from "./helpers.js";
 
 const info = {
@@ -164,6 +164,27 @@ test("the token URL comes from GET /v1/auth/provider when it is not given", asyn
     ["/v1/auth/provider", "/tikti/token", "/v1/auth/whoami", "/v1/auth/whoami"],
   );
   assert.equal(server.requests[1]?.headers.authorization, undefined);
+});
+
+test("the requests of an API-key source name the SDK, after the product of the caller, as in Go", async (t) => {
+  const server = await serve(t, (req, res) => {
+    if (req.path === "/v1/auth/provider") {
+      sendJson(res, 200, { provider: "tikti", issuer: "i", token_url: `http://${req.headers.host}/token`, audience: "sous" });
+    } else {
+      sendJson(res, 200, { access_token: "tok", expires_in: 300 });
+    }
+  });
+  await new ApiKeyTokenSource({ apiKey: "k", baseUrl: server.url }).token();
+  await new ApiKeyTokenSource({ apiKey: "k", baseUrl: server.url, userAgent: " deployer/2.1 " }).token();
+  assert.deepEqual(
+    server.requests.map((r) => [r.path, r.headers["user-agent"]]),
+    [
+      ["/v1/auth/provider", `sous-ts/${VERSION}`],
+      ["/token", `sous-ts/${VERSION}`],
+      ["/v1/auth/provider", `deployer/2.1 sous-ts/${VERSION}`],
+      ["/token", `deployer/2.1 sous-ts/${VERSION}`],
+    ],
+  );
 });
 
 test("calls that wait for a token at once share one exchange", async (t) => {

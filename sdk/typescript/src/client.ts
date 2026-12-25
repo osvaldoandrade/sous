@@ -19,7 +19,7 @@ import { WorkersService } from "./services/workers.js";
 import type { TokenSource } from "./tokens.js";
 import { Transport } from "./transport.js";
 import { trimBaseUrl } from "./urls.js";
-import { VERSION } from "./version.js";
+import { userAgentOf } from "./version.js";
 
 /** The options of a {@link SousClient}. */
 export interface SousClientOptions {
@@ -93,14 +93,13 @@ export class SousClient {
     this.tenant = tenant;
     this.namespace = namespace;
 
-    const product = options.userAgent?.trim() ?? "";
     const transport = new Transport({
       baseUrl,
       gatewayUrl,
       fetch: ownFetch,
       tokenSource: options.tokenSource,
       retry: resolveRetryPolicy(options.retry),
-      userAgent: product === "" ? `sous-ts/${VERSION}` : `${product} sous-ts/${VERSION}`,
+      userAgent: userAgentOf(options.userAgent),
     });
     const context: ServiceContext = { transport, tenant, namespace };
     this.health = new HealthService(context);

@@ -1,6 +1,7 @@
 import { SousError, SousNetworkError, TokenExchangeError, apiErrorFromBody } from "./errors.js";
 import { isRecord, parseJson } from "./json.js";
 import { httpUrl, isHttpUrl, trimBaseUrl } from "./urls.js";
+import { userAgentOf } from "./version.js";
 
 /** What a call asks of a {@link TokenSource}. */
 export interface TokenRequest {
@@ -61,6 +62,11 @@ export interface ApiKeyTokenSourceOptions {
    * tokens is on. Default `Date.now`.
    */
   now?: () => number;
+  /**
+   * A product name put before `sous-ts/<version>` in the User-Agent of the
+   * requests of the source, as the option of the client of that name does.
+   */
+  userAgent?: string | undefined;
 }
 
 /** An access token, and when it expires. */
@@ -109,6 +115,7 @@ export class ApiKeyTokenSource implements TokenSource {
   readonly #fetch: typeof fetch;
   readonly #renewBeforeMs: number;
   readonly #now: () => number;
+  readonly #userAgent: string;
   readonly #baseUrl: string | undefined;
   #tokenUrl: Promise<string> | undefined;
   #cached: CachedToken | undefined;
@@ -126,6 +133,7 @@ export class ApiKeyTokenSource implements TokenSource {
     this.#fetch = options.fetch ?? globalThis.fetch.bind(globalThis);
     this.#renewBeforeMs = options.renewBeforeMs ?? 0;
     this.#now = options.now ?? Date.now;
+    this.#userAgent = userAgentOf(options.userAgent);
     if (options.tokenUrl !== undefined) {
       this.#tokenUrl = Promise.resolve(httpUrl(String(options.tokenUrl), "tokenUrl"));
     } else if (options.baseUrl !== undefined) {
@@ -235,7 +243,7 @@ export class ApiKeyTokenSource implements TokenSource {
     let response: Response;
     try {
       response = await this.#fetch(url, {
-        headers: { accept: "application/json" },
+        headers: { accept: "application/json", "user-agent": this.#userAgent },
         redirect: "manual",
         signal: AbortSignal.timeout(exchangeTimeoutMs),
       });
@@ -266,7 +274,7 @@ export class ApiKeyTokenSource implements TokenSource {
     try {
       response = await this.#fetch(tokenUrl, {
         method: "POST",
-        headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" },
+        headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json", "user-agent": this.#userAgent },
         body: form.toString(),
         // The key goes only where it was meant to go.
         redirect: "manual",
