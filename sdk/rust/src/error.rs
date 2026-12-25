@@ -44,7 +44,8 @@ pub enum Error {
         /// How long the server asked to wait before the call is repeated
         /// (`Retry-After`), when it said: a day at most. A header that is
         /// neither a whole number of seconds in digits alone nor an HTTP
-        /// date, or that asks for no wait, gives `None`.
+        /// date in the IMF-fixdate form, or that asks for no wait, gives
+        /// `None`.
         retry_after: Option<Duration>,
         /// The fields of the request at fault, for an invalid request.
         details: Vec<ErrorDetail>,
@@ -327,11 +328,12 @@ fn is_envelope(body: &[u8]) -> bool {
 const MAX_RETRY_AFTER: Duration = Duration::from_secs(86_400);
 
 /// The wait the `Retry-After` of an answer asks for: a whole number of
-/// seconds in digits alone, as the API sends it, or an HTTP date, as a proxy
-/// in front of it may, a day at most. `None` without the header, for one that
-/// is neither, such as `+3` or `1.5`, and for a wait of 0 or a date that has
-/// passed, which ask for no wait of their own: a call then waits the backoff
-/// of its policy.
+/// seconds in digits alone, as the API sends it, or an HTTP date in the
+/// IMF-fixdate form, as a proxy in front of it may, a day at most. `None`
+/// without the header, for one that is neither, such as `+3`, `1.5` or a
+/// date of another form, and for a wait of 0 or a date that has passed,
+/// which ask for no wait of their own: a call then waits the backoff of its
+/// policy.
 pub(crate) fn retry_after(headers: &HeaderMap) -> Option<Duration> {
     retry_after_at(headers, SystemTime::now())
 }
@@ -349,10 +351,14 @@ fn retry_after_at(headers: &HeaderMap, now: SystemTime) -> Option<Duration> {
     let wait = if !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit()) {
         Duration::from_secs(value.parse().unwrap_or(u64::MAX))
     } else {
-        httpdate::parse_http_date(value)
-            .ok()?
-            .duration_since(now)
-            .ok()?
+        // A date is an IMF-fixdate, as Go and TypeScript read it. httpdate
+        // also reads the RFC 850 and asctime forms, which do not read back
+        // as they were written: that is how Go tells them too.
+        let at = httpdate::parse_http_date(value).ok()?;
+        if httpdate::fmt_http_date(at) != value {
+            return None;
+        }
+        at.duration_since(now).ok()?
     };
     (!wait.is_zero()).then(|| wait.min(MAX_RETRY_AFTER))
 }
@@ -438,12 +444,9 @@ mod tests {
                 "Mon, 21 Dec 2026 10:00:02 GMT",
                 Some(Duration::from_secs(2)),
             ),
-            // The forms of a date that HTTP once had.
-            (
-                "Monday, 21-Dec-26 10:01:00 GMT",
-                Some(Duration::from_secs(60)),
-            ),
-            ("Mon Dec 21 10:00:05 2026", Some(Duration::from_secs(5))),
+            // The forms of a date that HTTP once had are no IMF-fixdate.
+            ("Monday, 21-Dec-26 10:01:00 GMT", None),
+            ("Mon Dec 21 10:00:05 2026", None),
             ("0", None),
             ("Mon, 21 Dec 2026 10:00:00 GMT", None),
             ("Mon, 21 Dec 2026 09:59:00 GMT", None),
@@ -482,6 +485,31 @@ mod tests {
                 "Tue, 22 Dec 2026 09:59:59 GMT",
                 Some(Duration::from_secs(86_399)),
             ),
+        ];
+        let got = want.map(|(header, _)| {
+            let wait = retry_after_at(&headers(&[("retry-after", header)]), now);
+            (header, wait)
+        });
+        assert_eq!(got, want);
+    }
+
+    /// A date is an IMF-fixdate, as the three SDKs read it, and is kept only
+    /// when it reads back as it was written: the RFC 850 and asctime forms
+    /// that `httpdate` also reads give no wait, nor does a date in lower
+    /// case.
+    #[test]
+    fn a_retry_after_date_is_an_imf_fixdate() {
+        // Sun, 06 Nov 1994 08:49:00 GMT: 37 s before the dates below.
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(784_111_740);
+        let want = [
+            (
+                "Sun, 06 Nov 1994 08:49:37 GMT",
+                Some(Duration::from_secs(37)),
+            ),
+            ("Sunday, 06-Nov-94 08:49:37 GMT", None),
+            ("Sun Nov  6 08:49:37 1994", None),
+            ("sun, 06 nov 1994 08:49:37 gmt", None),
+            ("Mon, 06 Nov 1994 08:49:37 GMT", None),
         ];
         let got = want.map(|(header, _)| {
             let wait = retry_after_at(&headers(&[("retry-after", header)]), now);

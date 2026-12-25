@@ -135,7 +135,7 @@ A call is repeated only when repeating it cannot do the work twice:
 
 A call is repeated after an attempt that got no complete answer: no answer at all, or one whose body broke off while it was read. It is repeated after 429 or 503 too, waiting for `Retry-After` when the answer has one and otherwise for an exponential backoff with jitter. Through the gateway only the gateway's own 429 and 503 count; an answer marked `X-CS-Answer-From: function` is the function's, whatever its body, and without the mark an answer is the gateway's only with a status of 400 or more, a JSON content type and the error envelope with a `CS_` code. The same holds for the 401 that renews the token. The answer to a `HEAD` has no body to tell the two apart, so a `HEAD` through the gateway is repeated only after an attempt that got no answer. Nothing is repeated after 500 or 504. The default is 3 attempts in all, and `RetryPolicy::new(0)` is the default too, as in the Go SDK; `RetryPolicy::none()`, one attempt, turns retries off.
 
-A `Retry-After` is a whole number of seconds, written in digits alone, or an HTTP date, and is waited for whole; anything else, such as `+3` or `1.5`, counts as absent, and so does one of 0 or of a time that has passed: the call waits its backoff. One that asks for more than a day counts as a day, also in the `retry_after` of an error. One that asks for more than the policy's maximum backoff, 30 s by default, is not: the call is not repeated, and its `Error::Api` comes back at once with its `retry_after`, for the caller to decide. Dropping the call, or a `tokio::time::timeout` around it, ends a wait at once.
+A `Retry-After` is a whole number of seconds, written in digits alone, or an HTTP date in the IMF-fixdate form, `Sun, 06 Nov 1994 08:49:37 GMT`, and is waited for whole; anything else, such as `+3`, `1.5` or a date of the older RFC 850 or asctime forms, counts as absent, and so does one of 0 or of a time that has passed: the call waits its backoff. One that asks for more than a day counts as a day, also in the `retry_after` of an error. One that asks for more than the policy's maximum backoff, 30 s by default, is not: the call is not repeated, and its `Error::Api` comes back at once with its `retry_after`, for the caller to decide. Dropping the call, or a `tokio::time::timeout` around it, ends a wait at once.
 
 ## Lists
 
@@ -277,7 +277,7 @@ Module `signing` holds what a signer of one's own needs: `canonical_config` (RFC
 ## Choices of this crate
 
 - `tokio` is a dependency with the `time` feature only, which `reqwest` already enables: the client sleeps between retries and while it follows a log. Nothing else of Tokio is used.
-- `httpdate` reads a `Retry-After` that is a date.
+- `httpdate` reads a `Retry-After` that is a date, and writes it back to keep the IMF-fixdate form alone.
 - `getrandom` gives the random bytes of the Idempotency-Keys of a deploy: those of the operating system, which the TLS of `reqwest` already builds on. A system that gives none ends the deploy with `Error::Random` before it sends anything.
 - `Error::Api` also carries `violations`, the call sites of a publish refused with `CS_WORKFLOW_NON_DETERMINISTIC`. It is `#[non_exhaustive]`, so match it with `..`.
 - A path parameter that is empty, `.` or `..` is refused with `Error::InvalidArgument` before any request: URL parsers resolve such a segment, escaped or not, so it would reach another route. Every other name is escaped as one segment, `/`, `?`, `#` and `%` included.
