@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -590,5 +591,33 @@ func TestTheStackOfACommandThatWasEnded(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("stack went on waiting for the storage after the command was ended")
+	}
+}
+
+// closerFunc is a service whose Close is a function.
+type closerFunc func() error
+
+func (f closerFunc) Close() error { return f() }
+
+// The services of a run are closed the last one opened first, and one that
+// fails to close does not keep the others open.
+func TestClosersCloseEveryServiceTheLastFirst(t *testing.T) {
+	var closed []string
+	stuck := errors.New("the queue would not close")
+	note := func(name string, err error) closerFunc {
+		return func() error {
+			closed = append(closed, name)
+			return err
+		}
+	}
+	opened := closers{note("storage", nil), note("secrets", nil), note("queue", stuck)}
+	if err := opened.Close(); !errors.Is(err, stuck) {
+		t.Fatalf("Close = %v, want the failure of the queue", err)
+	}
+	if want := []string{"queue", "secrets", "storage"}; !slices.Equal(closed, want) {
+		t.Fatalf("closed %q, want %q", closed, want)
+	}
+	if err := (closers{}).Close(); err != nil {
+		t.Fatalf("nothing to close = %v", err)
 	}
 }
