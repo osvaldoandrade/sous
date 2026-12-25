@@ -327,6 +327,11 @@ cs_cadence_poller:
     #   cert_file: /etc/cadence/client.pem  # with key_file, for a frontend that asks for one
     #   key_file: /etc/cadence/client.key
     #   server_name: cadence-frontend  # when the certificate does not name the host of addr
+  # The Cadence domains of each tenant: its worker bindings may poll only
+  # these, and its functions act only on these. A domain belongs to one tenant
+  # at most; a tenant left out uses no domain.
+  # tenant_domains:
+  #   acme: [orders, billing]
   # Where the role `cadence` serves /healthz, /readyz and /metrics. Left out,
   # it is :8084.
   http:

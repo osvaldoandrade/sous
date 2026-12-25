@@ -53,6 +53,50 @@ func TestACadenceClientCertificateNeedsItsKey(t *testing.T) {
 	}
 }
 
+// The file gives each tenant its Cadence domains, and a domain to one tenant
+// at most.
+func TestTheFileGivesEachTenantItsCadenceDomains(t *testing.T) {
+	example, err := os.ReadFile(filepath.Join("..", "..", "config.example.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const anchor = "cs_cadence_poller:\n"
+	if !strings.Contains(string(example), anchor) {
+		t.Fatal("config.example.yaml no longer has the Cadence section this test edits")
+	}
+	load := func(block string) (Config, error) {
+		path := filepath.Join(t.TempDir(), "config.yaml")
+		if err := os.WriteFile(path, []byte(strings.Replace(string(example), anchor, anchor+block, 1)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return Load(path)
+	}
+	cfg, err := load("  tenant_domains:\n    acme: [orders, billing]\n    globex: [shipping]\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	domains := cfg.CSCadencePoller.TenantDomains
+	if !domains.Owns("acme", "billing") || !domains.Owns("globex", "shipping") || domains.Owns("acme", "shipping") {
+		t.Fatalf("tenant_domains = %v", domains)
+	}
+	if _, err := load("  tenant_domains:\n    acme: [orders]\n    globex: [orders]\n"); err == nil || !strings.Contains(err.Error(), "cs_cadence_poller.tenant_domains") {
+		t.Fatalf("a domain of two tenants: Load() = %v, want an error naming tenant_domains", err)
+	}
+	if cfg, err := Load(writeExample(t, string(example))); err != nil || len(cfg.CSCadencePoller.TenantDomains) != 0 {
+		t.Fatalf("the example gives domains %v (%v): a tenant left out uses none", cfg.CSCadencePoller.TenantDomains, err)
+	}
+}
+
+// writeExample writes body as a configuration file and returns its path.
+func writeExample(t *testing.T, body string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
 // A file that does not say where the Cadence poller listens keeps the port
 // the role had while it could not be set; one that names an address keeps
 // its word.
