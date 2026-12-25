@@ -514,6 +514,83 @@ async fn deploy_reads_no_file_through_a_link_out_of_the_directory() {
     }
 }
 
+/// A symbolic link whose target is an absolute path is refused wherever it
+/// leads, inside the directory too, as the Go SDK refuses it: of the file,
+/// of a directory on the way to it, or met through another link. A link with
+/// a relative target that stays inside is the way to share a file.
+#[cfg(unix)]
+#[tokio::test]
+async fn deploy_refuses_a_link_whose_target_is_an_absolute_path() {
+    use std::os::unix::fs::symlink;
+
+    let server = MockServer::start().await;
+    every_function(&server, "cs-js").await;
+    let client = client(&server);
+    let refused = async |dir: &TempDir, file: &str| {
+        let outcome = client
+            .functions()
+            .deploy(dir.path(), DeployOptions::default())
+            .await;
+        assert!(
+            matches!(&outcome, Err(Error::Io { path, source })
+                if path.ends_with(file) && source.kind() == std::io::ErrorKind::InvalidInput),
+            "{file}: {outcome:?}"
+        );
+    };
+
+    let entry = TempDir::new(&[
+        ("manifest.json", br#"{"name":"hello"}"#),
+        ("src/function.js", b"inside"),
+    ]);
+    symlink(
+        entry.path().join("src/function.js"),
+        entry.path().join("function.js"),
+    )
+    .expect("link");
+    refused(&entry, "function.js").await;
+
+    let on_the_way = TempDir::new(&[
+        (
+            "manifest.json",
+            br#"{"name":"hello","imports":{"g":{"path":"lib/greet.js"}}}"#,
+        ),
+        ("function.js", b"x"),
+        ("vendor/greet.js", b"inside"),
+    ]);
+    symlink(
+        on_the_way.path().join("vendor"),
+        on_the_way.path().join("lib"),
+    )
+    .expect("link");
+    refused(&on_the_way, "lib/greet.js").await;
+
+    let through = TempDir::new(&[
+        ("manifest.json", br#"{"name":"hello"}"#),
+        ("src/function.js", b"inside"),
+    ]);
+    symlink(through.path().join("src"), through.path().join("absolute")).expect("link");
+    symlink("absolute/function.js", through.path().join("function.js")).expect("link");
+    refused(&through, "function.js").await;
+    assert_eq!(count(&server).await, 0);
+
+    // A relative target that climbs and comes down again inside is followed.
+    let relative = TempDir::new(&[
+        (
+            "manifest.json",
+            br#"{"name":"hello","imports":{"g":{"path":"lib/greet.js"}}}"#,
+        ),
+        ("function.js", b"x"),
+        ("vendor/greet.js", b"inside"),
+    ]);
+    std::fs::create_dir(relative.path().join("lib")).expect("mkdir");
+    symlink("../vendor/greet.js", relative.path().join("lib/greet.js")).expect("link");
+    client
+        .functions()
+        .deploy(relative.path(), DeployOptions::default())
+        .await
+        .expect("a relative link inside the directory");
+}
+
 /// A function that exists runs on the runtime it was created with: a deploy
 /// of a manifest that names another is refused before anything is uploaded.
 #[tokio::test]

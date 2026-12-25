@@ -1,4 +1,5 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
+use std::ffi::OsString;
 use std::fmt;
 use std::future::{Future, IntoFuture};
 use std::path::{Component, Path, PathBuf};
@@ -164,7 +165,10 @@ impl Functions {
     ///    (`function.js`, `function.py` or `module.wasm`) and the files that
     ///    the manifest's imports name by `path`, none of which may be outside
     ///    the directory, nor be read through a symbolic link that leads out
-    ///    of it: such a file ends the deploy with [`Error::Io`]. A `path` is
+    ///    of it or whose target is an absolute path, wherever it leads, as
+    ///    the Go SDK refuses it: such a file ends the deploy with
+    ///    [`Error::Io`]. A link with a relative target that stays inside is
+    ///    followed. A `path` is
     ///    a clean relative one, such as `lib/zod.js`, which is how the server
     ///    takes the files of a bundle: another ends the deploy with
     ///    [`Error::Manifest`] before it sends anything.
@@ -668,27 +672,110 @@ impl Bundle {
     }
 }
 
-/// Reads the file `file` of the function directory `dir`, where the system
-/// resolves it. A symbolic link, of the file or of a directory on the way to
-/// it, may lead out of the directory: such a file is refused, so that the
+/// Reads the file `file` of the function directory `dir`, resolved one name
+/// at a time. A symbolic link, of the file or of a directory on the way to
+/// it, is followed only when its target is a relative path that stays inside
+/// the directory. One whose target is an absolute path is refused wherever
+/// it leads, as the Go SDK refuses it, and so is one that leads out: the
 /// function of a repository from somewhere else sends no file of this
 /// machine as its code.
 fn read_inside(dir: &Path, file: &Path) -> Result<Vec<u8>> {
     let path = dir.join(file);
     let read = || {
-        let resolved = std::fs::canonicalize(&path)?;
-        if !resolved.starts_with(std::fs::canonicalize(dir)?) {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                format!(
-                    "it is {}, outside the function directory: a symbolic link leads out of it",
-                    resolved.display()
-                ),
-            ));
+        let root = std::fs::canonicalize(dir)?;
+        let resolved = std::fs::canonicalize(resolve_inside(&root, file)?)?;
+        // Where the system resolves the file now, which a link that changed
+        // since must not have moved out.
+        if !resolved.starts_with(&root) {
+            return Err(refused(format!(
+                "it is {}, outside the function directory: a symbolic link leads out of it",
+                resolved.display()
+            )));
         }
         std::fs::read(resolved)
     };
     read().map_err(|source| Error::Io { path, source })
+}
+
+/// The most symbolic links a file of a function directory is read through:
+/// links that lead to each other end there.
+const MAX_LINKS: usize = 40;
+
+/// A step of a relative path.
+enum Step {
+    /// `..`.
+    Up,
+    /// A name.
+    Name(OsString),
+}
+
+/// The steps of `path`, or `None` for a path that is absolute.
+fn steps(path: &Path) -> Option<Vec<Step>> {
+    path.components()
+        .filter_map(|component| match component {
+            Component::CurDir => None,
+            Component::ParentDir => Some(Some(Step::Up)),
+            Component::Normal(name) => Some(Some(Step::Name(name.to_owned()))),
+            Component::RootDir | Component::Prefix(_) => Some(None),
+        })
+        .collect()
+}
+
+/// The path of `file` inside `root`, a directory whose own path holds no
+/// symbolic link, with each symbolic link on the way replaced by its target,
+/// as the system would resolve it, while that target is a relative path
+/// that stays inside `root`.
+fn resolve_inside(root: &Path, file: &Path) -> std::io::Result<PathBuf> {
+    let mut pending: VecDeque<Step> = steps(file)
+        .ok_or_else(|| refused(format!("{} is an absolute path", file.display())))?
+        .into();
+    let mut names: Vec<OsString> = Vec::new();
+    let mut links = 0;
+    while let Some(step) = pending.pop_front() {
+        let name = match step {
+            Step::Up => {
+                if names.pop().is_none() {
+                    return Err(refused(
+                        "a symbolic link leads out of the function directory".into(),
+                    ));
+                }
+                continue;
+            }
+            Step::Name(name) => name,
+        };
+        let at = root.join(names.iter().collect::<PathBuf>()).join(&name);
+        let link = std::fs::symlink_metadata(&at).is_ok_and(|m| m.file_type().is_symlink());
+        if !link {
+            // A name that is missing is reported by the read.
+            names.push(name);
+            continue;
+        }
+        links += 1;
+        if links > MAX_LINKS {
+            return Err(refused(format!(
+                "{} is read through more than {MAX_LINKS} symbolic links",
+                file.display()
+            )));
+        }
+        let target = std::fs::read_link(&at)?;
+        let Some(target_steps) = steps(&target) else {
+            return Err(refused(format!(
+                "{} is a symbolic link to the absolute path {}, which a deploy does not follow",
+                at.display(),
+                target.display()
+            )));
+        };
+        // The target stands for the link, from the directory the link is in.
+        for step in target_steps.into_iter().rev() {
+            pending.push_front(step);
+        }
+    }
+    Ok(root.join(names.iter().collect::<PathBuf>()))
+}
+
+/// The error of a file that a deploy does not read.
+fn refused(reason: String) -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::InvalidInput, reason)
 }
 
 fn directory_name(dir: &Path) -> Option<String> {
@@ -871,5 +958,50 @@ mod tests {
             directory_name(Path::new("/tmp/functions/hello/..")),
             Some("functions".into())
         );
+    }
+
+    /// A relative link is followed while it stays inside the directory: not
+    /// when it climbs out of it, even to come back, as the `os.Root` of the
+    /// Go SDK refuses it, and not through a loop of links.
+    #[cfg(unix)]
+    #[test]
+    fn a_relative_link_is_followed_while_it_stays_inside() {
+        use std::os::unix::fs::symlink;
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let parent = std::env::temp_dir().join(format!(
+            "sous-client-links-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::SeqCst)
+        ));
+        let root = parent.join("hello");
+        std::fs::create_dir_all(root.join("lib")).expect("mkdir");
+        std::fs::write(root.join("greet.js"), b"inside").expect("write");
+        std::fs::write(parent.join("secret.js"), b"outside").expect("write");
+        let root = std::fs::canonicalize(&root).expect("root");
+        for (link, target) in [
+            ("lib/inside.js", "../greet.js"),
+            ("lib/out.js", "../../secret.js"),
+            ("lib/back.js", "../../hello/greet.js"),
+            ("lib/loop.js", "loop.js"),
+        ] {
+            symlink(target, root.join(link)).expect("link");
+        }
+        let resolved = |file: &str| resolve_inside(&root, Path::new(file));
+
+        assert_eq!(
+            resolved("lib/inside.js").expect("inside"),
+            root.join("greet.js")
+        );
+        for file in ["lib/out.js", "lib/back.js", "lib/loop.js"] {
+            let err = resolved(file).expect_err(file);
+            assert_eq!(
+                err.kind(),
+                std::io::ErrorKind::InvalidInput,
+                "{file}: {err}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&parent);
     }
 }
