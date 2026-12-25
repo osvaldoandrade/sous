@@ -34,6 +34,21 @@
 //   - canceled(details): ends the run as canceled (CancelWorkflowExecution),
 //     asked or not.
 //
+// The calls that reach other runs:
+//
+//   - executeChild(workflowType, input, options): a promise of the result of
+//     a child workflow, with started (a promise of its { workflowId, runId }),
+//     signal(name, input) and cancel();
+//   - signalExternal(workflowId, runId, signalName, input, options): a promise
+//     that resolves once Cadence delivered the signal to the run;
+//   - cancelExternal(workflowId, runId, options): a promise that resolves once
+//     Cadence recorded the cancel request in the run;
+//   - continueAsNew(input, options): closes the run and starts a new run under
+//     the same workflow ID.
+//
+// Cadence knows no tenants, so a call may name a domain other than its run's
+// only when the Executor allows it (OtherDomain).
+//
 // Workflow code must give the same decisions for the same history; the
 // determinism linter (internal/cadence/determinism) refuses the usual
 // sources of nondeterminism at publish time.
@@ -67,6 +82,10 @@ type Executor struct {
 	// Timeout bounds the time a run takes, which must stay below the
 	// decision task's timeout. Zero means defaultTimeout.
 	Timeout time.Duration
+	// OtherDomain says whether a workflow may name a domain other than its
+	// run's, where executeChild, signalExternal and cancelExternal take
+	// one. Nil allows none. It must be safe for concurrent use.
+	OtherDomain func(domain string) bool
 }
 
 const (
@@ -104,7 +123,8 @@ func (e *Executor) Execute(ctx context.Context, functionSrc []byte, task *cadenc
 		return Result{}, errors.New("workflow executor: nil decision task")
 	}
 	rt := goja.New()
-	a := newActivation(rt, newReplayLog(task.History), task.RunID, e.maxSteps())
+	a := newActivation(rt, newReplayLog(task.History), task, e.maxSteps())
+	a.otherDomain = e.OtherDomain
 	stop := time.AfterFunc(e.timeout(ctx), func() { rt.Interrupt(errTooLong) })
 	defer stop.Stop()
 	if err := bindWorkflowAPI(rt, a); err != nil {
@@ -176,8 +196,9 @@ func workflowContext(task *cadence.DecisionTask) map[string]any {
 }
 
 // finish turns how the function ended into the result of the task: the
-// closing of the run when it returned, failed or canceled the workflow, the
-// decisions alone while it waits, and an error when it threw.
+// closing of the run when it returned, failed or canceled the workflow, or
+// continued it as new, the decisions alone while it waits, and an error when
+// it threw.
 func (a *activation) finish(val goja.Value, runErr error) (Result, error) {
 	if a.fatal != nil {
 		return a.logsOnly(), a.fatal
@@ -202,7 +223,8 @@ func (a *activation) finish(val goja.Value, runErr error) (Result, error) {
 
 // threw is the result of a function that threw: the failure or the
 // cancellation of the workflow when it threw what cs.workflow.fail or
-// cs.workflow.canceled throws, an error otherwise.
+// cs.workflow.canceled throws, its continuation as new when it threw what
+// cs.workflow.continueAsNew throws, an error otherwise.
 func (a *activation) threw(err error) (Result, error) {
 	var thrown *goja.Exception
 	if errors.As(err, &thrown) {
@@ -226,6 +248,13 @@ func (a *activation) rejected(reason goja.Value) (Result, error) {
 		a.decisions = append(a.decisions, cadence.Decision{
 			Type:                    cadence.DecisionCancelWorkflowExecution,
 			CancelWorkflowExecution: &cadence.CancelWorkflowDecision{Details: details},
+		})
+		return a.result(), nil
+	}
+	if continuation, ok := a.continuationOf(reason); ok {
+		a.decisions = append(a.decisions, cadence.Decision{
+			Type:                           cadence.DecisionContinueAsNewWorkflowExecution,
+			ContinueAsNewWorkflowExecution: &continuation,
 		})
 		return a.result(), nil
 	}

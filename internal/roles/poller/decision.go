@@ -20,9 +20,10 @@ import (
 // ActivityMap), replays it against the history of the run in process
 // (internal/cadence/workflow) and answers Cadence with its decisions, or with
 // RespondDecisionTaskFailed when it could not decide. A query task, which
-// the same long poll takes, gets the answer to its query.
+// the same long poll takes, gets the answer to its query. A workflow may name
+// a domain other than its run's only when the binding's tenant owns it.
 func (p *poller) pollDecisionLoop(ctx context.Context, binding domain.WorkerBinding, sem chan struct{}) {
-	exec := &workflow.Executor{}
+	exec := &workflow.Executor{OtherDomain: p.ownedBy(binding.Tenant)}
 	for takeSlot(ctx, sem) {
 		task, err := p.client.PollDecisionTask(ctx, pollRequest(binding))
 		if err != nil {
@@ -38,6 +39,14 @@ func (p *poller) pollDecisionLoop(ctx context.Context, binding domain.WorkerBind
 		p.answerDecision(ctx, binding, exec, task)
 		releaseSlot(sem)
 	}
+}
+
+// ownedBy says whether a Cadence domain is one of the tenant's, by the
+// configuration (cs_cadence_poller.tenant_domains). Cadence knows no tenants:
+// this is what keeps a workflow from starting, signaling or canceling the
+// runs of a domain of another tenant.
+func (p *poller) ownedBy(tenant string) func(string) bool {
+	return func(name string) bool { return p.domains.Owns(tenant, name) }
 }
 
 // answerDecision runs the workflow of a task and answers Cadence. A decision

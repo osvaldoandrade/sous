@@ -22,12 +22,18 @@ type settle struct {
 // activation is one run of a workflow function over the history of a
 // decision task. The function runs from the start; then the events of the
 // history reach it in their order, each settling the promise of what it ended
-// (an activity, a timer, a wait for a signal), and the function goes on as it
-// did when the event first happened. What it does that the history does not
-// have yet are the decisions of the task.
+// (an activity, a timer, a wait for a signal, a child workflow, a signal or a
+// cancel request sent to another run), and the function goes on as it did
+// when the event first happened. What it does that the history does not have
+// yet are the decisions of the task.
 type activation struct {
 	rt  *goja.Runtime
 	log *replayLog
+	// task is the decision task: the run's IDs, domain and workflow type.
+	task *cadence.DecisionTask
+	// otherDomain says whether the workflow may name a domain other than
+	// its run's (Executor.OtherDomain); nil allows none.
+	otherDomain func(domain string) bool
 	// clock is the workflow's time (cs.workflow.now).
 	clock time.Time
 	// random draws the numbers of cs.workflow.random, the same for every
@@ -40,10 +46,20 @@ type activation struct {
 	// The counters that name what the workflow does, in the order it does
 	// it, so that a replay gives each the name it had.
 	activities, timers, sideEffects int
+	// children, signalsSent and cancelsSent name the child workflows the
+	// workflow starts and the signals and cancel requests it sends.
+	children, signalsSent, cancelsSent int
+	// continuations are the Errors that cs.workflow.continueAsNew threw,
+	// each with the decision that closes the run when the function ends
+	// with it.
+	continuations map[*goja.Object]cadence.ContinueAsNewWorkflowDecision
 
 	// waiting holds the promises that wait for an activity ("act-N") or a
 	// timer ("timer-N") the history has not ended yet; ended holds those
-	// the history ended before the workflow asked for them.
+	// the history ended before the workflow asked for them. The calls to
+	// other runs wait there too: a child ("child-N", and "child-N/started"
+	// for its start), a signal ("signal-N") and a cancel request
+	// ("cancel-N").
 	waiting map[string]settle
 	ended   map[string]cadence.HistoryEvent
 	// canceled holds what the workflow canceled without waiting for its
@@ -72,15 +88,17 @@ type activation struct {
 	fatal error
 }
 
-func newActivation(rt *goja.Runtime, log *replayLog, runID string, maxSteps int) *activation {
+func newActivation(rt *goja.Runtime, log *replayLog, task *cadence.DecisionTask, maxSteps int) *activation {
 	seed := fnv.New64a()
-	_, _ = seed.Write([]byte(runID))
+	_, _ = seed.Write([]byte(task.RunID))
 	return &activation{
-		rt:  rt,
-		log: log,
+		rt:   rt,
+		log:  log,
+		task: task,
 		// Determinism, not secrecy: a replay must draw the same numbers.
 		random:        rand.New(rand.NewPCG(seed.Sum64(), 0x5ec0de)), //nolint:gosec // a seeded generator is what makes replays draw the same numbers
 		clock:         log.start,
+		continuations: map[*goja.Object]cadence.ContinueAsNewWorkflowDecision{},
 		waiting:       map[string]settle{},
 		ended:         map[string]cadence.HistoryEvent{},
 		canceled:      map[string]bool{},
@@ -105,8 +123,9 @@ func (a *activation) replay() error {
 }
 
 // deliver brings one event to the workflow: the end of an activity or a
-// timer, a signal, or the request to cancel the run. Others say nothing the
-// workflow waits for.
+// timer, a signal, the request to cancel the run, or what became of a child
+// workflow, a signal or a cancel request sent to another run. Others say
+// nothing the workflow waits for.
 func (a *activation) deliver(i int, ev cadence.HistoryEvent) error {
 	switch {
 	case isActivityOutcome(ev.Type):
@@ -125,6 +144,8 @@ func (a *activation) deliver(i int, ev cadence.HistoryEvent) error {
 	case ev.Type == cadence.EventWorkflowExecutionCancelRequested:
 		a.clock = a.log.clocks[i]
 		return a.requestCancel(ev)
+	case isOtherRunOutcome(ev.Type):
+		return a.endOtherRun(i, ev)
 	default:
 		return nil
 	}
@@ -147,8 +168,14 @@ func (a *activation) end(id string, ev cadence.HistoryEvent) error {
 }
 
 // settleWith settles a promise as the event says: an activity's result or
-// failure, or the firing of a timer.
+// failure, the firing of a timer, or what became of a call to another run.
 func (a *activation) settleWith(waiter settle, ev cadence.HistoryEvent) error {
+	if value, rejected, ok := a.otherRunOutcome(ev); ok {
+		if rejected {
+			return waiter.reject(value)
+		}
+		return waiter.resolve(value)
+	}
 	if ev.Type == cadence.EventTimerFired {
 		return waiter.resolve(goja.Undefined())
 	}

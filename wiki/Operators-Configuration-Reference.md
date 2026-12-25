@@ -396,6 +396,7 @@ cs_cadence_poller:
 - `refresh_seconds` — how often the poller re-reads the worker bindings and reconciles its long polls: it starts those of new or re-enabled bindings, restarts those of changed ones, and stops those of deleted or disabled ones. The example sets `10`; a missing value or one below `1` means one second.
 - `heartbeat.max_per_second` — how many heartbeats of one activity go to Cadence each second, at most. A heartbeat that comes sooner after the last one sent is not sent, and gets the answer the last one got. The example sets `2`; a missing value or one below `1` means `1`. See [Heartbeats](Event-Sources-Cadence-Activities#heartbeats).
 - `limits.max_inflight_tasks_default` — the `limits.max_inflight_tasks` that the control plane gives a binding created or changed without one: how many of its tasks, activities or decision tasks, one poller process has in flight at once. The example sets `256`; a missing value leaves such bindings at `0`, which the poller runs as `1`.
+- `tenant_domains` — the Cadence domains of each tenant, as `tenant: [domain, ...]`. A domain belongs to one tenant at most: a file that gives one to two tenants does not load. Cadence knows no tenants, so a workflow of a tenant may name a domain other than its run's, to start a child or to signal or cancel another run, only when it is one of these; a tenant left out names none. See [Cadence Workflows](Event-Sources-Cadence-Workflows#domains).
 
 ## Activation sampling
 
