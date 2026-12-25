@@ -158,6 +158,8 @@ Cross-tenant access is denied at the authorize() layer with `CS_AUTHZ_RESOURCE_M
 
 Sous reaches CefasDB with one credential, which opens the data of all tenants. CefasDB does not know Sous's tenants; their separation is enforced by Sous. Give the credential to nothing but the Sous processes, and let only them reach CefasDB's port.
 
+Cadence does not know Sous's tenants either. A domain is what it keeps apart, and whoever names a domain and a task list takes their tasks, with their input, and answers them. Sous gives each tenant the domains that the operator lists in `cs_cadence_poller.tenant_domains`, each domain to one tenant at most. A worker binding names only a domain of its tenant: the control plane refuses another with `403 CS_AUTHZ_DENIED`, the same answer whether another tenant has the domain or none does, and the poller takes no task of a stored binding whose tenant does not own its domain. See [Domains](Event-Sources-Cadence-Activities#domains).
+
 ## Secrets
 
 Sous does not inject secrets by default. A function declares the secrets it needs in `VersionConfig.Secrets` and the invoker resolves them at activation start, after bundle SHA verification and before user code runs. Three reference forms are accepted:
@@ -259,6 +261,7 @@ The list below is the final gate operators run before opening a cluster to produ
 - [ ] Each tenant's codeQ credential is stored only in that tenant's secret `codeq/credential`.
 - [ ] Vault auth tokens are sourced from the `VAULT_TOKEN` environment variable, not from the YAML.
 - [ ] Access tokens from Tikti have a short lifetime, because Sous accepts a revoked one until it expires.
+- [ ] With Cadence, `cs_cadence_poller.tenant_domains` gives each tenant that binds workers its own domains, and `cs_cadence_bindings_unowned` is `0` on every poller.
 
 ### 5. Data controls
 

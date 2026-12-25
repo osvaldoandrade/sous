@@ -37,7 +37,7 @@ export default async function order(input, ctx) {
 
 ## The workflow binding
 
-A worker binding with `"kind": "workflow"` makes the poller long-poll the task list for decision tasks instead of activity tasks. Its `activity_map` maps workflow types to workflow functions. Bindings are managed through the [REST API](Developers-REST-API#110-cadence-worker-bindings); the fields are described in [Cadence Activities](Event-Sources-Cadence-Activities#worker-bindings).
+A worker binding with `"kind": "workflow"` makes the poller long-poll the task list for decision tasks instead of activity tasks. Its `activity_map` maps workflow types to workflow functions. Bindings are managed through the [REST API](Developers-REST-API#110-cadence-worker-bindings); the fields are described in [Cadence Activities](Event-Sources-Cadence-Activities#worker-bindings). A workflow binding names a domain of its tenant, as an activity binding does: one of the domains that `cs_cadence_poller.tenant_domains` gives the tenant (see [Domains](Event-Sources-Cadence-Activities#domains)). The control plane refuses another with `403 CS_AUTHZ_DENIED`, and the poller takes no decision task of a stored binding whose tenant does not own its domain.
 
 ```json
 {
@@ -161,6 +161,7 @@ The replay check sees only activity types. A change that keeps the types but cha
 A decision task is not an activation: it leaves no activation record and no invocation metric. The history of the run in Cadence is the record; a `DecisionTaskFailed` event carries the error. The poller's warnings:
 
 - `cadence decision poll failed: ...`: a long poll failed; it is repeated after 200 ms.
+- `worker binding <tenant>/<namespace>/<name> is not polled: ...`: the binding names a domain its tenant does not own, and the poller leaves it out; `cs_cadence_bindings_unowned` counts it (see [Cadence Activities](Event-Sources-Cadence-Activities#observability)).
 - `workflow <type> of run <id> could not decide: ...`: the decision task was failed, with the reason.
 - `respond decision completed failed: ...` and `respond decision failed failed: ...`: the answer to Cadence failed.
 

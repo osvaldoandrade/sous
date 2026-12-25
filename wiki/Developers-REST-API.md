@@ -1361,6 +1361,11 @@ POST /v1/tenants/{tenant}/namespaces/{namespace}/cadence/workers
 Required action: `cs:cadence:worker:create`. A name that is taken returns
 `409 CS_ALREADY_EXISTS` and changes nothing; `PUT` (1.10.4) changes a
 binding. Of bindings of one name created at the same time, one is stored.
+The `domain` is one of the Cadence domains that the operator gives the
+tenant in `cs_cadence_poller.tenant_domains`; another returns
+`403 CS_AUTHZ_DENIED`, whose message names the domain, whether another
+tenant has it or none does (see
+[Domains](Event-Sources-Cadence-Activities#domains)).
 
 Request body (`CreateWorkerBindingRequest`):
 
@@ -1447,7 +1452,10 @@ name of the path is the binding's, and a name in the body is ignored. The
 settings of the body replace those of the binding: send `"enabled": false`
 to pause it. Response `200`: the updated `WorkerBinding`. A binding that does
 not exist returns `404 CS_NOT_FOUND`, and so does one that a `DELETE` removes
-while it is updated: the binding stays deleted.
+while it is updated: the binding stays deleted. A `domain` the tenant does
+not own returns `403 CS_AUTHZ_DENIED`, as for a create, also for a binding
+stored with it: such a binding is updated to a domain of its tenant, or
+deleted.
 
 #### 1.10.5 Delete worker binding
 

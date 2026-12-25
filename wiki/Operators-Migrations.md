@@ -12,6 +12,20 @@ Sous follows semantic versioning at the release level. The version applies to th
 
 Deprecated surfaces remain functional for at least one minor release after the deprecation note lands in the release notes. The release notes name the replacement and the target removal release. The pre-deprecation cycle gives tenants and operators a window long enough to plan a migration without scheduling pressure.
 
+## A tenant binds only its Cadence domains
+
+Cadence keeps nothing apart but its domains, and a worker binding could name any domain and task list: a tenant that knew a task list of another tenant took its activity or decision tasks, with their input, and answered them. A binding now names only a domain that the new setting `cs_cadence_poller.tenant_domains` gives its tenant ([Configuration Reference](Operators-Configuration-Reference#cs_cadence_poller)). The change breaks every installation with Cadence until its operator lists the domains of each tenant: a tenant left out of the setting has no domain, so none of its bindings is polled, and none can be created or changed.
+
+Before the upgrade, list the domains of each tenant. Read the domain of every binding, as `GET /v1/tenants/{tenant}/namespaces/{namespace}/cadence/workers` answers it in each namespace, and give each domain to the tenant whose bindings name it: `tenant_domains: {acme: [orders, billing]}`. With the Helm chart, set `cadenceTenantDomains`. A domain belongs to one tenant at most, and a file that gives one to two tenants does not load: a domain that the bindings of two tenants share is split first, between the workflows that use it.
+
+After the upgrade:
+
+- **The poller leaves out every binding whose tenant does not own its domain.** It takes no task of it, logs it once (`worker binding <tenant>/<namespace>/<name> is not polled: ...`) and counts it in `cs_cadence_bindings_unowned`, which is `0` once every tenant has its domains. A process reads the setting when it starts: give the domain and restart the processes, and the binding is polled again.
+- **The control plane refuses a binding of a domain its tenant does not own**, with `403 CS_AUTHZ_DENIED`, on a create and on an update, which is also how a paused binding is enabled again. A binding stored with such a domain is updated to a domain of its tenant, or deleted.
+- **Nothing stored changes.** The routes and the records of bindings stay as they were.
+
+The local stack gives `acme-dev` the domain `sous-test`, which `make cadence-up` registers, and `admin-dev` the domain `sous-admin-test`: run `make stack-config` again to write them into its configuration.
+
 ## A publish keeps to the runtime of its function
 
 The control plane now refuses a publish whose draft names another runtime in its manifest than the function's: `400 CS_VALIDATION_FAILED` for `manifest.runtime`, and nothing is stored ([REST API](Developers-REST-API)). It used to accept it: the version ran on the runtime of its manifest while the function said another. `cs fn deploy`, `cs publish` and the three SDKs already refused such a deploy before they sent anything, so only a client that calls the API itself meets the change.

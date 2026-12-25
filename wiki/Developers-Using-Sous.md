@@ -57,7 +57,7 @@ The HTTP gateway validates the same token, then checks that the principal's role
 
 A version published with an empty HTTP role allowlist is unreachable through the gateway by design; this is documented under [Functions: roles and capabilities](Programming-Model-Functions#two-privilege-layers-roles-and-capabilities).
 
-A developer who keeps the addressing model and the principal model side by side will find very few authorization surprises. If a request is refused with a `CS_AUTHZ_*` code (HTTP 403), the code says which of three it is: `CS_AUTHZ_RESOURCE_MISMATCH` for a tenant in the URL that is not the token's, `CS_AUTHZ_DENIED` for an action the token does not grant, and `CS_AUTHZ_ROLE_MISSING` for a caller that holds none of the roles on the version's allowlist.
+A developer who keeps the addressing model and the principal model side by side will find very few authorization surprises. If a request is refused with a `CS_AUTHZ_*` code (HTTP 403), the code says which of three it is: `CS_AUTHZ_RESOURCE_MISMATCH` for a tenant in the URL that is not the token's, `CS_AUTHZ_DENIED` for an action the token does not grant, or for a worker binding of a Cadence domain that the tenant does not own, and `CS_AUTHZ_ROLE_MISSING` for a caller that holds none of the roles on the version's allowlist.
 
 ## Choosing a namespace
 

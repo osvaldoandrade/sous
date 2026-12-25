@@ -166,7 +166,11 @@ The metrics of the former scheduler process are gone, because Sous has no schedu
 
 ### Cadence poller
 
-The Cadence poller has no series of its own. A process with the `cadence` role serves the same set as any other; the activities it hands to the invoker are counted there, in `cs_invocations_total{trigger="cadence"}`.
+The Cadence poller has one series of its own:
+
+- `cs_cadence_bindings_unowned` — gauge of the enabled worker bindings that the poller does not poll because their tenant does not own their domain (`cs_cadence_poller.tenant_domains`), as of its last refresh. It should be `0`; the poller logs each such binding when it first leaves it out (see [Domains](Event-Sources-Cadence-Activities#domains)). A process without the `cadence` role serves it at `0`.
+
+A process with the `cadence` role serves the same set as any other; the activities it hands to the invoker are counted there, in `cs_invocations_total{trigger="cadence"}`.
 
 ### Cardinality
 

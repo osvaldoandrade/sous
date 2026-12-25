@@ -97,7 +97,7 @@ The `x-cs-activation-id` header lets the export service's logs be tied to the So
 
 The poller runs functions as `sp:cs-cadence-poller`, with the role `role:cadence`; a version that does not name it in its cadence roles fails every task with `role_missing`.
 
-The binding maps the activity type of the task list `reports` to the function. `sous-test` is the domain that `make cadence-up` registers on the local Cadence:
+The binding maps the activity type of the task list `reports` to the function. `sous-test` is the domain that `make cadence-up` registers on the local Cadence, and that the configuration of the stack gives the tenant `acme-dev` (`cs_cadence_poller.tenant_domains`); a binding of a domain the tenant is not given is refused with `403 CS_AUTHZ_DENIED`:
 
 ```json
 {

@@ -18,10 +18,10 @@ A worker binding ties a Cadence domain and task list to Sous functions. An activ
 
 | Route | Action | Answer |
 |---|---|---|
-| `POST /v1/tenants/{tenant}/namespaces/{namespace}/cadence/workers` | `cs:cadence:worker:create` | `201` and the binding; `409 CS_ALREADY_EXISTS` when the name is taken |
+| `POST /v1/tenants/{tenant}/namespaces/{namespace}/cadence/workers` | `cs:cadence:worker:create` | `201` and the binding; `409 CS_ALREADY_EXISTS` when the name is taken; `403 CS_AUTHZ_DENIED` for a domain the tenant does not own |
 | `GET .../cadence/workers` | `cs:cadence:worker:read` | `200` and `{items, next_cursor}`, paged by `limit` and `cursor` |
 | `GET .../cadence/workers/{name}` | `cs:cadence:worker:read` | `200` and the binding |
-| `PUT .../cadence/workers/{name}` | `cs:cadence:worker:update` | `200` and the binding; `404` when it does not exist |
+| `PUT .../cadence/workers/{name}` | `cs:cadence:worker:update` | `200` and the binding; `404` when it does not exist; `403 CS_AUTHZ_DENIED` for a domain the tenant does not own |
 | `DELETE .../cadence/workers/{name}` | `cs:cadence:worker:delete` | `204` |
 
 The fields of a binding:
@@ -29,7 +29,7 @@ The fields of a binding:
 | Field | Meaning |
 |---|---|
 | `name` | Name of the binding in its namespace, by the rule of function names. |
-| `domain`, `tasklist` | The Cadence domain and task list the poller polls. |
+| `domain`, `tasklist` | The Cadence domain and task list the poller polls. The domain is one of the tenant's (see [Domains](#domains)). |
 | `worker_id` | The identity the poller gives in its polls of this binding. |
 | `kind` | `activity` (the default) or `workflow`. A workflow binding polls decision tasks; see [Cadence Workflows](Event-Sources-Cadence-Workflows). |
 | `activity_map` | Activity type to function reference: `{ "function": ..., "alias": ... }` or `{ "function": ..., "version": ... }`. For a workflow binding, the keys are workflow types. |
@@ -65,15 +65,23 @@ One activity binding of a task list maps every activity type that Cadence sends 
 ./bin/cs worker list
 ```
 
+### Domains
+
+Cadence knows nothing of the tenants of Sous. A domain is what it keeps apart, and whoever names a domain and a task list takes their tasks, with their input. So a tenant binds only its own domains, which the operator gives in `cs_cadence_poller.tenant_domains` (see [Configuration](#configuration)). A create or an update of a binding that names another domain is refused with `403 CS_AUTHZ_DENIED`, whose message names the domain; the answer is the same whether another tenant has the domain or none does. A tenant that the setting leaves out has no domain, and binds none.
+
+An update is also how a paused binding is enabled again, so a binding stored with a domain its tenant does not own, such as one created before tenants had domains, is not enabled by it: such a binding is updated to a domain of its tenant, or deleted. The poller does not poll it in the meantime (see below).
+
 ### How the poller follows the bindings
 
 The poller reads the bindings of every tenant when it starts and then every `cs_cadence_poller.refresh_seconds`. It starts the poll loops of an enabled binding that has none, stops those of a binding that was deleted or disabled, and restarts those of a binding whose settings changed. Activities already accepted are not affected: each answers Cadence on its own, even when its binding is gone. A binding restarted with the same `limits.max_inflight_tasks` keeps its count of activities in flight.
+
+A binding whose tenant does not own its domain is left out as a disabled one is: no poll loop runs for it, and no task of it is taken. The poller logs it when it first leaves it out, and counts it in `cs_cadence_bindings_unowned` (see [Observability](#observability)). It reads the domains when it starts, so a binding whose tenant is given its domain is polled once the process starts again with that configuration.
 
 ## Polling and concurrency
 
 Each binding has `pollers.activity` poll loops. A loop takes a slot of the binding's semaphore, which has `limits.max_inflight_tasks` slots, and then long-polls the task list. An activity holds its slot until the poller has answered Cadence. So one poller process has at most `max_inflight_tasks` activities of a binding in flight, however many loops the binding has. A long poll that ends without a task gives the slot back and polls again. A poll that fails is logged as `cadence poll failed: ...` and repeated after 200 ms.
 
-Every poller process polls every enabled binding. N replicas multiply the long polls and the activities in flight of each binding by N.
+Every poller process polls every enabled binding whose tenant owns its domain. N replicas multiply the long polls and the activities in flight of each binding by N.
 
 ## The activity contract
 
@@ -213,6 +221,7 @@ The settings are in `cs_cadence_poller`; [Configuration Reference](Operators-Con
 - `cadence.addr`: the frontend's gRPC API, `host:port` (port 7833 when left out). `CS_CADENCE_ADDR` overrides it. Every process that runs the `cadence` or the `invoker` role needs it.
 - `cadence.identity`: the name the process gives Cadence in its answers and heartbeats. Polls carry the binding's `worker_id`.
 - `cadence.tls`: TLS to the frontend.
+- `tenant_domains`: the Cadence domains of each tenant, `acme: [orders, billing]`. A tenant's bindings name only its domains. A domain belongs to one tenant at most, and a tenant left out has none.
 - `http.addr`: where the poller listens, `:8084` when left out.
 - `refresh_seconds`, `heartbeat.max_per_second`, `limits.max_inflight_tasks_default`.
 
@@ -220,7 +229,7 @@ The poller serves `/healthz`, `/readyz` and `/metrics` at `cs_cadence_poller.htt
 
 ## Observability
 
-No metric is specific to the poller. Activities show in the series of the invoker, with the trigger `cadence`:
+One metric is the poller's own: `cs_cadence_bindings_unowned`, a gauge of the enabled bindings it leaves out because their tenant does not own their domain. It should be `0`. Activities show in the series of the invoker, with the trigger `cadence`:
 
 - `cs_invocations_total{trigger="cadence",status}` counts the runs that reached an outcome (`success`, `error`, `timeout`).
 - `cs_invocation_duration_seconds{trigger="cadence"}` is how long they took.
@@ -229,6 +238,7 @@ No metric is specific to the poller. Activities show in the series of the invoke
 The poller logs with `service="cs-cadence-poller"` and writes nothing for an activity that completed. The warnings:
 
 - `binding refresh failed: ...`: the bindings could not be read from storage.
+- `worker binding <tenant>/<namespace>/<name> is not polled: its tenant does not own the Cadence domain "<domain>" (cs_cadence_poller.tenant_domains)`: the binding names a domain that the configuration does not give its tenant. It is written when the poller first leaves the binding out, not at every refresh. Give the domain to the tenant, or update the binding to a domain of its tenant, or delete it.
 - `cadence poll failed: ...`: a long poll failed.
 - `activation <id> did not run: ...`: the invoker refused the invocation or could not be reached.
 - `cadence did not accept the result of activation <id>: ...`: the answer to Cadence failed (`CS_CADENCE_RESPOND_FAILED`), for example because the activity had timed out there.
@@ -241,6 +251,7 @@ Each run of an activity is an activation, which the [REST API](Developers-REST-A
 | Scenario | Answer to Cadence | Where to look |
 |---|---|---|
 | Cadence unreachable | None; the poll is repeated | `cadence poll failed` |
+| The binding's tenant does not own its domain | None; no task of the binding is taken, and Cadence times the activity out before it starts | `is not polled`; `cs_cadence_bindings_unowned` |
 | Activity type not in `activity_map` | Failed, `mapping_not_found` | The workflow history |
 | Alias or version does not resolve | Failed, `resolve_version_failed` or `version_not_found` | The workflow history |
 | Version does not allow the poller | Failed, `role_missing` | The version's `invoke_cadence_roles` |

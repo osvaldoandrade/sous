@@ -21,7 +21,7 @@ These codes come from the authz middleware after authentication succeeds. They m
 
 | Code | HTTP | Description | Recovery |
 |------|------|-------------|----------|
-| `CS_AUTHZ_DENIED` | 403 | The principal has no role permitting this action. | Grant the missing role in Tikti or re-target the call at a permitted tenant/namespace. |
+| `CS_AUTHZ_DENIED` | 403 | The principal has no role permitting this action, or a worker binding names a Cadence domain that its tenant does not own. | Grant the missing role in Tikti or re-target the call at a permitted tenant/namespace; for a domain, name one of the tenant's, or have the operator give it in `cs_cadence_poller.tenant_domains`. |
 | `CS_AUTHZ_ROLE_MISSING` | 403 | A handler-specific role check rejected the request. | Add the named role (see `VersionAuthz.invoke_*_roles` for invoke paths). |
 | `CS_AUTHZ_RESOURCE_MISMATCH` | 403 | The principal's tenant does not match the resource path. | Use the token issued for the correct tenant. |
 | `CS_EGRESS_DENIED` | 403 | A user-code HTTP call was blocked by the per-tenant egress allowlist. | Add the host to the tenant's egress policy, or remove the call. |
