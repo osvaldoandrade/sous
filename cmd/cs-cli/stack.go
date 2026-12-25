@@ -8,6 +8,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/osvaldoandrade/sous/internal/cadence/frontend"
 	"github.com/osvaldoandrade/sous/internal/cli"
 	"github.com/osvaldoandrade/sous/internal/config"
 	"github.com/osvaldoandrade/sous/internal/domain"
@@ -34,11 +35,14 @@ const stackTimeout = 20 * time.Second
 
 // stack opens the services of the Sous installation whose server the file
 // configFile configures, as a function of tenant reaches them: the storage
-// and the queue the file names, behind the adapters the invoker gives its
-// own runtimes, with the sizes the file cuts an outcome to, the scratch
+// and the queue the file names, and the Cadence it names, if any, on the
+// domains it gives the tenant, behind the adapters the invoker gives its own
+// runtimes, with the sizes the file cuts an outcome to, the scratch
 // directory it gives a cs-python interpreter and the egress policy the
 // tenant stored. A request of the function is refused a private
-// address as the invoker refuses it: the wiring says nothing else.
+// address as the invoker refuses it: the wiring says nothing else. A file
+// that names no Cadence leaves the runtimes without it, which fails the calls
+// of the function to Cadence with CS_CADENCE_UNAVAILABLE.
 //
 // It fails with a *cli.StackConfigError when the file is not a
 // configuration it can use, before anything is asked of a service, and
@@ -70,6 +74,15 @@ func stack(ctx context.Context, configFile, tenant string) (_ cli.StackServices,
 		return cli.StackServices{}, &cli.StackConfigError{Err: err}
 	}
 	opened = append(opened, queue)
+	cadence, err := frontend.NewFromConfig(cfg)
+	if err != nil {
+		return cli.StackServices{}, &cli.StackConfigError{Err: err}
+	}
+	var workflows runtime.CadenceWorkflows
+	if cadence != nil {
+		opened = append(opened, cadence)
+		workflows = hostservices.NewWorkflows(cadence, cfg.CSCadencePoller.TenantDomains)
+	}
 
 	matcher, err := ask(ctx, cfg, store, queue, tenant)
 	if err != nil {
@@ -80,6 +93,7 @@ func stack(ctx context.Context, configFile, tenant string) (_ cli.StackServices,
 		Wiring: runtime.Wiring{
 			KV:             hostservices.NewKV(store),
 			CodeQ:          hostservices.NewPublisher(queue, cfg),
+			Workflows:      workflows,
 			MaxResultBytes: limits.MaxResultBytes, MaxErrorBytes: limits.MaxErrorBytes, MaxLogBytes: limits.MaxLogBytes,
 			PythonScratchMB: limits.PythonScratchMB,
 		},

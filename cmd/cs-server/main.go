@@ -26,6 +26,7 @@ import (
 	"syscall"
 
 	"github.com/osvaldoandrade/sous/internal/cadence"
+	"github.com/osvaldoandrade/sous/internal/cadence/frontend"
 	"github.com/osvaldoandrade/sous/internal/config"
 	"github.com/osvaldoandrade/sous/internal/invoke"
 	"github.com/osvaldoandrade/sous/internal/observability"
@@ -117,7 +118,7 @@ func run(configPath, rolesFlag string) error {
 	if deps.Installation, err = invoke.NewInstallation(cfg, newAuthN); err != nil {
 		return err
 	}
-	cadenceFrontend, err := newCadence(cfg)
+	cadenceFrontend, err := frontend.NewFromConfig(cfg)
 	if err != nil {
 		return err
 	}

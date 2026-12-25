@@ -290,6 +290,13 @@ func TestAStackFileThatIsNoConfigurationIsRefused(t *testing.T) {
 			stackConfig(t, nowhere, "http://"+nowhere, "http://"+nowhere, replacing(t, "    driver: cefasdb\n", "    driver: postgres\n")),
 			"unsupported persistence plugin driver: postgres",
 		},
+		{
+			"a configuration whose Cadence trusts a file that holds no certificate",
+			stackConfig(t, nowhere, "http://"+nowhere, "http://"+nowhere, replacing(t,
+				"    # tls:\n    #   enabled: true\n    #   ca_file: /etc/cadence/ca.pem   # default: the system's authorities\n",
+				"    tls:\n      enabled: true\n      ca_file: "+write("ca.pem", "not a certificate")+"\n")),
+			"cs_cadence_poller.cadence.tls: ca_file holds no certificate",
+		},
 	}
 	fn := function(t, `return {statusCode: 200}`)
 	for _, tt := range tests {
