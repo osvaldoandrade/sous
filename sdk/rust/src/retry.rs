@@ -37,8 +37,8 @@ use crate::error::{Error, Result};
 /// for the caller to decide. Dropping the future of a call ends its wait at
 /// once.
 ///
-/// The default is 3 attempts in all; [`RetryPolicy::none`] is 1, which turns
-/// retries off.
+/// The default is 3 attempts in all, and a policy of 0 attempts is the
+/// default; [`RetryPolicy::none`] is 1, which turns retries off.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RetryPolicy {
     max_attempts: u32,
@@ -46,10 +46,13 @@ pub struct RetryPolicy {
     max_backoff: Duration,
 }
 
+/// The attempts of the default policy, and of a policy of 0 attempts.
+const DEFAULT_MAX_ATTEMPTS: u32 = 3;
+
 impl Default for RetryPolicy {
     fn default() -> Self {
         RetryPolicy {
-            max_attempts: 3,
+            max_attempts: DEFAULT_MAX_ATTEMPTS,
             initial_backoff: Duration::from_millis(200),
             max_backoff: Duration::from_secs(30),
         }
@@ -58,10 +61,15 @@ impl Default for RetryPolicy {
 
 impl RetryPolicy {
     /// A policy of `max_attempts` attempts in all, the first one included. 0
-    /// counts as 1.
+    /// is the default of 3, as in the Go SDK: a count nobody set. Use
+    /// [`RetryPolicy::none`] to turn retries off.
     pub fn new(max_attempts: u32) -> Self {
         RetryPolicy {
-            max_attempts: max_attempts.max(1),
+            max_attempts: if max_attempts == 0 {
+                DEFAULT_MAX_ATTEMPTS
+            } else {
+                max_attempts
+            },
             ..RetryPolicy::default()
         }
     }
@@ -148,7 +156,16 @@ mod tests {
     fn the_default_is_three_attempts() {
         assert_eq!(RetryPolicy::default().max_attempts(), 3);
         assert_eq!(RetryPolicy::none().max_attempts(), 1);
-        assert_eq!(RetryPolicy::new(0).max_attempts(), 1);
+        assert_eq!(RetryPolicy::new(1).max_attempts(), 1);
+        assert_eq!(RetryPolicy::new(5).max_attempts(), 5);
+    }
+
+    /// A policy of 0 attempts is one nobody set, as in the Go SDK: the
+    /// default, not a policy that sends nothing or turns retries off.
+    #[test]
+    fn a_policy_of_zero_attempts_is_the_default_of_three() {
+        assert_eq!(RetryPolicy::new(0).max_attempts(), 3);
+        assert_eq!(RetryPolicy::new(0), RetryPolicy::default());
     }
 
     #[test]

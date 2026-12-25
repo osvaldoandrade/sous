@@ -373,6 +373,24 @@ async fn three_attempts_in_all_by_default_and_one_turns_retries_off() {
     assert_eq!(count(&server).await, 1);
 }
 
+/// A policy of 0 attempts is the default of 3, as in the Go SDK.
+#[tokio::test]
+async fn a_policy_of_zero_attempts_makes_three() {
+    let server = MockServer::start().await;
+    Mock::given(any())
+        .respond_with(
+            ResponseTemplate::new(503).set_body_json(envelope("CS_CODEQ_UNAVAILABLE", "down")),
+        )
+        .mount(&server)
+        .await;
+    let client = builder(&server)
+        .retry(RetryPolicy::new(0).with_backoff(Duration::from_millis(1), Duration::from_millis(5)))
+        .build()
+        .expect("client");
+    client.health().live().await.expect_err("503");
+    assert_eq!(count(&server).await, 3);
+}
+
 #[tokio::test]
 async fn a_network_failure_before_any_answer_is_repeated_for_a_get() {
     let (url, accepted) = flaky_server(2).await;
