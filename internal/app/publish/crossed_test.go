@@ -15,9 +15,10 @@ import (
 // memoryStore is the storage of the functions of one namespace and of what
 // they publish, in memory, as persistence.Provider states it: versions,
 // aliases and drafts are kept by the name of their function and go with its
-// purge, the numbers of a name go on across a delete, and a publication lands
-// only on the function it names, live. A function of before, when one is set
-// for a method, runs once before that method, as a request that crosses the
+// purge, the numbers of a name go on across a delete, and the version and the
+// alias move of a publication land only on the function it names, live. A
+// function of before, when one is set for a method, or for "the alias move"
+// of a publication, runs once before it, as a request that crosses the
 // publish there. The function has no triggers.
 type memoryStore struct {
 	functions.Store
@@ -40,12 +41,18 @@ func newMemoryStore() *memoryStore {
 	}
 }
 
-// cross runs, once, what crosses the method.
-func (m *memoryStore) cross(method string) {
-	if crossing := m.before[method]; crossing != nil {
-		delete(m.before, method)
+// cross runs, once, what crosses the step.
+func (m *memoryStore) cross(step string) {
+	if crossing := m.before[step]; crossing != nil {
+		delete(m.before, step)
 		crossing()
 	}
+}
+
+// names reports whether the function of p is the one p names, and live.
+func (m *memoryStore) names(p Publication) bool {
+	rec, ok := m.records[p.Function]
+	return ok && rec.DeletedAtMS == nil && rec.Incarnation() == p.Incarnation
 }
 
 func (m *memoryStore) CreateFunction(_ context.Context, rec domain.Function) error {
@@ -137,8 +144,7 @@ func (m *memoryStore) ReserveVersion(_ context.Context, _, _, function, draftID 
 
 func (m *memoryStore) PublishVersion(_ context.Context, p Publication) error {
 	m.cross("PublishVersion")
-	rec, ok := m.records[p.Function]
-	if !ok || rec.DeletedAtMS != nil || rec.Incarnation() != p.Incarnation {
+	if !m.names(p) {
 		return domain.NotFound("function")
 	}
 	if m.versions[p.Function] == nil {
@@ -147,12 +153,19 @@ func (m *memoryStore) PublishVersion(_ context.Context, p Publication) error {
 	if _, ok := m.versions[p.Function][p.Version.Version]; !ok {
 		m.versions[p.Function][p.Version.Version] = p.Version
 	}
-	if p.Alias != "" {
-		if m.aliases[p.Function] == nil {
-			m.aliases[p.Function] = map[string]int64{}
-		}
-		m.aliases[p.Function][p.Alias] = p.Version.Version
+	if p.Alias == "" {
+		return nil
 	}
+	m.cross("the alias move")
+	if !m.names(p) {
+		// The delete came after the version took effect, and the move
+		// writes nothing.
+		return nil
+	}
+	if m.aliases[p.Function] == nil {
+		m.aliases[p.Function] = map[string]int64{}
+	}
+	m.aliases[p.Function][p.Alias] = p.Version.Version
 	return nil
 }
 
@@ -178,7 +191,7 @@ func filesOf(body string) map[string]string {
 // version and no alias, and the first version the function created again
 // publishes has a number that no version of the name had.
 func TestAPublishCrossedByADeleteAndACreateLeavesTheNewFunctionAlone(t *testing.T) {
-	for _, step := range []string{"ReserveVersion", "PublishVersion"} {
+	for _, step := range []string{"ReserveVersion", "PublishVersion", "the alias move"} {
 		t.Run("before "+step, func(t *testing.T) {
 			ctx := context.Background()
 			store := newMemoryStore()

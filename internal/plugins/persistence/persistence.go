@@ -127,10 +127,10 @@ type Provider interface {
 	// PublishVersion makes a version exist and then moves the alias. The
 	// version appears with its bundle and SBOM complete, or not at all, and
 	// never changes. Repeating the same publication succeeds. The version
-	// appears only while the function is the one p.Incarnation names, and
-	// is not deleted: a publication whose function is deleted, or deleted
-	// and created again, by then fails with ErrNotFound, and no read sees
-	// its version.
+	// appears, and the alias moves, only while the function is the one
+	// p.Incarnation names, and is not deleted: a publication whose function
+	// is deleted, or deleted and created again, by then fails with
+	// ErrNotFound, and no read sees its version, nor the alias moved.
 	PublishVersion(ctx context.Context, p Publication) error
 	GetVersion(ctx context.Context, tenant, namespace, function string, version int64) (domain.Version, error)
 	// ListVersions lists the versions of a function by number, as the List

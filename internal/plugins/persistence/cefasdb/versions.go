@@ -88,6 +88,12 @@ func (s *Store) getNumber(ctx context.Context, key rowKey) (int64, error) {
 // confirmation then finds nothing to confirm. A publish that finds the
 // function deleted, or created again, stops and leaves the version staged,
 // so that the function created again never sees it.
+//
+// The alias moves the same way. Its row, as it is stored, or staged where
+// there is none, is read before that check, and the move writes over it on
+// the condition that it is still that row: a delete that comes after the
+// check removes it before a function can be created again under the name,
+// and the move then writes nothing.
 func (s *Store) PublishVersion(ctx context.Context, pub persistence.Publication) error {
 	if err := checkPublication(pub); err != nil {
 		return err
@@ -105,6 +111,13 @@ func (s *Store) PublishVersion(ctx context.Context, pub persistence.Publication)
 	if err != nil {
 		return err
 	}
+	moved := domain.Alias{Alias: pub.Alias, Version: version, UpdatedAtMS: s.db.now().UnixMilli()}
+	var slot row
+	if pub.Alias != "" {
+		if slot, err = s.aliasSlot(ctx, p.row(aliasRow, pub.Alias), moved); err != nil {
+			return err
+		}
+	}
 	if err := s.checkIncarnation(ctx, pub); err != nil {
 		return err
 	}
@@ -117,7 +130,7 @@ func (s *Store) PublishVersion(ctx context.Context, pub persistence.Publication)
 	if pub.Alias == "" {
 		return nil
 	}
-	return s.SetAlias(ctx, pub.Tenant, pub.Namespace, pub.Function, pub.Alias, version)
+	return s.moveAlias(ctx, slot, moved)
 }
 
 // checkPublication refuses a publication without its reserved version, or

@@ -132,3 +132,57 @@ func testPublishCrossedByARecreate(t *testing.T, a, b *Store) {
 		})
 	}
 }
+
+// The alias a publish moves, moved after the function was deleted and
+// created again, is left as the function created again has it: absent, or
+// pointing at a version of its own.
+func testAliasMoveCrossedByARecreate(t *testing.T, a, b *Store) {
+	ctx := context.Background()
+	for name, tt := range map[string]struct {
+		// had says that the deleted function had the alias, moved has the
+		// function created again point it at a version of its own.
+		had, moved bool
+	}{
+		"an alias the deleted function had":   {had: true},
+		"an alias both functions had":         {had: true, moved: true},
+		"an alias neither function had":       {},
+		"an alias the new function alone has": {moved: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tenant := newTenant()
+			check(t, a.CreateFunction(ctx, pay(tenant)))
+			if tt.had {
+				first := must(a.ReserveVersion(ctx, tenant, "default", "pay", "d1"))
+				check(t, a.PublishVersion(ctx, publication(tenant, "d1", first, []byte("first"), "prod")))
+			}
+			n := must(a.ReserveVersion(ctx, tenant, "default", "pay", "d2"))
+			again := pay(tenant)
+			again.CreatedAtMS = 2
+			var own int64
+			alias := functionPartition(tenant, "default", "pay").row(aliasRow, "prod")
+			moving := crossed(a, &crossing{key: alias, do: func() {
+				recreate(ctx, t, b, again)
+				if tt.moved {
+					own = must(b.ReserveVersion(ctx, tenant, "default", "pay", "d3"))
+					check(t, b.PublishVersion(ctx, publicationOf(again, "d3", own, []byte("own"), "prod")))
+				}
+			}})
+			// The publish may have taken effect before the delete, which
+			// removed it then, or not at all: either is an answer.
+			if err := moving.PublishVersion(ctx, publication(tenant, "d2", n, []byte("second"), "prod")); err != nil {
+				wantNotFound(t, err)
+			}
+			if !tt.moved {
+				nothingOf(ctx, t, b, tenant, n)
+				return
+			}
+			if prod := must(b.ResolveVersion(ctx, tenant, "default", "pay", "prod", 0)); prod != own {
+				t.Fatalf("prod = %d, want %d, the version of the function created again", prod, own)
+			}
+			listed, _ := must2(b.ListVersions(ctx, tenant, "default", "pay", "", 10))
+			if len(listed) != 1 || listed[0].Version != own {
+				t.Fatalf("the function created again lists %+v, want version %d alone", listed, own)
+			}
+		})
+	}
+}

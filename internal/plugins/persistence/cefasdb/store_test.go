@@ -316,9 +316,10 @@ func TestPublishInterruptedAtEveryWrite(t *testing.T) {
 		}
 		if failure == nil {
 			// Sequence, publication, 3 bundle rows, SBOM, the version
-			// staged and confirmed, latest, alias.
-			if stop != 10 {
-				t.Fatalf("a publish took %d writes, want 10", stop)
+			// staged, the alias staged, the version confirmed, latest, the
+			// alias moved.
+			if stop != 11 {
+				t.Fatalf("a publish took %d writes, want 11", stop)
 			}
 			return
 		}

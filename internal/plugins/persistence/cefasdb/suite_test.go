@@ -41,6 +41,7 @@ func runSuite(t *testing.T, open func(t *testing.T) *Store) {
 		"publishing":                                  testPublish,
 		"a publish cannot change a version":           testPublishTwice,
 		"a publish across a delete and a create":      testPublishCrossedByARecreate,
+		"an alias moved across a delete and a create": testAliasMoveCrossedByARecreate,
 		"activations complete once":                   testActivations,
 		"a queued activation starts once":             testQueuedActivations,
 		"an activation recorded in one write":         testRecordActivation,

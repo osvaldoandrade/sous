@@ -21,9 +21,9 @@
 //
 // The function a publish is given was found live before step 1. Its delete,
 // and the create of another function under its name, can come between any
-// two steps: the storage stores the version only for the function given, so
-// that such a publish fails as not found, and the function created again
-// gets nothing of it.
+// two steps: the storage stores the version, and moves the alias, only for
+// the function given, so that such a publish fails as not found, and the
+// function created again gets nothing of it.
 package publish
 
 import (
@@ -49,9 +49,9 @@ type Versions interface {
 	ReserveVersion(ctx context.Context, tenant, namespace, function, draftID string) (int64, error)
 	// PublishVersion makes a version exist with its bundle and SBOM, or not
 	// at all, and then moves the alias. Repeating it succeeds. The version
-	// appears only while the function is the one p.Incarnation names, and
-	// is not deleted: otherwise it fails with domain.ErrNotFound, and no
-	// read sees the version.
+	// appears, and the alias moves, only while the function is the one
+	// p.Incarnation names, and is not deleted: otherwise it fails with
+	// domain.ErrNotFound, and no read sees the version, nor the alias moved.
 	PublishVersion(ctx context.Context, p Publication) error
 	// GetVersion reads a version of a function.
 	GetVersion(ctx context.Context, tenant, namespace, function string, version int64) (domain.Version, error)
