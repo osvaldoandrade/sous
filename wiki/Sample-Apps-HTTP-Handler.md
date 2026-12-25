@@ -216,9 +216,17 @@ printf '{"requestContext":{"http":{"method":"POST"}},"isBase64Encoded":true,"bod
 ./bin/cs fn test . --event post.json
 ```
 
-The run succeeds with the profile in `Result.body`. Its `cs.kv` lasts only
-as long as the command, so a `GET` in a second `cs fn test` finds nothing and
-answers `404`; `ctx.principal.sub` is `cli` locally.
+The handler keeps the profile in `cs.kv`, which an offline run does not have:
+the run above fails at `cs.kv.set`, and says so. With the services of a stack
+it succeeds, with the profile in the body of the result:
+
+```bash
+./bin/cs fn test . --event post.json --stack .stack/run/sous.yaml --tenant acme-dev
+```
+
+The key is then in the storage of the stack, among those of `acme-dev`, so a
+`GET` in a second run finds it, for the hour the handler keeps it. It is
+`profile:cli`: `ctx.principal.sub` is `cli` locally.
 
 ## End-to-end flow
 

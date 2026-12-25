@@ -118,7 +118,7 @@ cs-server hands it to the two places that run functions:
 - the invoker role, through `roles.Deps.Runtimes`. `invoker.New` calls it once, with the invoker's store, publisher and configured limits, and wires the cs-js runner with the result;
 - a function's process, through `worker.RunIfChild(newRuntimes)`. The process calls it once, for its first invocation, with the invoker on the other end of its pipes as store and publisher and one HTTP client for all its runtimes, and runs every later invocation on what it built (`internal/worker/runtimes_unix.go`).
 
-`cs fn test` builds its own registry the same way, with `runtimes` in `cmd/cs-cli/main.go`, which `internal/cli/localrun` calls with a wiring whose store, publisher and HTTP client fail every call: a local run has none of the services of the platform.
+`cs fn test` builds its own registry the same way, with `runtimes` in `cmd/cs-cli/main.go`, which `internal/cli/localrun` calls with a wiring whose store, publisher and HTTP client fail every call: an offline run has none of the services of the platform. With `--stack` it calls it with the wiring that `stack` in `cmd/cs-cli/stack.go` builds from the configuration of a server: the store and the publisher of `internal/hostservices`, the ones the invoker wires, over the storage and the queue that configuration names.
 
 A program or test that wires no registry (a nil `Assembler`, or `runtime.NewRunner`) runs cs-js functions only; a function of another runtime fails with `CS_RUNTIME_UNSUPPORTED`.
 

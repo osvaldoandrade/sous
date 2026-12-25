@@ -459,7 +459,7 @@
                         <span class="transition group-open:rotate-180"><i class="fa-solid fa-chevron-down text-brand-primary"></i></span>
                     </summary>
                     <div class="text-brand-muted text-sm leading-relaxed px-5 pb-5 pt-0 border-t border-brand-border font-sans mt-4">
-                        For the code of the function, yes: <code>cs fn test</code> runs it with the same runtimes and host APIs as the server. The platform around it is not there: a call to <code>cs.kv</code>, <code>cs.codeq</code> or <code>cs.http</code> fails, and says why. To run a function with the real services, start them with <code>make quickstart</code> or <code>make stack-up</code>.
+                        For the code of the function, yes: <code>cs fn test</code> runs it with the same runtimes and host APIs as the server. The platform around it is not there: a call to <code>cs.kv</code>, <code>cs.codeq</code> or <code>cs.http</code> fails, and says why. With <code>cs fn test --stack</code> the function still runs on your machine, on the storage and the queue of the stack that <code>make stack-up</code> starts. To run it deployed, start the services with <code>make quickstart</code> or <code>make stack-up</code>.
                     </div>
                 </details>
             </div>

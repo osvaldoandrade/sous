@@ -191,7 +191,7 @@ One release closes several ways a function could reach outside its own tenant. T
 
 The exit statuses keep their meaning, with one change: an answer of the API with a `4xx` status now exits `1`, as a request the API refused, and `2` is kept for what may work if repeated: a `5xx`, a `429` and no answer.
 
-The session of `code-sous/auth.json` becomes the profile `default`, in `sous/config.json` and `sous/credentials.json` of the same configuration directory, the first time the new `cs` runs, and the old file is removed. `cs fn test` no longer gives a function an in-memory `cs.kv` and a `cs.codeq` that sends nothing: a call to either, or to `cs.http`, fails and says so.
+The session of `code-sous/auth.json` becomes the profile `default`, in `sous/config.json` and `sous/credentials.json` of the same configuration directory, the first time the new `cs` runs, and the old file is removed. `cs fn test` no longer gives a function an in-memory `cs.kv` and a `cs.codeq` that sends nothing: a call to either, or to `cs.http`, fails and says so, unless `--stack` gives the run the real services of a stack.
 
 ## The CLI logs in with a Tikti API key
 

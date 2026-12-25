@@ -256,7 +256,7 @@ The codeQ topic check supports a single trailing `*` wildcard. A manifest that d
 
 The HTTP host check is a case-insensitive exact match against the hostname component of the request URL. A manifest that declares `["api.example.com"]` allows `https://api.example.com/foo` and `https://API.EXAMPLE.COM/foo`, but rejects `https://other.example.com/foo` and `https://example.com/foo`. Subdomain wildcards are not supported in v0.1; that decision is intentional because the cs-js runtime takes the same line and parity is more valuable than expressivity.
 
-The runner also refuses RFC1918 addresses (10/8, 172.16/12, 192.168/16, 127/8) and IPv6 loopback / unique-local prefixes by default. The check resolves the hostname via `net.LookupIP` and inspects every returned address. A guest that tries to fetch `http://10.0.0.5/secrets` is denied even if `10.0.0.5` literally appears in `allowHosts`; the prohibition is on the address class, not the string. Go tests that build a runner can disable this check via `disablePrivateIPCheck()` or `SetAllowPrivateIPCheck(false)`; neither the CLI nor the server configuration exposes it, and `cs fn test` keeps the check on.
+The runner also refuses RFC1918 addresses (10/8, 172.16/12, 192.168/16, 127/8) and IPv6 loopback / unique-local prefixes by default. The check resolves the hostname via `net.LookupIP` and inspects every returned address. A guest that tries to fetch `http://10.0.0.5/secrets` is denied even if `10.0.0.5` literally appears in `allowHosts`; the prohibition is on the address class, not the string. Go tests that build a runner can disable this check via `disablePrivateIPCheck()` or `SetAllowPrivateIPCheck(false)`; neither the CLI nor the server configuration exposes it, and `cs fn test --stack` keeps the check on.
 
 ## Host-side lifecycle
 
@@ -630,7 +630,7 @@ cs publish counter-reader . --alias prod --invoke-http-roles cs:function:invoke:
 cs invoke counter-reader@prod
 ```
 
-`cs fn test` runs the module through the same `wasm.Runner` the invoker uses, under the deadline of the manifest's `limits.timeoutMs` (3 seconds without one), as tenant `local` and namespace `local`. It has none of the services of the platform: its `cs_kv_*`, `cs_codeq_publish` and `cs_http_fetch2` calls fail with `-3`, and `cs_last_error` says that the call is not available, so this function fails here with its code `COUNTER_UNREADABLE`. After the publish, the activation log of an invocation will contain `[info] reading counter` and the response body will be `hits=<value>`.
+`cs fn test` runs the module through the same `wasm.Runner` the invoker uses, under the deadline of the manifest's `limits.timeoutMs` (3 seconds without one), as tenant `local` and namespace `local`. Offline it has none of the services of the platform: its `cs_kv_*`, `cs_codeq_publish` and `cs_http_fetch2` calls fail with `-3`, and `cs_last_error` says that the call is not available, so this function fails here with its code `COUNTER_UNREADABLE`. With `--stack <file> --tenant <tenant>` the same calls reach the storage and the queue of a stack as that tenant, and the function reads its counter; see [`cs fn test`](Developers-CLI#on-the-services-of-a-stack---stack). After the publish, the activation log of an invocation will contain `[info] reading counter` and the response body will be `hits=<value>`.
 
 ### AssemblyScript variant
 
@@ -735,7 +735,7 @@ A short field guide for the most common failure modes.
 
 **KV writes silently disappear** — The guest receives `StatusOK` but the value is gone on the next invocation. Two common causes: `ttl_seconds` was set to a small positive value (the entry expired between calls), or the guest is writing to a key whose prefix is not declared in the manifest. Inspect the activation log for `kv prefix not allowed`; a denied `set` returns `StatusErrCapDenied`, not `StatusOK`.
 
-**HTTP fetch fails for an allowlisted host** — `cs_http_fetch2` returns `-2` (`cs_http_fetch` returns `0`) and `cs_last_error` says `private ip denied`: the hostname resolves to an RFC1918 address. This is the private-IP guard of the cluster, which nothing disables; under `cs fn test` every fetch fails, since a local run has no network. Route the request through a proxy on a public address.
+**HTTP fetch fails for an allowlisted host** — `cs_http_fetch2` returns `-2` (`cs_http_fetch` returns `0`) and `cs_last_error` says `private ip denied`: the hostname resolves to an RFC1918 address. This is the private-IP guard of the cluster, which nothing disables, `cs fn test --stack` included; under an offline `cs fn test` every fetch fails, since it has no network. Route the request through a proxy on a public address.
 
 **Response decoded as a 200 with raw body** — The guest returned bytes that are not JSON. This is the documented fallback: such bytes are the `body` of a `200 OK`. JSON without a numeric `statusCode` is a `200` too, with the JSON as its body. To return a specific status, emit a full envelope: `{"statusCode":418,"headers":{},"body":"teapot"}`.
 

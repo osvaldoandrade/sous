@@ -85,9 +85,9 @@ ls reconcile
 
 The generated directory contains `function.js`, `manifest.json`, and a `README.md`. The developer is free to replace `function.js` with the real handler before publishing.
 
-## 6. Test the function offline
+## 6. Test the function on this machine
 
-Before publishing, the developer can exercise the same runtime code that the invoker runs in-cluster. `cs fn test <dir>` reads `manifest.json` and the entry file of the runtime the manifest names (`function.js` here; `function.py` for `cs-python`, `module.wasm` for `cs-wasm`) from the supplied directory, builds a canonical bundle, and invokes the runtime against an empty event by default. Passing `--event` swaps in real input. The run has none of the services of the platform: a call to `cs.kv`, `cs.codeq` or `cs.http` fails, and says so.
+Before publishing, the developer can exercise the same runtime code that the invoker runs in-cluster. `cs fn test <dir>` reads `manifest.json` and the entry file of the runtime the manifest names (`function.js` here; `function.py` for `cs-python`, `module.wasm` for `cs-wasm`) from the supplied directory, builds a canonical bundle, and invokes the runtime against an empty event by default. Passing `--event` swaps in real input. Run this way the function is offline, with none of the services of the platform: a call to `cs.kv`, `cs.codeq` or `cs.http` fails, and says so.
 
 ```bash
 echo '{"hello":"world"}' > reconcile/event.json
@@ -95,6 +95,14 @@ echo '{"hello":"world"}' > reconcile/event.json
 ```
 
 The output is the outcome as `cs invoke` prints it: the activation, its status and duration, then the status code, the headers and the body the function returned; `-o json` prints the same object as the API, and the log of the run goes to standard error. The exit code matches the outcome: `0` for success, `3` when the function failed, `1` when the directory or the event file cannot be read. This is the loop a developer iterates in while developing; no server is involved.
+
+A function that keeps keys, publishes or makes requests gets the real services with `--stack`, which takes the configuration file written in step 2. The function still runs here, in the process of `cs`, as the tenant of `--tenant`, and its calls reach the CefasDB and the codeQ of the stack:
+
+```bash
+./bin/cs fn test reconcile --event reconcile/event.json --stack .stack/run/sous.yaml --tenant acme-dev
+```
+
+What it stores under `cs.kv` is what the deployed functions of `acme-dev` read, and what it publishes reaches their subscriptions; see [`cs fn test`](Developers-CLI#on-the-services-of-a-stack---stack). Of what a function calls, only `cs.invoke` needs it deployed.
 
 ## 7. Publish a draft and promote it to a version
 
@@ -297,7 +305,7 @@ The full surface of CLI subcommands lives under [Developers CLI](Developers-CLI)
 The loop a developer settles into once the platform is running tends to look like this:
 
 1. Edit `function.js` locally.
-2. Run `cs fn test .` to exercise the runtime offline. The runtime code is the cluster's, so the handler behaves the same; what differs is that `cs.kv`, `cs.codeq` and `cs.http` are not there, and no memory limit applies.
+2. Run `cs fn test .` to exercise the runtime offline. The runtime code is the cluster's, so the handler behaves the same; what differs is that `cs.kv`, `cs.codeq` and `cs.http` are not there, and no memory limit applies. With `--stack .stack/run/sous.yaml` the three are those of the stack, and `cs.invoke` alone is missing.
 3. Upload a fresh draft and publish it as a new version with `cs publish`. The new version number is monotonic; nothing is overwritten.
 4. Move the relevant alias with `cs alias set`. Traffic that targets the alias picks up the new version on the next invocation.
 5. Invoke through the chosen trigger surface and read the resulting activation with `cs logs`.

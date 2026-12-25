@@ -10,7 +10,9 @@ cs schedule create {{.Name}}_30s --every 30 --function {{.Name}}@prod
 
 `cs.timer` ticks deliver the schedule payload to the handler. `ctx.trigger.type`
 is `"schedule"`; `cs fn test . --trigger schedule` runs it so locally, up to
-its first call to `cs.kv`, which a local run does not have.
+its first call to `cs.kv`, which an offline run does not have. With
+`--stack <file> --tenant <tenant>` the run has the storage and the queue of a
+stack, and the handler runs whole.
 
 ## Event shape
 
