@@ -62,4 +62,13 @@ type DecisionTask struct {
 	// StartedEventID is the ID of the DecisionTaskStarted event of this
 	// decision, the last event of History.
 	StartedEventID int64
+	// Query makes the task a query task: Cadence asks the workflow a
+	// question and wants no decision. The worker replays the history,
+	// answers with RespondQueryTaskCompleted and drops the decisions. nil
+	// for a decision task.
+	Query *Query
+	// Queries are the queries Cadence attached to a decision task, by
+	// their ID, so that they see every event before them: the worker
+	// answers them with its decisions, in RespondDecisionTaskCompleted.
+	Queries map[string]Query
 }

@@ -51,7 +51,7 @@ func (p *poller) answerDecision(ctx context.Context, binding domain.WorkerBindin
 		}
 		return
 	}
-	if respErr := p.client.RespondDecisionTaskCompleted(ctx, task.TaskToken, decisions); respErr != nil {
+	if respErr := p.client.RespondDecisionTaskCompleted(ctx, task.TaskToken, decisions, nil); respErr != nil {
 		p.logger.Warn(ctx, "respond decision completed failed: "+respErr.Error())
 	}
 }

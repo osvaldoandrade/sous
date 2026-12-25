@@ -38,6 +38,11 @@ type fakeCadenceClient struct {
 	pollDecisionFn    func(context.Context, string, string, string) (*cadence.DecisionTask, error)
 	respondDecisionFn func(context.Context, []byte, []cadence.Decision) error
 	failDecisionFn    func(context.Context, []byte, []byte) error
+	// queryResultsFn gets the answers to the queries of a decision task
+	// that RespondDecisionTaskCompleted carries, before respondDecisionFn
+	// gets its decisions; respondQueryFn gets the answer to a query task.
+	queryResultsFn func([]byte, map[string]cadence.QueryResult)
+	respondQueryFn func(context.Context, []byte, cadence.QueryResult) error
 }
 
 var _ cadence.Frontend = (*fakeCadenceClient)(nil)
@@ -83,9 +88,19 @@ func (f *fakeCadenceClient) PollDecisionTask(ctx context.Context, req cadence.Po
 	return nil, ctx.Err()
 }
 
-func (f *fakeCadenceClient) RespondDecisionTaskCompleted(ctx context.Context, taskToken []byte, decisions []cadence.Decision) error {
+func (f *fakeCadenceClient) RespondDecisionTaskCompleted(ctx context.Context, taskToken []byte, decisions []cadence.Decision, queryResults map[string]cadence.QueryResult) error {
+	if f.queryResultsFn != nil {
+		f.queryResultsFn(taskToken, queryResults)
+	}
 	if f.respondDecisionFn != nil {
 		return f.respondDecisionFn(ctx, taskToken, decisions)
+	}
+	return nil
+}
+
+func (f *fakeCadenceClient) RespondQueryTaskCompleted(ctx context.Context, taskToken []byte, result cadence.QueryResult) error {
+	if f.respondQueryFn != nil {
+		return f.respondQueryFn(ctx, taskToken, result)
 	}
 	return nil
 }
