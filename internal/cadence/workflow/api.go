@@ -20,13 +20,16 @@ const failMarker = "__csWorkflowFail"
 func bindWorkflowAPI(rt *goja.Runtime, a *activation) error {
 	wf := rt.NewObject()
 	for name, fn := range map[string]func(goja.FunctionCall) goja.Value{
-		"scheduleActivity": a.scheduleActivity,
-		"sleep":            a.sleep,
-		"now":              a.now,
-		"random":           a.randomNumber,
-		"sideEffect":       a.sideEffect,
-		"waitForSignal":    a.waitForSignal,
-		"fail":             a.failWorkflow,
+		"scheduleActivity":  a.scheduleActivity,
+		"sleep":             a.sleep,
+		"now":               a.now,
+		"random":            a.randomNumber,
+		"sideEffect":        a.sideEffect,
+		"waitForSignal":     a.waitForSignal,
+		"fail":              a.failWorkflow,
+		"cancelRequested":   a.cancelRequested,
+		"isCancelRequested": a.isCancelRequested,
+		"canceled":          a.canceledWorkflow,
 	} {
 		if err := wf.Set(name, fn); err != nil {
 			return err

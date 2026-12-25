@@ -58,6 +58,11 @@ type activation struct {
 	signals       map[string][][]byte
 	signalWaiters map[string][]settle
 
+	// cancelRequest is the request to cancel the run, once the replay
+	// reached it, and cancelWaiters the waits for it until then.
+	cancelRequest *cancelRequest
+	cancelWaiters []settle
+
 	steps, maxSteps int
 	// fatal is a failure of the run that the workflow cannot catch, such
 	// as a decision the history contradicts.
@@ -97,7 +102,8 @@ func (a *activation) replay() error {
 }
 
 // deliver brings one event to the workflow: the end of an activity or a
-// timer, or a signal. Others say nothing the workflow waits for.
+// timer, a signal, or the request to cancel the run. Others say nothing the
+// workflow waits for.
 func (a *activation) deliver(i int, ev cadence.HistoryEvent) error {
 	switch {
 	case isActivityOutcome(ev.Type):
@@ -113,6 +119,9 @@ func (a *activation) deliver(i int, ev cadence.HistoryEvent) error {
 	case ev.Type == cadence.EventWorkflowExecutionSignaled:
 		a.clock = a.log.clocks[i]
 		return a.signal(ev.SignalName, ev.Payload)
+	case ev.Type == cadence.EventWorkflowExecutionCancelRequested:
+		a.clock = a.log.clocks[i]
+		return a.requestCancel(ev)
 	default:
 		return nil
 	}

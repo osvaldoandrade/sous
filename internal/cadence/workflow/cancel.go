@@ -100,3 +100,67 @@ func (a *activation) dropStart(id string) bool {
 	a.decisions = slices.Delete(a.decisions, i, i+1)
 	return true
 }
+
+// cancelMarker is the property of the Error that cs.workflow.canceled throws:
+// the workflow ends the run as canceled instead of failing its decision task.
+const cancelMarker = "__csWorkflowCancel"
+
+// cancelRequest is a request to cancel the run: why, and who asked.
+type cancelRequest struct {
+	cause, identity string
+}
+
+// value is the request as the workflow gets it, a new object each time.
+func (r *cancelRequest) value() map[string]any {
+	return map[string]any{"cause": r.cause, "identity": r.identity}
+}
+
+// requestCancel brings the request to cancel the run to the workflow: it
+// resolves the waits for it, and the workflow sees it from this point of the
+// replay on. Cadence records one request a run; a second changes nothing.
+func (a *activation) requestCancel(ev cadence.HistoryEvent) error {
+	if a.cancelRequest != nil {
+		return nil
+	}
+	a.cancelRequest = &cancelRequest{cause: ev.Cause, identity: ev.Identity}
+	waiters := a.cancelWaiters
+	a.cancelWaiters = nil
+	for _, waiter := range waiters {
+		if err := waiter.resolve(a.cancelRequest.value()); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// cancelRequested is cs.workflow.cancelRequested(): a promise of the request
+// to cancel the run, { cause, identity }, resolved at once when the replay
+// reached it already.
+func (a *activation) cancelRequested(goja.FunctionCall) goja.Value {
+	a.step()
+	p, s := a.promise()
+	if a.cancelRequest == nil {
+		a.cancelWaiters = append(a.cancelWaiters, s)
+		return a.rt.ToValue(p)
+	}
+	if err := s.resolve(a.cancelRequest.value()); err != nil {
+		a.fail(err)
+	}
+	return a.rt.ToValue(p)
+}
+
+// isCancelRequested is cs.workflow.isCancelRequested(): whether someone asked
+// to cancel the run, at this point of the replay. The end of the history
+// would not do: a request that came after the workflow reached this point
+// would change what it decided there.
+func (a *activation) isCancelRequested(goja.FunctionCall) goja.Value {
+	return a.rt.ToValue(a.cancelRequest != nil)
+}
+
+// canceledWorkflow is cs.workflow.canceled(details): it throws an Error that,
+// when the workflow function ends with it, closes the run as canceled with
+// details. Cadence closes a run as canceled whether or not someone asked to
+// cancel it, and so does canceled.
+func (a *activation) canceledWorkflow(call goja.FunctionCall) goja.Value {
+	panic(a.jsError("workflow canceled", map[string]any{cancelMarker: true, "details": call.Argument(0)}))
+}

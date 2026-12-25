@@ -251,3 +251,83 @@ func TestACancelAfterTheActivityEndedDoesNothing(t *testing.T) {
 		t.Fatalf("decisions = %+v", done)
 	}
 }
+
+func cancelRequested(cause, identity string) cadence.HistoryEvent {
+	return cadence.HistoryEvent{Type: cadence.EventWorkflowExecutionCancelRequested, Cause: cause, Identity: identity}
+}
+
+// The request to cancel the run reaches the workflow at its point of the
+// replay: cancelRequested resolves with why and who asked, and
+// isCancelRequested says false before that point, though the history has the
+// request at its end, and true after it.
+func TestTheRequestToCancelTheRunReachesTheWorkflowInItsPlace(t *testing.T) {
+	src := `export default async function() {
+		const before = cs.workflow.isCancelRequested();
+		await cs.workflow.sleep(1000);
+		const afterTimer = cs.workflow.isCancelRequested();
+		const request = await cs.workflow.cancelRequested();
+		return [before, afterTimer, request.cause, request.identity, cs.workflow.isCancelRequested()];
+	}`
+	fired := []cadence.HistoryEvent{
+		started(`{}`), decisionStarted(), timerEvent(cadence.EventTimerStarted, "timer-0"), timerEvent(cadence.EventTimerFired, "timer-0"), decisionStarted(),
+	}
+	if waiting := mustRun(t, src, fired...); len(waiting) != 0 {
+		t.Fatalf("a workflow that waits for the request decided %+v", waiting)
+	}
+	asked := append(append([]cadence.HistoryEvent{}, fired...), cancelRequested("the order was withdrawn", "ops@console"), decisionStarted())
+	want := []any{false, false, "the order was withdrawn", "ops@console", true}
+	done := mustRun(t, src, asked...)
+	if len(done) != 1 || !reflect.DeepEqual(completion(t, done), want) {
+		t.Fatalf("decisions = %+v, want the completion with %v", done, want)
+	}
+	if again := mustRun(t, src, asked...); !reflect.DeepEqual(again, done) {
+		t.Fatalf("the same history decided %+v, then %+v", done, again)
+	}
+}
+
+// A request that came before the workflow asked resolves every wait for it
+// at once.
+func TestARequestToCancelBeforeTheWaitResolvesIt(t *testing.T) {
+	done := mustRun(t, `export default async function() {
+		const [a, b] = await Promise.all([cs.workflow.cancelRequested(), cs.workflow.cancelRequested()]);
+		return [a.cause, b.identity, cs.workflow.isCancelRequested()];
+	}`, started(`{}`), cancelRequested("stop", "ops"), decisionStarted())
+	if want := []any{"stop", "ops", true}; len(done) != 1 || !reflect.DeepEqual(completion(t, done), want) {
+		t.Fatalf("decisions = %+v, want the completion with %v", done, want)
+	}
+}
+
+// canceled closes the run as canceled, with its details as JSON, after the
+// decisions made before it, whether or not someone asked to cancel the run,
+// as Cadence does. A catch that swallows it swallows the cancellation.
+func TestCanceledClosesTheRunAsCanceled(t *testing.T) {
+	cleanup := mustRun(t, `export default async function() {
+		const timer = cs.workflow.sleep(60000);
+		const request = await cs.workflow.cancelRequested();
+		timer.cancel();
+		cs.workflow.canceled({ cause: request.cause, cleaned: true });
+	}`, started(`{}`), decisionStarted(), timerEvent(cadence.EventTimerStarted, "timer-0"), cancelRequested("stop", "ops"), decisionStarted())
+	want := []cadence.Decision{
+		{Type: cadence.DecisionCancelTimer, CancelTimer: &cadence.CancelTimerDecision{TimerID: "timer-0"}},
+		{Type: cadence.DecisionCancelWorkflowExecution, CancelWorkflowExecution: &cadence.CancelWorkflowDecision{Details: []byte(`{"cause":"stop","cleaned":true}`)}},
+	}
+	if !reflect.DeepEqual(cleanup, want) {
+		t.Fatalf("decisions = %+v, want %+v", cleanup, want)
+	}
+	for src, details := range map[string]string{
+		`export default function() { cs.workflow.canceled() }`:                    "",
+		`export default async function() { cs.workflow.canceled("unasked") }`:     `"unasked"`,
+		`export default async function() { await null; cs.workflow.canceled(7) }`: "7",
+	} {
+		decisions := mustRun(t, src, started(`{}`), decisionStarted())
+		if len(decisions) != 1 || decisions[0].Type != cadence.DecisionCancelWorkflowExecution || string(decisions[0].CancelWorkflowExecution.Details) != details {
+			t.Fatalf("%s: decisions = %+v, want the cancellation with %q", src, decisions, details)
+		}
+	}
+	swallowed := mustRun(t, `export default function() {
+		try { cs.workflow.canceled({}) } catch (e) { return [e.message, e instanceof Error] }
+	}`, started(`{}`), decisionStarted())
+	if want := []any{"workflow canceled", true}; len(swallowed) != 1 || !reflect.DeepEqual(completion(t, swallowed), want) {
+		t.Fatalf("a caught cancellation decided %+v", swallowed)
+	}
+}

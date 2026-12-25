@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/osvaldoandrade/sous/internal/cadence/apiv1"
 )
 
@@ -33,19 +35,14 @@ func completedWith(t *testing.T, events []*apiv1.HistoryEvent) any {
 	return v
 }
 
-// awaitEnd waits until a run is closed, canceled included, and returns its
-// history. A decision task that failed fails the test at once, since a
-// workflow that cannot decide keeps its run open until the run times out.
-func (c *cadenceTest) awaitEnd(run *apiv1.WorkflowExecution) []*apiv1.HistoryEvent {
+// awaitEvent waits until the history of a run has an event that matches, and
+// returns the history. A decision task that failed fails the test at once,
+// since a workflow that cannot decide keeps its run where it is until the run
+// times out.
+func (c *cadenceTest) awaitEvent(run *apiv1.WorkflowExecution, what string, match func(*apiv1.HistoryEvent) bool) []*apiv1.HistoryEvent {
 	c.t.Helper()
-	events := c.awaitHistory(run, "closed", func(ev *apiv1.HistoryEvent) bool {
-		switch ev.GetAttributes().(type) {
-		case *apiv1.HistoryEvent_WorkflowExecutionCompletedEventAttributes, *apiv1.HistoryEvent_WorkflowExecutionFailedEventAttributes,
-			*apiv1.HistoryEvent_WorkflowExecutionTimedOutEventAttributes, *apiv1.HistoryEvent_WorkflowExecutionTerminatedEventAttributes,
-			*apiv1.HistoryEvent_WorkflowExecutionCanceledEventAttributes, *apiv1.HistoryEvent_DecisionTaskFailedEventAttributes:
-			return true
-		}
-		return false
+	events := c.awaitHistory(run, what, func(ev *apiv1.HistoryEvent) bool {
+		return match(ev) || ev.GetDecisionTaskFailedEventAttributes() != nil
 	})
 	for _, ev := range events {
 		if failed := ev.GetDecisionTaskFailedEventAttributes(); failed != nil {
@@ -53,6 +50,21 @@ func (c *cadenceTest) awaitEnd(run *apiv1.WorkflowExecution) []*apiv1.HistoryEve
 		}
 	}
 	return events
+}
+
+// awaitEnd waits until a run is closed, canceled included, and returns its
+// history.
+func (c *cadenceTest) awaitEnd(run *apiv1.WorkflowExecution) []*apiv1.HistoryEvent {
+	c.t.Helper()
+	return c.awaitEvent(run, "closed", func(ev *apiv1.HistoryEvent) bool {
+		switch ev.GetAttributes().(type) {
+		case *apiv1.HistoryEvent_WorkflowExecutionCompletedEventAttributes, *apiv1.HistoryEvent_WorkflowExecutionFailedEventAttributes,
+			*apiv1.HistoryEvent_WorkflowExecutionTimedOutEventAttributes, *apiv1.HistoryEvent_WorkflowExecutionTerminatedEventAttributes,
+			*apiv1.HistoryEvent_WorkflowExecutionCanceledEventAttributes:
+			return true
+		}
+		return false
+	})
 }
 
 // timerEvents are the names of the events of each timer of a history, in
@@ -190,7 +202,7 @@ func TestCadenceWorkflowCancelsAnActivity(t *testing.T) {
 			c.awaitActivityStarted(run, "act-0")
 			c.signal(run, "give-up", nil)
 			if !wait {
-				c.awaitHistory(run, "the activity canceled", func(ev *apiv1.HistoryEvent) bool {
+				c.awaitEvent(run, "the activity canceled", func(ev *apiv1.HistoryEvent) bool {
 					return ev.GetActivityTaskCanceledEventAttributes() != nil
 				})
 				c.signal(run, "finish", nil)
@@ -217,4 +229,83 @@ func TestCadenceWorkflowCancelsAnActivity(t *testing.T) {
 			}
 		})
 	}
+}
+
+// runCancelFlow ends its run as canceled: at once when its input says so, and
+// otherwise once someone asks to cancel the run, after it canceled the timer
+// it waits on.
+const runCancelFlow = `export default async function(input) {
+  if (input.giveUp) cs.workflow.canceled({ requested: cs.workflow.isCancelRequested() });
+  const timer = cs.workflow.sleep(3600 * 1000);
+  const request = await cs.workflow.cancelRequested();
+  timer.cancel();
+  cs.workflow.canceled({ cause: request.cause, identity: request.identity, requested: cs.workflow.isCancelRequested() });
+}`
+
+// requestCancel asks Cadence to cancel a run, as a client of the run does.
+func (c *cadenceTest) requestCancel(run *apiv1.WorkflowExecution, cause string) {
+	c.t.Helper()
+	if _, err := call(10*time.Second, func(ctx context.Context) (*apiv1.RequestCancelWorkflowExecutionResponse, error) {
+		return c.workflow.RequestCancelWorkflowExecution(ctx, &apiv1.RequestCancelWorkflowExecutionRequest{
+			Domain: testDomain, WorkflowExecution: run, Identity: "sous-test", RequestId: uuid.NewString(), Cause: cause,
+		})
+	}); err != nil {
+		c.t.Fatalf("request the cancellation of %s: %v", run.GetWorkflowId(), err)
+	}
+}
+
+// canceledWith is the details a run was canceled with, or fails the test.
+func canceledWith(t *testing.T, events []*apiv1.HistoryEvent) any {
+	t.Helper()
+	last := events[len(events)-1]
+	canceled := last.GetWorkflowExecutionCanceledEventAttributes()
+	if canceled == nil {
+		t.Fatalf("the run ended with %s: %v", eventName(last), last)
+	}
+	var v any
+	if err := json.Unmarshal(canceled.GetDetails().GetData(), &v); err != nil {
+		t.Fatal(err)
+	}
+	return v
+}
+
+// A Sous workflow honors the request to cancel its run: the request reaches
+// it with its cause and who asked, and the workflow cancels its timer and
+// closes the run as canceled. Cadence closes a run as canceled also when no
+// one asked, and so does a workflow that calls canceled.
+func TestCadenceCancelsAWorkflowRun(t *testing.T) {
+	in := install(t, withCadence)
+	flow, tasklist := unique("cad-run-cancel"), unique("run-cancel")
+	in.publishCadence(flow, runCancelFlow, "workflow", 5_000)
+	in.bind(unique("w-run-cancel"), tasklist, "workflow", map[string]string{"RunCancelFlow": flow})
+
+	t.Run("asked", func(t *testing.T) {
+		c := newCadenceTest(t)
+		run := c.start("RunCancelFlow", tasklist, map[string]any{"giveUp": false})
+		t.Cleanup(func() { c.terminate(run) })
+		c.awaitEvent(run, "the timer started", func(ev *apiv1.HistoryEvent) bool { return ev.GetTimerStartedEventAttributes() != nil })
+		c.requestCancel(run, "the order was withdrawn")
+		events := c.awaitEnd(run)
+		want := map[string]any{"cause": "the order was withdrawn", "identity": "sous-test", "requested": true}
+		if got := canceledWith(t, events); !reflect.DeepEqual(got, want) {
+			t.Fatalf("the run was canceled with %v, want %v", got, want)
+		}
+		if got := timerEvents(events); !reflect.DeepEqual(got, map[string][]string{"timer-0": {"TimerStarted", "TimerCanceled"}}) {
+			t.Fatalf("the timers of the history are %v", got)
+		}
+	})
+	t.Run("not asked", func(t *testing.T) {
+		c := newCadenceTest(t)
+		run := c.start("RunCancelFlow", tasklist, map[string]any{"giveUp": true})
+		t.Cleanup(func() { c.terminate(run) })
+		events := c.awaitEnd(run)
+		if got, want := canceledWith(t, events), map[string]any{"requested": false}; !reflect.DeepEqual(got, want) {
+			t.Fatalf("the run was canceled with %v, want %v", got, want)
+		}
+		for _, ev := range events {
+			if ev.GetWorkflowExecutionCancelRequestedEventAttributes() != nil || ev.GetTimerStartedEventAttributes() != nil {
+				t.Fatalf("a run that no one asked to cancel has %s", eventName(ev))
+			}
+		}
+	})
 }

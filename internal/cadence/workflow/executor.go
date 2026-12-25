@@ -23,6 +23,15 @@
 // of an activity scheduled with the option waitForCancellation, which
 // settles by how the activity ends.
 //
+// The cancellation of the run, which someone asks of Cadence
+// (WorkflowExecutionCancelRequested), is the workflow's to honor:
+//
+//   - cancelRequested(): a promise that resolves, with { cause, identity },
+//     once the run is asked to cancel;
+//   - isCancelRequested(): whether it was, at this point of the replay;
+//   - canceled(details): ends the run as canceled (CancelWorkflowExecution),
+//     asked or not.
+//
 // Workflow code must give the same decisions for the same history; the
 // determinism linter (internal/cadence/determinism) refuses the usual
 // sources of nondeterminism at publish time.
@@ -140,8 +149,8 @@ func workflowContext(task *cadence.DecisionTask) map[string]any {
 }
 
 // finish turns how the function ended into the result of the task: the
-// closing of the run when it returned or failed the workflow, the decisions
-// alone while it waits, and an error when it threw.
+// closing of the run when it returned, failed or canceled the workflow, the
+// decisions alone while it waits, and an error when it threw.
 func (a *activation) finish(val goja.Value, runErr error) (Result, error) {
 	if a.fatal != nil {
 		return a.logsOnly(), a.fatal
@@ -164,8 +173,9 @@ func (a *activation) finish(val goja.Value, runErr error) (Result, error) {
 	}
 }
 
-// threw is the result of a function that threw: the failure of the workflow
-// when it threw what cs.workflow.fail throws, an error otherwise.
+// threw is the result of a function that threw: the failure or the
+// cancellation of the workflow when it threw what cs.workflow.fail or
+// cs.workflow.canceled throws, an error otherwise.
 func (a *activation) threw(err error) (Result, error) {
 	var thrown *goja.Exception
 	if errors.As(err, &thrown) {
@@ -176,11 +186,19 @@ func (a *activation) threw(err error) (Result, error) {
 
 // rejected is the result of a function whose promise rejected with reason.
 func (a *activation) rejected(reason goja.Value) (Result, error) {
-	if obj, ok := reason.(*goja.Object); ok && obj.Get(failMarker) != nil && obj.Get(failMarker).ToBoolean() {
+	if obj, ok := marked(reason, failMarker); ok {
 		details, _ := encodeJSON(obj.Get("details"))
 		a.decisions = append(a.decisions, cadence.Decision{
 			Type:                  cadence.DecisionFailWorkflowExecution,
 			FailWorkflowExecution: &cadence.FailWorkflowDecision{Reason: obj.Get("message").String(), Details: details},
+		})
+		return a.result(), nil
+	}
+	if obj, ok := marked(reason, cancelMarker); ok {
+		details, _ := encodeJSON(obj.Get("details"))
+		a.decisions = append(a.decisions, cadence.Decision{
+			Type:                    cadence.DecisionCancelWorkflowExecution,
+			CancelWorkflowExecution: &cadence.CancelWorkflowDecision{Details: details},
 		})
 		return a.result(), nil
 	}
@@ -189,6 +207,16 @@ func (a *activation) rejected(reason goja.Value) (Result, error) {
 		message = reason.String()
 	}
 	return a.logsOnly(), fmt.Errorf("workflow: handler error: %s", message)
+}
+
+// marked is reason as an object when it carries marker, the property of the
+// Errors that cs.workflow.fail and cs.workflow.canceled throw.
+func marked(reason goja.Value, marker string) (*goja.Object, bool) {
+	obj, ok := reason.(*goja.Object)
+	if !ok || obj.Get(marker) == nil || !obj.Get(marker).ToBoolean() {
+		return nil, false
+	}
+	return obj, true
 }
 
 // complete closes the run with the value the function returned, as JSON.

@@ -1,6 +1,6 @@
 # Event Sources: Cadence Workflows
 
-A Sous workflow is a cs-js function that the Cadence poller runs for the decision tasks of a Cadence task list. On every decision task the poller replays the function against the history of the run and answers Cadence with the decisions the function makes past the end of that history: schedule or cancel an activity, start or cancel a timer, record a value, complete or fail the run. The activities it schedules are ordinary Sous functions, run by an activity binding (see [Cadence Activities](Event-Sources-Cadence-Activities)), or activities of any other Cadence worker.
+A Sous workflow is a cs-js function that the Cadence poller runs for the decision tasks of a Cadence task list. On every decision task the poller replays the function against the history of the run and answers Cadence with the decisions the function makes past the end of that history: schedule or cancel an activity, start or cancel a timer, record a value, complete, fail or cancel the run. The activities it schedules are ordinary Sous functions, run by an activity binding (see [Cadence Activities](Event-Sources-Cadence-Activities)), or activities of any other Cadence worker.
 
 This page is the operational side: the workflow binding, the decision loop, the decisions, the failure answers and the limits. [Programming Model: Workflows](Programming-Model-Workflows) describes the workflow API, `cs.workflow`, and how to write a workflow.
 
@@ -114,6 +114,8 @@ sequenceDiagram
 | `cs.workflow.now()`, `cs.workflow.random()` | none | nothing |
 | returns a value, or a promise that resolves | `CompleteWorkflowExecution`, with the value as JSON | `WorkflowExecutionCompleted` |
 | `cs.workflow.fail(reason, details)`, uncaught | `FailWorkflowExecution`, with the reason and the details as JSON | `WorkflowExecutionFailed` |
+| `cs.workflow.cancelRequested()`, `cs.workflow.isCancelRequested()` | none | `WorkflowExecutionCancelRequested`, when someone asks to cancel the run |
+| `cs.workflow.canceled(details)`, uncaught | `CancelWorkflowExecution`, with the details as JSON | `WorkflowExecutionCanceled` |
 
 An activity scheduled with no timeout gets five minutes to start and five to run (schedule-to-start and start-to-close). The options of `scheduleActivity`, including the retry policy, are listed in [Programming Model: Workflows](Programming-Model-Workflows#the-workflow-api).
 
@@ -130,7 +132,7 @@ An activity scheduled with no timeout gets five minutes to start and five to run
 
 A run that cannot decide fails its decision task: the poller answers `RespondDecisionTaskFailed` with the cause `WORKFLOW_WORKER_UNHANDLED_FAILURE` and the error as details, and logs `workflow <type> of run <id> could not decide: ...`. Cadence records `DecisionTaskFailed` and schedules the decision task again. The run stays open until a decision succeeds, someone terminates it, or its execution timeout ends it. This happens when:
 
-- the function throws, or its promise rejects, with anything other than what `cs.workflow.fail` throws; an activity failure that the function does not catch is such a rejection;
+- the function throws, or its promise rejects, with anything other than what `cs.workflow.fail` or `cs.workflow.canceled` throws; an activity failure that the function does not catch is such a rejection;
 - the history contradicts the code: at an activity ID, the history has another activity type than the one the function schedules there;
 - the function makes more than 10,000 calls of the workflow API in one run, or runs for more than 5 seconds;
 - the source does not load, has no default export, or returns a value that cannot be encoded as JSON;
@@ -139,6 +141,17 @@ A run that cannot decide fails its decision task: the poller answers `RespondDec
 A fix to the function's code, or to its binding, lets the next attempt of the decision task succeed.
 
 A run that ends by design calls `cs.workflow.fail(reason, details)`: the poller answers with a `FailWorkflowExecution` decision and the run closes as failed. Whether Cadence starts the workflow again is up to the retry policy the run was started with.
+
+## Cancellation
+
+A workflow cancels the timers and the activities it started, and honors a request to cancel its run; [Programming Model: Workflows](Programming-Model-Workflows#cancellation) describes the API. What reaches Cadence:
+
+- A timer or an activity canceled in the decision task that starts it never does: the executor drops its decision.
+- `CancelTimer` cancels a timer that runs (`TimerCanceled`). For a timer that fired before the decision task started, Cadence records `CancelTimerFailed`.
+- `RequestCancelActivityTask` records `ActivityTaskCancelRequested`. Cadence cancels at once an activity that no worker started (`ActivityTaskCanceled`, with the details `ACTIVITY_ID_NOT_STARTED`) and sends a decision task; an activity that runs learns of the request from its next heartbeat (see [Cadence Activities](Event-Sources-Cadence-Activities#cancellation)). For an activity that ended before the decision task started, Cadence records `RequestCancelActivityTaskFailed` too.
+- `RequestCancelWorkflowExecution`, which any Cadence client sends, records `WorkflowExecutionCancelRequested`, with its cause and the identity of the client, and sends a decision task, whose replay resolves `cancelRequested`. The run stays open until the workflow ends it. `CancelWorkflowExecution` closes it as canceled (`WorkflowExecutionCanceled`), whether or not someone asked.
+
+A cancel is decided at the point of the replay where the function calls it, from what the history holds up to there, so every replay of the run makes the same cancel decisions, and none twice: the events Cadence recorded for a cancel decision tell the replays that it was made.
 
 ## Determinism requirements
 

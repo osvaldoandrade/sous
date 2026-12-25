@@ -8,7 +8,7 @@ A Sous workflow is a cs-js function published with `"cadence": { "kind": "workfl
 
 An **activity** is one invocation of a function: it may perform I/O, use every capability its manifest grants, take long, fail and be retried. From the function's point of view it is an invocation like any other, with `ctx.trigger.type` `"cadence"` and the input in `event.input`. See [Event Sources: Cadence Activities](Event-Sources-Cadence-Activities).
 
-A **workflow** performs no I/O. It schedules activities, waits for timers and signals, and returns a result. Its only effects are decisions that Cadence records in the history: schedule or cancel this activity, start or cancel this timer, record this value, complete or fail the run. The workflow executor binds no `cs.kv`, `cs.codeq`, `cs.http` or `cs.log`; the work that touches the world is done by activities.
+A **workflow** performs no I/O. It schedules activities, waits for timers and signals, and returns a result. Its only effects are decisions that Cadence records in the history: schedule or cancel this activity, start or cancel this timer, record this value, complete, fail or cancel the run. The workflow executor binds no `cs.kv`, `cs.codeq`, `cs.http` or `cs.log`; the work that touches the world is done by activities.
 
 ## Replay
 
@@ -91,6 +91,18 @@ Returns a promise of the input, decoded from JSON, of the next signal of that na
 
 Throws an error that, when the workflow function ends with it, closes the run as failed, with `reason` and `details` (as JSON). A `catch` that swallows it also swallows the failure.
 
+### `cancelRequested()`
+
+Returns a promise that resolves once someone asks Cadence to cancel the run, with `{ cause, identity }`: why, and who asked. See [Canceling the run](#canceling-the-run).
+
+### `isCancelRequested()`
+
+Whether someone asked to cancel the run, at the point of the replay where the function calls it.
+
+### `canceled(details)`
+
+Throws an error that, when the workflow function ends with it, closes the run as canceled, with `details` (as JSON), whether or not someone asked to cancel it. A `catch` that swallows it also swallows the cancellation.
+
 ### Returning
 
 The value the function returns, or the value its promise resolves to, closes the run as completed, with the value as JSON.
@@ -110,11 +122,13 @@ The [Determinism Linter](Development-Tools-Determinism-Linter) refuses the usual
 
 ## Failures
 
-A workflow can end a decision task, or a run, in three ways, and they mean different things.
+A workflow can end a decision task, or a run, in four ways, and they mean different things.
 
 **Completing.** The function returns: the run completes with the value.
 
 **Failing the run.** The function calls `cs.workflow.fail(reason, details)` and does not catch it: the run closes as failed. This is the way to end a run whose outcome is a failure, such as an order that was not approved.
+
+**Canceling the run.** The function calls `cs.workflow.canceled(details)` and does not catch it: the run closes as canceled. This is the way to end a run that someone asked to cancel (see [Canceling the run](#canceling-the-run)).
 
 **Failing the decision task.** The function throws or rejects with anything else, the history contradicts it, or it passes the executor's limits (10,000 API calls, 5 seconds a run). The poller answers `RespondDecisionTaskFailed`, Cadence records `DecisionTaskFailed`, and schedules the decision task again. The run does not close: it stays where it was until a decision succeeds, someone terminates it, or its execution timeout ends it. This is the answer to a bug, which a new version of the workflow can fix while the run waits.
 
@@ -185,6 +199,28 @@ export default async function search(input, ctx) {
   for (const query of queries) query.cancel()
   await Promise.allSettled(queries)
   return JSON.parse(first.body)
+}
+```
+
+### Canceling the run
+
+Someone outside the run asks Cadence to cancel it, with any Cadence client or the Cadence CLI (`RequestCancelWorkflowExecution`). Cadence records `WorkflowExecutionCancelRequested` and sends a decision task; the run goes on until the workflow ends it. The request reaches the workflow at its point of the replay:
+
+- `cs.workflow.cancelRequested()` returns a promise that resolves with `{ cause, identity }` once the run is asked to cancel, at once when it was already;
+- `cs.workflow.isCancelRequested()` says whether it was, at this point of the replay. A request that the history holds further on does not count yet, so that every replay decides what the first one did.
+
+The workflow honors the request as it sees fit: it cancels what it started, runs the activities that clean up, and ends the run with `cs.workflow.canceled(details)`, which closes it as canceled with `details` as JSON (`CancelWorkflowExecution`). It may complete or fail the run instead. Cadence closes a run as canceled whether or not someone asked to cancel it, and so does `canceled`.
+
+```js
+export default async function order(input, ctx) {
+  const reserved = await cs.workflow.scheduleActivity("Reserve", input)
+  const payment = cs.workflow.scheduleActivity("Charge", input, { waitForCancellation: true })
+  const first = await Promise.race([payment, cs.workflow.cancelRequested()])
+  if (!cs.workflow.isCancelRequested()) return { charged: JSON.parse(first.body) }
+  payment.cancel()
+  await Promise.allSettled([payment])
+  await cs.workflow.scheduleActivity("Release", JSON.parse(reserved.body))
+  cs.workflow.canceled({ cause: first.cause })
 }
 ```
 
