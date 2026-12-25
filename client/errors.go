@@ -28,7 +28,8 @@ var ErrAnswerTooLarge = errors.New("sous: the answer is larger than the client r
 // APIError is an answer of the API outside 2xx. Its fields come from the
 // error envelope {"error":{code,message,request_id,details}}. An answer that
 // is not an envelope, such as the HTML of a proxy, is an APIError too, with
-// the code CS_INTERNAL and the start of the body as its message.
+// the code CS_INTERNAL and the start of the body, its first 512 bytes, as its
+// message.
 //
 // A function that ran and failed is not an APIError: Invocations.Sync returns
 // its outcome.
@@ -125,8 +126,9 @@ func IsForbidden(err error) bool { return StatusOf(err) == http.StatusForbidden 
 // and the call may be repeated after RetryAfter.
 func IsRateLimited(err error) bool { return StatusOf(err) == http.StatusTooManyRequests }
 
-// maxMessageBytes bounds the message of an answer that is not an envelope.
-const maxMessageBytes = 256
+// maxMessageBytes bounds the message of an answer that is not an envelope, as
+// in the TypeScript and Rust SDKs.
+const maxMessageBytes = 512
 
 // envelope is the error envelope with the extension of
 // CS_WORKFLOW_NON_DETERMINISTIC, which every error answer fits.

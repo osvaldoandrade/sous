@@ -101,11 +101,27 @@ func TestDecodeError(t *testing.T) {
 	}
 }
 
+// The message of an answer that is not an envelope is its first 512 bytes,
+// as in the TypeScript and Rust SDKs, cut before a character that does not
+// fit whole.
 func TestTheMessageOfAnAnswerThatIsNotAnEnvelopeIsItsStart(t *testing.T) {
-	body := strings.Repeat("é", 400)
-	got := decodeError(502, http.Header{}, []byte(body), now)
-	if len(got.Message) > maxMessageBytes || !utf8.ValidString(got.Message) || !strings.HasPrefix(body, got.Message) {
-		t.Errorf("message of %d bytes: %q", len(got.Message), got.Message)
+	for _, tc := range []struct {
+		name string
+		body string
+		want string
+	}{
+		{"a long body", strings.Repeat("a", 600), strings.Repeat("a", 512)},
+		{"a body of 512 bytes", strings.Repeat("b", 512), strings.Repeat("b", 512)},
+		{"a character across the cut", strings.Repeat("c", 511) + "éd", strings.Repeat("c", 511)},
+		{"characters of two bytes", strings.Repeat("é", 400), strings.Repeat("é", 256)},
+		{"spaces around it", " \n<html>Bad Gateway</html>\n", "<html>Bad Gateway</html>"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := decodeError(502, http.Header{}, []byte(tc.body), now)
+			if got.Code != api.CodeInternal || got.Message != tc.want {
+				t.Errorf("%s with a message of %d bytes, want %d: %q", got.Code, len(got.Message), len(tc.want), got.Message)
+			}
+		})
 	}
 }
 
