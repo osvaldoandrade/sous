@@ -44,6 +44,9 @@ the file that `hack/stack/stack.sh env` names as
 rate to `:invoke`, and the gateway to its requests, for each tenant with a
 bucket of its own. The scenario `error-rate-limited` crosses it in a few calls,
 as a tenant that no other scenario uses. The other scenarios stay far below it.
+It gives `SOUS_STACK_TENANT` the Cadence domain `sous-test`
+(`cs_cadence_poller.tenant_domains`), which the worker bindings of the scenario
+`workers` name.
 
 `make test-conformance` starts that Sous on ports of its own, runs the runner
 of each SDK against it, one after the other (Go, then TypeScript, then Rust),

@@ -89,7 +89,9 @@ func run(configPath, rolesFlag string) error {
 		stop()
 	}()
 
-	deps := roles.Deps{Config: cfg, Metrics: newMetrics(cfg), Runtimes: newRuntimes}
+	// The worker bindings of a tenant keep to the Cadence domains the
+	// configuration gives it.
+	deps := roles.Deps{Config: cfg, Metrics: newMetrics(cfg), Runtimes: newRuntimes, CadenceDomains: cfg.CSCadencePoller.TenantDomains}
 	tracing, endTracing, err := newTracing(ctx, cfg, wanted)
 	if err != nil {
 		return err

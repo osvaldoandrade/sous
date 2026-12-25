@@ -101,11 +101,12 @@ func (s *server) deleteWorkerBinding(w http.ResponseWriter, r *http.Request) {
 }
 
 // workerService is the use case of worker bindings, over the storage of the
-// server and the codecs of the poller.
+// server, the codecs of the poller and the Cadence domains of the tenants.
 func (s *server) workerService() *cadence.Service {
 	return cadence.New(s.store, s.trail(), cadence.Options{
 		MaxInflightTasksDefault: s.cfg.CSCadencePoller.Limits.MaxInflightTasksDefault,
 		CodecKnown:              cadencewire.IsCodecRegistered,
+		Domains:                 s.cadenceDomains,
 	})
 }
 

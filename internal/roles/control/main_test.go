@@ -39,6 +39,9 @@ func newControlServer(store persistence.Provider, broker *testutil.FakeMessaging
 		store:  store,
 		broker: broker,
 		logger: observability.NewLoggerWithWriter("test", io.Discard),
+		// The tenants of the tests own the Cadence domains their worker
+		// bindings name.
+		cadenceDomains: domain.CadenceDomains{"acme": {"payments"}, "t_abc123": {"d"}},
 	}
 }
 
