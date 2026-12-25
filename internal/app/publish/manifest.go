@@ -3,6 +3,7 @@ package publish
 import (
 	"fmt"
 
+	"github.com/osvaldoandrade/sous/internal/app/functions"
 	"github.com/osvaldoandrade/sous/internal/cadence/determinism"
 	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
@@ -18,6 +19,21 @@ func parseManifest(files map[string][]byte) (domain.Manifest, error) {
 		return domain.Manifest{}, cserrors.Wrap(cserrors.CSValidationManifest, err.Error(), err)
 	}
 	return m, nil
+}
+
+// checkRuntime refuses a manifest that names another runtime than the
+// function's. A version runs on the runtime its manifest names, and the
+// function says which runtime its versions run on: a version of another
+// would run on a runtime that the function does not say. A function that
+// changes its runtime is another function.
+func checkRuntime(fn functions.Live, m domain.Manifest) error {
+	asked, has := domain.NormalizeRuntime(m.Runtime), fn.Runtime()
+	if asked == has {
+		return nil
+	}
+	message := fmt.Sprintf("names %s, and the function runs on %s: publish it to a function of %s, or delete this one and create it again", asked, has, asked)
+	return cserrors.New(cserrors.CSValidationFailed, "manifest.runtime "+message).
+		WithDetails(cserrors.FieldError{Field: "manifest.runtime", Message: message})
 }
 
 // NonDeterministicError refuses a workflow whose code calls an API that

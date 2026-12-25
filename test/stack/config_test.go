@@ -89,6 +89,43 @@ func TestTheCapabilitiesOfAVersionAreTheManifestsOnTheStack(t *testing.T) {
 	}
 }
 
+// A version runs on the runtime of its function, on the real stack: a draft
+// whose manifest names another runtime than the function's is refused for
+// manifest.runtime, and one of the function's runtime is published.
+func TestAVersionKeepsToTheRuntimeOfItsFunctionOnTheStack(t *testing.T) {
+	in := install(t)
+	name := fmt.Sprintf("runtime_%d", time.Now().UnixNano())
+	in.api(http.StatusCreated, http.MethodPost, "/namespaces/default/functions", map[string]any{"name": name}, nil)
+	encode := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
+	publish := func(files map[string]string) (int, []byte) {
+		t.Helper()
+		var draft struct {
+			ID string `json:"draft_id"`
+		}
+		in.api(http.StatusOK, http.MethodPut, in.functionPath(name)+"/draft", map[string]any{"files": files}, &draft)
+		status, _, body := in.request(http.MethodPost, in.control+"/v1/tenants/"+in.tenant+in.functionPath(name)+"/versions",
+			map[string]any{"draft_id": draft.ID, "alias": "prod", "config": map[string]any{"authz": callers()}}, nil)
+		return status, body
+	}
+	python := strings.Replace(configManifest(""), `"runtime":"cs-js","entry":"function.js"`, `"runtime":"cs-python","entry":"function.py"`, 1)
+	status, body := publish(map[string]string{"manifest.json": encode(python), "function.py": encode("def handler(event, ctx):\n    return {}\n")})
+	var refusal struct {
+		Error struct {
+			Code    string `json:"code"`
+			Details []struct {
+				Field string `json:"field"`
+			} `json:"details"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(body, &refusal); err != nil || status != http.StatusBadRequest || refusal.Error.Code != "CS_VALIDATION_FAILED" ||
+		len(refusal.Error.Details) != 1 || refusal.Error.Details[0].Field != "manifest.runtime" {
+		t.Fatalf("a cs-python draft for a cs-js function: %d %s", status, body)
+	}
+	if status, body := publish(map[string]string{"manifest.json": encode(configManifest("")), "function.js": encode(`export default async function(){ return { statusCode: 200 }; }`)}); status != http.StatusCreated {
+		t.Fatalf("a draft of the function's runtime: %d %s", status, body)
+	}
+}
+
 // The sampling policy of a manifest is the version's on the real stack: a
 // version that keeps no activation answers its callers and records nothing,
 // but a call with an Idempotency-Key is recorded all the same.

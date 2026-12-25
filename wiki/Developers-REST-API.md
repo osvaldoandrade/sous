@@ -532,6 +532,13 @@ A request may leave it out, or repeat it; one whose `config.capabilities` is
 any other value, `{}` included, is `400 CS_VALIDATION_FAILED` naming
 `config.capabilities`, and nothing is stored. The version is stored and
 signed with the manifest's.
+The `runtime` of the draft's manifest, `cs-js` when it names none, must be
+the runtime of the function, which it was created with: a version runs on the
+runtime its manifest names, and the function says which one its versions run
+on. A draft of another runtime is `400 CS_VALIDATION_FAILED` naming
+`manifest.runtime`, and nothing is stored. A function that changes its
+runtime is another function: create one, or delete this one and create it
+again.
 `durability` is `sync` or `async`: when the activation of a call whose
 caller waits is written, before the answer or after it (section 1.8,
 [Durability of activations](Programming-Model-Functions#durability-of-activations));
@@ -1627,7 +1634,11 @@ one the update read. A subscription that a `DELETE` removed meanwhile stays
 deleted: the update returns `404 CS_NOT_FOUND` and holds no topic. One that
 another change crossed is read again, and the update is made on it. Only
 when several changes of one subscription cross at the same time may a topic
-that they claimed stay taken, for a minute at most.
+that they claimed stay taken, for a minute at most. A `DELETE`, or an update
+that moves the subscription, frees the topic it leaves only if the
+subscription it removed or moved still holds it: a subscription of the same
+name created again on that topic, or moved back to it, at the same moment
+keeps the topic, and no other subscription can take it.
 
 The invoker restarts the consumer with the new settings at its next
 refresh. The consumer that stops answers the message in hand first, so a

@@ -170,6 +170,9 @@ func (s *Service) Publish(ctx context.Context, fn functions.Live, req Request) (
 	if err != nil {
 		return Result{}, err
 	}
+	if err := checkRuntime(fn, manifest); err != nil {
+		return Result{}, err
+	}
 	if err := checkCapabilities(req.Config.Capabilities, manifest); err != nil {
 		return Result{}, err
 	}

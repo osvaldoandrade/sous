@@ -132,10 +132,17 @@ func New(store Store, unscheduler Unscheduler, opts Options) *Service {
 // not there is answered as not found whatever else it carries.
 type Live struct {
 	id ID
+	// runtime is the runtime the versions of the function run on.
+	runtime string
 }
 
 // ID returns the name of the function.
 func (l Live) ID() ID { return l.id }
+
+// Runtime returns the runtime the versions of the function run on: cs-js
+// for a function whose record names none, as one created before functions
+// had a runtime.
+func (l Live) Runtime() string { return domain.NormalizeRuntime(l.runtime) }
 
 // Live returns the function id when it exists and is not deleted, and
 // domain.NotFound("function") when it is deleted. It reads one record.
@@ -150,7 +157,7 @@ func (s *Service) Live(ctx context.Context, id ID) (Live, error) {
 	if rec.DeletedAtMS != nil {
 		return Live{}, domain.NotFound("function")
 	}
-	return Live{id: id}, nil
+	return Live{id: id, runtime: rec.Runtime}, nil
 }
 
 // randomHex returns 32 random hex digits.

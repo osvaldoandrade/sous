@@ -36,7 +36,7 @@ func wasmManifest(callable ...string) string {
 func (in *installation) publishWasm(name string, module []byte, callable ...string) {
 	in.t.Helper()
 	encode := base64.StdEncoding.EncodeToString
-	in.api(http.StatusCreated, http.MethodPost, "/namespaces/default/functions", map[string]any{"name": name}, nil)
+	in.api(http.StatusCreated, http.MethodPost, "/namespaces/default/functions", map[string]any{"name": name, "runtime": "cs-wasm", "entry": "module.wasm"}, nil)
 	var draft struct {
 		ID string `json:"draft_id"`
 	}
