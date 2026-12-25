@@ -232,8 +232,9 @@ impl fmt::Debug for AccessToken {
 /// OAuth 2.0 `client_credentials`.
 ///
 /// The token is cached and renewed shortly before it expires: a fifth of its
-/// lifetime before, a minute at most, as in the Go SDK. Calls that ask at the
-/// same time share one exchange. A token refused with 401 is replaced at once. A
+/// lifetime before, a minute at most, as in the Go SDK, the lifetime counted
+/// from the start of the exchange that gave it. Calls that ask at the same
+/// time share one exchange. A token refused with 401 is replaced at once. A
 /// renewal that fails leaves the token in use until it expires, and is tried
 /// again after ten seconds, or half of what the token has left. Each request
 /// of an exchange may take 15 seconds, and 64 KiB of its answer are read at

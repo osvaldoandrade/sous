@@ -49,7 +49,7 @@ async fn main() -> sous_client::Result<()> {
 | `token_source`, `token`, `api_key` | where the bearer token comes from | none: calls go without a token |
 | `http_client` | an injected `reqwest::Client` | a client of the crate's own, without redirects |
 | `retry` | the `RetryPolicy` | 3 attempts |
-| `user_agent` | put before `sous-rust/<version>` | `sous-rust/<version>` |
+| `user_agent` | put before `sous-rust/<version>`, in the calls and in the requests of the source of `api_key` | `sous-rust/<version>` |
 
 The client is `Send + Sync` and cheap to clone. `with_namespace(ns)` and `with_tenant(t)` return a copy that differs in that field.
 
