@@ -619,6 +619,93 @@ async fn deploy_refuses_a_link_whose_target_is_an_absolute_path() {
         .expect("a relative link inside the directory");
 }
 
+/// The deploy reads each capability of the manifest by its type, as the Go
+/// and TypeScript deploys do: lists of strings, and a whole number for
+/// `http.timeoutMs`. A member, a group or the capabilities of another type,
+/// or a list with a null item, is refused before anything is sent, naming
+/// the member.
+#[tokio::test]
+async fn deploy_reads_each_capability_of_the_manifest_by_its_type() {
+    let server = MockServer::start().await;
+    every_function(&server, "cs-js").await;
+    let client = client(&server);
+    let deployed = async |capabilities: Value| {
+        let manifest = json!({"name": "hello", "capabilities": capabilities}).to_string();
+        let dir = TempDir::new(&[
+            ("manifest.json", manifest.as_bytes()),
+            ("function.js", b"x"),
+        ]);
+        client
+            .functions()
+            .deploy(dir.path(), DeployOptions::default())
+            .await
+    };
+    let mut not_refused = Vec::new();
+    for (capabilities, member) in [
+        (
+            json!({"kv": {"prefixes": ["a/", null]}}),
+            "capabilities.kv.prefixes",
+        ),
+        (json!({"kv": {"ops": 5}}), "capabilities.kv.ops"),
+        (
+            json!({"http": {"timeoutMs": "x"}}),
+            "capabilities.http.timeoutMs",
+        ),
+        (
+            json!({"http": {"timeoutMs": 1.5}}),
+            "capabilities.http.timeoutMs",
+        ),
+        (
+            json!({"http": {"allowHosts": "a.example"}}),
+            "capabilities.http.allowHosts",
+        ),
+        (
+            json!({"codeq": {"publishTopics": [true]}}),
+            "capabilities.codeq.publishTopics",
+        ),
+        (
+            json!({"invoke": {"functions": [1]}}),
+            "capabilities.invoke.functions",
+        ),
+        (json!({"kv": ["a/"]}), "capabilities.kv"),
+        (json!("all"), "capabilities"),
+    ] {
+        match deployed(capabilities.clone()).await {
+            Err(Error::Manifest { reason, .. }) if reason.starts_with(&format!("{member} ")) => {}
+            Ok(_) => not_refused.push(format!("{capabilities} was deployed")),
+            Err(err) => not_refused.push(format!("{capabilities}: {err}")),
+        }
+    }
+    assert!(not_refused.is_empty(), "{not_refused:#?}");
+    assert_eq!(count(&server).await, 0);
+
+    // Null, as a member or a group, counts as absent, and what the deploy
+    // does not read stays unread.
+    deployed(json!({
+        "kv": {"prefixes": null, "ops": ["get"], "ttl": "1h"},
+        "codeq": null,
+        "http": {"timeoutMs": null},
+        "invoke": {"functions": null},
+        "queues": 5
+    }))
+    .await
+    .expect("deployed");
+    let requests = server.received_requests().await.unwrap_or_default();
+    let publish = requests
+        .iter()
+        .find(|r| r.method.as_str() == "POST")
+        .expect("a publish");
+    let body: Value = serde_json::from_slice(&publish.body).expect("json");
+    assert_eq!(
+        body["config"]["capabilities"],
+        json!({
+            "kv": {"prefixes": null, "ops": ["get"]},
+            "codeq": {"publish_topics": null},
+            "http": {"allow_hosts": null, "timeout_ms": 0}
+        })
+    );
+}
+
 /// A function that exists runs on the runtime it was created with: a deploy
 /// of a manifest that names another is refused before anything is uploaded.
 #[tokio::test]
