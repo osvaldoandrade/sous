@@ -96,8 +96,10 @@ interface CachedToken {
 /**
  * Exchanges a Tikti API key for access tokens (OAuth 2.0
  * client_credentials), caches them, and renews them shortly before they
- * expire. Calls go on with a token that is still valid while its renewal
- * runs, and every call waiting for a token shares one exchange.
+ * expire. Callers that need a token at once share one exchange and wait for
+ * it, also while the token it renews is still valid, as in the Go and Rust
+ * SDKs. A renewal that fails gives them the token while it is valid, and the
+ * next renewal waits ten seconds.
  */
 export class ApiKeyTokenSource implements TokenSource {
   readonly #apiKey: string;
@@ -155,14 +157,29 @@ export class ApiKeyTokenSource implements TokenSource {
       }
       return untilAborted(this.#exchange(), request.signal);
     }
-    if (cached !== undefined && now < cached.expiresAt) {
-      if (now >= cached.renewAt) {
-        // A failed renewal leaves the token in use until it expires.
-        this.#exchange().catch(() => undefined);
-      }
+    if (cached !== undefined && now < cached.renewAt && now < cached.expiresAt) {
       return Promise.resolve(cached);
     }
-    return untilAborted(this.#exchange(), request.signal);
+    // The caller of a token that is due to be renewed waits for the renewal,
+    // as one without a token waits for the exchange, which they all share.
+    return untilAborted(this.#renewal(), request.signal);
+  }
+
+  /**
+   * A new token, from the exchange that every caller shares. A renewal that
+   * fails while the token it replaces is still valid gives that token: the
+   * failure put off the next renewal (see #issue).
+   */
+  async #renewal(): Promise<CachedToken> {
+    try {
+      return await this.#exchange();
+    } catch (error) {
+      const cached = this.#cached;
+      if (cached !== undefined && this.#now() < cached.expiresAt) {
+        return cached;
+      }
+      throw error;
+    }
   }
 
   #exchange(): Promise<CachedToken> {
