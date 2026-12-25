@@ -20,6 +20,7 @@ import (
 	"github.com/osvaldoandrade/sous/internal/config"
 	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
+	"github.com/osvaldoandrade/sous/internal/hostservices"
 	"github.com/osvaldoandrade/sous/internal/httpx"
 	"github.com/osvaldoandrade/sous/internal/invoke"
 	"github.com/osvaldoandrade/sous/internal/observability"
@@ -49,7 +50,7 @@ func (b *bench) inProcesses() {
 	b.t.Helper()
 	b.exec.metrics = observability.NewMetrics()
 	pool, err := worker.New(worker.Config{
-		Spare: 2, Keep: 8, KV: runtimeKV{store: b.store}, CodeQ: runtimePublisher{broker: b.broker},
+		Spare: 2, Keep: 8, KV: hostservices.NewKV(b.store), CodeQ: hostservices.NewPublisher(b.broker, config.Config{}),
 		MaxResultBytes: 256 * 1024, MaxErrorBytes: 64 * 1024, MaxLogBytes: 1024 * 1024,
 		Logger:  b.exec.logger,
 		Started: b.exec.metrics.FunctionProcess,
