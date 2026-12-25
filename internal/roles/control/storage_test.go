@@ -2,13 +2,18 @@ package control
 
 import (
 	"context"
+	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 
+	"github.com/osvaldoandrade/sous/internal/authz"
 	"github.com/osvaldoandrade/sous/internal/config"
 	"github.com/osvaldoandrade/sous/internal/domain"
+	"github.com/osvaldoandrade/sous/internal/plugins/persistence"
 	"github.com/osvaldoandrade/sous/internal/plugins/persistence/cefasdb"
+	"github.com/osvaldoandrade/sous/internal/testutil"
 	"github.com/osvaldoandrade/sous/internal/testutil/cefastest"
 )
 
@@ -57,6 +62,13 @@ func meeting(n int32) func() {
 	}
 }
 
+// afterTheFirst returns a step that runs cross after the first read and
+// nothing after the others: the request that made the read is crossed once.
+func afterTheFirst(cross func()) func() {
+	var once sync.Once
+	return func() { once.Do(cross) }
+}
+
 // newStorage returns the real storage driver on a stand-in for CefasDB, for
 // tests of behavior that spans several writes.
 func newStorage(t *testing.T) *cefasdb.Store {
@@ -75,4 +87,18 @@ func openStorage(t *testing.T, cfg config.Config) *cefasdb.Store {
 		t.Fatalf("ping the storage: %v", err)
 	}
 	return store
+}
+
+// adminCalls returns the call that sends a request to a control plane on
+// store, as an administrator of t_abc123. The path is one under nsPath.
+func adminCalls(store persistence.Provider) func(method, path, body string) *httptest.ResponseRecorder {
+	admin := authz.Principal{Sub: "u1", Tenant: "t_abc123", Roles: []string{"role:admin"}}
+	router := newControlServer(store, &testutil.FakeMessaging{}).router(oneToken{token: "t", principal: admin})
+	return func(method, path, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, nsPath+path, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer t")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		return rec
+	}
 }

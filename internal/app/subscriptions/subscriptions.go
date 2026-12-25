@@ -19,11 +19,18 @@ import (
 
 // Store keeps the subscriptions. persistence.Provider satisfies it.
 type Store interface {
-	// PutSubscriptionBinding fails with domain.ErrExists while another
-	// subscription of the tenant has the topic.
-	// It also frees the topic the subscription consumed before, when the
-	// topic moved.
-	PutSubscriptionBinding(ctx context.Context, rec domain.Subscription) error
+	// CreateSubscriptionBinding stores a new subscription. It fails with
+	// domain.ErrExists while another subscription of the tenant has the
+	// topic, and while a subscription of the name is there: of creates at
+	// once, one stores.
+	CreateSubscriptionBinding(ctx context.Context, rec domain.Subscription) error
+	// ReplaceSubscriptionBinding stores next in place of read, the
+	// subscription as GetSubscriptionBinding returned it, and frees the
+	// topic of read when the topic moved. It fails with domain.ErrExists
+	// while another subscription of the tenant has the topic of next, and
+	// with domain.ErrNotFound, storing nothing, when the subscription is no
+	// longer the one that was read: it was deleted, or written, since.
+	ReplaceSubscriptionBinding(ctx context.Context, read, next domain.Subscription) error
 	// GetSubscriptionBinding fails with domain.ErrNotFound when there is no
 	// subscription.
 	GetSubscriptionBinding(ctx context.Context, tenant, namespace, name string) (domain.Subscription, error)
@@ -73,7 +80,8 @@ func New(store Store, checkFilter FilterCheck, trail audit.Trail, opts Options) 
 // Create validates req and creates the subscription in the namespace. The
 // storage refuses a second subscription to a topic (409): codeQ gives each
 // message to one consumer, so two subscriptions would split the messages
-// and each would miss the other's share.
+// and each would miss the other's share. It refuses a second subscription
+// of a name too, so that of creates of one name at once, one stores.
 func (s *Service) Create(ctx context.Context, tenant, namespace string, req Request) (domain.Subscription, error) {
 	rec, err := s.build(tenant, namespace, req)
 	if err != nil {
@@ -85,7 +93,7 @@ func (s *Service) Create(ctx context.Context, tenant, namespace string, req Requ
 	case !errors.Is(err, domain.ErrNotFound):
 		return domain.Subscription{}, err
 	}
-	if err := s.store.PutSubscriptionBinding(ctx, rec); err != nil {
+	if err := s.store.CreateSubscriptionBinding(ctx, rec); err != nil {
 		return domain.Subscription{}, err
 	}
 	s.trail.Committed(ctx, audit.Change{

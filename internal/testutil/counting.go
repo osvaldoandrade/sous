@@ -333,6 +333,18 @@ func (c *CountingPersistence) PutSubscriptionBinding(ctx context.Context, rec do
 	return c.Provider.PutSubscriptionBinding(ctx, rec)
 }
 
+// CreateSubscriptionBinding counts the call and passes it on.
+func (c *CountingPersistence) CreateSubscriptionBinding(ctx context.Context, rec domain.Subscription) error {
+	c.count("CreateSubscriptionBinding")
+	return c.Provider.CreateSubscriptionBinding(ctx, rec)
+}
+
+// ReplaceSubscriptionBinding counts the call and passes it on.
+func (c *CountingPersistence) ReplaceSubscriptionBinding(ctx context.Context, read, next domain.Subscription) error {
+	c.count("ReplaceSubscriptionBinding")
+	return c.Provider.ReplaceSubscriptionBinding(ctx, read, next)
+}
+
 // GetSubscriptionBinding counts the call and passes it on.
 func (c *CountingPersistence) GetSubscriptionBinding(ctx context.Context, tenant, namespace, name string) (domain.Subscription, error) {
 	c.count("GetSubscriptionBinding")

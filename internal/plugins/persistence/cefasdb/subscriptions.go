@@ -25,7 +25,8 @@ const (
 )
 
 // PutSubscriptionBinding claims the topic of the binding for it, stores the
-// binding, and then frees the topic the binding consumed before, if it moved.
+// binding whatever is stored under its name, and then frees the topic the
+// binding consumed before, if it moved.
 // codeQ gives each message of a topic to one consumer, so a topic of a tenant
 // has one subscription at most: while another holds the topic, the put fails
 // with persistence.ErrExists. The claim is one conditional write, so of
@@ -45,6 +46,67 @@ func (s *Store) PutSubscriptionBinding(ctx context.Context, rec domain.Subscript
 		return s.releaseTopic(ctx, rec.Tenant, previous.Topic, topicHolder(rec))
 	}
 	return nil
+}
+
+// CreateSubscriptionBinding claims the topic of the binding for it and stores
+// the binding as a new record. A name that is taken is persistence.ErrExists,
+// and so is a topic that another subscription holds: of bindings of one name
+// created at once, one is stored.
+func (s *Store) CreateSubscriptionBinding(ctx context.Context, rec domain.Subscription) error {
+	created, err := s.writeBinding(ctx, rec, s.db.absent())
+	if err != nil || created {
+		return err
+	}
+	return persistence.Exists("subscription binding already exists")
+}
+
+// ReplaceSubscriptionBinding claims the topic of next for the binding, stores
+// next in place of read, the binding as GetSubscriptionBinding returned it,
+// and then frees the topic of read, if the binding moved. A binding that is
+// no longer the one that was read, because it was deleted or written since,
+// is persistence.ErrNotFound and stays as it is: a delete is never undone.
+func (s *Store) ReplaceSubscriptionBinding(ctx context.Context, read, next domain.Subscription) error {
+	const what = "subscription binding"
+	stored, err := readAs(ctx, s, what, subscriptions.row(read.Tenant, read.Namespace, read.Name), read)
+	if err != nil {
+		return err
+	}
+	replaced, err := s.writeBinding(ctx, next, unchanged(stored))
+	switch {
+	case err != nil:
+		return err
+	case !replaced:
+		return persistence.NotFound(what)
+	case read.Topic != next.Topic:
+		return s.releaseTopic(ctx, read.Tenant, read.Topic, topicHolder(read))
+	}
+	return nil
+}
+
+// writeBinding claims the topic of rec for it and stores rec where cond holds
+// of the row stored under its name, and reports whether it stored it. When
+// cond does not hold, the topic was claimed for a write that did not happen:
+// it is freed again, unless the binding stored under the name consumes it,
+// whose claim it then is. A write that fails leaves the claim, as the write
+// may have happened; a claim without its binding stops holding by itself
+// (topicHeld).
+func (s *Store) writeBinding(ctx context.Context, rec domain.Subscription, cond condition) (bool, error) {
+	if err := s.claimTopic(ctx, rec); err != nil {
+		return false, err
+	}
+	written, err := s.putJSONIf(ctx, "subscription binding", subscriptions.row(rec.Tenant, rec.Namespace, rec.Name), rec, cond)
+	if err != nil || written {
+		return written, err
+	}
+	stored, err := s.GetSubscriptionBinding(ctx, rec.Tenant, rec.Namespace, rec.Name)
+	switch {
+	case errors.Is(err, persistence.ErrNotFound):
+	case err != nil:
+		return false, err
+	case stored.Topic == rec.Topic:
+		return false, nil
+	}
+	return false, s.releaseTopic(ctx, rec.Tenant, rec.Topic, topicHolder(rec))
 }
 
 // topicHolder names a subscription in the claim of its topic. Names never

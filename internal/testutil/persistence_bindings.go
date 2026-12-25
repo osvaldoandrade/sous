@@ -118,6 +118,26 @@ func (f *FakePersistence) PutSubscriptionBinding(ctx context.Context, rec domain
 	return nil
 }
 
+// CreateSubscriptionBinding calls CreateSubscriptionBindingFn; without it, it
+// is PutSubscriptionBinding: the fake keeps no records, so every name is
+// free.
+func (f *FakePersistence) CreateSubscriptionBinding(ctx context.Context, rec domain.Subscription) error {
+	if f.CreateSubscriptionBindingFn != nil {
+		return f.CreateSubscriptionBindingFn(ctx, rec)
+	}
+	return f.PutSubscriptionBinding(ctx, rec)
+}
+
+// ReplaceSubscriptionBinding calls ReplaceSubscriptionBindingFn; without it,
+// it is PutSubscriptionBinding of next: the fake keeps no records, so the
+// one that was read is the one stored.
+func (f *FakePersistence) ReplaceSubscriptionBinding(ctx context.Context, read, next domain.Subscription) error {
+	if f.ReplaceSubscriptionBindingFn != nil {
+		return f.ReplaceSubscriptionBindingFn(ctx, read, next)
+	}
+	return f.PutSubscriptionBinding(ctx, next)
+}
+
 // GetSubscriptionBinding calls GetSubscriptionBindingFn; without it, it
 // fails as not implemented.
 func (f *FakePersistence) GetSubscriptionBinding(ctx context.Context, tenant string, namespace string, name string) (domain.Subscription, error) {

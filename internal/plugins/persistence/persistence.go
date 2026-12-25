@@ -206,7 +206,11 @@ type Provider interface {
 	// when there is no such record. The Put methods store a record whatever
 	// is stored under its name; the Create methods store a new one, and fail
 	// with ErrExists while a record of the name is there, so that of creates
-	// at once one stores.
+	// at once one stores. The Replace methods store next in place of read,
+	// the record as its Get method returned it, under the same name. They
+	// fail with ErrNotFound, and store nothing, when that record is no
+	// longer the one stored, because it was deleted or written since: a
+	// delete is never undone, and a new Get tells the two apart.
 	PutSchedule(ctx context.Context, rec domain.Schedule) error
 	CreateSchedule(ctx context.Context, rec domain.Schedule) error
 	GetSchedule(ctx context.Context, tenant, namespace, name string) (domain.Schedule, error)
@@ -233,7 +237,12 @@ type Provider interface {
 	// PutSubscriptionBinding fails with ErrExists while another
 	// subscription of the tenant consumes the topic: codeQ would split the
 	// messages between them. Of subscriptions put at once, one gets it.
+	// CreateSubscriptionBinding and ReplaceSubscriptionBinding claim the
+	// topic alike, and free a topic they claimed for a write that did not
+	// happen.
 	PutSubscriptionBinding(ctx context.Context, rec domain.Subscription) error
+	CreateSubscriptionBinding(ctx context.Context, rec domain.Subscription) error
+	ReplaceSubscriptionBinding(ctx context.Context, read, next domain.Subscription) error
 	GetSubscriptionBinding(ctx context.Context, tenant, namespace, name string) (domain.Subscription, error)
 	ListSubscriptionBindings(ctx context.Context, tenant, namespace string) ([]domain.Subscription, error)
 	ListAllSubscriptionBindings(ctx context.Context) ([]domain.Subscription, error)

@@ -57,6 +57,8 @@ type FakePersistence struct {
 	ListAllWorkerBindingsFn       func(context.Context) ([]domain.WorkerBinding, error)
 	DeleteWorkerBindingFn         func(context.Context, string, string, string) error
 	PutSubscriptionBindingFn      func(context.Context, domain.Subscription) error
+	CreateSubscriptionBindingFn   func(context.Context, domain.Subscription) error
+	ReplaceSubscriptionBindingFn  func(ctx context.Context, read, next domain.Subscription) error
 	GetSubscriptionBindingFn      func(context.Context, string, string, string) (domain.Subscription, error)
 	ListSubscriptionBindingsFn    func(context.Context, string, string) ([]domain.Subscription, error)
 	ListAllSubscriptionBindingsFn func(context.Context) ([]domain.Subscription, error)

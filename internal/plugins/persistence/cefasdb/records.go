@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"time"
 
 	"google.golang.org/grpc/codes"
@@ -94,6 +95,24 @@ func (s *Store) getJSON(ctx context.Context, what string, key rowKey, value any)
 	}
 	if err := json.Unmarshal(r.doc, value); err != nil {
 		return row{}, cserrors.Wrap(cserrors.CSStorageReadFailed, "failed to decode "+what, err)
+	}
+	return r, nil
+}
+
+// readAs reads the row of the record at key for a write that replaces the
+// record: read is the record as a reader got it before. A record that is not
+// there any more, or is not the one that was read because something wrote it
+// since, is persistence.NotFound(what).
+func readAs[T any](ctx context.Context, s *Store, what string, key rowKey, read T) (row, error) {
+	var stored T
+	r, err := s.getJSON(ctx, what, key, &stored)
+	if err != nil {
+		return row{}, err
+	}
+	// Both were decoded from the stored bytes, so they differ only when the
+	// bytes do.
+	if !reflect.DeepEqual(stored, read) {
+		return row{}, persistence.NotFound(what)
 	}
 	return r, nil
 }
