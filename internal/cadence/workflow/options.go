@@ -23,6 +23,10 @@ type activityOptions struct {
 	StartToCloseTimeoutSeconds    float64      `json:"startToCloseTimeoutSeconds"`
 	HeartbeatTimeoutSeconds       float64      `json:"heartbeatTimeoutSeconds"`
 	RetryPolicy                   *retryPolicy `json:"retryPolicy"`
+	// WaitForCancellation makes the promise of an activity the workflow
+	// canceled settle by how the activity ends, and not at the cancel. It
+	// is the workflow's own: the decision does not carry it.
+	WaitForCancellation bool `json:"waitForCancellation"`
 }
 
 // retryPolicy is the retry policy of an activity, as the workflow writes it.

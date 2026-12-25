@@ -130,3 +130,124 @@ func TestACanceledTimerNobodyAwaitsIsNoFailure(t *testing.T) {
 		t.Fatalf("decisions = %+v", decisions)
 	}
 }
+
+func activityEvent(eventType cadence.EventType, id string) cadence.HistoryEvent {
+	return cadence.HistoryEvent{Type: eventType, ActivityID: id}
+}
+
+// An activity canceled in the decision task that schedules it is never
+// scheduled: its promise rejects at once with the Error of a canceled
+// activity, whether or not the workflow waits for the cancellation, and no
+// decision is made for it.
+func TestAnActivityCanceledWhereItIsScheduledIsNotScheduled(t *testing.T) {
+	for _, wait := range []string{"false", "true"} {
+		src := `export default async function() {
+			const act = cs.workflow.scheduleActivity("Charge", { n: 1 }, { waitForCancellation: ` + wait + ` });
+			act.cancel();
+			try { await act } catch (e) { return [e.message, e.kind, e.reason, e.activityId, e.activityType] }
+		}`
+		decisions := mustRun(t, src, started(`{}`), decisionStarted())
+		want := []any{"activity act-0 canceled: canceled", "canceled", "canceled", "act-0", "Charge"}
+		if len(decisions) != 1 || !reflect.DeepEqual(completion(t, decisions), want) {
+			t.Fatalf("waitForCancellation %s: decisions = %+v, want the completion with %v", wait, decisions, want)
+		}
+	}
+}
+
+// giveUpFlow cancels its activity once the signal give-up comes, and returns
+// how the activity's promise settled once the signal finish comes.
+const giveUpFlow = `export default async function(input) {
+	const act = cs.workflow.scheduleActivity("Long", null, { waitForCancellation: input.wait });
+	await cs.workflow.waitForSignal("give-up");
+	act.cancel();
+	act.cancel();
+	let outcome;
+	try { outcome = { completed: await act } } catch (e) { outcome = { kind: e.kind, details: e.details } }
+	await cs.workflow.waitForSignal("finish");
+	return outcome;
+}`
+
+// An activity the history scheduled is asked to cancel with one
+// RequestCancelActivityTask decision, also when it ends in the history after
+// the point where the workflow canceled it, and its promise rejects at once:
+// how the activity ends after that reaches nobody. The same history gives
+// the same decisions, and a history that has what Cadence recorded for the
+// request, ActivityTaskCancelRequested or RequestCancelActivityTaskFailed,
+// gives no second one.
+func TestAnActivityTheHistoryScheduledIsAskedToCancelOnce(t *testing.T) {
+	asked := []cadence.HistoryEvent{started(`{"wait":false}`), decisionStarted(), scheduled("act-0", "Long"), signaled("give-up", "")}
+	late := append(append([]cadence.HistoryEvent{}, asked...), completed(3, `"done anyway"`))
+	want := []cadence.Decision{{Type: cadence.DecisionRequestCancelActivityTask, RequestCancelActivityTask: &cadence.RequestCancelActivityTaskDecision{ActivityID: "act-0"}}}
+	for name, events := range map[string][]cadence.HistoryEvent{"running": asked, "ended after the cancel": late} {
+		events = append(append([]cadence.HistoryEvent{}, events...), decisionStarted())
+		first := mustRun(t, giveUpFlow, events...)
+		if !reflect.DeepEqual(first, want) {
+			t.Fatalf("%s: the task that canceled the activity decided %+v, want %+v", name, first, want)
+		}
+		if again := mustRun(t, giveUpFlow, events...); !reflect.DeepEqual(again, first) {
+			t.Fatalf("%s: the same history decided %+v, then %+v", name, first, again)
+		}
+	}
+	requested := activityEvent(cadence.EventActivityTaskCancelRequested, "act-0")
+	for name, events := range map[string][]cadence.HistoryEvent{
+		"canceled":  append(append([]cadence.HistoryEvent{}, asked...), decisionStarted(), requested, cadence.HistoryEvent{Type: cadence.EventActivityTaskCanceled, ScheduledEventID: 3}),
+		"completed": append(append([]cadence.HistoryEvent{}, asked...), decisionStarted(), requested, completed(3, `"done anyway"`)),
+		"refused":   append(append([]cadence.HistoryEvent{}, late...), decisionStarted(), requested, activityEvent(cadence.EventRequestCancelActivityTaskFailed, "act-0")),
+	} {
+		events = append(events, signaled("finish", ""), decisionStarted())
+		done := mustRun(t, giveUpFlow, events...)
+		if want := map[string]any{"kind": "canceled", "details": nil}; len(done) != 1 || !reflect.DeepEqual(completion(t, done), want) {
+			t.Fatalf("%s: the replay decided %+v, want the completion with %v", name, done, want)
+		}
+	}
+}
+
+// An activity the workflow cancels and waits for (waitForCancellation) is
+// asked to cancel, and its promise settles by how the activity ends after
+// the request: canceled, completed, failed or timed out.
+func TestAnActivityTheWorkflowWaitsForSettlesByItsEnd(t *testing.T) {
+	asked := []cadence.HistoryEvent{started(`{"wait":true}`), decisionStarted(), scheduled("act-0", "Long"), signaled("give-up", ""), decisionStarted()}
+	if got := mustRun(t, giveUpFlow, asked...); !reflect.DeepEqual(decisionTypes(got), []cadence.DecisionType{cadence.DecisionRequestCancelActivityTask}) {
+		t.Fatalf("the task that canceled the activity decided %+v", got)
+	}
+	requested := activityEvent(cadence.EventActivityTaskCancelRequested, "act-0")
+	waiting := append(append([]cadence.HistoryEvent{}, asked...), requested, signaled("finish", ""), decisionStarted())
+	if got := mustRun(t, giveUpFlow, waiting...); len(got) != 0 {
+		t.Fatalf("a workflow that waits for the end of its canceled activity decided %+v", got)
+	}
+	for _, tc := range []struct {
+		end  cadence.HistoryEvent
+		want map[string]any
+	}{
+		{
+			cadence.HistoryEvent{Type: cadence.EventActivityTaskCanceled, ScheduledEventID: 3, Payload: []byte("ACTIVITY_ID_NOT_STARTED")},
+			map[string]any{"kind": "canceled", "details": "ACTIVITY_ID_NOT_STARTED"},
+		},
+		{completed(3, `"done anyway"`), map[string]any{"completed": "done anyway"}},
+		{
+			cadence.HistoryEvent{Type: cadence.EventActivityTaskFailed, ScheduledEventID: 3, Reason: "error", Payload: []byte(`{"message":"boom"}`)},
+			map[string]any{"kind": "failed", "details": map[string]any{"message": "boom"}},
+		},
+		{cadence.HistoryEvent{Type: cadence.EventActivityTaskTimedOut, ScheduledEventID: 3, Reason: "HEARTBEAT"}, map[string]any{"kind": "timedOut", "details": nil}},
+	} {
+		events := append(append([]cadence.HistoryEvent{}, asked...), requested, tc.end, signaled("finish", ""), decisionStarted())
+		done := mustRun(t, giveUpFlow, events...)
+		if len(done) != 1 || !reflect.DeepEqual(completion(t, done), tc.want) {
+			t.Fatalf("after %s the workflow decided %+v, want the completion with %v", tc.end.Type, done, tc.want)
+		}
+	}
+}
+
+// A cancel after the activity ended, at that point of the replay, does
+// nothing: the promise keeps its result and nothing is decided.
+func TestACancelAfterTheActivityEndedDoesNothing(t *testing.T) {
+	done := mustRun(t, `export default async function() {
+		const act = cs.workflow.scheduleActivity("A", null);
+		const result = await act;
+		act.cancel();
+		return result;
+	}`, started(`{}`), decisionStarted(), scheduled("act-0", "A"), completed(3, `"r"`), decisionStarted())
+	if len(done) != 1 || completion(t, done) != "r" {
+		t.Fatalf("decisions = %+v", done)
+	}
+}

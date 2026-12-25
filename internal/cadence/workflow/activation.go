@@ -48,7 +48,10 @@ type activation struct {
 	ended   map[string]cadence.HistoryEvent
 	// canceled holds what the workflow canceled without waiting for its
 	// end: an end the history has for it after the cancel reaches nobody.
-	canceled map[string]bool
+	// canceling holds the activities it canceled and waits for: their
+	// promises settle by how they end.
+	canceled  map[string]bool
+	canceling map[string]bool
 
 	// signals are the signals received that nothing waited for, by name,
 	// and signalWaiters the waits for a signal that has not come.
@@ -73,6 +76,7 @@ func newActivation(rt *goja.Runtime, log *replayLog, runID string, maxSteps int)
 		waiting:       map[string]settle{},
 		ended:         map[string]cadence.HistoryEvent{},
 		canceled:      map[string]bool{},
+		canceling:     map[string]bool{},
 		signals:       map[string][][]byte{},
 		signalWaiters: map[string][]settle{},
 		maxSteps:      maxSteps,

@@ -8,7 +8,7 @@ A Sous workflow is a cs-js function published with `"cadence": { "kind": "workfl
 
 An **activity** is one invocation of a function: it may perform I/O, use every capability its manifest grants, take long, fail and be retried. From the function's point of view it is an invocation like any other, with `ctx.trigger.type` `"cadence"` and the input in `event.input`. See [Event Sources: Cadence Activities](Event-Sources-Cadence-Activities).
 
-A **workflow** performs no I/O. It schedules activities, waits for timers and signals, and returns a result. Its only effects are decisions that Cadence records in the history: schedule this activity, start or cancel this timer, record this value, complete or fail the run. The workflow executor binds no `cs.kv`, `cs.codeq`, `cs.http` or `cs.log`; the work that touches the world is done by activities.
+A **workflow** performs no I/O. It schedules activities, waits for timers and signals, and returns a result. Its only effects are decisions that Cadence records in the history: schedule or cancel this activity, start or cancel this timer, record this value, complete or fail the run. The workflow executor binds no `cs.kv`, `cs.codeq`, `cs.http` or `cs.log`; the work that touches the world is done by activities.
 
 ## Replay
 
@@ -49,6 +49,7 @@ Schedules an activity and returns a promise of its result: the JSON value of the
 | `startToCloseTimeoutSeconds` | How long one attempt may run. |
 | `heartbeatTimeoutSeconds` | How long the activity may go without a heartbeat. Zero: no heartbeats needed. |
 | `retryPolicy` | `{ initialIntervalSeconds, backoffCoefficient, maximumIntervalSeconds, maximumAttempts, nonRetriableErrorReasons, expirationIntervalSeconds }`. Without it, Cadence does not retry the activity. |
+| `waitForCancellation` | Once the workflow canceled the activity, `false` (the default) rejects the promise at once, and `true` settles it by how the activity ends. See [Canceling an activity](#canceling-an-activity). |
 
 An activity scheduled with none of the timeouts gets five minutes to start and five to run.
 
@@ -61,6 +62,8 @@ When the activity does not complete, the promise rejects with an `Error` whose m
 | `kind` | `"failed"`, `"timedOut"` or `"canceled"`. |
 | `reason` | For `failed`, the reason the worker gave: for a Sous activity `"error"`, `"timeout"`, or a resolution reason such as `"role_missing"`. For `timedOut`, the timeout: `"START_TO_CLOSE"`, `"SCHEDULE_TO_START"`, `"SCHEDULE_TO_CLOSE"` or `"HEARTBEAT"`. For `canceled`, `"canceled"`. |
 | `details` | The details, decoded from JSON. For a Sous activity that failed, the invocation's error, `{ type, message }`. |
+
+The promise has the method `cancel()`, which cancels the activity (see [Canceling an activity](#canceling-an-activity)).
 
 ### `sleep(ms)`
 
@@ -159,6 +162,32 @@ export default async function reminder(input, ctx) {
 }
 ```
 
+### Canceling an activity
+
+The promise that `scheduleActivity` returns has the method `cancel()`:
+
+- an activity scheduled in the same decision task is never scheduled: its `ScheduleActivityTask` decision is dropped, and the promise rejects at once;
+- an activity that Cadence scheduled is asked to cancel with a `RequestCancelActivityTask` decision. Cadence cancels at once an activity that no worker started. A Sous activity that runs learns of the cancellation from its next heartbeat, which throws `CS_CADENCE_CANCELED` (see [Cancellation](Event-Sources-Cadence-Activities#cancellation)); one that sends no heartbeats runs to its end.
+
+The option `waitForCancellation` says what the promise of an activity asked to cancel waits for:
+
+- `false`, the default, as in the Cadence Go client: the promise rejects at once with the `Error` of a canceled activity (`kind` and `reason` `"canceled"`, no `details`), and how the activity ends after that does not reach the workflow;
+- `true`: the promise settles by how the activity ends. It rejects with `kind` `"canceled"` and the details of the cancellation when the activity ends canceled, and it resolves, or rejects with `"failed"` or `"timedOut"`, when the activity completes, fails or times out first.
+
+A cancel after the activity ended does nothing, and so does a second cancel. This workflow asks several mirrors, takes the first answer, and cancels the other queries, waiting until they ended:
+
+```js
+export default async function search(input, ctx) {
+  const queries = input.mirrors.map((mirror) => cs.workflow.scheduleActivity("Search", { mirror, q: input.q }, {
+    heartbeatTimeoutSeconds: 10, waitForCancellation: true,
+  }))
+  const first = await Promise.any(queries)
+  for (const query of queries) query.cancel()
+  await Promise.allSettled(queries)
+  return JSON.parse(first.body)
+}
+```
+
 ## Composition patterns
 
 **Sequence.** Await one activity, then schedule the next with its result.
@@ -172,7 +201,7 @@ const [stock, price] = await Promise.all([
 ])
 ```
 
-When one rejects, `Promise.all` rejects with it. The other activities are not canceled: a workflow cannot cancel an activity.
+When one rejects, `Promise.all` rejects with it. The other activities are not canceled unless the workflow cancels them (see [Canceling an activity](#canceling-an-activity)).
 
 **Durable wait.** `await cs.workflow.sleep(24 * 3600 * 1000)` holds the run for a day without any process holding it.
 

@@ -3,9 +3,14 @@
 package stack
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"reflect"
+	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/osvaldoandrade/sous/internal/cadence/apiv1"
 )
@@ -107,5 +112,109 @@ func TestCadenceWorkflowCancelsATimer(t *testing.T) {
 	want := map[string][]string{"timer-1": {"TimerStarted", "TimerCanceled"}, "timer-2": {"TimerStarted", "TimerFired"}}
 	if got := timerEvents(events); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the timers of the history are %v, want %v", got, want)
+	}
+}
+
+// longActivity sends heartbeats until the workflow cancels it, and then lets
+// the error of the heartbeat, CS_CADENCE_CANCELED, end it as canceled.
+const longActivity = `export default function() {
+  const end = Date.now() + 60000;
+  try {
+    while (Date.now() < end) { cs.cadence.heartbeat({ working: true }) }
+  } catch (e) {
+    if (e.code !== "CS_CADENCE_CANCELED") throw new Error("the heartbeat failed with " + e.code);
+    throw e;
+  }
+  return { statusCode: 200, body: "never canceled" };
+}`
+
+// cancelingFlow cancels its activity when the signal give-up comes, records
+// a side effect once its promise settled, and, when it does not wait for the
+// cancellation, waits for the signal finish before it returns.
+const cancelingFlow = `export default async function(input) {
+  const long = cs.workflow.scheduleActivity("Long", null, {
+    startToCloseTimeoutSeconds: 120, heartbeatTimeoutSeconds: 10, waitForCancellation: input.wait,
+  });
+  await cs.workflow.waitForSignal("give-up");
+  long.cancel();
+  let outcome;
+  try {
+    await long;
+    outcome = { kind: "completed" };
+  } catch (e) {
+    outcome = { kind: e.kind, details: e.details };
+  }
+  cs.workflow.sideEffect(() => "went on");
+  if (!input.wait) await cs.workflow.waitForSignal("finish");
+  return outcome;
+}`
+
+// awaitActivityStarted waits until a worker started an activity of a run:
+// Cadence cancels by itself an activity that no worker started.
+func (c *cadenceTest) awaitActivityStarted(run *apiv1.WorkflowExecution, activityID string) {
+	c.t.Helper()
+	c.eventually("the activity "+activityID+" started", time.Minute, func() error {
+		resp, err := call(10*time.Second, func(ctx context.Context) (*apiv1.DescribeWorkflowExecutionResponse, error) {
+			return c.workflow.DescribeWorkflowExecution(ctx, &apiv1.DescribeWorkflowExecutionRequest{Domain: testDomain, WorkflowExecution: run})
+		})
+		if err != nil {
+			return err
+		}
+		for _, pending := range resp.GetPendingActivities() {
+			if pending.GetActivityId() == activityID && pending.GetState() == apiv1.PendingActivityState_PENDING_ACTIVITY_STATE_STARTED {
+				return nil
+			}
+		}
+		return errNotYet
+	})
+}
+
+// A Sous workflow cancels an activity that runs: the function of the
+// activity learns of it from a heartbeat (CS_CADENCE_CANCELED) and ends
+// canceled. A workflow that waits for the cancellation goes on once the
+// activity ended, with the details of its end; one that does not goes on at
+// the cancel, and the end of the activity reaches it no more.
+func TestCadenceWorkflowCancelsAnActivity(t *testing.T) {
+	in := install(t, withCadence)
+	flow, long, tasklist := unique("cad-canceling"), unique("cad-long"), unique("canceling")
+	in.publishCadence(flow, cancelingFlow, "workflow", 5_000)
+	in.publishCadence(long, longActivity, "", 90_000)
+	in.bind(unique("w-canceling"), tasklist, "workflow", map[string]string{"CancelingFlow": flow})
+	in.bind(unique("w-long"), tasklist, "activity", map[string]string{"Long": long})
+
+	for _, wait := range []bool{true, false} {
+		t.Run(fmt.Sprintf("waitForCancellation %v", wait), func(t *testing.T) {
+			c := newCadenceTest(t)
+			run := c.start("CancelingFlow", tasklist, map[string]any{"wait": wait})
+			t.Cleanup(func() { c.terminate(run) })
+			c.awaitActivityStarted(run, "act-0")
+			c.signal(run, "give-up", nil)
+			if !wait {
+				c.awaitHistory(run, "the activity canceled", func(ev *apiv1.HistoryEvent) bool {
+					return ev.GetActivityTaskCanceledEventAttributes() != nil
+				})
+				c.signal(run, "finish", nil)
+			}
+			events := c.awaitEnd(run)
+			outcome, _ := completedWith(t, events).(map[string]any)
+			requested := slices.IndexFunc(events, func(ev *apiv1.HistoryEvent) bool { return ev.GetActivityTaskCancelRequestedEventAttributes() != nil })
+			canceled := slices.IndexFunc(events, func(ev *apiv1.HistoryEvent) bool { return ev.GetActivityTaskCanceledEventAttributes() != nil })
+			wentOn := slices.IndexFunc(events, func(ev *apiv1.HistoryEvent) bool { return ev.GetMarkerRecordedEventAttributes() != nil })
+			if outcome["kind"] != "canceled" || requested < 0 || canceled < requested || wentOn < requested {
+				t.Fatalf("the run completed with %v; the cancel request is event %d, the cancellation %d, the side effect after it %d", outcome, requested, canceled, wentOn)
+			}
+			details := string(events[canceled].GetActivityTaskCanceledEventAttributes().GetDetails().GetData())
+			if !strings.Contains(details, "ActivityCanceled") || !strings.Contains(details, "CS_CADENCE_CANCELED") {
+				t.Fatalf("the activity was canceled with %q", details)
+			}
+			seen, _ := outcome["details"].(map[string]any)
+			message, _ := seen["message"].(string)
+			switch {
+			case wait && (wentOn < canceled || seen["type"] != "ActivityCanceled" || !strings.Contains(message, "CS_CADENCE_CANCELED")):
+				t.Fatalf("the workflow went on at event %d and the activity was canceled at %d; the run completed with %v", wentOn, canceled, outcome)
+			case !wait && (wentOn > canceled || outcome["details"] != nil):
+				t.Fatalf("the workflow went on at event %d and the activity was canceled at %d; the run completed with %v", wentOn, canceled, outcome)
+			}
+		})
 	}
 }
