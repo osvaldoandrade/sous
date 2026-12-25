@@ -209,7 +209,7 @@ const next = await sous.functions.listPage({ limit: 50, cursor: page.next_cursor
 
 ## Invocations
 
-`sync` runs a function and waits for it. `async` queues the run and answers at once with the id of its activation; `wait` reads the activation until it is final, asking the server to hold each read for up to a minute.
+`sync` runs a function and waits for it. `async` queues the run and answers at once with the id of its activation; `wait` reads the activation until it is final, asking the server to hold each read for up to a minute. `activations.get` takes such a `wait` for one read: a duration such as `"30s"`, or a number of seconds, of which one that is not whole goes in milliseconds, `0.5` as `500ms`, as the Rust SDK sends it, since the server reads whole seconds or a duration.
 
 ```ts
 const { activation_id } = await sous.invocations.async("resize", { ref: { version: 12 }, event: { key: "a.png" } });
