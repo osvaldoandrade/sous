@@ -26,7 +26,10 @@ type tikti struct {
 	fail atomic.Int32
 	// delay holds each answer, so that callers meet while it is under way.
 	delay time.Duration
-	forms chan url.Values
+	// answering, when set, runs before each answer of an exchange, as the
+	// time the answer takes on a clock of the test.
+	answering func()
+	forms     chan url.Values
 }
 
 func newTikti(t *testing.T) *tikti {
@@ -45,6 +48,9 @@ func newTikti(t *testing.T) *tikti {
 		}
 		k.forms <- r.PostForm
 		time.Sleep(k.delay)
+		if k.answering != nil {
+			k.answering()
+		}
 		if status := int(k.fail.Load()); status != 0 {
 			writeJSON(w, status, map[string]string{"error": "invalid_client", "error_description": "unknown key"})
 			return
@@ -133,8 +139,8 @@ func TestTheTokenIsKeptAndRenewedBeforeItExpires(t *testing.T) {
 	}
 }
 
-// AccessToken gives the token of Token with when it expires: the time of the
-// exchange plus the lifetime the token URL answered.
+// AccessToken gives the token of Token with when it expires: the time the
+// exchange started plus the lifetime the token URL answered.
 func TestAccessTokenSaysWhenTheTokenExpires(t *testing.T) {
 	k := newTikti(t)
 	s, clk := newSource(t, "key", APIKeyOptions{TokenURL: k.URL + TokenPath})
@@ -162,6 +168,29 @@ func TestAccessTokenSaysWhenTheTokenExpires(t *testing.T) {
 	}
 	if k.exchanges.Load() != 2 {
 		t.Errorf("%d exchanges", k.exchanges.Load())
+	}
+}
+
+// The lifetime of a token counts from the start of its exchange: a token that
+// took two seconds to come is taken to expire two seconds sooner, and is
+// renewed two seconds sooner.
+func TestTheLifetimeOfATokenCountsFromTheStartOfItsExchange(t *testing.T) {
+	k := newTikti(t)
+	s, clk := newSource(t, "key", APIKeyOptions{TokenURL: k.URL + TokenPath})
+	k.answering = func() { clk.advance(2 * time.Second) }
+	got, err := s.AccessToken(context.Background())
+	if want := (AccessToken{Token: "t1", ExpiresAt: now.Add(time.Hour)}); err != nil || got != want {
+		t.Errorf("AccessToken() = %+v, %v; want %+v", got, err, want)
+	}
+	// A minute before the hour that started with the exchange ends, the
+	// token is renewed.
+	clk.advance(59*time.Minute - 2*time.Second - time.Second)
+	if got := token(t, s); got != "t1" {
+		t.Fatalf("token %q a minute and a second before the end", got)
+	}
+	clk.advance(2 * time.Second)
+	if got := token(t, s); got != "t2" {
+		t.Fatalf("token %q a second past the renewal", got)
 	}
 }
 

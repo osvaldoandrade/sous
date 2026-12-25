@@ -87,9 +87,11 @@ type APIKeyOptions struct {
 type AccessToken struct {
 	// Token is the bearer token.
 	Token string
-	// ExpiresAt is when the token expires: the time of the exchange plus the
-	// lifetime the token URL answered, its expires_in. It is a time of the
-	// wall clock, without a monotonic reading, to store or to show.
+	// ExpiresAt is when the token expires: the time the exchange started plus
+	// the lifetime the token URL answered, its expires_in, so that a token
+	// that took two seconds to come is taken to expire two seconds sooner. It
+	// is a time of the wall clock, without a monotonic reading, to store or to
+	// show.
 	ExpiresAt time.Time
 }
 
@@ -214,6 +216,10 @@ func (s *APIKeySource) release() { <-s.lock }
 // exchange trades the key for a new token and keeps it. The caller holds the
 // lock.
 func (s *APIKeySource) exchange(ctx context.Context) (string, error) {
+	// The lifetime of the token counts from the start of the exchange, before
+	// its requests: the token URL starts it when it answers, a while later,
+	// and a token taken to expire too soon is renewed in time.
+	started := s.now()
 	if s.tokenURL == "" {
 		tokenURL, err := s.providerTokenURL(ctx)
 		if err != nil {
@@ -259,14 +265,13 @@ func (s *APIKeySource) exchange(ctx context.Context) (string, error) {
 	case body.AccessToken == "" || body.ExpiresIn <= 0:
 		return "", fmt.Errorf("sous: exchange the API key at %s: the answer has no token or no lifetime", s.tokenURL)
 	}
-	now := s.now()
 	lifetime := time.Duration(min(body.ExpiresIn, 366*86400)) * time.Second
 	renewBefore := s.renewBefore
 	if renewBefore <= 0 {
 		renewBefore = min(lifetime/5, maxRenewBefore)
 	}
 	s.token = body.AccessToken
-	s.expiresAt = now.Add(lifetime)
+	s.expiresAt = started.Add(lifetime)
 	// A token is used for half its lifetime at least, so that a RenewBefore
 	// longer than the lifetime does not exchange the key on every call.
 	s.renewAt = s.expiresAt.Add(-min(renewBefore, lifetime/2))
