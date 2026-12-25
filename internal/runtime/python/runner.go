@@ -51,7 +51,6 @@ import (
 	goruntime "runtime"
 	"time"
 
-	"github.com/osvaldoandrade/sous/internal/bundle"
 	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	rt "github.com/osvaldoandrade/sous/internal/runtime"
@@ -111,6 +110,8 @@ type Runner struct {
 	// meter measures the processor time of the interpreters: nil on systems
 	// where the runner goes by what they say (systemCPUMeter).
 	meter *cpuMeter
+	// bundles keeps open the bundles the runner was given.
+	bundles *rt.OpenBundles
 }
 
 // NewRunner returns a Runner wired with the same provider surface as
@@ -142,6 +143,7 @@ func New(w rt.Wiring) *Runner {
 		isolate:             w.IsolatePython,
 		keep:                w.KeepPython,
 		meter:               systemCPUMeter(),
+		bundles:             w.Bundles,
 	}
 	if r.httpClient == nil {
 		r.httpClient = egress.NewHTTPClient(func() bool { return r.allowPrivateIPCheck })
@@ -179,17 +181,14 @@ func (r *Runner) Name() string { return domain.RuntimeCSPython }
 // internal/runtime.
 func (r *Runner) Execute(ctx context.Context, bundleBytes []byte, request domain.InvocationRequest) rt.ExecutionOutput {
 	start := time.Now()
-	files, err := bundle.ExtractTar(bundleBytes)
-	if err != nil {
-		return rt.Failed("BundleError", err.Error(), cserrors.CSValidationManifest, start)
+	// The manifest and the files are read once for these bytes, at their
+	// first invocation, and so is their digest (see rt.OpenBundles).
+	opened := r.bundles.Open(bundleBytes)
+	read := rt.ReadBundle(opened, readBundle)
+	if read.failure != nil {
+		return read.failure.Outcome(start)
 	}
-	manifest, err := domain.ParseManifest(files["manifest.json"])
-	if err != nil {
-		return rt.Failed("ManifestError", err.Error(), cserrors.CSValidationManifest, start)
-	}
-	if len(files[entryFile]) == 0 {
-		return rt.Failed("BundleError", "bundle missing "+entryFile, cserrors.CSValidationManifest, start)
-	}
+	manifest, files := read.manifest, read.files
 	python3 := r.python3Path
 	if python3 == "" {
 		python3 = "python3"
@@ -211,7 +210,7 @@ func (r *Runner) Execute(ctx context.Context, bundleBytes []byte, request domain
 	allowance := int(math.Ceil(timeout.Seconds())) + 1
 	key := ""
 	if r.keep {
-		key = keyOf(request, bundleBytes, rt.EnvFromContext(ctx), memoryMB, python3)
+		key = keyOf(request, opened.Sum(), rt.EnvFromContext(ctx), memoryMB, python3)
 	}
 	p, err := r.interpreterFor(ctx, key, python3, files, memoryMB, allowance)
 	if err != nil {
