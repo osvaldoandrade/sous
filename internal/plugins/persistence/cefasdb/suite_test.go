@@ -50,6 +50,7 @@ func runSuite(t *testing.T, open func(t *testing.T) *Store) {
 		"a queued activation is abandoned once":       testAbandonActivation,
 		"children of an activation":                   testChildren,
 		"bindings are listed by exact namespace":      testBindings,
+		"a worker binding is created once":            testCreateWorkerBinding,
 		"a topic has one subscription":                testTopicClaims,
 		"a disabled subscription lets its topic go":   testDisabledSubscriptionTopics,
 		"a subscription is created once":              testCreateSubscription,
@@ -686,6 +687,58 @@ func testBindings(t *testing.T, a, b *Store) {
 	wantNotFound(t, a.DeleteWorkerBinding(ctx, tenant, "pay", "w"))
 	_, err = a.GetWorkerBinding(ctx, tenant, "pay", "w")
 	wantNotFound(t, err)
+}
+
+// A worker binding is created where its name is free, and once, and it is
+// replaced only while it is the one that was read: one that was written or
+// deleted since stays as it is.
+func testCreateWorkerBinding(t *testing.T, a, b *Store) {
+	ctx, tenant := context.Background(), newTenant()
+	binding := func(tasklist string) domain.WorkerBinding {
+		return domain.WorkerBinding{
+			Tenant: tenant, Namespace: "pay", Name: "w", Domain: "d", Tasklist: tasklist,
+			ActivityMap: map[string]domain.Ref{"Charge": {Function: "charge", Alias: "prod"}}, Enabled: true,
+		}
+	}
+	created := race(t, 16, a, b, func(s *Store, i int) (bool, error) {
+		err := s.CreateWorkerBinding(ctx, binding(fmt.Sprint("tl-", i)))
+		if errors.Is(err, persistence.ErrExists) && codeOf(err) == cserrors.CSAlreadyExists {
+			return false, nil
+		}
+		return err == nil, err
+	})
+	if created != 1 {
+		t.Fatalf("%d of 16 concurrent creates of one name succeeded, want 1", created)
+	}
+	wantNotFound(t, a.ReplaceWorkerBinding(ctx, binding("never-stored"), binding("x")))
+	wantNotFound(t, a.ReplaceWorkerBinding(ctx, domain.WorkerBinding{Tenant: tenant, Namespace: "pay", Name: "absent"}, binding("x")))
+
+	read := must(a.GetWorkerBinding(ctx, tenant, "pay", "w"))
+	replaced := race(t, 16, a, b, func(s *Store, i int) (bool, error) {
+		err := s.ReplaceWorkerBinding(ctx, read, binding(fmt.Sprint("replaced-", i)))
+		if errors.Is(err, persistence.ErrNotFound) {
+			return false, nil
+		}
+		return err == nil, err
+	})
+	if replaced != 1 {
+		t.Fatalf("%d of 16 concurrent replaces of one read succeeded, want 1", replaced)
+	}
+	stored := must(b.GetWorkerBinding(ctx, tenant, "pay", "w"))
+	if !strings.HasPrefix(stored.Tasklist, "replaced-") {
+		t.Fatalf("the binding after the replaces = %+v", stored)
+	}
+	// What was read before the replace is no longer what is stored.
+	wantNotFound(t, b.ReplaceWorkerBinding(ctx, read, binding("stale")))
+	if got := must(a.GetWorkerBinding(ctx, tenant, "pay", "w")); !reflect.DeepEqual(got, stored) {
+		t.Fatalf("a replace of a stale read stored %+v", got)
+	}
+	// The delete wins over a replace that read the binding before it.
+	check(t, b.DeleteWorkerBinding(ctx, tenant, "pay", "w"))
+	wantNotFound(t, a.ReplaceWorkerBinding(ctx, stored, binding("back")))
+	_, err := b.GetWorkerBinding(ctx, tenant, "pay", "w")
+	wantNotFound(t, err)
+	check(t, a.CreateWorkerBinding(ctx, binding("again")))
 }
 
 // codeQ gives each message of a topic to one consumer, so a tenant's topic has

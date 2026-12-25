@@ -303,6 +303,18 @@ func (c *CountingPersistence) PutWorkerBinding(ctx context.Context, rec domain.W
 	return c.Provider.PutWorkerBinding(ctx, rec)
 }
 
+// CreateWorkerBinding counts the call and passes it on.
+func (c *CountingPersistence) CreateWorkerBinding(ctx context.Context, rec domain.WorkerBinding) error {
+	c.count("CreateWorkerBinding")
+	return c.Provider.CreateWorkerBinding(ctx, rec)
+}
+
+// ReplaceWorkerBinding counts the call and passes it on.
+func (c *CountingPersistence) ReplaceWorkerBinding(ctx context.Context, read, next domain.WorkerBinding) error {
+	c.count("ReplaceWorkerBinding")
+	return c.Provider.ReplaceWorkerBinding(ctx, read, next)
+}
+
 // GetWorkerBinding counts the call and passes it on.
 func (c *CountingPersistence) GetWorkerBinding(ctx context.Context, tenant, namespace, name string) (domain.WorkerBinding, error) {
 	c.count("GetWorkerBinding")

@@ -3,6 +3,7 @@ package control
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/osvaldoandrade/sous/internal/authz"
 	"github.com/osvaldoandrade/sous/internal/domain"
@@ -171,4 +173,70 @@ func TestTheWorkerBindingRoutesRefuse(t *testing.T) {
 	api.want(http.StatusForbidden, http.MethodGet, "/flows", "", nil)
 	api.want(http.StatusForbidden, http.MethodPut, "/flows", workflowBinding, nil)
 	api.want(http.StatusForbidden, http.MethodDelete, "/flows", "", nil)
+}
+
+const paymentsBinding = `{"name":"payments","domain":"payments","tasklist":%q,"worker_id":"w1","activity_map":{"Charge":{"function":"charge"}}}`
+
+// Two bindings of one name created at once: one is stored and the other is
+// told that the name is taken. A check made before the write sees neither.
+func TestConcurrentCreatesOfOneWorkerBindingNameStoreOne(t *testing.T) {
+	store := &crossedStore{Store: newStorage(t), afterRead: meeting(2)}
+	do := adminCalls(store)
+	type answer struct {
+		tasklist string
+		status   int
+		body     string
+	}
+	answers := make(chan answer, 2)
+	for _, tasklist := range []string{"first", "second"} {
+		go func() {
+			rec := do(http.MethodPost, "cadence/workers", fmt.Sprintf(paymentsBinding, tasklist))
+			answers <- answer{tasklist: tasklist, status: rec.Code, body: rec.Body.String()}
+		}()
+	}
+	var created, refused []answer
+	for range 2 {
+		select {
+		case got := <-answers:
+			switch got.status {
+			case http.StatusCreated:
+				created = append(created, got)
+			case http.StatusConflict:
+				refused = append(refused, got)
+			default:
+				t.Fatalf("a create answered %d %s", got.status, got.body)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("the creates did not finish")
+		}
+	}
+	if len(created) != 1 || len(refused) != 1 || !strings.Contains(refused[0].body, `"CS_ALREADY_EXISTS"`) {
+		t.Fatalf("two creates of one name at once: created %+v, refused %+v; want one 201 and one 409 CS_ALREADY_EXISTS", created, refused)
+	}
+	stored, err := store.Store.GetWorkerBinding(context.Background(), "t_abc123", "ns1", "payments")
+	if err != nil || stored.Tasklist != created[0].tasklist {
+		t.Fatalf("stored %+v, %v; want the binding that was answered 201, of the task list %s", stored, err, created[0].tasklist)
+	}
+}
+
+// A PUT that a DELETE crosses, after it read the binding and before it
+// wrote, does not write the binding back: the delete wins and the PUT
+// answers 404.
+func TestADeleteWinsOverTheUpdateOfAWorkerBindingItCrosses(t *testing.T) {
+	store := &crossedStore{Store: newStorage(t), afterRead: func() {}}
+	do := adminCalls(store)
+	if rec := do(http.MethodPost, "cadence/workers", fmt.Sprintf(paymentsBinding, "first")); rec.Code != http.StatusCreated {
+		t.Fatalf("create: %d %s", rec.Code, rec.Body)
+	}
+	store.afterRead = afterTheFirst(func() {
+		if rec := do(http.MethodDelete, "cadence/workers/payments", ""); rec.Code != http.StatusNoContent {
+			t.Errorf("the delete that crosses: %d %s", rec.Code, rec.Body)
+		}
+	})
+	if rec := do(http.MethodPut, "cadence/workers/payments", fmt.Sprintf(paymentsBinding, "second")); rec.Code != http.StatusNotFound {
+		t.Fatalf("a PUT crossed by a delete: %d %s, want 404", rec.Code, rec.Body)
+	}
+	if rec := do(http.MethodGet, "cadence/workers/payments", ""); rec.Code != http.StatusNotFound {
+		t.Fatalf("the deleted binding reads %d %s: the PUT wrote it back", rec.Code, rec.Body)
+	}
 }

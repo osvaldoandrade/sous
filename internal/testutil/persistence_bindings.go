@@ -75,6 +75,25 @@ func (f *FakePersistence) PutWorkerBinding(ctx context.Context, rec domain.Worke
 	return nil
 }
 
+// CreateWorkerBinding calls CreateWorkerBindingFn; without it, it is
+// PutWorkerBinding: the fake keeps no records, so every name is free.
+func (f *FakePersistence) CreateWorkerBinding(ctx context.Context, rec domain.WorkerBinding) error {
+	if f.CreateWorkerBindingFn != nil {
+		return f.CreateWorkerBindingFn(ctx, rec)
+	}
+	return f.PutWorkerBinding(ctx, rec)
+}
+
+// ReplaceWorkerBinding calls ReplaceWorkerBindingFn; without it, it is
+// PutWorkerBinding of next: the fake keeps no records, so the one that was
+// read is the one stored.
+func (f *FakePersistence) ReplaceWorkerBinding(ctx context.Context, read, next domain.WorkerBinding) error {
+	if f.ReplaceWorkerBindingFn != nil {
+		return f.ReplaceWorkerBindingFn(ctx, read, next)
+	}
+	return f.PutWorkerBinding(ctx, next)
+}
+
 // GetWorkerBinding calls GetWorkerBindingFn; without it, there is no such
 // binding.
 func (f *FakePersistence) GetWorkerBinding(ctx context.Context, tenant, namespace, name string) (domain.WorkerBinding, error) {

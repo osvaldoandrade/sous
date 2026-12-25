@@ -13,11 +13,20 @@ import (
 	"github.com/osvaldoandrade/sous/internal/app/audit"
 	"github.com/osvaldoandrade/sous/internal/app/paging"
 	"github.com/osvaldoandrade/sous/internal/domain"
+	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 )
 
 // Store keeps the worker bindings. persistence.Provider satisfies it.
 type Store interface {
-	PutWorkerBinding(ctx context.Context, rec domain.WorkerBinding) error
+	// CreateWorkerBinding stores a new binding. It fails with
+	// domain.ErrExists while a binding of the name is there: of creates at
+	// once, one stores.
+	CreateWorkerBinding(ctx context.Context, rec domain.WorkerBinding) error
+	// ReplaceWorkerBinding stores next in place of read, the binding as
+	// GetWorkerBinding returned it. It fails with domain.ErrNotFound,
+	// storing nothing, when the binding is no longer the one that was read:
+	// it was deleted, or written, since.
+	ReplaceWorkerBinding(ctx context.Context, read, next domain.WorkerBinding) error
 	// GetWorkerBinding and DeleteWorkerBinding fail with domain.ErrNotFound
 	// when there is no binding.
 	GetWorkerBinding(ctx context.Context, tenant, namespace, name string) (domain.WorkerBinding, error)
@@ -56,6 +65,7 @@ func New(store Store, trail audit.Trail, opts Options) *Service {
 // CreateWorker validates req and creates the worker binding in the
 // namespace. A name that is taken is domain.ErrExists (409
 // CS_ALREADY_EXISTS) and changes nothing: UpdateWorker changes a binding.
+// Of creates of one name at once, one stores its binding.
 func (s *Service) CreateWorker(ctx context.Context, tenant, namespace string, req WorkerRequest) (domain.WorkerBinding, error) {
 	req.Name = strings.TrimSpace(req.Name)
 	if err := validateWorker(req, s.opts.CodecKnown); err != nil {
@@ -63,21 +73,57 @@ func (s *Service) CreateWorker(ctx context.Context, tenant, namespace string, re
 	}
 	switch _, err := s.store.GetWorkerBinding(ctx, tenant, namespace, req.Name); {
 	case err == nil:
-		return domain.WorkerBinding{}, domain.Exists(fmt.Sprintf("a worker binding named %q exists: change it with PUT", req.Name))
+		return domain.WorkerBinding{}, taken(req.Name)
 	case !errors.Is(err, domain.ErrNotFound):
 		return domain.WorkerBinding{}, err
 	}
-	return s.put(ctx, tenant, namespace, req, "cadence.worker.create")
+	rec := s.binding(tenant, namespace, req)
+	switch err := s.store.CreateWorkerBinding(ctx, rec); {
+	case errors.Is(err, domain.ErrExists):
+		return domain.WorkerBinding{}, taken(req.Name)
+	case err != nil:
+		return domain.WorkerBinding{}, err
+	}
+	s.committed(ctx, "cadence.worker.create", rec)
+	return rec, nil
 }
 
+// updateAttempts bounds how often an update of a binding writes again
+// because another request wrote the binding between its read and its write.
+const updateAttempts = 8
+
 // UpdateWorker replaces the settings of an existing worker binding with
-// those of req. It fails with domain.ErrNotFound when there is none.
+// those of req. It fails with domain.ErrNotFound when there is none, and
+// when the binding is deleted while it is updated: the delete wins.
 func (s *Service) UpdateWorker(ctx context.Context, tenant, namespace, name string, req WorkerRequest) (domain.WorkerBinding, error) {
-	if _, err := s.GetWorker(ctx, tenant, namespace, name); err != nil {
+	current, err := s.GetWorker(ctx, tenant, namespace, name)
+	if err != nil {
 		return domain.WorkerBinding{}, err
 	}
 	req.Name = name
-	return s.put(ctx, tenant, namespace, req, "cadence.worker.update")
+	if err := validateWorker(req, s.opts.CodecKnown); err != nil {
+		return domain.WorkerBinding{}, err
+	}
+	rec := s.binding(tenant, namespace, req)
+	for range updateAttempts {
+		switch err := s.store.ReplaceWorkerBinding(ctx, current, rec); {
+		case err == nil:
+			s.committed(ctx, "cadence.worker.update", rec)
+			return rec, nil
+		case !errors.Is(err, domain.ErrNotFound):
+			return domain.WorkerBinding{}, err
+		}
+		// Deleted or written since it was read: the next read tells which.
+		if current, err = s.store.GetWorkerBinding(ctx, tenant, namespace, name); err != nil {
+			return domain.WorkerBinding{}, err
+		}
+	}
+	return domain.WorkerBinding{}, cserrors.New(cserrors.CSStorageCASFailed, "the worker binding kept changing while it was updated")
+}
+
+// taken is the refusal of a name that a binding has.
+func taken(name string) error {
+	return domain.Exists(fmt.Sprintf("a worker binding named %q exists: change it with PUT", name))
 }
 
 // GetWorker reads a worker binding.
@@ -116,22 +162,14 @@ func (s *Service) DeleteWorker(ctx context.Context, tenant, namespace, name stri
 	return nil
 }
 
-// put validates req, stores the binding it describes and audits the change.
-func (s *Service) put(ctx context.Context, tenant, namespace string, req WorkerRequest, action string) (domain.WorkerBinding, error) {
-	if err := validateWorker(req, s.opts.CodecKnown); err != nil {
-		return domain.WorkerBinding{}, err
-	}
-	rec := s.binding(tenant, namespace, req)
-	if err := s.store.PutWorkerBinding(ctx, rec); err != nil {
-		return domain.WorkerBinding{}, err
-	}
+// committed audits a binding that was created or updated.
+func (s *Service) committed(ctx context.Context, action string, rec domain.WorkerBinding) {
 	s.trail.Committed(ctx, audit.Change{
-		Tenant:   tenant,
+		Tenant:   rec.Tenant,
 		Action:   action,
-		Resource: resource(tenant, namespace, rec.Name),
+		Resource: resource(rec.Tenant, rec.Namespace, rec.Name),
 		Detail:   map[string]any{"domain": rec.Domain, "tasklist": rec.Tasklist, "kind": rec.Kind},
 	})
-	return rec, nil
 }
 
 // binding is the record of a valid request: one poller and the default limit

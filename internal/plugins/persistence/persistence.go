@@ -227,6 +227,8 @@ type Provider interface {
 	EndScheduleRun(ctx context.Context, tenant, namespace, name, holder string) error
 
 	PutWorkerBinding(ctx context.Context, rec domain.WorkerBinding) error
+	CreateWorkerBinding(ctx context.Context, rec domain.WorkerBinding) error
+	ReplaceWorkerBinding(ctx context.Context, read, next domain.WorkerBinding) error
 	// GetWorkerBinding fails with ErrNotFound when there is no binding.
 	GetWorkerBinding(ctx context.Context, tenant, namespace, name string) (domain.WorkerBinding, error)
 	// ListWorkerBindings lists the bindings of a namespace, by name.

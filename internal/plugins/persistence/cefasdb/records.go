@@ -117,6 +117,22 @@ func readAs[T any](ctx context.Context, s *Store, what string, key rowKey, read 
 	return r, nil
 }
 
+// replaceJSON stores next in place of read, the record at key as a reader
+// got it before. When that record is no longer the one stored, because it
+// was deleted or written since, it stores nothing and fails with
+// persistence.NotFound(what).
+func replaceJSON[T any](ctx context.Context, s *Store, what string, key rowKey, read, next T) error {
+	stored, err := readAs(ctx, s, what, key, read)
+	if err != nil {
+		return err
+	}
+	replaced, err := s.putJSONIf(ctx, what, key, next, unchanged(stored))
+	if err != nil || replaced {
+		return err
+	}
+	return persistence.NotFound(what)
+}
+
 // removeRecord deletes the record at key and the rows of extra, which belong to
 // it. A record that is not there is persistence.NotFound(what). Two deletes of
 // one record at the same time may both succeed.
