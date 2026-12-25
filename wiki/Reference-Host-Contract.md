@@ -444,9 +444,9 @@ Source: `spec/cs.host.v1.json`.
       }
     },
     "hostCalls": {
-      "description": "A host call fails with a typed error: one of these codes of the platform, what happened, and whether making the call again may succeed. A service behind a call that fails without a code fails the call with the code of the call's failure, its error the cause, the same in every runtime: CS_STORAGE_READ_FAILED for kv.get, CS_STORAGE_WRITE_FAILED for kv.set, kv.del, kv.incr and kv.setIf, CS_CODEQ_PUBLISH_FAILED for codeq.publish, CS_HTTP_FETCH_FAILED for http.fetch, CS_CADENCE_HEARTBEAT_FAILED for cadence.heartbeat and CS_INVOKER_UNAVAILABLE for invoke; CS_INTERNAL is left for an error nothing gave a code to. The runtimes hand it to the function as each says in runtimes.",
+      "description": "A host call fails with a typed error: one of these codes of the platform, what happened, and whether making the call again may succeed. A service behind a call that fails without a code fails the call with the code of the call's failure, its error the cause, the same in every runtime: CS_STORAGE_READ_FAILED for kv.get, CS_STORAGE_WRITE_FAILED for kv.set, kv.del, kv.incr and kv.setIf, CS_CODEQ_PUBLISH_FAILED for codeq.publish, CS_HTTP_FETCH_FAILED for http.fetch, CS_CADENCE_HEARTBEAT_FAILED for cadence.heartbeat, CS_CADENCE_UNAVAILABLE for cadence.startWorkflow and the other calls of the workflow API of Cadence, and CS_INVOKER_UNAVAILABLE for invoke; CS_INTERNAL is left for an error nothing gave a code to. The runtimes hand it to the function as each says in runtimes.",
       "codes": {
-        "CS_RUNTIME_CAPABILITY_DENIED": { "retryable": false, "description": "The manifest does not grant the call: the op or the prefix of a key, a topic, a host or a scheme. Also the platform's own topics, private addresses, a response body over the limit, and a heartbeat outside a Cadence activity." },
+        "CS_RUNTIME_CAPABILITY_DENIED": { "retryable": false, "description": "The manifest does not grant the call: the op or the prefix of a key, a topic, a host, a scheme or a Cadence domain. Also the platform's own topics, private addresses, a response body over the limit, a heartbeat outside a Cadence activity, and a Cadence domain that is no longer the tenant's." },
         "CS_EGRESS_DENIED": { "retryable": false, "description": "The tenant's egress policy refuses the host." },
         "CS_VALIDATION_FAILED": { "retryable": false, "description": "An argument the call cannot take." },
         "CS_STORAGE_READ_FAILED": { "retryable": true, "description": "The storage of keys could not be read." },
@@ -459,16 +459,20 @@ Source: `spec/cs.host.v1.json`.
         "CS_HTTP_FETCH_FAILED": { "retryable": true, "description": "The request could not be completed: the host could not be resolved or reached, the connection or TLS failed, too many redirects, or the request ran out of its timeout." },
         "CS_CADENCE_HEARTBEAT_FAILED": { "retryable": true, "description": "Cadence could not be told." },
         "CS_CADENCE_CANCELED": { "retryable": false, "description": "The workflow asked to cancel the activity. A function that does not catch it ends as ActivityCanceled." },
-        "CS_NOT_FOUND": { "retryable": false, "description": "The function, the alias or the version a call names does not exist, or the function was deleted." },
+        "CS_NOT_FOUND": { "retryable": false, "description": "The function, the alias or the version a call names does not exist, or the function was deleted. For a call of the workflow API of Cadence: Cadence has no such domain, workflow or run, or the run a signal, a cancellation or a termination names closed already." },
         "CS_INVOKE_FAILED": { "retryable": false, "description": "The function a call ran failed. The error names it and its activation, and carries the code and the word on retrying of a failure it chose, so that a function that does not catch it fails the same way." },
         "CS_INVOKE_DEPTH_EXCEEDED": { "retryable": false, "description": "The call would go deeper than cs_invoker_pool.limits.invoke_depth calls from the first function of the chain. Nothing ran." },
-        "CS_RUNTIME_TIMEOUT": { "retryable": true, "description": "The function a call ran did not finish by its deadline." },
+        "CS_RUNTIME_TIMEOUT": { "retryable": true, "description": "The function a call ran did not finish by its deadline, or the run cadence.workflowResult waits for is still open when the wait ends." },
         "CS_CONCURRENCY_LIMIT": { "retryable": true, "description": "The invoker, or the function, runs as many invocations as it may: a call does not wait for room, so that functions that wait for each other cannot hold every place. Nothing ran." },
         "CS_TENANT_INFLIGHT_LIMIT": { "retryable": true, "description": "The tenant runs its share of the invoker. Nothing ran." },
         "CS_INVOKER_UNAVAILABLE": { "retryable": true, "description": "The function could not be given to an invoker or a process, or the runtime reaches no invoker." },
         "CS_SIGNATURE_INVALID": { "retryable": false, "description": "The signature of the version a call names no longer verifies. Nothing ran." },
         "CS_SECRET_NOT_FOUND": { "retryable": false, "description": "A secret of the version a call names does not exist. Nothing ran." },
         "CS_SECRET_UNAVAILABLE": { "retryable": true, "description": "The secrets of the version a call names could not be read. Nothing ran." },
+        "CS_ALREADY_EXISTS": { "retryable": false, "description": "A start of a workflow whose ID an open run holds, or that the workflowIdReusePolicy of the start refuses. The message names the run." },
+        "CS_CADENCE_UNAVAILABLE": { "retryable": true, "description": "Cadence could not be reached, or failed the call without a reason of its own: it did not answer in time, was too busy, or failed. Also a runtime that reaches no Cadence." },
+        "CS_CADENCE_QUERY_FAILED": { "retryable": false, "description": "The workflow answered the query with a failure: its handler failed, or it has none of that query type. The message is the workflow's." },
+        "CS_CADENCE_WORKFLOW_FAILED": { "retryable": false, "description": "The run cadence.workflowResult waits for closed without a result: it failed, timed out, was canceled or was terminated. The message says which, with the reason and the details Cadence recorded." },
         "CS_INTERNAL": { "retryable": true, "description": "The call failed with an error that neither the platform nor the call gave a code to, as every error without a code of its own is in the platform." }
       }
     }
@@ -637,6 +641,151 @@ Source: `spec/cs.host.v1.json`.
         "cs-js@1": { "offered": true, "names": ["cs.cadence.heartbeat"] },
         "cs-python@1": { "offered": true, "names": ["cs.cadence.heartbeat"] },
         "cs-wasm@1": { "offered": true, "names": ["cs_cadence_heartbeat"], "description": "cs_cadence_heartbeat(details_ptr, details_len) takes the details as JSON, no bytes for none, and returns 0 once the heartbeat is recorded. Once the workflow asked to cancel the activity it returns -4, and cs_last_error answers CS_CADENCE_CANCELED: a module that then ends with cs_fail_last ends as ActivityCanceled, as a cs-js function does that does not catch the error, and one that answers completes the activity. It returns -2 outside a Cadence activity, -1 for details that are out of the memory of the module or are not JSON (CS_VALIDATION_FAILED), and -3 when Cadence could not be told (CS_CADENCE_HEARTBEAT_FAILED)." }
+      }
+    },
+    "cadence.startWorkflow": {
+      "description": "Starts a run of a workflow of a Cadence domain of capabilities.cadence.domains, which must still be a domain of the tenant (cs_cadence_poller.tenant_domains), and returns it. The decisions of the run go to its task list, where a worker of the workflow, of Sous (a binding of kind workflow) or any other, takes them. Cadence gives the start a request of its own: a call made again starts another run, or is refused, as workflowIdReusePolicy says.",
+      "capability": { "manifest": "capabilities.cadence.domains" },
+      "args": [
+        { "name": "domain", "type": "string" },
+        { "name": "workflowId", "type": "string" },
+        { "name": "workflowType", "type": "string" },
+        { "name": "taskList", "type": "string" },
+        { "name": "input", "optional": true, "description": "Any JSON value, sent as its JSON; null or left out sends none." },
+        { "name": "executionStartToCloseTimeoutSeconds", "type": "number", "description": "How long the run may take." },
+        { "name": "taskStartToCloseTimeoutSeconds", "type": "number", "optional": true, "description": "How long a decision task of the run may take; 10 when left out." },
+        { "name": "workflowIdReusePolicy", "type": "string", "optional": true, "description": "AllowDuplicateFailedOnly, AllowDuplicate, RejectDuplicate or TerminateIfRunning: whether a workflow ID an earlier run used may start another. Left out, Cadence applies AllowDuplicateFailedOnly. An ID an open run holds is refused but by TerminateIfRunning." },
+        { "name": "retryPolicy", "optional": true, "description": "{initialIntervalSeconds, backoffCoefficient, maximumIntervalSeconds, maximumAttempts, nonRetriableErrorReasons, expirationIntervalSeconds}, as the retry policy of cs.workflow.scheduleActivity." },
+        { "name": "cronSchedule", "type": "string", "optional": true, "description": "A cron expression: Cadence starts a run at every time it names." },
+        { "name": "memo", "optional": true, "description": "An object of JSON values that Cadence keeps with the run, which cadence.describeWorkflow shows." }
+      ],
+      "result": "{workflowId, runId}: the run it started.",
+      "errors": ["CS_RUNTIME_CAPABILITY_DENIED", "CS_VALIDATION_FAILED", "CS_ALREADY_EXISTS", "CS_NOT_FOUND", "CS_CADENCE_UNAVAILABLE"],
+      "runtimes": {
+        "cs-js@1": { "offered": true, "names": ["cs.cadence.startWorkflow"], "description": "cs.cadence.startWorkflow({domain, workflowId, workflowType, taskList, input, executionStartToCloseTimeoutSeconds, ...}): one object, with the members of args." },
+        "cs-python@1": { "offered": false },
+        "cs-wasm@1": { "offered": false }
+      }
+    },
+    "cadence.signalWorkflow": {
+      "description": "Sends a signal, with an input, to a run of a workflow of a domain of capabilities.cadence.domains: the run runId names, or the open run of workflowId without one.",
+      "capability": { "manifest": "capabilities.cadence.domains" },
+      "args": [
+        { "name": "domain", "type": "string" },
+        { "name": "workflowId", "type": "string" },
+        { "name": "runId", "type": "string", "optional": true },
+        { "name": "signalName", "type": "string" },
+        { "name": "input", "optional": true, "description": "Any JSON value; null or left out sends none." }
+      ],
+      "result": "Nothing, once Cadence recorded the signal.",
+      "errors": ["CS_RUNTIME_CAPABILITY_DENIED", "CS_VALIDATION_FAILED", "CS_NOT_FOUND", "CS_CADENCE_UNAVAILABLE"],
+      "runtimes": {
+        "cs-js@1": { "offered": true, "names": ["cs.cadence.signalWorkflow"], "description": "cs.cadence.signalWorkflow({domain, workflowId, runId, signalName, input})" },
+        "cs-python@1": { "offered": false },
+        "cs-wasm@1": { "offered": false }
+      }
+    },
+    "cadence.signalWithStartWorkflow": {
+      "description": "Sends a signal to the open run of workflowId, of a domain of capabilities.cadence.domains, which Cadence starts first, as cadence.startWorkflow does, when the ID has no open run; and returns the run the signal went to.",
+      "capability": { "manifest": "capabilities.cadence.domains" },
+      "args": [
+        { "name": "start", "description": "The members of the args of cadence.startWorkflow." },
+        { "name": "signalName", "type": "string" },
+        { "name": "signalInput", "optional": true, "description": "Any JSON value; null or left out sends none." }
+      ],
+      "result": "{workflowId, runId}: the run the signal went to.",
+      "errors": ["CS_RUNTIME_CAPABILITY_DENIED", "CS_VALIDATION_FAILED", "CS_ALREADY_EXISTS", "CS_NOT_FOUND", "CS_CADENCE_UNAVAILABLE"],
+      "runtimes": {
+        "cs-js@1": { "offered": true, "names": ["cs.cadence.signalWithStartWorkflow"], "description": "cs.cadence.signalWithStartWorkflow({...start, signalName, signalInput}): one object." },
+        "cs-python@1": { "offered": false },
+        "cs-wasm@1": { "offered": false }
+      }
+    },
+    "cadence.queryWorkflow": {
+      "description": "Asks a run of a workflow of a domain of capabilities.cadence.domains a query, and returns what the workflow answered. A worker of the workflow answers it; the call waits for it ten seconds at the most.",
+      "capability": { "manifest": "capabilities.cadence.domains" },
+      "args": [
+        { "name": "domain", "type": "string" },
+        { "name": "workflowId", "type": "string" },
+        { "name": "runId", "type": "string", "optional": true },
+        { "name": "queryType", "type": "string" },
+        { "name": "args", "optional": true, "description": "Any JSON value; null or left out sends none." }
+      ],
+      "result": "What the workflow answered: decoded from JSON in cs-js and cs-python, or the text when it is not JSON; null (None) when it answered nothing.",
+      "errors": ["CS_RUNTIME_CAPABILITY_DENIED", "CS_VALIDATION_FAILED", "CS_NOT_FOUND", "CS_CADENCE_QUERY_FAILED", "CS_CADENCE_UNAVAILABLE"],
+      "runtimes": {
+        "cs-js@1": { "offered": true, "names": ["cs.cadence.queryWorkflow"], "description": "cs.cadence.queryWorkflow({domain, workflowId, runId, queryType, args})" },
+        "cs-python@1": { "offered": false },
+        "cs-wasm@1": { "offered": false }
+      }
+    },
+    "cadence.cancelWorkflow": {
+      "description": "Asks a run of a workflow of a domain of capabilities.cadence.domains to cancel itself, for cause: the workflow decides what it does. A run whose cancellation was asked already is no failure.",
+      "capability": { "manifest": "capabilities.cadence.domains" },
+      "args": [
+        { "name": "domain", "type": "string" },
+        { "name": "workflowId", "type": "string" },
+        { "name": "runId", "type": "string", "optional": true },
+        { "name": "cause", "type": "string", "optional": true }
+      ],
+      "result": "Nothing, once Cadence recorded the request.",
+      "errors": ["CS_RUNTIME_CAPABILITY_DENIED", "CS_VALIDATION_FAILED", "CS_NOT_FOUND", "CS_CADENCE_UNAVAILABLE"],
+      "runtimes": {
+        "cs-js@1": { "offered": true, "names": ["cs.cadence.cancelWorkflow"], "description": "cs.cadence.cancelWorkflow({domain, workflowId, runId, cause})" },
+        "cs-python@1": { "offered": false },
+        "cs-wasm@1": { "offered": false }
+      }
+    },
+    "cadence.terminateWorkflow": {
+      "description": "Ends a run of a workflow of a domain of capabilities.cadence.domains at once, for reason, with details: the workflow runs no more code.",
+      "capability": { "manifest": "capabilities.cadence.domains" },
+      "args": [
+        { "name": "domain", "type": "string" },
+        { "name": "workflowId", "type": "string" },
+        { "name": "runId", "type": "string", "optional": true },
+        { "name": "reason", "type": "string", "optional": true },
+        { "name": "details", "optional": true, "description": "Any JSON value; null or left out sends none." }
+      ],
+      "result": "Nothing, once Cadence ended the run.",
+      "errors": ["CS_RUNTIME_CAPABILITY_DENIED", "CS_VALIDATION_FAILED", "CS_NOT_FOUND", "CS_CADENCE_UNAVAILABLE"],
+      "runtimes": {
+        "cs-js@1": { "offered": true, "names": ["cs.cadence.terminateWorkflow"], "description": "cs.cadence.terminateWorkflow({domain, workflowId, runId, reason, details})" },
+        "cs-python@1": { "offered": false },
+        "cs-wasm@1": { "offered": false }
+      }
+    },
+    "cadence.describeWorkflow": {
+      "description": "Says what Cadence knows of a run of a workflow of a domain of capabilities.cadence.domains: the run runId names, or the open run of workflowId, or else its last one.",
+      "capability": { "manifest": "capabilities.cadence.domains" },
+      "args": [
+        { "name": "domain", "type": "string" },
+        { "name": "workflowId", "type": "string" },
+        { "name": "runId", "type": "string", "optional": true }
+      ],
+      "result": "{workflowId, runId, workflowType, taskList, status, closeStatus, startTimeMs, closeTimeMs, memo}: status is OPEN or CLOSED; closeStatus is COMPLETED, FAILED, CANCELED, TERMINATED, CONTINUED_AS_NEW or TIMED_OUT, and null while the run is open; the times are Unix milliseconds, closeTimeMs null while the run is open; memo is what the start kept, each field a JSON value, or the text of one that is not JSON.",
+      "errors": ["CS_RUNTIME_CAPABILITY_DENIED", "CS_VALIDATION_FAILED", "CS_NOT_FOUND", "CS_CADENCE_UNAVAILABLE"],
+      "runtimes": {
+        "cs-js@1": { "offered": true, "names": ["cs.cadence.describeWorkflow"], "description": "cs.cadence.describeWorkflow({domain, workflowId, runId})" },
+        "cs-python@1": { "offered": false },
+        "cs-wasm@1": { "offered": false }
+      }
+    },
+    "cadence.workflowResult": {
+      "description": "Waits until a run of a workflow of a domain of capabilities.cadence.domains closes and returns its result: the run runId names, or the open run of workflowId, or else its last one. It waits timeoutMs when the call gives it, and never past half a second before the deadline of the invocation, so that the function hears of a run still open and may answer. A run that continued as new is followed to the run it started.",
+      "capability": { "manifest": "capabilities.cadence.domains" },
+      "args": [
+        { "name": "domain", "type": "string" },
+        { "name": "workflowId", "type": "string" },
+        { "name": "runId", "type": "string", "optional": true },
+        { "name": "timeoutMs", "type": "integer", "optional": true, "description": "A shorter wait than the time the invocation has left." }
+      ],
+      "result": "What the run completed with: decoded from JSON in cs-js and cs-python, or the text when it is not JSON; null (None) when it completed with nothing. A run that failed, timed out, was canceled or was terminated fails the call with CS_CADENCE_WORKFLOW_FAILED, and one still open when the wait ends with CS_RUNTIME_TIMEOUT.",
+      "errors": ["CS_RUNTIME_CAPABILITY_DENIED", "CS_VALIDATION_FAILED", "CS_NOT_FOUND", "CS_CADENCE_WORKFLOW_FAILED", "CS_RUNTIME_TIMEOUT", "CS_CADENCE_UNAVAILABLE"],
+      "limits": { "reserveMs": 500 },
+      "runtimes": {
+        "cs-js@1": { "offered": true, "names": ["cs.cadence.workflowResult"], "description": "cs.cadence.workflowResult({domain, workflowId, runId, timeoutMs})" },
+        "cs-python@1": { "offered": false },
+        "cs-wasm@1": { "offered": false }
       }
     },
     "invoke": {

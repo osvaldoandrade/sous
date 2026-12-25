@@ -22,9 +22,13 @@ type CadenceProvider interface {
 
 // bindCadence exposes cs.cadence. A cs-js function runs as an activity, if at
 // all: it may send heartbeats (Host.Heartbeat), and may not schedule
-// activities.
-func bindCadence(ctx context.Context, rt *goja.Runtime, csObj *goja.Object, h *Host) error {
+// activities. Any function may start and talk to the workflows of the
+// domains of its manifest (bindWorkflows).
+func bindCadence(ctx context.Context, rt *goja.Runtime, csObj *goja.Object, h *Host, jsj *jsJSON) error {
 	cad := rt.NewObject()
+	if err := bindWorkflows(ctx, rt, cad, h, jsj); err != nil {
+		return err
+	}
 	if err := cad.Set("heartbeat", func(call goja.FunctionCall) goja.Value {
 		var details any
 		if value := call.Argument(0); present(value) {
