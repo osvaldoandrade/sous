@@ -214,7 +214,8 @@ pub struct AccessToken {
     /// The bearer token.
     pub token: String,
     /// When the token expires: the `expires_in` of its exchange, counted from
-    /// the start of the exchange on the clock of the system.
+    /// the start of the exchange on the clock of the system, or on the one
+    /// [`ApiKey::with_clock`] gave.
     pub expires_at: SystemTime,
 }
 
@@ -259,6 +260,9 @@ pub struct ApiKey {
     /// How long before its expiry a token is renewed, when the caller said;
     /// a fifth of its lifetime, a minute at most, when `None`.
     renew_before: Option<Duration>,
+    /// The clock that the expiry an [`AccessToken`] gives is on; the
+    /// system's when `None`.
+    clock: Option<Box<dyn Fn() -> SystemTime + Send + Sync>>,
     /// [`EXCHANGE_TIMEOUT`], which tests shorten.
     exchange_timeout: Duration,
     state: Mutex<State>,
@@ -307,6 +311,7 @@ impl ApiKey {
             http: None,
             user_agent: HeaderValue::from_static(SDK_USER_AGENT),
             renew_before: None,
+            clock: None,
             exchange_timeout: EXCHANGE_TIMEOUT,
             state: Mutex::new(State::default()),
         })
@@ -368,6 +373,31 @@ impl ApiKey {
     /// lifetime, so that a token serves half of it at least.
     pub fn with_renew_before(mut self, renew_before: Duration) -> Self {
         self.renew_before = Some(renew_before);
+        self
+    }
+
+    /// Puts the expiry that [`access_token`](ApiKey::access_token) gives on
+    /// the clock `now` instead of the system's: the time `now` reads at the
+    /// start of an exchange, plus the lifetime of its token. A caller that
+    /// compares the expiry with a clock of its own, or a test, gives that
+    /// clock here, as the Go and TypeScript sources take one.
+    ///
+    /// The source still renews its tokens on the monotonic clock of the
+    /// system, which no clock given here moves: `now` changes the expiry the
+    /// source reports, not when it renews.
+    ///
+    /// ```
+    /// use std::time::{Duration, SystemTime};
+    /// use sous_client::ApiKey;
+    ///
+    /// // The clock of a program that keeps its time an hour ahead of the system's.
+    /// let key = ApiKey::new("https://tikti.example.com/v1/oauth2/token", "sk_live")?
+    ///     .with_clock(|| SystemTime::now() + Duration::from_secs(3600));
+    /// # let _ = key;
+    /// # Ok::<(), sous_client::Error>(())
+    /// ```
+    pub fn with_clock(mut self, now: impl Fn() -> SystemTime + Send + Sync + 'static) -> Self {
+        self.clock = Some(Box::new(now));
         self
     }
 
@@ -477,7 +507,10 @@ impl ApiKey {
         // SDK: slow answers, of the token URL or of the control plane that
         // names it, must not stretch the token past the time Tikti gave it.
         let started = Instant::now();
-        let started_on_the_clock = SystemTime::now();
+        let started_on_the_clock = self
+            .clock
+            .as_ref()
+            .map_or_else(SystemTime::now, |now| now());
         let http = self.http()?;
         let token_url = self.token_url(state, &http).await?;
         let form = url::form_urlencoded::Serializer::new(String::new())
@@ -537,7 +570,11 @@ impl ApiKey {
             value: body.access_token,
             refresh_at: started + (lifetime - margin),
             expires_at: started + lifetime,
-            system_expires_at: started_on_the_clock + lifetime,
+            // A clock of the caller's may read a time that a year after
+            // cannot be held: the token is then said to expire at once.
+            system_expires_at: started_on_the_clock
+                .checked_add(lifetime)
+                .unwrap_or(started_on_the_clock),
         };
         let token = cached.access_token();
         state.token = Some(cached);

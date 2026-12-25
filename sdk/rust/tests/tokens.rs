@@ -294,6 +294,31 @@ async fn the_expiry_counts_from_the_start_of_the_exchange() {
     );
 }
 
+/// The expiry a source reports is on the clock it was given, as the Go and
+/// TypeScript sources take one. When it renews a token stays on the
+/// monotonic clock of the system, which no clock given moves.
+#[tokio::test]
+async fn the_expiry_is_on_the_clock_of_the_source() {
+    let hour = Duration::from_secs(3600);
+    // A clock in another century, and one in 1970.
+    for at in [
+        SystemTime::UNIX_EPOCH + Duration::from_secs(4_102_444_800),
+        SystemTime::UNIX_EPOCH,
+    ] {
+        let server = MockServer::start().await;
+        two_tokens(&server, hour.as_secs()).await;
+        let source = ApiKey::new(&format!("{}/oauth/token", server.uri()), "sk")
+            .expect("source")
+            .with_clock(move || at);
+        let first = source.access_token().await.expect("a token");
+        assert_eq!(first.token, "tok-1");
+        assert_eq!(first.expires_at, at + hour);
+        assert_eq!(source.access_token().await.expect("kept"), first);
+        let requests = server.received_requests().await.unwrap_or_default();
+        assert_eq!(exchanges(&requests), 1, "a clock at {at:?}");
+    }
+}
+
 #[tokio::test]
 async fn a_renewed_token_comes_with_the_expiry_of_its_exchange() {
     let server = MockServer::start().await;
