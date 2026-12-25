@@ -43,6 +43,17 @@ func (s *Store) DeleteSchedule(ctx context.Context, tenant, namespace, name stri
 	return s.removeRecord(ctx, "schedule", schedules.row(tenant, namespace, name), scheduleInflight.row(tenant, namespace, name))
 }
 
+// DeleteScheduleAsRead deletes read, the schedule as GetSchedule returned it,
+// and forgets where it stood, as DeleteSchedule does. A schedule that is no
+// longer the one that was read, because it was deleted or written since, is
+// persistence.ErrNotFound and stays as it is.
+func (s *Store) DeleteScheduleAsRead(ctx context.Context, read domain.Schedule) error {
+	if _, err := removeJSON(ctx, s, "schedule", schedules.row(read.Tenant, read.Namespace, read.Name), read); err != nil {
+		return err
+	}
+	return writeFailure("schedule", s.db.remove(ctx, scheduleInflight.row(read.Tenant, read.Namespace, read.Name)))
+}
+
 // GetSchedule reads a schedule.
 func (s *Store) GetSchedule(ctx context.Context, tenant, namespace, name string) (domain.Schedule, error) {
 	var rec domain.Schedule

@@ -133,6 +133,28 @@ func replaceJSON[T any](ctx context.Context, s *Store, what string, key rowKey, 
 	return persistence.NotFound(what)
 }
 
+// removeJSON removes read, the record at key as a reader got it before, and
+// returns the row it removed. When that record is no longer the one stored,
+// because it was deleted or written since, it removes nothing and fails with
+// persistence.NotFound(what). A batch write of CefasDB takes no condition, so
+// the record is removed by a conditional put that makes it expire at once:
+// every read, every listing and every write that asks for a free name take
+// it for gone.
+func removeJSON[T any](ctx context.Context, s *Store, what string, key rowKey, read T) (row, error) {
+	stored, err := readAs(ctx, s, what, key, read)
+	if err != nil {
+		return row{}, err
+	}
+	removed, err := s.db.put(ctx, row{key: key, expires: s.db.now()}, unchanged(stored))
+	if err != nil {
+		return row{}, writeFailure(what, err)
+	}
+	if !removed {
+		return row{}, persistence.NotFound(what)
+	}
+	return stored, nil
+}
+
 // removeRecord deletes the record at key and the rows of extra, which belong to
 // it. A record that is not there is persistence.NotFound(what). Two deletes of
 // one record at the same time may both succeed.

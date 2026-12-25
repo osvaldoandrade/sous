@@ -26,6 +26,14 @@ func (s *Store) ReplaceWorkerBinding(ctx context.Context, read, next domain.Work
 	return replaceJSON(ctx, s, "worker binding", workerBindings.row(read.Tenant, read.Namespace, read.Name), read, next)
 }
 
+// DeleteWorkerBindingAsRead deletes read, the binding as GetWorkerBinding
+// returned it. A binding that is no longer the one that was read, because it
+// was deleted or written since, is persistence.ErrNotFound and stays as it is.
+func (s *Store) DeleteWorkerBindingAsRead(ctx context.Context, read domain.WorkerBinding) error {
+	_, err := removeJSON(ctx, s, "worker binding", workerBindings.row(read.Tenant, read.Namespace, read.Name), read)
+	return err
+}
+
 // GetWorkerBinding reads a worker binding, or fails with ErrNotFound.
 func (s *Store) GetWorkerBinding(ctx context.Context, tenant, namespace, name string) (domain.WorkerBinding, error) {
 	var rec domain.WorkerBinding

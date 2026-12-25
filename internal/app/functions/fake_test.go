@@ -2,6 +2,8 @@ package functions
 
 import (
 	"context"
+	"reflect"
+	"slices"
 	"time"
 
 	"github.com/osvaldoandrade/sous/internal/domain"
@@ -9,6 +11,12 @@ import (
 
 // fakeStore is a Store over plain values. A field ending in Err makes the
 // call of the same name fail.
+//
+// The schedules, subscriptions and bindings are what the store holds. A
+// conditional write takes effect only on a trigger that is still the one it
+// was given. crossSchedules, crossSubscriptions and crossBindings, when set,
+// run once before the first write of a trigger of their kind, as another
+// request that changes the triggers between the listing and the write.
 type fakeStore struct {
 	functions map[string]domain.Function
 	drafts    []putDraft
@@ -20,7 +28,9 @@ type fakeStore struct {
 	subscriptions []domain.Subscription
 	bindings      []domain.WorkerBinding
 
-	createErr, softDeleteErr, latestErr, deleteScheduleErr error
+	crossSchedules, crossSubscriptions, crossBindings func(*fakeStore)
+
+	createErr, softDeleteErr, latestErr error
 
 	purged, deletedSchedules, deletedSubscriptions, deletedBindings []string
 	putBindings                                                     []domain.WorkerBinding
@@ -96,38 +106,109 @@ func (f *fakeStore) GetSBOM(context.Context, string, string, string, int64) ([]b
 	return f.sbom, nil
 }
 
-func (f *fakeStore) ListAllSchedules(context.Context) ([]domain.Schedule, error) {
-	return f.schedules, nil
+// cross runs a crossing request, once.
+func (f *fakeStore) cross(request *func(*fakeStore)) {
+	if c := *request; c != nil {
+		*request = nil
+		c(f)
+	}
 }
 
-func (f *fakeStore) DeleteSchedule(_ context.Context, _, _, name string) error {
-	if f.deleteScheduleErr != nil {
-		return f.deleteScheduleErr
+func (f *fakeStore) ListAllSchedules(context.Context) ([]domain.Schedule, error) {
+	return slices.Clone(f.schedules), nil
+}
+
+func (f *fakeStore) scheduleAt(tenant, namespace, name string) int {
+	return slices.IndexFunc(f.schedules, func(s domain.Schedule) bool {
+		return s.Tenant == tenant && s.Namespace == namespace && s.Name == name
+	})
+}
+
+func (f *fakeStore) GetSchedule(_ context.Context, tenant, namespace, name string) (domain.Schedule, error) {
+	i := f.scheduleAt(tenant, namespace, name)
+	if i < 0 {
+		return domain.Schedule{}, domain.NotFound("schedule")
 	}
-	f.deletedSchedules = append(f.deletedSchedules, name)
+	return f.schedules[i], nil
+}
+
+func (f *fakeStore) DeleteScheduleAsRead(_ context.Context, read domain.Schedule) error {
+	f.cross(&f.crossSchedules)
+	i := f.scheduleAt(read.Tenant, read.Namespace, read.Name)
+	if i < 0 || !reflect.DeepEqual(f.schedules[i], read) {
+		return domain.NotFound("schedule")
+	}
+	f.schedules = slices.Delete(f.schedules, i, i+1)
+	f.deletedSchedules = append(f.deletedSchedules, read.Name)
 	return nil
 }
 
 func (f *fakeStore) ListSubscriptionBindings(context.Context, string, string) ([]domain.Subscription, error) {
-	return f.subscriptions, nil
+	return slices.Clone(f.subscriptions), nil
 }
 
-func (f *fakeStore) DeleteSubscriptionBinding(_ context.Context, _, _, name string) error {
-	f.deletedSubscriptions = append(f.deletedSubscriptions, name)
+// subscriptionAt finds a subscription by its name: the store holds those of
+// one namespace.
+func (f *fakeStore) subscriptionAt(name string) int {
+	return slices.IndexFunc(f.subscriptions, func(s domain.Subscription) bool { return s.Name == name })
+}
+
+func (f *fakeStore) GetSubscriptionBinding(_ context.Context, _, _, name string) (domain.Subscription, error) {
+	i := f.subscriptionAt(name)
+	if i < 0 {
+		return domain.Subscription{}, domain.NotFound("subscription")
+	}
+	return f.subscriptions[i], nil
+}
+
+func (f *fakeStore) DeleteSubscriptionBindingAsRead(_ context.Context, read domain.Subscription) error {
+	f.cross(&f.crossSubscriptions)
+	i := f.subscriptionAt(read.Name)
+	if i < 0 || !reflect.DeepEqual(f.subscriptions[i], read) {
+		return domain.NotFound("subscription")
+	}
+	f.subscriptions = slices.Delete(f.subscriptions, i, i+1)
+	f.deletedSubscriptions = append(f.deletedSubscriptions, read.Name)
 	return nil
 }
 
 func (f *fakeStore) ListAllWorkerBindings(context.Context) ([]domain.WorkerBinding, error) {
-	return f.bindings, nil
+	return slices.Clone(f.bindings), nil
 }
 
-func (f *fakeStore) PutWorkerBinding(_ context.Context, rec domain.WorkerBinding) error {
-	f.putBindings = append(f.putBindings, rec)
+func (f *fakeStore) bindingAt(tenant, namespace, name string) int {
+	return slices.IndexFunc(f.bindings, func(b domain.WorkerBinding) bool {
+		return b.Tenant == tenant && b.Namespace == namespace && b.Name == name
+	})
+}
+
+func (f *fakeStore) GetWorkerBinding(_ context.Context, tenant, namespace, name string) (domain.WorkerBinding, error) {
+	i := f.bindingAt(tenant, namespace, name)
+	if i < 0 {
+		return domain.WorkerBinding{}, domain.NotFound("worker binding")
+	}
+	return f.bindings[i], nil
+}
+
+func (f *fakeStore) ReplaceWorkerBinding(_ context.Context, read, next domain.WorkerBinding) error {
+	f.cross(&f.crossBindings)
+	i := f.bindingAt(read.Tenant, read.Namespace, read.Name)
+	if i < 0 || !reflect.DeepEqual(f.bindings[i], read) {
+		return domain.NotFound("worker binding")
+	}
+	f.bindings[i] = next
+	f.putBindings = append(f.putBindings, next)
 	return nil
 }
 
-func (f *fakeStore) DeleteWorkerBinding(_ context.Context, _, _, name string) error {
-	f.deletedBindings = append(f.deletedBindings, name)
+func (f *fakeStore) DeleteWorkerBindingAsRead(_ context.Context, read domain.WorkerBinding) error {
+	f.cross(&f.crossBindings)
+	i := f.bindingAt(read.Tenant, read.Namespace, read.Name)
+	if i < 0 || !reflect.DeepEqual(f.bindings[i], read) {
+		return domain.NotFound("worker binding")
+	}
+	f.bindings = slices.Delete(f.bindings, i, i+1)
+	f.deletedBindings = append(f.deletedBindings, read.Name)
 	return nil
 }
 

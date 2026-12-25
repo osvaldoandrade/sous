@@ -331,6 +331,10 @@ Stops the function on every path and frees its name. Required action:
 2. What triggers it is removed: its schedules, with their rules on codeQ, its
    subscriptions, and its activities in worker bindings. A worker binding left
    without activities is deleted; one that maps other activities keeps them.
+   Each trigger is written as the delete read it. One that another request
+   changes at the same moment, pointing it at another function or adding an
+   activity to it, is read again and keeps that change, and one that another
+   request deletes stays deleted.
 3. Its aliases, versions and drafts are removed, and the record last.
 
 A function created again under the name starts without aliases or versions.

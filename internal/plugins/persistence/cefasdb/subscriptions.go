@@ -268,6 +268,23 @@ func (s *Store) ListAllSubscriptionBindings(ctx context.Context) ([]domain.Subsc
 	return listJSON[domain.Subscription](ctx, s, "subscription bindings", subscriptions)
 }
 
+// DeleteSubscriptionBindingAsRead deletes read, the binding as
+// GetSubscriptionBinding returned it, then frees its topic by the claim the
+// binding holds it by (releaseTopic). A binding that is no longer the one
+// that was read, because it was deleted or written since, is
+// persistence.ErrNotFound and stays as it is, with its topic.
+func (s *Store) DeleteSubscriptionBindingAsRead(ctx context.Context, read domain.Subscription) error {
+	removed, err := removeJSON(ctx, s, "subscription binding", subscriptions.row(read.Tenant, read.Namespace, read.Name), read)
+	if err != nil {
+		return err
+	}
+	was, err := storedSubscriptionOf(removed)
+	if err != nil {
+		return err
+	}
+	return s.releaseTopic(ctx, was)
+}
+
 // DeleteSubscriptionBinding removes the binding, then frees its topic by the
 // claim the binding holds it by (releaseTopic).
 func (s *Store) DeleteSubscriptionBinding(ctx context.Context, tenant, namespace, name string) error {
