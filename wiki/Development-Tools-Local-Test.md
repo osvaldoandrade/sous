@@ -35,7 +35,7 @@ cs fn test . --event fixtures/happy.json --stack .stack/run/sous.yaml --tenant a
 | `cs.invoke` | fails: one function runs | fails: one function runs |
 | `cs.cadence.heartbeat` | fails: the run is no activity | fails: the run is no activity |
 
-The function runs as the tenant of `--tenant`, which defaults to `CS_TENANT` and then to the tenant of the profile in use, in the namespace of `--namespace`, which defaults as for every command. Without a tenant from any of them the command says to pass `--tenant`, and runs nothing. The checks of the manifest hold as offline, and the sizes of the result, of the error and of the log are those of the file (`cs_invoker_pool.limits`).
+The function runs as the tenant of `--tenant`, which defaults to `CS_TENANT` and then to the tenant of the profile in use, in the namespace of `--namespace`, which defaults as for every command. Without a tenant from any of them the command says to pass `--tenant`, and runs nothing. The checks of the manifest hold as offline, and the sizes of the result, of the error and of the log are those of the file (`cs_invoker_pool.limits`), as is how large a file of a cs-python function may grow in its scratch directory (`python_scratch_mb`).
 
 Three things are worth knowing before the first run:
 

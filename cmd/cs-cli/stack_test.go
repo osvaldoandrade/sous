@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -494,6 +495,40 @@ func TestFnTestOnAStackKeepsToItsConfiguration(t *testing.T) {
 	res, r := invoked(t, "fn", "test", function(t, `return {statusCode: 200, body: "x".repeat(10000)}`), "--stack", s.config, "--tenant", tenant)
 	if r.code != 0 || res.Result == nil || len(res.Result.Body) == 0 || len(res.Result.Body) > 2048 {
 		t.Fatalf("a result past the limit of the installation: exit %d, a body of %d bytes", r.code, len(res.Result.Body))
+	}
+}
+
+// A cs-python function is held to the scratch directory the installation
+// gives its interpreters: no file of it grows past
+// cs_invoker_pool.limits.python_scratch_mb of the file under --stack.
+func TestFnTestOnAStackHoldsAPythonFunctionToTheScratchOfTheInstallation(t *testing.T) {
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("no python3 on the PATH")
+	}
+	s := startStandIns(t, replacing(t, "    python_scratch_mb: 64\n", "    python_scratch_mb: 1\n"))
+	dir := t.TempDir()
+	for name, content := range map[string]string{
+		"manifest.json": `{"schema":"cs.function.script.v1","runtime":"cs-python","entry":"function.py","handler":"default",
+"limits":{"timeoutMs":10000,"memoryMb":64,"maxConcurrency":1},
+"capabilities":{"kv":{"prefixes":["e2e:"],"ops":["get"]},"codeq":{"publishTopics":[]},"http":{"allowHosts":[],"timeoutMs":1000}}}`,
+		"function.py": `
+def handler(event, ctx):
+    try:
+        with open("big", "wb") as f:
+            f.write(bytes(2 << 20))
+    except OSError as e:
+        return {"errno": e.errno}
+    return {"errno": 0}
+`,
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	res, r := invoked(t, "fn", "test", dir, "--stack", s.config, "--tenant", tenant)
+	// 27 is EFBIG, on Linux and on macOS.
+	if r.code != 0 || res.Result == nil || res.Result.Body != `{"errno":27}` {
+		t.Fatalf("a file of 2 MB with a scratch of 1 MB: exit %d, %+v %+v\n%s", r.code, res.Result, res.Error, r.stderr)
 	}
 }
 

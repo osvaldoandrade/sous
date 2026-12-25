@@ -35,8 +35,9 @@ const stackTimeout = 20 * time.Second
 // stack opens the services of the Sous installation whose server the file
 // configFile configures, as a function of tenant reaches them: the storage
 // and the queue the file names, behind the adapters the invoker gives its
-// own runtimes, with the sizes the file cuts an outcome to and the egress
-// policy the tenant stored. A request of the function is refused a private
+// own runtimes, with the sizes the file cuts an outcome to, the scratch
+// directory it gives a cs-python interpreter and the egress policy the
+// tenant stored. A request of the function is refused a private
 // address as the invoker refuses it: the wiring says nothing else.
 //
 // It fails with a *cli.StackConfigError when the file is not a
@@ -80,6 +81,7 @@ func stack(ctx context.Context, configFile, tenant string) (_ cli.StackServices,
 			KV:             hostservices.NewKV(store),
 			CodeQ:          hostservices.NewPublisher(queue, cfg),
 			MaxResultBytes: limits.MaxResultBytes, MaxErrorBytes: limits.MaxErrorBytes, MaxLogBytes: limits.MaxLogBytes,
+			PythonScratchMB: limits.PythonScratchMB,
 		},
 		Egress: matcher,
 		Close:  opened.Close,
