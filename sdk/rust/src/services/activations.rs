@@ -101,9 +101,6 @@ pub struct Logs {
     client: Client,
 }
 
-/// The lines of a page when none is given.
-const DEFAULT_LIMIT: u32 = 100;
-
 /// How many times a log is read again, after its activation ended, before a
 /// page without `eof` is taken as its end.
 const MAX_REREADS: u32 = 3;
@@ -236,7 +233,9 @@ struct LogStream {
     logs: Logs,
     activation_id: String,
     cursor: Option<String>,
-    limit: u32,
+    /// The lines of a page, when the caller named a number; the server pages
+    /// by its own otherwise.
+    limit: Option<u32>,
     each: Duration,
     follow: bool,
     phase: Phase,
@@ -261,7 +260,7 @@ impl LogStream {
             activation_id: activation_id.to_owned(),
             read: cursor.is_some(),
             cursor,
-            limit: options.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, 500),
+            limit: options.limit.map(|limit| limit.clamp(1, 500)),
             each: options
                 .wait
                 .unwrap_or(MAX_WAIT)
@@ -301,7 +300,7 @@ impl LogStream {
                         .query("format", "ndjson")
                         .query_opt("wait", hold.as_deref())
                         .query_opt("cursor", self.cursor.as_deref())
-                        .query("limit", self.limit.to_string())
+                        .query_opt("limit", self.limit)
                         .accept(Some("application/x-ndjson"))
                         .response()
                         .await?;
@@ -393,10 +392,12 @@ impl LogStream {
             } else {
                 Phase::Done
             }
-        } else if self.entries >= self.limit {
-            Phase::Fetch
-        } else if !self.terminal && self.entries > 0 {
-            // Lines of a live log came: there may be more already.
+        } else if self.entries > 0 {
+            // Lines came, of a full page or of a live log: there may be more
+            // already. The page sent no limit unless the caller named one, so
+            // a full page is not told from another, as in the Go SDK. Once
+            // the activation ended, the reads again count from here.
+            self.rereads = 0;
             Phase::Fetch
         } else if !self.terminal {
             Phase::Wait
@@ -404,9 +405,6 @@ impl LogStream {
             // The activation ended, and its log may be stored a moment after
             // its record: read it again a few times before taking the end of
             // what is stored as the end of the log.
-            if self.entries > 0 {
-                self.rereads = 0;
-            }
             self.rereads += 1;
             if self.rereads > MAX_REREADS {
                 Phase::Done
@@ -414,5 +412,36 @@ impl LogStream {
                 Phase::Pause(Duration::from_millis(250) * (1 << (self.rereads - 1)))
             }
         };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A follower of a log whose activation ended, with the options a caller
+    /// gives by default.
+    fn after_the_end() -> LogStream {
+        let client = Client::builder()
+            .base_url("http://127.0.0.1:9")
+            .tenant("acme")
+            .build()
+            .expect("client");
+        let mut stream = LogStream::new(client, "act-1", LogOptions::default(), true);
+        stream.terminal = true;
+        stream
+    }
+
+    /// A page that held lines may not be the last, full or not: without a
+    /// limit of the caller's, the follower cannot tell a full page, and reads
+    /// the next at once, as the Go SDK does.
+    #[test]
+    fn after_the_end_a_page_with_lines_is_followed_by_the_next_at_once() {
+        let mut stream = after_the_end();
+        stream.entries = 2;
+        stream.last_offset = Some(1);
+        stream.end_of_page(false, Some("2".into()));
+        assert!(matches!(stream.phase, Phase::Fetch));
+        assert_eq!(stream.cursor.as_deref(), Some("2"));
     }
 }
