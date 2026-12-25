@@ -167,8 +167,8 @@ func testReplaceSubscription(t *testing.T, a, b *Store) {
 	}
 
 	// The write is refused after the claim, when the subscription changes
-	// between the two: the claim goes, unless the subscription as it is
-	// stored consumes the topic.
+	// between the two: a claim the write made goes, and one it only renewed,
+	// which the subscription had before, stays.
 	stale, err := a.getJSON(ctx, "subscription binding", subscriptions.row(tenant, "default", "orders"), new(domain.Subscription))
 	check(t, err)
 	paused := moved
@@ -324,7 +324,8 @@ func testGiveUpClaims(t *testing.T, a, b *Store) {
 	}
 
 	// A claim that no longer holds is taken over, which makes it this
-	// write's to give up.
+	// write's to give up. The topic is then free at once, not only when the
+	// grace of the claim is over.
 	check(t, a.CreateSubscriptionBinding(ctx, binding("crashed", "left")))
 	check(t, a.db.remove(ctx, subscriptions.row(tenant, "default", "crashed")))
 	after := later(b, 2*topicClaimGrace)
@@ -332,8 +333,11 @@ func testGiveUpClaims(t *testing.T, a, b *Store) {
 	if !heir.made {
 		t.Fatal("taking over a claim that no longer holds does not count as making it")
 	}
+	if topicFree(t, after, tenant, "left") {
+		t.Fatal("a claim that was taken over a moment ago does not hold")
+	}
 	check(t, after.giveUp(ctx, heir))
-	if !topicFree(t, later(b, 3*topicClaimGrace), tenant, "left") {
+	if !topicFree(t, after, tenant, "left") {
 		t.Fatal("the claim a write took over was not given up")
 	}
 }
