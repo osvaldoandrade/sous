@@ -201,6 +201,8 @@ The coverage tests list them as exclusions, by name.
 4. It publishes the draft.
 5. It points the alias of the options, when they name one, at the new version: the Go SDK names the alias in the publish, and the TypeScript and Rust SDKs call `setAlias` after it.
 
+An import names its file by a clean relative path, which is how the server takes the files of a bundle: `lib/zod.js`, not `./lib/zod.js`, a path with a `..` segment or an absolute one. The server reads an import by its path as the manifest writes it, so a deploy refuses another path before it sends anything, in the same words in the three SDKs: `the import "zod" names "./lib/zod.js", which is not a clean relative path inside the function directory: the server refuses such a file name`. A blank path names no file.
+
 The function is the one the options name. Without a name there, it is the one that `manifest.json` names in its `name`, which the server does not read; and without one there, the one named as the directory, by the base name of its absolute path. An empty name in the options and a blank one in the manifest count as none, and a `name` of the manifest that is not a string is refused. `functions.deploy` of TypeScript is given files and no directory, so it ends at the manifest's name and fails, before it sends anything, when there is none.
 
 The creation and the publish are `POST`s, which the client repeats only with a key (see [Retries](#retries)). Deploy gives each an `Idempotency-Key` of its own, random and made anew by every deploy, so that the client repeats them after a 429, a 503 or a network failure as it repeats the other steps.

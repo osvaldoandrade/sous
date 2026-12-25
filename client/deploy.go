@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -132,6 +134,42 @@ type manifest struct {
 	} `json:"sampling"`
 }
 
+// importPaths returns the files that the imports of the manifest name by
+// path, in the order of their specifiers. A blank path names none, as on the
+// server. A path must be one the server takes a file of a bundle under, since
+// the server reads the import by its path as the manifest writes it:
+// lib/zod.js, not ./lib/zod.js or ../shared/zod.js.
+func (m manifest) importPaths() ([]string, error) {
+	var paths []string
+	for _, spec := range slices.Sorted(maps.Keys(m.Imports)) {
+		p := m.Imports[spec].Path
+		if strings.TrimSpace(p) == "" {
+			continue
+		}
+		if !cleanRelative(p) {
+			return nil, fmt.Errorf("%w: the import %q names %q, which is not a clean relative path inside the function directory: the server refuses such a file name",
+				ErrInvalidArgument, spec, p)
+		}
+		paths = append(paths, p)
+	}
+	return paths, nil
+}
+
+// cleanRelative reports whether name is a path the server takes a file of a
+// bundle under: not empty, not absolute, without a backslash, and without a
+// segment that is empty, "." or "..".
+func cleanRelative(name string) bool {
+	if name == "" || strings.HasPrefix(name, "/") || strings.Contains(name, `\`) {
+		return false
+	}
+	for segment := range strings.SplitSeq(name, "/") {
+		if segment == "" || segment == "." || segment == ".." {
+			return false
+		}
+	}
+	return true
+}
+
 // configFor returns cfg with the manifest's defaults filled in, as the server
 // fills them in before it stores and verifies a configuration: limits left at
 // 0 take the manifest's, capabilities left nil the manifest's, in the shape of
@@ -207,11 +245,15 @@ func functionName(opts DeployOptions, m manifest, dir string) (string, error) {
 // The files are manifest.json, the entry file of the runtime the manifest
 // names (function.js for cs-js, function.py for cs-python, module.wasm for
 // cs-wasm), and the files that its imports name by path. None may be outside
-// dir, nor be read through a symbolic link that leads out of it. The publish
-// sends the configuration the version is stored with: the one of opts with
-// the manifest's limits and capabilities filled in, every field explicit,
-// which is what Sign is given to sign. The creation and the publish carry
-// Idempotency-Keys of their own, so that the client can repeat them.
+// dir, nor be read through a symbolic link that leads out of it. An import
+// names its file by a clean relative path, such as lib/zod.js, which is how
+// the server takes the files of a bundle: Deploy refuses another, with
+// ErrInvalidArgument, before it sends anything.
+//
+// The publish sends the configuration the version is stored with: the one of
+// opts with the manifest's limits and capabilities filled in, every field
+// explicit, which is what Sign is given to sign. The creation and the publish
+// carry Idempotency-Keys of their own, so that the client can repeat them.
 func (s *FunctionsService) Deploy(ctx context.Context, dir string, opts DeployOptions) (DeployResult, error) {
 	var result DeployResult
 	m, files, err := readFunctionDir(dir)
@@ -303,14 +345,12 @@ func readFunctionDir(dir string) (manifest, map[string][]byte, error) {
 	if !ok {
 		return m, nil, fmt.Errorf("%w: the manifest names the runtime %q, which is not cs-js, cs-python or cs-wasm", ErrInvalidArgument, m.Runtime)
 	}
-	files := map[string][]byte{"manifest.json": raw}
-	paths := []string{entry}
-	for _, imp := range m.Imports {
-		if imp.Path != "" {
-			paths = append(paths, imp.Path)
-		}
+	imported, err := m.importPaths()
+	if err != nil {
+		return m, nil, err
 	}
-	for _, p := range paths {
+	files := map[string][]byte{"manifest.json": raw}
+	for _, p := range append([]string{entry}, imported...) {
 		if _, done := files[p]; done {
 			continue
 		}

@@ -115,8 +115,16 @@ test("the files that imports name by path are read, and none may be outside the 
   const missing = await directory(t, { "manifest.json": JSON.stringify({ imports }), "function.js": "x" });
   await assert.rejects(readFunctionDirectory(missing), /no lib\/zod\.js in/);
 
-  const climbing = await directory(t, { "manifest.json": JSON.stringify({ imports: { up: { path: "../x.js" } } }), "function.js": "x" });
-  await assert.rejects(readFunctionDirectory(climbing), /not a clean path/);
+  // An import must name a file as the control plane takes it: by a clean relative path.
+  for (const path of ["./lib/zod.js", "lib/../lib/zod.js", "../x.js", "/etc/hosts", "lib//zod.js", "lib/./zod.js", "lib\\zod.js", "lib/"]) {
+    const unclean = await directory(t, {
+      "manifest.json": JSON.stringify({ imports: { up: { path } } }),
+      "function.js": "x",
+      "lib/zod.js": "export default 1;",
+    });
+    const message = `the import "up" names ${JSON.stringify(path)}, which is not a clean relative path inside the function directory: the server refuses such a file name`;
+    await assert.rejects(readFunctionDirectory(unclean), (e: unknown) => e instanceof SousError && e.message.endsWith(message), path);
+  }
 
   const outside = await directory(t, { "secret.js": "s" });
   const linked = await directory(t, { "manifest.json": JSON.stringify({ imports: { s: { path: "lib/secret.js" } } }), "function.js": "x" });

@@ -60,7 +60,7 @@ const MANIFEST: &str = r#"{
   "handler": "default",
   "limits": { "timeoutMs": 3000, "memoryMb": 64, "maxConcurrency": 0 },
   "capabilities": { "kv": { "prefixes": [], "ops": [] }, "codeq": { "publishTopics": [] }, "http": { "allowHosts": [], "timeoutMs": 1500 } },
-  "imports": { "greet": { "path": "./lib/greet.js" }, "zod": { "url": "https://mirror.example/zod.js" } }
+  "imports": { "greet": { "path": "lib/greet.js" }, "zod": { "url": "https://mirror.example/zod.js" } }
 }"#;
 
 /// A manifest without imports, which a deploy can sign.
@@ -330,6 +330,62 @@ async fn deploy_names_the_function_as_its_options_its_manifest_or_its_directory(
         .expect_err("a name that is not a string");
     assert!(matches!(err, Error::Manifest { .. }), "{err:?}");
     assert_eq!(count(&server).await, before);
+}
+
+/// The server takes a file of a bundle only under a clean relative path, and
+/// reads an import by its path as the manifest writes it. An import whose
+/// path is no such name is refused before anything is sent, in the words the
+/// three SDKs share.
+#[tokio::test]
+async fn deploy_refuses_an_import_that_is_no_clean_relative_path() {
+    let server = MockServer::start().await;
+    every_function(&server, "cs-js").await;
+    let client = client(&server);
+    for path in [
+        "./lib/x.js",
+        "lib/../lib/x.js",
+        "../secret.js",
+        "/etc/hosts",
+        "lib//x.js",
+        "lib/./x.js",
+        "lib\\x.js",
+        "lib/",
+    ] {
+        let manifest = json!({"name": "hello", "imports": {"util": {"path": path}}}).to_string();
+        let dir = TempDir::new(&[
+            ("manifest.json", manifest.as_bytes()),
+            ("function.js", b"x"),
+            ("lib/x.js", b"x"),
+        ]);
+        let err = client
+            .functions()
+            .deploy(dir.path(), DeployOptions::default())
+            .await
+            .expect_err("an import that is no clean relative path");
+        let want = format!(
+            "the import \"util\" names {path:?}, which is not a clean relative path inside \
+             the function directory: the server refuses such a file name"
+        );
+        assert!(
+            matches!(&err, Error::Manifest { reason, .. } if *reason == want),
+            "{path}: {err:?}"
+        );
+    }
+    assert_eq!(count(&server).await, 0);
+
+    // A blank path names no file, as on the server.
+    let dir = TempDir::new(&[
+        (
+            "manifest.json",
+            br#"{"name":"hello","imports":{"zod":{"path":"  ","url":"https://mirror.example/zod.js"}}}"#,
+        ),
+        ("function.js", b"x"),
+    ]);
+    client
+        .functions()
+        .deploy(dir.path(), DeployOptions::default())
+        .await
+        .expect("an import with a blank path");
 }
 
 /// No file of the bundle is read through a symbolic link that leads out of

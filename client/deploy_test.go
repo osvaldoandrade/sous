@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"net/http"
 	"os"
@@ -443,6 +444,60 @@ func TestDeployReadsNoFileThroughALinkOutOfTheDirectory(t *testing.T) {
 				t.Errorf("%d requests were sent", len(sent))
 			}
 		})
+	}
+}
+
+// The server takes a file of a bundle only under a clean relative path, and
+// reads an import by its path as the manifest writes it. An import whose
+// path is no such name is refused before anything is sent, in the words the
+// three SDKs share.
+func TestDeployRefusesAnImportThatIsNoCleanRelativePath(t *testing.T) {
+	for _, path := range []string{"./lib/x.js", "lib/../lib/x.js", "../secret.js", "/etc/hosts", "lib//x.js", "lib/./x.js", `lib\x.js`, "lib/"} {
+		t.Run(path, func(t *testing.T) {
+			p := &controlPlane{functions: map[string]api.Function{}}
+			h := newHarness(t, p.answer)
+			manifest, err := json.Marshal(map[string]any{"imports": map[string]any{"util": map[string]string{"path": path}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			dir := functionDir(t, "reconcile", map[string]string{"manifest.json": string(manifest), "function.js": "x", "lib/x.js": "x"})
+			_, err = h.c.Functions.Deploy(context.Background(), dir, DeployOptions{})
+			want := fmt.Sprintf("the import %q names %q, which is not a clean relative path inside the function directory: the server refuses such a file name", "util", path)
+			if !errors.Is(err, ErrInvalidArgument) || !strings.HasSuffix(err.Error(), want) {
+				t.Fatalf("error %v\nwant an invalid argument that ends in: %s", err, want)
+			}
+			if sent := h.requests(); len(sent) != 0 {
+				t.Errorf("%d requests were sent", len(sent))
+			}
+		})
+	}
+}
+
+// An import whose path is blank names no file, as on the server.
+func TestDeployReadsNoFileForAnImportWithABlankPath(t *testing.T) {
+	p := &controlPlane{functions: map[string]api.Function{}}
+	h := newHarness(t, p.answer)
+	dir := functionDir(t, "reconcile", map[string]string{
+		"manifest.json": `{"imports":{"zod":{"path":"  ","url":"https://mirror.example.com/zod.js"}}}`,
+		"function.js":   "x",
+	})
+	result, err := h.c.Functions.Deploy(context.Background(), dir, DeployOptions{})
+	if err != nil || !reflect.DeepEqual(result.Files, []string{"function.js", "manifest.json"}) {
+		t.Fatalf("deployed %q (%v)", result.Files, err)
+	}
+}
+
+// The paths an import may name are the names the server takes a file of a
+// bundle under.
+func TestTheCleanRelativePathsAreTheFileNamesOfTheServer(t *testing.T) {
+	for _, name := range []string{
+		"lib/x.js", "x.js", "a/b/c.d", "lib/..x.js", "lib/x..js", ".hidden", "lib/.hidden", "...", "a b/c",
+		"", ".", "..", "./x.js", "../x.js", "lib/../x.js", "lib/./x.js", "lib//x.js", "/x.js", "lib/", `lib\x.js`, "lib/..",
+	} {
+		_, _, _, err := bundle.BuildCanonical(map[string][]byte{"manifest.json": []byte(`{}`), "function.js": []byte("x"), name: []byte("x")})
+		if got, want := cleanRelative(name), err == nil; got != want {
+			t.Errorf("cleanRelative(%q) = %v, and the server takes the name: %v (%v)", name, got, want, err)
+		}
 	}
 }
 

@@ -116,9 +116,10 @@ export function entryFile(runtime: string): string {
 
 /**
  * The files that the imports of the manifest name by path, sorted, once
- * each. A path must be a clean path inside the function's directory, as the
- * control plane takes the files of a bundle: `lib/zod.js`, not `./lib/zod.js`
- * or `../shared/zod.js`.
+ * each. A blank path names none. A path must be one the control plane takes
+ * a file of a bundle under, since it reads the import by its path as the
+ * manifest writes it: `lib/zod.js`, not `./lib/zod.js` or
+ * `../shared/zod.js`.
  */
 export function importPaths(manifest: FunctionManifest): string[] {
   const paths = new Set<string>();
@@ -132,13 +133,20 @@ export function importPaths(manifest: FunctionManifest): string[] {
       continue;
     }
     if (!isCleanRelativePath(file)) {
-      throw new SousError(`the import ${JSON.stringify(spec)} names ${JSON.stringify(file)}, which is not a clean path inside the function's directory`);
+      throw new SousError(
+        `the import ${JSON.stringify(spec)} names ${JSON.stringify(file)}, which is not a clean relative path inside the function directory: the server refuses such a file name`,
+      );
     }
     paths.add(file);
   }
   return [...paths].sort();
 }
 
+/**
+ * Whether the control plane takes a file of a bundle under the name: not
+ * absolute, without a backslash, and without a segment that is empty, `.`
+ * or `..`.
+ */
 function isCleanRelativePath(file: string): boolean {
   if (file.startsWith("/") || file.includes("\\")) {
     return false;

@@ -242,8 +242,18 @@ test("deploy uploads the files that imports name by path, and needs them", async
   assert.equal(server.requests.length, 0);
   await sous.functions.deploy({ files: { "manifest.json": manifest, "function.js": "x", "lib/zod.js": "z" } });
   assert.deepEqual(Object.keys(draftFiles(server.requests[1])).sort(), ["function.js", "lib/zod.js", "manifest.json"]);
-  const outside = JSON.stringify({ name: "hello", imports: { up: { path: "../shared/x.js" } } });
-  await assert.rejects(sous.functions.deploy({ files: { "manifest.json": outside, "function.js": "x" } }), /not a clean path/);
+  // An import must name a file as the control plane takes it: by a clean relative path.
+  const before = server.requests.length;
+  for (const path of ["./lib/zod.js", "../shared/x.js", "/etc/hosts", "lib//zod.js"]) {
+    const unclean = JSON.stringify({ name: "hello", imports: { up: { path } } });
+    const message = `the import "up" names ${JSON.stringify(path)}, which is not a clean relative path inside the function directory: the server refuses such a file name`;
+    await assert.rejects(
+      sous.functions.deploy({ files: { "manifest.json": unclean, "function.js": "x", [path]: "z" } }),
+      (e: unknown) => e instanceof SousError && e.message === message,
+      path,
+    );
+  }
+  assert.equal(server.requests.length, before);
 });
 
 test("deploy publishes the manifest's capabilities, in the control plane's shape, unless the config gives its own", async (t) => {

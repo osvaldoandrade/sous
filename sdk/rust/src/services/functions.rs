@@ -162,7 +162,10 @@ impl Functions {
     ///    (`function.js`, `function.py` or `module.wasm`) and the files that
     ///    the manifest's imports name by `path`, none of which may be outside
     ///    the directory, nor be read through a symbolic link that leads out
-    ///    of it: such a file ends the deploy with [`Error::Io`].
+    ///    of it: such a file ends the deploy with [`Error::Io`]. A `path` is
+    ///    a clean relative one, such as `lib/zod.js`, which is how the server
+    ///    takes the files of a bundle: another ends the deploy with
+    ///    [`Error::Manifest`] before it sends anything.
     /// 4. It publishes the draft, signed by the options'
     ///    [signer](DeployOptions::with_signer) when they have one, and points
     ///    the alias of the options at the new version.
@@ -623,22 +626,24 @@ impl Bundle {
         files.insert("manifest.json".to_owned(), raw);
         files.insert(entry.clone(), read_inside(dir, Path::new(&entry))?);
         // Imports by path are files of the bundle, which the server freezes
-        // into it at publish time.
+        // into it at publish time. It reads each by its path as the manifest
+        // writes it, so the path must be a name it takes a file under. A
+        // blank path names none, as on the server.
         for (specifier, import) in manifest.imports.iter().flatten() {
-            let Some(path) = import.path.as_deref().filter(|p| !p.is_empty()) else {
+            let Some(path) = import.path.as_deref().filter(|p| !p.trim().is_empty()) else {
                 continue;
             };
-            let relative = bundle_path(path).ok_or_else(|| Error::Manifest {
-                path: manifest_path.clone(),
-                reason: format!("the import {specifier:?} names {path:?}, which is not a path inside the function"),
-            })?;
-            let key = relative
-                .components()
-                .map(|c| c.as_os_str().to_string_lossy().into_owned())
-                .collect::<Vec<_>>()
-                .join("/");
-            if let std::collections::btree_map::Entry::Vacant(slot) = files.entry(key) {
-                slot.insert(read_inside(dir, &relative)?);
+            if !is_clean_relative(path) {
+                return Err(Error::Manifest {
+                    path: manifest_path,
+                    reason: format!(
+                        "the import {specifier:?} names {path:?}, which is not a clean relative \
+                         path inside the function directory: the server refuses such a file name"
+                    ),
+                });
+            }
+            if let std::collections::btree_map::Entry::Vacant(slot) = files.entry(path.to_owned()) {
+                slot.insert(read_inside(dir, Path::new(path))?);
             }
         }
 
@@ -700,18 +705,16 @@ fn directory_name(dir: &Path) -> Option<String> {
     parts.pop().filter(|n| !n.is_empty())
 }
 
-/// A relative path that stays inside the function directory, or `None`.
-fn bundle_path(path: &str) -> Option<PathBuf> {
-    let path = Path::new(path.strip_prefix("./").unwrap_or(path));
-    let mut out = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::Normal(part) => out.push(part),
-            Component::CurDir => {}
-            _ => return None,
-        }
-    }
-    (!out.as_os_str().is_empty()).then_some(out)
+/// Whether the server takes a file of a bundle under the name: not empty, not
+/// absolute, without a backslash, and without a segment that is empty, `.` or
+/// `..`.
+fn is_clean_relative(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with('/')
+        && !name.contains('\\')
+        && name
+            .split('/')
+            .all(|segment| !matches!(segment, "" | "." | ".."))
 }
 
 #[cfg(test)]
@@ -719,15 +722,34 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_import_path_stays_inside() {
-        assert_eq!(bundle_path("lib/zod.js"), Some(PathBuf::from("lib/zod.js")));
-        assert_eq!(
-            bundle_path("./lib/zod.js"),
-            Some(PathBuf::from("lib/zod.js"))
-        );
-        assert_eq!(bundle_path("../secret"), None);
-        assert_eq!(bundle_path("/etc/passwd"), None);
-        assert_eq!(bundle_path("lib/../../x"), None);
+    fn an_import_path_is_a_name_the_server_takes() {
+        for name in [
+            "lib/zod.js",
+            "zod.js",
+            "a/b/c.d",
+            "lib/..zod.js",
+            ".hidden",
+            "...",
+            "a b/c",
+        ] {
+            assert!(is_clean_relative(name), "{name}");
+        }
+        for name in [
+            "",
+            ".",
+            "..",
+            "./lib/zod.js",
+            "../secret",
+            "lib/../x",
+            "lib/./x",
+            "lib//x",
+            "/etc/passwd",
+            "lib/",
+            "lib\\x",
+            "lib/..",
+        ] {
+            assert!(!is_clean_relative(name), "{name}");
+        }
     }
 
     fn bundle(limits: ManifestLimits, capabilities: Option<Value>) -> Bundle {
