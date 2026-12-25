@@ -35,6 +35,7 @@
 //! | [`http`] | `cs_http_fetch2` |
 //! | [`env`](mod@env) | `cs_env_get`, `cs_env_list` |
 //! | [`invoke`] | `cs_invoke` |
+//! | [`cadence`] | `cs_cadence_heartbeat` |
 //! | [`fail`], [`last_error`] | `cs_fail`, `cs_last_error` |
 //!
 //! # Failures
@@ -74,7 +75,7 @@ pub use context::{
     Trigger,
 };
 pub use error::{CsError, INVALID_EVENT, code, fail, last_error};
-pub use host::{Invoked, codeq, env, invoke, log};
+pub use host::{Invoked, cadence, codeq, env, invoke, log};
 pub use response::{HttpResponse, Response};
 pub use sous_function_macros::handler;
 

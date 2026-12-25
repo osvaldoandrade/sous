@@ -38,6 +38,9 @@ type Runner struct {
 	allowPrivateIPCheck bool
 	// invoker runs the functions that modules call. Nil runs none.
 	invoker rt.FunctionInvoker
+	// cadence records the heartbeats of the modules that run as Cadence
+	// activities. Nil records none: a heartbeat then fails.
+	cadence rt.CadenceProvider
 	// modules compiles the modules of functions once.
 	modules *modules
 }
@@ -65,6 +68,7 @@ func New(w rt.Wiring) *Runner {
 		maxLogBytes:         w.MaxLogBytes,
 		allowPrivateIPCheck: !w.AllowPrivateHosts,
 		invoker:             w.Invoker,
+		cadence:             w.Cadence,
 		modules:             newModules(w.Code),
 	}
 	if r.httpClient == nil {
@@ -126,11 +130,12 @@ func (r *Runner) Execute(ctx context.Context, bundleBytes []byte, request domain
 }
 
 // services are what the hosts of the runner serve the calls of modules
-// from. A module sends no heartbeats.
+// from.
 func (r *Runner) services() rt.Services {
 	return rt.Services{
 		KV:          r.kv,
 		CodeQ:       r.codeq,
+		Cadence:     r.cadence,
 		HTTP:        r.httpClient,
 		DenyPrivate: r.allowPrivateIPCheck,
 		MaxLogBytes: r.maxLogBytes,

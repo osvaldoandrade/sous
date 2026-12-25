@@ -59,6 +59,7 @@ extern "C" {
 #define CS_ERR_INVALID_ARG (-1) /* An argument the host cannot take: bytes beyond the memory, no room for the result, CS_VALIDATION_FAILED. */
 #define CS_ERR_CAP_DENIED (-2)  /* Refused: CS_RUNTIME_CAPABILITY_DENIED or CS_EGRESS_DENIED. */
 #define CS_ERR_HOST_FAILURE (-3) /* Anything else: the storage, codeQ or a request failed. */
+#define CS_ERR_CANCELED (-4)    /* The workflow asked to cancel the Cadence activity: CS_CADENCE_CANCELED, from cs_cadence_heartbeat alone. */
 
 /* Levels of cs_log_write; any other level is info. */
 #define CS_LOG_INFO 0
@@ -127,6 +128,18 @@ CS_IMPORT(cs_fail_last) CS_NORETURN void cs_fail_last(void);
  * {activationId, statusCode, headers, body, isBase64Encoded}, an HTTP response the module may answer as its own.
  * A called function that failed is CS_ERR_HOST_FAILURE, CS_INVOKE_FAILED in cs_last_error. */
 CS_IMPORT(cs_invoke) int32_t cs_invoke(const uint8_t *request, uint32_t request_len, cs_buf *out);
+
+/* Cadence: records details, any JSON value, or no bytes for none, as the progress of the activity the invocation runs.
+ * A long activity calls it more often than its heartbeat timeout; the invoker bounds how many heartbeats of an activity
+ * go to Cadence a second, and a call that comes sooner returns at once. The statuses:
+ *   CS_OK                recorded, and the workflow has not asked to cancel the activity;
+ *   CS_ERR_CANCELED      the workflow asked to cancel it (CS_CADENCE_CANCELED), and every later call says so: clean up
+ *                        and end with cs_fail_last, which ends the invocation as canceled, as a cs-js function ends that
+ *                        does not catch the error of its heartbeat; a module that answers completes the activity;
+ *   CS_ERR_CAP_DENIED    the invocation is no Cadence activity (CS_RUNTIME_CAPABILITY_DENIED);
+ *   CS_ERR_INVALID_ARG   the details are beyond the memory or are not JSON (CS_VALIDATION_FAILED);
+ *   CS_ERR_HOST_FAILURE  Cadence could not be told (CS_CADENCE_HEARTBEAT_FAILED); calling again may succeed. */
+CS_IMPORT(cs_cadence_heartbeat) int32_t cs_cadence_heartbeat(const uint8_t *details, uint32_t details_len);
 
 /* The first ABI, for the modules built against it: the answer packed as (ptr << 32) | len, 0 for nothing or a failure. */
 CS_IMPORT(cs_kv_get) uint64_t cs_kv_get(const uint8_t *key, uint32_t key_len);

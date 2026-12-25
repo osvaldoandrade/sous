@@ -81,6 +81,11 @@ const (
 	// StatusErrHostFailure: anything else the call failed with, such as a
 	// failure of the storage or of codeQ.
 	StatusErrHostFailure int32 = -3
+	// StatusErrCanceled: the workflow asked to cancel the Cadence activity
+	// the invocation runs, CS_CADENCE_CANCELED, which cs_cadence_heartbeat
+	// alone answers. It is no failure of the platform: the module is asked
+	// to stop.
+	StatusErrCanceled int32 = -4
 )
 
 // The levels of cs_log_write. Any other level is LevelInfo.
@@ -120,6 +125,7 @@ func Statuses() map[string]int32 {
 		"CS_ERR_INVALID_ARG":  StatusErrInvalidArg,
 		"CS_ERR_CAP_DENIED":   StatusErrCapDenied,
 		"CS_ERR_HOST_FAILURE": StatusErrHostFailure,
+		"CS_ERR_CANCELED":     StatusErrCanceled,
 	}
 }
 
