@@ -319,17 +319,15 @@ export default async function provision(input, ctx) {
 }
 ```
 
-Upload and publish it as above, with `--alias prod`. `provision-2` keeps failing: a run keeps the version it started with, which its first decision recorded in the `SousVersion` marker of its history, and the new version reaches the runs that start after it. Terminate `provision-2`, and start the run again as `provision-3`:
+Upload and publish it as above, with `--alias prod`. `provision-2` keeps failing: a run keeps the version it started with, which its first decision recorded in the `SousVersion` marker of its history, and the new version reaches the runs that start after it. Reset `provision-2` to its first decision:
 
 ```bash
 cadence --address 127.0.0.1:7833 --transport grpc --domain sous-test \
-  workflow terminate --workflow_id provision-2 --reason "fixed in a new version"
-cadence --address 127.0.0.1:7833 --transport grpc --domain sous-test \
-  workflow start --tasklist provision --workflow_type provision \
-  --workflow_id provision-3 --execution_timeout 300 --input '{}'
+  workflow reset --workflow_id provision-2 --reset_type FirstDecisionCompleted \
+  --reason "fixed in a new version"
 ```
 
-`provision-3` runs the new version: the rejection is caught, and the run closes with `WorkflowExecutionFailed`, the reason `reservation_failed`, and the details. `provision-1` keeps its result.
+The reset starts a new run of `provision-2`, with the same input, whose history stops before its first decision completed: it has no `SousVersion` marker, so the poller runs the new version for it, and `reserve_capacity` runs again. The rejection is caught, and the run closes with `WorkflowExecutionFailed`, the reason `reservation_failed`, and the details. Cadence terminates the run that kept failing, and `provision-1` keeps its result.
 
 Whether a failed activity is attempted again is up to the workflow: a `retryPolicy` in the options of `scheduleActivity` (for example `{ initialIntervalSeconds: 1, backoffCoefficient: 2, maximumAttempts: 3 }`) makes Cadence retry it, and the workflow sees only the last attempt. Sous never retries an activity by itself.
 
