@@ -43,7 +43,10 @@ type APIError struct {
 	// RequestID is the X-Request-Id of the request, to report with the error.
 	RequestID string
 	// RetryAfter is how long the answer asks to wait before the request is
-	// repeated, from its Retry-After header, or 0.
+	// repeated, from its Retry-After header, a day at most: a whole number of
+	// seconds in digits alone, or an HTTP date in the form IMF-fixdate, such
+	// as Sun, 06 Nov 1994 08:49:37 GMT. It is 0 without the header, for one
+	// that is neither, for 0 and for a date that has passed.
 	RetryAfter time.Duration
 	// Details name the fields of the request at fault, for an invalid request.
 	Details []api.ErrorDetail
@@ -189,23 +192,37 @@ func bodyStart(body []byte) string {
 	return strings.TrimSpace(s)
 }
 
-// retryAfter reads a Retry-After header: a number of seconds, or an HTTP
-// date. It returns 0 for a header that is absent or malformed.
+// maxRetryAfter is the longest wait a Retry-After gives. A day is longer than
+// any wait a client honours; it also keeps a number of seconds within the
+// range of a Duration.
+const maxRetryAfter = 24 * time.Hour
+
+// retryAfter reads a Retry-After header: a whole number of seconds written in
+// digits alone, or an HTTP date in the form IMF-fixdate (RFC 9110, section
+// 5.6.7). It returns 0 for anything else, as for a header that is absent, and
+// for a wait of 0 or a date that has passed. A longer wait than maxRetryAfter
+// is maxRetryAfter.
 func retryAfter(value string, now time.Time) time.Duration {
-	value = strings.TrimSpace(value)
+	// The spaces and tabs that HTTP allows around a field value are not part
+	// of it.
+	value = strings.Trim(value, " \t")
 	if value == "" {
 		return 0
 	}
-	if secs, err := strconv.ParseInt(value, 10, 64); err == nil {
-		if secs <= 0 {
-			return 0
+	if !strings.ContainsFunc(value, func(r rune) bool { return r < '0' || r > '9' }) {
+		// Digits fail to parse only as a number too large for 64 bits.
+		secs, err := strconv.ParseUint(value, 10, 64)
+		if err != nil || secs > uint64(maxRetryAfter/time.Second) {
+			return maxRetryAfter
 		}
-		// A day is longer than any wait a client honours; it also keeps the
-		// product below the range of a Duration.
-		return time.Duration(min(secs, 86400)) * time.Second
+		return time.Duration(secs) * time.Second
 	}
-	if at, err := http.ParseTime(value); err == nil && at.After(now) {
-		return min(at.Sub(now), 24*time.Hour)
+	// http.ParseTime also takes the obsolete forms of an HTTP date, and
+	// time.Parse an IMF-fixdate written loosely, such as in lower case or
+	// with an hour of one digit: the date must read back as it was written.
+	at, err := time.Parse(http.TimeFormat, value)
+	if err != nil || at.Format(http.TimeFormat) != value || !at.After(now) {
+		return 0
 	}
-	return 0
+	return min(at.Sub(now), maxRetryAfter)
 }
