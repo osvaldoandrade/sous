@@ -358,7 +358,7 @@ for target in sys.argv[1:]:
         s.close()
 `
 	for _, isolate := range []bool{false, true} {
-		where, err := openPlace(isolate)
+		where, err := openPlace(isolate, defaultScratch)
 		if err != nil {
 			t.Fatal(err)
 		}

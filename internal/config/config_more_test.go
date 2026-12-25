@@ -221,6 +221,9 @@ func TestInvokerSettingsAreChecked(t *testing.T) {
 		"a least above the most spares":          {func(c *Config) { n := 3; c.CSInvokerPool.Isolation.Spare, c.CSInvokerPool.Isolation.SpareMin = 2, &n }, "cs_invoker_pool.isolation.spare_min"},
 		"a least above the default most":         {func(c *Config) { n := DefaultIsolationSpare + 1; c.CSInvokerPool.Isolation.SpareMin = &n }, "cs_invoker_pool.isolation.spare_min"},
 		"a code cache of negative size":          {func(c *Config) { c.CSInvokerPool.Cache.CodeBytesMax = -1 }, "cs_invoker_pool.cache.code_bytes_max"},
+		"a python scratch of negative size":      {func(c *Config) { c.CSInvokerPool.Limits.PythonScratchMB = -1 }, "cs_invoker_pool.limits.python_scratch_mb"},
+		"a python scratch larger than is sane":   {func(c *Config) { c.CSInvokerPool.Limits.PythonScratchMB = MaxPythonScratchMB + 1 }, "cs_invoker_pool.limits.python_scratch_mb"},
+		"a python scratch given in bytes":        {func(c *Config) { c.CSInvokerPool.Limits.PythonScratchMB = 64 << 20 }, "cs_invoker_pool.limits.python_scratch_mb"},
 	} {
 		cfg := validConfigForTests()
 		tc.change(&cfg)
@@ -236,6 +239,12 @@ func TestInvokerSettingsAreChecked(t *testing.T) {
 	none := 0
 	cfg.CSInvokerPool.Isolation.Keep = &none
 	cfg.CSInvokerPool.ParentActivationHosts = []string{"gw.example.com", "203.0.113.7", "::1"}
+	for _, scratch := range []int{0, 1, 64, MaxPythonScratchMB} {
+		cfg.CSInvokerPool.Limits.PythonScratchMB = scratch
+		if err := cfg.Validate(); err != nil {
+			t.Fatalf("a valid invoker configuration with a python scratch of %d MB was refused: %v", scratch, err)
+		}
+	}
 	for _, mode := range []string{"", IsolationProcess, IsolationNone} {
 		cfg.CSInvokerPool.Isolation.Mode = mode
 		if err := cfg.Validate(); err != nil {

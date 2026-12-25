@@ -9,6 +9,11 @@ const (
 	DefaultMaxLogBytes    = 1024 * 1024
 )
 
+// DefaultPythonScratchMB is how many megabytes the scratch directory of a
+// cs-python interpreter may hold, besides the files of its bundle, when a
+// Wiring leaves it at zero.
+const DefaultPythonScratchMB = 64
+
 // Wiring is what a runtime gives the functions it runs besides their code
 // and their request: where their keys live, where their messages go, how
 // large their outcome may be, and how their requests leave the process.
@@ -45,6 +50,13 @@ type Wiring struct {
 	// process of the invoker sets it: it runs one function, one invocation
 	// at a time. False starts an interpreter for each invocation.
 	KeepPython bool
+	// PythonScratchMB is how many megabytes the scratch directory of a
+	// cs-python interpreter, which is its working directory and its /tmp, may
+	// hold besides the files of its bundle
+	// (cs_invoker_pool.limits.python_scratch_mb). Zero or less is
+	// DefaultPythonScratchMB. In namespaces of its own the interpreter
+	// cannot write more; elsewhere one that left more is not kept.
+	PythonScratchMB int
 	// Invoker runs the functions that functions call (cs.invoke). Nil makes
 	// such a call fail with CS_INVOKER_UNAVAILABLE.
 	Invoker FunctionInvoker
@@ -72,6 +84,9 @@ func (w Wiring) WithDefaults() Wiring {
 	}
 	if w.MaxLogBytes <= 0 {
 		w.MaxLogBytes = DefaultMaxLogBytes
+	}
+	if w.PythonScratchMB <= 0 {
+		w.PythonScratchMB = DefaultPythonScratchMB
 	}
 	if w.Code == nil {
 		w.Code = NewCodeCache(DefaultCodeCacheBytes)

@@ -143,6 +143,11 @@ config: |
     # not, cs-python functions fail with IsolationUnavailable. python: none
     # runs the interpreters as the server's user, for code you trust; the
     # server warns at start. The shipped image has no python3.
+    # limits.python_scratch_mb is how many megabytes each cs-python
+    # interpreter may fill with what its function writes to /tmp and its
+    # working directory. With python: namespaces that is memory of the pod,
+    # besides the memory_mb of the function: count it in the container's
+    # memory for every cs-python function that runs or is kept.
     isolation:
       mode: process
       spare: 4
@@ -156,6 +161,7 @@ config: |
       max_result_bytes: 262144
       max_error_bytes: 65536
       max_log_bytes: 1048576
+      python_scratch_mb: 64
   # The gRPC API of the Cadence frontend (uber.cadence.api.v1, port 7833).
   # cs-cadence-poller takes the tasks of the worker bindings from it, and
   # cs-invoker-pool records there the heartbeats of the activities it runs, so

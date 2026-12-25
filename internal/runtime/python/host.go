@@ -152,15 +152,18 @@ del _o, _t
 //     which Python reports as MemoryError. Other systems have no such limit
 //     for a process to put on itself, so there the memory of a cs-python
 //     function is not limited.
-//   - The size of a file it writes, on every system: at most memoryMB. A file
-//     in a filesystem kept in memory (/dev/shm, memfd) would otherwise hold
-//     memory the data limit does not count. Python then gets EFBIG.
+//   - The size of a file it writes, on every system: at most fileBytes, which
+//     is the memory of the function, or what its scratch directory may hold
+//     when that is less. A file in a filesystem kept in memory (/dev/shm,
+//     memfd) would otherwise hold memory the data limit does not count, and
+//     one file would pass the quota of the scratch directory by itself.
+//     Python then gets EFBIG.
 //   - No core file is written, since it would hold the data of the function.
 //
 // A hard limit cannot be raised again by a process without privileges, and
 // the audit hook installed next refuses the attempt. If a limit cannot be
 // set the interpreter stops here, before any code of the function ran.
-func limitsSource(memoryMB, cpuSeconds int) string {
+func limitsSource(memoryMB, cpuSeconds int, fileBytes int64) string {
 	return fmt.Sprintf(`import resource as _r, sys as _s
 def _cs_limit(res, value):
     hard = _r.getrlimit(res)[1]
@@ -173,5 +176,5 @@ _cs_limit(_r.RLIMIT_FSIZE, %d)
 if _s.platform.startswith('linux'):
     _cs_limit(_r.RLIMIT_DATA, int(open('/proc/self/statm').read().split()[5]) * _r.getpagesize() + %d)
 del _cs_limit, _r, _s
-`, cpuSeconds, int64(memoryMB)<<20, int64(memoryMB)<<20)
+`, cpuSeconds, fileBytes, int64(memoryMB)<<20)
 }

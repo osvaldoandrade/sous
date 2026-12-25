@@ -67,6 +67,11 @@ type InvokerPool struct {
 		// functions may go from its first function. Zero means
 		// DefaultInvokeDepth.
 		InvokeDepth int `yaml:"invoke_depth"`
+		// PythonScratchMB is how many megabytes the scratch directory of a
+		// cs-python interpreter, which is its working directory and its
+		// /tmp, may hold besides the files of its bundle. Zero means
+		// runtime.DefaultPythonScratchMB.
+		PythonScratchMB int `yaml:"python_scratch_mb"`
 	} `yaml:"limits"`
 	// Retry holds the operator-wide default RetryPolicy applied to
 	// async invocations whose trigger envelope does not embed an
@@ -140,6 +145,11 @@ const (
 	MaxInvokeDepth     = 32
 )
 
+// MaxPythonScratchMB bounds cs_invoker_pool.limits.python_scratch_mb. The
+// setting is in megabytes: a value in bytes, as its neighbours are, is past
+// the bound and fails the load.
+const MaxPythonScratchMB = 65536
+
 // InvokeDepth is how many calls of cs.invoke deep a chain of functions may go
 // from its first function.
 func (p InvokerPool) InvokeDepth() int {
@@ -187,6 +197,9 @@ func (p InvokerPool) validate() error {
 	}
 	if depth := p.Limits.InvokeDepth; depth < 0 || depth > MaxInvokeDepth {
 		return fmt.Errorf("cs_invoker_pool.limits.invoke_depth must be between 1 and %d, or 0 for %d (got %d)", MaxInvokeDepth, DefaultInvokeDepth, depth)
+	}
+	if scratch := p.Limits.PythonScratchMB; scratch < 0 || scratch > MaxPythonScratchMB {
+		return fmt.Errorf("cs_invoker_pool.limits.python_scratch_mb must be between 0 and %d megabytes (got %d)", MaxPythonScratchMB, scratch)
 	}
 	if size := p.Cache.CodeBytesMax; size < 0 {
 		return fmt.Errorf("cs_invoker_pool.cache.code_bytes_max must not be negative (got %d)", size)

@@ -4,10 +4,13 @@ package worker
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"reflect"
+	goruntime "runtime"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -139,6 +142,65 @@ def handler(event, ctx):
 			t.Fatalf("run %d started as %s", i, how)
 		}
 	}
+}
+
+// A pool holds the scratch directory of the cs-python interpreters of its
+// processes to its quota: no file there grows beyond it, on every system, and
+// where the interpreter runs in namespaces of its own the files together do
+// not either, over the invocations of a kept process.
+func TestAFunctionsProcessHoldsTheScratchOfItsInterpreterToTheQuota(t *testing.T) {
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skipf("python3 not on PATH: %v", err)
+	}
+	raw := pyBundle(t, 64, `
+import os, tempfile
+runs = 0
+def handler(event, ctx):
+    global runs
+    runs += 1
+    path = os.path.join(tempfile.gettempdir(), "file-%d" % runs)
+    try:
+        with open(path, "wb") as f:
+            for _ in range(event["megabytes"]):
+                f.write(bytes(1 << 20))
+        stopped = "nothing"
+    except OSError as e:
+        stopped = "errno %d" % e.errno
+    return {"statusCode": 200, "headers": {}, "body": "%d %d %s" % (runs, os.path.getsize(path), stopped)}
+`)
+	write := func(t *testing.T, h *harness, megabytes int) string {
+		t.Helper()
+		job := named("acme/fn@1", jobFor("acme", raw, 64, 20*time.Second))
+		job.Request.Event = map[string]any{"megabytes": megabytes}
+		out := h.run(t.Context(), t, job)
+		skipWithoutIsolation(t, out)
+		if out.Status != "success" || out.Result == nil {
+			t.Fatalf("outcome = %s %+v", out.Status, out.Error)
+		}
+		return out.Result.Body
+	}
+	t.Run("one file", func(t *testing.T) {
+		h := newHarness(t, func(c *Config) { c.Spare, c.Keep, c.PythonScratchMB = 1, 4, 2 })
+		// 3 MB to a file, with 2 MB of scratch and 64 MB of memory.
+		if got, want := write(t, h, 3), fmt.Sprintf("1 %d errno %d", 2<<20, syscall.EFBIG); got != want {
+			t.Fatalf("a function that writes a file of 3 MB with 2 MB of scratch answered %q, want %q", got, want)
+		}
+	})
+	t.Run("the files of a kept interpreter", func(t *testing.T) {
+		if goruntime.GOOS != "linux" {
+			t.Skip("namespaces are Linux's")
+		}
+		h := newHarness(t, func(c *Config) { c.Spare, c.Keep, c.IsolatePython, c.PythonScratchMB = 1, 4, true, 2 })
+		for run, want := range []string{
+			fmt.Sprintf("1 %d nothing", 1<<20),
+			fmt.Sprintf("2 %d nothing", 1<<20),
+			fmt.Sprintf("3 0 errno %d", syscall.ENOSPC),
+		} {
+			if got := write(t, h, 1); got != want {
+				t.Fatalf("run %d of a function that writes a megabyte to a new file, with 2 MB of scratch, answered %q, want %q", run+1, got, want)
+			}
+		}
+	})
 }
 
 // The interpreter a kept process keeps is held to the deadline of each

@@ -142,8 +142,8 @@ func New(deps roles.Deps) (*Executor, error) {
 	wiring := runtime.Wiring{
 		KV: functionKV, CodeQ: functionPublisher, Cadence: deps.CadenceHeartbeats, Invoker: e.functionCalls(),
 		MaxResultBytes: caps.MaxResultBytes, MaxErrorBytes: caps.MaxErrorBytes, MaxLogBytes: caps.MaxLogBytes,
-		IsolatePython: isolatesPython(cfg.CSInvokerPool),
-		Code:          runtime.NewCodeCache(cmp.Or(cfg.CSInvokerPool.Cache.CodeBytesMax, runtime.DefaultCodeCacheBytes)),
+		IsolatePython: isolatesPython(cfg.CSInvokerPool), PythonScratchMB: caps.PythonScratchMB,
+		Code: runtime.NewCodeCache(cmp.Or(cfg.CSInvokerPool.Cache.CodeBytesMax, runtime.DefaultCodeCacheBytes)),
 	}
 	runtimes := deps.Runtimes.Build(wiring)
 	e.runner = runtime.New(wiring, runtimes)
@@ -171,6 +171,7 @@ func (e *Executor) newWorkers(wiring runtime.Wiring) (*worker.Pool, error) {
 		Spare: spare, SpareMin: spareMin, Keep: keep, KV: wiring.KV, CodeQ: wiring.CodeQ, Cadence: wiring.Cadence, Invoker: wiring.Invoker,
 		MaxResultBytes: caps.MaxResultBytes, MaxErrorBytes: caps.MaxErrorBytes, MaxLogBytes: caps.MaxLogBytes,
 		IsolatePython:         wiring.IsolatePython,
+		PythonScratchMB:       wiring.PythonScratchMB,
 		CodeCacheBytes:        e.cfg.CSInvokerPool.Cache.CodeBytesMax,
 		ParentActivationHosts: e.cfg.CSInvokerPool.ParentActivationHosts, Logger: e.logger,
 		Started: e.metrics.FunctionProcess,

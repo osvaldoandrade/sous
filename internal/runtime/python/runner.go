@@ -108,6 +108,9 @@ type Runner struct {
 	// invocation of the same version (Wiring.KeepPython), in kept.
 	keep bool
 	kept keptSlot
+	// scratch is how many bytes the scratch directory of an interpreter may
+	// hold besides the files it starts with (Wiring.PythonScratchMB).
+	scratch int64
 	// meter measures the processor time of the interpreters: nil on systems
 	// where the runner goes by what they say (systemCPUMeter).
 	meter *cpuMeter
@@ -141,6 +144,7 @@ func New(w rt.Wiring) *Runner {
 		maxLogBytes:         w.MaxLogBytes,
 		isolate:             w.IsolatePython,
 		keep:                w.KeepPython,
+		scratch:             int64(w.PythonScratchMB) << 20,
 		meter:               systemCPUMeter(),
 	}
 	if r.httpClient == nil {
@@ -234,7 +238,9 @@ func (r *Runner) Execute(ctx context.Context, bundleBytes []byte, request domain
 	out := rt.ExecutionOutput{Status: "error"}
 	out.Logs, out.Truncated = host.Logs()
 	r.settle(runCtx, &out, host, p.run, ended)
-	if r.keep && fitForMore(p, ended) {
+	// An interpreter whose scratch directory passed its quota is not kept:
+	// it ends, and the directory goes with it.
+	if r.keep && fitForMore(p, ended) && p.where.withinQuota() {
 		r.kept.put(p)
 	} else {
 		p.stop()
@@ -257,6 +263,7 @@ func (r *Runner) interpreterFor(ctx context.Context, key, python3 string, files 
 	}
 	run := &interpreterRun{
 		memoryMB:   memoryMB,
+		fileBytes:  min(int64(memoryMB)<<20, r.scratch),
 		cpuSeconds: allowance,
 		allowance:  allowance,
 		// On Linux an interpreter in namespaces of its own is out of sight
@@ -270,7 +277,7 @@ func (r *Runner) interpreterFor(ctx context.Context, key, python3 string, files 
 	}
 	// Every interpreter gets a scratch directory of its own, removed when it
 	// ends, and runs where its place says.
-	where, err := openPlace(r.isolate)
+	where, err := openPlace(r.isolate, r.scratch)
 	if err != nil {
 		return nil, &startFailure{errType: "TempDirError", err: err}
 	}

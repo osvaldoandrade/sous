@@ -63,6 +63,9 @@ func startInterpreter(ctx context.Context, python3 string, where place, run *int
 	if err != nil {
 		return nil, err
 	}
+	// What the scratch directory holds now is what the interpreter starts
+	// with.
+	where.begin()
 	cmdCtx, kill := context.WithCancel(context.WithoutCancel(ctx))
 	p := &interp{
 		where: where, br: br, frames: newFrameReader(br.runnerReads, maxFrameBytes), run: run,
