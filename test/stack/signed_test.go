@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -168,8 +169,11 @@ func TestASignedVersionIsPublishedAndRunsOnTheStack(t *testing.T) {
 		// once more from what it remembers.
 		in.eventually(fmt.Sprintf("refusing version %d, signed by a revoked key", version), func() error {
 			_, err := sdk.Invocations.Sync(ctx, name, api.InvokeRef{Version: version}, map[string]any{})
-			if got := client.ErrorCodeOf(err); got != api.CodeSignatureInvalid {
-				return fmt.Errorf("answered %q (%v), want %s", got, err, api.CodeSignatureInvalid)
+			switch got := client.ErrorCodeOf(err); {
+			case err == nil:
+				return errors.New("the version ran")
+			case got != api.CodeSignatureInvalid:
+				return fmt.Errorf("answered %q, want %s: %w", got, api.CodeSignatureInvalid, err)
 			}
 			return nil
 		})
