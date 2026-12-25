@@ -1625,7 +1625,9 @@ subscription leaves is free for others at once.
 The record is written on the condition that the subscription is still the
 one the update read. A subscription that a `DELETE` removed meanwhile stays
 deleted: the update returns `404 CS_NOT_FOUND` and holds no topic. One that
-another change crossed is read again, and the update is made on it.
+another change crossed is read again, and the update is made on it. Only
+when several changes of one subscription cross at the same time may a topic
+that they claimed stay taken, for a minute at most.
 
 The invoker restarts the consumer with the new settings at its next
 refresh. The consumer that stops answers the message in hand first, so a
