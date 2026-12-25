@@ -22,7 +22,20 @@ use crate::retry::RetryPolicy;
 use crate::token::{ApiKey, StaticToken, TokenSource, http_url};
 
 /// The user agent of this crate, after the caller's own.
-const SDK_USER_AGENT: &str = concat!("sous-rust/", env!("CARGO_PKG_VERSION"));
+pub(crate) const SDK_USER_AGENT: &str = concat!("sous-rust/", env!("CARGO_PKG_VERSION"));
+
+/// The `User-Agent` of the calls of a client and of the requests of an
+/// API-key source: the caller's own, unless it is blank, then
+/// `sous-rust/<version>`, as the Go SDK writes it.
+pub(crate) fn user_agent(own: Option<&str>) -> Result<HeaderValue> {
+    let value = match own.map(str::trim).filter(|own| !own.is_empty()) {
+        Some(own) => format!("{own} {SDK_USER_AGENT}"),
+        None => SDK_USER_AGENT.to_owned(),
+    };
+    HeaderValue::try_from(value).map_err(|_| {
+        Error::InvalidArgument("the user agent holds characters a header cannot".into())
+    })
+}
 
 /// The namespace of namespaced calls when none is given.
 pub const DEFAULT_NAMESPACE: &str = "default";
@@ -793,7 +806,9 @@ impl ClientBuilder {
         self
     }
 
-    /// A user agent put before the crate's own `sous-rust/<version>`.
+    /// A user agent put before the crate's own `sous-rust/<version>`, in the
+    /// calls of the client and in the requests of the source of
+    /// [`api_key`](ClientBuilder::api_key).
     pub fn user_agent(mut self, user_agent: impl Into<String>) -> Self {
         self.user_agent = Some(user_agent.into());
         self
@@ -823,10 +838,13 @@ impl ClientBuilder {
             Some(http) => (http, false),
             None => (default_http_client()?, true),
         };
+        let user_agent = user_agent(self.user_agent.as_deref())?;
+        // The source of an API key names the client as its calls do.
         let tokens = match (self.tokens, self.api_key) {
             (Some(tokens), _) => Some(tokens),
             (None, Some(key)) => {
-                let mut source = ApiKey::from_provider(base_url.as_str(), key)?;
+                let mut source = ApiKey::from_provider(base_url.as_str(), key)?
+                    .naming_the_client(user_agent.clone());
                 if own {
                     source = source.sharing_own_client(&http);
                 }
@@ -834,13 +852,6 @@ impl ClientBuilder {
             }
             (None, None) => None,
         };
-        let user_agent = match self.user_agent.filter(|ua| !ua.trim().is_empty()) {
-            Some(prefix) => format!("{} {SDK_USER_AGENT}", prefix.trim()),
-            None => SDK_USER_AGENT.to_owned(),
-        };
-        let user_agent = HeaderValue::try_from(user_agent).map_err(|_| {
-            Error::InvalidArgument("the user agent holds characters a header cannot".into())
-        })?;
         Ok(Client {
             shared: Arc::new(Shared {
                 base_url,

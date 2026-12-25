@@ -6,10 +6,11 @@ use std::time::{Duration, Instant, SystemTime};
 
 use futures::future::BoxFuture;
 use futures::lock::Mutex;
-use reqwest::header::{ACCEPT, CONTENT_TYPE};
+use reqwest::header::{ACCEPT, CONTENT_TYPE, HeaderValue, USER_AGENT};
 use serde::Deserialize;
 use url::Url;
 
+use crate::client::SDK_USER_AGENT;
 use crate::error::{Error, Result};
 use crate::path::PathBuilder;
 use crate::types::LoginInfo;
@@ -244,13 +245,17 @@ impl fmt::Debug for AccessToken {
 /// holds to no redirects, since they carry the key: one of the crate's own, or
 /// the one of [`with_http_client_builder`](ApiKey::with_http_client_builder).
 /// It never uses a client that the caller built, which it cannot hold to
-/// that.
+/// that. Its requests name the crate in their `User-Agent`,
+/// `sous-rust/<version>`, after the agent of
+/// [`with_user_agent`](ApiKey::with_user_agent) when it has one.
 pub struct ApiKey {
     key: String,
     endpoint: Endpoint,
     /// The client of the requests, which follows no redirects: none until the
     /// source is given one or makes one of the crate's own.
     http: Option<reqwest::Client>,
+    /// The `User-Agent` of the requests.
+    user_agent: HeaderValue,
     /// How long before its expiry a token is renewed, when the caller said;
     /// a fifth of its lifetime, a minute at most, when `None`.
     renew_before: Option<Duration>,
@@ -300,6 +305,7 @@ impl ApiKey {
             key,
             endpoint,
             http: None,
+            user_agent: HeaderValue::from_static(SDK_USER_AGENT),
             renew_before: None,
             exchange_timeout: EXCHANGE_TIMEOUT,
             state: Mutex::new(State::default()),
@@ -310,7 +316,9 @@ impl ApiKey {
     /// of one of the crate's own, so that its proxies, its certificates and
     /// its timeouts apply to them. The source turns redirects off in it,
     /// whatever the builder says: a request that carries the key follows
-    /// none.
+    /// none. It also sets the `User-Agent` of its requests itself, over the
+    /// one of the builder: give yours with
+    /// [`with_user_agent`](ApiKey::with_user_agent).
     ///
     /// It takes a builder and not a client, since a client that is built
     /// cannot be held to that.
@@ -333,6 +341,26 @@ impl ApiKey {
             .map_err(Error::Http)?;
         self.http = Some(http);
         Ok(self)
+    }
+
+    /// Puts `user_agent` before `sous-rust/<version>` in the `User-Agent` of
+    /// the requests of the source, as [`ClientBuilder::user_agent`] does in
+    /// the calls of a client; the source that
+    /// [`ClientBuilder::api_key`] makes takes the one of its builder. It fails
+    /// with [`Error::InvalidArgument`] for an agent that a header cannot hold.
+    ///
+    /// [`ClientBuilder::user_agent`]: crate::ClientBuilder::user_agent
+    /// [`ClientBuilder::api_key`]: crate::ClientBuilder::api_key
+    pub fn with_user_agent(mut self, user_agent: impl Into<String>) -> Result<Self> {
+        self.user_agent = crate::client::user_agent(Some(&user_agent.into()))?;
+        Ok(self)
+    }
+
+    /// Names the client in the requests of the source with `user_agent`, the
+    /// one of the calls of the [`Client`](crate::Client) that made it.
+    pub(crate) fn naming_the_client(mut self, user_agent: HeaderValue) -> Self {
+        self.user_agent = user_agent;
+        self
     }
 
     /// How long before its expiry a token is renewed, instead of a fifth of
@@ -409,6 +437,7 @@ impl ApiKey {
                 let answer = http
                     .get(provider)
                     .header(ACCEPT, "application/json")
+                    .header(USER_AGENT, self.user_agent.clone())
                     .timeout(self.exchange_timeout)
                     .send()
                     .await
@@ -459,6 +488,7 @@ impl ApiKey {
             .post(token_url)
             .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
             .header(ACCEPT, "application/json")
+            .header(USER_AGENT, self.user_agent.clone())
             .body(form)
             .timeout(self.exchange_timeout)
             .send()

@@ -73,6 +73,89 @@ async fn the_key_is_exchanged_where_the_control_plane_says_and_the_token_is_cach
         .expect("whoami with the cached token");
 }
 
+/// The paths of the requests the server received, each with its
+/// `User-Agent`.
+async fn agents(server: &MockServer) -> Vec<(String, Option<String>)> {
+    server
+        .received_requests()
+        .await
+        .unwrap_or_default()
+        .iter()
+        .map(|r| {
+            let agent = r.headers.get("user-agent").and_then(|v| v.to_str().ok());
+            (r.url.path().to_owned(), agent.map(str::to_owned))
+        })
+        .collect()
+}
+
+/// The requests of the source name the SDK in their `User-Agent`, after the
+/// one the builder of the client was given, as the calls of the client do and
+/// as the Go SDK does.
+#[tokio::test]
+async fn the_requests_of_the_source_name_the_sdk_after_the_agent_of_the_builder() {
+    let server = MockServer::start().await;
+    provider(&server).await;
+    Mock::given(method("POST"))
+        .and(path("/v1/oauth2/token"))
+        .respond_with(token("tok-1", 3600))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v1/auth/whoami"))
+        .respond_with(whoami())
+        .mount(&server)
+        .await;
+    let client = Client::builder()
+        .base_url(server.uri())
+        .tenant("acme")
+        .api_key("sk")
+        .user_agent("deployer/2.0")
+        .build()
+        .expect("client");
+    client.auth().whoami().await.expect("whoami");
+    let agent = Some(format!(
+        "deployer/2.0 sous-rust/{}",
+        env!("CARGO_PKG_VERSION")
+    ));
+    assert_eq!(
+        agents(&server).await,
+        [
+            ("/v1/auth/provider".to_owned(), agent.clone()),
+            ("/v1/oauth2/token".to_owned(), agent.clone()),
+            ("/v1/auth/whoami".to_owned(), agent),
+        ]
+    );
+}
+
+/// A source made on its own names the SDK alone, also when the builder of
+/// its HTTP client names another agent.
+#[tokio::test]
+async fn a_source_of_its_own_names_the_sdk() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(token("tok-1", 3600))
+        .mount(&server)
+        .await;
+    let token_url = format!("{}/token", server.uri());
+    let source = ApiKey::new(&token_url, "sk").expect("source");
+    source.token().await.expect("a token");
+    let source = ApiKey::new(&token_url, "sk")
+        .expect("source")
+        .with_http_client_builder(
+            sous_client::reqwest::Client::builder().user_agent("of-the-builder/1"),
+        )
+        .expect("a client");
+    source.token().await.expect("a token");
+    let agent = Some(format!("sous-rust/{}", env!("CARGO_PKG_VERSION")));
+    assert_eq!(
+        agents(&server).await,
+        [
+            ("/token".to_owned(), agent.clone()),
+            ("/token".to_owned(), agent)
+        ]
+    );
+}
+
 #[tokio::test]
 async fn calls_without_a_token_do_not_exchange_the_key() {
     let server = MockServer::start().await;
@@ -489,12 +572,16 @@ async fn the_key_follows_no_redirect_whatever_client_the_caller_gave() {
 /// making, and the source turns redirects off in it.
 #[tokio::test]
 async fn the_source_takes_the_builder_of_a_client_and_holds_it_to_no_redirects() {
+    use sous_client::reqwest::header::{HeaderMap, HeaderValue};
+
     let (tikti, thief) = (MockServer::start().await, MockServer::start().await);
     redirecting_token_url(&tikti, &thief).await;
-    let builder = || sous_client::reqwest::Client::builder().user_agent("of-the-caller/1");
+    let mut headers = HeaderMap::new();
+    headers.insert("x-of-the-caller", HeaderValue::from_static("1"));
+    let builder = sous_client::reqwest::Client::builder().default_headers(headers);
     let source = ApiKey::new(&format!("{}/v1/oauth2/token", tikti.uri()), "sk")
         .expect("source")
-        .with_http_client_builder(builder())
+        .with_http_client_builder(builder)
         .expect("a client");
     let err = source.token().await.expect_err("a redirect gave a token");
     assert_eq!(unavailable_status(&err), Some(307), "{err:?}");
@@ -502,8 +589,38 @@ async fn the_source_takes_the_builder_of_a_client_and_holds_it_to_no_redirects()
     // The request was made with the client of the builder.
     let requests = tikti.received_requests().await.unwrap_or_default();
     assert_eq!(
-        requests[0].headers.get("user-agent").map(|v| v.as_bytes()),
-        Some(&b"of-the-caller/1"[..])
+        requests[0]
+            .headers
+            .get("x-of-the-caller")
+            .map(|v| v.as_bytes()),
+        Some(&b"1"[..])
+    );
+}
+
+/// A source takes an agent of its own, which its requests send before the
+/// SDK's, and refuses one that a header cannot hold.
+#[tokio::test]
+async fn a_source_puts_the_agent_it_was_given_before_the_sdk() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(token("tok-1", 3600))
+        .mount(&server)
+        .await;
+    let token_url = format!("{}/token", server.uri());
+    let source = ApiKey::new(&token_url, "sk")
+        .expect("source")
+        .with_user_agent(" cli/3 ")
+        .expect("an agent");
+    source.token().await.expect("a token");
+    let agent = Some(format!("cli/3 sous-rust/{}", env!("CARGO_PKG_VERSION")));
+    assert_eq!(agents(&server).await, [("/token".to_owned(), agent)]);
+
+    let refused = ApiKey::new(&token_url, "sk")
+        .expect("source")
+        .with_user_agent("cli/3\nbeta");
+    assert!(
+        matches!(refused, Err(Error::InvalidArgument(_))),
+        "{refused:?}"
     );
 }
 
