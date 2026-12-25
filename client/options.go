@@ -99,10 +99,11 @@ func IncludeDeleted() CallOption {
 // server holds its answer while the activation is queued or running, and
 // answers when it ended or when the wait is over, with the activation either
 // way, whose status says which (GET .../activations/{activation_id}?wait=).
-// The hold is in whole seconds, one at least and 60 at most, and shorter when
-// the context of the call or the timeout of the HTTP client ends sooner, as
-// Invocations.Wait holds its reads. A d of 0 or less waits for nothing. Other
-// calls ignore it.
+// The server holds it 60 seconds at most; a d that is not whole seconds is
+// asked in milliseconds. When the context of the call or the timeout of the
+// HTTP client ends sooner, the hold is fitted within it, in whole seconds and
+// one at least, as Invocations.Wait holds its reads. A d of 0 or less waits
+// for nothing. Other calls ignore it.
 func Wait(d time.Duration) CallOption {
 	return func(o *callOptions) { o.wait = d }
 }

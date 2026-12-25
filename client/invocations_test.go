@@ -86,8 +86,11 @@ func TestActivationsGetWaitsAsLongAsWaitSays(t *testing.T) {
 		{name: "a wait below 0", wait: Wait(-time.Second)},
 		{name: "a wait of 30 seconds", wait: Wait(30 * time.Second), want: []string{"30s"}},
 		{name: "a wait longer than the server holds", wait: Wait(2 * time.Minute), want: []string{"60s"}},
-		{name: "a wait of a second and a half", wait: Wait(1500 * time.Millisecond), want: []string{"1s"}},
-		{name: "a wait shorter than a second", wait: Wait(100 * time.Millisecond), want: []string{"1s"}},
+		// A wait that nothing cuts is asked as it is, as the TypeScript and
+		// Rust SDKs ask it: in milliseconds when it is not whole seconds.
+		{name: "a wait of a second and a half", wait: Wait(1500 * time.Millisecond), want: []string{"1500ms"}},
+		{name: "a wait shorter than a second", wait: Wait(100 * time.Millisecond), want: []string{"100ms"}},
+		{name: "a wait shorter than a millisecond", wait: Wait(100 * time.Microsecond), want: []string{"1ms"}},
 		{name: "a wait within the deadline", wait: Wait(5 * time.Second), deadline: 20 * time.Second, want: []string{"5s"}},
 		{name: "a wait cut to the deadline", wait: Wait(time.Minute), deadline: 20 * time.Second, want: []string{"17s", "18s"}},
 		{name: "a wait cut to the timeout of the HTTP client", wait: Wait(time.Minute), timeout: 30 * time.Second, want: []string{"28s"}},
