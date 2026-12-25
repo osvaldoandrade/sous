@@ -23,7 +23,8 @@ type TokenSource interface {
 
 // A TokenRefresher is a TokenSource that can replace a token the server
 // refused. A call answered with 401 asks it for a new token once, and is then
-// sent once more.
+// sent once more. When Refresh fails, the call fails with its error, wrapped
+// with what the call was doing, and not with the 401.
 type TokenRefresher interface {
 	TokenSource
 	// Refresh returns a token to use instead of refused.

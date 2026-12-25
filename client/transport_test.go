@@ -532,14 +532,23 @@ func TestA401RenewsTheTokenOnce(t *testing.T) {
 	}
 }
 
-func TestAFailedRenewalReportsBothErrors(t *testing.T) {
+// When the renewal of the token after a 401 fails, the call fails with the
+// error of the source alone, wrapped with what the client was doing, as in
+// the TypeScript and Rust SDKs: the 401 is why it renewed, not how it ended.
+func TestAFailedRenewalIsTheErrorOfTheSource(t *testing.T) {
 	renewal := errors.New("the identity provider is down")
 	h := newHarness(t, func(w http.ResponseWriter, _ request) {
 		writeError(w, http.StatusUnauthorized, string(api.CodeAuthnExpiredToken), "expired")
 	}, func(o *Options) { o.TokenSource = &refresher{err: renewal} })
 	_, err := h.c.Auth.Whoami(context.Background())
-	if !errors.Is(err, renewal) || !IsUnauthorized(err) || len(h.requests()) != 1 {
+	if !errors.Is(err, renewal) || len(h.requests()) != 1 {
 		t.Fatalf("error %v after %d requests", err, len(h.requests()))
+	}
+	if apiErr, ok := AsAPIError(err); ok {
+		t.Errorf("the error %q holds the answer %v", err, apiErr)
+	}
+	if !strings.Contains(err.Error(), "GET /v1/auth/whoami: renew the token: ") {
+		t.Errorf("the error %q does not say what the client was doing", err)
 	}
 }
 

@@ -31,7 +31,8 @@
 // names, and renews them before they expire. Its AccessToken gives the token
 // with when it expires, for a caller that stores the token or shows how long
 // it lasts. A call answered with 401 asks a TokenRefresher, such as an
-// APIKeySource, for a new token once, and is then sent once more.
+// APIKeySource, for a new token once, and is then sent once more; when the
+// renewal fails, the call fails with the error of the source.
 //
 // # Errors
 //

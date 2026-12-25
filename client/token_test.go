@@ -532,6 +532,22 @@ func TestNewAPIKeySourceChecksItsOptions(t *testing.T) {
 	}
 }
 
+// A key that the token URL refuses when a 401 asks for a new token fails the
+// call with ErrAPIKeyRefused, the error of the source, and not with the 401.
+func TestARenewalWithARefusedKeyIsErrAPIKeyRefused(t *testing.T) {
+	k := newTikti(t)
+	s, _ := newSource(t, "key", APIKeyOptions{TokenURL: k.URL + TokenPath})
+	token(t, s)
+	k.fail.Store(http.StatusUnauthorized)
+	h := newHarness(t, func(w http.ResponseWriter, _ request) {
+		writeError(w, http.StatusUnauthorized, string(api.CodeAuthnExpiredToken), "expired")
+	}, func(o *Options) { o.TokenSource = s })
+	_, err := h.c.Auth.Whoami(context.Background())
+	if !errors.Is(err, ErrAPIKeyRefused) || IsUnauthorized(err) || len(h.requests()) != 1 {
+		t.Fatalf("error %v after %d requests", err, len(h.requests()))
+	}
+}
+
 // A client with an API key renews a token the server refuses and repeats the
 // call with the new one.
 func TestAClientRenewsARefusedTokenOfItsAPIKey(t *testing.T) {

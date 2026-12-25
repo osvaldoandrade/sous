@@ -143,7 +143,9 @@ func (t *transport) do(ctx context.Context, c *call, opts []CallOption) (*answer
 				renewed = true
 				renewedToken, rerr := refresher.Refresh(ctx, token)
 				if rerr != nil {
-					return nil, fmt.Errorf("%w; renew the token: %w", apiErr, rerr)
+					// The 401 is why the token was renewed; the call ends with
+					// why it could not be.
+					return nil, fmt.Errorf("sous: %s: renew the token: %w", c, rerr)
 				}
 				token, fresh = renewedToken, true
 				// The renewal and its retry come on top of the attempts.
