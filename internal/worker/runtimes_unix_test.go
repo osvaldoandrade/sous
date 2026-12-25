@@ -51,6 +51,9 @@ func TestAProcessBuildsItsRuntimesOnce(t *testing.T) {
 	if _, ok := w.CodeQ.(remoteCodeQ); !ok {
 		t.Fatalf("the messages of functions go to %T, not to the invoker", w.CodeQ)
 	}
+	if _, ok := w.Workflows.(remoteWorkflows); !ok {
+		t.Fatalf("the calls of functions to Cadence go to %T, not to the invoker", w.Workflows)
+	}
 
 	// Settings no Pool sends build them anew rather than run on wrong ones.
 	run.AllowPrivateHosts = true

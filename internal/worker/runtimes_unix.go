@@ -69,6 +69,7 @@ func (c *child) buildRuntimes(settings runtimeSettings) *runtime.Runner {
 		KV:                remoteKV{c},
 		CodeQ:             remoteCodeQ{c},
 		Cadence:           remoteCadence{c},
+		Workflows:         remoteWorkflows{c},
 		Invoker:           remoteInvoker{c},
 		MaxResultBytes:    settings.maxResultBytes,
 		MaxErrorBytes:     settings.maxErrorBytes,

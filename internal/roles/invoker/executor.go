@@ -141,6 +141,7 @@ func New(deps roles.Deps) (*Executor, error) {
 	caps := cfg.CSInvokerPool.Limits
 	wiring := runtime.Wiring{
 		KV: functionKV, CodeQ: functionPublisher, Cadence: deps.CadenceHeartbeats, Invoker: e.functionCalls(),
+		Workflows:      functionWorkflows(deps),
 		MaxResultBytes: caps.MaxResultBytes, MaxErrorBytes: caps.MaxErrorBytes, MaxLogBytes: caps.MaxLogBytes,
 		IsolatePython: isolatesPython(cfg.CSInvokerPool), PythonScratchMB: caps.PythonScratchMB,
 		Code:    runtime.NewCodeCache(cmp.Or(cfg.CSInvokerPool.Cache.CodeBytesMax, runtime.DefaultCodeCacheBytes)),
@@ -157,6 +158,16 @@ func New(deps roles.Deps) (*Executor, error) {
 		e.workers = workers
 	}
 	return e, nil
+}
+
+// functionWorkflows serves the calls of functions to the workflow API of
+// Cadence from the frontend deps has, on the domains the configuration gives
+// each tenant; nil, which fails such a call, when deps has no Cadence.
+func functionWorkflows(deps roles.Deps) runtime.CadenceWorkflows {
+	if deps.CadenceWorkflows == nil {
+		return nil
+	}
+	return hostservices.NewWorkflows(deps.CadenceWorkflows, deps.Config.CSCadencePoller.TenantDomains)
 }
 
 // openBundles returns where the runtimes keep what they read from the bundles
@@ -182,6 +193,7 @@ func (e *Executor) newWorkers(wiring runtime.Wiring) (*worker.Pool, error) {
 	}
 	return worker.New(worker.Config{
 		Spare: spare, SpareMin: spareMin, Keep: keep, KV: wiring.KV, CodeQ: wiring.CodeQ, Cadence: wiring.Cadence, Invoker: wiring.Invoker,
+		Workflows:      wiring.Workflows,
 		MaxResultBytes: caps.MaxResultBytes, MaxErrorBytes: caps.MaxErrorBytes, MaxLogBytes: caps.MaxLogBytes,
 		IsolatePython:         wiring.IsolatePython,
 		PythonScratchMB:       wiring.PythonScratchMB,
