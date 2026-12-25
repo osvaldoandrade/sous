@@ -19,10 +19,10 @@
       "hostCallErrors": "Every call returns an i32 status, one of statuses: 0 or 1 when it succeeded, negative when it failed. A call that answers bytes takes the address of a buffer descriptor (cs_buf: two little-endian u32, the address of the bytes and their length), which it checks before it does anything; on 0 it asked the module's cs_alloc for room, copied the bytes there and wrote the descriptor, and on any other status the descriptor is {0, 0}. The bytes are the module's to free. cs_last_error answers the last failure of a call in the invocation as JSON, in the error model of errors.hostCalls. cs_kv_get and cs_http_fetch, of the first ABI, answer bytes packed as (ptr << 32) | len instead, or 0 when there is nothing, the call was refused or it failed, and cs_last_error says which; cs_kv_get ends the invocation when the storage fails, so that a missing key is never taken for a failure.",
       "statuses": {
         "0": "The call succeeded.",
-        "1": "The call succeeded with nothing to answer: the key has no value, the version has no such secret, the condition of cs_kv_set_if did not hold and nothing was written, or no call failed yet.",
+        "1": "The call succeeded with nothing to answer: the key has no value, the version has no such secret, the condition of cs_kv_set_if did not hold and nothing was written, a workflow answered a query or completed with nothing, or no call failed yet.",
         "-1": "An argument the host cannot take: memory out of bounds, a result the module has no room for, or CS_VALIDATION_FAILED.",
         "-2": "The call was refused: CS_RUNTIME_CAPABILITY_DENIED or CS_EGRESS_DENIED.",
-        "-3": "Anything else the call failed with, such as a failure of the storage or of codeQ.",
+        "-3": "Anything else the call failed with, such as a failure of the storage, of codeQ or of Cadence.",
         "-4": "The workflow asked to cancel the Cadence activity the invocation runs: CS_CADENCE_CANCELED, which cs_cadence_heartbeat alone answers. Nothing of the platform failed: the module is asked to stop."
       },
       "errorImports": {
@@ -493,7 +493,7 @@
       "runtimes": {
         "cs-js@1": { "offered": true, "names": ["cs.cadence.startWorkflow"], "description": "cs.cadence.startWorkflow({domain, workflowId, workflowType, taskList, input, executionStartToCloseTimeoutSeconds, ...}): one object, with the members of args." },
         "cs-python@1": { "offered": true, "names": ["cs.cadence.start_workflow"], "description": "cs.cadence.start_workflow(domain, workflow_id, workflow_type, task_list, input=None, *, execution_start_to_close_timeout_seconds, task_start_to_close_timeout_seconds=0, workflow_id_reuse_policy=None, retry_policy=None, cron_schedule=None, memo=None) returns {\"workflowId\", \"runId\"}." },
-        "cs-wasm@1": { "offered": false }
+        "cs-wasm@1": { "offered": true, "names": ["cs_cadence_start_workflow"], "description": "cs_cadence_start_workflow(req_ptr, req_len, out) takes the members of args as JSON, as cs-js takes them, and answers {workflowId, runId} as JSON in out." }
       }
     },
     "cadence.signalWorkflow": {
@@ -511,7 +511,7 @@
       "runtimes": {
         "cs-js@1": { "offered": true, "names": ["cs.cadence.signalWorkflow"], "description": "cs.cadence.signalWorkflow({domain, workflowId, runId, signalName, input})" },
         "cs-python@1": { "offered": true, "names": ["cs.cadence.signal_workflow"], "description": "cs.cadence.signal_workflow(domain, workflow_id, signal_name, input=None, *, run_id=None)" },
-        "cs-wasm@1": { "offered": false }
+        "cs-wasm@1": { "offered": true, "names": ["cs_cadence_signal_workflow"], "description": "cs_cadence_signal_workflow(req_ptr, req_len) takes the members of args as JSON." }
       }
     },
     "cadence.signalWithStartWorkflow": {
@@ -527,7 +527,7 @@
       "runtimes": {
         "cs-js@1": { "offered": true, "names": ["cs.cadence.signalWithStartWorkflow"], "description": "cs.cadence.signalWithStartWorkflow({...start, signalName, signalInput}): one object." },
         "cs-python@1": { "offered": true, "names": ["cs.cadence.signal_with_start_workflow"], "description": "cs.cadence.signal_with_start_workflow(domain, workflow_id, workflow_type, task_list, signal_name, signal_input=None, *, input=None, execution_start_to_close_timeout_seconds, ...), with the keyword arguments of start_workflow." },
-        "cs-wasm@1": { "offered": false }
+        "cs-wasm@1": { "offered": true, "names": ["cs_cadence_signal_with_start_workflow"], "description": "cs_cadence_signal_with_start_workflow(req_ptr, req_len, out) takes the members of a start, signalName and signalInput as JSON, and answers {workflowId, runId} as JSON in out." }
       }
     },
     "cadence.queryWorkflow": {
@@ -545,7 +545,7 @@
       "runtimes": {
         "cs-js@1": { "offered": true, "names": ["cs.cadence.queryWorkflow"], "description": "cs.cadence.queryWorkflow({domain, workflowId, runId, queryType, args})" },
         "cs-python@1": { "offered": true, "names": ["cs.cadence.query_workflow"], "description": "cs.cadence.query_workflow(domain, workflow_id, query_type, args=None, *, run_id=None)" },
-        "cs-wasm@1": { "offered": false }
+        "cs-wasm@1": { "offered": true, "names": ["cs_cadence_query_workflow"], "description": "cs_cadence_query_workflow(req_ptr, req_len, out) takes the members of args as JSON, and answers the bytes the workflow answered in out, or 1 when it answered nothing." }
       }
     },
     "cadence.cancelWorkflow": {
@@ -562,7 +562,7 @@
       "runtimes": {
         "cs-js@1": { "offered": true, "names": ["cs.cadence.cancelWorkflow"], "description": "cs.cadence.cancelWorkflow({domain, workflowId, runId, cause})" },
         "cs-python@1": { "offered": true, "names": ["cs.cadence.cancel_workflow"], "description": "cs.cadence.cancel_workflow(domain, workflow_id, *, run_id=None, cause=None)" },
-        "cs-wasm@1": { "offered": false }
+        "cs-wasm@1": { "offered": true, "names": ["cs_cadence_cancel_workflow"], "description": "cs_cadence_cancel_workflow(req_ptr, req_len) takes the members of args as JSON." }
       }
     },
     "cadence.terminateWorkflow": {
@@ -580,7 +580,7 @@
       "runtimes": {
         "cs-js@1": { "offered": true, "names": ["cs.cadence.terminateWorkflow"], "description": "cs.cadence.terminateWorkflow({domain, workflowId, runId, reason, details})" },
         "cs-python@1": { "offered": true, "names": ["cs.cadence.terminate_workflow"], "description": "cs.cadence.terminate_workflow(domain, workflow_id, *, run_id=None, reason=None, details=None)" },
-        "cs-wasm@1": { "offered": false }
+        "cs-wasm@1": { "offered": true, "names": ["cs_cadence_terminate_workflow"], "description": "cs_cadence_terminate_workflow(req_ptr, req_len) takes the members of args as JSON." }
       }
     },
     "cadence.describeWorkflow": {
@@ -596,7 +596,7 @@
       "runtimes": {
         "cs-js@1": { "offered": true, "names": ["cs.cadence.describeWorkflow"], "description": "cs.cadence.describeWorkflow({domain, workflowId, runId})" },
         "cs-python@1": { "offered": true, "names": ["cs.cadence.describe_workflow"], "description": "cs.cadence.describe_workflow(domain, workflow_id, *, run_id=None) returns a dict of the members of the result." },
-        "cs-wasm@1": { "offered": false }
+        "cs-wasm@1": { "offered": true, "names": ["cs_cadence_describe_workflow"], "description": "cs_cadence_describe_workflow(req_ptr, req_len, out) takes the members of args as JSON, and answers the description as JSON in out." }
       }
     },
     "cadence.workflowResult": {
@@ -614,7 +614,7 @@
       "runtimes": {
         "cs-js@1": { "offered": true, "names": ["cs.cadence.workflowResult"], "description": "cs.cadence.workflowResult({domain, workflowId, runId, timeoutMs})" },
         "cs-python@1": { "offered": true, "names": ["cs.cadence.workflow_result"], "description": "cs.cadence.workflow_result(domain, workflow_id, *, run_id=None, timeout_ms=0)" },
-        "cs-wasm@1": { "offered": false }
+        "cs-wasm@1": { "offered": true, "names": ["cs_cadence_workflow_result"], "description": "cs_cadence_workflow_result(req_ptr, req_len, out) takes the members of args as JSON, and answers the bytes the run completed with in out, or 1 when it completed with nothing. A refusal returns -2; an argument the host cannot take -1; any failure of Cadence, the codes of errors among them, -3, which cs_last_error tells apart." }
       }
     },
     "invoke": {
