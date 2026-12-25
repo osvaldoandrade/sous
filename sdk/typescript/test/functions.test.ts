@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync, sign, verify, type KeyObject } from "node:crypto";
 import { test } from "node:test";
-import { SousError, signatureHeader, signingPayload, type SignRequest, type VersionConfig } from "../src/index.js";
+import { SousApiError, SousError, signatureHeader, signingPayload, type SignRequest, type VersionConfig } from "../src/index.js";
 import { ed25519Signer } from "../src/node/index.js";
 import {
   clientOf,
@@ -116,6 +116,33 @@ test("deploy of a function that exists creates nothing, and moves no alias witho
   assert.deepEqual(server.requests[2]?.json(), { draft_id: "drf_1", config: storedConfig() });
   assert.equal(result.created, false);
   assert.equal(result.alias, undefined);
+});
+
+test("deploy takes a function for missing on the code CS_NOT_FOUND, not on the status 404 alone", async (t) => {
+  // The 404 of a server that has no such route, such as another one behind
+  // the base URL, and a 404 with another code.
+  const answers: Handler[] = [
+    (_req, res) => {
+      res.writeHead(404, { "content-type": "text/plain" });
+      res.end("404 page not found");
+    },
+    (_req, res) => sendError(res, 404, "CS_IMPORT_NOT_FOUND", "no such import"),
+  ];
+  for (const answer of answers) {
+    const plane = controlPlane(false);
+    const server = await serve(t, (req, res) => (req.method === "GET" ? answer(req, res) : plane(req, res)));
+    const outcome = await clientOf(server)
+      .functions.deploy({ files: { "manifest.json": '{"name":"hello"}', "function.js": "x" } })
+      .then(
+        (result) => `deployed, created: ${result.created}`,
+        (e: unknown) => e,
+      );
+    assert.deepEqual(
+      server.requests.map((r) => `${r.method} ${r.path}`),
+      [`GET ${fns}/hello`],
+    );
+    assert.ok(outcome instanceof SousApiError && outcome.status === 404 && outcome.code !== "CS_NOT_FOUND", String(outcome));
+  }
 });
 
 test("deploy retries its create and its publish, each under a key of its own", async (t) => {

@@ -131,7 +131,9 @@ export async function deployFunction(
   try {
     record = (await services.functions.get(name, { signal })).function;
   } catch (error) {
-    if (!(error instanceof SousApiError && error.status === 404)) {
+    // A missing function is told by its code: a 404 with another, such as
+    // that of a server without the route, says nothing of the function.
+    if (!(error instanceof SousApiError && error.code === "CS_NOT_FOUND")) {
       throw error;
     }
     record = await services.functions.create({ name, runtime, entry, handler: "default" }, { signal, idempotencyKey: createKey });

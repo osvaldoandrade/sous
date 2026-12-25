@@ -251,7 +251,7 @@ await sous.functions.uploadDraft("hello", { archive: tarBytes, format: "tar" });
 
 `deploy` of `@osvaldoandrade/sous/node` publishes the function in a directory, as `cs fn deploy` does:
 1. It reads `manifest.json`: its runtime, limits, capabilities and imports. It refuses a runtime other than `cs-js`, `cs-python` and `cs-wasm`.
-2. It creates the function when it is missing, and refuses one that exists on another runtime than the manifest's, before it uploads anything.
+2. It creates the function when it is missing, which the code `CS_NOT_FOUND` of the answer tells, and not the status 404 alone: a 404 with another code, such as that of a server without the route, ends the deploy with its error. It refuses a function that exists on another runtime than the manifest's, before it uploads anything.
 3. It uploads a draft of `manifest.json`, the entry file of the runtime (`function.js`, `function.py` or `module.wasm`) and the files that the manifest's imports name by `path`. None may be outside the directory, nor be read through a symbolic link that leads out of it. A `path` is a clean relative one, such as `lib/zod.js`: `./lib/zod.js`, a `..` segment and an absolute path are refused before anything is sent, since the server takes no file under such a name.
 4. It publishes the draft, and points the alias at the new version.
 
