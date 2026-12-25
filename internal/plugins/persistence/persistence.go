@@ -213,6 +213,7 @@ type Provider interface {
 	// delete is never undone, and a new Get tells the two apart.
 	PutSchedule(ctx context.Context, rec domain.Schedule) error
 	CreateSchedule(ctx context.Context, rec domain.Schedule) error
+	ReplaceSchedule(ctx context.Context, read, next domain.Schedule) error
 	GetSchedule(ctx context.Context, tenant, namespace, name string) (domain.Schedule, error)
 	// ListSchedules lists the schedules of a namespace by name, as the List
 	// methods above.

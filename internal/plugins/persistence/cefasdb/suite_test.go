@@ -58,6 +58,7 @@ func runSuite(t *testing.T, open func(t *testing.T) *Store) {
 		"a replace disables and enables":              testReplaceDisabledSubscription,
 		"schedules":                                   testSchedules,
 		"a schedule is created once":                  testCreateSchedule,
+		"a schedule is replaced as it was read":       testReplaceSchedule,
 		"a schedule runs for one holder at a time":    testScheduleRuns,
 		"function data is separate per tenant":        testKV,
 		"a counter is incremented":                    testKVIncr,
@@ -865,6 +866,63 @@ func testCreateSchedule(t *testing.T, a, b *Store) {
 	check(t, a.CreateSchedule(ctx, schedule(99)))
 	if got := must(b.GetSchedule(ctx, tenant, "default", "s")); got.EverySeconds != 99 {
 		t.Fatalf("the schedule created after the delete = %+v", got)
+	}
+}
+
+// A schedule is replaced only while it is the one that was read, whatever
+// its payload holds: of replaces of one read at once, one is stored, and a
+// schedule that was written or deleted since stays as it is.
+func testReplaceSchedule(t *testing.T, a, b *Store) {
+	ctx, tenant := context.Background(), newTenant()
+	schedule := func(every int) domain.Schedule {
+		return domain.Schedule{
+			Tenant: tenant, Namespace: "default", Name: "s", EverySeconds: every, Enabled: true, CreatedAtMS: 5, OverlapPolicy: "skip",
+			Ref:     domain.Ref{Function: "pay", Alias: "prod"},
+			Payload: map[string]any{"n": 3, "half": 1.5, "list": []any{"a", true, nil}, "nested": map[string]any{"k": "v"}},
+		}
+	}
+	wantNotFound(t, a.ReplaceSchedule(ctx, schedule(1), schedule(2)))
+	_, err := b.GetSchedule(ctx, tenant, "default", "s")
+	wantNotFound(t, err)
+
+	check(t, a.CreateSchedule(ctx, schedule(1)))
+	read := must(b.GetSchedule(ctx, tenant, "default", "s"))
+	replaced := race(t, 16, a, b, func(s *Store, i int) (bool, error) {
+		err := s.ReplaceSchedule(ctx, read, schedule(100+i))
+		if errors.Is(err, persistence.ErrNotFound) && codeOf(err) == cserrors.CSNotFound {
+			return false, nil
+		}
+		return err == nil, err
+	})
+	if replaced != 1 {
+		t.Fatalf("%d of 16 concurrent replaces of one read succeeded, want 1", replaced)
+	}
+	stored := must(a.GetSchedule(ctx, tenant, "default", "s"))
+	if stored.EverySeconds < 100 || stored.CreatedAtMS != 5 {
+		t.Fatalf("the schedule after the replaces = %+v", stored)
+	}
+	// What was read before the replace is no longer what is stored.
+	wantNotFound(t, b.ReplaceSchedule(ctx, read, schedule(2)))
+	if got := must(a.GetSchedule(ctx, tenant, "default", "s")); !reflect.DeepEqual(got, stored) {
+		t.Fatalf("a replace of a stale read stored %+v", got)
+	}
+	// The schedule as it reads now is replaced, once.
+	check(t, b.ReplaceSchedule(ctx, stored, schedule(3)))
+	wantNotFound(t, a.ReplaceSchedule(ctx, stored, schedule(4)))
+
+	// The delete wins over a replace that read the schedule before it, also
+	// when a schedule of the name is created again in between.
+	read = must(a.GetSchedule(ctx, tenant, "default", "s"))
+	check(t, b.DeleteSchedule(ctx, tenant, "default", "s"))
+	wantNotFound(t, a.ReplaceSchedule(ctx, read, schedule(5)))
+	_, err = b.GetSchedule(ctx, tenant, "default", "s")
+	wantNotFound(t, err)
+	again := schedule(6)
+	again.CreatedAtMS = 9
+	check(t, b.CreateSchedule(ctx, again))
+	wantNotFound(t, a.ReplaceSchedule(ctx, read, schedule(7)))
+	if got := must(a.GetSchedule(ctx, tenant, "default", "s")); got.EverySeconds != 6 || got.CreatedAtMS != 9 {
+		t.Fatalf("a replace of a read from before the delete stored %+v", got)
 	}
 }
 

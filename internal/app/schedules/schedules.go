@@ -1,6 +1,6 @@
-// Package schedules holds the use cases of schedules: creating and deleting
-// them, and keeping the queue that produces their ticks in line with their
-// records.
+// Package schedules holds the use cases of schedules: creating, updating and
+// deleting them, and keeping the queue that produces their ticks in line
+// with their records.
 package schedules
 
 import (
@@ -11,6 +11,7 @@ import (
 
 	"github.com/osvaldoandrade/sous/internal/app/audit"
 	"github.com/osvaldoandrade/sous/internal/domain"
+	cserrors "github.com/osvaldoandrade/sous/internal/errors"
 	"github.com/osvaldoandrade/sous/internal/scheduler"
 )
 
@@ -22,6 +23,11 @@ type Store interface {
 	// CreateSchedule stores a new schedule. It fails with domain.ErrExists
 	// while a schedule of the name is there: of creates at once, one stores.
 	CreateSchedule(ctx context.Context, rec domain.Schedule) error
+	// ReplaceSchedule stores next in place of read, the schedule as
+	// GetSchedule returned it. It fails with domain.ErrNotFound, storing
+	// nothing, when the schedule is no longer the one that was read: it was
+	// deleted, or written, since.
+	ReplaceSchedule(ctx context.Context, read, next domain.Schedule) error
 	// DeleteSchedule fails with domain.ErrNotFound when there is no record.
 	DeleteSchedule(ctx context.Context, tenant, namespace, name string) error
 	ListAllSchedules(ctx context.Context) ([]domain.Schedule, error)
@@ -82,21 +88,8 @@ func (s *Service) Create(ctx context.Context, tenant, namespace string, req Requ
 	if err := Validate(&req); err != nil {
 		return domain.Schedule{}, err
 	}
-	rec := domain.Schedule{
-		Tenant:        tenant,
-		Namespace:     namespace,
-		Name:          req.Name,
-		EverySeconds:  req.EverySeconds,
-		OverlapPolicy: req.OverlapPolicy,
-		Ref:           req.Ref,
-		Payload:       req.Payload,
-		Enabled:       true,
-		CreatedAtMS:   s.now().UnixMilli(),
-		Kind:          req.Kind,
-		Cron:          req.Cron,
-		TZ:            req.TZ,
-		JitterMs:      req.JitterMs,
-	}
+	rec := record(tenant, namespace, req)
+	rec.Enabled, rec.CreatedAtMS = true, s.now().UnixMilli()
 	switch _, err := s.store.GetSchedule(ctx, tenant, namespace, rec.Name); {
 	case err == nil:
 		return domain.Schedule{}, taken(rec.Name)
@@ -114,13 +107,99 @@ func (s *Service) Create(ctx context.Context, tenant, namespace string, req Requ
 		}
 		return domain.Schedule{}, err
 	}
+	s.committed(ctx, "schedule.create", rec)
+	return rec, nil
+}
+
+// updateAttempts bounds how often an update of a schedule starts again
+// because another request wrote the schedule between its read and its write.
+const updateAttempts = 8
+
+// Update replaces what the schedule with the name does: its rule (the
+// interval or the cron expression, with its time zone and its jitter), its
+// overlap policy, its function and its payload, validated as on create,
+// where a field left out takes its default. The name, the time of creation
+// and whether the schedule is enabled stay. A schedule that does not exist
+// is domain.ErrNotFound: an update creates nothing.
+//
+// The queue is asked first, as on create: it is the judge of the rule, and
+// what it refuses is not stored. The record is then written on the condition
+// that it is still the one that was read. A schedule that was deleted
+// meanwhile stays deleted, and the update is domain.ErrNotFound; one that
+// another request wrote meanwhile is read again, and the update is made on
+// it. An update that asked the queue and did not store its record puts the
+// queue back in line with what is stored (alignOne), so the rule of a
+// schedule that is gone does not stay behind.
+func (s *Service) Update(ctx context.Context, tenant, namespace, name string, req Request) (domain.Schedule, error) {
+	req.Name = name
+	if err := Validate(&req); err != nil {
+		return domain.Schedule{}, err
+	}
+	rec, asked, err := s.replace(ctx, tenant, namespace, req)
+	if err != nil {
+		if asked {
+			s.alignOne(ctx, tenant, namespace, req.Name)
+		}
+		return domain.Schedule{}, err
+	}
+	s.committed(ctx, "schedule.update", rec)
+	return rec, nil
+}
+
+// replace reads the schedule that req names, gives the queue the rule req
+// makes of it and stores the record in place of the one it read, again when
+// another request wrote the schedule in between. It reports whether the
+// queue took a rule from it, whatever became of the record.
+func (s *Service) replace(ctx context.Context, tenant, namespace string, req Request) (domain.Schedule, bool, error) {
+	asked := false
+	for range updateAttempts {
+		current, err := s.store.GetSchedule(ctx, tenant, namespace, req.Name)
+		if err != nil {
+			return domain.Schedule{}, asked, err
+		}
+		rec := record(tenant, namespace, req)
+		rec.Enabled, rec.CreatedAtMS = current.Enabled, current.CreatedAtMS
+		if err := s.queue.PutRule(ctx, rec); err != nil {
+			return domain.Schedule{}, asked, err
+		}
+		asked = true
+		switch err := s.store.ReplaceSchedule(ctx, current, rec); {
+		case err == nil:
+			return rec, asked, nil
+		case !errors.Is(err, domain.ErrNotFound):
+			return domain.Schedule{}, asked, err
+		}
+		// Deleted or written since it was read: the next read tells which.
+	}
+	return domain.Schedule{}, asked, cserrors.New(cserrors.CSStorageCASFailed, "the schedule kept changing while it was updated")
+}
+
+// record is the schedule that a valid request describes, without its state:
+// whether it is enabled, and when it was created.
+func record(tenant, namespace string, req Request) domain.Schedule {
+	return domain.Schedule{
+		Tenant:        tenant,
+		Namespace:     namespace,
+		Name:          req.Name,
+		EverySeconds:  req.EverySeconds,
+		OverlapPolicy: req.OverlapPolicy,
+		Ref:           req.Ref,
+		Payload:       req.Payload,
+		Kind:          req.Kind,
+		Cron:          req.Cron,
+		TZ:            req.TZ,
+		JitterMs:      req.JitterMs,
+	}
+}
+
+// committed audits a schedule that was created or updated.
+func (s *Service) committed(ctx context.Context, action string, rec domain.Schedule) {
 	s.trail.Committed(ctx, audit.Change{
-		Tenant:   tenant,
-		Action:   "schedule.create",
-		Resource: resource(tenant, namespace, rec.Name),
+		Tenant:   rec.Tenant,
+		Action:   action,
+		Resource: resource(rec.Tenant, rec.Namespace, rec.Name),
 		Detail:   map[string]any{"every_seconds": rec.EverySeconds, "overlap_policy": rec.OverlapPolicy},
 	})
-	return rec, nil
 }
 
 // taken is the refusal of a name that a schedule has.

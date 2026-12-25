@@ -11,10 +11,10 @@ import (
 
 // Reconcile keeps the queue producing ticks for exactly the schedules on
 // record, every interval until ctx ends. The records are the truth and the
-// rules of the queue follow them. Create and Delete tell the queue at once;
-// this loop repairs what such a call missed, and gives the schedules of an
-// installation that had its own scheduler their rules on the queue. It logs
-// when the queue stops and starts following the records.
+// rules of the queue follow them. Create, Update and Delete tell the queue
+// at once; this loop repairs what such a call missed, and gives the
+// schedules of an installation that had its own scheduler their rules on
+// the queue. It logs when the queue stops and starts following the records.
 func (s *Service) Reconcile(ctx context.Context, every time.Duration) {
 	ticker := time.NewTicker(every)
 	defer ticker.Stop()
@@ -82,9 +82,9 @@ func (s *Service) ReconcileOnce(ctx context.Context) error {
 
 // alignOne brings the rule of one schedule in line with its record, as
 // ReconcileOnce does for all of them: the queue gets the rule of the record
-// as it is stored now, or loses the rule when there is no record. A request
-// calls it after the queue took its rule and its record was not stored, so
-// that the queue is not left ahead of the records until the next
+// as it is stored now, or loses the rule when there is no record. A create
+// or an update calls it after the queue took its rule and its record was not
+// stored, so that the queue is not left ahead of the records until the next
 // reconciliation. It is best effort: what it cannot do, the reconciliation
 // does.
 func (s *Service) alignOne(ctx context.Context, tenant, namespace, name string) {

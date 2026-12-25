@@ -26,6 +26,16 @@ func (f *FakePersistence) CreateSchedule(ctx context.Context, rec domain.Schedul
 	return f.PutSchedule(ctx, rec)
 }
 
+// ReplaceSchedule calls ReplaceScheduleFn; without it, it is PutSchedule of
+// next: the fake keeps no records, so the one that was read is the one
+// stored.
+func (f *FakePersistence) ReplaceSchedule(ctx context.Context, read, next domain.Schedule) error {
+	if f.ReplaceScheduleFn != nil {
+		return f.ReplaceScheduleFn(ctx, read, next)
+	}
+	return f.PutSchedule(ctx, next)
+}
+
 // ListAllSchedules calls ListAllSchedulesFn; without it, there are none.
 func (f *FakePersistence) ListAllSchedules(ctx context.Context) ([]domain.Schedule, error) {
 	if f.ListAllSchedulesFn != nil {

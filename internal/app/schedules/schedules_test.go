@@ -3,6 +3,7 @@ package schedules
 import (
 	"context"
 	"errors"
+	"reflect"
 	"slices"
 	"sort"
 	"strings"
@@ -21,6 +22,21 @@ type store struct {
 	listErr error
 	// writeErr fails the writes of a record.
 	writeErr error
+	// afterRead, when set, runs once after the next read of a schedule by
+	// its name: what another request does between the read of an update and
+	// its write.
+	afterRead func()
+}
+
+func (s *store) ReplaceSchedule(_ context.Context, read, next domain.Schedule) error {
+	if s.writeErr != nil {
+		return s.writeErr
+	}
+	if stored, ok := s.records[read.Name]; !ok || !reflect.DeepEqual(stored, read) {
+		return domain.NotFound("schedule")
+	}
+	s.records[next.Name] = next
+	return nil
 }
 
 func (s *store) CreateSchedule(_ context.Context, rec domain.Schedule) error {
@@ -36,6 +52,10 @@ func (s *store) CreateSchedule(_ context.Context, rec domain.Schedule) error {
 
 func (s *store) GetSchedule(_ context.Context, _, _, name string) (domain.Schedule, error) {
 	rec, ok := s.records[name]
+	if cross := s.afterRead; cross != nil {
+		s.afterRead = nil
+		cross()
+	}
 	if !ok {
 		return domain.Schedule{}, domain.NotFound("schedule")
 	}
@@ -299,6 +319,270 @@ func (q *refusesAfterTheFirstPut) DeleteRule(ctx context.Context, name string) e
 		return q.err
 	}
 	return q.queue.DeleteRule(ctx, name)
+}
+
+// often is what the tests change the schedule nightly to: an interval, with
+// another overlap policy, function and payload.
+var often = Request{
+	Name: "ignored", EverySeconds: 30, OverlapPolicy: OverlapQueue, Ref: domain.Ref{Function: "poll", Version: 3},
+	Payload: map[string]any{"from": "update"}, JitterMs: 500,
+}
+
+// stored puts a schedule on record and its rule on the queue, as a create
+// did before: a cron schedule made at 7, enabled or not.
+func (f *fixture) stored(enabled bool) domain.Schedule {
+	rec := domain.Schedule{
+		Tenant: "acme", Namespace: "default", Name: "nightly", OverlapPolicy: OverlapSkip, Ref: domain.Ref{Function: "report", Alias: "prod"},
+		Payload: "nightly", Enabled: enabled, CreatedAtMS: 7, Kind: KindCron, Cron: "0 3 * * *", TZ: "UTC",
+	}
+	f.store.records[rec.Name] = rec
+	f.queue.rules[scheduler.RuleOf(rec).Name] = scheduler.RuleOf(rec)
+	return rec
+}
+
+// rule is the rule the queue has for the schedule nightly.
+func (f *fixture) rule() scheduler.Rule {
+	return f.queue.rules[scheduler.QueueName("acme", "default", "nightly")]
+}
+
+// An update replaces the rule and what runs, on record and on the queue, and
+// keeps the name, the time of creation and whether the schedule is enabled.
+func TestUpdateReplacesTheRuleAndWhatRuns(t *testing.T) {
+	for _, enabled := range []bool{true, false} {
+		f := newFixture()
+		f.stored(enabled)
+		rec, err := f.svc.Update(t.Context(), "acme", "default", "nightly", often)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := domain.Schedule{
+			Tenant: "acme", Namespace: "default", Name: "nightly", EverySeconds: 30, OverlapPolicy: OverlapQueue, Ref: often.Ref,
+			Payload: often.Payload, Enabled: enabled, CreatedAtMS: 7, Kind: KindInterval, JitterMs: 500,
+		}
+		if !reflect.DeepEqual(rec, want) || !reflect.DeepEqual(f.store.records["nightly"], want) {
+			t.Fatalf("updated %+v, stored %+v, want %+v", rec, f.store.records["nightly"], want)
+		}
+		if r := f.rule(); r.Rule != "@every 30s" || r.Timezone != "" || r.Paused == enabled {
+			t.Fatalf("the rule on the queue = %+v", r)
+		}
+		if len(f.trail.changes) != 1 || f.trail.changes[0].Action != "schedule.update" || f.trail.changes[0].Resource != "schedule://acme/default/nightly" ||
+			f.trail.changes[0].Detail["every_seconds"] != 30 || f.trail.changes[0].Detail["overlap_policy"] != OverlapQueue {
+			t.Fatalf("audited %+v", f.trail.changes)
+		}
+	}
+}
+
+// A field the update leaves out takes its default, as on create: it is not
+// kept from the schedule as it was.
+func TestUpdateTakesTheDefaultsOfWhatItLeavesOut(t *testing.T) {
+	f := newFixture()
+	f.stored(true)
+	rec, err := f.svc.Update(t.Context(), "acme", "default", "nightly", Request{Cron: "0 4 * * *", Ref: domain.Ref{Function: "report"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := domain.Schedule{
+		Tenant: "acme", Namespace: "default", Name: "nightly", OverlapPolicy: OverlapSkip, Ref: domain.Ref{Function: "report"},
+		Enabled: true, CreatedAtMS: 7, Kind: KindCron, Cron: "0 4 * * *",
+	}
+	if !reflect.DeepEqual(rec, want) {
+		t.Fatalf("updated %+v, want %+v", rec, want)
+	}
+}
+
+// An update of a schedule that does not exist creates nothing, on record or
+// on the queue.
+func TestUpdateCreatesNothing(t *testing.T) {
+	f := newFixture()
+	if _, err := f.svc.Update(t.Context(), "acme", "default", "nightly", often); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("Update = %v, want domain.ErrNotFound", err)
+	}
+	if len(f.store.records) != 0 || len(f.queue.calls) != 0 || len(f.trail.changes) != 0 {
+		t.Fatalf("stored %v, asked the queue %v, audited %v", f.store.records, f.queue.calls, f.trail.changes)
+	}
+}
+
+// An update refuses what a create refuses, and then changes nothing: a
+// request that is not valid does not reach the queue, and a rule the queue
+// refuses is not stored.
+func TestUpdateRefusesWhatCreateRefuses(t *testing.T) {
+	f := newFixture()
+	before := f.stored(true)
+	both := often
+	both.Cron = "0 4 * * *"
+	var csErr *cserrors.CSError
+	if _, err := f.svc.Update(t.Context(), "acme", "default", "nightly", both); !errors.As(err, &csErr) || csErr.Code != cserrors.CSValidationFailed {
+		t.Fatalf("an interval with a cron rule = %v", err)
+	}
+	if _, err := f.svc.Update(t.Context(), "acme", "default", "a/b", often); !errors.As(err, &csErr) || csErr.Code != cserrors.CSValidationName {
+		t.Fatalf("a name no schedule has = %v", err)
+	}
+	if len(f.queue.calls) != 0 {
+		t.Fatalf("the queue was asked %v", f.queue.calls)
+	}
+	f.queue.refuse = cserrors.New(cserrors.CSValidationFailed, "day-of-week 7 is out of range")
+	if _, err := f.svc.Update(t.Context(), "acme", "default", "nightly", often); !errors.Is(err, f.queue.refuse) {
+		t.Fatalf("Update = %v, want the queue's refusal", err)
+	}
+	if !reflect.DeepEqual(f.store.records["nightly"], before) || f.rule() != scheduler.RuleOf(before) || len(f.trail.changes) != 0 {
+		t.Fatalf("stored %+v, the queue has %+v, audited %+v", f.store.records["nightly"], f.rule(), f.trail.changes)
+	}
+}
+
+// The queue took the new rule and the storage did not take the record: the
+// update fails, and the queue gets the rule of the record back at once.
+func TestUpdateThatCannotStoreLeavesTheRuleOfTheRecord(t *testing.T) {
+	f := newFixture()
+	before := f.stored(true)
+	f.store.writeErr = cserrors.New(cserrors.CSStorageWriteFailed, "down")
+	if _, err := f.svc.Update(t.Context(), "acme", "default", "nightly", often); !errors.Is(err, f.store.writeErr) {
+		t.Fatalf("Update = %v, want the failure of the storage", err)
+	}
+	if got, want := f.queue.took(), []string{"put nightly", "put nightly"}; !slices.Equal(got, want) {
+		t.Fatalf("the queue was asked %v, want %v", got, want)
+	}
+	if !reflect.DeepEqual(f.store.records["nightly"], before) || f.rule() != scheduler.RuleOf(before) || len(f.trail.changes) != 0 {
+		t.Fatalf("stored %+v, the queue has %+v, audited %+v", f.store.records["nightly"], f.rule(), f.trail.changes)
+	}
+}
+
+// When the queue cannot be given the rule of the record back, it keeps the
+// rule of the update that was not stored until the reconciliation, which
+// follows the record.
+func TestTheReconciliationUndoesTheRuleOfAnUpdateThatWasNotStored(t *testing.T) {
+	f := newFixture()
+	before := f.stored(true)
+	f.store.writeErr = cserrors.New(cserrors.CSStorageWriteFailed, "down")
+	refusing := &refusesAfterTheFirstPut{queue: f.queue, err: cserrors.New(cserrors.CSCodeQUnavailable, "down")}
+	svc := New(f.store, refusing, f.trail, f.log, nil)
+	if _, err := svc.Update(t.Context(), "acme", "default", "nightly", often); !errors.Is(err, f.store.writeErr) {
+		t.Fatalf("Update = %v, want the failure of the storage", err)
+	}
+	if r := f.rule(); r.Rule != "@every 30s" {
+		t.Fatalf("the rule on the queue = %+v, want the one the update left", r)
+	}
+	if said := f.log.said(); len(said) != 1 || !strings.HasPrefix(said[0], "warn the queue does not follow the record of a schedule yet") {
+		t.Fatalf("logged %v", said)
+	}
+	refusing.err = nil
+	if err := svc.ReconcileOnce(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if f.rule() != scheduler.RuleOf(before) {
+		t.Fatalf("after the reconciliation the queue has %+v, want the rule of the record, %+v", f.rule(), scheduler.RuleOf(before))
+	}
+}
+
+// An update finds the schedule and, before it writes, is crossed by the
+// delete of the schedule. The delete wins: the update answers not found,
+// the record is not written back, and the rule the update gave the queue
+// for a schedule that is gone does not stay behind.
+func TestUpdateDoesNotUndoADeleteThatCrossesIt(t *testing.T) {
+	f := newFixture()
+	f.stored(true)
+	f.store.afterRead = func() {
+		if err := f.svc.Delete(t.Context(), "acme", "default", "nightly"); err != nil {
+			t.Errorf("the delete that crosses: %v", err)
+		}
+	}
+	if _, err := f.svc.Update(t.Context(), "acme", "default", "nightly", often); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("the update crossed by a delete = %v, want domain.ErrNotFound", err)
+	}
+	name := scheduler.QueueName("acme", "default", "nightly")
+	if got, want := f.queue.calls, []string{"delete " + name, "put nightly", "delete " + name}; !slices.Equal(got, want) {
+		t.Fatalf("the queue was asked %v, want %v", got, want)
+	}
+	if len(f.store.records) != 0 || len(f.queue.rules) != 0 {
+		t.Fatalf("after the delete the storage holds %v and the queue %v", f.store.records, f.queue.rules)
+	}
+	if len(f.trail.changes) != 1 || f.trail.changes[0].Action != "schedule.delete" {
+		t.Fatalf("audited %+v", f.trail.changes)
+	}
+}
+
+// When the queue cannot be told that the schedule is gone, the rule of the
+// update stays until the reconciliation removes it, as it does after a
+// delete that could not tell the queue.
+func TestTheReconciliationRemovesTheRuleOfAnUpdateThatADeleteCrossed(t *testing.T) {
+	f := newFixture()
+	f.stored(true)
+	refusing := &refusesAfterTheFirstPut{queue: f.queue, err: cserrors.New(cserrors.CSCodeQUnavailable, "down")}
+	svc := New(f.store, refusing, f.trail, f.log, nil)
+	f.store.afterRead = func() {
+		if err := svc.Delete(t.Context(), "acme", "default", "nightly"); err != nil {
+			t.Errorf("the delete that crosses: %v", err)
+		}
+	}
+	if _, err := svc.Update(t.Context(), "acme", "default", "nightly", often); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("the update crossed by a delete = %v, want domain.ErrNotFound", err)
+	}
+	if r := f.rule(); r.Rule != "@every 30s" {
+		t.Fatalf("the rule on the queue = %+v, want the one the update left", r)
+	}
+	if said := f.log.said(); len(said) != 1 || !strings.HasPrefix(said[0], "warn the queue does not follow the record of a schedule yet") {
+		t.Fatalf("logged %v", said)
+	}
+	refusing.err = nil
+	if err := svc.ReconcileOnce(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.queue.rules) != 0 {
+		t.Fatalf("after the reconciliation the queue holds %v", f.queue.rules)
+	}
+}
+
+// An update that another request crosses, between its read and its write,
+// is made again on the schedule as that request left it, and gives the
+// queue its rule again: record and queue end with what the update asked.
+func TestUpdateIsMadeOnWhatAnotherRequestStoredMeanwhile(t *testing.T) {
+	f := newFixture()
+	f.stored(true)
+	f.store.afterRead = func() {
+		other := f.store.records["nightly"]
+		other.Cron, other.Enabled = "0 5 * * *", false
+		f.store.records["nightly"] = other
+		f.queue.rules[scheduler.RuleOf(other).Name] = scheduler.RuleOf(other)
+	}
+	rec, err := f.svc.Update(t.Context(), "acme", "default", "nightly", often)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.EverySeconds != 30 || rec.Enabled || rec.CreatedAtMS != 7 || !reflect.DeepEqual(f.store.records["nightly"], rec) {
+		t.Fatalf("updated %+v, stored %+v; want the update on the schedule the other request disabled", rec, f.store.records["nightly"])
+	}
+	if f.rule() != scheduler.RuleOf(rec) || !f.rule().Paused {
+		t.Fatalf("the rule on the queue = %+v, want the one of the record, %+v", f.rule(), scheduler.RuleOf(rec))
+	}
+	if got, want := f.queue.took(), []string{"put nightly", "put nightly"}; !slices.Equal(got, want) || len(f.trail.changes) != 1 {
+		t.Fatalf("the queue was asked %v, want %v; audited %+v", got, want, f.trail.changes)
+	}
+}
+
+// A schedule that another request writes every time the update read it ends
+// the update with an error. Nothing of the update is stored, and the queue
+// is left with the rule of the record.
+func TestUpdateGivesUpOnAScheduleThatKeepsChanging(t *testing.T) {
+	f := newFixture()
+	f.stored(true)
+	var cross func()
+	cross = func() {
+		other := f.store.records["nightly"]
+		other.JitterMs++
+		f.store.records["nightly"] = other
+		if other.JitterMs < updateAttempts {
+			f.store.afterRead = cross
+		}
+	}
+	f.store.afterRead = cross
+	_, err := f.svc.Update(t.Context(), "acme", "default", "nightly", often)
+	var csErr *cserrors.CSError
+	if !errors.As(err, &csErr) || csErr.Code != cserrors.CSStorageCASFailed {
+		t.Fatalf("Update = %v, want %s", err, cserrors.CSStorageCASFailed)
+	}
+	stored := f.store.records["nightly"]
+	if stored.Cron != "0 3 * * *" || stored.JitterMs != updateAttempts || f.rule() != scheduler.RuleOf(stored) || len(f.trail.changes) != 0 {
+		t.Fatalf("stored %+v, the queue has %+v, audited %+v", stored, f.rule(), f.trail.changes)
+	}
 }
 
 func TestAnInvalidRequestReachesNothing(t *testing.T) {

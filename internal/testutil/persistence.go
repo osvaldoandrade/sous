@@ -49,6 +49,7 @@ type FakePersistence struct {
 	GetActivationChildrenFn       func(context.Context, string, string) ([]string, error)
 	PutScheduleFn                 func(context.Context, domain.Schedule) error
 	CreateScheduleFn              func(context.Context, domain.Schedule) error
+	ReplaceScheduleFn             func(ctx context.Context, read, next domain.Schedule) error
 	ListAllSchedulesFn            func(context.Context) ([]domain.Schedule, error)
 	DeleteScheduleFn              func(context.Context, string, string, string) error
 	PutWorkerBindingFn            func(context.Context, domain.WorkerBinding) error
