@@ -191,6 +191,10 @@ impl Functions {
     /// A system that gives no random bytes for them ends the deploy with
     /// [`Error::Random`] before it sends anything.
     ///
+    /// Each request sends the [`request_id`](DeployOptions::request_id) of the
+    /// options, when they have one, so that the server logs the steps of a
+    /// deploy under one id.
+    ///
     /// The files are read with `std::fs`, which blocks the task while it reads
     /// a manifest and an entry file; these are small, and the calls that
     /// follow take far longer.
@@ -212,6 +216,10 @@ impl Functions {
         dir: impl AsRef<Path>,
         options: DeployOptions,
     ) -> Result<Deployment> {
+        // Each request sends the request id of the options; one that a header
+        // cannot hold stops the deploy here, before anything is read or sent.
+        let request_id = options.request_id.clone().unwrap_or_default();
+        crate::client::request_id_header(&request_id)?;
         let bundle = Bundle::read(dir.as_ref(), options.name.as_deref())?;
         let name = bundle.name.as_str();
         if options.sign.is_some() && bundle.has_imports {
@@ -230,7 +238,7 @@ impl Functions {
         let create_key = new_idempotency_key()?;
         let publish_key = new_idempotency_key()?;
 
-        let (function, created) = match self.get(name).await {
+        let (function, created) = match self.get(name).request_id(&request_id).await {
             // The record of a function keeps the runtime it was created
             // with, and the server does not hold a version to it: a manifest
             // of another runtime would publish versions that the record does
@@ -258,7 +266,11 @@ impl Functions {
                     entry: Some(bundle.entry.clone()),
                     handler: Some("default".to_owned()),
                 };
-                let function = self.create(&request).idempotency_key(create_key).await?;
+                let function = self
+                    .create(&request)
+                    .idempotency_key(create_key)
+                    .request_id(&request_id)
+                    .await?;
                 (function, true)
             }
             Err(err) => return Err(err),
@@ -266,6 +278,7 @@ impl Functions {
 
         let draft = self
             .upload_draft(name, UploadDraftRequest::from_files(bundle.files))
+            .request_id(&request_id)
             .await?;
 
         // The publish names the alias, as in the Go SDK: the server writes the
@@ -283,7 +296,8 @@ impl Functions {
                     alias: alias.clone(),
                 },
             )
-            .idempotency_key(publish_key);
+            .idempotency_key(publish_key)
+            .request_id(&request_id);
         if let Some(sign) = &options.sign {
             let request = SignRequest::new(
                 &draft.sha256,
@@ -419,6 +433,12 @@ pub struct DeployOptions {
     pub config: VersionConfig,
     /// The signing callback, set with [`with_signer`](DeployOptions::with_signer).
     pub sign: Option<Signer>,
+    /// The request id that each request of the deploy sends as
+    /// `X-Request-Id`: the read of the function, its creation, the upload
+    /// and the publish. None when `None` or blank; one that a header cannot
+    /// hold stops the deploy with [`Error::InvalidArgument`] before it sends
+    /// anything.
+    pub request_id: Option<String>,
 }
 
 impl DeployOptions {
@@ -428,6 +448,13 @@ impl DeployOptions {
             alias: Some(alias.into()),
             ..Default::default()
         }
+    }
+
+    /// Sends the request id `id` with each request of the deploy: see
+    /// [`request_id`](DeployOptions::request_id).
+    pub fn with_request_id(mut self, id: impl Into<String>) -> Self {
+        self.request_id = Some(id.into());
+        self
     }
 
     /// Signs the publish: `sign` is called after the upload with the draft

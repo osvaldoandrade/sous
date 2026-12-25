@@ -773,6 +773,58 @@ async fn deploy_gives_its_create_and_its_publish_keys_of_their_own() {
     assert_eq!(distinct.len(), 4, "{keys:?}");
 }
 
+/// A deploy sends the request id of its options with each of its requests,
+/// as the Go and TypeScript deploys do: the read of the function, its
+/// creation, the upload and the publish. One that a header cannot hold stops
+/// it before anything is sent.
+#[tokio::test]
+async fn deploy_sends_its_request_id_with_each_request() {
+    let server = MockServer::start().await;
+    control_plane(&server, &[]).await;
+    let dir = plain_dir();
+    let functions = client(&server).functions();
+    functions
+        .deploy(
+            dir.path(),
+            DeployOptions::with_alias("prod").with_request_id("req_deploy_1"),
+        )
+        .await
+        .expect("deployed");
+    let ids: Vec<(String, Option<String>)> = server
+        .received_requests()
+        .await
+        .unwrap_or_default()
+        .iter()
+        .map(|r| {
+            let id = r.headers.get("x-request-id").and_then(|v| v.to_str().ok());
+            (
+                format!("{} {}", r.method, r.url.path()),
+                id.map(str::to_owned),
+            )
+        })
+        .collect();
+    let id = Some("req_deploy_1".to_owned());
+    assert_eq!(
+        ids,
+        [
+            (format!("GET {HELLO}"), id.clone()),
+            (format!("POST {FUNCTIONS}"), id.clone()),
+            (format!("PUT {HELLO}/draft"), id.clone()),
+            (format!("POST {HELLO}/versions"), id),
+        ]
+    );
+
+    let err = functions
+        .deploy(
+            dir.path(),
+            DeployOptions::default().with_request_id("req\ndeploy"),
+        )
+        .await
+        .expect_err("an id that a header cannot hold");
+    assert!(matches!(err, Error::InvalidArgument(_)), "{err:?}");
+    assert_eq!(count(&server).await, 4);
+}
+
 #[tokio::test]
 async fn deploy_repeats_a_create_and_a_publish_answered_503_under_the_same_key() {
     let versions = format!("{HELLO}/versions");

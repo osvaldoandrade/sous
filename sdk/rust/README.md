@@ -237,6 +237,8 @@ The function is the one `DeployOptions::name` names, or else the `name` of the m
 
 The create and the publish each carry a random `Idempotency-Key`, so they are repeated as the other steps are. The keys last for one `deploy`: calling it again makes new ones.
 
+`DeployOptions::with_request_id(id)`, or the field `request_id`, sends one `X-Request-Id` with each request of the deploy: the read of the function, its creation, the upload and the publish. An id that is blank sends none, and one that a header cannot hold stops the deploy with `Error::InvalidArgument` before it sends anything.
+
 The publish sends the whole configuration the version is stored with, every field explicit: the configuration of the options, with what the server would fill in from the manifest. A `timeout_ms`, `memory_mb` or `max_concurrency` left at `None` or 0 takes `limits.timeoutMs`, `limits.memoryMb` or `limits.maxConcurrency`, a `durability` or a `sampling` policy left at `None` takes the manifest's, and capabilities left out take the manifest's, as `{"kv": {"prefixes", "ops"}, "codeq": {"publish_topics"}, "http": {"allow_hosts", "timeout_ms"}}`. The server refuses other capabilities with `400 CS_VALIDATION_FAILED` for `config.capabilities`: the runtimes apply the manifest's and no others, so leave them out. `Deployment::config` is what was sent.
 
 ```rust,no_run
