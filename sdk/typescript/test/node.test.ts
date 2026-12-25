@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { test, type TestContext } from "node:test";
 import { SousError } from "../src/index.js";
 import { deploy, readApiKeyFile, readFunctionDirectory } from "../src/node/index.js";
@@ -39,12 +39,13 @@ test("deploy reads the function's directory and does what cs fn publish does", a
   assert.equal(result.version.version, 4);
   assert.deepEqual(
     server.requests.map((r) => `${r.method} ${r.path}`),
-    [`GET ${fns}/hello`, `POST ${fns}`, `PUT ${fns}/hello/draft`, `POST ${fns}/hello/versions`, `PUT ${fns}/hello/aliases/prod`],
+    [`GET ${fns}/hello`, `POST ${fns}`, `PUT ${fns}/hello/draft`, `POST ${fns}/hello/versions`],
   );
   assert.deepEqual(Object.keys(draftFiles(server.requests[2])).sort(), ["function.js", "manifest.json"]);
   assert.deepEqual(server.requests[3]?.json(), {
     draft_id: "drf_1",
     config: storedConfig({ timeout_ms: 3000, memory_mb: 64, max_concurrency: 1 }),
+    alias: "prod",
   });
 });
 
@@ -95,6 +96,18 @@ test("a directory without manifest.json or without the entry file is an error th
   await assert.rejects(readFunctionDirectory(broken), (e: unknown) => e instanceof SousError && e.message.includes("manifest.json"));
 });
 
+test("a member of manifest.json of another type than its own is an error that names it", async (t) => {
+  const dir = await directory(t, { "manifest.json": JSON.stringify({ name: "hello", runtime: 5 }), "function.js": "x" });
+  await assert.rejects(
+    readFunctionDirectory(dir),
+    (e: unknown) => e instanceof SousError && e.message === `${join(dir, "manifest.json")}: the runtime of manifest.json is not a string`,
+  );
+  const server = await serve(t, controlPlane(false));
+  const limits = await directory(t, { "manifest.json": JSON.stringify({ name: "hello", limits: { timeoutMs: "3000" } }), "function.js": "x" });
+  await assert.rejects(deploy(clientOf(server), limits), (e: unknown) => e instanceof SousError && e.message.endsWith("the limits.timeoutMs of manifest.json is not a whole number"));
+  assert.equal(server.requests.length, 0);
+});
+
 test("readApiKeyFile reads the key without the white space around it", async (t) => {
   const dir = await directory(t, { key: "  tikti-key-1\n", blank: "\n" });
   assert.equal(await readApiKeyFile(join(dir, "key")), "tikti-key-1");
@@ -129,24 +142,29 @@ test("the files that imports name by path are read, and none may be outside the 
   const outside = await directory(t, { "secret.js": "s" });
   const linked = await directory(t, { "manifest.json": JSON.stringify({ imports: { s: { path: "lib/secret.js" } } }), "function.js": "x" });
   await mkdir(join(linked, "lib"), { recursive: true });
-  await symlink(join(outside, "secret.js"), join(linked, "lib", "secret.js"));
+  await symlink(relative(join(linked, "lib"), join(outside, "secret.js")), join(linked, "lib", "secret.js"));
   await assert.rejects(readFunctionDirectory(linked), /is outside/);
 });
+
+// Makes a symbolic link at link to target, by a path relative to the directory of link.
+async function relativeLink(target: string, link: string): Promise<void> {
+  await symlink(relative(dirname(link), target), link);
+}
 
 test("no file of the function is read through a symbolic link that leads out of the directory", async (t) => {
   const outside = await directory(t, { "secret.js": "a file of this machine", "manifest.json": "{}", "lib/secret.js": "a file of this machine" });
   const refused = (file: string) => (e: unknown) => e instanceof SousError && e.message.includes(`${file} is outside`);
 
   const entry = await directory(t, { "manifest.json": "{}" });
-  await symlink(join(outside, "secret.js"), join(entry, "function.js"));
+  await relativeLink(join(outside, "secret.js"), join(entry, "function.js"));
   await assert.rejects(readFunctionDirectory(entry), refused("function.js"));
 
   const manifestLink = await directory(t, { "function.js": "x" });
-  await symlink(join(outside, "manifest.json"), join(manifestLink, "manifest.json"));
+  await relativeLink(join(outside, "manifest.json"), join(manifestLink, "manifest.json"));
   await assert.rejects(readFunctionDirectory(manifestLink), refused("manifest.json"));
 
   const onTheWay = await directory(t, { "manifest.json": JSON.stringify({ imports: { s: { path: "lib/secret.js" } } }), "function.js": "x" });
-  await symlink(join(outside, "lib"), join(onTheWay, "lib"));
+  await relativeLink(join(outside, "lib"), join(onTheWay, "lib"));
   await assert.rejects(readFunctionDirectory(onTheWay), refused("lib/secret.js"));
 
   // A link that stays inside is followed, and so is a directory that is itself a link.
@@ -158,4 +176,41 @@ test("no file of the function is read through a symbolic link that leads out of 
     const source = await readFunctionDirectory(dir);
     assert.equal(Buffer.from(source.files["function.js"] as Uint8Array).toString(), "inside");
   }
+  // So is a chain of links with relative targets, through a directory that is a link.
+  const chain = await directory(t, { "manifest.json": JSON.stringify({ imports: { z: { path: "vendor/zod.js" } } }), "src/lib/zod.js": "z", "src/main.js": "main" });
+  await symlink(join("src", "lib"), join(chain, "vendor"));
+  await symlink("main.js", join(chain, "src", "entry.js"));
+  await symlink(join("src", "entry.js"), join(chain, "function.js"));
+  const source = await readFunctionDirectory(chain);
+  assert.deepEqual(
+    Object.fromEntries(Object.entries(source.files).map(([name, bytes]) => [name, Buffer.from(bytes as Uint8Array).toString()])),
+    { "manifest.json": JSON.stringify({ imports: { z: { path: "vendor/zod.js" } } }), "function.js": "main", "vendor/zod.js": "z" },
+  );
+});
+
+test("a symbolic link whose target is an absolute path is refused wherever it leads, as Go refuses it", async (t) => {
+  const refused = (file: string, link: string) => (e: unknown) =>
+    e instanceof SousError && e.message.startsWith(`${file} is read through the symbolic link ${link}, whose target is an absolute path`);
+
+  // To a file inside the directory.
+  const entry = await directory(t, { "manifest.json": "{}", "src/function.js": "inside" });
+  await symlink(join(entry, "src", "function.js"), join(entry, "function.js"));
+  await assert.rejects(readFunctionDirectory(entry), refused("function.js", "function.js"));
+
+  // A directory on the way, and a link that a link with a relative target leads to.
+  const imports = JSON.stringify({ imports: { z: { path: "vendor/zod.js" } } });
+  const onTheWay = await directory(t, { "manifest.json": imports, "function.js": "x", "lib/zod.js": "z" });
+  await symlink(join(onTheWay, "lib"), join(onTheWay, "vendor"));
+  await assert.rejects(readFunctionDirectory(onTheWay), refused("vendor/zod.js", "vendor"));
+  const chained = await directory(t, { "manifest.json": "{}", "src/main.js": "inside" });
+  await symlink(join(chained, "src", "main.js"), join(chained, "src", "entry.js"));
+  await symlink(join("src", "entry.js"), join(chained, "function.js"));
+  await assert.rejects(readFunctionDirectory(chained), refused("function.js", join("src", "entry.js")));
+
+  // A deploy sends nothing.
+  const server = await serve(t, controlPlane(false));
+  const manifestLink = await directory(t, { "real.json": '{"name":"hello"}', "function.js": "x" });
+  await symlink(join(manifestLink, "real.json"), join(manifestLink, "manifest.json"));
+  await assert.rejects(deploy(clientOf(server), manifestLink), refused("manifest.json", "manifest.json"));
+  assert.equal(server.requests.length, 0);
 });

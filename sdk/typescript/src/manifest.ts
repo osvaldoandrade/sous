@@ -60,7 +60,8 @@ export interface FunctionManifest {
   /**
    * When the activation of a call whose caller waits is written: sync (the
    * default) before the call is answered, async after. A deploy whose
-   * configuration names none publishes this one.
+   * configuration names none publishes this one, as written: the control
+   * plane refuses another value.
    */
   durability?: string;
   /**
@@ -72,7 +73,8 @@ export interface FunctionManifest {
   /**
    * When the lines the function logs are written: end (the default) with the
    * final state of the activation, live also while it runs. A deploy whose
-   * configuration names none publishes this one.
+   * configuration names none publishes this one, as written: the control
+   * plane refuses another value.
    */
   logs?: string;
   [field: string]: unknown;
@@ -154,12 +156,88 @@ function isCleanRelativePath(file: string): boolean {
   return file.split("/").every((part) => part !== "" && part !== "." && part !== "..");
 }
 
-/** Reads manifest.json. */
+/**
+ * Reads manifest.json. A member that a deploy reads must be of its type, or
+ * null, which is as if it were absent: a string for the name, the runtime,
+ * the durability and the logs, and for the limits, the capabilities, the
+ * imports and the sampling the objects that FunctionManifest describes. A
+ * member of another type is an error, as in the Go and Rust SDKs.
+ */
 export function parseManifest(content: Uint8Array | string): FunctionManifest {
   const text = typeof content === "string" ? content : new TextDecoder().decode(content);
   const value = parseJson(text);
   if (!isRecord(value)) {
     throw new SousError(`${manifestFile} is not a JSON object`);
   }
+  checkMembers(value, deployedMembers, "");
   return value as FunctionManifest;
 }
+
+/**
+ * Checks the type of a member of the manifest, which where names, such as
+ * limits.timeoutMs: it throws when the member is of another one.
+ */
+type MemberType = (value: unknown, where: string) => void;
+
+function memberType(test: (value: unknown) => boolean, what: string): MemberType {
+  return (value, where) => {
+    if (!test(value)) {
+      throw new SousError(`the ${where} of ${manifestFile} is not ${what}`);
+    }
+  };
+}
+
+const text = memberType((value) => typeof value === "string", "a string");
+// A whole number that a number of JavaScript holds exactly, as the Go and
+// Rust SDKs read these members into integers.
+const whole = memberType((value) => Number.isSafeInteger(value), "a whole number");
+const number = memberType((value) => typeof value === "number", "a number");
+const flag = memberType((value) => typeof value === "boolean", "true or false");
+const texts = memberType((value) => Array.isArray(value) && value.every((item) => typeof item === "string"), "a list of strings");
+const anObject = memberType(isRecord, "an object");
+
+/** An object whose members are of their types, when they are there and not null. */
+function object(members: Readonly<Record<string, MemberType>>): MemberType {
+  return (value, where) => {
+    anObject(value, where);
+    checkMembers(value as Record<string, unknown>, members, where);
+  };
+}
+
+/** An object whose every member that is not null is of one type, such as the imports by their names. */
+function objectOf(type: MemberType): MemberType {
+  return (value, where) => {
+    anObject(value, where);
+    for (const [name, member] of Object.entries(value as Record<string, unknown>)) {
+      if (member !== null) {
+        type(member, `${where}[${JSON.stringify(name)}]`);
+      }
+    }
+  };
+}
+
+function checkMembers(value: Record<string, unknown>, members: Readonly<Record<string, MemberType>>, where: string): void {
+  for (const [name, type] of Object.entries(members)) {
+    const member = value[name];
+    if (member !== undefined && member !== null) {
+      type(member, where === "" ? name : `${where}.${name}`);
+    }
+  }
+}
+
+// The members of the manifest that a deploy reads, as the Go SDK reads them.
+const deployedMembers: Readonly<Record<string, MemberType>> = {
+  name: text,
+  runtime: text,
+  durability: text,
+  logs: text,
+  limits: object({ timeoutMs: whole, memoryMb: whole, maxConcurrency: whole }),
+  capabilities: object({
+    kv: object({ prefixes: texts, ops: texts }),
+    codeq: object({ publishTopics: texts }),
+    http: object({ allowHosts: texts, timeoutMs: whole }),
+    invoke: object({ functions: texts }),
+  }),
+  imports: objectOf(object({ path: text })),
+  sampling: object({ mode: text, headPerMinute: whole, tailOnError: flag, tailOnSlowMs: whole, probability: number }),
+};

@@ -18,6 +18,7 @@ export class NamespacesService extends Service {
       path: path`/v1/tenants/${this.tenant}/namespaces`,
       query: pageQuery(options),
       signal: options.signal,
+      requestId: options.requestId,
     });
   }
 }

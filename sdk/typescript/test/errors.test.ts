@@ -1,7 +1,88 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { SousApiError, SousError, SousNetworkError } from "../src/index.js";
-import { clientOf, closedUrl, sendError, sendJson, serve } from "./helpers.js";
+import { AnswerTooLargeError, SousApiError, SousClient, SousError, SousNetworkError } from "../src/index.js";
+import { clientOf, closedUrl, collect, functionRecord, sendError, sendJson, serve } from "./helpers.js";
+
+// The most bytes of an answer the client reads, as the Go SDK reads them.
+const bound = 32 * 1024 * 1024;
+
+// A client whose fetch answers every request with answer(), and how many requests it got.
+function answering(answer: () => Response): { sous: SousClient; requests: () => number } {
+  let requests = 0;
+  const fetcher: typeof fetch = () => {
+    requests++;
+    return Promise.resolve(answer());
+  };
+  const sous = new SousClient({ baseUrl: "http://sous.test", tenant: "acme", fetch: fetcher, retry: { initialBackoffMs: 1, maxBackoffMs: 4 } });
+  return { sous, requests: () => requests };
+}
+
+test("an answer of 32 MiB is read whole, as in the Go SDK", async () => {
+  const head = `{"function":${JSON.stringify(functionRecord("hello"))},"aliases":[],"latest_version":null,"pad":"`;
+  const json = new TextEncoder().encode(`${head}${"a".repeat(bound - head.length - 2)}"}`);
+  assert.equal(json.byteLength, bound);
+  const detail = answering(() => new Response(json, { status: 200, headers: { "content-type": "application/json" } }));
+  assert.equal((await detail.sous.functions.get("hello")).function.name, "hello");
+  const sbom = answering(() => new Response(new Uint8Array(bound).fill(0x61), { status: 200 }));
+  assert.equal((await sbom.sous.versions.sbom("hello", 1, { as: "bytes" })).byteLength, bound);
+});
+
+test("an answer one byte past 32 MiB fails the call, which is not sent again: the same request would get the same answer", async () => {
+  const cases: Array<[string, number, (sous: SousClient) => Promise<unknown>]> = [
+    ["a JSON answer", 200, (sous) => sous.functions.get("hello")],
+    ["an error", 404, (sous) => sous.functions.get("hello")],
+    ["an SBOM", 200, (sous) => sous.versions.sbom("hello", 1)],
+    ["a page of a log", 200, (sous) => collect(sous.logs.list("a1"))],
+  ];
+  for (const [what, status, call] of cases) {
+    const { sous, requests } = answering(() => new Response(new Uint8Array(bound + 1).fill(0x61), { status, headers: { "content-type": "application/json" } }));
+    const error = await call(sous).then(
+      () => "read whole",
+      (e: unknown) => e,
+    );
+    assert.ok(error instanceof AnswerTooLargeError && error instanceof SousError, `${what}: ${String(error)}`);
+    assert.equal(error.name, "AnswerTooLargeError", what);
+    assert.match(error.message, /the answer is larger than the client reads: more than 33554432 bytes$/, what);
+    assert.equal(requests(), 1, what);
+  }
+});
+
+test("the client stops reading an answer at 32 MiB", async () => {
+  for (const call of [(sous: SousClient) => sous.versions.sbom("hello", 1), (sous: SousClient) => collect(sous.logs.list("a1"))]) {
+    // 40 MiB, one MiB each time the client asks for more.
+    let pulled = 0;
+    let cancelled = false;
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulled++;
+        if (pulled > 40) {
+          controller.close();
+        } else {
+          controller.enqueue(new Uint8Array(1024 * 1024).fill(0x61));
+        }
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    const { sous } = answering(() => new Response(body, { status: 200 }));
+    await assert.rejects(call(sous), AnswerTooLargeError);
+    // 33 MiB go past the bound; the stream may have one more ready.
+    assert.ok(pulled <= 34, `the client read ${pulled} MiB`);
+    assert.ok(cancelled, "the client let go of the rest");
+  }
+});
+
+test("through the gateway, the client reads 32 MiB of an answer at most to tell its own error from the function's", async () => {
+  // An envelope past the bound cannot be read whole: the answer is the
+  // function's, which the caller reads.
+  const envelope = JSON.stringify({ error: { code: "CS_NOT_FOUND", message: "a".repeat(bound) } });
+  const { sous, requests } = answering(() => new Response(envelope, { status: 404, headers: { "content-type": "application/json" } }));
+  const response = await sous.invocations.http("hello", "prod");
+  assert.equal(response.status, 404);
+  assert.equal((await response.text()).length, envelope.length);
+  assert.equal(requests(), 1);
+});
 
 test("an error envelope becomes a SousApiError with its fields", async (t) => {
   const server = await serve(t, (_req, res) =>
@@ -56,6 +137,27 @@ test("an answer that is not an envelope, such as a proxy's HTML, is CS_INTERNAL 
   assert.equal(error.code, "CS_INTERNAL");
   assert.equal(error.message, page.slice(0, 512));
   assert.equal(error.requestId, "req_proxy");
+});
+
+test("the message of an answer that is not an envelope is its first 512 bytes of UTF-8, cut between characters, then trimmed, as in Go and Rust", async (t) => {
+  const bodies = ["é".repeat(600), "€".repeat(300), `   ${"a".repeat(600)}`];
+  let answered = 0;
+  const server = await serve(t, (_req, res) => {
+    res.writeHead(502, { "content-type": "text/plain; charset=utf-8" });
+    res.end(bodies[answered++] ?? "");
+  });
+  const sous = clientOf(server);
+  const messages: string[] = [];
+  for (let i = 0; i < bodies.length; i++) {
+    const error = await sous.functions.create({ name: "hello" }).catch((e: unknown) => e);
+    assert.ok(error instanceof SousApiError);
+    messages.push(error.message);
+  }
+  const sizes = messages.map((m) => new TextEncoder().encode(m).byteLength);
+  // é is 2 bytes, so 512 end between two of them; € is 3, so the cut goes
+  // back to 510; and the 3 spaces count within the 512 before the trim.
+  assert.deepEqual(sizes, [512, 510, 509]);
+  assert.deepEqual(messages, ["é".repeat(256), "€".repeat(170), "a".repeat(509)]);
 });
 
 test("JSON that is not an envelope, and an empty body, are CS_INTERNAL too", async (t) => {

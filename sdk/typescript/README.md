@@ -51,18 +51,20 @@ A client is immutable. `withNamespace(ns)` and `withTenant(t)` return a copy tha
 const billing = sous.withNamespace("billing");
 ```
 
-A client may start without a tenant, to learn it from `auth.whoami`. Until `withTenant` gives it one, a call that names the tenant rejects with a `NoTenantError`, and nothing is sent; `health`, `info` and `auth` need no tenant:
+A client may start without a tenant, to learn it from `auth.whoami`, and `withTenant("")` gives a copy without one, as in the Go and Rust SDKs. Until `withTenant` gives it one, a call that names the tenant rejects with a `NoTenantError`, and nothing is sent; `health`, `info` and `auth` need no tenant:
 
 ```ts
 const login = new SousClient({ baseUrl: "http://localhost:8080", tokenSource });
 const sous = login.withTenant((await login.auth.whoami()).tenant);
 ```
 
-Every method takes a last argument of options with a `signal`, an `AbortSignal` that ends the call, its retries and its waits:
+Every method takes a last argument of options with a `signal`, an `AbortSignal` that ends the call, its retries and its waits, and a `requestId`, the `X-Request-Id` of the call, which the server writes in its log and in the `requestId` of an error, as `client.RequestID` of the Go SDK and `.request_id` of the Rust SDK send it:
 
 ```ts
-const fn = await sous.functions.get("hello", { signal: AbortSignal.timeout(5_000) });
+const fn = await sous.functions.get("hello", { signal: AbortSignal.timeout(5_000), requestId: "release-42" });
 ```
+
+Every request of the call carries the `requestId`: each attempt, and each page that a list or a log reads. Without one, or with an empty one, the server makes one. One that a header cannot hold, anything but visible ASCII, spaces and tabs, is a `TypeError`, before anything is sent.
 
 The services are `health`, `info`, `auth`, `namespaces`, `functions`, `versions`, `aliases`, `invocations`, `activations`, `logs`, `schedules`, `workers`, `subscriptions`, `egress`, `audit` and `signingKeys`. Their methods are those of the table in [`sdk/README.md`](../README.md#services-and-methods), in camelCase: `sous.signingKeys.rotate()`, `sous.versions.sbom(...)`.
 
@@ -95,7 +97,7 @@ const tokenSource = new ApiKeyTokenSource({
 });
 ```
 
-The token is cached and replaced shortly before it expires: a minute before, or a fifth of its lifetime for a short-lived token. Calls go on with the token while its replacement is fetched, and calls that wait for a token share one exchange. A key that Tikti refuses is a `TokenExchangeError` whose `refused` is true. Each request of an exchange may take 15 seconds and follows no redirect, and the source reads 64 KiB of its answer at most: a longer one is an error.
+The token is cached and replaced shortly before it expires: a fifth of its lifetime before, a minute at most, as in the Go SDK. The `renewBeforeMs` option says how long before instead, half of the lifetime at most; 0 is the default. Calls that need a token at once share one exchange and wait for it, also while the token it replaces is still valid, as in the Go and Rust SDKs. A renewal that fails gives them the token while it is valid, and the next renewal waits ten seconds. A key that Tikti refuses is a `TokenExchangeError` whose `refused` is true. Each request of an exchange may take 15 seconds and follows no redirect, and the source reads 64 KiB of its answer at most: a longer one is an error. Its requests name the SDK in their User-Agent, `sous-ts/<version>`, after the product that the `userAgent` option of the source names, as those of the client do and as in the Go SDK.
 
 `accessToken()` gives the same token with when it expires, for a program that stores the token or shows how long it lasts:
 
@@ -131,11 +133,11 @@ Every answer outside 2xx is a `SousApiError`. Its fields come from the error env
 | `code` | the `CS_*` code, such as `CS_NOT_FOUND` |
 | `message` | the message of the envelope |
 | `requestId` | the request id, to report with an incident |
-| `retryAfter` | the wait that `Retry-After` asks for, in milliseconds |
+| `retryAfter` | the wait that `Retry-After` asks for, in milliseconds, a day at most |
 | `details` | the fields at fault of an invalid request |
 | `violations` | the call sites of a workflow that is not deterministic |
 
-An answer that is not an envelope, such as the HTML page of a proxy, is a `SousApiError` too, with the code `CS_INTERNAL` and the start of the body as the message.
+An answer that is not an envelope, such as the HTML page of a proxy, is a `SousApiError` too, with the code `CS_INTERNAL`, and as the message the first 512 bytes of the body in UTF-8, cut between two characters and then trimmed, as in the Go and Rust SDKs.
 
 ```ts
 import { SousApiError } from "@osvaldoandrade/sous";
@@ -152,7 +154,8 @@ try {
 ```
 
 The other errors:
-- `SousNetworkError`: no answer at all, with the error of the runtime as its `cause`.
+- `SousNetworkError`: no answer at all, or one whose body broke off while the SDK read it, that of an error too, with the error of the runtime as its `cause`. A call that may be repeated is sent again after one, as the retry policy allows. The `Response` that `invocations.http` returns is read by its caller: a body that breaks off there is the caller's to handle.
+- `AnswerTooLargeError`: an answer larger than the client reads, 32 MiB, as in the Go SDK: a JSON answer, an error, an SBOM or a page of a log. The call ends at the bound, without reading the rest, and is not sent again, since the same request would get the same answer. The `Response` that `invocations.http` returns has no such bound: its caller reads it.
 - `TokenExchangeError`: Tikti did not give a token.
 - `SousError`: the base class of all of them, also thrown for a 2xx answer whose body is not the JSON the call reads.
 - A call ended by its signal rejects with the signal's reason, an `AbortError` or a `TimeoutError`, as `fetch` does.
@@ -166,9 +169,9 @@ A call is retried only when repeating it cannot do the work twice:
 - a `GET`, `PUT` or `DELETE` of the control plane;
 - a `GET` or `HEAD` through the gateway (`invocations.http`). Its other methods are retried only with a key, since the function behind them may not be idempotent.
 
-It is retried after a network failure before any answer, and after 429 and 503, waiting for `Retry-After` when the answer has one and otherwise for an exponential backoff with jitter. A `Retry-After` of 0, or of a time that has passed, counts as absent. It is never retried after 500 or 504. A wait is never longer than `maxBackoffMs`, 30 s by default as in the Go SDK: an answer whose `Retry-After` asks for longer is not waited for, and its `SousApiError` carries the `retryAfter` for the caller to decide on. The call's signal ends a wait at once. Through the gateway, only the gateway's own 429 and 503 count: an answer marked `X-CS-Answer-From: function` is the function's, whatever its body, and without the mark an answer is the gateway's only with a status of 400 or more, a JSON content type and the error envelope with a `CS_` code. The function's answer is returned as it is. The same holds for the 401 that renews the token. A `HEAD` through the gateway is retried after a network failure alone: its answer has no body, so the gateway's own 429 or 503 cannot be told from the function's.
+It is retried after an attempt that got no complete answer, none at all or one whose body broke off while the SDK read it, that of an error too, and after 429 and 503, waiting for `Retry-After` when the answer has one and otherwise for an exponential backoff with jitter. `Retry-After` is a whole number of seconds in digits alone, such as `120`, or an HTTP date in the IMF-fixdate form, such as `Sun, 06 Nov 1994 08:49:37 GMT`: any other value counts as absent, and so do a wait of 0 and a time that has passed, while a wait of more than a day is a day, as in the Go SDK. It is never retried after 500 or 504, nor after an answer larger than the client reads. A wait is never longer than `maxBackoffMs`, 30 s by default as in the Go SDK: an answer whose `Retry-After` asks for longer is not waited for, and its `SousApiError` carries the `retryAfter` for the caller to decide on. The call's signal ends a wait at once. Through the gateway, only the gateway's own 429 and 503 count: an answer marked `X-CS-Answer-From: function` is the function's, whatever its body, and without the mark an answer is the gateway's only with a status of 400 or more, a JSON content type and the error envelope with a `CS_` code, of which the client reads 32 MiB at most: a longer answer is the function's. The function's answer is returned as it is. The same holds for the 401 that renews the token. A `HEAD` through the gateway is retried after a network failure alone: its answer has no body, so the gateway's own 429 or 503 cannot be told from the function's.
 
-The default policy is 3 attempts in all; `{ maxAttempts: 1 }` turns retries off. The calls that change something take an `idempotencyKey`, which makes them safe to retry:
+The default policy is 3 attempts in all, which `{ maxAttempts: 0 }` also gives, as in the Go SDK; `{ maxAttempts: 1 }` turns retries off, and a negative or fractional number of attempts is a `RangeError`. The calls that change something take an `idempotencyKey`, which makes them safe to retry:
 
 ```ts
 const queued = await sous.invocations.async(
@@ -206,7 +209,7 @@ const next = await sous.functions.listPage({ limit: 50, cursor: page.next_cursor
 
 ## Invocations
 
-`sync` runs a function and waits for it. `async` queues the run and answers at once with the id of its activation; `wait` reads the activation until it is final, asking the server to hold each read for up to a minute.
+`sync` runs a function and waits for it. `async` queues the run and answers at once with the id of its activation; `wait` reads the activation until it is final, asking the server to hold each read for up to a minute. `activations.get` takes such a `wait` for one read: a duration such as `"30s"`, or a number of seconds, of which one that is not whole goes in milliseconds, `0.5` as `500ms`, as the Rust SDK sends it, since the server reads whole seconds or a duration.
 
 ```ts
 const { activation_id } = await sous.invocations.async("resize", { ref: { version: 12 }, event: { key: "a.png" } });
@@ -227,7 +230,7 @@ console.log(response.status, await response.json());
 
 ## Logs
 
-The log of an activation pages by line offsets. `logs.listPage` returns one page as the operation answers it, `ActivationLogs`: `chunks`, `next_cursor`, empty after the last page, and `truncated`. `logs.list` and `logs.follow` read the NDJSON form of the log and yield `LogEntry` items, each with its `offset` and `line`, as they arrive; a line of another kind, which a later server may add, is skipped. `list` ends at the end of the log there is now. `follow` also waits while the activation runs, each read held by the server until there is a line, and reads the log to its end: the server stores a log whole once the function returned, and the lines of a function whose log is live (`"logs": "live"`) as they are written.
+The log of an activation pages by line offsets. `logs.listPage` returns one page as the operation answers it, `ActivationLogs`: `chunks`, `next_cursor`, empty after the last page, and `truncated`. `logs.list` and `logs.follow` read the NDJSON form of the log and yield `LogEntry` items, each with its `offset` and `line`, as they arrive; a line of another kind, which a later server may add, is skipped. `list` ends at the end of the log there is now. `follow` also waits while the activation runs, each read held by the server until there is a line, and reads the log to its end: the server stores a log whole once the function returned, and the lines of a function whose log is live (`"logs": "live"`) as they are written. Once the activation ended, `follow` reads a log that is not whole yet three more times at most, 100, 200 and 400 ms apart, as the Go and Rust SDKs do, and ends.
 
 ```ts
 for await (const entry of sous.logs.follow(activation_id)) {
@@ -250,10 +253,10 @@ await sous.functions.uploadDraft("hello", { archive: tarBytes, format: "tar" });
 ## Deploy
 
 `deploy` of `@osvaldoandrade/sous/node` publishes the function in a directory, as `cs fn deploy` does:
-1. It reads `manifest.json`: its runtime, limits, capabilities and imports. It refuses a runtime other than `cs-js`, `cs-python` and `cs-wasm`.
-2. It creates the function when it is missing, and refuses one that exists on another runtime than the manifest's, before it uploads anything.
-3. It uploads a draft of `manifest.json`, the entry file of the runtime (`function.js`, `function.py` or `module.wasm`) and the files that the manifest's imports name by `path`. None may be outside the directory, nor be read through a symbolic link that leads out of it. A `path` is a clean relative one, such as `lib/zod.js`: `./lib/zod.js`, a `..` segment and an absolute path are refused before anything is sent, since the server takes no file under such a name.
-4. It publishes the draft, and points the alias at the new version.
+1. It reads `manifest.json`: its runtime, limits, capabilities and imports. It refuses a runtime other than `cs-js`, `cs-python` and `cs-wasm`, and, as the Go and Rust SDKs do, a member it reads that is of another type than its own, such as a runtime that is not a string or a limit that is not a whole number; a member that is null is as absent. `parseManifest` refuses such a manifest too.
+2. It creates the function when it is missing, which the code `CS_NOT_FOUND` of the answer tells, and not the status 404 alone: a 404 with another code, such as that of a server without the route, ends the deploy with its error. It refuses a function that exists on another runtime than the manifest's, before it uploads anything.
+3. It uploads a draft of `manifest.json`, the entry file of the runtime (`function.js`, `function.py` or `module.wasm`) and the files that the manifest's imports name by `path`. None may be outside the directory, nor be read through a symbolic link that leads out of it, or whose target is an absolute path, wherever it leads, as in the Go SDK: a link whose relative target stays inside the directory is followed. A `path` is a clean relative one, such as `lib/zod.js`: `./lib/zod.js`, a `..` segment and an absolute path are refused before anything is sent, since the server takes no file under such a name.
+4. It publishes the draft, and names in the publish the alias of the options, when they name one, as the Go SDK does: the server points it at the new version in the write of the version, so that a deploy publishes and moves the alias, or does neither. The `alias` of the result is that alias, with the version and the time of the publish.
 
 The creation and the publish each carry a random Idempotency-Key, so they are retried as the other steps are. The keys last for one `deploy`: calling it again makes new ones.
 
@@ -269,7 +272,7 @@ console.log(result.created, result.version.version);
 
 The function is the one the `name` option names, or else the `name` of the manifest, or else the one named as the directory, by the base name of its absolute path. An empty `name` option and a blank `name` of the manifest count as none. Without `invoke_http_roles`, nobody may invoke the version through the API or the gateway.
 
-The publish sends the whole configuration the version is stored with, every field explicit: `config`, with the defaults the control plane fills in from the manifest. A `timeout_ms`, `memory_mb` or `max_concurrency` left out or at 0 takes the manifest's limit, a `durability` or a `sampling` policy left out takes the manifest's (its `sampling` in camelCase becomes `{"mode", "head_per_minute", "tail_on_error", "tail_on_slow_ms", "probability"}`), and capabilities left out take the manifest's, as `{"kv": {"prefixes", "ops"}, "codeq": {"publish_topics"}, "http": {"allow_hosts", "timeout_ms"}}`. The server refuses other capabilities with `400 CS_VALIDATION_FAILED` for `config.capabilities`: the runtimes apply the manifest's and no others, so leave them out.
+The publish sends the whole configuration the version is stored with, every field explicit: `config`, with the defaults the control plane fills in from the manifest. A `timeout_ms`, `memory_mb` or `max_concurrency` left out or at 0 takes the manifest's limit, a `durability`, `logs` or a `sampling` policy left out takes the manifest's (its `durability` and `logs` as written, as in the Go and Rust SDKs: the control plane refuses a value it does not know, with `400 CS_VALIDATION_FAILED`; its `sampling` in camelCase becomes `{"mode", "head_per_minute", "tail_on_error", "tail_on_slow_ms", "probability"}`), and capabilities left out take the manifest's, as `{"kv": {"prefixes", "ops"}, "codeq": {"publish_topics"}, "http": {"allow_hosts", "timeout_ms"}}`. The server refuses other capabilities with `400 CS_VALIDATION_FAILED` for `config.capabilities`: the runtimes apply the manifest's and no others, so leave them out.
 
 `sous.functions.deploy({ files })` does the same with files already read, on any runtime. It has no directory to take a name from: it needs the `name` option or the `name` of the manifest, and throws a `TypeError` before it sends anything without both.
 

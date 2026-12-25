@@ -19,7 +19,7 @@ import { WorkersService } from "./services/workers.js";
 import type { TokenSource } from "./tokens.js";
 import { Transport } from "./transport.js";
 import { trimBaseUrl } from "./urls.js";
-import { VERSION } from "./version.js";
+import { userAgentOf } from "./version.js";
 
 /** The options of a {@link SousClient}. */
 export interface SousClientOptions {
@@ -93,14 +93,13 @@ export class SousClient {
     this.tenant = tenant;
     this.namespace = namespace;
 
-    const product = options.userAgent?.trim() ?? "";
     const transport = new Transport({
       baseUrl,
       gatewayUrl,
       fetch: ownFetch,
       tokenSource: options.tokenSource,
       retry: resolveRetryPolicy(options.retry),
-      userAgent: product === "" ? `sous-ts/${VERSION}` : `${product} sous-ts/${VERSION}`,
+      userAgent: userAgentOf(options.userAgent),
     });
     const context: ServiceContext = { transport, tenant, namespace };
     this.health = new HealthService(context);
@@ -126,10 +125,14 @@ export class SousClient {
     return new SousClient({ ...this.#options, namespace });
   }
 
-  /** A copy of the client whose calls go to another tenant. */
+  /**
+   * A copy of the client whose calls go to another tenant. With "", it is a
+   * copy without a tenant, as a client made without one: a call that names
+   * the tenant fails with a NoTenantError, unsent.
+   */
   withTenant(tenant: string): SousClient {
-    if (typeof tenant !== "string" || tenant === "") {
-      throw new TypeError("withTenant needs a tenant");
+    if (typeof tenant !== "string") {
+      throw new TypeError("the tenant of a client is a string");
     }
     return new SousClient({ ...this.#options, tenant });
   }

@@ -1,3 +1,4 @@
+import { waitParam } from "../awaiting.js";
 import type { Activation, ActivationTree, List } from "../models.js";
 import type { PageOptions, RequestOptions } from "../options.js";
 import { eachItem, pageQuery } from "../pages.js";
@@ -22,7 +23,9 @@ export interface ActivationFilter extends PageOptions {
 export interface GetActivationOptions extends RequestOptions {
   /**
    * How long the server holds the answer while the activation is queued or
-   * running: a duration such as `30s`, or a number of seconds, cut to 60.
+   * running: a duration such as `30s`, or a number of seconds, cut to 60. A
+   * number of seconds that is not whole goes in milliseconds, 0.5 as `500ms`,
+   * since the server reads whole seconds or a duration.
    */
   wait?: string | number | undefined;
 }
@@ -48,6 +51,7 @@ export class ActivationsService extends Service {
         ...pageQuery(filter),
       },
       signal: filter.signal,
+      requestId: filter.requestId,
     });
   }
 
@@ -56,8 +60,9 @@ export class ActivationsService extends Service {
     return this.transport.json({
       method: "GET",
       path: path`/v1/tenants/${this.tenant}/activations/${activationId}`,
-      query: { wait: options.wait },
+      query: { wait: waitParam(options.wait) },
       signal: options.signal,
+      requestId: options.requestId,
     });
   }
 
@@ -67,6 +72,7 @@ export class ActivationsService extends Service {
       method: "GET",
       path: path`/v1/tenants/${this.tenant}/activations/${activationId}/tree`,
       signal: options.signal,
+      requestId: options.requestId,
     });
   }
 }

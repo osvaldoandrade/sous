@@ -36,6 +36,18 @@ test("wait asks again with ?wait= until the activation is final", async (t) => {
   }
 });
 
+test("a wait of seconds that are not whole is sent in milliseconds, as Rust sends it: the server reads whole seconds or a duration", async (t) => {
+  const server = await serve(t, (_req, res) => sendJson(res, 200, activation("a3", "success")));
+  const sous = clientOf(server);
+  for (const wait of [0.5, 1.5, 0.0001, 2.25, 2, 0, "30s", "1500ms"]) {
+    await sous.activations.get("a3", { wait });
+  }
+  assert.deepEqual(
+    server.requests.map((r) => r.query.get("wait")),
+    ["500ms", "1500ms", "1ms", "2250ms", "2", "0", "30s", "1500ms"],
+  );
+});
+
 test("wait returns an activation that ended in error or timeout as it is", async (t) => {
   const server = await serve(t, (_req, res) => sendJson(res, 200, activation("a4", "timeout")));
   assert.equal((await clientOf(server).invocations.wait("a4")).status, "timeout");

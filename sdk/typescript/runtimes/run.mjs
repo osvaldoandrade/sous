@@ -74,7 +74,6 @@ const cases = {
       "POST ": [201, record],
       "PUT /hello/draft": [200, { draft_id: "drf_1", sha256: "9f".repeat(32), size_bytes: 10, expires_at_ms: 1 }],
       "POST /hello/versions": [201, { version: 4, sha256: "9f".repeat(32), published_at_ms: 2 }],
-      "PUT /hello/aliases/prod": [200, { alias: "prod", version: 4 }],
     };
     sendJson(res, ...(answers[route] ?? [500, { unexpected: route }]));
   },

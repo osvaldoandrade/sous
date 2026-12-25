@@ -1,5 +1,7 @@
-import { SousError, SousNetworkError, apiErrorFromBody, apiErrorOf, parseEnvelope, parseRetryAfter, type SousApiError } from "./errors.js";
+import { textOf } from "./bytes.js";
+import { AnswerTooLargeError, SousError, SousNetworkError, apiErrorFromBody, parseEnvelope, parseRetryAfter, type SousApiError } from "./errors.js";
 import { parseJson } from "./json.js";
+import { linesOf } from "./lines.js";
 import { backoff, retryableMethod, retryableStatus, sleep, type ResolvedRetryPolicy } from "./retry.js";
 import type { TokenSource } from "./tokens.js";
 
@@ -11,6 +13,10 @@ export type HeaderMap = Headers | Readonly<Record<string, string>>;
 
 /** A value of the query of a request; undefined leaves the parameter out. */
 export type QueryValue = string | number | boolean | undefined;
+
+// The most bytes of an answer the client reads itself, as the Go SDK reads
+// them: a longer one is an AnswerTooLargeError.
+const maxAnswerBytes = 32 * 1024 * 1024;
 
 /** What every call of a client shares. */
 export interface TransportConfig {
@@ -40,6 +46,8 @@ export interface Call {
   readonly idempotencyKey?: string | undefined;
   /** Never sends the call twice, even with an Idempotency-Key: a rotation of a signing key. */
   readonly noRetry?: boolean;
+  /** The X-Request-Id of every request of the call. */
+  readonly requestId?: string | undefined;
   readonly signal?: AbortSignal | undefined;
 }
 
@@ -52,129 +60,59 @@ export class Transport {
   }
 
   /**
-   * Sends a call and returns its last answer, whatever its status. A call
-   * that may be repeated is tried again after a network failure, 429 or 503,
-   * up to the attempts of the retry policy. A call answered with 401 asks
-   * the token source for a new token once, then is sent once more. Through
-   * the gateway, only its own errors count for both (see envelopeError): any
-   * other answer is the function's, and is returned as it is. The
-   * answer to a HEAD has no body to tell the two apart, so through the
-   * gateway a HEAD is tried again after a network failure alone.
+   * Sends a call and returns its last answer, whatever its status, for a
+   * caller that reads its body itself: the answer of a function through the
+   * gateway, which the SDK does not read. See Attempts for when the call is
+   * sent again.
    */
   async send(call: Call): Promise<Response> {
-    const method = call.method.toUpperCase();
-    const url = this.url(call);
-    const body = call.json !== undefined ? JSON.stringify(call.json) : call.body;
-    const gateway = call.gateway === true;
-    const idempotencyKey = keyOf(call);
-    const retryable = call.noRetry !== true && retryableMethod(method, idempotencyKey !== undefined, gateway);
-    const ownAnswer = async (response: Response): Promise<boolean> =>
-      !gateway || (method !== "HEAD" && (await envelopeError(response)) !== undefined);
-    const source = call.anonymous === true ? undefined : this.config.tokenSource;
-    const { retry } = this.config;
-    const { signal } = call;
-    let attempt = 1;
-    let renewed = false;
-    let token: string | undefined;
-    for (;;) {
-      signal?.throwIfAborted();
-      if (source !== undefined && token === undefined) {
-        token = await source.token({ signal });
-      }
-      const headers = this.#headers(call, token, idempotencyKey);
-      let response: Response;
-      try {
-        response = await this.config.fetch(url, {
-          method,
-          headers,
-          ...(retryable || !fetchRepeats() ? { body: body as BodyInit | undefined } : sentOnce(body, headers)),
-          redirect: "manual",
-          signal,
-        });
-      } catch (error) {
-        if (signal?.aborted === true) {
-          throw error;
-        }
-        if (retryable && attempt < retry.maxAttempts) {
-          await sleep(backoff(retry, attempt), signal);
-          attempt++;
-          token = undefined;
-          continue;
-        }
-        throw new SousNetworkError(method, url, error);
-      }
-      if (response.status === 401 && source !== undefined && token !== undefined && !renewed && (await ownAnswer(response))) {
-        renewed = true;
-        const fresh = await source.token({ signal, refused: token });
-        if (fresh !== token) {
-          await discard(response);
-          token = fresh;
-          continue;
-        }
-      }
-      if (retryable && retryableStatus(response.status) && attempt < retry.maxAttempts && (await ownAnswer(response))) {
-        const wait = parseRetryAfter(response.headers.get("retry-after")) ?? backoff(retry, attempt);
-        // A wait longer than the policy allows is the caller's to decide on:
-        // the answer goes back with its Retry-After.
-        if (wait > retry.maxBackoffMs) {
-          return response;
-        }
-        await discard(response);
-        // The signal ends the wait at once.
-        await sleep(wait, signal);
-        attempt++;
-        token = undefined;
-        continue;
-      }
-      return response;
-    }
+    return this.attempts(call).answer();
   }
 
-  /** Sends a call, and throws a SousApiError for an answer outside 2xx. */
-  async request(call: Call): Promise<Response> {
-    const response = await this.send(call);
-    if (!response.ok) {
-      throw await apiErrorOf(response);
+  /** The attempts of a call, for a caller that reads the body of its answer as it comes, as the reader of a log does. */
+  attempts(call: Call): Attempts {
+    return new Attempts(this.config, call, this.url(call));
+  }
+
+  /**
+   * Sends a call, reads the whole body of its answer in 2xx, and gives it to
+   * convert; an answer outside 2xx is thrown as its SousApiError. A body that
+   * breaks off while it is read, that of an error too, is a SousNetworkError,
+   * and a call that may be repeated is then sent again, as after a network
+   * failure before any answer. A body longer than the client reads is an
+   * AnswerTooLargeError, which no attempt follows.
+   */
+  async receive<T>(call: Call, convert: (body: Uint8Array, response: Response) => T): Promise<T> {
+    const attempts = this.attempts(call);
+    for (;;) {
+      const response = await attempts.success();
+      let body: Uint8Array;
+      try {
+        body = await attempts.whole(response);
+      } catch (error) {
+        await attempts.again(error);
+        continue;
+      }
+      return convert(body, response);
     }
-    return response;
   }
 
   /** Sends a call and reads its JSON answer. */
   async json<T>(call: Call): Promise<T> {
-    const response = await this.request({ accept: "application/json", ...call });
-    const text = await this.text(call, response);
+    const { status, text } = await this.receive({ accept: "application/json", ...call }, (body, response) => ({
+      status: response.status,
+      text: textOf(body),
+    }));
     const value = parseJson(text);
     if (value === undefined) {
-      throw new SousError(`${call.method} ${this.url(call)} answered ${response.status} with a body that is not JSON`);
+      throw new SousError(`${call.method} ${this.url(call)} answered ${status} with a body that is not JSON`);
     }
     return value as T;
   }
 
-  /** Sends a call whose answer has no body of interest, such as a delete. */
+  /** Sends a call whose answer has no body of interest, such as a delete: the body of an answer in 2xx is not read. */
   async empty(call: Call): Promise<void> {
-    await discard(await this.request(call));
-  }
-
-  /** Reads the body of an answer as text. */
-  text(call: Call, response: Response): Promise<string> {
-    return this.#read(call, () => response.text());
-  }
-
-  /** Reads the body of an answer as bytes. */
-  async bytes(call: Call, response: Response): Promise<Uint8Array> {
-    return new Uint8Array(await this.#read(call, () => response.arrayBuffer()));
-  }
-
-  // A body that breaks off is a network failure, unless the call was ended.
-  async #read<T>(call: Call, read: () => Promise<T>): Promise<T> {
-    try {
-      return await read();
-    } catch (error) {
-      if (call.signal?.aborted === true) {
-        throw error;
-      }
-      throw new SousNetworkError(call.method.toUpperCase(), this.url(call), error);
-    }
+    await discard(await this.attempts(call).success());
   }
 
   /** The URL of a call. */
@@ -184,30 +122,254 @@ export class Transport {
     const search = query.toString();
     return search === "" ? base + call.path : `${base}${call.path}?${search}`;
   }
+}
 
-  #headers(call: Call, token: string | undefined, idempotencyKey: string | undefined): Headers {
-    const headers = new Headers(call.headers);
-    headers.set("user-agent", this.config.userAgent);
-    if (call.accept !== undefined && !headers.has("accept")) {
-      headers.set("accept", call.accept);
+/**
+ * The attempts of one call, as many as the retry policy allows. A call that
+ * may be repeated is sent again after an attempt that got no complete
+ * answer: none at all, or one whose body broke off while it was read. It is
+ * sent again after 429 or 503 too, and never after another status, nor after
+ * an answer longer than the client reads, which the same request would get
+ * again. A call
+ * answered with 401 asks the token source for a new token once, then is sent
+ * once more, on top of its attempts. Through the gateway, only its own
+ * errors count for 401, 429 and 503 (see envelopeError): any other answer is
+ * the function's, and is returned as it is. The answer to a HEAD has no body
+ * to tell the two apart, so through the gateway a HEAD is tried again after a
+ * network failure alone.
+ */
+export class Attempts {
+  readonly #config: TransportConfig;
+  readonly #call: Call;
+  readonly #url: string;
+  readonly #method: string;
+  readonly #body: RequestBody | undefined;
+  readonly #gateway: boolean;
+  readonly #idempotencyKey: string | undefined;
+  readonly #requestId: string | undefined;
+  readonly #retryable: boolean;
+  readonly #source: TokenSource | undefined;
+  #attempt = 1;
+  #renewed = false;
+  #token: string | undefined;
+
+  constructor(config: TransportConfig, call: Call, url: string) {
+    this.#config = config;
+    this.#call = call;
+    this.#url = url;
+    this.#method = call.method.toUpperCase();
+    this.#body = call.json !== undefined ? JSON.stringify(call.json) : call.body;
+    this.#gateway = call.gateway === true;
+    this.#idempotencyKey = keyOf(call);
+    this.#requestId = requestIdOf(call);
+    this.#retryable = call.noRetry !== true && retryableMethod(this.#method, this.#idempotencyKey !== undefined, this.#gateway);
+    this.#source = call.anonymous === true ? undefined : config.tokenSource;
+  }
+
+  /** Sends the call until it has an answer to keep, and returns it, whatever its status. */
+  async answer(): Promise<Response> {
+    const { retry } = this.#config;
+    const { signal } = this.#call;
+    const source = this.#source;
+    for (;;) {
+      signal?.throwIfAborted();
+      if (source !== undefined && this.#token === undefined) {
+        this.#token = await source.token({ signal });
+      }
+      const headers = headersOf(this.#config, this.#call, this.#token, this.#idempotencyKey, this.#requestId);
+      let response: Response;
+      try {
+        response = await this.#config.fetch(this.#url, {
+          method: this.#method,
+          headers,
+          ...(this.#retryable || !fetchRepeats() ? { body: this.#body as BodyInit | undefined } : sentOnce(this.#body, headers)),
+          redirect: "manual",
+          signal,
+        });
+      } catch (error) {
+        if (signal?.aborted === true) {
+          throw error;
+        }
+        await this.again(new SousNetworkError(this.#method, this.#url, error));
+        continue;
+      }
+      const token = this.#token;
+      if (response.status === 401 && source !== undefined && token !== undefined && !this.#renewed && (await this.#own(response))) {
+        this.#renewed = true;
+        const fresh = await source.token({ signal, refused: token });
+        if (fresh !== token) {
+          await discard(response);
+          this.#token = fresh;
+          continue;
+        }
+      }
+      if (this.#retryable && retryableStatus(response.status) && this.#attempt < retry.maxAttempts && (await this.#own(response))) {
+        const wait = parseRetryAfter(response.headers.get("retry-after")) ?? backoff(retry, this.#attempt);
+        // A wait longer than the policy allows is the caller's to decide on:
+        // the answer goes back with its Retry-After.
+        if (wait > retry.maxBackoffMs) {
+          return response;
+        }
+        await discard(response);
+        // The signal ends the wait at once.
+        await sleep(wait, signal);
+        this.#attempt++;
+        this.#token = undefined;
+        continue;
+      }
+      return response;
     }
-    if (call.json !== undefined) {
-      headers.set("content-type", "application/json");
+  }
+
+  /**
+   * The answer in 2xx: an answer outside 2xx is thrown as its SousApiError,
+   * read from its body, which is sent again when that body breaks off.
+   */
+  async success(): Promise<Response> {
+    for (;;) {
+      const response = await this.answer();
+      if (response.ok) {
+        return response;
+      }
+      let body: Uint8Array;
+      try {
+        body = await this.whole(response);
+      } catch (error) {
+        await this.again(error);
+        continue;
+      }
+      throw apiErrorFromBody(response, textOf(body));
     }
-    // A source with no token to give says so with an empty one.
-    if (token !== undefined && token !== "") {
-      headers.set("authorization", `Bearer ${token}`);
+  }
+
+  /**
+   * The whole body of an answer, of maxAnswerBytes at most: a longer one is
+   * not read past them, and is an AnswerTooLargeError. A body that breaks
+   * off is a SousNetworkError.
+   */
+  async whole(response: Response): Promise<Uint8Array> {
+    let body: Uint8Array | undefined;
+    try {
+      body = await readBounded(response, maxAnswerBytes);
+    } catch (error) {
+      throw this.#broken(error);
     }
-    if (idempotencyKey !== undefined) {
-      headers.set("idempotency-key", idempotencyKey);
+    if (body === undefined) {
+      throw new AnswerTooLargeError(this.#method, this.#url, maxAnswerBytes);
     }
-    return headers;
+    return body;
+  }
+
+  /**
+   * The lines of the body of an answer, as they arrive, of maxAnswerBytes in
+   * all at most, as whole reads them: past them, an AnswerTooLargeError, and
+   * a body that breaks off is a SousNetworkError.
+   */
+  async *lines(response: Response): AsyncGenerator<string, void, undefined> {
+    try {
+      yield* linesOf(response.body, maxAnswerBytes, () => new AnswerTooLargeError(this.#method, this.#url, maxAnswerBytes));
+    } catch (error) {
+      throw this.#broken(error);
+    }
+  }
+
+  /**
+   * Called after an attempt that got no complete answer, with its
+   * SousNetworkError: waits for the next attempt when the call may be
+   * repeated and has one left, and throws error otherwise.
+   */
+  async again(error: unknown): Promise<void> {
+    const { retry } = this.#config;
+    if (!(error instanceof SousNetworkError) || !this.#retryable || this.#attempt >= retry.maxAttempts) {
+      throw error;
+    }
+    await sleep(backoff(retry, this.#attempt), this.#call.signal);
+    this.#attempt++;
+    this.#token = undefined;
+  }
+
+  /**
+   * The error of a read of a body that failed: a SousNetworkError for a body
+   * that broke off. A call that was ended rejects with the reason of its
+   * signal, and a SousError, such as an AnswerTooLargeError, is the SDK's own.
+   */
+  #broken(error: unknown): unknown {
+    return this.#call.signal?.aborted === true || error instanceof SousError ? error : new SousNetworkError(this.#method, this.#url, error);
+  }
+
+  /** Whether an answer is the server's own, and not that of a function through the gateway. */
+  async #own(response: Response): Promise<boolean> {
+    return !this.#gateway || (this.#method !== "HEAD" && (await envelopeError(response)) !== undefined);
   }
 }
 
 /**
+ * The whole body of an answer, or undefined when it holds more than limit
+ * bytes: then the rest is not read.
+ */
+async function readBounded(response: Response, limit: number): Promise<Uint8Array | undefined> {
+  const reader = response.body?.getReader();
+  if (reader === undefined) {
+    return new Uint8Array();
+  }
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) {
+      break;
+    }
+    size += value.byteLength;
+    if (size > limit) {
+      // Not waited for: the cancel of a copy of a body, as envelopeError
+      // reads, ends only once the body itself is read, by its caller.
+      reader.cancel().catch(() => undefined);
+      return undefined;
+    }
+    chunks.push(value);
+  }
+  const body = new Uint8Array(size);
+  let at = 0;
+  for (const chunk of chunks) {
+    body.set(chunk, at);
+    at += chunk.byteLength;
+  }
+  return body;
+}
+
+/** The headers of an attempt of a call. */
+function headersOf(
+  config: TransportConfig,
+  call: Call,
+  token: string | undefined,
+  idempotencyKey: string | undefined,
+  requestId: string | undefined,
+): Headers {
+  const headers = new Headers(call.headers);
+  headers.set("user-agent", config.userAgent);
+  if (call.accept !== undefined && !headers.has("accept")) {
+    headers.set("accept", call.accept);
+  }
+  if (call.json !== undefined) {
+    headers.set("content-type", "application/json");
+  }
+  // A source with no token to give says so with an empty one.
+  if (token !== undefined && token !== "") {
+    headers.set("authorization", `Bearer ${token}`);
+  }
+  if (idempotencyKey !== undefined) {
+    headers.set("idempotency-key", idempotencyKey);
+  }
+  if (requestId !== undefined) {
+    headers.set("x-request-id", requestId);
+  }
+  return headers;
+}
+
+/**
  * The error of an answer of the gateway that is the gateway's own, read from
- * a copy of its body, or undefined when the answer is the function's. The
+ * a copy of its body, of which the client reads 32 MiB at most, or undefined
+ * when the answer is the function's. The
  * gateway marks the answers of functions with X-CS-Answer-From. An answer
  * without the mark, as every answer of a gateway older than it, is the
  * gateway's only with a status of 400 or more, a JSON content type and the
@@ -219,10 +381,13 @@ export async function envelopeError(response: Response): Promise<SousApiError | 
   if (response.status < 400 || response.headers.get("x-cs-answer-from") === "function" || !isJson(response.headers.get("content-type"))) {
     return undefined;
   }
-  const text = await response
-    .clone()
-    .text()
-    .catch(() => "");
+  // An answer that breaks off, or that is longer than the client reads, is
+  // no error of the gateway's: those are short.
+  const body = await readBounded(response.clone(), maxAnswerBytes).catch(() => undefined);
+  if (body === undefined) {
+    return undefined;
+  }
+  const text = textOf(body);
   const envelope = parseEnvelope(text);
   if (envelope === undefined || !envelope.code.startsWith("CS_")) {
     return undefined;
@@ -247,6 +412,23 @@ export async function discard(response: Response): Promise<void> {
  */
 function keyOf(call: Call): string | undefined {
   return call.idempotencyKey?.trim() === "" ? undefined : call.idempotencyKey;
+}
+
+/**
+ * The X-Request-Id of a call, or undefined for an empty or blank one, which
+ * the server takes for none. One that a header cannot hold is refused, as
+ * the Rust SDK refuses it: anything but visible ASCII, spaces and tabs,
+ * which fetch would send as other bytes or not at all.
+ */
+function requestIdOf(call: Call): string | undefined {
+  const id = call.requestId;
+  if (id === undefined || /^[ \t]*$/.test(id)) {
+    return undefined;
+  }
+  if (!/^[\t\x20-\x7e]*$/.test(id)) {
+    throw new TypeError(`the requestId ${JSON.stringify(id)} holds characters that a header cannot: only visible ASCII, spaces and tabs`);
+  }
+  return id;
 }
 
 /**

@@ -5,6 +5,7 @@
 
 export { SousClient, type SousClientOptions } from "./client.js";
 export {
+  AnswerTooLargeError,
   NoTenantError,
   SousApiError,
   SousError,

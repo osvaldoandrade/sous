@@ -1,7 +1,6 @@
 import { firstPauseMs, heldAtLeastMs, holdFor, isPending, longestPauseMs } from "../awaiting.js";
-import { SousApiError, SousError, SousNetworkError } from "../errors.js";
+import { SousApiError, SousError } from "../errors.js";
 import { isRecord, parseJson } from "../json.js";
-import { linesOf } from "../lines.js";
 import type { ActivationLogs, LogEntry, LogTrailer } from "../models.js";
 import type { PageOptions, RequestOptions } from "../options.js";
 import { pageQuery } from "../pages.js";
@@ -13,8 +12,9 @@ import { Service, type ServiceContext } from "./service.js";
 
 // The log of an activation is stored with its final state or right after
 // it. A follower that finds the activation final and its log not yet whole
-// reads again after these pauses, then stops.
-const settlePausesMs: readonly number[] = [100, 200, 400, 800];
+// reads it at once, then three more times at most, after these pauses, as
+// the Go and Rust SDKs do, and stops.
+const settlePausesMs: readonly number[] = [100, 200, 400];
 
 /** The options of a read of a log as entries. */
 export interface LogReadOptions extends RequestOptions {
@@ -50,6 +50,7 @@ export class LogsService extends Service {
       path: path`/v1/tenants/${this.tenant}/activations/${activationId}/logs`,
       query: pageQuery(options),
       signal: options.signal,
+      requestId: options.requestId,
     });
   }
 
@@ -78,10 +79,12 @@ export class LogsService extends Service {
    * asks the server to hold its answer until there is a line (`wait`), so
    * that the lines of a function whose log is live come as they are written;
    * after a page without one, the follower reads the activation to learn
-   * whether it ended, and once it did, reads its log to the end. A follower
-   * that read lines goes on while the activation is not on record yet, as a
-   * call whose caller waits is not until it ends. The signal, or leaving the
-   * loop, stops it.
+   * whether it ended, and once it did, reads its log to the end, which is
+   * stored with the end of the activation or right after it: after a page
+   * without a line, three more times at most, 100, 200 and 400 ms apart. A
+   * follower that read lines goes on while the activation is not on record
+   * yet, as a call whose caller waits is not until it ends. The signal, or
+   * leaving the loop, stops it.
    */
   async *follow(activationId: string, options: LogReadOptions = {}): AsyncIterable<LogEntry> {
     const { signal } = options;
@@ -112,7 +115,7 @@ export class LogsService extends Service {
         await sleep(settle, signal);
         continue;
       }
-      final = await this.#ended(activationId, read, signal);
+      final = await this.#ended(activationId, read, options);
       // A server that answered at once, without holding the read, is not
       // asked again at once.
       if (final || Date.now() - started >= heldAtLeastMs) {
@@ -127,9 +130,9 @@ export class LogsService extends Service {
    * Whether the activation ended, read at once. One that is not on record
    * has not, when the follower already read lines of its log.
    */
-  async #ended(activationId: string, read: boolean, signal: AbortSignal | undefined): Promise<boolean> {
+  async #ended(activationId: string, read: boolean, options: LogReadOptions): Promise<boolean> {
     try {
-      return !isPending((await this.#activations.get(activationId, { signal })).status);
+      return !isPending((await this.#activations.get(activationId, { signal: options.signal, requestId: options.requestId })).status);
     } catch (error) {
       if (read && error instanceof SousApiError && error.code === "CS_NOT_FOUND") {
         return false;
@@ -140,7 +143,10 @@ export class LogsService extends Service {
 
   /**
    * The entries of one NDJSON page of the log, as they arrive. It returns the
-   * trailer of the page and how many entries it held.
+   * trailer of the page and how many entries it held. A page whose answer
+   * breaks off is read again, as the retry policy allows: the attempt after
+   * it yields the entries after the last one yielded. A page longer than the
+   * client reads, 32 MiB, ends the read with an AnswerTooLargeError.
    */
   async *#page(
     activationId: string,
@@ -155,33 +161,42 @@ export class LogsService extends Service {
       query: { format: "ndjson", wait, cursor, limit: options.limit },
       accept: "application/x-ndjson",
       signal,
+      requestId: options.requestId,
     };
-    const response = await this.transport.request(call);
+    const attempts = this.transport.attempts(call);
+    // The entries of the page, those of an attempt that broke off included,
+    // and the offset of the last one.
     let entries = 0;
-    try {
-      for await (const line of linesOf(response.body)) {
-        const value = parseJson(line);
-        if (isTrailer(value)) {
-          return { trailer: value, entries };
+    let last: number | undefined;
+    for (;;) {
+      const response = await attempts.success();
+      try {
+        for await (const line of attempts.lines(response)) {
+          const value = parseJson(line);
+          if (isTrailer(value)) {
+            return { trailer: value, entries };
+          }
+          if (!isRecord(value)) {
+            throw new SousError(`the log of activation ${activationId} has a line that is not a JSON object: ${line.slice(0, 200)}`);
+          }
+          // v1 only grows: a line of another kind, which a later server may
+          // add, is no line of the log. An entry that an attempt before
+          // yielded is not yielded again.
+          if (!isEntry(value) || (last !== undefined && value.offset <= last)) {
+            continue;
+          }
+          entries++;
+          last = value.offset;
+          yield value;
         }
-        if (!isRecord(value)) {
-          throw new SousError(`the log of activation ${activationId} has a line that is not a JSON object: ${line.slice(0, 200)}`);
-        }
-        // v1 only grows: a line of another kind, which a later server may
-        // add, is no line of the log.
-        if (!isEntry(value)) {
-          continue;
-        }
-        entries++;
-        yield value;
+      } catch (error) {
+        // Only a body that broke off, a SousNetworkError, is read again.
+        await attempts.again(error);
+        continue;
       }
-    } catch (error) {
-      if (error instanceof SousError || signal?.aborted === true) {
-        throw error;
-      }
-      throw new SousNetworkError("GET", this.transport.url(call), error);
+      // The answer ended whole, without its trailer.
+      throw new SousError(`the log of activation ${activationId} broke off before its trailer`);
     }
-    throw new SousError(`the log of activation ${activationId} broke off before its trailer`);
   }
 }
 

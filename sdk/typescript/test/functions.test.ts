@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync, sign, verify, type KeyObject } from "node:crypto";
 import { test } from "node:test";
-import { SousError, signatureHeader, signingPayload, type SignRequest, type VersionConfig } from "../src/index.js";
+import { SousApiError, SousError, signatureHeader, signingPayload, type SignRequest, type VersionConfig } from "../src/index.js";
 import { ed25519Signer } from "../src/node/index.js";
 import {
   clientOf,
@@ -78,7 +78,7 @@ test("get asks for a deleted function only when told to", async (t) => {
   );
 });
 
-test("deploy creates a missing function, uploads the draft, publishes with the manifest's limits and sets the alias", async (t) => {
+test("deploy creates a missing function, uploads the draft, and publishes with the manifest's limits and the alias", async (t) => {
   const server = await serve(t, controlPlane(false));
   const manifest = JSON.stringify({ name: "hello", runtime: "cs-js", limits: { timeoutMs: 3000, memoryMb: 64, maxConcurrency: 0 } });
   const result = await clientOf(server).functions.deploy(
@@ -87,19 +87,30 @@ test("deploy creates a missing function, uploads the draft, publishes with the m
   );
   assert.deepEqual(
     server.requests.map((r) => `${r.method} ${r.path}`),
-    [`GET ${fns}/hello`, `POST ${fns}`, `PUT ${fns}/hello/draft`, `POST ${fns}/hello/versions`, `PUT ${fns}/hello/aliases/prod`],
+    [`GET ${fns}/hello`, `POST ${fns}`, `PUT ${fns}/hello/draft`, `POST ${fns}/hello/versions`],
   );
   assert.deepEqual(server.requests[1]?.json(), { name: "hello", runtime: "cs-js", entry: "function.js", handler: "default" });
   assert.deepEqual(draftFiles(server.requests[2]), { "manifest.json": manifest, "function.js": "export default () => 'hi'" });
   assert.deepEqual(server.requests[3]?.json(), {
     draft_id: "drf_1",
     config: storedConfig({ authz: { invoke_http_roles: ["role:app"] }, timeout_ms: 3000, memory_mb: 64 }),
+    alias: "prod",
   });
-  assert.deepEqual(server.requests[4]?.json(), { version: 4 });
   assert.equal(result.created, true);
   assert.equal(result.function.name, "hello");
   assert.deepEqual(result.version, { version: 4, sha256: "9f", published_at_ms: 2 });
   assert.equal(result.alias?.alias, "prod");
+});
+
+test("deploy names the alias in the publish, which moves it with the version, as Go does: no request follows the publish", async (t) => {
+  const server = await serve(t, controlPlane(true));
+  const result = await clientOf(server).functions.deploy({ files: { "manifest.json": '{"name":"hello"}', "function.js": "x" } }, { alias: "prod" });
+  assert.deepEqual(
+    server.requests.map((r) => `${r.method} ${r.path}`),
+    [`GET ${fns}/hello`, `PUT ${fns}/hello/draft`, `POST ${fns}/hello/versions`],
+  );
+  assert.deepEqual(server.requests[2]?.json(), { draft_id: "drf_1", config: storedConfig(), alias: "prod" });
+  assert.deepEqual(result.alias, { alias: "prod", version: 4, updated_at_ms: 2 });
 });
 
 test("deploy of a function that exists creates nothing, and moves no alias without one", async (t) => {
@@ -116,6 +127,33 @@ test("deploy of a function that exists creates nothing, and moves no alias witho
   assert.deepEqual(server.requests[2]?.json(), { draft_id: "drf_1", config: storedConfig() });
   assert.equal(result.created, false);
   assert.equal(result.alias, undefined);
+});
+
+test("deploy takes a function for missing on the code CS_NOT_FOUND, not on the status 404 alone", async (t) => {
+  // The 404 of a server that has no such route, such as another one behind
+  // the base URL, and a 404 with another code.
+  const answers: Handler[] = [
+    (_req, res) => {
+      res.writeHead(404, { "content-type": "text/plain" });
+      res.end("404 page not found");
+    },
+    (_req, res) => sendError(res, 404, "CS_IMPORT_NOT_FOUND", "no such import"),
+  ];
+  for (const answer of answers) {
+    const plane = controlPlane(false);
+    const server = await serve(t, (req, res) => (req.method === "GET" ? answer(req, res) : plane(req, res)));
+    const outcome = await clientOf(server)
+      .functions.deploy({ files: { "manifest.json": '{"name":"hello"}', "function.js": "x" } })
+      .then(
+        (result) => `deployed, created: ${result.created}`,
+        (e: unknown) => e,
+      );
+    assert.deepEqual(
+      server.requests.map((r) => `${r.method} ${r.path}`),
+      [`GET ${fns}/hello`],
+    );
+    assert.ok(outcome instanceof SousApiError && outcome.status === 404 && outcome.code !== "CS_NOT_FOUND", String(outcome));
+  }
 });
 
 test("deploy retries its create and its publish, each under a key of its own", async (t) => {
@@ -168,6 +206,49 @@ test("deploy needs a manifest, a name and a runtime it knows", async (t) => {
   await assert.rejects(sous.functions.deploy({ files: { "manifest.json": "[1]" } }, { name: "hello" }), SousError);
   await assert.rejects(sous.functions.deploy({ files: { "manifest.json": '{"runtime":"cs-cobol"}' } }, { name: "hello" }), /unknown runtime/);
   assert.equal(server.requests.length, 0);
+});
+
+test("deploy refuses a member of the manifest of another type than its own, before it sends anything, as Go and Rust do", async (t) => {
+  const server = await serve(t, controlPlane(true));
+  const sous = clientOf(server);
+  const cases: Array<[Record<string, unknown>, string]> = [
+    [{ runtime: 5 }, "the runtime of manifest.json is not a string"],
+    [{ durability: true }, "the durability of manifest.json is not a string"],
+    [{ logs: ["live"] }, "the logs of manifest.json is not a string"],
+    [{ limits: "big" }, "the limits of manifest.json is not an object"],
+    [{ limits: { timeoutMs: "3000" } }, "the limits.timeoutMs of manifest.json is not a whole number"],
+    [{ limits: { memoryMb: 1.5 } }, "the limits.memoryMb of manifest.json is not a whole number"],
+    [{ limits: { maxConcurrency: true } }, "the limits.maxConcurrency of manifest.json is not a whole number"],
+    [{ capabilities: [] }, "the capabilities of manifest.json is not an object"],
+    [{ capabilities: { kv: "ctr:" } }, "the capabilities.kv of manifest.json is not an object"],
+    [{ capabilities: { kv: { prefixes: "ctr:" } } }, "the capabilities.kv.prefixes of manifest.json is not a list of strings"],
+    [{ capabilities: { kv: { ops: ["get", 1] } } }, "the capabilities.kv.ops of manifest.json is not a list of strings"],
+    [{ capabilities: { codeq: { publishTopics: {} } } }, "the capabilities.codeq.publishTopics of manifest.json is not a list of strings"],
+    [{ capabilities: { http: { allowHosts: ["api.example.com"], timeoutMs: "1500" } } }, "the capabilities.http.timeoutMs of manifest.json is not a whole number"],
+    [{ capabilities: { invoke: { functions: "notify" } } }, "the capabilities.invoke.functions of manifest.json is not a list of strings"],
+    [{ imports: ["zod"] }, "the imports of manifest.json is not an object"],
+    [{ imports: { zod: "lib/zod.js" } }, 'the imports["zod"] of manifest.json is not an object'],
+    [{ imports: { zod: { path: 5 } } }, 'the imports["zod"].path of manifest.json is not a string'],
+    [{ sampling: "tail" }, "the sampling of manifest.json is not an object"],
+    [{ sampling: { mode: 1 } }, "the sampling.mode of manifest.json is not a string"],
+    [{ sampling: { headPerMinute: "10" } }, "the sampling.headPerMinute of manifest.json is not a whole number"],
+    [{ sampling: { tailOnError: "yes" } }, "the sampling.tailOnError of manifest.json is not true or false"],
+    [{ sampling: { tailOnSlowMs: 2.5 } }, "the sampling.tailOnSlowMs of manifest.json is not a whole number"],
+    [{ sampling: { probability: "0.5" } }, "the sampling.probability of manifest.json is not a number"],
+  ];
+  for (const [members, message] of cases) {
+    const manifest = JSON.stringify({ name: "hello", ...members });
+    await assert.rejects(
+      sous.functions.deploy({ files: { "manifest.json": manifest, "function.js": "x", "lib/zod.js": "z" } }),
+      (e: unknown) => e instanceof SousError && e.message === message,
+      manifest,
+    );
+  }
+  assert.equal(server.requests.length, 0);
+  // A member that is null is as absent, as in Go.
+  const nulls = { runtime: null, durability: null, logs: null, limits: { timeoutMs: null }, capabilities: { kv: null, http: { allowHosts: null } }, imports: { zod: null }, sampling: null };
+  await sous.functions.deploy({ files: { "manifest.json": JSON.stringify({ name: "hello", ...nulls }), "function.js": "x" } });
+  assert.deepEqual(server.requests[2]?.json(), { draft_id: "drf_1", config: storedConfig() });
 });
 
 test("functions.deploy, which has no directory, names the function as its options do or else its manifest, and fails without a name", async (t) => {
@@ -223,6 +304,19 @@ test("deploy signs the version with what the signature covers, and the configura
   assert.deepEqual({ ...seen[0], config: undefined }, { tenant: "acme", namespace: "default", function: "hello", draft: drafted, config: undefined });
   assert.deepEqual(seen[0]?.config, (server.requests[2]?.json() as { config: unknown }).config);
   assert.equal(server.requests[2]?.headers["x-cs-signature"], "kid_1:drf_1");
+});
+
+test("deploy publishes the durability and the logs of the manifest as written, for the server to judge, as Go and Rust do", async (t) => {
+  const server = await serve(t, controlPlane(true));
+  const sous = clientOf(server);
+  const published = (n: number): Record<string, unknown> => (server.requests[n]?.json() as { config: Record<string, unknown> }).config;
+  await sous.functions.deploy({ files: { "manifest.json": JSON.stringify({ name: "hello", durability: "fast", logs: "verbose" }), "function.js": "x" } });
+  assert.equal(published(2)["durability"], "fast");
+  assert.equal(published(2)["logs"], "verbose");
+  // An empty one is none.
+  await sous.functions.deploy({ files: { "manifest.json": JSON.stringify({ name: "hello", durability: "", logs: "" }), "function.js": "x" } });
+  assert.equal("durability" in published(5), false);
+  assert.equal("logs" in published(5), false);
 });
 
 test("a limit at 0 is the manifest's, or 0", async (t) => {
