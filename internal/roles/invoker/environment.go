@@ -8,6 +8,7 @@ import (
 	"github.com/osvaldoandrade/sous/internal/app/invocation"
 	"github.com/osvaldoandrade/sous/internal/domain"
 	cserrors "github.com/osvaldoandrade/sous/internal/errors"
+	"github.com/osvaldoandrade/sous/internal/hostservices"
 	"github.com/osvaldoandrade/sous/internal/plugins/secrets"
 	"github.com/osvaldoandrade/sous/internal/runtime/egress"
 )
@@ -41,9 +42,6 @@ func (e *Executor) resolveSecrets(ctx context.Context, req domain.InvocationRequ
 	return out, nil
 }
 
-// denyAllEgress is the policy of a tenant whose own policy cannot be used.
-func denyAllEgress() *egress.Policy { return &egress.Policy{DefaultDeny: true} }
-
 // loadEgressPolicy returns the tenant's egress allowlist, nil when the tenant
 // has none, and a policy that denies everything when the tenant has one that
 // cannot be read or compiled. The policy is compiled once and kept by the
@@ -61,7 +59,7 @@ func (e *Executor) loadEgressPolicy(ctx context.Context, tenant string) *egress.
 		if e.logger != nil {
 			e.logger.Warn(ctx, "egress policy unreadable, denying all egress tenant="+tenant+": "+err.Error())
 		}
-		return denyAllEgress()
+		return hostservices.DenyAllEgress()
 	}
 	return policy
 }
@@ -81,30 +79,9 @@ func (e *Executor) readEgressPolicy(ctx context.Context, tenant string) (*egress
 	if err != nil {
 		return nil, err
 	}
-	policy := egress.Policy{
-		AllowedHosts: apiPolicy.AllowedHosts,
-		AllowedCIDRs: apiPolicy.AllowedCIDRs,
-		DeniedHosts:  apiPolicy.DeniedHosts,
-		DefaultDeny:  apiPolicy.DefaultDeny,
+	policy, invalid := hostservices.Egress(apiPolicy)
+	if invalid != nil && e.logger != nil {
+		e.logger.Warn(ctx, "egress policy invalid, denying all egress tenant="+tenant+": "+invalid.Error())
 	}
-	if _, err := egress.Compile(policy); err != nil {
-		if e.logger != nil {
-			e.logger.Warn(ctx, "egress policy invalid, denying all egress tenant="+tenant+": "+err.Error())
-		}
-		return denyAllEgress(), nil
-	}
-	return &policy, nil
-}
-
-// compileEgress turns a policy into what the runtimes check hosts against.
-// No policy is no matcher.
-func compileEgress(policy *egress.Policy) *egress.Matcher {
-	if policy == nil {
-		return nil
-	}
-	matcher, err := egress.Compile(*policy)
-	if err != nil {
-		matcher, _ = egress.Compile(*denyAllEgress())
-	}
-	return matcher
+	return policy, nil
 }

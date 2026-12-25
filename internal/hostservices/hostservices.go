@@ -1,11 +1,12 @@
 // Package hostservices serves the calls of functions to cs.kv and cs.codeq
 // from the storage and the queue of the platform: the adapters between its
 // providers and the ports of the runtimes (runtime.KVProvider and
-// runtime.CodeQProvider).
+// runtime.CodeQProvider). It also turns the egress policy a tenant stored
+// into what the runtimes hold cs.http to.
 //
-// Whoever runs functions against an installation wires its runtimes with
-// them: the invoker role, and cs fn test --stack, which runs a function on
-// a developer's machine. Both then hold a function to its tenant with the
+// Whoever runs functions against an installation gives its runtimes these:
+// the invoker role, and cs fn test --stack, which runs a function on a
+// developer's machine. Both then hold a function to its tenant with the
 // same code, and the command line does not link the invoker for it.
 package hostservices
 
